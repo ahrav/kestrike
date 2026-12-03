@@ -1032,6 +1032,13 @@ pub fn indented_by(value: &Value, width: u8) -> Result<String, NonFinite> {
     Ok(reindented(&indented(value)?, width))
 }
 
+/// `indented_in_order_by` uses the layout of [`indented_in_order`] with `width` spaces per level, as
+/// Python's `json.dumps(value, indent=width)` writes it: members in document order and non-finite floats
+/// as `NaN`, `Infinity` and `-Infinity`.
+pub fn indented_in_order_by(value: &Value, width: u8) -> String {
+    reindented(&indented_in_order(value), width)
+}
+
 /// `indented_by_nonfinite` uses the layout of [`indented_by`] and writes a non-finite float as `NaN`,
 /// `Infinity` or `-Infinity`, as Python's `json.dumps(value, indent=width, sort_keys=True)` writes it.
 pub fn indented_by_nonfinite(value: &Value, width: u8) -> String {

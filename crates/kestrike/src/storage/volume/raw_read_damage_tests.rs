@@ -26,17 +26,20 @@
 //!
 //! A read returns what its events carried after the volume, the arena and the storage are
 //! dropped; a read that panics inside the cache leaves its fixtures undropped and is reported
-//! as a value.
+//! as a value. `handoff_span_tests` reads its records through the same `read` and holds them to
+//! the same `hands_off_exactly_then_done`, with and without a command submitted ahead.
 
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use super::super::device::sim::{Fault, QuiesceMode};
 use super::super::device::{DeviceStatus, IO_UNIT, QuiesceProgress, Quiesced, Released, SECTOR};
+use super::super::record::RecordLayout;
 use super::super::restart_sessions;
 use super::super::volume_fixture::step;
 use super::volume_tests::{
-    BUFFER, CHUNK, SESSION, TICK, arena, attach, last_submitted, place, record, storage, submits,
+    BUFFER, CHUNK, SESSION, TICK, arena, attach, last_submitted, place, record, storage,
+    storage_reading_ahead, submits,
 };
 use super::{ReadEvent, ReadStatus};
 
@@ -52,7 +55,7 @@ const _: () = assert!(
 
 /// What the scene does to the read.
 #[derive(Clone, Copy, Debug)]
-enum Scene {
+pub(super) enum Scene {
     /// The record is on the device as written.
     Intact,
     /// One payload byte of this chunk is changed on the device.
@@ -63,7 +66,7 @@ enum Scene {
 
 /// One event of the read, in arrival order.
 #[derive(Debug, PartialEq)]
-enum Seen {
+pub(super) enum Seen {
     /// A `Chunk`: its payload range and its bytes.
     Chunk(Range<u64>, Vec<u8>),
     /// A `Done`: its status, and whether it carried `info`.
@@ -71,15 +74,20 @@ enum Seen {
 }
 
 /// What one read through the volume carried.
-struct Read {
+pub(super) struct Read {
     /// The record's payload as the fixture wrote it, before any damage.
-    payload: Vec<u8>,
+    pub(super) payload: Vec<u8>,
+    /// The record's layout.
+    pub(super) layout: RecordLayout,
     /// The record's header length in bytes.
-    header: u64,
+    pub(super) header: u64,
     /// The read's events in arrival order.
-    events: Vec<Seen>,
+    pub(super) events: Vec<Seen>,
     /// The commands the read submitted.
-    commands: usize,
+    pub(super) commands: usize,
+    /// Whether the volume counted a command submitted ahead, sampled once the read was admitted and, for a
+    /// read that asks for a command ahead, granted.
+    pub(super) took_ahead: bool,
 }
 
 /// One past the last payload byte of the chunks before chunk `index`, from the record format: the header
@@ -95,13 +103,18 @@ fn chunks_before(header: u64, index: u32) -> u64 {
 
 /// Places a record of `body` whole chunks of body, changed or faulted as `scene` says, reads it to its
 /// `Done` granting one further command after each `Chunk`, steps twice more to see what follows the `Done`,
-/// and returns the events with every fixture dropped. `Err` names a premise that failed to form or a panic
-/// of the read.
-fn read(body: u32, scene: Scene) -> Result<Read, String> {
+/// and returns the events with every fixture dropped. With `ahead` the storage's reads hold a command ahead
+/// and the read is granted once before its header verifies, so it submits its second command ahead. `Err`
+/// names a premise that failed to form or a panic of the read.
+pub(super) fn read(body: u32, scene: Scene, ahead: bool) -> Result<Read, String> {
     // The record is sealed under `SESSION`, the session of the first fixture authority a thread draws, so
     // each read restarts the thread's session sequence before it attaches its volume.
     let _sessions = restart_sessions();
-    let storage = storage(2);
+    let storage = if ahead {
+        storage_reading_ahead(2)
+    } else {
+        storage(2)
+    };
     let arena = arena();
     let (mut volume, control) = attach(&storage, &arena, TICK);
     let mut placed = record(0, 0, body * CHUNK, SESSION, 0x0997 + u64::from(body));
@@ -132,6 +145,11 @@ fn read(body: u32, scene: Scene) -> Result<Read, String> {
         let op = volume
             .read_raw(&placed.read, u64::MAX)
             .map_err(|refusal| format!("premise: the read was refused admission: {refusal:?}"))?;
+        if ahead {
+            // Granted while the first command is outstanding, the read submits its second command ahead.
+            let _ = volume.grant_read(op);
+        }
+        let took_ahead = volume.report().reads_ahead != 0;
         let mut events = Vec::new();
         let mut faulted = false;
         let fault = |faulted: &mut bool| {
@@ -178,9 +196,11 @@ fn read(body: u32, scene: Scene) -> Result<Read, String> {
         }
         Ok::<_, String>(Read {
             payload,
+            layout,
             header,
             events,
             commands: submits(&control) - before,
+            took_ahead,
         })
     }));
     let seen = match outcome {
@@ -208,7 +228,7 @@ fn read(body: u32, scene: Scene) -> Result<Read, String> {
 /// The read's events are `Chunk`s that tile exactly payload bytes `0..end` in order, each carrying its
 /// range's bytes of the written payload, and then one `Done { status }` with nothing after it, which carries
 /// `info` exactly when the first header `verified`.
-fn hands_off_exactly_then_done(
+pub(super) fn hands_off_exactly_then_done(
     seen: &Read,
     end: u64,
     status: ReadStatus,
@@ -277,7 +297,7 @@ fn hands_off_exactly_then_done(
 /// `ChunkMismatch` at that chunk with exactly the chunks before it handed off, and its `Done` carries the
 /// `info` of the header that verified.
 fn damaged_read_hands_off_only_the_chunks_before(body: u32, damaged: u32, case: &str) {
-    let seen = match read(body, Scene::Damaged(damaged)) {
+    let seen = match read(body, Scene::Damaged(damaged), false) {
         Ok(seen) => seen,
         Err(text) => panic!("{case}: {text}"),
     };
@@ -337,7 +357,7 @@ fn a_damaged_chunk_zero_hands_off_no_chunk() {
 fn an_undamaged_record_arrives_as_exactly_its_payload() {
     for body in [1, 5] {
         let case = format!("an undamaged record of {body} body chunks");
-        let seen = match read(body, Scene::Intact) {
+        let seen = match read(body, Scene::Intact, false) {
             Ok(seen) => seen,
             Err(text) => panic!("{case}: {text}"),
         };
@@ -377,7 +397,7 @@ fn a_failed_or_short_first_command_delivers_done_with_no_chunk() {
         ),
     ] {
         let case = format!("the first command ends {fault:?}");
-        let seen = match read(5, Scene::Faulted(0, fault)) {
+        let seen = match read(5, Scene::Faulted(0, fault), false) {
             Ok(seen) => seen,
             Err(text) => panic!("{case}: {text}"),
         };
@@ -414,7 +434,7 @@ fn a_failed_or_short_later_command_hands_off_nothing_of_its_buffer() {
         ),
     ] {
         let case = format!("the second command ends {fault:?}");
-        let seen = match read(5, Scene::Faulted(1, fault)) {
+        let seen = match read(5, Scene::Faulted(1, fault), false) {
             Ok(seen) => seen,
             Err(text) => panic!("{case}: {text}"),
         };

@@ -4,6 +4,7 @@ mod check;
 mod class;
 #[cfg(test)]
 pub(crate) mod class_support;
+mod command;
 mod context;
 #[cfg(test)]
 pub(crate) mod context_support;
@@ -19,6 +20,7 @@ pub use check::{
     ASSUMED, EXCLUSIONS, FRAMES, INSUFFICIENT, KEYS, NEVER, PROPERTIES, REOPEN, UNRUN, check,
 };
 pub use class::{Evidence, RETAINS, judge_class, member_row, quantitative_gaps};
+pub use command::run;
 pub use context::{RECORD, context};
 pub use judge::{ENVELOPE, INPUT_KEYS, Judges, check_inputs, identities, judge};
 pub use judges::{Digests, ExistingJudges};

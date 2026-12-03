@@ -5186,7 +5186,10 @@ Abstractions:
   observation of a lost recorded volume; the Rust `abandon` refuses unless
   the caller's observed receipt is unheld, records the volume of the
   `Retired` witness and still equals the stored receipt, and takes no health
-  evidence, and the Rust `retire` checks neither rule. The receipt clause of
+  evidence, and the Rust `retire` checks neither rule: it judges the volume
+  by the record of the shard it is given and by the shard the volume's own
+  record names, which is the abandon's shard for a volume that the create
+  under its receipt named. The receipt clause of
   `HostLossCreatesNothing` checks the replacement step's decision, its
   provider-call clause follows from the create step's receipt read, which
   refuses an absent receipt as `create_replacement` does, and its
@@ -5458,8 +5461,10 @@ metadata, and replays it.
 Abstraction map. Model shard `s` is shard `s`, owned by host `s`, whose
 shard record starts at generation 1 with volume `s` active and no spare.
 Model volumes 1 and 2 are `vol-0a1` and `vol-0a2`, whose records start
-active; model volume `v` from 3 is `vol-0c` followed by `v - 3` in decimal,
-the name `Provisioner` gives its `(v - 2)`th created volume. The model's token
+active and name their shard, the record a flip's write of the volume it
+displaces leaves; model volume `v` from 3 is `vol-0c` followed by `v - 3`
+in decimal, the name `Provisioner` gives its `(v - 2)`th created volume.
+The model's token
 `(s, a)` is the token of shard `s`'s receipt for generation 2 at attempt `a`.
 After every step the replay compares, in model units, read from the stored
 records and the provider double:
@@ -5651,9 +5656,10 @@ or that the driver's fixed inputs make vacuous:
   with no lineage and no modification;
 - `replacement` over a receipt of another request, and `prior`'s reading of
   it: each shard has one request, generation 2;
-- in `flip_read`, the displaced volume's write to `Active` and the receipt
-  fence write (`fence`): the displaced volume is the shard's first, whose
-  record starts active, and no receipt records it;
+- in `flip_read`, the displaced volume's write, which marks it active and
+  names the shard, and the receipt fence write (`fence`): the displaced
+  volume is the shard's first, whose record starts active and names its
+  shard, and no receipt records it;
 - `create_replacement`'s `Stale` for a receipt that is not issued once the
   shard's generation has moved: the model flips only over a created receipt;
 - `abandon`'s refusal of an observation that is held, of another phase or of

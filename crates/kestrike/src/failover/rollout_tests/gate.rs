@@ -294,7 +294,7 @@ fn the_format_table_reads_from_the_codecs_and_admits_itself() {
     let current = FormatSet::current();
     assert_eq!(compatible(&current, &current), Ok(()));
     let volume = current.versions(Family::VolumeRecord);
-    assert_eq!((volume.reads, volume.writes), ((2, 4), (2, 3)));
+    assert_eq!((volume.reads, volume.writes), ((2, 4), (2, 4)));
     let shard = current.versions(Family::ShardRecord);
     assert_eq!((shard.reads, shard.writes), ((2, 4), (2, 3)));
     let one = |family| current.versions(family).writes;
@@ -326,15 +326,16 @@ fn the_format_table_reads_from_the_codecs_and_admits_itself() {
     );
 }
 
-/// This build reads volume format 4 and writes none, so the gate admits it beside the build before it, which reads
-/// and writes formats 2 and 3, and beside a build that writes format 4, each in both directions. The build before it
+/// A build that reads volume format 4 and writes none is admitted beside the build before it, which reads and
+/// writes formats 2 and 3, and beside a build that writes format 4, each in both directions. The build before it
 /// beside that writer is refused, whichever of the two is the target: the writer's format-4 record is one it cannot
 /// read.
 #[test]
 fn a_reader_of_volume_format_4_is_admitted_beside_the_build_before_it_and_beside_a_writer() {
-    let reader = FormatSet::current();
-    let before = with_volume(reader, (2, 3), (2, 3));
-    let writer = with_volume(reader, (2, 4), (2, 4));
+    let current = FormatSet::current();
+    let reader = with_volume(current, (2, 4), (2, 3));
+    let before = with_volume(current, (2, 3), (2, 3));
+    let writer = with_volume(current, (2, 4), (2, 4));
     let unread = Family::VolumeRecord;
     for (what, present, target, expected) in [
         ("the reader as the target", before, reader, Ok(())),
@@ -356,6 +357,63 @@ fn a_reader_of_volume_format_4_is_admitted_beside_the_build_before_it_and_beside
     ] {
         assert_eq!(compatible(&present, &target), expected, "{what}");
     }
+}
+
+/// This build's volume writers name a shard, which format 4 holds, so its table declares writes of volume formats
+/// 2 to 4: the gate refuses it beside a build that reads formats 2 to 3, as the target and as the present build,
+/// and admits it beside a build that reads format 4 and writes none, in both directions.
+#[test]
+fn a_build_that_reads_volume_formats_2_to_3_is_refused_beside_this_build() {
+    let current = FormatSet::current();
+    let reader = with_volume(current, (2, 4), (2, 3));
+    let before = with_volume(current, (2, 3), (2, 3));
+    let unread = Family::VolumeRecord;
+    for (what, present, target, expected) in [
+        (
+            "this build over a build that reads formats 2 to 3",
+            before,
+            current,
+            Err(FormatRefusal::PresentReads(unread)),
+        ),
+        (
+            "this build rolled back to a build that reads formats 2 to 3",
+            current,
+            before,
+            Err(FormatRefusal::TargetReads(unread)),
+        ),
+        ("this build over the reader", reader, current, Ok(())),
+        (
+            "this build rolled back to the reader",
+            current,
+            reader,
+            Ok(()),
+        ),
+    ] {
+        assert_eq!(compatible(&present, &target), expected, "{what}");
+    }
+}
+
+/// This build seals the reconciler status in schema 2 and reads no other, so its table gives the status that one
+/// version: the gate refuses it beside a build of status schema 1, as the target and as the present build, each
+/// time for the present build, which reads no status the target seals.
+#[test]
+fn a_build_of_status_schema_1_is_refused_beside_this_build() {
+    let current = FormatSet::current();
+    let status = current.versions(Family::Status);
+    assert_eq!((status.reads, status.writes), ((2, 2), (2, 2)));
+    let mut rows = Family::ALL.map(|family| current.versions(family));
+    rows[Family::Status as usize] = Versions::one(1);
+    let before = FormatSet::new(rows).unwrap();
+    assert_eq!(
+        compatible(&before, &current),
+        Err(FormatRefusal::PresentReads(Family::Status)),
+        "this build over a build of status schema 1"
+    );
+    assert_eq!(
+        compatible(&current, &before),
+        Err(FormatRefusal::PresentReads(Family::Status)),
+        "this build rolled back to a build of status schema 1"
+    );
 }
 
 fn with_recovery(set: FormatSet, versions: Versions) -> FormatSet {
@@ -445,6 +503,9 @@ fn a_writer_of_the_sealed_root_version_is_refused_beside_this_build_in_both_dire
     assert_eq!(current.versions(unread), Versions::one(atomic));
 }
 
+/// Each family's read range and write range are its codec's versions, the volume record's from format 2 to the
+/// format that names a shard. The shard record's read range alone runs past its write range, to the single-reach
+/// format.
 #[test]
 fn each_row_of_the_format_table_holds_its_codec_s_version() {
     use crate::failover::{detect, planned, records, report};
@@ -461,7 +522,7 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
             Family::VolumeRecord,
             (
                 u32::from(records::VOLUME_VERSION),
-                u32::from(records::ENTRY_VERSION),
+                u32::from(records::STAMP_VERSION),
             ),
         ),
         (Family::CoveragePage, one(records::PAGE_VERSION.into())),
@@ -513,7 +574,6 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
         let versions = current.versions(family);
         let reads = match family {
             Family::ShardRecord => (range.0, u32::from(records::SINGLE_REACH_VERSION)),
-            Family::VolumeRecord => (range.0, u32::from(records::STAMP_VERSION)),
             _ => range,
         };
         assert_eq!(

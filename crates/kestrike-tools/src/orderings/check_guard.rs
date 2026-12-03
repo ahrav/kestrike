@@ -280,7 +280,9 @@ fn is_group(entry: &Entry, bracket: Option<Bracket>) -> bool {
     matches!(entry.kind(), Kind::Group { bracket: found, .. } if bracket.is_none_or(|bracket| *found == bracket))
 }
 
-fn is_segment(text: &str, entry: &Entry) -> bool {
+/// Whether `entry` is a segment that a macro path holds before `::`: a raw name, a name of
+/// [`PATH_KEYWORDS`], or a name outside [`KEYWORDS`].
+pub(super) fn is_segment(text: &str, entry: &Entry) -> bool {
     match word(text, entry) {
         Some((_, true)) => true,
         Some((name, false)) => PATH_KEYWORDS.contains(&name) || !KEYWORDS.contains(&name),
