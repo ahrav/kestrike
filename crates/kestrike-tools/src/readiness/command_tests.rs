@@ -2130,15 +2130,14 @@ fn the_registry_s_program_reads_the_lane_s_admission_stop_and_faults() {
     }
 }
 
-/// `plain` returns `path` as UTF-8 text when each character satisfies `char::is_alphanumeric` or is
-/// `/`, `-`, `_`, or `.`. These are the characters of a row's directory at its recording; such a
-/// path stands unescaped in a JSON text, a shell word and a Python literal.
+/// `plain` returns `path` as UTF-8 text when it holds no `'`, `"`, `\` or control character. Such a
+/// path stands unescaped inside a JSON string and inside a single-quoted shell word.
 fn plain(path: &Path) -> &str {
     let shown = path.to_str().expect("a scratch path is UTF-8");
-    let unescaped = |c: char| c.is_alphanumeric() || "/-_.".contains(c);
+    let escaped = |c: char| "'\"\\".contains(c) || c.is_control();
     assert!(
-        shown.chars().all(unescaped),
-        "the scratch path {shown} holds a character that JSON, the shell or Python escapes"
+        !shown.chars().any(escaped),
+        "the scratch path {shown} holds a character that JSON or a quoted shell word escapes"
     );
     shown
 }
@@ -2198,6 +2197,9 @@ fn a_lane_file_that_prints_in_its_registry_check_is_admitted_as_the_script_admit
     let printed = word(member(row, "lane"));
     let case = Case::new();
     let said = case.scratch.0.join("registry.err");
+    // `erring` checks `said` by `plain`. The row's directory, which the lay writes into
+    // `inputs.json`, has the same parent as the case's directory and a name of letters, digits
+    // and `-`.
     let prints = format!("print({})\n    return {{}}", Text::from(printed).repr());
     let mut judging = judging(&lane_file(&prints), &erring(&said));
     let (laid, (code, out, err), entries) = laid_run(&mut judging, row);
