@@ -41,8 +41,8 @@ Required variables:
                              its path spelled as its components, with no parent step, no final link
                              and no white space;
                              its path with /owner.sock fits a Unix socket address, 107 bytes at most
-  KESTRIKE_CELL_LIMIT_S      seconds of CLOCK_MONOTONIC each wait of a command may take, 1 to 604800. The
-                             owner refuses a limit whose eighth is below twice its rig's patience, one
+  KESTRIKE_CELL_LIMIT_S      seconds of CLOCK_MONOTONIC each wait of a command may take, 1 to 604800. start
+                             and the owner refuse a limit whose eighth is below twice its rig's patience, one
                              for a checkpoint's last write and one for the close:
                              below 160 on a bound volume
   KESTRIKE_CELL_WC_MANIFEST  the write-combining manifest a bind checks
@@ -63,6 +63,8 @@ Optional:
 Set by start for the owner alone:
   KESTRIKE_CELL_ORDINAL      the start's ordinal, which names its records and its unit
 Every command exits 2 for this text, a refused input or a state directory of another identity.
+An input file (the workload, the manifest, the peer's two files) whose path lies in the state directory or
+passes through an entry of it is refused with exit 2 by each command that reads it.
 start exits 0 for a warm or cold open, 1 for a refused open or a unit that ended with no open record, 2 for
 a unit of the cycle still active or a start or stop of the state directory still running. start exits 1
 too where the units' listing, the start record, the bind, the custody check, the launch or the wait for the
@@ -73,7 +75,8 @@ where its unit never started or is shown ended; else it releases nothing, names 
 stop ends the unit and releases. start refuses a state directory that does not exist with exit 2
 and creates none. fill exits 0 at the pattern's end, 2 where the ledger already holds an
 act (a cycle's pattern is written once, and a cut fill leaves its cycle to check), and 1 where the owner
-refuses or the channel ends. fill and check exit 2 where a record of the cycle that they read is refused: an
+refuses, the channel ends, or a ledger or a pattern record that fill finds behind its connect refuses it. fill
+and check exit 2 where a record of the cycle that they read is refused: an
 open, end, tenure, took or ready record above the last start; the last start's start, open or ready record,
 and a warm or cold open with no ready record; and, where the last open names no owner file, a record of an
 earlier start. check exits 2 too for a ledger whose sessions fall as its sequence rises or whose line names a
@@ -84,7 +87,8 @@ while a custody mark of this boot stands, and while any mark stands where the bo
 owner writes it ahead of its attach on a host with no IOMMU and
 behind an unproven driver stop on every host, and a proven stop removes it. A record that stop reads and
 refuses ends stop with 1 behind the unit's end and the release: stop reads the names of the start, open, end,
-tenure, took and ready records, each tenure record, and the last start's start, open and end records. Over a state directory of another
+tenure, took and ready records, each tenure record, the open record of each ready record, and the last start's
+start, open and end records. Over a state directory of another
 identity stop ends the cycle's units and releases nothing: it exits 1 where it ended a unit now or a unit's
 end failed, and 2 where it ended none and no custody mark holds it at 1. While a start of the state directory
 runs, stop ends the cycle's units

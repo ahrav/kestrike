@@ -229,6 +229,11 @@ fn a_unit_is_a_start_s_own_only_with_its_state_directory_and_ordinal_in_its_envi
         own_unit(escaped, state, 3),
         "an escaped quote stays in its entry"
     );
+    let printed = "\"KESTRIKE_CELL_STATE=/var/lib/ce\\$ll\" KESTRIKE_CELL_ORDINAL=3\n";
+    assert!(
+        own_unit(printed, Path::new("/var/lib/ce$ll"), 3),
+        "a state path the service manager prints quoted"
+    );
     let open = "KESTRIKE_CELL_STATE=/var/lib/cell \"KESTRIKE_CELL_ORDINAL=3\n";
     assert!(!own_unit(open, state, 3), "a quote that never closes");
 }
@@ -457,7 +462,8 @@ fn the_waits_on_a_unit_end_with_the_record_the_units_end_or_the_limit() {
     );
     let ended_unit = &mut Fake::default();
     let waited = awaited((dir, &base, 1), ended_unit, (&mut clock(), u64::MAX));
-    assert_eq!(waited, Ok(None), "the same record behind the unit's end");
+    let unready = waited.unwrap_err();
+    assert!(unready.contains("left no ready record"), "{unready}");
     let mut foreign = base.clone();
     foreign.cycle += 1;
     let digest = "ab".repeat(32);
@@ -815,6 +821,61 @@ fn a_listing_past_its_budget_keeps_what_its_child_s_ending_left_unknown() {
     assert_eq!(over_budget(name, ended), Ran::Unknown(budget));
 }
 
+struct Limits {
+    live: bool,
+    handed: Vec<u64>,
+}
+
+impl Units for Limits {
+    fn active(&mut self, _: &str, limit_us: u64) -> Result<Vec<Live>, String> {
+        self.handed.push(limit_us);
+        let live = Live {
+            unit: "made-run-1-4-1".to_owned(),
+            state: Some("active".to_owned()),
+            named: true,
+        };
+        Ok(Vec::from_iter(
+            std::mem::take(&mut self.live).then_some(live),
+        ))
+    }
+
+    fn stop(&mut self, _: &str, limit_us: u64) -> Result<Stopped, String> {
+        self.handed.push(limit_us);
+        Ok(Stopped::Ended)
+    }
+}
+
+#[test]
+fn each_wait_hands_its_own_deadline_to_the_units_it_asks() {
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    let mut units = Limits {
+        live: true,
+        handed: Vec::new(),
+    };
+    assert_eq!(ended(&base, &mut units, (&mut clock(), 88)), Ok(true));
+    assert_eq!(units.handed, [88, 88, 88], "a census, a stop and a census");
+    let mut units = Limits {
+        live: true,
+        handed: Vec::new(),
+    };
+    let waited = awaited((dir, &base, 1), &mut units, (&mut clock(), 77));
+    assert_eq!((waited, units.handed), (Ok(None), vec![77, 77]));
+
+    let units = Systemd::new(60);
+    let begun = Instant::now();
+    let words = ["5".to_owned()];
+    let late = units
+        .ran("sleep", &words, (false, within(300)))
+        .unwrap_err();
+    assert!(late.contains("unfinished at the limit"), "{late}");
+    assert!(
+        begun.elapsed() < Duration::from_secs(4),
+        "the child ran past the enclosing deadline: {:?}",
+        begun.elapsed()
+    );
+}
+
 #[test]
 fn a_systemd_call_ends_at_the_deadline_of_the_wait_it_serves() {
     let mut units = Systemd::new(60);
@@ -888,14 +949,29 @@ fn a_listing_s_read_returns_inside_its_wait_while_its_reader_is_stuck_in_the_pip
 #[test]
 fn an_end_of_output_read_at_or_past_the_limit_is_no_timely_end() {
     for (limit, timely) in [(2, false), (3, true)] {
-        let mut listing = Listing::over(std::io::empty()).unwrap();
-        std::thread::sleep(Duration::from_millis(50));
+        let (handed, read) = std::sync::mpsc::channel();
+        let mut listing = Listing::over(Emptied(handed)).unwrap();
+        read.recv().unwrap();
         let ended = closed(&mut listing, "systemctl", (&mut clock(), limit));
         assert_eq!(ended.is_ok(), timely, "{ended:?}");
         assert!(listing.ended);
         if let Err(Ran::Unknown(late)) = ended {
             assert!(late.contains("ended at or past the limit"), "{late}");
         }
+    }
+}
+
+struct Emptied(std::sync::mpsc::Sender<()>);
+
+impl std::io::Read for Emptied {
+    fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+        Ok(0)
+    }
+}
+
+impl Drop for Emptied {
+    fn drop(&mut self) {
+        let _ = self.0.send(());
     }
 }
 
@@ -953,6 +1029,26 @@ fn stop_refuses_a_tenure_took_or_ready_record_above_the_last_start_and_a_tenure_
     publish(dir, "tenure", 2, &tenure_record(&base, 2));
     let orphan = stop_exit(dir, &base, false).unwrap_err();
     assert!(orphan.contains("no start record"), "{orphan}");
+    std::fs::remove_file(dir.join(record_name("tenure", 2))).unwrap();
+    assert_eq!(
+        stop_exit(dir, &base, false),
+        Ok(1),
+        "a last start with no end record"
+    );
+    let digest = "ab".repeat(32);
+    publish(dir, "ready", 3, &ready_record(&base, 3, &digest));
+    let orphan = stop_exit(dir, &base, false).unwrap_err();
+    assert!(
+        orphan.contains("cell-ready.3 stands with no open record"),
+        "{orphan}"
+    );
+    publish(dir, "ready", 1, &ready_record(&base, 1, &digest));
+    std::fs::remove_file(dir.join(record_name("ready", 3))).unwrap();
+    assert_eq!(
+        stop_exit(dir, &base, false),
+        Ok(1),
+        "a ready record beside its open"
+    );
 }
 
 #[test]
@@ -1012,18 +1108,26 @@ fn a_listing_whose_pipe_outlives_the_child_ends_at_the_limit() {
 
 #[test]
 fn a_listing_child_beside_a_writer_that_never_pauses_ends_once_its_output_passes_the_budget() {
-    let begun = Instant::now();
+    let (mut readings, mut begun) = (0, None);
+    let mut clock = || {
+        readings += 1;
+        if readings == 2 {
+            begun = Some(Instant::now());
+        }
+        clock_us()
+    };
     let ran = ran(
         "sh",
         shell("yes & exec sleep 4"),
         true,
-        (&mut clock_us, within(2_000)),
+        (&mut clock, within(10_000)),
     );
     assert!(matches!(ran, Err(Ran::Unknown(why)) if why.contains("bytes of output")));
+    let spawned = begun.expect("a clock reading behind the spawn");
     assert!(
-        begun.elapsed() < Duration::from_secs(1),
+        spawned.elapsed() < Duration::from_secs(1),
         "{:?}",
-        begun.elapsed()
+        spawned.elapsed()
     );
 }
 

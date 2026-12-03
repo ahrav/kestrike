@@ -3,7 +3,7 @@ use std::fs::Permissions;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::Value;
 
@@ -257,6 +257,12 @@ fn start_opens_the_state_directory_it_holds_to_the_rule_and_locks_inside_that_on
     let refused = state_held(&state, euid()).unwrap_err();
     assert!(refused.contains("mode 0700"), "{refused}");
     std::fs::set_permissions(&state, Permissions::from_mode(0o700)).unwrap();
+    let refused = state_held(&state, euid() + 1).unwrap_err();
+    assert!(refused.contains("the command's user owns"), "{refused}");
+    let link = scratch.path().join("link");
+    std::os::unix::fs::symlink(&state, &link).unwrap();
+    let refused = state_held(&link, euid()).unwrap_err();
+    assert!(refused.starts_with("KESTRIKE_CELL_STATE: "), "{refused}");
     let held = state_held(&state, euid()).unwrap();
     std::fs::rename(&state, &moved).unwrap();
     std::fs::create_dir(&state).unwrap();
@@ -448,10 +454,10 @@ fn a_standing_mark_holds_stop_at_1_while_the_boot_id_is_unreadable() {
 }
 
 /// With `early` false, `taken` publishes the took record and leaves the custody mark unwritten. Behind a proven stop
-/// `yielded` then removes the took records for a known and an unknown boot id, and returns true only where the
-/// removal succeeded.
+/// `yielded` then removes the took record of its own ordinal for a known and an unknown boot id, leaves another
+/// ordinal's took record in place, and returns true only where the removal succeeded.
 #[test]
-fn a_proven_stop_on_a_host_with_an_iommu_removes_the_took_records() {
+fn a_proven_stop_on_a_host_with_an_iommu_removes_its_own_start_s_took_record() {
     let _quiet = super::binding::spawn_quiet();
     let took = record_name("took", 1);
     for boot in [Some(BOOT.to_owned()), None] {
@@ -463,9 +469,20 @@ fn a_proven_stop_on_a_host_with_an_iommu_removes_the_took_records() {
         assert!(!custody_held(dir, BOOT), "the mark stays unwritten");
         let lock = OwnerLock::acquire(dir).unwrap();
         let clean = super::measure::Stopped::Clean;
-        assert!(yielded(dir, (boot, false), clean, lock, || Ok(())));
+        assert!(yielded(dir, (1, boot, false), clean, lock, || Ok(())));
         assert!(!dir.join(&took).exists());
     }
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let other = record_name("took", 7);
+    taken(dir, 1, BOOT, false).unwrap();
+    std::fs::write(dir.join(&other), b"{}\n").unwrap();
+    let lock = OwnerLock::acquire(dir).unwrap();
+    let clean = super::measure::Stopped::Clean;
+    let custody = (1, Some(BOOT.to_owned()), false);
+    assert!(yielded(dir, custody, clean, lock, || Ok(())));
+    assert!(!dir.join(&took).exists(), "the start's own took record");
+    assert!(dir.join(&other).is_file(), "another ordinal's took record");
     let scratch = Scratch::new();
     let dir = scratch.path();
     std::fs::create_dir(dir.join(&took)).unwrap();
@@ -475,7 +492,7 @@ fn a_proven_stop_on_a_host_with_an_iommu_removes_the_took_records() {
         released = true;
         Ok(())
     };
-    let custody = (Some(BOOT.to_owned()), false);
+    let custody = (1, Some(BOOT.to_owned()), false);
     assert!(!yielded(dir, custody, clean, lock, release));
     assert!(released, "a took record whose removal fails");
 }
@@ -653,7 +670,8 @@ fn a_refusal_ahead_of_the_attach_removes_the_took_record_on_a_host_with_an_iommu
 }
 
 #[test]
-fn the_owner_refuses_an_ordinal_whose_owner_has_run_with_exit_2_and_no_tenure() {
+fn the_owner_s_input_check_refuses_a_short_limit_a_workload_in_the_state_directory_and_an_entered_ordinal()
+ {
     let _quiet = super::binding::spawn_quiet();
     let host = super::binding::Host::system();
     let (scratch, mut vars) = launchable_in(private_scratch());
@@ -769,7 +787,11 @@ impl Units for Gone {
 /// It returns 1 where it ended a unit or the unit outlived its window, and 2 where it ended none.
 #[test]
 fn stop_behind_a_refused_identity_record_ends_the_cycle_s_units_and_releases_nothing() {
-    for fault in ["absent", "truncated", "foreign"] {
+    let custodies = [(Some(BOOT), false), (None, true), (None, false)];
+    for (fault, custody) in ["absent", "truncated", "foreign"]
+        .into_iter()
+        .flat_map(|fault| custodies.map(|custody| (fault, custody)))
+    {
         for (live, lingering, exit) in [(true, 0, 1), (false, 3, 2), (true, u32::MAX, 1)] {
             let scratch = Scratch::new();
             let (dir, base) = (scratch.path(), base(scratch.path()));
@@ -792,8 +814,8 @@ fn stop_behind_a_refused_identity_record_ends_the_cycle_s_units_and_releases_not
                 released = true;
                 true
             };
-            let row = format!("{fault}, live {live}, lingering {lingering}");
-            let got = stop_run(&base, &mut units, &mut stepping(step), release);
+            let row = format!("{fault}, live {live}, lingering {lingering}, {custody:?}");
+            let got = stop_run(&base, &mut units, &mut stepping(step), release, custody);
             assert_eq!(got, exit, "{row}");
             assert_eq!(units.stopped.len(), usize::from(live), "{row}");
             assert!(live || units.lingering < 3, "{row}: stop lists the units");
@@ -803,7 +825,13 @@ fn stop_behind_a_refused_identity_record_ends_the_cycle_s_units_and_releases_not
     let scratch = Scratch::new();
     let (dir, base) = (scratch.path(), base(scratch.path()));
     let mut gone = Gone(0);
-    let exit = stop_run(&base, &mut gone, &mut counting(), |_, _| true);
+    let exit = stop_run(
+        &base,
+        &mut gone,
+        &mut counting(),
+        |_, _| true,
+        (Some(BOOT), false),
+    );
     assert_eq!((exit, gone.0), (2, 2), "a unit gone at its stop request");
     super::measure::mark(dir, "no boot's id").unwrap();
     let mut units = Fake {
@@ -811,7 +839,13 @@ fn stop_behind_a_refused_identity_record_ends_the_cycle_s_units_and_releases_not
         stopped: Vec::new(),
         lingering: 0,
     };
-    let exit = stop_run(&base, &mut units, &mut counting(), |_, _| true);
+    let exit = stop_run(
+        &base,
+        &mut units,
+        &mut counting(),
+        |_, _| true,
+        (Some(BOOT), false),
+    );
     assert_eq!(exit, 1, "a custody mark holds the exit at 1");
     let scratch = Scratch::new();
     let dir = scratch.path();
@@ -827,7 +861,13 @@ fn stop_behind_a_refused_identity_record_ends_the_cycle_s_units_and_releases_not
         released = true;
         true
     };
-    let exit = stop_run(&base, &mut units, &mut counting(), release);
+    let exit = stop_run(
+        &base,
+        &mut units,
+        &mut counting(),
+        release,
+        (Some(BOOT), false),
+    );
     let ended = (exit, units.stopped.len(), released);
     assert_eq!(ended, (1, 1, false), "a unit ended ahead of the lock");
 }
@@ -851,7 +891,13 @@ fn stop_beside_a_start_that_keeps_its_lock_ends_the_units_and_releases_nothing()
             released = true;
             true
         };
-        let exit = stop_run(&base, &mut units, &mut stepping(10_000_000), release);
+        let exit = stop_run(
+            &base,
+            &mut units,
+            &mut stepping(10_000_000),
+            release,
+            (Some(BOOT), false),
+        );
         assert_eq!(exit, 1, "live {live}");
         assert_eq!(units.stopped.len(), usize::from(live), "live {live}");
         assert!(!released, "live {live}");
@@ -921,7 +967,13 @@ fn stop_takes_the_lifecycle_lock_behind_the_start_and_releases_under_it() {
             true
         };
         let row = format!("starting {starting}, appears {appears}, clean {clean}");
-        let got = stop_run(&base, &mut units, &mut counting(), release);
+        let got = stop_run(
+            &base,
+            &mut units,
+            &mut counting(),
+            release,
+            (Some(BOOT), false),
+        );
         assert_eq!(got, exit, "{row}");
         assert_eq!(units.stopped.len(), usize::from(starting), "{row}");
         let held = ("vol-held".to_owned(), Err(std::io::ErrorKind::WouldBlock));
@@ -1037,7 +1089,7 @@ fn stop_takes_no_lifecycle_lock_that_comes_free_at_or_past_its_window_s_end() {
         released = true;
         true
     };
-    let exit = stop_run(&base, &mut units, &mut clock, release);
+    let exit = stop_run(&base, &mut units, &mut clock, release, (Some(BOOT), false));
     assert!(lifecycle(dir).is_ok(), "the start freed its lock");
     assert_eq!((exit, released), (1, false));
 
@@ -1051,7 +1103,7 @@ fn stop_takes_no_lifecycle_lock_that_comes_free_at_or_past_its_window_s_end() {
         released = true;
         true
     };
-    let exit = stop_run(&base, &mut units, &mut clock, release);
+    let exit = stop_run(&base, &mut units, &mut clock, release, (Some(BOOT), false));
     assert_eq!(
         (exit, released, calls),
         (1, false, 3),
@@ -1769,14 +1821,17 @@ fn the_owner_of_the_last_start_enters_once() {
 fn a_failed_removal_of_the_custody_mark_is_reported() {
     let scratch = Scratch::new();
     let dir = scratch.path();
-    assert!(mark_cleared(dir, Some(BOOT.to_owned())), "no mark stands");
+    assert!(
+        mark_cleared(dir, 1, Some(BOOT.to_owned())),
+        "no mark stands"
+    );
     super::measure::custody_begun(dir, BOOT, true).unwrap();
-    assert!(mark_cleared(dir, Some(BOOT.to_owned())));
+    assert!(mark_cleared(dir, 1, Some(BOOT.to_owned())));
     assert!(!custody_held(dir, BOOT));
     std::fs::create_dir(dir.join("cell-unstopped")).unwrap();
     std::fs::write(dir.join("cell-unstopped/kept"), b"").unwrap();
-    assert!(!mark_cleared(dir, Some(BOOT.to_owned())));
-    assert!(!mark_cleared(dir, None), "an unknown boot id");
+    assert!(!mark_cleared(dir, 1, Some(BOOT.to_owned())));
+    assert!(!mark_cleared(dir, 1, None), "an unknown boot id");
 }
 
 fn bindable(base: &super::inputs::Base) -> Device {
@@ -1947,10 +2002,16 @@ fn stop_over_a_record_name_the_other_commands_refuse_ends_the_unit_releases_and_
             lingering: 0,
         };
         let mut released = None;
-        let exit = stop_run(&base, &mut units, &mut counting(), |serial, _| {
-            released = Some(serial.to_owned());
-            true
-        });
+        let exit = stop_run(
+            &base,
+            &mut units,
+            &mut counting(),
+            |serial, _| {
+                released = Some(serial.to_owned());
+                true
+            },
+            (Some(BOOT), false),
+        );
         assert_eq!(exit, i32::from(!name.is_empty()), "{name:?}");
         assert_eq!(units.stopped, ["made-run-1-4-1"], "{name}: the unit's end");
         assert_eq!(released.as_deref(), Some("vol-held"), "{name}: the release");
@@ -2102,6 +2163,38 @@ fn stop_refuses_a_mappings_record_of_another_volume_whatever_its_boot() {
 }
 
 #[test]
+fn the_read_behind_a_release_with_no_record_holds_the_opened_node_to_the_held_serial() {
+    use super::measure::{node_serial, shown_attribute};
+    let source = include_str!("measure.rs");
+    let read = concat!(
+        "    let controller = host.resolved(serial).ok()?;\n",
+        "    node_read(host, controller.namespace(), |rdev| {\n",
+        "        shown_attribute(host.sys(), &node_serial(host.sys(), rdev)).as_deref() == Some(serial)\n",
+        "    })\n",
+    );
+    assert_eq!(source.matches(read).count(), 1);
+    let settled = include_str!("commands.rs");
+    assert_eq!(
+        settled
+            .matches("        || unrecorded_read(binder.host(), serial),\n")
+            .count(),
+        1
+    );
+    let scratch = Scratch::new();
+    let sys = scratch.path().join("sys");
+    let rdev = libc::makedev(259, 3);
+    let shown = node_serial(&sys, rdev);
+    std::fs::create_dir_all(shown.parent().unwrap()).unwrap();
+    std::fs::write(&shown, format!("{:<20}\n", "vol-held")).unwrap();
+    let same = |rdev: u64, serial: &str| {
+        shown_attribute(&sys, &node_serial(&sys, rdev)).as_deref() == Some(serial)
+    };
+    assert!(same(rdev, "vol-held"));
+    assert!(!same(rdev, "vol-other"), "another volume's node");
+    assert!(!same(libc::makedev(259, 4), "vol-held"), "another node");
+}
+
+#[test]
 fn a_node_read_that_returns_at_or_past_the_limit_is_dropped() {
     let now = std::cell::Cell::new(0_u64);
     let mut clock = || Some(now.get());
@@ -2172,7 +2265,13 @@ fn stop_behind_an_unreadable_mappings_file_stops_the_cycle_s_units_and_exits_1()
         asked = Some(serial.to_owned());
         false
     };
-    let exit = stop_run(&base, &mut units, &mut counting(), release);
+    let exit = stop_run(
+        &base,
+        &mut units,
+        &mut counting(),
+        release,
+        (Some(BOOT), false),
+    );
     assert_eq!(exit, 1);
     assert_eq!(units.stopped, ["made-run-1-4-1"]);
     assert_eq!(asked.as_deref(), Some("vol-held"));
@@ -2333,7 +2432,7 @@ fn an_unproven_stop_leaves_the_custody_mark_and_the_lock_and_releases_nothing() 
             Ok(())
         };
         let unproven = super::measure::Stopped::Unproven("a driver's stop is unproven".to_owned());
-        let custody = (Some(BOOT.to_owned()), early);
+        let custody = (1, Some(BOOT.to_owned()), early);
         assert!(!yielded(dir, custody, unproven, lock, release));
         assert!(custody_held(dir, BOOT), "early {early}");
         assert_eq!(custody_exit(0, dir, Some(BOOT), early), 1);
@@ -2373,7 +2472,7 @@ fn a_proven_stop_clears_its_starts_mark_and_releases_and_reads_clean_only_with_e
             }
             frees.then_some(()).ok_or("release: refused".to_owned())
         };
-        assert_eq!(yielded(dir, (boot, true), stopped, lock, release), clean);
+        assert_eq!(yielded(dir, (1, boot, true), stopped, lock, release), clean);
         let behind = Some((Ok(()), false));
         assert_eq!(released, behind, "release behind the lock and the mark");
         assert!(!custody_held(dir, BOOT));
@@ -2392,7 +2491,7 @@ fn a_proven_stop_clears_its_starts_mark_and_releases_and_reads_clean_only_with_e
         Ok(())
     };
     let lock = OwnerLock::acquire(dir).unwrap();
-    assert!(!yielded(dir, (None, true), Clean, lock, release));
+    assert!(!yielded(dir, (1, None, true), Clean, lock, release));
     assert_eq!(released, Some(Ok(())), "an unknown boot id");
     assert!(custody_held(dir, BOOT), "an unknown boot id");
     let scratch = Scratch::new();
@@ -2407,7 +2506,7 @@ fn a_proven_stop_clears_its_starts_mark_and_releases_and_reads_clean_only_with_e
         );
         Ok(())
     };
-    assert!(yielded(dir, (boot(), false), Clean, lock, release));
+    assert!(yielded(dir, (1, boot(), false), Clean, lock, release));
     assert_eq!(released, Some(Ok(())), "no mark");
     assert!(!custody_held(dir, BOOT), "no mark is written");
 }
@@ -2450,7 +2549,7 @@ fn the_owner_of_the_last_start_clears_its_own_mark_on_a_refusal_ahead_of_its_att
 fn a_rerun_of_an_owner_whose_mark_was_cleared_leaves_a_later_mark_of_the_boot() {
     let scratch = marked_by_start(true);
     let dir = scratch.path();
-    assert!(mark_cleared(dir, Some(BOOT.to_owned())));
+    assert!(mark_cleared(dir, 1, Some(BOOT.to_owned())));
     let took = super::exercise::record_name("took", 1);
     assert_eq!(state::read(dir, &took).unwrap(), None);
     super::measure::mark(dir, BOOT).unwrap();
@@ -2756,6 +2855,12 @@ fn check_and_fill_behind_an_ended_owner_exit_1_without_reaching_the_socket() {
     );
     assert_eq!((exit, out.as_slice()), (1, &b""[..]));
     assert_eq!(filled(&cell.exercise, refused), 1);
+    std::fs::write(cell.dir().join(record_name("end", 1)), b"{").unwrap();
+    assert_eq!(
+        filled(&cell.exercise, refused),
+        1,
+        "an end record fill cannot read"
+    );
 }
 
 /// On a refused open, fill exits 1 before socket access; check exits 0 and reports open="refused" and reason_code="check:open" in RESULT.
@@ -2775,12 +2880,12 @@ fn a_refused_open_gives_fill_1_and_check_a_result_where_no_owner_listens() {
     );
 }
 
-struct Missing(Arc<AtomicUsize>);
+struct Missing(Arc<std::sync::Mutex<Vec<u64>>>);
 
 impl Ops for Missing {
     fn start(&mut self, _: u64, request: Request) -> Option<Outcome> {
         if request.op == Op::Get {
-            self.0.fetch_add(1, Ordering::Relaxed);
+            self.0.lock().unwrap().push(request.key);
         }
         Some(Outcome::Miss)
     }
@@ -2788,7 +2893,6 @@ impl Ops for Missing {
     fn settle(&mut self, _: &mut Vec<(u64, Outcome)>) {}
 }
 
-/// The socket owner's `Op::Get` count measures how many reads reach that owner after the refused open.
 #[test]
 fn check_behind_a_refused_open_reads_an_answering_owner_of_the_session_it_names() {
     let cell = Cell::new(Opened::Refused);
@@ -2797,7 +2901,7 @@ fn check_behind_a_refused_open_reads_an_answering_owner_of_the_session_it_names(
     let mut server = Server::bind(&base.state, desk).unwrap();
     let done = Arc::new(AtomicBool::new(false));
     let ended = Arc::clone(&done);
-    let reads = Arc::new(AtomicUsize::new(0));
+    let reads = Arc::new(std::sync::Mutex::new(Vec::new()));
     let mut asked = Missing(Arc::clone(&reads));
     let owner = std::thread::spawn(move || {
         while !ended.load(Ordering::Relaxed) {
@@ -2820,8 +2924,10 @@ fn check_behind_a_refused_open_reads_an_answering_owner_of_the_session_it_names(
     assert_eq!(exit, 0, "{out}");
     let result = tagged(&out, "RESULT").unwrap();
     assert_eq!(&result["open"], &Value::from("refused"));
-    let keys = usize::try_from(cell.exercise.keys).unwrap();
-    assert_eq!(reads.load(Ordering::Relaxed), keys, "one read a key");
+    let mut read = reads.lock().unwrap().clone();
+    read.sort_unstable();
+    let keys: Vec<u64> = (0..cell.exercise.keys).collect();
+    assert_eq!(read, keys, "each key read once");
 }
 
 /// A fill interrupted at its first act still records the weights. On a mismatch, the next fill exits 2 before its first request. After a complete fill, check exits 2 on a mismatch before its first read, with empty output.
@@ -3082,6 +3188,13 @@ fn the_open_record_s_publication_writes_the_ready_record_that_fill_reads() {
     let base = &unpublished.exercise.base;
     assert!(!announced(base, 1, &opened(Opened::Warm), &loaded_digest()));
     assert!(!dir.join("cell-ready.1").exists());
+    std::fs::remove_dir(dir.join("cell-open.1")).unwrap();
+    std::fs::create_dir(dir.join("cell-ready.1")).unwrap();
+    assert!(
+        !announced(base, 1, &opened(Opened::Warm), &loaded_digest()),
+        "a ready record that does not publish"
+    );
+    assert!(dir.join("cell-open.1").is_file());
 }
 
 #[test]
@@ -3192,7 +3305,7 @@ fn a_took_record_that_stays_keeps_the_custody_mark() {
     let dir = scratch.path();
     super::measure::mark(dir, BOOT).unwrap();
     std::fs::create_dir(dir.join(record_name("took", 1))).unwrap();
-    assert!(!mark_cleared(dir, Some(BOOT.to_owned())));
+    assert!(!mark_cleared(dir, 1, Some(BOOT.to_owned())));
     assert!(custody_held(dir, BOOT));
 }
 
@@ -3257,7 +3370,13 @@ fn stop_behind_a_tenure_record_of_other_text_ends_the_unit_releases_and_exits_1(
             released.push(serial.to_owned());
             true
         };
-        let got = stop_run(&base, &mut units, &mut counting(), release);
+        let got = stop_run(
+            &base,
+            &mut units,
+            &mut counting(),
+            release,
+            (Some(BOOT), false),
+        );
         assert_eq!((got, refused), (exit, true), "{text:?}");
         assert_eq!(units.stopped, [UNIT], "{text:?}");
         assert_eq!(released, ["vol-held"], "{text:?}");
@@ -3275,7 +3394,13 @@ fn stop_behind_a_tenure_record_of_other_text_ends_the_unit_releases_and_exits_1(
         released += 1;
         true
     };
-    let got = stop_run(&base, &mut units, &mut counting(), release);
+    let got = stop_run(
+        &base,
+        &mut units,
+        &mut counting(),
+        release,
+        (Some(BOOT), false),
+    );
     assert_eq!((got, released), (1, 1), "a clean end beside a refused open");
 }
 
@@ -3656,6 +3781,7 @@ fn start_refuses_each_input_ahead_of_its_units_and_launches_behind_an_idle_cycle
         ("WC_MANIFEST", path(inputs.join("shared"))),
         ("WC_MANIFEST", path(inputs.join("absent"))),
         ("BYTES", "2147483648".to_owned()),
+        ("LIMIT_S", "159".to_owned()),
         ("WORKLOAD", path(root.join("alias/workload.json"))),
     ];
     std::os::unix::fs::symlink(&inputs, state.join("cell-start.1.tmp")).unwrap();
@@ -3744,7 +3870,7 @@ fn starts_admission_through_the_device_probe_refuses_a_custody_mark_of_this_boot
     let marked = admitted();
     assert!(marked.contains("reboot the host"), "{marked}");
     assert_eq!(tree(&dir), before, "a marked start writes nothing");
-    assert!(mark_cleared(&dir, Some(BOOT.to_owned())));
+    assert!(mark_cleared(&dir, 1, Some(BOOT.to_owned())));
     assert_eq!(admitted(), unread, "behind a proven stop");
     super::measure::mark(&dir, EARLIER).unwrap();
     assert_eq!(admitted(), unread, "a mark of an earlier boot");
@@ -3756,10 +3882,7 @@ fn starts_admission_through_the_device_probe_refuses_a_custody_mark_of_this_boot
 }
 
 #[test]
-fn stop_exits_1_beside_a_custody_mark_of_the_host_s_boot_and_0_behind_its_removal() {
-    let boot = super::binding::Host::system().instance_and_boot();
-    let boot = boot.map(|(_, boot)| boot);
-    let unmarked = i32::from(boot.is_none() && super::device::no_iommu_allowed());
+fn stop_exits_1_beside_a_custody_mark_of_its_boot_and_0_behind_its_removal() {
     for clean in [false, true] {
         let scratch = Scratch::new();
         let (dir, base) = (scratch.path(), base(scratch.path()));
@@ -3782,19 +3905,24 @@ fn stop_exits_1_beside_a_custody_mark_of_the_host_s_boot_and_0_behind_its_remova
                 released += 1;
                 true
             };
-            let exit = stop_run(&base, &mut units, &mut counting(), release);
+            let exit = stop_run(
+                &base,
+                &mut units,
+                &mut counting(),
+                release,
+                (Some(BOOT), false),
+            );
             (exit, released)
         };
-        assert_eq!(stop(), (unmarked, 1), "clean {clean}: no mark");
-        super::measure::mark(dir, boot.as_deref().unwrap_or(BOOT)).unwrap();
+        assert_eq!(stop(), (0, 1), "clean {clean}: no mark");
+        super::measure::mark(dir, BOOT).unwrap();
         for run in 0..2 {
             assert_eq!(stop(), (1, 1), "clean {clean}: stop {run} beside the mark");
         }
         super::measure::mark(dir, EARLIER).unwrap();
-        let stale = i32::from(boot.is_none());
-        assert_eq!(stop(), (stale, 1), "clean {clean}: an earlier boot's mark");
+        assert_eq!(stop(), (0, 1), "clean {clean}: an earlier boot's mark");
         std::fs::remove_file(dir.join("cell-unstopped")).unwrap();
-        assert_eq!(stop(), (unmarked, 1), "clean {clean}: the mark removed");
+        assert_eq!(stop(), (0, 1), "clean {clean}: the mark removed");
     }
 }
 

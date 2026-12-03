@@ -597,7 +597,7 @@ impl Systemd {
             .ok_or_else(|| "the clock".to_owned())
     }
 
-    fn ran(
+    pub(crate) fn ran(
         &self,
         program: &str,
         words: &[String],
@@ -664,11 +664,15 @@ pub(crate) fn awaited(
             None
         } else {
             let ended = opening(dir, ordinal, base)?;
-            let complete = match &ended {
-                Some((open, _)) => open.open == Opened::Refused || ready()?,
-                None => false,
-            };
-            Some(ended.filter(|_| complete))
+            if let Some((open, _)) = &ended
+                && open.open != Opened::Refused
+                && !ready()?
+            {
+                return Err(format!(
+                    "the owner of start {ordinal} ended and left no ready record behind its open"
+                ));
+            }
+            Some(ended)
         };
         if !clock().is_some_and(|now| now < limit_us) {
             return Err("the open record did not stand inside the limit".to_owned());
@@ -744,6 +748,12 @@ pub(crate) fn stop_exit(dir: &Path, base: &Base, ended_now: bool) -> Result<i32,
     for ordinal in ordinals(dir, "tenure").map_err(unread)? {
         started(dir, ordinal, base)?;
         entered(dir, ordinal, base)?;
+    }
+    for ordinal in ordinals(dir, "ready").map_err(unread)? {
+        if opening(dir, ordinal, base)?.is_none() {
+            let name = ready_name(ordinal);
+            return Err(format!("{name} stands with no open record of its start"));
+        }
     }
     if last > 0 {
         started(dir, last, base)?;

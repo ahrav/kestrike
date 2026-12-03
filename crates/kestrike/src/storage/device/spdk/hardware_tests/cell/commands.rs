@@ -274,9 +274,9 @@ pub(crate) fn within_state(state: &Path, path: &Path) -> bool {
         .any(|resolved| resolved.starts_with(&state))
 }
 
-/// Each `(short, path)` of `given` pairs a variable's short name with its input path. `outside_state` refuses a path
-/// that [`within_state`] places under `state`, or whose walk [`collides`] with an owned entry of `state` or fails, and
-/// names the first refused path's variable. If canonicalizing `state` fails, the error includes
+/// Each `(short, path)` of `given` pairs a variable's short name with its input path. `outside_state` rejects a path
+/// when [`within_state`] returns `true` or when [`collides`] or [`crosses`] returns `Ok(true)` or an error. The error
+/// names the first rejected path's variable. If canonicalizing `state` fails, the error includes
 /// `Reader::name("STATE")`, the `state` path and the error kind.
 pub(crate) fn outside_state(state: &Path, given: &[(&str, &Path)]) -> Result<(), String> {
     let resolved = std::fs::canonicalize(state).map_err(|error| {
@@ -455,7 +455,7 @@ pub(crate) fn custody_held(dir: &Path, boot: &str) -> bool {
 pub(crate) fn custody_exit(exit: i32, dir: &Path, boot: Option<&str>, no_iommu: bool) -> i32 {
     let held = match boot {
         Some(boot) => custody_held(dir, boot),
-        None => no_iommu || custody_held(dir, ""),
+        None => (no_iommu && exit != 2) || custody_held(dir, ""),
     };
     if held { 1 } else { exit }
 }
@@ -463,7 +463,7 @@ pub(crate) fn custody_exit(exit: i32, dir: &Path, boot: Option<&str>, no_iommu: 
 /// For `Stopped::Unproven(_)`, `yielded` retains `lock` until process exit because the driver may still reach the device.
 pub(crate) fn yielded(
     dir: &Path,
-    (boot, early): (Option<String>, bool),
+    (ordinal, boot, early): (u64, Option<String>, bool),
     stopped: Stopped,
     lock: OwnerLock,
     release: impl FnOnce() -> Result<(), String>,
@@ -486,8 +486,8 @@ pub(crate) fn yielded(
         return false;
     }
     let cleared = match early {
-        true => mark_cleared(dir, boot),
-        false => took_cleared(dir),
+        true => mark_cleared(dir, ordinal, boot),
+        false => took_cleared(dir, ordinal),
     };
     drop(lock);
     let freed = release().map_err(|error| eprintln!("cell: {error}"));
@@ -517,22 +517,22 @@ pub(crate) fn refused_cleared(dir: &Path, ordinal: u64, boot: Option<String>) ->
         eprintln!("cell: the custody mark stays: no {name} of this boot stands");
         return false;
     }
-    mark_cleared(dir, boot)
+    mark_cleared(dir, ordinal, boot)
 }
 
 pub(crate) fn untaken(dir: &Path, ordinal: u64, early: Option<Option<String>>) -> bool {
     match early {
         Some(boot) => refused_cleared(dir, ordinal, boot),
-        None => took_cleared(dir),
+        None => took_cleared(dir, ordinal),
     }
 }
 
-pub(crate) fn mark_cleared(dir: &Path, boot: Option<String>) -> bool {
+pub(crate) fn mark_cleared(dir: &Path, ordinal: u64, boot: Option<String>) -> bool {
     let Some(boot) = boot else {
         eprintln!("cell: the host's boot id");
         return false;
     };
-    if !took_cleared(dir) {
+    if !took_cleared(dir, ordinal) {
         return false;
     }
     match custody_ended(dir, &boot, true, Ok(((), Stopped::Clean))) {
@@ -548,15 +548,12 @@ pub(crate) fn mark_cleared(dir: &Path, boot: Option<String>) -> bool {
     }
 }
 
-fn took_cleared(dir: &Path) -> bool {
-    let removed = super::exercise::ordinals(dir, "took").and_then(|taken| {
-        (taken.into_iter())
-            .try_for_each(|ordinal| state::remove(dir, &record_name("took", ordinal)))
-    });
-    match removed {
+fn took_cleared(dir: &Path, ordinal: u64) -> bool {
+    let name = record_name("took", ordinal);
+    match state::remove(dir, &name) {
         Ok(()) => true,
         Err(error) => {
-            eprintln!("cell: the took records: {:?}", error.kind());
+            eprintln!("cell: {name}: {:?}", error.kind());
             false
         }
     }
@@ -610,13 +607,13 @@ pub(crate) fn still_last(dir: &Path, ordinal: u64, _lock: &OwnerLock) -> Result<
     }
 }
 
-/// `taken` can return a took publication error after `custody_begun` succeeds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Untaken {
     Custody(Untenured),
     Took(String),
 }
 
+/// `taken` can return a took publication error after `custody_begun` succeeds.
 pub(crate) fn taken(dir: &Path, ordinal: u64, boot: &str, early: bool) -> Result<(), Untaken> {
     custody_begun(dir, boot, early).map_err(Untaken::Custody)?;
     let took = took_record(ordinal, boot);
@@ -871,7 +868,7 @@ fn tenure(
         let freed = binder(base).release(serial, None);
         freed.map(drop).map_err(|error| format!("release: {error}"))
     };
-    let custody = (Some(boot), no_iommu_allowed());
+    let custody = (ordinal, Some(boot), no_iommu_allowed());
     yielded(dir, custody, stopped, lock, freed) && served
 }
 
@@ -1121,6 +1118,7 @@ pub(crate) fn start_as<U: Units>(
 ) -> i32 {
     let read = Exercise::read(var).and_then(|exercise| {
         ruled(&exercise.base, owner, caller)?;
+        super::exercise::stoppable::<Spdk<'_, '_>>(exercise.base.limit_s)?;
         let given = [
             ("WORKLOAD", exercise.workload.as_path()),
             ("WC_MANIFEST", exercise.base.wc_manifest.as_path()),
@@ -1251,7 +1249,9 @@ pub(crate) fn stop_as(
     if let Err(reason) = ruled(base, owner, caller) {
         return usage(&reason);
     }
-    stop_run(base, units, clock, release)
+    let boot = boot_id();
+    let custody = (boot.as_deref(), no_iommu_allowed());
+    stop_run(base, units, clock, release, custody)
 }
 
 pub(crate) fn stop_run(
@@ -1259,6 +1259,7 @@ pub(crate) fn stop_run(
     units: &mut dyn Units,
     clock: &mut dyn FnMut() -> Option<u64>,
     release: impl FnOnce(&str, u64) -> bool,
+    (boot, no_iommu): (Option<&str>, bool),
 ) -> i32 {
     let (_cycle, before) = match alone(base, units, clock) {
         Ok(alone) => alone,
@@ -1273,7 +1274,7 @@ pub(crate) fn stop_run(
         }
         Err(reason) => unidentified(base, units, (clock, before), &reason),
     };
-    custody_exit(exit, &base.state, boot_id().as_deref(), no_iommu_allowed())
+    custody_exit(exit, &base.state, boot, no_iommu)
 }
 
 fn unidentified(
@@ -1353,19 +1354,22 @@ pub(crate) fn readied(base: &Base, ordinal: u64, workload_sha256: &str) -> std::
     state::publish(&base.state, &ready_name(ordinal), record.as_bytes())
 }
 
-/// If `announced` successfully publishes the open record for `ordinal`, it attempts to publish the ready record
-/// that names `workload_sha256`. It returns whether the open record's publication succeeded.
 pub(crate) fn announced(
     base: &Base,
     ordinal: u64,
     record: &OpenRecord,
     workload_sha256: &str,
 ) -> bool {
-    let noted = open_published(base, ordinal, record, &mut state::publish);
-    if noted {
-        let _ = readied(base, ordinal, workload_sha256);
+    if !open_published(base, ordinal, record, &mut state::publish) {
+        return false;
     }
-    noted
+    match readied(base, ordinal, workload_sha256) {
+        Ok(()) => true,
+        Err(error) => {
+            eprintln!("cell: the ready record: {:?}", error.kind());
+            false
+        }
+    }
 }
 
 fn last_open(exercise: &Exercise, workload: &[u8]) -> Result<(u64, Opening), String> {
