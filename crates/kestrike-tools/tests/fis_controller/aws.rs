@@ -20,7 +20,8 @@ use crate::fis_support::clock::Clock;
 use crate::fis_support::plane::Plane;
 use crate::fis_support::stand_in::{StandIn, gone};
 use crate::fis_support::window::{
-    PATH, ignores, nocldwait, passed, role, window, window_with_input,
+    PATH, child_ended, children, ignores, nocldwait, passed, role, watch_children, window,
+    window_with_input,
 };
 use crate::fis_support::{delivered, operator, value};
 
@@ -60,7 +61,7 @@ impl Seam for Real {
         self.aws.call(record, words, limit)
     }
 
-    fn starts(&mut self, record: &mut Record<'_>, words: &[OsString]) -> Result<bool, Failure> {
+    fn starts(&mut self, record: &mut Record<'_>, words: &[OsString]) -> Result<bool, Interrupted> {
         self.starts += 1;
         self.aws.starts(record, words)
     }
@@ -396,17 +397,24 @@ fn has_child() -> bool {
 
 /// Under calls of 3,000,000 s, past the range of a call's timeout, the real seam starts the child
 /// first. A stand-in that starts is killed and reaped, and the call then returns the limit's
-/// overflow; a command that names no program reads as no reply. The window holds no other child, so
-/// the look for an unreaped child sees the stand-in alone; its control arm is a child the window
-/// itself holds unreaped.
+/// overflow; a command that names no program reads as no reply. The window resets SIGCHLD to its
+/// default action at its start and installs a handler that records each child's end, so the case
+/// reads that the start's child ended by SIGKILL. Its control arms are a child the window itself
+/// kills and a child that exits on its own.
 #[test]
 fn a_limit_past_the_call_s_range_starts_the_child_and_reaps_it_ahead_of_the_overflow() {
     let name = "fis_controller::aws::a_limit_past_the_call_s_range_starts_the_child_and_reaps_it_ahead_of_the_overflow";
     if role().is_none() {
-        passed("range", &window(name, "range", &[], &[]));
+        passed(
+            "range",
+            &window(name, "range", &["--default-signal=CHLD"], &[]),
+        );
         return;
     }
+    watch_children();
+    let killed = (libc::CLD_KILLED, libc::SIGKILL);
     assert!(!has_child(), "the window starts with no child");
+    let seen = children();
     let mut held = std::process::Command::new("/usr/bin/sleep")
         .arg("30")
         .stdin(std::process::Stdio::null())
@@ -419,6 +427,18 @@ fn a_limit_past_the_call_s_range_starts_the_child_and_reaps_it_ahead_of_the_over
     assert!(has_child(), "a killed child stands until it is reaped");
     held.wait().expect("the held child is reaped");
     assert!(!has_child());
+    assert_eq!(child_ended(seen), killed, "a child the window killed");
+    let seen = children();
+    let exited = std::process::Command::new("/usr/bin/true")
+        .stdin(std::process::Stdio::null())
+        .status()
+        .expect("the child runs");
+    assert!(exited.success());
+    assert_eq!(
+        child_ended(seen),
+        (libc::CLD_EXITED, 0),
+        "a child that exits on its own"
+    );
 
     let store = Delivered::new();
     let mut record = Record::new(&store);
@@ -426,7 +446,7 @@ fn a_limit_past_the_call_s_range_starts_the_child_and_reaps_it_ahead_of_the_over
     let hang = call_words(&["ec2", "hang"]);
     let stand_in = StandIn::new("aws-range");
     let mut real = Real::over(&stand_in);
-    let begun = Instant::now();
+    let seen = children();
     let reply = fis_controller::call(&mut real, &wide, &mut record, &hang, None);
     assert_eq!(
         reply,
@@ -434,24 +454,31 @@ fn a_limit_past_the_call_s_range_starts_the_child_and_reaps_it_ahead_of_the_over
             "a call of 3000000 s passes the range of the call's timeout"
         )))
     );
-    assert!(
-        begun.elapsed() < Duration::from_secs(20),
-        "the child was ended at once, where the stand-in sleeps 30 s"
+    assert!(!has_child(), "the call returns with its child reaped");
+    assert_eq!(
+        child_ended(seen),
+        killed,
+        "the start's child ended by SIGKILL, where the stand-in sleeps 30 s and exits 0"
     );
-    assert!(!has_child(), "the stand-in was killed and reaped");
     assert_eq!((real.starts, real.calls), (1, 0));
+
+    let narrow = Deadlines::new(0.05, 30.0).expect("the seconds are admitted");
+    let describe = call_words(&["ec2", "describe-volumes"]);
+    let seen = children();
+    let reply = fis_controller::call(&mut real, &narrow, &mut record, &describe, None);
+    assert_eq!(reply, Ok(Some(ok())), "a limit within the range is a call");
+    assert_eq!((real.starts, real.calls), (1, 1));
+    assert_eq!(
+        child_ended(seen),
+        (libc::CLD_EXITED, 0),
+        "a call's child that replied"
+    );
 
     let mut absent = Real::of(&stand_in.absent());
     let reply = fis_controller::call(&mut absent, &wide, &mut record, &hang, None);
     assert_eq!(reply, Ok(None), "a start that fails is no reply");
     assert_eq!((absent.starts, absent.calls), (1, 0));
     assert!(!has_child());
-
-    let narrow = Deadlines::new(0.05, 30.0).expect("the seconds are admitted");
-    let describe = call_words(&["ec2", "describe-volumes"]);
-    let reply = fis_controller::call(&mut real, &narrow, &mut record, &describe, None);
-    assert_eq!(reply, Ok(Some(ok())), "a limit within the range is a call");
-    assert_eq!((real.starts, real.calls), (1, 1));
 
     store.deliver(Signal::Terminate);
     record.arm();
@@ -787,7 +814,7 @@ fn the_stand_in_and_the_mappings_sentence_hold_under_a_temporary_directory_of_an
     std::fs::remove_dir(&apostrophe).expect("the directory is empty");
 }
 
-#[ignore = "a process case of the FIS controller; run it with --ignored"]
+#[ignore = "a process case of the FIS controller: it starts the controller and its stand-ins as processes under time limits a loaded gate runner can exceed, so the job fis-controller runs it on the schedule and on dispatch, with --ignored"]
 #[test]
 fn a_start_makes_one_cli_attempt_whatever_the_parent_allows() {
     use crate::fis_support::process::{Fixture, Run, volume};
