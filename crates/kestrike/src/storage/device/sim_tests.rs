@@ -2210,7 +2210,7 @@ fn disk_candidates_name_their_stage_ordinal_and_operation() {
 }
 
 #[test]
-fn a_write_held_at_the_owner_s_stop_never_lands_behind_the_next_attach() {
+fn a_write_held_when_the_next_attach_starts_never_lands_on_the_media_it_reads() {
     let arena = arena();
     let at = LEN as usize;
     let range = DeviceRange::new(u64::from(LEN), 4096).unwrap();
