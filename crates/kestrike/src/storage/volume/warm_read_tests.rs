@@ -3132,6 +3132,20 @@ fn an_atomic_warm_attach_under_a_committed_label_refuses_its_root_pair_before_an
         );
         assert!(*store.borrow() == before, "the medium is unchanged");
     }
+    for (format, ended) in [
+        (other, MetadataOutcome::OtherDevice),
+        (own, MetadataOutcome::FormatMismatch),
+    ] {
+        *store.borrow_mut() = clean.clone();
+        super::super::sealed_sim_tests::place_sectored(&store, format, &reset, Slot::A);
+        let before = store.borrow().clone();
+        assert_eq!(
+            labeled_attach(&store, label, (named, layout), None),
+            (ended, blocks(2)),
+            "a sealed root in slot A, read whole, beside the matching slot B"
+        );
+        assert!(*store.borrow() == before, "the medium is unchanged");
+    }
     for (fault, slot) in [(0, Slot::A), (IO_UNIT as u64, Slot::B)] {
         let mut bytes = clean.clone();
         let peer = match slot {
