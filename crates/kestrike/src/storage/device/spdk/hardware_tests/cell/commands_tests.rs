@@ -2696,7 +2696,8 @@ impl Call for &mut Mem {
                 Some(&version) => Replied::Hit {
                     version,
                     bytes: self.pattern.content(key, version),
-                    at_us: Some(2_000_000),
+                    at_us: Some(3_000_000),
+                    judged_error: false,
                 },
                 None => Replied::Miss,
             },
@@ -2847,7 +2848,7 @@ fn fill_then_check_of_a_warm_owner_exit_0_and_time_only_on_the_hosts_clock() {
         Ok(true)
     );
     for (seen, source, first_hit_ms) in [
-        (seen("b1", true), "monotonic", Value::from(1_000)),
+        (seen("b1", true), "monotonic", Value::from(2_000)),
         (seen("b1", false), "none", Value::Null),
         (seen("b2", true), "none", Value::Null),
     ] {

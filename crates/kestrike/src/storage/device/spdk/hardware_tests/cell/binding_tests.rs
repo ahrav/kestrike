@@ -290,7 +290,7 @@ const FORWARD: &str = "forward";
 const VERDICT: &str = "verdict";
 
 /// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's single-reach forward and its test.
-const REPLACEMENTS: [(&str, &str, &str); 31] = [
+const REPLACEMENTS: [(&str, &str, &str); 32] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -529,6 +529,19 @@ const REPLACEMENTS: [(&str, &str, &str); 31] = [
             "        Some(Self(other))\n",
         ),
         concat!("        let _ = serial;\n", "        None\n"),
+    ),
+    (
+        ADAPTER,
+        "        format!(\"the mappings record of format 3: {key}={value}\")\n",
+        concat!(
+            "        let _ = value;\n",
+            "        match key {\n",
+            "            \"nvme.original_driver\" => {\n",
+            "                \"the mappings file records another original driver than nvme\".to_owned()\n",
+            "            }\n",
+            "            _ => format!(\"the mappings record: Format({key:?})\"),\n",
+            "        }\n",
+        ),
     ),
     (
         ADAPTER,
@@ -1730,20 +1743,20 @@ fn recorded_serial_reads_a_record_of_format_3_and_of_this_form_s_writer_and_refu
     let held = || super::exercise::serial_held(state, &base);
     std::fs::write(&path, &format_3).unwrap();
     assert_eq!(held().as_deref(), Ok(SERIAL));
-    for text in [
-        format_3.replace(":4C1D2E3F4A5B6C7D8E9F0A1", ""),
-        format_3.replace("wc.modules=vfio_pci:", "wc.modules=vfio-pci:"),
-        format_3.replace(&listed, &format!("wc.modules={module};\n")),
-        format_3.replace("nvme.original_driver=nvme", "nvme.original_driver=vfio-pci"),
-    ] {
+    let unsigned = module.replace(":4C1D2E3F4A5B6C7D8E9F0A1", "");
+    let dashed = module.replace("vfio_pci:", "vfio-pci:");
+    let trailed = format!("{module};");
+    let drivers = ["vfio-pci", "Nvme", "nvme0", "nvm", "nvme-"];
+    let refused = [unsigned.as_str(), dashed.as_str(), trailed.as_str()]
+        .map(|modules| ("wc.modules", module.as_str(), modules))
+        .into_iter()
+        .chain(drivers.map(|driver| ("nvme.original_driver", "nvme", driver)));
+    for (key, valid, value) in refused {
+        let text = format_3.replace(&format!("{key}={valid}\n"), &format!("{key}={value}\n"));
+        assert_ne!(text, format_3, "{key}={value}");
         std::fs::write(&path, &text).unwrap();
-        let refused = held();
-        assert!(
-            refused
-                .as_ref()
-                .is_err_and(|error| error.starts_with("the mappings ")),
-            "{text}: {refused:?}"
-        );
+        let refusal = Record::refusal_of_format_3(key, value);
+        assert_eq!(held(), Err(refusal), "{key}={value}");
     }
     let broken = [
         format_3.replace(":4C1D2E3F4A5B6C7D8E9F0A1", ""),
