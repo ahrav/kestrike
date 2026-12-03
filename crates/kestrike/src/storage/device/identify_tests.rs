@@ -12,7 +12,7 @@ use super::profile::{ProfileRefusal, completion_is_durable};
 
 pub(crate) const SERIAL: &str = "vol0123456789abcdef0";
 
-fn padded<const N: usize>(text: &str) -> [i8; N] {
+pub(super) fn padded<const N: usize>(text: &str) -> [i8; N] {
     let mut field = [b' ' as i8; N];
     for (slot, byte) in field.iter_mut().zip(text.bytes()) {
         *slot = byte as i8;

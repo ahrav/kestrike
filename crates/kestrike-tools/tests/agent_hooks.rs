@@ -33,8 +33,7 @@ struct Repo {
 impl Repo {
     /// `Repo::new` retries name collisions to preserve directories left by interrupted runs.
     fn new(case: &str) -> Self {
-        let scratch = Path::new(env!("CARGO_TARGET_TMPDIR"));
-        fs::create_dir_all(scratch).expect("the scratch directory is made");
+        let scratch = crate::scratch_support::scratch_root();
         let mut at = 0_usize;
         let path = loop {
             let path = scratch.join(format!("agent-hooks-{case}-{}-{at}", std::process::id()));

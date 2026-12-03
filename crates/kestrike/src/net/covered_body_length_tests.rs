@@ -159,9 +159,9 @@ fn every_golden_header_yields_an_input_for_its_own_payload_length_alone() {
     assert_eq!(wrong, [], "golden frames whose input broke the length rule");
 }
 
-/// With the payload's length right, each other refusal stands alone: the header recast to version 2, the kind
-/// byte set to a value no kind lists, and a DATA header each yield no input, and the header they were made
-/// from yields one.
+/// With the payload's length right, each other refusal stands alone: the header recast to each of the versions
+/// 0, 1, 2, 4, 0x0300 and 0xFFFF, the kind byte set to a value no kind lists, and a DATA header each yield no
+/// input, and the header they were made from yields one.
 #[test]
 fn a_right_length_payload_is_refused_for_the_version_an_unlisted_kind_and_data() {
     let (header, body) = put_data();
@@ -169,9 +169,14 @@ fn a_right_length_payload_is_refused_for_the_version_an_unlisted_kind_and_data()
     let whole: [&[u8]; 2] = [&body, &[]];
     let control = covered(&header, whole, direction);
 
-    let mut version_2 = header;
-    version_2[8..10].copy_from_slice(&2u16.to_be_bytes());
-    let recast = covered(&version_2, whole, direction);
+    let recast: Vec<(u16, bool)> = [0u16, 1, 2, 4, 0x0300, u16::MAX]
+        .into_iter()
+        .map(|version| {
+            let mut bytes = header;
+            bytes[8..10].copy_from_slice(&version.to_be_bytes());
+            (version, covered(&bytes, whole, direction).is_some())
+        })
+        .collect();
 
     let unlisted: Vec<(u8, bool)> = [0u8, 29, 255]
         .into_iter()
@@ -200,7 +205,18 @@ fn a_right_length_payload_is_refused_for_the_version_an_unlisted_kind_and_data()
         Some(expected(&header, whole, direction)),
         "the version 3 PUT DATA header yields its input"
     );
-    assert_eq!(recast, None, "a version other than 3 yields no input");
+    assert_eq!(
+        recast,
+        [
+            (0, false),
+            (1, false),
+            (2, false),
+            (4, false),
+            (0x0300, false),
+            (u16::MAX, false)
+        ],
+        "a version other than 3 yields no input"
+    );
     assert_eq!(
         unlisted,
         [(0, false), (29, false), (255, false)],

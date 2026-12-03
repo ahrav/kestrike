@@ -230,6 +230,8 @@
     "wl3-fill-past-cap-refused",
     "wl4-expired-then-alive-served",
     "wl5-burst-held-in-order-served",
+    "wl6-next-generation-load-refused",
+    "wl6-same-generation-probe-restored",
     "rs1-wide-unit-roots-lost",
     "rs1-wide-unit-without-pass",
     "rc1-put-result-dropped",

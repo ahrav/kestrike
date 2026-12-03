@@ -26,7 +26,34 @@ Pull requests and pushes to `main` run, in dependency order:
    memory in `peak-rss.txt` in the evidence; the lane fails when the
    library's test process, `kestrike-<hash>`, peaked above
    `LIBRARY_PEAK_MIB` in `scripts/rust-lane.sh` (4096 MiB on four test
-   threads), and the message names the figure.
+   threads), and the message names the figure. Where
+   `scripts/peak-rss.py holds "$EVIDENCE"` exits 0 inside 30 seconds,
+   the lane has the runner start each test binary in a Landlock domain
+   in which no process opens a file under `EVIDENCE` to change it or
+   changes a name there or on its path, and the summary says so. One
+   file there stays the test processes' to change: `run.txt` is the
+   standard output and error each test binary inherits, and a held
+   process writes and truncates it through those streams. The files
+   outside `EVIDENCE` stay the suite's to write, among them the scripts
+   the lane runs after it, `scripts/peak-rss.py` and
+   `scripts/select-tests.py`. A held process mounts nothing, not in a
+   user namespace of its own either, so the one case of the suite that
+   mounts, `MOUNT_CASE` in `scripts/rust-lane.sh`, passes held without
+   its body. The lane therefore runs that case outside the hold in every
+   run, held or not, ahead of the suite and so ahead of the suite's
+   evidence, fails where that run changed `list.txt`, `ignored.txt` or
+   `selection.json`, and requires the case's passing line in
+   `unheld.txt`; the workspace receipt requires that file of every
+   completed lane, and `scripts/verify-receipts.py credit` reads the
+   line again. Where the probe does not exit 0 in that time, the suite
+   runs unheld and the reason goes to the lane's standard error. A
+   runner offers the hold with Linux 6.2 or later and `landlock` in
+   `/sys/kernel/security/lsm`, and an `EVIDENCE` named by its physical
+   path. A held test binary makes no entry directly in a directory above
+   `EVIDENCE`: the probe refuses a `TMPDIR` that is one, and a `TMPDIR`
+   or a home directory that is `EVIDENCE` or below it, and a held lane
+   makes `~/.tmp` before the suite, under which the bind, SPDK connect
+   and soak tests keep their state.
 4. Three shallow qualified lanes: `campaigns` and `search` after the
    workspace, reusing its target cache on the same registration, and
    `fuzz-smoke` after preflight.
@@ -1647,8 +1674,8 @@ lines, and with exit 1 an input whose read ends before the input does. The tool
 `AGENTS.md` requires before a push, each in a worktree of the pushed tip that
 it adds under `TMPDIR`, or `/tmp` when `TMPDIR` is unset or empty, and removes
 at the end. The worktree checks run the pushed tip's own scripts, a fetched
-commit pushed under a new name included; the receipt replay runs the hook's
-own image on the tip's tree. A failed check blocks the push. The
+commit pushed under a new name included; the receipt replay and the links check
+run the hook's own image on the tip's tree. A failed check blocks the push. The
 tool trusts no more of the directory `TMPDIR` names than its checks show. For
 the scratch directory, the
 tool reads each owner as `stat` reports it, and classifies a reported owner
@@ -1695,9 +1722,10 @@ ends with exit 1 and
 at a `..` step counts for the directory above. Its group and other write
 bits join those that the owner tests read for that directory's links and
 directories, a link or directory held from an earlier lookup included. Where
-the mode gives such access without the sticky bit, the next lookup in that
-directory is refused, and so is the directory itself where the path ends
-there. The walk
+the mode gives such access without the sticky bit, the next lookup of a name
+other than `..` in that directory is refused, and so is the directory itself
+where the path ends there; a `..` there is resolved as this paragraph states
+for every `..`. The walk
 keeps every descriptor open through the mount listing and the final path check.
 A walk holds at most 256 entries, including `/`, each new lookup in a held
 directory and each `..` it opens. A path can reach this limit below `PATH_MAX`.
@@ -1856,7 +1884,26 @@ or mode that fails the same policy also vetoes the result. The final comparison
 checks the directory the pathname resolves to at that moment. The following
 `mkdir` resolves the path again. A push that adds no worktree
 under the scratch directory does not end for a path that names no directory. A default `/tmp` that is sticky and reports root as its owner
-passes.
+passes. The cases of the tools crate's `tools` test executable make their
+scratch directories in the directory `CARGO_TARGET_TMPDIR` names, `tmp` of
+the target directory in Cargo's default layout. Cargo makes it and the
+directory that holds it with the mode the run's umask leaves, which the
+group can write under a umask of 002, so the first case of a run that takes
+that root (`scratch_root` in `crates/kestrike-tools/tests/scratch_support.rs`)
+clears the group's and other users' write bits of those two directories,
+each where the run's user owns it and it has no sticky bit, and asks for no
+other change; the kernel also clears the set-group-ID bit of a directory
+whose group a run without `CAP_FSETID` is not in. The run's user loses no access, and
+another user of a group that shares the holding directory can then create no
+entry in those two directories. Every directory above the two keeps its
+mode: where the group or other users can write one that is not sticky, the
+scratch check of this section and the cases' own guards still refuse a
+scratch directory below it, and the cases that make one there fail. A target
+directory with further new directories above it needs those cleared once by
+hand. The lanes have one: `scripts/rust-lane.sh` puts each target directory
+in `$HOME/.cache/kestrike-target`, which Cargo makes with the first build, so
+on a host whose lanes run under a umask of 002, run
+`chmod go-w "$HOME/.cache/kestrike-target"` once after that build.
 
 Inside a user namespace whose map leaves ids unmapped, every unmapped
 account's directories read as one id, the one in
@@ -1972,19 +2019,19 @@ own entries under `TMPDIR` ahead of the tool's check, each created by the
 process that uses it: on the pinned toolchain the linker driver creates three
 files for each link, exclusively and with mode 0600, and unlinks them, and
 rustc's own link directory stands beside the output under `target/tools`.
-A tip whose checks include, on Linux, the game-day judge's cases or the host
-stop controller's cases gets
+A tip whose checks include, on Linux, the game-day judge's cases, the host
+stop controller's cases or the links check's cases gets
 its worktree under `target/pre-push.d` of the checkout in place of the scratch
 directory, and every check of that tip runs there; the bullet on those cases
-below states that directory's rules. On another host both rows are skipped,
+below states that directory's rules. On another host those rows are skipped,
 and the tip keeps its worktree under the scratch directory. CI
 runs the selection and reconciliation checks on every PR; the model links check
-and its self-test run in the hook. The chaos contract check, the receipt
+runs in the hook. The chaos contract check, the receipt
 replay and the judges' test run in the hook and by hand; no CI job runs
 them. The hook also runs the host stop controller's Rust cases, which the
 `workspace` job runs with every case of the crate, and the game-day judge's
-Rust cases; the `workspace` job runs them with every case of the crate once its
-workflow is enabled, and no CI job runs them until then.
+and the links check's Rust cases; the `workspace` job runs them with every case
+of the crate once its workflow is enabled, and no CI job runs them until then.
 
 Git gives one line per ref, `<local ref> <local sha> <remote ref> <remote sha>`,
 each sha a full object id of 40 or 64 hexadecimal digits, which the tool reads
@@ -2007,13 +2054,35 @@ require:
   name of the fn it marks;
 - `python3 scripts/judge-verus.py reconcile` for a change under
   `verification/verus/` or to a source its inventory names;
-- at a tip that holds `verification/models/links.json`,
-  `python3 scripts/model-links.py check` for a change to the registry, a model
-  it enrolls, a file one of its rows cites, `tla/check.py`, the Verus or RC11
-  judge, or the links check or its self-test, and for a change to one of those
-  scripts also `python3 scripts/test-model-links.py`. A push that removes the
-  registry from a tip that keeps the links check runs the check, which refuses
-  the tree;
+- the links check, `bash scripts/tool.sh model-links check`, for a change to
+  `verification/models/links.json`, a model it enrolls, a file one of its rows
+  cites, `tla/check.py` or the Verus or RC11 judge, and for a change at or
+  under `crates/kestrike-tools/src/`, the tools crate's library sources, which
+  hold the check's own code and the crate modules it calls. The row is the pushing
+  checkout's tool on the tip's tree: it starts the image the hook runs with the
+  tip's worktree as the checkout, so the tool checks that worktree with the
+  tip's registry, models, cited code, `tla/check.py` and judges. At a tip cut
+  before the tool, the row's command names a tool that tree lacks, and a person
+  runs it again as that checkout's
+  `scripts/tool.sh model-links check --root <the tip's tree>`. A push that
+  removes or renames the registry runs the check at every tip, which refuses
+  the tree. A failed start of the image fails the push, and a recorded signal
+  ends it with 128 plus the signal's number. On a host that is not Linux the hook prints a line for
+  each links row and runs neither, and no CI job runs the check, so a writer
+  there runs `bash scripts/tool.sh model-links check` on a Linux host before
+  the push;
+- the links check's Rust cases,
+  `cargo test --package kestrike-tools --lib --test tools -- links:: model_links::`,
+  built into `target/tools` as the host stop controller's row below is, at any
+  tip, for a change at or under `crates/kestrike-tools/src/links/`,
+  `crates/kestrike-tools/src/tools/model_links/`,
+  `crates/kestrike-tools/tests/links/`,
+  `crates/kestrike-tools/tests/model_links/` or
+  `crates/kestrike-tools/tests/process_support/`, the support the tool's signal
+  cases read, or to
+  `crates/kestrike-tools/src/links_tests.rs`. The `workspace` job runs them
+  with every case of the crate once its workflow is enabled, and no CI job
+  runs them until then;
 - for `chaos` itself or a path under `chaos/`, the contract check
   `python3 -I chaos/tools/validate_contract.py chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md`,
   then, at a tip that holds `chaos/ledger.json`, the receipt replay
@@ -2439,11 +2508,13 @@ require:
   `crates/kestrike-tools/tests/host_stop_controller/mod.rs`, so a branch cut
   before the cases runs nothing for this row.
 
-The three checks above that start as `python3 -I` take their imports from the
+The two checks above that start as `python3 -I` take their imports from the
 interpreter's installation, so a file beside the program at the pushed tip and
-the `PYTHON*` variables have no effect on them. The receipt replay starts as
-the hook's own image, `/proc/self/exe <worktree> chaos-receipt-replay`, and
-its judges start as `python3 -I -B`. Each check starts with the
+the `PYTHON*` variables have no effect on them. The receipt replay and the
+links check start as the hook's own image,
+`/proc/self/exe <worktree> chaos-receipt-replay` and
+`/proc/self/exe <worktree> model-links check`; the replay's judges and the
+check's child start as `python3 -I -B`. Each check starts with the
 push's environment, the tool's three streams and the worktree as its working
 directory.
 
@@ -2513,8 +2584,8 @@ checks. The first two apply on any nonempty diff from the comparison base,
 whatever path changed, and the third to `.rs` paths alone. A `git show` that
 runs and exits nonzero reads as an absent file, while Git that cannot start,
 output that cannot be read and a recorded signal end the plan: an absent inventory names no
-source, and an absent registry names the registry alone at a tip that holds
-the links check and nothing at another. The selector reads no further schema:
+source, and an absent registry names the registry alone at every tip. The
+selector reads no further schema:
 an inventory with no `sources`, or whose `sources` is an object or a string,
 names the keys or the code points it iterates to, and a number, a Boolean or
 `null` among its items names nothing. The census and
@@ -2526,15 +2597,37 @@ escape whose fix is not delivered, and, for a model reference, the `tla/` and
 moving or renaming such a file, run `python3 scripts/verify-receipts.py admit`
 yourself; CI runs the selection and reconciliation checks on every PR.
 
+Where a tip's checks hold the admission, the tool starts
+`python3 scripts/verify-receipts.py admit --base BASE`, BASE the full id of
+the tip's merge base with `origin/main`, also where the files are listed
+against the remote commit, and prints it so. `admit` then refuses a record
+whose `invariant` differs from the text at that merge base unless a
+`contract-change` row new since that merge base names it, as
+[Intake](#intake) states. The tool starts
+`python3 scripts/verify-receipts.py admit` with no base where the tip's
+`scripts/verify-receipts.py` holds no text `"--base"`, where the clone lists
+no ref under `refs/remotes/origin/main`, and where `origin/main` shares no
+history with the tip. In a clone without the hook, after a change to an
+`invariant` of `verification/obligations.json`, run
+`python3 scripts/verify-receipts.py admit --base origin/main` yourself.
+
 Before the guard, each ref line with a comparison base runs the weakened-test
-scan of `scan-weakened-tests` over BASE..TIP inside the tool, with the push's
+scan of `scan-weakened-tests` over FROM..TIP inside the tool, FROM the line's
+comparison base (the remote commit where this clone holds it, else the tip's
+merge base with `origin/main`, so FROM and the admission's BASE can name two
+commits), with the push's
 environment and the tool's standard error as its report stream, and prints
-`pre-push: TIP: tool.sh scan-weakened-tests --base BASE` before it. Every
+`pre-push: TIP: tool.sh scan-weakened-tests --base FROM` before it, each id
+cut to 12 characters. Every
 nonzero scan exit is a failed check, named
-`scripts/tool.sh scan-weakened-tests --base BASE --head TIP`, and the
+`scripts/tool.sh scan-weakened-tests --base FROM --head TIP` with both ids in
+full, and the
 worktree checks still run after it. A ref line with no comparison base prints
-that its scan was skipped and runs every worktree check: the links checks only
-at a tip that holds the registry or the links check, the contract check only
+that its scan was skipped and runs every worktree check: the links check only
+at a tip that holds the registry or the tool's root
+`crates/kestrike-tools/src/tools/model_links/mod.rs`, its Rust cases only at a
+tip that holds `crates/kestrike-tools/tests/model_links/mod.rs`, the contract
+check only
 at a tip that holds `chaos/ledger.json`, the replay only beside it, and the
 judges' test, the game-day judge's cases and the host stop controller's cases
 each only at a tip that holds it; it also
@@ -2571,7 +2664,9 @@ cannot start for the removal; 2 is also signal handlers that cannot be
 installed, named by a `pre-push-checks: ` line. A guarded chaos record that is
 missing or not JSON is a failure listed at the end, and exits 1 with the
 failed checks. A presence read, and a read of the inventory or the registry,
-whose Git command exits nonzero reads as an absent file, and a removal that
+whose Git command exits nonzero reads as an absent file, a `git merge-base`
+of `origin/main` and a tip that exits 1 with no output names no base, and a
+removal that
 Git refuses is a warning. 120 is a failed write to standard error. A panic in
 the scan ends the tool with 101.
 
@@ -2941,7 +3036,24 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
   `tla/` or `quint/`, or an item a row of `verification/models/links.json`
   cites. It adds its `contract-change` row with `property_action`: `added`
   with the place and the reference that states the new contract, or `none`
-  with the reason. A reviewer reports a contract change without its row.
+  with the reason. The row states what changed in `changed` and names each
+  record whose `invariant` the pull request changes: the record's id is the
+  `reference` of the row's `property_action`, or stands whole in `changed`,
+  with no letter, digit or `-` beside it.
+- `python3 scripts/verify-receipts.py admit --base REF` holds that rule for a
+  changed `invariant`. It compares each record's `invariant` with the text at
+  the merge base of REF and `HEAD` and refuses, under the code
+  `contract-change`, a changed one that no `contract-change` row absent from
+  the merge base names; the refusal names the record. A record the merge base
+  lacks is new and needs no row, and a change made only on the side of REF is
+  none of the pull request's. The pre-push tool names the base, the pushed
+  tip's merge base with `origin/main`, as
+  [the pre-push checks](#pre-push-checks) state. A call that names no base
+  compares no earlier text and says so. The
+  `Obligation catalog admission` step of CI is such a call, so a reviewer
+  still reports a changed `invariant` without its row. `admit` compares no
+  rule text, model or cited item with a base: a reviewer reports one of those
+  changed without its row.
 
 ## Mutation runs on kestrike changes
 

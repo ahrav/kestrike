@@ -5456,8 +5456,9 @@ impl<'c> Fleet<'c> {
         }
     }
 
-    /// Sweeps cell `at`'s recovered tenure and records its recovery and its charge. `after_loss` arms the plants of
-    /// a recovery after a crash or a host loss; `lost_tenure` records whether that fault dropped a live tenure.
+    /// Sweeps cell `at`'s recovered tenure and records its recovery and its charge, and once the hosts started, the
+    /// sweep's row (`HostLog::sweeps`). `after_loss` arms the plants of a recovery after a crash or a host loss;
+    /// `lost_tenure` records whether that fault dropped a live tenure.
     pub(super) fn recovered(
         &mut self,
         live: &mut Live<'_>,
@@ -5523,7 +5524,9 @@ impl<'c> Fleet<'c> {
                     self.cells[at].unserved.push((tenure, n));
                 }
             }
-            if self.host_start > 0 {
+            // The hosts started once the fleet holds them, in whatever round that was: a fleet started before its
+            // first round counts its rounds from zero.
+            if !self.hosts.is_empty() {
                 let shard = self.cells[at].placement.shard.get();
                 (self.log.sweeps).push((shard, from, self.round - self.host_start));
             }

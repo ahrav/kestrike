@@ -110,6 +110,36 @@
 //! 20. No INVALIDATE names version 20 of key 2, and the other keys name no
 //! object, so the judgment's rows hold no INVALIDATE and key 2 lies outside
 //! every damage set.
+//!
+//! `wl6-next-generation-load-refused` pairs the first tenure's generation
+//! `g` record from `wl2-fill-before-pass` with a generation `g + 1` reader.
+//! `probing_session` seeds the second store at generation `g + 1` with
+//! `checkpoint` set to `None`, matching the record a flip writes, and with
+//! the first tenure's attempts. It reads, bumps and activates that record.
+//! `probe_generation` requires the activated session's generation to be
+//! `g + 1` and its epoch even, nonzero and at or above the checkpoint's,
+//! then loads the first tenure's record under the `g + 1` session through
+//! `Mixed::probe_warm`, over a copy of the closed incarnation's media. The
+//! next-generation probe marks `STALE_REFUSED` when the load returns
+//! `Unloadable(StaleWrite)`, with an empty set of resident keys.
+//! `probe_judged` checks rows from `judgment_rows`: the publications and
+//! captures, a whole-volume damage row, an activation of the `g + 1`
+//! session with the cut the bumped record names, `None` here, and a
+//! restore row for each key resident in the probe's storage. Because the
+//! activation names `cut = None`, any restore row for the probe violates
+//! `Obligation::History` through the rule `UNNAMED` of the `ORACLE` array.
+//! The script then runs the family's relaunch under the bump of generation
+//! `g`, its look-ups and its judgment. The case constructs the
+//! cross-generation pairing directly, and credit is the constructed
+//! warm-load refusal alone; the obligation record
+//! `a-next-generation-load-restores-nothing-of-a-superseded-record` of
+//! `verification/obligations.json` states this limit. The sibling
+//! `wl6-same-generation-probe-restored` uses a generation `g` session from
+//! the checkpoint's store. The same-generation probe marks `PROBE_OPEN`
+//! when the load returns `Open`, and its activation names the record's cut.
+//! The control `wl6-next-generation-judged-restored` runs the case's steps
+//! with `judge_handed`, which supplies a restore row for key 2 to the
+//! judgment.
 
 use std::rc::Rc;
 
@@ -117,9 +147,10 @@ use crate::failover::records::{Layout, ShardRecord, UNIT_ENTRIES, VolumeRecord};
 use crate::failover::restart::tests as restart_tests;
 use crate::failover::retire::Target as Own;
 use crate::failover::takeover::tests::with_c;
+use crate::net::ownership::ShardGeneration;
 use crate::oracle::{
     CutId, Hypothesis, KeyId, MAX_KEYS, NEVER_SERVED, Outcome as Answer, Recorder, Script, Tenure,
-    check, preserved,
+    Verdict, check, preserved,
 };
 use crate::storage::checkpoint::{
     Checkpoint, PossiblyNamed, StagedCheckpoint, SuffixBounds, SuffixLimits, open_suffix, publish,
@@ -179,18 +210,19 @@ const BOUNDS: SuffixBounds = SuffixBounds {
 /// The hypothesis the judgment's captured and activate rows cite: the warm
 /// relaunch from the published checkpoint.
 const EVIDENCE: Hypothesis = Hypothesis("warm-relaunch");
-const CUT: CutId = CutId(9);
+pub(super) const CUT: CutId = CutId(9);
 /// The length of each published key's body, in bytes.
-const BODY: u64 = 1000;
+pub(super) const BODY: u64 = 1000;
 
 pub(super) const ADMITTED: &str = "the volume admits the warm layout";
 const KEY_1: &str = "key 1 has a resident slot";
-const KEY_2: &str = "key 2 published";
-const KEY_3: &str = "key 3 published";
+const FILL_SUBMITTED: &str = "the key's fill submitted every unit";
+pub(super) const KEY_2: &str = "key 2 published";
+pub(super) const KEY_3: &str = "key 3 published";
 pub(super) const PASS_STARTED: &str = "a capture pass started";
 pub(super) const PASS_PUBLISHED: &str = "the capture pass published";
 pub(super) const SUFFIX_OPENED: &str = "the tenure's suffix opened";
-const SUFFIX_LANDED: &str = "every suffix block landed";
+pub(super) const SUFFIX_LANDED: &str = "every suffix block landed";
 const AFTER_DRAIN: &str = "the start after the drain refused Drained";
 const ATTEMPT_ENDED: &str = "the attempted pass ended";
 const UNMARKED_STARTED: &str = "a pass started with the drain unmarked";
@@ -198,16 +230,16 @@ const UNMARKED_PUBLISHED: &str = "the pass after the drain published";
 const JOIN_UNMARKED: &str = "the fill's mark on the pass was cleared";
 const RACED_PUBLISHED: &str = "the pass the fill raced published";
 pub(super) const OWNER_CLOSED: &str = "the first tenure's owner closed";
-const RELAUNCHED: &str = "owner relaunched warm";
-const LOADED_OPEN: &str = "the warm load ended Open";
-const LOOKED_UP: &str = "each published key was looked up";
+pub(super) const RELAUNCHED: &str = "owner relaunched warm";
+pub(super) const LOADED_OPEN: &str = "the warm load ended Open";
+pub(super) const LOOKED_UP: &str = "each published key was looked up";
 const ALL_SERVED: &str = "every published key served";
-const KEPT: &str = "the warm load kept every captured entry";
+pub(super) const KEPT: &str = "the warm load kept every captured entry";
 const RESTORED: &str = "every published key restored";
 const UNJUDGED: &str = "the warm load reached no restart verdict";
 const PAST_CAP_REFUSED: &str = "the fill past the cap was refused";
 const PAST_CAP_ACKED: &str = "the fill past the cap was acknowledged";
-const PROBED: &str = "the successor's load was probed";
+pub(super) const PROBED: &str = "the successor's load was probed";
 const DEADLINE_READ: &str = "key 2's portable deadline was read";
 const FIRST_OPEN: &str = "the first warm load ended Open";
 const FILL_REFUSED: &str = "the unrecorded fill was refused";
@@ -219,7 +251,7 @@ const UNIT_KEPT: &str = "the unrecorded fill left key 2's unit";
 const RESTORED_OVER: &str = "the second load restored key 2";
 const UNIT_HELD: &str = "the first load held key 2's unit";
 const READ_REWRITTEN: &str = "key 2's GET read the rewritten unit";
-const PAGES_FENCED: &str = "the tenure fenced its coverage pages";
+pub(super) const PAGES_FENCED: &str = "the tenure fenced its coverage pages";
 const FOUR_ACKED: &str = "four INVALIDATEs of key 2 acknowledged";
 const BURST_HELD: &str = "over 20 entries of key 2's page held";
 const HELD_ADMITS: &str = "the held coverage admits key 2 at 20";
@@ -229,6 +261,11 @@ const WRITTEN_COVERS: &str = "the written coverage covers key 2 at 20";
 const REVERSED: &str = "the held entries of key 2's page reversed";
 const SUCCESSOR_FENCED: &str = "the successor fenced the stored pages";
 const KEY_2_ALONE: &str = "key 1 served its exact bytes and the pass staged key 2";
+const NEXT_GENERATION: &str = "the probe's session is next-generation";
+const SAME_GENERATION: &str = "the probe's session is same-generation";
+const STALE_REFUSED: &str = "the probe's load refused StaleWrite";
+const PROBE_OPEN: &str = "the probe's load ended Open";
+const PROBE_JUDGED: &str = "the probe's rows passed the oracle";
 
 /// The keys of the other coverage page the `wl5` burst interleaves, so the
 /// page sort moves entries. With rustc 1.99.0's `sort_unstable_by_key` in
@@ -244,7 +281,8 @@ const SECOND_NS: u64 = 1_000_000_000;
 const SECOND_I64: i64 = 1_000_000_000;
 const ENTRIES_REFUSED: &str = "the warm load refused Entries";
 
-const LOST: &str = "a retained entry outside every damage set was lost on host loss";
+pub(super) const LOST: &str = "a retained entry outside every damage set was lost on host loss";
+const UNNAMED: &str = "a recorded restore from a checkpoint the store did not name";
 
 /// For published key `k` in `1..=4`, `UNRESTORED[k - 1]` is its loss mark.
 /// Key 4 is published only by the `wl3` control's `WIDE` tenure.
@@ -256,7 +294,10 @@ const UNRESTORED: [&str; 4] = [
 ];
 
 /// The obligation each warm-load check's mark judges.
-pub(super) const CHECKS: [(&str, Obligation); 1] = [(KEPT, Obligation::Restart)];
+pub(super) const CHECKS: [(&str, Obligation); 2] = [
+    (KEPT, Obligation::Restart),
+    (STALE_REFUSED, Obligation::History),
+];
 
 /// The state a warm-load history carries from `arm_warm` to its judgment.
 pub(super) struct Warm {
@@ -264,28 +305,28 @@ pub(super) struct Warm {
     host: Client<Shared, MemLog>,
     /// The seeded record store, which holds the shard record and its
     /// coverage pages.
-    records: Shared,
+    pub(super) records: Shared,
     /// The shard record as last read, which the relaunch step takes to bump.
-    read: Option<Read<ShardRecord>>,
+    pub(super) read: Option<Read<ShardRecord>>,
     /// The ownership target the shard record names.
     own: Own,
     /// The records layout the tenure publishes and records under.
-    layout: Layout,
+    pub(super) layout: Layout,
     /// The checkpoint the first tenure may have named, which a publication
     /// advances.
-    possible: PossiblyNamed,
+    pub(super) possible: PossiblyNamed,
     /// The first tenure's encoded session.
     session: u64,
     /// The capture pass in flight, if any.
-    pass: Option<Pass>,
+    pub(super) pass: Option<Pass>,
     /// Each key the first tenure published: its number, its label and the
     /// first device unit its slot occupies.
-    published: Vec<(u8, Label, u64)>,
+    pub(super) published: Vec<(u8, Label, u64)>,
     /// The successor's encoded session, 0 until the relaunch step sets it.
-    successor: u64,
+    pub(super) successor: u64,
     /// The published keys whose GET on the successor served their exact
     /// bytes.
-    served: Vec<u8>,
+    pub(super) served: Vec<u8>,
     /// The GET of the key at this index of `published` that the look-up
     /// step waits for.
     looking: (usize, Option<RequestId>),
@@ -300,21 +341,30 @@ pub(super) struct Warm {
     waiting: Option<u64>,
     /// The published keys resident in the probe's storage after the probe
     /// read the successor's load.
-    probed: Option<Vec<u8>>,
+    pub(super) probed: Option<Vec<u8>>,
     probe_kept: Option<Vec<u8>>,
     /// Key 2's portable deadline in nanoseconds since the Unix epoch, read
     /// from the entry the capture pass staged.
     deadline_ns: Option<u64>,
     /// The `wl5` burst the tenure holds, in hold order.
     burst: Vec<Entry>,
+    probe: Option<Probe>,
 }
+
+struct Probe {
+    session: u64,
+    cut: Option<CutId>,
+    resident: Vec<u8>,
+}
+
+type Probed = Option<Result<Vec<u8>, MetadataOutcome>>;
 
 /// One capture pass's progress through staging, its unit writes and their
 /// read-back.
 #[derive(Default)]
-struct Pass {
+pub(super) struct Pass {
     counter: u32,
-    staged: Option<StagedCheckpoint>,
+    pub(super) staged: Option<StagedCheckpoint>,
     unit: u32,
     reading: bool,
     submitted: bool,
@@ -323,11 +373,11 @@ struct Pass {
     deadline: u64,
 }
 
-fn warm_state<'w>(world: &'w mut Mixed<'_, '_, '_>) -> &'w mut Warm {
+pub(super) fn warm_state<'w>(world: &'w mut Mixed<'_, '_, '_>) -> &'w mut Warm {
     world.history.warm.as_mut().expect("the warm-load state")
 }
 
-fn resident_unit(storage: &Storage<TestPlatform>, n: u8) -> Option<u64> {
+pub(super) fn resident_unit(storage: &Storage<TestPlatform>, n: u8) -> Option<u64> {
     let fingerprint = storage.fingerprint_of(&key(n))?.2;
     let mut facts = Vec::new();
     storage.slot_facts_into(&mut facts).ok()?;
@@ -398,23 +448,32 @@ fn armed(world: &mut Mixed<'_, '_, '_>, layout: Layout) -> u64 {
         probe_kept: None,
         deadline_ns: None,
         burst: Vec::new(),
+        probe: None,
     }));
     mark(world, ADMITTED)
 }
 
+/// Fills `version` of key `n` in one step, which repeats while the storage
+/// refuses the fill. A fill that has not submitted every unit is never
+/// written, and the next step waits on its write, so the step then ends the
+/// run unsuccessful under `FILL_SUBMITTED`.
 fn fill_key(world: &mut Mixed<'_, '_, '_>, n: u8, version: CacheVersion) -> u64 {
     let object = payload(BODY as usize, u64::from(n));
     if !fill_key_with(world, n, version, &object, Label(u64::from(n))) {
         return STAY;
     }
+    if !fill_submitted(world) {
+        world.first.record(Failure::Unsuccessful(FILL_SUBMITTED));
+        return 0;
+    }
     1
 }
 
-fn fill_2(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+pub(super) fn fill_2(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     fill_key(world, 2, CacheVersion(0))
 }
 
-fn fill_3(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+pub(super) fn fill_3(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     fill_key(world, 3, CacheVersion(0))
 }
 
@@ -464,7 +523,7 @@ fn attempt_past_cap(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     }
 }
 
-fn publish_2(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+pub(super) fn publish_2(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     publish_key(world, now, 2, KEY_2)
 }
 
@@ -480,7 +539,7 @@ fn publish_2_unmarked(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     premised(world, unmarked, JOIN_UNMARKED)
 }
 
-fn publish_3(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+pub(super) fn publish_3(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     publish_key(world, now, 3, KEY_3)
 }
 
@@ -553,7 +612,12 @@ fn staged(world: &mut Mixed<'_, '_, '_>, counter: u32) -> Option<StagedCheckpoin
         capture: counter,
     };
     StagedCheckpoint::new(
-        (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
+        (
+            Crc32c::detect(),
+            storage
+                .block_write()
+                .unwrap_or(crate::storage::device::BlockWrite::Atomic),
+        ),
         &mut warm.possible,
         (checkpoint, &entries),
         &EngineBudget::unlimited(),
@@ -561,7 +625,7 @@ fn staged(world: &mut Mixed<'_, '_, '_>, counter: u32) -> Option<StagedCheckpoin
     .ok()
 }
 
-enum Advanced {
+pub(super) enum Advanced {
     /// A unit command is outstanding or was just submitted.
     Waiting,
     Published,
@@ -580,7 +644,7 @@ enum Advanced {
 /// record store and ends it. On `Published`, `Refused`, `Released` or
 /// `Failed`, `advance` abandons any remaining stage, which releases an
 /// unpublished stage's reservation.
-fn advance(world: &mut Mixed<'_, '_, '_>, now: u64) -> Advanced {
+pub(super) fn advance(world: &mut Mixed<'_, '_, '_>, now: u64) -> Advanced {
     let Some(mut pass) = warm_state(world).pass.take() else {
         return Advanced::Refused;
     };
@@ -675,7 +739,7 @@ fn advance_pass(world: &mut Mixed<'_, '_, '_>, now: u64, pass: &mut Pass) -> Adv
     }
 }
 
-fn pass_ready(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+pub(super) fn pass_ready(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
     let warm = world.history.warm.as_ref().expect("the warm-load state");
     warm.pass.as_ref().is_none_or(|pass| {
         !pass.submitted || pass.polled != world.owner_polls || now > pass.deadline
@@ -766,11 +830,11 @@ pub(super) fn open_tenure_suffix(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     premised(world, opened, SUFFIX_OPENED)
 }
 
-fn suffix_landed(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
+pub(super) fn suffix_landed(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
     suffix_idle(world.storage())
 }
 
-fn mark_landed(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+pub(super) fn mark_landed(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     mark(world, SUFFIX_LANDED)
 }
 
@@ -779,14 +843,14 @@ pub(super) fn close_first(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     mark(world, OWNER_CLOSED)
 }
 
-fn relaunchable(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
+pub(super) fn relaunchable(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
     world.relaunchable()
 }
 
 /// Bumps the record's attempts and relaunches the closed owner warm under
 /// the session of the bumped record. The successor's device must share the
 /// run's one media handle for `RELAUNCHED` to hold.
-fn relaunch_warm(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+pub(super) fn relaunch_warm(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     let layout = warm_state(world).layout;
     relaunched_under(world, now, layout)
 }
@@ -797,7 +861,7 @@ fn relaunch_warm(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 /// committed, at the version it wrote, which a later bump compares against.
 /// `None` when the state holds no record, the bump fails or its activation
 /// is refused.
-fn bumped(world: &mut Mixed<'_, '_, '_>) -> Option<(ShardRecord, Session)> {
+pub(super) fn bumped(world: &mut Mixed<'_, '_, '_>) -> Option<(ShardRecord, Session)> {
     let warm = warm_state(world);
     let read = warm.read.take()?;
     let bumped = warm.host.bump(&read).ok()?;
@@ -917,8 +981,7 @@ fn relaunch_capped(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     let Some((record, session)) = bumped(world) else {
         return premised(world, false, RELAUNCHED);
     };
-    let resident = resident_keys(world);
-    let probed = world.probe_warm(now, (&record, CAPPED, session), (None, None), resident);
+    let probed = probe_published(world, now, (&record, CAPPED, session));
     mark(world, PROBED);
     let (resident, witness) = match probed {
         Some(Ok(resident)) => (resident, LOADED_OPEN),
@@ -929,6 +992,116 @@ fn relaunch_capped(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     };
     warm_state(world).probed = Some(resident);
     mark(world, witness)
+}
+
+/// After an `Open` load of `named` at `now`, the probe returns the published
+/// keys resident in its storage.
+fn probe_published(world: &mut Mixed<'_, '_, '_>, now: u64, named: Named<'_>) -> Probed {
+    world.probe_warm(now, named, (None, None), resident_keys(world))
+}
+
+fn probing_session(
+    world: &mut Mixed<'_, '_, '_>,
+    next: bool,
+) -> Option<(ShardRecord, Option<CutId>, Session)> {
+    let warm = warm_state(world);
+    let first = *warm.read.as_ref()?.value();
+    let named = |record: &ShardRecord| record.checkpoint.map(|_| CUT);
+    if !next {
+        let (record, session) = bumped(world)?;
+        return Some((first, named(&record), session));
+    }
+    let generation = ShardGeneration::new(first.generation.get() + 1)?;
+    let seeded = ShardRecord {
+        generation,
+        ..restart_tests::shard_record(first.attempts)
+    };
+    let mut host = client(&restart_tests::store(seeded, with_c()));
+    let read = host.read::<ShardRecord>(StoreKey::Shard(shard())).ok()?;
+    let bumped = host.bump(&read).ok()?;
+    let cut = named(bumped.committed().value());
+    let session = Session::activate(bumped).ok()?;
+    Some((first, cut, session))
+}
+
+fn pairs(reader: u64, written: u64, next: bool) -> bool {
+    let (epoch, checkpoint) = (reader & 0xFFFF_FFFF, written & 0xFFFF_FFFF);
+    reader >> 32 == (written >> 32) + u64::from(next)
+        && epoch & 1 == 0
+        && epoch != 0
+        && epoch >= checkpoint
+}
+
+fn probe_generation(world: &mut Mixed<'_, '_, '_>, now: u64, next: bool) -> u64 {
+    let probing = probing_session(world, next);
+    probe_under(world, now, next, probing)
+}
+
+fn probe_under(
+    world: &mut Mixed<'_, '_, '_>,
+    now: u64,
+    next: bool,
+    probing: Option<(ShardRecord, Option<CutId>, Session)>,
+) -> u64 {
+    match probe_loaded(world, now, next, probing) {
+        Some((reader, probed)) => probe_kept(world, reader, probed),
+        None => 0,
+    }
+}
+
+fn probe_loaded(
+    world: &mut Mixed<'_, '_, '_>,
+    now: u64,
+    next: bool,
+    probing: Option<(ShardRecord, Option<CutId>, Session)>,
+) -> Option<((u64, Option<CutId>), Probed)> {
+    let premise = if next {
+        NEXT_GENERATION
+    } else {
+        SAME_GENERATION
+    };
+    let Some((first, cut, session)) = probing else {
+        premised(world, false, premise);
+        return None;
+    };
+    let reader = session.get();
+    let named = first.checkpoint;
+    let formed = named.is_some_and(|named| pairs(reader, named.session, next));
+    if premised(world, formed, premise) == 0 {
+        return None;
+    }
+    let layout = warm_state(world).layout;
+    let probed = probe_published(world, now, (&first, layout, session));
+    Some(((reader, cut), probed))
+}
+
+fn probe_kept(
+    world: &mut Mixed<'_, '_, '_>,
+    (session, cut): (u64, Option<CutId>),
+    probed: Probed,
+) -> u64 {
+    let (resident, witness) = match probed {
+        Some(Ok(resident)) => (resident, PROBE_OPEN),
+        Some(Err(MetadataOutcome::Unloadable(LoadRefusal::StaleWrite))) => {
+            (Vec::new(), STALE_REFUSED)
+        }
+        None | Some(Err(_)) => return premised(world, false, PROBED),
+    };
+    warm_state(world).probe = Some(Probe {
+        session,
+        cut,
+        resident,
+    });
+    mark(world, PROBED);
+    mark(world, witness)
+}
+
+fn probe_next_generation(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    probe_generation(world, now, true)
+}
+
+fn probe_same_generation(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    probe_generation(world, now, false)
 }
 
 /// The clocks of a load whose physical reading lies `offset_ns` after key
@@ -1101,7 +1274,7 @@ fn relaunch_through_past(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 /// outcome. Waiting longer than `BOUND_US` to issue the next GET, a refused
 /// GET, or a GET that ends other than `Complete` or `Missing` ends the run
 /// Unsuccessful under `LOOKED_UP`.
-fn look_up(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+pub(super) fn look_up(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     if warm_state(world).probed.is_some() {
         return 1;
     }
@@ -1166,7 +1339,7 @@ fn look_up(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     STAY
 }
 
-fn look_ready(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+pub(super) fn look_ready(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
     let warm = world.history.warm.as_ref().expect("the warm-load state");
     match warm.looking {
         (_, Some(id)) => world.scene.clients[0].outcome(id).is_some(),
@@ -1208,20 +1381,9 @@ fn restored_judged(world: &mut Mixed<'_, '_, '_>, withheld: Option<u8>) -> u64 {
     };
     let mut failed = None;
     for group in warm.published.chunks(MAX_KEYS) {
-        let mut rows = Script::new();
-        for &(n, label, _) in group {
-            rows.publish(KeyId(n), label, BODY);
-        }
-        for &(n, label, unit) in group {
-            rows.captured(EVIDENCE, (KeyId(n), label), CUT, (0, unit as u32));
-        }
-        rows.activate(EVIDENCE, Some(tenure), Some(CUT));
-        rows.in_tenure(Some(tenure));
-        for &(n, label, _) in group {
-            if withheld != Some(n) && restored(n) {
-                rows.restore(KeyId(n), label, CUT);
-            }
-        }
+        let rows = judgment_rows(group, tenure, Some(CUT), |n| {
+            withheld != Some(n) && restored(n)
+        });
         let verdict = check(&rows.finish());
         if !verdict.satisfies(&[Obligation::Restart]) {
             failed = Some(verdict.violated());
@@ -1240,10 +1402,75 @@ fn restored_judged(world: &mut Mixed<'_, '_, '_>, withheld: Option<u8>) -> u64 {
     judged(world, failed)
 }
 
+fn judgment_rows(
+    group: &[(u8, Label, u64)],
+    tenure: Tenure,
+    cut: Option<CutId>,
+    restored: impl Fn(u8) -> bool,
+) -> Script {
+    let mut rows = Script::new();
+    for &(n, label, _) in group {
+        rows.publish(KeyId(n), label, BODY);
+    }
+    for &(n, label, unit) in group {
+        rows.captured(EVIDENCE, (KeyId(n), label), CUT, (0, unit as u32));
+    }
+    if cut.is_none() {
+        rows.damaged(EVIDENCE, None);
+    }
+    rows.activate(EVIDENCE, Some(tenure), cut);
+    rows.in_tenure(Some(tenure));
+    for &(n, label, _) in group {
+        if restored(n) {
+            rows.restore(KeyId(n), label, CUT);
+        }
+    }
+    rows
+}
+
+fn probe_judged(world: &mut Mixed<'_, '_, '_>, handed: Option<u8>) -> u64 {
+    let warm = warm_state(world);
+    let Some(Probe {
+        session,
+        cut,
+        resident,
+    }) = warm.probe.take()
+    else {
+        return premised(world, false, PROBED);
+    };
+    let tenure = Tenure {
+        g: session >> 32,
+        a: session & 0xFFFF_FFFF,
+    };
+    for group in warm.published.chunks(MAX_KEYS) {
+        let rows = judgment_rows(group, tenure, cut, |n| {
+            handed == Some(n) || resident.contains(&n)
+        });
+        let verdict = check(&rows.finish());
+        let passed = match cut {
+            Some(_) => verdict.satisfies(&[Obligation::Restart]),
+            None => matches!(verdict, Verdict::Pass(_)),
+        };
+        if !passed {
+            return judged(world, Some(verdict.violated()));
+        }
+    }
+    mark(world, PROBE_JUDGED)
+}
+
+fn judge_probe(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    probe_judged(world, None)
+}
+
+/// The control supplies a restore row for key 2 to the judgment.
+fn judge_handed(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    probe_judged(world, Some(2))
+}
+
 /// Records a judgment's verdict: `None` marks the kept check, a violation
 /// fails the run under the rule the oracle returned, and any other verdict
 /// ends it Unsuccessful.
-fn judged(
+pub(super) fn judged(
     world: &mut Mixed<'_, '_, '_>,
     verdict: Option<Option<(Obligation, &'static str)>>,
 ) -> u64 {
@@ -1323,26 +1550,26 @@ fn judge_withheld_3(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     restored_judged(world, Some(3))
 }
 
-fn fence_pages(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+pub(super) fn fence_pages(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     let store = warm_state(world).records.clone();
     let installed = fence_over(world, &store);
     premised(world, installed, PAGES_FENCED)
 }
 
-fn one(version: u64) -> Interval {
+pub(super) fn one(version: u64) -> Interval {
     Interval::new(CacheVersion(version), CacheVersion(version)).expect("an ordered interval")
 }
 
 /// A successful `hold` leaves the invalidation pending for the next page
 /// write.
-fn hold(world: &mut Mixed<'_, '_, '_>, (key, interval): Entry) -> bool {
+pub(super) fn hold(world: &mut Mixed<'_, '_, '_>, (key, interval): Entry) -> bool {
     let owner = &mut world.scene.owner;
     (owner.invalidate_interval(&key, interval, 4, &mut budget())).is_ok()
 }
 
 /// Writes the held pages over the family's store: the entries the writes
 /// acknowledged, `None` when the fencing withdrew.
-fn write(world: &mut Mixed<'_, '_, '_>, now: u64) -> Option<Vec<Entry>> {
+pub(super) fn write(world: &mut Mixed<'_, '_, '_>, now: u64) -> Option<Vec<Entry>> {
     let mut client = client(&warm_state(world).records.clone());
     let mut acknowledged = Vec::new();
     let owner = &mut world.scene.owner;
@@ -1539,6 +1766,39 @@ const WL2_KEPT_UNRESTORED: [Step; 12] = replaced(
     WL2_KEPT,
     "judge-warm",
     step("judge-withheld", always, judge_withheld),
+);
+
+const WL6_REFUSED: [Step; 14] = [
+    step("arm", always, arm_warm),
+    step("fill-2", always, fill_2),
+    step("publish-2", fill_written, publish_2),
+    step("start-pass", always, start_pass),
+    step("publish-pass", pass_ready, publish_pass),
+    step("open-suffix", always, open_tenure_suffix),
+    step("suffix-landed", suffix_landed, mark_landed),
+    step("close-owner", always, close_first),
+    step("probe-next-generation", relaunchable, probe_next_generation),
+    step("judge-next-generation", always, judge_probe),
+    step("relaunch", relaunchable, relaunch_warm),
+    step("look-up", look_ready, look_up),
+    step("judge-warm", always, judge_warm),
+    JUDGE,
+];
+
+const WL6_SAME: [Step; 14] = replaced(
+    replaced(
+        WL6_REFUSED,
+        "probe-next-generation",
+        step("probe-same-generation", relaunchable, probe_same_generation),
+    ),
+    "judge-next-generation",
+    step("judge-same-generation", always, judge_probe),
+);
+
+const WL6_HANDED: [Step; 14] = replaced(
+    WL6_REFUSED,
+    "judge-next-generation",
+    step("judge-handed-restore", always, judge_handed),
 );
 
 const WL3_CAPPED: [Step; 16] = replaced(
@@ -1824,6 +2084,50 @@ const WL5_REVERSED_WITNESSES: &[&str] = &[
 /// The marks the reversed control's run holds before its judgment.
 const REVERSED_PREMISE: &[&str] = &[REVERSED, WRITTEN_COVERS, LOADED_OPEN, KEY_2_ALONE];
 
+const WL6_REFUSED_WITNESSES: &[&str] = &[
+    ADMITTED,
+    KEY_2,
+    PASS_STARTED,
+    PASS_PUBLISHED,
+    SUFFIX_OPENED,
+    SUFFIX_LANDED,
+    OWNER_CLOSED,
+    NEXT_GENERATION,
+    PROBED,
+    STALE_REFUSED,
+    PROBE_JUDGED,
+    RELAUNCHED,
+    LOADED_OPEN,
+    LOOKED_UP,
+    ALL_SERVED,
+    KEPT,
+];
+
+const WL6_SAME_WITNESSES: &[&str] = &[
+    ADMITTED,
+    KEY_2,
+    PASS_STARTED,
+    PASS_PUBLISHED,
+    SUFFIX_OPENED,
+    SUFFIX_LANDED,
+    OWNER_CLOSED,
+    SAME_GENERATION,
+    PROBED,
+    PROBE_OPEN,
+    PROBE_JUDGED,
+    RELAUNCHED,
+    LOADED_OPEN,
+    LOOKED_UP,
+    ALL_SERVED,
+    KEPT,
+];
+
+/// The marks the control's run holds before its judgment on either
+/// outcome of the probe's load.
+const NEXT_PREMISE: &[&str] = &[NEXT_GENERATION, PROBED];
+
+const NEXT_JUDGED: &[Obligation] = &[Obligation::Restart, Obligation::History];
+
 /// The marks the stepped-clock control's run holds once its relaunch step
 /// ended, before its judgment.
 const REWRITTEN_PREMISE: &[&str] = &[
@@ -1873,7 +2177,7 @@ const fn warm_load(
     ))
 }
 
-pub(super) const WARM_LOADS: [History; 14] = [
+pub(super) const WARM_LOADS: [History; 17] = [
     warm_load(
         "wl1-closed-pass-lost",
         &WL1_ATTEMPTED,
@@ -1979,19 +2283,376 @@ pub(super) const WARM_LOADS: [History; 14] = [
         ),
         REVERSED_PREMISE,
     ),
+    warm(relaunching(
+        history(
+            "wl6-next-generation-load-refused",
+            &WL6_REFUSED,
+            WL6_REFUSED_WITNESSES,
+            NEXT_JUDGED,
+            Expect::Pass,
+        ),
+        1,
+    )),
+    warm_load(
+        "wl6-same-generation-probe-restored",
+        &WL6_SAME,
+        WL6_SAME_WITNESSES,
+        Expect::Pass,
+    ),
+    control(
+        warm(relaunching(
+            history(
+                "wl6-next-generation-judged-restored",
+                &WL6_HANDED,
+                WL6_REFUSED_WITNESSES,
+                NEXT_JUDGED,
+                Expect::Violation(Obligation::History, UNNAMED),
+            ),
+            1,
+        )),
+        NEXT_PREMISE,
+    ),
 ];
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use crate::oracle::Obligation;
+    use crate::sim::trace::{Infrastructure, Loaded, Outcome, Terminal, load};
 
+    use super::super::super::bundle::{admit, run_settled};
+    use super::super::super::replay::{Refused, Replayed, manifest_of, replay};
     use super::super::super::{LIMITS, mixed_run, sites_for, ticks};
-    use super::super::named;
-    use super::super::tests::{ends_as_declared_at, first_failure};
-    use super::{Expect, LOST, NEVER_SERVED, SUCCESSOR_TICK, WARM_LOADS};
+    use super::super::tests::{
+        ends_as_declared_at, ends_as_it_declares, first_failure, manifest, refuse_next,
+    };
+    use super::super::{Failure, History, JUDGE, Mixed, Step, always, fill_written, named, step};
+    use super::{
+        ADMITTED, Expect, FILL_SUBMITTED, KEY_2, LOST, NEVER_SERVED, SUCCESSOR_TICK, UNNAMED,
+        WARM_LOADS, arm_warm, fill_2, pairs, publish_2, warm_load,
+    };
 
     /// The roots the seeded tests pin.
     const ROOTS: [u64; 3] = [1, 2, 4_302_617_955_180_736_441];
+
+    /// The long-run case prints `wl6` histories in array order.
+    const NEXT_GENERATION_LOADS: [&str; 3] = [
+        "wl6-next-generation-load-refused",
+        "wl6-same-generation-probe-restored",
+        "wl6-next-generation-judged-restored",
+    ];
+
+    /// Runs each `wl6` history under each pinned root through `fault`. For
+    /// each run that ends as declared, `line` receives
+    /// `warm-loads: wl6: root R: NAME ended as declared`, in root order.
+    /// When every run ends as declared, `line` receives
+    /// `warm-loads: wl6: 3 histories on 3 roots, each as declared`.
+    ///
+    /// # Errors
+    ///
+    /// The error contains one diagnostic per unlisted history and root pair
+    /// or failing run.
+    pub(crate) fn next_generation_loads(line: impl FnMut(String)) -> Result<(), String> {
+        reported(fault, line)
+    }
+
+    fn reported(
+        fault: impl Fn(&History, u64) -> Option<String>,
+        mut line: impl FnMut(String),
+    ) -> Result<(), String> {
+        let mut failed = Vec::new();
+        for root in ROOTS {
+            for name in NEXT_GENERATION_LOADS {
+                let run = format!("warm-loads: wl6: root {root}: {name}");
+                let listed = WARM_LOADS.iter().find(|history| history.name == name);
+                let judged = |history| crate::sim::unwind::caught(|| fault(history, root));
+                match listed.map(judged) {
+                    None => failed.push(format!("{run} is not listed")),
+                    Some(Ok(None)) => line(format!("{run} ended as declared")),
+                    Some(Ok(Some(fault))) => failed.push(format!("{run} {fault}")),
+                    Some(Err(panic)) => failed.push(format!("{run} panicked at {panic}")),
+                }
+            }
+        }
+        if !failed.is_empty() {
+            return Err(failed.join("\n"));
+        }
+        line(format!(
+            "warm-loads: wl6: {} histories on {} roots, each as declared",
+            NEXT_GENERATION_LOADS.len(),
+            ROOTS.len()
+        ));
+        Ok(())
+    }
+
+    fn ran(name: &str, root: u64) -> (Option<Failure>, Loaded, Vec<u8>) {
+        let mut manifest = manifest(name);
+        manifest.root = root;
+        let admitted = admit(&manifest).expect("admitted");
+        let chooser = admitted.recorder();
+        let (closed, .., settled) = run_settled(admitted, Vec::new(), chooser, ());
+        let bytes = closed.sink;
+        let loaded = load(&bytes, manifest.capacity().records()).expect("a loadable bundle");
+        (settled.and_then(|settled| settled.first), loaded, bytes)
+    }
+
+    fn fault(history: &History, root: u64) -> Option<String> {
+        let (first, loaded, bytes) = ran(history.name, root);
+        let replayed = || replay(&bytes).map(|replayed| replayed.0);
+        departure((history, root), first, &loaded, replayed)
+    }
+
+    fn departure(
+        (history, root): (&History, u64),
+        first: Option<Failure>,
+        loaded: &Loaded,
+        replayed: impl FnOnce() -> Result<Replayed, Refused>,
+    ) -> Option<String> {
+        match manifest_of(loaded) {
+            Ok(recorded) if recorded.profile == history.name && recorded.root == root => {}
+            Ok(recorded) => {
+                let (profile, root) = (recorded.profile, recorded.root);
+                return Some(format!("recorded the profile {profile} under root {root}"));
+            }
+            Err(unread) => return Some(format!("recorded a manifest that reads as {unread:?}")),
+        }
+        let ended = |first: &Option<Failure>| match first {
+            Some(Failure::Violation(obligation, rule)) => {
+                format!("in a violation of {obligation:?} by the rule \"{rule}\"")
+            }
+            Some(Failure::Unsuccessful(witness)) => {
+                format!("unsuccessful under \"{witness}\"")
+            }
+            other => format!("with the first failure {other:?}"),
+        };
+        if !matches!(loaded.terminal, Terminal::Complete { .. }) {
+            let terminal = format!("recorded the terminal {:?}", loaded.terminal);
+            return Some(match first {
+                None => terminal,
+                Some(_) => format!("{terminal} and ended {}", ended(&first)),
+            });
+        }
+        if first != history.expect.failure() {
+            let ended = ended(&first);
+            return Some(format!("ended {ended}, declared {:?}", history.expect));
+        }
+        if let Err(ending) = history.ends_as_declared(loaded) {
+            return Some(format!("recorded a bundle that {ending}"));
+        }
+        if history.expect == Expect::Pass && !loaded.terminal.counts() {
+            let terminal = loaded.terminal;
+            return Some(format!(
+                "recorded a pass without its required checks: {terminal:?}"
+            ));
+        }
+        match replayed() {
+            Ok(Replayed::Reproduced) => None,
+            other => Some(format!("replayed as {other:?}")),
+        }
+    }
+
+    fn listed(name: &str) -> History {
+        let listed = WARM_LOADS.into_iter().find(|history| history.name == name);
+        listed.expect("a listed history")
+    }
+
+    #[test]
+    fn a_run_that_ends_other_than_declared_is_reported_with_its_rule() {
+        let passing = History {
+            expect: Expect::Pass,
+            ..listed(NEXT_GENERATION_LOADS[2])
+        };
+        let reported = fault(&passing, ROOTS[0]).expect("a fault");
+        let rule = format!("in a violation of History by the rule \"{UNNAMED}\"");
+        assert!(reported.contains(&rule), "{reported}");
+        assert!(reported.ends_with("declared Pass"), "{reported}");
+    }
+
+    #[test]
+    fn each_departure_of_a_recorded_run_from_its_declaration_is_reported() {
+        let case = listed(NEXT_GENERATION_LOADS[0]);
+        let (first, loaded, bytes) = ran(case.name, ROOTS[0]);
+        assert_eq!(first, None);
+        let reproduced = || Ok(Replayed::Reproduced);
+        let replayed = || replay(&bytes).map(|replayed| replayed.0);
+        let case = (&case, ROOTS[0]);
+        assert_eq!(departure(case, None, &loaded, replayed), None);
+        let Terminal::Complete {
+            fired, required, ..
+        } = loaded.terminal
+        else {
+            panic!("{:?}", loaded.terminal);
+        };
+        let truncated = Loaded {
+            terminal: Terminal::Infrastructure(Infrastructure::Truncated),
+            ..loaded.clone()
+        };
+        let stalled = Loaded {
+            terminal: Terminal::Complete {
+                outcome: Outcome::Inconclusive,
+                fired,
+                required,
+            },
+            ..loaded.clone()
+        };
+        assert_ne!(required, 0);
+        let unfired = Loaded {
+            terminal: Terminal::Complete {
+                outcome: Outcome::Pass,
+                fired: 0,
+                required,
+            },
+            ..loaded.clone()
+        };
+        let diverged = || {
+            Ok(Replayed::Diverged {
+                at: Some(1),
+                reason: String::from("another record"),
+            })
+        };
+        let refused = || Err(Refused::Input(String::from("no manifest")));
+        let ruled = Some(Failure::Violation(Obligation::History, UNNAMED));
+        let truncated_rule = format!(
+            "recorded the terminal Infrastructure(Truncated) and ended in a violation of History by \
+             the rule \"{UNNAMED}\""
+        );
+        let reported = [
+            (
+                departure(case, None, &truncated, reproduced),
+                "recorded the terminal Infrastructure(Truncated)",
+            ),
+            (
+                departure(case, ruled, &truncated, reproduced),
+                truncated_rule.as_str(),
+            ),
+            (
+                departure(case, None, &stalled, reproduced),
+                "recorded a bundle that ",
+            ),
+            (
+                departure(case, None, &unfired, reproduced),
+                "recorded a pass without its required checks: Complete { outcome: Pass, fired: 0, ",
+            ),
+            (
+                departure(case, None, &loaded, diverged),
+                "replayed as Ok(Diverged",
+            ),
+            (
+                departure(case, None, &loaded, refused),
+                "replayed as Err(Input",
+            ),
+        ];
+        for (departure, start) in reported {
+            let departure = departure.expect(start);
+            assert!(departure.starts_with(start), "{departure}");
+        }
+    }
+
+    #[test]
+    fn the_probe_premise_holds_the_reader_to_its_generation_and_an_activated_epoch() {
+        let written = (1 << 32) | 4;
+        let readers = [
+            ((2 << 32) | 6, true, true),
+            ((2 << 32) | 4, true, true),
+            ((1 << 32) | 6, true, false),
+            ((3 << 32) | 6, true, false),
+            ((2 << 32) | 2, true, false),
+            ((2 << 32) | 5, true, false),
+            ((1 << 32) | 6, false, true),
+            ((2 << 32) | 6, false, false),
+        ];
+        for (reader, next, paired) in readers {
+            assert_eq!(pairs(reader, written, next), paired, "{reader:#x} {next}");
+        }
+        assert!(!pairs(2 << 32, 1 << 32, true), "a zero epoch");
+    }
+
+    #[test]
+    fn a_run_recorded_under_another_root_or_profile_is_reported() {
+        let case = listed(NEXT_GENERATION_LOADS[0]);
+        let (first, loaded, _) = ran(case.name, ROOTS[1]);
+        assert_eq!(first, None);
+        let reproduced = || Ok(Replayed::Reproduced);
+        let recorded = (&case, ROOTS[1]);
+        assert_eq!(departure(recorded, None, &loaded, reproduced), None);
+        let named = "recorded the profile wl6-next-generation-load-refused under root 2";
+        let rooted = departure((&case, ROOTS[0]), None, &loaded, reproduced);
+        assert_eq!(rooted.as_deref(), Some(named));
+        let sibling = listed(NEXT_GENERATION_LOADS[1]);
+        let profiled = departure((&sibling, ROOTS[1]), None, &loaded, reproduced);
+        assert_eq!(profiled.as_deref(), Some(named));
+        let unnamed = Loaded {
+            fields: Vec::new(),
+            ..loaded
+        };
+        let unread = departure(recorded, None, &unnamed, reproduced).expect("a departure");
+        assert!(
+            unread.starts_with("recorded a manifest that reads as "),
+            "{unread}"
+        );
+    }
+
+    #[test]
+    fn the_next_generation_loads_report_one_line_a_history_and_root_and_no_failure() {
+        let mut declared = Vec::new();
+        let ended = next_generation_loads(|line| declared.push(line));
+        assert_eq!(ended, Ok(()));
+        let lines = [
+            "root 1: wl6-next-generation-load-refused",
+            "root 1: wl6-same-generation-probe-restored",
+            "root 1: wl6-next-generation-judged-restored",
+            "root 2: wl6-next-generation-load-refused",
+            "root 2: wl6-same-generation-probe-restored",
+            "root 2: wl6-next-generation-judged-restored",
+            "root 4302617955180736441: wl6-next-generation-load-refused",
+            "root 4302617955180736441: wl6-same-generation-probe-restored",
+            "root 4302617955180736441: wl6-next-generation-judged-restored",
+        ];
+        let lines = lines.map(|run| format!("warm-loads: wl6: {run} ended as declared"));
+        assert_eq!(declared[..9], lines);
+        let closing = "warm-loads: wl6: 3 histories on 3 roots, each as declared";
+        assert_eq!(declared[9..], [closing]);
+    }
+
+    #[test]
+    fn a_faulted_run_ends_the_report_in_its_line_and_withholds_the_closing_line() {
+        let faulted = |history: &History, root: u64| {
+            let faulted = root == ROOTS[1] && history.name == NEXT_GENERATION_LOADS[0];
+            faulted.then(|| String::from("ended other than declared"))
+        };
+        let mut declared = Vec::new();
+        let ended = reported(faulted, |line| declared.push(line));
+        let run = "warm-loads: wl6: root 2: wl6-next-generation-load-refused";
+        assert_eq!(ended, Err(format!("{run} ended other than declared")));
+        assert_eq!(declared.len(), 8, "{declared:?}");
+        for line in &declared {
+            assert!(!line.starts_with(run), "{line}");
+            assert!(line.ends_with(" ended as declared"), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_panicking_run_is_reported_beside_the_run_that_failed_before_it() {
+        let faulted = |history: &History, root: u64| {
+            let case = history.name == NEXT_GENERATION_LOADS[0];
+            assert!(!case || root != ROOTS[1], "a planted panic");
+            (case && root == ROOTS[0]).then(|| String::from("ended other than declared"))
+        };
+        let mut declared = Vec::new();
+        let ended = reported(faulted, |line| declared.push(line)).expect_err("two failed runs");
+        let lines: Vec<&str> = ended.lines().collect();
+        let run = "wl6-next-generation-load-refused";
+        let first = format!("warm-loads: wl6: root 1: {run} ended other than declared");
+        let second = format!("warm-loads: wl6: root 2: {run} panicked at ");
+        assert_eq!(lines.len(), 2, "{ended}");
+        assert_eq!(lines[0], first);
+        assert!(lines[1].starts_with(&second), "{ended}");
+        assert!(lines[1].contains(file!()), "{ended}");
+        assert!(lines[1].ends_with(": a planted panic"), "{ended}");
+        assert_eq!(declared.len(), 7, "{declared:?}");
+        for line in &declared {
+            assert!(line.ends_with(" ended as declared"), "{line}");
+        }
+    }
 
     /// The family lists each named control once, and each declares its rule
     /// and a premise its run marks before the failure. Each control records
@@ -2010,6 +2671,10 @@ mod tests {
             (
                 "wl4-clock-stepped-back-unserved",
                 Expect::Violation(Obligation::Restart, NEVER_SERVED),
+            ),
+            (
+                "wl6-next-generation-judged-restored",
+                Expect::Violation(Obligation::History, UNNAMED),
             ),
         ];
         for (name, _) in controls {
@@ -2032,6 +2697,35 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Refuses the device's next submit and runs `fill_2`, whose receive
+    /// takes the whole body and leaves its one segment staged. The run's
+    /// ending judges what the step made of the kept fill.
+    fn fill_2_refused(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+        refuse_next(world);
+        fill_2(world, now)
+    }
+
+    /// The warm load's one-step fill ends the run unsuccessful under
+    /// `FILL_SUBMITTED` when a refused submit left its segment staged: the
+    /// next step waits on the fill's write, and nothing offers the kept
+    /// fill an input, so the run would wait to a limit.
+    #[test]
+    fn a_key_fill_that_left_a_segment_staged_ends_the_run_unsuccessful() {
+        const REFUSED: [Step; 4] = [
+            step("arm", always, arm_warm),
+            step("fill-2", always, fill_2_refused),
+            step("publish-2", fill_written, publish_2),
+            JUDGE,
+        ];
+        static FILL_2_OVER_A_STAGED_SEGMENT: History = warm_load(
+            "wl1-fill-2-a-submit-refused",
+            &REFUSED,
+            &[ADMITTED, KEY_2],
+            Expect::Unsuccessful(FILL_SUBMITTED),
+        );
+        ends_as_it_declares(&FILL_2_OVER_A_STAGED_SEGMENT);
     }
 
     /// A clocked relaunch holds the successor storage at its load's

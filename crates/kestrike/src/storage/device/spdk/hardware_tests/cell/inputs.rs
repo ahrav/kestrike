@@ -1,10 +1,11 @@
 //! What `measure` is given: the `KESTRIKE_CELL_*` variables and the keys of the workload file this crate reads.
 
 use std::collections::HashSet;
+use std::ffi::OsString;
 use std::path::PathBuf;
 
 use super::json::{self, Field, Value};
-use super::ops::{Class, Request, STAGED_LIMIT};
+use super::ops::{Class, Request, STAGED_LIMIT, overstaged};
 use super::owner::Shape;
 use super::phases::Plan;
 use super::tape::Tape;
@@ -21,6 +22,10 @@ cell-record and cell-samples of an earlier run ahead of the bind: save them befo
 Each tenure attaches with fixed bounds of this harness, whatever rates.concurrency reads: a command table of 8
 over a requested SPDK queue depth of 10, 4 read commands, 1 metadata command, 2 reservation commands, a read-ahead
 of 0 and buffers of 16384 bytes. RECORD states the bounds of the run's last attach under io.
+A recovery helper pool of the test build waits up to 60 seconds at each receive of a running job's terminal,
+and one poll of the owner makes up to 34 such receives back to back, the tenure's adoption bound, where a
+shipped build's receive returns at once: the warm load of restart reaps the device's completions once in each
+poll of the owner, ahead of those receives, and the restart's figures hold for this composition.
 Run the ignored case as root in the host's PID namespace:
   <test executable> --ignored --exact storage::device::spdk::hardware_tests::cell::measure::measure --nocapture
 Required variables:
@@ -37,9 +42,9 @@ Required variables:
   KESTRIKE_CELL_WORKLOAD     the workload file, an absolute path: a regular file, its last name no symbolic link
   KESTRIKE_CELL_SEED         one of the workload's seeds
   KESTRIKE_CELL_COMMIT       the commit the executable was built from, 40 lowercase hexadecimal digits
-  KESTRIKE_CELL_TOOLS        the kestrike-tools binary, an ELF executable, an absolute path: a build with both
-                             `measure-tape tape` and `measure-judge samples`; the judge first runs behind
-                             the phases and the release
+  KESTRIKE_CELL_TOOLS        the kestrike-tools binary, an ELF executable of at most 1 GiB, an absolute path:
+                             a build with both `measure-tape tape` and `measure-judge samples`; the judge
+                             first runs behind the phases and the release
   KESTRIKE_CELL_TOP          the checkout the tools binary runs on, an absolute path
   KESTRIKE_CELL_CLASS        baseline, noise, characterization or candidate
   KESTRIKE_CELL_TARGETS      the targets file, an absolute path, with the class candidate and no other:
@@ -47,21 +52,47 @@ Required variables:
 Limits, the judge's own: a samples file of at most 8 GiB; a workload or targets file of at most 1 MiB;
 at most 2^25 rows of one measure. A workload is refused here where sizes.population_objects, or
 rates.requests_per_second times durations.steady_s or times durations.restart_span_s, is above 2^25,
-or where rates.concurrency times the largest record of a class with a weight is above 2^30 bytes,
+or where rates.concurrency times the largest record of a class, weighted or not, is above 2^30 bytes,
 the owner's bound on the bytes of the fills in flight.
+The saturation's count of hits depends on the measured throughput and is not checked ahead of the run. A run
+that counts more than 2^25 hits in its saturation, the judge's limit of rows of one measure, ends at the judge
+with exit 1 behind all five phases, unless the samples file of all phases would first pass 8 GiB: that run is
+cut at the line that would pass it, with exit 1 and no judge.
 The tape's rows stay in memory for the five phases at 48 bytes a row: at most 4.5 GiB where the load,
 open and saturation sections each hold 2^25 rows. The tape's text is read a line at a time.
+The tools binary is copied once, ahead of the bind, into a memory file that the kernel seals against every
+write. Both tools run from that copy, and RECORD's tools_sha256 is the copy's digest. Behind each tool's run
+the file that was opened for the copy is read again through that descriptor, under the limit: another length,
+other bytes or a failed read ends that step, and a file put at KESTRIKE_CELL_TOOLS behind the copy is not read.
 Optional: KESTRIKE_ALLOW_NO_IOMMU=1 on a host with no guest IOMMU. A run the controller ends at its limit
 there is a killed owner: reboot the host before the next bind. A run whose RECORD holds `unstopped` ended with a
-driver's stop unproven and the device still bound: reboot the host before the next bind.
+driver's stop unproven, or found the stop mark of such a run of this boot, and the device is still bound: reboot
+the host before the next bind. Under that mark every tenure and every release of the boot is refused.
+RECORD's cut names the step that ended a run early. The timed loop's cuts: limit, refill-cap, clock,
+starts-refused, `<phase>: fill of key <key> <outcome>`, and replay-behind, where a replay reaches its cutoff
+with a row unstarted that was due the slack or more before it; the slack is the smaller of one second and a
+tenth of the phase's span. That cut's text names the phase, the cutoff, the count of such rows and the slack
+in microseconds, and rows due inside the slack before the cutoff stay unissued with no cut. The plan's cuts,
+ahead of the first zeroing: tape, shape, `staged: <fills> fills of <bytes> bytes pass <bound>`,
+`class <index>: a body of 0 bytes` and `<span>: a span past the clock`, where <span> is saturation_s,
+restart_span_s or refill_cap_s.
 Exit 0: every phase ran and the judge exited 0. Exit 1: the identity record stood linked and unsynced
-(the cut identity-unsynced), the bind or the tape was refused, a phase was cut,
+(the cut identity-unsynced), the tools binary is above 1 GiB or the kernel refused its sealed copy, the bind
+or the tape was refused, a phase was cut,
 an open or the release was refused, the teardown left a driver or the environment standing, the limit passed,
 the judge exited otherwise, or the record did not sync; no MEASURE line. Exit 1 also where a line of
 standard output was refused: the lines ahead of it stand and cell-record holds the run's outcome.
-Exit 2: this text. A refusal behind the state directory's creation (its rule, the owner lock, the device,
-the device's size, the identity record) leaves that directory, created where absent, with its bind.lock;
-every other refusal has no effect.";
+Exit 2: this text. A refusal ahead of the state directory's creation (a variable, an input, the directory's
+place, root and the PID namespace, an ENI, the kind) has no effect. The creation makes each missing level of
+KESTRIKE_CELL_STATE with mode 0700 and syncs the directories that hold them; where a level's creation or that
+sync is refused, the levels made ahead of it stay. A refusal behind the creation (the directory's rule, the
+owner lock, the device, the device's size, the identity record) leaves that directory; a refusal of the device,
+of its size or of the identity record leaves its bind.lock too.
+A command killed between its release's restore and the removal of its mappings record leaves a record of this
+boot over a controller on its kernel driver. Each later command of the boot refuses that device with exit 2
+(`<name> is a live node beside the bound volume`, or `the recorded controller <address> is off vfio-pci beside
+the bound volume` where the node has another name), until the cell's pass that empties the state directory,
+or a reboot, ends it.";
 
 const CLASSES: [&str; 4] = ["baseline", "noise", "characterization", "candidate"];
 const MAX_LIMIT_S: u64 = 604_800;
@@ -85,7 +116,7 @@ pub(crate) struct Inputs {
     pub(crate) targets: Option<PathBuf>,
 }
 
-pub(crate) struct Reader<'v>(pub(crate) &'v dyn Fn(&str) -> Option<String>);
+pub(crate) struct Reader<'v>(pub(crate) &'v dyn Fn(&str) -> Option<OsString>);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Base {
@@ -115,12 +146,16 @@ impl Reader<'_> {
         format!("KESTRIKE_CELL_{short}")
     }
 
-    pub(crate) fn set(&self, short: &str) -> Option<String> {
-        (self.0)(&Self::name(short))
+    /// # Errors
+    ///
+    /// `set` returns the variable's name when the provider holds a value that is not UTF-8. An absent variable is `Ok(None)`.
+    pub(crate) fn set(&self, short: &str) -> Result<Option<String>, String> {
+        let value = (self.0)(&Self::name(short)).map(OsString::into_string);
+        value.transpose().map_err(|_| Self::name(short))
     }
 
     pub(crate) fn text(&self, short: &str) -> Result<String, String> {
-        self.set(short).ok_or_else(|| Self::name(short))
+        self.set(short)?.ok_or_else(|| Self::name(short))
     }
 
     pub(crate) fn number(&self, short: &str) -> Result<u64, String> {
@@ -187,7 +222,7 @@ impl Inputs {
     /// # Errors
     ///
     /// The name of the first variable that is missing or malformed, in the usage text's order.
-    pub(crate) fn read(var: &dyn Fn(&str) -> Option<String>) -> Result<Self, String> {
+    pub(crate) fn read(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Self, String> {
         let reader = Reader(var);
         let Base {
             run,
@@ -205,7 +240,7 @@ impl Inputs {
         let (tools, top) = (reader.path("TOOLS")?, reader.path("TOP")?);
         let class = reader.text("CLASS")?;
         Reader::held("CLASS", CLASSES.contains(&class.as_str()))?;
-        let targets = match (class == "candidate", reader.set("TARGETS")) {
+        let targets = match (class == "candidate", reader.set("TARGETS")?) {
             (true, Some(targets)) => Some(PathBuf::from(targets)),
             (false, None) => None,
             _ => return Err(Reader::name("TARGETS")),
@@ -452,17 +487,18 @@ impl Workload {
                 "{name}: {rows} rows of one measure, above the judge's limit of {MEASURE_ROWS_MAX}"
             ));
         }
-        let weighted = (records().zip(&self.weights)).filter(|&(_, &weight)| weight > 0);
-        let largest = weighted
-            .map(|((&body, &metadata), _)| u128::from(body) + u128::from(metadata))
-            .max()
-            .expect("the weights sum above zero, so one class has a weight");
-        let (slots, staged) = (self.concurrency, u128::from(self.concurrency) * largest);
-        match staged > STAGED_LIMIT as u128 {
-            true => Err(format!(
-                "rates.concurrency: {slots} fills in flight of {largest} bytes stage {staged} bytes, above the owner's bound of {STAGED_LIMIT}"
-            )),
-            false => Ok(()),
+        let sized = |(&body, &metadata): (&u64, &u64)| {
+            usize::try_from(body + metadata).expect("each record is at most `MAX_RECORD`")
+        };
+        let slots = self.concurrency as usize;
+        match overstaged(slots, records().map(sized)) {
+            Some(largest) => {
+                let staged = slots as u128 * largest as u128;
+                Err(format!(
+                    "rates.concurrency: {slots} fills in flight of {largest} bytes stage {staged} bytes, above the owner's bound of {STAGED_LIMIT}"
+                ))
+            }
+            None => Ok(()),
         }
     }
 
@@ -558,21 +594,20 @@ impl Workload {
         let population = self.population_objects;
         let classes = plan.shape.classes.len();
         let rows = self.open_rows();
-        let counts = [&tape.load, &tape.open, &tape.saturation].map(|rows| rows.len() as u64);
-        if counts != [population, rows, population] || tape.rate != self.requests_per_second {
+        let counts = [tape.load(), tape.open()].map(|rows| rows.len() as u64);
+        if counts != [population, rows] || tape.rate() != self.requests_per_second {
             return Err(format!(
-                "the tape: sections of {counts:?} rows at rate {}, and the workload gives {:?} at rate {}",
-                tape.rate,
-                [population, rows, population],
+                "the tape: sections of {counts:?} load and open rows at rate {}, and the workload gives {:?} at rate {}",
+                tape.rate(),
+                [population, rows],
                 self.requests_per_second
             ));
         }
         let weighted = |class: usize| {
             class < classes && self.weights.get(class).is_some_and(|&weight| weight > 0)
         };
-        let fills =
-            |(at, row): (usize, &Row)| row.request.key == at as u64 && weighted(row.request.class);
-        if let Some(at) = tape.load.iter().enumerate().position(|row| !fills(row)) {
+        let unweighted = |row: &Row| !weighted(row.request.class);
+        if let Some(at) = tape.load().iter().position(unweighted) {
             return Err(format!(
                 "the tape: load row {at} is not the fill of key {at} in a class with a weight"
             ));
@@ -580,14 +615,16 @@ impl Workload {
         let filled = |request: &Request| {
             let row = usize::try_from(request.key)
                 .ok()
-                .and_then(|at| tape.load.get(at));
+                .and_then(|at| tape.load().get(at));
             row.is_some_and(|row| row.request.class == request.class)
         };
         let mut keys = population;
-        for (at, row) in tape.open.iter().enumerate() {
+        let mut fresh = vec![0u64; classes];
+        for (at, row) in tape.open().iter().enumerate() {
             let new = row.request.key == keys;
             if new && self.misses && weighted(row.request.class) {
                 keys = keys.saturating_add(1);
+                fresh[row.request.class] += 1;
             } else if !filled(&row.request) {
                 return Err(format!(
                     "the tape: open row {at} reads key {} in class {}, which is neither a filled key in its class nor the next new key under a miss share in a class with a weight",
@@ -595,7 +632,11 @@ impl Workload {
                 ));
             }
         }
-        if let Some(at) = tape.saturation.iter().position(|row| !filled(&row.request)) {
+        if let Some(at) = tape
+            .saturation()
+            .iter()
+            .position(|row| !filled(&row.request))
+        {
             return Err(format!(
                 "the tape: saturation row {at} reads no filled key in its class"
             ));
@@ -606,10 +647,15 @@ impl Workload {
         };
         let (offered, charges) = room(&shape)?;
         let charged = |row: &Row| u128::from(charges[row.request.class]);
-        let need: u128 = tape.load.iter().map(charged).sum();
+        let load: u128 = tape.load().iter().map(charged).sum();
+        let missed = fresh.iter().zip(&charges);
+        let missed: u128 = missed
+            .map(|(&keys, &charge)| u128::from(keys) * u128::from(charge))
+            .sum();
+        let need = load + missed;
         if need > u128::from(offered) {
             return Err(format!(
-                "the tape: its load rows charge {need} units, and a tenure's payload offers {offered}"
+                "the tape: its load rows charge {load} units and the new keys of its open rows {missed}, and a tenure's payload offers {offered}"
             ));
         }
         Ok(Plan {

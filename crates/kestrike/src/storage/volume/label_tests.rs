@@ -1,7 +1,7 @@
 use super::super::device::sim::media;
 use super::super::recovery::{FormatId, Labeled, MetadataOutcome, Root, Slot};
 use super::super::volume_fixture::MEDIA;
-use super::bootstrap_tests::{FORMAT, LAYOUT, arena, attach_with, over, place, run, tick, writes};
+use super::bootstrap_tests::{FORMAT, LAYOUT, arena, attach_with, over, place, tick, writes};
 use super::volume_tests::storage as plain;
 
 const OTHER: FormatId = FormatId([0x5a; 16]);
@@ -19,13 +19,47 @@ fn rooted(format: FormatId, generation: u64) -> super::super::device::sim::Media
 }
 
 fn opened(store: &super::super::device::sim::Media, label: Labeled) -> (MetadataOutcome, usize) {
+    opened_at(store, label, None)
+}
+
+/// With `fault = Some(start)`, `opened_at` fails the first matching read at device byte offset `start` with
+/// `DeviceStatus::Kernel(-5)`.
+fn opened_at(
+    store: &super::super::device::sim::Media,
+    label: Labeled,
+    fault: Option<u64>,
+) -> (MetadataOutcome, usize) {
+    use super::super::device::sim::Fault;
+    use super::super::device::{DeviceStatus, Operation};
+    use super::bootstrap_tests::submitted;
     let arena = arena();
     let storage = plain(2);
     let (disk, control) = over(store);
     let session = crate::storage::session_at(1, 7);
     let authority = crate::storage::ServingAuthority::fixture_under(session).labeled(label);
     let mut volume = attach_with(&storage, &arena, disk, authority);
-    let outcome = run(&mut volume, &control);
+    let mut faulted = fault.is_none();
+    for _ in 0..256 {
+        if volume.metadata_outcome() != MetadataOutcome::Bootstrapping {
+            break;
+        }
+        if !faulted
+            && let Some(&(token, _)) = submitted(&control, Operation::Read)
+                .iter()
+                .find(|(_, start)| Some(*start) == fault)
+        {
+            control.fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
+            faulted = true;
+        }
+        tick(&mut volume, &control);
+    }
+    assert!(faulted, "the planted fault met its read");
+    let outcome = volume.metadata_outcome();
+    assert_ne!(
+        outcome,
+        MetadataOutcome::Bootstrapping,
+        "the bootstrap ends"
+    );
     for _ in 0..8 {
         tick(&mut volume, &control);
     }
@@ -100,4 +134,102 @@ fn the_own_device_under_a_pending_or_committed_label_resets_over_its_roots() {
             "{label:?}"
         );
     }
+}
+
+#[test]
+fn a_sealed_cold_attach_under_a_label_reads_the_longer_layouts_slot_b_before_its_label_refusal() {
+    use super::super::device::BlockWrite;
+    use super::super::volume_fixture::OneBlock;
+    use super::sealed_sim_tests::{planted, refusals, wide_root};
+    let _facts = OneBlock::hold(BlockWrite::Sealed);
+    let unit = 8192;
+    for other_version in [false, true] {
+        let mut slot_a = wide_root(unit, other_version, Slot::A);
+        slot_a[5000] ^= 1;
+        let store = planted(0, &slot_a);
+        let whole_b = wide_root(unit, other_version, Slot::B);
+        store.borrow_mut()[unit as usize..2 * unit as usize].copy_from_slice(&whole_b);
+        let before = store.borrow().clone();
+        for label in [
+            Labeled::Unlabeled,
+            Labeled::Pending(FORMAT),
+            Labeled::Committed(FORMAT),
+            Labeled::Committed(OTHER),
+        ] {
+            assert_eq!(
+                opened(&store, label),
+                (refusals(other_version, Slot::B), 0),
+                "{label:?}, another version {other_version}"
+            );
+            assert!(
+                *store.borrow() == before,
+                "{label:?}: the media is unchanged"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_sealed_cold_attach_under_a_label_decides_its_label_once_the_scan_finds_no_whole_root() {
+    use super::super::device::BlockWrite;
+    use super::super::volume_fixture::OneBlock;
+    use super::sealed_sim_tests::{place_sectored, refusals, wide_root};
+    use Labeled::{Committed, Pending, Unlabeled};
+    let _facts = OneBlock::hold(BlockWrite::Sealed);
+    let root = Root::reset(
+        below(),
+        crate::storage::TEST_CLOCK.encode(),
+        crate::storage::TEST_FEED.encode(),
+    );
+    let sealed = |format: FormatId| {
+        let store = media(MEDIA);
+        place_sectored(&store, format, &root, Slot::A);
+        place_sectored(&store, format, &root, Slot::B);
+        store
+    };
+    let refuses = |store: &super::super::device::sim::Media, label, fault, ended| {
+        let before = store.borrow().clone();
+        assert_eq!(opened_at(store, label, fault), (ended, 0), "{label:?}");
+        assert!(
+            *store.borrow() == before,
+            "{label:?}: the media is unchanged"
+        );
+    };
+    refuses(
+        &media(MEDIA),
+        Committed(FORMAT),
+        None,
+        MetadataOutcome::BlankDevice,
+    );
+    for label in [Unlabeled, Pending(FORMAT)] {
+        assert_eq!(
+            opened(&media(MEDIA), label),
+            (MetadataOutcome::Unformatted, 0),
+            "{label:?}"
+        );
+    }
+    for (label, format) in [
+        (Unlabeled, FORMAT),
+        (Pending(FORMAT), OTHER),
+        (Committed(FORMAT), OTHER),
+    ] {
+        refuses(&sealed(format), label, None, MetadataOutcome::OtherDevice);
+    }
+    for label in [Pending(FORMAT), Committed(FORMAT)] {
+        assert_eq!(
+            opened(&sealed(FORMAT), label),
+            (MetadataOutcome::Open, 2),
+            "{label:?}: the own roots reset"
+        );
+    }
+    let beside = media(MEDIA);
+    place_sectored(&beside, FORMAT, &root, Slot::A);
+    beside.borrow_mut()[8192..16_384].copy_from_slice(&wide_root(8192, false, Slot::B));
+    refuses(&beside, Unlabeled, None, refusals(false, Slot::B));
+    refuses(
+        &media(MEDIA),
+        Committed(FORMAT),
+        Some(12_288),
+        MetadataOutcome::SlotUnreadable { slot: Slot::B },
+    );
 }

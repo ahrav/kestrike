@@ -43,7 +43,9 @@ fn hand_built<R>(
     let mut tenure = tenure_over(world, &arena, disk, &control, own, true);
     tenure.authority = tenure.authority.labeled(label);
     let bumped = client(&world.store).read::<ShardRecord>(key());
-    tenure.named = Some(bumped.expect("the bumped record"));
+    let bumped = bumped.expect("the bumped record");
+    tenure.enrolled = Some(crate::host::recover::Enrollment::planted(bumped.clone()));
+    tenure.named = Some(bumped);
     let mut records = world.client();
     let mut renewal = Renewal::new(&mut records);
     let storage = storage(1);
@@ -57,6 +59,7 @@ fn hand_built<R>(
         attachment(&storage),
         endpoint(&wire, &receive),
         &mut budget,
+        Some(&mut renewal),
     );
     let mut owner =
         started.unwrap_or_else(|unbrought| panic!("the start ended {:?}", unbrought.exit));
@@ -101,11 +104,10 @@ fn incarnation<R>(
 ) -> Result<(Readiness, usize, usize), R> {
     let arena = arena_with(16, 9);
     let (recovery, control) = recovered(&world.store, (media, true), &arena);
-    let mut tenure = tenure(recovery);
+    let tenure = tenure(recovery);
     let named = tenure.named().cloned().expect("the restart's read");
     let mut records = world.client();
     let mut renewal = Renewal::new(&mut records);
-    renewal.enroll(tenure.enrolled.take());
     let storage = storage(1);
     let wire = Wire::new();
     let receive = wire.pool();
@@ -117,6 +119,7 @@ fn incarnation<R>(
         attachment(&storage),
         endpoint(&wire, &receive),
         &mut budget,
+        Some(&mut renewal),
     );
     let mut owner =
         started.unwrap_or_else(|unbrought| panic!("the start ended {:?}", unbrought.exit));
@@ -424,6 +427,7 @@ fn a_stepped_shared_restart_issues_one_drop_on_its_own_read_whatever_the_end_of_
             attachment(&storage),
             endpoint(&wire, &receive),
             &mut budget,
+            None,
         );
         let mut owner =
             started.unwrap_or_else(|unbrought| panic!("the start ended {:?}", unbrought.exit));
@@ -697,6 +701,7 @@ fn a_start_whose_coverage_install_is_refused_returns_an_owner_that_holds_no_read
         attachment(&storage),
         endpoint(&wire, &receive),
         &mut budget,
+        None,
     );
     let Err(mut unbrought) = started else {
         panic!("the owner took another tenure's fencing");

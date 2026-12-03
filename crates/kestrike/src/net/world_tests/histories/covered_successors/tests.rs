@@ -32,22 +32,35 @@ fn successor_ran_at(name: &str, root: u64) -> (Outcome, Option<[u8; PAYLOAD]>, b
     (outcome, loaded.violation, reproduced)
 }
 
-/// Under each pinned root both successor histories pass and replay to an
-/// equal digest. The covered history's judges grant a pass only when the
-/// successor leaves the upload of the key its predecessor invalidated
-/// unpublished and unread, and the sibling's only when its successor
-/// publishes the upload and reads it back exactly.
+/// The family declares a pass for these six histories and no other. Under
+/// each pinned root each of them ends `Pass` with no violation record and
+/// replays to an equal digest, so its ending holds under each interleaving
+/// these roots select. A run a limit stops ends `Inconclusive` and fails
+/// the comparison.
 #[test]
-fn a_successor_refuses_the_fill_its_predecessor_invalidated_and_admits_another() {
-    for name in [
-        "cs1-successor-put-of-a-key-its-predecessor-invalidated",
-        "cs1-successor-put-of-a-key-its-predecessor-left",
-    ] {
+fn every_passing_covered_successor_history_passes_and_replays_under_pinned_roots() {
+    let passing: Vec<_> = COVERED_SUCCESSORS
+        .iter()
+        .filter(|h| h.expect == Expect::Pass)
+        .collect();
+    assert_eq!(
+        passing.iter().map(|h| h.name).collect::<Vec<_>>(),
+        [
+            "cs1-successor-put-of-a-key-its-predecessor-invalidated",
+            "cs1-successor-put-of-a-key-its-predecessor-left",
+            "cs0-tenure-binding-of-a-key-its-invalidate-covered",
+            "cs0-tenure-binding-of-a-key-its-invalidate-left",
+            "cs2-tenure-put-of-the-highest-version-its-invalidate-covers",
+            "cs2-tenure-put-of-the-first-version-above-its-invalidate",
+        ]
+    );
+    for history in passing {
         for root in ROOTS {
             assert_eq!(
-                successor_ran_at(name, root),
+                successor_ran_at(history.name, root),
                 (Outcome::Pass, None, true),
-                "{name} at {root}"
+                "{} at {root}",
+                history.name
             );
         }
     }
@@ -95,27 +108,6 @@ fn every_covered_successor_control_fails_through_its_named_check() {
         .filter(|h| matches!(h.expect, Expect::Violation(..)))
         .count();
     assert_eq!(controls, killed.len());
-}
-
-/// Under each pinned root both tenure histories pass and replay to an
-/// equal digest. The covered history's judges grant a pass only when a
-/// lookup of the key its INVALIDATE names ends `Missing` and a GET of it
-/// ends `Missing` with no byte, and the sibling's only when the key the
-/// INVALIDATE left stays bound and reads back exactly.
-#[test]
-fn a_tenure_unbinds_the_key_its_invalidate_covered_and_keeps_another() {
-    for name in [
-        "cs0-tenure-binding-of-a-key-its-invalidate-covered",
-        "cs0-tenure-binding-of-a-key-its-invalidate-left",
-    ] {
-        for root in ROOTS {
-            assert_eq!(
-                successor_ran_at(name, root),
-                (Outcome::Pass, None, true),
-                "{name} at {root}"
-            );
-        }
-    }
 }
 
 /// With the storage's admission closed after the acknowledgment, no

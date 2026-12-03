@@ -111,7 +111,9 @@ fn read_object(read_ahead: u8, metadata: usize, plant: Option<Plant>) -> Seen {
             Some(*sum)
         })
         .collect();
-    // The commands the volume had submitted, and those of them ahead, when the last round ended.
+    // The commands the volume had submitted, and those of them ahead, at the last report; zero before the
+    // first, so the first difference also counts the command `read` submitted and the commands the first
+    // grants submitted.
     let (mut submitted, mut ahead) = (0, 0);
     let mut chunk_infos = Vec::new();
     let mut exhausted = false;
@@ -119,7 +121,8 @@ fn read_object(read_ahead: u8, metadata: usize, plant: Option<Plant>) -> Seen {
     'ticks: for _ in 0..512 {
         step(&mut device.volume, &device.control, &mut out);
         let report = device.volume.report();
-        // Every command this round submitted was ahead of the read's current command.
+        // Every command submitted since the last report, the grants after it included, was ahead of the
+        // read's current command.
         let all_ahead = report.reads_submitted - submitted == report.reads_ahead - ahead;
         for (later, crossed) in seen.crossed.iter_mut().enumerate() {
             let first_of_later =

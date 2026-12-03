@@ -425,6 +425,82 @@ fn the_acceptance_mode_exits_2_on_a_usage_error_when_standard_error_refuses_writ
     assert!(output.stdout.is_empty(), "{output:?}");
 }
 
+#[test]
+fn the_soak_run_exits_2_on_its_usage_mappings_and_error_lines_when_standard_error_refuses_writes() {
+    use std::io::Write;
+    let mut usage = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"));
+    usage.env_clear();
+    let mappings = soak_command(Path::new("notes"), Path::new("receipt"), "1");
+    let mut error = soak_command(Path::new("mappings"), Path::new("receipt"), "1");
+    error.env_remove("KESTRIKE_N_REG");
+    let lines = [
+        (
+            usage,
+            "kestrike-soak: set KESTRIKE_MAPPINGS and KESTRIKE_SOAK_RECEIPT, and give numbers, KESTRIKE_SOAK_SECONDS above zero\n",
+        ),
+        (
+            mappings,
+            "kestrike-soak: KESTRIKE_MAPPINGS names the state directory's `mappings` file\n",
+        ),
+        (
+            error,
+            "kestrike-soak: reservation inputs: missing KESTRIKE_N_REG\n",
+        ),
+    ];
+    let expected = lines
+        .each_ref()
+        .map(|&(_, line)| (line, [(Some(2), vec![]), (Some(2), vec![])]));
+    let ends: Vec<_> = lines
+        .into_iter()
+        .map(|(mut command, line)| {
+            command.current_dir("/");
+            let written = command.output().unwrap();
+            assert_eq!(
+                (
+                    written.status.code(),
+                    String::from_utf8_lossy(&written.stderr)
+                ),
+                (Some(2), line.into()),
+                "the child reaches its line"
+            );
+            let mut full = fs::OpenOptions::new()
+                .write(true)
+                .open("/dev/full")
+                .unwrap();
+            assert_eq!(
+                full.write(b"x").unwrap_err().raw_os_error(),
+                Some(libc::ENOSPC),
+                "the child's standard error refuses writes"
+            );
+            let filled = command.stderr(full).output().unwrap();
+            let (reader, mut gone) = std::io::pipe().unwrap();
+            drop(reader);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            let refusal = loop {
+                match gone.write(b"x") {
+                    Err(refusal) => break refusal,
+                    Ok(_) => assert!(
+                        std::time::Instant::now() < deadline,
+                        "the pipe's read end stayed open for ten seconds"
+                    ),
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            };
+            assert_eq!(
+                refusal.raw_os_error(),
+                Some(libc::EPIPE),
+                "the child's standard error is a pipe whose reader has gone"
+            );
+            let broken = command.stderr(gone).output().unwrap();
+            (
+                line,
+                [filled, broken].map(|output| (output.status.code(), output.stdout)),
+            )
+        })
+        .collect();
+    assert_eq!(ends, expected);
+}
+
 fn entries(dir: &Path) -> Vec<std::ffi::OsString> {
     let mut names: Vec<_> = fs::read_dir(dir)
         .unwrap()
@@ -476,11 +552,11 @@ fn the_acceptance_mode_refuses_another_selector_value_and_a_missing_mappings_pat
 fn the_acceptance_mode_refuses_a_held_lock_a_refused_state_directory_and_a_file_that_is_no_mappings_record_with_the_soak_s_text()
  {
     use std::os::unix::fs::PermissionsExt;
-    for case in ["held-lock", "open-directory", "no-record"] {
+    for case in ["held-lock", "open-directory", "open-held", "no-record"] {
         let dir = scratch(&format!("acceptance-{case}"));
         let mappings = dir.join("mappings");
         fs::write(&mappings, b"not a mappings record").unwrap();
-        let held = (case == "held-lock").then(|| {
+        let held = matches!(case, "held-lock" | "open-held").then(|| {
             let lock = fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
@@ -489,7 +565,7 @@ fn the_acceptance_mode_refuses_a_held_lock_a_refused_state_directory_and_a_file_
             lock.try_lock().unwrap();
             lock
         });
-        if case == "open-directory" {
+        if matches!(case, "open-directory" | "open-held") {
             fs::set_permissions(&*dir, fs::Permissions::from_mode(0o755)).unwrap();
         }
         let output = acceptance("1", Some(&mappings));
@@ -500,7 +576,7 @@ fn the_acceptance_mode_refuses_a_held_lock_a_refused_state_directory_and_a_file_
         let stderr = String::from_utf8_lossy(&output.stderr);
         let expected = match case {
             "held-lock" => "kestrike-soak: owner lock: ",
-            "open-directory" => "kestrike-soak: state directory: ",
+            "open-directory" | "open-held" => "kestrike-soak: state directory: ",
             _ => "kestrike-soak: mappings: ",
         };
         assert_eq!(output.status.code(), Some(2), "{case}: {stderr}");
@@ -513,7 +589,7 @@ fn the_acceptance_mode_refuses_a_held_lock_a_refused_state_directory_and_a_file_
         };
         assert_eq!(
             after, kept,
-            "{case}: no receipt, no soak store, and a lock file only in a directory the rule accepts"
+            "{case}: no receipt, no soak store, and the lock file the rule's directory or the test's held lock left"
         );
     }
 }

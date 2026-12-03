@@ -204,6 +204,11 @@ impl FormatSet {
     /// refuses a stored volume record that names a shard at its length check, and the comparison does not show it.
     /// The shard family reads formats 2 to 4 and declares writes 2 to 3, so the gate admits a build that reads and
     /// writes 2 to 3 beside this one in both directions.
+    ///
+    /// The recovery block family declares the atomic root version readable and writable alone. Its read range states
+    /// what an attach of this build recovers and its write range what a writer of this build originates: an area
+    /// admitted as atomic reads a whole sealed root as a root of another format, and under the sealed verdict this
+    /// build's attach returns `SpdkAttachError::Unsupplied` before any root read or write.
     pub fn current() -> Self {
         let version = u32::from;
         Self(Family::ALL.map(|family| match family {
@@ -234,16 +239,7 @@ impl FormatSet {
             Family::HostRecord => Versions::one(record::VERSION),
             Family::Activation => Versions::one(version(crate::storage::activation::VERSION)),
             Family::RecordHeader => Versions::one(crate::storage::RECORD_HEADER_VERSION),
-            Family::RecoveryBlock => Versions {
-                reads: (
-                    version(crate::storage::RECOVERY_BLOCK_VERSION),
-                    version(crate::storage::RECOVERY_SEALED_VERSION),
-                ),
-                writes: (
-                    version(crate::storage::RECOVERY_BLOCK_VERSION),
-                    version(crate::storage::RECOVERY_BLOCK_VERSION),
-                ),
-            },
+            Family::RecoveryBlock => Versions::one(version(crate::storage::RECOVERY_BLOCK_VERSION)),
             Family::Watermark => Versions::one(version(crate::storage::store::WATERMARK_FORMAT)),
             Family::Assignment => Versions::one(assignment::VERSION),
             Family::Frame => Versions::one(version(crate::net::VERSION)),
