@@ -1430,24 +1430,11 @@ fn negative_control_a_case_past_its_deadline_is_missing_evidence() {
         run: || HUNG.hold(),
     }];
     let payload = judged_while_held(&HUNG, || witness_all(&late, &["control/late"]));
+    let named = payload
+        .downcast_ref::<String>()
+        .is_some_and(|text| text.starts_with("control/late gave no witness"));
+    assert!(named, "the judge's failure names control/late");
     std::panic::resume_unwind(payload);
-}
-
-static HELD: Gate = Gate::new();
-
-#[test]
-fn a_case_past_its_bound_fails_while_its_worker_still_runs() {
-    let held = [Case {
-        name: "control/held",
-        bound: Duration::from_millis(50),
-        run: || HELD.hold(),
-    }];
-    let payload = judged_while_held(&HELD, || witness_all(&held, &["control/held"]));
-    let text = payload.downcast_ref::<String>().map_or("", String::as_str);
-    assert!(
-        text.contains("control/held gave no witness within 50ms: missing evidence"),
-        "the held case failed as missing evidence: {text}"
-    );
 }
 
 #[test]
