@@ -8,6 +8,8 @@ use crate::text::{Text, text};
 
 static NULL: Value = Value::Null;
 
+/// `safety` and `campaign` must satisfy the JSON reader's nesting limit of [`crate::json::MAX_DEPTH`]
+/// levels.
 #[must_use]
 pub fn safety_gaps(safety: &Value, campaign: &Value, bound: &BTreeSet<Text>) -> Vec<Text> {
     let Value::Object(safety) = safety else {

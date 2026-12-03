@@ -79,6 +79,17 @@ const fn value(names: &'static [&'static str], required: bool) -> Opt {
 /// fault or a refusal, and 120 for a failed write to either stream. `top` locates the default manifest.
 /// Under SIGXFSZ's default action, a write to a standard stream past the soft file size limit ends the
 /// process.
+///
+/// `check` parses one JSON document, the manifest; `judge` parses the manifest, the campaign and the
+/// receipt of each run. Each parse takes an integer token of at most [`json::MAX_INTEGER_DIGITS`]
+/// digits, 4,300, where the script takes one up to the limit that `PYTHONINTMAXSTRDIGITS` or
+/// `-X int_max_str_digits` sets for its interpreter, so under another limit either side refuses a
+/// document the other reads. Each parse reads nesting up to [`json::MAX_DEPTH`] levels, where the
+/// script refuses a document nested past its interpreter's recursion limit, a few levels short of
+/// 1,000 under Python 3.9. `run` writes each stream's text as UTF-8 bytes, where the script encodes
+/// it through the stream's encoding (`PYTHONIOENCODING`, the locale), with `backslashreplace` on
+/// standard error. The usage and help texts are fixed at 80 columns, where the script wraps the
+/// usage, the description and each option's help at the terminal's width.
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
     let (stdout, stderr) = (io::stdout(), io::stderr());
     command(
