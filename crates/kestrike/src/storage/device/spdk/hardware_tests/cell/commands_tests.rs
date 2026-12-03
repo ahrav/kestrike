@@ -2842,6 +2842,49 @@ fn starts_admission_through_the_device_probe_refuses_a_custody_mark_of_this_boot
     assert!(!dir.join("cell-identity").exists(), "no identity claimed");
 }
 
+#[test]
+fn stop_exits_1_beside_a_custody_mark_of_the_host_s_boot_and_0_behind_its_removal() {
+    let boot = super::binding::Host::system().instance_and_boot();
+    let boot = boot.map(|(_, boot)| boot);
+    let unmarked = i32::from(boot.is_none() && super::device::no_iommu_allowed());
+    for clean in [false, true] {
+        let scratch = Scratch::new();
+        let (dir, base) = (scratch.path(), base(scratch.path()));
+        identified(dir);
+        started(dir, 1);
+        if clean {
+            let open = open_record(&base, 1, &opened(Opened::Warm));
+            state::publish(dir, &record_name("open", 1), open.as_bytes()).unwrap();
+            let end = end_record(&base, 1, Ended::Clean);
+            state::publish(dir, &record_name("end", 1), end.as_bytes()).unwrap();
+        }
+        let stop = || {
+            let mut units = Fake {
+                live: Vec::new(),
+                stopped: Vec::new(),
+                lingering: 0,
+            };
+            let mut released = 0;
+            let release = |_: &str, _| {
+                released += 1;
+                true
+            };
+            let exit = stop_run(&base, &mut units, &mut counting(), release);
+            (exit, released)
+        };
+        assert_eq!(stop(), (unmarked, 1), "clean {clean}: no mark");
+        super::measure::mark(dir, boot.as_deref().unwrap_or(BOOT)).unwrap();
+        for run in 0..2 {
+            assert_eq!(stop(), (1, 1), "clean {clean}: stop {run} beside the mark");
+        }
+        super::measure::mark(dir, EARLIER).unwrap();
+        let stale = i32::from(boot.is_none());
+        assert_eq!(stop(), (stale, 1), "clean {clean}: an earlier boot's mark");
+        std::fs::remove_file(dir.join("cell-unstopped")).unwrap();
+        assert_eq!(stop(), (unmarked, 1), "clean {clean}: the mark removed");
+    }
+}
+
 /// All five command entry points share `run`'s startup contract: `command` runs only after `limits_as_errors` and
 /// `children_awaited` both return `Ok(())`.
 #[test]
