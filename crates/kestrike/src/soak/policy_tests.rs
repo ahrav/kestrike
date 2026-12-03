@@ -238,6 +238,22 @@ fn mappings_rewritten_to_ebs_between_the_two_reads_end_with_the_reach_refusal_ah
         .unwrap_err();
     assert!(refused.contains("does not attach"), "{refused}");
     assert!(!refused.contains("Shared"), "{refused}");
+    let mut another = single.clone();
+    another.nvme = single.nvme.clone().map(|nvme| NvmeBinding {
+        pci: (0x1d0f, 0x8061),
+        ..nvme
+    });
+    another.write(&path).unwrap();
+    assert_eq!(
+        recorded_exclusion(&path),
+        None,
+        "premise: nvme on 1d0f:8061 names no ownership mechanism"
+    );
+    assert_eq!(
+        operator_inputs(given, || recorded_exclusion(&path)),
+        Err(OperatorInputError::Missing("KESTRIKE_N_RESV")),
+        "an identity with no ownership mechanism ends with the baseline's refusal"
+    );
     std::fs::write(&path, b"no mappings file").unwrap();
     assert_eq!(
         operator_inputs(given, || recorded_exclusion(&path)),
