@@ -136,10 +136,6 @@ pub(crate) struct Local {
 }
 
 impl Local {
-    pub(crate) fn new(binder: Binder, stated: Stated) -> Self {
-        Self { binder, stated }
-    }
-
     fn recorded(&self) -> Result<Option<Recorded>, String> {
         match Mappings::read_regular(&bind::mappings_path(self.state_dir())) {
             Err(MappingsError::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -149,7 +145,7 @@ impl Local {
     }
 
     pub(crate) fn of(var: Var<'_>, binder: Binder) -> Result<Self, String> {
-        Stated::read(var).map(|stated| Self::new(binder, stated))
+        Stated::read(var).map(|stated| Self { binder, stated })
     }
 
     /// `worded` reads the binding variables only after validating the workload kind as `nvme` or `hdd`, then requires the stated kind to match the workload kind.
@@ -199,8 +195,26 @@ impl Local {
         }
     }
 
+    fn bound_as(&self, bound: Result<Mappings, BindError>) -> Result<Option<Recorded>, Unbound> {
+        match bound.map(|mappings| mappings.nvme) {
+            Ok(Some(nvme)) if self.stated.other_part(&nvme).is_some() => {
+                Err(unbound("the bound record is not of the stated parts", None))
+            }
+            Ok(nvme) => Ok(nvme.map(Recorded)),
+            Err(error) => Err(unbound(&error.to_string(), Some(&error))),
+        }
+    }
+
     fn holds(&self, record: &Recorded) -> bool {
         (self.resolved(record.serial())).is_ok_and(|live| live.sits_at(record))
+    }
+}
+
+fn unbound(why: &str, error: Option<&BindError>) -> Unbound {
+    Unbound {
+        why: why.to_owned(),
+        unrestored: matches!(error, Some(BindError::Unrestored(_))),
+        manifest: matches!(error, Some(BindError::Wc(_))),
     }
 }
 
@@ -260,29 +274,12 @@ impl Steps for Local {
         manifest: &Manifest,
         allow_no_iommu: bool,
     ) -> Result<Option<Recorded>, Unbound> {
-        let refused = |why: &str| Unbound {
-            why: why.to_owned(),
-            unrestored: false,
-            manifest: false,
-        };
         if serial != self.stated.serial {
-            return Err(refused("the serial is not the stated one"));
+            return Err(unbound("the serial is not the stated one", None));
         }
         let request = self.bind_request(manifest, allow_no_iommu);
         let product = (self.binder).product_at(self.state_dir().to_owned(), SysfsKernel);
-        match product.bind(&request) {
-            Ok(mappings) => match mappings.nvme {
-                Some(nvme) if self.stated.other_part(&nvme).is_some() => {
-                    Err(refused("the bound record is not of the stated parts"))
-                }
-                nvme => Ok(nvme.map(Recorded)),
-            },
-            Err(error) => Err(Unbound {
-                why: error.to_string(),
-                unrestored: matches!(error, BindError::Unrestored(_)),
-                manifest: matches!(error, BindError::Wc(_)),
-            }),
-        }
+        self.bound_as(product.bind(&request))
     }
 
     fn bound(

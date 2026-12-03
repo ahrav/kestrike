@@ -91,7 +91,8 @@ impl Planted {
     }
 
     fn local(&self, stated: Stated) -> Local {
-        Local::new(Binder::new(self.host.clone(), self.state.clone()), stated)
+        let binder = Binder::new(self.host.clone(), self.state.clone());
+        Local { binder, stated }
     }
 
     fn lock(&self) -> OwnerLock {
@@ -135,6 +136,13 @@ fn an_nvme_entry_requests_its_stated_serial_under_a_cache_name_stated_apart_from
         .starts_with(&volume)
     );
     assert!(refused(&[(SERIAL, LOCAL_SERIAL)]).starts_with(&volume));
+    let cache =
+        format!("{volume}: the cache's name, vol- and 1 to 17 lowercase hexadecimal digits");
+    for given in ["vol-0A1B2C3D4E5F60718", "vol-0a1b2c3d4e5f607180"] {
+        assert!(crate::bind::serial_of(given).is_some(), "{given}");
+        let named = refused(&[(VOLUME, given), (SERIAL, LOCAL_SERIAL)]);
+        assert_eq!(named, cache, "{given}");
+    }
     for serial in ["AWS 1", "AWS=1", "", "AWS1F2E3D4C5B6A798012"] {
         let named = refused(&[(VOLUME, CACHE_NAME), (SERIAL, serial)]);
         assert!(
@@ -465,7 +473,34 @@ fn a_bind_refused_ahead_of_the_driver_move_leaves_the_device_on_its_kernel_drive
     let bind = &kinds[kinds.find("\n    fn bind(").unwrap()..];
     let bind = &bind[..bind.find("\n    }\n").unwrap()];
     let made = "let request = self.bind_request(manifest, allow_no_iommu);";
-    assert!(bind.find(made).unwrap() < bind.find("product.bind(&request)").unwrap());
+    let sent = bind.find("self.bound_as(product.bind(&request))").unwrap();
+    assert!(bind.find(made).unwrap() < sent);
+
+    use crate::bind::BindError;
+    let parts = |bound: Result<crate::bind::Mappings, BindError>| match local.bound_as(bound) {
+        Ok(bound) => Ok(bound),
+        Err(refused) => Err((refused.why, refused.unrestored, refused.manifest)),
+    };
+    let written = record.0.nvme.clone().map(Recorded);
+    assert_eq!(parts(Ok(record.0.clone())), Ok(written));
+    let devices = record.with_eni().without_volume();
+    assert_eq!(parts(Ok(devices.0)), Ok(None));
+    let others = [
+        record.of_kind(DeviceKind::Hdd),
+        changed(&record, |nvme| nvme.serial = SPARE_SERIAL.to_owned()),
+        changed(&record, |nvme| nvme.pci = (0x1d0f, 0xcd02)),
+    ];
+    for other in others {
+        let why = "the bound record is not of the stated parts".to_owned();
+        assert_eq!(parts(Ok(other.0)), Err((why, false, false)));
+    }
+    let failed = || BindError::Unrestored(Box::new((BindError::Changed, BindError::Posture)));
+    assert_eq!(
+        parts(Err(failed())),
+        Err((failed().to_string(), true, false))
+    );
+    let moved = Err((BindError::Changed.to_string(), false, false));
+    assert_eq!(parts(Err(BindError::Changed)), moved);
 
     let ebs = Planted::new(&record, LOCAL_SERIAL, EBS);
     let attribute = on_driver(&ebs.host, BDF, "nvme");
@@ -781,12 +816,18 @@ fn start_names_this_file_s_owner_case_and_passes_the_entry_s_variables() {
     let owner = format!("{}::owner", module.strip_suffix("::tests").unwrap());
     assert_eq!(OWNER_CASE, owner);
     let binder = || Binder::new(Host::system(), PathBuf::from("/nonexistent"));
-    let local = Local::new(binder(), nvme());
+    let local = Local {
+        binder: binder(),
+        stated: nvme(),
+    };
     assert_eq!(local.case(), OWNER_CASE);
     let named = |short: &str, value: &str| (Reader::name(short), value.to_owned());
     let passed = [named(VOLUME, CACHE_NAME), named(SERIAL, LOCAL_SERIAL)];
     assert_eq!(local.passed(), passed);
-    let st1 = Local::new(binder(), hdd());
+    let st1 = Local {
+        binder: binder(),
+        stated: hdd(),
+    };
     assert_eq!(st1.passed(), [named(VOLUME, VOLUME_ID)]);
     let words =
         super::super::super::units::cased_words("unit", 60, &passed, Path::new("/x"), local.case());
