@@ -14,7 +14,7 @@ use crate::failover::serving::Cause;
 use crate::host::renewal::Renewal;
 use crate::storage::device::sim::{Media, media, sim_attached};
 use crate::storage::gate_fixture::{OwnerClock, Strategy, bounds_with, limits, own};
-use crate::storage::owner_fixture::write_tokens;
+use crate::storage::owner_fixture::{read_tokens, write_tokens};
 use crate::storage::volume_fixture::{BUFFER, DEPTH, MEDIA, TICK, config_for, facts};
 use crate::storage::{EngineBudget, FormatId, MetadataOutcome, Operation, Readiness, Volume};
 
@@ -317,7 +317,7 @@ fn a_closed_record_window_keeps_the_soak_from_the_replay_transition_until_a_read
     let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let (state, mut lock) = scratch("reach-window");
     let device = media(MEDIA);
-    let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
+    let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
         let control = scene.soak.device.clone().unwrap();
         let mut held = None;
         for _ in 0..400 {
@@ -342,9 +342,18 @@ fn a_closed_record_window_keeps_the_soak_from_the_replay_transition_until_a_read
             "held short"
         );
         assert_eq!(scene.soak.failure(), None);
+        assert_eq!(
+            shard_now(lock).label.map(|label| label.state),
+            Some(LabelState::Pending),
+            "the closed window admits no label commit"
+        );
         drop(planted);
         scene.step();
         assert_eq!(scene.soak.volume.readiness(), Readiness::Live);
+        assert_eq!(
+            shard_now(lock).label.map(|label| label.state),
+            Some(LabelState::Committed)
+        );
         for _ in 0..200 {
             scene.step();
         }
@@ -352,6 +361,141 @@ fn a_closed_record_window_keeps_the_soak_from_the_replay_transition_until_a_read
     .unwrap();
     assert_eq!(run.failure, None, "{run:?}");
     assert!(code(&run.line, "opened fresh"), "{run:?}");
+    drop(lock);
+    remove(&state);
+}
+
+/// The run ends with `SoakFailure::Label` when the pending label's ID differs from the volume's format ID. The store
+/// retains the pending label.
+#[test]
+fn a_pending_label_of_another_format_id_ends_label_and_the_store_commits_nothing() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    let (state, mut lock) = scratch("reach-pending-other-id");
+    let device = media(MEDIA);
+    let other = FormatId([7; 16]);
+    let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
+        let control = scene.soak.device.clone().unwrap();
+        let mut held = None;
+        for _ in 0..400 {
+            scene.step();
+            held = write_tokens(&control).get(1).copied();
+            if let Some(token) = held {
+                control.hold(token);
+                break;
+            }
+        }
+        let held = held.expect("slot B's RESET write");
+        let planted = NoRead::planted();
+        scene.now.set(WINDOW);
+        control.release(held);
+        for _ in 0..50 {
+            scene.step();
+        }
+        assert_eq!(scene.soak.volume.readiness(), Readiness::Loaded);
+        assert_ne!(scene.soak.volume.format_id(), Some(other));
+        let tenure = scene.soak.volume.tenure();
+        (scene.records)
+            .write_label(tenure, other, LabelState::Pending)
+            .expect("premise: a pending label takes another pending ID");
+        drop(planted);
+        scene.step();
+        assert_eq!(scene.soak.failure(), Some(SoakFailure::Label));
+        assert_eq!(
+            shard_now(lock).label,
+            Some(Label {
+                state: LabelState::Pending,
+                id: other
+            })
+        );
+    })
+    .unwrap();
+    assert_eq!(run.failure, Some(SoakFailure::Label), "{run:?}");
+    assert_eq!(run.readiness, Readiness::Loaded, "{run:?}");
+    assert!(!run.witnesses.served, "{run:?}");
+    assert_eq!(
+        run.label.map(|label| label.state),
+        Some(LabelState::Pending)
+    );
+    drop(lock);
+    remove(&state);
+}
+
+#[test]
+fn a_run_that_ends_unformatted_or_with_its_last_root_in_flight_closes_never_serving() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    let mut unformatted = Vec::new();
+    for n in 0..8 {
+        let (state, mut lock) = scratch(&format!("reach-ends-unformatted-{n}"));
+        let device = media(MEDIA);
+        let planted = std::cell::RefCell::new(None);
+        let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
+            let control = scene.soak.device.clone().unwrap();
+            let mut held = None;
+            for _ in 0..400 {
+                scene.step();
+                held = read_tokens(&control).get(n).copied();
+                let probing = scene.soak.metadata_outcome() == MetadataOutcome::Bootstrapping;
+                if held.is_some() || !probing {
+                    break;
+                }
+            }
+            let Some(held) = held else {
+                return;
+            };
+            control.hold(held);
+            *planted.borrow_mut() = Some(NoRead::planted());
+            scene.now.set(WINDOW);
+            control.release(held);
+            for _ in 0..50 {
+                scene.step();
+            }
+            if scene.soak.metadata_outcome() == MetadataOutcome::Unformatted {
+                assert!(!scene.soak.formatted, "the closed window held the format");
+                assert_eq!(scene.soak.failure(), None);
+                unformatted.push(n);
+            }
+        })
+        .unwrap();
+        drop(planted.take());
+        if unformatted.last() == Some(&n) {
+            assert!(code(&run.line, "MetadataOutcome::Unformatted"), "{run:?}");
+            assert_eq!(run.failure, Some(SoakFailure::NeverServing), "{run:?}");
+            assert_eq!((run.label, run.writes), (None, 0), "{run:?}");
+        }
+        drop(lock);
+        remove(&state);
+    }
+    assert!(
+        !unformatted.is_empty(),
+        "premise: a run ended unformatted behind a closed window"
+    );
+
+    let (state, mut lock) = scratch("reach-ends-root-in-flight");
+    let device = media(MEDIA);
+    let run = run_over(&mut lock, &device, WIDE, |scene, _| {
+        let control = scene.soak.device.clone().unwrap();
+        for _ in 0..400 {
+            scene.step();
+            if write_tokens(&control).len() >= 2 {
+                break;
+            }
+        }
+        assert_eq!(
+            write_tokens(&control).len(),
+            2,
+            "premise: slot B's RESET write"
+        );
+        assert_ne!(scene.soak.volume.readiness(), Readiness::Loaded, "premise");
+        assert_eq!(scene.soak.failure(), None);
+    })
+    .unwrap();
+    assert!(
+        code(&run.line, "MetadataOutcome::Open"),
+        "premise: the close's poll ended the root write: {run:?}"
+    );
+    assert_eq!(run.failure, Some(SoakFailure::NeverServing), "{run:?}");
+    let label = run.label.map(|label| label.state);
+    assert_eq!(label, Some(LabelState::Pending), "{run:?}");
     drop(lock);
     remove(&state);
 }
@@ -658,11 +802,13 @@ fn store_bytes(state: &std::path::Path) -> Vec<(std::ffi::OsString, Vec<u8>)> {
 /// ahead of the bump, in both directions.
 #[test]
 fn the_store_s_first_create_sets_the_bound_reach_and_each_mismatch_ends_with_the_reach_code() {
-    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let ebs = binding(DeviceKind::Ebs, 0x8061);
-    for (name, first, second, created, code) in [
+    let volume_serial = crate::bind::serial_of("vol-0a").unwrap();
+    let attached = super::bound_tests::binding(DeviceKind::Hdd, 0x8061, &volume_serial);
+    for (name, assumed, first, second, created, code) in [
         (
             "reach-shared-store",
+            DeviceKind::Nvme,
             &ebs,
             &nvme(),
             Reach::Shared,
@@ -670,12 +816,22 @@ fn the_store_s_first_create_sets_the_bound_reach_and_each_mismatch_ends_with_the
         ),
         (
             "reach-single-store",
+            DeviceKind::Nvme,
             &nvme(),
             &ebs,
             Reach::Instance,
             "reach=Instance",
         ),
+        (
+            "reach-attached-store",
+            DeviceKind::Hdd,
+            &attached,
+            &ebs,
+            Reach::Attached,
+            "reach=Attached",
+        ),
     ] {
+        let _assumed = crate::storage::device::assume_supplies(assumed);
         let (state, mut lock) = scratch(name);
         let opened = open(&mut lock, first).unwrap();
         assert_eq!(opened.read.read().value().reach, created, "{name}");
@@ -1091,8 +1247,18 @@ fn a_deferred_draw_taken_under_another_state_directory_s_lock_refuses_before_tha
     mappings.write(&setup.state.join("mappings")).unwrap();
     let draw = super::draw(&mut setup.lock, own());
     let (other_state, other_lock) = scratch("reach-draw-other-lock");
+    std::fs::copy(setup.state.join("mappings"), other_state.join("mappings")).unwrap();
+    assert_eq!(
+        other_lock.mappings().unwrap().nvme,
+        setup.lock.mappings().unwrap().nvme,
+        "premise: both directories record the drawn mapping"
+    );
     let taken = draw.take(&other_lock).map(drop);
-    assert!(taken.is_err(), "{taken:?}");
+    let refusal = taken.expect_err("the take refuses the other directory's lock");
+    assert!(
+        refusal.contains("taken under the lock of"),
+        "the refusal names both state directories: {refusal}"
+    );
     assert!(
         !other_state.join(super::STORE_DIR).exists(),
         "the other directory's store stays absent"
@@ -1569,6 +1735,74 @@ fn a_handle_that_fails_its_check_while_the_window_reads_open_starts_no_work_in_t
     remove(&other_state);
 }
 
+/// After the volume reaches `Readiness::Live`, enrolling another store's read with the run's attempt count causes
+/// `SoakFailure::Label` on the next turn.
+#[test]
+fn a_checked_handle_that_takes_another_store_s_read_at_its_own_attempt_ends_label() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    let (other_state, mut other_lock) = scratch("reach-swap-equal-source");
+    let foreign = (0..2)
+        .map(|_| open(&mut other_lock, &nvme()).unwrap().read)
+        .last()
+        .unwrap();
+    let (state, mut lock) = scratch("reach-swap-equal");
+    open(&mut lock, &nvme()).unwrap();
+    assert_eq!(
+        foreign.read().value().attempts,
+        shard_now(&lock).attempts + 1,
+        "premise: the foreign read names the attempt the run's own bump takes"
+    );
+    let device = media(MEDIA);
+    let mut foreign = Some(foreign);
+    let run = run_over(&mut lock, &device, WIDE, |scene, _| {
+        let live = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Live;
+        assert!(scene.until(400, live), "the first read opens the window");
+        assert_eq!(scene.soak.failure(), None);
+        let admitted = scene.soak.next_id;
+        scene.records.enroll(foreign.take());
+        scene.step();
+        assert_eq!(scene.soak.failure(), Some(SoakFailure::Label));
+        assert_eq!(
+            scene.soak.next_id, admitted,
+            "the failing turn admits nothing"
+        );
+    })
+    .unwrap();
+    assert_eq!(run.failure, Some(SoakFailure::Label), "{run:?}");
+    drop((lock, other_lock));
+    remove(&state);
+    remove(&other_state);
+}
+
+/// Enrolling the store's later bump read, which names the next attempt, causes `SoakFailure::Label` before the
+/// handle sends a shard-record read or the device accepts a write.
+#[test]
+fn a_handle_enrolled_for_a_later_tenure_of_its_own_store_ends_label_ahead_of_any_read() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    let (state, mut lock) = scratch("reach-later-tenure");
+    let device = media(MEDIA);
+    let before = device.borrow().clone();
+    let run = run_over(&mut lock, &device, WIDE, |scene, lock| {
+        let later = open(lock, &nvme()).unwrap().read;
+        assert_eq!(
+            later.read().value().attempts,
+            scene.soak.volume.tenure().target().attempts + 1,
+            "premise: the later bump names the next attempt"
+        );
+        scene.records.enroll(Some(later));
+        scene.step();
+        assert_eq!(scene.soak.failure(), Some(SoakFailure::Label));
+        assert_eq!(scene.records.sent_at(), None, "no read was sent");
+    })
+    .unwrap();
+    assert_eq!(run.failure, Some(SoakFailure::Label), "{run:?}");
+    assert_eq!(run.writes, 0, "{run:?}");
+    assert!(*device.borrow() == before, "the device keeps every byte");
+    assert_eq!(run.label, None, "{run:?}");
+    drop(lock);
+    remove(&state);
+}
+
 /// The returned `ReadOp` identifies the read admitted before the window closed.
 fn a_read_behind_a_renewed_closure(
     scene: &mut Scene<'_, '_, '_, '_>,
@@ -1634,6 +1868,7 @@ fn a_withdrawal_outside_a_due_read_behind_a_renewed_closure_fails_the_run_withdr
 
 #[test]
 fn a_quiesced_read_behind_a_renewed_closure_is_the_pause_s_only_while_no_withdrawal_stands() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     use crate::storage::ReadStatus;
     for withdraw in [false, true] {
         let (state, mut lock) = scratch(&format!("reach-quiesced-behind-closure-{withdraw}"));
@@ -1654,7 +1889,8 @@ fn a_quiesced_read_behind_a_renewed_closure_is_the_pause_s_only_while_no_withdra
                 "withdrawn {withdraw}: {failure:?}"
             );
             assert!(withdraw || failure.is_none(), "{failure:?}");
-        });
+        })
+        .unwrap();
         drop(run);
         drop(lock);
         remove(&state);
@@ -1663,6 +1899,7 @@ fn a_quiesced_read_behind_a_renewed_closure_is_the_pause_s_only_while_no_withdra
 
 #[test]
 fn a_closed_storage_at_a_closed_window_fails_the_run_at_its_read_and_its_fill() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let published = |soak: &SimSoak<'_, '_>| {
         soak.volume.readiness() == Readiness::Live && soak.published.iter().any(Option::is_some)
     };
@@ -1690,7 +1927,8 @@ fn a_closed_storage_at_a_closed_window_fails_the_run_at_its_read_and_its_fill() 
             "{:?}",
             scene.soak.failure()
         );
-    });
+    })
+    .unwrap();
     drop(run);
     drop(lock);
     remove(&state);
@@ -1724,7 +1962,8 @@ fn a_closed_storage_at_a_closed_window_fails_the_run_at_its_read_and_its_fill() 
         scene.soak.storage.close();
         scene.soak.advance();
         assert_eq!(scene.soak.failure(), Some(SoakFailure::Fill { key }));
-    });
+    })
+    .unwrap();
     drop(run);
     drop(lock);
     remove(&state);
@@ -1858,6 +2097,7 @@ fn successful_reads_that_leave_the_window_closed_end_the_run_unrenewed_with_no_s
 
 #[test]
 fn a_pause_longer_than_a_window_of_turns_cuts_no_empty_window() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let (state, mut lock) = scratch("reach-long-pause");
     let device = media(MEDIA);
     let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
@@ -1872,7 +2112,8 @@ fn a_pause_longer_than_a_window_of_turns_cuts_no_empty_window() {
         assert!(scene.soak.paused(), "no read was due");
         assert_eq!(scene.soak.window, window, "the pause cut no window");
         assert_eq!(scene.soak.failure(), None);
-    });
+    })
+    .unwrap();
     drop(run);
     drop(lock);
     remove(&state);
@@ -1921,6 +2162,7 @@ fn a_withdrawing_read_that_lands_with_a_fill_write_in_flight_drains_the_write_at
 
 #[test]
 fn format_and_begin_replay_refuse_label_at_their_own_boundary_with_no_device_write() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     use crate::failover::records::VolumeId;
     use crate::net::ownership::Shard;
     let (state, mut lock) = scratch("reach-label-boundary");
@@ -1990,7 +2232,8 @@ fn format_and_begin_replay_refuse_label_at_their_own_boundary_with_no_device_wri
         }
         assert_eq!(write_tokens(&control).len(), writes, "no device write");
         assert_eq!(shard_now(lock).label, label, "the run's label stands");
-    });
+    })
+    .unwrap();
     drop(run);
     drop(lock);
     remove(&state);
