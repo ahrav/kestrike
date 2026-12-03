@@ -702,6 +702,8 @@ pub(crate) fn judge_retention(
 /// cut that neither a capture nor a cut record names before it: after a
 /// capture with no whole-volume damage before its first lookup, it
 /// replaced the retained cut with a cold start.
+/// Whole-volume damage can explain a miss. A hit that [`revived`]
+/// attributes to a dropped cut still fails the activation.
 fn judge_cold_start(
     rows: &[&Row],
     log: &ActivationLog,
@@ -711,15 +713,20 @@ fn judge_cold_start(
     let Some(captured) = captured_before(rows, activation) else {
         return Ok(());
     };
-    if damaged_before_serving(rows, log, activation, Some(captured), |row| {
-        row.damaged_unit.is_none()
-    }) {
-        return Ok(());
-    }
-    if activation.cut.is_none()
-        && let Some(dropped) = behind_drop(rows, log, activation)
+    let dropped = match activation.cut {
+        None => behind_drop(rows, log, activation),
+        Some(_) => None,
+    };
+    if let Some(dropped) = dropped
+        && let Some(served) = revived(rows, log, activation, dropped)
     {
-        return revived(rows, log, activation, dropped).map_or(Ok(()), Err);
+        return Err(served);
+    }
+    let whole_volume = |row: &Row| row.damaged_unit.is_none();
+    if dropped.is_some()
+        || damaged_before_serving(rows, log, activation, Some(captured), whole_volume)
+    {
+        return Ok(());
     }
     Err(fail(
         op,

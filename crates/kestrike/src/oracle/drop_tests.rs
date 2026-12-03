@@ -410,8 +410,18 @@ enum Cold {
     Refilled,
 }
 
+/// `DamageThenDrop` records whole-volume damage before `T1` activates `CUT`; `DropThenDamage` records it after
+/// `T1_SECOND` activates and before its first lookup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Behind {
+    NoDrop,
+    Drop,
+    DamageThenDrop,
+    DropThenDamage,
+}
+
 /// Dropping `CUT` makes a cold hit on `(K, A)` a restart violation unless `A` is published again.
-fn cold_tenure(dropped: bool, cold: Cold) -> (History, OpId) {
+fn cold_tenure(behind: Behind, cold: Cold) -> (History, OpId) {
     let mut s = Script::new();
     if cold == Cold::Refilled {
         let pending = s.begin_publish(K, A, BODY, None);
@@ -419,12 +429,18 @@ fn cold_tenure(dropped: bool, cold: Cold) -> (History, OpId) {
     } else {
         s.publish(K, A, BODY);
     }
-    if dropped {
+    if behind != Behind::NoDrop {
         s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        if behind == Behind::DamageThenDrop {
+            s.damaged(RECOVERED, None);
+        }
         s.activate(RECOVERED, Some(T1), Some(CUT));
         s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
     }
     s.activate(RECOVERED, Some(T1_SECOND), None);
+    if behind == Behind::DropThenDamage {
+        s.damaged(RECOVERED, None);
+    }
     let label = match cold {
         Cold::Old => Some(A),
         Cold::Missed => None,
@@ -449,27 +465,35 @@ fn cold_tenure(dropped: bool, cold: Cold) -> (History, OpId) {
 
 #[test]
 fn a_cold_tenure_behind_a_drop_that_serves_a_member_of_the_dropped_cut_fails_at_the_hit() {
-    let (served, hit) = cold_tenure(true, Cold::Old);
-    let Verdict::Violation(failed) = check(&served) else {
-        panic!("{:?}", check(&served));
-    };
-    assert_eq!(
-        (failed.obligation, failed.rule, failed.op),
-        (
-            Obligation::Restart,
-            "a recovery-safe exclusion was revived after restart",
-            hit
-        )
-    );
-    for cold in [Cold::Missed, Cold::Fresh, Cold::Refilled] {
-        let legal = check(&cold_tenure(true, cold).0);
-        assert!(matches!(legal, Verdict::Pass(_)), "{cold:?}: {legal:?}");
+    // Whole-volume damage permits a cold start. A hit on a member captured by the dropped cut violates the restart
+    // obligation.
+    for behind in [Behind::Drop, Behind::DamageThenDrop, Behind::DropThenDamage] {
+        let (served, hit) = cold_tenure(behind, Cold::Old);
+        let Verdict::Violation(failed) = check(&served) else {
+            panic!("{behind:?}: {:?}", check(&served));
+        };
+        assert_eq!(
+            (failed.obligation, failed.rule, failed.op),
+            (
+                Obligation::Restart,
+                "a recovery-safe exclusion was revived after restart",
+                hit
+            ),
+            "{behind:?}"
+        );
+        for cold in [Cold::Missed, Cold::Fresh, Cold::Refilled] {
+            let legal = check(&cold_tenure(behind, cold).0);
+            assert!(
+                matches!(legal, Verdict::Pass(_)),
+                "{behind:?} {cold:?}: {legal:?}"
+            );
+        }
     }
 }
 
 #[test]
 fn a_cold_tenure_with_no_drop_that_reads_an_older_uncovered_label_passes() {
-    let undropped = check(&cold_tenure(false, Cold::Old).0);
+    let undropped = check(&cold_tenure(Behind::NoDrop, Cold::Old).0);
     assert!(matches!(undropped, Verdict::Pass(_)), "{undropped:?}");
 }
 

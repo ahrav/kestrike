@@ -718,18 +718,27 @@ fn hosted_drop(arm: Arm, then: Then, passes: u32) -> Report {
 const UNCOMMITTED: Arm = Arm::Timeout { commit: false };
 const COMMITTED: Arm = Arm::Timeout { commit: true };
 
-fn drop_write() -> (u32, Report) {
-    let uncommitted: Vec<(u32, Report)> = (0..8)
-        .map(|passes| (passes, hosted_drop(UNCOMMITTED, Then::End, passes)))
-        .filter(|(_, report)| {
-            let last = versions(report).last().expect("a seeded record");
-            last.checkpoint.is_some() && report.shards[FAULTED].blockers == [STALE]
-        })
-        .collect();
-    let [found] = &uncommitted[..] else {
-        panic!("one write of the owner's actor is the drop: {uncommitted:?}");
-    };
-    found.clone()
+/// `drop_write` returns the drop's position among the owner's actor's writes and the report from the run that left
+/// the write uncommitted. A hosted run is a function of its configuration and its arms, so one sweep of the
+/// positions serves every test of the process. `drop_write` rejects armed controls on the calling thread even when
+/// `FOUND` already holds the result.
+fn drop_write() -> (u32, &'static Report) {
+    static FOUND: std::sync::OnceLock<(u32, Report)> = std::sync::OnceLock::new();
+    refuse_armed_controls();
+    let (passes, report) = FOUND.get_or_init(|| {
+        let uncommitted: Vec<(u32, Report)> = (0..8)
+            .map(|passes| (passes, hosted_drop(UNCOMMITTED, Then::End, passes)))
+            .filter(|(_, report)| {
+                let last = versions(report).last().expect("a seeded record");
+                last.checkpoint.is_some() && report.shards[FAULTED].blockers == [STALE]
+            })
+            .collect();
+        let [found] = &uncommitted[..] else {
+            panic!("one write of the owner's actor is the drop: {uncommitted:?}");
+        };
+        found.clone()
+    });
+    (*passes, report)
 }
 
 #[test]

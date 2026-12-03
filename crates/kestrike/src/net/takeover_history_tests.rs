@@ -1009,24 +1009,38 @@ impl World {
         script.finish()
     }
 
+    /// A qualifying event counts as use across key groups when its tenure matches the drop's tenure. An untagged
+    /// publication or invalidation counts as use in the most recently activated tenure, or in `Tenure::INITIAL`
+    /// before the first activation.
     fn unused(&self, event: &Event) -> bool {
         let Event::Dropped { tenure, cut, .. } = event else {
             return true;
         };
-        !self.events.iter().any(|used| match used {
-            Event::Restore {
-                tenure: by,
-                cut: from,
-                ..
-            } => by == tenure && from == cut,
-            Event::Read {
-                tenure: by, answer, ..
-            } => by == tenure && !matches!(answer, Answer::Refused),
-            Event::Publish { tenure: by, .. } | Event::Invalidate { tenure: by, .. } => {
-                *by == Some(*tenure)
+        let mut active = Tenure::INITIAL;
+        for used in &self.events {
+            let by = match used {
+                Event::Activate { tenure, .. } => {
+                    active = *tenure;
+                    continue;
+                }
+                Event::Restore {
+                    tenure: by,
+                    cut: from,
+                    ..
+                } if from == cut => *by,
+                Event::Read {
+                    tenure: by, answer, ..
+                } if !matches!(answer, Answer::Refused) => *by,
+                Event::Publish { tenure: by, .. } | Event::Invalidate { tenure: by, .. } => {
+                    by.unwrap_or(active)
+                }
+                _ => continue,
+            };
+            if by == *tenure {
+                return false;
             }
-            _ => false,
-        })
+        }
+        true
     }
 
     /// Asserts the premise under which each group's judgment equals the whole history's: no damage row lies between
@@ -3169,7 +3183,9 @@ fn a_drop_behind_a_restore_or_a_read_in_another_key_group_keeps_every_groups_ret
         n: 1,
         tenure: Some(tenure),
     };
-    for used in [restore, missed(1, tenure), invalidated] {
+    // An untagged invalidation belongs to the tenure active when it runs, here the refusing tenure.
+    let untagged = Event::Invalidate { n: 1, tenure: None };
+    for used in [restore, missed(1, tenure), invalidated, untagged] {
         let mut world = refused();
         world.events.push(used);
         world.events.push(Event::Dropped {
