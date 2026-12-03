@@ -118,25 +118,35 @@ impl Cut {
     }
 }
 
-/// What sizes a tenure's storage and arena: the byte count the owner may write, the most keys it holds, the size classes and the operations in flight.
+/// The owner's byte and key limits, the size classes and the operations in flight size the tenure's storage and arena. The CPU pair places the environment's start on its owner CPU and the recovery on its recovery set.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Shape {
     pub(crate) bytes: u64,
     pub(crate) keys: u64,
     pub(crate) classes: Vec<Class>,
     pub(crate) concurrency: u32,
-    /// `Some(pair)` sets every plan's recovery CPUs to `pair.recovery`; `None` keeps the fixture's set. The closure that `started` returns initializes the environment on `pair.owner` for `Some(pair)` and returns `recovery-cpus` for `None`.
+    /// `Some(pair)` sets every plan's recovery CPUs to `pair.recovery()`; `None` keeps the fixture's set. The closure that `started` returns initializes the environment on `pair.owner()` for `Some(pair)` and returns `recovery-cpus` for `None`.
     pub(crate) cpus: Option<Cpus>,
 }
 
-/// `recovery` contains the reading thread's permitted CPUs except `owner`; `cpus_of` requires at least one CPU to remain.
+/// `cpus_of` builds the pair: `owner` is the reading thread's CPU, and `recovery` holds its other permitted CPUs, at least one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Cpus {
-    pub(crate) owner: u32,
-    pub(crate) recovery: CpuSet,
+    owner: u32,
+    recovery: CpuSet,
 }
 
-/// `cpus` samples the calling thread's permitted set and then its current CPU, once each. An affinity change between the two samples can place the CPU outside the set.
+impl Cpus {
+    pub(crate) fn owner(&self) -> u32 {
+        self.owner
+    }
+
+    pub(crate) fn recovery(&self) -> CpuSet {
+        self.recovery
+    }
+}
+
+/// The thread that runs the owner's loop calls `cpus` before the environment's start pins it to `owner`. `cpus` samples the thread's permitted set and then its current CPU, once each. An affinity change between the two samples can place the CPU outside the set.
 pub(crate) fn cpus() -> Result<Cpus, String> {
     let set = CpuSet::current();
     // SAFETY: Any thread may call `sched_getcpu` to query its current CPU.
@@ -306,7 +316,7 @@ impl Shape {
         let jobs = (crate::storage::checkpoint::WINDOWS + 2) as u32;
         (volume.recovery.jobs, volume.recovery.adopt) = (jobs, jobs);
         if let Some(cpus) = self.cpus {
-            volume.recovery.cpus = cpus.recovery;
+            volume.recovery.cpus = cpus.recovery();
         }
         if warm {
             let guard = self.guard()?.ok_or("bytes: the warm load's guard")?;

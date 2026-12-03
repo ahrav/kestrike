@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 use super::device::io_shape;
 use super::inputs::{Inputs, USAGE, Workload};
 use super::measure::{checked, finished, guarded, load_figures, published, sealed, sealed_by};
-use super::owner::{Cpus, Cut, Opened, Shape, cpus_of};
+use super::owner::{Cut, Opened, Shape, cpus_of};
 use super::owner_tests::Scratch;
 use super::phases::{Plan, Ran, five_phases};
 use super::phases_tests::{SAMPLES, TAPE, WARM_TAPE, plan, planned, ran};
@@ -485,10 +485,7 @@ pub(crate) fn provenance() -> Provenance {
         teardown: None,
         unstopped: false,
         io: None,
-        cpus: Cpus {
-            owner: 5,
-            recovery: CpuSet::from_cpus(&[0, 1]).unwrap(),
-        },
+        cpus: cpus_of(Ok(CpuSet::from_cpus(&[0, 1, 2]).unwrap()), Ok(5)).unwrap(),
     }
 }
 
@@ -576,7 +573,7 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
     assert_eq!(record["opens"].as_array().unwrap().len(), 3);
     assert_eq!(
         record["cpus"],
-        serde_json::json!({"owner": 5, "recovery": 2})
+        serde_json::json!({"owner": 5, "recovery": 3})
     );
     let filled = "wc_manifest_sha256: (manifest.as_ref().ok()).map(|manifest| manifest.sha256().to_owned()),";
     assert_eq!(include_str!("measure.rs").matches(filled).count(), 1);
@@ -1031,11 +1028,11 @@ fn the_input_check_gives_the_recovery_the_thread_s_cpus_less_the_owner_s_and_ref
                 mask.apply_current().unwrap();
                 let read = check().unwrap_or_else(|why| panic!("{why}"));
                 let cpus = (read.plan.shape.cpus).expect("the checked plan's shape holds the pair");
-                let owner = usize::try_from(cpus.owner).unwrap();
+                let owner = usize::try_from(cpus.owner()).unwrap();
                 let mut recovery = mask;
                 recovery.remove(owner);
                 assert!(mask.contains(owner), "{cpus:?} {mask:?}");
-                assert_eq!((cpus.recovery, read.cpus), (recovery, cpus));
+                assert_eq!((cpus.recovery(), read.cpus), (recovery, cpus));
                 let tape = Tape::parse(TAPE).unwrap();
                 let sized = read.workload.sized(&read.plan, &tape).unwrap();
                 assert_eq!(sized.shape.cpus, Some(cpus));
@@ -1054,6 +1051,14 @@ fn the_input_check_gives_the_recovery_the_thread_s_cpus_less_the_owner_s_and_ref
                 let alone =
                     format!("recovery-cpus: the thread may use the owner's CPU {owner} alone");
                 assert_eq!(refused, alone);
+                let other = recovery.cpus().next().unwrap();
+                CpuSet::from_cpus(&[other])
+                    .unwrap()
+                    .apply_current()
+                    .unwrap();
+                let moved =
+                    format!("recovery-cpus: the thread may use the owner's CPU {other} alone");
+                assert_eq!(super::owner::cpus().err(), Some(moved));
             })
             .join()
             .unwrap();
@@ -1079,11 +1084,11 @@ fn the_input_check_gives_the_recovery_the_thread_s_cpus_less_the_owner_s_and_ref
 fn the_pair_is_the_cpu_and_the_set_less_it_and_an_empty_remainder_or_a_failed_read_is_refused() {
     let set = |cpus: &[usize]| CpuSet::from_cpus(cpus).unwrap();
     let failed = || std::io::Error::from_raw_os_error(libc::EINVAL);
-    let pair = |owner, recovery| Ok(Cpus { owner, recovery });
-    assert_eq!(cpus_of(Ok(set(&[2, 3])), Ok(3)), pair(3, set(&[2])));
-    assert_eq!(cpus_of(Ok(set(&[0, 4, 9])), Ok(4)), pair(4, set(&[0, 9])));
-    assert_eq!(cpus_of(Ok(set(&[0, 1])), Ok(7)), pair(7, set(&[0, 1])));
-    assert_eq!(cpus_of(Ok(set(&[5])), Ok(1024)), pair(1024, set(&[5])));
+    let pair = |set, cpu| cpus_of(set, cpu).map(|pair| (pair.owner(), pair.recovery()));
+    assert_eq!(pair(Ok(set(&[2, 3])), Ok(3)), Ok((3, set(&[2]))));
+    assert_eq!(pair(Ok(set(&[0, 4, 9])), Ok(4)), Ok((4, set(&[0, 9]))));
+    assert_eq!(pair(Ok(set(&[0, 1])), Ok(7)), Ok((7, set(&[0, 1]))));
+    assert_eq!(pair(Ok(set(&[5])), Ok(1024)), Ok((1024, set(&[5]))));
     let alone = cpus_of(Ok(set(&[6])), Ok(6)).unwrap_err();
     assert_eq!(
         alone,

@@ -145,8 +145,8 @@ pub(crate) fn ended(
         "samples_sha256": provenance.samples_sha256,
         "io": provenance.io,
         "cpus": {
-            "owner": provenance.cpus.owner,
-            "recovery": provenance.cpus.recovery.len(),
+            "owner": provenance.cpus.owner(),
+            "recovery": provenance.cpus.recovery().len(),
         },
         "opens": opens,
         "cut": cut.as_deref().map(clipped),
