@@ -13,8 +13,8 @@ use crate::measurement_frame::records::{RecordKind, Records, canonical, pin};
 use crate::measurement_frame::records_support::{build, committed, object};
 use crate::measurement_frame::report::Judges;
 use crate::measurement_frame::report_support::{
-    Campaign, GATE_JUDGE, Seams, UNBOUND, at, at_mut, bind, bound, digest, filled, held, id_at,
-    id_of, integer, manifest, only, supported, word,
+    Campaign, Filled, GATE_JUDGE, Seams, UNBOUND, at, at_mut, bind, bound, digest, filled, held,
+    id_at, id_of, integer, manifest, only, supported, word,
 };
 use crate::measurement_frame::repository::git_show;
 use crate::measurement_frame::samples::per_request;
@@ -44,8 +44,8 @@ fn strings(value: &Value) -> Vec<String> {
     items(value).iter().map(string).collect()
 }
 
-fn quoted(path: &Value) -> String {
-    let path = string(path);
+fn quoted(reference: &Value) -> String {
+    let path = string(reference);
     assert!(
         path.chars().all(|c| (c == ' '
             || c.is_ascii_graphic()
@@ -231,8 +231,8 @@ fn a_later_policy_never_rejudges_a_campaign_registered_under_an_earlier_one() {
     let built_id = at(&c.value, "campaign").clone();
     for stated in [Some(built_id), None, Some(word("measure-0000000000000000"))] {
         c.fields().remove("campaign");
-        if let Some(stated) = &stated {
-            c.fields().insert("campaign", stated.clone());
+        if let Some(id) = &stated {
+            c.fields().insert("campaign", id.clone());
         }
         let receipt = taken(c.report(&log, manifest(), Seams::default()));
         assert_eq!(verdict(&receipt), "inconclusive", "{stated:?}");
@@ -358,9 +358,9 @@ fn an_unlogged_policy_is_refused() {
 }
 
 fn with(value: &Value, key: &str, member: Value) -> Value {
-    let mut value = value.clone();
-    object(&mut value).insert(key, member);
-    value
+    let mut edited = value.clone();
+    object(&mut edited).insert(key, member);
+    edited
 }
 
 #[test]
@@ -638,12 +638,12 @@ fn the_commit_must_hold_the_records_the_campaign_names() {
             .any(|reason| reason.contains("preceded the runs")),
         "{found:?}"
     );
-    let mut files = committed_files();
-    files.insert(
+    let mut without_policy = committed_files();
+    without_policy.insert(
         Text::from(format!("{RECORDS_PATH}/policy.json")),
         b"{}".to_vec(),
     );
-    let emptied = Seams::default().held(move |_, _, path| Ok(files.get(path).cloned()));
+    let emptied = Seams::default().held(move |_, _, path| Ok(without_policy.get(path).cloned()));
     let found = reasons(&taken(c.report(log(), manifest(), emptied)));
     holds(
         &found,
@@ -743,13 +743,13 @@ fn hosts_count_only_through_their_cpu_familys_admitted_reference_and_core_bound(
         c.cell("hit_latency", "hardware", name, Some(&data), &[]);
     }
     let cells = items(at(&c.value, "cells")).to_vec();
-    let binding = Seams::default().binding(move |_, _, hosts: &Object| {
+    let binding = Seams::default().binding(move |_, _, admitted: &Object| {
         let mut bound = Object::new();
         for cell in &cells {
             let client = match at(cell, "host") {
-                Value::String(host) => hosts
+                Value::String(host) => admitted
                     .get_text(host)
-                    .map(|host| at(host, "instance").clone()),
+                    .map(|admission| at(admission, "instance").clone()),
                 _ => None,
             };
             let mut run = Object::new();
@@ -837,11 +837,11 @@ fn a_family_with_two_references_or_an_inadmissible_reference_admits_no_host() {
         &host_reasons(&c.reported(), "h1"),
         "reference host ref is not admitted on its own",
     );
-    let hosts = vec![
+    let two_references = vec![
         c.host("ref", true, None, &[]),
         c.host("h1", true, None, &[]),
     ];
-    c.fields().insert("hosts", Value::Array(hosts));
+    c.fields().insert("hosts", Value::Array(two_references));
     holds(
         &host_reasons(&c.reported(), "h1"),
         "CPU family Graviton has 2 reference hosts, not one",
@@ -1032,7 +1032,7 @@ fn distinct_runs_evidence_kinds_and_separator_strings_keep_distinct_identities()
             .get(&json::line(&identity))
             .is_some()
     );
-    let identity = key_of(
+    let first_key = key_of(
         &id_of(records(), NO_PATCH),
         "hit_latency",
         "idle",
@@ -1045,12 +1045,12 @@ fn distinct_runs_evidence_kinds_and_separator_strings_keep_distinct_identities()
     let receipt = c.reported();
     assert_eq!(members(at(&receipt, "cells")), &kept);
     assert_eq!(
-        at(at(at_value(&kept, &identity), "header"), "rate"),
+        at(at(at_value(&kept, &first_key), "header"), "rate"),
         &integer(1000)
     );
     holds(
         &reasons(&receipt),
-        &format!("cell {identity} repeats a run identity"),
+        &format!("cell {first_key} repeats a run identity"),
     );
 }
 
@@ -1127,7 +1127,11 @@ fn a_cell_header_overrides_the_campaign_header_for_its_own_kind() {
 
 #[test]
 fn a_cell_rate_off_the_offered_rate_is_named_on_the_cell() {
-    let (document, records, log) = filled();
+    let Filled {
+        document,
+        records,
+        log,
+    } = filled();
     let mut c = Campaign::new(&records);
     let rate = |rate: u64| ("header", parsed(&format!(r#"{{"rate": {rate}}}"#)));
     let on_bound = c.hit(None, &[rate(2000)]);
@@ -1172,9 +1176,9 @@ fn a_cell_cpu_family_off_its_host_and_a_cell_platform_row_are_judged_on_the_cell
         "header cpu_family Xeon is not host h1's Graviton",
         "platform row 'nope' is not in the manifest",
     ];
-    let header = at(off, "header");
+    let effective = at(off, "header");
     assert_eq!(
-        (at(header, "cpu_family"), at(header, "platform_row")),
+        (at(effective, "cpu_family"), at(effective, "platform_row")),
         (&word("Xeon"), &word("nope"))
     );
     assert!(members(off).get("summary").is_some());
@@ -1303,7 +1307,11 @@ fn a_patched_campaign_of_an_unestablished_id_names_the_registration_ahead_of_the
 
 #[test]
 fn a_rate_off_the_offered_rate_and_campaign_labels_are_named() {
-    let (document, records, log) = filled();
+    let Filled {
+        document,
+        records,
+        log,
+    } = filled();
     let mut c = Campaign::new(&records);
     header_mut(&mut c).insert("rate", integer(2000));
     let receipt = taken(c.report(&log, &document, Seams::default().holding(&records)));
@@ -1369,12 +1377,12 @@ fn summary_of(c: &mut Campaign, data: &[u8], field: &str, workload: &str) -> Val
 }
 
 fn close(found: &Value, expected: f64) {
-    let Value::Float(found) = found else {
+    let Value::Float(number) = found else {
         panic!("a float, not {found:?}");
     };
     assert!(
-        (found - expected).abs() < 5e-7,
-        "{found} is {expected} to six places"
+        (number - expected).abs() < 5e-7,
+        "{number} is {expected} to six places"
     );
 }
 
@@ -1620,7 +1628,11 @@ fn a_malformed_or_oversized_samples_file_reads_inconclusive_without_a_summary() 
 
 #[test]
 fn a_terminated_samples_file_off_the_protocols_count_is_refused_before_any_line_is_decoded() {
-    let (document, records, log) = filled();
+    let Filled {
+        document,
+        records,
+        log,
+    } = filled();
     for (data, summarized) in [(b"x\ny\n".to_vec(), false), (latencies(700, 4000), true)] {
         let mut c = Campaign::new(&records);
         let cell = c.hit(Some(&data), &[]);
@@ -1699,12 +1711,12 @@ fn null_budgets_read_unscored_and_h_reads_no_class_verdict() {
         keys,
         ["gate", "handoff", "reasons", "receipt_sha256", "verdict"]
     );
-    let gate = at(h, "gate");
+    let provenance = at(h, "gate");
     assert_eq!(
-        at(gate, "manifest_sha256"),
+        at(provenance, "manifest_sha256"),
         &Value::String(digest().clone())
     );
-    assert_eq!(at(gate, "judge_sha256"), &word(GATE_JUDGE));
+    assert_eq!(at(provenance, "judge_sha256"), &word(GATE_JUDGE));
     holds(&reasons(h), FAULTED);
     assert!(!json::line(h).contains("p999"));
     let outcomes = at(&receipt, "outcomes");
@@ -1809,7 +1821,11 @@ fn judged_with(runs: &[Value]) -> Value {
 fn a_cell_on_a_bound_run_reads_its_summary_through_the_real_derivation() {
     use crate::hit_gate::run_support::{IDS, counts, stand_in};
     use crate::hit_gate::{Arm, schedule};
-    let (document, records, log) = filled();
+    let Filled {
+        document,
+        records,
+        log,
+    } = filled();
     let cell_key = ["request-weighted", "idle", "0"].map(Text::from);
     let plan = schedule(
         &Text::from("5"),
@@ -1838,20 +1854,20 @@ fn a_cell_on_a_bound_run_reads_its_summary_through_the_real_derivation() {
     let sha256 = at(at(&cell, "samples"), "sha256").clone();
     object(&mut runs[run]).insert("samples_sha256", sha256.clone());
     let judge = Text::from(GATE_JUDGE);
-    let gated = |runs: Vec<Value>| {
-        let receipt = judged_with(&runs);
-        let document = document.clone();
-        let judge = judge.clone();
+    let gated = |listed: Vec<Value>| {
+        let receipt = judged_with(&listed);
+        let manifest_of_gate = document.clone();
+        let judge_of_gate = judge.clone();
         move |reference: Option<&Value>, commit: &Value, hosts: &Object| {
             crate::measurement_frame::binding::hit_gate_by(
                 reference,
                 commit,
                 hosts,
-                &document,
+                &manifest_of_gate,
                 digest(),
                 &IDS,
                 &stand_in,
-                &judge,
+                &judge_of_gate,
                 &|_, _, _, _, _, _, _| Ok(receipt.clone()),
             )
         }
@@ -1868,12 +1884,12 @@ fn a_cell_on_a_bound_run_reads_its_summary_through_the_real_derivation() {
     );
     let h = at(&receipt, "hit_gate");
     assert_eq!(verdict(h), "inconclusive");
-    let gate = at(h, "gate");
+    let provenance = at(h, "gate");
     assert_eq!(
         (
-            at(gate, "reasons"),
-            at(gate, "open"),
-            at(at(gate, "cells"), CELL)
+            at(provenance, "reasons"),
+            at(provenance, "open"),
+            at(at(provenance, "cells"), CELL)
         ),
         (
             &parsed(r#"["a gate reason"]"#),
@@ -2211,11 +2227,11 @@ fn an_earlier_way_out_holds_where_a_later_one_applies_too() {
         });
         assert_eq!(refused(found), expected, "{name}");
     }
-    let always_miss = |v: &mut Object, sha256: Option<&str>, observed: &str| {
+    let always_miss = |v: &mut Object, digest: Option<&str>, observed: &str| {
         let controls = object(v.get_mut("controls").expect("controls"));
         let control = object(controls.get_mut("always-miss").expect("always-miss"));
         control.insert("observed", word(observed));
-        if let Some(sha256) = sha256 {
+        if let Some(sha256) = digest {
             object(control.get_mut("evidence").expect("evidence")).insert("sha256", word(sha256));
         }
     };
@@ -2379,11 +2395,11 @@ fn the_policy_record_is_read_again_after_the_registration_and_its_refusal_ends_t
         c.fields()
             .insert("campaign", Value::String(id_of(records(), NO_PATCH)));
         let calls = Cell::new(0);
-        let files = files.clone();
+        let registered = files.clone();
         let seams = Seams::default().held(move |_, _, path| {
             calls.set(calls.get() + 1);
             if calls.get() <= 3 {
-                Ok(files.get(path).cloned())
+                Ok(registered.get(path).cloned())
             } else if refuses {
                 Err(Refusal::refused(Text::from("the fourth read refuses")))
             } else {
@@ -2644,12 +2660,12 @@ fn the_public_report_takes_the_held_read_and_the_binding_of_production() {
     let public = taken(c.published(log(), manifest(), &crate::hit_gate::run_support::stand_in));
     let seamed = taken(c.report(log(), manifest(), Seams::default().held(git_show)));
     assert_eq!(public, seamed);
-    let gate = at(at(&public, "hit_gate"), "gate");
+    let provenance = at(at(&public, "hit_gate"), "gate");
     assert_eq!(
-        at(gate, "manifest_sha256"),
+        at(provenance, "manifest_sha256"),
         &Value::String(digest().clone())
     );
-    assert_eq!(at(gate, "judge_sha256"), &word(GATE_JUDGE));
+    assert_eq!(at(provenance, "judge_sha256"), &word(GATE_JUDGE));
     holds(
         &reasons(&public),
         &format!(
@@ -2783,10 +2799,10 @@ fn the_public_report_summarizes_a_cell_that_the_real_judgment_binds() {
             u64::from(position.slot),
             u64::from(position.repeat),
         ];
-        let id = episode(&arranged, &campaign_id(seed), coordinates);
-        let samples = std::fs::read(arranged.dir().join(format!("{id}.samples")))
+        let run_id = episode(&arranged, &campaign_id(seed), coordinates);
+        let samples = std::fs::read(arranged.dir().join(format!("{run_id}.samples")))
             .expect("the run's samples file reads");
-        (id, samples)
+        (run_id, samples)
     };
     let (run, candidate_samples) = run_of(Arm::B);
     let (_, main_samples) = run_of(Arm::A);
@@ -2863,11 +2879,11 @@ fn recorded_members(h: &Value) -> Value {
 /// `leveled` is `receipt` with `null` at the three members a judge digest reaches: its own
 /// `judge_sha256`, the gate's, and the digest of the gate's receipt.
 fn leveled(receipt: &Value) -> Value {
-    let mut receipt = with(receipt, "judge_sha256", Value::Null);
-    let h = at_mut(&mut receipt, "hit_gate");
+    let mut level = with(receipt, "judge_sha256", Value::Null);
+    let h = at_mut(&mut level, "hit_gate");
     object(h).insert("receipt_sha256", Value::Null);
     object(at_mut(h, "gate")).insert("judge_sha256", Value::Null);
-    receipt
+    level
 }
 
 /// The gate campaign holds sixteen runs, which the hit gate's judgment decides as a failed cell.
@@ -2915,13 +2931,16 @@ fn each_judge_digest_stands_in_its_own_receipt_behind_the_real_judgment() {
         .unwrap_or_else(|refusal| panic!("the gate judges its campaign: {refusal}"));
         word(&canonical(&receipt))
     };
-    let mut published = |frame: &Text, hit_gate: &Text| {
+    let mut published = |of_frame: &Text, of_gate: &Text| {
         taken(c.published_under(
             &log,
             &arranged.document,
             &manifest_sha256,
             &stand_in,
-            Judges { frame, hit_gate },
+            Judges {
+                frame: of_frame,
+                hit_gate: of_gate,
+            },
         ))
     };
     let digests = |receipt: &Value| {
@@ -3250,7 +3269,11 @@ fn a_revision_contrast_judges_its_ticket_by_the_hit_gates_result_before_its_demo
 
 #[test]
 fn the_receipts_reasons_stand_in_the_order_of_their_groups() {
-    let (document, records, log) = filled();
+    let Filled {
+        document,
+        records,
+        log,
+    } = filled();
     let mut c = Campaign::new(&records);
     c.fields()
         .insert("campaign", word("measure-0000000000000000"));
@@ -3457,10 +3480,12 @@ fn an_unreadable_control_evidence_or_samples_file_is_named_ahead_of_the_systems_
     let cell = c.hit(None, &[]);
     let samples = missing(&c, "samples");
     object(cells_mut(&mut c).last_mut().expect("a cell")).insert("samples", samples.clone());
-    let cell = with(&cell, "samples", samples.clone());
+    let unreadable_cell = with(&cell, "samples", samples.clone());
     let parses = Cell::new(0);
     let counting = counted(&parses);
-    let seams = Seams::default().pair(bound(&cell)).reader(counting);
+    let seams = Seams::default()
+        .pair(bound(&unreadable_cell))
+        .reader(counting);
     let receipt = taken(c.report(log(), &supported(), seams));
     assert_eq!(parses.get(), 0);
     let control = format!(
