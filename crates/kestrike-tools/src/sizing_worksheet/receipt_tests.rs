@@ -1,13 +1,17 @@
 //! The tests hold `check_values`, `receipt_shape`, `receipt_problem` and `calibration_problem` to the
 //! rows of `receipt_recorded.json`. Its first member names the commit, the interpreter's release, the
-//! machine, the C library, the frame judge's digest, the files the recorder held to that commit, what it
-//! read unchecked, the SHA-256 of the recorder's program and the command that ran it with the program as
-//! `$RECORDER`. Each row specifies edits to the recorded inputs and records the script's outcome. A
-//! failing row names a control row that differs from it in one member and has another outcome. Where a
-//! row includes `library`, that field records the library's differing outcome.
+//! machine, the C library, the frame judge's digest, the files the recorder compared with that commit's
+//! blobs once its rows had run, what it read unchecked, the SHA-256 of the recorder's program and the
+//! command that ran it with the program as `$RECORDER`. Each row specifies edits to the recorded inputs
+//! and records the script's outcome. Where a row includes `library`, that field records the library's
+//! differing outcome and is the row's expected outcome; otherwise the script's outcome is. A row whose
+//! expected outcome fails names a control row that differs from it in one member and has another
+//! expected outcome.
 
 use std::fs;
+use std::io;
 use std::sync::LazyLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::{calibration_problem, check_values, receipt_problem, receipt_shape};
 use crate::hit_gate::{DIGEST, Kind, Refusal};
@@ -188,8 +192,8 @@ fn edited(base: &Value, ops: Option<&Value>) -> Value {
 fn placed(value: &Value, directory: &Text, sha256: &Text) -> Value {
     match value {
         Value::String(text) => Value::String(
-            text.replace(&Text::from("{dir}"), directory)
-                .replace(&Text::from("{sha256}"), sha256),
+            text.replace(&Text::from("{sha256}"), sha256)
+                .replace(&Text::from("{dir}"), directory),
         ),
         Value::Array(items) => Value::Array(
             items
@@ -212,9 +216,17 @@ fn edit<'a>(row: &'a Object, part: &str) -> Option<&'a Value> {
     object(member(row, "edit")).get(part)
 }
 
-fn record(kind: &str) -> Value {
-    let records = object(member(&RECORDED, "records"));
-    json::parse(&text(member(records, kind)).to_string()).expect("a recorded record is JSON")
+static RECORDS: LazyLock<Object> = LazyLock::new(|| {
+    let mut decoded = Object::new();
+    for (kind, recorded) in object(member(&RECORDED, "records")).iter() {
+        let document = json::parse(&text(recorded).to_string()).expect("a recorded record is JSON");
+        decoded.insert(kind.clone(), document);
+    }
+    decoded
+});
+
+fn record(kind: &str) -> &'static Value {
+    member(&RECORDS, kind)
 }
 
 fn refused(refusal: &Refusal) -> Value {
@@ -240,9 +252,13 @@ fn record_edits<'a>(row: &'a Object, kind: &str) -> Option<&'a Value> {
 }
 
 /// `arrangement` joins the inputs a row's function reads into one value, so two rows compare member
-/// by member: the reference, the receipt's bytes or its encoding, document and nested member, each
-/// record as its decoded document, and the two digests the caller passes, the judge's as the SHA-256
-/// of the row's `judge` text.
+/// by member, and panics on an edit key the function does not recognize. For `check_values` the
+/// parts are the inputs and the values; for `calibration_problem`, the receipt and the statistics
+/// document; for `receipt_shape`, the receipt. For `receipt_problem` they are the reference, the
+/// receipt's bytes or its encoding, document and nested member, the decoded document of each record
+/// it pins, and the two digests the caller passes: the judge's is the SHA-256 of the row's `judge`
+/// text, or the recorded `frame_judge_sha256` in a row without one, and the manifest's is the row's
+/// `manifest`, or the base `manifest_sha256`. An edit of a record changes a member of its document.
 fn arrangement(row: &Object) -> Value {
     let function = text(member(row, "function")).to_string();
     let read: &[&str] = match function.as_str() {
@@ -292,14 +308,21 @@ fn arrangement(row: &Object) -> Value {
             if let Some(edits) = edit(row, "records") {
                 for (kind, _) in object(edits).iter() {
                     assert!(
-                        KINDS.iter().any(|known| *kind == *known),
-                        "a record kind, not {kind:?}"
+                        RecordKind::ALL.iter().any(|pinned| *kind == pinned.name()),
+                        "a record that `receipt_problem` pins, not {kind:?}"
                     );
                 }
             }
             let mut records = Object::new();
-            for kind in KINDS {
-                records.insert(kind, edited(&record(kind), record_edits(row, kind)));
+            for kind in RecordKind::ALL {
+                let edits = record_edits(row, kind.name());
+                let document = edited(record(kind.name()), edits);
+                assert!(
+                    edits.is_none() || differences(record(kind.name()), &document) > 0,
+                    "an edit of the {} record changes a member of it",
+                    kind.name()
+                );
+                records.insert(kind.name(), document);
             }
             parts.insert("records", Value::Object(records));
             let judge = match edit(row, "judge") {
@@ -314,7 +337,7 @@ fn arrangement(row: &Object) -> Value {
             parts.insert("receipt", edited(base("receipt"), edit(row, "receipt")));
             parts.insert(
                 "statistics",
-                edited(&record("statistics"), edit(row, "statistics")),
+                edited(record("statistics"), edit(row, "statistics")),
             );
         }
         _ => {
@@ -359,8 +382,8 @@ fn differences(one: &Value, other: &Value) -> usize {
     }
 }
 
-fn utf16(text: &str) -> Vec<u8> {
-    let mut bytes = vec![0xff, 0xfe];
+fn utf16(text: &str, mark: bool) -> Vec<u8> {
+    let mut bytes = if mark { vec![0xff, 0xfe] } else { Vec::new() };
     for unit in text.encode_utf16() {
         bytes.extend_from_slice(&unit.to_le_bytes());
     }
@@ -387,6 +410,11 @@ fn receipt_bytes(receipt: &Value) -> Vec<u8> {
     let mut line = json::line(document);
     if let Value::Object(nested) = nested {
         let arrays = index(member(nested, "arrays"));
+        assert!(
+            arrays <= json::MAX_DEPTH,
+            "a nested member holds at most {} arrays, not {arrays}",
+            json::MAX_DEPTH
+        );
         assert_eq!(line.pop(), Some('}'), "a nested member ends an object");
         line += &format!(
             ", {}: {}{}}}",
@@ -398,31 +426,67 @@ fn receipt_bytes(receipt: &Value) -> Vec<u8> {
     line.push('\n');
     match encoding.as_str() {
         "utf-8" => line.into_bytes(),
-        "utf-16" => utf16(&line),
+        "utf-16" => utf16(&line, true),
+        "utf-16-le" => utf16(&line, false),
         other => panic!("a recorded encoding, not {other}"),
     }
 }
 
 /// `thread_read` returns the `rchar` count of `/proc/thread-self/io`, the bytes that this thread's
-/// read calls have returned, and the length of the record it read, which the next count includes.
-fn thread_read() -> (u64, u64) {
-    let record = fs::read_to_string("/proc/thread-self/io")
-        .expect("this case needs /proc/thread-self/io (CONFIG_TASK_IO_ACCOUNTING)");
+/// read calls have returned, and the length of the record it read, which the next count includes. It
+/// returns `None` on a kernel that keeps no such record.
+fn thread_read() -> Option<(u64, u64)> {
+    let record = match fs::read_to_string("/proc/thread-self/io") {
+        Ok(record) => record,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
+        Err(error) => panic!("the thread's io record reads: {error}"),
+    };
     let count = record
         .lines()
         .find_map(|line| line.strip_prefix("rchar: "))
         .and_then(|count| count.parse().ok())
         .expect("the thread's io record holds rchar");
-    (count, record.len() as u64)
+    Some((count, record.len() as u64))
+}
+
+/// The C library's allocator reads one byte of `/proc/sys/vm/overcommit_memory` on the thread that
+/// first shrinks a heap, once per process. `STRAY` records whether the test has retried a read count
+/// that exceeded the expected total by one byte.
+static STRAY: AtomicBool = AtomicBool::new(false);
+
+/// `watched` runs `call` and returns its result, the count of `IN_OPEN` events that the watch of
+/// `directory` queued for `receipt.json` meanwhile, and the bytes this thread's reads returned
+/// meanwhile, where the kernel counts them.
+fn watched<R>(directory: &std::path::Path, call: impl FnOnce() -> R) -> (R, usize, Option<u64>) {
+    let mut opens = Opens::of(directory);
+    let before = thread_read();
+    let result = call();
+    let read = before
+        .zip(thread_read())
+        .map(|((before, record), (after, _))| {
+            after
+                .checked_sub(before + record)
+                .expect("the thread's read count holds the record read before it")
+        });
+    let events = opens
+        .opened()
+        .iter()
+        .filter(|name| *name == "receipt.json")
+        .count();
+    (result, events, read)
 }
 
 /// `run_receipt_problem` writes the record files and the receipt of `parts` into a fresh scratch
 /// directory and returns the outcome of `receipt_problem` on them under the two digests. It asserts
 /// that each loaded record's digest equals the script's `records_sha256` entry where the row edits
 /// that record and the base receipt's pin otherwise, and that the SHA-256 of the receipt's bytes
-/// equals the script's `bytes_sha256`. While `receipt_problem` runs it watches the directory's opens
-/// and counts the bytes this thread reads: the receipt opens at most once, exactly once where a
-/// receipt returns, and the thread reads the receipt's length for each open and no other byte.
+/// equals the script's `bytes_sha256`. For each call, it checks that the watch queues at most one
+/// `IN_OPEN` event for the receipt, and exactly one where a receipt returns; and, where the kernel
+/// counts them, that the bytes this thread reads equal the receipt's length times those events. The
+/// queue merges an event into an identical one queued just before it, and an open that reads nothing
+/// adds no bytes. A zero-byte open escapes both checks if the queue merges its event. If the byte
+/// count exceeds the expected count by one, `run_receipt_problem` repeats the measurement at most once
+/// per process and checks the new count against the expected count.
 fn run_receipt_problem(
     row: &Object,
     parts: &Object,
@@ -434,14 +498,11 @@ fn run_receipt_problem(
     let scratch = Scratch::new("sizing-receipt");
     let records = scratch.0.join("records");
     fs::create_dir(&records).expect("the records directory is made");
-    for (kind, document) in object(member(parts, "records")).iter() {
-        let written = match record_edits(row, &kind.to_string()) {
-            None => text(member(
-                object(member(&RECORDED, "records")),
-                &kind.to_string(),
-            ))
-            .to_string(),
-            Some(_) => json::line(document) + "\n",
+    let texts = object(member(&RECORDED, "records"));
+    for kind in KINDS {
+        let written = match record_edits(row, kind) {
+            None => text(member(texts, kind)).to_string(),
+            Some(_) => json::line(member(object(member(parts, "records")), kind)) + "\n",
         };
         fs::write(records.join(format!("{kind}.json")), written).expect("a record is written");
     }
@@ -474,21 +535,20 @@ fn run_receipt_problem(
          quotes, escapes or bytes that are no UTF-8"
     );
     let reference = placed(member(parts, "reference"), &directory, &sha256);
-    let mut opens = Opens::of(&scratch.0);
-    let (before, record) = thread_read();
-    let result = receipt_problem(&reference, &held, frame_judge_sha256, manifest_sha256);
-    let read = thread_read().0 - before - record;
-    let receipt_opens = opens
-        .opened()
-        .iter()
-        .filter(|name| *name == "receipt.json")
-        .count();
+    let call = || receipt_problem(&reference, &held, frame_judge_sha256, manifest_sha256);
+    let (mut result, mut receipt_opens, mut read) = watched(&scratch.0, call);
+    let whole = |events: usize| (events * data.len()) as u64;
+    if read == Some(whole(receipt_opens) + 1) && !STRAY.swap(true, Ordering::Relaxed) {
+        (result, receipt_opens, read) = watched(&scratch.0, call);
+    }
     assert!(receipt_opens <= 1, "{case:?} opens the receipt once");
-    assert_eq!(
-        read,
-        (receipt_opens * data.len()) as u64,
-        "{case:?} reads the receipt's bytes once for each open"
-    );
+    if let Some(read) = read {
+        assert_eq!(
+            read,
+            whole(receipt_opens),
+            "{case:?} reads the receipt's bytes once for each open"
+        );
+    }
     match result {
         Ok(Ok(receipt)) => {
             assert_eq!(receipt_opens, 1, "{case:?} reads the receipt it returns");
@@ -570,8 +630,8 @@ fn passes(outcome: &Value) -> bool {
 
 /// `provenance` requires `recorded` as the document's first member, holding `commit`, `python`,
 /// `machine`, `frame_judge_sha256`, `checked`, `unchecked`, `recorder_sha256`, `command` and `libc`,
-/// with 40 hex digits for `commit`, 64 for each digest, at least one nonempty string for `checked`
-/// and two nonempty strings for `libc`.
+/// with 40 lowercase hexadecimal digits for `commit`, 64 for each digest, a nonempty list of nonempty
+/// strings for `checked` and exactly two nonempty strings for `libc`.
 #[test]
 fn the_recorded_document_names_its_commit_interpreter_machine_judge_and_command() {
     assert_eq!(provenance(&RECORDED), Ok(()));
@@ -625,8 +685,9 @@ fn the_recorded_document_names_its_commit_interpreter_machine_judge_and_command(
     assert_eq!(member(receipt, "manifest_sha256"), base("manifest_sha256"));
 }
 
-/// Each row's function returns the row's `library` outcome where the row holds one, and otherwise
-/// the row's `script` outcome without its `bytes_sha256` and `records_sha256`.
+/// `expected` uses the row's `library` object after removing `difference` when the row holds one, and
+/// otherwise the row's `script` object without its `bytes_sha256` and `records_sha256`. A returned
+/// receipt stands in an outcome as the SHA-256 of its compact JSON text.
 #[test]
 fn each_function_gives_each_row_its_recorded_outcome() {
     let wrong: Vec<String> = rows()
@@ -666,11 +727,74 @@ fn each_row_that_fails_differs_from_its_control_in_one_member() {
     }
 }
 
+/// `receipt_problem` reads a record through its pin alone, so a row may edit the three pinned records
+/// and each edit must change a document member. For the statistics row, `arrangement` accepts
+/// version 3 and panics if an edit retains version 2, moves `record` to the end, or edits `revisions`.
+#[test]
+fn a_record_edit_changes_a_member_of_a_pinned_record() {
+    let all = rows();
+    let row = *all
+        .iter()
+        .find(|row| *text(member(row, "case")) == "a statistics record of another version")
+        .expect("the row of another statistics version");
+    let with = |records: &str| {
+        let mut changed = row.clone();
+        let edit = format!(r#"{{"records": {records}}}"#);
+        changed.insert("edit", json::parse(&edit).expect("an edit is JSON"));
+        std::panic::catch_unwind(|| arrangement(&changed)).is_ok()
+    };
+    assert!(with(r#"{"statistics": [["set", ["version"], 3]]}"#));
+    assert!(!with(r#"{"statistics": [["set", ["version"], 2]]}"#));
+    assert!(!with(
+        r#"{"statistics": [["delete", ["record"]], ["set", ["record"], "statistics"]]}"#
+    ));
+    assert!(!with(r#"{"revisions": [["set", ["frame"], []]]}"#));
+}
+
+/// `placed` preserves `{sha256}` and `{dir}` in the directory argument and expands both tokens in
+/// the reference.
+#[test]
+fn a_scratch_path_that_holds_a_token_is_placed_as_it_is() {
+    let digest = Text::from("0".repeat(64).as_str());
+    let reference = base("reference");
+    for directory in ["/scratch/plain", "/scratch/{sha256}", "/scratch/{dir}"] {
+        let placed = placed(reference, &Text::from(directory), &digest);
+        let placed = object(&placed);
+        assert_eq!(
+            text(member(placed, "path")).to_string(),
+            format!("{directory}/receipt.json")
+        );
+        assert_eq!(*text(member(placed, "sha256")), digest);
+    }
+}
+
+/// The byte count that `run_receipt_problem` asserts comes from the kernel's task I/O accounting. One
+/// read of the entire file contributes its length to the thread's count; a span with no read adds
+/// nothing.
+#[test]
+fn the_thread_s_read_count_grows_by_each_read_of_a_file() {
+    let count =
+        || thread_read().expect("this case needs /proc/thread-self/io (CONFIG_TASK_IO_ACCOUNTING)");
+    let scratch = Scratch::new("sizing-receipt-count");
+    let file = scratch.0.join("bytes");
+    fs::write(&file, b"twelve bytes").expect("the file is written");
+    let (start, first) = count();
+    let (idle, second) = count();
+    assert_eq!(idle - start - first, 0);
+    fs::read(&file).expect("the file reads");
+    let (once, third) = count();
+    assert_eq!(once - idle - second, 12);
+    fs::read(&file).expect("the file reads");
+    fs::read(&file).expect("the file reads again");
+    assert_eq!(count().0 - once - third, 24);
+}
+
+#[derive(Debug)]
 enum Shown {
     Row,
     Raised(&'static str),
     Refused,
-    Sentence,
+    Starting(&'static str),
     Ending(&'static str),
 }
 
@@ -686,40 +810,66 @@ impl Shown {
                 matches!(script.get("raised"), Some(Value::String(raised)) if *raised == *class)
             }
             Self::Refused => matches!(script.get("refused"), Some(Value::String(_))),
-            Self::Sentence => sentence.is_some(),
+            Self::Starting(words) => sentence.is_some_and(|sentence| sentence.starts_with(words)),
             Self::Ending(words) => sentence.is_some_and(|sentence| sentence.ends_with(words)),
         }
     }
 }
 
-/// Each listed `line` labels a row whose control passes, so a single member reaches each refusal,
-/// sentence, fault and failing part of the shape that the line labels. A line listed in `outcomes`
-/// needs one such row for each outcome listed there.
+/// `covered` returns whether a row of `all` witnesses `shown` at `line` of `function`: the row is
+/// labelled with the line, its script outcome fails and matches `shown`, and its control is a row of
+/// the same function whose expected outcome passes.
+fn covered(all: &[&Object], function: &str, line: u32, shown: &Shown) -> bool {
+    all.iter().any(|row| {
+        let script = script_outcome(row);
+        *text(member(row, "function")) == function
+            && row.get("line").is_some_and(|at| index(at) == line as usize)
+            && !passes(&Value::Object(script.clone()))
+            && shown.by(&script)
+            && row.get("control").is_some_and(|control| {
+                all.iter().any(|other| {
+                    *text(member(other, "function")) == function
+                        && member(other, "case") == control
+                        && passes(&expected(other))
+                })
+            })
+    })
+}
+
+/// Each line of `lines` has a witness under [`covered`], and each line of `outcomes`, where the
+/// script gives several outcomes, has one witness for each outcome listed there.
 #[test]
 fn each_line_of_each_function_fires_beside_a_passing_control() {
-    use Shown::{Ending, Raised, Refused, Row, Sentence};
+    use Shown::{Ending, Raised, Refused, Row, Starting};
     let lines: [(&str, &[u32]); 4] = [
-        ("check_values", &[475, 477, 479, 481]),
-        (
-            "receipt_problem",
-            &[512, 518, 520, 521, 522, 525, 527, 529, 532],
-        ),
-        (
-            "calibration_problem",
-            &[540, 543, 545, 546, 548, 554, 556, 561, 562],
-        ),
+        ("check_values", &[475, 479, 481]),
+        ("receipt_problem", &[518, 520, 522, 525, 527, 529, 532]),
+        ("calibration_problem", &[543, 545, 548, 556, 561, 562]),
         (
             "receipt_shape",
             &[498, 499, 500, 501, 502, 504, 505, 506, 507],
         ),
     ];
-    let outcomes: [(&str, u32, Shown); 11] = [
+    let outcomes: [(&str, u32, Shown); 16] = [
         ("check_values", 477, Refused),
         ("check_values", 477, Raised("AttributeError")),
         ("receipt_problem", 512, Raised("OSError")),
-        ("receipt_problem", 512, Sentence),
+        ("receipt_problem", 512, Ending(" names no path and SHA-256")),
+        (
+            "receipt_problem",
+            512,
+            Starting("comparison receipt '{dir}/absent.json' is unreadable: "),
+        ),
+        ("receipt_problem", 512, Ending(" is not a regular file")),
+        (
+            "receipt_problem",
+            512,
+            Ending(" is not the file its SHA-256 names"),
+        ),
         ("receipt_problem", 521, Raised("KeyError")),
         ("receipt_problem", 521, Raised("TypeError")),
+        ("calibration_problem", 540, Raised("KeyError")),
+        ("calibration_problem", 540, Raised("AttributeError")),
         ("calibration_problem", 546, Raised("KeyError")),
         ("calibration_problem", 546, Raised("TypeError")),
         (
@@ -739,66 +889,113 @@ fn each_line_of_each_function_fires_beside_a_passing_control() {
         ),
     ];
     let all = rows();
-    let covered = |function: &str, line: u32, shown: &Shown| {
-        all.iter().any(|row| {
-            *text(member(row, "function")) == function
-                && row.get("line").is_some_and(|at| index(at) == line as usize)
-                && shown.by(&script_outcome(row))
-                && row.get("control").is_some_and(|control| {
-                    all.iter().any(|other| {
-                        *text(member(other, "function")) == function
-                            && member(other, "case") == control
-                            && passes(&expected(other))
-                    })
-                })
-        })
-    };
     for (function, lines) in lines {
         for line in lines {
-            assert!(covered(function, *line, &Row), "{function} line {line}");
+            assert!(
+                covered(&all, function, *line, &Row),
+                "{function} line {line}"
+            );
         }
     }
-    for (at, (function, line, shown)) in outcomes.iter().enumerate() {
+    for (function, line, shown) in &outcomes {
         assert!(
-            covered(function, *line, shown),
-            "{function} line {line}, outcome {at} of the list"
+            covered(&all, function, *line, shown),
+            "{function} line {line}, {shown:?}"
         );
     }
 }
 
-/// The code points among the rows' term names that Unicode 13.0 leaves unassigned.
-const UNASSIGNED: [char; 1] = ['\u{378}'];
+/// `Ending` matches a suffix of `problem`; `Raised` requires an exact match in `raised`. Even `Row`
+/// requires a failing script outcome for coverage.
+#[test]
+fn a_witness_of_a_line_is_a_failing_row_of_the_listed_outcome() {
+    use Shown::{Ending, Raised, Refused, Row, Starting};
+    let script = |text: &str| match json::parse(text).expect("an outcome is JSON") {
+        Value::Object(script) => script,
+        other => panic!("an outcome is an object, not {other:?}"),
+    };
+    let lacks = " lacks a positive start or end value with a non-negative uncertainty";
+    let named = script(&format!(
+        r#"{{"problem": "calibration term x's drift is no finite number{lacks}"}}"#
+    ));
+    assert!(!Ending("'s drift is no finite number").by(&named));
+    assert!(Ending(lacks).by(&named));
+    let worded = script(
+        r#"{"problem": "comparison receipt '{dir}/raised OSError.json' is unreadable: absent"}"#,
+    );
+    assert!(!Raised("OSError").by(&worded) && !Refused.by(&worded));
+    assert!(Starting("comparison receipt '{dir}/raised OSError.json' is unreadable: ").by(&worded));
+    assert!(!Starting("comparison receipt '{dir}/absent.json' is unreadable: ").by(&worded));
+    let raised = script(r#"{"raised": "KeyError"}"#);
+    assert!(Raised("KeyError").by(&raised) && !Raised("TypeError").by(&raised));
+    assert!(!Ending("KeyError").by(&raised) && !Refused.by(&raised));
+    assert!(Refused.by(&script(r#"{"refused": "its values are no object"}"#)));
+    let control = script(
+        r#"{"function": "receipt_shape", "case": "a", "edit": {}, "script": {"shape": true}}"#,
+    );
+    let labelled = |shape: bool| {
+        script(&format!(
+            r#"{{"function": "receipt_shape", "case": "b", "control": "a", "line": 498,
+                "edit": {{}}, "script": {{"shape": {shape}}}}}"#
+        ))
+    };
+    let (passing, failing) = (labelled(true), labelled(false));
+    assert!(!covered(&[&control, &passing], "receipt_shape", 498, &Row));
+    assert!(covered(&[&control, &failing], "receipt_shape", 498, &Row));
+    assert!(!covered(&[&failing], "receipt_shape", 498, &Row));
+}
 
-/// `escaped` rewrites a code point of [`UNASSIGNED`] in `sentence` as its lowercase `\u` escape where
-/// `script` holds that escape and not the code point.
+/// Code points that Unicode 13.0 leaves unassigned: U+0378, which rows name a term by, and U+40000,
+/// whose escape has eight digits.
+const UNASSIGNED: [char; 2] = ['\u{378}', '\u{40000}'];
+
+/// `escaped` rewrites a code point of [`UNASSIGNED`] in `sentence` as its lowercase escape, `\u` and
+/// four digits up to U+FFFF and `\U` and eight digits above it, where `script` holds that escape and
+/// not the code point.
 fn escaped(sentence: &Text, script: &Text) -> String {
     let script = script.to_string();
     sentence
         .to_string()
         .chars()
         .map(|point| {
-            let escape = format!("\\u{:04x}", u32::from(point));
-            if UNASSIGNED.contains(&point) && !script.contains(point) && script.contains(&escape) {
-                escape
-            } else {
-                point.to_string()
+            if UNASSIGNED.contains(&point) {
+                let code = u32::from(point);
+                let escape = if code > 0xffff {
+                    format!("\\U{code:08x}")
+                } else {
+                    format!("\\u{code:04x}")
+                };
+                if !script.contains(point) && script.contains(&escape) {
+                    return escape;
+                }
             }
+            point.to_string()
         })
         .collect()
 }
 
 /// U+200B is assigned in Unicode 13.0 and both `repr` forms escape it, so a sentence that holds it
-/// as written stays apart from a script sentence that holds its escape. U+0378 beside it is
-/// rewritten in both arms.
+/// as written stays apart from a script sentence that holds its escape. U+0378 and U+40000 beside it
+/// remain literal in `Text::repr`; `escaped` converts them to `\u0378` and `\U00040000`, respectively,
+/// to match `script`.
 #[test]
 fn a_repr_difference_rewrites_an_unassigned_code_point_alone() {
-    let script = Text::from("['\\u0378', '\\u200b']");
-    let kept = Text::from("['\u{378}', '\\u200b']");
-    let written = Text::from("['\u{378}', '\u{200b}']");
+    let script = Text::from("['\\u0378', '\\U00040000', '\\u200b']");
+    let kept = Text::from("['\u{378}', '\u{40000}', '\\u200b']");
+    let written = Text::from("['\u{378}', '\u{40000}', '\u{200b}']");
     assert_eq!(Text::from("\u{200b}").repr(), "'\\u200b'");
+    assert_eq!(Text::from("\u{378}\u{40000}").repr(), "'\u{378}\u{40000}'");
     assert_eq!(escaped(&kept, &script), script.to_string());
     assert_ne!(escaped(&written, &script), script.to_string());
-    assert_eq!(escaped(&written, &script), "['\\u0378', '\u{200b}']");
+    assert_eq!(
+        escaped(&written, &script),
+        "['\\u0378', '\\U00040000', '\u{200b}']"
+    );
+    let short = Text::from("['\\u0378', '\\u40000', '\\u200b']");
+    assert_eq!(
+        escaped(&kept, &short),
+        "['\\u0378', '\u{40000}', '\\u200b']"
+    );
 }
 
 /// A row's `library` outcome differs from its `script` outcome and holds `fault` exactly where the
@@ -867,8 +1064,9 @@ fn each_library_outcome_is_a_difference_from_the_script() {
                 let parts = arrangement(row);
                 let bytes = receipt_bytes(member(object(&parts), "receipt"));
                 assert!(
-                    std::str::from_utf8(&bytes).is_err(),
-                    "{case:?} reads bytes that are no UTF-8"
+                    std::str::from_utf8(&bytes).is_err()
+                        || bytes.iter().take(2).any(|byte| *byte == 0),
+                    "{case:?} reads bytes that are no UTF-8 or hold a NUL in their first two"
                 );
             }
         }
@@ -878,8 +1076,8 @@ fn each_library_outcome_is_a_difference_from_the_script() {
 /// `receipt_problem` compares the receipt's `judge_sha256` and `manifest_sha256` with the digests its
 /// caller passes. The committed receipt passes under the recorded pair and gives the recorded sentence
 /// of another judge or manifest where either argument alone is another digest. A receipt that holds
-/// another judge's or another manifest's digest returns the script's receipt under that digest and
-/// gives the same sentence under the recorded pair.
+/// another judge's or another manifest's digest has a row that records the script's receipt under
+/// that digest, and gives the same sentence under the recorded pair.
 #[test]
 fn the_caller_s_digests_decide_the_judge_and_manifest_test() {
     let all = rows();
@@ -913,12 +1111,9 @@ fn the_caller_s_digests_decide_the_judge_and_manifest_test() {
         ),
     ] {
         let (own, under) = (find(own), find(under));
-        let returned = run(own);
-        assert!(object(&returned).get("receipt").is_some(), "{returned:?}");
-        assert_eq!(returned, expected(own));
-        assert_ne!(returned, expected(committed));
+        assert!(object(&expected(own)).get("receipt").is_some(), "{own:?}");
+        assert_ne!(expected(own), expected(committed));
         assert_eq!(run_under(own, judge, manifest), other);
-        assert_eq!(run(under), other);
         assert_eq!(expected(under), other);
     }
 }
