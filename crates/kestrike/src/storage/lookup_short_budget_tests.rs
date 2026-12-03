@@ -13,7 +13,7 @@ use std::rc::Rc;
 use super::batch_tests::{HIT, key, publish, ready};
 use super::budget::{WorkBudget, WorkCounters};
 use super::lookup::{GUARD_STEPS, INTERPOSE, LookupError, Pause};
-use super::lookup_tests::{paused, replace};
+use super::lookup_tests::{paused, pinned, replace};
 use super::owner::Storage;
 use super::test_platform::TestPlatform;
 use super::{AllocationId, Registration};
@@ -46,13 +46,6 @@ fn intervals(storage: &Storage<TestPlatform>, reader: &Registration<'_, TestPlat
         .registration_report(reader.index())
         .unwrap()
         .intervals
-}
-
-fn pinned(storage: &Storage<TestPlatform>, reader: &Registration<'_, TestPlatform>) -> Option<u64> {
-    storage
-        .registration_report(reader.index())
-        .unwrap()
-        .pinned_era
 }
 
 fn spent(counters: &WorkCounters) -> usize {
@@ -150,8 +143,9 @@ fn an_allowance_short_of_the_guard_bundle_pins_nothing_and_hashes_nothing() {
 /// An allowance that covers the guard bundle and is
 /// short of the bundle plus the hash charge pins, pays the bundle, and is
 /// refused `Contended` without one hash pass: none before the pin, where the
-/// property's `GUARD_STEPS + HASH_CHARGE` test keeps the unpaid derivation
-/// out, and none after it, where the paid route finds the budget empty.
+/// `GUARD_STEPS + HASH_CHARGE` check in `Registration::reserve` keeps the
+/// unpaid derivation out, and none after it, where the paid route finds the
+/// budget empty.
 #[test]
 fn an_allowance_short_of_the_bundle_plus_the_hash_charge_derives_no_route() {
     for allowance in GUARD_STEPS..GUARD_STEPS + HASH_CHARGE {
@@ -187,11 +181,13 @@ fn an_allowance_that_can_pay_the_pass_makes_it_once_before_the_pin() {
         assert_eq!(seen.counters.hashes, HASH_CHARGE, "{allowance}");
         assert!(seen.counters.comparisons >= 3, "{allowance}");
         assert!(seen.counters.updates >= 3, "{allowance}");
-        if allowance == HIT {
+        if allowance < HIT {
+            assert_eq!(seen.outcome, Err(LookupError::Contended), "{allowance}");
+        } else if !cfg!(miri) {
+            // A weak compare-exchange fails spuriously under Miri, and each
+            // failure costs one coordination attempt more than `HIT` holds.
             assert_eq!(seen.outcome, Ok(key(PRESENT)), "{allowance}");
             assert_eq!(seen.remaining, 0, "{allowance}");
-        } else {
-            assert_eq!(seen.outcome, Err(LookupError::Contended), "{allowance}");
         }
     }
 }

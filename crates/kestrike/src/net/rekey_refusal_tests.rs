@@ -348,3 +348,52 @@ fn a_rekey_with_only_retired_slots_succeeds() {
         );
     }
 }
+
+/// A refused re-key keeps the CONFIRM repeat a client spent on its pending handshake. The client repeats its
+/// CONFIRM once and then re-keys twice toward the ring's own key epoch, which the ring refuses: under a census
+/// with a live request the refusal is `Busy`, since the census is checked ahead of the ring, and under a
+/// quiescent census it is `Keys`. Each refusal leaves the client's state as it was, the spent repeat included.
+#[test]
+fn a_refused_rekey_keeps_the_confirm_repeat_a_client_spent() {
+    let (_, mut client) = ends(true);
+    client.table.confirm(PeerId(0)).expect(TAKEN);
+    let before = client.state();
+    assert_eq!(
+        before.view.confirm_repeats, 1,
+        "premise: the client's pending handshake has spent one CONFIRM repeat"
+    );
+    let entries = fresh(client.peers);
+    let live = RequestCensus {
+        active: 1,
+        draining: 0,
+        retired: 0,
+    };
+    assert_eq!(
+        client
+            .table
+            .rekey(&mut client.ring, &entries, KEY_EPOCH, NEXT_NONCE, live),
+        Err(RekeyError::Busy { census: live }),
+        "a live request refuses the re-key `Busy` ahead of the ring's refusal of its own key epoch"
+    );
+    assert_eq!(
+        client.state(),
+        before,
+        "a re-key refused `Busy` leaves the spent CONFIRM repeat counted"
+    );
+    assert_eq!(
+        client.table.rekey(
+            &mut client.ring,
+            &entries,
+            KEY_EPOCH,
+            NEXT_NONCE,
+            RequestCensus::default()
+        ),
+        Err(RekeyError::Keys(KeyError::SameEpoch { epoch: KEY_EPOCH })),
+        "premise: with no live request the same re-key is refused `Keys` for the ring's own key epoch"
+    );
+    assert_eq!(
+        client.state(),
+        before,
+        "a re-key refused `Keys` leaves the spent CONFIRM repeat counted"
+    );
+}

@@ -14,8 +14,9 @@
 //!   earlier core's lease held to the end: the reserved boxes stay, and the frames sent are, kind for kind
 //!   and grant for grant, those of the run that dropped it.
 //! - `the_drop_of_the_cores_own_lease_raises_its_requests_grant_by_one`: the control. The second core's own
-//!   request is handed fragment 0 and that lease is dropped: the next ACK's grant is one higher and the
-//!   reserved boxes stay, so the board's count and the grant read here do move for a release of the live core.
+//!   request is handed fragment 0 and that lease is dropped: the ACK of the next poll and the retry after it
+//!   each carry a grant one higher and the reserved boxes stay, so the board's count and the grant read here do
+//!   move for a release of the live core.
 //! - `a_third_core_is_refused_while_the_second_lives`: in each run a third core over the board is refused
 //!   `BoardInUse` while the second lives.
 //!
@@ -26,30 +27,20 @@
 
 use crate::storage::{Crc32c, EngineBudget};
 
-use super::datagram::{HEADER_LEN, PeerId};
 use super::fetch::{FetchConfig, FetchCoreError, Releases};
-use super::fetch_tests::{Fetcher, client, lease_of};
-use super::frame::{Header, Kind, encode};
+use super::fetch_tests::{Fetcher, SESSION, client, deliver, start_for};
+use super::frame::{Header, Kind};
 use super::requests::RequestTable;
 use super::session::{Admitted, Caps};
 
-/// The session the first core's request runs under: a window above the core's own.
-const WIDE: Admitted = Admitted {
-    peer: PeerId(0),
-    epoch: 3,
-    caps: Caps {
-        slots: 8,
-        window: 8,
-    },
-};
-
 /// The session the second core's request runs under: a window of one fragment, so its initial grant is 1.
+/// The first core's request runs under `SESSION`, whose window is above the core's own.
 const NARROW: Admitted = Admitted {
     caps: Caps {
         slots: 8,
         window: 1,
     },
-    ..WIDE
+    ..SESSION
 };
 
 /// The second request's initial grant: the lesser of the core's window, 2, and `NARROW`'s, 1.
@@ -89,48 +80,6 @@ struct Seen {
     third_refused: bool,
 }
 
-/// A START for `get`'s request naming a body of four fragments under allocation 9.
-fn start_for(get: &Header) -> Header {
-    let total = 4 * 8192;
-    Header {
-        kind: Kind::Start,
-        allocation: 9,
-        total,
-        body_len: total as u32,
-        metadata_len: 0,
-        count: 4,
-        grant: 0,
-        remaining_ms: 0,
-        ..*get
-    }
-}
-
-/// The DATA header of fragment 0 of `start`'s manifest and its datagram, the body full of zero bytes.
-fn fragment_zero(crc: Crc32c, start: &Header) -> Option<(Header, Vec<u8>)> {
-    let body = vec![0u8; 8192];
-    let header = Header {
-        kind: Kind::Data,
-        index: 0,
-        offset: 0,
-        ..*start
-    };
-    let wire = Header {
-        principal: 1,
-        key_epoch: 1,
-        owner_nonce: [0x0A; 16],
-        client_nonce: [0x0C; 16],
-        epoch: 3,
-        sequence: 1,
-        datagram_len: body.len() as u32,
-        ..header
-    };
-    let mut encoded = [0u8; HEADER_LEN];
-    encode(crc, &wire, [&body, &[]], &mut encoded).ok()?;
-    let mut bytes = encoded.to_vec();
-    bytes.extend_from_slice(&body);
-    Some((header, bytes))
-}
-
 /// Polls `core` at `now_us` and appends the kind and grant of each frame it sends to `frames`.
 fn sent(core: &mut Fetcher<'_>, now_us: u64, frames: &mut Vec<(Kind, u32)>) -> Option<Header> {
     let mut last = None;
@@ -152,13 +101,12 @@ fn run(dropped: Dropped) -> Result<Seen, &'static str> {
     // The first core hands out fragment 0 of its request and goes with the lease held.
     let mut first = client(&releases, 1, 2, 2);
     let old = first
-        .fetch(WIDE, [7; 32], 0, 1 << 20, 0, 1_000_000)
+        .fetch(SESSION, [7; 32], 0, 1 << 20, 0, 1_000_000)
         .map_err(|_| "the first core admits a request")?;
     let get = sent(&mut first, 0, &mut Vec::new()).ok_or("the first core sends its GET")?;
-    let start = start_for(&get);
-    first.start(WIDE, &start, 0);
-    let (header, bytes) = fragment_zero(crc, &start).ok_or("a canonical DATA frame")?;
-    first.data(WIDE, &header, lease_of(&pool, &bytes), 0);
+    let start = start_for(&get, 4 * 8192);
+    first.start(SESSION, &start, 0);
+    deliver(&mut first, &pool, crc, SESSION, &start, 0);
     let mut earlier = Some(
         first
             .take(old)
@@ -179,15 +127,11 @@ fn run(dropped: Dropped) -> Result<Seen, &'static str> {
         drop(second);
         return Err("the second core sends its GET");
     };
-    let start = start_for(&get);
+    let start = start_for(&get, 4 * 8192);
     second.start(NARROW, &start, 0);
     let mut own = None;
     if dropped == Dropped::Own {
-        let Some((header, bytes)) = fragment_zero(crc, &start) else {
-            drop(second);
-            return Err("a canonical DATA frame");
-        };
-        second.data(NARROW, &header, lease_of(&pool, &bytes), 0);
+        deliver(&mut second, &pool, crc, NARROW, &start, 0);
         own = second.take(new);
         if own.is_none() {
             drop(second);
@@ -311,9 +255,9 @@ fn the_drop_of_the_cores_own_lease_raises_its_requests_grant_by_one() {
         "before its lease is released the request's grant is its initial one: {seen:?}"
     );
     assert_eq!(
-        seen.after.last().map(|&(kind, grant)| (kind, grant)),
-        Some((Kind::Ack, INITIAL + 1)),
-        "the board counts a release of the live core's lease for its request: {seen:?}"
+        seen.after,
+        [(Kind::Ack, INITIAL + 1); 2],
+        "the board counts a release of the live core's lease for its request: the poll that visits the slot after the drop sends an ACK with the raised grant, and the retry sends it again: {seen:?}"
     );
 }
 

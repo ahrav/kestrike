@@ -2,9 +2,10 @@
 //! chain summary and both bucket lines beside the window's five, under the pool gate.
 //!
 //! A hint has no effect a program can observe, so each test counts the calls of `prefetch::hint`
-//! (`WRITE_HINTS`) and `prefetch::hint_read` (`READ_HINTS`) on its own thread. The storage is the indexed
-//! one of `publish_tests`: 16 slots, so the pool holds a placement window (`free::WINDOW`, four slots),
-//! and one shard of 8 keys. The key is 32 bytes of 0x5A and the layout 4 metadata bytes and 20 body bytes.
+//! (`WRITE_HINTS`) and `prefetch::hint_read` (`READ_HINTS`) on its own thread. The storage of the claim
+//! tests is the indexed one of `publish_tests`: 16 slots, so the pool holds a placement window
+//! (`free::WINDOW`, four slots), and one shard of 8 keys. The key is 32 bytes of 0x5A and the layout 4
+//! metadata bytes and 20 body bytes.
 //! A count cannot tell which lines were hinted, so the keyed claim is also judged by address:
 //! `prefetch::HINT_LOG` records each hint's address and kind while a test keeps a log there.
 //!
@@ -13,7 +14,12 @@
 //!   `Pool::prefetch_claim` alone issues five (the window's two record lines and its free-slot, tail and
 //!   policy-link lines) and `Storage::prefetch_bucket` alone issues three (the chain summary line and
 //!   the two bucket lines). The addresses `reserve_layout` hints for a store are then exactly the eight
-//!   distinct addresses the two parts hint.
+//!   distinct addresses the two parts hint. The bucket part is judged on its own: its three addresses are
+//!   the chain summary and both lines of the key's bucket, worked out from the key's route and the
+//!   index's run table.
+//! - `a_keyed_claim_on_a_held_pool_gate_refuses_and_hints_nothing`: the same keyed claim while another
+//!   holder has the pool gate refuses `Gate(Contended)` and leaves the hint log empty, so the claim's
+//!   hints come after its gate try.
 //! - `the_same_claim_without_a_key_hints_one_line`: the sibling. The same storage and layout with no
 //!   fingerprint: `reserve_layout` itself issues no write hint, and `Storage::reserve`, the reservation with
 //!   no key, issues exactly one write hint, the record line its completion writes, which it asks for
@@ -24,7 +30,11 @@
 //!   the route `KeyHasher::route` returns and leaves an equal budget: one `HASH_CHARGE` of hash steps
 //!   and nothing else. The three hints of each are, by address and kind, the chain summary and both
 //!   lines of the bucket the returned route selects, worked out from the route's position and bucket and
-//!   the index's run table. With a budget of zero both refuse `BudgetExhausted` and hint nothing.
+//!   the index's run table. With a budget of zero both refuse `BudgetExhausted` and hint nothing. The
+//!   storage of this test has three shards, the middle one disabled, and routes with the `by_first_byte`
+//!   seam of `publish_tests`: the key of 0xFF bytes goes to position 1, shard 2 and bucket 1, the other
+//!   three to position 0, shard 0 and bucket 0. A hint that takes its run by another number than the
+//!   position, or its bucket by another number than the route's, then names other lines.
 //!
 //! Each test reads what it judges into plain values inside a function that ends the reservation and
 //! the storage, and asserts afterwards, premises first.
@@ -34,15 +44,22 @@ use std::sync::atomic::AtomicU64;
 
 use super::budget::{WorkBudget, WorkCounters};
 use super::free::window_of;
+use super::gate::GateError;
 use super::layout::AllocationLayout;
+use super::owner::Storage;
 use super::prefetch::{HINT_LOG, READ_HINTS, WRITE_HINTS};
-use super::publish_tests::{budget, index_config, storage as indexed};
-use crate::index::{Bucket, HASH_CHARGE, Key, KeyRoute, Prefetch, RouteError};
+use super::publish_tests::{budget, by_first_byte, index_config, install_seam, storage as indexed};
+use super::reserve::ReserveError;
+use super::test_platform::TestPlatform;
+use crate::index::{Bucket, HASH_CHARGE, Key, KeyRoute, Prefetch, RouteError, ShardIndex};
 
 /// Slots of the pool: four placement windows.
 const SLOTS: usize = 16;
 /// The one shard's key limit.
 const LIMITS: [usize; 1] = [8];
+/// The key limits of the routed storage's shards. The middle shard is disabled, so the last shard has
+/// position 1 among the enabled shards and index 2.
+const ROUTED_LIMITS: [usize; 3] = [8, 0, 8];
 const KEY: Key = [0x5A; 32];
 const METADATA: usize = 4;
 const BODY: usize = 20;
@@ -115,14 +132,16 @@ struct Claimed {
     /// Each hint, in call order: of `Pool::prefetch_claim` alone, of `Storage::prefetch_bucket` alone and
     /// across `reserve_layout`.
     logs: [Vec<Hinted>; 3],
+    /// The chain summary and both lines of the key's bucket, from the key's route and the index's run
+    /// table, in ascending order.
+    bucket: Vec<usize>,
     reserved: bool,
     cancelled: bool,
 }
 
-/// One `reserve_layout` on a fresh indexed storage, with the key's fingerprint when `keyed`.
-fn claim(keyed: bool) -> Claimed {
-    let storage = indexed(SLOTS, &index_config(&LIMITS, (1, 1), 1));
-    let (live, root) = storage.live().expect("premise: the storage is live");
+/// The layout every claim here asks for and the route of [`KEY`] on `storage`.
+fn layout_and_route(storage: &Storage<TestPlatform>) -> (AllocationLayout, KeyRoute) {
+    let (_, root) = storage.live().expect("premise: the storage is live");
     let layout = AllocationLayout::new(
         Some(METADATA),
         Some(BODY),
@@ -131,10 +150,21 @@ fn claim(keyed: bool) -> Claimed {
         &storage.record,
     )
     .expect("premise: the layout fits the root caps");
-    let fingerprint = storage
+    let route = storage
         .route(&KEY)
-        .expect("premise: the index routes the key")
-        .fingerprint();
+        .expect("premise: the index routes the key");
+    (layout, route)
+}
+
+/// One `reserve_layout` on a fresh indexed storage, with the key's fingerprint when `keyed`.
+fn claim(keyed: bool) -> Claimed {
+    let storage = indexed(SLOTS, &index_config(&LIMITS, (1, 1), 1));
+    let (live, _) = storage.live().expect("premise: the storage is live");
+    let (layout, route) = layout_and_route(&storage);
+    let fingerprint = route.fingerprint();
+    let index = storage.index().expect("premise: the storage has an index");
+    let mut bucket = bucket_lines(&route, &index.prefetch(true)).to_vec();
+    bucket.sort_unstable();
     let window = window_of(fingerprint, live.descriptor().slot_count).is_some();
     let (((), of_claim), claim_log) = logged(|| Hints::during(|| live.prefetch_claim(fingerprint)));
     let (((), of_bucket), bucket_log) =
@@ -152,6 +182,7 @@ fn claim(keyed: bool) -> Claimed {
         parts: (of_claim, of_bucket),
         claim: hinted,
         logs: [claim_log, bucket_log, layout_log],
+        bucket,
         reserved,
         cancelled,
     }
@@ -205,9 +236,45 @@ fn a_keyed_claim_into_a_window_hints_five_claim_lines_and_three_bucket_lines() {
         "premise: the window's five hints and the bucket's three name eight addresses: {parts:x?}"
     );
     assert_eq!(
+        stores(of_bucket),
+        claimed.bucket,
+        "the bucket's three hints are the chain summary and both lines of the key's bucket"
+    );
+    assert_eq!(
         stores(of_layout),
         parts,
         "a keyed claim hints for a store exactly the window's five lines and the bucket's three"
+    );
+}
+
+/// The claim tries the pool gate before it hints: while another holder has the gate, the keyed claim
+/// refuses `Gate(Contended)` and the hint log stays empty, so the gate try comes ahead of every hint, for
+/// a store or for a load.
+#[test]
+fn a_keyed_claim_on_a_held_pool_gate_refuses_and_hints_nothing() {
+    let (refusal, log) = {
+        let storage = indexed(SLOTS, &index_config(&LIMITS, (1, 1), 1));
+        let (live, _) = storage.live().expect("premise: the storage is live");
+        let (layout, route) = layout_and_route(&storage);
+        let held = live.lock().expect("premise: the pool gate is free");
+        let mut funds = budget();
+        let (refusal, log) = logged(|| {
+            storage
+                .reserve_layout(live, layout, Some(route.fingerprint()), &mut funds)
+                .err()
+        });
+        drop(held);
+        (refusal, log)
+    };
+    assert_eq!(
+        refusal,
+        Some(ReserveError::Gate(GateError::Contended)),
+        "a keyed claim on a held pool gate refuses Contended"
+    );
+    assert_eq!(
+        log,
+        Vec::new(),
+        "a claim the pool gate refuses issues no hint"
     );
 }
 
@@ -278,9 +345,11 @@ struct Routed {
     lines: [(Vec<Hinted>, Option<Vec<Hinted>>); 2],
 }
 
-/// Routes `key` three ways on a fresh indexed storage, each from a budget of `steps`.
+/// Routes `key` three ways on a fresh storage of [`ROUTED_LIMITS`] under the `by_first_byte` seam, each
+/// from a budget of `steps`.
 fn routed(key: &Key, steps: usize) -> Routed {
-    let storage = indexed(SLOTS, &index_config(&LIMITS, (1, 1), 1));
+    let mut storage = indexed(SLOTS, &index_config(&ROUTED_LIMITS, (1, 1), 1));
+    install_seam(&mut storage, by_first_byte);
     let index = storage.index().expect("premise: the storage has an index");
     let mut funds = WorkBudget::new(steps);
     let (route, hints) = Hints::during(|| index.hasher.route(key, &index.geometry, &mut funds));
@@ -325,11 +394,27 @@ fn route_prefetching_returns_the_route_and_debits_the_charge_of_route() {
         hashes: HASH_CHARGE,
         ..WorkCounters::default()
     };
-    for key in [KEY, [0; 32], [0xFF; 32], counting] {
+    // The seam sends a key whose first byte is below 128 to the first enabled shard's first bucket and
+    // every other key to the last enabled shard with every bucket bit set.
+    let low = (0, ShardIndex(0), 0);
+    let high = (1, ShardIndex(2), 1);
+    for (key, place) in [
+        (KEY, low),
+        ([0; 32], low),
+        ([0xFF; 32], high),
+        (counting, low),
+    ] {
         let funded = routed(&key, STEPS);
         assert!(
             funded.plain.0.is_ok() && funded.plain.0.ok() == funded.unpaid,
             "premise: `route` returns the key's route: {funded:?}"
+        );
+        assert_eq!(
+            funded
+                .unpaid
+                .map(|route| (route.position(), route.shard(), route.bucket())),
+            Some(place),
+            "premise: the seam routes the key to this position, shard and bucket: {funded:?}"
         );
         assert_eq!(
             (funded.plain.1.remaining(), funded.plain.1.counters()),

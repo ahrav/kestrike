@@ -21,19 +21,28 @@ Pull requests and pushes to `main` run, in dependency order:
    process's peak resident memory, and the simulation worker's
    protocol contract case under `--cfg protocol_contract`, in its own target
    directory, which feeds each worker output form the supervisor's parser
-   reads through that parser. Cargo starts each test binary of the suite
+   reads through that parser. The lane writes the case's run to
+   `contract.txt` in the evidence and fails without the case's passing
+   line there; the workspace receipt binds that file, and credit reads
+   the line from it again, so a completed receipt whose `contract.txt`
+   lacks the line is refused. Cargo starts each test binary of the suite
    through `scripts/peak-rss.py`, which records the binary's peak resident
-   memory in `peak-rss.txt` in the evidence; the lane fails when the
+   memory in `peak-rss.txt` in the evidence. The workspace receipt binds
+   that file as well, and credit holds the library's test process to the
+   lane's bound again in the bytes it binds, so a completed receipt whose
+   record does not show that process within the bound is refused. The
+   lane fails when the
    library's test process, `kestrike-<hash>`, peaked above
    `LIBRARY_PEAK_MIB` in `scripts/rust-lane.sh` (4096 MiB on four test
    threads), and the message names the figure. Where
    `scripts/peak-rss.py holds "$EVIDENCE"` exits 0 inside 30 seconds,
    the lane has the runner start each test binary in a Landlock domain
    in which no process opens a file under `EVIDENCE` to change it or
-   changes a name there or on its path, and the summary says so. One
-   file there stays the test processes' to change: `run.txt` is the
-   standard output and error each test binary inherits, and a held
-   process writes and truncates it through those streams. The files
+   changes a name there or on its path, and the summary says so. No
+   test process holds `run.txt` open: the suite's standard output and
+   error are a pipe, and the lane copies what arrives into `run.txt`,
+   so a test process adds to that file by printing and changes no line
+   that stands there. The files
    outside `EVIDENCE` stay the suite's to write, among them the scripts
    the lane runs after it, `scripts/peak-rss.py` and
    `scripts/select-tests.py`. A held process mounts nothing, not in a
@@ -2600,10 +2609,33 @@ whose `invariant` differs from the text at that merge base unless a
 [Intake](#intake) states. The tool starts
 `python3 scripts/verify-receipts.py admit` with no base where the tip's
 `scripts/verify-receipts.py` holds no text `"--base"`, where the clone lists
-no ref under `refs/remotes/origin/main`, and where `origin/main` shares no
-history with the tip. In a clone without the hook, after a change to an
+no ref under `refs/remotes/origin/main`, and where the remote-tracking ref
+of that name shares no history with the tip. The tool reads the merge base with `origin/main`, for
+the comparison base and for BASE alike, in two Git commands: it lists the
+refs under `refs/remotes/origin/main`, which matches by prefix, and where
+the listing prints a line it starts
+`git merge-base refs/remotes/origin/main TIP`. Git reads the remote-tracking
+ref of that full name ahead of every other ref, so a local branch or a tag
+named `origin/main` decides nothing. Where the listing holds no line equal
+to the full name, as in a clone whose only refs stand below it
+(`refs/remotes/origin/main/child`, or `refs/remotes/origin/main/HEAD` of a
+remote named `origin/main`), Git looks the name up as `refs/<name>`,
+`refs/tags/<name>`, `refs/heads/<name>`, `refs/remotes/<name>` and
+`refs/remotes/<name>/HEAD`. With none of them the push ends with the merge
+base's error and exit 2. Each answer Git still gives there, a commit or no
+shared history, the tool refuses with exit 2 and the sentence
+`pre-push: no remote-tracking ref refs/remotes/origin/main is listed in this
+clone, and git merge-base still answered for that name`. The tool makes the
+two reads one after the other and judges by the listing it made first.
+In a clone without the hook, after a change to an
 `invariant` of `verification/obligations.json`, run
 `python3 scripts/verify-receipts.py admit --base origin/main` yourself.
+The script reads its `--base` argument as Git reads any revision, a tag or a
+local branch of that name first, so in a clone where another ref answers to
+`origin/main`, a tag or a branch of that name among them, pass the id that
+`git show-ref --verify --hash refs/remotes/origin/main` prints: that command
+reads the ref of the exact name alone, and where none stands it prints
+nothing and `admit` ends with a crash that names the empty base.
 
 Before the guard, each ref line with a comparison base runs the weakened-test
 scan of `scan-weakened-tests` over FROM..TIP inside the tool, FROM the line's
@@ -2652,14 +2684,17 @@ code, as the standard library gives for an argument it refuses, a Git read
 that exits
 nonzero where the read is not a presence test (Git's own text), Git output
 that is not UTF-8, a tree entry or a raw diff record of a form Git's manual
-does not give (the tool's
+does not give and an answer of `git merge-base` for
+`refs/remotes/origin/main` where the listing holds no line equal to that name
+(the tool's
 text), and a `git worktree add` that exits nonzero, which exits 1 where Git
 cannot start for the removal; 2 is also signal handlers that cannot be
 installed, named by a `pre-push-checks: ` line. A guarded chaos record that is
 missing or not JSON is a failure listed at the end, and exits 1 with the
 failed checks. A presence read, and a read of the inventory or the registry,
 whose Git command exits nonzero reads as an absent file, a `git merge-base`
-of `origin/main` and a tip that exits 1 with no output names no base, and a
+of `refs/remotes/origin/main` and a tip that exits 1 with no output names no
+base where the listing holds that name, and a
 removal that
 Git refuses is a warning. 120 is a failed write to standard error. A panic in
 the scan ends the tool with 101.
@@ -3043,11 +3078,13 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
   none of the pull request's. The pre-push tool names the base, the pushed
   tip's merge base with `origin/main`, as
   [the pre-push checks](#pre-push-checks) state. A call that names no base
-  compares no earlier text and says so. The
-  `Obligation catalog admission` step of CI is such a call, so a reviewer
-  still reports a changed `invariant` without its row. `admit` compares no
-  rule text, model or cited item with a base: a reviewer reports one of those
-  changed without its row.
+  compares no earlier text and says so. The `Obligation catalog admission`
+  step of CI names the base the `Weakened-test scan` step names: on a pull
+  request `HEAD^1`, the first parent of the test merge, so the step refuses
+  what the pull request changes and nothing `main` changed; on a push the
+  commit the push started from; on the schedule and a manual run
+  `origin/main`. `admit` compares no rule text, model or cited item with a
+  base: a reviewer reports one of those changed without its row.
 
 ## Mutation runs on kestrike changes
 
