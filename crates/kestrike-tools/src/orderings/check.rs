@@ -31,7 +31,10 @@
 //! disposition's name, or null for none or several, in catalog order; `unrun`, the ids of the unrun
 //! rows in code point order; `sites`, the count of sites in the files read; `excluded`, the files
 //! the kernel package includes that every chain of declarations loads through a test-only item, in
-//! code point order; and `credited`. `credited` is true exactly when both `refusals` and `unrun` are
+//! code point order; and `credited`. A seventh member, `stop`, stands between `excluded` and
+//! `credited` only when the crate's sources contain a construct that stops all file exclusions:
+//! one line with the first construct's place and name, and `excluded` is then empty. `credited`
+//! is true exactly when both `refusals` and `unrun` are
 //! empty and `sites` is above 0. The exit code is 0 for an empty `refusals` list and 1 for a nonempty one.
 //!
 //! An unreadable or misshapen catalog, declaration, litmus list or obligation record, a kernel package
@@ -50,9 +53,12 @@
 //! [`genmc::is_case_name`] does not admit. The catalog and the three declarations are read as the
 //! caller's reader reads them, a link at their paths followed.
 //!
-//! The word class at the edges of `include`, `mod`, `fn` and `impl` uses the `regex` crate's Unicode
-//! tables, which can assign letters and numbers that the Python interpreter's Unicode tables leave
-//! unassigned.
+//! The word class at the edges of `include` and `mod` uses the `regex` crate's Unicode tables, which
+//! can assign letters and numbers that the Python interpreter's Unicode tables leave unassigned. A
+//! scope header's edges, the spaces a normalized text keeps and the edges of a nested `fn` or `impl`
+//! in a normalized body read [`python::WORD`], the word characters Unicode had assigned by version
+//! 13.0, so a keyword that the normalization joins to a letter or a number assigned later is still
+//! read as a keyword.
 //!
 //! Offsets are byte offsets of a scoped file's text, which its production and scanned texts share.
 
@@ -77,7 +83,7 @@ use crate::json::{Integer, Object, Text, UniqueError, Value, parse_unique};
 use crate::ownership::status;
 use crate::paths::{Outside, resolve, within};
 use crate::production_text::closing;
-use crate::python::{repr, str_of};
+use crate::python::{self, repr, str_of};
 use crate::text::{newlines, text, words};
 
 /// The check reads `CATALOG`, `GENMC`, `RC11` and `OBLIGATIONS` in that order.
@@ -924,8 +930,10 @@ fn check_references(
 
 static ITEM: LazyLock<Regex> = LazyLock::new(|| compiled("fn|impl"));
 
-/// Whether `position` of `body` lies strictly inside a brace block of an `fn` or `impl` nested in it:
-/// the item's body, or a const argument of its header. A match of [`ITEM`] directly behind `r#` is a
+/// Whether `position` of `body`, a normalized text, lies strictly inside a brace block of an `fn` or
+/// `impl` nested in it: the item's body, or a const argument of its header. A match of [`ITEM`] counts
+/// where no member of [`python::WORD`] stands directly before it or after it, the class the
+/// normalization of `body` read. A match directly behind `r#` is a
 /// raw identifier, and an `fn` with `(` next past white space is a function pointer type; `nested`
 /// reads a header from every other match. `nested` sums the header's angle depth over the stretches
 /// between the item's word and each brace block outside round and square brackets, with
@@ -936,8 +944,12 @@ static ITEM: LazyLock<Regex> = LazyLock::new(|| compiled("fn|impl"));
 /// after `impl Tr` or `impl Tr<{ N }>`, the `]` after `[impl Tr<{ N }>]`, and the `}` of a macro call
 /// whose tokens hold `impl Tr<{ 1 }>`.
 fn nested(body: &str, position: usize) -> bool {
-    bounded_iter(&ITEM, body).any(|item| {
-        let word = item.get_match();
+    let edged = |word: &regex::Match<'_>| {
+        let beside = |c: Option<char>| c.is_some_and(python::is_word);
+        !beside(body[..word.start()].chars().next_back())
+            && !beside(body[word.end()..].chars().next())
+    };
+    ITEM.find_iter(body).filter(edged).any(|word| {
         let pointer = word.as_str() == "fn"
             && body[word.end()..]
                 .trim_start_matches(is_rust_space)
@@ -1348,7 +1360,9 @@ pub(super) fn package_files(package: &Path, root: &Path) -> io::Result<Vec<PathB
 /// `read` returns each file with its original line endings. The check reads `\r\n` and a lone `\r`
 /// of the catalog and the declarations as `\n`. It reports a `scope file` refusal with the line number for a
 /// scoped file, a root file, a module file, a path holder or a model source whose tokens it reads and
-/// that holds a lone `\r`, and reads `\r\n` in each of them as `\n` ahead of every reading. A kernel
+/// that holds a lone `\r`, and reads `\r\n` in each of them as `\n` ahead of every reading of its
+/// tokens. The search for path holders reads each crate source's text with the line ends `read`
+/// returns. A kernel
 /// source that the token reader accepts and that holds a lone `\r` draws the same refusal; the token
 /// comparison reads a kernel source's `\r\n` as it stands and the include scan reads it as `\n`.
 ///
@@ -1648,6 +1662,9 @@ fn judged(
     );
     report.insert("sites", Value::Integer(Integer::from(count)));
     report.insert("excluded", strings(excluded.iter().map(String::as_str)));
+    if let Some(line) = scope.stop() {
+        report.insert("stop", Value::String(Text::from(line)));
+    }
     report.insert("credited", Value::Bool(credited));
     (Value::Object(report), code)
 }

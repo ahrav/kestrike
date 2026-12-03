@@ -35,12 +35,13 @@ site, and a `note` with the reviewer's reasoning.
   or is no file of the tree, or whose quote occurs other than once in it. A path ending in `.rs` is
   a Rust file, read as rustc reads it, with each CRLF as LF, and counted with its comments blanked by
   `code_text` of `scripts/judge-verus.py`, so a quote that occurs only in a comment is absent and a
-  doc comment that repeats a header is not a second place. An occurrence in a Rust file that lies
-  wholly inside one string or character literal, after the literal's first character, is not
-  counted either (`masked_literals` of the same judge blanks that text), so a quote found only in a
+  doc comment that repeats a header is not a second place. An occurrence in a Rust file whose span
+  holds white space alone in the judge's masked text is not counted either: `masked_literals` of the
+  same judge blanks each string and character literal behind its opening quote, and each raw
+  literal behind its `r`; a `b` or `c` prefix stays. So a quote found only in a
   message string is absent and a string that repeats a header is not a second place. An occurrence
-  that holds a literal's first character, as a quoted whole literal does, or any code beside a
-  literal is counted;
+  that holds the opening quote of a literal that is not raw, as a quoted whole literal does, the
+  `r` of a raw literal, or any code beside a literal is counted;
 - a digest on an anchor whose path names no `.rs` file;
 - a digest on a quote that is followed by no item body of its own. A digested quote ends before its
   item's body `{`: its own braces balance, as a match-arm pattern's do, and it closes no brace or
@@ -70,8 +71,8 @@ be read or does not match this shape; a registry that does not enroll `tla/Lifec
 rows; a model or an anchor's file that cannot be read, or not as UTF-8; a Rust file with a block
 comment that never closes; a failed load of the runner or the judge; a runner or judge whose
 functions raise or exit; a `python3` that cannot be started or fails; and a start with SIGCHLD
-ignored. Model and anchor paths must resolve inside the tree root, and an anchor's file that stands
-behind a looping link is read through that link, also where it leads outside the root. The tool reads
+ignored. Model and anchor paths must resolve inside the tree root, and a path whose resolution stops
+at a looping link counts as outside it. The tool reads
 the registry, a trusted input, at its fixed path under the root through any link; `tla/check.py` and
 `scripts/judge-verus.py` are trusted inputs, executed at their fixed
 paths under the root by one `python3 -I -B` child found on `PATH`, and the judge loads

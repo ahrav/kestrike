@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 10 |
+| Revision | 11 |
 | Status | DRAFT |
 | Outcome | Every condition of activation that no code enforces is confirmed and recorded before the change that opens the production gate, or that gives an ungated pairing write a caller outside the zone loop's actuation (step 8), ships; or the gate stays closed and no such caller ships. |
 | Applies to / excludes | The change that gives `HostGate`, `StandbyGate` and `OperatorRelease` a production constructor, ships an owner process and its supervisor, and lets the reconciler service actuate; and a change that gives an ungated pairing write a caller outside the zone loop's actuation, an operator's retire command among them. The ungated pairing writes are the four that take no gate and take a volume and a shard from their caller as separate inputs: `Reconciler::retire`, `Reconciler::retire_spare`, `Reconciler::add_spare` and `Reconciler::create_shard` (step 8). Excludes the readiness gates of `verification/readiness/failover.json`, which `scripts/readiness.py` judges. |
@@ -257,12 +257,13 @@ and approvals.
   `create_shard` that the change adds.
 - **Action:** confirm that the proof of the pairing that #2588 asks for has landed for each of the four steps
   the Target proof names: each refuses, before its first write, a volume that the store's records do not show to
-  be the given shard's. On this tree `retire` and `retire_spare` do, and `add_spare` and the flip do not:
-  `TBD - BLOCKS EXECUTION`. Each step of `Reconciler` takes the shard and the volume it
+  be the given shard's. On this tree `retire`, `retire_spare`, `add_spare` and the flip each do. Each step of
+  `Reconciler` takes the shard and the volume it
   acts on as separate inputs and judges the volume against that shard's record, so the caller supplies a volume
   the shard owns (the doc of `Reconciler`). A volume record names its shard where a replacement's create or a
   flip wrote it (SHARD-FROM-RECORDS), and the retirement steps read that name (RETIRE-UNDER-NAMED-SHARD in
-  `failover/reconcile.rs`). `retire` reads the volume record and the record of the shard it is given, and no
+  `failover/reconcile.rs`), as the spare naming and the flip do (NAME-UNDER-NAMED-SHARD there). `retire` reads
+  the volume record and the record of the shard it is given, and no
   other shard's. It refuses `Named` where that shard record names the volume active, or spare before the volume
   reads retired, and then refuses `ForeignVolume`, before any write, unless the volume record names that shard,
   for a volume already retired too. A record that names no shard is refused as one that names another shard is.
@@ -272,12 +273,20 @@ and approvals.
   nothing unless the volume's own record names that shard: the tests
   `retire_refuses_a_volume_whose_record_names_another_shard` and
   `retire_refuses_a_volume_whose_record_names_no_shard`, and their `retire_spare` siblings, hold the refusals. A
-  retired record stays retired (RETIRED-IS-FINAL). `Reconciler::add_spare` takes its volume on the word of its
-  caller, under any shard, and the flip activates the spare that `add_spare` named; the flip stops at a volume
-  whose record names another shard only by the store client's successor rule, for the displaced volume after the
-  spare's record is written. So the proof that has not landed covers those two: they name and activate no
-  volume that the records show under another shard, and the removal of a named spare then rests on a naming
-  that the records bear out.
+  retired record stays retired (RETIRED-IS-FINAL). `Reconciler::add_spare` writes the spare slot only for a
+  volume whose record names the shard it is given: after its `Stale` and `Conflict` refusals it refuses
+  `ForeignVolume`, before its receipt read and any write, for a record that names another shard or none, and it
+  returns a shard record that already names the spare as it is, with no write. The flip reads the record of the
+  spare it activates and the record of the active volume it displaces before its first write, and refuses
+  `ForeignVolume` where either names another shard than the shard record it read; it names its shard on a
+  record that names none, which its own shard read names spare or active. The tests
+  `add_spare_refuses_a_volume_whose_record_names_another_shard`,
+  `add_spare_refuses_a_volume_whose_record_names_no_shard`,
+  `a_flip_refuses_a_spare_whose_record_names_another_shard_before_any_write` and
+  `a_flip_refuses_a_displaced_volume_whose_record_names_another_shard_before_any_write` hold these refusals, and
+  `two_shards_cannot_both_name_and_activate_one_volume` holds the two steps together. So those two name and
+  activate no volume that the records show under another shard, and the removal of a spare that `add_spare`
+  named rests on a naming that the records bear out.
   `Reconciler::create_shard` takes the active volume of the
   shard record it creates on its caller's word as well, and reads no volume record: its caller runs it under the
   shard-provisioning principal, which cannot read one, so no proof from the records can stand inside it, and it

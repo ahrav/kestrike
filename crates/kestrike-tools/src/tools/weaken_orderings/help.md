@@ -213,11 +213,13 @@ it is cleared as below: an opaque invocation may declare a module that
 the file's tokens do not show. An invocation is a name, `!` and a group,
 whatever path names it (`a!`, `a::b!`, `::core::a!`, `$crate::a!`),
 where the name is raw or no strict or reserved keyword of edition 2024
-nor `_`. It starts an item where its path opens
+nor `_`, and each earlier name of its path is raw, `crate`, `self`,
+`super`, `Self` or no such keyword. It starts an item where its path opens
 the module's entries or stands behind a `;`, a group of any bracket or a
 doc comment, so behind an outer attribute it starts an item. Behind any
 other token it stands inside an item, as in `const X: T = m!();`,
-`type A = m!();` and `impl Tr for m!() {}`. An invocation inside a
+`type A = m!();`, `impl Tr for m!() {}` and `impl Tr for ::m!() {}`,
+where the path `::m` stands behind the keyword `for`. An invocation inside a
 function body or another block of code is no item of the module, and a
 `macro_rules!` definition is no invocation: the lookup reads no
 definition. An item invocation is cleared where its own tokens hold no
@@ -246,9 +248,19 @@ runs), so `worker.rs`, the root of the `sim_worker` test target, bears
 on no module of that tree. In `lib.rs` the one item invocation that
 reads exactly `::core::include!("mod.rs");` is cleared, and every other
 item invocation of it counts with those of `mod.rs`. A module counted
-once at the crate root is followed only where `lib.rs` can be read,
-holds that include once and no other opaque item invocation, and
-declares at its top a module of no like name. The lookup evaluates no
+once at the crate root is followed only where `lib.rs` can be read and
+holds that include once and no other opaque item invocation, and no
+module at its top has a like name. A test named at the crate root has
+`mod.rs` as its model source only where `lib.rs` can be read, holds
+that include once and no other opaque item invocation, and holds no
+function item, `fn` before a name, among the entries at its top: a
+function written in `lib.rs` itself may be that test, and the lookup is
+handed no name to compare. A function pointer type (`fn(..)`) is no
+function item.
+The item invocations and declarations of `mod.rs` do not bear on such
+a test, whose path names no module. A module that
+`lib.rs` alone declares has no model source: the lookup counts the
+declarations of `lib.rs` and follows none. The lookup evaluates no
 `cfg` in `lib.rs`
 either: the declaration `lib.rs` holds under `cfg(any())` is a
 declaration and no invocation, and it counts by its name. A `lib.rs` that
@@ -282,12 +294,22 @@ it exits 2. A file the lookup reads, a module file, `lib.rs` or the model
 source, that holds a carriage return with no line feed behind it ends
 the lookup the same way, with the line of that carriage return. A file
 reached with no module of the path left is the model
-source, returned with its declarations unread. A path attribute's target
+source, returned with its declarations unread; at the crate root that
+file is `mod.rs`, under the conditions on `lib.rs` above. A path attribute's target
 is followed from the module file's own directory at the file's top, and
 inside inline modules from the directory a bare child of the innermost
-one loads from. Each link is followed before
-the `..` after it, as the compiler opens the path, and the module's
-children load beside that path. The
+one loads from. The target is first held to the checkout, a missing
+entry judged by the path's text, and a target refused there ends the
+lookup as a path outside the checkout whatever stands at its entries.
+Each link is followed before
+the `..` after it, as the compiler opens the path where each component
+that a `..` cancels, and each link before the file's own name, is a
+directory once its links are followed, and the
+module's children load beside that path. Where a `..` follows a missing
+component, a regular file, a dangling link or a link to a file, where a
+link before the file's name leads to no directory, or where the target
+ends in `/`, `.` or `..`, the
+compiler opens no file and the module has no model source. The
 model source is named as the compiler records it and a panic prints it:
 the directory joined with the target as written, each `..` kept. A GenMC
 case's kernel file is the one file of the kernel package named
@@ -303,8 +325,58 @@ source directory for a root, `D` for `D/mod.rs`, `D` for the sibling
 `D.rs` that a bare `mod D;` loads, and its own directory for a file a path
 attribute loads. A `#[path = "..."]` on a `mod` item loads that path from
 the module file's own directory, each link followed before the `..` after
-it. Inside inline `mod` blocks both load from
-the declaring directory extended by the blocks' names. A module file's
+it, and loads nothing where a `..` follows a component that is no
+directory once its links are followed, where a link before the file's
+name leads to no directory, or where the target ends in `/`, `.` or
+`..`. A declaration whose path crosses a
+link loads the file the link leads to, and the module's children load
+beside the link's name. The classification excludes a file only where
+its search by name accounts for every way the compiler could load the
+file. It reads the tokens of every `.rs` file under
+`crates/kestrike/src` once, and while that directory holds one of the
+constructs below no file is excluded: every file the declarations found
+would exclude counts as production, and the report names the first
+construct, by path and then by line, under `stop`. A link is named by
+its own path; a path attribute that names it is no construct by that.
+In a source the token reading does not read, the construct is what
+keeps it from being read, at its line or, for a file that cannot be
+read, by its path alone, whatever else the source holds. The
+constructs: a symbolic link under `crates/kestrike/src`, whatever it
+leads to, and a link at `crates/kestrike/src` or at a directory above it
+in the tree, which leaves the sources unlisted; a directory that cannot
+be listed or searched;
+a `.rs` file that cannot be read, that holds a carriage return with no
+line feed behind it or that the token reader refuses; a macro, its
+definition or an invocation, whose tokens hold `mod` or a path
+attribute, and the keyword `macro`; a `mod` keyword outside a macro's
+tokens that starts no module declaration, as among an attribute's
+arguments; a module declaration whose name holds a character outside
+ASCII; an attribute whose tokens hold `path` and `=`, at any depth of
+the file's tokens, a macro's included, in another form
+than `#[path = "..."] mod name;` with a cooked literal that holds no
+escape (a `cfg_attr` that holds them in its list or in its predicate, a
+raw literal, a comment inside the attribute, an attribute on an inline
+module, a second one on an item); an attribute of that one form
+where it stands inside an inline module, where its target's name does
+not end in `.rs`, or where its target stands outside
+`crates/kestrike/src`; an `include!`, unless it is
+`::core::include!("mod.rs");` at the top of a file directly in
+`crates/kestrike/src`, or its one argument is a cooked literal with no
+escape that names, from its file's directory and with no `..`, a `.rs`
+file under `crates/kestrike/src` whose tokens hold no `mod` keyword and
+no attribute with `path` before `=`; and, in a file under
+`crates/kestrike/src/bin`, where Cargo builds a file as the root of a
+binary, a module declaration with no body, an attribute with `path`
+before `=` or an `include!`. The stop is coarse: one such construct anywhere
+under `crates/kestrike/src` ends every exclusion until it goes. Inside inline `mod` blocks both load from
+the declaring directory extended by the blocks' names. Such a
+declaration can stand in a module file of any directory above the
+included file's own: the module files that load from the file's
+directory, the roots and the path holders are read first, and until they
+give a production standing the module files that load from each
+directory above it, up to the checkout's top, are read for a
+declaration inside inline modules; a path attribute found there is
+refused as a declaration from another crate source. A module file's
 standing is the standing its own declarations give it, and only a module
 file with standing gives one: a live declaration passes its module file's
 standing on, a declaration inside a test-only item of a production module
@@ -316,7 +388,10 @@ are those whose committed text holds one. A module file of the
 directory that the token reader refuses names no file to search; a path
 holder is read by the token reader where one of its names leads to a
 file the classification reads or to one outside the checkout, and a
-holder it refuses there names nothing. The file is production when a
+holder it refuses there names nothing. A carriage return with no line
+feed behind it stands for the token reader's refusal in both: such a
+module file names no file to search, and such a holder names nothing.
+The file is production when a
 chain of live declarations from a root loads it, and excluded when every
 chain that loads it passes a test-only item. Declarations are read from
 a module file's tokens as the compiler's lexer yields them: outer
@@ -327,7 +402,15 @@ inside blocks of code as well, and never among an attribute's arguments.
 A path attribute of a `mod name;` is `path = "..."` with a cooked or raw
 string literal that carries no suffix, or such an item behind the first
 comma of `cfg_attr`, at any depth of `cfg_attr`; `path` and `cfg_attr`
-may be raw identifiers. A cooked target with a backslash is refused as an
+may be raw identifiers. A `path` before the first comma of a `cfg_attr`
+stands in its predicate and is a configuration option: the declaration
+under it is a bare one. The classification reads the predicate of the
+outermost `cfg_attr` so, and refuses a module file that holds `path`
+and `=` in the predicate of a `cfg_attr` inside another. The search for
+path holders, the include scan of a kernel source and the scan of a
+scoped file's production text still count `path` and `=` in a predicate
+as a path attribute. A cooked target
+with a backslash is refused as an
 escape. A `mod name;` that a direct
 path attribute names loads no bare file; one whose path attributes all
 stand under `cfg_attr` loads its bare file as well. For the
@@ -468,7 +551,8 @@ reads no token of keeps its result: the search for path holders reads a
 file's whole text, comments included, and finds the same attributes under
 either line end. In a scoped file, a root file, a module file, a path
 holder and a file of the lookup, a carriage return and a line feed are
-read as a line feed ahead of every reading, so such a file reads as one
+read as a line feed ahead of every reading of the file's tokens, so such
+a file reads as one
 whose lines end in a line feed. A source of the kernel package is read by
 the tokens as its bytes decode, and its include scan alone reads a
 carriage return and a line feed as a line feed. The catalog and the
@@ -533,7 +617,9 @@ sentences right behind those of the shared include scanner.
 The rows of a listed file that is not read are not matched; the file's
 own refusal names it. `check` prints one JSON report with the refusals,
 each row's disposition (null for a row with none or more than one), the
-unrun rows, the site count, the excluded files and `credited`, true
+unrun rows, the site count, the excluded files, `stop`, present only
+where a construct stops every exclusion, as one line with the
+construct's place and name, and `credited`, true
 exactly when `check` refuses nothing, no row is unrun and the files hold
 at least one site. Exit 0 is a catalog without refusals, unrun rows
 included; 1 is a refusal; 2 is a catalog, declaration or package that
@@ -551,7 +637,16 @@ whose path, each link followed before the `..` after it, leaves the
 checkout or reaches a directory no repository path names, and declares a
 module on the path of a loom test whose model source `check` reads, a
 test of a `kill` or an `unrun` entry; each such attribute of a module
-declared more than once is held. A module gives no model source, with its
+declared more than once is held. The classification holds each path
+attribute of the form `#[path = "..."] mod name;`, in every `.rs` file
+under `crates/kestrike/src` whose tokens it reads and in each module
+file it parses, to the checkout the same way; inside an inline module it
+holds the target from the file's directory and from the directory named
+by the file's stem, each extended by the inline modules' names. A file
+that holds a carriage return with no line feed behind it, that the
+token reader refuses or that cannot be read is a construct of the stop,
+and the classification gives it that and leaves its attributes unheld.
+A module gives no model source, with its
 attribute unheld, where the attribute stands on an inline module, holds
 an escape, or names a target other than an absolute one below an inline
 module or a module file that a path attribute moves. Build state under a `target`

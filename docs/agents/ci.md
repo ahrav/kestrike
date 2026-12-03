@@ -1152,8 +1152,8 @@ stands there it is left as it stands, and the run ends with the line of an
 entry that appeared. The look tells files apart by device and inode number, so
 on a network file system whose client folds inode numbers or serves a name
 from its cache it can read another writer's file as this run's record. Three arguments serve
-`scripts/readiness.py`, which starts the tool for its rerun, and change
-nothing of the judgment: `--catalog CATALOG`
+`scripts/readiness.py` and the tool `readiness-admission`, each of which starts the tool for its
+rerun, and change nothing of the judgment: `--catalog CATALOG`
 and `--profiles PROFILES` name the game-day catalog and the fault-injection
 profiles in place of `verification/readiness/gamedays.json` and
 `scripts/fis-profiles.json` of its tree, and `--identity` prints `sha256`, a
@@ -1197,7 +1197,7 @@ stands in DIR, which the judge names by its last component and opens following n
                              SHA-256 (64 lowercase hex) of the key's bytes recorded before the fault from a reference
                              outside the cache; `baseline` and `run` {start, end}, the baseline window and the run
                              window, the baseline ending at or before the stop and at or after the run window's
-                             start, and the run window holding the stop;
+                             start, and the run window holding the stop; either window may start first;
                              `hosts` holds at most the MAX_HOSTS and `shards` at most the MAX_SLOTS that their
                              FLEET_BOUNDS files declare, the bounds the zone's fleet directory refuses a longer
                              listing by, and `witness` at most MAX_SLOTS keys, a working value; a longer list is
@@ -1264,13 +1264,27 @@ stands in DIR, which the judge names by its last component and opens following n
                              the file's, and its `to` at or before the seal's `time`. A span that does not cover the
                              window a rule reads leaves the rule unobserved: the run window up to the end of
                              observation, the baseline window too for
-                             origin-load and for the versions and activations one-owner-per-tenure reads, and for a
+                             origin-load and for the versions and activations one-owner-per-tenure reads, which
+                             both read from the earlier of the two windows' starts, for `witness.jsonl` and
+                             `origin.jsonl` as the two witness rules and origin-load read them, and for
+                             `blockers.jsonl` as standby-again reads it, the span from the
+                             clock error before the stop on when that precedes the start the rule reads from, and
+                             for a
                              shard's `records/` file the span from the roles read on when that read precedes the
-                             window. A rule that reads a collection ending before the end of
+                             window. A version or an activation stamped within the clock error before the
+                             reference's stamp (the roles read, or the stop behind a roles read at or after it) may
+                             follow the reference, so a shard's `records/` file, and `activations.jsonl` for
+                             one-owner-per-tenure, are needed from the clock error before that stamp when that
+                             precedes the span above. A rule that reads a collection ending before the end of
                              observation is judged as if observation ended at the earliest such end: a contradiction
                              the collected rows show still stands, a row of a longer collection after that end
                              included, and a rule that needs a row past that end (a first hit, an enrollment, a
                              takeover's end state, the version an activation is made under) reads unobserved.
+                             standby-again is contradicted by the absence of an enrollment and a blocker alone, so
+                             over a collection of its that starts after the span above it reads unobserved where
+                             the collected rows would contradict it. So do witness-first-hit and
+                             no-origin-before-hit over a `witness.jsonl` that starts after it: they take a key's
+                             first collected hit as its first, and the log may lack an earlier one.
 A file of an observation the package names in `outside` stands absent, with no coverage entry. Every other file above is
 required, except the four optional marks under `injection/`. The writers: `package.json` and `coverage.json` the
 operator; `injection/` the controller, `collected.json` by its `seal` once every collection is in DIR; `records/` the
@@ -1324,7 +1338,8 @@ the target owns at least MIN_OWNED shards in `roles.json` and is the standby of 
 names a standby other than the target; each such standby host has a `standbys` entry reading `running` and `healthy`
 with an instance other than the target's; and the stop is shown. The stop is shown when the roles were read before
 the stop and at or after the baseline window's start; each shard's `records/` collection spans the roles read to the
-stop request; no version committed
+stop request, from `clock_error_seconds` before the read to `clock_error_seconds` after the request; no version
+committed
 from the roles read to the stop request, or stamped within `clock_error_seconds` of either, names another owner or
 standby than `roles.json`; `stop.json` names the target's instance; and
 `stopped.json` names it `stopped`, records a request of the same instance and identity as `stop.json` at a time within
@@ -1332,7 +1347,17 @@ standby than `roles.json`; `stop.json` names the target's instance; and
 end. Any of these unmet fails to inject. The conditions read before the stop (the roles, the standbys' states and
 reports) are `roles_reach`, a function of the roles mark and the package alone, which the stop controller calls before
 it sends the stop and the reach calls too. A shard with no version the roles read can have seen and that equals it
-is read from `roles.json` alone; a shard whose history starts after a late roles read's stop takes its first version
+is read from `roles.json` and every version of its file after it, behind a late roles read too: each version follows
+the read, and the read follows the stop on the controller's own clock. The version such a late read names is the
+shard's state at the stop where the file's span starts at or before `clock_error_seconds` before the stop and the
+file cannot lack that version behind its end; where the span starts later, or the file may lack it there, that
+version may follow the stop, and the shard meets no guardrail of others-keep-owner and is not refused for a
+missing witness key. That holds where what is read of the file would
+hold the version the read names, which is stamped at most `clock_error_seconds` after the read: where the file's
+collection ends before that stamp, or the end of observation lies at or before it, a version of the file may precede
+the named one, none is read as later, and each rule that reads the shard's versions reads unobserved unless another
+row contradicts it. A shard whose late roles read names a
+version committed after the stop, with none before the stop, takes its first version
 as the reference, and its later versions after it. The judge compares a standby's reported instance with the
 target's alone: the package maps no other host to its instance. Each owned shard needs a witness key, owned as the
 reference version reads (the last version before the stop for a late read, and then only a shard that each version
@@ -1344,8 +1369,12 @@ its first version in commit order after the roles read and before the end of obs
 the target; the rules that read the versions from it on read them in commit order from it. Rules 2,
 4 and 11 read each shard's versions before the run window's end from a reference version on: from a roles read before
 the stop, the version of `roles.json` and the versions committed after the version the read names; from a read at or
-after the stop, the last
-version committed before the stop (`roles.json` for a shard with none) and the versions from the stop on. After such a
+after the stop that names no version of the shard's file it can have seen, the version of `roles.json` and every
+version of the file (none where the file may lack the version the read names, as the reach's part states); from any
+other read at or after the stop, the last
+version committed before the stop (the shard's first version where it has none, `roles.json` where the end of
+observation precedes every version) and the versions from the stop on.
+After such a
 read a version stamped within the clock error of the stop may be that last version or may follow the stop, so the stop
 has one place for each such version: a rule is disproven on a shard when the versions contradict it at every place,
 unobserved when they do at some, and held when they do at none; others-keep-owner names its guardrail when it is met
@@ -1353,6 +1382,25 @@ at every place. The version
 a roles read names is the first in commit order that equals `roles.json` among the shard's last version stamped
 before the read by more than the clock error and its versions stamped within the clock error of the read, so a version
 committed after it is read even when its stamp precedes the read; a shard with no such version has every version read.
+With no clock error a version stamped at the read's own stamp precedes the read.
+The search starts from the last version surely before the read, and behind a late read the reference is the last
+version surely before the stop. A version is that one only where it is stamped at or after its file's `from`: between
+an earlier row and `from` a later version may be missing, and a version that may be missing there may be stamped
+before any collection starts, where no coverage span asks for it. So where a file covers no version surely before
+the read and versions of it precede the one the read names, a version the file lacks may be the one the read saw and
+those versions may follow the read; and where behind a late read that names a version of the file the file covers
+none surely before the stop, the shard's state at the stop is not read, and no version before the file's span stands
+as the reference unless it surely follows the stop. The stop may still follow a version before the span, or one the
+file lacks, so what holds at each place the file gives need not hold at every place of the stop: such a shard meets
+the guardrail of others-keep-owner at no place, and it is not refused for a missing witness key. The same holds for
+a shard whose late read names no version of its file where the file's span starts after `clock_error_seconds`
+before the stop, or where the file may lack the named version behind its end: the version the read names may
+follow the stop. Each rule that
+reads such a shard's versions reads unobserved unless a row contradicts it. A read
+that names no version of a file whose last version before it precedes the file's span is not refused: it may name a
+version the span lacks, and of the versions behind that last one those stamped at or after `from`, or surely after
+the read, follow it. The same holds behind a version the read names: a version behind it that precedes the file's
+span follows the read only where its stamp surely does.
 The end of observation is the run window's end, or, when the time of `injection/restoration.json` lies at or after the
 run window's start and less than `clock_error_seconds` after its end, that time less `clock_error_seconds`: the fault is over when the instance runs again, and a row stamped by
 another writer within the clock error of the controller's restoration is undecided. No rule reads a line of `records/`,
@@ -1371,7 +1419,9 @@ the stop's cut interval joined to the next as planned. A restoration at or after
 `clock_error_seconds` changes nothing.
   takeover               clause 1: each owned shard's last version before the run window's end names its standby as
                          owner at the generation and volume of `roles.json`, and its takeover write and each later
-                         version before that end name that generation and volume.
+                         version before that end name that generation and volume. The last version is one stamped
+                         at or after its file's `from`; with none the shard ends as `roles.json` names it, since a
+                         version before the span may be followed by one the collection lacks.
   others-keep-owner      clause 2: every version a shard the target did not own holds after its reference names the
                          reference's owner; a change of a shard with no role on the target meets the guardrail "a
                          takeover of a shard with no role on the stopped host".
@@ -1387,7 +1437,8 @@ the stop's cut interval joined to the next as planned. A restoration at or after
                          is the tenure's only activation; two activating hosts meet the guardrail "two hosts
                          activating one tenure of a shard". A conflict counts when one of its versions or activations
                          follows the reference (after a roles read before the stop, from the stop for a late read);
-                         earlier ones are compared against. An activation within the clock error of the reference is
+                         earlier ones are compared against. An activation stamped at the reference's stamp
+                         follows it. An activation within the clock error of the reference is
                          undecided: one that breaks the epoch or owner rule, or repeats a tenure activated only
                          before the reference, leaves the rule unobserved. An activation that no version read names
                          its host owner for contradicts the rule where its shard's versions are read to the run
@@ -1396,7 +1447,8 @@ the stop's cut interval joined to the next as planned. A restoration at or after
                          the owning version may stand unread and the rule reads unobserved. With nothing
                          contradicted, a package host with no activation line leaves it unobserved. The rule
                          compares the versions and activations of both windows, so a `records/` file or the
-                         activations collected from after the baseline window's start leave it unobserved; an owner
+                         activations collected from after the earlier of the two windows' starts leave it
+                         unobserved; an owner
                          named or a tenure activated only before the collections start is outside what it compares.
   standby-again          clause 4: each shard the target owned or stood by for has, within the drain and before the run
                          window's end, a version naming a standby other than the target and the version's owner, or a
@@ -1414,15 +1466,21 @@ the stop's cut interval joined to the next as planned. A restoration at or after
                          shorter than one interval, unless the stop lies in the last interval, which is graded over
                          [stop, run.end); with no stop the whole run window is read. A request within the clock error
                          of the stop is undecided and is counted, as a possible request, in the interval its stamp
-                         falls in or in the first graded interval, whichever is later; an interval that passes the
-                         bound only with its possible requests leaves the rule unobserved. The arithmetic is exact
+                         falls in or in the first graded interval, whichever is later. One stamped inside the
+                         baseline window is a request of the baseline where it precedes the stop and a possible
+                         request where it follows it, never both: an interval's requests surely after the stop are
+                         compared above the baseline's rate over every request stamped in its window, and those
+                         with its possible requests above the baseline's rate without the possible ones. An interval
+                         that passes the bound only in the second comparison leaves the rule unobserved, a later
+                         interval with no possible request of its own included. The arithmetic is exact
                          over the decimal values; guardrail "the
                          zone's origin request rate above its baseline past the origin-load budget".
   witness-first-hit      the witness sentence of `oracle.expected`: each requested witness key's first hit in the run
                          window is served by its successor with the pinned digest, at or after its shard's takeover
                          write; a key requested and never hit in the window contradicts it (leaves it unobserved
                          under an earlier end of observation); a key never requested leaves it unobserved. A GET
-                         within the clock error of the stop is no request after it: a hit among such GETs, which may
+                         within the clock error of the stop, one stamped before the run window's start included, is
+                         no request after it: a hit among such GETs, which may
                          be the first hit after the stop, or a key with no other GET leaves this rule and the next
                          unobserved, and any other key is judged on its GETs beyond the clock error.
   no-origin-before-hit   the same sentence: no origin request for a requested key in [stop, its first hit), or [stop,
@@ -1529,9 +1587,17 @@ it does not show that a guardrail's source still reports, so the owner
 qualifies each alarm to signal the loss of its source within
 `observe_seconds`. The controller shows the stop by a status read and a
 `describe-instances` record apart from the request's reply, and its one abort
-path writes `abort.json` and sends no call that changes an instance. The abort
-path starts once `roles.json` stands: a failure before that ends as a
+path attempts `abort.json` and sends no call that changes an instance; a write
+of `abort.json` that fails is named on standard error, and the run still
+exits 1. The abort
+path starts once `roles.json` counts as written, which is once its write
+returns with the mark standing: a failure of a run that has made
+`injection/`, before that, ends as a
 refusal, so the controller writes `abort.json` only beside `roles.json`. A
+failure the controller did not foresee between the mark's link and the return
+of its write leaves the mark uncounted, so that run ends with exit 2 and a
+refusal; where the mark's name is still linked, the refusal names
+`injection/` as possibly standing, with `roles.json` in it. A
 run that holds the lock of `injection/` then attempts to remove the directory
 again and to sync `DIR` before it frees the lock; where the removal or the
 sync fails, its refusal names `injection/` as possibly standing. A run that
@@ -1604,8 +1670,13 @@ the judge refuses the evidence while that unsealed mark stands. `seal` also refu
 package other than the approval's, a package of kind other than `staging` (a
 simulation export seals its own files), a second seal, a held lock and a time
 before the run window's end, when a collection may still grow. A signal
-before the mark's write is held ends it with nothing written; one during the
-write waits for the write's end. `seal` checks for an existing mark and writes its own by
+raises in `seal` from the lock to the read of the signal record that ends its
+checks, ahead of the mark's write. That seal ends with exit 2 ahead of its
+mark's write, a `collected.json` that an earlier seal wrote keeps its bytes,
+and standard error holds
+`host-stop-controller: signal <name> before the seal's mark; this seal wrote no collected.json and the run's marks stand as they were`.
+A signal that arrives after that read stays stored through the mark's write
+and the seal's end. `seal` checks for an existing mark and writes its own by
 the pathname `DIR/injection`, as `restore` does, and refuses in the same way
 once it holds the lock, before it reads a file: a run that holds the lock can
 remove its new, empty `injection/` between a seal's open of the directory and
@@ -1715,7 +1786,16 @@ answered `ENOTDIR`, as where the automount daemon ended the mount request
 with that error, is refused: the push ends with exit 1 and
 `pre-push-checks: ENTRY: the open that asks for a directory answered ENOTDIR for a directory, as a failed automount does`.
 The walk's directory-first open of an automount point waits on the
-automount daemon with no bound of the tool's own (Refs #557). A
+automount daemon with no bound of the tool's own (Refs #557). The walk
+reads an entry's mount id, and the listing where the mount is new to it,
+ahead of the entry's status, and the open itself reads no status: for a
+mount that the listing refuses, the tool makes no status read of its own
+and opens nothing below it. The request for the mount id can itself reach
+the server of the mount's file system. The walk's other
+calls on a mount it passed, the reads of an entry's status, mount id and
+link text, the open by name that confirms a recorded mount and the `mkdir`
+of the worktree, wait on that mount's file system with no bound of the
+tool's own either. A
 name that the walk looks up a second time in one directory resolves to the
 entry it holds for that name. For a `..` the walk opens `..` in the
 directory it stands in and steps to the directory it holds above where the
@@ -1779,10 +1859,12 @@ outside the container if `/` is one. For `/`, each directory on the way,
 each link itself and the scratch directory, the tool takes the id of the
 entry's mount from `statx` on the descriptor it holds for the entry and
 reads that mount's line of
-`/proc/self/mountinfo`. The tool reads an early listing before the walk. It
+`/proc/self/mountinfo`. The tool reads the listing each time the walk
+crosses to a mount it has not read yet, behind the open of that mount's
+first entry and ahead of its next open. It
 also opens a separate descriptor for the final listing before the walk
 reserves its entry descriptors. It reads the final contents after the walk's
-last open, with every entry still held. It takes both readings from procfs alone and
+last open, with every entry still held. It takes every reading from procfs alone and
 reads to a bound of 4 MiB, as bytes: a mount's name may hold any byte, and
 only the judged mount's own line is parsed. An entry whose mount has the option `idmapped`
 among its per-mount options, the line's sixth field, is refused with exit 2
@@ -1800,15 +1882,24 @@ held descriptor keeps its mount ID allocated through the listing read.
 A detached mount has no genuine record in the listing, which normally
 leads to an unlisted refusal. The text parser cannot distinguish a
 record-shaped continuation from a genuine mount record where a filesystem
-supplies an unescaped line feed. Where the held mount has been detached and
-such a continuation carries its id, the walk passes that mount; planting the
-text takes the right to mount a filesystem that prints raw strings (CIFS,
-9p, AFS) in the pusher's mount namespace. An early FUSE or ID-mapped refusal stops
-the walk before it opens another entry. An absent mount in the early listing
-leaves the decision to the final read, which governs all passes and any mount
-refusal still pending. A server can observe and delay lookups before its
-mount is refused, including lookups below a mount that only the final
-reading refuses. A mount refusal takes precedence over the walk's other
+supplies an unescaped line feed, as CIFS, 9p and AFS can, so the listing
+alone does not show that a held mount is still attached. Behind the final
+listing, with every entry still held, the tool therefore opens by name the
+path at which it first read each mount, with `O_PATH` and `O_NOFOLLOW` and
+no request for a directory, and requires the same mount id there: a
+detached mount stands at no path, and its id names no other mount while
+the walk holds its entry. Where a path names an entry on another mount or
+cannot be opened, the push ends with exit 1 and
+`pre-push-checks: ENTRY: the path names an entry on another mount than the one the walk read it on, as where a mount was placed or detached on the path while it was read`,
+or the open's error. A mount that the listing read at its crossing refuses,
+or does not hold on one line, or a listing that cannot be read there, stops
+the walk before it opens another entry, so the walk opens no entry below a
+mount it has not judged by a listing read behind the open of that mount's
+first entry. The final read governs all passes. A server of a refused
+mount has seen the lookup of the mount's first entry, which the walk needs
+in order to read the mount's id, and can delay it; a mount whose line
+changes behind its crossing is refused by the final reading with entries
+below it opened. A mount refusal takes precedence over the walk's other
 results. A recorded signal takes precedence over both. A mount that the walk's own
 opens bring up, an automount, stands in the listing by the time it is
 read. Inside a plain chroot whose directory is no
@@ -1844,7 +1935,11 @@ the same line. Under any other reading of the map, one that covers every id
 in other lines included, since such a map can exchange two ids, the walk refuses
 every mount of such a type, with a sentence that says it cannot tell which
 account the id names, and the remedy is a `TMPDIR` on another file system
-or a push from the host's initial user namespace. A rootless container
+or a push from the host's initial user namespace. Where the map cannot be
+read or has another form, the pusher may stand in the initial user
+namespace under a sandbox that hides the file, so the sentence says that
+the tool cannot read `/proc/self/uid_map` as a map of user ids, and its
+second remedy is a view of `/proc` that shows that file. A rootless container
 whose root is such a mount, as fuse-overlayfs gives it, is refused so for
 every path. In the initial namespace one limit stays: a mount that another
 user namespace made and that was brought into the pusher's mount namespace
@@ -1860,11 +1955,16 @@ allows FUSE implementations that honor it to use cached attributes for this
 mount-ID request. The tool reads the entry's owner, mode, kind, device and inode
 from a separate metadata request on the same descriptor. An `ENOSYS` from the
 mount-ID request counts as an unavailable syscall only if a separate null-path
-probe also returns `ENOSYS`. Where the
+probe also returns `ENOSYS`. The probe asks with no flag at the working
+directory, a second descriptor, so a filter that answers `ENOSYS` for the
+entry's descriptor or for the request's flags alone ends the push with exit
+1; a filter that answers every `statx` so reads as a kernel without the
+call. Where the
 kernel refuses the call with `EPERM` or `EACCES`, as a sandbox's
-system-call filter does, the tool refuses the scratch directory with exit 2
+system-call filter does and as a file system does that admits another
+account alone, the tool refuses the scratch directory with exit 2
 and a sentence that names the call and the entry, and the remedy is a
-sandbox that allows `statx`. `ENOSYS` reads as a kernel that reports no
+sandbox that allows `statx` or a `TMPDIR` on another file system. `ENOSYS` reads as a kernel that reports no
 mount id. Every other failure of the call ends the push with
 exit 1.
 The tool
@@ -1964,8 +2064,9 @@ cannot be read, on Linux, a reported owner of 0 that is not the pusher's is
 root's only where the owner of the overflow file reads as 0, the rule the
 host stop row has; where that owner reads otherwise, an owner of 0 is
 another account's and is refused as one. Where neither file can be read,
-as in a tree with no procfs or under a sandbox that hides both, the tool
-refuses the scratch directory with exit 2 and
+as in a tree with no procfs or under a sandbox that hides both, and where
+the map cannot be read beside an overflow file that reads and holds no id,
+the tool refuses the scratch directory with exit 2 and
 `pre-push: the scratch directory PATH is refused: the tool can read neither /proc/self/uid_map nor /proc/sys/kernel/overflowuid, so it cannot tell whether a directory that reads as owned by 0 is root's; mount procfs at /proc, or push from a sandbox that lets the tool read one of the two files`.
 On a system that is not Linux, owners are compared by their reported ids,
 0 included. Where a range of the map covers the overflow
@@ -2256,9 +2357,36 @@ require:
   signal 0 for at most one second and takes the group as gone where the
   answer is `ESRCH`. It reads no listing of `/proc` for this. The tool keeps
   each `cargo` it started unreaped until this probe, also where a recorded
-  signal ended it: on a record the tool sends SIGKILL and waits for that
-  `cargo` to end without reaping it, so the worktree is removed behind its
-  end, though not behind the end of every member of its group. The group's
+  signal ended it: on a record the tool sends SIGKILL and polls for that
+  `cargo`'s end for at most ten seconds without reaping it, so the worktree
+  is removed behind its end, though not behind the end of every member of
+  its group. A `cargo` that has not ended at those ten seconds, as one held
+  in an uninterruptible kernel wait, leaves the row unstopped: the tool
+  prints
+  `pre-push-checks: cargo: the process PID has not ended 10 seconds after its SIGKILL`
+  and
+  `pre-push: TIP: the worktree PATH stays, since a process of the check may still run in it; once none does, remove it with git worktree remove --force --force -- PATH`,
+  with the command's PATH written as one word of a POSIX shell, or, for a
+  path that is no UTF-8, the command and the words
+  `and the worktree's path as one argument` in its place. The tool
+  leaves the worktree registered and its directory in place and exits
+  `128 + n`. The group's probe still runs for its second behind those ten:
+  where that `cargo` ends inside it and its group is gone, the tool unlocks
+  as for a row that ended; otherwise it closes the
+  lock's descriptor without an unlock, so the lock stays held while that
+  `cargo` or a process it started holds the descriptor. The tool ends the same way, with the error's text in the first
+  line, where the SIGKILL or a poll behind it fails. It keeps the
+  worktree in the same way where the stop of `git worktree add` fails, with
+  `git` in the first line's place of `cargo`; a row's lock is then
+  unlocked, since the row started no `cargo` and Git holds no copy of the
+  lock's descriptor. Where one of the two lines
+  cannot be written, the tool still writes the other and exits 120 where no
+  signal is recorded, and `128 + n` on a record. Where the reap of a
+  `cargo` fails at the probe, that `cargo` may no longer be the tool's
+  child: the tool sends its group no probe, closes the lock's descriptor
+  without an unlock, then prints
+  `pre-push-checks: the reap of the row's process PID failed: ERROR`
+  and exits 1, or `128 + n` on a record. The group's
   number names no other group before the
   probe: the probe reaps that `cargo` and asks at once. Once one group still
   answers, the tool reaps each later `cargo` and does not probe its group. From the reap on,
@@ -2726,19 +2854,27 @@ On a record the tool sends SIGKILL to the group of the running check or add
 while its leader is the tool's own child that it has not reaped, a leader that
 ended and waits for its reap included, then reaps the leader; a leader already
 reaped gets no signal. The `cargo` of a row that builds into `target/tools`
-is the one kind of leader the tool does not reap there: it waits for that `cargo` to end and leaves
-its reap to the probe of its group, behind the worktree's removal. On Apple's systems a `killpg` that fails with `EPERM`
+is the one kind of leader the tool does not reap there: it polls for that `cargo`'s end for at most
+ten seconds and leaves its reap to the probe of its group, behind the worktree's removal. On Apple's systems a `killpg` that fails with `EPERM`
 beside a leader that has ended reads as a group already ended, also where the
 group's only live members are processes the tool may not signal, which then
 run on; Linux reports success in both cases. It removes the worktree once, and the removal runs to
 its end, since a signal to the tool's process group does not reach it. It
-prints only a failed removal and a check whose SIGKILL or reap failed, and
-exits `128 + n`. The read of standard input, each Git read of a plan or of
+prints only a failed removal, a check whose SIGKILL or reap failed with the
+line of its kept worktree, and a row's leader whose reap failed, and
+exits `128 + n`. Where a check's SIGKILL or the wait behind it failed, or the
+`cargo` of a row had not ended ten seconds after its SIGKILL, a process of
+the check may still run in the worktree: the tool then keeps the worktree,
+prints the check's line and the worktree's path with the command that
+removes it, and exits `128 + n`. The same holds, with exit 1, where a probe
+of a check fails with no signal recorded and the stop that follows fails
+too. The read of standard input, each Git read of a plan or of
 the guard, and the scan are not interrupted; the record is acted on when each
 returns, also when it failed, before its result is used or a skipped scan's
 note is printed, so a tool started by hand with a
 pipe or a terminal on standard input waits for that input to end. No check
-has a time limit. On Linux the group's SIGKILL also reaches a process that a
+has a time limit, and the reap behind the SIGKILL of a check other than a
+row's `cargo` blocks until that leader has ended. On Linux the group's SIGKILL also reaches a process that a
 member of the group forks while it is delivered; on other systems such a
 process can run on.
 A `git worktree add` that ends after registering a locked worktree whose
