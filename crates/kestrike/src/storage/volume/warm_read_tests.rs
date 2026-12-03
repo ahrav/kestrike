@@ -3434,7 +3434,7 @@ fn a_whole_block_of_another_version_in_a_nominal_slot_beside_a_matching_root_end
     for unit in [4096u32, 8192, 12_288, 16_384] {
         for slot in [Slot::A, Slot::B] {
             type Edit = fn(&mut [u8]);
-            let cases: [(&str, bool, Edit, Warmed); 8] = [
+            let cases: [(&str, bool, Edit, Warmed); 10] = [
                 (
                     "a whole root of another version",
                     false,
@@ -3464,6 +3464,29 @@ fn a_whole_block_of_another_version_in_a_nominal_slot_beside_a_matching_root_end
                         reseal(block);
                     },
                     unsupported(slot, 0x8003),
+                ),
+                (
+                    "a whole block of another version under another role that records another unit",
+                    false,
+                    |block| {
+                        versioned(block, 0x8003);
+                        block[10] = 2;
+                        let recorded: u32 = if block.len() == 4096 { 20_480 } else { 4096 };
+                        block[12..16].copy_from_slice(&recorded.to_le_bytes());
+                        reseal(block);
+                    },
+                    unsupported(slot, 0x8003),
+                ),
+                (
+                    "a whole block of this version under another role that records another unit",
+                    false,
+                    |block| {
+                        block[10] = 2;
+                        let recorded: u32 = if block.len() == 4096 { 20_480 } else { 4096 };
+                        block[12..16].copy_from_slice(&recorded.to_le_bytes());
+                        reseal(block);
+                    },
+                    opened(),
                 ),
                 (
                     "a whole block of the sealed layout's version that records the area's unit",
