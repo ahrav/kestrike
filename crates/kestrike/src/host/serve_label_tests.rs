@@ -125,7 +125,7 @@ fn bring_up_stepped(
     let outage = stepping.outage;
     let mut run =
         inline(|| rise_to_end(&mut owner, &control, &gate, &mut renewal, (&world, outage)));
-    run.write_requests = world.timed.writes.get() - requested;
+    run.write_requests -= requested;
     run
 }
 
@@ -173,7 +173,7 @@ fn rise_to_end(
                     .filter(|(_, answered)| !answered)
                     .count(),
                 from_commit,
-                write_requests: 0,
+                write_requests: world.timed.writes.get(),
             };
         }
     }
@@ -713,23 +713,17 @@ fn a_root_at_another_layout_s_position_holds_the_bring_up_short_of_live_with_no_
     let device = media(MEDIA);
     let root = root_of_unit(8192, FormatId([0x5a; 16]), 3, crate::storage::Slot::B);
     device.borrow_mut()[8192..16_384].copy_from_slice(&root);
-    let valid = other_device();
-    let nominal = |held| bring_up_over(&valid, held, &[]).write_requests;
-    let pending = label(LabelState::Pending, FormatId([0x41; 16]));
-    let refused = [None, pending].map(nominal);
     assert!(
-        bring_up_over(&media(MEDIA), None, &[]).write_requests > refused[0],
+        bring_up_over(&media(MEDIA), None, &[]).write_requests > 0,
         "premise: the store double counts the pending label's write request"
     );
-    for (held, requests) in [None, pending].into_iter().zip(refused) {
+    let pending = label(LabelState::Pending, FormatId([0x41; 16]));
+    for held in [None, pending] {
         let run = unchanged(&device, || bring_up_over(&device, held, &[]));
         assert_eq!(run.outcome, MetadataOutcome::OtherDevice, "{held:?}");
         assert!(held_short(&run), "{held:?}: {run:?}");
         assert_eq!(run.label, held, "the label stays as it stood");
-        assert_eq!(
-            run.write_requests, requests,
-            "{held:?}: no label write is issued"
-        );
+        assert_eq!(run.write_requests, 0, "{held:?}: no label write is issued");
     }
 }
 
