@@ -295,7 +295,9 @@ fn production(
 ///
 /// `declared` returns a fault for a root or a blob limit other than the one `constants` holds and
 /// for a production `value` row without ` = `. A refusal of the
-/// read or of the lister becomes `Rust source <path>: <sentence>`, with `path` as given. The faults
+/// read or of the lister becomes `Rust source <path>: <sentence>`, with `path` as given. A read of
+/// the file that [`resolve`] refuses while it checks a declaration's anchor is that anchor's
+/// problem: `declared` returns `Ok` with the remaining declarations. The faults
 /// of the read, the lister and [`resolve`] pass through.
 pub fn declared(
     sources: &mut Sources,
@@ -790,7 +792,9 @@ fn value(
 /// above a file that declares a constant on the path of declarations
 /// fails with an error other than `ENOENT`, `ENOTDIR`, `EBADF` or `ELOOP`. A refusal of a Rust
 /// file's read or listing becomes `Rust source <path>: <sentence>`, with `path` as given, and the
-/// refusal of a read of a crate's file passes through unchanged. The faults of the reads, the walk
+/// refusal of a read of a crate's file passes through unchanged. A read of a file that [`resolve`]
+/// refuses while it checks a declaration's anchor is that anchor's problem: `constant` returns `Ok`
+/// and reads the name from the remaining declarations. The faults of the reads, the walk
 /// of a crate, the lister and [`resolve`] pass through.
 pub fn constant(
     sources: &mut Sources,
