@@ -359,11 +359,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let Some((_, record)) = self.writes.slot_mut(slot) else {
             return;
         };
-        let written = device_written
-            && self
-                .authority
+        let written = if device_written {
+            self.authority
                 .admit_at_sample(crate::failover::serving::Operation::Fill, record.authority)
-                .is_ok();
+                .is_ok()
+        } else {
+            record.device_failed = true;
+            false
+        };
         record.progress.outstanding_commands -= 1;
         record.progress.outstanding_units -= units;
         self.write_held -= 1;
@@ -376,7 +379,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             self.report.writes_done += 1;
         } else {
             record.progress.failed = true;
-            record.device_failed |= !device_written;
             self.report.writes_failed += 1;
         }
         // `Relaxed`: the fill's end ran on this thread, so the load reads its departure or a later word.
