@@ -770,6 +770,9 @@ pub struct Damage {
     pub failed: Vec<u32>,
     /// Units the device could not read; a later read of the slot may load them.
     pub unread: Vec<u32>,
+    /// `other` is true when `failed` is nonempty and every unit in `failed` verifies under the other block-write
+    /// encoding.
+    pub other: bool,
 }
 
 impl Damage {
@@ -779,6 +782,15 @@ impl Damage {
         match self.first {
             UnitDamage::Unread { .. } => LoadRefusal::Unreadable,
             _ => LoadRefusal::StaleWrite,
+        }
+    }
+
+    /// Returns `Limit` when `failed` is nonempty and every unit in `failed` verifies under the other block-write
+    /// encoding. Otherwise returns `Saved`.
+    pub fn cause(&self) -> LoadCause {
+        match self.other {
+            true => LoadCause::Limit,
+            false => LoadCause::Saved,
         }
     }
 }
@@ -1405,6 +1417,8 @@ struct Tally {
     bounds: bool,
     /// A row's extent failed [`direct`], which selects `Saved` over `Limit` when `bounds` refuses.
     indirect: bool,
+    /// A unit failed [`Context::unit`] and [`Context::verifies`] under the other block-write encoding.
+    damaged: bool,
     slot: bool,
     total: u64,
 }
@@ -1420,6 +1434,7 @@ impl Tally {
         self.shape |= later.shape;
         self.bounds |= later.bounds;
         self.indirect |= later.indirect;
+        self.damaged |= later.damaged;
         self.slot |= later.slot;
         self.total = self.total.saturating_add(later.total);
     }
@@ -1656,7 +1671,8 @@ impl ReplayJob {
 }
 
 impl Window {
-    /// Decodes each unit, checks and routes every decoded row, and regroups the rows.
+    /// Checks, routes, and regroups each unit's decoded rows. If decoding fails, the decoder checks the unit against
+    /// the other block-write encoding. If both checks fail, it sets the tally's `damaged` flag.
     fn decode(self) -> WindowOut {
         #[cfg(test)]
         assert!(!WINDOW_PANIC.with(std::cell::Cell::get));
@@ -1668,9 +1684,15 @@ impl Window {
             .map(|unit| {
                 let (at, from) = ((unit - first) as usize * UNIT_LEN, rows.len());
                 let decoded = match self.bytes.get(at..at + UNIT_LEN) {
-                    Some(bytes) => context
-                        .unit(unit, bytes, &mut tally, &mut rows)
-                        .map_err(Some),
+                    Some(bytes) => {
+                        context
+                            .unit(unit, bytes, &mut tally, &mut rows)
+                            .map_err(|failed| {
+                                let other = context.write.other();
+                                tally.damaged |= !context.verifies(other, unit, bytes);
+                                Some(failed)
+                            })
+                    }
                     None => Err(None),
                 };
                 decoded
@@ -2116,6 +2138,25 @@ impl SlotDecode {
 }
 
 impl Context {
+    #[cold]
+    #[inline(never)]
+    fn verifies(&self, write: BlockWrite, unit: u32, bytes: &[u8]) -> bool {
+        let expected = ExpectedHeader {
+            identity: self.checkpoint.identity_under(write, unit),
+            reader: self.reader,
+            position: ExtentPosition::FIRST,
+            len_units: 1,
+            lengths: Some((0, self.layout.body_len())),
+        };
+        let Ok(verified) = verify_header(self.crc, &self.config, bytes, &expected) else {
+            return false;
+        };
+        let chunk =
+            self.crc.checksum(&bytes[self.layout.header_bytes()..]) == verified.chunk_crc(0);
+        chunk
+            && (write == BlockWrite::Atomic || sector::stamped(bytes, self.checkpoint.write(unit)))
+    }
+
     /// Decodes unit `unit` from `bytes`: its rows onto the end of `rows`, or for unit 0 its counts in `tally`. A unit
     /// that fails its identity, crc or content check adds no row (CHECK-BEFORE-ROUTE).
     #[inline(never)]
@@ -2346,6 +2387,7 @@ impl SlotDecode {
             };
         let (slot_superseded, slot_withheld) =
             (sum(|g| g.gone.superseded), sum(|g| g.gone.withheld));
+        let other = !failed.is_empty() && !self.tally.damaged;
         // Each destination's chunk list takes the suffix's chunk in place, so the load allocates no new list.
         let shards = (guards.into_iter().zip(chunks))
             .map(|(guard, live)| {
@@ -2362,6 +2404,7 @@ impl SlotDecode {
                 first,
                 failed,
                 unread,
+                other,
             }),
             suffix: report,
             slot_superseded,
