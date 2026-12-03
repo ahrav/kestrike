@@ -224,6 +224,7 @@ impl<'t> Reader<'t> {
             options.iter().all(|option| !option.names.is_empty()),
             "each option has a name"
         );
+        let mut positionals = 0;
         for option in options {
             if let Kind::Positional = option.kind {
                 let [name] = option.names else {
@@ -231,8 +232,9 @@ impl<'t> Reader<'t> {
                 };
                 assert!(
                     !name.is_empty() && !name.starts_with('-'),
-                    "the positional name {name:?} opens with no dash"
+                    "the positional name {name:?} is not empty and opens with no dash"
                 );
+                positionals += 1;
                 continue;
             }
             for name in option.names {
@@ -242,10 +244,6 @@ impl<'t> Reader<'t> {
                 );
             }
         }
-        let positionals = options
-            .iter()
-            .filter(|option| matches!(option.kind, Kind::Positional))
-            .count();
         assert!(
             positionals <= 1,
             "the table holds at most one positional row"
@@ -416,23 +414,18 @@ impl<'t> Reader<'t> {
             }
             kept.push(value.to_owned());
         }
-        for (row, option) in self.options.iter().enumerate() {
-            if !matches!(option.kind, Kind::Positional) {
-                continue;
-            }
-            let Some(place) = extras
-                .iter()
-                .position(|&at| matches!(kinds[at], Arg::Value))
-            else {
-                continue;
-            };
-            let taken = extras.remove(place);
+        let row = self
+            .options
+            .iter()
+            .position(|option| matches!(option.kind, Kind::Positional));
+        let taken = extras
+            .iter()
+            .copied()
+            .find(|&at| matches!(kinds[at], Arg::Value));
+        if let (Some(row), Some(taken)) = (row, taken) {
             values[row].push(OsStr::from_bytes(args[taken]).to_owned());
-            if let Some(end) = ended
-                && (end + 1 == taken || taken + 1 == end)
-            {
-                extras.retain(|&at| at != end);
-            }
+            let beside = |at: usize| at + 1 == taken || taken + 1 == at;
+            extras.retain(|&at| at != taken && !(Some(at) == ended && beside(at)));
         }
         let missing: Vec<String> = self
             .options

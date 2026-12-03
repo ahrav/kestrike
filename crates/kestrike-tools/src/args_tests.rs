@@ -889,6 +889,7 @@ fn a_positional_row_takes_the_value_argparse_gives_it() {
         (&["--", "-x"], "-x"),
         (&["-1"], "-1"),
         (&["-"], "-"),
+        (&[""], ""),
         (&["a", "--"], "a"),
         (&["--", "--"], "--"),
     ] {
@@ -908,6 +909,7 @@ fn a_positional_row_takes_the_value_argparse_gives_it() {
         (&["a", "--", "b"], "unrecognized arguments: b"),
         (&["-x", "a"], "unrecognized arguments: -x"),
         (&["--x", "--", "a"], "unrecognized arguments: --x"),
+        (&["--record", "x"], "unrecognized arguments: --record"),
     ] {
         assert_eq!(positional(&table, args), refused(message), "{args:?}");
     }

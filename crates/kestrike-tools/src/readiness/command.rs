@@ -9,6 +9,7 @@
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::os::fd::AsFd;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use super::{
@@ -161,11 +162,13 @@ const fn optional(names: &'static [&'static str]) -> Opt {
 /// and start the lister, the Python command and Git's listing of the tracked files there, each child
 /// under the limit of the `Sources`, counted on [`std::time::Instant`] from the spawn's return to the
 /// end of both streams and the exit; `pin` runs in the calling process alone. The caller also trusts
-/// the record that `--record` names and each directory on the path it resolves to, since `pin` reads
-/// and replaces the record at that resolved path, and [`hit_gate::write_receipt`] resolves that path
-/// by name at each step. While the call runs, the caller keeps the conditions of [`check`]: the call is
-/// each child's only waiter until the call reaps the child, SIGCHLD stays at its default disposition
-/// or at a handler without `SA_NOCLDWAIT`, and SIGPIPE stays ignored.
+/// the record that `--record` names and each directory on the path it resolves to, and keeps every
+/// other writer off that record while `pin` runs, since `pin` reads the record and, where a pin
+/// changed, replaces it at that resolved path, and [`hit_gate::write_receipt`] resolves that path by
+/// name at each step. `pin` resolves the record's links by recursion, one level a link up to
+/// [`paths::DEPTH`], on the calling thread's stack. While the call runs, the call is each child's only
+/// waiter until the call reaps the child, SIGCHLD stays at its default disposition or at a handler
+/// without `SA_NOCLDWAIT`, and SIGPIPE stays ignored.
 ///
 /// `run` returns 120 when a write to a standard stream returns an error. A write to a standard stream
 /// past the soft file size limit returns `EFBIG` where the process catches SIGXFSZ with the handler of
@@ -303,23 +306,31 @@ fn checked(given: &Path, root: &Path, sources: &mut Sources) -> Result<String, R
         Some(Value::String(verdict)) => verdict.to_string(),
         _ => return Err(Refusal::fault(text!("the report holds no text verdict"))),
     };
-    let report = json::indented_in_order_by(&Value::Object(report), 1);
-    Ok(format!("{report}\n{verdict}\n"))
+    let mut text = json::indented_in_order_by(&Value::Object(report), 1);
+    for piece in ["\n", &verdict, "\n"] {
+        text.push_str(piece);
+    }
+    Ok(text)
 }
 
 /// `pin` reads the record at the path that `given` resolves to, then the pinned files under `root`,
 /// writes the record at that path where a pin changed, and returns one line for each changed pin in
-/// the order that [`pinned`] returns them.
+/// the order that [`pinned`] returns them. If `given` contains a NUL byte, `pin` refuses the path
+/// before the resolve, since [`paths::realpath`] walks such a component as a name.
 fn pin(given: &Path, root: &Path) -> Result<String, Refusal> {
-    let path = paths::realpath(given).map_err(|error| {
+    let unresolved = |reason: &str| {
         Refusal::refused(text!(
             SUBJECT,
             " ",
             Text::from_os(given.as_os_str()).repr(),
             " does not resolve: ",
-            strerror(&error)
+            crate::text::escaped(reason)
         ))
-    })?;
+    };
+    if given.as_os_str().as_bytes().contains(&0) {
+        return Err(unresolved("embedded null byte"));
+    }
+    let path = paths::realpath(given).map_err(|error| unresolved(&strerror(&error)))?;
     let data = hit_gate::read_file(&path, Form::Text, &Text::from(SUBJECT), Some(RECORD_LIMIT))?;
     let (text, changed) = pinned(&data, &pinned_files(root, &PINS, INPUT_LIMIT)?)?;
     if !changed.is_empty() {

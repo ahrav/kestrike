@@ -1,7 +1,9 @@
 //! The cases hold [`command`] to the rows of `command_recorded.json`, which the script gave for the
-//! same arguments over the same files, to the runbook rows of the digest, and to the self-test's
-//! cases of the three commands. A row of `pin` or `digest`, and a row of `check` that ends ahead of
-//! the context, runs over a scratch tree whose `Sources` name a `PATH` of one empty directory, so
+//! same arguments over each row's own files, to the runbook rows of the digest, and to the self-test's
+//! cases of the three commands. The rows that hold an `edit` the script gave over the committed
+//! record; their cases apply that edit to the twin's record and compare the exit, the verdict line
+//! and standard error. A row of `pin` or `digest`, and a row of `check` that ends ahead of the
+//! context, runs over a scratch tree whose `Sources` name a `PATH` of one empty directory, so
 //! executable lookups through `PATH` fail.
 
 use std::ffi::OsString;
@@ -163,16 +165,17 @@ const DIFFERS: [(&str, &str); 12] = [
     ),
     (
         "pin of --record=--",
-        "readiness: refused: readiness record '<cwd>/--' is unreadable: No such file or directory\n",
+        "readiness: refused: readiness record '<scratch>/--' is unreadable: No such file or directory\n",
     ),
 ];
 
 /// One recorded row laid out in its own scratch directory, the row's `<scratch>`, beside an empty
 /// directory that its `Sources` name as `PATH`.
 struct Laid {
-    scratch: Scratch,
+    _scratch: Scratch,
     base: PathBuf,
     empty: PathBuf,
+    restricted: Vec<PathBuf>,
 }
 
 impl Laid {
@@ -182,6 +185,7 @@ impl Laid {
         for directory in [&base, &empty, &base.join("root")] {
             made(directory, 0o700);
         }
+        let mut restricted = Vec::new();
         for op in ops {
             let [kind, at, arg] = items(op) else {
                 panic!("an op holds three members: {op:?}");
@@ -189,17 +193,28 @@ impl Laid {
             let at = base.join(word(at));
             match word(kind) {
                 "file" => written(&at, word(arg).as_bytes()),
-                "pad" => created(&at, &padded(count(arg))),
+                "pad" => {
+                    let length = count(arg);
+                    assert!(
+                        length <= 1 << 20 | 1,
+                        "a pad of {length} bytes passes the limit"
+                    );
+                    written(&at, &padded(length));
+                }
                 "dir" => made(&at, mode(arg)),
                 "link" => symlink(placed(word(arg), &base), &at).expect("the link is made"),
-                "mode" => set_mode(&at, mode(arg)),
+                "mode" => {
+                    set_mode(&at, mode(arg));
+                    restricted.push(at);
+                }
                 other => panic!("the op {other}"),
             }
         }
         Self {
-            scratch,
+            _scratch: scratch,
             base,
             empty,
+            restricted,
         }
     }
 
@@ -213,10 +228,8 @@ impl Laid {
 
 impl Drop for Laid {
     fn drop(&mut self) {
-        for (path, entry) in listing(&self.scratch.0) {
-            if entry[0] == "dir" {
-                set_mode(&self.scratch.0.join(path), 0o700);
-            }
+        for directory in &self.restricted {
+            let _ = fs::set_permissions(directory, fs::Permissions::from_mode(0o700));
         }
     }
 }
@@ -231,15 +244,6 @@ fn made(at: &Path, mode: u32) {
 
 fn set_mode(at: &Path, mode: u32) {
     fs::set_permissions(at, fs::Permissions::from_mode(mode)).expect("the mode is set");
-}
-
-fn created(at: &Path, bytes: &[u8]) {
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(at)
-        .unwrap_or_else(|error| panic!("{}: {error}", at.display()));
-    file.write_all(bytes).expect("the file is written");
 }
 
 fn padded(length: usize) -> Vec<u8> {
@@ -342,22 +346,58 @@ fn args_of(row: &Object, base: &Path) -> Vec<String> {
         .collect()
 }
 
-/// `replayed` lays `row` and runs the entry on the row's arguments over `Sources` of the row's root.
-/// It checks the exit and both streams against the row's, where a matching [`DIFFERS`] entry stands
-/// for them as exit 2, an empty `out` and its text on `err` with `<cwd>` expanded; then the changed
-/// entries against the row's `changed`, and, where the row holds `record`, the bytes of
-/// `failover.json` against `record`.
+/// `within` runs `call` on a thread whose file system context is its own and whose working directory
+/// is `directory`, so a relative path the call names resolves there.
+fn within<T: Send>(directory: &Path, call: impl FnOnce() -> T + Send) -> T {
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                // SAFETY: `unshare(CLONE_FS)` takes no pointer; on success the calling thread holds
+                // its own working directory.
+                let unshared = unsafe { libc::unshare(libc::CLONE_FS) };
+                assert_eq!(unshared, 0, "{}", io::Error::last_os_error());
+                std::env::set_current_dir(directory).expect("the thread enters its directory");
+                call()
+            })
+            .join()
+            .expect("the thread's call returns")
+    })
+}
+
+/// `writable` tells whether this process creates a file in `directory` whatever its mode says, and
+/// removes `.probe` after it creates it.
+fn writable(directory: &Path) -> bool {
+    let probe = directory.join(".probe");
+    let made = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+        .is_ok();
+    if made {
+        fs::remove_file(&probe).expect("the probe goes");
+    }
+    made
+}
+
+/// `replayed` lays `row` and runs the entry on the row's arguments over `Sources` of the row's root,
+/// in the row's own directory, the recorder's working directory. It checks the exit and both streams
+/// against the row's, where a matching [`DIFFERS`] entry stands for them as exit 2, an empty `out` and
+/// its text on `err`; then the changed entries against the row's `changed`, and, where the row holds
+/// `record`, the bytes of `failover.json` against `record`. A row whose restricted directory this
+/// process can write returns before the command runs.
 fn replayed(row: &Object) {
     let name = word(member(row, "name"));
     let laid = Laid::new(items(member(row, "lay")));
+    if laid.restricted.iter().any(|directory| writable(directory)) {
+        eprintln!("{name}: skipped, since this process writes a directory of mode 0500");
+        return;
+    }
     let mut sources = bare(&laid.base.join("root"), &laid.empty);
     let args = args_of(row, &laid.base);
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let before = listing(&laid.base);
-    let (code, out, err) = ran(&args, &mut sources);
+    let (code, out, err) = within(&laid.base, || ran(&args, &mut sources));
     let after = listing(&laid.base);
-    let cwd = std::env::current_dir().expect("the working directory reads");
-    let cwd = cwd.to_str().expect("the working directory is UTF-8");
     let script = (
         u8::try_from(count(member(row, "exit"))).expect("an exit fits u8"),
         program(word(member(row, "stdout"))),
@@ -365,7 +405,7 @@ fn replayed(row: &Object) {
     );
     let expected = match DIFFERS.iter().find(|(differing, _)| *differing == name) {
         Some((_, own)) => {
-            let own = (2, String::new(), own.replace("<cwd>", cwd));
+            let own = (2, String::new(), (*own).to_owned());
             assert_ne!(own, script, "{name}: a row of DIFFERS differs");
             own
         }
@@ -394,7 +434,7 @@ fn each_recorded_row_gives_the_script_s_exit_streams_and_record_bytes() {
             replays += 1;
         }
     }
-    assert_eq!(replays, 57);
+    assert_eq!(replays, 59);
     for (name, _) in DIFFERS {
         assert!(row(name).get("edit").is_none(), "{name}");
     }
@@ -436,15 +476,12 @@ fn twin() -> Twin {
     let (record, committed) = check::tests::world(row, Path::new("/"));
     let mut files: Vec<(&str, Vec<u8>)> = Vec::new();
     for (key, data) in &committed.context.files {
-        let (_, path, _) = PINS
-            .iter()
-            .find(|(name, ..)| name == key)
-            .expect("each file is a pin's");
+        let path = pinned_path(key);
         let data = match (*key, &committed.context.gamedays) {
             ("gamedays_sha256", Some(catalog)) => Some(json::dump(catalog).into_bytes()),
             _ => data.clone(),
         };
-        files.extend(data.map(|data| (*path, data)));
+        files.extend(data.map(|data| (path, data)));
     }
     for path in ACCEPTANCE_DOCUMENTS {
         if !files.iter().any(|(written, _)| *written == path) {
@@ -507,17 +544,23 @@ fn edited(record: &[u8], edit: &[Value]) -> Vec<u8> {
 
 /// `committed_row` runs `check` over the twin on the named row's edit of the twin's record, written to
 /// a file of its own, and returns the entry's exit, last line of `out` and `err` beside the script's
-/// recorded ones.
+/// recorded ones. It also holds a refusal's `out` empty and an accepted row's whole `out` to the
+/// library's text over the twin, which the edits of padding and dumping leave as they parse.
 fn committed_row(twin: &mut Twin, name: &str) -> [(u8, String, String); 2] {
     let recorded = row(name);
     let scratch = Scratch::new("readiness-twin");
     let path = scratch.0.join("failover.json");
-    created(
+    written(
         &path,
         &edited(&twin.record, items(member(recorded, "edit"))),
     );
     let given = path.to_str().expect("the scratch path is UTF-8");
     let (code, out, err) = ran(&["check", "--record", given], &mut twin.sources);
+    if code == 0 {
+        assert_eq!(out, library(twin), "{name}");
+    } else {
+        assert_eq!(out, "", "{name}");
+    }
     let verdict = out.trim_end_matches('\n').rsplit('\n').next().unwrap_or("");
     let shown = scratch.0.to_str().expect("the scratch path is UTF-8");
     let script = (
@@ -664,7 +707,7 @@ fn check_refuses_a_repeated_key_or_an_unreadable_record_before_it_builds_the_con
     for (at, body) in repeated.iter().enumerate() {
         assert_ne!(body, &text);
         let path = scratch.0.join(format!("repeated-{at}.json"));
-        created(&path, body.as_bytes());
+        written(&path, body.as_bytes());
         let given = path.to_str().expect("UTF-8");
         let (code, out, err) = ran(&["check", "--record", given], &mut twin.sources);
         assert_eq!((code, out.as_str()), (2, ""));
@@ -683,7 +726,7 @@ fn check_refuses_a_repeated_key_or_an_unreadable_record_before_it_builds_the_con
     );
     assert_eq!(twin.tree.unread(), unread);
     let parsed = scratch.0.join("parsed.json");
-    created(&parsed, b"{}");
+    written(&parsed, b"{}");
     let given = parsed.to_str().expect("UTF-8");
     let (code, _, err) = ran(&["check", "--record", given], &mut twin.sources);
     assert_eq!(code, 2, "{err}");
@@ -744,6 +787,9 @@ fn each_committed_row_is_held_by_a_case() {
 
 const ANCHORED: &str = "a_link_to_a_readme_anchor_resolves_only_while_the_readme_keeps_its_form";
 
+/// The entry's refusal of a decimal reference of 4,301 digits, where the script raises `ValueError`.
+const TOO_LONG: &str = "a decimal character reference of 4301 digits passes the 4300 digits that an integer's text holds";
+
 fn digested(keep: impl Fn(&runbooks::Row) -> bool) -> usize {
     let planted = planted();
     let root = planted
@@ -756,20 +802,29 @@ fn digested(keep: impl Fn(&runbooks::Row) -> bool) -> usize {
         .iter()
         .filter(|row| row.used == "entry_digest" && keep(row))
     {
+        held += 1;
         laid(&planted, row);
         let mut sources = built(&planted.root, &planted.tools);
         let path = word(member(row.args, "path"));
         let (code, out, err) = ran(&["digest", path], &mut sources);
         if opened(row, Some(&planted)) {
+            eprintln!(
+                "{}: skipped, since this process opens a file of mode 0",
+                row.name
+            );
             continue;
         }
         let err = err.replace(&root, "<root>");
         match expected(row) {
             ("value", value) => {
-                assert_eq!(
-                    (code, out, err),
-                    (0, format!("{}\n", word(value)), String::new())
+                let digest = word(value);
+                let hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
+                assert!(
+                    digest.len() == 64 && digest.bytes().all(hex),
+                    "{}",
+                    row.name
                 );
+                assert_eq!((code, out, err), (0, format!("{digest}\n"), String::new()));
             }
             ("refused", sentence) => {
                 assert_eq!(
@@ -778,18 +833,10 @@ fn digested(keep: impl Fn(&runbooks::Row) -> bool) -> usize {
                 );
             }
             (_, raised) => {
-                assert_eq!((code, out.as_str()), (2, ""), "{}: {raised:?}", row.name);
-                let raised = word(raised);
-                if let Some(sentence) = raised.strip_prefix("fault ") {
-                    assert_eq!(err, refusal(sentence), "{}", row.name);
-                } else if let Some(key) = raised.strip_prefix("KeyError ") {
-                    assert!(err.contains(key), "{}: {err}", row.name);
-                } else {
-                    assert!(err.starts_with("readiness: refused: "), "{}", row.name);
-                }
+                assert_eq!(word(raised), "ValueError", "{}", row.name);
+                assert_eq!((code, out, err), (2, String::new(), refusal(TOO_LONG)));
             }
         }
-        held += 1;
     }
     held
 }
@@ -814,19 +861,7 @@ fn the_digest_command_reads_every_committed_runbook() {
         "a runbook that cites no anchor gives the digest of its bytes",
         "a runbook that links a README section gives the digest over both",
     ];
-    let planted = planted();
-    let rows = runbooks::rows();
-    for name in names {
-        let row = runbooks::named(&rows, name);
-        laid(&planted, row);
-        let mut sources = built(&planted.root, &planted.tools);
-        let (code, out, err) = ran(&["digest", word(member(row.args, "path"))], &mut sources);
-        let (_, value) = expected(row);
-        let digest = word(value);
-        assert_eq!((code, out, err), (0, format!("{digest}\n"), String::new()));
-        let hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
-        assert!(digest.len() == 64 && digest.bytes().all(hex), "{name}");
-    }
+    assert_eq!(digested(|row| names.contains(&row.name)), 2);
 }
 
 /// `checkout_sources` resolves a link to the tree, so the entry digests the runbook under the tree's
@@ -870,6 +905,9 @@ struct Pinning {
     pins: Object,
 }
 
+/// `pinning` copies the six pinned files and the committed record from the checkout. The cases rest on
+/// the committed record's pins being right for the committed files, the premise of the script's own
+/// cases of `pin`; a commit whose record and files disagree fails these cases with those.
 fn pinning() -> Pinning {
     let scratch = Scratch::new("readiness-pin");
     let (root, records, empty) = (
@@ -1019,12 +1057,23 @@ fn pin_changes_no_byte_of_a_record_whose_pins_are_right() {
         );
     }
     let inode = |pinning: &Pinning| fs::metadata(&pinning.path).expect("status").ino();
+    let modified = |pinning: &Pinning| {
+        fs::metadata(&pinning.path)
+            .and_then(|meta| meta.modified())
+            .expect("the modification time reads")
+    };
     fs::write(&pinning.path, committed).expect("the record is written");
+    let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1 << 20);
+    fs::File::options()
+        .write(true)
+        .open(&pinning.path)
+        .and_then(|file| file.set_modified(old))
+        .expect("the modification time is set");
     let before = inode(&pinning);
     let mut sources = bare(&pinning.root, &pinning.empty);
     let given = pinning.path.to_str().expect("UTF-8");
     assert_eq!(ran(&["pin", "--record", given], &mut sources).0, 0);
-    assert_eq!(inode(&pinning), before);
+    assert_eq!((inode(&pinning), modified(&pinning)), (before, old));
     fs::write(&pinning.path, pinning.zero("gamedays_sha256")).expect("the record is written");
     let before = inode(&pinning);
     assert_eq!(ran(&["pin", "--record", given], &mut sources).0, 0);
@@ -1110,7 +1159,7 @@ fn an_absent_file_is_refused_unless_its_pin_reads_null_and_the_record_stays_as_i
     let fixed = pinning.off("runbooks_sha256", "null", &pinning.committed);
     let line = pinning.line("gamedays_sha256");
     assert_eq!(pinning.pin(&unpinned), (0, line, String::new(), fixed));
-    created(&index, &saved);
+    written(&index, &saved);
     let acceptance = pinning.file("acceptance_sha256");
     let saved = fs::read(&acceptance).expect("the acceptance record reads");
     fs::remove_file(&acceptance).expect("the acceptance record goes");
@@ -1118,7 +1167,7 @@ fn an_absent_file_is_refused_unless_its_pin_reads_null_and_the_record_stays_as_i
         &wrong,
         &["verification/measurement/acceptance.json", "is unreadable"],
     );
-    created(&acceptance, &saved);
+    written(&acceptance, &saved);
     pinning.refused(
         &pinning.off("acceptance_sha256", "null", &wrong),
         &[
@@ -1162,11 +1211,15 @@ fn pin_refuses_a_malformed_or_unwritable_record_and_leaves_it_as_it_was() {
     set_mode(&pinning.records, 0o500);
     let mut sources = bare(&pinning.root, &pinning.empty);
     let given = pinning.path.to_str().expect("UTF-8");
-    let (code, out, err) = ran(&["pin", "--record", given], &mut sources);
+    if writable(&pinning.records) {
+        eprintln!("the refused write: skipped, since this process writes a directory of mode 0500");
+    } else {
+        let (code, out, err) = ran(&["pin", "--record", given], &mut sources);
+        assert_eq!((code, out.as_str()), (2, ""), "{err}");
+        assert!(err.contains("is not written"), "{err}");
+        assert_eq!(fs::read(&pinning.path).expect("the record reads"), wrong);
+    }
     set_mode(&pinning.records, 0o700);
-    assert_eq!((code, out.as_str()), (2, ""), "{err}");
-    assert!(err.contains("is not written"), "{err}");
-    assert_eq!(fs::read(&pinning.path).expect("the record reads"), wrong);
     fs::remove_file(&pinning.path).expect("the record goes");
     let (code, out, err) = ran(&["pin", "--record", given], &mut sources);
     assert_eq!((code, out.as_str()), (2, ""));
@@ -1228,32 +1281,77 @@ fn the_script_run_as_a_command_writes_the_pins_with_no_rust_toolchain_and_exits_
 }
 
 /// A record behind a chain of one link more than [`crate::paths::DEPTH`] does not resolve, so `pin`
-/// refuses it with the path and the resolver's reason; the chain one link shorter resolves.
+/// refuses it with the path and the resolver's reason; the chain one link shorter resolves. The
+/// resolver walks one level a link, so the case runs on a stack of the main thread's size.
 #[test]
 fn a_record_behind_links_past_the_resolver_s_depth_is_refused() {
+    crate::paths::tests::on_main_thread_stack(|| {
+        let pinning = pinning();
+        let mut previous = pinning.path.clone();
+        let mut chain = Vec::new();
+        for at in 0..=crate::paths::DEPTH {
+            let link = pinning.records.join(format!("l{at}"));
+            symlink(&previous, &link).expect("the link is made");
+            chain.push(link.clone());
+            previous = link;
+        }
+        let (deepest, shorter) = (&chain[crate::paths::DEPTH], &chain[crate::paths::DEPTH - 1]);
+        let wrong = pinning.zero("runbooks_sha256");
+        let (code, out, err, after) = pinning.pin_at(&wrong, deepest);
+        assert_eq!((code, out.as_str(), after.as_slice()), (2, "", &wrong[..]));
+        let shown = deepest.to_str().expect("UTF-8");
+        let first = chain[0].to_str().expect("UTF-8");
+        let reason = format!(
+            "links nest more than {} deep at {first}",
+            crate::paths::DEPTH
+        );
+        let sentence = format!("readiness record '{shown}' does not resolve: {reason}");
+        assert_eq!(err, refusal(&sentence));
+        let (code, out, _, _) = pinning.pin_at(&wrong, shorter);
+        assert_eq!((code, out), (0, pinning.line("runbooks_sha256")));
+    });
+}
+
+/// `pin` reports `embedded null byte` and leaves the record unchanged where the record path holds a
+/// NUL byte; the control path replaces the component `a\0b` with `a`, so `a/../failover.json`
+/// resolves.
+#[test]
+fn a_record_path_with_a_nul_byte_is_refused() {
     let pinning = pinning();
-    let mut previous = pinning.path.clone();
-    let mut chain = Vec::new();
-    for at in 0..=crate::paths::DEPTH {
-        let link = pinning.records.join(format!("l{at}"));
-        symlink(&previous, &link).expect("the link is made");
-        chain.push(link.clone());
-        previous = link;
-    }
-    let (deepest, shorter) = (&chain[crate::paths::DEPTH], &chain[crate::paths::DEPTH - 1]);
+    made(&pinning.records.join("a"), 0o700);
     let wrong = pinning.zero("runbooks_sha256");
-    let (code, out, err, after) = pinning.pin_at(&wrong, deepest);
+    let records = pinning.records.to_str().expect("UTF-8");
+    let nul = format!("{records}/a\0b/../failover.json");
+    let (code, out, err, after) = pinning.pin_at(&wrong, Path::new(&nul));
     assert_eq!((code, out.as_str(), after.as_slice()), (2, "", &wrong[..]));
-    let shown = deepest.to_str().expect("UTF-8");
-    let first = chain[0].to_str().expect("UTF-8");
-    let reason = format!(
-        "links nest more than {} deep at {first}",
-        crate::paths::DEPTH
+    assert!(
+        err.starts_with("readiness: refused: readiness record '"),
+        "{err}"
     );
-    let sentence = format!("readiness record '{shown}' does not resolve: {reason}");
-    assert_eq!(err, refusal(&sentence));
-    let (code, out, _, _) = pinning.pin_at(&wrong, shorter);
+    assert!(
+        err.ends_with(" does not resolve: embedded null byte\n"),
+        "{err}"
+    );
+    let plain = format!("{records}/a/../failover.json");
+    let (code, out, _, after) = pinning.pin_at(&wrong, Path::new(&plain));
     assert_eq!((code, out), (0, pinning.line("runbooks_sha256")));
+    assert_eq!(after, pinning.committed);
+}
+
+/// A relative record path cannot resolve from a removed working directory, so `pin` refuses it with
+/// the resolver's reason.
+#[test]
+fn a_relative_record_under_a_removed_working_directory_is_refused() {
+    let pinning = pinning();
+    let gone = pinning.records.join("gone");
+    made(&gone, 0o700);
+    let mut sources = bare(&pinning.root, &pinning.empty);
+    let ran = within(&gone, || {
+        fs::remove_dir(&gone).expect("the working directory goes");
+        ran(&["pin", "--record", "failover.json"], &mut sources)
+    });
+    let sentence = "readiness record 'failover.json' does not resolve: No such file or directory";
+    assert_eq!(ran, (2, String::new(), refusal(sentence)));
 }
 
 const OFF_THE_KEYS: &str = "an owning judge of a game-day package is not a key of the receipt's \
@@ -1338,6 +1436,15 @@ fn the_owning_judges_are_the_build_s_judges_but_readiness() {
     for script in OWNING.scripts {
         assert!(top().join("scripts").join(script).is_file(), "{script}");
     }
+    assert_eq!(
+        OWNING.scripts,
+        [
+            "verify-receipts.py",
+            "hardware-lane.py",
+            "reproduce-test.py",
+            "select-tests.py"
+        ]
+    );
     assert_eq!(OWNING.tool, gameday_judge::NAME);
 }
 
@@ -1382,6 +1489,19 @@ impl Write for Failing {
     }
 }
 
+/// A writer that takes every byte and whose flush fails with `EIO`.
+struct Unflushed;
+
+impl Write for Unflushed {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Err(io::Error::from_raw_os_error(libc::EIO))
+    }
+}
+
 fn streamed(args: &[&str], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     let scratch = Scratch::new("readiness-streams");
     let mut sources = bare(&scratch.0, &scratch.0);
@@ -1397,6 +1517,15 @@ fn a_failed_write_of_either_stream_exits_120() {
         String::from_utf8(err).expect("UTF-8"),
         "readiness: standard output: Bad file descriptor (os error 9)\n"
     );
+    let mut err = Vec::new();
+    assert_eq!(streamed(&["digest", "-h"], &mut Unflushed, &mut err), 120);
+    assert_eq!(
+        String::from_utf8(err).expect("UTF-8"),
+        "readiness: standard output: Input/output error (os error 5)\n"
+    );
+    let mut out = Vec::new();
+    assert_eq!(streamed(&["verdict"], &mut out, &mut Unflushed), 120);
+    assert!(out.is_empty());
     assert_eq!(streamed(&["-h"], &mut Vec::new(), &mut Vec::new()), 0);
     for args in [&["verdict"][..], &["judge", "--inputs", "x"]] {
         assert_eq!(
