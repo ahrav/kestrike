@@ -111,6 +111,29 @@ fn reaped(pid: u32) -> bool {
         .unwrap_or_else(|error| panic!("look up /proc/{pid}: {error}"))
 }
 
+/// Once the kernel releases a child's process ID, another process can take
+/// that number. `released` returns `true` when `/proc/<pid>/stat` is absent,
+/// or when its fourth field, the parent's process ID, names another process
+/// than this one.
+fn released(pid: u32) -> bool {
+    let stat = match fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(stat) => stat,
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound
+                || error.raw_os_error() == Some(libc::ESRCH) =>
+        {
+            return true;
+        }
+        Err(error) => panic!("look up /proc/{pid}/stat: {error}"),
+    };
+    let parent = stat
+        .rsplit_once(')')
+        .and_then(|(_, fields)| fields.split_whitespace().nth(1))
+        .and_then(|parent| parent.parse::<u32>().ok())
+        .unwrap_or_else(|| panic!("read the parent in /proc/{pid}/stat: {stat:?}"));
+    parent != std::process::id()
+}
+
 fn within(until: Instant, done: impl Fn() -> bool) -> bool {
     loop {
         let done = done();
@@ -141,15 +164,18 @@ fn panic_text(payload: &(dyn std::any::Any + Send)) -> &str {
 }
 
 /// The control child runs only this case, with `SIGCHLD` ignored, so the
-/// kernel reaps each supervised child that ends and releases its process ID.
+/// kernel reaps each supervised child that ends. It releases the child's
+/// process ID unless a process group of that number still has a member.
 /// The poll and the `kill` wait each fail with `ECHILD`, as the case
 /// asserts, and the deadline reap's wait fails the same way while `SIGCHLD`
 /// stays ignored. After
 /// the failed poll of a released child the supervisor's count of `SIGKILL`
 /// attempts reads zero. After each of the other two failed waits it reads
 /// one, the kill of the running child, so a drop after a failed wait adds
-/// none. The case asserts the release after `finish` has polled the child,
-/// so a release that misses the deadline drops a supervisor that has
+/// none. A `finish` called after its deadline polls the released child
+/// before it would kill it, so that poll fails with `ECHILD` and the count
+/// reads zero. The case asserts the release after `finish` has polled the
+/// child, so a release that misses the deadline drops a supervisor that has
 /// already attempted to wait for its child. When the `pass` child that
 /// `stalling` starts reports `passing` and ends, `stalling` panics after its
 /// `finish` call fails with `ECHILD`, and the count for that failed setup
@@ -168,7 +194,7 @@ fn signals_behind_a_failed_wait() {
     let child = control("pass");
     let until = Instant::now() + DEADLINE;
     let pid = child.id();
-    let (first, poll) = attempts(|| finished_once(child, until, || reaped(pid)));
+    let (first, poll) = attempts(|| finished_once(child, until, || released(pid)));
     let (released_in_time, polled) = first.expect("the release wait and the poll return");
     assert!(
         released_in_time,
@@ -176,8 +202,11 @@ fn signals_behind_a_failed_wait() {
     );
     let late = control("pass");
     let late_pid = late.id();
-    let late_released = within(until, || reaped(late_pid));
-    let (late, unseen) = attempts(|| finished_once(late, Instant::now() + STALL, || false));
+    let late_released = within(until, || released(late_pid));
+    let (late, unseen) = attempts(|| {
+        let expired = Instant::now();
+        late.finish(expired)
+    });
     assert!(
         late_released,
         "the kernel kept child {late_pid} past {DEADLINE:?}"
@@ -188,7 +217,7 @@ fn signals_behind_a_failed_wait() {
     let own = group();
     let pinned = reports == [Some(entered(CONTROL)), Some("leading".into())]
         && libc::pid_t::try_from(ended_pid).is_ok_and(|leader| {
-            join(leader) && within(until, || reaped(ended_pid)) && group() == leader
+            join(leader) && within(until, || released(ended_pid)) && group() == leader
         });
     let (ended, refused) = attempts(|| {
         if pinned {
@@ -215,11 +244,11 @@ fn signals_behind_a_failed_wait() {
     let (unready, setup) = attempts(|| stalling("pass", until));
     let unwaited = control("pass");
     let unwaited_pid = unwaited.id();
-    let unwaited_released = within(until, || reaped(unwaited_pid));
+    let unwaited_released = within(until, || released(unwaited_pid));
     let (unwaited, drop_ahead) = attempts(|| drop(unwaited));
     assert!(
         unwaited_released,
-        "the kernel kept child {unwaited_pid} past {DEADLINE:?}, or another process holds its number"
+        "the kernel kept child {unwaited_pid} past {DEADLINE:?}"
     );
     unwaited.expect("a drop ahead of any wait returns");
     assert!(
@@ -247,8 +276,6 @@ fn signals_behind_a_failed_wait() {
         panic_text(&*polled),
         format!("wait for child {pid}: {echild}")
     );
-    let (seen, late) = late.expect("a release wait that runs out returns");
-    assert!(!seen, "a probe that reads no release runs out");
     let late = late.expect_err("the poll of a released child fails");
     assert_eq!(
         panic_text(&*late),
@@ -707,6 +734,33 @@ fn a_dropped_supervisor_kills_and_reaps_its_running_child() {
     assert!(!reaped(pid), "the stalled child is still running");
     drop(child);
     assert!(reaped(pid));
+}
+
+#[test]
+fn released_reads_a_running_child_as_held_and_any_other_entry_or_none_as_released() {
+    assert!(
+        released(std::process::id()),
+        "this process's entry names another parent"
+    );
+    let child = stalling("stall", Instant::now() + DEADLINE);
+    let pid = child.id();
+    let running = released(pid);
+    let outcome = child.kill();
+    assert!(
+        !running,
+        "the stalled child {pid} runs as this process's child"
+    );
+    assert!(
+        matches!(
+            outcome,
+            Outcome::Crashed {
+                signal: libc::SIGKILL,
+                ..
+            }
+        ),
+        "{outcome:?}"
+    );
+    assert!(released(pid), "the killed child {pid} is reaped");
 }
 
 #[test]
