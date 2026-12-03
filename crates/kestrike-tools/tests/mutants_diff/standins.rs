@@ -7,6 +7,14 @@
 //! name of [`RECORDED`] and for the `--in-diff` file's digest, the configuration's digest and the
 //! `Cargo.lock` text, `S` and the value when it is set and `U` when it is not. While `record_sigign` is in
 //! the state directory, each stand-in appends its `SigIgn:` line to `sigign` as it starts.
+//!
+//! A hanging `cargo` stand-in that takes SIGTERM signals its two sleepers through `end_jobs`, which reads
+//! the shell's own job list and signals a sleeper only where the list reads it as `Running`. A shell reaps
+//! an ended background job on its own, and the id of a reaped job can name another process, so the id
+//! `$!` gave identifies the sleeper only until the shell reaps it. `bash` signals the job by its number,
+//! which the shell resolves against its job list at the send. `dash` reaps a job only while it waits for
+//! a command or runs `jobs` or `wait`, and `end_jobs` runs builtins alone between its read of the list
+//! and the send, so the id of a job read as `Running` still names it at the send.
 
 /// The variables a call record holds, in its order.
 pub const RECORDED: [&str; 8] = [
@@ -78,6 +86,22 @@ digest .cargo/mutants.toml
 if [ -f Cargo.lock ]; then { printf S; cat Cargo.lock; printf '\0'; } >> "$record"; else field U; fi
 cat "$record" >> "$state/calls"
 rm -f "$record"
+end_jobs() {
+  jobs -l > "$state/jobs.tmp"
+  while read -r job second third fourth rest; do
+    case $second in
+      [+-]) id=$third status=$fourth;;
+      *) id=$second status=$third;;
+    esac
+    [ "$status" = Running ] || continue
+    case $id in
+      "$grandchild" | "$idle")
+        job=${job#\[}
+        if [ -n "${BASH_VERSION:-}" ]; then kill "%${job%%\]*}" 2>/dev/null; else kill "$id" 2>/dev/null; fi;;
+    esac
+  done < "$state/jobs.tmp"
+  rm -f "$state/jobs.tmp"
+}
 terminate() {
   if [ -e "$plan/hold" ]; then
     publish terminating 15
@@ -87,7 +111,7 @@ terminate() {
       i=$((i + 1))
     done
   fi
-  kill "$grandchild" "$idle" 2>/dev/null
+  end_jobs
   wait "$grandchild"
   publish terminated 15
   exit 1
