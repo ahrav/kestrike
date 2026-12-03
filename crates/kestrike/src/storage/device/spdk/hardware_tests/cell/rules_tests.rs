@@ -2930,7 +2930,12 @@ fn each_admission_term_refuses_the_cases_own_ledger_and_the_peers() {
     };
     let own_text = |text: &str| text.to_owned();
     type Spoil = Box<dyn Fn(&mut Ledger)>;
-    let terms: [(Spoil, &str, &str); 7] = [
+    let terms: [(Spoil, &str, &str); 8] = [
+        (
+            Box::new(|ledger| ledger.header.form = 2),
+            "the ledger is of another form",
+            "the peer's ledger is of another form",
+        ),
         (
             Box::new(|ledger| ledger.lines[1].seq = 5),
             "a ledger line's seq is not its index",
@@ -2981,6 +2986,17 @@ fn each_admission_term_refuses_the_cases_own_ledger_and_the_peers() {
             "the former's ledger"
         );
     }
+    let mut reformed = ledger_of(Vec::new());
+    reformed.header.form = 2;
+    let (successor, predecessor) = admitted(&own, &reformed, None);
+    assert_eq!(
+        (successor, predecessor),
+        (
+            Err(own_text("the peer's ledger is of another form")),
+            Err(own_text("the ledger is of another form"))
+        ),
+        "an empty former ledger of another form"
+    );
     let unheld = "the takeover boundary marks a line the former's ledger does not hold";
     assert_eq!(
         admitted(&own, &former, Some(3)),

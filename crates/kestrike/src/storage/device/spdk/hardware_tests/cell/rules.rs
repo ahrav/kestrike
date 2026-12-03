@@ -375,6 +375,15 @@ impl Case<'_> {
 
     fn histories(&self) -> Result<(usize, Option<Act>, Option<Act>), String> {
         let header = &self.ledger.header;
+        if header.form != FORM {
+            return Err("the ledger is of another form".to_owned());
+        }
+        if self
+            .peer
+            .is_some_and(|peer| peer.ledger.header.form != FORM)
+        {
+            return Err("the peer's ledger is of another form".to_owned());
+        }
         if (header.seed, header.keys) != (self.pattern.seed, self.pattern.keys) {
             return Err("the ledger is of another seed or key count than the pattern".to_owned());
         }
