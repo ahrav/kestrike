@@ -35,6 +35,10 @@ pub(crate) fn held(path: &std::path::Path) -> std::io::Result<Held> {
     Kernel.open(None, path.as_os_str())
 }
 
+fn held_at(path: &std::path::Path) -> Held {
+    held(path).expect("the entry opens")
+}
+
 fn status_of(path: &std::path::Path) -> Status {
     let held = held(path).expect("the entry opens");
     Kernel.status(&held).expect("the status reads")
@@ -4200,6 +4204,9 @@ fn a_mount_placed_after_the_open_cannot_supply_the_held_entry_s_mount_id() {
 
     const CASE: &str = "tools::pre_push_checks::worktree::tests::a_mount_placed_after_the_open_cannot_supply_the_held_entry_s_mount_id";
     const PARENT_NS: &str = "KESTRIKE_TEST_HELD_MOUNT_PARENT_NS";
+    // The isolated run keeps its mounts in the namespace that `unshare` made for it. The probe
+    // runs this command in such a namespace before the isolated run does.
+    const PRIVATE: [&str; 3] = ["mount", "--make-rprivate", "/"];
     let here = std::fs::read_link("/proc/self/ns/mnt").expect("the mount namespace has a link");
     if let Some(parent) = std::env::var_os(PARENT_NS) {
         assert_ne!(
@@ -4209,7 +4216,8 @@ fn a_mount_placed_after_the_open_cannot_supply_the_held_entry_s_mount_id() {
         );
     } else {
         let probe = Command::new("timeout")
-            .args(["15s", "unshare", "-Urm", "--", "true"])
+            .args(["15s", "unshare", "-Urm", "--"])
+            .args(PRIVATE)
             .output()
             .expect("the namespace probe starts");
         if !probe.status.success() {
@@ -4218,9 +4226,12 @@ fn a_mount_placed_after_the_open_cannot_supply_the_held_entry_s_mount_id() {
                 Some(124),
                 "the namespace probe timed out"
             );
+            let unrun: Vec<&str> = HELD_ARMS.iter().map(|arm| arm.name).collect();
             notice(&format!(
-                "skipped: a private mount namespace is unavailable: {}",
-                String::from_utf8_lossy(&probe.stderr).trim()
+                "skipped: a private mount namespace whose mounts stay in it is unavailable: {}; \
+                 the arms of {} did not run",
+                String::from_utf8_lossy(&probe.stderr).trim(),
+                unrun.join(" and of ")
             ));
             return;
         }
@@ -4249,15 +4260,13 @@ fn a_mount_placed_after_the_open_cannot_supply_the_held_entry_s_mount_id() {
         return;
     }
 
-    // SAFETY: `unshare` takes a flag and touches no caller memory. The case mounts only after
-    // entering a fresh mount namespace.
-    assert_eq!(unsafe { libc::unshare(libc::CLONE_NEWNS) }, 0);
     assert!(
-        Command::new("mount")
-            .args(["--make-rprivate", "/"])
+        Command::new(PRIVATE[0])
+            .args(&PRIVATE[1..])
             .status()
             .expect("mount starts")
-            .success()
+            .success(),
+        "the command the probe ran in such a namespace"
     );
 
     let scratch = crate::paths::tests::Scratch::new("held-overmount");
@@ -4279,16 +4288,10 @@ fn a_mount_placed_after_the_open_cannot_supply_the_held_entry_s_mount_id() {
         assert_ne!(marked, ordinary);
         let me = crate::ownership::real_uid();
         let baseline = reached(&parent);
-        let control = |listed: &str| {
-            foreign_entry(
-                Some(&scratch.0),
-                &parent,
-                me,
-                Mapping::Whole,
-                Some(listed.as_bytes()),
-            )
+        let control = |listed: &[u8]| {
+            foreign_entry(Some(&scratch.0), &parent, me, Mapping::Whole, Some(listed))
         };
-        assert_eq!(control(&ordinary), Ok(baseline));
+        assert_eq!(control(ordinary.as_bytes()), Ok(baseline));
         let current = std::cell::RefCell::new(None);
         let entries = Swapped {
             original: status_of(&parent),
@@ -4316,13 +4319,12 @@ fn a_mount_placed_after_the_open_cannot_supply_the_held_entry_s_mount_id() {
         );
         assert_eq!(walk, Ok(Walk::Foreign(parent.clone(), Exposure::Mapped)));
         assert_eq!(
-            control(&marked),
+            control(marked.as_bytes()),
             Ok(Walk::Foreign(parent.clone(), Exposure::Unlisted))
         );
         placed.detach();
 
-        let listing =
-            || std::fs::read_to_string("/proc/thread-self/mountinfo").expect("mountinfo reads");
+        let listing = || std::fs::read("/proc/thread-self/mountinfo").expect("mountinfo reads");
         let replaced_behind_the_open = |continued: bool| {
             let before = TestMount::start(&parent)?;
             let id = mount_of(&parent).expect("the first mount has an id");
@@ -4345,26 +4347,27 @@ fn a_mount_placed_after_the_open_cannot_supply_the_held_entry_s_mount_id() {
                 || {
                     let mut listing = listing();
                     if current.borrow().is_none() {
-                        return Some(listing.into_bytes());
+                        return Some(listing);
                     }
                     let replacement = mount_of(&parent).expect("the replacement mount has an id");
                     assert_ne!(id, replacement);
-                    let has_id = |id| {
-                        listing.lines().any(|line| {
-                            line.split(' ')
-                                .next()
-                                .and_then(|name| name.parse::<u64>().ok())
-                                == Some(id)
+                    let has_id = |id: u64| {
+                        listing.split(|byte| *byte == b'\n').any(|line| {
+                            line.split(|byte| *byte == b' ').next()
+                                == Some(id.to_string().as_bytes())
                         })
                     };
                     assert!(!has_id(id));
                     assert!(has_id(replacement));
                     if continued {
-                        listing.push_str(&format!(
-                            "4000000000 1 0:1 / /mnt rw - cifs //host/a\n{id} 1 0:1 / / rw - x y z\n"
-                        ));
+                        listing.extend(
+                            format!(
+                                "4000000000 1 0:1 / /mnt rw - cifs //host/a\n{id} 1 0:1 / / rw - x y z\n"
+                            )
+                            .into_bytes(),
+                        );
                     }
-                    Some(listing.into_bytes())
+                    Some(listing)
                 },
             );
             assert!(entries.done.get(), "the walk reaches the held tmpfs");
@@ -4711,6 +4714,54 @@ fn a_parent_step_is_taken_only_where_its_device_and_inode_are_those_of_the_held_
     }
 }
 
+/// The path steps into `/proc` and back out by `..`, so the walk through the kernel holds entries on
+/// two mounts: the `..` it opens in `/proc` stands on the mount of `/`, which differs from the mount
+/// of the directory the step leaves. The step is taken, since the mount of `..` is compared with the
+/// mount of the entry the walk holds for `/`.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_parent_step_across_a_mount_is_tied_to_the_held_directory_above_by_its_own_mount() {
+    use std::os::unix::fs::DirBuilderExt;
+
+    let scratch = crate::paths::tests::Scratch::new("parent-mounts");
+    let private = scratch.0.join("private");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&private)
+        .expect("the directory is made");
+    let (top, proc) = (std::path::Path::new("/"), std::path::Path::new("/proc"));
+    let (Some(above), Some(left)) = (mount_of(top), mount_of(proc)) else {
+        eprintln!("skipped: this kernel reports no mount id, so no parent step compares two");
+        return;
+    };
+    if above == left {
+        eprintln!("skipped: /proc stands on the mount of /, so the parent step crosses no mount");
+        return;
+    }
+    let me = crate::ownership::real_uid();
+    let host = host_mapping(me);
+    let below = private
+        .strip_prefix(top)
+        .expect("the scratch path is absolute");
+    let path = proc.join("..").join(below);
+    let listed = listings(&[&scratch.0, proc]);
+    let stepped = Stubbed {
+        mount: &|_| None,
+        probe: &|_| None,
+        owner: &|found| found.owner,
+    };
+    let opened = Asked {
+        entries: &stepped,
+        name: "..",
+        asked: std::cell::Cell::new(0),
+    };
+    let walk = walked(Some(top), &path, me, host, &opened, || {
+        Some(listed.clone().into_bytes())
+    });
+    assert_eq!(walk, Ok(reached(&private)));
+    assert_eq!(opened.asked.get(), 1, "the walk opens the parent step");
+}
+
 /// The path ends at a `..` step, so the directory it reaches is read three times: at its own
 /// open, at the `..` step and at the final confirmation. The first and the last read give mode
 /// 0700 in both arms. The arms differ in the mode the `..` step reads.
@@ -4991,13 +5042,14 @@ fn the_mount_id_request_requires_its_mask_bit_and_probes_syscall_availability() 
     use std::io;
     let error = |errno| Err(io::Error::from_raw_os_error(errno));
     let flags = libc::AT_EMPTY_PATH | libc::AT_STATX_DONT_SYNC;
-    let request = (Some(c""), flags, libc::STATX_MNT_ID);
-    let availability = (None, 0, 0);
+    let held = 41;
+    let request = (held, Some(c""), flags, libc::STATX_MNT_ID);
+    let availability = (libc::AT_FDCWD, None, 0, 0);
     let result = |reads: Vec<_>| {
         let mut reads = VecDeque::from(reads);
-        let answer = super::mount_id_with(|name, flags, mask| {
+        let answer = super::mount_id_with(held, |dir, name, flags, mask| {
             let (next, reply) = reads.pop_front().expect("the call is expected");
-            assert_eq!((name, flags, mask), next);
+            assert_eq!((dir, name, flags, mask), next);
             reply
         });
         assert!(reads.is_empty());
@@ -5030,6 +5082,37 @@ fn the_mount_id_request_requires_its_mask_bit_and_probes_syscall_availability() 
     );
     for errno in [libc::EPERM, libc::EACCES, libc::EIO] {
         assert_eq!(result(vec![(request, error(errno))]), Err(Some(errno)));
+    }
+    let root = held_at("/".as_ref());
+    let entry = std::os::fd::AsRawFd::as_raw_fd(&root);
+    let probe = |dir| {
+        super::statx(dir, None, 0, 0)
+            .err()
+            .and_then(|error| error.raw_os_error())
+    };
+    let answered = probe(libc::AT_FDCWD);
+    assert!(
+        matches!(answered, Some(libc::EFAULT | libc::ENOSYS)),
+        "the kernel answers the null-path probe with EFAULT, or with ENOSYS where it has no \
+         statx: {answered:?}"
+    );
+    assert_eq!(probe(entry), answered, "the probe's answer on the entry");
+    let read = super::statx(entry, Some(c""), flags, libc::STATX_MNT_ID);
+    let through = super::mount_id(std::os::fd::AsFd::as_fd(&root)).map_err(|error| error.kind());
+    match (answered, read) {
+        (Some(libc::EFAULT), Ok(found)) => {
+            let id = (found.stx_mask & libc::STATX_MNT_ID != 0).then_some(found.stx_mnt_id);
+            assert_eq!(
+                through,
+                Ok(id),
+                "the wrapper returns the id of the kernel's answer"
+            );
+        }
+        (Some(libc::ENOSYS), Err(error)) => {
+            assert_eq!(error.raw_os_error(), Some(libc::ENOSYS));
+            assert_eq!(through, Ok(None));
+        }
+        (answered, read) => panic!("the probe answers {answered:?} beside {:?}", read.err()),
     }
 }
 
@@ -5516,6 +5599,23 @@ fn the_link_reader_keeps_full_targets_up_to_its_own_byte_bound() {
             .expect_err("a full buffer is refused")
             .raw_os_error(),
         Some(libc::ENAMETOOLONG)
+    );
+    let scratch = crate::paths::tests::Scratch::new("link-limit");
+    let link = scratch.0.join("link");
+    let made = [super::PATH_LIMIT - 1, 1023, 255]
+        .into_iter()
+        .find(|length| {
+            let target = std::ffi::OsString::from("t".repeat(*length));
+            std::os::unix::fs::symlink(target, &link).is_ok()
+        });
+    let length = made.expect("the filesystem takes a link of 255 bytes");
+    let through = Kernel
+        .target(&held_at(&link))
+        .expect("the walk's reader takes the longest link the filesystem makes");
+    assert_eq!(
+        through.as_os_str().as_encoded_bytes(),
+        "t".repeat(length).as_bytes(),
+        "{length}"
     );
 }
 

@@ -1334,32 +1334,41 @@ pub(super) fn linked(on_procfs: &[io::Result<bool>; 2]) -> Option<Exposure> {
 
 #[cfg(target_os = "linux")]
 fn mount_id(held: BorrowedFd<'_>) -> io::Result<Option<u64>> {
-    mount_id_with(|name, flags, mask| statx(held, name, flags, mask))
+    mount_id_with(held.as_raw_fd(), statx)
 }
 
 /// The mount id is kernel data. `DONT_SYNC` lets FUSE supply cached attributes for this request.
-/// If the mount-ID lookup returns `ENOSYS`, `mount_id_with` probes syscall availability with a null path.
+/// If the mount-ID lookup on `held` returns `ENOSYS`, `mount_id_with` probes syscall availability
+/// with a null path and no flag on the working directory, a second descriptor: a kernel that has
+/// the call answers that probe with another error, so a filter that answers `ENOSYS` for the
+/// entry's descriptor or for the request's flags alone does not read as a kernel without the call.
 #[cfg(target_os = "linux")]
 fn mount_id_with(
-    mut query: impl FnMut(Option<&CStr>, libc::c_int, libc::c_uint) -> io::Result<libc::statx>,
+    held: libc::c_int,
+    mut query: impl FnMut(
+        libc::c_int,
+        Option<&CStr>,
+        libc::c_int,
+        libc::c_uint,
+    ) -> io::Result<libc::statx>,
 ) -> io::Result<Option<u64>> {
     let flags = libc::AT_EMPTY_PATH | libc::AT_STATX_DONT_SYNC;
-    match query(Some(c""), flags, libc::STATX_MNT_ID) {
+    match query(held, Some(c""), flags, libc::STATX_MNT_ID) {
         Ok(found) => Ok((found.stx_mask & libc::STATX_MNT_ID != 0).then_some(found.stx_mnt_id)),
         Err(error) if error.raw_os_error() == Some(libc::ENOSYS) => {
-            if query(None, 0, 0).is_err_and(|error| error.raw_os_error() == Some(libc::ENOSYS)) {
-                Ok(None)
-            } else {
-                Err(error)
-            }
+            let unavailable = query(libc::AT_FDCWD, None, 0, 0)
+                .is_err_and(|error| error.raw_os_error() == Some(libc::ENOSYS));
+            if unavailable { Ok(None) } else { Err(error) }
         }
         Err(error) => Err(error),
     }
 }
 
+/// `statx` calls the kernel's `statx` for `name` at the descriptor `dir`, which the caller holds
+/// open across the call or gives as `AT_FDCWD`.
 #[cfg(target_os = "linux")]
 fn statx(
-    held: BorrowedFd<'_>,
+    dir: libc::c_int,
     name: Option<&CStr>,
     flags: libc::c_int,
     mask: libc::c_uint,
@@ -1369,12 +1378,13 @@ fn statx(
     let to = found.as_mut_ptr();
     type Word = libc::c_long;
     // SAFETY: `path` is either null for the availability probe or a borrowed NUL-terminated string.
-    // `held` is open for its borrow, and `to` is writable for one `statx`. The arguments are long
-    // words for musl's `syscall`; the zero sixth word is unused by the kernel's `statx`.
+    // `dir` is an integer the kernel reads as a descriptor, and `to` is writable for one `statx`.
+    // The arguments are long words for musl's `syscall`; the zero sixth word is unused by the
+    // kernel's `statx`.
     let read = unsafe {
         libc::syscall(
             libc::SYS_statx,
-            Word::from(held.as_raw_fd()),
+            Word::from(dir),
             path as usize as Word,
             Word::from(flags),
             mask as Word,
