@@ -437,8 +437,9 @@ fn absent(group: libc::pid_t) -> io::Result<()> {
 }
 
 /// `probed` reaps `leader` with `reap` once it has ended, then probes its group with `probe`, and
-/// returns `true` when the probe reports `ESRCH`. Otherwise, `probed` returns `false` at the first
-/// reading of `clock` at or beyond [`GROUP_WAIT`].
+/// returns `true` when the probe reports `ESRCH`. It cuts each pause to the time left in
+/// [`GROUP_WAIT`] and reads `clock` ahead of each poll: the poll behind the first reading at or
+/// beyond [`GROUP_WAIT`] is the last, and `probed` returns `false` where that poll finds the group.
 ///
 /// # Errors
 ///
@@ -453,15 +454,16 @@ fn probed(
     let mut pause = FIRST_PAUSE;
     let mut reaped = false;
     loop {
+        let last = clock.elapsed() >= GROUP_WAIT;
         if !reaped {
             reaped = reap(leader)?.is_some();
         }
         let absent =
             reaped && probe(group).is_err_and(|error| error.raw_os_error() == Some(libc::ESRCH));
-        if absent || clock.elapsed() >= GROUP_WAIT {
+        if absent || last {
             return Ok(absent);
         }
-        clock.pause(pause);
+        clock.pause(pause.min(GROUP_WAIT.saturating_sub(clock.elapsed())));
         pause = (pause * 2).min(LONGEST_PAUSE);
     }
 }

@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use super::super::clock::Clock;
 use super::{
-    FIRST_PAUSE, KILL_WAIT, LONGEST_PAUSE, RECORD, Target, Unwaited, absent, kept_by, killed,
-    lingering_by, probed, state, terminal, wait, waited,
+    FIRST_PAUSE, GROUP_WAIT, KILL_WAIT, LONGEST_PAUSE, RECORD, Target, Unwaited, absent, kept_by,
+    killed, lingering_by, probed, state, terminal, wait, waited,
 };
 
 static SERIAL: Mutex<()> = Mutex::new(());
@@ -812,6 +812,49 @@ fn only_the_answer_that_no_such_group_exists_reads_as_a_group_that_is_gone() {
     assert!(!read(&mut ended, &answer(libc::EPERM)));
     assert!(!read(&mut ended, &|_| Ok(())));
     assert!(read(&mut ended, &answer(libc::ESRCH)));
+}
+
+/// `probed` retries a group that answers every probe on the wait's schedule for [`GROUP_WAIT`]: the
+/// last pause is the time left in that bound, so the pauses sum to it, and one probe follows the last
+/// pause. The control's group is gone at the first probe, with no pause.
+#[test]
+fn the_group_probe_cuts_its_last_pause_to_the_time_left_in_its_bound() {
+    let mut ended = leader("exit 0");
+    end(&mut ended);
+    let pauses = RefCell::new(Vec::new());
+    let probes = Cell::new(0);
+    let read = |ended: &mut Child, answer: std::io::Result<()>| {
+        pauses.borrow_mut().clear();
+        probes.set(0);
+        let answer = RefCell::new(Some(answer));
+        let probe = |_: libc::pid_t| {
+            probes.set(probes.get() + 1);
+            answer.borrow_mut().take().unwrap_or(Ok(()))
+        };
+        let gone = probed(ended, Child::try_wait, probe, &mut Paced::new(&pauses))
+            .expect("the leader is reaped");
+        (gone, probes.get(), pauses.borrow().clone())
+    };
+    let (gone, probes_made, paused) = read(&mut ended, Ok(()));
+    assert!(!gone);
+    let mut step = FIRST_PAUSE;
+    let mut scheduled = Vec::new();
+    let mut left = GROUP_WAIT;
+    while !left.is_zero() {
+        scheduled.push(step.min(left));
+        left -= step.min(left);
+        step = (step * 2).min(LONGEST_PAUSE);
+    }
+    assert_eq!(paused, scheduled);
+    assert_eq!(paused.iter().sum::<Duration>(), GROUP_WAIT);
+    assert!(
+        paused.last().is_some_and(|last| *last < LONGEST_PAUSE),
+        "the last pause is the time left: {:?}",
+        paused.last()
+    );
+    assert_eq!(probes_made, paused.len() + 1);
+    let no_group = std::io::Error::from_raw_os_error(libc::ESRCH);
+    assert_eq!(read(&mut ended, Err(no_group)), (true, 1, vec![]));
 }
 
 #[test]
@@ -1980,52 +2023,42 @@ fn a_reap_that_fails_is_reported_in_the_row_s_result_and_its_group_gets_no_probe
         for (leader, _) in groups {
             ended_of(leader);
         }
-        let lines: Vec<(String, bool)> = lines
-            .into_inner()
-            .into_iter()
-            .map(|(line, locked)| {
-                let at = ids.iter().position(|id| line.contains(&id.to_string()));
-                let line = line
-                    .split(": a process of the row")
-                    .next()
-                    .map(str::to_owned);
-                (
-                    line.unwrap_or_default().replace(
-                        &at.map_or(String::new(), |at| ids[at].to_string()),
-                        "LEADER",
-                    ),
-                    locked,
-                )
-            })
-            .collect();
-        (probed, settled, locked, lines)
+        (probed, settled, locked, lines.into_inner(), ids, path)
     };
-    let reaped = "pre-push-checks: the reap of the row's process LEADER failed: No child processes \
-                  (os error 10)";
-    let notice = "pre-push: 0123456789ab";
-    let failed = |held: bool| vec![(reaped.to_owned(), held), (notice.to_owned(), held)];
+    let reaped = |leader: u32| {
+        format!(
+            "pre-push-checks: the reap of the row's process {leader} failed: No child processes \
+             (os error 10)"
+        )
+    };
+    let notice = |group: u32, lock: &std::path::Path| {
+        format!(
+            "pre-push: 0123456789ab: a process of the row's process group {group} may still run, \
+             and the lock {} stays held while it or a process it started holds the lock's \
+             descriptor; a later push that builds into that directory waits for it",
+            lock.display()
+        )
+    };
+    let failed = |first_runs: bool, failing: usize, held: bool, left: usize, probes: Vec<usize>| {
+        let (probed, settled, locked, lines, ids, path) = row(first_runs, Some(failing), held);
+        let written = vec![
+            (reaped(ids[failing]), held),
+            (notice(ids[left], &path), held),
+        ];
+        assert_eq!(
+            (probed, settled, locked, lines),
+            (probes, Err(1), held, written),
+            "the reap of the leader {failing} fails, held elsewhere {held}, the first runs \
+             {first_runs}"
+        );
+    };
+    failed(false, 0, true, 0, vec![]);
+    failed(false, 0, false, 0, vec![]);
+    failed(false, 1, true, 1, vec![0]);
+    failed(true, 1, true, 0, vec![]);
+    let (probed, settled, locked, lines, ..) = row(false, None, true);
     assert_eq!(
-        row(false, Some(0), true),
-        (vec![], Err(1), true, failed(true)),
-        "the first leader's reap fails"
-    );
-    assert_eq!(
-        row(false, Some(0), false),
-        (vec![], Err(1), false, failed(false)),
-        "the tool closed the lock's descriptor ahead of the reap's line"
-    );
-    assert_eq!(
-        row(false, Some(1), true),
-        (vec![0], Err(1), true, failed(true)),
-        "the second leader's reap fails"
-    );
-    assert_eq!(
-        row(true, Some(1), true),
-        (vec![], Err(1), true, failed(true)),
-        "the reap of a leader behind one that still runs fails"
-    );
-    assert_eq!(
-        row(false, None, true),
+        (probed, settled, locked, lines),
         (
             vec![0, 1],
             Ok(vec!["a failed check".to_owned()]),
