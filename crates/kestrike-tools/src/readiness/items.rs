@@ -31,6 +31,17 @@ fn counted(count: &'static std::thread::LocalKey<std::cell::Cell<u64>>, more: us
     count.with(|held| held.set(held.get() + more as u64));
 }
 
+/// A fault's subject: `Of(words, name)` writes `words` and then `name` where the fault's sentence is
+/// built.
+struct Of<'a>(&'static str, &'a Text);
+
+impl Piece for Of<'_> {
+    fn push_to(&self, text: &mut Text) {
+        text.push_str(self.0);
+        text.push_text(self.1);
+    }
+}
+
 fn fault(what: impl Piece) -> Refusal {
     Refusal::fault(text!(what))
 }
@@ -159,7 +170,7 @@ fn acceptance_class<'a>(classes: &'a Value, class: &Text) -> Result<&'a Object, 
     let row = classes
         .get_text(class)
         .ok_or_else(|| fault(text!("the acceptance record holds no class ", class)))?;
-    object(row, text!("acceptance class ", class))
+    object(row, Of("acceptance class ", class))
 }
 
 fn profiled(ctx: &Context, profile: &Text) -> Result<bool, Refusal> {
@@ -197,12 +208,12 @@ fn sourced(
     row: Option<&Object>,
 ) -> Result<(), Refusal> {
     let id = member(item, "id", "the item")?;
-    let name = python::str_of(id);
+    let name = || python::str_of(id);
     let kind = member(item, "kind", "the item")?;
     let cited = member(item, "source", "the item")?;
     need(
         matches!(cited, Value::Null) || filled(cited),
-        || text!("item ", &name, " source is neither null nor a text"),
+        || text!("item ", name(), " source is neither null nor a text"),
         SUBJECT,
     )?;
     let source = match cited {
@@ -217,7 +228,7 @@ fn sourced(
         || {
             text!(
                 "item ",
-                &name,
+                name(),
                 " is a review item whose source ",
                 python::repr(cited),
                 " is a machine receipt"
@@ -231,7 +242,7 @@ fn sourced(
             || {
                 text!(
                     "item ",
-                    &name,
+                    name(),
                     " cites a reviewer but is of kind ",
                     python::str_of(kind)
                 )
@@ -252,28 +263,30 @@ fn sourced(
             .is_some_and(|by| among(by, &[DELEGATE])),
         None => false,
     };
-    let own = text!(
-        DELEGATE,
-        ":",
-        python::str_of(class),
-        "/",
-        python::str_of(floor)
-    );
+    let own = || {
+        text!(
+            DELEGATE,
+            ":",
+            python::str_of(class),
+            "/",
+            python::str_of(floor)
+        )
+    };
     need(
         !delegated
             || !among(floor, &["safety", "retention"])
             || !among(kind, &EVIDENCE)
-            || *source == own,
+            || *source == own(),
         || {
             text!(
                 "item ",
-                &name,
+                name(),
                 " is a ",
                 python::str_of(floor),
                 " floor item of acceptance class ",
                 python::str_of(class),
                 ", so it cites ",
-                &own,
+                own(),
                 " or is an open gap, and cites ",
                 source
             )
@@ -286,7 +299,7 @@ fn sourced(
             || {
                 text!(
                     "item ",
-                    &name,
+                    name(),
                     " cites gate ",
                     rest.repr(),
                     ", which is no gate"
@@ -301,7 +314,7 @@ fn sourced(
             || {
                 text!(
                     "item ",
-                    &name,
+                    name(),
                     " cites ",
                     source,
                     ": a gate source belongs to the activation floor item named for that gate, of the ",
@@ -320,7 +333,7 @@ fn sourced(
             || {
                 text!(
                     "item ",
-                    &name,
+                    name(),
                     " cites ",
                     source,
                     ": an acceptance item reads one acceptance kind cell of its own delegated class"
@@ -333,14 +346,14 @@ fn sourced(
             && python::truthy(member(
                 accepted,
                 "cold",
-                text!("acceptance class ", &cited_class),
+                Of("acceptance class ", &cited_class),
             )?);
         need(
             !cold,
             || {
                 text!(
                     "item ",
-                    &name,
+                    name(),
                     " cites the retention of ",
                     &cited_class,
                     ", which starts cold and claims no retention"
@@ -349,12 +362,8 @@ fn sourced(
             SUBJECT,
         )?;
         let evidence = object(
-            member(
-                accepted,
-                "evidence",
-                text!("acceptance class ", &cited_class),
-            )?,
-            text!("the evidence of acceptance class ", &cited_class),
+            member(accepted, "evidence", Of("acceptance class ", &cited_class))?,
+            Of("the evidence of acceptance class ", &cited_class),
         )?;
         let cell = match kind {
             Value::String(kind) => evidence.get_text(kind),
@@ -371,7 +380,7 @@ fn sourced(
             || {
                 text!(
                     "item ",
-                    &name,
+                    name(),
                     " cites ",
                     source,
                     " under ",
@@ -389,16 +398,16 @@ fn sourced(
         let entry = needed(entry, || {
             text!(
                 "item ",
-                &name,
+                name(),
                 " cites catalog record ",
                 rest.repr(),
                 ", which the catalog lacks"
             )
         })?;
         let job = member(
-            object(entry, text!("catalog record ", &rest))?,
+            object(entry, Of("catalog record ", &rest))?,
             "job",
-            text!("catalog record ", &rest),
+            Of("catalog record ", &rest),
         )?;
         if matches!(job, Value::Array(_) | Value::Object(_)) {
             return Err(fault(text!(
@@ -419,7 +428,7 @@ fn sourced(
             || {
                 text!(
                     "item ",
-                    &name,
+                    name(),
                     " cites record ",
                     &rest,
                     " of job ",
@@ -436,7 +445,7 @@ fn sourced(
             || {
                 text!(
                     "item ",
-                    &name,
+                    name(),
                     " cites ",
                     &rest,
                     ", whose receipt has two homes: the acceptance record cites it"
@@ -450,7 +459,7 @@ fn sourced(
             || {
                 text!(
                     "item ",
-                    &name,
+                    name(),
                     " cites ",
                     source,
                     ": a runbook item is a rehearsal of an index entry"
@@ -463,7 +472,7 @@ fn sourced(
         let found = needed(found, || {
             text!(
                 "item ",
-                &name,
+                name(),
                 " cites ",
                 source,
                 ", which names no package of the game-day catalog"
@@ -474,7 +483,7 @@ fn sourced(
             || {
                 text!(
                     "item ",
-                    &name,
+                    name(),
                     " cites ",
                     source,
                     ": a game-day item is of the evidence kind its package's mode produces, a ",
@@ -490,7 +499,7 @@ fn sourced(
             || {
                 text!(
                     "item ",
-                    &name,
+                    name(),
                     " cites ",
                     source,
                     ": a hit-gate or fault-injection item is hardware evidence of a named profile"
@@ -504,7 +513,7 @@ fn sourced(
             || {
                 text!(
                     "item ",
-                    &name,
+                    name(),
                     " cites ",
                     python::repr(cited),
                     ", which names no source this record grades"
@@ -519,8 +528,8 @@ fn sourced(
 enum Named<'a> {
     /// A null class, which reads an empty class row.
     Absent,
-    /// The row that an object table holds under the class.
-    Row(&'a Value),
+    /// The row that an object table holds under the class, and the class.
+    Row(&'a Value, &'a Text),
     /// A table that is an array or a text and holds the class as a member or a run of its code
     /// points. Reading the class's row from such a table is a fault.
     Listed(&'a Value),
@@ -536,12 +545,13 @@ pub fn check_item(
     ctx: &Context,
     runbook_ids: &BTreeSet<Text>,
 ) -> Result<(), Refusal> {
-    let name = python::str_of(member(item, "id", "the item")?);
+    let id = member(item, "id", "the item")?;
+    let name = || python::str_of(id);
     let class = member(item, "class", "the item")?;
     let kind = member(item, "kind", "the item")?;
     need(
         filled(member(item, "criterion", "the item")?),
-        || text!("item ", &name, " has no criterion"),
+        || text!("item ", name(), " has no criterion"),
         SUBJECT,
     )?;
     let domain = member(item, "domain", "the item")?;
@@ -550,7 +560,7 @@ pub fn check_item(
         || {
             text!(
                 "item ",
-                &name,
+                name(),
                 " domain ",
                 python::repr(domain),
                 " is none of ",
@@ -565,7 +575,7 @@ pub fn check_item(
             Value::Object(rows) => {
                 #[cfg(test)]
                 counted(&TABLE_SEARCHES, 1);
-                rows.get_text(class).map(Named::Row)
+                rows.get_text(class).map(|row| Named::Row(row, class))
             }
             table => holds(table, class.as_bytes(), || {
                 text!("the readiness record's classes")
@@ -574,18 +584,18 @@ pub fn check_item(
         },
         _ => None,
     };
-    let named = needed(named, || text!("item ", &name, " names no class row"))?;
+    let named = needed(named, || text!("item ", name(), " names no class row"))?;
     let requirement = member(item, "requirement", "the item")?;
     need(
         matches!(requirement, Value::String(requirement) if is_requirement(requirement)),
-        || text!("item ", &name, " names no requirement"),
+        || text!("item ", name(), " names no requirement"),
         SUBJECT,
     )?;
     let empty = Object::new();
     let (row, found) = match named {
         Named::Absent => (&empty, None),
-        Named::Row(row) => {
-            let row = object(row, text!("class row ", python::str_of(class)))?;
+        Named::Row(row, class) => {
+            let row = object(row, Of("class row ", class))?;
             (row, Some(row))
         }
         Named::Listed(table) => {
@@ -601,7 +611,7 @@ pub fn check_item(
         || {
             text!(
                 "item ",
-                &name,
+                name(),
                 " names ",
                 python::str_of(requirement),
                 ", but its class ",
@@ -617,7 +627,7 @@ pub fn check_item(
         || {
             text!(
                 "item ",
-                &name,
+                name(),
                 " kind ",
                 python::repr(kind),
                 " is none of ",
@@ -632,7 +642,7 @@ pub fn check_item(
         || {
             text!(
                 "item ",
-                &name,
+                name(),
                 " applicability is neither applicable nor {not_applicable, approver}"
             )
         },
@@ -645,7 +655,7 @@ pub fn check_item(
         || {
             text!(
                 "item ",
-                &name,
+                name(),
                 " is a ",
                 python::str_of(floor),
                 " floor item, and only an item off the floors or on the retention floor may read not ",
@@ -668,7 +678,7 @@ pub fn check_item(
         || {
             text!(
                 "item ",
-                &name,
+                name(),
                 " is an applicable ",
                 python::str_of(kind),
                 " item of class ",
@@ -691,7 +701,7 @@ pub fn check_item(
         || {
             text!(
                 "item ",
-                &name,
+                name(),
                 " invalidators are no distinct list of ",
                 listed(INVALIDATORS.iter().map(|(name, _)| *name))
             )
@@ -701,7 +711,7 @@ pub fn check_item(
     let age = member(item, "max_age_days", "the item")?;
     need(
         matches!(age, Value::Null) || hit_gate::integer(age, Some(&Integer::from(1u64)), None),
-        || text!("item ", &name, " max_age_days"),
+        || text!("item ", name(), " max_age_days"),
         SUBJECT,
     )?;
     need(
@@ -709,7 +719,7 @@ pub fn check_item(
         || {
             text!(
                 "item ",
-                &name,
+                name(),
                 " floor ",
                 python::repr(floor),
                 " is none of ",
@@ -720,7 +730,7 @@ pub fn check_item(
     )?;
     need(
         filled(member(item, "gap_owner", "the item")?),
-        || text!("item ", &name, " names no gap owner"),
+        || text!("item ", name(), " names no gap owner"),
         SUBJECT,
     )?;
     sourced(item, record, ctx, runbook_ids, found)
@@ -874,14 +884,14 @@ fn check_floors(record: &Object, ctx: &Context, by_floor: &ByFloor<'_>) -> Resul
     let safety_of = by_class(on(by_floor, "safety"));
     let retention_of = by_class(on(by_floor, "retention"));
     for (name, row) in rows.iter() {
-        let row = object(row, text!("class row ", name))?;
-        let delegated = member(row, "delegated", text!("class row ", name))?;
+        let row = object(row, Of("class row ", name))?;
+        let delegated = member(row, "delegated", Of("class row ", name))?;
         let warm_or_cold = among(delegated, &[DELEGATE]);
         let cold = warm_or_cold
             && python::truthy(member(
                 acceptance_class(acceptance, name)?,
                 "cold",
-                text!("acceptance class ", name),
+                Of("acceptance class ", name),
             )?);
         let safety = safety_of.get(name).map(Vec::as_slice).unwrap_or_default();
         let retention = retention_of
@@ -922,7 +932,7 @@ fn check_floors(record: &Object, ctx: &Context, by_floor: &ByFloor<'_>) -> Resul
         if !own {
             continue;
         }
-        let excluded = member(row, "excluded", text!("class row ", name))?;
+        let excluded = member(row, "excluded", Of("class row ", name))?;
         if excludes_every_kind(excluded, name)? {
             continue;
         }
