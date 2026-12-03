@@ -425,6 +425,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         };
         #[cfg(test)]
         DELTA_TRIES.with(|tries| tries.set(tries.get() + 1));
+        if (capture.suffix.tenure()).is_some_and(|pair| pair != self.tenure_pair()) {
+            drop(capture);
+            self.end(super::super::recovery::MetadataOutcome::MetadataFailed);
+            return;
+        }
         let log = &mut capture.suffix;
         let mut failures = self.metadata.delta_retry.1;
         if let Some((lsn, written)) = self.metadata.delta.take() {

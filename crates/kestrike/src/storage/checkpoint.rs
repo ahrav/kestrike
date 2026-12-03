@@ -571,6 +571,10 @@ impl StagedCheckpoint {
 
     /// A stage of `units` for `checkpoint` holding a reservation of `slot`, set directly so a test can stage any slot
     /// and capture.
+    ///
+    /// # Panics
+    ///
+    /// `reserved_at` panics when a unit's key prefix differs from unit 0's.
     #[cfg(test)]
     pub(crate) fn reserved_at(
         possible: &mut PossiblyNamed,
@@ -1002,7 +1006,12 @@ pub fn open_suffix<S: Store, L: WatermarkLog, P: super::Platform>(
         (Some(floor), Some(suffix)) => {
             let open = (bounds.limits, possible.layout());
             let inherited = inherited(read.value(), session);
+            let tenure = possible.tenure;
             let opened = storage.with_suffix(|log| {
+                // A log opened under a different tenure pair retains its inheritance flag.
+                if log.tenure().is_some_and(|pair| pair != tenure) {
+                    return false;
+                }
                 log.inherits(inherited);
                 log.open((Crc32c::detect(), shard), open, suffix, floor)
             });
@@ -1021,6 +1030,14 @@ pub fn open_suffix<S: Store, L: WatermarkLog, P: super::Platform>(
 pub struct SuffixDue {
     pub handoff: bool,
     pub publication: bool,
+}
+
+struct Sampled {
+    suffix: Suffix,
+    end: Option<u64>,
+    durable: u64,
+    due: SuffixDue,
+    bound: u64,
 }
 
 /// One store step of an open suffix, run off the publication path: tells the log whether `read` still names a
@@ -1046,40 +1063,46 @@ pub fn suffix_step<S: Store, L: WatermarkLog, P: super::Platform>(
     bounds: SuffixBounds,
 ) -> (Result<Read<ShardRecord>, WriteRefused>, Option<SuffixDue>) {
     let held = possible.holds(read.value(), own);
-    // `suffix_step` updates the log's inheritance flag and capacity only when `possible` holds the read under `own`.
-    let floor = held
-        .then(|| settled_floor(possible, read.value()))
-        .flatten();
-    let inherited = held.then(|| inherited(read.value(), possible.tenure.1));
     let tenure = possible.tenure;
-    let state = storage.with_suffix(|log| {
+    // `suffix_step` updates the log's inheritance flag and capacity only when `possible` holds the read under `own`.
+    let update = held.then(|| {
+        let floor = settled_floor(possible, read.value());
+        (inherited(read.value(), tenure.1), floor)
+    });
+    let state = storage.with_suffix_attached(|log, attached| {
         // The storage's attached pair and an opened log's pair must each equal `possible.tenure`; on a mismatch the
         // step returns `read` with `None` for the signals.
         let logged = log.tenure().is_none_or(|pair| pair == tenure);
-        if !logged || storage.attached_pair() != Some(tenure) {
+        if !logged || attached != Some(tenure) {
             return None;
         }
-        if let Some(inherited) = inherited {
+        if let Some((inherited, floor)) = update {
             log.inherits(inherited);
-        }
-        if let Some(floor) = floor {
-            log.covered(floor);
+            if let Some(floor) = floor {
+                log.covered(floor);
+            }
         }
         let end = log.head().saturating_add(bounds.step).min(log.capacity());
         let extend = log.needs_extension(bounds.margin) && end > log.recorded().end;
-        let due = SuffixDue {
-            handoff: log.handoff_due(bounds.margin),
-            publication: log.publication_due(bounds.margin),
-        };
-        Some((
-            log.recorded(),
-            extend.then_some(end),
-            log.durable(),
-            due,
-            log.bound(),
-        ))
+        Some(Sampled {
+            suffix: log.recorded(),
+            end: extend.then_some(end),
+            durable: log.durable(),
+            due: SuffixDue {
+                handoff: log.handoff_due(bounds.margin),
+                publication: log.publication_due(bounds.margin),
+            },
+            bound: log.bound(),
+        })
     });
-    let Ok(Some((suffix, end, durable, due, bound))) = state else {
+    let Ok(Some(Sampled {
+        suffix,
+        end,
+        durable,
+        due,
+        bound,
+    })) = state
+    else {
         return (Ok(read), None);
     };
     if suffix.session == 0 {

@@ -1616,11 +1616,12 @@ fn a_pending_log_of_another_session_or_shard_fails_the_metadata_and_writes_no_bl
                     "{area:?} {pair:?}"
                 );
                 assert!(blocks.is_empty(), "{area:?} {pair:?}: no block is written");
-                let pending = storage.with_suffix(|log| log.pending());
+                let kept =
+                    storage.with_suffix(|log| (log.pending(), log.queued().0, log.queued().1 > 0));
                 assert_eq!(
-                    pending,
-                    Ok(true),
-                    "{area:?} {pair:?}: the block stays pending"
+                    kept,
+                    Ok((false, 1, true)),
+                    "{area:?} {pair:?}: the record stays in the log's open block, unsealed"
                 );
                 assert!(storage.is_closed(), "{area:?} {pair:?}: admission closes");
             }
@@ -1659,6 +1660,11 @@ fn zeroing_the_root_area_clears_a_longer_layouts_slot_b_and_the_next_cold_attach
             (outcome, requested, writes),
             (MetadataOutcome::Unformatted, Ok(()), 2),
             "unit {unit}: the zeroed root area"
+        );
+        let roots = decoded_roots(&store, LAYOUT);
+        assert!(
+            roots.iter().all(Option::is_some),
+            "unit {unit}: both roots decode after the format"
         );
     }
 }
