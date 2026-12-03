@@ -776,6 +776,11 @@ impl<'a, D: Disk> CommandTable<'a, D> {
             .collect()
     }
 
+    #[inline]
+    pub(crate) fn pools(&self) -> &'a Pools {
+        self.pools
+    }
+
     pub fn report(&self) -> TableReport {
         TableReport {
             depth: self.records.len() as u16,
