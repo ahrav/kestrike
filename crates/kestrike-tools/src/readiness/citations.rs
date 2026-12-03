@@ -100,14 +100,16 @@ static RUN: LazyLock<Regex> =
 
 #[cfg(test)]
 thread_local! {
-    /// Per thread, `MARKS_READ` counts the readings tried at a `<`, `TAILS_COPIED` counts the tails
-    /// whose kept range [`Tails::continued`] copies, and `TAIL_BYTES` counts the bytes it returns.
+    /// Per thread, `MARKS_READ` counts the readings tried at a `<`, `TAILS_READ` counts the tails
+    /// that [`Tails::continued`] reads, `TAILS_COPIED` counts the tails whose kept range it copies,
+    /// and `TAIL_BYTES` counts the bytes it returns.
     /// `COMMENT_SEARCHES` counts the searches of [`matched`] and of [`Reading::at`] with a pattern
     /// that holds the comment alternative. `CLOSER_SEARCHES` counts the calls of [`last_closer`]
     /// and `CLOSER_BYTES` the bytes of the texts those calls search. `RANGE_PROBES` counts the
     /// ranges that the binary search of [`hidden`] reads, `STARTS_BUILT` the lists of line starts
     /// that [`hidden`] builds, and `STOPS_BUILT` the calls of [`Stops::of`]. `PATHS_TAKEN` counts the
-    /// listed paths each call of [`fits`] and of [`suffixed`] takes. `PARTS_WALKED` counts the
+    /// listed paths each call of [`fits`] and of [`suffixed`] takes and the listed paths whose
+    /// lengths [`named_sources`] reads for the longest. `PARTS_WALKED` counts the
     /// components of a citation that [`width`] walks, that [`fits`] walks for its literal text,
     /// that [`named_sources`] steps over ahead of each shorter tail, and that [`suffixed`] walks for
     /// an offset.
@@ -116,6 +118,7 @@ thread_local! {
     /// boundary tests, an upper bound on the bytes that comparison reads. The cases that bound
     /// this module's work read these counters.
     static MARKS_READ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static TAILS_READ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static TAILS_COPIED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static TAIL_BYTES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static COMMENT_SEARCHES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
@@ -451,6 +454,8 @@ impl<'a> Tails<'a> {
         let mut kept = self.content[start..stop].to_owned();
         let mut at = if open {
             let index = self.tail(stops, stop);
+            #[cfg(test)]
+            counted(&TAILS_READ, 1);
             self.tails[index].solid
         } else {
             None
@@ -459,6 +464,8 @@ impl<'a> Tails<'a> {
             #[cfg(test)]
             counted(&TAILS_COPIED, 1);
             let tail = &self.tails[index];
+            #[cfg(test)]
+            counted(&TAILS_READ, 1 + usize::from(tail.next.is_some()));
             kept.push_str(&self.content[tail.kept.clone()]);
             at = tail.next.and_then(|next| self.tails[next].solid);
         }
@@ -474,8 +481,8 @@ impl<'a> Tails<'a> {
 /// clock reading after the spawn. [`tracked`] refuses a listing where an output stream of Git is
 /// still open at that limit, which includes a Git that has exited while a descendant still holds a
 /// stream open. After both streams end, the runner looks for Git's exit before it reads the clock:
-/// it accepts an exit first seen in the turn that reaches the limit, and [`tracked`] refuses a
-/// listing whose Git has not exited when a clock reading reaches the limit. Until
+/// it accepts an exit that a look finds in the turn that reaches the limit, and [`tracked`] refuses
+/// a listing where a clock reading reaches the limit before a look has found Git ended. Until
 /// the call returns, the caller is the one waiter of the Git child and keeps SIGCHLD at its default
 /// disposition or at a handler, with `SA_NOCLDWAIT` clear in both cases.
 ///
@@ -674,6 +681,8 @@ pub fn named_sources(cite: &str, listing: &BTreeMap<Text, Vec<Text>>) -> Vec<Tex
     if !found.is_empty() {
         return found;
     }
+    #[cfg(test)]
+    counted(&PATHS_TAKEN, listed.len());
     let longest = listed
         .iter()
         .map(|path| path.as_bytes().len())
