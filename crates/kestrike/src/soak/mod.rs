@@ -1183,8 +1183,10 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             self.pause();
         }
         self.check_metadata(records);
-        self.witnesses.served |=
-            self.volume.authority_state() == crate::failover::serving::State::Serving;
+        if self.volume.window_basis() == Some(crate::storage::Basis::Record) {
+            self.witnesses.served |=
+                self.volume.authority_state() == crate::failover::serving::State::Serving;
+        }
         self.live |= self.volume.readiness() == crate::storage::Readiness::Live;
         // Terminals retire obligations before the same boundary sweeps deadlines.
         self.overdue(now);

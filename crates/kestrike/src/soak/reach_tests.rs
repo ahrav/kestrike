@@ -3175,6 +3175,58 @@ fn a_report_basis_close_drops_an_open_fill_whose_write_fails_with_no_failure() {
     assert!(line.contains("\"lifecycle\": \"drained\""), "{line}");
 }
 
+#[test]
+fn a_report_basis_run_that_reaches_live_in_the_close_s_polls_ends_never_serving() {
+    let run = |turns: Option<usize>| {
+        let (storage, arena) = fixture();
+        let (disk, control) = sim_attached(config_for(7), media(MEDIA), facts(BUFFER));
+        let volume = Volume::attach(
+            &storage,
+            &arena,
+            disk,
+            crate::storage::portable::scripted::ScriptedClock::trusted(),
+            crate::storage::ServingAuthority::fixture(),
+            DEPTH,
+            TICK,
+            &mut EngineBudget::new(1 << 24),
+        )
+        .map_err(|(error, _)| error)
+        .expect("attach");
+        let reader = storage.register().unwrap();
+        let mut soak = Soak::new(&storage, volume, reader, CONFIG, Vec::new());
+        soak.device = Some(control);
+        let mut taken = 0;
+        while soak.volume.readiness() != Readiness::Live && turns.is_none_or(|turns| taken < turns)
+        {
+            assert!(taken < 400, "premise: the run reaches Live");
+            let _ = soak.step();
+            taken += 1;
+        }
+        let live = soak.volume.readiness() == Readiness::Live;
+        let served = soak.witnesses().served;
+        let basis = soak.volume.window_basis();
+        assert_ne!(basis, Some(crate::storage::Basis::Record));
+        let ended = soak.close();
+        (
+            taken,
+            live,
+            served,
+            ended.failure,
+            lifecycle(&ended.receipt),
+        )
+    };
+    let (turns, live, ..) = run(None);
+    assert!(live && turns > 1, "premise: turn {turns} reaches Live");
+    let (_, live, served, failure, line) = run(Some(turns - 1));
+    assert!(!live && !served, "premise: one turn short of Live: {line}");
+    assert!(
+        line.contains("\"reason_code\": \"opened fresh\""),
+        "premise: the close's polls reached Live: {line}"
+    );
+    assert_eq!(failure, Some(SoakFailure::NeverServing), "{line}");
+    assert!(line.contains("served: false"), "{line}");
+}
+
 fn remapped(setup: &crate::bind::authority_tests::Setup, serial: &str) {
     let mut mappings = setup.lock.mappings().unwrap();
     let recorded = mappings.nvme.take().unwrap();
