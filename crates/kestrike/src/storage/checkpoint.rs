@@ -939,6 +939,18 @@ pub struct SuffixBounds {
     pub margin: u64,
 }
 
+/// `open_suffix` opens the log after the store committed the tenure's suffix and [`settled_floor`] returns a floor, so the store records each range before the log admits a change into that range.
+/// `open_suffix` reuses the last suffix's reservation when its session matches `possible.tenure`'s session.
+/// When the last suffix is absent or belongs to another session, `open_suffix` attempts log placement at [`suffix_start`] and requests a reservation there regardless of the placement result.
+/// The reservation spans up to `bounds.step` blocks through `LSN_LIMIT` inclusive.
+/// On success, `open_suffix` returns the last committed read and a flag that is `true` exactly when this call opened the log.
+/// While `read.value().checkpoint` or `storage.block_write()` is `None`, `open_suffix` returns `read` with `false` ahead of every store request.
+///
+/// # Errors
+///
+/// `open_suffix` propagates the first [`WriteRefused`] from [`certify_suffixes`] or [`reserve_suffix`].
+/// Earlier committed writes remain committed.
+/// When `read.value().checkpoint` and `storage.block_write()` are both `Some`, `open_suffix` returns `WriteRefused::Tenure` before any store request if `storage.attached_pair() != Some(possible.tenure)` or `possible.holds(read.value(), own)` is `false`.
 pub fn open_suffix<S: Store, L: WatermarkLog, P: super::Platform>(
     client: &mut Client<S, L>,
     possible: &mut PossiblyNamed,
