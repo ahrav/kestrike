@@ -220,9 +220,10 @@ fn five_phases_over_the_simulated_rig_at_a_read_ahead_of_2_and_6_read_commands_e
             "{samples}"
         );
         let short = |row: &&serde_json::Value| row[6] == "refused" || row[6] == "error";
-        let short: Vec<_> = rows.iter().filter(short).collect();
-        assert_eq!(short.len(), usize::from(warm), "{samples}");
-        assert!(short.iter().all(|row| row[3] == "fill"), "{samples}");
+        let named = |row: &serde_json::Value| (row[3].clone(), row[4].clone(), row[6].clone());
+        let short: Vec<_> = rows.iter().filter(short).map(named).collect();
+        let refused = [(json!("fill"), json!(9), json!("refused"))];
+        assert_eq!(short, refused[..usize::from(warm)], "{samples}");
     }
 }
 
@@ -396,6 +397,15 @@ fn a_record_the_attach_refuses_ends_the_input_check_with_the_product_s_variant()
     assert!(records > edge as usize && backing > DRY_BACKING);
     let bound = format!("the buffer pools' records take {records} bytes, above {edge}");
     assert_eq!(refused(&many), named(&bound));
+    let source = include_str!("shape.rs");
+    let order = [
+        "    if bookkeeping > ENGINE_BUDGET {\n        return Err(",
+        "    if backing > DRY_BACKING {\n        return Err(",
+        "    let storage = shape.storage(warm)?;\n",
+        "    let arena = shape.try_arena(TestPlatform::heap(PAGE))?;\n",
+    ];
+    let at = order.map(|line| (source.matches(line).count(), source.find(line)));
+    assert!(at.iter().all(|at| at.0 == 1) && at.is_sorted(), "{at:?}");
     let half = member(DEFAULT, "buffer_bytes", "524288");
     let window = crate::storage::checkpoint::READ_LEN as usize;
     assert_eq!(recovery(&with(&plan().shape, &half)), (window, 24 * window));
@@ -502,6 +512,8 @@ fn a_malformed_record_is_refused_by_the_variable_s_name_and_its_member() {
         super::measure::stated(Ok("a".to_owned())),
         Some("a".to_owned())
     );
+    let entry = "    std::process::exit(command(&|name| stated(std::env::var(name))));\n";
+    assert_eq!(include_str!("measure.rs").matches(entry).count(), 1);
     for name in whole.keys() {
         let empty = |asked: &str| match asked == name {
             true => Some(String::new()),
@@ -648,10 +660,15 @@ fn the_dry_charge_of_a_shape_with_a_warm_guard_holds_the_warm_plan_s_recovery_li
         values.table_depth,
         super::super::TICK,
     );
-    let (cold, warm) = (cold.unwrap(), charged(&big).unwrap());
-    assert!(warm > cold, "{warm} {cold}");
+    let (cold, bare, warm) = (
+        cold.unwrap(),
+        charge_of(&big, None),
+        charge_of(&big, Some(1)),
+    );
+    assert!(cold < bare && bare < warm, "{cold} {bare} {warm}");
+    assert_eq!(charged(&big), Ok(warm));
     assert_eq!(held(&big, warm), Ok(()));
-    assert_eq!(held(&big, cold), Err(format!("{REFUSED}: Envelope")));
+    assert_eq!(held(&big, warm - 1), Err(format!("{REFUSED}: Envelope")));
 }
 
 fn charge_of(shape: &Shape, units: Option<u32>) -> usize {
