@@ -19,9 +19,9 @@ use super::{
     handed, handoff_cleared,
 };
 use crate::bind::{
-    self, BindError, BindRequest, DeviceKind, DeviceRequest, IDENTITIES, Kernel, Mappings,
-    MappingsError, NvmeBinding, SerialRule, Started, SysfsKernel, VfioPosture, is_cache_volume,
-    is_serial, serial_of,
+    self, BindError, BindRequest, DeviceKind, DeviceRequest, IDENTITIES, IdentityError, Kernel,
+    Mappings, MappingsError, NvmeBinding, SerialRule, Started, SysfsKernel, VfioPosture,
+    is_cache_volume, is_serial, serial_of,
 };
 use crate::native::Environment;
 
@@ -341,10 +341,13 @@ impl Local {
         let (record, admitted) =
             (self.admitted_record(&lock, (&instance, &boot), serial, whole))
                 .map_err(|refused| format!("release: the mappings file: {}", refused.code))?;
-        if (self.resolved(serial)).is_ok_and(|live| !live.sits_at(&admitted)) {
-            return Err(
-                "release: the stated serial resolves at another place than the record's".to_owned(),
-            );
+        let live = match self.host().0.resolve(&self.stated.request()) {
+            Err(IdentityError::NotFound) => None,
+            found => Some(found.map_err(|error| format!("release: the stated serial: {error:?}"))?),
+        };
+        if live.is_some_and(|live| !Resolved(live).sits_at(&admitted)) {
+            let why = "release: the stated serial resolves at another address or namespace";
+            return Err(why.to_owned());
         }
         let dir = handed(&lock, &record)
             .map_err(|refused| format!("release: the handoff directory: {refused}"))?;

@@ -135,7 +135,9 @@ fn an_nvme_entry_requests_its_stated_serial_under_a_cache_name_stated_apart_from
         ])
         .starts_with(&volume)
     );
-    assert!(refused(&[(SERIAL, LOCAL_SERIAL)]).starts_with(&volume));
+    let unset = format!("{volume}: the cache's name under nvme or the volume ID under hdd");
+    assert_eq!(refused(&[(SERIAL, LOCAL_SERIAL)]), unset);
+    assert_eq!(refused(&[]), unset);
     let cache =
         format!("{volume}: the cache's name, vol- and 1 to 17 lowercase hexadecimal digits");
     for given in ["vol-0A1B2C3D4E5F60718", "vol-0a1b2c3d4e5f607180"] {
@@ -341,10 +343,20 @@ fn a_changed_serial_address_namespace_boot_or_driver_reuses_and_restores_no_reco
         Err("the mappings file records no volume".to_owned())
     );
     record.write_in_the_other_format(&cell.state);
+    let before = unmoved();
     let lock = cell.lock();
-    let unread = Err("the mappings file: Version".to_owned());
-    assert_eq!(local.held(&lock, pair), unread);
+    let unread = "the mappings file: Version".to_owned();
+    assert_eq!(local.held(&lock, pair), Err(unread.clone()));
+    assert_eq!(probed(&base, &local, &lock), Err(unread));
+    let admitted = local.admitted(&lock, pair, LOCAL_SERIAL, None);
+    assert_eq!(admitted, Err(Refused::new("mappings")));
     drop(lock);
+    let released = freed(|| local.release(LOCAL_SERIAL, None));
+    assert_eq!(
+        released,
+        Err("release: the mappings file: mappings".to_owned())
+    );
+    assert_eq!(unmoved(), before);
 
     record.write(&cell.state);
     let before = unmoved();
@@ -933,9 +945,44 @@ fn a_release_is_refused_where_the_stated_serial_shows_at_another_address_than_th
         let before = stood();
         for whole in [None, Some(&recorded)] {
             let released = freed(|| local.release(LOCAL_SERIAL, whole));
-            let refused = "release: the stated serial resolves at another place than the record's";
+            let refused = "release: the stated serial resolves at another address or namespace";
             assert_eq!(released, Err(refused.to_owned()), "{driver:?}");
             assert_eq!(stood(), before, "{driver:?}");
+        }
+        let unreadable = [
+            (
+                "release: the stated serial: Namespaces(0)",
+                "nvme2/nvme2n1",
+                None,
+            ),
+            (
+                "release: the stated serial: Duplicate",
+                "nvme3",
+                Some("nvme3"),
+            ),
+        ];
+        for (why, entry, twin) in unreadable {
+            let kept = cell.host.sys().join("kept");
+            match twin {
+                Some(name) => planted(
+                    &cell.host,
+                    name,
+                    "0000:00:1d.0",
+                    LOCAL_SERIAL,
+                    INSTANCE_STORAGE,
+                ),
+                None => std::fs::rename(class.join(entry), &kept).unwrap(),
+            }
+            let before = stood();
+            for whole in [None, Some(&recorded)] {
+                let released = freed(|| local.release(LOCAL_SERIAL, whole));
+                assert_eq!(released, Err(why.to_owned()), "{driver:?}");
+                assert_eq!(stood(), before, "{driver:?}: {why}");
+            }
+            match twin {
+                Some(_) => std::fs::remove_dir_all(class.join(entry)).unwrap(),
+                None => std::fs::rename(&kept, class.join(entry)).unwrap(),
+            }
         }
         std::fs::remove_dir_all(class.join("nvme2")).unwrap();
         assert_eq!(local.resolved(LOCAL_SERIAL), Err("NotFound".to_owned()));
@@ -1191,6 +1238,25 @@ fn a_stop_refuses_a_record_of_another_kind_or_stated_part_ahead_of_any_unit_s_st
             None => assert_eq!((exit, &units.stopped), (1, &vec![unit]), "row {at}"),
         }
     }
+    let nvme_pairs = [(VOLUME, CACHE_NAME), (SERIAL, LOCAL_SERIAL)];
+    let stated = |cycle: &Cycle| {
+        let var = |name: &str| cycle.vars.get(name).cloned();
+        stopping(&var, Binder::new(Host::system(), cycle.state.clone())).err()
+    };
+    let other = Cycle::of("nvme", &nvme_pairs, SPARE_SERIAL);
+    assert_eq!(stated(&other).as_deref(), Some(unheld));
+    let own = Cycle::of("nvme", &nvme_pairs, LOCAL_SERIAL);
+    Record::local().write(&own.state);
+    let lock = freed(|| OwnerLock::acquire(&own.state).map_err(|_| "the owner lock".to_owned()));
+    assert_eq!(stated(&own), None, "a live owner holds the lock");
+    drop(lock);
+    let identity = own.state.join(super::super::super::record::IDENTITY);
+    std::fs::remove_file(identity).unwrap();
+    assert_eq!(
+        stated(&own),
+        None,
+        "stop ends the units over no identity record"
+    );
 }
 
 #[test]
@@ -1215,8 +1281,11 @@ fn the_attach_s_admission_refuses_a_record_that_is_not_the_whole_admitted_one() 
     assert_eq!(bound(&handed.recorded), refused("lock"));
     drop(lock);
     drop(handed.cell.lock());
+    assert_eq!(handed.device(), before);
     rebooted(state, "6f2a9a1c-0000-4000-8000-000000000009");
+    let stale = handed.device();
     assert_eq!(bound(&handed.recorded), refused("mappings"));
+    assert_eq!(handed.device(), stale);
     Record::local().approved_on(&handed.cell.host).write(state);
     assert_eq!(handed.device(), before);
     let identity = handed.cell.host.sys().join("devices/virtual/dmi/id");
@@ -1230,7 +1299,7 @@ fn a_release_leaves_a_controller_on_the_kernel_driver_that_is_not_the_recorded_d
     let _quiet = spawn_quiet();
     let padded = |serial: &str| format!("{serial:<20}\n");
     let guarded = "release: override failed: the recorded address holds another device";
-    let elsewhere = "release: the stated serial resolves at another place than the record's";
+    let elsewhere = "release: the stated serial resolves at another address or namespace";
     let rows = [
         ("class/nvme/nvme1/serial", padded(SPARE_SERIAL), guarded),
         ("class/nvme/nvme1/nvme1n1/nsid", "2\n".to_owned(), elsewhere),
@@ -1383,8 +1452,19 @@ fn the_release_its_guard_the_admission_and_the_read_follow_the_binding_file_s_in
         })
     };
     let check = tokens(
-        "if (self.resolved(serial)).is_ok_and(|live| !live.sits_at(&admitted)) { return Err( \"\".to_owned(), ); }",
+        "let live = match self.host().0.resolve(&self.stated.request()) { \
+         Err(IdentityError::NotFound) => None, \
+         found => Some(found.map_err(|error| format!(\"\"))?), }; \
+         if live.is_some_and(|live| !Resolved(live).sits_at(&admitted)) { \
+         let why = \"\"; return Err(why.to_owned()); }",
     );
+    for label in [
+        "step: \"mappings\",",
+        "Err(IdentityError::NotFound) => None,",
+    ] {
+        assert_eq!(kinds.matches(label).count(), 1, "{label}");
+    }
+    assert_eq!(binding.matches("step: \"mappings\",").count(), 1);
     let admission = "admitted_record(&lock,(&instance,&boot),serial,whole)";
     let release = replaced(
         between(
