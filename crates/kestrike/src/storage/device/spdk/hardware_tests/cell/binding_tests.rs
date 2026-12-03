@@ -1712,7 +1712,7 @@ fn recorded_serial_reads_a_record_of_format_3_and_of_this_form_s_writer_and_refu
     let unsigned = module.replace(":4C1D2E3F4A5B6C7D8E9F0A1", "");
     let dashed = module.replace("vfio_pci:", "vfio-pci:");
     let trailed = format!("{module};");
-    let drivers = ["vfio-pci", "nvme ", "Nvme", "nvme0", "nvm"];
+    let drivers = ["vfio-pci", "Nvme", "nvme0", "nvm", "nvme-"];
     let refused = [unsigned.as_str(), dashed.as_str(), trailed.as_str()]
         .map(|modules| ("wc.modules", module.as_str(), modules))
         .into_iter()
