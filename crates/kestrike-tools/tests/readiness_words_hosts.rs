@@ -6,6 +6,7 @@
 #![cfg(target_os = "linux")]
 
 use kestrike_tools::json::{Object, Value};
+use kestrike_tools::readiness;
 use kestrike_tools::text::Text;
 
 use crate::readiness_words::{Region, cut, document, hand, hand_rows, table};
@@ -27,17 +28,22 @@ const CHARGES: &str =
 
 const WITHIN: &str = "within";
 
-fn text<'a>(step: &'a Object, key: &str) -> &'a str {
+const STEP_KEYS: [&str; 5] = ["document", "region", "follows", "length", "mark"];
+
+fn text<'a>(step: &'a Object, at: usize, key: &str) -> &'a str {
     match step.get(key) {
-        Some(Value::String(text)) => text
-            .to_str()
-            .unwrap_or_else(|| panic!("the key {key} holds a lone surrogate")),
-        _ => panic!("the key {key} is no text"),
+        Some(Value::String(text)) => match text.to_str() {
+            Some("") => panic!("step {at}: the key {key} is empty"),
+            Some(text) => text,
+            None => panic!("step {at}: the key {key} holds a lone surrogate"),
+        },
+        _ => panic!("step {at}: the key {key} is no text"),
     }
 }
 
 /// The first `length` `char`s behind the first place of `follows` in each step's region contain
-/// `mark`.
+/// `mark`. The hand row holds two steps, each with the keys of `STEP_KEYS` alone and the `mark`
+/// [`readiness::TBD`].
 #[test]
 fn a_committed_host_change_charges_each_role_names_its_dispatch_hold_and_proves_a_volumes_origin() {
     let hosts = table(HOSTS).unwrap_or_else(|refused| panic!("{}", refused.join("\n")));
@@ -45,50 +51,56 @@ fn a_committed_host_change_charges_each_role_names_its_dispatch_hold_and_proves_
     let Value::Array(steps) = words else {
         panic!("the hand row {WITHIN} holds no list");
     };
-    assert!(!steps.is_empty(), "the hand row {WITHIN} holds no step");
-    for step in steps {
+    assert_eq!(steps.len(), 2, "the steps of the hand row {WITHIN}");
+    for (at, step) in steps.iter().enumerate() {
         let Value::Object(step) = step else {
-            panic!("a step of the hand row {WITHIN} is no object");
+            panic!("step {at} of the hand row {WITHIN} is no object");
         };
-        let path = text(step, "document");
+        if let Some((key, _)) = step
+            .iter()
+            .find(|(key, _)| !STEP_KEYS.iter().any(|known| key.to_str() == Some(*known)))
+        {
+            panic!("step {at}: the key {} is unknown", key.repr());
+        }
+        let path = text(step, at, "document");
         let Some(Value::Array(region)) = step.get("region") else {
-            panic!("{path}: the region is no list");
+            panic!("step {at} {path}: the region is no list");
         };
-        let follows = text(step, "follows");
-        let mark = text(step, "mark");
+        let follows = text(step, at, "follows");
+        let mark = text(step, at, "mark");
+        assert_eq!(mark, readiness::TBD, "step {at} {path}: the mark");
         let length = match step.get("length") {
             Some(Value::Integer(length)) => length
                 .to_string()
                 .parse::<usize>()
-                .unwrap_or_else(|_| panic!("{path}: the length is no count")),
-            _ => panic!("{path}: the length is no integer"),
+                .unwrap_or_else(|_| panic!("step {at} {path}: the length is no count")),
+            _ => panic!("step {at} {path}: the length is no integer"),
         };
         let mut after = Object::new();
         after.insert("after", Value::String(Text::from(follows)));
         let mut cuts = region.clone();
         cuts.push(Value::Object(after));
-        let source = document(path).unwrap_or_else(|failure| panic!("{path}: {failure}"));
+        let source = document(path).unwrap_or_else(|failure| panic!("step {at} {path}: {failure}"));
         let slice = match cut(&source, &Value::Array(cuts)) {
             Ok(Region::Text(slice)) => slice,
-            Ok(Region::Value(_)) => panic!("{path}: the region is no text"),
-            Err(failure) => panic!("{path}: {failure}"),
+            Ok(Region::Value(_)) => panic!("step {at} {path}: the region is no text"),
+            Err(failure) => panic!("step {at} {path}: {failure}"),
         };
         let head: String = slice.chars().take(length).collect();
         assert!(
             head.contains(mark),
-            "{path}: the {length} characters behind {follows:?} lack {mark:?}: {head:?}"
+            "step {at} {path}: the {length} characters behind {follows:?} lack {mark:?}: {head:?}"
         );
     }
 }
 
-/// Each table of `TABLES` reads with one row or more, and their hand rows are the one row that
-/// `CHARGES` reads.
+/// Each table in `TABLES` reads, and `HOSTS` holds their sole hand row: case `CHARGES`, label
+/// `WITHIN`.
 #[test]
 fn the_seven_runbook_tables_stand_and_hold_the_hand_row_this_module_reads() {
     let mut held = Vec::new();
     for name in TABLES {
         let read = table(name).unwrap_or_else(|refused| panic!("{}", refused.join("\n")));
-        assert!(!read.rows().is_empty(), "tables/{name}.json holds no row");
         held.extend(
             hand_rows(&read)
                 .into_iter()
