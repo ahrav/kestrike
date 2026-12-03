@@ -614,7 +614,7 @@ fn a_candidate_at_blocks_2_to_64_takes_the_header_that_records_its_own_byte_offs
 }
 
 #[test]
-fn a_candidate_fed_under_an_area_that_places_its_block_at_another_byte_offset_reads_invalid() {
+fn a_candidate_fed_under_an_area_that_places_its_block_at_another_byte_offset_panics() {
     let (crc, sealed) = (Crc32c::detect(), area(BlockWrite::Sealed));
     let wider = Area::new(profile(15), LAYOUT.metadata_units, BlockWrite::Atomic)
         .expect("the area admits the prefix");
@@ -629,11 +629,35 @@ fn a_candidate_fed_under_an_area_that_places_its_block_at_another_byte_offset_re
         panic!("the candidate's own area begins no fold: {fed:?}");
     };
     assert_eq!((wide.unit(), wide.block()), (Some(16_384), 3));
-    let fed = Wide::candidate(&wider, 2).feed(crc, &sealed, &first(4096));
-    assert!(
-        matches!(fed, Probe::Decoded(Err(Undecodable::Invalid))),
-        "a candidate at byte 16,384 is fed block 2 of a 4,096-byte area: {fed:?}"
-    );
+    let moved = [
+        ("byte 16,384 fed at byte 8,192", &wider, &sealed, 2),
+        (
+            "an offset past 32 bits fed at byte 2^31",
+            &wider,
+            &sealed,
+            1 << 19,
+        ),
+        (
+            "byte 2^31 fed at an offset past 32 bits",
+            &sealed,
+            &wider,
+            1 << 19,
+        ),
+    ];
+    for (case, built, under, block) in moved {
+        let bytes = first(under.layout().unit as usize);
+        let fed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            Wide::candidate(built, block).feed(crc, under, &bytes)
+        }));
+        let message = match fed {
+            Err(panic) => panic.downcast_ref::<String>().cloned().unwrap_or_default(),
+            Ok(fed) => panic!("{case}: the feed returned {fed:?}"),
+        };
+        assert!(
+            message.contains("a candidate is fed under the area that built it"),
+            "{case}: the feed panicked with {message:?}"
+        );
+    }
 }
 
 #[test]
