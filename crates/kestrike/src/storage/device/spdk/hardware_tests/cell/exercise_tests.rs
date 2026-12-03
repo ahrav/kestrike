@@ -1177,6 +1177,7 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "no owner answers within the limit, the channel ends or a wait reaches the limit",
         "acknowledges a read or answers a refill with anything but an acknowledgment",
         "a ledger append fails",
+        "a check with no event finds its open under a session below the ledger's last line's",
         "or standard output refuses RESULT or CLOCK",
     ] {
         assert!(unwrapped.contains(sentence), "{sentence}");

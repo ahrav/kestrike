@@ -46,6 +46,7 @@ pub(crate) struct Opening {
 }
 
 impl Opening {
+    /// `parse` accepts a JSON object in serde_json's canonical member order, followed by a line feed, whose members are exactly `authority`, `coverage`, `cycle`, `fallback`, `form`, `format_version`, `generation`, `open`, `ordinal`, `owner_file`, `reason_code`, `run` and `session`. `ordinal` is a whole number above 0, and the record satisfies `consistent`.
     pub(crate) fn parse(text: &str) -> Option<Self> {
         let line = text.strip_suffix('\n')?;
         let value: serde_json::Value = serde_json::from_str(line).ok()?;
@@ -62,7 +63,10 @@ impl Opening {
         if !made || object.len() != MEMBERS {
             return None;
         }
-        object.get("ordinal")?.as_u64()?;
+        object
+            .get("ordinal")?
+            .as_u64()
+            .filter(|ordinal| *ordinal != 0)?;
         let number = |key: &str| match object.get(key)? {
             serde_json::Value::Null => Some(None),
             value => value.as_u64().map(Some),
@@ -109,8 +113,9 @@ impl Opening {
         let loaded = self.open != Opened::Warm || self.owner_file;
         let plain = self.open != Opened::Refused && !self.fallback();
         let reasoned = !self.reason_code.is_empty() && (self.reason_code == opened()) == plain;
+        let accepted = self.open == Opened::Refused || self.reason_code != superseded();
         let formed = self.format_version == crate::storage::recovery::BLOCK_VERSION;
-        sessions && loaded && reasoned && formed && named(&self.run)
+        sessions && loaded && reasoned && accepted && formed && named(&self.run)
     }
 }
 
@@ -279,8 +284,12 @@ pub(crate) fn follows(pattern: &Pattern, ledger: &Ledger) -> bool {
     refills(ledger, matched(pattern, ledger).0)
 }
 
+pub(crate) fn unwritten(pattern: &Pattern, ledger: &Ledger) -> Option<Act> {
+    matched(pattern, ledger).1.next()
+}
+
 pub(crate) fn unjudged(pattern: &Pattern, ledger: &Ledger) -> Option<u64> {
-    matched(pattern, ledger).1.next().map(|act| act.key)
+    unwritten(pattern, ledger).map(|act| act.key)
 }
 
 pub(crate) fn filled(ledger: &Ledger, key: u64) -> Option<u64> {
@@ -375,6 +384,15 @@ impl Case<'_> {
 
     fn histories(&self) -> Result<(usize, Option<Act>, Option<Act>), String> {
         let header = &self.ledger.header;
+        if header.form != FORM {
+            return Err("the ledger is of another form".to_owned());
+        }
+        if self
+            .peer
+            .is_some_and(|peer| peer.ledger.header.form != FORM)
+        {
+            return Err("the peer's ledger is of another form".to_owned());
+        }
         if (header.seed, header.keys) != (self.pattern.seed, self.pattern.keys) {
             return Err("the ledger is of another seed or key count than the pattern".to_owned());
         }
@@ -402,6 +420,14 @@ impl Case<'_> {
         }
         if !activated(self.ledger) {
             return Err("a ledger line names a session no tenure activated".to_owned());
+        }
+        let fallen = (self.open.session.zip(self.ledger.lines.last()))
+            .is_some_and(|(open, last)| open < last.session);
+        if self.event == Event::Plain && self.open.open != Opened::Refused && fallen {
+            return Err(
+                "an open under a session below the ledger's last line's, at a check with no event"
+                    .to_owned(),
+            );
         }
         let mut unwritten = None;
         if let Some(Peer {
@@ -590,6 +616,9 @@ impl Judged<'_> {
 
     fn verdict(&self) -> Option<&'static str> {
         let case = self.case;
+        if case.open.open == Opened::Refused && case.event != Event::Return {
+            return Some("open");
+        }
         let own = index(&case.ledger.lines, case.pattern.keys);
         let first = [("1", self.rule_1(&own)), ("2", self.rule_2(&own))];
         let failed = first
@@ -598,12 +627,7 @@ impl Judged<'_> {
             .map(|(rule, _)| *rule);
         if case.open.open == Opened::Refused {
             let none = case.hits().next().is_none();
-            return match case.event {
-                Event::Return => {
-                    failed.or((case.open.reason_code != superseded() || !none).then_some("5"))
-                }
-                _ => Some("open"),
-            };
+            return failed.or((case.open.reason_code != superseded() || !none).then_some("5"));
         }
         if failed.is_some() {
             return failed;

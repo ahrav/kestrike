@@ -10,8 +10,8 @@ use super::ops::{Local, Op, Ops, Request};
 use super::owner::{
     CellRig, Cut, FORM, OpenRecord, Opened, OwnerFile, Shape, Tenure, clean_stop, stop,
 };
-use super::pattern::{Act, DEFAULT_KEYS, Pattern};
-use super::rules::{Answer, Case, Event, Opening, Peer, admitted};
+use super::pattern::{DEFAULT_KEYS, Pattern};
+use super::rules::{Answer, Case, Event, Opening, Peer, admitted, unwritten};
 use super::state;
 
 pub(crate) const USAGE: &str = "\
@@ -66,8 +66,8 @@ answers within the limit, the channel ends or a wait reaches the limit; the owne
 answers an accepted open under another session than its open record's, refuses or fails the read of a key,
 acknowledges a read or answers a refill with anything but an acknowledgment; the ledger fails a check of its
 history that an empty ledger passes (its lines are not the pattern's, its sessions fall as its sequence rises,
-or a line names a session no tenure activated); a ledger append fails; or standard output refuses RESULT or
-CLOCK.
+or a line names a session no tenure activated); a check with no event finds its open under a session below the
+ledger's last line's; a ledger append fails; or standard output refuses RESULT or CLOCK.
 first_hit_ms runs from the start's reading to the owner's reading of the first counted hit. refill_s, behind a
 cold open that rule 3 admits, runs from the start's reading to check's own reading at the last counted hit. A
 hit counts where its bytes are the pattern's at the version of its key's last ledger fill, and a refill counts
@@ -631,15 +631,7 @@ pub(crate) fn successor_pattern(
     };
     let base = ledger.lines.first().map_or(base, |line| line.version);
     let theirs = pattern.clone().starting_at(base)?;
-    let mut acts = theirs.steps().peekable();
-    for line in &ledger.lines {
-        let written =
-            |act: &Act| (act.op, act.key, act.version) == (line.op, line.key, line.version);
-        if acts.next_if(written).is_none() {
-            break;
-        }
-    }
-    let next = acts.next().map(|act| act.version);
+    let next = unwritten(&theirs, ledger).map(|act| act.version);
     let highest = (ledger.lines.iter().map(|line| line.version))
         .chain(next)
         .max();

@@ -138,6 +138,8 @@ fn v3() -> VolumeRecord {
 
 /// The fresh window the builder tests run under.
 const FRESH_US: u64 = 1_000;
+/// The attach stuck bound the builder tests run under: an enrolling shard counts past it once its exposure exceeds it.
+const STUCK_US: u64 = 1_000;
 
 fn build(
     hosts: &[HostView],
@@ -167,6 +169,7 @@ fn build_fed(
     let clock = Clock {
         now_us,
         fresh_us: FRESH_US,
+        stuck_us: STUCK_US,
     };
     let fed = hosts.iter().copied();
     let mut builder = Builder::new((Zone(1), &status), fed, memory, bounds, store, clock);
@@ -1114,6 +1117,7 @@ fn a_withheld_reservation_reads_by_its_exposure() {
         let clock = Clock {
             now_us: 5,
             fresh_us: FRESH_US,
+            stuck_us: STUCK_US,
         };
         let store = (Alarm::Clear, &tally);
         let mut builder = Builder::new((Zone(1), &zone), [], &mut memory, &bounds, store, clock);
@@ -1123,6 +1127,120 @@ fn a_withheld_reservation_reads_by_its_exposure() {
     assert_eq!(standby(overdue, false), [0, 0, 0, 1, 0]);
     assert_eq!(standby(within, false), [0, 0, 1, 0, 0]);
     assert_eq!(standby(overdue, true), [0, 1, 0, 0, 0]);
+}
+
+/// ENROLLING-PAST: a shard counts in `enrolling_past` while it reads `enrolling` with its exposure clock open and
+/// has read so on every tick that read it for strictly longer than the stuck bound, through each phase past
+/// `Unreserved`, a change of host and need, and phase `Unreserved` beside an admitted reservation; it counts in the
+/// enrolling slot as before. The run counts from its own first tick: at the bound it counts nothing, and neither
+/// does the first tick of an enrollment whose exposure is already far past the bound. A tick that reads the shard
+/// `within`, `past` or `unknown`, as needing no standby, or enrolling with its exposure clock closed ends the run,
+/// so the next enrollment starts a new one; a tick that could not read the shard keeps the run and counts nothing.
+/// Of two enrolling shards, one past the bound and one whose run began later, the count holds the first alone.
+#[test]
+fn a_shard_enrolling_past_the_stuck_bound_counts_from_the_start_of_its_enrollment() {
+    let enrolling = |need: Need, phase: EnrollPhase, number: u64| ShardState::Enrolling {
+        need,
+        phase,
+        host: host(number),
+    };
+    // One tick at `now_us` over `shards`, with `reserved` for every shard: the enrolling slot and the count of
+    // shards enrolling past the bound.
+    type Fed = (ShardStatus, Option<ShardRecords>);
+    let tick = |memory: &mut Memory, now_us: u64, shards: &[Fed], reserved: bool| {
+        let rows = shards.iter().map(|(row, _)| *row).collect();
+        let (tally, zone, bounds) = (Tally::default(), zone_status(rows), wide());
+        let clock = Clock {
+            now_us,
+            fresh_us: FRESH_US,
+            stuck_us: STUCK_US,
+        };
+        let store = (Alarm::Clear, &tally);
+        let mut builder = Builder::new((Zone(1), &zone), [], memory, &bounds, store, clock);
+        for (row, records) in shards {
+            builder.shard(row, records.as_ref(), reserved);
+        }
+        let part = builder.finish();
+        let slot = part.standby[at_code(STANDBYS, Standby::Enrolling)];
+        (slot, part.enrolling_past)
+    };
+    let one = |memory: &mut Memory, now_us: u64, state: ShardState, exposure_us: Option<u64>| {
+        tick(memory, now_us, &[(row(1, state, exposure_us), None)], false)
+    };
+    let reserved = enrolling(Need::Standby, EnrollPhase::Reserved, 12);
+    let (start, bound, past) = (5, 5 + STUCK_US, 6 + STUCK_US);
+    // An exposure far past the bound on the enrollment's first tick counts nothing.
+    let long = Some(10 * STUCK_US);
+
+    let mut run = Memory::default();
+    assert_eq!(
+        one(&mut run, start, reserved, long),
+        (1, 0),
+        "the first tick"
+    );
+    let recorded = enrolling(Need::Standby, EnrollPhase::Recorded, 12);
+    assert_eq!(one(&mut run, bound, recorded, long), (1, 0), "at the bound");
+    let attached = enrolling(Need::Fresh, EnrollPhase::Attached, 13);
+    assert_eq!(
+        one(&mut run, past, attached, long),
+        (1, 1),
+        "past the bound"
+    );
+    let enrolled = enrolling(Need::Fresh, EnrollPhase::Enrolled, 13);
+    assert_eq!(one(&mut run, past + 1, enrolled, Some(1)), (1, 1));
+
+    let unreserved = enrolling(Need::Standby, EnrollPhase::Unreserved, 12);
+    let admitted = [(row(1, unreserved, long), None)];
+    let mut run = Memory::default();
+    assert_eq!(tick(&mut run, start, &admitted, true), (1, 0));
+    assert_eq!(tick(&mut run, past, &admitted, true), (1, 1), "admitted");
+    let mut run = Memory::default();
+    assert_eq!(tick(&mut run, start, &admitted, false), (0, 0));
+    assert_eq!(tick(&mut run, past, &admitted, false), (0, 0), "withheld");
+    assert_eq!(tick(&mut run, past + 1, &admitted, true), (1, 0));
+
+    let mut overdue = row(1, ShardState::NoCandidate, long);
+    overdue.overdue = true;
+    let mut initial = records(1, v3(), vec![]);
+    initial.record.attempts = 0;
+    let breaks: [(&str, Fed); 5] = [
+        ("within", (row(1, ShardState::NoCandidate, long), None)),
+        ("past", (overdue, None)),
+        ("unknown", (row(1, ShardState::StandbyUnknown, long), None)),
+        ("unneeded", (row(1, reserved, long), Some(initial))),
+        ("a closed exposure clock", (row(1, reserved, None), None)),
+    ];
+    for (reading, broken) in breaks {
+        let slot = u32::from(reading == "a closed exposure clock");
+        let mut run = Memory::default();
+        assert_eq!(one(&mut run, start, reserved, long), (1, 0), "{reading}");
+        let between = std::slice::from_ref(&broken);
+        assert_eq!(tick(&mut run, start + 1, between, false), (slot, 0));
+        assert_eq!(one(&mut run, past, reserved, long), (1, 0), "{reading}");
+        assert_eq!(one(&mut run, past + STUCK_US, reserved, long), (1, 0));
+        assert_eq!(one(&mut run, past + STUCK_US + 1, reserved, long), (1, 1));
+        let mut run = Memory::default();
+        assert_eq!(tick(&mut run, start, between, false), (slot, 0));
+        assert_eq!(tick(&mut run, past, between, false), (slot, 0), "{reading}");
+    }
+
+    let unread = ShardState::Unobserved(Source::Directory);
+    let mut run = Memory::default();
+    assert_eq!(one(&mut run, start, reserved, long), (1, 0));
+    assert_eq!(one(&mut run, start + 1, unread, long), (0, 0), "unread");
+    assert_eq!(one(&mut run, past, unread, long), (0, 0), "unread past it");
+    assert_eq!(one(&mut run, past + 1, reserved, long), (1, 1));
+
+    let first = (row(1, reserved, Some(1)), None);
+    let second = (row(2, attached, long), None);
+    let mut run = Memory::default();
+    let alone = std::slice::from_ref(&first);
+    assert_eq!(tick(&mut run, start, alone, false), (1, 0));
+    let both = [first, second];
+    assert_eq!(tick(&mut run, bound, &both, false), (2, 0));
+    assert_eq!(tick(&mut run, past, &both, false), (2, 1), "shard 1 alone");
+    assert_eq!(tick(&mut run, bound + STUCK_US, &both, false), (2, 1));
+    assert_eq!(tick(&mut run, past + STUCK_US, &both, false), (2, 2));
 }
 
 /// Each fed step result counts once under its label, a duplicate report and a retained volume count nothing, and
@@ -1182,6 +1300,7 @@ fn a_census_past_a_lowered_cap_seals() {
     let clock = Clock {
         now_us: 5,
         fresh_us: FRESH_US,
+        stuck_us: STUCK_US,
     };
     let part = Builder::new(
         (Zone(1), &status),
@@ -1486,6 +1605,7 @@ fn each_source_and_hold_sets_its_own_flag() {
         let clock = Clock {
             now_us: 5,
             fresh_us: FRESH_US,
+            stuck_us: STUCK_US,
         };
         let store = (Alarm::Clear, &tally);
         Builder::new((Zone(1), &status), [], &mut memory, &bounds, store, clock)
