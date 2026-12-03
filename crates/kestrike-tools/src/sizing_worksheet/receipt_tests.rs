@@ -1,9 +1,10 @@
 //! The tests hold `check_values`, `receipt_shape`, `receipt_problem` and `calibration_problem` to the
-//! rows of `receipt_recorded.json`, whose first member names the commit, the interpreter's release, the
-//! machine, the C library, the frame judge's digest and the recording command. Each row specifies edits
-//! to the recorded inputs and records the script's outcome. A row whose outcome is no pass names a
-//! control row that differs from it in one member and has another outcome. Where a row includes
-//! `library`, that field records the library's differing outcome.
+//! rows of `receipt_recorded.json`. Its first member names the commit, the interpreter's release, the
+//! machine, the C library, the frame judge's digest, the files the recorder held to that commit, what it
+//! read unchecked, the SHA-256 of the recorder's program and the command that ran it with the program as
+//! `$RECORDER`. Each row specifies edits to the recorded inputs and records the script's outcome. A
+//! failing row names a control row that differs from it in one member and has another outcome. Where a
+//! row includes `library`, that field records the library's differing outcome.
 
 use std::fs;
 use std::sync::LazyLock;
@@ -74,6 +75,8 @@ fn provenance(document: &Object) -> Result<(), String> {
         "python",
         "machine",
         "frame_judge_sha256",
+        "unchecked",
+        "recorder_sha256",
         "command",
     ] {
         match recorded.get(field) {
@@ -84,20 +87,25 @@ fn provenance(document: &Object) -> Result<(), String> {
     if !COMMIT.fullmatch(text(member(recorded, "commit"))) {
         return Err("commit".to_owned());
     }
-    if !DIGEST.fullmatch(text(member(recorded, "frame_judge_sha256"))) {
-        return Err("frame_judge_sha256".to_owned());
+    for field in ["frame_judge_sha256", "recorder_sha256"] {
+        if !DIGEST.fullmatch(text(member(recorded, field))) {
+            return Err(field.to_owned());
+        }
     }
-    match recorded.get("libc") {
-        Some(Value::Array(release))
-            if release.len() == 2
-                && release
+    let texts = |field: &str, count: Option<usize>| match recorded.get(field) {
+        Some(Value::Array(items))
+            if !items.is_empty()
+                && count.is_none_or(|count| items.len() == count)
+                && items
                     .iter()
-                    .all(|part| matches!(part, Value::String(part) if !part.is_empty())) =>
+                    .all(|item| matches!(item, Value::String(item) if !item.is_empty())) =>
         {
             Ok(())
         }
-        _ => Err("libc".to_owned()),
-    }
+        _ => Err(field.to_owned()),
+    };
+    texts("checked", None)?;
+    texts("libc", Some(2))
 }
 
 fn index(step: &Value) -> usize {
@@ -232,12 +240,23 @@ fn record_edits<'a>(row: &'a Object, kind: &str) -> Option<&'a Value> {
 }
 
 /// `arrangement` joins the inputs a row's function reads into one value, so two rows compare member
-/// by member.
+/// by member: the reference, the receipt's bytes or its encoding, document and nested member, each
+/// record as its decoded document, and the two digests the caller passes, the judge's as the SHA-256
+/// of the row's `judge` text.
 fn arrangement(row: &Object) -> Value {
     let function = text(member(row, "function")).to_string();
     let read: &[&str] = match function.as_str() {
         "check_values" => &["inputs", "values"],
-        "receipt_problem" => &["reference", "receipt", "encoding", "bytes", "records"],
+        "receipt_problem" => &[
+            "reference",
+            "receipt",
+            "encoding",
+            "bytes",
+            "nested",
+            "records",
+            "judge",
+            "manifest",
+        ],
         "calibration_problem" => &["receipt", "statistics"],
         "receipt_shape" => &["receipt"],
         other => panic!("a recorded function, not {other}"),
@@ -266,10 +285,10 @@ fn arrangement(row: &Object) -> Value {
                         .cloned()
                         .unwrap_or_else(|| string("utf-8")),
                     edited(base("receipt"), edit(row, "receipt")),
+                    edit(row, "nested").cloned().unwrap_or(Value::Null),
                 ]),
             };
             parts.insert("receipt", receipt);
-            let texts = object(member(&RECORDED, "records"));
             if let Some(edits) = edit(row, "records") {
                 for (kind, _) in object(edits).iter() {
                     assert!(
@@ -280,13 +299,16 @@ fn arrangement(row: &Object) -> Value {
             }
             let mut records = Object::new();
             for kind in KINDS {
-                let written = match record_edits(row, kind) {
-                    Some(ops) => edited(&record(kind), Some(ops)),
-                    None => member(texts, kind).clone(),
-                };
-                records.insert(kind, written);
+                records.insert(kind, edited(&record(kind), record_edits(row, kind)));
             }
             parts.insert("records", Value::Object(records));
+            let judge = match edit(row, "judge") {
+                None => Value::String(recorded("frame_judge_sha256").clone()),
+                Some(judge) => string(&hexdigest(text(judge).to_string().as_bytes())),
+            };
+            parts.insert("judge", judge);
+            let manifest = edit(row, "manifest").unwrap_or_else(|| base("manifest_sha256"));
+            parts.insert("manifest", manifest.clone());
         }
         "calibration_problem" => {
             parts.insert("receipt", edited(base("receipt"), edit(row, "receipt")));
@@ -353,13 +375,27 @@ fn unhex(digits: &Text) -> Vec<u8> {
         .collect()
 }
 
+/// `receipt_bytes` returns a row's raw bytes, or the JSON line of its document in its encoding. A
+/// `nested` part writes one more member at the end of the document's object: its `member` name over
+/// its count of `arrays`, each inside the one before it.
 fn receipt_bytes(receipt: &Value) -> Vec<u8> {
-    let (encoding, document) = match receipt {
+    let (encoding, document, nested) = match receipt {
         Value::String(bytes) => return unhex(bytes),
-        Value::Array(pair) => (text(&pair[0]).to_string(), &pair[1]),
-        other => panic!("a receipt's bytes or encoding and document, not {other:?}"),
+        Value::Array(parts) => (text(&parts[0]).to_string(), &parts[1], &parts[2]),
+        other => panic!("a receipt's bytes or encoding, document and nesting, not {other:?}"),
     };
-    let line = json::line(document) + "\n";
+    let mut line = json::line(document);
+    if let Value::Object(nested) = nested {
+        let arrays = index(member(nested, "arrays"));
+        assert_eq!(line.pop(), Some('}'), "a nested member ends an object");
+        line += &format!(
+            ", {}: {}{}}}",
+            json::line(member(nested, "member")),
+            "[".repeat(arrays),
+            "]".repeat(arrays)
+        );
+    }
+    line.push('\n');
     match encoding.as_str() {
         "utf-8" => line.into_bytes(),
         "utf-16" => utf16(&line),
@@ -367,9 +403,26 @@ fn receipt_bytes(receipt: &Value) -> Vec<u8> {
     }
 }
 
+/// `thread_read` returns the `rchar` count of `/proc/thread-self/io`, the bytes that this thread's
+/// read calls have returned, and the length of the record it read, which the next count includes.
+fn thread_read() -> (u64, u64) {
+    let record = fs::read_to_string("/proc/thread-self/io")
+        .expect("this case needs /proc/thread-self/io (CONFIG_TASK_IO_ACCOUNTING)");
+    let count = record
+        .lines()
+        .find_map(|line| line.strip_prefix("rchar: "))
+        .and_then(|count| count.parse().ok())
+        .expect("the thread's io record holds rchar");
+    (count, record.len() as u64)
+}
+
 /// `run_receipt_problem` writes the record files and the receipt of `parts` into a fresh scratch
-/// directory, checks that each written record's digest is the one `load` returns and that the receipt's
-/// bytes are the ones the script read, and watches the directory's opens while `receipt_problem` runs.
+/// directory and returns the outcome of `receipt_problem` on them under the two digests. It asserts
+/// that each loaded record's digest equals the script's `records_sha256` entry where the row edits
+/// that record and the base receipt's pin otherwise, and that the SHA-256 of the receipt's bytes
+/// equals the script's `bytes_sha256`. While `receipt_problem` runs it watches the directory's opens
+/// and counts the bytes this thread reads: the receipt opens at most once, exactly once where a
+/// receipt returns, and the thread reads the receipt's length for each open and no other byte.
 fn run_receipt_problem(
     row: &Object,
     parts: &Object,
@@ -377,52 +430,65 @@ fn run_receipt_problem(
     manifest_sha256: &Text,
 ) -> Value {
     let case = member(row, "case");
+    let script = object(member(row, "script"));
     let scratch = Scratch::new("sizing-receipt");
     let records = scratch.0.join("records");
     fs::create_dir(&records).expect("the records directory is made");
-    let mut written_sha256 = Object::new();
-    for (kind, written) in object(member(parts, "records")).iter() {
-        let written = match (record_edits(row, &kind.to_string()), written) {
-            (None, Value::String(recorded)) => recorded.to_string(),
-            (None, other) => panic!("an unedited record is its recorded text, not {other:?}"),
-            (Some(_), edited) => json::line(edited) + "\n",
+    for (kind, document) in object(member(parts, "records")).iter() {
+        let written = match record_edits(row, &kind.to_string()) {
+            None => text(member(
+                object(member(&RECORDED, "records")),
+                &kind.to_string(),
+            ))
+            .to_string(),
+            Some(_) => json::line(document) + "\n",
         };
-        written_sha256.insert(kind.clone(), string(&hexdigest(written.as_bytes())));
         fs::write(records.join(format!("{kind}.json")), written).expect("a record is written");
     }
     let (held, _) = load(&records).expect("the recorded records load");
+    let pins = object(member(object(base("receipt")), "records"));
     for kind in RecordKind::ALL {
+        let recorded = match record_edits(row, kind.name()) {
+            None => member(object(member(pins, kind.name())), "sha256"),
+            Some(_) => member(object(member(script, "records_sha256")), kind.name()),
+        };
         assert_eq!(
             held.get(kind).sha256(),
-            text(member(&written_sha256, kind.name())).to_string(),
-            "{case:?} loads the {} record it wrote",
+            text(recorded).to_string(),
+            "{case:?} loads the {} record the recorder wrote",
             kind.name()
         );
     }
     let data = receipt_bytes(member(parts, "receipt"));
     let sha256 = Text::from(hexdigest(&data).as_str());
-    let script = object(member(row, "script"));
     assert_eq!(
         sha256,
         *text(member(script, "bytes_sha256")),
-        "{case:?} writes the bytes the script read"
+        "{case:?} writes the bytes the recorder wrote"
     );
     fs::write(scratch.0.join("receipt.json"), &data).expect("the receipt is written");
     let directory = Text::from_os(scratch.0.as_os_str());
-    assert_eq!(
-        directory.repr(),
-        format!("'{directory}'"),
-        "the scratch path {directory} is quoted as written; run under a TMPDIR without quotes or escapes"
+    assert!(
+        directory.to_str().is_some() && directory.repr() == format!("'{directory}'"),
+        "the scratch path {directory} is UTF-8 that is quoted as written; run under a TMPDIR without \
+         quotes, escapes or bytes that are no UTF-8"
     );
     let reference = placed(member(parts, "reference"), &directory, &sha256);
     let mut opens = Opens::of(&scratch.0);
+    let (before, record) = thread_read();
     let result = receipt_problem(&reference, &held, frame_judge_sha256, manifest_sha256);
+    let read = thread_read().0 - before - record;
     let receipt_opens = opens
         .opened()
         .iter()
         .filter(|name| *name == "receipt.json")
         .count();
     assert!(receipt_opens <= 1, "{case:?} opens the receipt once");
+    assert_eq!(
+        read,
+        (receipt_opens * data.len()) as u64,
+        "{case:?} reads the receipt's bytes once for each open"
+    );
     match result {
         Ok(Ok(receipt)) => {
             assert_eq!(receipt_opens, 1, "{case:?} reads the receipt it returns");
@@ -454,8 +520,8 @@ fn run(row: &Object) -> Value {
         "receipt_problem" => run_receipt_problem(
             row,
             parts,
-            recorded("frame_judge_sha256"),
-            text(base("manifest_sha256")),
+            text(member(parts, "judge")),
+            text(member(parts, "manifest")),
         ),
         "calibration_problem" => {
             match calibration_problem(receipt(), member(parts, "statistics")) {
@@ -471,6 +537,7 @@ fn run(row: &Object) -> Value {
 fn script_outcome(row: &Object) -> Object {
     let mut script = object(member(row, "script")).clone();
     script.remove("bytes_sha256");
+    script.remove("records_sha256");
     script
 }
 
@@ -502,8 +569,9 @@ fn passes(outcome: &Value) -> bool {
 }
 
 /// `provenance` requires `recorded` as the document's first member, holding `commit`, `python`,
-/// `machine`, `frame_judge_sha256`, `command` and `libc`, with 40 hex digits for `commit`, 64 for
-/// `frame_judge_sha256` and two nonempty texts for `libc`.
+/// `machine`, `frame_judge_sha256`, `checked`, `unchecked`, `recorder_sha256`, `command` and `libc`,
+/// with 40 hex digits for `commit`, 64 for each digest, at least one nonempty string for `checked`
+/// and two nonempty strings for `libc`.
 #[test]
 fn the_recorded_document_names_its_commit_interpreter_machine_judge_and_command() {
     assert_eq!(provenance(&RECORDED), Ok(()));
@@ -515,6 +583,9 @@ fn the_recorded_document_names_its_commit_interpreter_machine_judge_and_command(
         "machine",
         "libc",
         "frame_judge_sha256",
+        "checked",
+        "unchecked",
+        "recorder_sha256",
         "command",
     ] {
         let mut kept = fields.clone();
@@ -526,6 +597,8 @@ fn the_recorded_document_names_its_commit_interpreter_machine_judge_and_command(
     for (field, value) in [
         ("commit", string("7dc62385")),
         ("frame_judge_sha256", string("a5b77960")),
+        ("recorder_sha256", string("52dd814c")),
+        ("checked", Value::Array(Vec::new())),
         ("libc", Value::Array(vec![string("glibc"), string("")])),
     ] {
         let mut changed = fields.clone();
@@ -553,7 +626,7 @@ fn the_recorded_document_names_its_commit_interpreter_machine_judge_and_command(
 }
 
 /// Each row's function returns the row's `library` outcome where the row holds one, and otherwise
-/// the row's `script` outcome without its `bytes_sha256`.
+/// the row's `script` outcome without its `bytes_sha256` and `records_sha256`.
 #[test]
 fn each_function_gives_each_row_its_recorded_outcome() {
     let wrong: Vec<String> = rows()
@@ -593,10 +666,38 @@ fn each_row_that_fails_differs_from_its_control_in_one_member() {
     }
 }
 
+enum Shown {
+    Row,
+    Raised(&'static str),
+    Refused,
+    Sentence,
+    Ending(&'static str),
+}
+
+impl Shown {
+    fn by(&self, script: &Object) -> bool {
+        let sentence = match script.get("problem") {
+            Some(Value::String(sentence)) => Some(sentence.to_string()),
+            _ => None,
+        };
+        match self {
+            Self::Row => true,
+            Self::Raised(class) => {
+                matches!(script.get("raised"), Some(Value::String(raised)) if *raised == *class)
+            }
+            Self::Refused => matches!(script.get("refused"), Some(Value::String(_))),
+            Self::Sentence => sentence.is_some(),
+            Self::Ending(words) => sentence.is_some_and(|sentence| sentence.ends_with(words)),
+        }
+    }
+}
+
 /// Each listed `line` labels a row whose control passes, so a single member reaches each refusal,
-/// sentence, fault and failing part of the shape that the line labels.
+/// sentence, fault and failing part of the shape that the line labels. A line listed in `outcomes`
+/// needs one such row for each outcome listed there.
 #[test]
 fn each_line_of_each_function_fires_beside_a_passing_control() {
+    use Shown::{Ending, Raised, Refused, Row, Sentence};
     let lines: [(&str, &[u32]); 4] = [
         ("check_values", &[475, 477, 479, 481]),
         (
@@ -612,32 +713,37 @@ fn each_line_of_each_function_fires_beside_a_passing_control() {
             &[498, 499, 500, 501, 502, 504, 505, 506, 507],
         ),
     ];
-    let sentences: [(&str, u32, &str); 5] = [
-        ("receipt_problem", 512, "raised"),
-        ("receipt_problem", 512, "problem"),
+    let outcomes: [(&str, u32, Shown); 11] = [
+        ("check_values", 477, Refused),
+        ("check_values", 477, Raised("AttributeError")),
+        ("receipt_problem", 512, Raised("OSError")),
+        ("receipt_problem", 512, Sentence),
+        ("receipt_problem", 521, Raised("KeyError")),
+        ("receipt_problem", 521, Raised("TypeError")),
+        ("calibration_problem", 546, Raised("KeyError")),
+        ("calibration_problem", 546, Raised("TypeError")),
         (
             "calibration_problem",
             554,
-            " lacks a positive start or end value",
+            Ending(" lacks a positive start or end value with a non-negative uncertainty"),
         ),
         (
             "calibration_problem",
             554,
-            "'s start uncertainty reaches zero",
+            Ending("'s start uncertainty reaches zero, so its drift is unbounded"),
         ),
-        ("calibration_problem", 554, "'s drift is no finite number"),
+        (
+            "calibration_problem",
+            554,
+            Ending("'s drift is no finite number"),
+        ),
     ];
     let all = rows();
-    let covered = |function: &str, line: u32, opening: Option<&str>| {
+    let covered = |function: &str, line: u32, shown: &Shown| {
         all.iter().any(|row| {
-            let script = script_outcome(row);
             *text(member(row, "function")) == function
                 && row.get("line").is_some_and(|at| index(at) == line as usize)
-                && opening.is_none_or(|opening| {
-                    script.get(opening).is_some()
-                        || matches!(script.get("problem"), Some(Value::String(sentence))
-                            if sentence.to_string().contains(opening))
-                })
+                && shown.by(&script_outcome(row))
                 && row.get("control").is_some_and(|control| {
                     all.iter().any(|other| {
                         *text(member(other, "function")) == function
@@ -649,19 +755,22 @@ fn each_line_of_each_function_fires_beside_a_passing_control() {
     };
     for (function, lines) in lines {
         for line in lines {
-            assert!(covered(function, *line, None), "{function} line {line}");
+            assert!(covered(function, *line, &Row), "{function} line {line}");
         }
     }
-    for (function, line, opening) in sentences {
+    for (at, (function, line, shown)) in outcomes.iter().enumerate() {
         assert!(
-            covered(function, line, Some(opening)),
-            "{function} line {line}, {opening:?}"
+            covered(function, *line, shown),
+            "{function} line {line}, outcome {at} of the list"
         );
     }
 }
 
-/// `escaped` rewrites a non-ASCII code point of `sentence` as its lowercase `\u` escape where `script`
-/// holds that escape and not the code point.
+/// The code points among the rows' term names that Unicode 13.0 leaves unassigned.
+const UNASSIGNED: [char; 1] = ['\u{378}'];
+
+/// `escaped` rewrites a code point of [`UNASSIGNED`] in `sentence` as its lowercase `\u` escape where
+/// `script` holds that escape and not the code point.
 fn escaped(sentence: &Text, script: &Text) -> String {
     let script = script.to_string();
     sentence
@@ -669,13 +778,27 @@ fn escaped(sentence: &Text, script: &Text) -> String {
         .chars()
         .map(|point| {
             let escape = format!("\\u{:04x}", u32::from(point));
-            if !point.is_ascii() && !script.contains(point) && script.contains(&escape) {
+            if UNASSIGNED.contains(&point) && !script.contains(point) && script.contains(&escape) {
                 escape
             } else {
                 point.to_string()
             }
         })
         .collect()
+}
+
+/// U+200B is assigned in Unicode 13.0 and both `repr` forms escape it, so a sentence that holds it
+/// as written stays apart from a script sentence that holds its escape. U+0378 beside it is
+/// rewritten in both arms.
+#[test]
+fn a_repr_difference_rewrites_an_unassigned_code_point_alone() {
+    let script = Text::from("['\\u0378', '\\u200b']");
+    let kept = Text::from("['\u{378}', '\\u200b']");
+    let written = Text::from("['\u{378}', '\u{200b}']");
+    assert_eq!(Text::from("\u{200b}").repr(), "'\\u200b'");
+    assert_eq!(escaped(&kept, &script), script.to_string());
+    assert_ne!(escaped(&written, &script), script.to_string());
+    assert_eq!(escaped(&written, &script), "['\\u0378', '\u{200b}']");
 }
 
 /// A row's `library` outcome differs from its `script` outcome and holds `fault` exactly where the
@@ -753,8 +876,10 @@ fn each_library_outcome_is_a_difference_from_the_script() {
 }
 
 /// `receipt_problem` compares the receipt's `judge_sha256` and `manifest_sha256` with the digests its
-/// caller passes: the committed receipt passes under the recorded pair and gives the recorded sentence
-/// of another judge or manifest where either argument alone is another digest.
+/// caller passes. The committed receipt passes under the recorded pair and gives the recorded sentence
+/// of another judge or manifest where either argument alone is another digest. A receipt that holds
+/// another judge's or another manifest's digest returns the script's receipt under that digest and
+/// gives the same sentence under the recorded pair.
 #[test]
 fn the_caller_s_digests_decide_the_judge_and_manifest_test() {
     let all = rows();
@@ -774,19 +899,26 @@ fn the_caller_s_digests_decide_the_judge_and_manifest_test() {
         text(base("manifest_sha256")),
     );
     let zeros = Text::from("0".repeat(64).as_str());
-    let ones = Text::from("1".repeat(64).as_str());
     assert_eq!(run_under(committed, judge, manifest), expected(committed));
     assert_eq!(run_under(committed, &zeros, manifest), other);
     assert_eq!(run_under(committed, judge, &zeros), other);
-    for (case, judge, manifest) in [
-        ("a judge digest of another judge", &zeros, manifest),
-        ("a manifest digest of another manifest", judge, &ones),
+    for (own, under) in [
+        (
+            "another judge's receipt under that judge",
+            "the committed receipt under another judge",
+        ),
+        (
+            "another manifest's receipt under that manifest",
+            "the committed receipt under another manifest",
+        ),
     ] {
-        let passed = run_under(find(case), judge, manifest);
-        assert!(
-            object(&passed).get("receipt").is_some(),
-            "{case:?} passes under its own digest: {passed:?}"
-        );
-        assert_ne!(passed, expected(committed), "{case:?}");
+        let (own, under) = (find(own), find(under));
+        let returned = run(own);
+        assert!(object(&returned).get("receipt").is_some(), "{returned:?}");
+        assert_eq!(returned, expected(own));
+        assert_ne!(returned, expected(committed));
+        assert_eq!(run_under(own, judge, manifest), other);
+        assert_eq!(run(under), other);
+        assert_eq!(expected(under), other);
     }
 }
