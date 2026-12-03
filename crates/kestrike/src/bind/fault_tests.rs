@@ -23,17 +23,18 @@
 //! [`every_required_fault_case_is_witnessed`] runs every declared case and
 //! checks that each required case is among those witnessed.
 
+use std::any::Any;
 use std::cell::RefCell;
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Write};
+use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Condvar, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::binder::{BindError, Binder, mappings_path};
 use super::binder_tests::{
@@ -1367,10 +1368,11 @@ fn every_guard_is_verified_before_the_first_restore_write() {
     run_case("exclusion/guards-before-restore");
 }
 
+/// Each gate opens once and stays open, so each control holds its runs on a
+/// static gate of its own.
 struct Gate {
     open: Mutex<bool>,
     opened: Condvar,
-    ended: AtomicBool,
 }
 
 impl Gate {
@@ -1378,7 +1380,6 @@ impl Gate {
         Self {
             open: Mutex::new(false),
             opened: Condvar::new(),
-            ended: AtomicBool::new(false),
         }
     }
 
@@ -1386,58 +1387,67 @@ impl Gate {
         let open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
         drop(
             self.opened
-                .wait_timeout_while(open, HOLD, |open| !*open)
+                .wait_while(open, |open| !*open)
                 .unwrap_or_else(PoisonError::into_inner),
         );
-        self.ended.store(true, Ordering::SeqCst);
+    }
+
+    fn open(&self) {
+        *self.open.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        self.opened.notify_all();
     }
 }
 
-struct Opens(&'static Gate);
+/// How long [`judged_while_held`] waits for the judge's verdict before it
+/// opens the gate itself and fails the control.
+const WATCHDOG: Duration = Duration::from_secs(60);
 
-impl Drop for Opens {
-    fn drop(&mut self) {
-        *self.0.open.lock().unwrap_or_else(PoisonError::into_inner) = true;
-        self.0.opened.notify_all();
-    }
+fn judged_while_held(gate: &'static Gate, check: impl FnOnce()) -> Box<dyn Any + Send> {
+    let (judged, verdict) = mpsc::channel::<()>();
+    let watchdog = thread::spawn(move || {
+        let fired = verdict.recv_timeout(WATCHDOG) == Err(RecvTimeoutError::Timeout);
+        gate.open();
+        fired
+    });
+    let outcome = std::panic::catch_unwind(AssertUnwindSafe(check));
+    drop(judged);
+    let fired = watchdog.join().unwrap();
+    assert!(
+        !fired,
+        "the judge gave no verdict within {WATCHDOG:?} while its run was held"
+    );
+    outcome.expect_err("a held case is no witness")
 }
-
-const HOLD: Duration = Duration::from_secs(60);
 
 static HUNG: Gate = Gate::new();
 
 #[test]
 #[should_panic(expected = "gave no witness within 50ms: missing evidence")]
 fn negative_control_a_case_past_its_deadline_is_missing_evidence() {
-    let _opens = Opens(&HUNG);
     let late = [Case {
         name: "control/late",
         bound: Duration::from_millis(50),
         run: || HUNG.hold(),
     }];
-    witness_all(&late, &["control/late"]);
+    let payload = judged_while_held(&HUNG, || witness_all(&late, &["control/late"]));
+    std::panic::resume_unwind(payload);
 }
 
 static HELD: Gate = Gate::new();
 
 #[test]
 fn a_case_past_its_bound_fails_while_its_worker_still_runs() {
-    let opens = Opens(&HELD);
     let held = [Case {
         name: "control/held",
         bound: Duration::from_millis(50),
         run: || HELD.hold(),
     }];
-    let verdict = std::panic::catch_unwind(|| witness_all(&held, &["control/held"]));
-    let ended = HELD.ended.load(Ordering::SeqCst);
-    drop(opens);
-    let payload = verdict.expect_err("a held case is no witness");
+    let payload = judged_while_held(&HELD, || witness_all(&held, &["control/held"]));
     let text = payload.downcast_ref::<String>().map_or("", String::as_str);
     assert!(
         text.contains("control/held gave no witness within 50ms: missing evidence"),
         "the held case failed as missing evidence: {text}"
     );
-    assert!(!ended, "the judge returned while the held worker still ran");
 }
 
 #[test]
@@ -1448,22 +1458,32 @@ fn a_late_pass_the_parent_finds_already_sent_is_witnessed() {
         run: || thread::sleep(Duration::from_millis(5)),
     };
     let run = Run::start(&late);
+    let began = Instant::now();
     while !run.worker.is_finished() {
-        thread::yield_now();
+        assert!(
+            began.elapsed() < WATCHDOG,
+            "the late run gave no return within {WATCHDOG:?}"
+        );
+        thread::sleep(Duration::from_millis(1));
     }
     run.judge();
 }
 
 /// `Run::judge` propagates the case's own panic text.
 #[test]
-#[should_panic(expected = "scripted check 7 refused the run")]
 fn a_panicking_case_fails_with_its_own_panic() {
     let panics = [Case {
         name: "control/panics",
         bound: BOUND,
         run: || panic!("scripted check 7 refused the run"),
     }];
-    witness_all(&panics, &["control/panics"]);
+    let verdict = std::panic::catch_unwind(|| witness_all(&panics, &["control/panics"]));
+    let payload = verdict.expect_err("a panicking case is no witness");
+    assert_eq!(
+        payload.downcast_ref::<&str>(),
+        Some(&"scripted check 7 refused the run"),
+        "the case failed with its own panic payload"
+    );
 }
 
 /// The inventory check, [`witness_all`], run over the declared cases with
