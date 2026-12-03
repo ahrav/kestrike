@@ -1039,7 +1039,12 @@ under `upload_error`, and the root keeps its earlier stored objects and
 its local evidence. A suspect list only grows, so a root past that bound
 is refused at every pass and is never deleted; nothing recovers it on its
 own. Keep the root and its build, and remove them only by an operator
-step the owner approves.
+step that a seat other than the session that decides or takes the step
+approves: the campaign's lead, or, where the lead itself decides or takes
+it, another seat of its campaign. The approver writes
+the approval itself, with its name, the root, its build and its reason;
+your report names the root, its build and the reason, quotes that approval
+and says where it stands.
 
 A report makes one listing call per 1,000 objects under `hosts/` and under
 `roots/`, one download for each nonempty host record within its bound, one

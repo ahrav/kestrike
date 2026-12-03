@@ -98,6 +98,29 @@ every figure of spend.
   agent that reads the file from the top meets the section before any rule,
   and without a heading of their own those rules would read as part of the
   section's last subsection.
+- 2026-12-03 07:40. The 28 runbooks under `docs/runbooks/failover/` and their
+  README keep every sentence on who decides, who approves and where two people
+  are required. Reason: they state how people on call operate the product, so
+  a change to a runbook's decision authority is a design change of the
+  product and takes the product's own path, a ticket, evidence and a review,
+  one runbook at a time.
+- 2026-12-03 08:11. `REVIEW.md` and five guides under `docs/agents/`
+  (`writing.md`, `design.md`, `sim-hosts.md`, `simulation.md` and `ci.md`)
+  say to decide, record the reason and go on where a sentence made an act
+  wait for the owner. The sentences of `docs/agents/chaos.md` on what stops
+  for the owner and the sentences of `docs/agents/ci.md` on a file under
+  `.github/` stay, each blocked on purpose. Reason: each rewritten sentence
+  made an act of a run wait for the owner's answer or approval, and the
+  ownership section of `AGENTS.md` takes the owner out of a run ("Assume I am
+  not available during a run"); a decision recorded with its reason keeps
+  the sentence's rule and lets a reader of the change judge it. One sentence
+  of `design.md` waited for no one: it said to report a pre-existing flake,
+  an unrelated warning or a refactoring opportunity and leave it alone, and
+  now says to fix it in a separate change, by the section's "Fix problems
+  you find, including ones nobody asked about"; the entry of 2026-12-02
+  21:50 on a thread of a late review stands beside it. The entry of
+  15:52 states which approvals go to a second seat and which sentences keep
+  the product's words.
 - 2026-12-03 08:20. `AGENTS.md` runs Miri where a change touches `unsafe` code
   in a way the test suite cannot otherwise check, or where the agent judges
   the evidence worth its cost and records the reason in the pull request.
@@ -205,26 +228,84 @@ every figure of spend.
   what is provisioned and its running cost, and the rules on asks,
   allowances, horizons and the watch were this change's own invention, in
   which each review round found the next hole.
-- 2026-12-03 15:05. `docs/agents/ci.md` states the landing rule once, in its
-  section on the landing gate: the verdict on a head, the gate's list on the
-  joined tree, the run on the tip of `main` every two hours and what none of
-  the three reads. `docs/agents/issue-tracker.md` and the tracker sentence of
-  `AGENTS.md` name the approver of the entry of 08:20 and the approval's
-  record, in the one change that entry asks for. Reason: the entries of
+- 2026-12-03 15:05, corrected 19:20. `docs/agents/ci.md` states the landing
+  rule once, in its section on the landing gate: the verdict on a head, the
+  gate's list on the joined tree, the run on the tip of `main` every two
+  hours and what none of the three reads. `docs/agents/issue-tracker.md` and
+  the tracker sentence of `AGENTS.md` name the approver of the entry of
+  08:20 and the approval's record, in the one change that entry asks for.
+  Reason: the entries of
   03:23, 08:20 and 10:15 stated rulings that no guide carried, so the guides
   still gave a merge rule that no landing follows and an approver that no
   run has. One text for each rule leaves a later correction one place to
   make. The guide's gate also binds a ticket that another guide has an agent
   draft, the debt ticket of `docs/agents/design.md` among them: that guide
-  asks the user to approve the debt, the ticket is published only with the
-  gate's approver, and a run with no approver reports the draft. Reason: the
-  two guides read together otherwise left an agent to choose between
-  publishing on the user's word and making no mutation; the design guide's
-  sentence keeps its bytes in this change. For an edit or a close of an issue
-  by the chaos loop the owner stands in the approver's place, since
+  has the agent decide on the shortcut and name the debt in its entry of
+  this file, the ticket is published only with the gate's approver, and a
+  run with no approver reports the draft, with the entry saying that the
+  ticket is owed. Reason: the two guides read together otherwise left an
+  agent to choose between publishing on the user's word and making no
+  mutation. The first form of this entry said that the design guide asks the
+  user to approve the debt and that its sentence keeps its bytes, as that
+  guide stood when the entry was written; the change that carries the entry
+  of 08:11 rewrote the sentence. For an edit or a close of an issue by the
+  chaos loop the owner stands in the approver's place, since
   `chaos/approval-policy.md` has that mutation wait for the owner's approval
   of the exact change: a mutation keeps one approver, and the narrower rule
   names it.
+- 2026-12-03 15:52. In the seven sentences this entry lists, an approval
+  that a text assigned to the owner in the development process goes to a
+  seat other than the session that acts: the campaign's lead, or another
+  seat of its campaign where the lead itself acts. The approver writes the
+  approval with its name and its reason, and
+  the acting session names it in its report. The session that decides to act
+  approves nothing of its own, and a name it types is no approval: for a
+  change of the repository the approver writes in the change's pull request,
+  and the record of the act cites that text; for a host stop run and for a
+  step on a host its own text is quoted in the report, and the operator file
+  of a host stop run holds the four fields the controller checks, taken from
+  that text. Seven sentences take the rule, each an
+  approval of an act that stops an instance, removes a build or takes a
+  check out of what the checks cover: the approval of a host stop run in
+  `docs/agents/ci.md`, with the header of `scripts/host-stop-controller.py`
+  in the same words; the operator step that removes a root past the
+  suspect-list bound and its build in `docs/agents/sim-hosts.md`; an
+  exclusion's `approval` in the intake rules of `docs/agents/ci.md`; a
+  stand-in and a named skip beside the sanitizer's filters, and a stand-in
+  in production code, in `docs/agents/ci.md`; and in
+  `docs/agents/simulation.md` a row of the device differences whose
+  treatment is `Outside` and a determinism-lint exception for a use with no
+  confirmed seam. The choice between a refactor and a shortcut in
+  `docs/agents/design.md` is no such act: it takes no check away, the
+  session decides and records it, and the ticket for the debt goes through
+  the issue workflow, whose mutation keeps its own approver. A text this
+  entry does not list keeps its words: where it names the owner's approval,
+  as `crates/campaign-supervisor/README.md` does for a required counter that
+  becomes excused, it binds as written, by the entry of 08:50, until a
+  change rewrites it and says why. Three sentences
+  of `docs/agents/ci.md` name people or a policy of the product's operating
+  procedure and keep `main`'s words: the named human who authorizes each
+  writable wave, as the receipt of `scripts/readiness.py` prints; the
+  platform owner who fills a platform row and sets `supported`, as each
+  row's `owner` in `scripts/hardware-profiles.json`, the comment on the
+  envelope in `scripts/hardware-lane.py` and the `platform-row` gate of
+  `verification/readiness/failover.json` state; and the owner who sets a
+  game-day budget, as the `budgets` gate of that record ("the owner's
+  readiness policy") and `OWNER_INPUTS` of `scripts/readiness.py` state.
+  Reason: the entry of 08:20 on a tracker mutation keeps an approver other
+  than the agent that writes. The rewrite of 08:11 moved these seven
+  approvals further, to the acting session itself, which removes the second
+  pair of eyes from an act that stops an instance, removes a build, or
+  excludes a check. No check
+  enforces the rule yet: the controller reads the approver's shape and
+  `admit` reads that an `approval` is nonblank. Nor can a review attribute
+  an approval by its account: the sessions hold the owner's GitHub login, as
+  the table "The rules assume" of `docs/agents/chaos.md` records, so a
+  comment of the approver and a comment of the acting session come from one
+  login, and a reader holds the approval to what its text states. The
+  refusals of
+  `scripts/verify-receipts.py` keep older words beside a sentence of the
+  guide ("cites the owner's approval", "states the owner's answer").
 - 2026-12-03 15:55. An escape row written for a defect that no finding of
   the register's first population reported takes a descriptive id, `escape-`
   and the defect in words, and names the pull request that fixed it in

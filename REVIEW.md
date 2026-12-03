@@ -154,7 +154,7 @@ head beside the new ones, without re-posting them.
 
 ## Sub-agents
 
-Delegate only if the user or applicable instructions authorize it. A ticket's
+Delegate where it serves the review. A ticket's
 pre-PR gate requires each selected review in its own fresh-context sub-agent on
 the same diff and base. Run at most four at once; queue the rest. Give each a
 distinct scope. Outside a gate, delegate only independent risky areas. Every

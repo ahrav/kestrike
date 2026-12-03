@@ -35,9 +35,14 @@ When you see it:
    with two types.
 3. Size it in call sites and lines. When its one-time cost is comparable to the
    accretive change plus its debt, do the refactor.
-4. When the refactor exceeds the task's scope, draft a ticket under
-   [the issue workflow](issue-tracker.md) and ask the user to approve the debt.
-   Publish the ticket or take the shortcut only with that approval.
+4. When the refactor exceeds the task's scope, decide between it and the
+   shortcut by that sizing, and record the decision and its reason in
+   `docs/DECISIONS.md`. When you take the shortcut, name the debt in that
+   entry, so that it is on record in the change that takes the shortcut, and
+   draft a ticket for it under [the issue workflow](issue-tracker.md), whose
+   mutation gate publishes it only with the gate's approver. A run with no
+   approver reports the draft and publishes none, and the entry says that
+   the ticket is owed.
 
 Locally minimal changes remain the default. A new input is sometimes a new
 input. Callbacks, builders, options structs, and generics are fine when chosen
@@ -46,10 +51,13 @@ stubs, a growing parameter list, and scattered null checks.
 
 ## Scope
 
-Touch only files the task requires. Report a pre-existing flake, unrelated
-warning, or refactoring opportunity at the end of your response and leave it
-alone. A bug fix needs no cleanup pass; a one-time operation needs no new
-helper module. When unsure whether something is in scope, ask.
+Touch only files the task requires. A pre-existing flake, unrelated warning,
+or refactoring opportunity is a task of its own: fix it in a separate change
+and name it in your report. A thread of a late review is the exception: it
+becomes work only as a defect, as the entry of 2026-12-02 21:50 in
+`docs/DECISIONS.md` states. A bug fix needs no cleanup pass; a one-time
+operation needs no new helper module. When unsure whether something belongs to
+the task, give it a change of its own and say so in your report.
 
 ## Design decisions
 
@@ -61,8 +69,9 @@ under partition. Before choosing:
 2. Prefer an implementation you can reason about over a clever one.
 3. Give each function one concern, with clear phase boundaries.
 4. Name the invariant a safety or liveness decision protects.
-5. When the choice is unclear, present the options with tradeoffs and let the
-   user decide.
+5. When the choice is unclear, pick the option whose invariant and failure
+   modes you can state, and record the options, their tradeoffs and the reason
+   in `docs/DECISIONS.md`.
 
 ## Search before adding code
 
@@ -70,7 +79,8 @@ Before writing a function, struct, trait, method, or module, confirm it does not
 exist. Search by concept ("proposal number", "quorum", "promise"), not only by
 the name you plan to use. Read the target module, its siblings, and the shared
 utility modules. Extend or generalize existing logic instead of writing a
-parallel version. When unsure, ask.
+parallel version. When the search leaves you unsure, read the candidate's
+callers and tests, decide, and state the reason in the commit message.
 
 A duplicate is a second function doing the same thing under another name, a
 method reimplementing trait or utility logic, a struct identical in shape to an

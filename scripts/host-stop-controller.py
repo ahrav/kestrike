@@ -27,9 +27,11 @@ across a restart of the host.
 The operator file, kept outside the repository:
   {region, identity, approval, instances, snapshot, snapshot_max_age_seconds, alarms, effect_timeout_seconds,
    observe_seconds, deadline_seconds}. `region` an AWS region name; `identity` the ARN `sts get-caller-identity`
-  returns for the run's caller; `approval` {approver, package_sha256, instance, not_after}, the owner's recorded
-  approval of this run: the SHA-256 of the filled package's bytes, the target instance and the ISO time at which the
-  approval lapses; `instances` the declared instance set, at most 100 distinct IDs of `i-` and up to 17 lowercase
+  returns for the run's caller; `approval` {approver, package_sha256, instance, not_after}, the recorded approval of
+  this run by a seat other than the session that runs it, the campaign's lead or, where the lead itself decides the
+  run, another seat of its campaign: the approver's name, the SHA-256 of the filled package's bytes, the target
+  instance and the ISO time at which the approval lapses; `instances` the declared instance set, at most 100 distinct
+  IDs of `i-` and up to 17 lowercase
   letters and digits; `snapshot` the snapshot directory, relative to the operator file's directory unless absolute;
   `alarms` {guardrail text: alarm name}, keyed by exactly GD-2's eight guardrail texts at run time, with distinct
   CloudWatch metric alarm names; and four bounds in seconds, each positive and at most LIMIT_SECONDS: the snapshot's
@@ -72,7 +74,8 @@ The snapshot directory, written by the store's reader:
      `OK` while its source is silent. Else the abort path runs with cause `guardrail`. Each alarm's
      `StateTransitionedTimestamp` from this read is the baseline every later read must match, so an alarm that fires
      and recovers between two reads aborts the run. A quiet read shows the alarm's configuration and state; that its
-     source still reports is the owner's to qualify for each alarm within `observe_seconds`.
+     source still reports is the run's approver's to qualify for each alarm within `observe_seconds`, before it
+     approves the run.
   5. Check that the stop may leave (`ready`): the snapshot's oldest time within its bound (cause `reach`); the clocks
      within SKEW_SECONDS of each other, more than the observation and one POLL_SECONDS left before the deadline, and
      the wall clock after the snapshot's cut, inside the run window and SKEW_SECONDS before the approval's lapse

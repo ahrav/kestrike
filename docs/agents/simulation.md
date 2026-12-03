@@ -27,8 +27,14 @@ builds allows both lints, including simulation doubles such as
 `storage::device::sim`. Each integration-test root checks both lists unless it
 opts out. Give each exception a reason naming the seam or explaining why the use
 lies outside simulation. For a listed use in simulated code with no confirmed
-seam, [classify the finding](#classify-every-result) and obtain owner approval
-before recording the open point in an exception. Fresh-process replay checks
+seam, [classify the finding](#classify-every-result) and obtain the approval
+of a seat other than the session that decides or writes the exception (the
+campaign's lead, or, where the lead itself decides or writes it, another
+seat of its campaign)
+before recording the open point in an exception. The approver writes the
+approval, with its name and its reason, in the pull request that carries the
+exception, and that change records the decision, its reason and that
+approval in `docs/DECISIONS.md`. Fresh-process replay checks
 determinism on the paths the worker runs with recovery helpers inline, and
 with a store lane inline when a path starts one under the worker's flag.
 Thread timing needs separate evidence.
@@ -40,8 +46,8 @@ Thread timing needs separate evidence.
 | Safety bug | The cache serves or publishes bytes other than the object's, loses an object it published or an upload whose publication it acknowledged, admits one wire identity twice, releases custody a device still holds, or crosses a session or owner isolation boundary. | Critical |
 | Correctness bug | The cache breaks any other agreed property: an assertion in cache code fails, a frame states something false, a state machine reaches a state its invariant excludes, or a model invariant fails. | Critical |
 | Minor bug | An agreed property breaks and the effect stays in a report counter, a diagnostic, a status more conservative than the contract states, a document or comment that misstates a contract the code keeps, or the test harness. | Normal; fix it |
-| Availability or performance observation | Every agreed property holds, and the cache refuses, delays or spends more than it could: a typed refusal or a timeout inside the request's deadline, latency, memory, or repeated work. | Owner decides |
-| Design question | The cache does what its agreed contract says, and you propose a different contract. | Owner decides |
+| Availability or performance observation | Every agreed property holds, and the cache refuses, delays or spends more than it could: a typed refusal or a timeout inside the request's deadline, latency, memory, or repeated work. | Decide and record the decision |
+| Design question | The cache does what its agreed contract says, and you propose a different contract. | Decide and record the decision |
 | Harness result | The run ended `unsuccessful` or `inconclusive`, or the scenario's own goal or generator stopped it. | Fix when it costs coverage |
 
 Classify a violation by the effect its replay shows. When the effects with
@@ -103,12 +109,14 @@ observed makes that behavior the contract unless another of the six places
 forbids it, and your finding is then an observation or a design question.
 
 A bound, deadline or expectation that you introduce is a hypothesis. A run
-that exceeds it is an observation until the owner adopts the bound as a
-property. When two sources disagree, such as a comment and a merged pull
+that exceeds it is an observation until a change adopts the bound as a
+property in one of the six places and records the adoption and its reason in
+`docs/DECISIONS.md`. When two sources disagree, such as a comment and a merged pull
 request's notes, or a merged pull request's disclosure and an obligation
 record, report the disagreement, classify the finding against the source
-that forbids the behavior, and ask the owner which one holds. Correct the
-other text after the owner answers; that correction is a minor bug fix.
+that forbids the behavior, and decide which one holds: record the decision
+and its reason in `docs/DECISIONS.md`. Then correct the other text; that
+correction is a minor bug fix.
 
 ## Write a profile or scripted history
 
@@ -335,8 +343,12 @@ contract run. When a defect escaped simulation because the two devices
 differ, add a row and a pin for each side in the fix's pull request. The
 guard `every_listed_difference_is_pinned` checks each pin against the
 obligation catalog, the test inventory and the hardware manifest, and names
-what is missing. The owner approves, in that pull request, each new
-or changed row whose treatment is `Outside`.
+what is missing. For each new or changed row whose treatment is `Outside`,
+that pull request states why no contract run can cover the difference, a
+seat other than the session that decides or writes the row approves it
+there, with its name and its reason (the campaign's lead, or, where the lead
+itself decides or writes the row, another seat of its campaign), and the pull request records the
+decision and that approval in `docs/DECISIONS.md`.
 
 ### Replay a control run
 
@@ -680,10 +692,10 @@ report it as a candidate.
    the defect fails the test or history again.
 4. Two read-only reviewers on different models judge it independently and
    agree. A split verdict keeps it a candidate at its class; report both
-   verdicts. A verdict that depends on the owner's intent makes it a design
-   question. When that intent is which of two disagreeing sources holds, the
-   finding keeps the class that disagreement gives it until the owner
-   answers.
+   verdicts. A verdict that depends on an intent no agreed place states makes
+   it a design question. When that intent is which of two disagreeing sources
+   holds, the finding keeps the class that disagreement gives it until the
+   decision is recorded, as [An agreed property](#an-agreed-property) directs.
 5. When a model under `tla/` or `quint/` covers the property, its model case
    passes.
 6. The effect is stated for builds with and without debug assertions, and the
@@ -722,14 +734,17 @@ requires.
   same pull request; the protocol contract case fails while a row's pin
   declares no violation. Delete a row when its issue closes for any reason.
 - **Observations and design questions.** Report the finding under its class
-  and state the current contract. A pull request may pin the current behavior
-  with tests and correct documentation.
+  and state the current contract. Decide whether the contract stays, and
+  record the decision and its reason in `docs/DECISIONS.md`; a pull request
+  that changes the contract follows [the intake rules](ci.md#intake). A pull
+  request may pin the current behavior with tests and correct documentation.
 - **Improvements.** A pull request that improves availability or performance
   proceeds when it preserves every agreed property. Title and describe it as
   an improvement. State each model or obligation-catalog edit it makes, and
   report its cost: memory per unit, work added to a hot path, and
-  model-checking time. A large cost goes to the owner for a decision before
-  the change continues.
+  model-checking time. Where the cost is large, decide before the change
+  continues whether the gain is worth it, and record the decision with those
+  figures in `docs/DECISIONS.md`.
 - **Harness results.** Fix the profile, generator or goal when the result
   costs coverage, and report the lost coverage until then.
 
@@ -846,8 +861,8 @@ date of the oldest `unmeasured` row of any family on `main`:
 for family in storage net failover; do git blame --first-parent --line-porcelain origin/main -- "verification/reach/$family.json" | awk '/^committer-time / { t = $2 } /^\t.*"state":"unmeasured"/ { print t }'; done | sort -n | head -1 | xargs -r -I{} date -u -d @{} +%F
 ```
 
-The register's maintainer, whom the owner names, measures again when a row
-stays `unmeasured` for more than seven days. The pull-request tier checks
+Measure again when a row stays `unmeasured` for more than seven days. The
+pull-request tier checks
 neither the number nor the age of `unmeasured` rows. To measure, run this
 on an aarch64 worker from a clean checkout, inside the delegated cgroup of
 the supervisor's [host requirements](../../crates/campaign-supervisor/README.md#host-requirements),
@@ -962,7 +977,8 @@ finding. A drop of a `reached` row fails no sweep; the required-event table
 stays the sweep's gate. The 50 roots of each profile, the seven days,
 the guard's bound of 5 seconds in the pull-request tier and `measure.sh`'s
 bound of 3600 seconds for each batch of five roots (`BATCH_SECONDS`, a
-positive integer) are working values for the owner's adoption.
+positive integer) are working values: change one with a measurement, and
+record the change and its reason in `docs/DECISIONS.md`.
 
 The tool's own checks run in no lane. After a change under
 `verification/reach/tool/` or to `verification/reach/measure.sh`, run:

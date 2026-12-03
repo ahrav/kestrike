@@ -491,8 +491,9 @@ when the step's test selection or the nightly pin changes.
   with JSON output, `unshare`, `mount`, `umount`, the dummy and veth link
   types, IPv6 with policy routing, and user, network and mount
   namespaces; a guest without them fails the lane. A measured run over 360
-  seconds needs a separately reviewed
-  harness-bound change. The lane step holds two 15-minute listings, the
+  seconds needs a change of the harness bound in a pull request of its own,
+  which states the measurement and lands only after a completed review by a
+  reader other than its author. The lane step holds two 15-minute listings, the
   15-minute build, and the guest deadline plus one minute; the job adds the
   toolchain step and ten minutes of margin.
 - The Quint lane checks `quint/session.qnt`, `quint/detect.qnt`,
@@ -756,9 +757,16 @@ the runner, classify it under the
 [simulation guide's class table](simulation.md#classify-every-result) before
 any change. A race on guarded cache memory breaks that site's invariant, a
 race in a test fixture is a minor bug, and a report whose exclusion the
-sanitizer cannot see is a harness result. Change no code until the owner
-answers: a stand-in and a named skip beside the filters each need the
-owner's approval. Every invocation of the step, a refused one included,
+sanitizer cannot see is a harness result. Change no code before that
+classification: a stand-in and a named skip beside the filters each enter
+only for a classified report that needs it and with the approval of a seat
+other than the session that decides or makes the change: the campaign's
+lead, or, where the lead itself decides or makes it, another seat of its
+campaign. The approver writes
+the approval in the change's pull request, with its name and its reason, and
+the same change records the report, the reason and that approval in
+`docs/DECISIONS.md`. Every invocation of the
+step, a refused one included,
 first clears `tsan-run/`, `tsan-control/` and the step's record files in its
 evidence directory, so copy a hand run's evidence directory aside before
 running the step again there. Give a hand run its own `EVIDENCE`, as the job
@@ -766,7 +774,9 @@ does: the step's record names are the names every lane writes.
 
 A stand-in is a stronger ordering compiled only under the sanitizer so that
 it can see an order a fence provides. A stand-in enters production code only
-for a classified report that needs it, with the owner's approval.
+for a classified report that needs it and with that approval, which the
+approver writes in the change's pull request, with the report, the reason and
+that approval recorded in `docs/DECISIONS.md` in the same change.
 
 ## Hardware and FIS
 
@@ -966,8 +976,10 @@ row excludes every kind. It prints every unlifted gate, the open items of each
 gate whose lift it contradicts, the failure-class map, the `unmapped` reasons,
 each row's open and excluded kinds (with the acceptance record's unrun kinds
 for a row delegated to it) and the line `NOT READY`.
-A gate without open items stays open while it reads `lifted: false`; its lift
-is a reviewed diff of the record. CI runs `python3 scripts/test-readiness.py`
+A gate without open items stays open while it reads `lifted: false`: lift it
+in a diff of the record, in a pull request that states the evidence for the
+lift and lands only after a completed review by a reader other than its
+author has read that evidence. CI runs `python3 scripts/test-readiness.py`
 and `check`. `check` runs the
 acceptance check, which calls `cargo`, so it needs the pinned Rust toolchain.
 Only `scripts/readiness.py`, its tests and the game-day judge's self-test
@@ -1693,10 +1705,19 @@ the `--package` bytes, so the operator copies the same package to
 `DIR/package.json` before the run, and the controller refuses a run whose
 `DIR/package.json` holds other bytes. The operator file, kept outside the
 repository, names the
-region, the caller identity, the owner's approval of the package digest and
-target, the declared instance set, the snapshot of shard records and host
+region, the caller identity, the run's approval (its approver, the package
+digest, the target and the time the approval lapses), the declared instance
+set, the snapshot of shard records and host
 reports, one CloudWatch metric alarm for each of GD-2's eight guardrail texts
-and four time bounds. Before the stop request the controller refuses a run
+and four time bounds. The approval comes from a seat other than the session
+that runs the controller: the campaign's lead, or, where the lead itself
+decides the run, another seat of its campaign. The approver writes the
+approval itself, with its name, its reason, the package digest, the target,
+the lapse and the alarms it qualified, and the operator file's `approval`
+holds the four fields the controller checks, taken from that text. The
+session that runs the controller quotes the approval in its report, says
+where it stands, and approves nothing of its own. Before the
+stop request the controller refuses a run
 while the catalog marks a GD-2 prerequisite `TBD - BLOCKS EXECUTION`, and a
 run that lacks the approval, a declared target, the caller, a fresh snapshot
 cut at or after the start of the package's baseline window (the judge's
@@ -1707,9 +1728,9 @@ aborts on the judge's pre-stop reach conditions (`roles_reach`), loaded by
 path, and on an alarm that is not
 `OK`, changed state since the read before the stop, or is configured so that
 it can read `OK` without data. That check covers the alarm's configuration:
-it does not show that a guardrail's source still reports, so the owner
-qualifies each alarm to signal the loss of its source within
-`observe_seconds`. The controller shows the stop by a status read and a
+it does not show that a guardrail's source still reports, so the run's
+approver qualifies each alarm to signal the loss of its source within
+`observe_seconds` before it approves the run. The controller shows the stop by a status read and a
 `describe-instances` record apart from the request's reply, and its one abort
 path writes `abort.json` and sends no call that changes an instance. The abort
 path starts once `roles.json` stands: a failure before that removes
@@ -1992,10 +2013,13 @@ pull request that cites a mutation report, follow
 - Every ignored test has one row in `scripts/test-registry.json` with a class
   and a cause that repeats the source attribute's text;
   `scripts/test-select-tests.py` checks the match and the registry's
-  `baseline` revision. A flaky ignore needs a reviewed tracker ticket, an
+  `baseline` revision. A flaky ignore needs a tracker ticket opened under
+  [the issue workflow](issue-tracker.md), an
   expiry at most 90 days from the row's date, the reproducer recipe, and the
-  first-failure reference; renewal is a reviewed registry edit citing the
-  still-open ticket. The validator reports a row lacking these, or expired, as
+  first-failure reference; renewal is a registry edit that cites the
+  still-open ticket, in a pull request that states why the ignore stays and
+  lands only after a completed review by a reader other than its author. The
+  validator reports a row lacking these, or expired, as
   a `policy gap`; report it without blocking the pull request. The nightly
   quarantine job over that registry is the one repeat path for an ignored
   test.
@@ -2126,15 +2150,21 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
 - An exclusion file `exclusions/<id>.json` holds `id`, `reason` and
   `covers`, the ids of the escape rows it excludes, each once; each of those
   rows names the file's id, without `.json`, in its `exclusion`. `approval`
-  stays absent until the owner approves, and is then the citation of that
-  approval. `admit` checks that the citation is nonblank text and leaves its
+  stays absent until a seat other than the session that decides or writes
+  the exclusion approves it: the campaign's lead, or, where the lead itself
+  decides or writes it, another seat of its campaign. The approver writes the approval, with its
+  name and its reason, in the pull request that sets `approval`, and
+  `approval` is then the citation of the entry of `docs/DECISIONS.md` that
+  records that approval and names that pull request. `admit` checks that the
+  citation is nonblank text and leaves its
   authenticity to review.
 - An incident or contract change holds `property_action`: `action` `added`
   with a `place` (`obligation`, `rule` or `model`, with `model` a file under
   `tla/` or `quint/`) and the `reference` there that states the property, or
   `action` `none` with a `reason`. A disagreement holds two distinct
-  `sources`, and `holds` (the owner's answer) with `corrected` (the pull
-  request number that corrected the other text) once the owner answers.
+  `sources`, and `holds` (the source the decision keeps) with `corrected` (the pull
+  request number that corrected the other text) once the disagreement is
+  decided and the decision recorded in `docs/DECISIONS.md`.
 - An intake row's `evidence` supports its `cause` with a run or a file a
   reviewer can read: the root and the profiles swept on the unfixed build, or
   the path and the command that show the gap. A cause without that evidence
@@ -2274,7 +2304,8 @@ records with `"outcome": "timeout"`, without a class:
   in it takes its class from the table; a file compiled only under a gate
   takes one exclusion with its reason.
 - A triage rerun replaces the test selection with `--tests=ARGS`, for example
-  `--tests="--test sim_worker"`, and uses Miri only with the owner's approval.
+  `--tests="--test sim_worker"`, and uses Miri only as
+  [the working rules of `AGENTS.md`](../../AGENTS.md#working-rules) allow it.
 - A pull request that cites sharded runs (`--shard K/N`) cites all N reports,
   one for each K from 0 to N-1, the tool's shard index range. The N reports
   hold one `base`, one `head`, one N, one `tests` selection, one

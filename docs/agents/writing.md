@@ -18,7 +18,11 @@ When editing instructions, use `/writing-for-agents` if available. Otherwise:
 - Keep universal rules in `AGENTS.md`; link branch-specific detail from its
   trigger. Give each rule one home.
 - A rule a check can enforce belongs in CI or a hook, not in a guide.
-- Put approval boundaries before mutations. Missing tools or authority stop work.
+- Put a mutation's conditions before it: the approval a rule names for it,
+  the preview or record it is made from, and any hard limit or purposeful
+  block that covers it. A missing tool is an obstacle to work through. A
+  missing approval, a hard limit or a purposeful block stops that step alone:
+  name another route, which stays outside what was withheld.
 - Report unrun behavioral tests; wording alone does not prove agent compliance.
 
 Read the [review policy](../../REVIEW.md) before a code review.
