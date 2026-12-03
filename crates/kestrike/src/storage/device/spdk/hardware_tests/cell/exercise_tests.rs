@@ -1157,7 +1157,7 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "Every command exits 2 for this text, a refused input or a state directory of another identity",
         "stop exits 1 while a custody mark of this boot stands",
         "appends each acknowledged refill to the ledger and reads those keys again",
-        "An owner whose session is below the ledger's last row's gets no refill, and check judges the ledger as read: replace then reads check:4, and cut reads check:7 where the open's generation is not the ledger's",
+        "An owner whose session is below the ledger's last row's gets no refill: replace then judges the ledger as read and reads check:4, and cut exits 1.",
         "answers an accepted open under another session than its open record's",
         "check and each reading the span subtracts were in the host's time namespace of one boot",
         "the owner states the same of the reading in each hit reply",
@@ -1180,7 +1180,8 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "no owner answers within the limit, the channel ends or a wait reaches the limit",
         "acknowledges a read or answers a refill with anything but an acknowledgment",
         "a ledger append fails",
-        "a check with no event finds its open under a session below the ledger's last line's",
+        "a check with no event or of a cut finds its open under a session below the ledger's last line's",
+        "a check of a cut or of a replace finds a pattern line under its open's session",
         "below 160 on a bound volume",
         "or standard output refuses RESULT or CLOCK",
     ] {
@@ -3414,14 +3415,15 @@ fn a_clean_end_record_with_no_accepted_open_or_with_no_start_is_refused_by_clean
 }
 
 #[test]
-fn an_owner_below_the_ledger_s_last_session_of_its_own_generation_gets_no_refill_under_replace() {
+fn an_owner_below_the_ledger_s_last_session_of_its_own_generation_gets_no_refill_under_replace_or_cut()
+ {
     let (cycle, arena) = (Cycle::new(), arena());
     let mut rig = rig(&arena);
     dropped_then_admitted(&cycle, &mut rig);
     let refills = Rc::new(Cell::new(0u32));
     let seen = Rc::clone(&refills);
     let path = cycle.dir().join(LEDGER);
-    let (cold, (own, result, before)) = cycle.tenure(&mut rig, End::Clean, |call| {
+    let (cold, (own, (result, cut), before)) = cycle.tenure(&mut rig, End::Clean, |call| {
         let own = cycle.noted().session.unwrap();
         let (ledger, mut book) = cycle.ledger();
         let key = (0..KEYS)
@@ -3438,13 +3440,16 @@ fn an_owner_below_the_ledger_s_last_session_of_its_own_generation_gets_no_refill
             },
         };
         let result = cycle.judged(Event::Replace, None, Some(&mut counted));
-        (own, result, before)
+        let cut = cycle.judged(Event::Cut, None, Some(&mut counted));
+        (own, (result, cut), before)
     });
     assert_eq!(
         (cold.open, cold.generation),
         (Opened::Cold, Some(own >> 32))
     );
     assert_eq!(verdict(&result), (false, "check:4".to_owned()));
+    let older = "a line under a session above the judged open's, at a check of a cut";
+    assert_eq!(cut, Err(older.to_owned()));
     assert_eq!(refills.get(), 0);
     assert_eq!(std::fs::read(&path).unwrap(), before);
 }

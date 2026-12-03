@@ -663,8 +663,8 @@ fn rules_4_and_7_read_the_ledgers_generation_from_every_line_but_the_opens_own_r
     sessions.resize(KEYS as usize, session(5, 2));
     let above = ledger_of(lines(&acts[..KEYS as usize], &sessions));
     assert_eq!(
-        cut(&above, &mid),
-        Some("7"),
+        scene(&above, &mid, Event::Cut).judged(&hits),
+        Err("a line under a session above the judged open's, at a check of a cut".to_owned()),
         "a line above the open's session"
     );
 
@@ -1824,7 +1824,15 @@ fn rule_6_counts_the_formers_first_unwritten_act_in_the_version_floor() {
         "a version under the base"
     );
     assert_eq!(started(3, 4, &at(1, 3)), Ok(Some("1")), "the second fill");
-    assert!(started(0, 4, &answers).is_err(), "a base of 0");
+    let peers = |refusal: &str| Err(format!("the peer's pattern: {refusal}"));
+    let unbased = "the pattern's base version is 0 or leaves no second version";
+    assert_eq!(started(0, 4, &answers), peers(unbased), "a base of 0");
+    assert_eq!(
+        started(u64::MAX, 4, &answers),
+        peers(unbased),
+        "a base with no second version"
+    );
+    assert_eq!(started(u64::MAX - 1, 4, &answers), Ok(Some("6")));
 }
 
 #[test]
@@ -2830,7 +2838,6 @@ fn an_accepted_open_under_a_session_below_the_ledgers_last_line_reads_its_events
         (Event::Replace, Some("4")),
         (Event::Return, Some("5")),
         (Event::Successor, Some("6")),
-        (Event::Cut, Some("7")),
     ] {
         assert_eq!(judged(event), (Ok(()), Ok(rule)), "{event:?}");
     }
@@ -2840,6 +2847,12 @@ fn an_accepted_open_under_a_session_below_the_ledgers_last_line_reads_its_events
         judged(Event::Plain),
         (Err(refused.to_owned()), Err(refused.to_owned())),
         "a check with no event has no rule for a session that fell"
+    );
+    let older = "a line under a session above the judged open's, at a check of a cut";
+    assert_eq!(
+        judged(Event::Cut),
+        (Err(older.to_owned()), Err(older.to_owned())),
+        "a check of a cut judges the newest open"
     );
     let level = opening(Opened::Cold, session(5, 2));
     let even = Case {
@@ -3058,7 +3071,7 @@ fn each_admission_term_refuses_the_cases_own_ledger_and_the_peers() {
     };
     let own_text = |text: &str| text.to_owned();
     type Spoil = Box<dyn Fn(&mut Ledger)>;
-    let terms: [(Spoil, &str, &str); 8] = [
+    let terms: [(Spoil, &str, &str); 9] = [
         (
             Box::new(|ledger| ledger.header.form = 2),
             "the ledger is of another form",
@@ -3091,6 +3104,11 @@ fn each_admission_term_refuses_the_cases_own_ledger_and_the_peers() {
         ),
         (
             Box::new(|ledger| ledger.header.cycle += 1),
+            "the open record and ledger are of two runs or cycles",
+            "the peer's open record and ledger are of two runs or cycles",
+        ),
+        (
+            Box::new(|ledger| ledger.header.run.push('2')),
             "the open record and ledger are of two runs or cycles",
             "the peer's open record and ledger are of two runs or cycles",
         ),
@@ -3192,6 +3210,131 @@ fn rule_1_credits_the_formers_unwritten_second_fill_to_an_owner_above_it_alone()
 }
 
 #[test]
+fn rule_1_credits_the_formers_first_unwritten_fill_behind_a_refill_tail() {
+    let pattern = pattern();
+    let acts = pattern.acts();
+    let at = acts.iter().position(|act| act.version == 2).unwrap();
+    let key = acts[at].key;
+    let kept = (key + 1..KEYS)
+        .find(|other| {
+            !acts[..at]
+                .iter()
+                .any(|act| (act.op, act.key) == (Op::Invalidate, *other))
+        })
+        .unwrap();
+    let mut rows = lines(&acts[..at], &vec![session(3, 2); at]);
+    rows.push(Line {
+        seq: at as u64,
+        op: Op::Fill,
+        key: kept,
+        version: 1,
+        session: session(3, 2),
+    });
+    let former = ledger_of(rows);
+    assert!(
+        follows(&pattern, &former),
+        "a refill of a key whose last line is its fill"
+    );
+    assert_eq!(unwritten(&pattern, &former), Some(acts[at]));
+    let based = pattern.clone().starting_at(3).unwrap();
+    let own = ledger_of(Vec::new());
+    let (before, after) = (
+        opening(Opened::Cold, session(3, 2)),
+        opening(Opened::Cold, session(3, 6)),
+    );
+    let scene = Scene {
+        pattern: &based,
+        ledger: &own,
+        open: &after,
+        clean: false,
+        event: Event::Successor,
+        peer: beside(&before, &former),
+        boundary: Some(observed(&former)),
+    };
+    let at_version = |key: u64, version| {
+        let mut answers = misses();
+        answers[key as usize] = hit(&based, key, version);
+        answers
+    };
+    assert_eq!(
+        scene.verdict(&at_version(key, 2)),
+        None,
+        "the former's first unwritten fill, behind a refill of another key"
+    );
+    assert_eq!(
+        scene.verdict(&at_version(kept, 2)),
+        Some("1"),
+        "a version the former's pattern issues no earlier than behind its first unwritten act"
+    );
+}
+
+#[test]
+fn rule_6_covers_a_hit_at_the_formers_first_unwritten_fill_behind_the_successors_invalidation() {
+    let pattern = pattern();
+    let acts = pattern.acts();
+    let at = acts.iter().position(|act| act.version == 2).unwrap();
+    let key = acts[at].key;
+    let based = pattern.clone().starting_at(3).unwrap();
+    let theirs = based.acts();
+    let gone = (theirs.iter())
+        .position(|act| (act.op, act.key) == (Op::Invalidate, key))
+        .unwrap();
+    let (before, after) = (
+        opening(Opened::Cold, session(3, 2)),
+        opening(Opened::Cold, session(3, 6)),
+    );
+    let mut answers = misses();
+    answers[key as usize] = hit(&based, key, 2);
+    let judged = |written: usize, rows: usize, answers: &[Answer]| {
+        let former = ledger_of(lines(&acts[..written], &vec![session(3, 2); written]));
+        let own = ledger_of(lines(&theirs[..rows], &vec![session(3, 6); rows]));
+        let case = Case {
+            pattern: &based,
+            ledger: &own,
+            open: &after,
+            clean: false,
+            answers,
+            event: Event::Successor,
+            peer: beside(&before, &former),
+            boundary: Some(observed(&former)),
+        };
+        (case.successor(), case.verdict())
+    };
+    assert_eq!(
+        judged(at, gone + 1, &answers),
+        (Ok(Err(Six::Covered)), Ok(Some("1"))),
+        "the former's ledger ends ahead of its fill at version 2, which the successor's invalidation covers"
+    );
+    assert_eq!(
+        judged(at + 1, gone + 1, &answers),
+        (Ok(Err(Six::Covered)), Ok(Some("1"))),
+        "the same fill with its line recorded"
+    );
+    assert_eq!(
+        judged(at, gone, &answers).0,
+        Ok(Ok(())),
+        "the successor's ledger ends ahead of its invalidation of the key"
+    );
+    assert_eq!(
+        judged(at, gone + 1, &misses()),
+        (Ok(Ok(())), Ok(None)),
+        "no hit of the key"
+    );
+    assert_eq!(
+        (acts[at - 1].op, acts[at - 1].key),
+        (Op::Invalidate, key),
+        "the act ahead of the key's second fill is its invalidation"
+    );
+    let mut first = misses();
+    first[key as usize] = hit(&based, key, 1);
+    assert_eq!(
+        judged(at - 1, 0, &first),
+        (Ok(Ok(())), Ok(None)),
+        "the former's first unwritten act is the key's invalidation, which covers no version"
+    );
+}
+
+#[test]
 fn the_first_unwritten_act_names_its_key_and_its_version() {
     let pattern = pattern();
     let acts = pattern.acts();
@@ -3277,5 +3420,127 @@ fn a_cut_refuses_a_pattern_line_under_the_judged_opens_session() {
         (Ok(()), Ok(None)),
         "a check with no event judges a fill under its own open"
     );
-    assert_eq!(read(judged, Event::Replace), (Ok(()), Ok(Some("4"))));
+}
+
+#[test]
+fn a_replace_refuses_a_pattern_line_under_the_judged_opens_session() {
+    let pattern = pattern();
+    let acts = pattern.acts();
+    let (keys, half) = (KEYS as usize, KEYS as usize / 2);
+    let (former, judged) = (session(3, 4), session(4, 2));
+    let open = opening(Opened::Cold, judged);
+    let answers = misses();
+    let read = |rows: usize, event| {
+        let mut sessions = vec![former; half];
+        sessions.resize(rows, judged);
+        let ledger = ledger_of(lines(&acts[..rows], &sessions));
+        let case = Case {
+            pattern: &pattern,
+            ledger: &ledger,
+            open: &open,
+            clean: false,
+            answers: &answers,
+            event,
+            peer: None,
+            boundary: None,
+        };
+        (case.history(), case.verdict())
+    };
+    let refused = "a pattern line under the judged open's session, at a check of a replace";
+    assert_eq!(
+        read(keys, Event::Replace),
+        (Err(refused.to_owned()), Err(refused.to_owned())),
+        "six pattern lines under the former session and six under the open the check judges"
+    );
+    assert_eq!(
+        read(half, Event::Replace),
+        (Ok(()), Ok(None)),
+        "the six lines under the former session alone: the open's generation is above theirs"
+    );
+    assert_eq!(
+        read(keys, Event::Plain),
+        (Ok(()), Ok(None)),
+        "a check with no event judges fills under its own open"
+    );
+}
+
+#[test]
+fn a_cut_refuses_a_line_under_a_session_above_the_judged_opens() {
+    let pattern = pattern();
+    let acts = pattern.acts();
+    let keys = KEYS as usize;
+    let (former, judged, newest) = (session(3, 4), session(4, 2), session(4, 4));
+    let rows = lines(&acts[..keys], &vec![former; keys]);
+    let refilled = |under: u64| {
+        let mut rows = rows.clone();
+        rows.push(Line {
+            seq: KEYS,
+            session: under,
+            ..rows[0]
+        });
+        ledger_of(rows)
+    };
+    let answers = misses();
+    let read = |ledger: &Ledger, open: u64| {
+        let open = opening(Opened::Cold, open);
+        let case = Case {
+            pattern: &pattern,
+            ledger,
+            open: &open,
+            clean: false,
+            answers: &answers,
+            event: Event::Cut,
+            peer: None,
+            boundary: None,
+        };
+        (case.history(), case.verdict())
+    };
+    assert_eq!(
+        read(&ledger_of(rows.clone()), judged),
+        (Ok(()), Ok(Some("7"))),
+        "twelve fills under generation 3 and an open under generation 4"
+    );
+    let refused = "a line under a session above the judged open's, at a check of a cut";
+    assert_eq!(
+        read(&refilled(newest), judged),
+        (Err(refused.to_owned()), Err(refused.to_owned())),
+        "a refill under a later session: the check judges an open that is no longer the newest"
+    );
+    assert_eq!(
+        read(&refilled(newest), newest),
+        (Ok(()), Ok(Some("7"))),
+        "the same ledger judged under the newest open, whose own refill sets no generation"
+    );
+    assert_eq!(
+        read(&refilled(judged), judged),
+        (Ok(()), Ok(Some("7"))),
+        "a refill under the judged open's own session"
+    );
+    let level = session(3, 6);
+    assert_eq!(
+        read(&ledger_of(rows.clone()), level),
+        (Ok(()), Ok(None)),
+        "an open under a later session of the ledger's generation"
+    );
+    assert_eq!(
+        read(&refilled(level + 2), level),
+        (Err(refused.to_owned()), Err(refused.to_owned())),
+        "a refill under a later session of that generation"
+    );
+    let refusal = opening(Opened::Refused, judged);
+    let case = Case {
+        pattern: &pattern,
+        ledger: &refilled(newest),
+        open: &refusal,
+        clean: false,
+        answers: &[],
+        event: Event::Cut,
+        peer: None,
+        boundary: None,
+    };
+    assert_eq!(
+        (case.history(), case.verdict()),
+        (Ok(()), Ok(Some("open"))),
+        "a refused open reads its own label"
+    );
 }
