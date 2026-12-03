@@ -2805,11 +2805,36 @@ fn acks(replies: &[Header]) -> Vec<(u32, u64, u32)> {
         .collect()
 }
 
-/// Whether the PUT ACK `(base, mask, grant)` counts only fragments of `delivered`, which holds bit `n` for fragment `n`. The ACK counts every fragment below its base and each fragment `base + 1 + n` whose bit `n` its mask holds, so a sound base is at most the fragments delivered contiguously from index 0.
+/// Whether the PUT ACK `(base, mask, grant)` counts only fragments of `delivered`, which holds bit `n` for fragment `n`. The ACK counts every fragment below its base and each fragment `base + 1 + n` whose bit `n` its mask holds, so a sound base is at most the fragments delivered contiguously from index 0. `delivered` holds fragments 0 to 63, so an ACK that counts a fragment at index 64 or above is unsound.
 fn sound(ack: (u32, u64, u32), delivered: u64) -> bool {
-    let below = 1u64.checked_shl(ack.0).map_or(u64::MAX, |bit| bit - 1);
-    let named = ack.1.checked_shl(ack.0 + 1).unwrap_or(0);
-    (below | named) & !delivered == 0
+    let held = |fragment: u64| fragment < 64 && (delivered >> fragment) & 1 == 1;
+    let base = u64::from(ack.0);
+    (0..base).all(held)
+        && (0..64u64)
+            .filter(|bit| (ack.1 >> bit) & 1 == 1)
+            .all(|bit| held(base + 1 + bit))
+}
+
+/// `sound` refuses an ACK that counts a fragment at index 64 or above although `delivered` holds every fragment it can: through the mask's last bit at base 0, through a mask bit that a base of 3 carries to index 64, through the mask's first bit at base 63, through a base of 65, and at the largest base. The controls: a base of 64 counts fragments 0 to 63 and is sound, a mask is sound when the fragments it names from `base + 1` on were delivered, and a base over a fragment that was not delivered is unsound.
+#[test]
+fn sound_refuses_an_ack_that_counts_a_fragment_at_index_64_or_above() {
+    let passed: Vec<(u32, u64, u32)> = [
+        (0, 1 << 63, 4),
+        (3, 1 << 60, 6),
+        (63, 1, 64),
+        (65, 0, 65),
+        (u32::MAX, 0, 0),
+    ]
+    .into_iter()
+    .filter(|ack| sound(*ack, u64::MAX))
+    .collect();
+    assert!(
+        passed.is_empty(),
+        "sound passed an ACK that counts a fragment at index 64 or above: {passed:?}"
+    );
+    assert!(sound((64, 0, 64), u64::MAX), "fragments 0 to 63");
+    assert!(sound((0, 0b11, 4), 0b110), "fragments 1 and 2");
+    assert!(!sound((1, 0, 4), 0), "fragment 0 was not delivered");
 }
 
 /// Delivers the fragments `order` names, in that order, to a ready upload of a six-fragment object of payload `seed` and runs four turns after each. With `at_the_grant`, the fragment whose index equals the READY's grant of four goes first: the owner must receive and drop its datagram and answer nothing. Every PUT ACK must count only fragments delivered before it, and the upload must be answered one PUT RESULT and serve its exact bytes. Returns the ACKs each delivery of `order` drew.

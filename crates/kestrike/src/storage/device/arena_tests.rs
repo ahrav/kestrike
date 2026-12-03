@@ -9,7 +9,7 @@ use super::super::mapping::{Region, RetainedMapping};
 use super::super::os::{HugepageSize, LinuxPlatform, OsCode, Platform};
 use super::super::placement::{NodeMask, PlacementError};
 use super::super::test_platform::{Call, Fail, Log, Op, TestPlatform};
-use super::{ArenaFailure, BufferArena, BufferConfig, PoolKind, PoolSpec, Released};
+use super::{ArenaFailure, BufferArena, BufferConfig, PoolKind, PoolSpec, Pools, Released};
 
 const MIB: usize = 1 << 20;
 const TWO_MIB: usize = 2 * MIB;
@@ -35,8 +35,10 @@ const POOLS: [PoolSpec; 3] = [
     },
 ];
 const BACKING: usize = 2 * TWO_MIB;
-/// Pool metadata for the fixture's 258 buffers: a 16-byte record and a 4-byte free-stack entry each.
-const METADATA: usize = 258 * 20;
+/// The one allocation the pools share: two 8-byte reference counts, then the pools.
+const SHARED: usize = 16 + size_of::<Pools>();
+/// Pool metadata for the fixture's 258 buffers: the shared allocation, and a 16-byte record and a 4-byte free-stack entry each.
+const METADATA: usize = SHARED + 258 * 20;
 /// Everything initialization charges for the fixture.
 const CHARGE: usize = BACKING + METADATA;
 
@@ -133,6 +135,24 @@ fn heap_initialization_logs_the_hugepage_sequence_and_charges_the_backing() {
             bring_up_log(base, BACKING, base_page).len() + 1
         );
     }
+}
+
+/// The platform maps the backing; the heap holds the pool metadata.
+#[test]
+fn heap_initialization_allocates_exactly_the_metadata_it_charges() {
+    let (platform, _log) = heap();
+    let validated = config(node_mask(&[0])).validate().unwrap();
+    let mut budget = EngineBudget::new(CHARGE);
+    let (arena, charged, allocated) = crate::instrument::charged(&mut budget, |budget| {
+        BufferArena::initialize(&validated, platform, budget)
+    });
+    let arena = arena.unwrap();
+    assert_eq!(
+        (charged, allocated),
+        (CHARGE, CHARGE - BACKING),
+        "(bytes charged, heap bytes allocated)"
+    );
+    assert_eq!(arena.release().unwrap(), Released::Complete);
 }
 
 /// Every byte of the backing reads as zero after bring-up, and a pattern
@@ -543,6 +563,24 @@ fn release_refuses_while_a_device_mempool_serves_a_kind() {
     assert_eq!(arena.release().unwrap(), Released::Complete);
 }
 
+/// A pool anchor keeps the pools allocated and holds nothing of the backing, so release unmaps while one lives.
+#[test]
+fn a_pool_anchor_does_not_block_release() {
+    let (platform, log) = heap();
+    let validated = config(node_mask(&[0])).validate().unwrap();
+    let arena = BufferArena::initialize(&validated, platform, &mut budget(CHARGE)).unwrap();
+    let base = mapped_base(&log);
+    let anchor = arena.pool_anchor(PoolKind::ReadResponse);
+    assert_eq!(anchor.owners(), 2, "the arena and the anchor");
+    assert_eq!(arena.release().unwrap(), Released::Complete);
+    assert_eq!(log.ranges(Op::Unmap), [(base, BACKING)]);
+    assert_eq!(
+        anchor.owners(),
+        1,
+        "the anchor keeps the released arena's pools"
+    );
+}
+
 #[test]
 fn dropping_an_unreleased_arena_unmaps_nothing() {
     let (platform, log) = heap();
@@ -660,9 +698,9 @@ fn require(met: bool, what: &str, host: &HugepageHost) {
     );
 }
 
-/// Metadata charged for [`native_pools`] over `pages` backing pages: 512 buffers per page, 20 bytes each.
+/// Metadata charged for [`native_pools`] over `pages` backing pages: the shared allocation, and 512 buffers per page, 20 bytes each.
 fn native_metadata(pages: usize) -> usize {
-    pages * 512 * 20
+    SHARED + pages * 512 * 20
 }
 
 /// Three pools that fill exactly `pages` 2 MiB backing pages.
