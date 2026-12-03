@@ -678,11 +678,6 @@ fn the_stated_differences_give_the_entrys_own_outcome() {
             "{name}"
         );
     }
-    let output = Ran::of(row("output_dashes"));
-    assert_eq!(
-        (output.exit, output.out, output.written),
-        (1, held("judge_stdout").out, None)
-    );
 }
 
 /// The recorded manifest is nested `json::MAX_DEPTH` deep. The entry reads it and its manifest check
@@ -1154,10 +1149,10 @@ fn an_output_that_ends_in_two_dashes_is_written() {
 #[test]
 fn the_campaigns_parse_takes_an_integer_of_4300_digits_and_a_float_of_any_length() {
     let digits = |count: usize| "1".repeat(count);
-    let (exit, out, err, _) = judged_with(&digits(json::MAX_INTEGER_DIGITS), None);
+    let (exit, out, err, _) = judged_with(&digits(4300), None);
     assert_eq!((exit, err.as_str()), (1, ""));
     assert!(out.contains("\"verdict\": "), "{out}");
-    let (exit, out, err, inputs) = judged_with(&digits(json::MAX_INTEGER_DIGITS + 1), None);
+    let (exit, out, err, inputs) = judged_with(&digits(4301), None);
     assert_eq!((exit, out.as_str()), (2, ""));
     let campaign = fs::read_to_string(inputs.path().join("campaign.json")).expect("reads");
     let key = r#""budget_usd": "#;
