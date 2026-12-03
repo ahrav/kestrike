@@ -585,7 +585,17 @@ pub(crate) fn fill(
             return Err("the ledger holds acts: a cycle's pattern is written once".to_owned());
         }
     };
+    filled(call, &mut book, session, pattern)
+}
+
+pub(super) fn filled(
+    call: &mut dyn Call,
+    book: &mut Book,
+    session: u64,
+    pattern: &Pattern,
+) -> Result<(), String> {
     for act in pattern.acts() {
+        book.room(act.op, act.key, act.version, session)?;
         let reply = call.call(asked(pattern, act.op, act.key, act.version))?;
         if reply.replied != Replied::Acked {
             return Err(format!("the owner answered {:?} to {act:?}", reply.replied));
@@ -725,13 +735,16 @@ pub(crate) fn check(
         for key in 0..pattern.keys {
             answers.push(read(call, key)?);
         }
-        let tail = |ledger: &Ledger| ledger.lines.last().map(|line| line.session);
-        let refills = admitted && (open.session).is_some_and(|own| rises(tail(&ledger), own));
+        let tail = ledger.lines.last().map(|line| line.session);
+        let own = (open.session).filter(|own| admitted && rises(tail, *own));
         let missed: Vec<(u64, u64)> = (0..pattern.keys)
-            .filter(|&key| refills && answers[key as usize] == Answer::Miss)
+            .filter(|&key| own.is_some() && answers[key as usize] == Answer::Miss)
             .filter_map(|key| Some((key, fills[key as usize]?)))
             .collect();
         for &(key, version) in &missed {
+            if let Some(own) = own {
+                book.room(Op::Fill, key, version, own)?;
+            }
             let reply = call.call(asked(pattern, Op::Fill, key, version))?;
             if reply.replied != Replied::Acked {
                 return Err(format!(
@@ -740,9 +753,6 @@ pub(crate) fn check(
                 ));
             }
             pinned(open.session, &reply)?;
-            if !rises(tail(&ledger), reply.session) {
-                return Err("the refill's session is below the ledger's last row's".to_owned());
-            }
             let line = book.append(Op::Fill, key, version, reply.session)?;
             ledger.lines.push(line);
         }

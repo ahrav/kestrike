@@ -1256,11 +1256,20 @@ fn a_reply_of_a_kind_the_request_cannot_take_reads_error_through_ops_and_raw_thr
 fn a_fill_whose_owner_answers_another_identity_ends_with_the_identity_error_and_no_row() {
     let _quiet = super::binding::spawn_quiet();
     let scratch = Scratch::new();
-    let foreign = format!("{}\n", told(0, 9, "foreign")).into_bytes();
-    let peer = peer(scratch.path(), vec![foreign]);
-    let mut remote = remote(scratch.path());
+    let listener = UnixListener::bind(scratch.path().join(SOCKET)).unwrap();
+    let peer = std::thread::spawn(move || {
+        let (stream, mut reader) = probed_under(&listener, ACTIVATED);
+        let mut request = String::new();
+        reader.read_line(&mut request).unwrap();
+        let foreign = format!("{}\n", told(0, ACTIVATED, "foreign"));
+        (&stream).write_all(foreign.as_bytes()).unwrap();
+        reader.lines().map_while(Result::ok).count()
+    });
+    let ids = ("run", 4, ACTIVATED);
+    let mut remote = Remote::connect(scratch.path(), ids, 8, (clock_us, LIMIT)).unwrap();
     let header = super::ledger::Header::new("run", 4, SEED, super::rules_tests::KEYS);
-    let refused = super::exercise::fill(&mut remote, scratch.path(), (&header, 9), &pattern());
+    let held = (&header, ACTIVATED);
+    let refused = super::exercise::fill(&mut remote, scratch.path(), held, &pattern());
     assert!(
         refused
             .as_ref()

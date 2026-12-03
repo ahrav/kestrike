@@ -3106,3 +3106,80 @@ fn a_ledger_append_that_fails_behind_an_acknowledgment_ends_fill_and_check_with_
     assert_eq!(refills.get(), 1, "check ends at the first failed append");
     assert_eq!(std::fs::read(cycle.dir().join(LEDGER)).unwrap(), before);
 }
+
+#[test]
+fn a_book_one_byte_short_of_a_row_s_room_sends_no_request_in_fill_and_in_check() {
+    use super::ledger::{Line, MAX_LEDGER};
+    let scratch = Scratch::new();
+    let path = scratch.path().join("book");
+    let file = || {
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .unwrap()
+    };
+    let row = |key, version, session| {
+        let line = Line {
+            seq: 0,
+            op: Op::Fill,
+            key,
+            version,
+            session,
+        };
+        serde_json::to_string(&line).unwrap().len() as u64 + 1
+    };
+    let size = Err("the line would take the ledger past its size".to_owned());
+    let pattern = pattern();
+    let first = pattern.acts()[0];
+    let len = MAX_LEDGER - row(first.key, first.version, COUNTED);
+    let mut counted = Counted(0);
+    let mut short = Book::unlocked(file(), KEYS, len + 1);
+    let sent = super::exercise::filled(&mut counted, &mut short, COUNTED, &pattern);
+    assert_eq!((sent, counted.0), (size.clone(), 0));
+    let mut exact = Book::unlocked(file(), KEYS, len);
+    let sent = super::exercise::filled(&mut counted, &mut exact, COUNTED, &pattern);
+    assert_eq!(
+        (sent, counted.0),
+        (size.clone(), 1),
+        "the row that fits is sent, and the next is not"
+    );
+
+    let (cycle, arena) = (Cycle::new(), arena());
+    let mut rig = rig(&arena);
+    dropped_then_admitted(&cycle, &mut rig);
+    let refills = Rc::new(Cell::new(0u32));
+    let seen = Rc::clone(&refills);
+    let (cold, result) = cycle.tenure(&mut rig, End::Clean, |call| {
+        let mut counted = Planted {
+            inner: call.unwrap(),
+            plant: move |request: &Request, _: &mut Reply| {
+                seen.set(seen.get() + u32::from(request.op == Op::Fill));
+            },
+        };
+        let noted = cycle.noted();
+        let ledger = cycle.ledger().0;
+        let key = (0..KEYS)
+            .find(|&key| filled(&ledger, key).is_some())
+            .unwrap();
+        let version = filled(&ledger, key).unwrap();
+        let len = MAX_LEDGER - row(key, version, noted.session.unwrap()) + 1;
+        let mut short = Book::unlocked(file(), KEYS, len);
+        let scene = Scene {
+            pattern: &pattern,
+            open: &noted,
+            clean: false,
+            event: Event::Plain,
+            peer: None,
+            start_us: None,
+        };
+        check(
+            &scene,
+            (ledger, &mut short),
+            Some(&mut counted),
+            &mut || Some(9),
+        )
+    });
+    assert_eq!(cold.open, Opened::Cold);
+    assert_eq!((result.map(drop), refills.get()), (size, 0));
+}
