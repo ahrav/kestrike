@@ -155,7 +155,7 @@ use crate::oracle::{
 use crate::storage::checkpoint::{
     Checkpoint, PossiblyNamed, StagedCheckpoint, SuffixBounds, SuffixLimits, open_suffix, publish,
 };
-use crate::storage::owner_fixture::units_free;
+use crate::storage::owner_fixture::{last_sample, units_free};
 use crate::storage::page_coverage::{Coverage, Entry, Fencing, Interval, page_of};
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::store::{Client, Key as StoreKey, Read};
@@ -349,6 +349,7 @@ pub(super) struct Warm {
     /// The `wl5` burst the tenure holds, in hold order.
     burst: Vec<Entry>,
     probe: Option<Probe>,
+    pub(super) probe_sampled: Option<u64>,
 }
 
 struct Probe {
@@ -449,6 +450,7 @@ fn armed(world: &mut Mixed<'_, '_, '_>, layout: Layout) -> u64 {
         deadline_ns: None,
         burst: Vec::new(),
         probe: None,
+        probe_sampled: None,
     }));
     mark(world, ADMITTED)
 }
@@ -997,7 +999,12 @@ fn relaunch_capped(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 /// After an `Open` load of `named` at `now`, the probe returns the published
 /// keys resident in its storage.
 fn probe_published(world: &mut Mixed<'_, '_, '_>, now: u64, named: Named<'_>) -> Probed {
-    world.probe_warm(now, named, (None, None), resident_keys(world))
+    let resident = resident_keys(world);
+    let read = |storage: &Storage<TestPlatform>| (resident(storage), last_sample(storage));
+    let probed = world.probe_warm(now, named, (None, None), read);
+    let sampled = probed.as_ref().and_then(|probed| probed.as_ref().ok()?.1);
+    warm_state(world).probe_sampled = sampled;
+    probed.map(|probed| probed.map(|(resident, _)| resident))
 }
 
 fn probing_session(

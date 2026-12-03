@@ -561,6 +561,7 @@ enum Then {
     Recut,
     Release,
     Outrun,
+    Altered,
     ArmKept,
 }
 
@@ -608,6 +609,33 @@ fn hosted_drop(arm: Arm, then: Then, passes: u32) -> Report {
             assert!(!fleet.cells[FAULTED].dropped, "no drop stands");
             return Ok(());
         }
+        if matches!(then, Then::Altered) {
+            assert_eq!((fleet.attempts.len(), fleet.drops.len()), (1, 0));
+            let key = Key::Shard(fleet.cells[FAULTED].placement.shard);
+            let item = fleet.store.0.borrow().current(&key).cloned();
+            let item = item.expect("the shard record");
+            let named = ShardRecord::decode(&item.value).expect("a shard record");
+            assert!(named.checkpoint.is_some() && named.standby.is_some());
+            let altered = ShardRecord {
+                standby: None,
+                ..hosts::emptied(&named)
+            };
+            let write = crate::storage::store::Write::Exact {
+                expect: item.version,
+                value: altered.encode(),
+            };
+            let mut raw = fleet.store.clone();
+            let wrote = crate::storage::store::Store::write(&mut raw, &key, &write);
+            assert!(matches!(
+                wrote,
+                crate::storage::store::Outcome::Committed(_)
+            ));
+            assert_eq!(fleet.store.release().len(), 1, "the parked drop");
+            fleet.settle_attempts();
+            assert_eq!((fleet.attempts.len(), fleet.drops.len()), (0, 0));
+            assert!(!fleet.cells[FAULTED].dropped, "no drop stands");
+            return Ok(());
+        }
         if matches!(then, Then::Release) {
             assert_eq!((fleet.attempts.len(), fleet.drops.len()), (1, 0));
             assert!(
@@ -647,7 +675,12 @@ fn hosted_drop(arm: Arm, then: Then, passes: u32) -> Report {
                 assert!(filled(&mut fleet.cells[FAULTED].world, serving, beside));
             }
             Then::RefusedSweep(n) => fleet.refuse_sweep = Some(n),
-            Then::End | Then::Release | Then::Outrun | Then::ArmKept | Then::Recut => {}
+            Then::End
+            | Then::Release
+            | Then::Outrun
+            | Then::Altered
+            | Then::ArmKept
+            | Then::Recut => {}
         }
         if matches!(then, Then::Captured(..) | Then::Recut) {
             let dropped = fleet.drops[0].checkpoint;
@@ -774,6 +807,26 @@ fn a_parked_drop_released_behind_the_next_restarts_bump_leaves_no_drop() {
     let last = records.last().expect("the bumped record");
     assert!(records.iter().all(|record| record.checkpoint.is_some()));
     assert_eq!(last.attempts, records[records.len() - 2].attempts + 1);
+}
+
+#[test]
+fn a_parked_drop_behind_another_writers_unnamed_record_leaves_no_drop_and_fails_the_checkpoint_rule()
+ {
+    let (passes, _) = drop_write();
+    let report = hosted_drop(Arm::Hold, Then::Altered, passes);
+    assert_eq!(report.evidence.drops, []);
+    let records = versions(&report);
+    let [.., named, last] = records else {
+        panic!("{records:?}");
+    };
+    assert_eq!(
+        *last,
+        ShardRecord {
+            standby: None,
+            ..hosts::emptied(named)
+        }
+    );
+    assert_eq!(hosts::expected(&report).rule(), Some(hosts::CHECKPOINT));
 }
 
 #[test]
