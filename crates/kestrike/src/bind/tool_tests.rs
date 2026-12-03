@@ -115,11 +115,11 @@ fn a_released_tool_fails_its_run_with_echild_and_its_drop_neither_signals_nor_wa
             await_release(pid);
             forbid(libc::SYS_kill);
             forbid(libc::SYS_pidfd_send_signal);
+            forbid(libc::SYS_wait4);
             let error = running.run().expect_err("the run of a released tool");
             assert_eq!(error.raw_os_error(), Some(libc::ECHILD), "{error}");
             assert_eq!(tool::acts(), [polled(By::Descriptor, ECHILD)], "the run");
             forbid(libc::SYS_waitid);
-            forbid(libc::SYS_wait4);
             drop(running);
             assert_eq!(tool::acts(), [], "the drop acted on a released tool");
         },
@@ -185,6 +185,7 @@ fn a_confirmed_tool_released_before_its_signal_gets_one_descriptor_signal_and_no
             running.feed("go\n");
             await_release(pid);
             forbid(libc::SYS_kill);
+            forbid(libc::SYS_wait4);
             drop(running);
             assert_eq!(tool::acts(), [BY_DESCRIPTOR], "the drop");
 
@@ -559,6 +560,7 @@ fn a_released_tool_whose_descriptor_was_refused_gets_no_signal() {
             running.feed("go\n");
             await_release(pid);
             forbid(libc::SYS_kill);
+            forbid(libc::SYS_wait4);
             drop(running);
             assert_eq!(
                 tool::acts(),
@@ -604,6 +606,7 @@ fn a_tool_settled_before_its_stop_or_its_drop_gets_no_signal_and_no_further_wait
             await_state(pid, None, 'Z');
             let mut running = Running::new(child);
             assert_eq!(tool::acts(), [OPENED, EXITED], "new");
+            assert!(!is_child(pid), "new left {pid} unreaped");
             forbid(libc::SYS_kill);
             forbid(libc::SYS_pidfd_send_signal);
             running.feed("go\n");
@@ -749,7 +752,7 @@ fn a_tool_no_signal_reaches_ends_its_stop_with_the_signals_error_and_its_drop_wi
             refuse(libc::SYS_pidfd_send_signal, libc::EPERM);
             refuse(libc::SYS_kill, libc::EPERM);
 
-            let past = spawn_sh("read line; head -c 1048577 /dev/zero; exec sleep 3");
+            let past = spawn_sh("read line; head -c 1048577 /dev/zero; exec sleep 20");
             let pid = past.id();
             let mut stopping = Running::new(past);
             assert_eq!(tool::acts(), [OPENED, RUNNING], "new");
@@ -762,12 +765,38 @@ fn a_tool_no_signal_reaches_ends_its_stop_with_the_signals_error_and_its_drop_wi
             drop(stopping);
             assert_eq!(tool::acts(), [], "the drop acted on a stopped tool");
 
-            let held = spawn_sh("exec sleep 3");
+            let held = spawn_sh("exec sleep 20");
             let pid = held.id();
             let held = Running::new(held);
             assert_eq!(tool::acts(), [OPENED, RUNNING], "new");
             drop(held);
             assert_eq!(tool::acts(), REFUSED_SIGNAL, "the drop");
+            await_state(pid, Some("sleep"), 'S');
+        },
+    );
+}
+
+#[test]
+fn a_tool_whose_open_fails_with_esrch_is_settled_as_released_and_gets_no_signal() {
+    exact_child::run(
+        "bind::tool_tests::a_tool_whose_open_fails_with_esrch_is_settled_as_released_and_gets_no_signal",
+        CHILD_DEADLINE,
+        || {
+            refuse(libc::SYS_pidfd_open, libc::ESRCH);
+            let held = spawn_sh("exec sleep 20");
+            let pid = held.id();
+            let held = Running::new(held);
+            assert_eq!(tool::acts(), [UNOPENED, RUNNING], "new");
+            for call in [
+                libc::SYS_kill,
+                libc::SYS_pidfd_send_signal,
+                libc::SYS_waitid,
+                libc::SYS_wait4,
+            ] {
+                forbid(call);
+            }
+            drop(held);
+            assert_eq!(tool::acts(), [], "the drop acted on a released tool");
             await_state(pid, Some("sleep"), 'S');
         },
     );
@@ -786,7 +815,7 @@ fn a_refused_confirming_wait_leaves_the_tool_unsettled_and_returns_its_error() {
             forbid(libc::SYS_kill);
             forbid(libc::SYS_pidfd_send_signal);
 
-            let past = spawn_sh("read line; head -c 1048577 /dev/zero; exec sleep 3");
+            let past = spawn_sh("read line; head -c 1048577 /dev/zero; exec sleep 20");
             let pid = past.id();
             let mut stopping = Running::new(past);
             assert_eq!(tool::acts(), [OPENED, polled(By::Pid, EPERM)], "new");
