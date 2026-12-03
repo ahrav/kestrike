@@ -239,8 +239,20 @@ fn a_row_is_the_text_between_its_name_s_cell_and_the_closing_pipe() {
         "cut row \"Empty\": the cut leaves an empty text"
     );
     assert_eq!(
-        text(cut_all("| Status | x\n| Status | y |\n", &[row("Status")])),
-        "y"
+        refused(cut_all("| Status | x\n| Status | y |\n", &[row("Status")])),
+        "cut row \"Status\": 2 lines open with it"
+    );
+    assert_eq!(
+        refused(cut_all("| Status |x |\n| Status | y |\n", &[row("Status")])),
+        "cut row \"Status\": 2 lines open with it"
+    );
+    assert_eq!(
+        refused(cut_all("| Status |x |\n", &[row("Status")])),
+        "cut row \"Status\": its line has no blank behind the name's cell"
+    );
+    assert_eq!(
+        refused(cut_all("| Status |\n", &[row("Status")])),
+        "cut row \"Status\": its line has no blank behind the name's cell"
     );
     assert_eq!(
         refused(cut_all("| R | |\n", &[row("R")])),
@@ -1090,7 +1102,7 @@ fn a_failure_line_quotes_a_case_or_a_document_that_breaks_a_line() {
     assert_eq!(
         lines,
         [
-            "tables/t.json row 0 case \"c\\nd\": document \"x\\u{2028}y.md\": no regular file: No such file or directory (os error 2)"
+            "tables/t.json row 0 case \"c\\nd\": document \"x\\u2028y.md\": no regular file: No such file or directory (os error 2)"
         ]
     );
     assert_eq!(
@@ -1217,6 +1229,24 @@ fn alone(tree: &Tree, kind: Kind, reason: &str) {
     assert!(
         failures.len() == 1 && failures[0].ends_with(reason),
         "{failures:?} ends in {reason:?}"
+    );
+}
+
+#[test]
+fn a_failure_line_writes_a_table_entry_s_name_that_breaks_a_line_as_json_writes_a_text() {
+    let tree = Tree::new();
+    tree.write("tables/a\nb.json", b"{");
+    alone(
+        &tree,
+        Kind::Forms,
+        "tables/\"a\\nb.json\": no JSON: expected a key at byte 1",
+    );
+    let tree = Tree::new();
+    tree.write("tables/x\ny", HAND_ROW.as_bytes());
+    alone(
+        &tree,
+        Kind::Forms,
+        "tables/\"x\\ny\": no regular *.json file",
     );
 }
 

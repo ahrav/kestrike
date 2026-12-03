@@ -563,8 +563,10 @@ The cuts, each a JSON object:
   with `- **`, or the step's end, joined the same way.
 - `{"section": "## A heading"}`: from the line that is the heading, a line feed behind it, to the
   next line that opens with `## `, or the end, joined.
-- `{"row": "Verification"}`: of the one line `| Verification | ... |`, the text between the name's
-  cell and the closing ` |`; `{"line": "| Outcome |"}`: the whole line that opens with the text;
+- `{"row": "Verification"}`: the one line that opens with `| Verification |`, which must read
+  `| Verification | ... |`, gives the text between the name's cell and the closing ` |`; a second
+  line that opens with `| Verification |` fails the cut; `{"line": "| Outcome |"}`: the whole line
+  that opens with the text;
   `{"cells": "handoff-due", "cell": 4}`: a cell, from 0, of the five of the decision row whose first
   cell is the id in a code span.
 - `{"member": [...]}`: a path into a JSON document, each step a key, an index (negative from the
@@ -598,8 +600,8 @@ tables/gamedays.json row 6 case a_committed_abort_stops_the_controllers_dispatch
 
 The line names the table, the row's index from 0, its `case`, the document, the cut or key that
 failed and its word; a reader's refusal names the table, the row's index and the row's `case` where
-it has one. A `case` or a `document` that holds a control character, U+2028 or U+2029 stands quoted
-with Rust's escapes, so each failure stays one line.
+it has one. A `case`, a `document` or a table's file name that holds a control character, U+2028 or
+U+2029 stands written as JSON writes a text, so each failure stays one line.
 
 The case directory is compiled on Linux alone.
 `cargo test -p kestrike-tools --test tools -- readiness_words` runs the walking cases and each case
