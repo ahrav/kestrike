@@ -20,12 +20,15 @@ use crate::text::{Piece, Text, text};
 
 #[cfg(test)]
 thread_local! {
-    /// Per thread, `ITEMS_GROUPED` counts the floor items that [`by_class`] places under their class,
-    /// `TABLE_SEARCHES` counts the searches of the record's class table for an item's class, and
-    /// `BYTES_COMPARED` counts the byte comparisons of [`runs_in`].
-    pub(super) static ITEMS_GROUPED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-    pub(super) static TABLE_SEARCHES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-    pub(super) static BYTES_COMPARED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Per thread, `CLASSES_READ` counts the floor items whose class [`by_class`] reads and
+    /// `ITEMS_GROUPED` those it places under a class. `TABLE_SEARCHES` counts the searches of the
+    /// record's class table for an item's class, `BYTES_COMPARED` the byte comparisons of
+    /// [`runs_in`], and `CITATIONS_WRITTEN` the owed citations that [`sourced`] writes.
+    static CLASSES_READ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static ITEMS_GROUPED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static TABLE_SEARCHES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static BYTES_COMPARED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static CITATIONS_WRITTEN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -98,11 +101,44 @@ fn object(value: &Value, what: impl Piece) -> Result<&Object, Refusal> {
     }
 }
 
-/// Whether the bytes of `needle` stand side by side in `text`. `borders[at]` is the length of the
-/// longest proper prefix of `needle[..=at]` that also ends it, so the search resumes a failed match
-/// from that prefix and compares at most two bytes for each byte of `needle` and of `text`.
+/// The start of the greatest suffix of `needle` and that suffix's period, under the order of bytes,
+/// or under its reverse where `reversed` holds.
+fn greatest_suffix(
+    needle: &[u8],
+    reversed: bool,
+    same: &impl Fn(u8, u8) -> bool,
+) -> (usize, usize) {
+    let (mut start, mut at, mut run, mut period) = (0, 0, 1, 1);
+    while at + run < needle.len() {
+        let (next, held) = (needle[at + run], needle[start + run - 1]);
+        if same(next, held) {
+            if run == period {
+                at += period;
+                run = 1;
+            } else {
+                run += 1;
+            }
+        } else if (next < held) != reversed {
+            at += run;
+            run = 1;
+            period = at + 1 - start;
+        } else {
+            start = at + 1;
+            at = start;
+            run = 1;
+            period = 1;
+        }
+    }
+    (start, period)
+}
+
+/// Whether the bytes of `needle` stand side by side in `text`. The search cuts `needle` at the later
+/// start of its two greatest suffixes, matches the part behind the cut forward and then the part
+/// ahead of it backward, and moves on by the needle's period or past the byte that differed. It
+/// keeps indices alone, and one call compares at most `2 * text.len() + 5 * needle.len()` bytes.
 fn runs_in(text: &[u8], needle: &[u8]) -> bool {
-    if needle.len() > text.len() {
+    let (long, short) = (text.len(), needle.len());
+    if short > long {
         return false;
     }
     let same = |left: u8, right: u8| {
@@ -110,29 +146,42 @@ fn runs_in(text: &[u8], needle: &[u8]) -> bool {
         counted(&BYTES_COMPARED, 1);
         left == right
     };
-    let step = |mut held: usize, byte: u8, borders: &[usize]| loop {
-        if same(byte, needle[held]) {
-            return held + 1;
+    let (first, second) = (
+        greatest_suffix(needle, false, &same),
+        greatest_suffix(needle, true, &same),
+    );
+    let (cut, period) = if first.0 > second.0 { first } else { second };
+    let ahead = |at: usize, until: usize| {
+        let mut left = cut;
+        while left > until && same(needle[left - 1], text[at + left - 1]) {
+            left -= 1;
         }
-        if held == 0 {
-            return 0;
-        }
-        held = borders[held - 1];
+        left <= until
     };
-    let mut borders = vec![0; needle.len()];
-    let mut held = 0;
-    for at in 1..needle.len() {
-        held = step(held, needle[at], &borders);
-        borders[at] = held;
-    }
-    let mut held = 0;
-    for byte in text {
-        if held == needle.len() {
-            return true;
+    let behind = |at: usize, from: usize| {
+        let mut right = from;
+        while right < short && same(needle[right], text[at + right]) {
+            right += 1;
         }
-        held = step(held, *byte, &borders);
+        right
+    };
+    let repeats = (0..cut).all(|at| same(needle[at], needle[at + period]));
+    let (mut at, mut known) = (0, 0);
+    while at <= long - short {
+        let right = behind(at, cut.max(known));
+        if right < short {
+            at += right + 1 - cut;
+            known = 0;
+        } else if ahead(at, known) {
+            return true;
+        } else if repeats {
+            at += period;
+            known = short - period;
+        } else {
+            at += cut.max(short - cut) + 1;
+        }
     }
-    held == needle.len()
+    false
 }
 
 /// Python's `in` for a text of the bytes `member`: a key of an object, an array member that is that
@@ -234,7 +283,9 @@ pub fn item_source(
 }
 
 /// `sourced` holds the rules of [`item_source`]. `row` is the class row of the item's class where the
-/// caller has found it in the record's class table, and `sourced` looks the class up otherwise.
+/// caller has found it in the record's class table, and `sourced` looks the class up otherwise. A
+/// caller with a null class passes `None`, so a source rule that reads the class table still reads
+/// it and faults where the record holds no table.
 fn sourced(
     item: &Object,
     record: &Object,
@@ -299,6 +350,8 @@ fn sourced(
         None => false,
     };
     let own = || {
+        #[cfg(test)]
+        counted(&CITATIONS_WRITTEN, 1);
         text!(
             DELEGATE,
             ":",
@@ -307,11 +360,20 @@ fn sourced(
             python::str_of(floor)
         )
     };
+    let cites_own = || match (class, floor) {
+        (Value::String(class), Value::String(floor)) => {
+            let cited = source.as_bytes().strip_prefix(DELEGATE.as_bytes());
+            let cited = cited.and_then(|cited| cited.strip_prefix(b":"));
+            let cited = cited.and_then(|cited| cited.strip_prefix(class.as_bytes()));
+            cited.and_then(|cited| cited.strip_prefix(b"/")) == Some(floor.as_bytes())
+        }
+        _ => *source == own(),
+    };
     need(
         !delegated
             || !among(floor, &["safety", "retention"])
             || !among(kind, &EVIDENCE)
-            || *source == own(),
+            || cites_own(),
         || {
             text!(
                 "item ",
@@ -795,18 +857,18 @@ fn ids<'a, 'b: 'a>(items: impl IntoIterator<Item = &'a &'b Object>) -> Value {
     )
 }
 
-/// Returns `Ok(true)` when the set of exclusions equals [`KINDS`]: the members of an array, the keys
-/// of an object, or the code points of a text, each as a text of one code point. A non-iterable
-/// `excluded` value or an array or object member produces a fault.
+/// A text's members are its code points, each a text of one code point. The first kind holds more
+/// than one, so the members of a text are never the kinds.
+const _: () = assert!(KINDS[0].len() > 4);
+
+/// Returns `Ok(true)` when the set of exclusions equals [`KINDS`]: the members of an array or the
+/// keys of an object. A text returns `Ok(false)`. A non-iterable `excluded` value or an array or
+/// object member of an array produces a fault.
 fn excludes_every_kind(excluded: &Value, class: &Text) -> Result<bool, Refusal> {
-    let mut held = [false; KINDS.len()];
-    let mut other = false;
-    let mut note = |at: Option<usize>| match at {
-        Some(at) => held[at] = true,
-        None => other = true,
-    };
     match excluded {
         Value::Array(members) => {
+            let mut seen = [false; KINDS.len()];
+            let mut stray = false;
             for member in members {
                 match member {
                     Value::Array(_) | Value::Object(_) => {
@@ -816,45 +878,36 @@ fn excludes_every_kind(excluded: &Value, class: &Text) -> Result<bool, Refusal> 
                             " is an array or an object, which no set holds"
                         )));
                     }
-                    Value::String(kind) => note(KINDS.iter().position(|name| *kind == *name)),
-                    _ => note(None),
+                    Value::String(kind) => match KINDS.iter().position(|name| *kind == *name) {
+                        Some(at) => seen[at] = true,
+                        None => stray = true,
+                    },
+                    _ => stray = true,
                 }
             }
+            Ok(!stray && seen.iter().all(|seen| *seen))
         }
-        Value::Object(members) => {
-            for (kind, _) in members.iter() {
-                note(KINDS.iter().position(|name| *kind == *name));
-            }
-        }
-        Value::String(text) => {
-            for code in text.code_points() {
-                note(
-                    KINDS
-                        .iter()
-                        .position(|name| name.chars().map(u32::from).eq([code])),
-                );
-            }
-        }
-        other => {
-            return Err(fault(text!(
-                "the exclusions of class row ",
-                class,
-                " are ",
-                python::type_name(other),
-                ", which has no members"
-            )));
-        }
+        Value::Object(members) => Ok(keys_are(members, &KINDS)),
+        Value::String(_) => Ok(false),
+        other => Err(fault(text!(
+            "the exclusions of class row ",
+            class,
+            " are ",
+            python::type_name(other),
+            ", which has no members"
+        ))),
     }
-    Ok(!other && held.iter().all(|held| *held))
 }
 
 /// `by_class` groups floor items under the text of their class, each group in the items' order.
 fn by_class<'a>(held: &[&'a Object]) -> BTreeMap<&'a Text, Vec<&'a Object>> {
-    #[cfg(test)]
-    counted(&ITEMS_GROUPED, held.len());
     let mut groups: BTreeMap<&Text, Vec<&Object>> = BTreeMap::new();
     for item in held {
+        #[cfg(test)]
+        counted(&CLASSES_READ, 1);
         if let Value::String(class) = field(item, "class") {
+            #[cfg(test)]
+            counted(&ITEMS_GROUPED, 1);
             groups.entry(class).or_default().push(item);
         }
     }
@@ -872,6 +925,8 @@ fn check_floors(record: &Object, ctx: &Context, by_floor: &ByFloor<'_>) -> Resul
         || text!("floors ", listed(&empty), " hold no item"),
         SUBJECT,
     )?;
+    // `check_items` holds the item ids to distinct texts ahead of this rule, so as many items as
+    // gates, with each gate cited by the item of its name, are the gates' items and no others.
     let gated = on(by_floor, "activation");
     let cited = |gate: &str| {
         gated.iter().any(|item| {
@@ -977,22 +1032,21 @@ fn check_floors(record: &Object, ctx: &Context, by_floor: &ByFloor<'_>) -> Resul
             &[("safety", safety), ("retention", retention)]
         };
         for (floor, held) in floors {
-            let kinds: Vec<&Text> = held
+            let distinct: BTreeSet<&Text> = held
                 .iter()
                 .map(|item| match field(item, "kind") {
                     Value::String(kind) => kind,
                     other => panic!("a checked item kind is a text, not {other:?}"),
                 })
                 .collect();
-            let distinct: BTreeSet<&Text> = kinds.iter().copied().collect();
             need(
-                !kinds.is_empty() && distinct.len() == kinds.len(),
+                !held.is_empty() && distinct.len() == held.len(),
                 || {
                     text!(
                         "class ",
                         name,
                         " holds ",
-                        kinds.len(),
+                        held.len(),
                         " ",
                         *floor,
                         " floor items, not at least one and at most one per kind"
@@ -1033,10 +1087,14 @@ fn check_floors(record: &Object, ctx: &Context, by_floor: &ByFloor<'_>) -> Resul
 /// list order, an item in every domain of [`DOMAINS`], the keys of `floors` in the order of
 /// [`FLOORS`] with a filled meaning each, then the floor rules.
 ///
-/// `check_items` returns a fault for a record that lacks `items` or `floors`, for each fault of
-/// [`check_item`], and where a floor rule reads an absent member or a member of another JSON type:
-/// the record's `classes`, a class row with its `delegated` and `excluded`, the acceptance record's
-/// `classes`, and the acceptance class with its `cold` for a class row delegated to `acceptance`.
+/// `check_items` returns a fault for a record that lacks `items` or `floors` and for each fault of
+/// [`check_item`]. The floor rules add these faults, each where the rule that reads the member is
+/// reached: an acceptance record that is no object or lacks `classes`; a record's `classes` that is
+/// absent or no object; a class row that is no object or lacks `delegated`; for a class row
+/// delegated to `acceptance`, acceptance `classes` that are no object or lack that class, and an
+/// acceptance class that is no object or lacks `cold`; and for a class row whose `delegated` is null
+/// or `acceptance`, an absent `excluded`, one that is a number, a boolean or null, or an array that
+/// holds an array or an object. The floor rules accept any JSON type for `delegated` and `cold`.
 ///
 /// Every value of `record` and `ctx` nests within [`crate::json::MAX_DEPTH`] levels, the bound of
 /// the crate's JSON reader.
@@ -1164,9 +1222,10 @@ pub fn check_items(
 /// reasons: a sentence for each null role in the order of [`ROLES`], then one sentence where both
 /// roles are set and [`same_person`] reads them as one.
 ///
-/// The rules run in this order. `waves` holds the keys `unit`, `order` and `authorization`: the unit
-/// `az-color`, an order of distinct filled texts, and the list [`AUTHORIZATION`]. `authority` holds
-/// the keys of [`ROLES`] in their order, each null or a filled text.
+/// `check_launch` looks up `waves` and then `authority` before validating their values in that same
+/// order. `waves` holds exactly the keys `unit`, `order` and `authorization`, in any order: the unit
+/// `az-color`, an order of one or more distinct filled texts, and the list [`AUTHORIZATION`].
+/// `authority` holds the keys of [`ROLES`] in their order, each null or a filled text.
 ///
 /// `check_launch` returns a fault for a record that lacks `waves` or `authority`.
 ///

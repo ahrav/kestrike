@@ -299,8 +299,10 @@ fn one_input_apart(a: &Value, b: &Value) -> bool {
         && (0..long.len()).any(|at| long[..at].iter().chain(&long[at + 1..]).eq(short))
 }
 
-/// Each entry pairs a rule number with a substring unique to that rule's refusal sentence. The
-/// number is the rule's line in the script at the commit the rows' head names, less 82.
+/// Each entry pairs a rule number with a substring that marks that rule's refusal sentence. A row's
+/// refusal sentence holds one marker, the values written into it included. The number is the label
+/// the rows carry in `line`, `site` and `order`: the rule's line in the script at the commit the
+/// rows' head names, less 82, the offset the rows' recording program takes from each line it reads.
 const SITES: [(u64, &str); 43] = [
     (938, " source is neither null nor a text"),
     (939, " is a review item whose source "),
@@ -353,7 +355,7 @@ const SITES: [(u64, &str); 43] = [
     (1087, "authority is not the roles "),
 ];
 
-/// `rule_of` returns the number of the one rule of [`SITES`] whose substring the refusal's sentence
+/// `rule_of` returns the number of the one rule of [`SITES`] whose marker the refusal's sentence
 /// holds.
 fn rule_of(refusal: &Refusal) -> u64 {
     let held: Vec<u64> = SITES
@@ -414,7 +416,7 @@ const ORDERS: [(u64, u64); 37] = [
 
 #[test]
 fn the_rows_hold_the_recorded_rows_and_each_row_holds_its_recorded_result() {
-    assert_eq!(rows().len(), 514);
+    assert_eq!(rows().len(), 531);
     for row in rows() {
         let _outcome = checked(row);
     }
@@ -451,7 +453,7 @@ fn a_refusing_row_that_names_its_site_refuses_by_the_rule_of_that_site() {
         .iter()
         .filter(|row| member(row, "site").is_some() && expected(row).get("refusal").is_some())
         .collect();
-    assert_eq!(sited.len(), 28);
+    assert_eq!(sited.len(), 38);
     for row in sited {
         let refusal = checked(row).expect_err("a row with a recorded refusal refuses");
         let site = number(member(row, "site").expect("the row names its site"));
@@ -465,7 +467,7 @@ fn each_fault_fires_beside_a_control_that_passes() {
         .iter()
         .filter(|row| expected(row).get("fault").is_some())
         .collect();
-    assert_eq!(faults.len(), 73);
+    assert_eq!(faults.len(), 78);
     for row in faults {
         assert_eq!(beside_its_control(row).kind(), Kind::Fault, "{}", name(row));
     }
@@ -491,6 +493,10 @@ fn of_two_broken_rules_the_earlier_refuses() {
         };
         assert_eq!((number(first), number(second)), pair, "{}", name(both));
         assert_eq!((rule_of(&refusal), rule_of(&alone)), pair, "{}", name(both));
+        if let Some(beside) = member(both, "beside") {
+            assert_eq!(Some(beside), member(both, "later"), "{}", name(both));
+            assert!(one_input_apart(both, later), "{}", name(both));
+        }
     }
 }
 
@@ -500,11 +506,16 @@ fn a_row_beside_a_neighbour_differs_from_it_in_one_input_and_in_its_outcome() {
         .iter()
         .filter(|row| member(row, "beside").is_some())
         .collect();
-    assert_eq!(beside.len(), 69);
+    assert_eq!(beside.len(), 84);
     for row in beside {
         let neighbour = row_named(member(row, "beside").expect("the row names its neighbour"));
         assert!(one_input_apart(row, neighbour), "{}", name(row));
         assert_ne!(expected(row), expected(neighbour), "{}", name(row));
+        assert!(
+            expected(row).get("fault").is_none() || expected(neighbour).get("fault").is_none(),
+            "{}: two faults read alike",
+            name(row)
+        );
         let _outcome = checked(neighbour);
         if member(row, "control").is_some() {
             beside_its_control(row);
@@ -519,6 +530,19 @@ fn a_row_beside_a_neighbour_differs_from_it_in_one_input_and_in_its_outcome() {
         row("support-model with a blank id and criterion")
     ));
     assert!(!one_input_apart(base, row("waves of the unit az")));
+    let named = row("support-model names R99");
+    assert!(!one_input_apart(
+        named,
+        row("support-model of the domain support")
+    ));
+    assert!(!one_input_apart(
+        named,
+        row("support-model with a blank id and criterion")
+    ));
+    assert!(!one_input_apart(
+        base,
+        row("route-monotonic cites the bare word record over a catalog with an empty key")
+    ));
 }
 
 #[test]
@@ -860,7 +884,7 @@ fn kept_rows(behavior: &str, count: usize) {
 #[test]
 fn a_source_without_a_colon_reads_the_empty_name() {
     let kept = rows().iter().filter(|row| member(row, "kept").is_some());
-    assert_eq!(kept.count(), 4);
+    assert_eq!(kept.count(), 5);
     kept_rows("a source without a colon reads the empty name", 3);
 }
 
@@ -868,7 +892,7 @@ fn a_source_without_a_colon_reads_the_empty_name() {
 fn a_source_with_nothing_behind_its_colon_reads_the_empty_name() {
     kept_rows(
         "a source with nothing behind its colon reads the empty name",
-        1,
+        2,
     );
 }
 
@@ -1031,14 +1055,35 @@ fn an_applicable_item_of_a_floor_nested_at_the_readers_bound_is_refused_at_the_f
 }
 
 #[test]
-fn the_floors_check_groups_each_safety_and_retention_item_once() {
-    let (record, ctx, ids) = inputs(row("the base record"));
-    ITEMS_GROUPED.set(0);
-    let (report, _reasons) = check_items(&record, &ctx, &ids).expect("the base record passes");
-    let floors = members(report.get("floors").expect("the report holds its floors"));
-    let held = |floor: &str| items(floors.get(floor).expect("the floor holds its items")).len();
-    assert_eq!(held("safety") + held("retention"), 61);
-    assert_eq!(ITEMS_GROUPED.get(), 61);
+fn the_floors_check_reads_each_floor_item_once_and_groups_those_of_a_class() {
+    let grouped = |record: &Object| {
+        let (_, ctx, ids) = inputs(row("the base record"));
+        CLASSES_READ.set(0);
+        ITEMS_GROUPED.set(0);
+        let (report, _reasons) = check_items(record, &ctx, &ids).expect("the record passes");
+        let floors = members(report.get("floors").expect("the report holds its floors"));
+        let held = |floor: &str| items(floors.get(floor).expect("the floor holds its items")).len();
+        let classed = items(record.get("items").expect("the record holds items"))
+            .iter()
+            .map(members)
+            .filter(|item| {
+                matches!(item.get("class"), Some(Value::String(_)))
+                    && among(field(item, "floor"), &["safety", "retention"])
+            })
+            .count();
+        (
+            held("safety") + held("retention"),
+            classed,
+            CLASSES_READ.get(),
+            ITEMS_GROUPED.get(),
+        )
+    };
+    let (record, _, _) = inputs(row("the base record"));
+    assert_eq!(grouped(&record), (61, 61, 61, 61));
+    let mut unclassed = Value::Object(record);
+    let step = json::parse(r#"[["set", ["items", 0, "floor"], "safety"]]"#).expect("a step");
+    apply(&mut unclassed, &step);
+    assert_eq!(grouped(members(&unclassed)), (62, 61, 62, 61));
 }
 
 #[test]
@@ -1052,6 +1097,51 @@ fn the_class_table_is_searched_once_for_each_item_of_a_class() {
     TABLE_SEARCHES.set(0);
     let _report = check_items(&record, &ctx, &ids).expect("the base record passes");
     assert_eq!(TABLE_SEARCHES.get(), 83);
+}
+
+#[test]
+fn a_delegated_floor_item_writes_the_citation_it_owes_where_it_cites_another() {
+    let (record, ctx, ids) = inputs(row("the base record"));
+    CITATIONS_WRITTEN.set(0);
+    let _report = check_items(&record, &ctx, &ids).expect("the base record passes");
+    assert_eq!(CITATIONS_WRITTEN.get(), 0);
+    CITATIONS_WRITTEN.set(0);
+    let refusal = checked(row("host-loss-safety cites a catalog record"))
+        .expect_err("the item cites another source than its own cell");
+    assert_eq!(rule_of(&refusal), 947);
+    assert_eq!(CITATIONS_WRITTEN.get(), 1);
+}
+
+fn sought(text: &[u8], needle: &[u8]) -> (bool, u64, usize) {
+    BYTES_COMPARED.set(0);
+    let (found, asked) = crate::heap::asked(|| runs_in(text, needle));
+    (found, BYTES_COMPARED.get(), asked)
+}
+
+fn most(text: usize, needle: usize) -> u64 {
+    (2 * text + 5 * needle) as u64
+}
+
+#[test]
+fn a_search_compares_a_bounded_total_of_bytes_and_asks_for_no_memory() {
+    let (run, text) = (vec![b'a'; 2048], vec![b'a'; 4096]);
+    let ends = [run.as_slice(), b"b"].concat();
+    let starts = [b"b".as_slice(), &run].concat();
+    for (needle, holding) in [
+        (&ends, [text.as_slice(), b"b"].concat()),
+        (&starts, [b"b".as_slice(), &text].concat()),
+        (&run, text.clone()),
+    ] {
+        for (text, held) in [(&text, *needle == run), (&holding, true)] {
+            let (found, compared, asked) = sought(text, needle);
+            assert_eq!(found, held);
+            assert!(
+                compared > 0 && compared <= most(text.len(), needle.len()),
+                "{compared}"
+            );
+            assert_eq!(asked, 0);
+        }
+    }
 }
 
 fn check_item_under_a_text_of_classes(classes: &str, class: &str) -> (Result<(), Refusal>, u64) {
@@ -1070,28 +1160,28 @@ fn check_item_under_a_text_of_classes(classes: &str, class: &str) -> (Result<(),
 }
 
 #[test]
-fn a_class_is_sought_in_a_text_of_classes_by_two_comparisons_a_byte_at_most() {
+fn a_class_is_sought_in_a_text_of_classes_within_the_search_bound() {
     let (classes, class) = ("a".repeat(4096), format!("{}b", "a".repeat(2048)));
     let (absent, compared) = check_item_under_a_text_of_classes(&classes, &class);
     assert_eq!(
         rule_of(&absent.expect_err("the text holds no such run")),
         996
     );
-    assert_eq!(compared, 10_239);
+    assert!(compared > 0 && compared <= most(4096, 2049), "{compared}");
     let (held, compared) = check_item_under_a_text_of_classes(&format!("{classes}b"), &class);
     assert_eq!(held.expect_err("a text has no rows").kind(), Kind::Fault);
-    assert_eq!(compared, 10_240);
+    assert!(compared > 0 && compared <= most(4097, 2049), "{compared}");
 }
 
-fn words(longest: usize) -> Vec<Vec<u8>> {
+fn words(letters: &[u8], longest: usize) -> Vec<Vec<u8>> {
     let mut words = vec![Vec::new()];
     let mut from = 0;
     for _ in 0..longest {
         let until = words.len();
         for at in from..until {
-            for byte in *b"ab" {
+            for byte in letters {
                 let mut word = words[at].clone();
-                word.push(byte);
+                word.push(*byte);
                 words.push(word);
             }
         }
@@ -1102,13 +1192,106 @@ fn words(longest: usize) -> Vec<Vec<u8>> {
 
 #[test]
 fn a_run_is_found_in_every_short_text_where_a_window_of_the_text_equals_it() {
-    let (texts, needles) = (words(8), words(6));
-    assert_eq!((texts.len(), needles.len()), (511, 127));
-    for text in &texts {
-        for needle in &needles {
-            let windowed =
-                needle.is_empty() || text.windows(needle.len()).any(|window| window == needle);
-            assert_eq!(runs_in(text, needle), windowed, "{needle:?} in {text:?}");
+    for (letters, longest, sought_longest, pairs) in [
+        (b"ab".as_slice(), 10, 8, 2047 * 511),
+        (b"abc", 6, 5, 1093 * 364),
+    ] {
+        let (texts, needles) = (words(letters, longest), words(letters, sought_longest));
+        assert_eq!(texts.len() * needles.len(), pairs);
+        for text in &texts {
+            for needle in &needles {
+                let windowed =
+                    needle.is_empty() || text.windows(needle.len()).any(|window| window == needle);
+                let (found, compared, asked) = sought(text, needle);
+                assert_eq!(found, windowed, "{needle:?} in {text:?}");
+                assert!(
+                    compared <= most(text.len(), needle.len()),
+                    "{needle:?} in {text:?}"
+                );
+                assert_eq!(asked, 0);
+            }
         }
+    }
+}
+
+#[test]
+fn a_text_with_a_lone_surrogate_is_sought_by_its_bytes() {
+    let text = |codes: &[u32]| Text::from_code_points(codes.iter().copied()).expect("code points");
+    let container = Value::String(text(&[0x61, 0xD83D, 0xD800]));
+    let what = || Text::from("the container");
+    for (member, held) in [
+        (text(&[0xD800]), true),
+        (text(&[0xD83D, 0xD800]), true),
+        (text(&[0xD801]), false),
+        (text(&[0xD83D, 0xD801]), false),
+    ] {
+        let found = holds(&container, member.as_bytes(), what).expect("a text is a container");
+        assert_eq!(found, held, "{member:?}");
+    }
+}
+
+#[test]
+fn a_fault_names_the_member_it_read_and_what_it_found() {
+    for (named, sentence) in [
+        (
+            "census-full a number",
+            "class row census-full is no object but int",
+        ),
+        (
+            "power-loss a number",
+            "class row power-loss is no object but int",
+        ),
+        (
+            "power-loss without its delegate",
+            "class row power-loss holds no delegated",
+        ),
+        (
+            "census-full without its exclusions",
+            "class row census-full holds no excluded",
+        ),
+        (
+            "host-loss of the acceptance record without cold",
+            "acceptance class host-loss holds no cold",
+        ),
+        (
+            "host-loss of the acceptance record without evidence",
+            "acceptance class host-loss holds no evidence",
+        ),
+        (
+            "host-loss of the acceptance record a list",
+            "acceptance class host-loss is no object but list",
+        ),
+        (
+            "host-loss evidence of the acceptance record a list",
+            "the evidence of acceptance class host-loss is no object but list",
+        ),
+        (
+            "route-monotonic cites a record without a job",
+            "catalog record client-route-high-water holds no job",
+        ),
+        (
+            "route-monotonic cites a record that is a list",
+            "catalog record client-route-high-water is no object but list",
+        ),
+        (
+            "the record's classes a list of their names",
+            "the readiness record's classes is no object but list",
+        ),
+        (
+            "census-full excluding a number",
+            "the exclusions of class row census-full is no object, array or text but int",
+        ),
+        (
+            "power-loss excluding a number",
+            "the exclusions of class row power-loss are int, which has no members",
+        ),
+        (
+            "census-full excluding a list of a list",
+            "an exclusion of class row census-full is an array or an object, which no set holds",
+        ),
+    ] {
+        let fault = called(row(named)).expect_err("the row faults");
+        assert_eq!(fault.kind(), Kind::Fault, "{named}");
+        assert_eq!(fault.sentence().to_string(), sentence, "{named}");
     }
 }
