@@ -1001,15 +1001,49 @@ class Results(Fixture):
         (self.repo / ".gitignore").write_text("")
         self.git("add", "--force", "Cargo.lock")
         self.commit("a head that tracks its Cargo.lock")
+        (self.repo / "Cargo.lock").write_text("# a resolution the head does not track\n")
         added = self.scratch / "added"
         done = self.run_plants("p-miss", "p-catch", env=self.git_shim("add", f"echo \"$*\" >> {added}"))
         self.assertEqual(done.returncode, 3, done.stderr)
         for name in ("p-miss", "p-catch"):
-            self.verdict(name, "no verdict", "the proof's worktree already holds a Cargo.lock")
+            self.verdict(name, "no verdict", "the proof's worktree holds another Cargo.lock than the checkout's")
         proof_tree = str(self.work / "proof" / "tree")
         self.assertEqual(sum(proof_tree in line.split() for line in added.read_text().splitlines()), 1)
         self.assertEqual(self.proof_log(), [])
         self.assertFalse((self.work / "proof" / "tree").exists())
+
+    def track_lock(self):
+        """Commits the checkout's Cargo.lock, so every worktree of the head holds it."""
+        (self.repo / ".gitignore").write_text("")
+        self.git("add", "--force", "Cargo.lock")
+        self.commit("a head that tracks its Cargo.lock")
+
+    def test_a_head_that_tracks_the_checkout_s_lockfile_is_scored_on_it(self):
+        self.track_lock()
+        done = self.run_plants("p-miss", "p-catch")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.verdict("p-miss", "missed", "each expected profile reached 300 runs")
+        self.verdict("p-catch", "caught", "violation: a rule in run 7 of b")
+        lock = "# the checkout's resolution\n"
+        self.assertEqual([(proof[0], proof[4]) for proof in self.proof_log()],
+                         [("base", lock), ("catch", lock), ("pass", lock)])
+        for place in ("plants/p-miss", "plants/p-catch", "base"):
+            self.assertEqual((self.work / place / "archive" / "Cargo.lock").read_text(), lock, place)
+            self.assertEqual(json.loads((self.work / place / "archive" / "env").read_text())["lockfile"], lock, place)
+        self.assertEqual(self.git("status", "--porcelain", "--untracked-files=all", "--", "Cargo.lock"), "")
+
+    def test_a_patch_that_changes_a_tracked_lockfile_has_no_verdict_and_no_rerun_and_the_next_plant_is_judged(self):
+        self.track_lock()
+        patch = "--- a/Cargo.lock\n+++ b/Cargo.lock\n@@ -1 +1 @@\n-# the checkout's resolution\n+# another resolution\n"
+        write_plant(self.store, "p-a-lockpatch", "pass", ["a"], CAUSE, "base", {"files": ["Cargo.lock"]}, patch)
+        self.commit("a plant that changes the tracked lockfile")
+        done = self.run_plants("p-a-lockpatch", "p-miss")
+        self.assertEqual(done.returncode, 3, done.stderr)
+        self.verdict("p-a-lockpatch", "no verdict", "the patch of the plant p-a-lockpatch changes the run's Cargo.lock")
+        self.verdict("p-miss", "missed", "each expected profile reached 300 runs")
+        self.assertEqual([(proof[0], proof[4]) for proof in self.proof_log()],
+                         [("base", "# the checkout's resolution\n"), ("pass", "# the checkout's resolution\n")])
+        self.assertEqual(len(self.calls("sim", "archive")), 1)
 
     def test_a_reset_that_fails_with_undecodable_output_judges_no_later_plant(self):
         side = "--- /dev/null\n+++ b/side\n@@ -0,0 +1 @@\n+planted\n"
@@ -1837,7 +1871,8 @@ class Exits(Fixture):
 
     def test_a_checkout_without_a_lockfile_is_rejected(self):
         (self.repo / "Cargo.lock").unlink()
-        self.rejected(self.run_plants("p-miss"), "the checkout holds no readable Cargo.lock")
+        self.rejected(self.run_plants("p-miss"), "the checkout holds no readable Cargo.lock (no regular file); "
+                                                 "restore the one the head tracks, or build once where it tracks none")
 
     def test_a_checkout_whose_lockfile_is_a_link_is_rejected(self):
         outside = self.scratch / "outside.lock"

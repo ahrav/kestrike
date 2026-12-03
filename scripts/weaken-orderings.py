@@ -343,8 +343,8 @@ record of a run that stops after its configuration checks. `report.json`
 holds `revision`, the copy's; `pins`, the toolchain pins with the `rustc`
 version, the host architecture, the CPU count, `CARGO_BUILD_JOBS`, the
 loom version the copy resolved (`loom resolved`) and the digest of the
-workspace lock file that resolution wrote in the copy (`Cargo.lock
-sha256`, null when it wrote none); `baseline` and, per row
+workspace lock file the copy's builds use, the revision's own where it
+tracks one (`Cargo.lock sha256`, null when the copy holds none); `baseline` and, per row
 under `rows`, the plant, `expected`, `results`, `seconds` and `agrees`, or
 for a skipped row `result` and `reason`; `mismatched`; `no verdict`, the
 rows with a test that no entry judged `killed` or `survived`; and the
@@ -1615,7 +1615,7 @@ def run(work, selected):
     output["pins"]["loom resolved"] = words[1] if tree.returncode == 0 and len(words) > 1 else "unresolved"
     if "loom" in lanes and output["pins"]["loom resolved"] != f"v{runner.pins['LOOM']}":
         raise Stop(2, f"the copy resolves loom {output['pins']['loom resolved']}, and the LOOM pin is v{runner.pins['LOOM']}")
-    # The workspace lock file is ignored, so that resolution wrote the one the copy's builds use.
+    # The copy's builds use this lock file: the revision's own, or the one that resolution wrote where it tracks none.
     output["pins"]["Cargo.lock sha256"] = regular_digest(runner.copy / "Cargo.lock")
     output["pins"]["rustc"] = subprocess.run(["rustc", f"+{runner.pins['STABLE']}", "--version"], capture_output=True, text=True,
                                              check=False).stdout.strip()

@@ -436,7 +436,10 @@ workspace() {
   pins
   printf '%s\n' "${PINS[@]}" > "$EVIDENCE/pins.txt"
   step fmt deadline 5m "${STABLE_CARGO[@]}" fmt --all -- --check
-  step check deadline 9m "${STABLE_CARGO[@]}" check --workspace
+  # `check` is the lane's first step that resolves the dependencies. Under `--locked` it ends with an error, and
+  # writes no lock file, where a manifest asks for more than the tracked Cargo.lock holds, so the steps behind it
+  # read the resolution the head tracks.
+  step check deadline 9m "${STABLE_CARGO[@]}" check --workspace --locked
   step clippy deadline 15m "${STABLE_CARGO[@]}" clippy --workspace --all-targets -- -D warnings
   # `check` and `clippy` link no test binary, so `build` is the lane's first command that compiles and links
   # the test binaries, all of them where the target directory holds none. Its deadline is a build's. The
@@ -1252,8 +1255,7 @@ kani() {
     [ "$code" -ne 130 ] && [ "$code" -ne 143 ] || break
   done
   python3 scripts/judge-kani.py record complete --evidence "$EVIDENCE"
-  # The workspace lock file is ignored, so the build resolves the dependency
-  # graph it proves against; the receipt binds that resolution.
+  # The receipt binds the workspace lock file the proofs built against.
   cp Cargo.lock "$EVIDENCE/Cargo.lock"
   code=0
   python3 scripts/judge-kani.py judge --profile "$profile" --kani-home "$KANI_HOME" --cargo-kani "$root/bin/cargo-kani" \

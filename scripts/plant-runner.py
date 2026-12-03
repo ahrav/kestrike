@@ -54,7 +54,8 @@ head under `<work>/plants/<id>/` with Git hooks disabled, it:
    on the head and 1 on the plant, is `not live`: `n` does not count it. Any
    other ending leaves the plant with no verdict: a build failure (3), a
    crash (4), a watchdog expiry (6), a rejected test ID (2), an exit of 0 or
-   1 without its verdict line, a changed or missing `Cargo.lock`, or a helper
+   1 without its verdict line, a changed or missing `Cargo.lock`, a patch
+   that changes a `Cargo.lock` the head tracks, or a helper
    that cannot start or prints no UTF-8 text. A build failure on the head
    gives every proof not yet rerun there that reason. A setup of the proof's
    worktree or of the helper's check that fails, an apply or a reset there
@@ -64,7 +65,7 @@ head under `<work>/plants/<id>/` with Git hooks disabled, it:
    has no verdict;
 3. applies the patch to the index, commits it on the detached head with the
    head's date and a fixed identity, so the planted commit depends on the head
-   and the patch alone, writes the checkout's `Cargo.lock`, read once at the
+   and the patch alone, puts the checkout's `Cargo.lock`, read once at the
    start, into the tree, so every archive of the run resolves the same
    dependencies, and builds the archive with `campaign sim archive`, under
    `CARGO_PROFILE_DEV_OPT_LEVEL=3` and `CARGO_PROFILE_DEV_DEBUG_ASSERTIONS=true`,
@@ -108,7 +109,9 @@ A plant's result, in this order:
   suspects or counts fewer under a key than the list holds, may hide a
   differing replay of any of its runs: no suspect of that profile gives a
   catch;
-- `no verdict`: a cause of step 2 or a failed apply check; the sweep's
+- `no verdict`: a cause of step 2 or a failed apply check; a worktree of the
+  head that holds another `Cargo.lock` than the checkout's, as a head that
+  tracks the file gives a checkout that changed it; the sweep's
   replay of a confirmed suspect's run differs; the planted tree or the unpatched head does not build
   (`sim archive` exits 3) or `sim archive` exits another nonzero code; a
   `campaign` command exits with another code than 0 (or 1 for a sweep), or
@@ -602,13 +605,16 @@ class Run:
         return remained
 
     def write_lock(self, tree, what):
-        """Writes the run's one lockfile into `tree`, `what`, which must hold none, so every build of the run
-        resolves the same dependencies."""
+        """Puts the run's one lockfile into `tree`, `what`, so every build of the run resolves the same
+        dependencies. A tree with no Cargo.lock gets the file. A tree that holds the run's bytes there, as a
+        worktree of a head that tracks the checkout's Cargo.lock does, stays as it is. A tree that holds another
+        Cargo.lock has no verdict."""
         try:
             with open(tree / "Cargo.lock", "xb") as lock:
                 lock.write(self.lock)
         except FileExistsError as error:
-            raise NoVerdict(f"{what} already holds a Cargo.lock") from error
+            if not self.holds_lock(tree):
+                raise NoVerdict(f"{what} holds another Cargo.lock than the checkout's") from error
         except OSError as error:
             raise NoVerdict(f"the run's Cargo.lock cannot be written into {what}: {error.strerror or error}") from error
 
@@ -752,7 +758,9 @@ class Run:
 
         The plant's patch, the head's bytes, is applied to the proof's
         worktree, its proof rerun, and the tree reset, so each plant rebuilds
-        what its patch and the previous plant's reset changed. A failure of
+        what its patch and the previous plant's reset changed. A patch that
+        changes a Cargo.lock the head tracks leaves the tree without the
+        run's resolution, so its plant has no verdict and no rerun. A failure of
         the apply or the reset, or a rerun that changes the run's Cargo.lock,
         leaves the tree with an unknown share of that plant, so every later
         plant reports that failure. A rerun that fails after a reset that
@@ -767,6 +775,8 @@ class Run:
         try:
             git(tree, "apply", "--index", str(self.args.work / "plants" / plant["id"] / "plant.patch"))
             try:
+                if not self.holds_lock(tree):
+                    raise NoVerdict(f"the patch of the plant {plant['id']} changes the run's Cargo.lock")
                 planted = self.proof(tree, plant["proof"], f"plant-{plant['id']}")
             finally:
                 git(tree, "reset", "--hard", "--quiet")
@@ -1359,8 +1369,9 @@ def prepare(args):
             raise OSError(0, "no regular file")
         lock = (top / "Cargo.lock").read_bytes()
     except OSError as error:
-        raise Rejected(f"the checkout holds no readable Cargo.lock ({error.strerror}); build it once to resolve "
-                       "the dependencies every archive of the run shares") from error
+        raise Rejected(f"the checkout holds no readable Cargo.lock ({error.strerror}); restore the one the head "
+                       "tracks, or build once where it tracks none, so every archive of the run shares one "
+                       "resolution of the dependencies") from error
     # The archive build runs in a worktree, so the binary is resolved here, against `PATH` or the invoking
     # directory. Its digest is of the file read now; replacing the binary during a run is unsupported.
     found = shutil.which(args.campaign)

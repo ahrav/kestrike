@@ -361,8 +361,9 @@ names the fix, its regression test (`proof`), the profiles the run sweeps for
 it, which the rule below selects (`expected`), and the cause of a miss
 (`miss_cause`). No crate compiles a plant. The runner refuses a plant whose
 files differ from the commit it scores. Commit the plants, then run the store
-from a checkout of the head, with that head's `campaign` on `PATH` and a
-`Cargo.lock` built there:
+from a checkout of the head, with that head's `campaign` on `PATH` and the
+`Cargo.lock` the head tracks in the checkout; a checkout that holds another
+leaves every plant with no verdict:
 
 ```sh
 python3 scripts/plant-runner.py

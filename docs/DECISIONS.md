@@ -277,3 +277,37 @@ every figure of spend.
   red with its herd7"; the green half is on record and the red half
   remains, so the table's row says that no run has shown the list to stop a
   landing on this command's refusal.
+- 2026-12-03 19:40, second reason added 20:17. The repository tracks the
+  root `Cargo.lock`. Builds, the
+  landing's gate and the comparisons of a base with a head then hold one set
+  of crate versions, the one the file names. A crate update is a change of
+  its own: a pull request that changes the lock file's lines and carries its
+  figures. A change to a manifest's dependencies commits the lock file lines
+  that follow from it and no others. The file tracked first is what a build
+  of `main`'s code resolved at 18:13 UTC on 3 December, SHA-256
+  `bb3617889f447be3025b66aec66b1725e892fcd398c24629d6338ae2caeed757`.
+  Reason: with the file ignored, each build resolved the newest versions its
+  manifests allow at the minute it ran. `rustls` 0.23.48, published at
+  18:59:39 UTC on 3 December, deprecates
+  `rustls::crypto::ring::default_provider`, and from that minute
+  `cargo clippy --workspace --all-targets -- -D warnings` failed at two lines
+  of `crates/kestrike-aws/src/wire_tests.rs` on heads that change no
+  manifest, so a gate run judged a crate release and no head. Second
+  reason: the same release changed what a production client does, with no
+  change in the repository. `rustls` 0.23.48 reorders the default key
+  exchange groups of its ring provider, from X25519, P-256, P-384 to P-384,
+  X25519, P-256. `ureq` 3.5.2 builds its provider from that default, and
+  `kestrike-aws` and the reconciler service link it. One tree built with
+  each lock file gave two TLS clients: at 0.23.47 the AWS client's
+  ClientHello offers X25519 first and a local OpenSSL 3.5.8 server at its
+  defaults settles on X25519; at 0.23.48 it offers P-384 first and that
+  server settles on P-384, and a server that takes X25519 alone answers with
+  a HelloRetryRequest, one round trip more. So each build of the two crates
+  that resolved its crates from 18:59:39 on held another client than the
+  build before it. The cost: a fix that a dependency publishes reaches the
+  workspace through a crate update's pull request alone, and a Cargo command
+  without `--locked` rewrites the tracked file where a manifest asks for
+  more than the file holds, so a build can leave a checkout with a changed
+  file. The fuzz package under
+  `crates/kestrike/fuzz` keeps its own lock file ignored: the host that
+  builds it resolves it.

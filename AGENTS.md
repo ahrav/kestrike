@@ -188,6 +188,10 @@ Apply these rules to every commit and PR.
   keeps measuring: it enters the repository with its baseline. A PR lands the
   selected implementation and its tests, not the candidates or the
   measurements that chose it.
+- The root `Cargo.lock` is tracked. A change to a manifest's dependencies
+  commits the lock file lines that follow from it and no others. A crate
+  update, by `cargo update` or any other change of a locked version, is a
+  pull request of its own that carries its figures.
 - Ship one implementation per mechanism. Do not add a fallback, a second
   backend, or a runtime switch between approaches without a specific reason
   recorded in `docs/DECISIONS.md` in the same change. Runtime CPU-feature
