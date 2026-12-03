@@ -1063,7 +1063,13 @@ fn the_input_check_gives_the_recovery_the_thread_s_cpus_less_the_owner_s_and_ref
                     ..unset.clone()
                 };
                 let lone = CpuSet::from_cpus(&[spare]).unwrap();
-                for (shape, held) in [(&unset, mask), (&of_two, lone)] {
+                let four = CpuSet::from_cpus(&[3, 7, 11, 200]).unwrap();
+                let of_four = Shape {
+                    cpus: Some(cpus_of(Ok(four), Ok(7)).unwrap()),
+                    ..unset.clone()
+                };
+                let three = CpuSet::from_cpus(&[3, 11, 200]).unwrap();
+                for (shape, held) in [(&unset, mask), (&of_two, lone), (&of_four, three)] {
                     for warm in [false, true] {
                         let (_, config, _) = shape.plan(warm).unwrap();
                         assert_eq!(config.volume().recovery.cpus, held, "warm: {warm}");
