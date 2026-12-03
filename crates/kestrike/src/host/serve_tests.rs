@@ -70,7 +70,7 @@ pub(crate) fn warm_volume_holding(
     damaged: bool,
     records: impl FnOnce(SuffixRecord, &[CaptureEntry]) -> Vec<SuffixRecord>,
 ) -> (Shared, Media, u32) {
-    let encode: Encode = if damaged {
+    let encode: SuffixEncoder = if damaged {
         |session, lsn, records| {
             let mut block = suffix_block(session, lsn, records);
             block.iter_mut().for_each(|byte| *byte = !*byte);
@@ -83,18 +83,35 @@ pub(crate) fn warm_volume_holding(
 }
 
 /// Encodes a suffix block from its session, its LSN and the records it stores.
-pub(crate) type Encode = fn(u64, u64, &[SuffixRecord]) -> Vec<u8>;
+pub(crate) type SuffixEncoder = fn(u64, u64, &[SuffixRecord]) -> Vec<u8>;
 
-pub(crate) fn warm_volume_from(certified: u64, blocks: &[Encode]) -> (Shared, Media, u32) {
-    let end = u64::try_from(blocks.len()).expect("a block count");
+pub(crate) fn warm_volume_from(certified: u64, blocks: &[SuffixEncoder]) -> (Shared, Media, u32) {
+    let end = blocks.len() as u64;
+    assert!(
+        (1..=region()).contains(&end),
+        "the suffix holds one block or more, within one lap"
+    );
     assert!(certified <= end, "the certified end lies within the suffix");
     warm_volume_encoded((certified, end), |replace, _| vec![replace], blocks)
+}
+
+#[test]
+#[should_panic(expected = "the suffix holds one block or more, within one lap")]
+fn warm_volume_from_refuses_an_empty_suffix() {
+    warm_volume_from(0, &[]);
+}
+
+#[test]
+#[should_panic(expected = "the suffix holds one block or more, within one lap")]
+fn warm_volume_from_refuses_a_suffix_past_one_lap() {
+    let blocks = vec![suffix_block as SuffixEncoder; region() as usize + 1];
+    warm_volume_from(0, &blocks);
 }
 
 fn warm_volume_encoded(
     (certified, end): (u64, u64),
     records: impl FnOnce(SuffixRecord, &[CaptureEntry]) -> Vec<SuffixRecord>,
-    blocks: &[Encode],
+    blocks: &[SuffixEncoder],
 ) -> (Shared, Media, u32) {
     let capturing = crate::storage::session_at(3, 0);
     let before = capturing.get();
@@ -1028,6 +1045,18 @@ fn retirement_over(foreign: MetadataOutcome) {
         ..report
     };
     let fault = Exit::Fault(super::SINGLE_REACH_FOREIGN.to_owned());
+    let closed = [
+        authority(State::Closed, 10, None),
+        crate::storage::AuthorityReport {
+            state: State::Closed,
+            ..requested
+        },
+    ];
+    for report in closed {
+        assert_eq!(short_of_live(&report, foreign, target), held, "{report:?}");
+        let report = record(report);
+        assert_eq!(short_of_live(&report, foreign, target), held, "{report:?}");
+    }
     for state in [State::PreBoundary, State::Recovering, State::Serving] {
         let standing = record(authority(state, 10, None));
         assert_eq!(

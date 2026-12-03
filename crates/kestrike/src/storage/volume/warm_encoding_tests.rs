@@ -104,7 +104,8 @@ struct Seen {
     record_kept: bool,
     faulted: Option<u64>,
     forced_cold: MetadataOutcome,
-    forced_cold_kept: bool,
+    forced_cold_wrote: Vec<u64>,
+    forced_cold_media_kept: bool,
     written: Written,
     cold_root: bool,
 }
@@ -257,15 +258,38 @@ fn recovered_by(case: Case) -> Seen {
             }
             tick(&mut volume, &control);
         }
+        assert!(
+            !volume.readiness().initializing(),
+            "the warm load decides within 128 polls: {:?}",
+            volume.metadata_outcome()
+        );
         let ended = volume.metadata_outcome();
         let reason = volume.open_reason().to_string();
         let cold_root = volume.recovery_report().warm.cold_root;
         let reads = root_reads(&control);
+        let decided = (
+            ended,
+            volume.readiness(),
+            reason.clone(),
+            cold_root,
+            reads.clone(),
+        );
         if ended != MetadataOutcome::Open {
             (0..POLLS_BEHIND_REFUSAL).for_each(|_| tick(&mut volume, &control));
         }
         let warm = volume.metadata_outcome();
         let readiness = volume.readiness();
+        assert_eq!(
+            (
+                warm,
+                readiness,
+                volume.open_reason().to_string(),
+                volume.recovery_report().warm.cold_root,
+                root_reads(&control),
+            ),
+            decided,
+            "the warm load's state at its decision holds through the polls behind it"
+        );
         let wrote = writes(&control);
         let live = warm == MetadataOutcome::Open
             && match volume.begin_replay(storage.feed_contract(), 0) {
@@ -304,7 +328,13 @@ fn recovered_by(case: Case) -> Seen {
     if forced_cold != MetadataOutcome::Open {
         (0..POLLS_BEHIND_REFUSAL).for_each(|_| tick(&mut volume, &control));
     }
-    let forced_cold_kept = writes(&control).is_empty() && *a.media.borrow() == media;
+    assert_eq!(
+        volume.metadata_outcome(),
+        forced_cold,
+        "the cold attach's outcome holds through the polls behind it"
+    );
+    let forced_cold_wrote = writes(&control);
+    let forced_cold_media_kept = *a.media.borrow() == media;
     Seen {
         warm,
         reason,
@@ -316,7 +346,8 @@ fn recovered_by(case: Case) -> Seen {
         record_kept,
         faulted,
         forced_cold,
-        forced_cold_kept,
+        forced_cold_wrote,
+        forced_cold_media_kept,
         written,
         cold_root,
     }
@@ -481,9 +512,13 @@ fn a_warm_load_of_a_sealed_tenure_on_an_area_admitted_atomic_refuses_its_sealed_
             seen.forced_cold, foreign,
             "{case}: a later tenure's cold attach reads the sealed roots as the same foreign format"
         );
+        assert_eq!(
+            seen.forced_cold_wrote, [0u64; 0],
+            "{case}: the cold attach writes nothing"
+        );
         assert!(
-            seen.forced_cold_kept,
-            "{case}: the cold attach writes nothing and leaves the media as it was"
+            seen.forced_cold_media_kept,
+            "{case}: the cold attach leaves the media as it was"
         );
     }
 }
@@ -608,60 +643,78 @@ fn a_block_of_the_other_encoding_above_a_hole_at_the_certified_end_refuses_as_th
 fn a_host_restart_over_a_suffix_block_of_the_other_encoding_holds_with_the_same_checkpoint_named() {
     use crate::failover::restart::tests::shard_now;
     use crate::host::Exit;
-    use crate::host::serve::tests::{Encode, restart_over, warm_volume_from};
-    use crate::storage::warm_sim::{sealed_suffix_block, suffix_block};
-    let arms =
-        [BlockWrite::Atomic, BlockWrite::Sealed].map(|reader| [(reader, true), (reader, false)]);
-    for (reader, above) in arms.into_iter().flatten() {
-        let (own, other): (Encode, Encode) = match reader {
-            BlockWrite::Atomic => (suffix_block, sealed_suffix_block),
-            BlockWrite::Sealed => (sealed_suffix_block, suffix_block),
-        };
+    use crate::host::serve::tests::{SuffixEncoder, restart_over, warm_volume_from};
+    use crate::storage::warm_sim::{region, sealed_suffix_block, suffix_block};
+    for reader in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        let ((own, own_key), (other, other_key)): ((SuffixEncoder, _), (SuffixEncoder, _)) =
+            match reader {
+                BlockWrite::Atomic => (
+                    (suffix_block, *b"IMGCKDL1"),
+                    (sealed_suffix_block, *b"IMGCKDS1"),
+                ),
+                BlockWrite::Sealed => (
+                    (sealed_suffix_block, *b"IMGCKDS1"),
+                    (suffix_block, *b"IMGCKDL1"),
+                ),
+            };
         let (stacked, alone) = ([own, other], [other]);
-        let (blocks, place): (&[Encode], _) = match above {
-            true => (&stacked, "above"),
-            false => (&alone, "at"),
-        };
-        let case = format!("{reader:?}, the other encoding {place} the certified end");
-        let _facts = (reader == BlockWrite::Sealed).then(|| OneBlock::hold(reader));
-        let (store, media, _) = warm_volume_from(0, blocks);
-        let roots = [0, IO_UNIT].map(|at| {
-            let version = media.borrow()[at + 8..at + 10].try_into().unwrap();
-            u16::from_le_bytes(version)
-        });
-        let written = match reader {
-            BlockWrite::Atomic => 0x8004,
-            BlockWrite::Sealed => 0x8005,
-        };
-        assert_eq!(roots, [written; 2], "{case}: the tenure's own roots");
-        let recorded = shard_now(&store);
-        let named = recorded.checkpoint;
-        assert!(named.is_some(), "{case}: the record names a checkpoint");
-        let commits = || store.0.borrow().commit_count(&Key::Shard(shard()));
-        let committed = commits();
-        let before = media.borrow().clone();
-        let (exit, target, outcome, writes) = restart_over(&store, &media);
-        assert_eq!(
-            outcome,
-            Some(MetadataOutcome::Unloadable(LoadRefusal::OtherEncoding)),
-            "{case}"
-        );
-        assert_eq!(exit, Exit::Held { recovery: target }, "{case}");
-        assert_eq!(writes, 0, "{case}: the attach writes nothing");
-        assert!(*media.borrow() == before, "{case}: the media is unchanged");
-        let bumped = ShardRecord {
-            attempts: recorded.attempts + 1,
-            ..recorded
-        };
-        assert_eq!(
-            shard_now(&store),
-            bumped,
-            "{case}: the record holds the restart's bump and the same named checkpoint"
-        );
-        assert_eq!(
-            commits(),
-            committed + 1,
-            "{case}: the restart's bump is the shard record's one commit"
-        );
+        let arms = [
+            ("above", &stacked[..], vec![own_key, other_key]),
+            ("at", &alone[..], vec![other_key]),
+        ];
+        for (place, blocks, encoded) in arms {
+            let case = format!("{reader:?}, the other encoding {place} the certified end");
+            let _facts = (reader == BlockWrite::Sealed).then(|| OneBlock::hold(reader));
+            let (store, media, _) = warm_volume_from(0, blocks);
+            let keys: Vec<[u8; 8]> = (region()..)
+                .take(blocks.len())
+                .map(|lsn| {
+                    let at = block_unit(lsn) as usize * IO_UNIT;
+                    media.borrow()[at + 16..at + 24].try_into().unwrap()
+                })
+                .collect();
+            assert_eq!(
+                keys, encoded,
+                "{case}: each suffix block holds its encoding from the certified end"
+            );
+            let roots = [0, IO_UNIT].map(|at| {
+                let version = media.borrow()[at + 8..at + 10].try_into().unwrap();
+                u16::from_le_bytes(version)
+            });
+            let written = match reader {
+                BlockWrite::Atomic => 0x8004,
+                BlockWrite::Sealed => 0x8005,
+            };
+            assert_eq!(roots, [written; 2], "{case}: the tenure's own roots");
+            let recorded = shard_now(&store);
+            let named = recorded.checkpoint;
+            assert!(named.is_some(), "{case}: the record names a checkpoint");
+            let commits = || store.0.borrow().commit_count(&Key::Shard(shard()));
+            let committed = commits();
+            let before = media.borrow().clone();
+            let (exit, target, outcome, writes) = restart_over(&store, &media);
+            assert_eq!(
+                outcome,
+                Some(MetadataOutcome::Unloadable(LoadRefusal::OtherEncoding)),
+                "{case}"
+            );
+            assert_eq!(exit, Exit::Held { recovery: target }, "{case}");
+            assert_eq!(writes, 0, "{case}: the attach writes nothing");
+            assert!(*media.borrow() == before, "{case}: the media is unchanged");
+            let bumped = ShardRecord {
+                attempts: recorded.attempts + 1,
+                ..recorded
+            };
+            assert_eq!(
+                shard_now(&store),
+                bumped,
+                "{case}: the record holds the restart's bump and the same named checkpoint"
+            );
+            assert_eq!(
+                commits(),
+                committed + 1,
+                "{case}: the restart's bump is the shard record's one commit"
+            );
+        }
     }
 }
