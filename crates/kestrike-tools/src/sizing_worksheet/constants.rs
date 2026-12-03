@@ -344,8 +344,12 @@ fn crate_constants(
             held.push_str("/");
             held.push_text(name);
         }
-        for name in constant_names(&String::from_utf8_lossy(&data)) {
-            holders.entry(name).or_default().push(held.clone());
+        let content = String::from_utf8_lossy(&data);
+        for name in constant_names(&content) {
+            holders
+                .entry(Text::from(name))
+                .or_default()
+                .push(held.clone());
         }
     }
     let holders = Arc::new(holders);
@@ -478,7 +482,7 @@ fn walked(
 /// `constant_names` returns each name that `\bconst\s+([A-Z][A-Z0-9_]*)\b` captures in `content`.
 /// A word character at either boundary is one of [`is_word`], the word class of Python 3.9 over the
 /// code points that Unicode 13.0 had assigned, and white space is [`is_space`].
-fn constant_names(content: &str) -> BTreeSet<Text> {
+fn constant_names(content: &str) -> BTreeSet<&str> {
     let word = |c: char| is_word(c);
     let named = |c: char| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_';
     let mut found = BTreeSet::new();
@@ -495,7 +499,7 @@ fn constant_names(content: &str) -> BTreeSet<Text> {
                 }
                 let end = name.find(|c: char| !named(c)).unwrap_or(name.len());
                 let (name, rest) = name.split_at(end);
-                (!rest.starts_with(word)).then(|| Text::from(name))
+                (!rest.starts_with(word)).then_some(name)
             }),
     );
     found
