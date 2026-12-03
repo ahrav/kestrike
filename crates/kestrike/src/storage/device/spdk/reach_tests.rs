@@ -2122,24 +2122,21 @@ fn each_single_reach_entry_point_refuses_a_namespace_id_of_zero_before_the_devic
     assert_eq!(relocked(&setup, bdf), Ok(()), "no device lock was taken");
 }
 
-/// Over the mapped entry passed as `built`, under a valid configuration, a record of instance reach over a device of
-/// attached reach is refused by the reach comparison of `single_entry` before the device lock and any native call,
-/// and a record of attached reach reaches the device lock the test holds. Under an invalid configuration the
-/// attached-reach restart answers `Config`, and a shared-reach restart answers `Binding`, which shows the shared
-/// guard ahead of the configuration check.
-#[test]
-fn a_restart_over_the_built_entry_refuses_another_reach_and_a_shared_reach_ahead_of_the_configuration()
- {
+fn restart_crosses(
+    row: usize,
+    kind: DeviceKind,
+    bdf: &str,
+    (own, other): (
+        crate::failover::records::Reach,
+        crate::failover::records::Reach,
+    ),
+) {
     use crate::failover::admission::AdmissionError;
     use crate::failover::records::Reach;
-    let bdf = "0000:5e:13.3";
-    let setup = recorded_attach(3, Live::Recorded, bdf);
-    let _assumed = assume_supplies(DeviceKind::Hdd);
+    let setup = recorded_attach(row, Live::Recorded, bdf);
+    let _assumed = assume_supplies(kind);
     let mapped = setup.lock.mappings().unwrap().nvme.unwrap();
-    assert_eq!(
-        crate::bind::identity_reach(mapped.kind, mapped.pci),
-        Reach::Attached
-    );
+    assert_eq!(crate::bind::identity_reach(mapped.kind, mapped.pci), own);
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let mut registration = registration_tests::ready(&env, &arena);
     let locks = setup.host().under_root(std::path::Path::new(DEVICE_LOCKS));
@@ -2164,14 +2161,14 @@ fn a_restart_over_the_built_entry_refuses_another_reach_and_a_shared_reach_ahead
     };
     let binding = Err(SpdkAttachError::Authority(AdmissionError::Binding));
     assert_eq!(
-        attach(CONFIG, Reach::Attached),
+        attach(CONFIG, own),
         Err(SpdkAttachError::DeviceLock(std::io::ErrorKind::WouldBlock)),
-        "premise: under the mapped entry's reach the restart reaches the device lock the test holds"
+        "premise: under the mapped entry's reach {own:?} the restart reaches the device lock the test holds"
     );
     assert_eq!(
-        attach(CONFIG, Reach::Instance),
+        attach(CONFIG, other),
         binding,
-        "a record of instance reach over the built entry of attached reach"
+        "a record of {other:?} reach over the built entry of {own:?} reach"
     );
     let invalid = crate::storage::SpdkConfig {
         queue_depth: 0,
@@ -2182,22 +2179,31 @@ fn a_restart_over_the_built_entry_refuses_another_reach_and_a_shared_reach_ahead
         "premise: a zero queue depth is invalid"
     );
     assert_eq!(
-        attach(invalid, Reach::Attached),
+        attach(invalid, own),
         Err(SpdkAttachError::Config),
-        "an invalid configuration under the mapped entry's reach"
+        "an invalid configuration under the mapped entry's reach {own:?}"
     );
     assert_eq!(
-        attach(invalid, Reach::Instance),
+        attach(invalid, other),
         Err(SpdkAttachError::Config),
-        "an invalid configuration under the other single reach: the configuration check comes first"
+        "an invalid configuration under the other single reach {other:?}: the configuration check comes first"
     );
     assert_eq!(
         attach(invalid, Reach::Shared),
         binding,
-        "a shared reach under an invalid configuration"
+        "a shared reach under an invalid configuration, over an entry of {own:?} reach"
     );
     drop(held);
     assert_eq!(relocked(&setup, bdf), Ok(()), "no device lock was taken");
+}
+
+#[test]
+fn a_restart_over_the_built_entry_refuses_another_reach_and_a_shared_reach_ahead_of_the_configuration()
+ {
+    use crate::failover::records::Reach;
+    let (attached, instance) = (Reach::Attached, Reach::Instance);
+    restart_crosses(3, DeviceKind::Hdd, "0000:5e:13.3", (attached, instance));
+    restart_crosses(1, DeviceKind::Nvme, "0000:5e:13.5", (instance, attached));
 }
 
 #[test]

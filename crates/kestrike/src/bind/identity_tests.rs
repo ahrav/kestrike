@@ -7354,3 +7354,75 @@ fn the_controller_scan_refuses_an_entry_that_fails_to_read_behind_a_good_one() {
         "a second match ahead of a failed entry: the first refusal in listing order"
     );
 }
+
+/// Installs a seccomp filter that returns `EIO` for every `getdents64` call of the calling thread, so a directory
+/// the thread opens yields a failed read. The filter lasts for the thread's life.
+fn fail_directory_reads() {
+    let statement = |code: u32, jt: u8, k: u32| libc::sock_filter {
+        code: code as u16,
+        jt,
+        jf: 0,
+        k,
+    };
+    // The system call's number is the first word of `seccomp_data`.
+    let mut filter = [
+        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0),
+        statement(
+            libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K,
+            1,
+            libc::SYS_getdents64 as u32,
+        ),
+        statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW),
+        statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ERRNO | libc::EIO as u32),
+    ];
+    let program = libc::sock_fprog {
+        len: filter.len() as u16,
+        filter: filter.as_mut_ptr(),
+    };
+    // SAFETY: `PR_SET_NO_NEW_PRIVS` takes no memory argument, and the kernel copies the filter `program` points at
+    // during the call.
+    let installed = unsafe {
+        libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0
+            && libc::syscall(
+                libc::SYS_seccomp,
+                libc::SECCOMP_SET_MODE_FILTER,
+                0,
+                &raw const program,
+            ) == 0
+    };
+    assert!(installed, "premise: this thread installs a seccomp filter");
+}
+
+/// `resolve` returns `Err(IdentityError::Unverifiable("controllers"))` when the controller listing opens and its
+/// first read fails.
+#[test]
+fn a_controller_listing_that_opens_and_whose_read_fails_is_unverifiable() {
+    let fixture = Fixture::new(4096);
+    let request = DeviceRequest::ebs(VOLUME);
+    assert!(
+        fixture.host.resolve(&request).is_ok(),
+        "premise: the stock fixture resolves"
+    );
+    let listing = fixture.host.sys.join("class/nvme");
+    let (first, resolved) = thread::scope(|scope| {
+        let filtered = scope.spawn(|| {
+            fail_directory_reads();
+            let first = fs::read_dir(&listing).map(|mut entries| {
+                let first = entries.next().map(|entry| entry.map(|entry| entry.path()));
+                first.map(|entry| entry.map_err(|error| error.raw_os_error()))
+            });
+            (first.ok(), fixture.host.resolve(&request))
+        });
+        filtered.join().expect("the filtered thread returns")
+    });
+    assert_eq!(
+        first,
+        Some(Some(Err(Some(libc::EIO)))),
+        "premise: under the filter the listing opens and its first read fails"
+    );
+    assert_eq!(
+        resolved,
+        Err(IdentityError::Unverifiable("controllers")),
+        "a listing that opens and whose read fails"
+    );
+}
