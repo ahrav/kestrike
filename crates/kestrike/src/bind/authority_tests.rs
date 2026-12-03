@@ -2856,10 +2856,10 @@ fn a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_st
     }
 }
 
-/// The probe behind the failed removal returns `EACCES`: the state directory loses its search permission as the
-/// failing step is reached and regains it at the write-back's first step.
+/// The observer revokes directory search permission at `step` so the probe returns `EACCES`, then restores
+/// permission at `RecordStep::Create`.
 #[test]
-fn a_release_whose_probe_behind_the_failed_removal_errors_writes_the_hold_back() {
+fn a_release_whose_probe_behind_the_failed_removal_errors_writes_no_standing_hold_over() {
     use crate::failover::fresh::LocalRecords;
     use crate::failover::restart::LocalSource;
     // Root can bypass the file permissions that make the probe fail.
@@ -2878,7 +2878,8 @@ fn a_release_whose_probe_behind_the_failed_removal_errors_writes_the_hold_back()
         RecordStep::DirectorySync,
     ] {
         local.hold(&own).unwrap();
-        fs::write(&path, [0x5a; 64]).unwrap();
+        let planted = [0x5a; 64];
+        fs::write(&path, planted).unwrap();
         let (state, probed) = (setup.state.clone(), path.clone());
         let mut armed = true;
         SCRIPT.set(Some(Script {
@@ -2888,7 +2889,7 @@ fn a_release_whose_probe_behind_the_failed_removal_errors_writes_the_hold_back()
                 if at == step && armed {
                     armed = false;
                     fs::set_permissions(&state, fs::Permissions::from_mode(0o000)).unwrap();
-                } else if at == RecordStep::TemporaryUnlink {
+                } else if at == RecordStep::Create {
                     assert_eq!(
                         fs::symlink_metadata(&probed).unwrap_err().kind(),
                         io::ErrorKind::PermissionDenied,
@@ -2901,16 +2902,36 @@ fn a_release_whose_probe_behind_the_failed_removal_errors_writes_the_hold_back()
         let released = setup.lock.release_held(&own);
         let steps = SCRIPT.take().unwrap().reached;
         fs::set_permissions(&setup.state, fs::Permissions::from_mode(0o700)).unwrap();
+        let steps: Vec<_> = steps.into_iter().map(|reached| reached.0).collect();
         assert_eq!(released, Err(AdmissionError::DurableWrite), "{step:?}");
-        assert!(
-            steps.iter().any(|(at, _)| *at == RecordStep::Rename),
-            "{step:?}: the write-back ran: {steps:?}"
-        );
-        assert_eq!(
-            LocalRecord::decode(&fs::read(&path).unwrap()),
-            Ok(own.clone()),
-            "{step:?}: the hold stands behind the call with the record it was handed"
-        );
+        let write_back = steps.iter().position(|at| *at == RecordStep::Create);
+        let write_back = write_back.map(|at| &steps[at..]);
+        let bytes = fs::read(&path).unwrap();
+        if step == RecordStep::DirectorySync {
+            assert_eq!(
+                write_back,
+                Some(
+                    &[
+                        RecordStep::Create,
+                        RecordStep::Write,
+                        RecordStep::FileSync,
+                        RecordStep::DirectoryOpen,
+                        RecordStep::DirectorySync
+                    ][..]
+                ),
+                "the write-back creates the hold the unlink removed"
+            );
+            assert_eq!(LocalRecord::decode(&bytes), Ok(own.clone()));
+            assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
+        } else {
+            assert_eq!(
+                write_back,
+                Some(&[RecordStep::Create][..]),
+                "{step:?}: the exclusive create fails at the entry that stands"
+            );
+            assert_eq!(bytes, planted, "{step:?}: the entry keeps its bytes");
+        }
+        assert_eq!(local.held(&own), Ok(true), "{step:?}");
         assert_eq!(hold_files(&setup), 1, "{step:?}");
         assert_eq!(fs::read(setup.state.join("authority")).unwrap(), authority);
         assert_eq!(setup.lock.release_held(&own), Ok(()), "{step:?}");

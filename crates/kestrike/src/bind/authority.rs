@@ -235,12 +235,38 @@ impl OwnerLock {
             }
             Err(error) => Err(error),
             Ok(_) => self.unlink_hold(&path).inspect_err(|_| {
-                if fs::symlink_metadata(&path).is_err() {
-                    let _ = self.write_record_file(&name, record);
-                }
+                let _ = match fs::symlink_metadata(&path) {
+                    Ok(_) => Ok(()),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        self.write_record_file(&name, record)
+                    }
+                    Err(_) => self.create_hold(&path, record),
+                };
             }),
         };
         removed.map_err(|_| AdmissionError::DurableWrite)
+    }
+
+    /// If `path` names an entry when `create_hold` attempts exclusive creation, `create_hold` preserves the entry
+    /// and returns `AdmissionError::DurableWrite`.
+    fn create_hold(&self, path: &Path, record: &LocalRecord) -> Result<(), AdmissionError> {
+        use super::record_step::{RecordStep, StepWriter, step};
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let bytes = record.encode().map_err(AdmissionError::RecordCodec)?;
+        let written = step(RecordStep::Create, || {
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(path)
+        })
+        .and_then(|file| {
+            StepWriter(&file).write_all(&bytes)?;
+            step(RecordStep::FileSync, || file.sync_all())
+        })
+        .and_then(|()| Mappings::sync_directory_of(path));
+        written.map_err(|_| AdmissionError::DurableWrite)
     }
 
     fn unlink_hold(&self, path: &Path) -> std::io::Result<()> {
