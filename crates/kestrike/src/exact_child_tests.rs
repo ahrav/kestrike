@@ -774,23 +774,29 @@ fn the_parent_is_read_behind_the_last_parenthesis_of_the_command_name() {
     assert_eq!(parent_in(b"7 (a) b\xff c) S 42 7 7 0"), Some(42));
     assert_eq!(parent_in(b"7 (a) S"), None);
     assert_eq!(parent_in(b"7 42 S 42"), None);
+    fs::write("/proc/thread-self/comm", b"a) b\xff c").unwrap();
+    let thread = fs::read_link("/proc/thread-self").unwrap();
+    let thread = thread.to_str().unwrap().rsplit('/').next().unwrap();
+    let thread = thread.parse().unwrap();
+    assert!(released(thread), "this thread's entry names another parent");
 }
 
 #[test]
 fn released_reads_each_lookup_outcome_and_parent() {
     let own = std::process::id();
     let parent = std::os::unix::process::parent_id();
-    let line = |parent: u32| {
-        let mut stat = b"7 (a) b\xff c) S ".to_vec();
-        stat.extend(format!("{parent} 7 7 0").bytes());
+    let line = |state: char, parent: u32| {
+        let mut stat = b"7 (a) b\xff c) ".to_vec();
+        stat.extend(format!("{state} {parent} 7 7 0").bytes());
         Ok(stat)
     };
-    assert!(!released_in(7, line(own)), "this process's child holds 7");
+    let held = ['S', 'Z'].map(|state| released_in(7, line(state, own)));
+    assert_eq!(held, [false; 2], "this process's child holds 7");
     let others = (1..=3)
         .map(|n| own.wrapping_add(n))
         .filter(|p| *p != parent);
     for other in others.take(2) {
-        assert!(released_in(7, line(other)), "parent {other} holds 7");
+        assert!(released_in(7, line('S', other)), "parent {other} holds 7");
     }
     for gone in [libc::ENOENT, libc::ESRCH] {
         let error = std::io::Error::from_raw_os_error(gone);
