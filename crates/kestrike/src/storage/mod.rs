@@ -916,13 +916,13 @@ mod publication;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod publication_close_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod publication_refusal_order_tests;
-#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod publication_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod publish;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod publish_refund_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod publish_refusal_cause_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod publish_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]

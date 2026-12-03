@@ -40,8 +40,9 @@ start: the runner writes the refusal to standard error, records no line and exit
 alone. BINARY writes every other file its user may write, the checkout's own files among them, and signals that user's
 processes; a service that acts for that user on request, over a socket, acts for BINARY; and where a second mount shows
 the directory at another path, BINARY writes it there. BINARY's standard streams stay the runner's, whatever file they
-are: where one is a file under the directory, as the workspace suite's `run.txt` is, BINARY writes and truncates that
-file through the stream.
+are: where one is a file under the directory, BINARY writes and truncates that file through the stream. The workspace
+lane starts the suite with a pipe as its standard output and error and copies the pipe into `run.txt` itself, so no
+stream of BINARY is a file there.
 
 `peak-rss.py holds DIRECTORY` exits 0 when this host lets the runner hold DIRECTORY so: it starts, as `run` would, a
 process that tries to make a file in DIRECTORY, and the kernel refuses the file. Otherwise it writes one line with the

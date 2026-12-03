@@ -8089,13 +8089,13 @@ class RouteGuides(unittest.TestCase):
     def test_the_committed_standby_capacity_guide_ends_the_warm_up_hold_for_a_run_that_admitted_a_hostless_directory(
             self):
         # The survey's flag for the reports latches: one tick whose admitted directory lists no host in the zone
-        # sets it for the rest of the run. So the three guarded rows can fire in a run that admitted such a
+        # sets it for the rest of the run. So the four guarded rows can fire in a run that admitted such a
         # directory at some tick, also once a later directory lists a host.
         closing = passages(committed(f"{rd.RUNBOOKS}RB-route-standby-capacity.md"))[-1]
         for mark in ("in a run that admitted a directory with no host in the zone at some tick", "latches",
                      "`survey` in `failover/zone_loop/plan.rs`"):
             with self.subTest(mark=mark):
-                self.assertIn(mark, closing.partition("A row of the three fires on this tree only")[2])
+                self.assertIn(mark, closing.partition("A row of the four fires on this tree only")[2])
         with self.subTest("the hold's end is not tied to the directory of the tick that ended it"):
             self.assertNotIn("whose warm-up hold ended on an admitted directory", closing)
 

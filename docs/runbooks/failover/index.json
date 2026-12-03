@@ -2088,6 +2088,7 @@
     }
    ],
    "alarms": [
+    "enrolling-past-stuck-bound",
     "fresh-held-operator",
     "fresh-held-zone-host",
     "need-fresh",

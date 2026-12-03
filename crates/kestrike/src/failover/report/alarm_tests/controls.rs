@@ -349,6 +349,11 @@ pub(crate) fn no_standby_past_target() -> Twin<u32> {
     Twin { fault: 1, clean: 0 }
 }
 
+/// One shard whose enrollment has stood past the zone loop's attach stuck bound, and none.
+pub(crate) fn enrolling_past_stuck_bound() -> Twin<u32> {
+    Twin { fault: 1, clean: 0 }
+}
+
 /// One shard the full census leaves without a slot, and none.
 pub(crate) fn census_refused_full() -> Twin<u32> {
     Twin { fault: 1, clean: 0 }
@@ -668,7 +673,7 @@ type Build = fn(&Value, bool) -> Vec<Step>;
 /// The history builder of each row's control, keyed by the name the row's `control` field holds; its clean twin is
 /// the same builder under the name the row's `clean` field holds.
 pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
-    let rows: [(&'static str, Build); 63] = [
+    let rows: [(&'static str, Build); 64] = [
         ("store_regression", |row, f| {
             entries(span(row), |_, e| e.watermark = store_regression().pick(f))
         }),
@@ -1029,6 +1034,14 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
                     true => registrant_ended().pick(f),
                     false => registrant_ended().fault,
                 }
+            })
+        }),
+        ("enrolling_past_stuck_bound", |row, f| {
+            // Both histories hold one shard that reads enrolling; the clean twin's stands inside the bound.
+            let past = enrolling_past_stuck_bound().pick(f);
+            zones(span(row), |_, z| {
+                z.standby[slot(STANDBYS, Standby::Enrolling)] = 1;
+                z.enrolling_past = past;
             })
         }),
     ];

@@ -46,6 +46,10 @@ impl<D: Disk> Capped<D> {
         };
         Err(SubmitRefusal { reason, code: None })
     }
+
+    pub(crate) fn into_inner(self) -> D {
+        self.disk
+    }
 }
 
 // SAFETY: `Capped<D>` forwards every method to the inner driver, whose contract covers each call; a forwarded read or
@@ -84,9 +88,7 @@ unsafe impl<D: Disk> Disk for Capped<D> {
         self.disk.reservation_limits()
     }
 
-    fn single_reach(&self) -> Option<crate::storage::SingleReach<'_>> {
-        self.disk.single_reach()
-    }
+    super::binding::forward_single_reach!();
 
     fn check_reservation_report(&self, bytes: &[u8]) -> Result<(), ReportError> {
         self.disk.check_reservation_report(bytes)
