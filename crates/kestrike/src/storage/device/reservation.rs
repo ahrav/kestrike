@@ -29,7 +29,7 @@ impl ReservationLimits {
     /// Validates `N_reg` in `1..=65535`, `N_resv >= 2`, and positive owner-clock deadlines.
     /// Each table retains `N_resv` buffers and slots. Report storage is `64 + 64 * (N_reg + 1)` bytes: the header,
     /// `N_reg` rows and one row above the bound, which holds the own Register beside a full table or another host's
-    /// registration above it ([`parse_above_bound`]).
+    /// registration above it (`parse_above_bound`).
     ///
     /// # Errors
     ///
@@ -89,9 +89,9 @@ impl ReservationLimits {
 /// own key as CRKEY: a Preempt-and-Abort names either the own key or the key of the holder a Report shows, a pair the
 /// volume record records for another host, live or ended, whose tenure the issuer's own acknowledged shard-record
 /// write superseded, the takeover's compare-and-swap or the bump of a restart the record names owner, directly or
-/// through earlier committed tenure writes, resolved by [`LineagePreempt::resolve`]; and a Preempt with no
+/// through earlier committed tenure writes, resolved by `LineagePreempt::resolve`; and a Preempt with no
 /// abort, from the record-named owner past its fencing boundary, names the key of an ended attach that a Report
-/// shows registered and not holding, resolved by [`EndedPreempt::resolve`] (ENDED-PREEMPT). While the own pair holds,
+/// shows registered and not holding, resolved by `EndedPreempt::resolve` (ENDED-PREEMPT). While the own pair holds,
 /// no form names another holder's key. The ended form names neither the own key nor a key that a recorded pair of a
 /// live attach carries; the lineage form names a recorded superseded holder, on a live attach or an ended entry.
 ///
@@ -207,7 +207,7 @@ impl SelfPreempt {
 
 /// The lineage Preempt-and-Abort of the takeover and of the same-host restart's lineage arm: the own pair,
 /// registered under its own key, preempting the registration of `preempted`, the key of the pair a Report showed as
-/// the one holder. Only [`LineagePreempt::resolve`] and [`LineagePreempt::resolve_counted`] build one, so every such
+/// the one holder. Only `LineagePreempt::resolve` and `LineagePreempt::resolve_counted` build one, so every such
 /// preempt names a key of the admitted set the caller passes: both callers pass the pairs the volume record records
 /// for the other hosts, on a live attach or an ended entry, whose tenures their own acknowledged shard-record write
 /// superseded. Each resolves over a census that admits the recorded pairs and the non-holding registrants under an
@@ -219,7 +219,7 @@ pub struct LineagePreempt {
     preempted: Key,
 }
 
-/// Why [`LineagePreempt::resolve`] refused to name a holder, in check order.
+/// Why `LineagePreempt::resolve` refused to name a holder, in check order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HolderRefusal {
     /// The Report shows a reservation of another type, nobody holding, several holding pairs or an inconclusive
@@ -320,7 +320,7 @@ impl LineagePreempt {
 }
 
 /// The owner's ended-attach Preempt: the own pair, the one holder, removing the registration of `ended`, the key of
-/// an ended attach. Only [`EndedPreempt::resolve`] builds one (ENDED-PREEMPT). Its issuer is the serving owner past
+/// an ended attach. Only `EndedPreempt::resolve` builds one (ENDED-PREEMPT). Its issuer is the serving owner past
 /// its fencing boundary, on a poll whose verdict continues, against a Report and a volume record read after that
 /// Report; the issuer condition is the caller's precondition, and the constructor reads the Report and the record
 /// alone.
@@ -330,7 +330,7 @@ pub struct EndedPreempt {
     ended: Key,
 }
 
-/// Why [`EndedPreempt::resolve`] refused to name a key, in check order.
+/// Why `EndedPreempt::resolve` refused to name a key, in check order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EndedRefusal {
     /// The Report does not show the own pair as the sole holder of a type-2 reservation under a conclusive count:

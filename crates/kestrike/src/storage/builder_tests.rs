@@ -27,7 +27,7 @@ mod escrow_replay;
 /// The body of a two-extent object.
 const TWO: usize = EXTENT_PAYLOAD as usize + 1000;
 /// The body of a three-extent object, the largest the storage admits.
-const THREE: usize = 2 * EXTENT_PAYLOAD as usize + 1000;
+pub(super) const THREE: usize = 2 * EXTENT_PAYLOAD as usize + 1000;
 const SLOTS: usize = 6;
 
 /// A storage of `units` units with `block_roots` arena roots, whose
@@ -54,8 +54,8 @@ fn storage_with(units: usize, block_roots: usize, body_cap: usize) -> Storage<Te
     .unwrap()
 }
 
-/// A storage of `units` units whose largest object has three extents.
-fn storage(units: usize) -> Storage<TestPlatform> {
+/// A storage of `units` units with one arena root, whose largest object has three extents.
+pub(super) fn storage(units: usize) -> Storage<TestPlatform> {
     storage_with(units, 1, THREE)
 }
 
@@ -69,11 +69,11 @@ pub(super) fn budget() -> WorkBudget {
 }
 
 /// A budget that funds one placement of `builder`.
-fn one(builder: &Builder<'_, TestPlatform>) -> WorkBudget {
+pub(super) fn one(builder: &Builder<'_, TestPlatform>) -> WorkBudget {
     WorkBudget::new(builder.place_steps())
 }
 
-fn promise(
+pub(super) fn promise(
     storage: &Storage<TestPlatform>,
     body: usize,
 ) -> Result<Builder<'_, TestPlatform>, PromiseError> {

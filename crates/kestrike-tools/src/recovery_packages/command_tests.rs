@@ -1,0 +1,1067 @@
+//! Each case runs `command` over a row of `command_recorded.json` in a scratch directory of its own and
+//! holds the exit, both streams, the written receipt and the directory's entries to the row. In the row,
+//! `{dir}` stands for the scratch directory, `{campaign_sha256}` for the SHA-256 of the campaign file and
+//! `{judge_sha256}` for the judge's digest: the script's own in the recording, the packages' in the case.
+//! Each case rejects raw output containing a literal placeholder before replacing the scratch path and
+//! digests with their placeholders.
+
+use std::ffi::{OsStr, OsString};
+use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::io::{self, Write};
+use std::os::fd::AsFd;
+use std::os::unix::fs::{DirBuilderExt, symlink};
+use std::path::Path;
+use std::sync::LazyLock;
+
+use super::{
+    CHECK_HELP, CHECK_USAGE, HELP, JUDGE_HELP, JUDGE_USAGE, USAGE, Unbuffered, command, exit, lane,
+    run,
+};
+use crate::hit_gate::READ_LIMIT;
+use crate::hit_gate::run_support::as_object as members;
+use crate::hit_gate::test_support::top;
+use crate::json::{self, Object, Value};
+use crate::judges;
+use crate::paths::single;
+use crate::paths::tests::{Scratch, names_in};
+use crate::python::hexdigest;
+use crate::recovery_packages::repeat_support::{
+    MANIFEST, REVISION, Run, campaign, create, write_run,
+};
+use crate::text::Text;
+
+static RECORDED: LazyLock<Object> = LazyLock::new(|| {
+    match json::parse_unique(include_str!("command_recorded.json"))
+        .expect("the recorded document is JSON")
+    {
+        Value::Object(document) => document,
+        other => panic!("the recorded document is an object, not {other:?}"),
+    }
+});
+
+const CARRIED: &str = "the_command_writes_the_receipt_and_exits_by_credit";
+const PLACEHOLDERS: [&str; 3] = ["{dir}", "{judge_sha256}", "{campaign_sha256}"];
+
+fn string(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.to_string(),
+        other => panic!("a text, not {other:?}"),
+    }
+}
+
+fn number(value: &Value) -> u64 {
+    match value {
+        Value::Integer(number) => number.to_string().parse().expect("a count"),
+        other => panic!("an integer, not {other:?}"),
+    }
+}
+
+fn recorded(name: &str) -> &'static Value {
+    RECORDED
+        .get(name)
+        .unwrap_or_else(|| panic!("the recorded document holds {name}"))
+}
+
+fn row(name: &str) -> &'static Object {
+    let Value::Array(rows) = recorded("rows") else {
+        panic!("the rows are a list");
+    };
+    rows.iter()
+        .map(members)
+        .find(|row| row.get("name").map(string).as_deref() == Some(name))
+        .unwrap_or_else(|| panic!("the document holds the row {name:?}"))
+}
+
+fn field<'r>(row: &'r Object, key: &str) -> &'r Value {
+    row.get(key)
+        .unwrap_or_else(|| panic!("the row holds {key}"))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Ran {
+    exit: u8,
+    out: String,
+    err: String,
+    written: Option<String>,
+    entries: Vec<String>,
+}
+
+impl Ran {
+    fn of(row: &Object) -> Self {
+        let text = |key: &str| match field(row, key) {
+            Value::Null => None,
+            value => Some(string(value)),
+        };
+        let Value::Array(entries) = field(row, "entries") else {
+            panic!("the entries are a list");
+        };
+        Self {
+            exit: u8::try_from(number(field(row, "exit"))).expect("the exit is a byte"),
+            out: text("stdout").expect("the row holds its standard output"),
+            err: text("stderr").expect("the row holds its standard error"),
+            written: text("written"),
+            entries: entries.iter().map(string).collect(),
+        }
+    }
+}
+
+/// `Inputs` holds a row's inputs in a scratch directory: the repeat of `CR-1` that the self-test
+/// writes, where the row's `run` is true, and each of the row's `files`: a directory of mode 0700 for
+/// `null`, a symbolic link for `{"link": <target>}`, the UTF-16 bytes of `{"utf-16": <text>}` and the
+/// UTF-8 bytes of a text. `campaign` is the SHA-256 of `campaign.json` as the case wrote it.
+struct Inputs {
+    scratch: Scratch,
+    campaign: Option<String>,
+}
+
+impl Inputs {
+    fn of(row: &Object) -> Self {
+        let scratch = Scratch::new("recovery-command");
+        let dir = scratch
+            .0
+            .to_str()
+            .expect("a scratch path is UTF-8")
+            .to_owned();
+        assert!(
+            dir.bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"/._-".contains(&byte)),
+            "the scratch path {dir:?} reads the same in JSON and in a quoted path"
+        );
+        if matches!(field(row, "run"), Value::Bool(true)) {
+            let directory = scratch.0.join("CR-1-1-0");
+            directory_of(&directory);
+            let written = write_run(&directory, campaign("CR-1"), 1, &Run::new("CR-1"));
+            let mut files = Object::new();
+            for path in [written.receipt, written.stderr, written.stdout] {
+                let name = path.file_name().expect("a file has a name");
+                let bytes = fs::read(&path).expect("the run's file reads");
+                files.insert(
+                    name.to_str().expect("the name is UTF-8"),
+                    Value::String(hexdigest(&bytes).into()),
+                );
+            }
+            assert_eq!(
+                json::line(&Value::Object(files)),
+                json::line(field(row, "run_files")),
+                "the repeat's files are the self-test's"
+            );
+        }
+        for (name, text) in members(field(row, "files")).iter() {
+            let name = name.to_string();
+            assert!(single(OsStr::new(&name)), "{name:?} is one name");
+            let path = scratch.0.join(&name);
+            match text {
+                Value::Null => directory_of(&path),
+                Value::Object(form) if form.get("link").is_some() => {
+                    symlink(string(field(form, "link")), &path).expect("the link is made");
+                }
+                Value::Object(form) => {
+                    let text = string(field(form, "utf-16")).replace("{dir}", &dir);
+                    let mut bytes = vec![0xff, 0xfe];
+                    bytes.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+                    create(&path, &bytes);
+                }
+                text => create(&path, string(text).replace("{dir}", &dir).as_bytes()),
+            }
+        }
+        let campaign = fs::read(scratch.0.join("campaign.json"))
+            .ok()
+            .map(|bytes| hexdigest(&bytes));
+        Self { scratch, campaign }
+    }
+
+    fn path(&self) -> &Path {
+        &self.scratch.0
+    }
+
+    fn dir(&self) -> String {
+        self.path()
+            .to_str()
+            .expect("a scratch path is UTF-8")
+            .to_owned()
+    }
+
+    fn args(&self, row: &Object) -> Vec<OsString> {
+        let Value::Array(args) = field(row, "args") else {
+            panic!("the arguments are a list");
+        };
+        args.iter()
+            .map(|arg| OsString::from(string(arg).replace("{dir}", &self.dir())))
+            .collect()
+    }
+
+    fn placed(&self, text: &str) -> String {
+        for placeholder in PLACEHOLDERS {
+            assert!(!text.contains(placeholder), "{text:?} holds {placeholder}");
+        }
+        let mut text = text.replace(&self.dir(), "{dir}");
+        let digest = judges::digest("recovery_packages").expect("the packages have a digest");
+        text = text.replace(digest, "{judge_sha256}");
+        match &self.campaign {
+            Some(campaign) => text.replace(campaign, "{campaign_sha256}"),
+            None => text,
+        }
+    }
+
+    fn ran(&self, row: &Object, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
+        command(&top(), &self.args(row), out, err)
+    }
+
+    fn outcome(&self, exit: u8, out: &[u8], err: &[u8]) -> Ran {
+        let text =
+            |bytes: &[u8]| self.placed(std::str::from_utf8(bytes).expect("a stream is UTF-8"));
+        let written = self.path().join("package.json");
+        Ran {
+            exit,
+            out: text(out),
+            err: text(err),
+            written: written
+                .is_file()
+                .then(|| text(&fs::read(&written).expect("the receipt reads"))),
+            entries: names_in(self.path()),
+        }
+    }
+}
+
+fn directory_of(path: &Path) {
+    DirBuilder::new()
+        .mode(0o700)
+        .create(path)
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+}
+
+fn ran_in(name: &str) -> (Ran, Inputs) {
+    let row = row(name);
+    let inputs = Inputs::of(row);
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let exit = inputs.ran(row, &mut out, &mut err);
+    (inputs.outcome(exit, &out, &err), inputs)
+}
+
+fn ran(name: &str) -> Ran {
+    ran_in(name).0
+}
+
+fn held(name: &str) -> Ran {
+    let found = ran(name);
+    assert_eq!(found, Ran::of(row(name)), "{name}");
+    found
+}
+
+fn held_but_err(name: &str) -> (Ran, Ran) {
+    let found = ran(name);
+    let recorded = Ran::of(row(name));
+    assert_eq!(
+        (found.exit, &found.out, &found.written, &found.entries),
+        (
+            recorded.exit,
+            &recorded.out,
+            &recorded.written,
+            &recorded.entries
+        ),
+        "{name}"
+    );
+    (found, recorded)
+}
+
+/// `held_to` checks standard error for rows whose recorded text ends in the interpreter's words: the
+/// text up to `split` matches the recorded row, and the whole text equals `own`.
+fn held_to(name: &str, split: &str, own: &str) -> Ran {
+    let (found, recorded) = held_but_err(name);
+    let head = |err: &str| {
+        err.split_once(split)
+            .map(|(head, _)| head.to_owned())
+            .unwrap_or_else(|| panic!("{name}: {err:?} holds {split:?}"))
+    };
+    assert_eq!(head(&found.err), head(&recorded.err), "{name}");
+    assert_eq!(found.err, own, "{name}");
+    found
+}
+
+fn own(name: &str, exit: u8, out: &str, err: &str) -> (Ran, Ran) {
+    let found = ran(name);
+    assert_eq!(
+        (found.exit, found.out.as_str(), found.err.as_str()),
+        (exit, out, err),
+        "{name}"
+    );
+    (found, Ran::of(row(name)))
+}
+
+fn receipt(text: &str) -> Object {
+    match json::parse_unique(text).expect("the receipt is JSON") {
+        Value::Object(receipt) => receipt,
+        other => panic!("the receipt is an object, not {other:?}"),
+    }
+}
+
+fn has_receipt(ran: &Ran) -> bool {
+    ran.entries.iter().any(|entry| entry == "package.json")
+}
+
+fn refused(sentence: &str) -> String {
+    format!("recovery-packages: refused: {sentence}\n")
+}
+
+const UNREADABLE: &str = "is unreadable: No such file or directory";
+
+#[test]
+fn the_command_writes_the_receipt_and_exits_by_credit() {
+    let manifest = fs::read(top().join(crate::hit_gate::MANIFEST)).expect("the manifest reads");
+    assert_eq!(
+        std::str::from_utf8(&manifest).ok(),
+        Some(string(recorded("manifest")).as_str()),
+        "the committed manifest is the recorded one"
+    );
+    let name = format!("{CARRIED}/0");
+    let (judged, inputs) = ran_in(&name);
+    assert_eq!(judged, Ran::of(row(&name)), "{name}");
+    assert_eq!(judged.exit, 1);
+    let raw = fs::read_to_string(inputs.path().join("package.json")).expect("the receipt reads");
+    let written = receipt(&raw);
+    assert_eq!(
+        (
+            Some(string(field(&written, "manifest_sha256"))),
+            Some(string(field(&written, "campaign_sha256")))
+        ),
+        (Some(hexdigest(&manifest)), inputs.campaign.clone()),
+        "the receipt binds the manifest and the campaign the case wrote"
+    );
+    let Value::Array(repeats) = field(&written, "repeats") else {
+        panic!("the repeats are a list");
+    };
+    assert!(
+        string(field(members(&repeats[0]), "missing")).contains("uncredited"),
+        "the real lane refuses the synthetic receipt"
+    );
+    let refused_line = held_to(
+        &format!("{CARRIED}/1"),
+        " is not JSON: ",
+        &refused("campaign {dir}/campaign.json is not JSON: expected a value at byte 1"),
+    );
+    assert!(refused_line.err.contains("refused"));
+    let checked = held(&format!("{CARRIED}/2"));
+    assert_eq!(checked.exit, 0);
+    assert!(
+        checked
+            .out
+            .contains("the package interface declares no repeat count")
+    );
+}
+
+#[test]
+fn judge_prints_the_receipt_where_no_output_is_named() {
+    let printed = held("judge_stdout");
+    let written = held(&format!("{CARRIED}/0"));
+    assert_eq!((printed.exit, printed.written.as_deref()), (1, None));
+    assert_eq!(Some(printed.out.as_str()), written.written.as_deref());
+    assert_eq!(written.out, "");
+}
+
+#[test]
+fn an_empty_output_prints_the_receipt_and_creates_no_file() {
+    let empty = held("judge_empty_output");
+    assert_eq!(empty.written, None);
+    assert!(!has_receipt(&empty));
+    assert_eq!(empty.out, held("judge_stdout").out);
+    assert!(has_receipt(&held(&format!("{CARRIED}/0"))));
+}
+
+#[test]
+fn unique_prefixes_select_the_options() {
+    let found = held("judge_prefixes");
+    assert_eq!(found.written, held(&format!("{CARRIED}/0")).written);
+    assert_eq!(
+        held("check_manifest_prefix").err,
+        held("check_refused_manifest").err
+    );
+}
+
+fn campaign_text(name: &str) -> String {
+    string(field(members(field(row(name), "files")), "campaign.json"))
+}
+
+#[test]
+fn a_repeated_key_fires_the_parse_refusal_alone() {
+    let line = refused("campaign {dir}/campaign.json repeats an object key");
+    for name in ["judge_repeated_key", "judge_repeated_key_before_extra_data"] {
+        let found = held(name);
+        assert_eq!(
+            (found.exit, found.out.as_str(), found.err.as_str()),
+            (2, "", line.as_str()),
+            "{name}"
+        );
+    }
+    assert_eq!(
+        campaign_text("judge_repeated_key").replacen(r#""package": "CR-1", "#, "", 1),
+        campaign_text("judge_stdout"),
+        "the control's campaign holds each key once"
+    );
+    assert_eq!(held("judge_stdout").exit, 1);
+    let extra = held_to(
+        "judge_extra_data",
+        " is not JSON: ",
+        &refused("campaign {dir}/campaign.json is not JSON: text after the value at byte 9"),
+    );
+    assert_ne!(extra.err, line);
+}
+
+const PACKAGES_REFUSED: &str = "malformed packages: repeats is a count from 1 to 64 or null";
+
+#[test]
+fn a_refused_manifest_is_refused_ahead_of_the_campaign() {
+    let line = refused("malformed hardware manifest: top-level keys");
+    for name in ["check_refused_manifest", "judge_refused_manifest"] {
+        let found = held(name);
+        assert_eq!(
+            (found.exit, found.out.as_str(), found.err.as_str()),
+            (2, "", line.as_str()),
+            "{name}"
+        );
+    }
+    let packages = held("check_refused_packages");
+    assert_eq!(
+        (packages.exit, packages.out.as_str(), packages.err),
+        (2, "", refused(PACKAGES_REFUSED))
+    );
+    let control = held("check_manifest_given");
+    assert_eq!(
+        (control.exit, control.out),
+        (0, held(&format!("{CARRIED}/2")).out)
+    );
+}
+
+#[test]
+fn the_campaign_is_read_and_parsed_ahead_of_the_packages_check() {
+    let packages = held("judge_refused_packages");
+    assert_eq!(
+        (packages.exit, packages.out.as_str(), packages.err),
+        (2, "", refused(PACKAGES_REFUSED))
+    );
+    held_to(
+        "judge_refused_packages_absent_campaign",
+        " is unreadable: ",
+        &refused(&format!("campaign '{{dir}}/absent.json' {UNREADABLE}")),
+    );
+    let repeated = held("judge_refused_packages_repeated_key");
+    assert_eq!(
+        repeated.err,
+        refused("campaign {dir}/campaign.json repeats an object key")
+    );
+}
+
+#[test]
+fn a_refused_campaign_precedes_a_refused_path() {
+    let shaped = held("judge_refused_campaign");
+    let unreadable = held_to(
+        "judge_unreadable_campaign",
+        " is unreadable: ",
+        &refused(&format!("campaign '{{dir}}/absent.json' {UNREADABLE}")),
+    );
+    let path = held("judge_refused_path");
+    let link = held("judge_output_link");
+    let refusals = [
+        &shaped,
+        &unreadable,
+        &path,
+        &held("judge_output_directory"),
+        &link,
+        &absent_directory(),
+    ];
+    for found in refusals {
+        assert_eq!((found.exit, found.out.as_str()), (2, ""), "{found:?}");
+        assert!(found.err.starts_with("recovery-packages: refused: "));
+        assert_eq!(found.written, None);
+    }
+    let shape = "the campaign is not an object naming its id, a declared package and a runs list";
+    assert_eq!(shaped.err, refused(shape));
+    assert!(path.err.contains("holds a `..` step"));
+    assert_eq!(
+        link.err,
+        refused("--output '{dir}/alias/package.json' lies in '{dir}/alias', a symbolic link")
+    );
+    let absent = held("judge_refused_campaign_writable_output");
+    assert_eq!((has_receipt(&absent), absent.err), (false, refused(shape)));
+    let existing = held("judge_refused_campaign_existing_output");
+    assert_eq!(existing.written.as_deref(), Some("sentinel\n"));
+    assert!(has_receipt(&held(&format!("{CARRIED}/0"))));
+}
+
+fn absent_directory() -> Ran {
+    let name = "judge_output_absent_directory";
+    let (found, recorded) = held_but_err(name);
+    let fault = members(field(row(name), "fault"));
+    let text = string(field(fault, "text"));
+    assert_eq!(
+        (string(field(fault, "class")), string(field(fault, "errno"))),
+        ("FileNotFoundError".to_owned(), "ENOENT".to_owned())
+    );
+    assert_eq!(
+        text,
+        crate::plants::files::strerror(&io::Error::from_raw_os_error(libc::ENOENT))
+    );
+    assert!(recorded.err.contains(&text), "{recorded:?}");
+    assert_eq!(
+        found.err,
+        refused(&format!(
+            "--output '{{dir}}/absent/package.json' is not written: the sibling's create: {text}"
+        ))
+    );
+    found
+}
+
+#[test]
+fn help_and_usage_at_both_levels() {
+    let texts = members(recorded("texts"));
+    for (key, text) in [
+        ("usage", USAGE),
+        ("help", HELP),
+        ("check_usage", CHECK_USAGE),
+        ("check_help", CHECK_HELP),
+        ("judge_usage", JUDGE_USAGE),
+        ("judge_help", JUDGE_HELP),
+    ] {
+        assert_eq!(string(field(texts, key)), text, "{key}");
+    }
+    for (name, help) in [
+        ("help", HELP),
+        ("check_help", CHECK_HELP),
+        ("judge_help", JUDGE_HELP),
+        ("help_ahead_of_reads", JUDGE_HELP),
+    ] {
+        let found = held(name);
+        assert_eq!((found.exit, found.out.as_str()), (0, help), "{name}");
+    }
+    for (name, usage) in [
+        ("absent_word", USAGE),
+        ("unknown_word", USAGE),
+        ("missing_campaign", JUDGE_USAGE),
+        ("output_without_value", JUDGE_USAGE),
+        ("manifest_without_value", CHECK_USAGE),
+        ("unrecognized_ahead_of_reads", USAGE),
+    ] {
+        let found = held(name);
+        assert_eq!(found.exit, 2, "{name}");
+        assert!(found.err.starts_with(&format!("{usage}\n")), "{name}");
+        assert_eq!(found.out, "", "{name}");
+    }
+    assert_eq!(held(&format!("{CARRIED}/2")).exit, 0);
+    assert_eq!(held("judge_stdout").exit, 1);
+    held_to(
+        "judge_absent_campaign",
+        " is unreadable: ",
+        &refused(&format!("campaign '{{dir}}/absent.json' {UNREADABLE}")),
+    );
+    held_to(
+        "check_absent_manifest",
+        " is unreadable: ",
+        &refused(&format!("manifest '{{dir}}/absent.json' {UNREADABLE}")),
+    );
+}
+
+#[test]
+fn an_empty_attachment_to_the_short_help_is_a_usage_fault() {
+    for (name, usage, program) in [
+        ("empty_short_help", USAGE, "recovery-packages"),
+        (
+            "check_empty_short_help",
+            CHECK_USAGE,
+            "recovery-packages check",
+        ),
+        (
+            "judge_empty_short_help",
+            JUDGE_USAGE,
+            "recovery-packages judge",
+        ),
+    ] {
+        let line = format!(
+            "{usage}\n{program}: error: argument -h/--help: ignored explicit argument ''\n"
+        );
+        let (_, recorded) = own(name, 2, "", &line);
+        assert_eq!(recorded.exit, 1, "{name}");
+        assert_eq!(
+            string(field(row(name), "raised")),
+            "IndexError: string index out of range\n"
+        );
+    }
+    assert_eq!(held("help").exit, 0);
+    assert_eq!(held("check_help").exit, 0);
+}
+
+#[test]
+fn the_stated_differences_give_the_entrys_own_outcome() {
+    let (_, utf16) = own(
+        "judge_utf16_campaign",
+        2,
+        "",
+        &refused("campaign {dir}/campaign.json is not JSON: the bytes are not UTF-8 from byte 0"),
+    );
+    assert_eq!((utf16.exit, utf16.out), (1, held("judge_stdout").out));
+    let (_, manifest) = own(
+        "check_utf16_manifest",
+        2,
+        "",
+        &refused("manifest {dir}/manifest.json is not JSON: the bytes are not UTF-8 from byte 0"),
+    );
+    assert_eq!(
+        (manifest.exit, manifest.out),
+        (0, held("check_manifest_given").out)
+    );
+    let (_, word) = own(
+        "unknown_word_unassigned",
+        2,
+        "",
+        &format!(
+            "{USAGE}\nrecovery-packages: error: argument command: invalid choice: '\u{378}' (choose \
+             from 'check', 'judge')\n"
+        ),
+    );
+    assert!(word.err.contains(r"'\u0378'"));
+    let (_, directory) = own(
+        "judge_campaign_directory_unassigned",
+        2,
+        "",
+        &refused("campaign '{dir}/\u{378}' is not a regular file"),
+    );
+    assert!(
+        directory
+            .err
+            .contains(r"'{dir}/\u0378' is not a regular file")
+    );
+    let (_, negative) = own(
+        "manifest_negative_digits",
+        2,
+        "",
+        &format!(
+            "{CHECK_USAGE}\nrecovery-packages check: error: argument --manifest: expected one argument\n"
+        ),
+    );
+    assert!(negative.err.contains("manifest '-\u{665}' is unreadable: "));
+    held_to(
+        "manifest_negative_digits_attached",
+        " is unreadable: ",
+        &refused(&format!("manifest '-\u{665}' {UNREADABLE}")),
+    );
+    let (_, word) = own(
+        "negative_digits_ahead_of_the_word",
+        2,
+        "",
+        &format!(
+            "{USAGE}\nrecovery-packages: error: the following arguments are required: command\n"
+        ),
+    );
+    assert!(word.err.contains("invalid choice: '-\u{665}'"));
+    for (name, what) in [
+        ("manifest_dashes", "manifest"),
+        ("campaign_dashes", "campaign"),
+    ] {
+        let (_, dashes) = own(name, 2, "", &refused(&format!("{what} '--' {UNREADABLE}")));
+        assert!(
+            dashes.err.contains(&format!("{what} [] is unreadable: ")),
+            "{name}"
+        );
+    }
+    let output = Ran::of(row("output_dashes"));
+    assert_eq!(
+        (output.exit, output.out, output.written),
+        (1, held("judge_stdout").out, None)
+    );
+}
+
+/// The recorded manifest is nested `json::MAX_DEPTH` deep. The entry reads it and its manifest check
+/// refuses the document, where the script refuses the text as no JSON. One level deeper, the entry's
+/// reader refuses the text.
+#[test]
+fn a_manifest_nested_to_the_readers_bound_is_read_and_checked() {
+    let name = "check_nested_manifest";
+    let nested = |depth: usize| "[".repeat(depth) + &"]".repeat(depth);
+    assert_eq!(
+        string(field(members(field(row(name), "files")), "manifest.json")),
+        nested(json::MAX_DEPTH)
+    );
+    let (_, script) = own(
+        name,
+        2,
+        "",
+        &refused("malformed hardware manifest: top-level keys"),
+    );
+    assert_eq!((script.exit, script.out.as_str()), (2, ""));
+    let no_json = "recovery-packages: refused: manifest {dir}/manifest.json is not JSON: ";
+    assert!(
+        script.err.starts_with(no_json) && script.err.contains("recursion"),
+        "{script:?}"
+    );
+    let scratch = Scratch::new("recovery-command");
+    let manifest = scratch.0.join("manifest.json");
+    create(&manifest, nested(json::MAX_DEPTH + 1).as_bytes());
+    let args = [
+        OsString::from("check"),
+        OsString::from("--manifest"),
+        manifest.clone().into_os_string(),
+    ];
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let exit = command(&top(), &args, &mut out, &mut err);
+    let path = manifest.to_str().expect("a scratch path is UTF-8");
+    assert_eq!(
+        (exit, out.is_empty(), String::from_utf8(err).expect("UTF-8")),
+        (
+            2,
+            true,
+            refused(&format!(
+                "manifest {path} is not JSON: nesting deeper than the reader takes at byte {}",
+                json::MAX_DEPTH
+            ))
+        )
+    );
+}
+
+#[test]
+fn an_output_of_two_dashes_prints_the_receipt_and_writes_no_file() {
+    let found = held("output_dashes");
+    assert_eq!((found.exit, found.written.as_deref()), (1, None));
+    assert_eq!(found.out, held("judge_stdout").out);
+    assert!(
+        fs::symlink_metadata("--").is_err(),
+        "no entry named -- stands in the working directory"
+    );
+    assert!(has_receipt(&held(&format!("{CARRIED}/0"))));
+}
+
+fn credited(value: bool) -> Value {
+    let mut receipt = Object::new();
+    receipt.insert("credited", Value::Bool(value));
+    Value::Object(receipt)
+}
+
+#[test]
+fn the_exit_follows_the_receipts_credit() {
+    assert_eq!(exit(&credited(true)), 0);
+    assert_eq!(exit(&credited(false)), 1);
+}
+
+#[test]
+fn the_lane_holds_each_receipt_to_the_campaigns_revision() {
+    let scratch = Scratch::new("recovery-command");
+    let written = write_run(&scratch.0, campaign("CR-1"), 1, &Run::new("CR-1"));
+    let text = fs::read_to_string(&written.receipt).expect("the receipt reads");
+    let receipts = [json::parse_unique(&text).expect("the receipt is JSON")];
+    let document = members(&MANIFEST);
+    let name = "cr1-controller-reset";
+    let named = |revision: &str| {
+        lane(
+            field(document, "platforms"),
+            &Text::from(name),
+            field(members(field(document, "profiles")), name),
+            &receipts,
+            &Text::from("d".repeat(64)),
+            &Text::from(revision),
+        )
+        .expect("the lane judges the receipt")
+        .iter()
+        .any(|reason| {
+            reason
+                .to_string()
+                .starts_with("the receipts name revision ")
+        })
+    };
+    assert!(named(&"e".repeat(40)));
+    assert!(!named(REVISION));
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stream {
+    Buffer,
+    Fails,
+    FlushFails,
+}
+
+struct Sink {
+    stream: Stream,
+    bytes: Vec<u8>,
+}
+
+impl Write for Sink {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        match self.stream {
+            Stream::Buffer => {
+                self.bytes.extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            Stream::Fails => Err(io::Error::from_raw_os_error(libc::ENOSPC)),
+            Stream::FlushFails => Ok(bytes.len()),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self.stream {
+            Stream::FlushFails => Err(io::Error::from_raw_os_error(libc::ENOSPC)),
+            _ => Ok(()),
+        }
+    }
+}
+
+fn exits_on(row: &Object, out: Stream, err: Stream) -> (u8, String, String) {
+    let inputs = Inputs::of(row);
+    let sink = |stream| Sink {
+        stream,
+        bytes: Vec::new(),
+    };
+    let (mut out, mut err) = (sink(out), sink(err));
+    let exit = inputs.ran(row, &mut out, &mut err);
+    let text = |sink: Sink| String::from_utf8(sink.bytes).expect("a stream is UTF-8");
+    (exit, text(out), text(err))
+}
+
+fn exits(name: &str, out: Stream, err: Stream) -> (u8, String, String) {
+    exits_on(row(name), out, err)
+}
+
+const FULL: &str = "recovery-packages: standard output: No space left on device (os error 28)\n";
+
+#[test]
+fn a_failing_stream_exits_120() {
+    let carried = format!("{CARRIED}/2");
+    for name in [carried.as_str(), "judge_stdout", "help"] {
+        for failing in [Stream::Fails, Stream::FlushFails] {
+            let found = exits(name, failing, Stream::Buffer);
+            assert_eq!(found, (120, String::new(), FULL.to_owned()), "{name}");
+            assert_eq!(exits(name, failing, failing).0, 120, "{name}");
+        }
+        let (exit, out, err) = exits(name, Stream::Buffer, Stream::Buffer);
+        assert!(exit < 2 && !out.is_empty() && err.is_empty(), "{name}");
+    }
+    for name in ["judge_refused_campaign", "absent_word"] {
+        for failing in [Stream::Fails, Stream::FlushFails] {
+            let found = exits(name, Stream::Buffer, failing);
+            assert_eq!(found, (120, String::new(), String::new()), "{name}");
+        }
+        let (exit, out, err) = exits(name, Stream::Buffer, Stream::Buffer);
+        assert_eq!(
+            (exit, out.is_empty(), err.is_empty()),
+            (2, true, false),
+            "{name}"
+        );
+    }
+    let written = exits(&format!("{CARRIED}/0"), Stream::Fails, Stream::Buffer);
+    assert_eq!(written, (1, String::new(), String::new()));
+}
+
+/// A recorded row whose `stdout_bytes` reaches `chunk` and passes `blksize` fails inside the script's
+/// `try` with exit 2; a smaller one fails at the interpreter's exit with 120. The entry exits 120 for
+/// each.
+#[test]
+fn a_full_standard_output_exits_120_on_either_side_of_the_scripts_buffer() {
+    let Value::Array(rows) = recorded("stream_full") else {
+        panic!("the stream rows are a list");
+    };
+    let mut sides = Vec::new();
+    for row in rows.iter().map(members) {
+        let bytes = number(field(row, "stdout_bytes"));
+        let over = bytes >= number(field(row, "chunk")) && bytes > number(field(row, "blksize"));
+        sides.push((over, number(field(row, "exit"))));
+        let name = string(field(row, "name"));
+        let found = exits_on(row, Stream::Fails, Stream::Buffer);
+        assert_eq!(found, (120, String::new(), FULL.to_owned()), "{name}");
+        let printed = exits_on(row, Stream::Buffer, Stream::Buffer);
+        assert_eq!(printed.1.len() as u64, bytes, "{name}");
+    }
+    for (over, exit) in &sides {
+        assert_eq!(*exit, if *over { 2 } else { 120 }, "{sides:?}");
+    }
+    let over: Vec<bool> = sides.iter().map(|(over, _)| *over).collect();
+    assert_eq!(over, [false, false, true], "{sides:?}");
+}
+
+#[test]
+fn the_receipt_carries_the_packages_digest() {
+    let name = format!("{CARRIED}/0");
+    let (found, inputs) = ran_in(&name);
+    assert_eq!(found.exit, 1);
+    let text = fs::read_to_string(inputs.path().join("package.json")).expect("the receipt reads");
+    let digest = string(field(&receipt(&text), "judge_sha256"));
+    assert_eq!(Some(digest.as_str()), judges::digest("recovery_packages"));
+    assert_ne!(Some(digest.as_str()), judges::digest("hit_gate"));
+    assert_ne!(digest, string(recorded("judge_sha256")));
+}
+
+fn opened(path: &Path, write: bool) -> File {
+    OpenOptions::new()
+        .read(!write)
+        .write(write)
+        .create(write)
+        .truncate(write)
+        .open(path)
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
+#[test]
+fn a_stream_opened_for_reading_exits_120() {
+    let scratch = Scratch::new("recovery-command");
+    let (out_path, err_path) = (scratch.0.join("out"), scratch.0.join("err"));
+    create(&out_path, b"");
+    create(&err_path, b"");
+    let run = |args: &[&str], out: &File, err: &File| {
+        let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+        command(
+            &top(),
+            &args,
+            &mut Unbuffered(out.as_fd()),
+            &mut Unbuffered(err.as_fd()),
+        )
+    };
+    let (out, err) = (opened(&out_path, false), opened(&err_path, true));
+    assert_eq!(run(&["check"], &out, &err), 120);
+    let line = "recovery-packages: standard output: Bad file descriptor (os error 9)\n";
+    assert_eq!(fs::read_to_string(&err_path).expect("reads"), line);
+    let (out, err) = (opened(&out_path, true), opened(&err_path, false));
+    assert_eq!(run(&[], &out, &err), 120);
+    let (out, err) = (opened(&out_path, true), opened(&err_path, true));
+    assert_eq!(run(&["check"], &out, &err), 0);
+    assert_eq!(
+        fs::read_to_string(&out_path).expect("reads"),
+        Ran::of(row(&format!("{CARRIED}/2"))).out
+    );
+    assert_eq!(run(&[], &out, &err), 2);
+    assert!(
+        fs::read_to_string(&err_path)
+            .expect("reads")
+            .starts_with(USAGE)
+    );
+}
+
+const ROLE: &str = "KESTRIKE_RECOVERY_COMMAND_ROLE";
+const ROLE_FILTER: &str = "recovery_packages::command::tests::role_of_the_closed_streams";
+
+#[test]
+fn a_closed_stream_takes_every_byte() {
+    let scratch = Scratch::new("recovery-command");
+    let output =
+        std::process::Command::new(std::env::current_exe().expect("the test executable is named"))
+            .args(["--exact", ROLE_FILTER, "--test-threads=1"])
+            .env(ROLE, &scratch.0)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .output()
+            .expect("the role starts");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert_eq!(
+        fs::read_to_string(scratch.0.join("result")).expect("the role wrote its result"),
+        "closed 0 0 2"
+    );
+}
+
+#[test]
+fn role_of_the_closed_streams() {
+    let started: Vec<String> = std::env::args().skip(1).collect();
+    if started != ["--exact", ROLE_FILTER, "--test-threads=1"] {
+        return;
+    }
+    let Some(scratch) = std::env::var_os(ROLE) else {
+        return;
+    };
+    // SAFETY: `close` takes no pointer, and this process runs this case alone on one test thread, so
+    // no other thread writes to descriptors 1 and 2 while `run` does.
+    let closed = unsafe { (libc::close(1), libc::close(2)) };
+    let state = if closed == (0, 0) { "closed" } else { "open" };
+    let help = run(&top(), &[OsString::from("--help")]);
+    let check = run(&top(), &[OsString::from("check")]);
+    let usage = run(&top(), &[]);
+    File::create_new(Path::new(&scratch).join("result"))
+        .and_then(|mut result| write!(result, "{state} {help} {check} {usage}"))
+        .expect("the result is written");
+}
+
+/// A directory opens for reading alone, so a write to a stream on it returns `EBADF`: the command exits
+/// 120 if it writes to the directory descriptor. If it writes only to the other stream, `check` returns
+/// 0 and an empty argument list returns 2. `judge` with `--output` writes the receipt to its path and
+/// returns the receipt's exit with both streams on the directory.
+#[test]
+fn a_written_stream_on_a_directory_exits_120() {
+    let scratch = Scratch::new("recovery-command");
+    let (out_path, err_path) = (scratch.0.join("out"), scratch.0.join("err"));
+    let out = File::create_new(&out_path).expect("the output file is new");
+    let err = File::create_new(&err_path).expect("the error file is new");
+    let directory = File::open(&scratch.0).expect("the directory opens for reading");
+    let run = |args: &[&str], out: &File, err: &File| {
+        let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+        command(
+            &top(),
+            &args,
+            &mut Unbuffered(out.as_fd()),
+            &mut Unbuffered(err.as_fd()),
+        )
+    };
+    assert_eq!(run(&["check"], &directory, &err), 120);
+    let line = "recovery-packages: standard output: Bad file descriptor (os error 9)\n";
+    assert_eq!(fs::read_to_string(&err_path).expect("reads"), line);
+    assert_eq!(run(&[], &out, &directory), 120);
+    assert_eq!(fs::read(&out_path).expect("reads"), b"");
+    assert_eq!(run(&["check"], &out, &directory), 0);
+    assert_eq!(
+        fs::read_to_string(&out_path).expect("reads"),
+        Ran::of(row(&format!("{CARRIED}/2"))).out
+    );
+    assert_eq!(run(&[], &directory, &err), 2);
+    let usage = fs::read_to_string(&err_path).expect("reads");
+    assert!(usage[line.len()..].starts_with(USAGE), "{usage}");
+    let row = row(&format!("{CARRIED}/0"));
+    let inputs = Inputs::of(row);
+    let exit = inputs.ran(
+        row,
+        &mut Unbuffered(directory.as_fd()),
+        &mut Unbuffered(directory.as_fd()),
+    );
+    assert_eq!(inputs.outcome(exit, b"", b""), Ran::of(row));
+    assert!(has_receipt(&Ran::of(row)));
+}
+
+#[test]
+fn the_default_manifest_stands_under_top() {
+    let scratch = Scratch::new("recovery-command");
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let exit = command(&scratch.0, &[OsString::from("check")], &mut out, &mut err);
+    let manifest = scratch.0.join(crate::hit_gate::MANIFEST);
+    let manifest = manifest.to_str().expect("a scratch path is UTF-8");
+    assert_eq!(
+        (exit, out.is_empty(), String::from_utf8(err).expect("UTF-8")),
+        (
+            2,
+            true,
+            refused(&format!("manifest '{manifest}' {UNREADABLE}"))
+        )
+    );
+    assert_eq!(held(&format!("{CARRIED}/2")).exit, 0);
+}
+
+#[test]
+fn a_campaign_past_the_read_limit_is_refused_ahead_of_the_write() {
+    let scratch = Scratch::new("recovery-command");
+    let campaign = scratch.0.join("campaign.json");
+    create(&campaign, b"");
+    opened(&campaign, true)
+        .set_len(READ_LIMIT + 1)
+        .expect("the file grows sparsely");
+    let output = scratch.0.join("package.json");
+    let args = ["judge", "--campaign", "", "--output", ""].map(OsString::from);
+    let mut args = args.to_vec();
+    args[2] = campaign.clone().into_os_string();
+    args[4] = output.clone().into_os_string();
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let exit = command(&top(), &args, &mut out, &mut err);
+    let path = campaign.to_str().expect("a scratch path is UTF-8");
+    assert_eq!(
+        (exit, out.is_empty(), String::from_utf8(err).expect("UTF-8")),
+        (
+            2,
+            true,
+            refused(&format!("campaign '{path}' exceeds {READ_LIMIT} bytes"))
+        )
+    );
+    assert!(fs::symlink_metadata(&output).is_err());
+    assert!(has_receipt(&held(&format!("{CARRIED}/0"))));
+}

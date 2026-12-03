@@ -12,10 +12,12 @@
 //! Judgments, each through `Envelope::check`:
 //! - an allowance equal to the total returns `Ok(TOTAL)`, and an empty envelope fits an allowance of zero;
 //! - an allowance equal to a nonzero category's running sum is not refused at that category or at the zero
-//!   ones after it: the refusal names the next nonzero category, and after the last one there is none;
-//! - one byte less than the total refuses `Short` naming `OwnerServe` with `needed` equal to the total;
+//!   ones after it: the refusal names the next nonzero category, and after the last one there is none. An
+//!   allowance of zero, the running sum through the leading zero category `StorageRoot`, is refused the
+//!   same way, at `StorageControl`;
 //! - for each nonzero category an allowance one below its running sum refuses `Short` with that category,
-//!   its running sum and the allowance.
+//!   its running sum and the allowance. The last row is one byte less than the total: it names `OwnerServe`
+//!   with `needed` equal to the total.
 //!
 //! `Envelope::check` is a pure function and the tests hold no fixture, so each assertion ends in the test's
 //! own result line.
@@ -74,6 +76,11 @@ fn planted() -> Envelope {
         Some(&Category::OwnerServe),
         "premise: a zero category follows the last nonzero one"
     );
+    assert_eq!(
+        (Category::ALL.first(), envelope.bytes(Category::StorageRoot)),
+        (Some(&Category::StorageRoot), 0),
+        "premise: the first category is StorageRoot and holds zero"
+    );
     envelope
 }
 
@@ -92,10 +99,20 @@ fn an_empty_envelope_fits_an_allowance_of_zero() {
 }
 
 /// An allowance equal to a category's running sum does not refuse at that category, nor at a zero category
-/// that shares the sum: the refusal names the next nonzero category with its own running sum.
+/// that shares the sum: the refusal names the next nonzero category with its own running sum. The first sum
+/// is zero, through the leading zero category `StorageRoot`.
 #[test]
 fn an_allowance_equal_to_a_running_sum_refuses_at_the_next_nonzero_category() {
     let envelope = planted();
+    assert_eq!(
+        envelope.check(0),
+        Err(EnvelopeError::Short {
+            category: Category::StorageControl,
+            needed: 5,
+            allowance: 0,
+        }),
+        "allowance 0 is the running sum through the leading zero category StorageRoot"
+    );
     for pair in NONZERO.windows(2) {
         let (_, _, allowance) = pair[0];
         let (next, _, needed) = pair[1];
@@ -112,23 +129,9 @@ fn an_allowance_equal_to_a_running_sum_refuses_at_the_next_nonzero_category() {
     }
 }
 
-/// One byte less than the total refuses `Short` at the last nonzero category, with `needed` equal to the
-/// total.
-#[test]
-fn one_byte_less_than_the_total_refuses_at_the_last_nonzero_category() {
-    let envelope = planted();
-    assert_eq!(
-        envelope.check(TOTAL - 1),
-        Err(EnvelopeError::Short {
-            category: Category::OwnerServe,
-            needed: TOTAL,
-            allowance: TOTAL - 1,
-        })
-    );
-}
-
 /// For each nonzero category, an allowance one below its running sum refuses `Short` with that category,
-/// its running sum and the allowance.
+/// its running sum and the allowance. The last row is one byte less than the total and names `OwnerServe`
+/// with `needed` equal to the total.
 #[test]
 fn one_below_a_running_sum_refuses_at_that_category() {
     let envelope = planted();

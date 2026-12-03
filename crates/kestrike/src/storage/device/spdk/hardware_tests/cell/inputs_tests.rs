@@ -1,0 +1,1058 @@
+//! `Inputs::read` stores the value it validated for each variable.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
+
+use super::inputs::{Inputs, Workload};
+use super::measure::checked;
+use super::measure_tests::{WORKLOAD, variables};
+use super::owner_tests::Scratch;
+use super::phases::{Plan, five_phases};
+use super::phases_tests::TAPE;
+use super::sim::Sim;
+use super::tape::Tape;
+use crate::storage::owner_fixture::TestPlatform;
+
+fn fifo(path: &Path) {
+    let name = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
+    // SAFETY: `name` is a NUL-terminated string that outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+}
+
+fn admitted(scratch: &Scratch) -> HashMap<String, String> {
+    let mut whole = variables(&scratch.path().join("state"));
+    let workload = scratch.path().join("workload.json");
+    std::fs::write(&workload, WORKLOAD).unwrap();
+    let workload = workload.to_str().unwrap().to_owned();
+    whole.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), workload);
+    whole
+}
+
+fn given(whole: &HashMap<String, String>, changes: &[(&str, &str)]) -> HashMap<String, String> {
+    let mut changed = whole.clone();
+    for (name, value) in changes {
+        changed.insert(format!("KESTRIKE_CELL_{name}"), (*value).to_owned());
+    }
+    changed
+}
+
+fn refusal(whole: &HashMap<String, String>, changes: &[(&str, &str)]) -> Option<String> {
+    let changed = given(whole, changes);
+    checked(&|name| changed.get(name).cloned()).err()
+}
+
+/// `probed` runs `checked` on its own thread and waits up to ten seconds for its result. On timeout or channel disconnect, `probed` attempts a nonblocking writer open on `fifo` to unblock a waiting reader before panicking.
+fn probed(
+    whole: &HashMap<String, String>,
+    changes: &[(&str, &str)],
+    fifo: &Path,
+) -> Option<String> {
+    let changed = given(whole, changes);
+    let (sent, received) = std::sync::mpsc::channel();
+    let probe = std::thread::spawn(move || {
+        let _ = sent.send(checked(&|name| changed.get(name).cloned()).err());
+    });
+    match received.recv_timeout(std::time::Duration::from_secs(10)) {
+        Ok(refused) => {
+            probe.join().unwrap();
+            refused
+        }
+        Err(_) => {
+            let writer = (std::fs::OpenOptions::new().write(true))
+                .custom_flags(libc::O_NONBLOCK)
+                .open(fifo);
+            drop(writer);
+            panic!("`checked` returned no result within ten seconds of {changes:?}");
+        }
+    }
+}
+
+/// Before state directory creation, `checked` reports which variable points to a FIFO or a file larger than 1 MiB.
+#[test]
+fn a_special_or_oversized_input_file_is_refused_before_any_effect() {
+    let scratch = Scratch::new();
+    let whole = admitted(&scratch);
+    assert!(refusal(&whole, &[]).is_none());
+    let at = |name: &str| scratch.path().join(name).to_str().unwrap().to_owned();
+    fifo(Path::new(&at("fifo")));
+    let padded = |bytes: usize| format!("{WORKLOAD}{}", " ".repeat(bytes - WORKLOAD.len()));
+    std::fs::write(at("long"), padded((1 << 20) + 1)).unwrap();
+    std::fs::write(at("full"), padded(1 << 20)).unwrap();
+    assert!(refusal(&whole, &[("WORKLOAD", &at("full"))]).is_none());
+    for (name, special, long) in [
+        (
+            "WORKLOAD",
+            vec![("WORKLOAD", at("fifo"))],
+            vec![("WORKLOAD", at("long"))],
+        ),
+        (
+            "TARGETS",
+            vec![("CLASS", "candidate".to_owned()), ("TARGETS", at("fifo"))],
+            vec![("CLASS", "candidate".to_owned()), ("TARGETS", at("long"))],
+        ),
+    ] {
+        let changes = |pairs: &[(&'static str, String)]| {
+            let pairs: Vec<(&str, &str)> = pairs
+                .iter()
+                .map(|(name, value)| (*name, value.as_str()))
+                .collect();
+            refusal(&whole, &pairs)
+        };
+        let waited = |pairs: &[(&'static str, String)]| {
+            let pairs: Vec<(&str, &str)> = pairs
+                .iter()
+                .map(|(name, value)| (*name, value.as_str()))
+                .collect();
+            probed(&whole, &pairs, Path::new(&at("fifo")))
+        };
+        let named = Some(format!("KESTRIKE_CELL_{name}"));
+        assert_eq!(waited(&special), named);
+        assert_eq!(changes(&long), named);
+    }
+    let targets = [("CLASS", "candidate"), ("TARGETS", &at("workload.json"))];
+    assert!(refusal(&whole, &targets).is_none());
+    assert!(!scratch.path().join("state").exists());
+}
+
+/// `Inputs::read` looks each variable up once. If the provider returns a malformed `KESTRIKE_CELL_DEVICE` or `KESTRIKE_CELL_TARGETS` value on the first lookup, `Inputs::read` returns `Err` with that variable's name.
+#[test]
+fn each_variable_is_read_once() {
+    let scratch = Scratch::new();
+    let mut whole = variables(scratch.path());
+    whole.insert("KESTRIKE_CELL_CLASS".to_owned(), "candidate".to_owned());
+    whole.insert("KESTRIKE_CELL_TARGETS".to_owned(), "/t.json".to_owned());
+    let lookups = RefCell::new(HashMap::<String, u32>::new());
+    let counted = |name: &str| {
+        *lookups.borrow_mut().entry(name.to_owned()).or_default() += 1;
+        whole.get(name).cloned()
+    };
+    let read = Inputs::read(&counted).unwrap();
+    assert_eq!(read.device.to_str(), Some("/dev/nvme1n1"));
+    assert_eq!(read.targets, Some("/t.json".into()));
+    let lookups = lookups.into_inner();
+    assert_eq!(lookups.len(), whole.len());
+    assert!(lookups.values().all(|&count| count == 1), "{lookups:?}");
+
+    for (name, first) in [
+        ("KESTRIKE_CELL_DEVICE", "/dev/../etc/passwd"),
+        ("KESTRIKE_CELL_TARGETS", "relative.json"),
+    ] {
+        let asked = RefCell::new(0);
+        let changing = |asked_name: &str| {
+            if asked_name != name {
+                return whole.get(asked_name).cloned();
+            }
+            *asked.borrow_mut() += 1;
+            match *asked.borrow() {
+                1 => Some(first.to_owned()),
+                _ => whole.get(asked_name).cloned(),
+            }
+        };
+        assert_eq!(Inputs::read(&changing), Err(name.to_owned()));
+    }
+}
+
+fn changed(from: &str, to: &str) -> String {
+    assert_eq!(WORKLOAD.matches(from).count(), 1, "{from}");
+    WORKLOAD.replacen(from, to, 1)
+}
+
+fn refused(from: &str, to: &str) -> String {
+    Workload::parse(changed(from, to).as_bytes()).unwrap_err()
+}
+
+const ZEROS: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+
+fn taped(load: &[usize], rate: u64, open: &[(u64, usize)], saturation: &[(u64, usize)]) -> Tape {
+    let mut text =
+        format!("{{\"form\":1,\"kind\":\"made\",\"seed\":6,\"workload_sha256\":\"{ZEROS}\"}}\n");
+    text += &format!("{{\"section\":\"load\",\"rows\":{}}}\n", load.len());
+    for (key, class) in load.iter().enumerate() {
+        text += &format!("[null,\"fill\",{key},{class},1]\n");
+    }
+    let rows = open.len();
+    text += &format!("{{\"section\":\"open\",\"rows\":{rows},\"rate\":{rate}}}\n");
+    for (at, (key, class)) in open.iter().enumerate() {
+        let offset = at as u128 * 1_000_000 / u128::from(rate);
+        text += &format!("[{offset},\"get\",{key},{class},1]\n");
+    }
+    let rows = saturation.len();
+    text += &format!("{{\"section\":\"saturation\",\"rows\":{rows}}}\n");
+    for (key, class) in saturation {
+        text += &format!("[null,\"get\",{key},{class},1]\n");
+    }
+    Tape::parse(&text).unwrap()
+}
+
+#[test]
+fn the_plan_holds_a_key_for_the_population_and_for_each_new_key_of_the_tape() {
+    let workload = Workload::parse(WORKLOAD.as_bytes()).unwrap();
+    let plan = workload.plan("made-run-1", 1 << 30, u64::MAX);
+    assert_eq!(plan.shape.keys, 8);
+    let golden = workload.sized(&plan, &Tape::parse(TAPE).unwrap()).unwrap();
+    assert_eq!(golden.shape.keys, 8 + 2);
+    let mut budget = golden.clone();
+    budget.shape.keys = 8;
+    assert_eq!(budget, plan);
+
+    let (load, saturation) = ([1; 8], [(7, 1); 8]);
+    let hits: Vec<(u64, usize)> = (0..9).map(|at| (at % 8, 1)).collect();
+    let none = workload
+        .sized(&plan, &taped(&load, 3, &hits, &saturation))
+        .unwrap();
+    assert_eq!(none, plan);
+    let mut one = hits.clone();
+    one[4] = (8, 1);
+    let sized = workload
+        .sized(&plan, &taped(&load, 3, &one, &saturation))
+        .unwrap();
+    assert_eq!(sized.shape.keys, 9);
+    let mut two = one.clone();
+    two[8] = (9, 1);
+    let sized = workload
+        .sized(&plan, &taped(&load, 3, &two, &saturation))
+        .unwrap();
+    assert_eq!(sized.shape.keys, 10);
+
+    let busy = changed("\"requests_per_second\":3", "\"requests_per_second\":2000");
+    let busy = busy.replacen("\"steady_s\":2", "\"steady_s\":300", 1);
+    let busy = busy.replacen("\"miss_share\":0.25", "\"miss_share\":0", 1);
+    let workload = Workload::parse(busy.as_bytes()).unwrap();
+    let plan = workload.plan("made-run-1", 1 << 30, u64::MAX);
+    assert_eq!(plan.shape.keys, 8);
+    let hits: Vec<(u64, usize)> = (0..600_000).map(|at| (at % 8, 1)).collect();
+    let sized = workload
+        .sized(&plan, &taped(&load, 2000, &hits, &saturation))
+        .unwrap();
+    assert_eq!(sized, plan);
+    assert_eq!(sized.shape.layout(), plan.shape.layout());
+}
+
+#[test]
+fn a_workload_whose_rows_of_one_measure_pass_the_judges_cap_is_refused_before_any_effect() {
+    let rate = |rate: u64, key: &str, span: u64| {
+        let text = changed(
+            "\"requests_per_second\":3",
+            &format!("\"requests_per_second\":{rate}"),
+        );
+        let from = format!("\"{key}\":{}", if key == "steady_s" { 2 } else { 3 });
+        assert_eq!(text.matches(&from).count(), 1);
+        text.replacen(&from, &format!("\"{key}\":{span}"), 1)
+    };
+    let population = |count: u64| {
+        changed(
+            "\"population_objects\":8",
+            &format!("\"population_objects\":{count}"),
+        )
+    };
+    let closed = changed("\"saturation_s\":1", "\"saturation_s\":86400");
+    let closed = closed.replacen(
+        "\"requests_per_second\":3",
+        "\"requests_per_second\":1000000",
+        1,
+    );
+    for held in [
+        population(1 << 25),
+        rate(524_288, "steady_s", 64),
+        rate(524_288, "restart_span_s", 64),
+        closed,
+    ] {
+        let read = Workload::parse(held.as_bytes());
+        assert!(read.is_ok(), "{read:?}");
+    }
+    let limit = "rows of one measure, above the judge's limit of 33554432";
+    let cases = [
+        (
+            population((1 << 25) + 1),
+            format!("sizes.population_objects: 33554433 {limit}"),
+        ),
+        (
+            rate(524_288, "steady_s", 65),
+            format!("rates.requests_per_second * durations.steady_s: 34078720 {limit}"),
+        ),
+        (
+            rate(524_288, "restart_span_s", 65),
+            format!("rates.requests_per_second * durations.restart_span_s: 34078720 {limit}"),
+        ),
+        (
+            rate(1_000_000, "steady_s", 86_400),
+            format!("rates.requests_per_second * durations.steady_s: 86400000000 {limit}"),
+        ),
+    ];
+    let scratch = Scratch::new();
+    let whole = admitted(&scratch);
+    let path = scratch.path().join("workload.json");
+    for (text, refused) in cases {
+        assert_eq!(Workload::parse(text.as_bytes()).unwrap_err(), refused);
+        std::fs::write(&path, text).unwrap();
+        let named = format!("KESTRIKE_CELL_WORKLOAD: {refused}");
+        assert_eq!(refusal(&whole, &[]), Some(named));
+    }
+    assert!(!scratch.path().join("state").exists());
+}
+
+/// The preflight holds the load, steady and restart rows to the judge's limit of one measure and admits the longest saturation at the highest rate, so the usage text states that the saturation's hits meet that limit at the judge.
+#[test]
+fn the_usage_text_states_that_the_saturation_s_hits_meet_the_row_limit_at_the_judge() {
+    let sentence = "The saturation's count of hits depends on the measured throughput and is not checked ahead of the run. A run
+that counts more than 2^25 hits in its saturation, the judge's limit of rows of one measure, ends at the judge
+with exit 1 behind all five phases, unless the samples file of all phases would first pass 8 GiB: that run is
+cut at the line that would pass it, with exit 1 and no judge.
+";
+    assert_eq!(super::inputs::USAGE.matches(sentence).count(), 1);
+    let above = refused(
+        "\"population_objects\":8",
+        "\"population_objects\":33554433",
+    );
+    let limit = format!("above the judge's limit of {}", 1u64 << 25);
+    assert!(above.ends_with(&limit), "{above}");
+    let longest = changed("\"saturation_s\":1", "\"saturation_s\":86400");
+    let longest = longest.replacen(
+        "\"requests_per_second\":3",
+        "\"requests_per_second\":1000000",
+        1,
+    );
+    let longest = longest.replacen("\"steady_s\":2", "\"steady_s\":1", 1);
+    let longest = longest.replacen("\"restart_span_s\":3", "\"restart_span_s\":1", 1);
+    for held in ["\"saturation_s\":86400", "\"requests_per_second\":1000000"] {
+        assert_eq!(longest.matches(held).count(), 1, "{held}");
+    }
+    let scratch = Scratch::new();
+    let whole = admitted(&scratch);
+    assert_eq!(refusal(&whole, &[]), None);
+    std::fs::write(scratch.path().join("workload.json"), &longest).unwrap();
+    assert_eq!(refusal(&whole, &[]), None);
+    let over = longest.replacen("\"steady_s\":1", "\"steady_s\":64", 1);
+    std::fs::write(scratch.path().join("workload.json"), over).unwrap();
+    let refused = refusal(&whole, &[]).unwrap();
+    assert!(refused.ends_with(&limit), "{refused}");
+}
+
+#[test]
+fn a_workload_whose_fills_in_flight_pass_the_staged_bound_is_refused_before_any_effect() {
+    let wide = |concurrency: u64| {
+        changed(
+            "\"concurrency\":2",
+            &format!("\"concurrency\":{concurrency}"),
+        )
+    };
+    assert_eq!(super::ops::STAGED_LIMIT, 1 << 30);
+    assert!(Workload::parse(wide(1023).as_bytes()).is_ok());
+    let over = "rates.concurrency: 1024 fills in flight of 1048832 bytes stage 1074003968 bytes, above the owner's bound of 1073741824";
+    assert_eq!(Workload::parse(wide(1024).as_bytes()).unwrap_err(), over);
+    let both = wide(1024).replacen("\"weights\":[0,1]", "\"weights\":[1,1]", 1);
+    assert_eq!(Workload::parse(both.as_bytes()).unwrap_err(), over);
+    let unweighted = wide(1024).replacen("[4096,1048576]", "[1048576,4096]", 1);
+    let unweighted = unweighted.replacen(
+        "\"large_object_bytes\":1048576",
+        "\"large_object_bytes\":4096",
+        1,
+    );
+    let unselected = "rates.concurrency: 1024 fills in flight of 1048640 bytes stage 1073807360 bytes, above the owner's bound of 1073741824";
+    assert_eq!(
+        Workload::parse(unweighted.as_bytes()).unwrap_err(),
+        unselected
+    );
+
+    let scratch = Scratch::new();
+    let whole = admitted(&scratch);
+    std::fs::write(scratch.path().join("workload.json"), wide(1024)).unwrap();
+    let refused = refusal(&whole, &[]).unwrap();
+    assert_eq!(refused, format!("KESTRIKE_CELL_WORKLOAD: {over}"));
+    assert!(!scratch.path().join("state").exists());
+
+    let edge = Workload::parse(wide(1023).as_bytes()).unwrap();
+    let other = Plan {
+        population: 9,
+        ..edge.plan("made-run-1", 1 << 30, u64::MAX)
+    };
+    let small = super::phases_tests::plan().shape;
+    let arena = small.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, small.bytes);
+    let tape = Tape::parse(TAPE).unwrap();
+    let ran = five_phases(&mut rig, scratch.path(), &other, &tape, || Some(1));
+    assert_eq!(ran.cut.map(|cut| cut.what).as_deref(), Some("tape"));
+}
+
+#[test]
+fn a_workload_whose_load_charges_more_units_than_a_tenure_offers_is_refused() {
+    let sized = |population: u64, weights: &str| {
+        let text = changed(
+            "\"population_objects\":8",
+            &format!("\"population_objects\":{population}"),
+        );
+        text.replacen("\"weights\":[0,1]", &format!("\"weights\":{weights}"), 1)
+    };
+    let read = |population: u64, weights: &str| {
+        let workload = Workload::parse(sized(population, weights).as_bytes()).unwrap();
+        let plan = workload.plan("made-run-1", 1 << 26, u64::MAX);
+        let offered = ((1 << 26) - plan.shape.prefix().unwrap()) / 4096 - 1;
+        (workload.held(&plan.shape), offered)
+    };
+    let over = |population: u64, least: u64, offered: u64| {
+        Err(format!(
+            "KESTRIKE_CELL_WORKLOAD: sizes.population_objects: its {population} objects charge at least {} units, {least} each in the smallest class with a weight, and a tenure's payload offers {offered}",
+            population * least
+        ))
+    };
+    let (fitting, offered) = read(62, "[0,1]");
+    assert_eq!((fitting, offered, 62 * 261), (Ok(()), 16307, 16182));
+    let (most, offered) = read(63, "[0,1]");
+    assert_eq!((offered, 63 * 261), (16307, 16443));
+    assert_eq!(most, over(63, 261, offered));
+    let (mixed, offered) = read(700, "[1,1]");
+    assert_eq!((mixed, offered), (Ok(()), 16027));
+    let (small, offered) = read(6697, "[1,0]");
+    assert_eq!((small, offered, 6697 * 2), (Ok(()), 13395, 13394));
+    let (small, offered) = read(6698, "[1,0]");
+    assert_eq!((offered, 6698 * 2), (13395, 13396));
+    assert_eq!(small, over(6698, 2, offered));
+
+    let scratch = Scratch::new();
+    let whole = admitted(&scratch);
+    let path = scratch.path().join("workload.json");
+    std::fs::write(&path, sized(1002, "[0,1]")).unwrap();
+    assert_eq!(refusal(&whole, &[]), None);
+    std::fs::write(&path, sized(1003, "[0,1]")).unwrap();
+    assert_eq!(Err(refusal(&whole, &[]).unwrap()), over(1003, 261, 261655));
+    std::fs::write(&path, sized(4000, "[0,1]")).unwrap();
+    assert_eq!(Err(refusal(&whole, &[]).unwrap()), over(4000, 261, 260339));
+    assert!(!scratch.path().join("state").exists());
+}
+
+#[test]
+fn a_tape_whose_load_rows_charge_more_units_than_a_tenure_offers_is_refused() {
+    let mixed = changed("\"population_objects\":8", "\"population_objects\":100");
+    let mixed = mixed.replacen("\"weights\":[0,1]", "\"weights\":[1,1]", 1);
+    let workload = Workload::parse(mixed.as_bytes()).unwrap();
+    let plan = workload.plan("made-run-1", 1 << 26, u64::MAX);
+    assert_eq!(workload.held(&plan.shape), Ok(()));
+    let offered = ((1 << 26) - plan.shape.prefix().unwrap()) / 4096 - 1;
+    assert_eq!(offered, 16291);
+    let loaded = |large: usize| {
+        let load: Vec<usize> = (0..100).map(|key| usize::from(key < large)).collect();
+        let hits: Vec<(u64, usize)> = (0..9).map(|key| (key, load[key as usize])).collect();
+        let saturation: Vec<(u64, usize)> = (0..100).map(|key| (key, load[key as usize])).collect();
+        workload.sized(&plan, &taped(&load, 3, &hits, &saturation))
+    };
+    assert_eq!(62 * 261 + 38 * 2, 16258);
+    assert_eq!(loaded(62), Ok(plan.clone()));
+    assert_eq!(63 * 261 + 37 * 2, 16517);
+    let refused = "the tape: its load rows charge 16517 units and the new keys of its open rows 0, and a tenure's payload offers 16291";
+    assert_eq!(loaded(63), Err(refused.to_owned()));
+    assert_eq!(loaded(0), Ok(plan.clone()));
+}
+
+#[test]
+fn a_tape_of_other_rows_than_the_workloads_is_refused() {
+    let mixed = changed("\"weights\":[0,1]", "\"weights\":[1,1]");
+    let workload = Workload::parse(mixed.as_bytes()).unwrap();
+    let plan = workload.plan("made-run-1", 1 << 30, u64::MAX);
+    let (load, saturation) = ([1, 0, 1, 1, 1, 1, 1, 1], [(7, 1); 8]);
+    let hits: Vec<(u64, usize)> = (0..9)
+        .map(|at| (at % 8, 1 - usize::from(at % 8 == 1)))
+        .collect();
+    let whole = taped(&load, 3, &hits, &saturation);
+    assert_eq!(workload.sized(&plan, &whole), Ok(plan.clone()));
+    type Rows<'r> = &'r [(u64, usize)];
+    let refused = |load: &[usize], rate: u64, open: Rows<'_>, saturation: Rows<'_>| {
+        let tape = taped(load, rate, open, saturation);
+        workload.sized(&plan, &tape).unwrap_err()
+    };
+    let dimensions = "the tape: sections of";
+    assert!(refused(&load[..7], 3, &hits, &[(6, 1); 7]).starts_with(dimensions));
+    assert!(refused(&load, 3, &hits[..8], &saturation).starts_with(dimensions));
+    let longer = [&hits[..], &hits[..1]].concat();
+    assert!(refused(&load, 3, &longer, &saturation).starts_with(dimensions));
+    assert!(refused(&load, 4, &hits, &saturation).starts_with(dimensions));
+    let mut unweighted = load;
+    unweighted[2] = 2;
+    let row = "the tape: load row 2 ";
+    assert!(refused(&unweighted, 3, &hits, &saturation).starts_with(row));
+    let opened = |changes: &[(usize, (u64, usize))]| {
+        let mut open = hits.clone();
+        for (at, row) in changes {
+            open[*at] = *row;
+        }
+        refused(&load, 3, &open, &saturation)
+    };
+    let row = "the tape: open row 4 ";
+    assert_eq!(hits[4], (4, 1));
+    for other in [(9, 1), (4, 0), (4, 2), (8, 2)] {
+        assert!(opened(&[(4, other)]).starts_with(row), "{other:?}");
+    }
+    assert!(opened(&[(2, (8, 0)), (4, (8, 0))]).starts_with(row));
+    let mut unfilled = saturation;
+    unfilled[5] = (7, 0);
+    let row = "the tape: saturation row 5 ";
+    assert!(refused(&load, 3, &hits, &unfilled).starts_with(row));
+}
+
+#[test]
+fn a_tape_row_of_a_class_with_no_weight_or_a_new_key_under_no_miss_share_is_refused() {
+    let workload = Workload::parse(WORKLOAD.as_bytes()).unwrap();
+    let plan = workload.plan("made-run-1", 1 << 30, u64::MAX);
+    let (load, saturation) = ([1; 8], [(7, 1); 8]);
+    let hits: Vec<(u64, usize)> = (0..9).map(|at| (at % 8, 1)).collect();
+    let mut missing = hits.clone();
+    missing[4] = (8, 1);
+    let whole = taped(&load, 3, &missing, &saturation);
+    assert_eq!(workload.sized(&plan, &whole).unwrap().shape.keys, 9);
+
+    let mut unweighted = load;
+    unweighted[2] = 0;
+    let reads: Vec<(u64, usize)> = (0..9)
+        .map(|at| (at % 8, usize::from(at % 8 != 2)))
+        .collect();
+    let loaded = workload.sized(&plan, &taped(&unweighted, 3, &reads, &saturation));
+    let named = "the tape: load row 2 is not the fill of key 2 in a class with a weight";
+    assert_eq!(loaded, Err(named.to_owned()));
+    let mut drawn = hits.clone();
+    drawn[4] = (8, 0);
+    let opened = workload.sized(&plan, &taped(&load, 3, &drawn, &saturation));
+    let open = "the tape: open row 4 reads key 8 in class 0, ";
+    assert!(opened.unwrap_err().starts_with(open));
+
+    for (share, keys) in [
+        ("0", None),
+        ("0.0", None),
+        ("0.000000000", None),
+        ("0.000000001", Some(9)),
+        ("0.5", Some(9)),
+    ] {
+        let text = changed("\"miss_share\":0.25", &format!("\"miss_share\":{share}"));
+        let workload = Workload::parse(text.as_bytes()).unwrap();
+        let sized = workload.sized(&plan, &whole);
+        match keys {
+            Some(keys) => assert_eq!(sized.unwrap().shape.keys, keys, "{share}"),
+            None => {
+                let open = "the tape: open row 4 reads key 8 in class 1, ";
+                assert!(sized.unwrap_err().starts_with(open), "{share}");
+            }
+        }
+        let filled = workload.sized(&plan, &taped(&load, 3, &hits, &saturation));
+        assert_eq!(filled, Ok(plan.clone()), "{share}");
+    }
+}
+
+#[test]
+fn a_workload_file_reads_in_each_form_the_tape_generator_reads() {
+    let row = format!("{{\"path\":\"a.rs\",\"sha256\":\"{ZEROS}\"}}");
+    let other = format!(
+        "{{\"sha256\":\"{}\",\"path\":\"b\"}}",
+        "0123456789abcdef".repeat(4)
+    );
+    let long_kind = format!("\"kind\":\"{}\"", "a-0".repeat(10) + "zz");
+    for (from, to) in [
+        ("\"kind\":\"made\"", "\"kind\":\"ebs-gp3-1\""),
+        ("\"kind\":\"made\"", long_kind.as_str()),
+        ("\"kind\":\"made\"", "\"kind\":\"m\\u0061de\""),
+        ("\"kind\":", " \"kind\"\t:\r\n"),
+        ("\"inputs\":[]", &format!("\"inputs\":[{row},{other}]")),
+        ("\"weights\":[0,1]", "\"weights\":[4294967295,1]"),
+        (
+            "\"large_object_bytes\":1048576",
+            "\"large_object_bytes\":4096",
+        ),
+        (
+            "\"population_objects\":8",
+            "\"population_objects\":33554432",
+        ),
+        ("\"concurrency\":2", "\"concurrency\":1023"),
+        (
+            "\"requests_per_second\":3",
+            "\"requests_per_second\":1000000",
+        ),
+        ("\"miss_share\":0.25", "\"miss_share\":0"),
+        ("\"miss_share\":0.25", "\"miss_share\":0.0"),
+        ("\"miss_share\":0.25", "\"miss_share\":0.250"),
+        ("\"miss_share\":0.25", "\"miss_share\":0.999999999"),
+        ("\"raw_flush\":false", "\"raw_flush\":true"),
+        ("\"refill_cap_s\":60", "\"refill_cap_s\":86400"),
+        ("\"seeds\":[6,5]", "\"seeds\":[0,16777215]"),
+    ] {
+        let read = Workload::parse(changed(from, to).as_bytes());
+        assert!(read.is_ok(), "{to}: {read:?}");
+    }
+    let read = Workload::parse(changed("\"kind\":\"made\"", "\"kind\":\"m\\u0061de\"").as_bytes());
+    assert_eq!(read.unwrap().kind, "made");
+}
+
+#[test]
+fn a_workload_file_past_a_bound_of_this_harness_is_refused_by_its_key() {
+    let kind = |kind: &str| format!("\"kind\":{kind}");
+    let cases: Vec<(&str, String, &str)> = vec![
+        (
+            "\"kind\":\"made\"",
+            kind("\"Made\""),
+            "kind: is not 1 to 32 bytes",
+        ),
+        (
+            "\"kind\":\"made\"",
+            kind("\"made up\""),
+            "kind: is not 1 to 32 bytes",
+        ),
+        (
+            "\"kind\":\"made\"",
+            kind("\"made\\\"\""),
+            "kind: is not 1 to 32 bytes",
+        ),
+        (
+            "\"kind\":\"made\"",
+            kind(&format!("\"{}\"", "a".repeat(33))),
+            "kind: is not 1 to 32 bytes",
+        ),
+        (
+            "\"volume_gib\":1",
+            "\"volume_gib\":1048576".to_owned(),
+            "sizes.volume_gib: is not an integer from 1 to 1048575",
+        ),
+        (
+            "\"metadata_bytes\":[64,256]",
+            "\"metadata_bytes\":[64,1072693249]".to_owned(),
+            "sizes.metadata_bytes: with its class's object_bytes",
+        ),
+    ];
+    for (from, to, refusal) in cases {
+        let read = refused(from, &to);
+        assert!(read.starts_with(refusal), "{to}: {read}");
+    }
+    let held = changed(
+        "\"metadata_bytes\":[64,256]",
+        "\"metadata_bytes\":[64,1072693248]",
+    );
+    let held = held.replacen("\"concurrency\":2", "\"concurrency\":1", 1);
+    assert!(Workload::parse(held.as_bytes()).is_ok());
+}
+
+#[test]
+fn a_workload_file_the_tape_generator_refuses_is_refused_by_its_key() {
+    let row = |path: &str, digest: &str| format!("{{\"path\":\"{path}\",\"sha256\":\"{digest}\"}}");
+    let rows = |rows: &[String]| format!("\"inputs\":[{}]", rows.join(","));
+    let upper = ZEROS.replacen('0', "A", 1);
+    let many = format!("\"object_bytes\":[{}]", vec!["4096"; 65].join(","));
+    let kind = |kind: &str| format!("\"kind\":{kind}");
+    let cases: Vec<(&str, String, &str)> = vec![
+        (
+            "\"kind\":\"made\"",
+            kind("\"\""),
+            "kind: is not 1 to 32 bytes",
+        ),
+        ("\"kind\":\"made\"", kind("7"), "kind: is not a string"),
+        (
+            "\"inputs\":[]",
+            "\"inputs\":{}".to_owned(),
+            "inputs: is not an array",
+        ),
+        (
+            "\"inputs\":[]",
+            "\"inputs\":[1]".to_owned(),
+            "inputs[0]: is not an object",
+        ),
+        (
+            "\"inputs\":[]",
+            "\"inputs\":[{\"path\":\"a\"}]".to_owned(),
+            "inputs[0].sha256: the key is missing",
+        ),
+        (
+            "\"inputs\":[]",
+            rows(&[row("", ZEROS)]),
+            "inputs[0].path: is empty",
+        ),
+        (
+            "\"inputs\":[]",
+            rows(&[row("a", ZEROS), row("a", ZEROS)]),
+            "inputs[1].path: repeats",
+        ),
+        (
+            "\"inputs\":[]",
+            rows(&[row("a", &upper)]),
+            "inputs[0].sha256: is not 64 lowercase",
+        ),
+        (
+            "\"inputs\":[]",
+            rows(&[row("a", &ZEROS[1..])]),
+            "inputs[0].sha256: is not 64 lowercase",
+        ),
+        (
+            "\"inputs\":[]",
+            "\"inputs\":[{\"path\":\"a\",\"sha256\":7}]".to_owned(),
+            "inputs[0].sha256: is not a string",
+        ),
+        (
+            "\"inputs\":[]",
+            "\"inputs\":[{\"path\":\"a\",\"size\":7}]".to_owned(),
+            "inputs[0].size: the key is unknown",
+        ),
+        (
+            "\"object_bytes\":[4096,1048576]",
+            "\"object_bytes\":[]".to_owned(),
+            "sizes.object_bytes: is not 1 to 64 items",
+        ),
+        (
+            "\"object_bytes\":[4096,1048576]",
+            many,
+            "sizes.object_bytes: is not 1 to 64 items",
+        ),
+        (
+            "\"object_bytes\":[4096,1048576]",
+            "\"object_bytes\":[0,1048576]".to_owned(),
+            "sizes.object_bytes[0]: is not an integer from 1",
+        ),
+        (
+            "\"metadata_bytes\":[64,256]",
+            "\"metadata_bytes\":[64]".to_owned(),
+            "sizes.metadata_bytes: differs in length",
+        ),
+        (
+            "\"weights\":[0,1]",
+            "\"weights\":[1]".to_owned(),
+            "sizes.weights: differs in length",
+        ),
+        (
+            "\"weights\":[0,1]",
+            "\"weights\":[0,0]".to_owned(),
+            "sizes.weights: do not sum",
+        ),
+        (
+            "\"weights\":[0,1]",
+            "\"weights\":[4294967296,1]".to_owned(),
+            "sizes.weights: do not sum",
+        ),
+        (
+            "\"weights\":[0,1]",
+            "\"weights\":[18446744073709551615,18446744073709551615]".to_owned(),
+            "sizes.weights: do not sum",
+        ),
+        (
+            "\"large_object_bytes\":1048576",
+            "\"large_object_bytes\":8192".to_owned(),
+            "sizes.large_object_bytes: is none of sizes.object_bytes",
+        ),
+        (
+            "\"large_object_bytes\":1048576",
+            "\"large_object_bytes\":0".to_owned(),
+            "sizes.large_object_bytes: is not an integer from 1",
+        ),
+        (
+            "\"volume_gib\":1",
+            "\"volume_gib\":0".to_owned(),
+            "sizes.volume_gib: is not an integer from 1",
+        ),
+        (
+            "\"population_objects\":8",
+            "\"population_objects\":0".to_owned(),
+            "sizes.population_objects: is not an integer",
+        ),
+        (
+            "\"population_objects\":8",
+            "\"population_objects\":4294967297".to_owned(),
+            "sizes.population_objects: is not an integer",
+        ),
+        (
+            "\"population_objects\":8",
+            "\"population_objects\":8.0".to_owned(),
+            "sizes.population_objects: is not an integer",
+        ),
+        (
+            "\"population_objects\":8",
+            "\"population_objects\":8e0".to_owned(),
+            "sizes.population_objects: is not an integer",
+        ),
+        (
+            "\"population_objects\":8",
+            "\"population_objects\":-0".to_owned(),
+            "sizes.population_objects: is not an integer",
+        ),
+        (
+            "\"keys\":\"uniform\"",
+            "\"keys\":\"zipf\"".to_owned(),
+            "sizes.keys: names a distribution other than uniform",
+        ),
+        (
+            "\"keys\":\"uniform\"",
+            "\"keys\":1".to_owned(),
+            "sizes.keys: is not a string",
+        ),
+        (
+            "\"concurrency\":2",
+            "\"concurrency\":0".to_owned(),
+            "rates.concurrency: is not an integer from 1 to 1024",
+        ),
+        (
+            "\"concurrency\":2",
+            "\"concurrency\":1025".to_owned(),
+            "rates.concurrency: is not an integer from 1 to 1024",
+        ),
+        (
+            "\"requests_per_second\":3",
+            "\"requests_per_second\":1000001".to_owned(),
+            "rates.requests_per_second: is not an integer",
+        ),
+        (
+            "\"raw_flush\":false",
+            "\"raw_flush\":0".to_owned(),
+            "rates.raw_flush: is not a boolean",
+        ),
+        (
+            "\"steady_s\":2",
+            "\"steady_s\":0".to_owned(),
+            "durations.steady_s: is not an integer from 1 to 86400",
+        ),
+        (
+            "\"saturation_s\":1",
+            "\"saturation_s\":86401".to_owned(),
+            "durations.saturation_s: is not an integer",
+        ),
+        (
+            "\"restart_span_s\":3",
+            "\"restart_span_s\":0".to_owned(),
+            "durations.restart_span_s: is not an integer",
+        ),
+        (
+            "\"refill_cap_s\":60",
+            "\"refill_cap_s\":86401".to_owned(),
+            "durations.refill_cap_s: is not an integer",
+        ),
+        (
+            "\"seeds\":[6,5]",
+            "\"seeds\":[]".to_owned(),
+            "seeds: is empty",
+        ),
+        (
+            "\"seeds\":[6,5]",
+            "\"seeds\":[6,6]".to_owned(),
+            "seeds[1]: repeats an earlier item",
+        ),
+        (
+            "\"seeds\":[6,5]",
+            "\"seeds\":[16777216]".to_owned(),
+            "seeds[0]: is not an integer from 0 to 16777215",
+        ),
+        (
+            "\"seeds\":[6,5]",
+            "\"seeds\":6".to_owned(),
+            "seeds: is not an array",
+        ),
+        (
+            "\"kind\":\"made\",",
+            "\"kind\":\"made\",\"extra\":1,".to_owned(),
+            "extra: the key is unknown",
+        ),
+        (
+            "\"kind\":\"made\",",
+            "\"kind\":\"made\",\"kind\":\"made\",".to_owned(),
+            "byte 15: the key \"kind\" repeats",
+        ),
+        (
+            ",\"seeds\":[6,5]",
+            String::new(),
+            "seeds: the key is missing",
+        ),
+        ("\"seeds\":[6,5]}", "\"seeds\":[6,5]} x".to_owned(), "byte "),
+        (
+            "\"seeds\":[6,5]}",
+            "\"seeds\":[[[[[[[[6]]]]]]]]}".to_owned(),
+            "byte ",
+        ),
+        ("\"seeds\":[6,5]", "\"seeds\":[06]".to_owned(), "byte "),
+        (
+            "\"seeds\":[6,5]",
+            "\"seeds\":[18446744073709551616]".to_owned(),
+            "byte ",
+        ),
+    ];
+    for (from, to, refusal) in cases {
+        let read = refused(from, &to);
+        assert!(read.starts_with(refusal), "{to}: {read}");
+    }
+    let control = "a control character inside a string";
+    for (path, fault) in [
+        ("a\u{1}b", control),
+        ("a\tb", control),
+        ("a\u{1f}", control),
+        ("\\ud83d", "invalid escape"),
+        ("\\ud83d\\u0041", "invalid escape"),
+        ("\\ud83d\\ud83d", "invalid escape"),
+        ("\\ude00", "invalid escape"),
+        ("\\u12", "invalid escape"),
+        ("\\x41", "invalid escape"),
+    ] {
+        let read = refused("\"inputs\":[]", &rows(&[row(path, ZEROS)]));
+        assert!(
+            read.starts_with("byte ") && read.ends_with(fault),
+            "{path:?}: {read}"
+        );
+    }
+    for path in ["\\ud83d\\ude00", "a\\tb", "a\u{7f}b", "a b"] {
+        let read = changed("\"inputs\":[]", &rows(&[row(path, ZEROS)]));
+        assert!(Workload::parse(read.as_bytes()).is_ok(), "{path:?}");
+    }
+    for share in [
+        "1",
+        "1.0",
+        "0.5e0",
+        "2.5e-1",
+        "-0.5",
+        "-0",
+        "0.1234567890",
+        "\"0.25\"",
+        "0.25000000000000000001",
+        "true",
+    ] {
+        let read = refused("\"miss_share\":0.25", &format!("\"miss_share\":{share}"));
+        assert!(
+            read.starts_with("rates.miss_share: is not a decimal"),
+            "{share}: {read}"
+        );
+    }
+    assert!(
+        Workload::parse(b"\xff")
+            .unwrap_err()
+            .starts_with("byte 0: invalid UTF-8")
+    );
+    assert!(
+        Workload::parse(b"[]")
+            .unwrap_err()
+            .starts_with("is not an object")
+    );
+}
+
+#[test]
+fn a_workload_the_tape_generator_refuses_ends_the_preflight_by_its_variable() {
+    let scratch = Scratch::new();
+    let whole = admitted(&scratch);
+    let path = scratch.path().join("workload.json");
+    for (from, to, key) in [
+        ("\"weights\":[0,1]", "\"weights\":[0,0]", "sizes.weights"),
+        ("\"keys\":\"uniform\"", "\"keys\":\"zipf\"", "sizes.keys"),
+        (
+            "\"inputs\":[]",
+            "\"inputs\":[{\"path\":\"a\",\"sha256\":\"0\"}]",
+            "inputs[0].sha256",
+        ),
+        ("\"inputs\":[]", "\"inputs\":[1]", "inputs[0]"),
+        ("\"kind\":\"made\"", "\"kind\":\"\"", "kind"),
+        ("\"seeds\":[6,5]", "\"seeds\":[6,5,6]", "seeds[2]"),
+        (
+            "\"miss_share\":0.25",
+            "\"miss_share\":2.5e-1",
+            "rates.miss_share",
+        ),
+        (
+            "\"large_object_bytes\":1048576",
+            "\"large_object_bytes\":8192",
+            "sizes.large_object_bytes",
+        ),
+    ] {
+        std::fs::write(&path, changed(from, to)).unwrap();
+        let refused = refusal(&whole, &[]).unwrap();
+        let named = format!("KESTRIKE_CELL_WORKLOAD: {key}: ");
+        assert!(refused.starts_with(&named), "{refused}");
+    }
+    assert!(!scratch.path().join("state").exists());
+}
+
+#[test]
+fn a_workload_of_many_seeds_reads_and_a_repeated_one_is_refused_at_its_place() {
+    let seeds: Vec<String> = (0..150_000u64).map(|seed| seed.to_string()).collect();
+    let listed = format!("\"seeds\":[{}]", seeds.join(","));
+    let many = changed("\"seeds\":[6,5]", &listed);
+    assert!(many.len() < 1 << 20);
+    let read = Workload::parse(many.as_bytes()).unwrap();
+    assert_eq!(read.seeds.len(), 150_000);
+    let again = many.replacen("149999]", "149999,7]", 1);
+    let refused = Workload::parse(again.as_bytes()).unwrap_err();
+    assert_eq!(refused, "seeds[150000]: repeats an earlier item");
+}
+
+/// The 2 MiB volume fits every class's record. With 100 new keys, `sized` counts 108 keys (8 existing and 100 new); with 1,200 new keys, `sized` rejects the tape because the metadata prefix fills the volume.
+#[test]
+fn a_tape_whose_new_keys_fill_the_volume_with_metadata_is_refused() {
+    let busy = changed("\"requests_per_second\":3", "\"requests_per_second\":400");
+    let busy = busy.replacen("\"weights\":[0,1]", "\"weights\":[1,0]", 1);
+    let workload = Workload::parse(busy.as_bytes()).unwrap();
+    let plan = workload.plan("made-run-1", 2 << 20, u64::MAX);
+    assert_eq!(workload.held(&plan.shape), Ok(()));
+    let (load, saturation) = ([0; 8], [(7, 0); 8]);
+    let opened = |new: u64| -> Vec<(u64, usize)> {
+        let hits = (0..1200 - new).map(|at| (at % 8, 0));
+        hits.chain((0..new).map(|at| (8 + at, 0))).collect()
+    };
+    let fitting = workload.sized(&plan, &taped(&load, 400, &opened(100), &saturation));
+    assert_eq!(fitting.map(|plan| plan.shape.keys), Ok(108));
+    let filling = workload.sized(&plan, &taped(&load, 400, &opened(1200), &saturation));
+    let refused = "KESTRIKE_CELL_WORKLOAD: bytes: the metadata prefix fills the volume";
+    assert_eq!(filling, Err(refused.to_owned()));
+}
+
+#[test]
+fn a_volume_below_the_record_of_a_class_is_refused_at_the_plan_and_at_every_tape() {
+    let busy = changed("\"requests_per_second\":3", "\"requests_per_second\":200");
+    let busy = busy.replacen("\"weights\":[0,1]", "\"weights\":[1,0]", 1);
+    let workload = Workload::parse(busy.as_bytes()).unwrap();
+    let plan = workload.plan("made-run-1", 1 << 20, u64::MAX);
+    let named = "KESTRIKE_CELL_WORKLOAD: storage config: RecordExceedsPayload";
+    let unplaced = workload.held(&plan.shape).unwrap_err();
+    assert!(unplaced.starts_with(named), "{unplaced}");
+    let (load, saturation) = ([0; 8], [(7, 0); 8]);
+    for new in [0, 100] {
+        let hits = (0..600 - new).map(|at| (at % 8, 0));
+        let opened: Vec<(u64, usize)> = hits.chain((0..new).map(|at| (8 + at, 0))).collect();
+        let unsized_plan = workload.sized(&plan, &taped(&load, 200, &opened, &saturation));
+        let refused = unsized_plan.unwrap_err();
+        assert!(refused.starts_with(named), "{new}: {refused}");
+    }
+}
+
+pub(crate) fn single_extent(new: u64) -> (Workload, Plan, Tape) {
+    let small = changed(
+        "\"object_bytes\":[4096,1048576]",
+        "\"object_bytes\":[4096,200000]",
+    );
+    let small = small.replacen(
+        "\"large_object_bytes\":1048576",
+        "\"large_object_bytes\":200000",
+        1,
+    );
+    let small = small.replacen(
+        "\"requests_per_second\":3",
+        "\"requests_per_second\":500",
+        1,
+    );
+    let small = small.replacen("\"weights\":[0,1]", "\"weights\":[1,0]", 1);
+    let workload = Workload::parse(small.as_bytes()).unwrap();
+    let plan = workload.plan("made-run-1", 1 << 20, u64::MAX);
+    let hits = (0..1500 - new).map(|at| (at % 8, 0));
+    let opened: Vec<(u64, usize)> = hits.chain((0..new).map(|at| (8 + at, 0))).collect();
+    let tape = taped(&[0; 8], 500, &opened, &[(7, 0); 8]);
+    (workload, plan, tape)
+}
+
+#[test]
+fn a_tape_of_single_extent_classes_whose_new_keys_fill_the_volume_is_refused() {
+    let (workload, plan, fitting) = single_extent(89);
+    assert_eq!(plan.shape.large_objects(), Ok(0));
+    assert_eq!(workload.held(&plan.shape), Ok(()));
+    let heavy = changed(
+        "\"object_bytes\":[4096,1048576]",
+        "\"object_bytes\":[4096,200000]",
+    );
+    let heavy = heavy.replacen(
+        "\"large_object_bytes\":1048576",
+        "\"large_object_bytes\":200000",
+        1,
+    );
+    let heavy = Workload::parse(heavy.as_bytes()).unwrap();
+    let unheld = "KESTRIKE_CELL_WORKLOAD: sizes.population_objects: its 8 objects charge at least 392 units, 49 each in the smallest class with a weight, and a tenure's payload offers 207";
+    assert_eq!(heavy.held(&plan.shape), Err(unheld.to_owned()));
+    assert_eq!(workload.sized(&plan, &fitting).unwrap().shape.keys, 97);
+    let (workload, plan, charged) = single_extent(90);
+    let over = "the tape: its load rows charge 16 units and the new keys of its open rows 180, and a tenure's payload offers 195";
+    assert_eq!(workload.sized(&plan, &charged), Err(over.to_owned()));
+    let (workload, plan, filling) = single_extent(1450);
+    let refused = "KESTRIKE_CELL_WORKLOAD: bytes: the metadata prefix fills the volume";
+    assert_eq!(workload.sized(&plan, &filling), Err(refused.to_owned()));
+}

@@ -70,19 +70,21 @@ const UNHELD: &str = "the campaign's policy record is not JSON: the JSON object 
 /// contrast, `report` judges the `ticket` in `comparison` from the binding's undemoted result.
 ///
 /// `records` and `log` are what [`load`](super::load) returns; `document` passed the hit gate's
-/// check, and `manifest_sha256` is the SHA-256 of its bytes. `campaign_sha256` and `judge_sha256`
-/// stand in the receipt as given, and `ids`, `lane` and `judge_sha256` reach the hit gate's judgment
-/// through [`hit_gate()`]. `log`, `campaign` and `document` must satisfy the JSON reader's nesting
-/// limit of [`json::MAX_DEPTH`] levels.
+/// check, and `manifest_sha256` is the SHA-256 of its bytes. `campaign_sha256` and `judges.frame`
+/// stand in the receipt as given, the second as `judge_sha256`, and `ids`, `lane` and
+/// `judges.hit_gate` reach the hit gate's judgment through [`hit_gate()`]. `log`, `campaign` and
+/// `document` must satisfy the JSON reader's nesting limit of [`json::MAX_DEPTH`] levels.
 ///
 /// The root of `sources` is an absolute, resolved path, as [`check`] requires. [`check`] can start
 /// Git, the lister's build, the lister and the Python command of `sources`, and [`git_show`] starts
 /// Git for each record at the campaign's commit. The caller is each child's only waiter until it is
 /// reaped: `SIGCHLD` stays at its default disposition or at a handler without `SA_NOCLDWAIT`, and
 /// `SIGPIPE` stays ignored until the call returns. `sources` sets the time limit of each Python,
-/// Cargo and lister child, counted from its spawn (default: 600 seconds; a limit past what `Instant`
+/// Cargo and lister child and of Git's listing of the tracked files, counted from its spawn
+/// (default: 600 seconds; a limit past what `Instant`
 /// holds sets no deadline), and the byte limit of each blob [`git_show`] reads. `report` waits with
-/// no bound to reap a child killed at its limit, and Git children run with no time limit, so the
+/// no bound to reap a child killed at its limit, and the Git children of [`git_show`] run with no
+/// time limit, so the
 /// whole call has no bound on its runtime. `report` reads the evidence files the campaign names and
 /// the files [`check`] reads.
 ///
@@ -115,7 +117,7 @@ pub fn report(
     manifest_sha256: &Text,
     ids: &ObligationIds,
     lane: &Lane<'_>,
-    judge_sha256: &Text,
+    judges: Judges<'_>,
 ) -> Result<Value, Refusal> {
     let binding = |reference: Option<&Value>, commit: &Value, hosts: &Object| {
         hit_gate(
@@ -126,7 +128,7 @@ pub fn report(
             manifest_sha256,
             ids,
             lane,
-            judge_sha256,
+            judges.hit_gate,
         )
     };
     let mut held = git_show;
@@ -139,12 +141,25 @@ pub fn report(
             campaign_sha256,
             document,
             manifest_sha256,
-            judge_sha256,
+            judge_sha256: judges.frame,
         },
         &mut held,
         &binding,
         &per_request,
     )
+}
+
+/// The two judges' SHA-256 digests that the caller of [`report`] holds, each as lowercase
+/// hexadecimal.
+#[derive(Clone, Copy, Debug)]
+pub struct Judges<'a> {
+    /// The measurement frame judge's digest, which the report's receipt writes as `judge_sha256`.
+    pub frame: &'a Text,
+    /// The hit gate judge's digest, which the gate's receipt writes as `judge_sha256`: where the
+    /// campaign's `hit_gate` file is judged, it stands in the report's receipt as
+    /// `hit_gate.gate.judge_sha256` and is part of the bytes of the gate's whole receipt, which
+    /// `hit_gate.receipt_sha256` digests.
+    pub hit_gate: &'a Text,
 }
 
 /// The digests and the manifest a receipt names.
@@ -700,6 +715,9 @@ impl Samples<'_> {
     }
 }
 
+/// `report_by` is [`report`] with the held read, the binding and the samples reader its caller
+/// passes. It writes `judges.frame` into the receipt, and the caller supplies the gate's digest
+/// through `binding`, which gives the hit gate's result.
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn report_by(
@@ -710,7 +728,7 @@ pub(super) fn report_by(
     campaign_sha256: &Text,
     document: &Value,
     manifest_sha256: &Text,
-    judge_sha256: &Text,
+    judges: Judges<'_>,
     held: &mut Held<'_>,
     binding: &Binding<'_>,
     reader: &Reader<'_>,
@@ -719,7 +737,7 @@ pub(super) fn report_by(
         campaign_sha256,
         document,
         manifest_sha256,
-        judge_sha256,
+        judge_sha256: judges.frame,
     };
     report_with(
         sources, records, log, campaign, named, held, binding, reader,
@@ -729,3 +747,15 @@ pub(super) fn report_by(
 #[cfg(test)]
 #[path = "report_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "report_blocks_tests.rs"]
+mod blocks_tests;
+
+#[cfg(test)]
+#[path = "report_comparison_support.rs"]
+pub(crate) mod comparison_support;
+
+#[cfg(test)]
+#[path = "report_authority_tests.rs"]
+mod authority_tests;

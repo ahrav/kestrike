@@ -90,10 +90,13 @@ jobs:
           python3 scripts/test-readiness.py
           python3 scripts/readiness.py check
           python3 scripts/test-quint-check.py
-      - name: Obligation catalog admission
-        run: python3 scripts/verify-receipts.py admit
       # A pull request's checkout is its test merge. The merge's first parent is
       # the base commit GitHub merged into, which `pull_request.base.sha` can lag.
+      # The admission and the scan each compare the checkout with that commit.
+      - name: Obligation catalog admission
+        env:
+          ADMIT_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before || 'origin/main' }}
+        run: python3 scripts/verify-receipts.py admit --base "$ADMIT_BASE"
       - name: Weakened-test scan
         env:
           SCAN_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before || 'origin/main' }}
@@ -104,11 +107,19 @@ jobs:
       github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 16
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      # The lane test
+      # test_cargo_starts_the_workspace_lane_s_runner_from_a_checkout_path_that_holds_whitespace
+      # runs the pinned stable's Cargo, and skips where that toolchain is not
+      # installed.
+      - name: Pinned toolchain
+        run: >-
+          exec timeout --kill-after=30s 5m
+          rustup toolchain install "$STABLE" --profile minimal
       - name: Lane cancellation tests
         run: python3 scripts/test-rust-lane.py
 
@@ -184,6 +195,8 @@ jobs:
           exec timeout --kill-after=60s 10m
           bash scripts/rust-lane.sh toolchains
       - name: Lint, workspace suite and protocol contract
+        env:
+          CARGO_BUILD_JOBS: "2"
         run: >-
           exec timeout --kill-after=60s 165m
           bash scripts/rust-lane.sh workspace

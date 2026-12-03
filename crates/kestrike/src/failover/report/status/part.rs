@@ -42,7 +42,8 @@ labels! {
 labels! {
     /// A shard's standby state in an exception row.
     Standby, pub STANDBYS, [
-        /// The record names a standby whose host reads live.
+        /// The record names a standby whose host reads live and holds a live attach of the active volume with its
+        /// pair enrolled.
         Named,
         /// The survey reads the shard enrolling past its reservation, in phase `Reserved` or later, or enrolling
         /// with the reservation the tick's plan admitted. Either condition applies regardless of exposure relative
@@ -349,6 +350,11 @@ pub struct ZonePart {
     pub gate_reason: Option<Reason>,
     /// Shards whose record names an owner whose attach of the active volume reads ended or gone.
     pub owners_ended: u32,
+    /// Shards that read [`Standby::Enrolling`] on the tick with their exposure clock open, and that the builder has
+    /// read so on every tick that read them for strictly longer than the zone loop's `attach_stuck_us`, on the
+    /// loop's clock. Each of them counts in the `Enrolling` slot of `standby` too, so the count is at most that
+    /// slot.
+    pub enrolling_past: u32,
     pub rows: Vec<ExceptionRow>,
 }
 
@@ -396,6 +402,7 @@ impl ZonePart {
             gate_state: None,
             gate_reason: None,
             owners_ended: 0,
+            enrolling_past: 0,
             rows: Vec::new(),
         }
     }

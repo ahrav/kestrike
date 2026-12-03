@@ -357,8 +357,15 @@ fn the_owner_lock_admits_an_instance_storage_device_under_every_deletion_observa
     use super::DeviceKind::{Ebs, Hdd, Nvme};
     let rows = [
         (Nvme, (0x1d0f, 0xcd01), None, true),
+        (Nvme, (0x1d0f, 0xcd01), Some(true), true),
+        (Nvme, (0x1d0f, 0xcd01), Some(false), true),
+        (Hdd, (0x1d0f, 0xcd02), None, true),
         (Hdd, (0x1d0f, 0xcd02), Some(true), true),
+        (Hdd, (0x1d0f, 0xcd02), Some(false), true),
         (Ebs, (0x1d0f, 0x8061), None, false),
+        (Ebs, (0x1d0f, 0x8061), Some(true), false),
+        (Ebs, (0x1d0f, 0x8061), Some(false), true),
+        (Hdd, (0x1d0f, 0x8061), None, false),
         (Hdd, (0x1d0f, 0x8061), Some(true), false),
         (Hdd, (0x1d0f, 0x8061), Some(false), true),
         (Nvme, (0x1d0f, 0xcd02), None, false),
@@ -379,38 +386,316 @@ fn the_owner_lock_admits_an_instance_storage_device_under_every_deletion_observa
         let prepared = setup
             .lock
             .prepare_verified(setup.host(), &Placement, assignment.clone())
-            .map(drop);
+            .map(|authority| authority.mapped().clone());
         let expected = match admitted {
-            true => Ok(()),
+            true => Ok(written.nvme.clone().unwrap()),
             false => Err(AdmissionError::DeleteOnTermination),
         };
         assert_eq!(prepared, expected, "{kind:?} {pci:x?} {deletion:?}");
+        let key = crate::failover::identity::Key::attachment(assignment.fields().incarnation);
+        let before = fs::read(setup.state.join("authority")).unwrap();
+        let (fresh, order, steps) = setup.fresh_under(&assignment, 0);
         if admitted {
+            assert_eq!(
+                fresh,
+                Ok(()),
+                "{kind:?} {pci:x?} {deletion:?}: the fresh preparation admits the row"
+            );
+            assert_eq!(
+                order,
+                ["record", "cas"],
+                "{kind:?} {pci:x?} {deletion:?}: the local write precedes the compare-and-swap"
+            );
+            assert_eq!(steps, WRITE, "{kind:?} {pci:x?} {deletion:?}");
+            let durable = local(&setup).unwrap();
+            assert_eq!(durable.binding(), record().binding());
+            assert_eq!(durable.pair().key, key);
             continue;
         }
-        let before = fs::read(setup.state.join("authority")).unwrap();
-        let mut fresh = None;
-        let steps = reached(|| {
-            fresh = Some(setup.lock.prepare_fresh_verified(
-                &setup.host.host,
-                &Placement,
-                &assignment,
-                0,
-                crate::failover::identity::Key::attachment(assignment.fields().incarnation),
-                || -> Result<(), ()> { panic!("compare-and-swap after a deletion refusal") },
-            ));
-        });
         assert_eq!(
-            fresh.unwrap(),
+            fresh,
             Err(FreshError::Admission(AdmissionError::DeleteOnTermination)),
             "{kind:?} {pci:x?} {deletion:?}"
         );
         assert!(
-            steps.is_empty(),
-            "{kind:?} {pci:x?} {deletion:?}: {steps:?}"
+            order.is_empty() && steps.is_empty(),
+            "{kind:?} {pci:x?} {deletion:?}: {order:?} {steps:?}"
         );
         assert_eq!(fs::read(setup.state.join("authority")).unwrap(), before);
     }
+}
+
+#[test]
+fn a_restart_authority_pairs_a_record_with_the_entry_of_its_own_volume_alone() {
+    let setup = Setup::new();
+    let agreeing = setup
+        .lock
+        .restart_authority(setup.host(), record())
+        .unwrap()
+        .unwrap();
+    let entry = setup.lock.mappings().unwrap().nvme.unwrap();
+    assert_eq!(agreeing.mapped(), &entry);
+    assert_eq!(agreeing.pair(), record().pair());
+    let mut elsewhere = record().binding().clone();
+    elsewhere.instance = "i-0fedcba9876543210".into();
+    let foreign = LocalRecord::fresh(elsewhere, record().pair().key, || Some([4; 16])).unwrap();
+    let refused = setup.lock.restart_authority(setup.host(), foreign);
+    assert_eq!(
+        refused.unwrap().map(drop),
+        Err(AdmissionError::Binding),
+        "a record of another instance"
+    );
+    type Rewrite = (&'static str, fn(&mut Mappings));
+    let rewrites: [Rewrite; 3] = [
+        ("another volume", |mappings| {
+            mappings.nvme.as_mut().unwrap().volume = "vol-0fedcba9876543210".into();
+        }),
+        ("another instance", |mappings| {
+            mappings.instance = "i-0fedcba9876543210".into();
+        }),
+        ("another boot", |mappings| {
+            mappings.boot = "6f2a9a1c-0000-4000-8000-000000000002".into();
+        }),
+    ];
+    for (name, rewrite) in rewrites {
+        let setup = Setup::new();
+        let mut written = setup.lock.mappings().unwrap();
+        let before = written.clone();
+        rewrite(&mut written);
+        assert_ne!(written, before, "{name}");
+        written.write(&setup.state.join("mappings")).unwrap();
+        let refused = setup.lock.restart_authority(setup.host(), record());
+        assert_eq!(
+            refused.unwrap().map(drop),
+            Err(AdmissionError::Binding),
+            "{name}"
+        );
+    }
+    let setup = Setup::new();
+    let mut bare = setup.lock.mappings().unwrap();
+    bare.nvme = None;
+    bare.eni = Some(mappings_tests::eni(1));
+    bare.write(&setup.state.join("mappings")).unwrap();
+    assert_eq!(setup.lock.mappings().unwrap().nvme, None);
+    let refused = setup.lock.restart_authority(setup.host(), record());
+    assert_eq!(
+        refused.unwrap().map(drop),
+        Err(AdmissionError::Binding),
+        "a mappings file with no device entry"
+    );
+    let setup = Setup::new();
+    fs::remove_file(setup.state.join("mappings")).unwrap();
+    assert!(
+        setup
+            .lock
+            .restart_authority(setup.host(), record())
+            .is_err(),
+        "an absent mappings file is the outer error"
+    );
+    type Missing = (&'static str, fn(&super::Host) -> PathBuf);
+    let missing: [Missing; 2] = [
+        ("instance", |host| {
+            host.sys.join("devices/virtual/dmi/id/board_asset_tag")
+        }),
+        ("boot", |host| host.proc.join("sys/kernel/random/boot_id")),
+    ];
+    for (name, identifier) in missing {
+        for mapped in [true, false] {
+            let setup = Setup::new();
+            fs::remove_file(identifier(setup.host())).unwrap();
+            assert_eq!(setup.host().instance_and_boot(), None, "{name}");
+            if !mapped {
+                fs::remove_file(setup.state.join("mappings")).unwrap();
+            }
+            let refused = setup.lock.restart_authority(setup.host(), record());
+            assert_eq!(
+                refused.unwrap().map(drop),
+                Err(AdmissionError::Instance),
+                "a host with no {name} refuses Instance ahead of the mappings read; mappings file present: {mapped}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_attach_authority_is_built_by_the_preparation_and_the_restart_alone() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let (mut found, mut taken) = (Vec::new(), Vec::new());
+    let (mut admissions, mut named) = (Vec::new(), Vec::new());
+    let mut dirs = vec![root.clone()];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            if path.is_dir() {
+                if !name.ends_with("_tests") && name != "tests" {
+                    dirs.push(path);
+                }
+                continue;
+            }
+            if !name.ends_with(".rs") || name.ends_with("_tests.rs") || name == "tests.rs" {
+                continue;
+            }
+            let source = fs::read_to_string(&path).unwrap();
+            let mut production = String::new();
+            let mut rest = source.as_str();
+            while let Some(at) = rest.find("#[cfg(test)]\nmod ") {
+                production.push_str(&rest[..at]);
+                let module = &rest[at..];
+                let line = module.find('\n').unwrap() + 1;
+                let declared = line + module[line..].find('\n').unwrap_or(module.len() - line);
+                if module[line..declared].trim_end().ends_with(';') {
+                    rest = &module[declared..];
+                } else {
+                    rest = "";
+                }
+            }
+            production.push_str(rest);
+            let flat: String = production.chars().filter(|c| !c.is_whitespace()).collect();
+            let file = path
+                .strip_prefix(&root)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            for pattern in [
+                "AttachAuthority{",
+                "Self{record",
+                "Self{mapped",
+                ".restart_authority(",
+                "AttachAuthority::of(",
+            ] {
+                let own = !pattern.starts_with("Self{") || file == "bind/authority.rs";
+                for _ in flat.matches(pattern).filter(|_| own) {
+                    found.push((file.clone(), pattern));
+                }
+            }
+            for by_value in [
+                ":AttachAuthority,",
+                ":AttachAuthority)",
+                ":(AttachAuthority,",
+            ] {
+                for (at, _) in flat.match_indices(by_value) {
+                    let before = &flat[..at];
+                    let holder = ["fn", "struct"]
+                        .into_iter()
+                        .filter_map(|keyword| Some((before.rfind(keyword)?, keyword.len())))
+                        .max()
+                        .map_or("", |(start, length)| &before[start + length..]);
+                    let holder = holder.split(['(', '<', '{']).next().unwrap();
+                    taken.push((file.clone(), holder.to_owned()));
+                }
+            }
+            for pattern in [
+                "structFreshAdmission{",
+                "implFreshAdmission{",
+                "FreshAdmission{authority,config}",
+                "Result<FreshAdmission,SpdkAttachError>",
+                "admitted:FreshAdmission,",
+                "Option<FreshAdmission>",
+                "Admission(FreshAdmission)",
+                "{ConnectError,FreshAdmission,SingleConnected}",
+            ] {
+                for _ in flat.matches(pattern) {
+                    admissions.push((file.clone(), pattern));
+                }
+            }
+            for _ in flat.matches("FreshAdmission") {
+                named.push(file.clone());
+            }
+        }
+    }
+    found.sort();
+    let expected = [
+        ("bind/authority.rs", "AttachAuthority{"),
+        ("bind/authority.rs", "AttachAuthority{"),
+        ("bind/authority.rs", "AttachAuthority{"),
+        ("bind/authority.rs", "AttachAuthority{"),
+        ("bind/authority.rs", "Self{record"),
+        ("storage/device/spdk/disk.rs", ".restart_authority("),
+    ];
+    let expected: Vec<(String, &str)> = expected
+        .iter()
+        .map(|(file, pattern)| (file.to_string(), *pattern))
+        .collect();
+    assert_eq!(
+        found, expected,
+        "the struct, its impl, the preparation's and the restart's literal, the test build's constructor and the driver's one call"
+    );
+    taken.sort();
+    let driver = "storage/device/spdk/disk.rs".to_owned();
+    let connect = "storage/device/spdk/connect.rs".to_owned();
+    assert_eq!(
+        taken,
+        [
+            (connect.clone(), "FreshAdmission".to_owned()),
+            (connect, "of".to_owned()),
+            (driver.clone(), "attach_single_fresh".to_owned()),
+            (driver.clone(), "connect_admitted".to_owned()),
+            (driver, "set_authority".to_owned())
+        ],
+        "the functions and the struct outside tests that take an authority by value"
+    );
+    admissions.sort();
+    let fencer = "host/fencer.rs";
+    let spdk = "storage/device/spdk/connect.rs";
+    let holders = [
+        (fencer, "Admission(FreshAdmission)"),
+        (fencer, "Option<FreshAdmission>"),
+        (fencer, "Result<FreshAdmission,SpdkAttachError>"),
+        (fencer, "{ConnectError,FreshAdmission,SingleConnected}"),
+        (spdk, "FreshAdmission{authority,config}"),
+        (spdk, "FreshAdmission{authority,config}"),
+        (spdk, "Result<FreshAdmission,SpdkAttachError>"),
+        (spdk, "admitted:FreshAdmission,"),
+        (spdk, "implFreshAdmission{"),
+        (spdk, "structFreshAdmission{"),
+    ];
+    let holders: Vec<(String, &str)> = holders
+        .iter()
+        .map(|(file, pattern)| (file.to_string(), *pattern))
+        .collect();
+    assert_eq!(
+        admissions, holders,
+        "the fresh admission outside tests: the fencer's kept value, its admission's return and the connector's \
+         argument, and in the connect module the type, the admission that builds it and the connect that opens it"
+    );
+    named.sort();
+    let files: Vec<String> = holders.iter().map(|(file, _)| file.clone()).collect();
+    assert_eq!(
+        named, files,
+        "every place that names the fresh admission is one of the holders"
+    );
+    let connect = fs::read_to_string(root.join(spdk)).unwrap();
+    assert!(
+        connect.contains(
+            "pub struct FreshAdmission {\n    authority: crate::bind::AttachAuthority,\n    config: SpdkConfig,\n}"
+        ),
+        "the admission's fields are private to the connect module"
+    );
+    assert!(
+        connect.contains("pub struct Compared(());")
+            && connect.contains("    #[cfg(test)]\n    pub(crate) fn assumed() -> Self {"),
+        "the single-reach connect's witness is built in the connect module, and by tests"
+    );
+    let authority = fs::read_to_string(root.join("bind/authority.rs")).unwrap();
+    assert!(
+        authority.contains("    #[cfg(test)]\n    pub(crate) fn of(record: LocalRecord, mapped: NvmeBinding) -> Self {"),
+        "the constructor that takes any record and entry stands in the test build alone"
+    );
+    assert!(
+        authority.contains("pub(crate) struct AttachAuthority {\n    record: LocalRecord,\n")
+            && authority.contains("\n    mapped: NvmeBinding,\n}"),
+        "the authority's fields are private to this module"
+    );
+    let disk = fs::read_to_string(root.join("storage/device/spdk/disk.rs")).unwrap();
+    assert!(
+        disk.contains("\n    fn connect_admitted(\n"),
+        "the connect under an authority is private to the driver"
+    );
+    assert!(
+        disk.contains("    #[cfg(test)]\n    pub(crate) fn set_authority(&mut self, authority: AttachAuthority) {"),
+        "the driver's setter of an authority stands in the test build alone"
+    );
 }
 
 pub(crate) fn marker_path(setup: &Setup, record: &LocalRecord) -> PathBuf {
@@ -1056,6 +1341,10 @@ type Fresh = (
 impl Setup {
     /// Runs the fresh path at attempt counter `attempt` with a compare-and-swap that succeeds, and returns its result, the order of its record write, logged as `record` at the directory sync, and its compare-and-swap, logged as `cas`, and the filesystem steps it reached.
     fn fresh(&mut self, attempt: u32) -> Fresh {
+        self.fresh_under(&assignment(), attempt)
+    }
+
+    fn fresh_under(&mut self, assignment: &AuthenticatedAssignment, attempt: u32) -> Fresh {
         let order = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let (log, observed) = (std::rc::Rc::clone(&order), std::rc::Rc::clone(&order));
         SCRIPT.set(Some(Script {
@@ -1070,9 +1359,9 @@ impl Setup {
         let result = self.lock.prepare_fresh_verified(
             &self.host.host,
             &Placement,
-            &assignment(),
+            assignment,
             attempt,
-            crate::failover::identity::Key::attachment(assignment().fields().incarnation),
+            crate::failover::identity::Key::attachment(assignment.fields().incarnation),
             move || {
                 log.borrow_mut().push("cas");
                 Ok(())
@@ -1160,7 +1449,7 @@ fn local_record_written_before_attempt_cas() {
         assert!(drawn(&written), "{start}: {written:?}");
         assert!(!drawn_ids.contains(&written.pair().exhid), "{start}");
         drawn_ids.push(written.pair().exhid);
-        assert_eq!(setup.prepare().unwrap().record, written, "{start}");
+        assert_eq!(setup.prepare().unwrap().into_record(), written, "{start}");
     }
 }
 

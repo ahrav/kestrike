@@ -40,6 +40,7 @@ impl WriteId {
 }
 
 pub(crate) fn stamp(block: &mut [u8], id: WriteId) {
+    assert_eq!(block.len(), UNIT_LEN, "a sealed block is one unit");
     let tag = id.bytes();
     for sector in block.as_chunks_mut::<SECTOR>().0.iter_mut().skip(1) {
         sector[..TAG].copy_from_slice(&tag);
@@ -53,12 +54,8 @@ pub(crate) fn stamped(block: &[u8], id: WriteId) -> bool {
         return true;
     }
     let tag = id.bytes();
-    block
-        .as_chunks::<SECTOR>()
-        .0
-        .iter()
-        .skip(1)
-        .all(|sector| sector[..TAG] == tag)
+    let sectors = block.as_chunks::<SECTOR>().0.iter().skip(1);
+    block.len() == UNIT_LEN && sectors.clone().all(|sector| sector[..TAG] == tag)
 }
 
 pub(crate) const fn room(header: usize) -> usize {

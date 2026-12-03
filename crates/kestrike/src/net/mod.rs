@@ -171,8 +171,6 @@ mod frame_seed_tests;
 mod frame_tests;
 #[cfg(test)]
 mod frame_vector_tests;
-#[cfg(test)]
-mod frame_version_two_tests;
 mod geometry;
 #[cfg(test)]
 mod geometry_tests;
@@ -399,8 +397,6 @@ mod sha_lanes_tests;
 pub(crate) mod sha_one;
 #[cfg(test)]
 mod shaper_held_count_tests;
-#[cfg(test)]
-mod slot_close_tests;
 mod slot_index;
 #[cfg(test)]
 mod sources_refusal_tests;

@@ -73,8 +73,6 @@ mod deadline_tests;
 #[cfg(test)]
 mod detached_gate_tests;
 #[cfg(test)]
-mod done_info_tests;
-#[cfg(test)]
 mod effect_clock_tests;
 #[cfg(test)]
 mod ended_read_custody_tests;
@@ -87,6 +85,8 @@ mod fence;
 pub(crate) use fence::gated;
 #[cfg(test)]
 mod fenced_invalidation_tests;
+#[cfg(test)]
+mod gate_command_wait_tests;
 #[cfg(test)]
 pub(crate) mod gate_fixture;
 #[cfg(test)]
@@ -167,8 +167,6 @@ mod ready;
 #[cfg(kani)]
 mod ready_kani;
 #[cfg(test)]
-mod ready_read_done_bound_tests;
-#[cfg(test)]
 mod release_driver_tests;
 #[cfg(test)]
 mod removed_slot_tests;
@@ -181,6 +179,8 @@ mod report_tests;
 mod reuse_tests;
 #[cfg(test)]
 mod root_area_tests;
+#[cfg(test)]
+mod sealed_bounds_tests;
 #[cfg(test)]
 mod sealed_older_root_tests;
 #[cfg(test)]
@@ -220,6 +220,8 @@ pub use warm::WarmSource;
 pub(crate) use warm::cycle_tests as warm_cycle;
 #[cfg(test)]
 pub(crate) use warm::sim_tests as warm_sim;
+#[cfg(test)]
+mod warm_encoding_tests;
 #[cfg(test)]
 mod warm_helper_panic_tests;
 #[cfg(test)]

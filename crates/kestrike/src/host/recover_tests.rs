@@ -1807,7 +1807,7 @@ fn an_owned_single_reach_record_runs_its_single_reach_sequence_which_refuses_a_r
                     true => (
                         Role::Fresh,
                         Exit::Rerun(Rerun::Unactivated),
-                        RecoveryNext::Restart,
+                        RecoveryNext::Stop,
                     ),
                     false => (
                         Role::Restart,
@@ -1877,28 +1877,30 @@ fn the_same_owned_records_at_shared_reach_run_their_sequence_to_its_bump() {
 }
 
 #[test]
-fn a_single_reach_record_keeps_each_role_the_volume_state_gives_ahead_of_the_reach_check() {
+fn a_single_reach_record_keeps_each_role_the_volume_state_gives_ahead_of_its_owner_s_fresh_or_restart_role()
+ {
     use crate::failover::records::Reach;
     use crate::failover::takeover::tests::rewrite;
     let elsewhere = VolumeId::new("vol-0c").unwrap();
     let cases = [
-        (volume_id(), VolumeState::Retired, Role::Retired),
-        (volume_id(), VolumeState::Deleted, Role::Retired),
-        (elsewhere, VolumeState::Active, Role::Retired),
-        (elsewhere, VolumeState::Retired, Role::Retired),
-        (elsewhere, VolumeState::Fresh, Role::Unnamed),
-        (elsewhere, VolumeState::Provisioning, Role::Unnamed),
-        (volume_id(), VolumeState::Active, Role::Restart),
-        (volume_id(), VolumeState::Fresh, Role::Restart),
-        (volume_id(), VolumeState::Provisioning, Role::Restart),
+        (volume_id(), VolumeState::Retired, Some(Role::Retired)),
+        (volume_id(), VolumeState::Deleted, Some(Role::Retired)),
+        (elsewhere, VolumeState::Active, Some(Role::Retired)),
+        (elsewhere, VolumeState::Retired, Some(Role::Retired)),
+        (elsewhere, VolumeState::Fresh, Some(Role::Unnamed)),
+        (elsewhere, VolumeState::Provisioning, Some(Role::Unnamed)),
+        (volume_id(), VolumeState::Active, None),
+        (volume_id(), VolumeState::Fresh, None),
+        (volume_id(), VolumeState::Provisioning, None),
     ];
     for reach in [Reach::Instance, Reach::Attached] {
         for attempts in [0, 4] {
-            for (active, state, expected) in cases {
-                let expected = match expected {
-                    Role::Restart if attempts == 0 => Role::Fresh,
-                    other => other,
-                };
+            let owned = match attempts {
+                0 => Role::Fresh,
+                _ => Role::Restart,
+            };
+            for (active, state, by_state) in cases {
+                let expected = by_state.unwrap_or(owned);
                 let held = VolumeRecord { state, ..with_c() };
                 let named = ShardRecord {
                     active,
@@ -1915,10 +1917,7 @@ fn a_single_reach_record_keeps_each_role_the_volume_state_gives_ahead_of_the_rea
                 let context = format!("{reach:?} E {attempts} {active:?} {state:?}");
                 assert_eq!(read, Ok(expected), "{context}");
                 assert_eq!(calls, two_reads(), "{context}");
-                let unnamed = match expected {
-                    Role::Restart | Role::Fresh => Role::Unnamed,
-                    other => other,
-                };
+                let unnamed = by_state.unwrap_or(Role::Unnamed);
                 for other in [b_host(), c_host()] {
                     let (read, calls) = traced_role(&store, &holder_of(other));
                     assert_eq!(read, Ok(unnamed), "{context} {other:?}");

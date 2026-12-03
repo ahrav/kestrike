@@ -71,7 +71,7 @@ use std::sync::Arc;
 
 use crate::failover::evidence::{Pair, RESERVATION_CONFLICT};
 use crate::failover::record::LocalRecord;
-use crate::failover::records::{Host, NamedCheckpoint, Record, ShardRecord};
+use crate::failover::records::{ENTRY_BYTES, Host, NamedCheckpoint, Record, ShardRecord};
 use crate::failover::restart::Restarted;
 use crate::failover::restart::tests as restart_tests;
 use crate::failover::takeover::Refused;
@@ -91,6 +91,7 @@ use crate::storage::gate_fixture::{
 };
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::page_coverage::Interval;
+use crate::storage::record::{Crc32c, RecordConfig, claim_header};
 use crate::storage::store::sim::Shared;
 use crate::storage::store::{Client as StoreClient, Store, WatermarkLog};
 use crate::storage::store_tests::{client as store_client, shard};
@@ -695,6 +696,11 @@ impl World {
             .expect("a captured object")
     }
 
+    /// The index of device unit `unit` in the named checkpoint's slot, whose first data unit is unit 1.
+    fn slot_unit(&self, unit: u32) -> u32 {
+        unit + 1 - row_unit(self.a.named, 0)
+    }
+
     /// The objects with a row on device unit `unit` or their payload on it.
     fn on_unit(&self, unit: u32) -> Vec<u8> {
         (self.objects.iter())
@@ -710,6 +716,66 @@ impl World {
     fn corrupt(&mut self, unit: u32) {
         self.flip(unit);
         self.events.push(Event::Damaged { unit });
+    }
+
+    /// Tears checkpoint row unit `unit` at rest and records the damage. In the one counted row whose key field holds
+    /// object `n`'s key, the tear flips bit 0 at row offset 48, the low byte of the cache version. Every other byte
+    /// stays, so the unit's header still passes its checks and its payload fails the header's chunk checksum.
+    ///
+    /// # Panics
+    ///
+    /// Before the flip, when `claim_header` rejects the unit's header, the payload fails the header's chunk checksum,
+    /// the unit's row count differs from the number of captured objects with a row on it, or the key fields of zero
+    /// or several counted rows hold object `n`'s key ([`row_openings`]). After the flip, when `claim_header` rejects
+    /// the reread header or the reread payload matches the header's chunk checksum.
+    fn tear(&mut self, unit: u32, n: u8) {
+        const VERSION_AT: usize = 48;
+        let captured = (self.a.entries.iter()).find(|entry| entry.key == object_key(n));
+        let version = captured.expect("a captured entry").version;
+        let intact = self.unit(unit);
+        let (header, chunk_crc) = checked_unit(unit, &intact);
+        assert_eq!(
+            Crc32c::detect().checksum(&intact[header..]),
+            chunk_crc,
+            "row unit {unit}'s payload fails its chunk checksum before the tear"
+        );
+        let filled = u32::from_le_bytes(intact[header..header + 4].try_into().unwrap());
+        assert_eq!(
+            filled as usize,
+            self.rows_on(unit).count(),
+            "row unit {unit}'s row count against the captured objects with a row on it"
+        );
+        let opens = row_openings(&intact[header..], filled as usize, &object_key(n));
+        let [row] = opens[..] else {
+            panic!(
+                "{} counted rows of row unit {unit} open with object {n}'s key",
+                opens.len()
+            );
+        };
+        let at = header + row + VERSION_AT;
+        let found = u64::from_le_bytes(intact[at..at + 8].try_into().expect("eight bytes"));
+        assert_eq!(
+            found,
+            version,
+            "row unit {unit} at payload byte {} against object {n}'s captured cache version",
+            row + VERSION_AT
+        );
+        let mut bytes = intact;
+        bytes[at] ^= 1;
+        self.land(unit, &bytes);
+        self.events.push(Event::Damaged { unit });
+        let torn = self.unit(unit);
+        let (header, chunk_crc) = checked_unit(unit, &torn);
+        assert_ne!(
+            Crc32c::detect().checksum(&torn[header..]),
+            chunk_crc,
+            "the torn unit {unit}'s payload matches its header's chunk checksum"
+        );
+    }
+
+    /// `rows_on` yields captured objects whose checkpoint row lies on device unit `unit`.
+    fn rows_on(&self, unit: u32) -> impl Iterator<Item = &Object> {
+        (self.objects.iter()).filter(move |o| o.units.is_some_and(|(row, _)| row == unit))
     }
 
     /// Flips every byte of device unit `unit`, with no damage row.
@@ -1017,6 +1083,33 @@ fn add_account(sum: &mut Preserved, account: Preserved) {
     sum.excused.extend(account.excused);
 }
 
+/// `checked_unit` returns the payload offset and the CRC32C of chunk 0 that the header records, using a one-unit chunk
+/// length.
+///
+/// # Panics
+///
+/// When `claim_header` rejects the header.
+fn checked_unit(unit: u32, bytes: &[u8]) -> (usize, u32) {
+    let config = RecordConfig {
+        chunk_len: IO_UNIT as u32,
+    }
+    .validate()
+    .expect("one unit is a valid chunk length");
+    let claimed = claim_header(Crc32c::detect(), &config, bytes)
+        .unwrap_or_else(|mismatch| panic!("unit {unit}'s header fails: {mismatch:?}"));
+    (claimed.layout.header_bytes(), claimed.verified.chunk_crc(0))
+}
+
+/// `row_openings` returns the payload offsets of the counted rows whose key field holds `key`. The first `filled`
+/// rows of a checkpoint data unit are counted; they start at payload byte 8, each `ENTRY_BYTES` long with its key
+/// field in its first 32 bytes, and a row counts only when its key field lies inside `payload`.
+fn row_openings(payload: &[u8], filled: usize, key: &[u8; 32]) -> Vec<usize> {
+    const ROWS_AT: usize = 8;
+    (0..filled)
+        .map(|row| ROWS_AT + row * ENTRY_BYTES)
+        .filter(|&at| payload.get(at..at + key.len()) == Some(&key[..]))
+        .collect()
+}
 /// A read of object `n` by `tenure` that missed.
 fn missed(n: u8, tenure: Tenure) -> Event {
     Event::Read {
@@ -4069,9 +4162,12 @@ fn a_pause_advances_true_time_and_skips_the_owner() {
     }
 }
 
-/// The entry `serving`'s owner builds over the shard view the store holds now and an empty driver part.
+/// The entry `serving`'s owner builds over the shard view the store holds now and an empty driver part. The entry
+/// encodes and decodes to itself, or the call panics.
+#[track_caller]
 fn owner_entry(world: &World, serving: &mut Serving<'_>) -> crate::failover::report::VolumeEntry {
     use crate::failover::records::VolumeRecord;
+    use crate::failover::report::VolumeEntry;
     use crate::storage::store::Key;
     let mut reads = store_client(&world.records);
     let shard = reads.read::<ShardRecord>(Key::Shard(world.shard));
@@ -4081,7 +4177,14 @@ fn owner_entry(world: &World, serving: &mut Serving<'_>) -> crate::failover::rep
     let now = serving.time();
     (serving.owner).observe_shard_view(active, Some(&shard), volume.as_ref(), None, now);
     let observed = crate::failover::report::Observed::UNAVAILABLE;
-    (serving.owner.report_entry(now, &observed)).expect("an entry once the view names the volume")
+    let entry = (serving.owner.report_entry(now, &observed))
+        .expect("an entry once the view names the volume");
+    assert_eq!(
+        entry.encode().and_then(|bytes| VolumeEntry::decode(&bytes)),
+        Ok(entry),
+        "the entry encodes and decodes to itself"
+    );
+    entry
 }
 
 /// The owner entry reads a warm load's result from the owner's own state. A load that commits reads metadata open,
@@ -4208,4 +4311,57 @@ fn the_owner_entry_reads_the_last_reports_registrant_judgment_and_hold() {
             "a Report with nobody holding"
         );
     });
+}
+
+/// Only the key field of a counted row opens it. In a payload with 96-byte rows starting at byte 8, the result lists
+/// row 1 while the count reaches it, and stays empty for a key copy in the count field, at a nonzero offset within a
+/// row, or past the counted rows. A counted row matches when its full 32-byte key field lies within the payload and
+/// equals `key`.
+#[test]
+fn a_key_opens_only_the_counted_rows_whose_key_field_holds_it() {
+    let key = object_key(7);
+    let with = |at: &[usize]| {
+        let mut payload = vec![0; IO_UNIT];
+        for &at in at {
+            payload[at..at + 32].copy_from_slice(&key);
+        }
+        payload
+    };
+    assert_eq!(row_openings(&with(&[8 + 96]), 2, &key), [8 + 96]);
+    assert_eq!(
+        row_openings(&with(&[8, 8 + 2 * 96]), 3, &key),
+        [8, 8 + 2 * 96]
+    );
+    assert!(row_openings(&with(&[8 + 96]), 1, &key).is_empty());
+    assert!(row_openings(&with(&[0]), 2, &key).is_empty());
+    assert!(row_openings(&with(&[8 + 48]), 2, &key).is_empty());
+    assert!(row_openings(&with(&[8 + 2 * 96]), 2, &key).is_empty());
+    assert!(row_openings(&with(&[IO_UNIT - 32]), 2, &key).is_empty());
+    assert!(row_openings(&with(&[8 + 96])[..8 + 96 + 16], 2, &key).is_empty());
+}
+
+#[test]
+fn a_tear_flips_bit_0_of_the_rows_cache_version_and_no_other_byte_of_the_unit() {
+    let rows = crate::failover::records::UNIT_ENTRIES as usize;
+    for (objects, index) in [(6, 3), (44, rows - 1)] {
+        let mut world = World::new(objects, false);
+        let (key, version) = (world.a.entries[index].key, world.a.entries[index].version);
+        let n = (1..=objects).find(|&n| object_key(n) == key);
+        let n = n.expect("a captured object");
+        let (unit, _) = world.units(n);
+        assert_eq!(
+            world.rows_on(unit).count(),
+            usize::from(objects).min(rows),
+            "the rows of object {n}'s unit in a world of {objects} objects"
+        );
+        let intact = world.unit(unit);
+        let (header, _) = checked_unit(unit, &intact);
+        let field = header + 8 + index * 96 + 48..header + 8 + index * 96 + 56;
+        world.tear(unit, n);
+        let torn = world.unit(unit);
+        let read = |bytes: &[u8]| u64::from_le_bytes(bytes[field.clone()].try_into().unwrap());
+        assert_eq!((read(&intact), read(&torn)), (version, version ^ 1));
+        assert!(intact[..field.start] == torn[..field.start]);
+        assert!(intact[field.end..] == torn[field.end..]);
+    }
 }

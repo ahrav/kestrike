@@ -6,6 +6,10 @@
 //! the property's sentence, restated here: a grant is admitted exactly when it is at most the manifest's fragment
 //! count and at most `MAX_WINDOW`. Each test collects the grants on which the frame code disagrees with that
 //! sentence and asserts that there are none.
+//!
+//! Premise of every test: its frames are canonical PUT READY frames apart from the grant, so a refusal is about
+//! the grant and nothing else. The grant 0 row of each test is the premise's row: with grant 0 each manifest
+//! parses, with the count the test computed.
 
 use super::datagram::HEADER_LEN;
 use super::frame::{Field, FrameError, Kind, MAX_WINDOW, checked, encode, parse};
@@ -49,26 +53,6 @@ fn disagreement(metadata: u32, body: u32, grant: u32) -> Option<String> {
             "{metadata} + {body} bytes ({count} fragments), grant {grant}: parse {parsed:?}, ordered checks {ordered:?}, encode {encoded:?}"
         )
     })
-}
-
-/// Premise of every test below: the test's frames are canonical PUT READY frames apart from the grant, so
-/// a refusal is about the grant and nothing else. With grant 0 each manifest parses, with the count the
-/// test computed.
-#[test]
-fn each_manifest_of_the_scenario_is_a_canonical_put_ready_at_grant_zero() {
-    let manifests = [
-        (0, 0),
-        (0, 1),
-        (0, 8192),
-        (10, 20_000),
-        (100, 8 * 8192),
-        (0, 4096 * 8192 + 1),
-    ];
-    let broken: Vec<_> = manifests
-        .into_iter()
-        .filter_map(|(metadata, body)| disagreement(metadata, body, 0))
-        .collect();
-    assert!(broken.is_empty(), "{broken:#?}");
 }
 
 /// For manifests of 0, 1, 3 and 9 fragments, every grant from 0 through the count is admitted by `parse`, by
