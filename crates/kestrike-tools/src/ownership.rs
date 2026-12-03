@@ -6,7 +6,9 @@
 //! `..` stays, exactly two leading slashes stay `//` while three or more become `/`, and a relative path ends
 //! at `.`.
 
-use std::ffi::{CString, OsStr};
+#[cfg(target_os = "linux")]
+use std::ffi::CString;
+use std::ffi::OsStr;
 use std::fmt;
 use std::fs::{self, DirBuilder};
 use std::io;

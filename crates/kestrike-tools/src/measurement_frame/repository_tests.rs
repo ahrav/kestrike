@@ -813,8 +813,7 @@ fn a_listing_whose_git_does_not_exit_is_refused_at_the_limit_of_its_sources() {
     let log = bin.0.join("git.log");
     let held = git_stand_in(&bin.0, &log, "*\"ls-files\"*) exec /usr/bin/sleep 30;;");
     let limit = Duration::from_millis(300);
-    let mut reader =
-        Sources::new(scratch.0.clone(), scratch.0.clone(), held.clone()).with_limit(limit);
+    let mut reader = Sources::new(scratch.0.clone(), scratch.0.clone(), held).with_limit(limit);
     let started = std::time::Instant::now();
     let found = refused(tracked(&mut reader));
     let took = started.elapsed();
@@ -875,7 +874,7 @@ fn role_of_the_listing_cases() {
     let top = PathBuf::from(std::env::var_os(ROLE).expect("the role is given a directory"));
     let mode = fs::read_to_string(top.join("mode")).expect("the mode is read");
     if mode != "searched" {
-        return reads_under(&top, mode == "ignored");
+        return reads_under(&top, &mode);
     }
     let listed = || {
         let own: Environ = std::env::vars_os().collect();
@@ -894,11 +893,21 @@ fn role_of_the_listing_cases() {
     fs::write(top.join("inherited"), inherited).expect("the second result is written");
 }
 
-fn reads_under(top: &Path, ignored: bool) {
-    if ignored {
+fn reads_under(top: &Path, disposition: &str) {
+    if disposition == "ignored" {
         // SAFETY: This process runs the role alone, and `SIG_IGN` is a valid signal disposition.
         let previous = unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
         assert_ne!(previous, libc::SIG_ERR);
+    }
+    if disposition == "nocldwait" {
+        // SAFETY: This process runs the role alone, and all-zero bytes are a valid `sigaction`
+        // whose action is the default.
+        let set = unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_flags = libc::SA_NOCLDWAIT;
+            libc::sigaction(libc::SIGCHLD, &action, std::ptr::null_mut())
+        };
+        assert_eq!(set, 0, "sigaction: {}", std::io::Error::last_os_error());
     }
     let mut reader = sources(&top.join("root"));
     let head = Text::from("HEAD");
@@ -992,21 +1001,31 @@ fn the_listing_starts_git_by_the_caller_s_own_search_and_in_the_inherited_direct
 
 #[test]
 fn the_git_reads_under_an_ignored_sigchld_fault_beside_the_default_that_reads() {
+    let unwaited = "Fault: git: No child processes (os error 10)";
+    let unstarted = |reason: &str| format!("listing: Fault: `git` is not started: {reason}");
     for (mode, expected) in [
         (
             "ignored",
             [
-                "show: Fault: git: No child processes (os error 10)",
-                "log: Fault: git: No child processes (os error 10)",
-                "listing: Fault: `git` is not started: SIGCHLD is ignored, so the child's exit cannot be read",
+                format!("show: {unwaited}"),
+                format!("log: {unwaited}"),
+                unstarted(crate::process::SIGCHLD_IGNORED),
+            ],
+        ),
+        (
+            "nocldwait",
+            [
+                format!("show: {unwaited}"),
+                format!("log: {unwaited}"),
+                unstarted(crate::process::SIGCHLD_NOCLDWAIT),
             ],
         ),
         (
             "default",
             [
-                "show: Some([98, 121, 116, 101, 115, 10])",
-                "log: true",
-                "listing: file",
+                "show: Some([98, 121, 116, 101, 115, 10])".to_owned(),
+                "log: true".to_owned(),
+                "listing: file".to_owned(),
             ],
         ),
     ] {
@@ -1050,7 +1069,7 @@ fn the_listing_role_runs_only_with_the_token_of_its_start() {
         ),
         (
             "the_git_reads_under_an_ignored_sigchld_fault_beside_the_default_that_reads",
-            2,
+            3,
         ),
     ] {
         crate::restart::runs_its_own_rows(module_path!(), name, STARTED, &[ROLE], claims);
@@ -1093,39 +1112,31 @@ fn the_listing_s_git_keeps_its_own_name_where_the_caller_s_search_selects_its_pa
     );
 }
 
-/// The stand-in closes both streams, records its id and sleeps, so the wait loop looks at it. The
-/// hook waits for the recorded PID, then returns the row's error from the child-status check.
+/// The stand-in closes both streams and sleeps so the wait loop checks its status.
+/// `Looking::failing` returns `(looking, seen)` and makes the status check report `number`. The
+/// case's SIGTERM ends a Git the runner leaves running, so a SIGKILL the runner sent first shows as
+/// signal 9.
 #[test]
 fn a_listing_whose_look_fails_is_a_fault_with_its_git_killed_and_reaped_beside_echild() {
-    use crate::measurement_frame::child::tests::{Looking, read_pid, reap, status_of};
+    use crate::measurement_frame::child::tests::{Looking, ended_by, status_of};
     let scratch = repository("tracked-look", &[("file", b"bytes\n")]);
     for (number, text) in [
         (libc::EPERM, "Operation not permitted (os error 1)"),
         (libc::ECHILD, "No child processes (os error 10)"),
     ] {
         let bin = Scratch::new("tracked-look-bin");
-        let (log, recorded) = (bin.0.join("git.log"), bin.0.join("pid"));
-        let shown = recorded.to_str().expect("a scratch path is UTF-8");
-        assert!(!shown.contains('\''), "{shown} is quoted whole");
-        let answers = format!(
-            "*\"ls-files\"*) exec >/dev/null 2>/dev/null; echo $$ > '{shown}'; exec /usr/bin/sleep 60;;"
-        );
-        let environ = git_stand_in(&bin.0, &log, &answers);
+        let log = bin.0.join("git.log");
+        let answers = "*\"ls-files\"*) exec >/dev/null 2>/dev/null; exec /usr/bin/sleep 60;;";
+        let environ = git_stand_in(&bin.0, &log, answers);
         let mut reader = Sources::new(scratch.0.clone(), scratch.0.clone(), environ);
-        let named = recorded.clone();
-        let looking = Looking::with(move || {
-            read_pid(&named);
-            Some(std::io::Error::from_raw_os_error(number))
-        });
+        let (looking, seen) = Looking::failing(number);
         let started = std::time::Instant::now();
         let found = tracked(&mut reader);
         let took = started.elapsed();
         drop(looking);
-        let pid = read_pid(&recorded);
-        let left = status_of(pid);
-        if left.is_some() {
-            reap(pid);
-        }
+        let child = seen.get().expect("the runner looked at its Git");
+        let left = status_of(child);
+        let ended = left.map(|_| ended_by(child, libc::SIGTERM));
         assert_eq!(
             refused(found),
             (
@@ -1137,7 +1148,12 @@ fn a_listing_whose_look_fails_is_a_fault_with_its_git_killed_and_reaped_beside_e
             )
         );
         if number == libc::ECHILD {
-            assert_eq!(left, Some(false), "the listing's Git runs on, unsignaled");
+            assert_eq!(left, Some(false), "the listing's Git runs on");
+            assert_eq!(
+                ended,
+                Some(Some(libc::SIGTERM)),
+                "the case's SIGTERM ended Git, so the runner sent it no SIGKILL"
+            );
         } else {
             assert_eq!(left, None, "the listing's Git was reaped");
             assert!(

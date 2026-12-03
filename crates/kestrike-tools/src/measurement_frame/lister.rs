@@ -62,19 +62,21 @@ pub(super) struct Listed {
 /// cache miss, `rust_declarations` builds the lister with the Cargo program and build directory from
 /// `sources`. Both Cargo and the lister run under `sources.limit()`.
 ///
-/// Until the call returns, the caller keeps the conditions of [`output_within`]: the call is the one
-/// waiter of each child, and SIGCHLD stays at its default disposition or at a handler without
-/// `SA_NOCLDWAIT`. The process ignores SIGPIPE, so a write to a lister that closed its input returns
-/// an error, which ends the input.
+/// Until the call returns, the caller keeps three conditions of [`output_within`]: the call is the
+/// one waiter of each child; SIGCHLD stays at its default disposition or at a handler, with
+/// `SA_NOCLDWAIT` clear in both cases; and SIGPIPE stays ignored, so that a write to a lister that
+/// closed its input returns an error, which ends the input.
 ///
 /// # Errors
 ///
-/// `rust_declarations` refuses with `<command> did not run: <reason>` a Cargo or a lister that does
-/// not start or passes the limit, with the last line of its standard error a Cargo or a lister that
-/// exits other than 0, and with a count a build that names other than one `source-anchors`
-/// executable. It returns a fault for a compiler-artifact line whose target is no object, for an
-/// executable that cannot be encoded as a path, for output of the lister that is not UTF-8 and for
-/// a row of other than three fields. A fault of [`output_within`] passes through.
+/// `rust_declarations` refuses with `` `<command>` did not run: <reason> `` a Cargo or a lister that
+/// does not start or passes the limit. For a Cargo or a lister that exits other than 0 it refuses
+/// with the last line of the child's standard error, decoded with U+FFFD for each sequence that is
+/// not UTF-8 and stripped, or with `source-anchors failed` when that leaves no line. It refuses
+/// with a count a build that names other than one `source-anchors` executable. It returns a fault
+/// for a compiler-artifact line whose `target` is present and no object, for an executable that
+/// cannot be encoded as a path, for standard output that is not UTF-8 from a lister that exited 0
+/// and for a row of other than three fields. A fault of [`output_within`] passes through.
 /// `rust_declarations` returns a fault for a row whose build is neither `production` nor `gated`.
 pub fn rust_declarations(
     sources: &mut Sources,

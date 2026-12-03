@@ -88,8 +88,9 @@ const OPTIONAL_BY_KIND: [(&str, &[&str]); 3] = [
 /// that root. That check can start Git, Cargo to build the lister, the lister, and the Python
 /// command for a path that ends in `.py`. Git's listing of the tracked files, Cargo, the lister and
 /// the Python command each run under the limit of `sources`.
-/// [`tracked`](crate::measurement_frame::tracked) refuses a listing that has not ended at that
-/// limit, also when Git itself has exited and a descendant still holds a stream open. While the call
+/// [`tracked`](crate::measurement_frame::tracked) refuses a listing where an output stream of Git
+/// is still open when a clock reading reaches that limit, which includes a Git that has exited
+/// while a descendant still holds a stream open. While the call
 /// runs, the caller keeps the conditions of [`anchored`] and [`constant`]: the call is each
 /// child's only waiter until the call reaps the child, SIGCHLD stays at its default disposition or
 /// at a handler without `SA_NOCLDWAIT`, and SIGPIPE stays ignored.

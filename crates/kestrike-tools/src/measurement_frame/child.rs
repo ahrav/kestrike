@@ -28,17 +28,17 @@ pub(crate) enum Ended {
     /// name that contains `=` after its first byte.
     Unstarted(io::Error),
     /// A clock reading reached the limit while a stream was open or before a look found the child
-    /// ended. The variant carries the status that the wait in `stopped` returned.
+    /// ended. The variant carries the status that `stopped` returned.
     Passed(#[cfg_attr(not(test), expect(dead_code))] ExitStatus),
 }
 
 #[cfg(test)]
-type Look = Box<dyn FnMut() -> Option<io::Error>>;
+type Look = Box<dyn FnMut(u32) -> Option<io::Error>>;
 
 #[cfg(test)]
 thread_local! {
-    /// `ended` calls the installed hook on its own thread before `waitid` and returns the hook's
-    /// error in place of the child's status.
+    /// `ended` calls the installed hook on its own thread with the child's process id before
+    /// `waitid`. When the hook returns an error, `ended` returns it; otherwise `ended` calls `waitid`.
     pub(super) static LOOKING: std::cell::RefCell<Option<Look>> =
         const { std::cell::RefCell::new(None) };
 }
@@ -67,9 +67,9 @@ const LAST_PAUSE: Duration = Duration::from_millis(50);
 ///
 /// Signaling the child by its process id requires the call to be the child's one waiter. When
 /// `environ::check` returns an error, the call returns [`Ended::Unstarted`] before the spawn, and when
-/// `refuse_ignored_sigchld` does, a [`Refusal::fault`]. That check reads SIGCHLD's disposition once,
-/// directly before the spawn: the caller keeps SIGCHLD at its default disposition, or at a handler
-/// without `SA_NOCLDWAIT`, until the child is reaped. A write to a closed input returns an error when the
+/// `refuse_ignored_sigchld` does, a [`Refusal::fault`]. That check reads SIGCHLD's action once,
+/// directly before the spawn: until the child is reaped, the caller keeps SIGCHLD at its default
+/// disposition or at a handler, and keeps `SA_NOCLDWAIT` clear in both cases. A write to a closed input returns an error when the
 /// process ignores SIGPIPE (Rust's default before `main`).
 ///
 /// If adding `limit` to the first clock reading overflows [`Instant`], the call runs without a deadline.
@@ -120,33 +120,33 @@ fn within<S: AsRef<OsStr>>(
     command.env_clear();
     environ::give(&mut command, environ);
     command.args(args).current_dir(directory);
-    run(command, input, limit, now)
+    run(command, program, input, limit, now)
 }
 
 /// `command_within` applies the stream and deadline handling of [`output_within`] to `command` and
 /// gives the child the null device as its standard input. The child keeps the program, arguments,
 /// environment and working directory that `command` holds. The caller must maintain the conditions
 /// of [`output_within`] until the call returns: the call is the child's one waiter, and SIGCHLD
-/// stays at its default disposition or at a handler without `SA_NOCLDWAIT`. The caller also checks
-/// the names of the environment it gave `command`, as `environ::check` does for [`output_within`].
+/// stays at its default disposition or at a handler, with `SA_NOCLDWAIT` clear in both cases. The
+/// caller also checks the names of the environment it gave `command`, as `environ::check` does for
+/// [`output_within`].
 ///
 /// # Errors
 ///
 /// `command_within` returns the same faults as [`output_within`]. Each fault identifies the program
 /// returned by `Command::get_program`.
 pub(crate) fn command_within(command: Command, limit: Duration) -> Result<Ended, Refusal> {
-    run(command, None, limit, Instant::now)
+    let program = command.get_program().to_owned();
+    run(command, &program, None, limit, Instant::now)
 }
 
-/// `run` names the child in each fault by `Command::get_program` of `command`.
 fn run(
     mut command: Command,
+    program: &OsStr,
     input: Option<&[u8]>,
     limit: Duration,
     mut now: impl FnMut() -> Instant,
 ) -> Result<Ended, Refusal> {
-    let program = command.get_program().to_owned();
-    let program = program.as_os_str();
     command
         .stdin(if input.is_some() {
             Stdio::piped()
@@ -257,7 +257,9 @@ fn joined(first: &Refusal, then: &Refusal) -> Refusal {
 /// reaps it only after its end. A child that a signal stopped reads as running.
 fn ended(child: &Child) -> io::Result<bool> {
     #[cfg(test)]
-    if let Some(error) = LOOKING.with_borrow_mut(|hook| hook.as_mut().and_then(|hook| hook())) {
+    if let Some(error) =
+        LOOKING.with_borrow_mut(|hook| hook.as_mut().and_then(|hook| hook(child.id())))
+    {
         return Err(error);
     }
     loop {

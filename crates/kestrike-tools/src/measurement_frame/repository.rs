@@ -26,9 +26,9 @@ const LIMIT: Duration = Duration::from_secs(600);
 
 /// `Sources` configures reads from one checkout: the root Git lists and reads, the build directory
 /// where Cargo, the lister and the Python command start, the environment of each child, the Cargo
-/// and Python commands, the limit of a child and the limit of a blob. `tracked` and `listed` cache
-/// the first successful listing of tracked files, the lister's path and the rows of each distinct
-/// source.
+/// and Python commands, the timeout that `with_limit` sets and the limit of a blob. [`tracked`] and
+/// `rust_declarations` cache in it the first successful listing of tracked files, the lister's path
+/// and the rows of each distinct source.
 pub struct Sources {
     root: PathBuf,
     build: PathBuf,
@@ -169,7 +169,7 @@ pub fn git_show(
     if stripped(&kind.stdout) != b"blob" || !sized.status.success() {
         return Err(at(" is no readable blob"));
     }
-    let Some(size) = size_of(&sized.stdout) else {
+    let Some(size) = blob_size(&sized.stdout) else {
         return Err(Refusal::fault(text!(
             "the size of ",
             path,
@@ -229,16 +229,19 @@ pub fn prior_log(sources: &Sources, base: &Text) -> Result<Option<Value>, Refusa
 /// by [`git::git_command`] and run by [`command_within`] under the
 /// limit of `sources`, in the caller's working directory. Until
 /// the call returns, the caller keeps the conditions of [`output_within`](super::child): the call is
-/// the child's only waiter, and SIGCHLD stays at its default disposition or at a handler without
-/// `SA_NOCLDWAIT`.
+/// the child's only waiter, and SIGCHLD stays at its default disposition or at a handler, with
+/// `SA_NOCLDWAIT` clear in both cases.
 ///
 /// # Errors
 ///
 /// `tracked` refuses with `the tracked files cannot be listed: <reason>` a Git that does not start,
 /// a listing for which [`command_within`] returns [`Ended::Passed`] (`git ls-files timed out after
-/// <limit> seconds`: a stream is still open at the limit, also when Git itself has exited by then,
-/// or Git has not ended), a Git that exits other than 0, a listing whose last record has no NUL
-/// behind it, and a record that starts with `/`. A fault of [`command_within`] passes through.
+/// <limit> seconds`), a Git that exits other than 0, a listing whose last record has no NUL behind
+/// it, and a record that starts with `/`. The runner returns [`Ended::Passed`] when a clock reading
+/// reaches the limit while an output stream of Git is still open, which includes a Git that has
+/// exited while a descendant still holds a stream open, or before a look finds Git ended. After
+/// both streams end, the runner looks for Git's exit before it reads the clock, so it accepts an
+/// exit first seen in the turn that reaches the limit. A fault of [`command_within`] passes through.
 pub fn tracked(sources: &mut Sources) -> Result<Arc<Tracked>, Refusal> {
     if let Some(tracked) = &sources.tracked {
         return Ok(Arc::clone(tracked));
@@ -357,10 +360,10 @@ fn argument(text: &Text) -> Result<OsString, Refusal> {
     })
 }
 
-/// `size_of` reads Git's reply to `cat-file -s` as a decimal number in ASCII. `int` strips white
+/// `blob_size` reads Git's reply to `cat-file -s` as a decimal number in ASCII. `int` strips white
 /// space outside ASCII from both ends of a text, so the reply passes to it only when every byte is
 /// ASCII.
-fn size_of(reply: &[u8]) -> Option<Integer> {
+fn blob_size(reply: &[u8]) -> Option<Integer> {
     std::str::from_utf8(reply)
         .ok()
         .filter(|size| size.is_ascii())

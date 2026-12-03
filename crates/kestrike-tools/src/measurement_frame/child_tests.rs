@@ -2,6 +2,7 @@ use std::cell::Cell;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, Read};
+use std::marker::PhantomData;
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
@@ -87,15 +88,34 @@ fn once_seen<'a>(
     }
 }
 
-/// `Looking` installs `hook` as this thread's look hook and removes it when dropped.
-pub(in crate::measurement_frame) struct Looking;
+/// `Looking` installs `hook` as this thread's look hook and removes it when dropped. The guard
+/// uses `PhantomData<Rc<()>>` to stay on the thread that installed the hook.
+pub(in crate::measurement_frame) struct Looking(PhantomData<Rc<()>>);
 
 impl Looking {
+    /// # Panics
+    ///
+    /// `with` panics when this thread already holds a look hook, and leaves that hook installed.
     pub(in crate::measurement_frame) fn with(
-        hook: impl FnMut() -> Option<io::Error> + 'static,
+        hook: impl FnMut(u32) -> Option<io::Error> + 'static,
     ) -> Self {
+        LOOKING.with_borrow(|held| {
+            assert!(held.is_none(), "this thread already holds a look hook");
+        });
         LOOKING.set(Some(Box::new(hook)));
-        Self
+        Self(PhantomData)
+    }
+
+    /// `failing` fails every look with the error `number` and records the id of the child each look
+    /// asks about, which the runner holds unreaped when it looks.
+    pub(in crate::measurement_frame) fn failing(number: i32) -> (Self, Rc<Cell<Option<u32>>>) {
+        let seen = Rc::new(Cell::new(None));
+        let recorded = Rc::clone(&seen);
+        let looking = Self::with(move |child| {
+            recorded.set(Some(child));
+            Some(io::Error::from_raw_os_error(number))
+        });
+        (looking, seen)
     }
 }
 
@@ -135,7 +155,9 @@ fn unreaped(pid: u32) -> bool {
 }
 
 /// `status_of` looks at the child `pid` and leaves it unreaped: `None` once a wait has reaped it,
-/// else whether it has exited or died by a signal.
+/// else whether it has exited or died by a signal. `__WNOTHREAD` limits the look to children that
+/// the calling thread started, so a process id that another thread's child took after the reap
+/// reads as `None`.
 pub(in crate::measurement_frame) fn status_of(pid: u32) -> Option<bool> {
     let id = libc::id_t::try_from(pid).expect("a process id fits id_t");
     // SAFETY: all-zero bytes are a valid `siginfo_t`, which `waitid` overwrites; the pointer outlives the
@@ -146,27 +168,32 @@ pub(in crate::measurement_frame) fn status_of(pid: u32) -> Option<bool> {
             libc::P_PID,
             id,
             &mut info,
-            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT | libc::__WNOTHREAD,
         );
         (found, info)
     };
     if found == 0 {
-        return Some(info.si_signo != 0);
+        let ends = [libc::CLD_EXITED, libc::CLD_KILLED, libc::CLD_DUMPED];
+        return Some(info.si_signo != 0 && ends.contains(&info.si_code));
     }
     let error = io::Error::last_os_error();
     assert_eq!(error.raw_os_error(), Some(libc::ECHILD), "waitid: {error}");
     None
 }
 
-/// `reap` kills and reaps the child `pid`, which the caller holds unreaped.
-pub(in crate::measurement_frame) fn reap(pid: u32) {
+/// `ended_by` sends `signal` to the child `pid`, reaps it and returns the signal that ended it.
+/// The caller is the thread that started `pid` and holds it unreaped, as a `Some` of [`status_of`]
+/// shows.
+pub(in crate::measurement_frame) fn ended_by(pid: u32, signal: libc::c_int) -> Option<i32> {
     let id = libc::pid_t::try_from(pid).expect("a process id fits pid_t");
     // SAFETY: `kill` takes a process id and a signal by value.
-    let killed = unsafe { libc::kill(id, libc::SIGKILL) };
-    assert_eq!(killed, 0, "kill: {}", io::Error::last_os_error());
-    // SAFETY: `waitpid` takes a null status pointer and reaps this process's child `id`.
-    let reaped = unsafe { libc::waitpid(id, std::ptr::null_mut(), 0) };
+    let sent = unsafe { libc::kill(id, signal) };
+    assert_eq!(sent, 0, "kill: {}", io::Error::last_os_error());
+    let mut status: libc::c_int = 0;
+    // SAFETY: `status` outlives the call, which reaps the child `id` of the calling thread.
+    let reaped = unsafe { libc::waitpid(id, &mut status, libc::__WNOTHREAD) };
     assert_eq!(reaped, id, "waitpid: {}", io::Error::last_os_error());
+    std::process::ExitStatus::from_raw(status).signal()
 }
 
 fn exited_unreaped(pid: u32) {
@@ -184,7 +211,7 @@ fn seen_unreaped(pid: u32, states: libc::c_int) {
     assert_eq!(found, 0, "waitid: {}", io::Error::last_os_error());
 }
 
-pub(in crate::measurement_frame) fn read_pid(path: &Path) -> u32 {
+fn read_pid(path: &Path) -> u32 {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         if let Ok(text) = fs::read_to_string(path)
@@ -521,9 +548,9 @@ fn held_stream(directory: &Path, other: &str) -> String {
         limit,
         once_seen(&recorded, libc::WEXITED, &counted),
     );
-    let code = match ended {
-        Ended::Passed(status) => status.code(),
-        other => panic!("the limit passed, not {other:?}"),
+    let passed = match ended {
+        Ended::Passed(status) => format!("code {:?}", status.code()),
+        other => format!("{other:?}"),
     };
     let reaped = !unreaped(read_pid(&recorded));
     let waiting = !marker.exists();
@@ -531,7 +558,7 @@ fn held_stream(directory: &Path, other: &str) -> String {
     awaited(&marker);
     let written = fs::read_to_string(&status).expect("the descendant records its write");
     format!(
-        "code {code:?}, limit counted {}, reaped {reaped}, descendant waiting {waiting}, late write {}",
+        "{passed}, limit counted {}, reaped {reaped}, descendant waiting {waiting}, late write {}",
         counted.get() >= limit,
         written.trim()
     )
@@ -571,37 +598,40 @@ fn a_child_that_exits_while_its_descendant_holds_one_stream_is_reaped_at_the_lim
     }
 }
 
+/// The clock stands at its origin until the look hook runs, which the runner calls first once both
+/// streams have ended, and then returns `origin + limit`.
 #[test]
 fn a_child_that_closes_both_streams_and_outlives_its_limit_is_killed_and_reaped() {
     let scratch = Scratch::new("child-closed");
     let program = scratch.0.join("program");
-    let recorded = scratch.0.join("pid");
     script(
         &program,
-        &format!(
-            "#!/bin/sh\nexec </dev/null >/dev/null 2>/dev/null\necho $$ > '{}'\nexec /usr/bin/sleep 30\n",
-            recorded.display()
-        ),
+        "#!/bin/sh\nexec </dev/null >/dev/null 2>/dev/null\nexec /usr/bin/sleep 30\n",
     );
+    let seen = Rc::new(Cell::new(None));
+    let looked = Rc::clone(&seen);
+    let _looking = Looking::with(move |child| {
+        looked.set(Some(child));
+        None
+    });
     let limit = Duration::from_secs(1);
-    let counted = Cell::new(Duration::ZERO);
+    let origin = Instant::now();
     let start = Instant::now();
-    let ended = run_on(&program, limit, from_pid(&recorded, &counted));
+    let ended = run_on(&program, limit, || {
+        if seen.get().is_some() {
+            origin + limit
+        } else {
+            origin
+        }
+    });
     let elapsed = start.elapsed();
     match ended {
         Ended::Passed(status) => assert_eq!(status.signal(), Some(libc::SIGKILL)),
         other => panic!("the limit passed, not {other:?}"),
     }
-    assert!(
-        counted.get() >= limit,
-        "the last clock reading stood {:?} past the first",
-        counted.get()
-    );
     assert!(elapsed < Duration::from_secs(20), "{elapsed:?}");
-    assert!(
-        !unreaped(read_pid(&recorded)),
-        "the killed child was reaped"
-    );
+    let child = seen.get().expect("the wait behind the streams looked");
+    assert!(!unreaped(child), "the killed child was reaped");
 }
 
 #[test]
@@ -739,30 +769,70 @@ fn a_limit_past_the_clock_s_range_runs_with_no_deadline_beside_one_within_it() {
     }
 }
 
-/// The stand-in closes both streams, records its id and exits once `release` stands. The clock
-/// stands at its origin through the first look, which finds the child running. The reading behind
-/// that look releases the child and waits for its exit only when `exits` is true. In both cases the
-/// reading returns `origin`; every later reading returns `origin + LONG`. When the next look finds
-/// the exit, `run_on` returns `Ended::Exited`; when the child keeps running, `run_on` reads the
-/// clock once more and returns `Ended::Passed`.
+/// The role runs `exit_first` in a dedicated process, where the child's exit ends both streams at
+/// once, so the drain reads the clock twice. The second reading waits for the child's exit and
+/// every reading behind the third returns `origin + LONG`.
+fn exit_first(directory: &Path) -> String {
+    let program = directory.join("exits");
+    let recorded = directory.join("pid");
+    script(
+        &program,
+        &format!("#!/bin/sh\necho $$ > '{}'\nexit 0\n", recorded.display()),
+    );
+    let origin = Instant::now();
+    let mut readings = 0_u32;
+    let ended = run_on(&program, LONG, || {
+        readings += 1;
+        match readings {
+            1 | 3 => origin,
+            2 => {
+                exited_unreaped(read_pid(&recorded));
+                origin
+            }
+            _ => origin + LONG,
+        }
+    });
+    match ended {
+        Ended::Exited(output) => format!(
+            "exited {:?} behind {readings} readings",
+            output.status.code()
+        ),
+        other => format!("{other:?} behind {readings} readings"),
+    }
+}
+
+/// The stand-in records its id, closes both streams and exits once `release` stands, or sleeps
+/// when `exits` is false. The clock stands at its origin through the first look, which finds the
+/// child running. The reading behind that look releases the child and waits for its exit only
+/// when `exits` is true. In both cases the reading returns `origin`; every later reading returns
+/// `origin + LONG`. When the next look finds the exit, `run_on` returns `Ended::Exited`; when the
+/// child keeps running, `run_on` reads the clock once more and returns `Ended::Passed`. The role's
+/// row finds the child exited on the first look. `run_on` returns after three readings; a fourth
+/// would return `origin + LONG`.
 #[test]
 fn an_exit_seen_before_the_next_clock_reading_is_exited_beside_a_child_that_runs_at_the_limit() {
+    let (role, _) = in_role("exit-first", Stdio::null());
+    assert_eq!(result(&role), "exited Some(0) behind 3 readings");
     for exits in [true, false] {
         let scratch = Scratch::new("child-late-exit");
         let program = scratch.0.join("program");
         let recorded = scratch.0.join("pid");
         let release = scratch.0.join("release");
+        let rest = if exits {
+            format!("{}\nexit 0", released(&release))
+        } else {
+            "exec /usr/bin/sleep 60".to_owned()
+        };
         script(
             &program,
             &format!(
-                "#!/bin/sh\nexec >/dev/null 2>/dev/null\necho $$ > '{}'\n{}\nexit 0\n",
-                recorded.display(),
-                released(&release)
+                "#!/bin/sh\necho $$ > '{}'\nexec >/dev/null 2>/dev/null\n{rest}\n",
+                recorded.display()
             ),
         );
         let looks = Rc::new(Cell::new(0_u32));
         let counter = Rc::clone(&looks);
-        let _looking = Looking::with(move || {
+        let _looking = Looking::with(move |_| {
             counter.set(counter.get() + 1);
             None
         });
@@ -800,9 +870,9 @@ fn an_exit_seen_before_the_next_clock_reading_is_exited_beside_a_child_that_runs
 }
 
 /// Each row scripts one failed look: at the limit, where `stopped` looks first, or behind the end
-/// of both streams, where the wait loop does. The hook waits for the child's id, so the child is
-/// running when the look fails. When `at_limit` is false, the child redirects both streams before
-/// writing its PID.
+/// of both streams, where the wait loop does. The hook records the id of the child the runner
+/// holds. The case's SIGTERM ends any child the runner leaves running, so a SIGKILL the runner sent
+/// first shows as signal 9.
 #[test]
 fn a_look_that_fails_stops_and_reaps_the_child_beside_echild_which_leaves_it_running() {
     for (at_limit, number, text) in [
@@ -814,7 +884,6 @@ fn a_look_that_fails_stops_and_reaps_the_child_beside_echild_which_leaves_it_run
         let row = format!("at the limit {at_limit}, error {number}");
         let scratch = Scratch::new("child-look");
         let program = scratch.0.join("program");
-        let recorded = scratch.0.join("pid");
         let streams = if at_limit {
             ""
         } else {
@@ -822,16 +891,9 @@ fn a_look_that_fails_stops_and_reaps_the_child_beside_echild_which_leaves_it_run
         };
         script(
             &program,
-            &format!(
-                "#!/bin/sh\n{streams}echo $$ > '{}'\nexec /usr/bin/sleep 60\n",
-                recorded.display()
-            ),
+            &format!("#!/bin/sh\n{streams}exec /usr/bin/sleep 60\n"),
         );
-        let named = recorded.clone();
-        let looking = Looking::with(move || {
-            read_pid(&named);
-            Some(io::Error::from_raw_os_error(number))
-        });
+        let (looking, seen) = Looking::failing(number);
         let origin = Instant::now();
         let mut readings = 0_u32;
         let start = Instant::now();
@@ -845,7 +907,6 @@ fn a_look_that_fails_stops_and_reaps_the_child_beside_echild_which_leaves_it_run
             || {
                 readings += 1;
                 if at_limit && readings > 1 {
-                    read_pid(&recorded);
                     return origin + LONG;
                 }
                 origin
@@ -853,11 +914,9 @@ fn a_look_that_fails_stops_and_reaps_the_child_beside_echild_which_leaves_it_run
         );
         let elapsed = start.elapsed();
         drop(looking);
-        let pid = read_pid(&recorded);
-        let left = status_of(pid);
-        if left.is_some() {
-            reap(pid);
-        }
+        let child = seen.get().expect("the runner looked at its child");
+        let left = status_of(child);
+        let ended = left.map(|_| ended_by(child, libc::SIGTERM));
         let refusal = outcome.expect_err("a failed look is a fault");
         assert_eq!(
             format!("{:?}: {}", refusal.kind(), refusal.sentence()),
@@ -868,7 +927,12 @@ fn a_look_that_fails_stops_and_reaps_the_child_beside_echild_which_leaves_it_run
             "{row}"
         );
         if number == libc::ECHILD {
-            assert_eq!(left, Some(false), "{row}: the child runs on, unsignaled");
+            assert_eq!(left, Some(false), "{row}: the child runs on");
+            assert_eq!(
+                ended,
+                Some(Some(libc::SIGTERM)),
+                "{row}: the case's SIGTERM ended the child, so the runner sent it no SIGKILL"
+            );
         } else {
             assert_eq!(left, None, "{row}: the child was reaped");
             assert!(
@@ -879,38 +943,87 @@ fn a_look_that_fails_stops_and_reaps_the_child_beside_echild_which_leaves_it_run
     }
 }
 
-/// The largest capacity an unprivileged process may give a pipe.
-fn largest_pipe() -> usize {
-    let limit = "/proc/sys/fs/pipe-max-size";
-    let read = fs::read_to_string(limit).unwrap_or_else(|error| panic!("{limit}: {error}"));
-    read.trim()
+#[test]
+fn a_child_of_another_thread_reads_as_no_child_of_the_looking_thread() {
+    let mut held = Command::new("/usr/bin/sleep")
+        .arg("30")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("the held child starts");
+    let child = held.id();
+    let own = status_of(child);
+    let other = thread::spawn(move || status_of(child)).join();
+    held.kill().expect("the held child is killed");
+    held.wait().expect("the held child is reaped");
+    assert_eq!(
+        own,
+        Some(false),
+        "the thread that started the child sees it"
+    );
+    assert_eq!(
+        other.expect("the other thread looked"),
+        None,
+        "another thread sees no child under that id"
+    );
+}
+
+/// A payload of this size passes the largest capacity an unprivileged process may give a pipe and
+/// the 16 pages a new pipe holds.
+///
+/// # Panics
+///
+/// `past_a_pipe` panics on a host whose `fs.pipe-max-size` is above [`CAPTURED`], naming the
+/// setting and its value.
+fn past_a_pipe() -> usize {
+    let setting = "/proc/sys/fs/pipe-max-size";
+    let read = fs::read_to_string(setting).unwrap_or_else(|error| panic!("{setting}: {error}"));
+    let largest: usize = read
+        .trim()
         .parse()
-        .unwrap_or_else(|error| panic!("{limit} holds {read:?}: {error}"))
+        .unwrap_or_else(|error| panic!("{setting} holds {read:?}: {error}"));
+    assert!(
+        largest <= CAPTURED,
+        "fs.pipe-max-size is {largest}, above the {CAPTURED} bytes this case captures of a stream"
+    );
+    // SAFETY: `sysconf` takes a name by value and returns a number.
+    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    let page = usize::try_from(page).expect("the page size is a positive number");
+    largest.max(16 * page) + 1
+}
+
+const CAPTURED: usize = 1 << 28;
+
+fn filled(stream: &[u8], length: usize, byte: u8) -> bool {
+    stream.len() == length && stream.iter().all(|&held| held == byte)
 }
 
 #[test]
 fn both_streams_are_read_whole_while_either_passes_a_pipes_capacity() {
     let scratch = Scratch::new("child-capacity");
     let program = scratch.0.join("program");
-    let big = largest_pipe() + 1;
-    assert!(big > 65_536, "the output passes a pipe's first capacity");
-    for (text, stdout, stderr) in [
+    let big = past_a_pipe();
+    for (text, large) in [
         (
             format!("/usr/bin/head -c {big} /dev/zero | /usr/bin/tr '\\0' e >&2; printf out"),
-            b"out".to_vec(),
-            vec![b'e'; big],
+            b'e',
         ),
         (
             format!("/usr/bin/head -c {big} /dev/zero | /usr/bin/tr '\\0' o; printf err >&2"),
-            vec![b'o'; big],
-            b"err".to_vec(),
+            b'o',
         ),
     ] {
         script(&program, &format!("#!/bin/sh\n{text}\nexit 5\n"));
         let output = exited(run(&program, None, LONG));
         assert_eq!(output.status.code(), Some(5), "{text}");
-        assert!(output.stdout == stdout, "{text}: stdout");
-        assert!(output.stderr == stderr, "{text}: stderr");
+        if large == b'e' {
+            assert_eq!(output.stdout, b"out", "{text}");
+            assert!(filled(&output.stderr, big, large), "{text}: stderr");
+        } else {
+            assert!(filled(&output.stdout, big, large), "{text}: stdout");
+            assert_eq!(output.stderr, b"err", "{text}");
+        }
     }
 }
 
@@ -1132,7 +1245,16 @@ fn role_of_the_isolated_cases() {
             fs::write(directory.join("result"), held).expect("the result is written");
             return;
         }
-        disposition => {
+        "exit-first" => {
+            let exited = exit_first(&directory);
+            fs::write(directory.join("result"), exited).expect("the result is written");
+            return;
+        }
+        mode => {
+            let (disposition, program) = match mode.strip_suffix("-nul") {
+                Some(disposition) => (disposition, OsString::from("pro\0gram")),
+                None => (mode, directory.join("program").into_os_string()),
+            };
             let (mut reader, writer) = io::pipe().expect("a pipe is made");
             // SAFETY: `writer` is open, and `F_SETFD` with no flag clears its close-on-exec flag.
             let kept = unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_SETFD, 0) };
@@ -1152,14 +1274,8 @@ fn role_of_the_isolated_cases() {
                 };
                 assert_eq!(set, 0, "sigaction: {}", io::Error::last_os_error());
             }
-            let outcome = output_within(
-                directory.join("program").as_os_str(),
-                &[] as &[&str],
-                &directory,
-                &caller(),
-                None,
-                LONG,
-            );
+            let outcome =
+                output_within(&program, &[] as &[&str], &directory, &caller(), None, LONG);
             drop(writer);
             reader
                 .read_to_end(&mut Vec::new())
@@ -1173,6 +1289,24 @@ fn role_of_the_isolated_cases() {
         Err(refusal) => format!("{:?}: {}", refusal.kind(), refusal.sentence()),
     };
     fs::write(directory.join("result"), written).expect("the result is written");
+}
+
+#[test]
+fn a_program_name_that_holds_a_nul_is_named_whole_in_the_fault_beside_its_failed_start() {
+    let (scratch, _) = in_role("ignored-nul", Stdio::null());
+    assert_eq!(
+        result(&scratch),
+        format!(
+            "Fault: `pro\0gram` is not started: {}",
+            crate::process::SIGCHLD_IGNORED
+        )
+    );
+    let (scratch, _) = in_role("default-nul", Stdio::null());
+    let unstarted = result(&scratch);
+    assert!(
+        unstarted.starts_with("Unstarted(") && unstarted.contains("InvalidInput"),
+        "{unstarted}"
+    );
 }
 
 #[test]
@@ -1242,6 +1376,14 @@ fn the_isolated_role_runs_only_with_the_token_of_its_start() {
         ),
         (
             "a_child_that_exits_while_its_descendant_holds_one_stream_is_reaped_at_the_limit",
+            2,
+        ),
+        (
+            "an_exit_seen_before_the_next_clock_reading_is_exited_beside_a_child_that_runs_at_the_limit",
+            1,
+        ),
+        (
+            "a_program_name_that_holds_a_nul_is_named_whole_in_the_fault_beside_its_failed_start",
             2,
         ),
     ] {

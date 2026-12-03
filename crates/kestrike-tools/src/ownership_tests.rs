@@ -1,5 +1,6 @@
 use std::fs;
 use std::io::Read;
+#[cfg(target_os = "linux")]
 use std::os::unix::fs::PermissionsExt;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -50,19 +51,14 @@ fn role_of_the_relative_probe() {
     }
     let top = std::env::var_os(ROLE).expect("the role is given a directory");
     let top = std::path::PathBuf::from(top);
-    let mode = fs::read_to_string(top.join("mode")).expect("the mode is read");
-    std::env::set_current_dir(top.join(&mode)).expect("the role enters the directory");
+    std::env::set_current_dir(&top).expect("the role enters the directory");
     let probed = execute_access(std::path::Path::new("runs")).map_err(|error| error.raw_os_error());
     fs::write(top.join("result"), format!("{probed:?}")).expect("the result is written");
 }
 
 #[cfg(target_os = "linux")]
-fn probe_tree(top: &std::path::Path, mode: &str) {
-    fs::write(top.join("mode"), mode).expect("the mode is written");
-    for directory in ["inside", "outside"] {
-        fs::create_dir(top.join(directory)).expect("a directory of the case is made");
-    }
-    let runs = top.join("inside/runs");
+fn executable(top: &std::path::Path) {
+    let runs = top.join("runs");
     fs::write(&runs, "#!/bin/sh\n").expect("the file is written");
     fs::set_permissions(&runs, fs::Permissions::from_mode(0o755)).expect("the mode is set");
 }
@@ -70,9 +66,11 @@ fn probe_tree(top: &std::path::Path, mode: &str) {
 #[cfg(target_os = "linux")]
 #[test]
 fn the_execute_probe_reads_a_relative_name_from_the_working_directory() {
-    for (mode, expected) in [("inside", "Ok(())"), ("outside", "Err(Some(2))")] {
+    for (held, expected) in [(true, "Ok(())"), (false, "Err(Some(2))")] {
         let scratch = Scratch::new("execute-relative");
-        probe_tree(&scratch.0, mode);
+        if held {
+            executable(&scratch.0);
+        }
         let mut command =
             std::process::Command::new(std::env::current_exe().expect("the test executable"));
         command
@@ -93,7 +91,7 @@ fn the_execute_probe_reads_a_relative_name_from_the_working_directory() {
         assert_eq!(
             fs::read_to_string(scratch.0.join("result")).expect("the role wrote its result"),
             expected,
-            "{mode}"
+            "the directory holds `runs`: {held}; this case needs a host that answers the access probe"
         );
     }
 }
@@ -106,8 +104,8 @@ fn the_probe_role_runs_only_with_the_token_of_its_start() {
         "role_of_the_relative_probe",
         STARTED,
         &[ROLE],
-        &|directory| probe_tree(directory, "inside"),
-        "the mode is read",
+        &executable,
+        "the role enters the directory",
     );
     crate::restart::runs_its_own_rows(
         module_path!(),
