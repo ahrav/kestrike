@@ -1,6 +1,6 @@
 use super::super::config::{ConfigError, StorageConfig};
 use super::super::device::sim::{
-    Event, Fault, Mode, QuiesceMode, SimConfig, SimControl, SimDisk, StatusForm,
+    Event, Fault, Mode, Origin, QuiesceMode, SimConfig, SimControl, SimDisk, StatusForm,
 };
 use super::super::device::{
     BufferArena, BufferConfig, CommandToken, Completion, DeviceStatus, IO_UNIT, Operation,
@@ -24,7 +24,7 @@ use super::super::record::{
 };
 use super::super::seeded::SplitMix64;
 use super::super::test_platform::TestPlatform;
-use super::super::volume_fixture::{attached, bootstrap, drive, drive_from};
+use super::super::volume_fixture::{attached, bootstrap, drive, drive_from, nothing_follows};
 use super::ready::{SlotSet, WaitingSet};
 use super::write_guard::{self, Guarded};
 use super::{
@@ -499,6 +499,11 @@ pub(super) fn last_submitted(control: &SimControl) -> CommandToken {
 
 pub(super) fn submits(control: &SimControl) -> usize {
     control.accepted(Operation::Read) + control.accepted(Operation::Write)
+}
+
+/// The submits the device refused so far, by its model or by a scripted refusal; a test takes the difference around a call.
+pub(super) fn refused(control: &SimControl) -> usize {
+    control.refused(Origin::Model) + control.refused(Origin::Script)
 }
 
 /// The bytes of every command the device executed so far; a test takes the difference around a read.
@@ -1012,7 +1017,9 @@ fn failed_and_short_reads_expose_nothing() {
         control.fault(last_submitted(&control), fault);
         let delivered = drive(&mut volume, &control, op);
         assert_eq!(delivered.status, expected, "{fault:?}");
+        assert_eq!(delivered.info, None, "{fault:?}: no header verified");
         assert!(delivered.bytes.is_empty(), "{fault:?}");
+        nothing_follows(&mut volume, &control);
         let report = volume.report();
         assert_eq!(report.reads_failed, 1);
         assert_eq!(report.short, u64::from(expected == ReadStatus::Short));
@@ -2479,13 +2486,6 @@ fn a_full_device_queue_ends_the_ticks_submit_attempts() {
     for op in &ops {
         volume.grant_read(*op).expect("live");
     }
-    let refused = |control: &SimControl| {
-        control
-            .events()
-            .iter()
-            .filter(|event| matches!(event, Event::Refused { .. }))
-            .count()
-    };
     let mut out = Vec::with_capacity(8);
     let (mut before, mut report, mut armed) = (0, None, false);
     turn_until(|| {
