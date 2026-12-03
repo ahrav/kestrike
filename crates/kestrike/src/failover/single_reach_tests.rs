@@ -1975,6 +1975,50 @@ fn fresh_refuses(store: &Shared, local: &mut Locals, script: &mut Script) -> Ref
     activated(store, local, script).map(drop).unwrap_err()
 }
 
+/// A new execution inherits `store` and `local` from the refused fresh start.
+fn next_start(
+    store: &Shared,
+    local: &Locals,
+) -> (Result<bool, SingleReachCheck>, Vec<&'static str>) {
+    let holder = fresh_fixture::holder();
+    assert_eq!(
+        crate::host::recover::role(&mut client(store), shard(), &holder),
+        Ok(crate::host::Role::Restart),
+        "the record the stop left names this host's tenure"
+    );
+    let mut script = fresh_script();
+    let restart = Restart {
+        execution: rerun_execution(),
+        ..restart_for(holder, instance())
+    };
+    let run = restart.run(&mut client(store), local, &mut script);
+    let warm = run.map(|(restarted, _)| {
+        assert!(fenced_under(store, restarted.session()));
+        restarted.warm().is_some()
+    });
+    (warm.map_err(|refused| refused.check), script.calls())
+}
+
+fn next_start_opens_cold_and_releases(store: &Shared, local: &Locals) {
+    let attempts = shard_now(store).attempts;
+    assert!(local.held.get(), "the stop left the hold standing");
+    let (warm, calls) = next_start(store, local);
+    assert_eq!(warm, Ok(false), "a record that names nothing opens cold");
+    assert!(calls.contains(&"mint"), "{calls:?}");
+    assert_eq!(shard_now(store).attempts, attempts + 1, "its own bump");
+    assert!(!local.held.get(), "released behind its own bump");
+}
+
+fn next_start_refuses(store: &Shared, local: &Locals, check: SingleReachCheck) {
+    let before = (shard_now(store), shard_version(store));
+    assert!(local.held.get(), "the stop left the hold standing");
+    let (warm, calls) = next_start(store, local);
+    assert_eq!(warm, Err(check));
+    assert!(calls.is_empty(), "no device call: {calls:?}");
+    assert_eq!((shard_now(store), shard_version(store)), before, "no bump");
+    assert!(local.held.get(), "the hold stands");
+}
+
 #[test]
 fn single_reach_check_origin_ends_with_its_code() {
     let record = single(fresh_fixture::shard_record(0), instance());
@@ -2170,18 +2214,25 @@ fn single_reach_check_confirm_on_an_unavailable_store() {
 
 #[test]
 fn single_reach_check_superseded_when_another_tenure_moves_the_record() {
-    let store = fresh_store(single(fresh_fixture::shard_record(0), instance()));
-    let writer = store.clone();
-    let mut script = fresh_script().on("mint", move || {
-        let mut other = client(&writer);
-        let read = other.read::<ShardRecord>(Key::Shard(shard())).unwrap();
-        other.bump(&read).unwrap();
-    });
-    let mut local = Locals::default();
-    let refused = fresh_refuses(&store, &mut local, &mut script);
-    assert!(local.held.get(), "the hold stands behind Superseded");
-    assert_eq!(refused.check, SingleReachCheck::Superseded);
-    assert_eq!(shard_now(&store).attempts, 2);
+    for landed in [Lands::Nothing, Lands::Checkpoint] {
+        let store = fresh_store(single(fresh_fixture::shard_record(0), instance()));
+        let writer = store.clone();
+        let mut script = fresh_script().on("mint", move || {
+            let mut other = client(&writer);
+            let read = other.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+            other.bump(&read).unwrap();
+        });
+        let mut local = Locals::default();
+        let refused = fresh_refuses(&store, &mut local, &mut script);
+        assert!(local.held.get(), "the hold stands behind Superseded");
+        assert_eq!(refused.check, SingleReachCheck::Superseded);
+        assert_eq!(shard_now(&store).attempts, 2);
+        lands(&store, landed);
+        match landed {
+            Lands::Nothing => next_start_opens_cold_and_releases(&store, &local),
+            _ => next_start_refuses(&store, &local, SingleReachCheck::Unconfirmed),
+        }
+    }
 }
 
 #[test]
@@ -2463,6 +2514,16 @@ fn fresh_with_a_confirm_reply(
     reply: Option<crate::storage::store::Outcome>,
     before: impl FnOnce() + 'static,
 ) -> Refused {
+    fresh_with_a_confirm_reply_over(store, write, reply, before, &mut Locals::default())
+}
+
+fn fresh_with_a_confirm_reply_over(
+    store: &Shared,
+    write: usize,
+    reply: Option<crate::storage::store::Outcome>,
+    before: impl FnOnce() + 'static,
+    local: &mut Locals,
+) -> Refused {
     let mut script = match write {
         2 => fresh_script(),
         _ => fresh_script().on("mint", rewrites_the_same_value(store.clone())),
@@ -2473,7 +2534,7 @@ fn fresh_with_a_confirm_reply(
     )
     .unwrap();
     fresh_for(instance())
-        .run(&mut racing, &mut Locals::default(), &mut script)
+        .run(&mut racing, local, &mut script)
         .map(drop)
         .unwrap_err()
 }
@@ -2709,7 +2770,9 @@ fn single_reach_check_reread_when_the_read_behind_a_refused_or_lost_confirming_w
             armed.schedule(Arm::Pass);
             armed.schedule(Arm::Unavailable);
         };
-        let refused = fresh_with_a_raced_confirm(&store, write, lost, before);
+        let reply = lost.then_some(crate::storage::store::Outcome::Unknown);
+        let mut local = Locals::default();
+        let refused = fresh_with_a_confirm_reply_over(&store, write, reply, before, &mut local);
         let check = SingleReachCheck::Reread(StoreError::Unavailable);
         assert_eq!(refused.check, check, "{at}");
         assert_eq!(
@@ -2719,6 +2782,7 @@ fn single_reach_check_reread_when_the_read_behind_a_refused_or_lost_confirming_w
         );
         assert_eq!(fences(&store), fenced, "{at}: no page fenced");
         assert!(shard_now(&store).checkpoint.is_some(), "{at}");
+        next_start_refuses(&store, &local, SingleReachCheck::Unconfirmed);
     }
 }
 
@@ -2754,6 +2818,7 @@ fn a_confirm_reread_that_does_not_succeed_the_bump_refuses_superseded() {
     assert!(local.held.get(), "the hold stands behind Superseded");
     assert_eq!(refused.check, SingleReachCheck::Superseded);
     assert_eq!(shard_now(&store).attempts, 1, "the tenure's fields stay");
+    next_start_opens_cold_and_releases(&store, &local);
 }
 
 #[test]
@@ -2813,6 +2878,7 @@ fn a_confirm_reread_that_names_a_suffix_and_no_checkpoint_refuses_suffix_only() 
         before,
         "every coverage page keeps its fence"
     );
+    next_start_refuses(&store, &local, SingleReachCheck::SuffixOnly);
     let control = fresh_store(single(fresh_fixture::shard_record(0), instance()));
     let writer = control.clone();
     let mut script = fresh_script().on("mint", move || {

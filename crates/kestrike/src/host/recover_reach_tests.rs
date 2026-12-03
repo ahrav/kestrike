@@ -2053,6 +2053,12 @@ fn the_restart_behind_a_refused_raise_refuses_unjudged_ancestry_before_its_conne
 }
 
 #[test]
+fn the_restart_behind_a_refused_raise_opens_a_record_that_names_nothing_cold_and_releases_the_hold()
+{
+    restarts_over_the_unjudged_record(Unjudged::Nothing);
+}
+
+#[test]
 fn a_role_read_that_still_reads_a_regression_runs_no_sequence() {
     reads_no_role(Withdraws::Regression);
 }
@@ -2079,7 +2085,19 @@ fn restarts_over_the_unjudged_record(raced: Unjudged) {
             "{raced:?}: the client opened from the durable watermark reads the restart role"
         );
         let mut script = Script::new(fresh_tests::own());
-        let run = restart_for(holder, instance()).run(&mut next, &local, &mut script);
+        let restart = crate::failover::single_reach::Restart {
+            execution: crate::failover::single_reach::tests::rerun_execution(),
+            ..restart_for(holder, instance())
+        };
+        let run = restart.run(&mut next, &local, &mut script);
+        if raced == Unjudged::Nothing {
+            let (restarted, _) = run.expect("the restart runs at E = 1");
+            assert!(restarted.warm().is_none(), "a clean record opens cold");
+            assert!(script.calls().contains(&"mint"), "{:?}", script.calls());
+            assert_eq!(shard_now(&store).attempts, 2, "its own bump");
+            assert!(!local.held.get(), "released behind its own bump");
+            return;
+        }
         let refused = run.map(drop).unwrap_err();
         let expected = match raced {
             Unjudged::Checkpoint => SingleReachCheck::Unconfirmed,
