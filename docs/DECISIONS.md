@@ -10,7 +10,7 @@ Decisions that change what this repository holds, each with its reason. A new de
 - **2026-12-01. Every commit on the first-parent line of `main` holds one implementation of each tool.** The change that makes a Rust tool startable deletes its script and the script's self-test. Reason: two implementations of one tool drift. Library code of a tool may land ahead of that change; while a rule stands in a Rust module and in a Python file that stays, the pair has a row in "Rules held twice" of `docs/agents/tools.md`, and the row leaves with the script.
 - **2026-11-27. No comment in the Rust sources names the Python a port was written from.** Reason: such a comment is false from the day the script is deleted. The pull request and the guide's table name the original.
 - **2026-11-27. The launcher asks Cargo on every call and takes no lock between the build and the start of the tool.** Reason: a call must run the tool of the checkout as it stands, and a lock held across the start would serialize every caller.
-- **2026-11-27. The tools crate takes no new dependency and no second pattern engine without a decision recorded here; a new dependency is pinned to an exact version, and the lock file fixes every version of a build.** Reason: every dependency is built in each lane and reviewed once. A row of the manifest that names a minimum version is pinned when it next changes.
+- **2026-11-27. The tools crate takes no new dependency and no second pattern engine without a decision recorded here; a new dependency is pinned to an exact version.** Reason: every dependency is built in each lane and reviewed once. A row of the manifest that names a minimum version is pinned when it next changes; until then that row and the transitive dependencies resolve when a checkout first builds, since the workspace tracks no lock file.
 - **2026-12-02. The tools crate keeps compiling for a target that is not Linux.** Reason: a developer's machine builds the launcher's binary too; one check off the landing path holds it.
 
 ## Judges and receipts
@@ -25,4 +25,4 @@ Decisions that change what this repository holds, each with its reason. A new de
 
 ## Landing
 
-- **2026-11-28. A pull request lands behind a local gate on the merged tree and the read of both automated reviewers, as one merge commit.** Reason: `main` then holds only trees a gate ran on, and each change keeps its history.
+- **2026-11-28. A pull request lands behind a local gate on the merged tree and the read of both automated reviewers on its head, with no review thread left open, as one merge commit.** Reason: `main` then holds only trees a gate ran on, and each change keeps its history. A blocker a reviewer raised is fixed, or its decline is confirmed by a second reading, before its thread closes.
