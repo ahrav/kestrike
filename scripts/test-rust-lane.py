@@ -3458,19 +3458,73 @@ class LaneCancellation(unittest.TestCase):
 
     def test_the_contract_step_fails_a_run_that_selects_no_case(self):
         """A run whose filter selects no case exits 0, so the lane's guard on the contract case's passing line is
-        what fails it; the guard passes the run that prints that line."""
+        what fails it; the guard passes the run that prints that line. Credit reads the same whole line in the bytes
+        the receipt binds: a completed workspace receipt that binds the file is `missing-result` beside each file the
+        guard fails and beside none the guard passes."""
         script = (ROOT / "scripts/rust-lane.sh").read_text()
-        guard = matched(r'^  grep -qxF "test \$CONTRACT_CASE \.\.\. ok".*\n.*\n', script, re.M,
+        guard = matched(r'^  grep [^\n]*"\$EVIDENCE/contract\.txt".*\n.*\n', script, re.M,
                         "the workspace lane guards the contract case's passing line")
         case = re.findall(r"^CONTRACT_CASE=(\S+)$", script, re.M)[0]
+        verify = load("verify_receipts", ROOT / "scripts/verify-receipts.py")
+        catalog, inventory = json.loads(verify.CATALOG.read_text()), json.loads((ROOT / "scripts/test-inventory.json").read_text())
+        receipt = {"job": "workspace", "module": None, "revision": "0" * 40, "completion": "completed"}
         empty = "\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 41 filtered out\n"
         for name, text, code in (("no case", empty, 1), ("failed", f"test {case} ... FAILED\n", 1),
+                                 ("a word behind the line", f"test {case} ... ok (cached)\n", 1),
+                                 ("a longer case name", f"test outer::{case} ... ok\n", 1),
+                                 ("carriage returns", f"test {case} ... ok\r\n", 1), ("no file", None, 1),
                                  ("passed", f"test {case} ... ok\n", 0)):
             with self.subTest(name), tempfile.TemporaryDirectory() as evidence:
-                Path(evidence, "contract.txt").write_text(text)
+                if text is not None:
+                    Path(evidence, "contract.txt").write_bytes(text.encode())
                 program = f'fail() {{ echo "$1" >&2; exit 1; }}\nCONTRACT_CASE={case}\nEVIDENCE={evidence}\n{guard.group(0)}'
                 ran = subprocess.run(["bash", "-c", program], capture_output=True, text=True, timeout=30, check=False)
                 self.assertEqual(ran.returncode, code, ran.stderr)
+                bound = {} if text is None else {"contract.txt": hashlib.sha256(text.encode()).hexdigest()}
+                refusals = verify.credit(catalog, {**receipt, "inputs": bound}, "workspace", None, receipt["revision"], evidence, inventory)[1]
+                absent = [refusal["reason"] for refusal in refusals
+                          if refusal["code"] == "missing-result" and "contract.txt" in refusal["reason"]]
+                self.assertEqual(absent, [f"the protocol contract case {case} has no passing line in the contract.txt the receipt binds"] * code)
+
+    def test_the_peak_bound_and_credit_give_one_verdict_on_each_peak_record(self):
+        """The lane holds the library's test process to LIBRARY_PEAK_MIB in `peak-rss.txt`, and credit holds it to the
+        same bound in the bytes of that file the receipt binds: a completed workspace receipt that binds the record is
+        `missing-result`, under the line the lane's check prints, beside each record the lane's `peak_bound` fails and
+        beside none it passes. Credit reads the bound and the pattern of the library's process in the lane's script,
+        so it repeats neither. The records at the bound and one KiB over it part a bound of credit's that is not the
+        lane's, and the record with another target's process over the bound a pattern of credit's that takes more than
+        the library's process."""
+        script = (ROOT / "scripts/rust-lane.sh").read_text()
+        body = script.split("\npeak_bound() {", 1)[1].split("\n}\n", 1)[0]
+        mib = int(re.findall(r"^LIBRARY_PEAK_MIB=(\d+)$", script, re.M)[0])
+        verify = load("verify_receipts", ROOT / "scripts/verify-receipts.py")
+        catalog, inventory = json.loads(verify.CATALOG.read_text()), json.loads((ROOT / "scripts/test-inventory.json").read_text())
+        receipt = {"job": "workspace", "module": None, "revision": "0" * 40, "completion": "completed"}
+        no_peak = f"the library's test process has no peak within its bound of {mib} MiB in the peak-rss.txt the receipt binds"
+        at, row = mib << 10, "kestrike-0a1b\texit 0\t{}\n".format
+        records = (("half the bound", row(at >> 1), 0), ("the bound", row(at), 0), ("one KiB over the bound", row(at + 1), 1),
+                   ("another process over the bound", row(at) + f"kestrike_bind-2c3d\texit 0\t{at + 1}\n", 0),
+                   ("a second row of the library over the bound", row(at) + f"kestrike-4e5f\texit 0\t{at + 1}\n", 1),
+                   ("no row of the library", "sim_worker-4e5f\texit 0\t1024\n", 1), ("an empty record", "", 1),
+                   ("a row cut short", row(at)[:-1], 1), ("a negative peak", row(-1), 1),
+                   ("carriage returns", row(at).replace("\n", "\r\n"), 1),
+                   ("bytes that are no UTF-8", row(at).encode() + b"\xff\xfe\texit 0\t1\n", 1), ("no file", None, 1))
+        for name, record, code in records:
+            with self.subTest(name), tempfile.TemporaryDirectory() as evidence:
+                data = record.encode() if isinstance(record, str) else record
+                if data is not None:
+                    Path(evidence, "peak-rss.txt").write_bytes(data)
+                program = (f'fail() {{ echo "$1"; exit 1; }}\nsummary() {{ echo "${{1#- }}"; }}\n'
+                           f"EVIDENCE={shlex.quote(evidence)}\nLIBRARY_PEAK_MIB={mib}\npeak_bound() {{{body}\n}}\npeak_bound\n")
+                judged = subprocess.run(["bash", "-c", program], cwd=ROOT, capture_output=True, text=True, timeout=60,
+                                        check=False)
+                self.assertEqual((judged.returncode, judged.stderr), (code, ""), judged.stdout)
+                bound = {} if data is None else {"peak-rss.txt": hashlib.sha256(data).hexdigest()}
+                refusals = verify.credit(catalog, {**receipt, "inputs": bound}, "workspace", None, receipt["revision"], evidence, inventory)[1]
+                over = [refusal["reason"] for refusal in refusals
+                        if refusal["code"] == "missing-result" and "peak-rss.txt the receipt binds" in refusal["reason"]]
+                said = judged.stdout.rstrip("\n")
+                self.assertEqual(over, [no_peak if data is None else f"{no_peak}: {said}"] * code)
 
     def test_the_workspace_step_budget_holds_the_lints_the_listings_the_suite_the_census_and_the_contract(self):
         """The workspace step's `timeout` holds every deadline the lane may spend in sequence, with the margin the
@@ -4160,9 +4214,9 @@ class LaneCancellation(unittest.TestCase):
 
     def test_the_peak_check_refuses_a_record_with_a_line_that_is_no_whole_row(self):
         """A record that holds a line other than a file name, an end and a peak of ASCII digits parted by tabs, for the
-        library's process or another, a last line with no newline behind it, or bytes that are no UTF-8 is no
-        evidence of a peak: the check exits 1 and its one line on standard output, the lane's reason, names the
-        record and the line."""
+        library's process or another, a carriage return in a row, a last line with no newline behind it, or bytes that
+        are no UTF-8 is no evidence of a peak: the check exits 1 and its one line on standard output, the lane's
+        reason, names the record and the line."""
         record = self.dir / "peak-rss.txt"
         check = [sys.executable, str(ROOT / "scripts/peak-rss.py"), "check", str(record), "kestrike-[0-9a-f]+", "4096"]
         whole = b"kestrike-0a1b\texit 0\t2097152\n"
@@ -4193,6 +4247,12 @@ class LaneCancellation(unittest.TestCase):
             # figure, a C long, has at most 19.
             ("a peak of more digits than a C long holds", b"kestrike-0a1b\texit 0\t" + b"9" * 4301 + b"\n",
              f"peak-rss.txt line 1 {no_row}: 'kestrike-0a1b\\texit 0\\t{'9' * 4301}'\n"),
+            # The check reads the record's bytes and parts its rows at newlines alone, so a carriage return stays in
+            # its row. A reader that takes one for a line's end reads each of these two records as whole rows.
+            ("a carriage return at the row's end", b"kestrike-0a1b\texit 0\t2097152\r\n",
+             f"peak-rss.txt line 1 {no_row}: 'kestrike-0a1b\\texit 0\\t2097152\\r'\n"),
+            ("a carriage return between two rows", whole[:-1] + b"\rsim_worker-4e5f\tsignal 9\t9437184\n",
+             f"peak-rss.txt line 1 {no_row}: 'kestrike-0a1b\\texit 0\\t2097152\\rsim_worker-4e5f\\tsignal 9\\t9437184'\n"),
             ("bytes that are no UTF-8", whole + b"\xff\xfe\texit 0\t1\n", None),
         ]:
             with self.subTest(name):
