@@ -1461,7 +1461,7 @@ pub(crate) fn standby_extra_index(reader: usize, read: usize) -> u32 {
 pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
-pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v92-volume-writers-name-shard";
+pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v93-status-schema-foreign-volume";
 
 /// One tenure that started, loaded from the source it carried and opened its client session: warm from the
 /// checkpoint its shard record named, or cold where the record named none, as on a replacement volume.
@@ -3122,7 +3122,7 @@ impl Cell {
             .into_iter()
             .partition(|entry| entry.2 == tenure);
         self.unsettled = kept;
-        let fence = (tenure.g << 32) | tenure.a;
+        let fence = degraded::fence_of(tenure);
         let pages = std::num::NonZeroU16::new(self.pages).expect("seeded coverage pages");
         for (n, page, _) in held {
             let Key::Page(_, index) = page else {

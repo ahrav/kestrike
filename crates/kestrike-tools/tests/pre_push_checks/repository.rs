@@ -96,7 +96,7 @@ impl Repository {
             env.push((OsString::from(key), value));
         }
         let repository = Self { temp, top, env };
-        repository.git(&[&["init", "-q", "-b", "main"], options].concat());
+        repository.git(&[&["init", "-q", "-b", "main", "--template="], options].concat());
         repository
     }
 
