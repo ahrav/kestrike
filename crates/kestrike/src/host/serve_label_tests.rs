@@ -1645,7 +1645,10 @@ fn enroll_through(
         )
     });
     let (live, readiness) = match brought {
-        Ok(owner) => (owner.readiness() == Readiness::Live, Some(owner.readiness())),
+        Ok(owner) => (
+            owner.readiness() == Readiness::Live,
+            Some(owner.readiness()),
+        ),
         Err(unbrought) => {
             assert!(
                 matches!(unbrought.exit, Exit::Held { .. }),
