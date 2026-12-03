@@ -127,6 +127,7 @@ pub(crate) fn sample(zone: u16, rows: usize) -> ZonePart {
         gate_state: Some(crate::failover::rollout::State::Halted),
         gate_reason: Some(crate::failover::rollout::Reason::ProgressUnverified),
         owners_ended: 29,
+        enrolling_past: 11,
         rows: (0..rows)
             .map(|at| ExceptionRow {
                 shard: shard(1_000 + at as u32),
@@ -294,6 +295,7 @@ pub(crate) fn part_view(p: &ZonePart) -> Value {
             "reason": p.gate_reason.map_or("none".to_owned(), kebab),
         },
         "owners_ended": p.owners_ended,
+        "enrolling_past": p.enrolling_past,
         "rows": p.rows.iter().map(|row| json!({
             "shard": row.shard.get(),
             "class": kebab(row.class),
@@ -588,13 +590,14 @@ fn a_status_at_sixteen_zones_of_thirty_two_rows_round_trips_within_16_kib() {
 /// CLOSED-LABELS and the decoder's rules: a label byte one past its table refuses as a flag, an unknown schema
 /// refuses by name before any later field is read, a host report key refuses as a tag, a replay
 /// refuses as a duplicate, and the writer refuses as fields a served row within its standby target, unordered or
-/// repeated rows, unordered or repeated zones, a stale count without its age and an omitted count beside fewer than
-/// 32 rows. Rows are ordered by descending age and, within one age, ascending shard. A census longer than a cap
+/// repeated rows, unordered or repeated zones, a stale count without its age, an omitted count beside fewer than
+/// 32 rows and more shards enrolling past the stuck bound than shards that read enrolling. Rows are ordered by
+/// descending age and, within one age, ascending shard. A census longer than a cap
 /// lowered below it seals and accepts.
 #[test]
 fn label_bytes_past_their_tables_and_unknown_schemas_refuse() {
     let bytes = sealed(&[sample(1, 3)]);
-    let alarm_at = 48 + PART_LEN - 1 - 4 - 2 - 4 - 4 * 49 - 16 - 1;
+    let alarm_at = 48 + PART_LEN - 1 - 4 - 4 - 2 - 4 - 4 * 50 - 16 - 1;
     assert_eq!(
         usize::from(bytes[alarm_at]),
         at_code(STORE_ALARMS, StoreAlarm::Namespace)
@@ -619,13 +622,17 @@ fn label_bytes_past_their_tables_and_unknown_schemas_refuse() {
         edited(row + 5, STANDBYS.len() as u8),
         Err(ReportError::Flag)
     );
-    let mut schema = bytes.clone();
-    schema[5] = 2;
-    schema.truncate(8);
-    assert_eq!(
-        StatusReader::default().accept(&schema, key_of),
-        Err(ReportError::Schema { found: 2 })
-    );
+    for found in [1, 3] {
+        let mut schema = bytes.clone();
+        schema[5] = found;
+        schema.truncate(8);
+        assert_eq!(
+            StatusReader::default().accept(&schema, key_of),
+            Err(ReportError::Schema {
+                found: found.into()
+            })
+        );
+    }
     for at in 0..bytes.len() {
         let mut flipped = bytes.clone();
         flipped[at] ^= 1;
@@ -710,6 +717,14 @@ fn label_bytes_past_their_tables_and_unknown_schemas_refuse() {
         "an ended-owner count past MAX_SLOTS"
     );
     assert!(refused(|z| z[0].owners_ended = 4096).is_ok());
+    let enrolling = sample(1, 3).standby[at_code(STANDBYS, Standby::Enrolling)];
+    assert_eq!(sample(1, 3).enrolling_past, enrolling);
+    assert_eq!(
+        refused(|z| z[0].enrolling_past += 1),
+        field,
+        "more shards enrolling past the stuck bound than shards that read enrolling"
+    );
+    assert!(refused(|z| z[0].enrolling_past -= 1).is_ok());
     let pairs = refused(|z| z[0].attaches.pairs = known(3, 1)).expect("pairs past the cap seal");
     let accepted = StatusReader::default().accept(&pairs, key_of).unwrap();
     assert_eq!(accepted.zones[0].attaches.pairs, known(3, 1));
@@ -722,7 +737,8 @@ fn label_bytes_past_their_tables_and_unknown_schemas_refuse() {
 /// verifies, refuses with the error its rule names, at the first field it breaks. A flag byte of 2, a clear flag with
 /// a value, a gauge flag of 2 beside zero values, a clear gauge flag beside one nonzero value, silent hosts above
 /// their population, a census or a host population past its bound, a budget whose limit
-/// is not its maximum, a nonzero header pad, a zero sequence, a zone count past the bound, bytes after the last part,
+/// is not its maximum, a count of shards enrolling past the stuck bound above the count of shards that read
+/// enrolling, a nonzero header pad, a zero sequence, a zone count past the bound, bytes after the last part,
 /// a zero row shard and an omitted count beside fewer than 32 rows each refuse. Recorded pairs above the summed pair
 /// cap accept.
 #[test]
@@ -739,8 +755,8 @@ fn each_non_canonical_byte_refuses_with_its_rule() {
     let attempts = silent + 17 + 4;
     let generation = attempts + 17;
     let row = part + PART_LEN;
-    let omitted = row - 11;
-    let gate = row - 7;
+    let omitted = row - 15;
+    let gate = row - 11;
     let edited = |edits: &[(usize, u8)], cut: usize| {
         let mut edited = bytes.clone();
         for &(at, byte) in edits {
@@ -753,9 +769,16 @@ fn each_non_canonical_byte_refuses_with_its_rule() {
     type Edit<'a> = (&'a str, &'a [(usize, u8)], usize, ReportError);
     let states = crate::failover::rollout::State::COUNT as u8;
     let reasons = crate::failover::rollout::Reason::COUNT as u8;
-    let ended = row - 5;
-    let cases: [Edit<'_>; 21] = [
+    let ended = row - 9;
+    let enrolling = row - 5;
+    let cases: [Edit<'_>; 22] = [
         ("a flag byte of 2", &[(stale, 2)], 0, ReportError::Flag),
+        (
+            "one more shard enrolling past the stuck bound than shards that read enrolling",
+            &[(enrolling + 3, 12)],
+            0,
+            ReportError::Field,
+        ),
         (
             "an ended-owner count past the census bound",
             &[(ended + 2, 0x10), (ended + 3, 0x01)],
@@ -895,6 +918,20 @@ fn each_non_canonical_byte_refuses_with_its_rule() {
     let most = edited(&[(ended + 2, 0x10), (ended + 3, 0x00)], 0)
         .expect("an ended-owner count at the census bound accepts");
     assert_eq!(most.zones[0].owners_ended, 4096);
+    assert_eq!(
+        bytes[enrolling..enrolling + 4],
+        11u32.to_be_bytes(),
+        "the count of shards enrolling past the stuck bound"
+    );
+    assert_eq!(
+        bytes[stale + 9 + 4..stale + 9 + 8],
+        11u32.to_be_bytes(),
+        "the count of shards that read enrolling"
+    );
+    let fewer = edited(&[(enrolling + 3, 10)], 0).expect(
+        "fewer shards enrolling past the stuck bound than shards that read enrolling accept",
+    );
+    assert_eq!(fewer.zones[0].enrolling_past, 10);
 }
 
 /// WRITER-SEQUENCE: a seal the decoder refuses advances nothing. The writer's next status carries sequence 1, the

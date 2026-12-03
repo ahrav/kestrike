@@ -3994,6 +3994,7 @@ fn reason(refusal: LoadRefusal, cause: Option<LoadCause>) -> String {
 
 #[test]
 fn each_refusal_the_stage_chooses_records_its_cause_and_the_reason_prints_it() {
+    use super::super::super::record::HeaderMismatch;
     use super::super::super::recovery::LoadCause::{Clock, Limit, Saved};
     use super::super::super::recovery::checkpoint::{Damage, UnitDamage};
     use super::super::super::recovery::delta::BlockHole;
@@ -4011,7 +4012,7 @@ fn each_refusal_the_stage_chooses_records_its_cause_and_the_reason_prints_it() {
         let cause = BlockHole::Content;
         lsns.iter().map(|&lsn| Hole { lsn, cause }).collect()
     }
-    let cases: [Case; 14] = [
+    let cases: [Case; 15] = [
         (
             "a saved verdict",
             |load| (load.verdict, load.cause) = (Err(LoadRefusal::Key), Some(Saved)),
@@ -4094,11 +4095,30 @@ fn each_refusal_the_stage_chooses_records_its_cause_and_the_reason_prints_it() {
                     first: UnitDamage::Chunk { unit: 2 },
                     failed: vec![2],
                     unread: Vec::new(),
+                    other: false,
                 })
             },
             false,
             LoadRefusal::StaleWrite,
             Some(Saved),
+            (0, 0, 0),
+        ),
+        (
+            "failed units of the other encoding that left no whole slot entry",
+            |load| {
+                load.damage = Some(Damage {
+                    first: UnitDamage::Header {
+                        unit: 0,
+                        mismatch: HeaderMismatch::Key,
+                    },
+                    failed: vec![0, 1, 2],
+                    unread: Vec::new(),
+                    other: true,
+                })
+            },
+            false,
+            LoadRefusal::StaleWrite,
+            Some(Limit),
             (0, 0, 0),
         ),
         (

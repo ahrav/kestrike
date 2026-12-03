@@ -71,28 +71,34 @@ pub(super) fn budget() -> WorkBudget {
 
 /// Every word a claim could mutate, read under the pool gate: the pool
 /// state with the slot ledger and the claim cursor, the raw ledger,
-/// the free runs the extent bitmap holds, and every slot's word.
+/// the free runs the extent bitmap holds, which slots the free-slot set
+/// holds, and every slot's word, over the pool's own slot count.
 #[derive(Debug, PartialEq)]
 pub(super) struct Snapshot {
     state: PoolState,
     raw: RawPartition,
     free_runs: Vec<(u64, u64)>,
+    free_slots: Vec<bool>,
     words: Vec<u64>,
 }
 
 pub(super) fn snapshot(storage: &Storage<TestPlatform>) -> Snapshot {
     let live = storage.live_pool().unwrap();
+    let count = live.descriptor().slot_count;
     let mut access = live.lock().unwrap();
     let mut tables = access.tables();
     let state = *tables.state;
     let extents = tables.extents();
     let (raw, free_runs) = (extents.ledger(), extents.free_set());
+    let free = tables.free_slots();
+    let free_slots = (0..count).map(|slot| free.contains(slot)).collect();
     drop(access);
-    let words = (0..SLOTS).map(|slot| live.word(slot)).collect();
+    let words = (0..count).map(|slot| live.word(slot)).collect();
     Snapshot {
         state,
         raw,
         free_runs,
+        free_slots,
         words,
     }
 }

@@ -5,6 +5,7 @@ mod check;
 mod checkout;
 mod citations;
 mod classes;
+mod command;
 mod committed;
 mod constants;
 mod decode;
@@ -15,14 +16,18 @@ mod entry;
 mod fis_grade;
 mod gameday_grade;
 mod gamedays;
+mod grades;
 mod inputs;
 #[cfg(test)]
 pub(crate) mod inputs_support;
 mod items;
 mod judges;
+#[cfg(test)]
+pub(crate) mod judges_support;
 mod marks;
 mod pin;
 mod reads;
+mod receipt;
 mod record;
 #[cfg(test)]
 pub(crate) mod record_support;
@@ -35,16 +40,17 @@ mod verdict;
 #[cfg(test)]
 pub(crate) mod verdict_support;
 
-pub use adapters::{FIS_ENVELOPE, OwningJudges, Registry};
+pub use adapters::{FIS_ENVELOPE, Hardware, OwningJudges, Registry, fis_episode};
 pub use check::{check, check_gates, contradictions};
 pub use checkout::{checkout_commit, modified_files};
 pub use citations::{
     Citations, cited_sources, linked_source, named, named_sources, production, source_citations,
-    source_files,
+    source_files, untagged,
 };
 pub use classes::{
     acceptance_cited, check_citation, check_class, check_classes, gameday_kind, one_home,
 };
+pub use command::{ACCEPTANCE, HIT_GATE, OWNING, OwningKeys, RECORD, run};
 pub use committed::{Committed, context};
 pub use constants::{INPUT_LIMIT, README, RUNBOOKS};
 pub use decode::{decoded, unescape, unquote, unseen};
@@ -56,6 +62,7 @@ pub use entry::{check_entry, check_rehearsal, read_index};
 pub use fis_grade::{failed_injection, fis_grade, held_doubts, lane_events, witnessed};
 pub use gameday_grade::{CONFIRMS, Confirm, confirmation, gameday_grade, independent, unjudged};
 pub use gamedays::{GAMEDAY_JUDGES, check_fis, check_gameday_catalog, check_gamedays};
+pub use grades::{grade_item, handoff_of, hit_grade, hit_stop, runbook_grade, source_grade};
 pub use inputs::{
     CELL_GRADES, DATED, EXCEPTION_KEYS, FIS_DOUBTS, GAMEDAY_INPUT_KEYS, GRADES, HIT_GRADES,
     INPUT_KEYS, ORDER, PRESERVATION, REAL_PATH, RERUN_KEYS, RESOLVED, REVIEW_GRADES, REVIEW_KEYS,
@@ -69,6 +76,7 @@ pub use marks::{
 };
 pub use pin::pinned;
 pub use reads::{Reached, open_beneath, optional_file, pinned_files, readme_text, runbook_file};
+pub use receipt::{Caller, ENVELOPE, Shown, evidence_identity, judge, objectives_of};
 pub use record::{
     ACTION_KEYS, ACTIVATION, AUTHORIZATION, BUDGETS, CLASS_KEYS, Cited, Context, DEFERRED,
     DELEGATE, DELEGATED_FAILURE_CLASSES, DOMAINS, END, ENTRY_KEYS, FAILURE_CLASSES, FLOOR_ITEMS,

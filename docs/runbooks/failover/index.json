@@ -966,8 +966,8 @@
      "sha256": null
     },
     {
-     "path": "crates/kestrike/src/storage/device/reach.rs",
-     "symbol": "pub(crate) fn reach_of",
+     "path": "crates/kestrike/src/bind/identity.rs",
+     "symbol": "pub(crate) fn identity_reach",
      "sha256": null
     },
     {
@@ -1640,6 +1640,11 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/failover/reconcile.rs",
+     "symbol": "fn create_at",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/failover/rollout/gate.rs",
      "symbol": "pub enum Command",
      "sha256": null
@@ -2093,6 +2098,7 @@
     }
    ],
    "alarms": [
+    "enrolling-past-stuck-bound",
     "fresh-held-operator",
     "fresh-held-zone-host",
     "need-fresh",

@@ -318,6 +318,7 @@ fn a_single_reach_restart_hands_its_committed_read_to_the_bring_up_and_the_fallb
                 &mut budget,
                 Some(&mut renewal),
                 turns(&control),
+                crate::host::serve::tests::unread(&crate::host::link::Link::default()),
             )
         });
         if cold {
@@ -520,6 +521,7 @@ fn crossed(detached: bool) -> (Fallback, Fallback, bool) {
                 &mut budget,
                 None,
                 turns(&control),
+                crate::host::serve::tests::unread(&crate::host::link::Link::default()),
             )
         });
         let Err(unbrought) = brought else {
@@ -639,6 +641,7 @@ fn a_lineage_restart_hands_the_host_the_read_of_its_last_tenure_check() {
             (moving, reached_over(&store)),
             (driver(&registry).0, &arena, &clock),
             Box::new(crate::storage::gate_fixture::ZeroClock),
+            &mut { crate::failover::report::RecoveryStatus::NO_ATTEMPT },
         );
         let tenure = crate::host::recover_tests::tenure(recovery);
         assert!(tenure.lineage(), "at {at}");

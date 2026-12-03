@@ -4,7 +4,10 @@
 use super::super::acceptance::AcceptedIdentity;
 use super::super::disk::{QuiesceStatus, RefusalReason};
 use super::super::identify::identify_text;
-use crate::bind::{IDENTITIES, NvmeBinding, SerialRule, format_pci, is_serial, serial_of};
+use crate::bind::{
+    IDENTITIES, NvmeBinding, SerialRule, format_pci, identity_reach, is_serial, serial_of,
+};
+use crate::failover::records::Reach;
 
 /// Attach checks the live controller against the identity recorded for its address.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,6 +56,16 @@ impl std::fmt::Display for IdentityPart {
 pub(crate) fn attaches_binding(binding: &NvmeBinding) -> bool {
     crate::storage::device::attaches_kind(binding.kind, binding.pci)
         && recorded_identity(binding).is_ok()
+        && (recorded_namespace(binding).is_ok()
+            || identity_reach(binding.kind, binding.pci) == Reach::Shared)
+}
+
+/// For single-reach bindings, [`attaches_binding`] requires a nonzero `nsid`.
+pub(crate) fn recorded_namespace(binding: &NvmeBinding) -> Result<(), IdentityPart> {
+    if binding.nsid == 0 {
+        return Err(IdentityPart::Namespace);
+    }
+    Ok(())
 }
 
 /// Validates `binding` against [`IDENTITIES`] and takes the model from the

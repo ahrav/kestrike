@@ -17,10 +17,12 @@
     "wl2-fill-before-pass",
     "wl3-fill-past-cap-refused",
     "wl4-expired-then-alive-served",
-    "wl5-burst-held-in-order-served"
+    "wl5-burst-held-in-order-served",
+    "wl6-next-generation-load-refused",
+    "wl6-same-generation-probe-restored"
   ],
   "miss_cause": {
     "cause": "workload",
-    "evidence": "At commit 106b12647 a scratch trace at the planted check of `convert` fired in none of 4,984,385 runs of the 21 live and 3 recovery profiles, with 542,907 control and 943,996 history runs, in two sweeps, and in 1,503,189 runs of one sweep of all 521 histories it fired in 12 of the 14 warm-load histories `wl1` to `wl5`, among them the seven that expect a pass and stand in `expected`, the others expecting a violation and so staying out, while a trace at the state the plant changes, an entry whose deadline has not expired and whose coverage covers it, fired in `wl5-burst-reversed-lost` alone, a history that expects a violation and so stays out of `expected`, so no run of an expected history offers `convert` a covered live entry; the long-run case `publishing::seeded_restart_cycles_load_the_published_cut_plus_the_suffix` exits 0 on the head and 0 on the plant."
+    "evidence": "At commit 106b12647 a scratch trace at the planted check of `convert` fired in none of 4,984,385 runs of the 21 live and 3 recovery profiles, with 542,907 control and 943,996 history runs, in two sweeps, and in 1,503,189 runs of one sweep of all 521 histories it fired in 12 of the 14 warm-load histories `wl1` to `wl5`, among them the seven that expect a pass and stand in `expected`, the others expecting a violation and so staying out, while a trace at the state the plant changes, an entry whose deadline has not expired and whose coverage covers it, fired in `wl5-burst-reversed-lost` alone, a history that expects a violation and so stays out of `expected`, and at commit 72d46ccda the same two traces, run in their scratch tree on one test thread with `cargo test -p kestrike --lib -- net::world_tests::histories::warm_loads --test-threads=1` and counted there by a scratch test over the recording run of each history on each of its three pinned roots, fired at the planted check in all 3 of those recording runs of each of the two `wl6` histories that expect a pass, which so join the seven in `expected` for nine histories, and at the changed state in none of those recording runs, so no traced run of an expected history offers `convert` a covered live entry; at commit 106b12647 the long-run case `publishing::seeded_restart_cycles_load_the_published_cut_plus_the_suffix` exits 0 on the head and 0 on the plant."
   }
 }

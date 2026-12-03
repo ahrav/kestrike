@@ -285,6 +285,7 @@ fn incarnation_through<S: Store, R>(
         (&mut *client, reached_over(store)),
         (disk, &arena, &clock),
         Box::new(ZeroClock),
+        &mut { crate::failover::report::RecoveryStatus::NO_ATTEMPT },
     ));
     let named = tenure.named().cloned();
     let volume_storage = storage(1);
@@ -329,6 +330,7 @@ fn incarnation_through<S: Store, R>(
             &mut budget,
             None,
             now_us,
+            crate::host::serve::tests::unread(&crate::host::link::Link::default()),
         )
     });
     for ((unit, fault), applied) in faults.iter().zip(applied.into_inner()) {
@@ -774,6 +776,7 @@ fn a_clear_parked_at_the_store_lands_on_either_side_of_the_next_bump_and_the_run
                 (&mut next, reached_over(&store)),
                 (disk, &arena, &clock),
                 Box::new(ZeroClock),
+                &mut { crate::failover::report::RecoveryStatus::NO_ATTEMPT },
             ));
             assert!(
                 matches!(released.borrow()[..], [Outcome::Committed(_)]),

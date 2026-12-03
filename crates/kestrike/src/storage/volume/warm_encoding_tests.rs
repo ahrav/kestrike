@@ -1,4 +1,5 @@
-//! Warm recovery checks the block-write encoding of the suffix blocks at or above the certified end.
+//! Warm recovery checks the block-write encoding of the suffix blocks at or above the certified end, and records
+//! `Limit` for a checkpoint whose units verify under the other encoding.
 
 use crate::failover::records::ShardRecord;
 use crate::failover::takeover::tests::{
@@ -447,6 +448,25 @@ fn a_warm_load_of_an_atomic_tenure_on_an_area_admitted_sealed_refuses_its_suffix
         );
         held_with_nothing_written(&seen, LoadRefusal::OtherEncoding, &case);
     }
+}
+
+#[test]
+fn an_atomic_checkpoint_on_an_area_admitted_sealed_refuses_stale_write_with_cause_limit() {
+    let atomic = Case::of(BlockWrite::Atomic, Tail::Neither);
+    let seen = recovered_by(Case {
+        reader: BlockWrite::Sealed,
+        ..atomic
+    });
+    assert_eq!(seen.written.roots, [0x8004; 2], "atomic roots");
+    assert_eq!(seen.written.unit_key, *b"IMGCKCK1", "atomic units");
+    held_with_nothing_written(&seen, LoadRefusal::StaleWrite, "the sealed reader");
+    assert_eq!(seen.reason, "LoadRefusal::StaleWrite cause=Limit");
+    let control = recovered_by(atomic);
+    assert_eq!(
+        control.warm,
+        MetadataOutcome::Open,
+        "the atomic reader loads the same checkpoint: {control:?}"
+    );
 }
 
 #[test]

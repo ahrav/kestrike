@@ -40,7 +40,7 @@ use super::admin::AdminRequest;
 use super::certify::{self, disable_proven};
 use super::checks::{
     IdentityPart, disconnect_outcome, identity_matches, namespace_listed, recorded_identity,
-    refusal_for,
+    recorded_namespace, refusal_for,
 };
 use super::connect::Inspected;
 use super::limits::{Limits, LimitsError, NamespaceFacts};
@@ -478,8 +478,8 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     }
 
     /// [`attach_restart`](Self::attach_restart) for a single-reach restart whose shard record holds `reach`. When
-    /// `reach_of` classifies the mapped device entry as another reach, it returns `AdmissionError::Binding` before
-    /// the device lock and the native connect.
+    /// `identity_reach` classifies the mapped device entry as another reach, `attach_single_restart` returns
+    /// `AdmissionError::Binding` before the device lock and the native connect.
     pub fn attach_single_restart(
         host: &Host,
         lock: &'l OwnerLock,
@@ -736,15 +736,12 @@ pub(super) fn single_entry(
     reach: crate::failover::records::Reach,
 ) -> Result<(), SpdkAttachError> {
     let single = reach != crate::failover::records::Reach::Shared
-        && crate::storage::device::reach_of(mapped.kind, mapped.pci) == reach
+        && crate::bind::identity_reach(mapped.kind, mapped.pci) == reach
         && crate::storage::device::attaches_kind(mapped.kind, mapped.pci);
     if !single {
         return Err(SpdkAttachError::Authority(AdmissionError::Binding));
     }
-    if mapped.nsid == 0 {
-        return Err(SpdkAttachError::Identity(IdentityPart::Namespace));
-    }
-    Ok(())
+    recorded_namespace(mapped).map_err(SpdkAttachError::Identity)
 }
 
 #[cfg(test)]
@@ -1773,7 +1770,7 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
         let single = self.acceptance.ownership().verdict()
             == SupplyVerdict::Accepted(Mechanism::SingleReach);
         let pci = self.acceptance.identity().pci;
-        let reach = crate::storage::device::reach_of(self.acceptance.kind(), pci);
+        let reach = crate::bind::identity_reach(self.acceptance.kind(), pci);
         self.own
             .filter(|_| single && self.device.is_some() && self.reach_ready())
             .map(|own| crate::storage::SingleReach::stated(own, reach))

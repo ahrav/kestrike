@@ -84,6 +84,27 @@ pub(super) fn a_planned_handoff_moves_one_of_h0_s_shards_to_its_named_standby_wh
         (H5, transferred.attempts + 1),
         "the target's own bump opens its tenure"
     );
+    // The report the loop read of the target states how the target took the shard: by a restart of its own that
+    // completed through the lineage arm, at the tenure of its own bump.
+    let own_bump = crate::oracle::Tenure {
+        g: bumped.generation.get(),
+        a: u64::from(bumped.attempts) * 2,
+    };
+    let Some((read, tenure, kind, outcome)) = transfer.recovered else {
+        panic!(
+            "no report the loop read of the target names a recovery kind at its tenure: {transfer:?}"
+        );
+    };
+    assert_eq!(
+        (tenure, kind, outcome),
+        (
+            own_bump,
+            crate::failover::report::RecoveryKind::Lineage,
+            Some(crate::failover::report::RecoveryOutcome::Completed)
+        ),
+        "the target's own bump, by its restart's lineage arm"
+    );
+    assert!(stopped < read, "{transfer:?}");
     let last = versions.last().unwrap();
     assert_eq!(last.owner.get(), H5);
     assert!(

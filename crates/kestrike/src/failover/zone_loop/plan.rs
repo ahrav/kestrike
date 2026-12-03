@@ -44,11 +44,17 @@
 //!   `Zone::enroll` withholds the step for that census slot. Under SLOT-HOST, such a host with no live attach that
 //!   displaces a live named standby holds no in-flight unit while the hold stands.
 //! - HOST-SHARE: `Zone::admit` takes new starts in queue order and checks each host's limits and attachment
-//!   headroom against the census plus the reservations it admitted before. A host's displaced designations, those
-//!   whose census entry names another host, and the tick's unread shards count toward its `standbys_per_host_max`
-//!   for a reservation that raises the sum of its entries and displaced designations. A reservation of the host's
-//!   own entry at a new target and a reclaim keep that sum and are held to its entries alone, and a reservation that
-//!   turns the host's designation into its census entry counts once toward each limit.
+//!   headroom against the census plus the reservations it admitted before. A host's displaced designations and the
+//!   tick's unread shards count toward its `standbys_per_host_max` for a reservation that raises the sum of its
+//!   entries and displaced designations. A designation is displaced while its shard's census entry names another
+//!   host and the named standby holds a live attach of the active volume: while it does not read `Lost`, that standby
+//!   alone takes the entry once the entry's host has failed (`Zone::incumbent`), so the count keeps it the place. A
+//!   named standby with no live attach there, its entry ended, detached, gone or absent, takes no reclaim: behind a
+//!   failed entry host its shard's start is open to every candidate, so its designation holds no place, and a
+//!   reservation of the entry for it counts as any new entry does. A reservation of the host's own entry at a new
+//!   target and a reclaim, the reservation of a displaced designation's entry for its standby, keep that sum and are
+//!   held to its entries alone, and a reservation that turns the host's designation into its census entry counts
+//!   once toward each limit.
 //! - DIRECTORY-SCOPE: only directory-listed shards contribute to `inflight`. A census entry of any other shard
 //!   counts toward `Roles::named` for the host it names. The survey reads the records of listed shards alone, so
 //!   the store judges such an entry: each tick that plans steps gives one of them a `Release` that carries the
@@ -492,7 +498,10 @@ struct Roles {
     named: usize,
     owned: usize,
     designated: usize,
-    /// The designations among `designated` whose shard's census entry names another host.
+    /// The displaced designations among `designated`: the shard's census entry names another host and the standby
+    /// holds a live attach of the active volume, the record-side condition under which `Zone::incumbent` gives the
+    /// entry of a failed host to that standby alone. A named standby with no live attach there takes no reclaim, so
+    /// its designation is not displaced.
     displaced: usize,
 }
 
@@ -501,7 +510,7 @@ struct Tally {
     named: BTreeMap<Host, usize>,
     /// The reservations among `named` that turn the host's designation by their shard into its census entry.
     converted: BTreeMap<Host, usize>,
-    /// The reservations among `converted` whose shard's census entry names another host.
+    /// The reservations among `converted` that are reclaims (`Zone::reclaims`).
     reclaimed: BTreeMap<Host, usize>,
     owed: BTreeMap<Host, u64>,
     added: usize,
@@ -535,6 +544,8 @@ struct Zone<'a> {
     roles: BTreeMap<Host, Roles>,
     /// The shards whose record names a standby that their census entry does not name, with that standby.
     designations: BTreeSet<(Shard, Host)>,
+    /// The displaced designations among `designations`, which `Roles::displaced` counts by host.
+    displaced: BTreeSet<(Shard, Host)>,
     unread: usize,
     stuck: &'a BTreeSet<(VolumeId, u32)>,
     overdue: &'a BTreeSet<(VolumeId, u32)>,
@@ -554,6 +565,7 @@ impl<'a> Zone<'a> {
             roles.entry(entry.host).or_default().named += 1;
         }
         let mut designations = BTreeSet::new();
+        let mut displaced = BTreeSet::new();
         let mut unread = 0;
         for shard in &view.shards {
             unread += usize::from(shard.unread(census));
@@ -566,8 +578,11 @@ impl<'a> Zone<'a> {
             if let Some(standby) = record.standby.filter(|&standby| slot != Some(standby)) {
                 let roles = roles.entry(standby).or_default();
                 roles.designated += 1;
-                roles.displaced += usize::from(slot.is_some());
                 designations.insert((record.shard, standby));
+                if slot.is_some() && records.active.live(standby).is_some() {
+                    roles.displaced += 1;
+                    displaced.insert((record.shard, standby));
+                }
             }
             if let Some(host) = attacher(records).filter(|&host| host != record.owner) {
                 roles.entry(host).or_default().designated += 1;
@@ -584,6 +599,7 @@ impl<'a> Zone<'a> {
             hosts,
             roles,
             designations,
+            displaced,
             unread,
             stuck: context.stuck,
             overdue: context.overdue,
@@ -621,7 +637,7 @@ impl<'a> Zone<'a> {
         }
         if self.designations.contains(&(shard, host)) {
             roles.designated -= 1;
-            roles.displaced -= usize::from(self.census.slot(shard).is_some());
+            roles.displaced -= usize::from(self.displaced.contains(&(shard, host)));
         }
         roles
     }
@@ -630,9 +646,9 @@ impl<'a> Zone<'a> {
     /// reservation that turns the host's designation into its census entry counts once toward each limit.
     ///
     /// `standbys_per_host_max` counts the host's entries and the tally's reservations. For a reservation that raises
-    /// the sum of the host's entries and displaced designations, those whose census entry names another host, the
-    /// limit also counts the displaced designations and every unread shard, whose record may hold one. A reservation
-    /// of the host's own entry at a new target and a reclaim keep that sum, so they are held to the entries alone.
+    /// the sum of the host's entries and displaced designations (`Roles::displaced`), the limit also counts the
+    /// displaced designations and every unread shard, whose record may hold one. A reservation of the host's own
+    /// entry at a new target and a reclaim keep that sum, so they are held to the entries alone.
     fn fits(&self, host: Host, shard: Shard, tally: &Tally) -> bool {
         let config = self.bounds.config();
         let roles_max = self.view.directory.host_roles_max().get() as usize;
@@ -649,9 +665,10 @@ impl<'a> Zone<'a> {
     }
 
     /// Whether a reservation of `shard`'s census entry for `host` is a reclaim: the shard's record names `host` its
-    /// standby while the census entry names another host.
+    /// standby and that designation is displaced (`Roles::displaced`), the census entry naming another host while
+    /// `host` holds a live attach of the active volume.
     fn reclaims(&self, host: Host, shard: Shard) -> bool {
-        self.census.slot(shard).is_some() && self.designations.contains(&(shard, host))
+        self.displaced.contains(&(shard, host))
     }
 
     fn headroom(&self, view: &HostView, shard: Shard, attach: Attach, tally: &Tally) -> bool {
@@ -1682,7 +1699,7 @@ impl<'a> Zone<'a> {
     }
 
     /// The tally counts a new census role on `host` for `record`'s shard, and marks it converted when the record
-    /// names `host` its standby, reclaimed as well when the shard's census entry names another host. If `host`'s
+    /// names `host` its standby, reclaimed as well when the reservation is a reclaim (`Zone::reclaims`). If `host`'s
     /// report lists that shard in the standby role on `record`'s active volume, the tally counts zero attachments
     /// owed; otherwise, it counts one.
     fn charge(&self, tally: &mut Tally, host: Host, record: &ShardRecord) {

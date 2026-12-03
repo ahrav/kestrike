@@ -202,6 +202,98 @@ fn authority_report_carries_the_freshness_age() {
     dev.volume.close();
 }
 
+/// The report's refusal is the read gate's at the report's reading. A serving tenure whose periodic Report passes
+/// its deadline with no terminal refuses a read, and its report names `ReportTimeout`, the cause the deadline pass
+/// stored. The next Report certifies and renews the window: a read is admitted and the report names no refusal,
+/// with the cause still stored.
+#[test]
+fn the_authority_report_names_a_refusal_only_while_the_read_gate_refuses() {
+    use super::gate_fixture::{arena, attach_reserving, storage, ticks};
+    use crate::failover::serving::{Denial, Operation, Readiness};
+    let arena = arena();
+    let storage = storage();
+    let (mut volume, control, registry) = attach_reserving(
+        &storage,
+        &arena,
+        crate::storage::ServingAuthority::fixture(),
+    );
+    let time = Rc::new(Cell::new(10));
+    volume.set_serving_clock(Box::new(Clock(Rc::clone(&time))));
+    ticks(&mut volume, &control, 8);
+    let token = volume.serving_token().expect("the fixture holds a token");
+    volume
+        .authority
+        .machine
+        .step(Event::Readiness(Readiness::ReadReady { token }));
+    volume.authority_effects();
+    let report = volume.authority_report();
+    assert_eq!(
+        (
+            report.state,
+            report.refusal,
+            volume.admit_authority(Operation::Read, Some(token))
+        ),
+        (State::Serving, None, Ok(token)),
+        "premise: the tenure serves reads and no cause is stored"
+    );
+
+    let period = volume.authority.bounds.report_period();
+    let deadline = volume.authority.bounds.report_deadline();
+    registry.borrow_mut().budget = Some(0);
+    let submitted = 10 + period;
+    time.set(submitted);
+    ticks(&mut volume, &control, 1);
+    assert_eq!(
+        volume.authority.report.map(|(_, _, at)| at),
+        Some(submitted),
+        "premise: the periodic Report is out and its terminal withheld"
+    );
+    time.set(submitted + deadline + 1);
+    ticks(&mut volume, &control, 1);
+    let report = volume.authority_report();
+    assert_eq!(
+        (
+            report.state,
+            report.refusal,
+            volume.admit_authority(Operation::Read, Some(token))
+        ),
+        (
+            State::Serving,
+            Some(AuthorityRefusal::ReportTimeout),
+            Err(Denial::WindowExpired)
+        ),
+        "past the Report's deadline the read gate refuses and the report names the stored cause"
+    );
+
+    registry.borrow_mut().budget = None;
+    time.set(submitted + deadline + 2);
+    let mut rounds = 0;
+    while volume.authority.machine.window_start() <= Some(submitted) {
+        ticks(&mut volume, &control, 1);
+        rounds += 1;
+        assert!(
+            rounds < 8,
+            "the next Report certifies and renews the window"
+        );
+    }
+    assert_eq!(
+        volume.authority.refusal,
+        Some(AuthorityRefusal::ReportTimeout),
+        "premise: the renewal keeps the stored cause"
+    );
+    let report = volume.authority_report();
+    assert_eq!(
+        (
+            report.state,
+            report.refusal,
+            volume.admit_authority(Operation::Read, Some(token))
+        ),
+        (State::Serving, None, Ok(token)),
+        "after the renewal the read gate admits and the report names no refusal"
+    );
+    volume.close();
+}
+
 #[test]
 fn expiry_withholds_hits_reads_fills_and_replies_and_rtype_zero_withdraws() {
     use crate::failover::{
@@ -4611,6 +4703,50 @@ fn a_report_that_times_out_after_the_close_leaves_the_closed_snapshot() {
         ],
         "((collected, closed), refusal, the poll's Report) of each snapshot the deadline changed: the open machine's alone"
     );
+}
+
+/// On the Report basis, `authority_event` refuses an in-window root read on the same pass that records the clock
+/// fault.
+#[test]
+fn a_root_read_dated_inside_the_window_a_clock_fault_closed_is_refused_on_the_report_basis() {
+    use super::gate_fixture::{arena, attach_reserving, ticks};
+    use crate::failover::serving::{MetadataKind, Outcome};
+    for fault in [None, Some(40)] {
+        let arena = arena();
+        let storage = super::gate_fixture::storage();
+        let authority = super::ServingAuthority::fixture();
+        let (mut volume, control, _registry) = attach_reserving(&storage, &arena, authority);
+        let time = Rc::new(Cell::new(Some(0)));
+        volume.set_serving_clock(Box::new(Faulty(Rc::clone(&time))));
+        ticks(&mut volume, &control, 64);
+        assert_eq!(
+            volume.window_basis(),
+            Some(crate::storage::Basis::Report),
+            "premise: the volume crossed on the Report basis"
+        );
+        let token = volume.serving_token().expect("a serving token");
+        let root = |now| Event::Metadata {
+            token,
+            now,
+            kind: MetadataKind::CheckpointRoot,
+        };
+        time.set(Some(60));
+        assert!(
+            matches!(volume.authority_event(root(55)), Outcome::Admitted(_)),
+            "{fault:?}: premise: a root read inside the window is admitted"
+        );
+        time.set(fault);
+        let judged = volume.authority_event(root(57));
+        assert!(
+            !matches!(judged, Outcome::Admitted(_)),
+            "{fault:?}: {judged:?}"
+        );
+        assert_eq!(
+            volume.authority_report().refusal,
+            Some(AuthorityRefusal::Clock),
+            "{fault:?}: the pass recorded the clock fault"
+        );
+    }
 }
 
 /// A closed machine keeps the refusal it closed with through a clock fault, a failed reading or one below the

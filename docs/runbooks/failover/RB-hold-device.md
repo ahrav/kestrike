@@ -165,7 +165,7 @@ the device acceptance record refused ends by none of these events: step D1 route
   holding pair, and every takeover refuses at its Report #1 while it does; go to
   [step F0](#step-f0-tell-a-table-at-the-bound-from-one-above-it). `driver` or `ready` recurs on every rerun
   beside a shard record of single reach: first compare the record's reach with the device the holding host's
-  mappings name (its recorded kind and PCI identity, which `reach_of` classifies). The read of the host's
+  mappings name (its recorded kind and PCI identity, which `identity_reach` classifies). The read of the host's
   mappings file: `TBD - BLOCKS EXECUTION`; escalate to `{escalation_owner}` for it. Where they differ, a
   refusal recurs until the mapping or the record changes, and a provider case repairs neither: escalate to
   `{escalation_owner}` with the entry and the record's reach. Where they agree, or the mappings cannot be read,
