@@ -1813,6 +1813,25 @@ fn a_fill_the_pause_held_for_its_write_is_aborted_when_the_window_renews_first()
     remove(&state);
 }
 
+/// The next turn that draws an action selects a read of key `n`.
+fn feed_read(soak: &mut SimSoak<'_, '_>, n: u8) {
+    let read = crate::sim::action::ActionKind::Read;
+    let at = super::WORKLOAD.iter().position(|&action| action == read);
+    let sites = [super::ACTION, super::KEY, super::LENGTH];
+    let mut chooser = crate::sim::choice::Chooser::fed(&sites, vec![at.unwrap() as u8, n]);
+    chooser.launch(super::ACTOR);
+    soak.chooser = chooser;
+}
+
+fn accepted_and_pending(control: &crate::storage::device::sim::SimControl) -> [usize; 3] {
+    [
+        control.accepted(Operation::Read),
+        control.accepted(Operation::Write),
+        control.pending(),
+    ]
+}
+
+/// The passing turn establishes that a read of the published key reaches the device when the handle check succeeds.
 #[test]
 fn a_handle_that_fails_its_check_while_the_window_reads_open_starts_no_work_in_that_turn() {
     let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
@@ -1835,13 +1854,32 @@ fn a_handle_that_fails_its_check_while_the_window_reads_open_starts_no_work_in_t
             scene.soak.volume.record_window_open(),
             "premise: the window reads open"
         );
-        let admitted = scene.soak.next_id;
+        let published = |soak: &SimSoak<'_, '_>| soak.published.iter().any(Option::is_some);
+        assert!(scene.until(2000, published), "premise: a published key");
+        let key = scene.soak.published.iter().position(Option::is_some);
+        let key = key.unwrap() as u8;
+        let control = scene.soak.device.clone().unwrap();
+        feed_read(&mut scene.soak, key);
+        let (admitted, reads) = (scene.soak.next_id, control.accepted(Operation::Read));
+        scene.step();
+        assert_eq!(scene.soak.failure(), None);
+        assert!(
+            scene.soak.next_id == admitted + 1 && control.accepted(Operation::Read) > reads,
+            "premise: a turn whose handle passes admits the fed read and the device accepts it"
+        );
+        assert!(
+            scene.soak.is_published(key) && scene.soak.room().is_ok(),
+            "premise: the same read is open to the next turn"
+        );
+        feed_read(&mut scene.soak, key);
+        let before = (scene.soak.next_id, accepted_and_pending(&control));
         scene.records.enroll(foreign.take());
         scene.step();
         assert_eq!(scene.soak.failure(), Some(SoakFailure::Label));
         assert_eq!(
-            scene.soak.next_id, admitted,
-            "the failing turn admits nothing"
+            (scene.soak.next_id, accepted_and_pending(&control)),
+            before,
+            "the failing turn admits nothing and the device's accepted and pending commands stand"
         );
         assert_ne!(
             scene.soak.volume.readiness(),

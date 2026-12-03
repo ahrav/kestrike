@@ -2963,6 +2963,58 @@ fn a_mapped_attach_refuses_an_entry_rewritten_after_the_session_before_any_nativ
     }
 }
 
+/// When the claim names the mapped entry in the host's lock directory, `attach_mapped` connects under the claim's
+/// lock, and the driver holds that lock until its detach.
+#[test]
+fn a_mapped_attach_handed_the_held_claim_of_its_entry_attaches_and_holds_the_lock_until_detach() {
+    use crate::storage::device::DeviceClaim;
+    let bdf = "0000:ae:01.1";
+    let setup = recorded_attach(0, Live::Recorded, bdf);
+    let pair = crate::failover::assignment_tests::record().pair();
+    SCRIPT.with_borrow_mut(|script| script.feature_host_id = pair.exhid.bytes());
+    let session = setup.lock.mappings().unwrap().nvme.unwrap();
+    let host = setup.host().clone();
+    let locks = host.under_root(Path::new(DEVICE_LOCKS));
+    let second = || {
+        DeviceLock::acquire(&locks, bdf)
+            .map(drop)
+            .map_err(|error| error.kind())
+    };
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
+    let claim = DeviceClaim::acquire(&host, &session).unwrap();
+    assert_eq!(
+        second(),
+        Err(std::io::ErrorKind::WouldBlock),
+        "premise: the claim holds the entry's lock"
+    );
+    let attach = SpdkDisk::<Scripted>::attach_mapped(
+        &host,
+        &setup.lock,
+        &crate::bind::authority_tests::Placement,
+        &mut registration,
+        CONFIG,
+        (Some(limits), &session, Some(claim)),
+    );
+    let disk = match attach {
+        Ok(disk) => disk,
+        Err(refused) => panic!("the claim of the mapped entry attaches: {refused:?}"),
+    };
+    assert_eq!(calls(), EBS_ATTACH, "the native calls of a plain attach");
+    assert!(attached().contains(bdf));
+    assert_eq!(
+        second(),
+        Err(std::io::ErrorKind::WouldBlock),
+        "the running driver holds the claim's lock"
+    );
+    stop(disk, registration);
+    assert_eq!(second(), Ok(()), "the detach released the lock");
+    assert!(!attached().contains(bdf));
+}
+
+/// The test holds the mapped entry's device lock across `attach_mapped`, so an attempt to acquire that lock before
+/// claim validation returns `DeviceLock`.
 #[test]
 fn a_mapped_attach_handed_the_claim_of_another_address_refuses_binding_before_any_native_call() {
     use crate::failover::admission::AdmissionError;
@@ -2983,6 +3035,7 @@ fn a_mapped_attach_handed_the_claim_of_another_address_refuses_binding_before_an
         ..session.clone()
     };
     let claim = DeviceClaim::acquire(&host, &other).unwrap();
+    let held = DeviceLock::acquire(&host.under_root(Path::new(DEVICE_LOCKS)), bdf).unwrap();
     SCRIPT.take();
     let refused = SpdkDisk::<Scripted>::attach_mapped(
         &host,
@@ -3000,12 +3053,11 @@ fn a_mapped_attach_handed_the_claim_of_another_address_refuses_binding_before_an
             false
         )
     );
-    assert!(
-        DeviceClaim::acquire(&host, &session).is_ok(),
-        "the entry's own lock stays free"
-    );
+    drop(held);
 }
 
+/// The test holds the mapped entry's device lock in the attach's lock directory across `attach_mapped`, so an attempt
+/// to acquire that lock before claim validation returns `DeviceLock`.
 #[test]
 fn a_mapped_attach_handed_a_claim_of_another_lock_directory_refuses_binding_before_any_native_call()
 {
@@ -3031,6 +3083,7 @@ fn a_mapped_attach_handed_a_claim_of_another_lock_directory_refuses_binding_befo
     let mut registration = registration_tests::ready(&env, &arena);
     let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
     let claim = DeviceClaim::acquire(elsewhere.host(), &session).unwrap();
+    let held = DeviceLock::acquire(&host.under_root(Path::new(DEVICE_LOCKS)), bdf).unwrap();
     SCRIPT.take();
     let refused = SpdkDisk::<Scripted>::attach_mapped(
         &host,
@@ -3048,4 +3101,5 @@ fn a_mapped_attach_handed_a_claim_of_another_lock_directory_refuses_binding_befo
             false
         )
     );
+    drop(held);
 }
