@@ -2501,7 +2501,10 @@ fn a_sealed_warm_attach_under_a_label_reads_the_wider_roots_before_it_reads_two_
         );
         assert_eq!(
             refused_attach(&zeroed, label, (named, layout), 8192),
-            MetadataOutcome::SlotUnreadable { slot: Slot::B },
+            (
+                MetadataOutcome::SlotUnreadable { slot: Slot::B },
+                scanned[..3].to_vec()
+            ),
             "{label:?}: a candidate read the device refuses for good at submit"
         );
     }
@@ -2526,6 +2529,24 @@ fn a_sealed_warm_attach_under_a_label_reads_the_wider_roots_before_it_reads_two_
             }
             assert!(*medium.borrow() == before, "the medium is unchanged");
         }
+        for label in labels {
+            assert_eq!(
+                refused_attach(&at_a, label, (named, layout), 4096),
+                (
+                    MetadataOutcome::SlotUnreadable { slot: Slot::A },
+                    nominal.clone()
+                ),
+                "{label:?}: the wider slot A piece refused for good at submit stops the probes, another version {other_version}"
+            );
+            assert_eq!(
+                refused_attach(&at_b, label, (named, layout), 8192),
+                (
+                    MetadataOutcome::SlotUnreadable { slot: Slot::B },
+                    scanned[..3].to_vec()
+                ),
+                "{label:?}: the continuation candidate refused for good at submit stops the probes, another version {other_version}"
+            );
+        }
         assert_eq!(
             attach(&at_b, Labeled::Shared, None),
             (MetadataOutcome::Open, nominal.clone()),
@@ -2539,7 +2560,7 @@ fn refused_attach(
     label: super::super::super::recovery::Labeled,
     (named, layout): (NamedCheckpoint, Layout),
     after: u64,
-) -> MetadataOutcome {
+) -> (MetadataOutcome, Vec<(u64, u32)>) {
     use super::super::super::device::{RefusalReason, SubmitRefusal};
     relaunched_under(
         sourced(),
@@ -2568,7 +2589,7 @@ fn refused_attach(
             );
             assert_eq!(resident(storage), 0, "{label:?}: nothing restored");
             assert_eq!(writes(control), 0, "{label:?}: no write");
-            volume.metadata_outcome()
+            (volume.metadata_outcome(), root_reads(control))
         },
     )
 }
