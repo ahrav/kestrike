@@ -1,7 +1,9 @@
 //! For each source that an index action or a README section anchors, the checks judge the repository
-//! path, the bytes and the symbol in one read of the file the walk opened. [`check_sections`] compares
-//! the index's list of README sections with the sources the README cites. The caller's [`Seen`] keeps
-//! each source's bytes and each resolved anchor for one check.
+//! path, the bytes and the symbol in one read of the file the walk opened for the path as the anchor
+//! spells it, so a file that two anchors name by two spellings is read once for each spelling.
+//! [`check_sections`] compares the index's list of README sections with the sources the README cites.
+//! The caller's [`Seen`] keeps, for one check, the bytes read for each spelling of a path and each
+//! resolved anchor.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::File;
@@ -11,6 +13,7 @@ use std::sync::{Arc, LazyLock};
 
 use regex::Regex;
 
+use super::reads::Walk;
 use super::{
     INPUT_LIMIT, README, RUNBOOK_INDEX, Reached, SECTION_KEYS, SOURCE_KEYS, Source, filled, lines,
     need_index, open_beneath, section_spans, sectioned, source_citations,
@@ -129,10 +132,10 @@ fn looked_up(name: &str) -> bool {
 /// The reads and resolved anchors of one check. By path, `reads` holds the resolved target and the
 /// bytes of the one read of that source; by path and symbol, `anchors` holds the bytes each anchor
 /// resolved in. [`anchored_source`] fills both where the path and the symbol are texts. Both maps key
-/// a path by its text as written, so two spellings of one file, such as its characters and the
-/// escapes of their UTF-8 bytes, are read and resolved once for each spelling. Every call that uses a
-/// given `Seen` must use the same `Sources`, since `Seen` keys its caches by path and by
-/// `(path, symbol)`.
+/// a path by its text as written, so a file named by two spellings, such as its characters and the
+/// escapes of their UTF-8 bytes, is read once for each spelling and resolved once for each pair of a
+/// spelling and a symbol. Every call that uses a given `Seen` must use the same `Sources`, since
+/// `Seen` keys its caches by path and by `(path, symbol)`.
 #[derive(Debug, Default)]
 pub struct Seen {
     reads: HashMap<Text, (Option<PathBuf>, Arc<[u8]>)>,
@@ -144,6 +147,7 @@ type Locate<'s> = &'s dyn Fn(&Path, &Text) -> Result<PathBuf, Text>;
 
 struct Steps<'s> {
     limit: u64,
+    walk: Walk<'s>,
     read: Read<'s>,
     locate: Locate<'s>,
 }
@@ -154,6 +158,7 @@ fn read_limited(file: File, at: &Path, what: &Text, limit: u64) -> Result<Vec<u8
 
 const STEPS: Steps<'static> = Steps {
     limit: INPUT_LIMIT,
+    walk: &open_beneath,
     read: &read_limited,
     locate: &repository_path,
 };
@@ -297,7 +302,7 @@ fn first_read(
             )
         },
     )?;
-    let Reached::Opened(file, at) = open_beneath(root, named)? else {
+    let Reached::Opened(file, at) = (steps.walk)(root, named)? else {
         return Err(refused(text!(
             owner,
             " ",
@@ -393,7 +398,9 @@ pub type Declaration = (Text, usize, usize, Text);
 
 /// `Sections` maps each cited production source's path to the lowercase hexadecimal SHA-256 of its
 /// file, the sorted numbers from 0 of the README lines that cite it, and the declarations the
-/// sections list anchors in it, in the list's order.
+/// sections list anchors in it, in the list's order. [`bound_sources`] finds a source's lines by
+/// binary search, so it requires each list of line numbers in ascending order, as [`check_sections`]
+/// returns it.
 pub type Sections = BTreeMap<Text, (Text, Vec<usize>, Vec<Declaration>)>;
 
 type Listed<'v> = Vec<(&'v Text, Vec<(&'v Value, &'v Value)>)>;
@@ -633,6 +640,8 @@ fn merged(spans: impl IntoIterator<Item = Range<usize>>) -> Vec<Range<usize>> {
     joined
 }
 
+/// `within` tells whether `line` lies in a span of `joined` by binary search. `joined` is the output
+/// of [`merged`]: spans in ascending order, each of which ends before the next starts.
 fn within(joined: &[Range<usize>], line: usize) -> bool {
     let at = joined.partition_point(|span| span.end <= line);
     joined.get(at).is_some_and(|span| span.start <= line)
@@ -680,8 +689,10 @@ fn cited_in_full(citations: &super::Citations) -> Result<(), Refusal> {
 /// [`check_sections`] returned. Each source with a cited line in a linked span gives its path, the
 /// sorted pairs of section anchor and symbol whose span holds such a line, and its digest, in path
 /// order. `readme` is the text [`check_sections`] read to build `sources_of`, since the lines and
-/// spans `sources_of` holds are that text's. Every line counts as linked where `cited` holds the
-/// empty anchor or [`sectioned`] rejects `readme`. With no anchor or no README, the list is empty.
+/// spans `sources_of` holds are that text's. `bound_sources` finds the lines of a source by binary
+/// search, so `sources_of` holds each source's line numbers in ascending order, as [`check_sections`]
+/// returns them. Every line counts as linked where `cited` holds the empty anchor or [`sectioned`]
+/// rejects `readme`. With no anchor or no README, the list is empty.
 pub fn bound_sources(
     cited: &BTreeSet<String>,
     readme: Option<&str>,
