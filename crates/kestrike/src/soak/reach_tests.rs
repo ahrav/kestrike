@@ -390,6 +390,93 @@ fn a_volume_loaded_but_never_live_reads_the_open_outcome_and_no_acceptance_code(
     remove(&state);
 }
 
+/// `writes_in` returns tokens in submission order for accepted writes whose first byte lies in `bytes`.
+fn writes_in(
+    control: &crate::storage::device::sim::SimControl,
+    bytes: std::ops::Range<u64>,
+) -> Vec<crate::storage::device::CommandToken> {
+    let from = crate::storage::owner_fixture::writes_from(control, bytes.start);
+    let past = crate::storage::owner_fixture::writes_from(control, bytes.end);
+    from.into_iter()
+        .filter(|token| !past.contains(token))
+        .collect()
+}
+
+/// After the volume reaches `Live`, `reason_code` retains `opened fresh` or `opened cold` even when a later suffix
+/// block write exhausts its retries.
+#[test]
+fn a_run_that_reached_live_keeps_its_acceptance_code_beside_a_later_metadata_failure() {
+    use crate::failover::records::{FIRST_SLOT_UNIT, Layout, Suffix, UNIT_ENTRIES};
+    use crate::storage::checkpoint::SuffixLimits;
+    use crate::storage::device::sim::Fault;
+    use crate::storage::{Crc32c, DeviceStatus, IO_UNIT, TEST_METADATA_UNITS};
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    let (state, mut lock) = scratch("reach-late-metadata");
+    let device = media(MEDIA);
+    let layout = Layout {
+        units: TEST_METADATA_UNITS,
+        slots: 1,
+        slot_units: 1,
+        entries: UNIT_ENTRIES as u32,
+    };
+    let limits = SuffixLimits {
+        flush_ns: 0,
+        queue_blocks: 8,
+        oldest_ns: 1 << 40,
+        uncertified: 16,
+    };
+    let delta = (FIRST_SLOT_UNIT + 1) * IO_UNIT as u64..TEST_METADATA_UNITS * IO_UNIT as u64;
+    let failed = SoakFailure::Metadata {
+        outcome: MetadataOutcome::MetadataFailed,
+    };
+    for reason in ["opened fresh", "opened cold"] {
+        let run = run_over(&mut lock, &device, WIDE, |scene, _| {
+            let live = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Live;
+            assert!(scene.until(400, live), "premise: the run reaches Live");
+            assert_eq!(scene.soak.metadata_outcome(), MetadataOutcome::Open);
+            let tenure = scene.soak.volume.tenure();
+            let own = Suffix {
+                session: tenure.get(),
+                start: 0,
+                certified: 0,
+                end: 16,
+            };
+            let identity = (Crc32c::detect(), tenure.shard());
+            let opened = (scene.soak.storage)
+                .with_suffix(|log| log.open(identity, (limits, &layout), own, 0));
+            assert_eq!(opened, Ok(true), "premise: the tenure's suffix log opens");
+            let control = scene.soak.device.clone().unwrap();
+            let mut faulted = 0;
+            for _ in 0..2_000 {
+                scene.step();
+                for token in writes_in(&control, delta.clone()).into_iter().skip(faulted) {
+                    control.fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
+                    faulted += 1;
+                }
+                if scene.soak.metadata_outcome() != MetadataOutcome::Open {
+                    break;
+                }
+            }
+            assert!(faulted > 0, "premise: the fault met a suffix block's write");
+            assert_eq!(
+                scene.soak.metadata_outcome(),
+                MetadataOutcome::MetadataFailed,
+                "premise: the suffix block's write failed past its retries"
+            );
+        })
+        .unwrap();
+        assert_eq!(run.failure, Some(failed), "{run:?}");
+        assert!(
+            (run.line).contains("\"failure\": \"Some(Metadata { outcome: MetadataFailed })\""),
+            "{run:?}"
+        );
+        assert!(code(&run.line, reason), "{run:?}");
+        assert!(run.witnesses.served, "{run:?}");
+    }
+    drop(lock);
+    remove(&state);
+}
+
 /// A volume whose gate passed on a Report begins replay before its first shard-record read.
 #[test]
 fn a_report_basis_soak_begins_replay_with_no_record_read() {
