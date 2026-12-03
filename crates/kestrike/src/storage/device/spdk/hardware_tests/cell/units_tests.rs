@@ -239,6 +239,23 @@ fn a_unit_is_a_start_s_own_only_with_its_state_directory_and_ordinal_in_its_envi
 }
 
 #[test]
+fn a_unit_s_environment_splits_at_space_tab_newline_and_carriage_return_alone() {
+    let state = Path::new("/var/lib/cell");
+    let each = "KESTRIKE_CELL_RUN=r\tKESTRIKE_CELL_STATE=/var/lib/cell\rKESTRIKE_CELL_ORDINAL=3\n";
+    assert!(own_unit(each, state, 3));
+    for wide in ['\u{a0}', '\u{85}', '\u{2003}', '\u{3000}', '\u{b}', '\u{c}'] {
+        assert!(wide.is_whitespace());
+        let joined = format!("KESTRIKE_CELL_STATE=/var/lib/cell{wide}KESTRIKE_CELL_ORDINAL=3\n");
+        assert!(!own_unit(&joined, state, 3), "{wide:?} ends no entry");
+        let held = format!(
+            "KESTRIKE_CELL_X=a{wide}KESTRIKE_CELL_ORDINAL=9 KESTRIKE_CELL_STATE=/var/lib/cell \
+             KESTRIKE_CELL_ORDINAL=3\n"
+        );
+        assert!(own_unit(&held, state, 3), "{wide:?} stays in its value");
+    }
+}
+
+#[test]
 fn a_refused_open_reads_1_and_a_clean_later_start_behind_it_reads_0() {
     let scratch = Scratch::new();
     let (dir, base) = (scratch.path(), base(scratch.path()));

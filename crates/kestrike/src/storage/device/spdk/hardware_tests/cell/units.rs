@@ -269,7 +269,7 @@ fn entries(environment: &str) -> Option<Vec<String>> {
         match next {
             '"' => (quoted, begun) = (!quoted, true),
             '\\' if quoted => entry.push(chars.next()?),
-            space if space.is_whitespace() && !quoted => {
+            ' ' | '\t' | '\n' | '\r' if !quoted => {
                 if std::mem::take(&mut begun) {
                     entries.push(std::mem::take(&mut entry));
                 }
