@@ -2,7 +2,7 @@ use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
-use super::{INCLUDED, bodies, code, normalized, package_sources, read_text, walk};
+use super::{INCLUDED, bodies, body_spans, code, normalized, package_sources, read_text, walk};
 use crate::paths::tests::Scratch;
 use crate::production_text::blanked;
 
@@ -123,6 +123,24 @@ fn a_header_counts_only_at_its_word_edges() {
     assert_eq!(
         bodies("fn f() { fn f() { x } }", "fn f"),
         ["{ fn f() { x } }", "{ x }"]
+    );
+}
+
+/// `body_spans` returns the byte offsets of the bodies `bodies` returns: two items with one body text
+/// have two spans, and a body inside an earlier body has a span inside that body's span.
+#[test]
+fn a_body_span_gives_the_offsets_of_each_body() {
+    let text = "fn f() { a } fn g() { a } fn f() { a }";
+    let spans = body_spans(text, "fn f");
+    assert_eq!(spans, [(7, 12), (33, 38)]);
+    let texts: Vec<&str> = spans
+        .iter()
+        .map(|&(start, end)| &text[start..end])
+        .collect();
+    assert_eq!(texts, bodies(text, "fn f"));
+    assert_eq!(
+        body_spans("fn f() { fn f() { x } }", "fn f"),
+        [(7, 23), (16, 21)]
     );
 }
 
