@@ -79,11 +79,8 @@ const LAST_PAUSE: Duration = Duration::from_millis(50);
 /// After the spawn, the call returns a [`Refusal::fault`] when a pipe cannot be set nonblocking, for a
 /// failed poll or read of a pipe, for a failed write of the input unless the child closed its input
 /// or exited, for output that cannot be held in memory, for a failed kill, and for a failed look at
-/// the child's status or a failed wait. Before the call returns a fault of a pipe, `stopped` waits
-/// without a timeout if `ended` reports that the child has ended. If `ended` reports a running child
-/// or an error other than `ECHILD`, `killed` attempts the kill and waits regardless of the result,
-/// and the call appends any cleanup fault to the original fault. A look that fails with `ECHILD`
-/// returns its fault immediately.
+/// the child's status or a failed wait. A look that fails with `ECHILD` returns its fault
+/// immediately.
 pub(crate) fn output_within<S: AsRef<OsStr>>(
     program: &OsStr,
     args: &[S],

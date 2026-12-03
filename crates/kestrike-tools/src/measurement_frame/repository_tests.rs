@@ -1112,9 +1112,8 @@ fn the_listing_s_git_keeps_its_own_name_where_the_caller_s_search_selects_its_pa
     );
 }
 
-/// The stand-in closes both streams and sleeps so the wait loop checks its status.
-/// `Looking::failing` returns `(looking, seen)` and makes the status check report `number`. The
-/// case's SIGTERM ends a Git the runner leaves running, so a SIGKILL the runner sent first shows as
+/// The stand-in closes both streams and sleeps so the wait loop checks its status. The case's
+/// SIGTERM ends a Git the runner leaves running, so a SIGKILL the runner sent first shows as
 /// signal 9.
 #[test]
 fn a_listing_whose_look_fails_is_a_fault_with_its_git_killed_and_reaped_beside_echild() {
