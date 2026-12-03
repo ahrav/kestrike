@@ -38,7 +38,7 @@ use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::{ControlPlane, InstanceId, Peer};
 use crate::failover::detect::host::Revalidated;
 use crate::failover::flip::{VolumeMismatch, volume_state};
-use crate::failover::fresh::{self, LocalRecords, Refusals};
+use crate::failover::fresh::{self, Refusals};
 use crate::failover::identity::Key as ReservationKey;
 use crate::failover::poll::Holder;
 use crate::failover::reconcile::{StandbyGate, enroll_standby, records_admit_standby};
@@ -375,7 +375,7 @@ where
     C: Connect<D>,
     S: Store,
     L: WatermarkLog,
-    R: LocalSource + LocalRecords,
+    R: single_reach::HoldSource + single_reach::HoldRecords,
     K: ControlPlane,
 {
     let Sources {
@@ -1087,7 +1087,8 @@ pub(crate) fn single_exit(
         | C::Reread(_)
         | C::Unsupplied
         | C::Attach(crate::storage::SpdkAttachError::Config)
-        | C::Named => parked(),
+        | C::Named
+        | C::Unconfirmed => parked(),
         C::AttachPending
         | C::Persist(_)
         | C::EnrollWrite(_)
@@ -1098,7 +1099,9 @@ pub(crate) fn single_exit(
         | C::Mapped(_)
         | C::Bump(_)
         | C::Mint
-        | C::Confirm(_) => rerun,
+        | C::Confirm(_)
+        | C::Hold(_)
+        | C::Release(_) => rerun,
     };
     let next = match (&exit, &refused.check) {
         (Exit::Held { .. }, _) => RecoveryNext::Hold,

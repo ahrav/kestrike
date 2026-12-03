@@ -30,7 +30,11 @@ HOST-LOSS-KEEPS-VOLUME). The reconciler admits a request only while the shard re
 `(g, owner, E)`, or `E + 1` for a request a recovering tenure raised after its bump (STALE-REQUEST-REFUSED in
 `failover/retire.rs`). A shard whose record states single reach (`Reach::Instance` or `Reach::Attached`) is
 retained by the volume-loss decision, given no standby need and refused by the flip with `SingleReach`: exit B
-does not apply to it, and `flip_for` returns `SingleReach` with no write.
+does not apply to it, and `flip_for` returns `SingleReach` with no write. A single-reach owner host's state
+directory can also hold an `authority-unconfirmed-<hex>` file, the hold under which a restart loads no named
+checkpoint:
+it asks for no retirement, and [RB-blocker](RB-blocker.md#a-single-reach-sequence-that-refused) states its
+release and its escalation.
 
 ### Step 1: Confirm the request
 
@@ -515,7 +519,10 @@ does not apply to it, and `flip_for` returns `SingleReach` with no write.
   check of `Reconciler::flip_for`).
 - **Action:** `TBD - BLOCKS EXECUTION`. The declared loss runs `Reconciler::flip_for` under an `OperatorRelease`,
   then `Reconciler::retire` of the displaced volume (`failover/reconcile.rs`); `OperatorRelease` has a test-only
-  constructor and no production command reaches either step. `flip_for` takes no expected spare: it reads its
+  constructor and no production command reaches either step. The flip names the request's shard on the record of
+  the volume it displaces, and `retire` writes only where the volume record names the shard it is given
+  (RETIRE-UNDER-NAMED-SHARD), so the retire runs under the request's shard and one under any other shard refuses
+  `ForeignVolume` before any write. `flip_for` takes no expected spare: it reads its
   target from the shard record at call time. The release command must carry the approved spare (volume and host)
   and refuse, before any write, a shard read that names another spare, on the first round and on every retry; a
   mismatch needs a new LISTED-SPARE observation and a new approval.
@@ -526,8 +533,8 @@ does not apply to it, and `flip_for` returns `SingleReach` with no write.
 - **Timeout:** none.
 - **Deviation:** the record names no spare: stop and escalate to `{escalation_owner}` with the request, which
   stands; this procedure provisions nothing. The flip committed and the retire failed or its outcome is unknown:
-  reread the shard and volume records and run the retire alone
-  ([RB-volume-unnamed step 3](RB-volume-unnamed.md#step-3-retire-the-stranded-volume) reads the same act).
+  reread the shard and volume records and run the retire alone, under the shard the displaced volume's record
+  names ([RB-volume-unnamed step 3](RB-volume-unnamed.md#step-3-retire-the-stranded-volume) reads the same act).
 - **Retry or reconcile:** before every repeat, reread both records, list the spare's attachments again
   (LISTED-SPARE) and have `{approver}` check the listing: `flip_for` reads no listing, and the spare can detach or
   gain an attachment while the shard record still names it. After a store error the flip may still commit, so a

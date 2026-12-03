@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 33 |
+| Revision | 36 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) whose root version step M1 read, other than `0x8005`, is retired to the spare through [RB-retirement](RB-retirement.md) exit B under step M1's rollback check; a `foreign-format` entry whose root version reads `0x8005`, this build's sealed encoding, or cannot be read is held and escalated, and every other refusal is escalated, with the volume retained and unchanged. For a held single-reach open that ends `other-device` or `blank-device`, the operator knows which device the record's label binds and has escalated, as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a held single-reach open whose owner entry reads `entries.metadata` `other-device` or `blank-device` on a host report with no alarm ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). |
@@ -145,6 +145,7 @@ A takeover refusal never reads `next = hold`: after its compare-and-swap it reru
   | `unheld` | `hold` | [Nobody holds](#a-restart-that-finds-nobody-holding) |
   | any, with `entries.recovery.store` set and not `unknown` | `hold` | [Store error](#a-restart-held-on-a-store-error) |
   | any, with `entries.recovery.store` `unknown` | any | [RB-unknown-write](RB-unknown-write.md) |
+  | `release`, beside a shard record of single reach (`Reach::Instance` or `Reach::Attached`) | `hold` | [Single-reach sequence](#a-single-reach-sequence-that-refused): the restart's release of the hold's file failed behind its bump. The file stands where the owner lock's check of the stored host-local record refused ahead of the removal, where the removal failed at the directory's open or at its unlink, or where its write-back wrote the file again, and is gone where the removal failed behind its own unlink and the write-back failed ahead of its rename or its create, or the process ended between the unlink and the write-back. The write-back that creates the file exclusively publishes its entry ahead of its write and its sync, so a file found there can be empty or partial: a visible file shows neither that the write-back completed nor that no unlink ran. While the stored host-local record is absent or cannot be read, or the state directory fails its check, the next restart refuses at its local-record step, ahead of any connect or bump, and a shard record that names nothing does not pass it. Where that step passes, the next restart over a record that names nothing bumps again and removes the file where it stands; over a record that names a checkpoint it parks `named` while the file stands. |
   | any, beside a shard record of single reach (`Reach::Instance` or `Reach::Attached`) | `stop` or `restart` | [Single-reach sequence](#a-single-reach-sequence-that-refused) |
   | `suffix-only` | `stop` | [Suffix-only record](#a-suffix-only-record) |
   | `recorded-holder`, kind `restart` | `hold` | [Recorded holder](#a-recorded-holder-hold) |
@@ -756,9 +757,13 @@ The code tells a volume of another format from a damaged one by the root pair:
   On a shard of single reach, where both slots read invalid, the warm attach reads slot A again at the longer unit
   its header records, where it records one, as the cold attach does, and then each slot B candidate of the cold
   attach's scan: a whole root of a longer unit ends the
-  attach with the code the cold attach reads for it, with no write and no read past the root area, and a failed
+  attach with the code the cold attach reads for it, with no write, and a failed
   candidate read ends it `slot-unreadable` at slot B
   (`volume::warm::read_tests::a_sealed_warm_attach_under_a_label_reads_the_wider_roots_before_it_reads_two_invalid_slots_as_blank`).
+  These reads cover the bytes the cold attach's reads cover: they stay inside the root area for a recorded unit of
+  at most 16,384 bytes, and a slot A header that records a longer unit `U` sends them past it, to slot A's pieces
+  through byte `U` and to the block at byte `U` under the two limits of the item above
+  (`volume::warm::read_tests::a_sealed_warm_attach_under_a_label_reads_an_older_root_above_the_cap_where_the_cold_attach_reads_it`).
   On `ebs` and on every area admitted as atomic the `Foreign` and `Unsupported` items above hold as written.
 - A warm load over a volume whose root pair shows no other format admits each checkpoint unit and suffix block by
   its own identity. On a volume of the earlier layout whose roots were damaged, the named slot's units fail those
@@ -1248,7 +1253,8 @@ command or requests a flip, so no refusal of one reads `next` `flip` and none op
   restart for single reach and the reservation restart for `Reach::Shared`: return to step 2 on the next report, and escalate to
   `{escalation_owner}` with the record and the entry where that owner does not reach `serving`.
 - `records`, `fresh`, `restart` and an unreadable host-local record (`local`) end it `Rerun::Records`, and the
-  next incarnation reads its role from the record. `records` with a store label is a failed record read; a store
+  next incarnation reads its role from the record. A restart's `local` of this kind also covers a state
+  directory whose hold entry (below) cannot be inspected, or whose sync behind an absent hold failed. `records` with a store label is a failed record read; a store
   outage is the usual cause: follow [RB-store-degraded](RB-store-degraded.md). `records` with no store label is
   a shard record of another reach than the sequence was started for.
 - A park (`entries.ended` `refused`, `next` `stop`): `volume` for a volume-record trigger, `exhausted`,
@@ -1268,7 +1274,7 @@ command or requests a flip, so no refusal of one reads `next` `flip` and none op
   found a record of this tenure that breaks a successor rule, a changed page count or page cap for example.
   Read the shard record first in both cases, and name in the escalation its page count and page cap and whether
   it names a checkpoint or journal ancestry. The same-host restart loads a checkpoint the record names only
-  where its predicate passes: a session of the record's generation with an even epoch in `2..=2E`, a capture
+  where no hold stands (below) and its predicate passes: a session of the record's generation with an even epoch in `2..=2E`, a capture
   above zero, a slot and a unit count inside the volume record's layout, and a byte range that fits: the layout
   passes its floor, and the end of the named units and the layout's end each leave one read window inside
   64 bits. The fresh acquisition reads the
@@ -1283,20 +1289,96 @@ command or requests a flip, so no refusal of one reads `next` `flip` and none op
   publishes an entry for it at this head.
   A park ends at its process's end, or where a role read fails while the store client reads withdrawn, which
   ends the process with a rerun request. A new process that follows a `named` park at `E = 1` runs the
-  single-reach restart at epoch 1 and takes the name as its warm source, with no operator's act; its warm load
-  checks the named slot against the name and not who published the name. The same holds behind a parked
-  `confirm`, and where the failed read itself withdrew the store client the park's first role read fails. A
-  park at `E = 0` is entered again at every start.
+  single-reach restart at epoch 1. While the hold stands (below) that restart refuses the name before its
+  connect and parks `named` again (`SingleReachCheck::Unconfirmed`), with `E` unchanged and no device command;
+  no start ends that park, and it is escalated. Behind a parked `confirm` the restart does the same where the
+  record names a checkpoint, and where the record names nothing it bumps, releases the hold and opens cold,
+  with no operator's act. Where the failed read itself withdrew the store client the park's first role read
+  fails. A park at `E = 0` is entered again at every start.
 - Every other refusal of the restart holds with the volume retained (`next` `hold`).
   Step 3 routes it by its check: `driver` and `ready` to
   [RB-hold-device](RB-hold-device.md#a-device-hold), a check with a store label to
   [the store hold](#a-restart-held-on-a-store-error) or [RB-unknown-write](RB-unknown-write.md), and `coverage`
-  to [a coverage fencing refusal](#a-coverage-fencing-refusal).
+  to [a coverage fencing refusal](#a-coverage-fencing-refusal). `release` is a failed release of the hold's
+  file behind the restart's own acknowledged bump: no page is fenced and nothing is served. Where the owner
+  lock's check ahead of the removal refused (the stored host-local record changed, is absent or cannot be
+  read, or the state directory fails its check), no removal ran and the file stands. The removal
+  opens the state directory, unlinks the file and syncs the opened directory. One that failed at the open
+  or at the unlink leaves the file, and one that failed behind its own unlink, at the directory's sync,
+  writes the file back with the restart's host-local record. That write is no atomic rollback, and a file
+  that is visible behind it is no proof that it is durable. It replaces no file that still stands: where a
+  probe behind the failed removal reads the name absent, the record file's writer runs; where the probe
+  cannot read the name, the write creates the file exclusively, so an entry that stands under the name fails
+  the create and stays as it is; and an entry the probe reads as standing is left. Two states stay as limits.
+  Where the write fails ahead of its rename or its create, or the process ends between
+  the unlink and the write, the file is gone, and where the write fails at its own directory sync the file
+  stands with its durability unknown. The exclusive write publishes its entry ahead of its write and its
+  sync, so one that fails behind its create leaves an empty or partial file, which holds as any file under
+  the name does: a visible file shows neither that the write-back completed nor that no unlink ran.
+  With the file gone, a restart can select a checkpoint named behind that stop as its warm source. While the
+  stored host-local record is absent or cannot be read, or the state directory fails its check, the next
+  restart refuses at its local-record step, ahead of any connect or bump, and a shard record that names
+  nothing does not pass it. Where that step passes, over a record
+  that names nothing the next restart bumps again and removes the file where it stands; over a record that
+  names a checkpoint it parks `named` while the file stands, as the paragraph on the hold below states. Each such restart spends one attempt, so a `release` that recurs
+  on consecutive restarts is a state directory that refuses the removal (a read-only file system, an I/O
+  error, an entry under the name that is no file): escalate to `{escalation_owner}` with the entries and a
+  listing of the directory before the attempts run out (`exhausted`).
 - Every other refusal of the fresh acquisition ends the incarnation `Rerun::Unactivated`. `next` reads `stop`
   where the refusal left the record at `E = 0`, and the next incarnation runs the fresh acquisition again;
   `volume` with `entries.ended` `rerun` is a volume that holds no attach event yet, and the acquisition passes
   once the reconciler records the first attach. `next` reads `restart` where the bump committed, and the next
-  incarnation runs the same-host restart at `E = 1`.
+  incarnation runs the same-host restart at `E = 1`. `hold` is a failed write of the hold's file, before the
+  enrollment and the bump, and `release` a failed removal of it behind the acknowledged confirming write; both
+  rerun. The rerun behind `release` is a restart at `E = 1`, and it refuses at its local-record step, ahead of
+  any connect or bump, while the stored host-local record is absent or cannot be read or the state directory
+  fails its check.
+
+The hold is a file `authority-unconfirmed-<hex>` in the owner host's
+state directory (the constant `UNCONFIRMED_PREFIX`, beside the marker's `REFUSAL_PREFIX`). Its purpose is the
+park below: while no sequence of the attachment has confirmed a record that names nothing, a restart loads no
+checkpoint the record names. Its name digests the
+instance, the volume, the attachment and the key incarnation of the host-local record, under its own tag; it is
+no `authority-refused-*` marker, and the reservation sequences of a shared-reach volume neither write nor read
+it. The single-reach fresh acquisition writes it behind the host-local record and ahead of its enrollment and
+bump. A sequence removes it only after it receives success for its own exact-version write of a record
+that names neither a checkpoint nor journal ancestry: the fresh acquisition's confirming write, or a restart's
+bump. The hold's cut-off is the store's commit of that write. Neither the arrival of the reply nor the unlink
+is the cut-off: the sequence reads the record no further, so a name committed at a later version, also one
+committed before that success reaches the sequence, is outside the confirmation. Once the removal has
+succeeded, a restart can select such a name as its warm source, subject to the restart's other checks, and
+selection is no proof that the load succeeds. Where the process stops before the unlink, the file is left and
+a restart over such a name refuses before its connect. The file has no
+expiry. While it stands, a restart whose record names a checkpoint parks `named`
+(`SingleReachCheck::Unconfirmed`) before its connect, behind the restart's own refusals of a record it cannot
+load (`Named`, `SuffixOnly`). The file does not show when a name landed or who published it, and a file found
+standing is no proof that no tenure judged the name: a release that failed and a process that stopped before
+its unlink leave it too. Nor does it show that no unlink ran or that a write-back completed: a release that
+failed behind its own unlink writes the file back, and the exclusive write-back publishes its entry ahead of
+its write and its sync, so the file can be empty or partial. A file under the name holds whatever its bytes are. A build without the
+hold does not read the file and loads such a name warm, as before.
+
+The hold places a requirement on the owner's state directory, on the stack as mounted (its file system, its
+mount and the storage under it): it must not report success for a sync of the directory on a fresh descriptor
+behind a failed metadata commit unless the change is durable. Journaling alone does not establish this: a
+source trace of Linux 6.18 shows journaled ext4 behind an aborted journal, with no running and no committing
+transaction, returning success for such a sync. XFS was not assessed, and no file system is named as meeting
+the requirement on its type alone. A
+read that finds no file, and a release of an absent file, each sync the directory before they answer, and they
+rest on that requirement. The owner's state directory has no case folding, however it was provisioned: a
+lookup there matches a name byte for byte. The soak's receipt check refuses a receipt under any ASCII
+spelling of a hold's or a marker's name in that directory, and a directory with case folding is outside what
+the hold supports. The file's name follows the host-local record: a host-local record replaced by hand
+under another key incarnation or another attachment string names another file, and the earlier hold is then
+unread. A restart over the owner lock alone derives the name from that record unchecked. The state directory
+also holds the assignment file, verified with the host's key, and the restart does not read it.
+
+The sequences alone remove the file: never remove, rename or edit an `authority-unconfirmed-*` file, and never
+clear a record's checkpoint by hand to pass it. A device with no such name needs no act: its next start opens
+cold where the record names nothing and warm on a name a served tenure published. A `named` park that
+recurs on every restart of one attachment while the file stands is a held name, and nothing on this tree ends
+it: escalate to `{escalation_owner}` with the entry, the shard record, the volume record's layout and a
+listing of the state directory's `authority-*` names.
 
 Return to step 2 on the next report. A refusal that recurs at the same check on every rerun: escalate to
 `{escalation_owner}` with the entries.

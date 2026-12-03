@@ -10,14 +10,13 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use super::{GUIDE, check_entry, check_rehearsal, read_index};
-use crate::fixtures::tests::script;
 use crate::hit_gate::{Kind, Refusal};
 use crate::json::{Object, Value};
 use crate::measurement_frame::Sources;
 use crate::measurement_frame::tracked_tree::{self, starts};
 use crate::paths::tests::Scratch;
 use crate::readiness::documents_support::{self, text_of};
-use crate::readiness::sources::tests::{ModuleStandIns, built, module_stand_ins, python};
+use crate::readiness::sources::tests::{ModuleStandIns, built, module_stand_ins, python, stand_in};
 use crate::readiness::{INPUT_LIMIT, Seen, check_sections, readme_text};
 use crate::text::Text;
 
@@ -146,15 +145,14 @@ fn planted() -> Planted {
         .map(|line| word(Some(line), "a declaration"))
         .collect();
     let tools = module_stand_ins(&scratch.0, &declared);
-    let log = tools.log.to_str().expect("a scratch path is UTF-8");
     let refusing = scratch.0.join("refusing");
     fs::create_dir(&refusing).expect("the refusing lister's directory is made");
     let failing = module_stand_ins(&refusing, &declared);
-    script(
+    stand_in(
         &refusing.join("lister"),
-        &format!(
-            "#!/bin/sh\necho refusing-lister >> '{log}'\necho 'the lister did not run' >&2\nexit 1\n"
-        ),
+        "refusing-lister",
+        &tools.log,
+        "echo 'the lister did not run' >&2\nexit 1\n",
     );
     Planted {
         scratch,
