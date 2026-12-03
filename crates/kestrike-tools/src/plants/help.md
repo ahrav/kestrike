@@ -47,8 +47,10 @@ head under `<work>/plants/<id>/` with Git hooks disabled, it:
 2. reruns the plant's `proof` with `scripts/reproduce-test.py --package
    kestrike --target lib --test PROOF --attempts 1` of the head, once on
    the head and once on the plant, in one more worktree of the head under
-   `<work>/proof/` with the run's `Cargo.lock` and a Cargo target directory
-   of its own, which Cargo resolves from (`CARGO_RESOLVER_LOCKFILE_PATH`).
+   `<work>/proof/` with the run's `Cargo.lock`, which a head that tracks a
+   regular `Cargo.lock` of exactly those bytes leaves as it is, and a Cargo
+   target directory of its own, which Cargo resolves from
+   (`CARGO_RESOLVER_LOCKFILE_PATH`).
    Both reruns run the head's `reproduce-test.py` and `select-tests.py` from
    copies under `<work>/proof/scripts/`, outside the tree a patch changes,
    and the run asks the helper, which `python3` loads from the bytes the run
@@ -76,15 +78,21 @@ head under `<work>/plants/<id>/` with Git hooks disabled, it:
    gives every proof not yet rerun there that reason. A setup of the proof's
    worktree or of the helper's check that fails, an apply or a reset there
    that fails, or a rerun whose check finds the `Cargo.lock` changed, leaves that plant
-   and every later one with no verdict. When the proof's worktree or target
+   and every later one with no verdict; a worktree whose `Cargo.lock` stands
+   as anything but a regular file of the run's bytes, a link, a directory or a
+   file of other bytes, fails its setup with the reason
+   `the proof's worktree holds a Cargo.lock that is no regular file equal to the checkout's Cargo.lock`.
+   When the proof's worktree or target
    directory remains after the phase, every plant that waits for its archive
    has no verdict;
 3. applies the staged `plant.patch`, as the file stands at the apply, to the
    index, commits it on the detached head with the
    head's date, a fixed identity and the message `plant <id>`, so the planted
    commit depends on the head, the applied patch and the plant's id alone, writes the checkout's `Cargo.lock`, read once at the
-   start, into the tree, so every archive of the run resolves the same
-   dependencies, and builds the archive with `campaign sim archive`, under
+   start, into the tree, or takes the one the tree tracks where it is a
+   regular file of exactly those bytes and gives no verdict for any other
+   entry there, so every archive of the run resolves the same dependencies,
+   and builds the archive with `campaign sim archive`, under
    `CARGO_PROFILE_DEV_OPT_LEVEL=3` and `CARGO_PROFILE_DEV_DEBUG_ASSERTIONS=true`,
    with a Cargo target and build directory of its own that it removes after
    the build;

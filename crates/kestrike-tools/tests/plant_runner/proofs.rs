@@ -2,9 +2,12 @@
 //! the plant, the proof's worktree, its lockfile and its helper, and how each ending of a rerun settles
 //! its plant and the later ones.
 
+use kestrike_tools::json::{self, Value};
+
 use super::fixture::{CAUSE, Fixture, patch_of, shown, text_of, write_plant};
 
 const OTHER_PROOF: [(&str, &str); 1] = [("proof", "\"b::test\"")];
+const CHECKOUT_LOCK: &str = "# the checkout's resolution\n";
 
 /// `other_proof` writes `p-otherproof`, whose proof is `b::test`, and commits it.
 fn other_proof(fx: &mut Fixture) {
@@ -694,34 +697,103 @@ fn a_run_where_no_patch_applies_reruns_no_proof() {
     assert!(!fx.work.join("proof").exists());
 }
 
+/// A head that tracks a `Cargo.lock` of the checkout's bytes gives the exit and the verdicts that the
+/// same plants get on a head that tracks none, and each proof rerun and each archive build reads those
+/// bytes.
+#[test]
+fn a_tracked_lockfile_of_the_run_s_bytes_is_taken_in_the_proof_s_worktree_and_both_archives() {
+    let names = ["p-miss", "p-catch"];
+    let judged = |fx: &mut Fixture| {
+        let done = fx.run(&names, &[]);
+        let (_, plants) = fx.results();
+        let field = |name: &str, key: &str| text_of(plants[name].get(key).expect("a field"));
+        let verdicts = names.map(|name| (field(name, "result"), field(name, "reason")));
+        (done.code, verdicts)
+    };
+    let mut fx = Fixture::new();
+    std::fs::write(fx.repo.join(".gitignore"), "").expect("written");
+    fx.commit("a head that tracks its Cargo.lock");
+    assert_eq!(fx.git(&["ls-files", "Cargo.lock"]), "Cargo.lock\n");
+    assert_eq!(judged(&mut fx), judged(&mut Fixture::new()));
+    fx.verdict("p-catch", "caught", "violation: a rule in run 7 of b");
+    let proofs = fx.proof_log();
+    assert_eq!(proofs.len(), 3);
+    assert!(
+        proofs
+            .iter()
+            .all(|proof| text_of(&proof[4]) == CHECKOUT_LOCK)
+    );
+    for place in ["base", "plants/p-miss", "plants/p-catch"] {
+        let env = fx.work.join(place).join("archive/env");
+        let text = std::fs::read_to_string(env).expect("the archive's environment reads");
+        let Ok(Value::Object(seen)) = json::parse(&text) else {
+            panic!("{place}: {text}");
+        };
+        assert_eq!(
+            text_of(seen.get("lockfile").expect("a lockfile")),
+            CHECKOUT_LOCK
+        );
+    }
+}
+
 /// A proof setup that fails is kept, and every plant reports its first cause; the proof's worktree is
 /// added once and removed.
 #[test]
 fn a_failed_proof_setup_is_kept_and_every_plant_reports_its_first_cause() {
-    let mut fx = Fixture::new();
-    std::fs::write(fx.repo.join(".gitignore"), "").expect("written");
-    fx.git(&["add", "--force", "Cargo.lock"]);
-    fx.commit("a head that tracks its Cargo.lock");
-    let added = fx.scratch.join("added");
-    let (name, path) = fx.git_shim("add", &format!("echo \"$*\" >> {}", added.display()));
-    let done = fx.run(&["p-miss", "p-catch"], &[(name, &path)]);
-    assert_eq!(done.code, 3, "{}", done.stderr);
-    for name in ["p-miss", "p-catch"] {
-        fx.verdict(
-            name,
-            "no verdict",
-            "the proof's worktree already holds a Cargo.lock",
+    for row in ["other bytes", "a link", "a directory"] {
+        let mut fx = Fixture::new();
+        std::fs::write(fx.repo.join(".gitignore"), "").expect("written");
+        let (lock, target) = (fx.repo.join("Cargo.lock"), fx.scratch.join("outside.lock"));
+        std::fs::write(&target, "# outside the tree\n").expect("written");
+        if row == "a link" {
+            std::fs::remove_file(&lock).expect("removed");
+            std::os::unix::fs::symlink(&target, &lock).expect("linked");
+        } else if row == "a directory" {
+            std::fs::remove_file(&lock).expect("removed");
+            std::fs::create_dir(&lock).expect("made");
+            std::fs::write(lock.join("member"), "").expect("written");
+        }
+        fx.commit("a head that tracks Cargo.lock");
+        let entry = if row == "other bytes" {
+            "# another resolution\n"
+        } else {
+            CHECKOUT_LOCK
+        };
+        if row == "a directory" {
+            std::fs::remove_dir_all(&lock).expect("removed");
+        } else {
+            std::fs::remove_file(&lock).expect("removed");
+        }
+        std::fs::write(&lock, entry).expect("written");
+        let added = fx.scratch.join("added");
+        let (name, path) = fx.git_shim("add", &format!("echo \"$*\" >> {}", added.display()));
+        let done = fx.run(&["p-miss", "p-catch"], &[(name, &path)]);
+        assert_eq!(done.code, 3, "{row}: {}", done.stderr);
+        for name in ["p-miss", "p-catch"] {
+            fx.verdict(
+                name,
+                "no verdict",
+                "the proof's worktree holds a Cargo.lock that is no regular file equal to the \
+                 checkout's Cargo.lock",
+            );
+        }
+        let proof_tree = fx.work.join("proof/tree").display().to_string();
+        let lines = std::fs::read_to_string(&added).expect("the adds are logged");
+        let adds = lines
+            .lines()
+            .filter(|line| line.split_whitespace().any(|word| word == proof_tree))
+            .count();
+        assert_eq!(adds, 1);
+        assert!(fx.proof_log().is_empty());
+        assert!(!fx.work.join("proof/tree").exists());
+        assert_eq!(
+            std::fs::read_to_string(&lock).expect("reads"),
+            entry,
+            "{row}"
         );
+        let kept = std::fs::read_to_string(&target).expect("the link's target reads");
+        assert_eq!(kept, "# outside the tree\n", "{row}");
     }
-    let proof_tree = fx.work.join("proof/tree").display().to_string();
-    let lines = std::fs::read_to_string(&added).expect("the adds are logged");
-    let adds = lines
-        .lines()
-        .filter(|line| line.split_whitespace().any(|word| word == proof_tree))
-        .count();
-    assert_eq!(adds, 1);
-    assert!(fx.proof_log().is_empty());
-    assert!(!fx.work.join("proof/tree").exists());
 }
 
 /// A reset that fails with output that is no UTF-8 judges no later plant; its reason is the tool's
