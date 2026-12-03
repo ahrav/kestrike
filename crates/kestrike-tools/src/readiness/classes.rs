@@ -4,8 +4,10 @@
 //! in this order, the record's `sources`, `classes` and `unmapped`, the acceptance record's classes, the
 //! source table's shape, each source, the reserved name `gameday`, the class table's shape, the names of
 //! both tables, the sources named like the acceptance record, each class row, the sources no row cites,
-//! the delegated rows, the reasons of `unmapped` and the failure-class map, and walks each table in
-//! document order.
+//! the delegated rows, the reasons of `unmapped`, the failure-class map and, for its report, the
+//! acceptance record's classes as an object, the class of each row delegated to that record and the
+//! class's `unrun` kinds. It walks the source table and the class table in document order and lists the
+//! `unrun` kinds in the order of the evidence kinds.
 
 use std::borrow::Cow;
 use std::cell::OnceCell;

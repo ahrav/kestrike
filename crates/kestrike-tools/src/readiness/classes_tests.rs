@@ -132,7 +132,7 @@ fn library_faults(row: &Value) -> bool {
     }
 }
 
-fn faults(row: &Value) -> bool {
+fn expects_fault(row: &Value) -> bool {
     expected(row).get("fault").is_some() || library_faults(row)
 }
 
@@ -147,7 +147,11 @@ fn assert_outcome(row: &Value, found: &Result<Value, Refusal>) {
         found,
     ) {
         (None, Some(Value::String(_)), None, Err(refusal)) if differs => {
-            assert_eq!(refusal.kind(), Kind::Fault, "{name}: {refusal}");
+            assert_eq!(
+                refusal.kind(),
+                Kind::Fault,
+                "{name}: the library answers the recorded refusal with a fault, not with {refusal}"
+            );
         }
         (_, _, _, found) if differs => {
             panic!("{name}: {found:?} against a fault beside the recorded {expected:?}")
@@ -447,7 +451,7 @@ fn a_catalog_entry_that_reads_as_false_is_its_own_kind() {
 fn each_fault_fires_beside_a_control_that_passes() {
     let faults: Vec<_> = rows()
         .iter()
-        .filter(|row| faults(row) && member(row, "order").is_none())
+        .filter(|row| expects_fault(row) && member(row, "order").is_none())
         .collect();
     assert_eq!(faults.len(), 40);
     let mut passed = BTreeSet::new();
@@ -475,7 +479,7 @@ fn a_row_that_passes_a_function_too_many_arguments_is_refused_before_its_call() 
 
 #[test]
 fn every_row_gives_the_recorded_outcome() {
-    assert_eq!(rows().len(), 301);
+    assert_eq!(rows().len(), 302);
     for row in rows() {
         let _outcome = checked(row);
     }
@@ -483,20 +487,31 @@ fn every_row_gives_the_recorded_outcome() {
 
 const NUMBER_ALONE: &str = "the acceptance record's classes a list of a number alone";
 
+fn literal(text: &str) -> Value {
+    crate::json::parse_unique(text).unwrap_or_else(|why| panic!("{text} is JSON: {why:?}"))
+}
+
 #[test]
 fn acceptance_classes_of_a_number_alone_fault_beside_the_recorded_refusal() {
     let marked = rows_with("library");
     assert_eq!(marked.len(), 1);
     assert_eq!(name(marked[0]), NUMBER_ALONE);
-    assert!(recorded_refusal(marked[0]).ends_with(", and the acceptance record holds [5]"));
+    let (_, ctx) = inputs(marked[0]);
     assert_eq!(
-        checked(marked[0]).map_err(|refusal| refusal.kind()),
-        Err(Kind::Fault)
+        members(&ctx.acceptance).get("classes"),
+        Some(&literal("[5]"))
+    );
+    assert!(recorded_refusal(marked[0]).ends_with(", and the acceptance record holds [5]"));
+    let refusal = checked(marked[0]).expect_err("the library returns a fault");
+    assert_eq!(refusal.kind(), Kind::Fault);
+    assert_eq!(
+        refusal.sentence().to_string(),
+        "a member of the acceptance record's classes is no text, so no sorted list names it"
     );
 }
 
 #[test]
-#[should_panic(expected = "the acceptance record's classes a list of a number alone")]
+#[should_panic(expected = "the library answers the recorded refusal with a fault")]
 fn a_refusal_in_the_recorded_sentence_fails_a_row_marked_as_a_fault() {
     let row = row(NUMBER_ALONE);
     let sentence = Text::from(recorded_refusal(row).as_str());
@@ -516,10 +531,20 @@ fn a_package_that_is_a_number_or_a_boolean_is_left_out_of_the_cited_ids() {
         .cloned()
         .collect();
     assert_eq!(without.len() + 1, recorded.len());
-    for form in ["a number", "true"] {
+    let path = ["classes", "controller-reset", "package"].map(|key| Value::String(Text::from(key)));
+    for (form, package) in [("a number", "5"), ("true", "true")] {
         let named = format!("the citations with a package that is {form}");
+        let row = row(&named);
+        let (_, ctx) = inputs(row);
+        assert_eq!(at(&ctx.acceptance, &path), &literal(package), "{named}");
+        assert_eq!(
+            member(row, "kept"),
+            Some(&literal(&format!("[{package}]"))),
+            "{named}"
+        );
         assert_eq!(cited(&named), without, "{named}");
     }
+    assert_eq!(rows_with("kept").len(), 2);
 }
 
 #[test]
@@ -588,24 +613,72 @@ fn recorded_refusal(row: &Value) -> String {
     }
 }
 
-fn numbers(value: &Value) -> Vec<u64> {
-    match value {
-        Value::Integer(line) => vec![line.to_string().parse().expect("a line number")],
-        Value::Array(lines) => lines.iter().flat_map(numbers).collect(),
-        other => panic!("a line or a pair of lines, not {other:?}"),
+fn line(row: &Value, key: &str, value: &Value) -> Result<u64, String> {
+    let read = match value {
+        Value::Integer(line) => line.to_string().parse().ok().filter(|line| *line > 0),
+        _ => None,
+    };
+    read.ok_or_else(|| format!("{}: {key} names a line, not {value:?}", name(row)))
+}
+
+/// The tag `key` of `row`: a pair of lines under `order`, and one line under any other key.
+fn tag(row: &Value, key: &str) -> Result<Vec<u64>, String> {
+    let value = member(row, key).ok_or_else(|| format!("{} holds no {key}", name(row)))?;
+    match (key, value) {
+        ("order", Value::Array(pair)) if pair.len() == 2 => {
+            pair.iter().map(|each| line(row, key, each)).collect()
+        }
+        ("order", other) => Err(format!(
+            "{}: order is a pair of lines, not {other:?}",
+            name(row)
+        )),
+        (_, value) => Ok(vec![line(row, key, value)?]),
     }
 }
 
 fn tags(key: &str) -> Vec<Vec<u64>> {
     let mut tags: Vec<Vec<u64>> = rows_with(key)
         .iter()
-        .map(|row| numbers(member(row, key).expect("a tagged row")))
+        .map(|row| tag(row, key).unwrap_or_else(|why| panic!("{why}")))
         .collect();
     tags.sort();
     tags
 }
 
-const ORDERS: [[u64; 2]; 39] = [
+#[test]
+fn a_tag_of_another_shape_than_its_key_takes_is_refused() {
+    let tagged = |named: &str, key: &str, written: &str| {
+        let mut row = row(named).clone();
+        apply(
+            &mut row,
+            &literal(&format!(r#"[["set", ["{key}"], {written}]]"#)),
+        );
+        tag(&row, key)
+    };
+    let ordered = "host-loss cites the drill source with an empty item under simulation";
+    assert_eq!(tagged(ordered, "order", "[895, 952]"), Ok(vec![895, 952]));
+    for written in [
+        "[895, [952]]",
+        "[[895, 952]]",
+        "[895]",
+        "[895, 952, 952]",
+        "895",
+        "[0, 952]",
+        "[-895, 952]",
+        r#"["895", 952]"#,
+    ] {
+        assert!(tagged(ordered, "order", written).is_err(), "{written}");
+    }
+    let walked = "host-loss cites a drill run under model and a cycles run under simulation";
+    for key in ["walked", "listed"] {
+        assert_eq!(tagged(walked, key, "898"), Ok(vec![898]));
+        for written in ["[898]", "0", "-898", r#""898""#, "null"] {
+            assert!(tagged(walked, key, written).is_err(), "{key} {written}");
+        }
+    }
+}
+
+const ORDERS: [[u64; 2]; 40] = [
     [895, 952],
     [896, 898],
     [898, 907],
@@ -631,6 +704,7 @@ const ORDERS: [[u64; 2]; 39] = [
     [969, 973],
     [975, 978],
     [975, 978],
+    [975, 984],
     [975, 984],
     [978, 979],
     [979, 981],
