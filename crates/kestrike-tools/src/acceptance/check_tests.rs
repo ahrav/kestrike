@@ -305,7 +305,7 @@ fn each_row_gives_the_recorded_sentence_lists_or_fault() {
         }
     }
     assert!(differing.is_empty(), "rows that differ: {differing:#?}");
-    assert_eq!(rows().len(), 257, "the count of recorded rows");
+    assert_eq!(rows().len(), 272, "the count of recorded rows");
     let names: std::collections::BTreeSet<&str> = rows().iter().map(object).map(name).collect();
     assert_eq!(names.len(), rows().len(), "each row has its own name");
 }
