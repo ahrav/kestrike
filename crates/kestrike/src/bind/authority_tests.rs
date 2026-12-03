@@ -3116,7 +3116,16 @@ fn a_restart_whose_release_fails_behind_its_unlink_ends_release_with_the_hold_st
     use crate::storage::store_tests::{client, shard};
     let shard_now = crate::failover::fresh::tests::shard_now;
     let own = crate::failover::fresh::tests::local_record();
-    for step in [RecordStep::DirectoryOpen, RecordStep::DirectorySync] {
+    let removal = [
+        RecordStep::DirectoryOpen,
+        RecordStep::Unlink,
+        RecordStep::DirectorySync,
+    ];
+    let cases = [libc::EIO, libc::ENOENT].into_iter().flat_map(|errno| {
+        let staged = removal.iter().enumerate();
+        staged.map(move |(stage, step)| (errno, stage, *step))
+    });
+    for (errno, stage, step) in cases {
         for raced in [false, true] {
             let setup = owner_setup();
             let store = fresh_store(single(
@@ -3135,25 +3144,37 @@ fn a_restart_whose_release_fails_behind_its_unlink_ends_release_with_the_hold_st
             let restart = restart_for(crate::failover::fresh::tests::holder(), instance());
             let mut script = Device::new(own.pair());
             SCRIPT.set(Some(Script {
-                outcomes: vec![(step, Scripted::Errno(libc::EIO))],
+                outcomes: vec![(step, Scripted::Errno(errno))],
                 reached: vec![],
                 observe: Box::new(|_| {}),
             }));
             let refused = restart
                 .run(&mut client(&store), &setup.lock, &mut script)
                 .map(drop);
-            SCRIPT.take().unwrap();
+            let reached = SCRIPT.take().unwrap().reached;
+            let reached: Vec<_> = reached.into_iter().map(|reached| reached.0).collect();
+            let step = format!("{step:?} with errno {errno}");
             assert_eq!(
                 refused.map_err(|refused| refused.check),
                 Err(SingleReachCheck::Release(AdmissionError::DurableWrite)),
-                "{step:?}"
+                "{step}"
+            );
+            assert_eq!(
+                reached[..=stage],
+                removal[..=stage],
+                "{step}: the removal ends at its failed step"
+            );
+            assert_eq!(
+                reached.len() > stage + 1,
+                stage == 2,
+                "{step}: the write-back runs behind a completed unlink alone: {reached:?}"
             );
             assert_eq!(shard_now(&store).attempts, 2, "behind its own bump");
             assert!(!script.calls().contains(&"mint"), "{:?}", script.calls());
             assert_eq!(
                 LocalRecord::decode(&fs::read(hold_path(&setup, &own)).unwrap()),
                 Ok(own.clone()),
-                "{step:?}: the hold stands behind the failed release"
+                "{step}: the hold stands behind the failed release"
             );
             if raced {
                 let mut other = client(&store);
@@ -3180,19 +3201,15 @@ fn a_restart_whose_release_fails_behind_its_unlink_ends_release_with_the_hold_st
                 assert_eq!(
                     next.map_err(|refused| refused.check),
                     Err(SingleReachCheck::Unconfirmed),
-                    "{step:?}"
+                    "{step}"
                 );
                 assert!(script.calls().is_empty(), "no device call");
                 assert_eq!(shard_now(&store).attempts, 2, "no bump");
                 assert_eq!(hold_files(&setup), 1);
             } else {
-                assert_eq!(next.map_err(|refused| refused.check), Ok(()), "{step:?}");
+                assert_eq!(next.map_err(|refused| refused.check), Ok(()), "{step}");
                 assert_eq!(shard_now(&store).attempts, 3);
-                assert_eq!(
-                    hold_files(&setup),
-                    0,
-                    "{step:?}: the retry removed the hold"
-                );
+                assert_eq!(hold_files(&setup), 0, "{step}: the retry removed the hold");
             }
         }
     }
