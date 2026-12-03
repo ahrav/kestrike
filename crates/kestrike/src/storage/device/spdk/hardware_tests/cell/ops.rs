@@ -215,6 +215,21 @@ struct Reading {
     seen: usize,
     pattern: Option<(u64, Pattern)>,
     matched: bool,
+    /// `ahead` counts the read-ahead grants the read still wants.
+    ahead: u8,
+}
+
+impl Reading {
+    /// A result other than `Ok(Grant::Added)` or `Ok(Grant::Exhausted)` defers the remaining read-ahead demand to the next `grant` call.
+    fn grant<D: crate::storage::Disk>(&mut self, volume: &mut RigVolume<'_, '_, D>) {
+        while self.ahead > 0 {
+            self.ahead = match volume.grant_read(self.op) {
+                Ok(Grant::Added) => self.ahead - 1,
+                Ok(Grant::Exhausted) => 0,
+                _ => break,
+            };
+        }
+    }
 }
 
 /// [`Ops`] over an open volume. A tenure that opened warm removes the owner file, synced, before its first fill or invalidation starts; a fill or an invalidation is acknowledged once its call returned and the journal settled while the volume is live and its metadata is open, and once the volume is lost, its readiness leaves `Live` or the metadata ends, each pending fill and invalidation reads `Error`. A get is a hit only on `Done { Complete }` with the pattern's bytes under the verified key.
@@ -317,11 +332,6 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         };
         match self.volume.read(lease, u64::MAX) {
             Ok(op) => {
-                for _ in 0..self.storage.read_ahead {
-                    if self.volume.grant_read(op) != Ok(Grant::Added) {
-                        break;
-                    }
-                }
                 self.reads.push(Reading {
                     id,
                     key,
@@ -330,7 +340,11 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                     seen: 0,
                     pattern: None,
                     matched: true,
+                    ahead: self.storage.read_ahead,
                 });
+                if let Some(reading) = self.reads.last_mut() {
+                    reading.grant(self.volume);
+                }
                 None
             }
             Err(refused) => Some(unread(refused.refusal)),
@@ -480,6 +494,9 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                     ended.push((reading.id, judge(&reading, info, status)));
                 }
             }
+        }
+        for reading in &mut self.reads {
+            reading.grant(self.volume);
         }
         self.events = events;
     }

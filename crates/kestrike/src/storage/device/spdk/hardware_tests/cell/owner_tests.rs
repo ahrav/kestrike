@@ -5695,3 +5695,56 @@ fn a_get_submits_commands_ahead_only_under_a_record_with_a_read_ahead() {
         stop(&mut rig, tenure).unwrap();
     }
 }
+
+/// The first get occupies all three read commands: one for its current read and two for read-ahead. The second get waits, then submits read-ahead commands after the first get finishes.
+#[test]
+fn a_reading_whose_grants_merged_at_its_get_reads_ahead_behind_later_deliveries() {
+    let text = r#"{"read_ops":2,"read_commands":3,"read_ahead":2,"buffer_bytes":16384,"table_depth":8,"metadata_commands":1}"#;
+    let mut tuned = Shape {
+        record: Some(super::shape::Record::parse(text.as_bytes()).unwrap()),
+        ..shape()
+    };
+    tuned.classes.push(Class {
+        metadata: 256,
+        body: 1_000_000,
+    });
+    let long = |op| Request {
+        op,
+        key: 2,
+        version: 1,
+        class: 2,
+    };
+    let scratch = Scratch::new();
+    let arena = tuned.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::shaped(&arena, &tuned);
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, scratch.path(), &tuned, &storages, &mut || Ok(()));
+    let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+    let fills = [request(Op::Fill, 1), long(Op::Fill)];
+    let acked = together(&mut rig, scratch.path(), &mut tenure, (&tuned, &fills));
+    assert_eq!(acked, [Outcome::Acked; 2]);
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &tuned.classes).unwrap();
+    assert_eq!(ops.start(0, request(Op::Get, 1)), None);
+    assert_eq!(ops.start(1, long(Op::Get)), None);
+    assert_eq!(ops.ahead(), 2, "the first get's two commands");
+    let mut ended = Vec::new();
+    for _ in 0..65536 {
+        if !ended.is_empty() {
+            break;
+        }
+        ops.step(&mut ended);
+    }
+    assert_eq!(ended, [(0, Outcome::Hit)]);
+    let alone = ops.ahead();
+    for _ in 0..65536 {
+        if ops.in_flight() == 0 {
+            break;
+        }
+        ops.step(&mut ended);
+    }
+    assert_eq!(ended, [(0, Outcome::Hit), (1, Outcome::Hit)]);
+    assert!(ops.ahead() > alone, "{alone}");
+    drop(ops);
+    assert_eq!(tenure.volume().report().reads_waited, 1);
+    stop(&mut rig, tenure).unwrap();
+}
