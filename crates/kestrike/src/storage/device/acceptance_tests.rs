@@ -1155,6 +1155,10 @@ fn the_reach_register_lists_judged_as_the_one_site_that_constructs_no_mechanism(
             vec!["::b"],
         ),
         (
+            "fn b() { matches! { v, V::Refused(R::NoMechanism) } }",
+            vec![],
+        ),
+        (
             "fn b() { matches!(if c { v } else { w }, V::Refused(R::NoMechanism)) }",
             vec![],
         ),
@@ -1177,6 +1181,10 @@ fn the_reach_register_lists_judged_as_the_one_site_that_constructs_no_mechanism(
         (
             "impl A { fn b(&self) -> u8 { match self.v() { V::Pair(R::NoMechanism, _) => 1, _ => 0 } } }",
             vec![],
+        ),
+        (
+            "impl A { fn b(&self) -> u8 { match self.v() { v if { let w = v; w == R::NoMechanism } => 1, _ => 0 } } }",
+            vec!["A::b"],
         ),
         ("pub enum SupplyRefusal { NoMechanism, Derive(D) }", vec![]),
         ("pub enum Other { NoMechanism }", vec!["::"]),
