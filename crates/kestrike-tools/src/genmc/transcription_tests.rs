@@ -1197,6 +1197,54 @@ fn a_digit_assigned_after_unicode_13_is_no_word_character_at_an_edge_or_in_the_n
     );
 }
 
+/// The rule of a binding's kind reads the last segment of the call as it is declared, and the count of
+/// the call reads its normalized form. A method the kind names, declared with a comment behind it or a
+/// space ahead of it, is another segment and no operation of the kind, though its normalized form
+/// stands in the scope. A call whose comment holds a `.` ahead of a prefix the kind takes passes the
+/// rule by that comment's text, and its normalized form, which ends ahead of the method, is then
+/// counted 0 times.
+#[test]
+fn the_kind_rule_reads_the_declared_call_and_the_count_its_normalized_form() {
+    let scratch = Scratch::new("transcription-kind");
+    fs::create_dir_all(scratch.0.join("src")).expect("the directory is made");
+    fs::write(
+        scratch.0.join("src/h.rs"),
+        "fn h() {\n    self.observers.fetch_sub(1, Ordering::Release);\n}\n\n\
+         fn l() {\n    cell.load(Ordering::SeqCst);\n}\n",
+    )
+    .expect("the source writes");
+    let drift = |kind: &str, scope: &str, call: &str, operands: &str, ordering: &str| {
+        let declared = parse(&format!(
+            r#"{{"package": "kernels", "transcribed": ["src/h.rs"], "strengths": [], "bindings": [
+                {{"id": "h", "kind": "{kind}", "operands": {operands}, "orderings": ["{ordering}"],
+                  "production": {{"file": "src/h.rs", "scope": ["fn {scope}"], "call": "{call}"}}}}]}}"#
+        ))
+        .expect("JSON");
+        transcription_drift(&declared, &scratch.0).expect("the source reads")
+    };
+    let load = |call: &str| drift("load", "l", call, "[]", "SeqCst");
+    let rmw = |call: &str| drift("rmw", "h", call, r#"["1"]"#, "Release");
+    let none = Vec::<String>::new;
+    assert_eq!(load("cell.load"), none());
+    assert_eq!(
+        load("cell.load/* c */"),
+        ["h: the production cell.load/* c */ is no load"]
+    );
+    assert_eq!(
+        load("cell. load"),
+        ["h: the production cell. load is no load"]
+    );
+    assert_eq!(rmw("self.observers.fetch_sub"), none());
+    assert_eq!(
+        rmw("self.observers./* c */fetch_sub"),
+        ["h: the production self.observers./* c */fetch_sub is no rmw"]
+    );
+    assert_eq!(
+        rmw("self.observers/*.fetch_*/"),
+        ["h: the production self.observers/*.fetch_*/ appears 0 times in fn h"]
+    );
+}
+
 /// A site's call is normalized as its source is, with a lone surrogate as a code point: a comment of
 /// the call goes with what it holds, so the call it leaves is found, and a surrogate that stays stands
 /// in no source, so the call appears 0 times. The kind's rule reads the last segment of the call as it

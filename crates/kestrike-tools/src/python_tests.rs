@@ -699,54 +699,53 @@ fn equal_and_same_follow_python_for_decoded_values() {
     }
 }
 
-/// The classes [`python::DIGIT`] and [`python::WORD`] leave out each range of later digits from its
-/// first code point to its last and nothing beside it: both ends of a range are outside both classes,
-/// and the code point on either side of a range is in a class exactly where the crate's own class
-/// holds it.
+/// The zero of each run of ten decimal digits of Unicode 13.0: the 65 code points `c` for which
+/// Python 3.9.25 gives `int(chr(c)) == 0`. A code point is a digit of that interpreter where it
+/// stands in a run.
+#[rustfmt::skip]
+pub(crate) const ZEROS: [u32; 65] = [
+    0x30, 0x660, 0x6f0, 0x7c0, 0x966, 0x9e6, 0xa66, 0xae6, 0xb66, 0xbe6, 0xc66, 0xce6, 0xd66,
+    0xde6, 0xe50, 0xed0, 0xf20, 0x1040, 0x1090, 0x17e0, 0x1810, 0x1946, 0x19d0, 0x1a80, 0x1a90,
+    0x1b50, 0x1bb0, 0x1c40, 0x1c50, 0xa620, 0xa8d0, 0xa900, 0xa9d0, 0xa9f0, 0xaa50, 0xabf0,
+    0xff10, 0x104a0, 0x10d30, 0x11066, 0x110f0, 0x11136, 0x111d0, 0x112f0, 0x11450, 0x114d0,
+    0x11650, 0x116c0, 0x11730, 0x118e0, 0x11950, 0x11c50, 0x11d50, 0x11da0, 0x16a60, 0x16b50,
+    0x1d7ce, 0x1d7d8, 0x1d7e2, 0x1d7ec, 0x1d7f6, 0x1e140, 0x1e2f0, 0x1e950, 0x1fbf0,
+];
+
+/// A code point stands in the compiled class [`python::DIGIT`] exactly where [`ZEROS`] holds its run,
+/// and in [`python::WORD`] exactly where it is a word character of the crate and no digit outside
+/// those runs; [`python::is_word`] holds for the members of [`python::WORD`], and
+/// [`python::is_later_digit`] for the crate's digits outside the runs. 650 digits of the crate's
+/// tables stand in a run and 110 in none.
 #[test]
-fn the_digit_and_word_classes_leave_out_each_range_of_later_digits_to_its_ends() {
+fn the_digit_and_word_classes_hold_each_digit_of_the_recorded_runs_and_no_later_one() {
     use crate::classes::{compiled, is_digit, is_word};
     let digit = compiled(&format!("^{}$", *python::DIGIT));
     let word = compiled(&format!("^{}$", *python::WORD));
-    for (low, high) in super::LATER_DIGITS {
-        for end in [low, high] {
-            let c = char::from_u32(end).expect("a code point");
-            assert!(
-                is_digit(c) && is_word(c),
-                "U+{end:X} is a digit of the crate"
-            );
-            assert!(python::is_later_digit(end), "U+{end:X}");
-            assert!(!digit.is_match(&c.to_string()), "U+{end:X} as a digit");
-            assert!(
-                !word.is_match(&c.to_string()),
-                "U+{end:X} as a word character"
-            );
-        }
-        for beside in [low - 1, high + 1] {
-            let c = char::from_u32(beside).expect("a code point");
-            assert!(!python::is_later_digit(beside), "U+{beside:X}");
-            assert_eq!(
-                digit.is_match(&c.to_string()),
-                is_digit(c),
-                "U+{beside:X} as a digit"
-            );
-            assert_eq!(
-                word.is_match(&c.to_string()),
-                is_word(c),
-                "U+{beside:X} as a word character"
-            );
-        }
+    let (mut held, mut later) = (0, 0);
+    for code in 0..=0x10_ffff_u32 {
+        let Some(c) = char::from_u32(code) else {
+            continue;
+        };
+        let text = c.to_string();
+        let recorded = ZEROS.iter().any(|&zero| (zero..zero + 10).contains(&code));
+        let dropped = is_digit(c) && !recorded;
+        assert!(
+            is_digit(c) || !recorded,
+            "U+{code:X} is a digit of the crate"
+        );
+        assert_eq!(digit.is_match(&text), recorded, "U+{code:X} as a digit");
+        assert_eq!(
+            word.is_match(&text),
+            is_word(c) && !dropped,
+            "U+{code:X} as a word character"
+        );
+        assert_eq!(python::is_word(c), word.is_match(&text), "U+{code:X}");
+        assert_eq!(python::is_later_digit(code), dropped, "U+{code:X}");
+        held += usize::from(recorded);
+        later += usize::from(dropped);
     }
-    for (c, in_digit, in_word) in [
-        ('7', true, true),
-        ('\u{663}', true, true),
-        ('a', false, true),
-        ('_', false, true),
-        ('-', false, false),
-    ] {
-        assert_eq!(digit.is_match(&c.to_string()), in_digit, "{c}");
-        assert_eq!(word.is_match(&c.to_string()), in_word, "{c}");
-    }
+    assert_eq!((held, later), (650, 110));
 }
 
 /// Two values of `MAX_DEPTH` levels compare on a thread of `SMALL_STACK` bytes, in arrays, in objects

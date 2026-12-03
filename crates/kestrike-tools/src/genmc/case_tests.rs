@@ -1157,6 +1157,54 @@ fn a_graph_path_is_read_with_its_empty_and_dot_components_dropped() {
     }
 }
 
+/// A `..` component of a graph path is the system's to read, behind the links ahead of it: behind a
+/// directory it names the graph beside that directory, behind a link to a directory it names the
+/// graph beside the link's target, and behind a name that is no directory it names no graph. The
+/// graph beside the directory and the link marks another event than the run reported, and the graph
+/// beside the link's target is the run's.
+#[test]
+fn a_graph_path_keeps_its_parent_components_for_the_lookup() {
+    let scratch = Scratch::new("check-graph-parent");
+    let line = line_of(DEPARTURE);
+    let at = Integer::from(line);
+    let text = violation(line);
+    fs::create_dir_all(scratch.0.join("other/deep")).expect("the directories are made");
+    fs::create_dir(scratch.0.join("sub")).expect("the directory is made");
+    std::os::unix::fs::symlink("other/deep", scratch.0.join("through")).expect("the link is made");
+    fs::write(
+        scratch.0.join("graph.dot"),
+        violation_graph(line).replace("(0, 4)", "(0, 5)"),
+    )
+    .expect("the graph writes");
+    fs::write(scratch.0.join("other/graph.dot"), violation_graph(line)).expect("the graph writes");
+    let checked = |spelling: &str| {
+        let path = format!("{}/{spelling}", scratch.0.display());
+        check_graph(
+            "c",
+            &text,
+            Path::new(&path),
+            ("0", "4"),
+            ("join_kernel.rs", &at),
+        )
+        .map_err(|error| match error {
+            Error::Refusal(refusal) => refusal.reason().to_owned(),
+            other => panic!("{spelling}: a refusal, not {other:?}"),
+        })
+    };
+    let another = format!(
+        "c's graph marks errors [('0', '5', 'join_kernel.rs', '{line}')], the run reported ('0', '4') at \
+         join_kernel.rs:{line}"
+    );
+    assert_eq!(checked("graph.dot"), Err(another.clone()));
+    assert_eq!(checked("sub/../graph.dot"), Err(another));
+    assert_eq!(checked("other/graph.dot"), Ok(()));
+    assert_eq!(checked("through/../graph.dot"), Ok(()));
+    assert_eq!(
+        checked("absent/../graph.dot"),
+        Err("c left no error graph".to_owned())
+    );
+}
+
 /// A scratch checkout whose kernel package holds `kernel` as `src/k.rs`, and the package's `src`.
 fn kernel_scratch(label: &str, kernel: &str) -> (Scratch, PathBuf) {
     let scratch = Scratch::new(label);
