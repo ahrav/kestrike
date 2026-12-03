@@ -143,16 +143,16 @@ fn plain(path: &str) -> bool {
 }
 
 /// `placed` returns an error unless each path the tree plants is [`plain`], stands once among the
-/// tree's paths and stands below no link of the tree. `planted` calls it ahead of its first write,
-/// so each write lands inside the scratch repository. `planted` replaces each `<root>` in a link
-/// target with the scratch repository path.
+/// tree's paths and has only directories as planted ancestors. `planted` calls `placed`
+/// ahead of its first write, so each write lands inside the scratch repository. `planted`
+/// replaces each `<root>` in a link target with the scratch repository path.
 fn placed(tree: &Object) -> Result<(), String> {
     let firsts = |key: &str| pairs(tree, key).into_iter().map(|(path, _)| path);
-    let links: Vec<&str> = firsts("links").collect();
+    let directories = names(tree, "directories");
     let paths: Vec<&str> = firsts("files")
         .chain(firsts("untracked"))
-        .chain(names(tree, "directories"))
-        .chain(links.iter().copied())
+        .chain(directories.iter().copied())
+        .chain(firsts("links"))
         .chain(names(tree, "fifos"))
         .chain(names(tree, "oversized"))
         .collect();
@@ -162,15 +162,15 @@ fn placed(tree: &Object) -> Result<(), String> {
                 "a planted path is relative and of plain names, not {path:?}"
             ));
         }
-        if paths[..at].contains(path) {
+        let same = |held: &&str| Path::new(held) == Path::new(path);
+        if paths[..at].iter().any(same) {
             return Err(format!("a planted path stands once, not {path:?}"));
         }
-        if links
-            .iter()
-            .any(|link| Path::new(path).starts_with(link) && path != link)
-        {
+        if paths.iter().any(|held| {
+            !same(held) && Path::new(path).starts_with(held) && !directories.contains(held)
+        }) {
             return Err(format!(
-                "a planted path stands below no planted link, not {path:?}"
+                "a planted path stands below a planted directory alone, not {path:?}"
             ));
         }
     }
@@ -448,10 +448,24 @@ fn a_tree_with_a_path_outside_the_scratch_repository_is_refused_before_a_write()
         r#"{"files": [["a.rs", ""]], "links": [["l", "/t"]], "oversized": ["l/big.rs"]}"#,
         r#"{"files": [["a.rs", ""]], "links": [["l", "/t"]], "oversized": ["l"]}"#,
         r#"{"files": [["a.rs", ""], ["a.rs", ""]]}"#,
+        r#"{"files": [["d/a.rs", ""], ["d//a.rs", ""]]}"#,
+        r#"{"files": [["a.rs", ""], ["a.rs/b.rs", ""]]}"#,
         r#"{"files": [["a.rs", ""]], "replies": [["../a.rs", ""]]}"#,
     ] {
         assert!(placed(&tree(refused)).is_err(), "{refused}");
     }
+    let outside = Scratch::new("constants-outside");
+    let name = outside.0.file_name().expect("the directory is named");
+    let name = name.to_str().expect("a scratch name is UTF-8");
+    let escaping = tree(&format!(
+        r#"{{"files": [["a.rs", ""]], "untracked": [["../{name}/planted.rs", ""]]}}"#
+    ));
+    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| planted(&escaping)));
+    assert!(refused.is_err(), "the tree is refused");
+    assert_eq!(fs::read_dir(&outside.0).expect("lists").count(), 0);
+    let inside = Scratch::new("constants-inside");
+    written(&inside.0.join(format!("../{name}/planted.rs")), b"");
+    assert_eq!(fs::read_dir(&outside.0).expect("lists").count(), 1);
 }
 
 #[test]

@@ -165,15 +165,16 @@ fn planted() -> Planted {
                     .all(|part| matches!(part, Component::Normal(name) if name != ".git")),
             "a planted path is relative and of plain names, not {path:?}"
         );
+        let same = |held: &&str| Path::new(held) == Path::new(path);
         assert!(
-            !paths[..at].contains(path),
+            !paths[..at].iter().any(same),
             "a planted path stands once, not {path:?}"
         );
         assert!(
-            !links
+            !paths
                 .iter()
-                .any(|(link, _)| Path::new(path).starts_with(link) && path != link),
-            "a planted path stands below no planted link, not {path:?}"
+                .any(|held| !same(held) && Path::new(path).starts_with(held)),
+            "a planted path stands below no planted file or link, not {path:?}"
         );
     }
     let tree = repository("input", &files);
