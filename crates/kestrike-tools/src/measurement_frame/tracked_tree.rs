@@ -27,14 +27,14 @@ static NO_IGNORES: OnceLock<(u32, PathBuf, PathBuf)> = OnceLock::new();
 fn no_ignores() -> &'static Path {
     let (_, _, file) = NO_IGNORES.get_or_init(|| {
         let scratch = Scratch::new("no-ignores");
-        let directory = scratch.0.clone();
-        std::mem::forget(scratch);
-        let file = directory.join("ignore");
+        let file = scratch.0.join("ignore");
         File::create_new(&file).unwrap_or_else(|error| panic!("{}: {error}", file.display()));
         // SAFETY: `remove_no_ignores` is an `extern "C"` function that takes no argument, returns
         // nothing and does not unwind.
         let registered = unsafe { libc::atexit(remove_no_ignores) };
         assert_eq!(registered, 0, "the removal is registered for the exit");
+        let directory = scratch.0.clone();
+        std::mem::forget(scratch);
         (std::process::id(), directory, file)
     });
     file
