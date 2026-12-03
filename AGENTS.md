@@ -127,10 +127,10 @@ block device.
 
 Apply these rules to every commit and PR.
 
-- Commit only production code and tests that stay. Exploratory code, comparison arms and research
-  plans run on a branch or in a temporary campaign outside the repo. The exception is a benchmark
-  that the project keeps measuring: it enters the repository with its baseline. A PR lands the
-  selected implementation and its tests, not the candidates or the measurements that chose it.
+- Commit only production code and tests that stay. Exploratory code, comparison arms and research plans run on a branch or in a temporary
+  campaign outside the repo, and benchmarks, profiling output, research notes and experiment logs stay outside it with them. The one
+  exception is an end-to-end measure that a decision recorded in `docs/DECISIONS.md` names: it enters the repository with its baseline. No
+  microbenchmark is committed. A PR lands the selected implementation and its tests, not the candidates or the measurements that chose it.
 - Ship one implementation per mechanism. Do not add a fallback, a second
   backend, or a runtime switch between approaches without a specific reason
   recorded in `docs/DECISIONS.md` in the same change. Runtime CPU-feature
@@ -144,7 +144,7 @@ Apply these rules to every commit and PR.
   [Hardware and FIS](docs/agents/ci.md#hardware-and-fis).
 - Before committing, check the diff for a benchmark, feature flag, or code
   path that exists only to compare or measure alternatives. Remove it, or
-  keep it with the reason recorded in `docs/DECISIONS.md`.
+  keep it with the reason recorded in `docs/DECISIONS.md`; a benchmark is kept only as an end-to-end measure that a decision there names.
 
 ## Documentation
 

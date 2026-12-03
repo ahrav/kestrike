@@ -22,6 +22,7 @@ Decisions that change what this repository holds, each with its reason. A new de
 
 - **2026-12-03. The readiness self-test's cases that assert words of committed runbooks, guides and records are Rust cases over committed tables under `crates/kestrike-tools/tests/readiness_words/tables/`.** A change that changes a document's words changes the row in the same pull request, and, while `scripts/test-readiness.py` stands, the script's line for the same case. Another self-test that asserts a document's words keeps them until its own port. Reason: the expected words then stand where a change of a document can edit them without writing Rust.
 - **2026-12-03. The product crate takes no dependency on the tools crate; a test of the product crate that needs a function of the tools crate starts a tool through the launcher.** Reason: a development dependency is compiled into every test target of the product crate, the simulation worker's among them.
+- **2026-12-03. No microbenchmark, benchmark target or harness, profiling output, research note, experiment log or other artifact of the work on a change is committed; the measures a change's acceptance asks stand in its pull request's body; an end-to-end measure is committed only where a decision recorded in this file names it; recorded documents that a test reads as its expected rows, and a tool's fixtures, are test data.** Reason: such files are never run by the product, and every reader and every later change has to carry them.
 
 ## Landing
 

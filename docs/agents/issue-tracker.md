@@ -4,8 +4,8 @@
 
 GitHub Issues in `ahrav/kestrike`. Every command below carries
 `-R ahrav/kestrike`. Do not use another tracker or migrate historical tasks
-without explicit approval. Specifications, plans, and issue state live here;
-local planning files are not a second tracker.
+without a decision recorded in `docs/DECISIONS.md`. Specifications, plans, and
+issue state live here; local planning files are not a second tracker.
 
 Write issue content as public-safe material regardless of repository visibility.
 Exclude private implementation names, internal URLs, credentials, and local-only
@@ -155,8 +155,9 @@ Resolve each unknown item by its exact marker:
    that URL. Two or more hits mean the marker was reused; report every URL.
    Where every hit's title and body equal the preview's, keep the lowest number
    as the item's; otherwise resolve nothing, keep the outcome unknown and go on
-   with the items that do not reference it. Closing another hit is a mutation
-   of its own under the Mutation Gate.
+   with the items that do not reference it. Where a number was kept, preview
+   the close of each other hit as a mutation of its own under the Mutation
+   Gate, and report a hit that stays open.
 2. Zero hits do not prove failure because GitHub search lag has no documented
    bound. Also run:
 
@@ -165,12 +166,19 @@ Resolve each unknown item by its exact marker:
    Resolve only an issue whose body contains the exact marker line. Matching
    title or creation time alone is insufficient.
 3. If both checks fail, report the marker, exact title, and attempt time.
-   Keep the outcome unknown. Recreate only after a read of every issue number
-   above the highest number the repository held before the run's first create
-   command, each fetched by its number and none found through search, shows no
-   issue whose body holds the marker line; a number that cannot be read keeps
-   the outcome unknown. Report the numbers read; where absence cannot be shown,
-   report the outcome as unknown and do not retry.
+   Keep the outcome unknown. Recreate only after a read of every number of a
+   range shows no issue whose body holds the marker line. The range runs from
+   one above the number the run's journal holds from before the first create
+   command through the highest number the repository holds when the read
+   starts, the higher of the two that the Mutation Gate's commands then print.
+   Fetch each number by itself, and find none through search:
+
+   `gh issue view -R ahrav/kestrike <number> --json number,body`
+
+   The command prints a pull request under its number as well. A number in the
+   range that cannot be read, one that names no issue or pull request
+   included, keeps the outcome unknown. Report the numbers read; where absence
+   cannot be shown, report the outcome as unknown and do not retry.
 
 Resume only after every unknown outcome is resolved or stands reported as
 unknown under the steps above, the remaining mutation set is recomputed
