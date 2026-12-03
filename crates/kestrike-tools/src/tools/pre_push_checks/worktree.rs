@@ -1660,7 +1660,7 @@ pub(super) fn walked<E: Entries>(
         user,
         mapping,
         entries,
-        (None, listing, |walk, _| walk),
+        (|| None, listing, |walk, _| walk),
     )
 }
 
@@ -1677,10 +1677,14 @@ pub(super) fn walked<E: Entries>(
 /// bits join the mode that [`planted`] and [`barred`] read for that directory, and its
 /// [`writable`] result refuses the next lookup of a name other than `..` there and the
 /// directory where the path ends there.
-/// The early listing can refuse a known FUSE or ID-mapped mount before the walk descends into it.
+/// `finish_walk` calls `crossing` each time an entry it opened stands on a mount it has not read yet,
+/// ahead of its next open. Where `crossing` gives a listing, a mount that the listing refuses or
+/// lacks ends the walk at that entry, so the walk opens no entry below a mount it has not judged by
+/// a listing read behind the open of the mount's first entry. Where `crossing` gives `None`, the
+/// mount is left to the final read.
 /// `finish_walk` calls `listing` after the last open, while the walk holds all its entries. Their
 /// mount IDs stay allocated through this read. The final read governs every pass and any mount
-/// refusal still pending after the early check. Behind that read, where no mount is refused,
+/// refusal still pending after the crossings. Behind that read, where no mount is refused,
 /// `finish_walk` opens the path of each mount it recorded by name and requires the recorded mount id
 /// there, with every entry still held.
 /// `finish_walk` accepts `trusted` and each ancestor of `trusted`.
@@ -1700,8 +1704,8 @@ fn finish_walk<E: Entries, T>(
     user: u32,
     mapping: Mapping,
     entries: &E,
-    (early, listing, finish): (
-        Option<&[u8]>,
+    (mut crossing, listing, finish): (
+        impl FnMut() -> Option<Vec<u8>>,
         impl FnOnce() -> Option<Vec<u8>>,
         impl FnOnce(Result<Walk, Unusable>, Option<u64>) -> T,
     ),
@@ -1720,7 +1724,7 @@ fn finish_walk<E: Entries, T>(
         seen: HashMap::new(),
         mounts: Vec::new(),
         leaf_mount: None,
-        early,
+        crossing: &mut crossing,
         stopped_on_mount: false,
     };
     let end = walker.stepped(path).or_else(|end| end);
@@ -1783,7 +1787,8 @@ struct Walker<'a, E: Entries> {
     /// first such entry's path.
     mounts: Vec<(u64, PathBuf)>,
     leaf_mount: Option<u64>,
-    early: Option<&'a [u8]>,
+    /// The reader of the mount listing at a crossing; `None` leaves the mount to the final read.
+    crossing: &'a mut dyn FnMut() -> Option<Vec<u8>>,
     stopped_on_mount: bool,
 }
 
@@ -1885,8 +1890,8 @@ impl<E: Entries> Walker<'_, E> {
             && !self.mounts.iter().any(|(known, _)| *known == id)
         {
             self.mounts.push((id, at.to_path_buf()));
-            if let Some(exposure) = remapped(self.early, id, self.user, self.mapping)
-                && exposure != Exposure::Unlisted
+            if let Some(listed) = (self.crossing)()
+                && let Some(exposure) = remapped(Some(&listed), id, self.user, self.mapping)
             {
                 self.stopped_on_mount = true;
                 return Err(Ok(Walk::Foreign(at.to_path_buf(), exposure)));
@@ -2394,20 +2399,9 @@ pub(super) fn checked_under(
         }));
     }
     let open = under(top);
-    let listing = std::cell::RefCell::new(open(MOUNTS).filter(on_procfs));
-    let first = std::cell::Cell::new(true);
-    let file = kernel(open);
-    checked_with(
-        |name, limit| {
-            if name == MOUNTS && !first.replace(false) {
-                content(listing.borrow_mut().take()?, limit)
-            } else {
-                file(name, limit)
-            }
-        },
-        trusted,
-        chosen,
-    )
+    let listing = open(MOUNTS).filter(on_procfs);
+    let last = || content(listing?, MOUNTS_LIMIT).map(|(mounts, _)| mounts);
+    checked_by(kernel(open), last, trusted, chosen)
 }
 
 fn unread(chosen: &OsStr, refusal: impl FnOnce(PathBuf) -> Unusable) -> Unusable {
@@ -2428,12 +2422,25 @@ fn bounded(chosen: &OsStr) -> Result<PathBuf, Unusable> {
     Ok(parent)
 }
 
-/// `checked_with` reads [`OVERFLOW`] and [`MAP`] through `file` and judges `chosen` by
-/// [`Reading::owners`], reading [`MOUNTS`] through `file` before and after the walk. When
-/// [`Reading::blind`] holds, `checked_with` reports [`Unusable::Blind`]. Cancellation and failure
-/// to resolve `chosen` to an absolute path take precedence over that report.
+/// `checked_with` is [`checked_by`] with the final listing read through `file` as each other is.
+#[cfg(test)]
 pub(super) fn checked_with(
     file: impl Fn(&str, u64) -> Option<(Vec<u8>, u32)>,
+    trusted: Option<&Path>,
+    chosen: &OsStr,
+) -> Result<PathBuf, Unusable> {
+    let last = || file(MOUNTS, MOUNTS_LIMIT).map(|(mounts, _)| mounts);
+    checked_by(&file, last, trusted, chosen)
+}
+
+/// `checked_by` reads [`OVERFLOW`] and [`MAP`] through `file` and judges `chosen` by
+/// [`Reading::owners`]. It reads [`MOUNTS`] through `file` at each mount the walk crosses, where a
+/// listing that cannot be read counts as one that lists no mount, and through `last` after the walk.
+/// When [`Reading::blind`] holds, `checked_by` reports [`Unusable::Blind`]. Cancellation and failure
+/// to resolve `chosen` to an absolute path take precedence over that report.
+fn checked_by(
+    file: impl Fn(&str, u64) -> Option<(Vec<u8>, u32)>,
+    last: impl FnOnce() -> Option<Vec<u8>>,
     trusted: Option<&Path>,
     chosen: &OsStr,
 ) -> Result<PathBuf, Unusable> {
@@ -2442,8 +2449,11 @@ pub(super) fn checked_with(
     if reading.blind() {
         return Err(unread(chosen, |parent| Unusable::Blind { parent }));
     }
-    let listing = || file(MOUNTS, MOUNTS_LIMIT).map(|(mounts, _)| mounts);
-    judged_with_listings(trusted, chosen, user, reading.owners(), listing, listing)
+    let crossing = || {
+        let listed = file(MOUNTS, MOUNTS_LIMIT).map(|(mounts, _)| mounts);
+        Some(listed.unwrap_or_default())
+    };
+    judged_with_listings(trusted, chosen, user, reading.owners(), crossing, last)
 }
 
 #[cfg(test)]
@@ -2468,11 +2478,10 @@ fn judged_with_listings(
     chosen: &OsStr,
     user: u32,
     mapping: Mapping,
-    early: impl FnOnce() -> Option<Vec<u8>>,
+    crossing: impl FnMut() -> Option<Vec<u8>>,
     listing: impl FnOnce() -> Option<Vec<u8>>,
 ) -> Result<PathBuf, Unusable> {
     judge_absolute(chosen, mapping, |parent| {
-        let early = early();
         let path = parent.clone();
         let finish = |walk, mount| judgment(parent, user, mapping, walk, mount, resolved);
         finish_walk(
@@ -2481,7 +2490,7 @@ fn judged_with_listings(
             user,
             mapping,
             &Kernel,
-            (early.as_deref(), listing, finish),
+            (crossing, listing, finish),
         )
     })
 }

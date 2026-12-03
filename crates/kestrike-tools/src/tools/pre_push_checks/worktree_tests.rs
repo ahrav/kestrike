@@ -4748,7 +4748,7 @@ fn a_mode_read_at_a_final_parent_step_reaches_the_judgment_of_the_directory() {
             me,
             Mapping::Whole,
             &entries,
-            (None, listing, confirm),
+            (|| None, listing, confirm),
         )
     };
     assert_eq!(judged(None), Ok(path.clone()));
@@ -5181,7 +5181,7 @@ fn a_directory_from_the_fallback_open_is_a_fault_and_a_link_from_it_is_followed(
             me,
             Mapping::Whole,
             &Untriggered(name),
-            (None, || Some(mounts.clone().into_bytes()), confirm),
+            (|| None, || Some(mounts.clone().into_bytes()), confirm),
         )
     };
     assert_eq!(judged(&link, "link"), Ok(link.clone()));
@@ -5455,8 +5455,15 @@ fn the_link_reader_keeps_full_targets_up_to_its_own_byte_bound() {
     );
 }
 
+/// The directory `mnt` and the `leaf` below it stand on the mount 7, which the walk reads first at
+/// `mnt`. Each arm gives the walk one listing at that crossing and one after its last open, and
+/// counts the opens: the walk has opened `leaf`, the one entry below the mount's first, only where
+/// the count passes the entries down to `mnt`. A crossing listing that marks the mount or lacks
+/// it ends the walk at `mnt` with no open below it. A mount whose line the final listing alone
+/// refuses, as one whose line changed behind the crossing, is refused with `leaf` opened. With
+/// no listing at the crossing the mount is left to the final listing.
 #[test]
-fn an_early_mount_refusal_stops_before_the_next_open_but_an_early_pass_needs_the_final_record() {
+fn a_mount_the_crossing_listing_refuses_or_lacks_has_no_entry_opened_below_it() {
     use std::os::unix::fs::DirBuilderExt;
     let scratch = crate::paths::tests::Scratch::new("held-early-refusal");
     let parent = scratch.0.join("mnt");
@@ -5469,12 +5476,13 @@ fn an_early_mount_refusal_stops_before_the_next_open_but_an_early_pass_needs_the
     let me = crate::ownership::real_uid();
     let ordinary = mount_line(7, "rw");
     let mapped = mount_line(7, "rw,idmapped");
-    let run = |early: &str, last: &str| {
+    let run = |at_crossing: Option<&str>, last: &str| {
         let counted = Counted {
             fixed_mount: Some(7),
             ..Counted::default()
         };
         let read = std::cell::Cell::new(None);
+        let crossings = std::cell::RefCell::new(Vec::new());
         let answer = super::finish_walk(
             Some(&scratch.0),
             &leaf,
@@ -5482,7 +5490,10 @@ fn an_early_mount_refusal_stops_before_the_next_open_but_an_early_pass_needs_the
             Mapping::Whole,
             &&counted,
             (
-                Some(early.as_bytes()),
+                || {
+                    crossings.borrow_mut().push(counted.opened.get());
+                    at_crossing.map(|listed| listed.as_bytes().to_vec())
+                },
                 || {
                     read.set(Some(counted.held.get()));
                     Some(last.as_bytes().to_vec())
@@ -5492,20 +5503,52 @@ fn an_early_mount_refusal_stops_before_the_next_open_but_an_early_pass_needs_the
         );
         assert_eq!(read.get(), Some(counted.opened.get()));
         assert_eq!(counted.held.get(), 0);
-        (answer, counted.opened.get())
+        (answer, counted.opened.get(), crossings.into_inner())
     };
     let through_parent = scratch.0.components().count() + 1;
-    let refused = || Ok(Walk::Foreign(parent.clone(), Exposure::Mapped));
-    assert_eq!(run(&mapped, &ordinary), (refused(), through_parent));
-    let passed = (Ok(reached(&leaf)), through_parent + 1);
-    assert_eq!(run(&ordinary, &ordinary), passed);
-    assert_eq!(run("", &ordinary), passed);
-    assert_eq!(run(&ordinary, &mapped), (refused(), through_parent + 1));
+    let at_parent = vec![through_parent];
+    let refused = |exposure| Ok(Walk::Foreign(parent.clone(), exposure));
+    for (at_crossing, last, exposure) in [
+        (mapped.as_str(), ordinary.as_str(), Exposure::Mapped),
+        (mapped.as_str(), mapped.as_str(), Exposure::Mapped),
+        ("", ordinary.as_str(), Exposure::Unlisted),
+        ("", "", Exposure::Unlisted),
+    ] {
+        assert_eq!(
+            run(Some(at_crossing), last),
+            (refused(exposure), through_parent, at_parent.clone()),
+            "{at_crossing:?} {last:?}: the walk ends at the mount's first entry"
+        );
+    }
+    let passed = || Ok(reached(&leaf));
     assert_eq!(
-        run(&ordinary, ""),
+        run(Some(&ordinary), &ordinary),
+        (passed(), through_parent + 1, at_parent.clone())
+    );
+    assert_eq!(
+        run(Some(&ordinary), &mapped),
         (
-            Ok(Walk::Foreign(parent, Exposure::Unlisted)),
-            through_parent + 1
+            refused(Exposure::Mapped),
+            through_parent + 1,
+            at_parent.clone()
+        ),
+        "the final listing alone refuses the mount, with the entry below it opened"
+    );
+    assert_eq!(
+        run(Some(&ordinary), ""),
+        (
+            refused(Exposure::Unlisted),
+            through_parent + 1,
+            at_parent.clone()
         )
+    );
+    assert_eq!(
+        run(None, &ordinary),
+        (passed(), through_parent + 1, at_parent.clone()),
+        "no listing at the crossing leaves the mount to the final listing"
+    );
+    assert_eq!(
+        run(None, &mapped),
+        (refused(Exposure::Mapped), through_parent + 1, at_parent)
     );
 }

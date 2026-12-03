@@ -1770,10 +1770,12 @@ outside the container if `/` is one. For `/`, each directory on the way,
 each link itself and the scratch directory, the tool takes the id of the
 entry's mount from `statx` on the descriptor it holds for the entry and
 reads that mount's line of
-`/proc/self/mountinfo`. The tool reads an early listing before the walk. It
+`/proc/self/mountinfo`. The tool reads the listing each time the walk
+crosses to a mount it has not read yet, behind the open of that mount's
+first entry and ahead of its next open. It
 also opens a separate descriptor for the final listing before the walk
 reserves its entry descriptors. It reads the final contents after the walk's
-last open, with every entry still held. It takes both readings from procfs alone and
+last open, with every entry still held. It takes every reading from procfs alone and
 reads to a bound of 4 MiB, as bytes: a mount's name may hold any byte, and
 only the judged mount's own line is parsed. An entry whose mount has the option `idmapped`
 among its per-mount options, the line's sixth field, is refused with exit 2
@@ -1800,12 +1802,15 @@ detached mount stands at no path, and its id names no other mount while
 the walk holds its entry. Where a path names an entry on another mount or
 cannot be opened, the push ends with exit 1 and
 `pre-push-checks: ENTRY: the path names an entry on another mount than the one the walk read it on, as where a mount was placed or detached on the path while it was read`,
-or the open's error. An early FUSE or ID-mapped refusal stops
-the walk before it opens another entry. An absent mount in the early listing
-leaves the decision to the final read, which governs all passes and any mount
-refusal still pending. A server can observe and delay lookups before its
-mount is refused, including lookups below a mount that only the final
-reading refuses. A mount refusal takes precedence over the walk's other
+or the open's error. A mount that the listing read at its crossing refuses,
+or does not hold on one line, or a listing that cannot be read there, stops
+the walk before it opens another entry, so the walk opens no entry below a
+mount it has not judged by a listing read behind the open of that mount's
+first entry. The final read governs all passes. A server of a refused
+mount has seen the lookup of the mount's first entry, which the walk needs
+in order to read the mount's id, and can delay it; a mount whose line
+changes behind its crossing is refused by the final reading with entries
+below it opened. A mount refusal takes precedence over the walk's other
 results. A recorded signal takes precedence over both. A mount that the walk's own
 opens bring up, an automount, stands in the listing by the time it is
 read. Inside a plain chroot whose directory is no

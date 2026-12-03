@@ -1048,10 +1048,11 @@ fn the_check_judges_the_path_by_the_mapping_of_the_two_files_its_reader_hands_it
 
 /// `checked_with` accepts the directory under its ordinary mount entry. It refuses the directory
 /// if the listing assigns its mount ID to another account's FUSE mount or when `reading` is
-/// `None`. The walk requires an absolute path, so `count` stays 0 if `TMPDIR` fails to resolve
-/// to one.
+/// `None`. The walk reads the listing once where it crosses to the directory's mount, on a kernel
+/// that reports mount ids, and once after its last open. The walk requires an absolute path, so
+/// `count` stays 0 if `TMPDIR` fails to resolve to one.
 #[test]
-fn a_walk_reads_early_and_final_mount_listings_after_validating_the_path() {
+fn a_walk_reads_the_mount_listing_at_a_crossing_and_after_its_last_open_of_a_valid_path() {
     use std::os::unix::fs::PermissionsExt;
 
     use super::super::worktree::tests::{fuse_listing, listing, mount_of};
@@ -1077,7 +1078,11 @@ fn a_walk_reads_early_and_final_mount_listings_after_validating_the_path() {
         (judged, count.get())
     };
     let chosen = private.as_os_str();
-    assert_eq!(check(Some(&ordinary), chosen), (Ok(private.clone()), 2));
+    let readings = 1 + usize::from(mount_of(&private).is_some());
+    assert_eq!(
+        check(Some(&ordinary), chosen),
+        (Ok(private.clone()), readings)
+    );
     let me = crate::ownership::real_uid();
     let other = if me == 4242 { 4243 } else { 4242 };
     let taken = mount_of(&private).map(|id| {
@@ -1101,28 +1106,29 @@ fn a_walk_reads_early_and_final_mount_listings_after_validating_the_path() {
         assert_eq!(check(Some(listed), chosen), (refused(served), 2));
         assert_eq!(check(None, chosen), (refused(Exposure::Unlisted), 2));
     } else {
-        assert_eq!(check(None, chosen), (Ok(private.clone()), 2));
+        assert_eq!(check(None, chosen), (Ok(private.clone()), 1));
     }
-    let (unresolved, readings) = check(Some(&ordinary), "".as_ref());
+    let (unresolved, unread) = check(Some(&ordinary), "".as_ref());
     assert!(
         matches!(unresolved, Err(Unusable::Fault(_))),
         "{unresolved:?}"
     );
-    assert_eq!(readings, 0);
+    assert_eq!(unread, 0);
     RECORD.store(libc::SIGTERM, Ordering::SeqCst);
     let recorded = check(
         Some(taken.as_ref().map_or(&ordinary, |(_, listed)| listed)),
         chosen,
     );
     RECORD.store(0, Ordering::SeqCst);
-    assert_eq!(recorded, (Err(Unusable::Cancelled(128 + 15)), 2));
+    assert_eq!(recorded, (Err(Unusable::Cancelled(128 + 15)), readings));
 }
 
 /// Each arm hands `checked_with` one listing for its first read and one for its second, and
-/// counts at the second read the process's descriptors that name `mnt` and `leaf`. A first
-/// listing that marks the mount of `mnt` ID-mapped ends the walk at `mnt`, ahead of the open of
-/// `leaf`, and the ordinary second listing leaves that refusal in force. A second listing that
-/// marks the mount refuses after the walk opened `leaf`.
+/// counts at each read the process's descriptors that name `mnt` and `leaf`. The first read comes
+/// where the walk crosses to the mount of `mnt`: behind the open of `mnt` and ahead of the open of
+/// `leaf`. A first listing that marks that mount ID-mapped, or lacks it, ends the walk at `mnt`,
+/// ahead of the open of `leaf`, and the ordinary second listing leaves that refusal in force. A
+/// second listing that marks the mount refuses after the walk opened `leaf`.
 #[cfg(target_os = "linux")]
 #[test]
 fn the_first_listing_stops_the_checked_walk_and_the_second_decides_the_entries_it_opened() {
@@ -1164,7 +1170,7 @@ fn the_first_listing_stops_the_checked_walk_and_the_second_decides_the_entries_i
             ("self/mountinfo", 4_194_304) => {
                 reads.set(reads.get() + 1);
                 let text = if reads.get() == 1 {
-                    assert_eq!((named(&mnt), named(&leaf)), (0, 0));
+                    assert_eq!((named(&mnt), named(&leaf)), (1, 0));
                     first
                 } else {
                     held.set(Some((named(&mnt), named(&leaf))));
@@ -1191,6 +1197,19 @@ fn the_first_listing_stops_the_checked_walk_and_the_second_decides_the_entries_i
     );
     assert_eq!(check(&mapped, &ordinary), (refused(), Some((1, 0))));
     assert_eq!(check(&ordinary, &mapped), (refused(), Some((1, 1))));
+    let lacking = ordinary.replace(&mount_line(id, "rw,relatime"), "");
+    assert_ne!(lacking, ordinary);
+    assert_eq!(
+        check(&lacking, &ordinary),
+        (
+            Err(Unusable::Exposed {
+                parent: leaf.clone(),
+                at: mnt.clone(),
+                exposure: Exposure::Unlisted,
+            }),
+            Some((1, 0))
+        )
+    );
 }
 
 #[test]
