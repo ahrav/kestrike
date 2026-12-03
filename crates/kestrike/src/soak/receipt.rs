@@ -34,11 +34,8 @@ pub fn open_receipt(path: &Path, state: &Path) -> Result<File, String> {
     let (file, created) = match entry.open(libc::O_WRONLY) {
         Ok(file) => (file, false),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            if entry.names_a_record(state).map_err(|_| cannot())? {
-                return Err(format!(
-                    "KESTRIKE_SOAK_RECEIPT names the {} record",
-                    entry.name.to_string_lossy()
-                ));
+            if let Some(record) = entry.record(state).map_err(|_| cannot())? {
+                return Err(format!("KESTRIKE_SOAK_RECEIPT names the {record} record"));
             }
             let file = entry
                 .open(libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL)
@@ -105,12 +102,21 @@ impl Entry {
         Ok(Self { directory, name })
     }
 
-    fn names_a_record(&self, state: &Path) -> io::Result<bool> {
-        if !reserved(self.name.to_bytes()) {
-            return Ok(false);
+    /// The record an absent entry of this name would stand for: a reserved name in `state`, or any name in the soak
+    /// store's directory under `state`, each matched by the opened parent's device and inode.
+    fn record(&self, state: &Path) -> io::Result<Option<String>> {
+        let own = self.directory.metadata()?;
+        let within =
+            |directory: Metadata| (own.dev(), own.ino()) == (directory.dev(), directory.ino());
+        let name = self.name.to_string_lossy();
+        if reserved(self.name.to_bytes()) && within(std::fs::metadata(state)?) {
+            return Ok(Some(name.into_owned()));
         }
-        let (own, state) = (self.directory.metadata()?, std::fs::metadata(state)?);
-        Ok((own.dev(), own.ino()) == (state.dev(), state.ino()))
+        match std::fs::metadata(state.join(STORE_DIR)) {
+            Ok(store) => Ok(within(store).then(|| format!("{STORE_DIR}/{name}"))),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     fn open(&self, flags: libc::c_int) -> io::Result<File> {
