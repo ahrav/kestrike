@@ -163,8 +163,8 @@ impl Mixed<'_, '_, '_> {
     /// # Panics
     ///
     /// As [`relaunch`](Self::relaunch); unless the plan's geometry is
-    /// `Geometry::Warm`; when `warm_device` returns `None`, which builds no
-    /// device; and at the successor owner's start when the load built a
+    /// `Geometry::Warm` or `Geometry::SealedWarm`; when `warm_device` returns
+    /// `None`; and at the successor owner's start when the load built a
     /// device and ended in an outcome that closes the storage's admission,
     /// as a refused load does. [`probe_warm`](Self::probe_warm) reads a
     /// load that must be refused. A load still initializing when
