@@ -830,12 +830,15 @@ impl Fixture {
             })
             .collect();
         let gitconfig = state.join("gitconfig");
+        let xdg = state.join("xdg");
         env = with(
             &env,
             &[
                 ("FAKE_STATE", state.as_os_str()),
                 ("GIT_CONFIG_NOSYSTEM", OsStr::new("1")),
                 ("GIT_CONFIG_GLOBAL", gitconfig.as_os_str()),
+                ("GIT_ATTR_NOSYSTEM", OsStr::new("1")),
+                ("XDG_CONFIG_HOME", xdg.as_os_str()),
                 ("GIT_AUTHOR_NAME", OsStr::new("t")),
                 ("GIT_AUTHOR_EMAIL", OsStr::new("t@t")),
                 ("GIT_COMMITTER_NAME", OsStr::new("t")),
