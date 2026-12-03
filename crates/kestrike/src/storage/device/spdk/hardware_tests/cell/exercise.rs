@@ -108,6 +108,8 @@ pattern's; a check with no event, of a cut or of a replace finds its open under 
 line's; a check of a cut or of a replace finds a pattern line under its open's session; a ledger append fails; or
 standard output refuses RESULT or CLOCK. A ledger whose rows the reader refuses is a refused input; a row under
 a session below the session of the row before it, or under a session no tenure activated, is such a row.
+Behind a refused open, check reads the end record ahead of the ledger, so a clean end record ends check with
+the ledger as it stood.
 first_hit_ms runs from the start's reading to the owner's reading of the first counted hit. refill_s, behind a
 cold open that rule 3 admits, runs from the start's reading to check's own reading at the last counted hit. A
 hit counts where its bytes are the pattern's at the version of its key's last ledger fill, and a refill counts

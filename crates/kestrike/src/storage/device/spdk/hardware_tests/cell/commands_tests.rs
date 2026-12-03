@@ -3187,6 +3187,36 @@ fn check_behind_a_refused_open_exits_1_over_an_end_record_it_cannot_read() {
     assert_eq!((exit, out.len()), (1, 0), "a clean end record");
 }
 
+/// Given a refused open and a clean end record, `checked` returns 1 and leaves the state directory unchanged
+/// whether the ledger is absent or holds rows the reader refuses.
+#[test]
+fn check_over_a_refused_open_beside_a_clean_end_record_exits_1_and_creates_no_ledger() {
+    let cell = Cell::new(Opened::Refused);
+    let clean = end_record(&cell.exercise.base, 1, Ended::Clean);
+    state::publish(cell.dir(), &record_name("end", 1), clean.as_bytes()).unwrap();
+    let listening = |_: &Path| -> Result<bool, String> { panic!("check probed the socket") };
+    let connect = |_: &Exercise, _: &Pattern, _: &Opening| -> Result<&mut Mem, String> {
+        panic!("check connected behind a clean end record")
+    };
+    for ledger in [None, Some(&b"rows the reader refuses\n"[..])] {
+        if let Some(rows) = ledger {
+            std::fs::write(cell.dir().join(LEDGER), rows).unwrap();
+        }
+        let before = tree(cell.dir());
+        let mut out = Vec::new();
+        let exit = checked(
+            &cell.exercise,
+            &seen("b1", true),
+            (listening, connect),
+            &mut || Some(3_000_000),
+            &mut out,
+        );
+        assert_eq!((exit, out.len()), (1, 0), "{ledger:?}");
+        assert_eq!(cell.dir().join(LEDGER).exists(), ledger.is_some());
+        assert_eq!(tree(cell.dir()), before, "{ledger:?}");
+    }
+}
+
 #[test]
 fn fill_and_check_refuse_a_workload_of_another_split_than_the_owner_loaded() {
     let first = include_str!("fixtures/workload.json");

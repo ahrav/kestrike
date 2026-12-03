@@ -1720,6 +1720,35 @@ pub(crate) fn check_as<C: Call>(
     })
 }
 
+fn ledgered(
+    exercise: &Exercise,
+    pattern: &Pattern,
+    opening: &Opening,
+    peered: Option<Peer<'_>>,
+) -> Result<(Ledger, Book, Option<String>), String> {
+    let (dir, header) = (exercise.base.state.as_path(), exercise.header());
+    let held = Book::open(dir, &header)?;
+    let empty = Ledger {
+        header: header.clone(),
+        lines: Vec::new(),
+    };
+    let lines = held.as_ref().map_or(&empty, |(ledger, _)| ledger);
+    // The empty-ledger retry distinguishes an input error (`usage`) from a ledger-dependent cycle failure
+    // (`failed`).
+    let strayed = match historied(pattern, lines, opening, exercise.event, peered) {
+        Ok(()) => None,
+        Err(why) => {
+            historied(pattern, &empty, opening, exercise.event, peered)?;
+            Some(why)
+        }
+    };
+    let (ledger, book) = match held {
+        Some(held) => held,
+        None => (empty, Book::create(dir, &header)?),
+    };
+    Ok((ledger, book, strayed))
+}
+
 pub(crate) fn checked<C: Call>(
     exercise: &Exercise,
     seen: &Seen,
@@ -1730,55 +1759,31 @@ pub(crate) fn checked<C: Call>(
     clock: &mut dyn FnMut() -> Option<u64>,
     out: &mut impl Write,
 ) -> i32 {
-    let read = outside_state(&exercise.base.state, &inputs(exercise)).and_then(|()| {
+    let (base, dir) = (&exercise.base, exercise.base.state.as_path());
+    let taken = outside_state(&base.state, &inputs(exercise)).and_then(|()| {
         let workload = exercise.snapshot()?;
         let (pattern, _) = exercise.shaped(&workload)?;
-        let (base, dir) = (&exercise.base, exercise.base.state.as_path());
         let (last, opening) = last_open(exercise, &workload)?;
         let start = started(dir, last, base)?;
         let clean = clean(dir, last, &opening, base)?;
         patterned(exercise, &workload)?;
         let peer = peer(exercise)?;
-        let peered = peer.as_ref().map(beside);
-        let pattern = successor_pattern(pattern, &opening, peered)?;
-        let header = exercise.header();
-        let held = Book::open(dir, &header)?;
-        let empty = Ledger {
-            header: header.clone(),
-            lines: Vec::new(),
-        };
-        let lines = held.as_ref().map_or(&empty, |(ledger, _)| ledger);
-        // The empty-ledger retry distinguishes an input error (`usage`) from a ledger-dependent cycle failure
-        // (`failed`).
-        let strayed = match historied(&pattern, lines, &opening, exercise.event, peered) {
-            Ok(()) => None,
-            Err(why) => {
-                historied(&pattern, &empty, &opening, exercise.event, peered)?;
-                Some(why)
-            }
-        };
-        let (ledger, book) = match held {
-            Some(held) => held,
-            None => (empty, Book::create(dir, &header)?),
-        };
-        let ended = end_status(dir, last, base);
-        Ok((
-            pattern,
-            opening,
-            start,
-            clean,
-            ledger,
-            book,
-            strayed,
-            peer,
-            (last, ended),
-        ))
+        let pattern = successor_pattern(pattern, &opening, peer.as_ref().map(beside))?;
+        Ok((pattern, opening, start, clean, peer, last))
     });
-    let (pattern, opening, start, clean, ledger, mut book, strayed, peer, (last, ended)) =
-        match read {
-            Ok(read) => read,
-            Err(reason) => return usage(&reason),
-        };
+    let (pattern, opening, start, clean, peer, last) = match taken {
+        Ok(taken) => taken,
+        Err(reason) => return usage(&reason),
+    };
+    let ended = end_status(dir, last, base);
+    if opening.open == Opened::Refused && matches!(ended, Ok(Some(0))) {
+        return failed("a clean end record stands beside a refused open");
+    }
+    let peered = peer.as_ref().map(beside);
+    let (ledger, mut book, strayed) = match ledgered(exercise, &pattern, &opening, peered) {
+        Ok(read) => read,
+        Err(reason) => return usage(&reason),
+    };
     if let Some(why) = strayed {
         return failed(&why);
     }
@@ -1788,10 +1793,9 @@ pub(crate) fn checked<C: Call>(
         open: &opening,
         clean,
         event: exercise.event,
-        peer: peer.as_ref().map(beside),
+        peer: peered,
         start_us,
     };
-    let refused_clean = opening.open == Opened::Refused && matches!(ended, Ok(Some(0)));
     let ended = match ended {
         Err(error) => return failed(&error),
         Ok(None) => Ok(()),
@@ -1799,9 +1803,6 @@ pub(crate) fn checked<C: Call>(
             "the owner of start {last} has ended with status {status}"
         )),
     };
-    if refused_clean {
-        return failed("a clean end record stands beside a refused open");
-    }
     let mut call = match opening.open {
         Opened::Refused => match listening(&exercise.base.state) {
             Ok(false) => None,

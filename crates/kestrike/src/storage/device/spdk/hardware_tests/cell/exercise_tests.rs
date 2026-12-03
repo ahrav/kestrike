@@ -1264,6 +1264,7 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "no owner answers within the limit, the channel ends or a wait reaches the limit",
         "acknowledges a read or answers a refill with anything but an acknowledgment",
         "a ledger append fails",
+        "Behind a refused open, check reads the end record ahead of the ledger, so a clean end record ends check with the ledger as it stood",
         "a check with no event, of a cut or of a replace finds its open under a session below the ledger's last line's",
         "a check of a cut or of a replace finds a pattern line under its open's session",
         "below 160 on a bound volume",
