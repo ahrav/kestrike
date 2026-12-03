@@ -7,14 +7,16 @@ use std::rc::Rc;
 use super::binding::{
     BOOT, Check, Host, OwnerLock, Record, Recorded, admitted_volume, controller_of, moved,
 };
-use super::device::{Sessions, allows_no_iommu, arena, attachable, authorities, drawn, unmarked};
+use super::device::{
+    Sessions, allows_no_iommu, arena, attachable, authorities, drawn, started, unmarked,
+};
 use super::measure::{
     Advance, Device, Standing, Untenured, advanced, as_admitted, held_to, marked, retired,
 };
 use super::measure_steps_tests::{freed, made_host};
 use super::owner::{
-    Cut, KEPT, Opened, Refused, Shape, keep_store, recover_store, remove_store, settle_store,
-    store_absent,
+    Cut, KEPT, Opened, Refused, Shape, cpus_of, keep_store, recover_store, remove_store,
+    settle_store, store_absent,
 };
 use super::owner_tests::{Scratch, shape};
 use super::phases::{Bench, Plan, Runner, Stretch, five_phases};
@@ -25,7 +27,7 @@ use super::state;
 use super::tape::Tape;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::test_platform::{Fail, Op};
-use crate::storage::{BufferArena, ServingAuthority};
+use crate::storage::{BufferArena, CpuSet, ServingAuthority};
 
 pub(crate) struct BuildScratch(PathBuf);
 
@@ -223,6 +225,43 @@ fn a_stop_mark_planted_behind_the_admission_refuses_the_tenure_under_its_lock_wi
     drop(tenure(boot).unwrap());
     assert_eq!(starts.get(), 2);
     assert_eq!(std::fs::read(&marker).unwrap(), BOOT.as_bytes());
+}
+
+/// When the shape lacks a CPU pair, `unmarked` returns `recovery-cpus` before environment startup and leaves the owner lock available.
+#[test]
+fn a_tenure_of_a_shape_with_no_cpu_pair_is_refused_ahead_of_the_environment() {
+    let _quiet = super::binding::spawn_quiet();
+    let scratch = Scratch::new();
+    let state = scratch.path().join("state");
+    std::fs::create_dir(&state).unwrap();
+    let mappings = Record::sample();
+    mappings.write(&state);
+    let (instance, boot) = mappings.pair();
+    let host = made_host(&scratch.path().join("now"), instance, boot);
+    let (held, _) = mappings.standing(Check::Current).unwrap();
+    let refused = unmarked(&host, (&state, boot), &held, marked, started(None)).map(drop);
+    assert_eq!(refused, Err(Untenured::refused("recovery-cpus".to_owned())));
+    let free = freed(|| OwnerLock::acquire(&state).map_err(|_| "the owner lock".to_owned()));
+    assert!(free.is_ok());
+}
+
+#[test]
+fn a_tenure_whose_owner_cpu_the_environment_refuses_ends_under_environment() {
+    let _quiet = super::binding::spawn_quiet();
+    let scratch = Scratch::new();
+    let state = scratch.path().join("state");
+    std::fs::create_dir(&state).unwrap();
+    let mappings = Record::sample();
+    mappings.write(&state);
+    let (instance, boot) = mappings.pair();
+    let host = made_host(&scratch.path().join("now"), instance, boot);
+    let (held, _) = mappings.standing(Check::Current).unwrap();
+    let beyond = spdk_sys::RTE_MAX_LCORE;
+    let pair = cpus_of(Ok(CpuSet::from_cpus(&[5]).unwrap()), Ok(beyond)).unwrap();
+    let refused = unmarked(&host, (&state, boot), &held, marked, started(Some(pair))).map(drop);
+    assert_eq!(refused, Err(Untenured::refused("environment".to_owned())));
+    let free = freed(|| OwnerLock::acquire(&state).map_err(|_| "the owner lock".to_owned()));
+    assert!(free.is_ok());
 }
 
 #[test]
