@@ -641,13 +641,15 @@ fn serving_arena() -> BufferArena<TestPlatform> {
     )
 }
 
-/// The preempt timeout of the fixture's reservation limits, in microseconds of the serving clock: one hour, which
-/// no run of these cases reaches. A gate command that the silent device holds therefore stays pending for the whole
-/// run (GATE-COMMAND-DEADLINE).
-const PREEMPT_TIMEOUT_US: u64 = 3_600_000_000;
-
+/// The reservation bounds of the runs' scripted drivers, which `arena` also
+/// sizes its reservation pool for. The attach gate ends a Register left
+/// outstanding for more than the preempt timeout, which it counts in
+/// microseconds of the serving clock, and `drive` reads that clock from the
+/// host's boot time. No two readings differ by more than `u64::MAX`, so the
+/// deadline never ends the Register of a device that does not answer the
+/// gate, however long the host takes over a step of the run.
 fn reservation_limits() -> ReservationLimits {
-    ReservationLimits::new(3, 2, 10, PREEMPT_TIMEOUT_US).unwrap()
+    ReservationLimits::new(3, 2, 10, u64::MAX).unwrap()
 }
 
 /// Installs on the scripted driver the reservation limits and the attach
