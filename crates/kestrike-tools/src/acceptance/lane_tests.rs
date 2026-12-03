@@ -493,7 +493,7 @@ fn each_row_is_named_once_and_a_library_outcome_differs_by_its_stated_class_alon
 
 #[test]
 fn the_document_holds_its_count_of_rows_and_the_four_kept_ones() {
-    assert_eq!(rows().len(), 101);
+    assert_eq!(rows().len(), 106);
     let mut kept: Vec<&str> = rows()
         .iter()
         .map(fields)
