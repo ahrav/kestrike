@@ -1182,7 +1182,9 @@ impl<K: Kernel> Binder<K> {
             }
             Err(BindError::Changed)
         };
-        let found = self.host.driver_link(bdf).ok_or(BindError::Changed)?;
+        let Some(found) = self.host.driver_link(bdf) else {
+            return refuse();
+        };
         if let Some(driver) = found.filter(|driver| driver != original_driver) {
             if !unbind.allows(bdf, &driver) {
                 return refuse();

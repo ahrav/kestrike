@@ -1,6 +1,6 @@
 {
  "recorded": {
-  "commit": "750e1d6d326e408781c2a1b562548611bac0c6ca",
+  "commit": "e184e2074e6675a88cd9816dad2e730c870807b2",
   "python": "3.9.25",
   "unicode": "13.0.0",
   "reader": "pip._vendor.tomli",
@@ -10221,6 +10221,546 @@
      "source"
     ]
    ]
+  },
+  {
+   "name": "escaped_folder",
+   "target": "crates/\udcc3\udca9/src/store.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "crates/\u00e9/Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "crates/\u00e9/src/lib.rs",
+     "mod store;\nmod st\u00e9r;\n"
+    ],
+    [
+     "crates/\u00e9/src/store.rs",
+     ""
+    ],
+    [
+     "crates/\u00e9/src/st\u00e9r.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "no file above crates/\udcc3\udca9/src/store.rs declares it, and it is no crate root"
+   },
+   "listed": [],
+   "read": []
+  },
+  {
+   "name": "plain_folder",
+   "target": "crates/\u00e9/src/store.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "crates/\u00e9/Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "crates/\u00e9/src/lib.rs",
+     "mod store;\nmod st\u00e9r;\n"
+    ],
+    [
+     "crates/\u00e9/src/store.rs",
+     ""
+    ],
+    [
+     "crates/\u00e9/src/st\u00e9r.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "value": false
+   },
+   "listed": [
+    "7d45b0968d9afaaf93bf18ac6d274aae800dbd5d66f48c4d7cf2786aa5973f94"
+   ],
+   "read": [
+    [
+     "<root>/crates/\u00e9/src/lib.rs",
+     "source"
+    ],
+    [
+     "<root>/crates/\u00e9/Cargo.toml",
+     "manifest"
+    ]
+   ]
+  },
+  {
+   "name": "escaped_file_name",
+   "target": "crates/\u00e9/src/st\udcc3\udca9r.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "crates/\u00e9/Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "crates/\u00e9/src/lib.rs",
+     "mod store;\nmod st\u00e9r;\n"
+    ],
+    [
+     "crates/\u00e9/src/store.rs",
+     ""
+    ],
+    [
+     "crates/\u00e9/src/st\u00e9r.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "no `mod st\udcc3\udca9r;` line in crates/\u00e9/src/lib.rs declares crates/\u00e9/src/st\udcc3\udca9r.rs"
+   },
+   "listed": [
+    "7d45b0968d9afaaf93bf18ac6d274aae800dbd5d66f48c4d7cf2786aa5973f94"
+   ],
+   "read": [
+    [
+     "<root>/crates/\u00e9/src/lib.rs",
+     "source"
+    ],
+    [
+     "<root>/crates/\u00e9/src/lib.rs",
+     "source"
+    ],
+    [
+     "<root>/crates/\u00e9/src/store.rs",
+     "source"
+    ],
+    [
+     "<root>/crates/\u00e9/src/st\u00e9r.rs",
+     "source"
+    ]
+   ]
+  },
+  {
+   "name": "plain_file_name",
+   "target": "crates/\u00e9/src/st\u00e9r.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "crates/\u00e9/Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "crates/\u00e9/src/lib.rs",
+     "mod store;\nmod st\u00e9r;\n"
+    ],
+    [
+     "crates/\u00e9/src/store.rs",
+     ""
+    ],
+    [
+     "crates/\u00e9/src/st\u00e9r.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "value": false
+   },
+   "listed": [
+    "7d45b0968d9afaaf93bf18ac6d274aae800dbd5d66f48c4d7cf2786aa5973f94"
+   ],
+   "read": [
+    [
+     "<root>/crates/\u00e9/src/lib.rs",
+     "source"
+    ],
+    [
+     "<root>/crates/\u00e9/Cargo.toml",
+     "manifest"
+    ]
+   ]
+  },
+  {
+   "name": "escaped_module_folder",
+   "target": "src/\udcc3\udca9/x.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "mod \u00e9;\n"
+    ],
+    [
+     "src/\u00e9.rs",
+     "mod x;\n"
+    ],
+    [
+     "src/\u00e9/x.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "no file above src/\udcc3\udca9/x.rs declares it, and it is no crate root"
+   },
+   "listed": [],
+   "read": []
+  },
+  {
+   "name": "plain_module_folder",
+   "target": "src/\u00e9/x.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "mod \u00e9;\n"
+    ],
+    [
+     "src/\u00e9.rs",
+     "mod x;\n"
+    ],
+    [
+     "src/\u00e9/x.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "value": false
+   },
+   "listed": [
+    "35bcb860adf143a7ebfa6eb3e5d3feee5df57262efee80ecc803cfd2fe273023",
+    "e06f5ca3a019883eea79ad9d1a06e52ed209f85207c9755bac3cf593c7cb8b03"
+   ],
+   "read": [
+    [
+     "<root>/src/\u00e9.rs",
+     "source"
+    ],
+    [
+     "<root>/src/lib.rs",
+     "source"
+    ],
+    [
+     "<root>/Cargo.toml",
+     "manifest"
+    ]
+   ]
+  },
+  {
+   "name": "escaped_bin_file",
+   "target": "src/bin/\udcc3\udca9.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/bin/\u00e9.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "value": false
+   },
+   "listed": [],
+   "read": [
+    [
+     "<root>/Cargo.toml",
+     "manifest"
+    ]
+   ]
+  },
+  {
+   "name": "escaped_path_row",
+   "target": "src/st\udcc3\udca9r.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "#[path = \"st\u00e9r.rs\"]\nmod named;\n"
+    ],
+    [
+     "src/st\u00e9r.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "no `mod st\udcc3\udca9r;` line in src/lib.rs declares src/st\udcc3\udca9r.rs"
+   },
+   "listed": [
+    "ee4a25e68336fced9bf6af20a806f27f8119be89beb9a1e2e5785c36fd82e980"
+   ],
+   "read": [
+    [
+     "<root>/src/lib.rs",
+     "source"
+    ],
+    [
+     "<root>/src/lib.rs",
+     "source"
+    ],
+    [
+     "<root>/src/st\u00e9r.rs",
+     "source"
+    ]
+   ]
+  },
+  {
+   "name": "plain_path_row",
+   "target": "src/st\u00e9r.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "#[path = \"st\u00e9r.rs\"]\nmod named;\n"
+    ],
+    [
+     "src/st\u00e9r.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "value": false
+   },
+   "listed": [
+    "ee4a25e68336fced9bf6af20a806f27f8119be89beb9a1e2e5785c36fd82e980"
+   ],
+   "read": [
+    [
+     "<root>/src/lib.rs",
+     "source"
+    ],
+    [
+     "<root>/src/lib.rs",
+     "source"
+    ],
+    [
+     "<root>/Cargo.toml",
+     "manifest"
+    ]
+   ]
+  },
+  {
+   "name": "escaped_bin_path",
+   "target": "src/bin/\udcc3\udca9.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\nautobins = false\n[[bin]]\nname = \"b\"\npath = \"src/bin/\u00e9.rs\"\n"
+    ],
+    [
+     "src/bin/\u00e9.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "no file above src/bin/\udcc3\udca9.rs declares it, and it is no crate root"
+   },
+   "listed": [],
+   "read": [
+    [
+     "<root>/Cargo.toml",
+     "manifest"
+    ],
+    [
+     "<root>/src/bin/\u00e9.rs",
+     "source"
+    ]
+   ]
+  },
+  {
+   "name": "plain_bin_path",
+   "target": "src/bin/\u00e9.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\nautobins = false\n[[bin]]\nname = \"b\"\npath = \"src/bin/\u00e9.rs\"\n"
+    ],
+    [
+     "src/bin/\u00e9.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "value": false
+   },
+   "listed": [],
+   "read": [
+    [
+     "<root>/Cargo.toml",
+     "manifest"
+    ]
+   ]
+  },
+  {
+   "name": "escaped_bin_name",
+   "target": "src/bin/\udcc3\udca9.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"x\"\nautobins = false\n\n[[bin]]\nname = \"\u00e9\"\n"
+    ],
+    [
+     "src/bin/\u00e9.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "no file above src/bin/\udcc3\udca9.rs declares it, and it is no crate root"
+   },
+   "listed": [],
+   "read": [
+    [
+     "<root>/Cargo.toml",
+     "manifest"
+    ],
+    [
+     "<root>/src/bin/\u00e9.rs",
+     "source"
+    ]
+   ]
+  },
+  {
+   "name": "plain_bin_name",
+   "target": "src/bin/\u00e9.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"x\"\nautobins = false\n\n[[bin]]\nname = \"\u00e9\"\n"
+    ],
+    [
+     "src/bin/\u00e9.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "value": false
+   },
+   "listed": [],
+   "read": [
+    [
+     "<root>/Cargo.toml",
+     "manifest"
+    ]
+   ]
   }
  ],
  "depth": {
@@ -10306,6 +10846,7 @@
   "6a96cbb2c8fc682c6b650847bd37831fd8709932b8a8d96964c306be460d1dc8": "gated\tmodule\tmod a\ngated\tmodule\tmod a\n",
   "72ed31694c2421ea3041ec9a595b6517ffe64dc48e72970fd54af780786815ce": "production\titem\tmod support\nproduction\tpath\tmod support = helper.rs\n",
   "747ea0759cbe0499ac90c910ecf22b7cb96898a3cb6b53edf94f21bfb7f27db6": "gated\tmodule\tmod a\nproduction\tmodule\tmod a\n",
+  "7d45b0968d9afaaf93bf18ac6d274aae800dbd5d66f48c4d7cf2786aa5973f94": "production\tmodule\tmod store\nproduction\tmodule\tmod st\u00e9r\n",
   "7fcd912072ad9785508dd16428cc8cc5b7e41d9060e31291d8fd0b340811368e": "production\tmodule\tmod y\nproduction\tmodule\tmod z\n",
   "81c0077d5d269ea1019210959c7ff2e262fd5914171fc5584e30d929ccbf2c96": "production\titem\tmod q\nproduction\tpath\tmod q = z.rs\nproduction\titem\tmod r\nproduction\tpath\tmod r = x.rs\n",
   "825d6db6fb76f50aba69c86f5527cbeb87e044b743abbfb38ed2f191b3938e08": "production\tmodule\tmod a_place\n",
@@ -10347,6 +10888,7 @@
   "dc44f3aad70bfb9841164547e7fdef3df6f0aa82bc88458d444873ce473db910": "gated\tmodule\tmod lib\nproduction\titem\tfn main\n",
   "dca712232c388d713beb2e8ccc16fdd4c8402f4bf111e08babb1793067b8ee30": "production\titem\tmod q\nproduction\tpath\tmod q = helper.rs\n",
   "e05c24920dff50fa6c59b5ebeb23bb580d29cc03043e3afbb6d2f88d4c29593b": "production\titem\tmod p\nproduction\tpath\tmod p = y.rs\n",
+  "e06f5ca3a019883eea79ad9d1a06e52ed209f85207c9755bac3cf593c7cb8b03": "production\tmodule\tmod \u00e9\n",
   "e250c37f5af16e00a209048a03164a4ba50265de1550e76a0b3a452e3e5d4a78": "gated\titem\tmod support\ngated\tpath\tmod support = helper.rs\nproduction\titem\tmod s2\nproduction\tpath\tmod s2 = helper.rs\n",
   "e393cc9312392acef7a0287527dd22b50ad64550f5f8c2eeaa603857961b8464": "production\titem\tmod lone\nproduction\tpath\tmod lone = lone_part.rs\ngated\titem\tmod probe\ngated\tpath\tmod probe = probe_part.rs\n",
   "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855": "",
@@ -10356,6 +10898,7 @@
   "e97ce52d296b71c2d21588f8012c7bddf3df104658968a0c430c0b4ab0671238": "production\tmodule\tmod main\n",
   "e9cc2b527532ff6e7b06efd1cafe899d45a673342fae5b6613a526ec994b9f95": "production\titem\tmod y\nproduction\tpath\tmod y = sub/x.rs\ngated\tmodule\tmod sub\n",
   "eab7e7c4a19d33360895d6e17c45f6b735b028eda975222cf0651b3e27f74c09": "gated\tmodule\tmod other\nproduction\titem\tfn main\n",
+  "ee4a25e68336fced9bf6af20a806f27f8119be89beb9a1e2e5785c36fd82e980": "production\titem\tmod named\nproduction\tpath\tmod named = st\u00e9r.rs\n",
   "f5578fbd3011612d5b1b9fc2bf13d2d1c58b8152a67caa8af90f226fffe22ea1": "gated\tmodule\tmod x\n",
   "f9eda66a9d5155ce996a7278c9ca6c4c84d5ee54a8af0c6b72289e91dd057fc5": "production\tmodule\tmod m4\n",
   "fa7ae0b78bb85bf73cd6848137f73874b82377bb9fdf801434c46bd7655064a0": "production\titem\tmod a\n"

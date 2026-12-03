@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use super::{Committed, PINS, dated, rerun};
@@ -347,23 +347,24 @@ fn pair(name: &str, value: Value, identity: Object) -> Value {
     Value::Object(result)
 }
 
-/// `resolved` returns `path` with its links followed by [`paths::resolve`].
+/// When every component of `path` is walkable, `resolved` delegates to [`paths::resolve_spelled`],
+/// which keys each link it is resolving by the path's text as `path` spells it.
 ///
 /// # Errors
 ///
 /// `resolved` refuses with `<what> <repr> does not resolve: <reason>`, where `<repr>` is
 /// [`Text::repr`] of `path`. It finds the first component that holds a NUL or a surrogate
 /// `path.to_os()` gives no bytes for and checks the prefix ahead of it, its empty and `.` components
-/// dropped, with `paths::walks_whole`.
+/// dropped, with `paths::walks_whole_spelled`.
 /// If the prefix walk is whole, that component gives `the path holds a surrogate that names no
 /// file` where it holds such a surrogate and `embedded null byte` otherwise. If the prefix walk
-/// stops at a link loop, `resolved` appends the remaining components to the walked prefix and
-/// normalizes the combined path lexically: a surviving component with such a surrogate gives the
-/// surrogate reason, else one with a NUL the NUL reason. With neither, `resolved` returns the
-/// normalized path unless its lookup reports a loop, which it refuses with
-/// `symlink loop from <path>`, `<path>` being the [`Text`] of the normalized path's bytes. For a
-/// path with neither kind of component, `resolved` returns the path from [`paths::resolve`] on
-/// success and uses its error text as `<reason>` on failure.
+/// stops at a link loop, `resolved` appends the remaining components to the prefix as
+/// `paths::realpath_spelled` walks it and normalizes the combined path lexically: a surviving
+/// component with such a surrogate gives the surrogate reason, else one with a NUL the NUL reason.
+/// With neither, `resolved` returns the normalized path unless its lookup reports a loop, which it
+/// refuses with `symlink loop from <path>`, `<path>` being the [`Text`] of the normalized path's
+/// bytes. For a path with neither kind of component, `resolved` returns the path from
+/// [`paths::resolve_spelled`] on success and uses its error text as `<reason>` on failure.
 pub fn resolved(path: &Text, what: &str) -> Result<PathBuf, Refusal> {
     let refused = |reason: &str| {
         Refusal::refused(text!(what, " ", path.repr(), " does not resolve: ", reason))
@@ -371,14 +372,13 @@ pub fn resolved(path: &Text, what: &str) -> Result<PathBuf, Refusal> {
     let failed = |error: std::io::Error| refused(&error.to_string());
     let codes: Vec<u32> = path.code_points().collect();
     let Some((start, end)) = first_unwalkable(&codes) else {
-        let name = path.to_os().ok_or_else(|| refused(UNENCODED))?;
-        return paths::resolve(Path::new(&name)).map_err(failed);
+        return paths::resolve_spelled(path).map_err(failed);
     };
-    let ahead = OsString::from_vec(paths::pure_bytes(encoded(&codes[..start]).as_bytes()));
-    if paths::walks_whole(ahead.as_bytes()).map_err(failed)? {
+    let ahead = pure(&codes[..start]);
+    if paths::walks_whole_spelled(&ahead).map_err(failed)? {
         return Err(refused(reason_of(&codes[start..end])));
     }
-    let walked = paths::realpath(Path::new(&ahead)).map_err(failed)?;
+    let walked = paths::realpath_spelled(&ahead).map_err(failed)?;
     let mut rest: Vec<u32> = Text::from_os(walked.as_os_str()).code_points().collect();
     if rest.last() != Some(&u32::from(b'/')) {
         rest.push(u32::from(b'/'));
@@ -440,6 +440,28 @@ fn encoded(codes: &[u32]) -> OsString {
     Text::from_code_points(codes.iter().copied())
         .and_then(|text| text.to_os())
         .expect("code points of a path text with no unencodable surrogate have bytes")
+}
+
+/// `pure` is the text of `codes` with its empty and `.` components dropped and `..` kept: exactly two
+/// leading slashes stay, one or three or more stand as one, and a relative text with no component
+/// left is `.`. Its callers pass code points that came from a [`Text`].
+fn pure(codes: &[u32]) -> Text {
+    let slash = u32::from(b'/');
+    let root = if codes.starts_with(&[slash, slash]) && codes.get(2) != Some(&slash) {
+        2
+    } else {
+        usize::from(codes.first() == Some(&slash))
+    };
+    let names: Vec<&[u32]> = codes
+        .split(|&code| code == slash)
+        .filter(|name| !name.is_empty() && *name != [u32::from(b'.')])
+        .collect();
+    let mut pure = vec![slash; root];
+    pure.extend(names.join(&slash));
+    if pure.is_empty() {
+        pure.push(u32::from(b'.'));
+    }
+    Text::from_code_points(pure).expect("the code points of a text are a text's")
 }
 
 fn normalized(codes: &[u32]) -> (usize, Vec<&[u32]>) {

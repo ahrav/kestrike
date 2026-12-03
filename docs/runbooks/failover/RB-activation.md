@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 8 |
+| Revision | 9 |
 | Status | DRAFT |
 | Outcome | Every condition of activation that no code enforces is confirmed and recorded before the change that opens the production gate, or that gives an ungated pairing write a caller outside the zone loop's actuation (step 8), ships; or the gate stays closed and no such caller ships. |
 | Applies to / excludes | The change that gives `HostGate`, `StandbyGate` and `OperatorRelease` a production constructor, ships an owner process and its supervisor, and lets the reconciler service actuate; and a change that gives an ungated pairing write a caller outside the zone loop's actuation, an operator's retire command among them. The ungated pairing writes are the four that take no gate and pair a volume with a shard on their caller's word: `Reconciler::retire`, `Reconciler::retire_spare`, `Reconciler::add_spare` and `Reconciler::create_shard` (step 8). Excludes the readiness gates of `verification/readiness/failover.json`, which `scripts/readiness.py` judges. |
@@ -257,9 +257,11 @@ and approvals.
 - **Action:** confirm that the proof of the pairing that #2588 asks for has landed: `retire` and `retire_spare`
   refuse, before their first write, a volume that the store's records do not show to be the given shard's. On
   this tree neither does: `TBD - BLOCKS EXECUTION`. Each step of `Reconciler` takes the shard and the volume it
-  acts on as separate inputs, and the caller supplies a volume the shard owns, since the volume record names no
-  shard (the doc of `Reconciler`). `retire` reads the volume record and the record of the shard it is given, and
-  no other shard's. For a volume short of retired it refuses `Named` where that record names the volume active
+  acts on as separate inputs and judges the volume against that shard's record, so the caller supplies a volume
+  the shard owns (the doc of `Reconciler`). A volume record names its shard where a replacement's create or a
+  flip wrote it (SHARD-FROM-RECORDS), and neither `retire` nor `retire_spare` reads that name. `retire` reads the
+  volume record and the record of the shard it is given, and no other shard's. For a volume short of retired it
+  refuses `Named` where that record names the volume active
   or spare, and writes the volume's retired state where that record names it in no role. `retire_spare` writes
   the same state in that case (its third case). So a call that carries a shard whose record does not name the
   volume retires it, also where another shard's record names it active: the test
