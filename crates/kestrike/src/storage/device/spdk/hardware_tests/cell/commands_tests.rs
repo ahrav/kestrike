@@ -32,6 +32,7 @@ use super::rules::{Event, Opening, superseded};
 use super::rules_tests::{KEYS, SEED, pattern};
 use super::state;
 use super::units::{Live, Stopped, Units, Unlaunched};
+use super::units_tests::Unlisted;
 
 struct Fake {
     live: Vec<String>,
@@ -2668,6 +2669,177 @@ fn fill_and_check_as_the_successor_of_a_former_peer_write_and_read_above_its_ver
     let keys = usize::try_from(KEYS).unwrap();
     assert_eq!(mem.asked - asked, keys, "check reads each key");
     assert_eq!(tagged(&out, "RESULT").unwrap()["reason_code"], "check:6");
+}
+
+fn launchable() -> (Scratch, HashMap<String, String>) {
+    let scratch = Scratch::new();
+    let (state, inputs) = (scratch.path().join("state"), scratch.path().join("inputs"));
+    for dir in [&state, &inputs] {
+        std::fs::create_dir(dir).unwrap();
+        std::fs::set_permissions(dir, Permissions::from_mode(0o700)).unwrap();
+    }
+    let workload = include_str!("fixtures/workload.json");
+    std::fs::write(inputs.join("workload.json"), workload).unwrap();
+    let manifest = format!(
+        "kernel=6.1.0-wc\nconfig_sha256={}\npatch=distribution-unpatched\n\
+         module=vfio_pci:/lib/modules/6.1.0-wc/extra/vfio-pci.ko:{}:4C1D2E3F4A5B6C7D8E9F0A1\n",
+        "aa".repeat(32),
+        "bb".repeat(32)
+    );
+    std::fs::write(inputs.join("wc"), manifest).unwrap();
+    std::fs::set_permissions(inputs.join("wc"), Permissions::from_mode(0o600)).unwrap();
+    let mut vars = vars(&state);
+    for (short, name) in [("WORKLOAD", "workload.json"), ("WC_MANIFEST", "wc")] {
+        let path = inputs.join(name).to_str().unwrap().to_owned();
+        vars.insert(format!("KESTRIKE_CELL_{short}"), path);
+    }
+    (scratch, vars)
+}
+
+fn started_as<U: Units>(
+    vars: &HashMap<String, String>,
+    host: &super::binding::Host,
+    units: U,
+) -> (i32, u32, u32) {
+    let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
+    let (made, launched) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
+    let exit = start_as(
+        &var,
+        (euid(), (0, host)),
+        |_| {
+            made.set(made.get() + 1);
+            units
+        },
+        |_, _, _| {
+            launched.set(launched.get() + 1);
+            7
+        },
+    );
+    (exit, made.get(), launched.get())
+}
+
+#[test]
+fn start_refuses_each_input_ahead_of_its_units_and_launches_behind_an_idle_cycle_alone() {
+    let _quiet = super::binding::spawn_quiet();
+    let host = super::binding::Host::system();
+    let (scratch, admitted) = launchable();
+    let root = scratch.path();
+    let in_host = host.in_initial_pid_namespace().ok() == Some(true);
+    let premise = super::binding::private_state_dir(root, euid()).is_ok();
+    if !(in_host && premise) {
+        eprintln!(
+            "skipped: start's rows need the host's PID namespace and a private scratch directory (host's namespace \
+             {in_host}, private {premise})"
+        );
+        return;
+    }
+    let (state, inputs) = (root.join("state"), root.join("inputs"));
+    for name in ["workload.json", "wc"] {
+        std::fs::copy(inputs.join(name), state.join(name)).unwrap();
+    }
+    std::fs::copy(inputs.join("wc"), inputs.join("shared")).unwrap();
+    std::fs::set_permissions(inputs.join("shared"), Permissions::from_mode(0o660)).unwrap();
+    let path = |path: std::path::PathBuf| path.to_str().unwrap().to_owned();
+    let rows = [
+        ("WORKLOAD", path(state.join("workload.json"))),
+        ("WC_MANIFEST", path(state.join("wc"))),
+        ("WC_MANIFEST", path(inputs.join("shared"))),
+        ("WC_MANIFEST", path(inputs.join("absent"))),
+        ("BYTES", "2147483648".to_owned()),
+    ];
+    let before = tree(root);
+    for (short, value) in rows {
+        let mut vars = admitted.clone();
+        vars.insert(format!("KESTRIKE_CELL_{short}"), value.clone());
+        let refused = started_as(&vars, &host, Counted(0));
+        assert_eq!(refused, (2, 0, 0), "{short}={value}");
+    }
+    let live = Fake {
+        live: vec![UNIT.to_owned()],
+        stopped: Vec::new(),
+        lingering: 0,
+    };
+    assert_eq!(started_as(&admitted, &host, live), (2, 1, 0), "a live unit");
+    let unlisted = Unlisted::behind(0, &[]);
+    let failed = started_as(&admitted, &host, unlisted);
+    assert_eq!(failed, (1, 1, 0), "a failed listing");
+    assert_eq!(started_as(&admitted, &host, Counted(0)), (7, 1, 1));
+    assert_eq!(tree(root), before, "start_as writes nothing");
+}
+
+#[test]
+fn starts_admission_refuses_a_record_above_its_last_start_and_a_start_of_another_run_unprobed() {
+    let _quiet = super::binding::spawn_quiet();
+    let unprobed = |_: &OwnerLock| -> Result<Device, String> {
+        panic!("a refused start history probes no device")
+    };
+    let rows = [
+        ("open", "cell-open.2 stands above the last start 1"),
+        ("end", "cell-end.2 stands above the last start 1"),
+        (
+            "start",
+            "cell-start.1 is of another form, run, cycle or ordinal",
+        ),
+    ];
+    for (kind, why) in rows {
+        let scratch = Scratch::new();
+        let (dir, base) = (scratch.path(), base(scratch.path()));
+        if kind == "start" {
+            let mut other = base.clone();
+            other.run = "other-run".to_owned();
+            let start = start_record(&other, 1, BOOT, (1, None, None), true);
+            state::publish(dir, &record_name("start", 1), start.as_bytes()).unwrap();
+        } else {
+            started(dir, 1);
+            state::publish(dir, &record_name(kind, 2), b"{}\n").unwrap();
+        }
+        drop(OwnerLock::acquire(dir).unwrap());
+        let before = tree(dir);
+        let (exit, refused) = admitted_start(&base, euid(), unprobed)
+            .map(drop)
+            .unwrap_err();
+        assert_eq!(exit, 2, "{kind}: {refused}");
+        assert!(refused.ends_with(why), "{kind}: {refused}");
+        assert_eq!(tree(dir), before, "{kind}: nothing claimed or written");
+    }
+}
+
+#[test]
+fn starts_admission_through_the_device_probe_refuses_a_custody_mark_of_this_boot_alone() {
+    let _quiet = super::binding::spawn_quiet();
+    let scratch = Scratch::new();
+    let dir = scratch.path().join("state");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::set_permissions(&dir, Permissions::from_mode(0o700)).unwrap();
+    let base = base(&dir);
+    let root = scratch.path().join("host");
+    let host = super::measure_steps_tests::made_host(&root, "i-0123456789abcdef0", BOOT);
+    started(&dir, 1);
+    for name in ["cell-record", "cell-samples"] {
+        std::fs::write(dir.join(name), b"an earlier measure's file\n").unwrap();
+    }
+    let admitted = || {
+        let probe = |lock: &OwnerLock| super::measure::device(&base, &host, lock);
+        let (exit, refused) = admitted_start(&base, euid(), probe).map(drop).unwrap_err();
+        assert_eq!(exit, 2, "{refused}");
+        refused
+    };
+    let unread = "KESTRIKE_CELL_DEVICE: the serial is unreadable";
+    assert_eq!(admitted(), unread, "no mark");
+    taken(&dir, 1, BOOT, true).unwrap();
+    let before = tree(&dir);
+    let marked = admitted();
+    assert!(marked.contains("reboot the host"), "{marked}");
+    assert_eq!(tree(&dir), before, "a marked start writes nothing");
+    assert!(mark_cleared(&dir, Some(BOOT.to_owned())));
+    assert_eq!(admitted(), unread, "behind a proven stop");
+    super::measure::mark(&dir, EARLIER).unwrap();
+    assert_eq!(admitted(), unread, "a mark of an earlier boot");
+    for name in ["cell-record", "cell-samples"] {
+        let kept = std::fs::read(dir.join(name)).unwrap();
+        assert_eq!(kept, b"an earlier measure's file\n", "{name}");
+    }
+    assert!(!dir.join("cell-identity").exists(), "no identity claimed");
 }
 
 /// All five command entry points share `run`'s startup contract: `command` runs only after `limits_as_errors` and
