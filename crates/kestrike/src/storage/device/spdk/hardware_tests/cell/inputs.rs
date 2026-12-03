@@ -18,9 +18,12 @@ no shipped binary serves here. A run overwrites the volume's metadata units and 
 objects inside KESTRIKE_CELL_BYTES, and removes the state directory's owner file and soak store: name a
 disposable volume and a state directory of this cell alone. An admitted run removes the state directory's
 cell-record and cell-samples of an earlier run ahead of the bind: save them before a retry.
-Each tenure attaches with fixed bounds of this harness, whatever rates.concurrency reads: a command table of 8
+Each tenure attaches with the bounds of the shape record KESTRIKE_CELL_SHAPE names. The default, where the
+variable is unset, holds the harness's bounds, whatever rates.concurrency reads: a command table of 8
 over a requested SPDK queue depth of 10, 4 read commands, 1 metadata command, 2 reservation commands, a read-ahead
-of 0 and buffers of 16384 bytes. RECORD states the bounds of the run's last attach under io.
+of 0 and buffers of 16384 bytes, with read operations of rates.concurrency and at least 2. RECORD states the
+bounds of the run's last attach under io, and under shape the record that was read: null for the default, else
+an object of the file's sha256 and its six members. Two runs compare by the six members; the digest names the file.
 A recovery helper pool of the test build waits up to 60 seconds at each receive of a running job's terminal,
 and one poll of the owner makes up to 34 such receives back to back, the tenure's adoption bound, where a
 shipped build's receive returns at once: the warm load of restart reaps the device's completions once in each
@@ -63,6 +66,18 @@ The tools binary is copied once, ahead of the bind, into a memory file that the 
 write. Both tools run from that copy, and RECORD's tools_sha256 is the copy's digest. Behind each tool's run
 the file that was opened for the copy is read again through that descriptor, under the limit: another length,
 other bytes or a failed read ends that step, and a file put at KESTRIKE_CELL_TOOLS behind the copy is not read.
+Optional: KESTRIKE_CELL_SHAPE, the shape record, an absolute path: a regular file of at most 1 MiB outside the
+state directory, its last name no symbolic link, that holds one JSON object with exactly the members read_ops,
+read_commands, read_ahead, buffer_bytes, table_depth and metadata_commands, each a whole number of digits inside
+its type (u32, u32, u8, u32, u16, u32). read_ops is at least rates.concurrency. A tenure's plan takes read_ops,
+read_commands, read_ahead and metadata_commands; the read, receive and maintenance pools hold buffers of
+buffer_bytes, the read pool the larger of read_ops * (1 + read_ahead) and 4, plus 4, the receive pool twice that,
+and the maintenance pool metadata_commands; each attach's command table is table_depth deep over a requested SPDK
+queue of the larger of 10 and table_depth. The input check runs the build's attach checks on the record with the
+device's reservation limits and no device: a record they refuse, a depth below 8 or a zero among them, ends with
+exit 2 and the reason `shape-record: ` and the check's variant, as does a read_ops below rates.concurrency. The
+queue the driver grants and the device's largest transfer are read at the bind: a record they refuse is refused
+at the first open, and the run ends with exit 1 and its cut.
 Optional: KESTRIKE_ALLOW_NO_IOMMU=1 on a host with no guest IOMMU. A run the controller ends at its limit
 there is a killed owner: reboot the host before the next bind. A run whose RECORD holds `unstopped` ended with a
 driver's stop unproven, or found the stop mark of such a run of this boot, and the device is still bound: reboot
@@ -113,6 +128,7 @@ pub(crate) struct Inputs {
     pub(crate) top: PathBuf,
     pub(crate) class: String,
     pub(crate) targets: Option<PathBuf>,
+    pub(crate) shape: Option<PathBuf>,
 }
 
 pub(crate) struct Reader<'v>(pub(crate) &'v dyn Fn(&str) -> Option<String>);
@@ -230,6 +246,8 @@ impl Inputs {
         };
         let absolute = |targets: &PathBuf| targets.is_absolute();
         Reader::held("TARGETS", targets.as_ref().is_none_or(absolute))?;
+        let shape = reader.set("SHAPE").map(PathBuf::from);
+        Reader::held("SHAPE", shape.as_ref().is_none_or(absolute))?;
         Ok(Self {
             run,
             cycle,
@@ -245,6 +263,7 @@ impl Inputs {
             top,
             class,
             targets,
+            shape,
         })
     }
 }
@@ -543,6 +562,7 @@ impl Workload {
                 keys: self.population_objects,
                 classes,
                 concurrency: self.concurrency,
+                record: None,
             },
             run: run.to_owned(),
             population: self.population_objects,

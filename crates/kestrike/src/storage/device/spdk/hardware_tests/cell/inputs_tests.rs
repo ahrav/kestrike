@@ -21,7 +21,7 @@ fn fifo(path: &Path) {
     assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
 }
 
-fn admitted(scratch: &Scratch) -> HashMap<String, String> {
+pub(crate) fn admitted(scratch: &Scratch) -> HashMap<String, String> {
     let mut whole = variables(&scratch.path().join("state"));
     let workload = scratch.path().join("workload.json");
     std::fs::write(&workload, WORKLOAD).unwrap();
@@ -30,7 +30,10 @@ fn admitted(scratch: &Scratch) -> HashMap<String, String> {
     whole
 }
 
-fn given(whole: &HashMap<String, String>, changes: &[(&str, &str)]) -> HashMap<String, String> {
+pub(crate) fn given(
+    whole: &HashMap<String, String>,
+    changes: &[(&str, &str)],
+) -> HashMap<String, String> {
     let mut changed = whole.clone();
     for (name, value) in changes {
         changed.insert(format!("KESTRIKE_CELL_{name}"), (*value).to_owned());
@@ -38,7 +41,7 @@ fn given(whole: &HashMap<String, String>, changes: &[(&str, &str)]) -> HashMap<S
     changed
 }
 
-fn refusal(whole: &HashMap<String, String>, changes: &[(&str, &str)]) -> Option<String> {
+pub(crate) fn refusal(whole: &HashMap<String, String>, changes: &[(&str, &str)]) -> Option<String> {
     let changed = given(whole, changes);
     checked(&|name| changed.get(name).cloned()).err()
 }
@@ -123,6 +126,7 @@ fn each_variable_is_read_once() {
     let mut whole = variables(scratch.path());
     whole.insert("KESTRIKE_CELL_CLASS".to_owned(), "candidate".to_owned());
     whole.insert("KESTRIKE_CELL_TARGETS".to_owned(), "/t.json".to_owned());
+    whole.insert("KESTRIKE_CELL_SHAPE".to_owned(), "/s.json".to_owned());
     let lookups = RefCell::new(HashMap::<String, u32>::new());
     let counted = |name: &str| {
         *lookups.borrow_mut().entry(name.to_owned()).or_default() += 1;
@@ -131,6 +135,7 @@ fn each_variable_is_read_once() {
     let read = Inputs::read(&counted).unwrap();
     assert_eq!(read.device.to_str(), Some("/dev/nvme1n1"));
     assert_eq!(read.targets, Some("/t.json".into()));
+    assert_eq!(read.shape, Some("/s.json".into()));
     let lookups = lookups.into_inner();
     assert_eq!(lookups.len(), whole.len());
     assert!(lookups.values().all(|&count| count == 1), "{lookups:?}");

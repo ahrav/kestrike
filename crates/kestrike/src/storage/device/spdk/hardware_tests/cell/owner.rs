@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use super::ops::{Class, SHARDS};
+use super::shape::Values;
 use super::state;
 use crate::failover::records::{
     Ancestry, Layout, MAX_ROOT_UNIT, MIN_SLOTS, ShardRecord, prefix_floor, slot_units,
@@ -125,9 +126,15 @@ pub(crate) struct Shape {
     pub(crate) keys: u64,
     pub(crate) classes: Vec<Class>,
     pub(crate) concurrency: u32,
+    pub(crate) record: Option<super::shape::Record>,
 }
 
 impl Shape {
+    pub(crate) fn values(&self) -> Values {
+        (self.record.as_ref())
+            .map_or_else(|| Values::absent(self.concurrency), |record| record.values)
+    }
+
     fn largest(&self) -> Result<usize, String> {
         let sizes = (self.classes.iter()).map(|class| class.metadata.checked_add(class.body));
         let largest = sizes.collect::<Option<Vec<_>>>().ok_or("classes: a size")?;
@@ -205,7 +212,8 @@ impl Shape {
         platform: TestPlatform,
     ) -> Result<BufferArena<TestPlatform>, String> {
         use crate::storage::device::{BufferConfig, PoolKind, PoolSpec};
-        let slots = self.concurrency.max(4).checked_add(4);
+        let values = self.values();
+        let slots = values.read_buffers();
         let receive = slots.and_then(|slots| slots.checked_mul(2));
         let (Some(slots), Some(receive)) = (slots, receive) else {
             return Err("concurrency: the buffer pools".to_owned());
@@ -216,9 +224,13 @@ impl Shape {
             buffer_len,
         };
         let pools = [
-            pool(PoolKind::ReadResponse, slots, BUFFER_BYTES),
-            pool(PoolKind::ReceiveWrite, receive, BUFFER_BYTES),
-            pool(PoolKind::Maintenance, 1, BUFFER_BYTES),
+            pool(PoolKind::ReadResponse, slots, values.buffer_bytes),
+            pool(PoolKind::ReceiveWrite, receive, values.buffer_bytes),
+            pool(
+                PoolKind::Maintenance,
+                values.metadata_commands,
+                values.buffer_bytes,
+            ),
             pool(PoolKind::Reservation, 2, IO_UNIT as u32),
         ];
         let validated = BufferConfig {
@@ -259,9 +271,11 @@ impl Shape {
         let record_units = (largest / IO_UNIT) as u64 + 2;
         volume.alloc_search_words =
             crate::storage::work_bound((payload / IO_UNIT) as u64, slots, record_units.min(64));
-        volume.read_ops = self.concurrency.max(2);
-        volume.read_commands = READ_COMMANDS;
-        volume.read_ahead = READ_AHEAD;
+        let values = self.values();
+        volume.read_ops = values.read_ops;
+        volume.read_commands = values.read_commands;
+        volume.read_ahead = values.read_ahead;
+        volume.metadata_commands = values.metadata_commands;
         volume.block_roots = self.roots()?;
         let jobs = (crate::storage::checkpoint::WINDOWS + 2) as u32;
         (volume.recovery.jobs, volume.recovery.adopt) = (jobs, jobs);

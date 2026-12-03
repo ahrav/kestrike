@@ -72,6 +72,7 @@ pub(crate) struct Provenance {
     pub(crate) teardown: Option<String>,
     pub(crate) unstopped: bool,
     pub(crate) io: Option<Value>,
+    pub(crate) shape: Option<Value>,
 }
 
 /// `Ok` contains the post-release kernel read's label; `Err` contains the reason for failure.
@@ -143,6 +144,7 @@ pub(crate) fn ended(
         "wc_manifest_sha256": provenance.wc_manifest_sha256,
         "samples_sha256": provenance.samples_sha256,
         "io": provenance.io,
+        "shape": provenance.shape,
         "opens": opens,
         "cut": cut.as_deref().map(clipped),
         "teardown": provenance.teardown.as_deref().map(clipped),

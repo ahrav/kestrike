@@ -19,6 +19,8 @@ mod phases;
 mod phases_tests;
 mod record;
 mod samples;
+mod shape;
+mod shape_tests;
 mod sim;
 mod state;
 mod state_tests;

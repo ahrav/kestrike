@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 
 use super::cap::Capped;
-use super::owner::{BUFFER_BYTES, CellRig, Cut, Refused, variant};
+use super::owner::{CellRig, Cut, Refused, variant};
 use super::phases::{Bench, Runner, Stretch};
 use crate::storage::device::sim::{
     Media, QuiesceMode, SimConfig, SimControl, SimDisk, media, sim_attached,
@@ -14,7 +14,7 @@ use crate::storage::recovery::session_at;
 use crate::storage::volume_fixture::{DEPTH, TICK, config_for, facts_for, step};
 use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
 use crate::storage::{
-    BufferArena, EngineBudget, IO_UNIT, ReadEvent, ServingAuthority, Storage, Volume,
+    BufferArena, EngineBudget, IO_UNIT, PoolKind, ReadEvent, ServingAuthority, Storage, Volume,
 };
 
 pub(crate) const SERIAL: &str = "vol0simulated";
@@ -26,6 +26,8 @@ pub(crate) struct Sim<'a> {
     arena: &'a BufferArena<TestPlatform>,
     control: Option<SimControl>,
     pub(crate) bytes: u64,
+    /// The command table's depth at each attach.
+    pub(crate) depth: u16,
     pub(crate) cap: Option<u64>,
     attempts: u32,
     pub(crate) serial: String,
@@ -55,6 +57,7 @@ impl<'a> Sim<'a> {
             arena,
             control: None,
             bytes,
+            depth: DEPTH,
             cap: None,
             attempts: 1,
             serial: SERIAL.to_owned(),
@@ -89,14 +92,17 @@ impl<'a> Sim<'a> {
 
     fn device(&mut self) -> Result<Capped<SimDisk>, Refused> {
         let capacity = self.media.borrow().len() as u64;
+        let transfer = self.arena.config().pool(PoolKind::ReadResponse).buffer_len;
+        let base = config_for(7);
         let config = SimConfig {
             capacity,
-            max_transfer: BUFFER_BYTES,
-            ..config_for(7)
+            max_transfer: transfer,
+            queue_depth: base.queue_depth.max(u32::from(self.depth)),
+            ..base
         };
         let facts = match self.facts {
             Some(facts_of) => facts_of(capacity),
-            None => Some(facts_for(capacity, BUFFER_BYTES)),
+            None => Some(facts_for(capacity, transfer)),
         };
         let (disk, control) = match facts {
             Some(facts) => sim_attached(config, Rc::clone(&self.media), facts),
@@ -193,7 +199,7 @@ impl<'a> CellRig<'a> for Sim<'a> {
             disk,
             crate::storage::portable::scripted::ScriptedClock::trusted(),
             authority,
-            DEPTH,
+            self.depth,
             TICK,
             &mut EngineBudget::new(self.budget),
         );

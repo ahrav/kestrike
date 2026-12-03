@@ -256,6 +256,7 @@ pub(crate) fn shape() -> Shape {
             },
         ],
         concurrency: 2,
+        record: None,
     }
 }
 
@@ -1839,6 +1840,7 @@ fn a_tenure_fills_as_many_objects_above_one_extent_as_its_shape_counts() {
             body: 4 * body,
         }],
         concurrency: 2,
+        record: None,
     };
     assert_eq!((large.large_objects(), large.roots()), (Ok(514), Ok(2)));
     let scratch = Scratch::new();
@@ -2362,6 +2364,7 @@ fn the_arena_holds_a_sequence_block_of_the_largest_class_for_each_large_object()
             body: 4 * extent,
         }],
         concurrency: 2,
+        record: None,
     };
     assert_eq!(five(511).large_objects(), Ok(512));
     assert_eq!(five(511).roots(), Ok(1));
