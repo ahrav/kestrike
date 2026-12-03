@@ -1774,7 +1774,7 @@ fn a_format_request_during_the_slot_b_scan_is_refused_and_changes_nothing() {
     assert_eq!(start, CANDIDATES[0]);
     control.hold(token);
     assert_eq!(
-        volume.format_from(fixture_format),
+        volume.format_from(|_| panic!("a refused format request draws no entropy")),
         Err(MetadataOutcome::Bootstrapping)
     );
     for _ in 0..8 {
@@ -1803,10 +1803,10 @@ fn a_format_request_during_the_slot_b_scan_is_refused_and_changes_nothing() {
     assert!(super::bootstrap_tests::writes(&control).is_empty());
     assert!(*store.borrow() == before, "the media is unchanged");
     assert_eq!(volume.format_from(fixture_format), Ok(()));
-    for _ in 0..8 {
-        tick(&mut volume, &control);
-    }
-    let mut resets = super::bootstrap_tests::writes(&control);
-    resets.sort_unstable();
-    assert_eq!(resets, [0, 4096], "the two RESET writes");
+    assert_eq!(run(&mut volume, &control), MetadataOutcome::Open);
+    assert_eq!(
+        super::bootstrap_tests::writes(&control),
+        [0, 4096],
+        "the two RESET writes, slot A's first"
+    );
 }

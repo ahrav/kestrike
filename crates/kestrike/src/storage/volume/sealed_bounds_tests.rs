@@ -295,9 +295,15 @@ fn a_sealed_cold_bootstrap_above_the_recovery_io_share_defers_each_piece_of_a_wh
         let early: Vec<String> = (paced.reads[1..].windows(2))
             .filter_map(|pair| {
                 let (gap, start) = (pair[1].0 - pair[0].0, pair[1].1);
-                let slot = ["A", "B"][usize::from(pair[0].1 >= u64::from(UNIT))];
+                // The gap before slot B's first piece measures the A-to-B transition; gaps between successive slot B
+                // pieces measure spacing within B.
+                let piece = match (pair[0].1 >= u64::from(UNIT), start >= u64::from(UNIT)) {
+                    (true, _) => "a slot B piece",
+                    (false, true) => "slot B's first piece",
+                    (false, false) => "a slot A piece",
+                };
                 (gap < DRAIN).then(|| {
-                    format!("a slot {slot} piece at byte {start} came {gap} ticks after the read before it")
+                    format!("{piece} at byte {start} came {gap} ticks after the read before it")
                 })
             })
             .collect();
@@ -383,12 +389,17 @@ fn a_candidate_read_the_device_refuses_at_its_submit_returns_its_charge_to_the_p
     assert_eq!(paced_as(&refused, &clean, 2), Ok(()));
 }
 
-/// A refused second piece of slot B, at byte 20,480, returns its charge to the report and to the pacing bucket.
-#[test]
-fn a_continuation_piece_the_device_refuses_at_its_submit_returns_its_charge_to_the_recovery_io_share()
- {
+/// Under `DEEP`, the bucket's bulk room holds three pieces and drains half a piece each tick.
+const DEEP: HostShare = HostShare {
+    bytes: 128 * PIECE,
+    interval: 256,
+    owners: 1,
+};
+
+/// `continuation_refused` returns the clean run, the run with one queue-full refusal of slot B's second piece, and the
+/// refused read's index.
+fn continuation_refused(share: HostShare) -> (Polled, Polled, usize) {
     const UNIT: u32 = 16_384;
-    let _facts = OneBlock::hold(BlockWrite::Sealed);
     let store = || {
         let store = planted(0, &wide_root(UNIT, false, Slot::A));
         lay(&store, u64::from(UNIT), &wide_root(UNIT, false, Slot::B));
@@ -397,32 +408,51 @@ fn a_continuation_piece_the_device_refuses_at_its_submit_returns_its_charge_to_t
     let reads = [pieces(UNIT, 0), pieces(UNIT, u64::from(UNIT))].concat();
     let nth = pieces(UNIT, 0).len() + 1;
     assert_eq!(reads[nth], 20_480);
-    for (name, share, paced) in [("ample", AMPLE, false), ("tight", TIGHT, true)] {
-        let clean = polled(&store(), share);
-        let refused = polled_refusing(&store(), share, Some(nth));
-        assert_eq!(
-            (clean.outcome, clean.starts(), clean.refused),
-            (MetadataOutcome::FormatMismatch, reads.clone(), 0),
-            "{name}"
-        );
-        assert_eq!(
-            (refused.outcome, refused.starts(), refused.refused),
-            (clean.outcome, reads.clone(), 1),
-            "{name}: one queue-full refusal of slot B's second piece"
-        );
-        if paced {
-            assert_eq!(paced_as(&refused, &clean, nth), Ok(()), "{name}");
-            assert!(
-                refused.report.io_peak_bytes <= 2 * PIECE,
-                "{name}: {:?}",
-                refused.report
-            );
-        } else {
-            assert_eq!(
-                (refused.report.io_peak_bytes, clean.report.io_peak_bytes),
-                (7 * PIECE, 7 * PIECE),
-                "slot A's three later pieces and slot B's four, each charged once"
-            );
-        }
-    }
+    let clean = polled(&store(), share);
+    let refused = polled_refusing(&store(), share, Some(nth));
+    assert_eq!(
+        (clean.outcome, clean.starts(), clean.refused),
+        (MetadataOutcome::FormatMismatch, reads.clone(), 0),
+        "{share:?}"
+    );
+    assert_eq!(
+        (refused.outcome, refused.starts(), refused.refused),
+        (MetadataOutcome::FormatMismatch, reads, 1),
+        "{share:?}: one queue-full refusal of slot B's second piece"
+    );
+    (clean, refused, nth)
+}
+
+/// Under `AMPLE`, retrying slot B's second piece preserves the seven-piece `io_peak_bytes` peak.
+#[test]
+fn a_continuation_piece_the_device_refuses_at_its_submit_returns_its_charge_to_the_recovery_io_share()
+ {
+    let _facts = OneBlock::hold(BlockWrite::Sealed);
+    let (clean, refused, _) = continuation_refused(AMPLE);
+    assert_eq!(
+        (refused.report.io_peak_bytes, clean.report.io_peak_bytes),
+        (7 * PIECE, 7 * PIECE),
+        "slot A's three later pieces and slot B's four, each charged once"
+    );
+}
+
+/// When the device refuses slot B's second piece, the pacing bucket refunds only that piece's charge.
+#[test]
+fn a_continuation_piece_the_device_refuses_at_its_submit_returns_its_charge_to_the_pacing_bucket() {
+    let _facts = OneBlock::hold(BlockWrite::Sealed);
+    let (clean, refused, nth) = continuation_refused(TIGHT);
+    assert_eq!(paced_as(&refused, &clean, nth), Ok(()));
+    assert!(
+        refused.report.io_peak_bytes <= 2 * PIECE,
+        "{:?}",
+        refused.report
+    );
+    let (_, deep, _) = continuation_refused(DEEP);
+    let ticks: Vec<u64> = deep.reads.iter().map(|&(tick, _)| tick).collect();
+    assert_eq!(
+        ticks,
+        [1, 2, 3, 4, 5, 7, 8, 10],
+        "the bucket holds three pieces at the refusal at tick 6 and two behind its refund, so the retry fits at \
+         tick 7, slot B's third piece at tick 8 and its fourth at tick 10"
+    );
 }
