@@ -179,22 +179,26 @@ fn a_begin_at_an_owner_whose_earlier_turn_unwound_is_refused_owner_unavailable()
 }
 
 /// The controls: the same steps with no fault, an empty PREPARE as in the lost-volume test and a 100-byte
-/// one as in the unwound-turn test. Peer 0's fresh BEGIN is granted and counted.
+/// one as in the unwound-turn test. The owner answers the empty PREPARE with PUT READY and then, the empty
+/// object published, with PUT RESULT; it answers the 100-byte one with PUT READY alone. Peer 0's fresh BEGIN
+/// is granted and counted.
 #[test]
 fn the_same_begin_at_a_healthy_owner_is_granted() {
-    for body_len in [0, 100] {
+    let healthy: [(u32, &[Reply]); 2] = [
+        (0, &[(Kind::PutReady, None), (Kind::PutResult, None)]),
+        (100, &[(Kind::PutReady, None)]),
+    ];
+    for (body_len, answered) in healthy {
         let observed = run(Fault::None, body_len, &[0]);
         assert_eq!(
             (observed.unwound, observed.poisoned, observed.begun),
             (false, false, 1),
             "premise: no turn unwound and the setup's BEGIN is the one granted: {observed:?}"
         );
-        assert!(
-            observed
-                .prepared
-                .iter()
-                .all(|&(kind, _)| kind != Kind::PutError),
-            "premise: the PREPARE of {body_len} bytes was not refused: {observed:?}"
+        assert_eq!(
+            &observed.prepared[..],
+            answered,
+            "premise: the owner answered the PREPARE of {body_len} bytes and refused nothing: {observed:?}"
         );
         assert_eq!(
             observed.fresh,

@@ -4,7 +4,7 @@ use super::super::device::identify_fixture::{NVME_CD01, facts};
 use super::super::device::{BlockWrite, PersistenceProfile};
 use super::super::record::Crc32c;
 use super::super::seeded::SplitMix64;
-use super::block::{Layout, PLANT, Plant, Undecodable};
+use super::block::{Fold, Layout, PLANT, Plant, Role, Undecodable};
 use super::capture::CaptureEntry;
 use super::checkpoint::{Checkpoint, Counted, UNIT_LEN, UnitDamage, encode_counted};
 use super::checkpoint_tests::{Fed, entries, outside};
@@ -12,7 +12,7 @@ use super::delta::{BlockHole, Record, open as open_block};
 use super::delta_tests::{SESSION as DELTA_SESSION, block, packed_sectored, wide};
 use super::layout::Slot;
 use super::persisted::{Area, AreaRefusal};
-use super::root::{Probe, Root, decode, encode, encode_in};
+use super::root::{Probe, Root, Wide, decode, encode, encode_in};
 use super::{FormatId, GuardedLoad};
 
 const SECTORS: usize = UNIT_LEN / 512;
@@ -572,4 +572,63 @@ fn area_refusal_sealed_unit_refuses_the_sealed_verdict_on_a_unit_of_4096_bytes_o
         );
     }
     assert!(Area::new(profile(3), LAYOUT.metadata_units, BlockWrite::Sealed).is_ok());
+}
+
+fn recording(unit: u32) -> Vec<u8> {
+    let mut first = root_block(LAYOUT, &root(9), Slot::A);
+    first[12..16].copy_from_slice(&unit.to_le_bytes());
+    first
+}
+
+#[test]
+fn a_candidate_whose_byte_offset_passes_32_bits_reads_no_root_over_a_first_block_that_records_8192_bytes()
+ {
+    let (crc, sealed) = (Crc32c::detect(), area(BlockWrite::Sealed));
+    let first = recording(8192);
+    for block in [1 << 20, (1 << 20) + 2, 1 << 52, (1 << 52) + 2, u64::MAX] {
+        let fed = Wide::candidate(&sealed, block).feed(crc, &sealed, &first);
+        assert!(
+            matches!(fed, Probe::Decoded(Err(Undecodable::Invalid))),
+            "a candidate at block {block} takes a header of 8,192 bytes: {fed:?}"
+        );
+    }
+}
+
+#[test]
+fn a_candidate_at_blocks_2_to_64_takes_the_header_that_records_its_own_byte_offset_alone() {
+    let (crc, sealed) = (Crc32c::detect(), area(BlockWrite::Sealed));
+    for block in 2..=64u64 {
+        let own = u32::try_from(block * 4096).unwrap();
+        let fed = Wide::candidate(&sealed, block).feed(crc, &sealed, &recording(own));
+        let Probe::Read(wide) = fed else {
+            panic!("block {block}: a header of {own} bytes begins no fold: {fed:?}");
+        };
+        assert_eq!((wide.unit(), wide.block()), (Some(own), block + 1));
+        let other = if block == 2 { 12_288 } else { 8192 };
+        let fed = Wide::candidate(&sealed, block).feed(crc, &sealed, &recording(other));
+        assert!(
+            matches!(fed, Probe::Decoded(Err(Undecodable::Invalid))),
+            "block {block} takes a header of {other} bytes: {fed:?}"
+        );
+    }
+}
+
+#[test]
+fn a_fold_begins_over_no_first_piece_shorter_than_the_block_header() {
+    let crc = Crc32c::detect();
+    let magic = recording(8192);
+    for unit in [4u32, 8, 16, 67, 68, 143] {
+        let layout = Layout {
+            unit,
+            metadata_units: 16,
+        };
+        let mut first = vec![0u8; unit as usize];
+        let held = first.len().min(8);
+        first[..held].copy_from_slice(&magic[..held]);
+        if unit >= 16 {
+            first[12..16].copy_from_slice(&(2 * unit).to_le_bytes());
+        }
+        let fold = Fold::begin(crc, layout, &first, Role::Root, None);
+        assert!(fold.is_none(), "unit {unit}: {fold:?}");
+    }
 }

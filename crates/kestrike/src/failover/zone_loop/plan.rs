@@ -17,7 +17,8 @@
 //!   owner entry's holds, with QUORUM-PREMISE's blockers first. The match is diagnostic evidence only: it inhibits no
 //!   enrollment, no takeover and no other step, and orders no rerun; `device_hold` reads the entry as no device hold.
 //! - ATTACH-EVIDENCE: host evidence and the active volume's record determine standby need. `Zone::protected` requires
-//!   a live attach between the named standby and the active volume. A census entry's host with no live attach whose
+//!   a live attach between the named standby and the active volume with its pair enrolled. A census entry's host with
+//!   no live attach whose
 //!   own entries admit no new attach of the active volume (`standbys::own_entry_closed`: a retained ended attach, or
 //!   a latest detach or force-detach) loses its census slot to another candidate regardless of its host evidence,
 //!   while a census host whose entry is gone or absent keeps
@@ -63,8 +64,9 @@
 //!   shards.
 //! - ORDER: in-flight steps, fresh need first, by shard; then the `End` and `Detach` steps by shard; then the
 //!   `ReleaseAttach` steps by shard, so each follows every `Attach` and `Detach` of the plan and the listings they
-//!   read; then new reservations, fresh first, then oldest exposure, then the owner with the most shards lacking a
-//!   live named standby, then shard; then releases by shard; then the `Replace` steps (REPLACE); and last the
+//!   read; then new reservations, fresh first, then oldest exposure, then the owner with the most shards past
+//!   `E = 0` lacking a live named standby whose pair is enrolled (`Zone::protected`), then shard; then releases
+//!   by shard; then the `Replace` steps (REPLACE); and last the
 //!   release DIRECTORY-SCOPE gives an entry outside the directory, behind every step of a listed shard.
 //! - FRESH-FIRST: `admit` counts a `Need::Fresh` start of a shard with no census entry as refused when the census
 //!   alone stops it: the active volume's health is known, so the start enters the queue; the tick has an in-flight
@@ -77,7 +79,7 @@
 //!   in-flight unit from the later starts of the tick; a counted start past them leaves all three to the later
 //!   starts. A tick that counts `n` such starts, finds `e` entries above the cap and plans `r` releases withholds the
 //!   reservation of up to `n + e - r` shards, by shard, whose `Need::Standby` start the tick reserves on an entry
-//!   that `Zone::releasing` identifies for release. [`Census::releases`] matches a parsed entry for `record.shard` when
+//!   that `Zone::releasing` identifies for release. `Census::releases` matches a parsed entry for `record.shard` when
 //!   `record.standby` is `None`, `entry.target` differs from `Target::of(record)`, and the entry's host is the
 //!   record's owner, reads `Lost`, or meets `standbys::own_entry_closed` on the active volume.
 //!   Each withheld shard keeps its state, takes `Blocker::CensusFull`, and
@@ -85,7 +87,9 @@
 //!   `Need::Standby` start whose entry the tick releases reads `CensusFull` the same way when the start window
 //!   leaves it unadmitted after a charged start took a new start credit, or the in-flight limit does after a charged
 //!   start took its unit: up to one shard for each credit taken, by shard, then the in-flight limit's by shard, and up
-//!   to one shard for each charged start in all. The
+//!   to one shard for each charged start in all. A start the in-flight limit leaves unadmitted whose new attach a
+//!   hold (HOLDS) or the full start window would stop with a unit free is judged by that hold or window: under the
+//!   hold it takes no `CensusFull`, and under the window it counts among the starts the window leaves unadmitted. The
 //!   withheld reservation's tally, start credit and in-flight unit stay counted for the rest of the tick. An entry
 //!   whose record names a standby stays listed, and a tick that counts no fresh start keeps the order above. The
 //!   precedence covers the re-reservations this loop would make on the tick it counts the fresh need; a reservation
@@ -101,10 +105,19 @@
 //!   earlier attempt, then attach, enrollment and `Designate` of X over S, each step only while `Zone::choose`
 //!   accepts X alone; otherwise the shard carries the blocker `choose` returns, and an entry of X with no live attach
 //!   holds no in-flight unit. `Zone::crowded` frees a full volume's reclaimable attach for X only when `choose`
-//!   accepts X with a new attach on the freed volume. Once X is failed, the plan selects S alone for the entry.
+//!   accepts X with a new attach on the freed volume. That end serves a new attach alone, for X as for any other
+//!   entry host or candidate: a host whose live attach holds no enrolled pair and reads `Closed::PairCap` gets no
+//!   end of another host's attach, and its shard reads `Closed` with that bound until the owner drops an ended
+//!   entry's pair or the pair cap rises. Once that host reads lost or its attach ends, the entry goes to a host
+//!   `choose` accepts with a live, enrolled attach; no host takes a new attach while the pairs stand at the cap.
+//!   Once X is failed, the plan selects S alone for the entry.
+//!   A named standby that holds a live attach of the active volume and does not read `Lost` is the one host the
+//!   plan reserves behind every entry whose host is the owner or has failed, at any target of the entry and whether
+//!   or not its pair is enrolled, as it is with no entry (`Zone::incumbent`): while it reads unknown or in conflict
+//!   `Zone::enroll` stops at `LossUnconfirmed` and the entry stays as the census holds it (UNKNOWN-BLOCKS).
 //!   S stays named, with its takeover authority, until X's designation wins the shard record's exact-version write.
 //!   When `Zone::protected` returns true for a displaced shard, its exposure clock stays closed and the start order
-//!   counts it among its owner's shards with a live named standby.
+//!   counts it among its owner's shards with a live named standby whose pair is enrolled.
 //! - TRANSFER-HOLD: a shard in [`Context::withheld`] gets no reservation, designation or release. Its start is left
 //!   out of the queue before `admit`, so it takes no in-flight unit, start credit, host tally or census place from
 //!   the tick's other starts, and its entry counts as no place a release frees. Its other steps and its state stay
@@ -307,11 +320,12 @@ enum Work<'a> {
 /// flip request, or closed, held its bring-up over such a volume and requests nothing. An entry with no serving
 /// state requests nothing by that label: no serving machine stands behind it. Neither request plans a step: an
 /// operator serves it.
-fn requests_retirement(entry: &VolumeEntry) -> bool {
+fn requests_retirement(entry: &VolumeEntry, reach: Reach) -> bool {
     let stands = entry
         .serving
         .is_some_and(|state| !matches!(state, ServingState::Withdrawn | ServingState::Closed));
-    entry.flip || (stands && entry.metadata == Some(Metadata::ForeignFormat))
+    let foreign = stands && entry.metadata == Some(Metadata::ForeignFormat);
+    entry.flip || (foreign && reach == Reach::Shared)
 }
 
 /// A recorded-holder hold: a withdrawal for a recorded holder, or a held restart refused `recorded-holder`. A held
@@ -358,7 +372,8 @@ fn withdrawn(withdrawal: Option<Withdrawal>) -> Withdrawn {
             | W::Flipped
             | W::NewerFence
             | W::LaterTenure
-            | W::Regression,
+            | W::Regression
+            | W::HolderVolume,
         ) => Withdrawn::Other,
     }
 }
@@ -410,7 +425,10 @@ fn reclaimable(record: &ShardRecord, host: Host) -> bool {
 
 /// Whether `host` is the record's standby with a live attach of the active volume that holds no enrolled pair.
 /// Its takeover refuses `Local::Unenrolled` before the CAS, so [`need_of`] and `Zone::protected` read such a standby
-/// as lost, whether or not the census entry names it, until its pair enrolls.
+/// as lost, whether or not the census entry names it, until its pair enrolls. `Zone::incumbent` reads the host's
+/// verdict instead: with no census entry, or behind one whose host is the owner or has failed, such a standby is the
+/// one host the shard's start may reserve while it reads live, and the start reserves no host while it reads unknown
+/// or in conflict (UNKNOWN-BLOCKS).
 fn unfinished(records: &ShardRecords, host: Host) -> bool {
     let (record, active) = (&records.record, &records.active);
     record.standby == Some(host)
@@ -892,7 +910,7 @@ impl<'a> Zone<'a> {
             (plan, Work::Idle)
         };
         let owner = Self::owner_entry(records);
-        if owner.is_some_and(requests_retirement) {
+        if owner.is_some_and(|entry| requests_retirement(entry, record.reach)) {
             return done(
                 ShardState::RetirementRequested,
                 Some(Blocker::RetirementRequested),
@@ -985,20 +1003,22 @@ impl<'a> Zone<'a> {
     }
 
     /// SLOT-HOST: the one host the shard's start may reserve, `None` when any candidate may take it. The census
-    /// entry's host is the incumbent unless it is the owner, has failed or is in `ends`; a failed entry host yields
-    /// its entry to the named standby alone. With no entry, a named standby that holds a live attach and does not
-    /// read lost is the incumbent `Population::admit` judges, as when its pair is not enrolled.
+    /// entry's host is the incumbent unless it is the owner, has failed or is in `ends`. Behind such an entry, at any
+    /// target, and with no entry, the incumbent is a named standby that holds a live attach of the active volume and
+    /// does not read lost, whether or not its pair is enrolled: a failed entry host yields its entry to that standby
+    /// alone, and with no entry, or an entry of the owner, that standby is the incumbent `Population::admit` judges.
+    /// While that standby reads unknown or in conflict `Zone::enroll` stops the shard at `LossUnconfirmed`, also
+    /// behind a failed entry host, where `Population::admit` judges the entry host alone and its loss opens the slot
+    /// to every candidate.
     fn incumbent(&self, records: &ShardRecords, ends: &[Host]) -> Option<Host> {
         let record = &records.record;
         let volume = &records.active;
         let slot = self.census.slot(record.shard);
         let failed = |host| self.slot_failed(records, host) || ends.contains(&host);
-        let named = (record.standby).filter(|&standby| {
-            slot.is_none() && volume.live(standby).is_some() && !self.lost(standby)
-        });
+        let named = (record.standby)
+            .filter(|&standby| volume.live(standby).is_some() && !self.lost(standby));
         (slot.map(|slot| slot.host))
             .filter(|&host| host != record.owner && !failed(host))
-            .or_else(|| self.displaced(records).and(record.standby))
             .or(named)
     }
 
@@ -1229,19 +1249,35 @@ impl<'a> Zone<'a> {
     }
 
     /// Whether `host`'s live unenrolled entry of the active volume is in the context's stuck set. The named standby's
-    /// entry is exempt while its shard holds a census entry: its own, which it reserves again at a new target, or a
-    /// failed entry host's, which it alone takes back. With no census entry, a stuck entry bars the named standby as
-    /// it bars any other host.
+    /// entry is exempt, with or without a census entry of its shard. The plan never ends that entry (`reclaimable`),
+    /// so a bar would free nothing and would keep the standby from the reservations only it may take: its own entry
+    /// at a new target, a failed entry host's entry and, with no entry, the shard's start (`Zone::incumbent`), whose
+    /// refusal leaves the shard no host to reserve. `Zone::holds_slot` reads the stuck set itself, so the standby's
+    /// entry in it still returns the slot's in-flight unit.
     fn stuck(&self, records: &ShardRecords, host: Host) -> bool {
         let record = &records.record;
         let volume = &records.active;
-        let keeps = record.standby == Some(host) && self.census.slot(record.shard).is_some();
+        let keeps = record.standby == Some(host);
         let seq = volume
             .live(host)
             .filter(|_| !keeps && volume.enrolled(host).is_none());
         seq.is_some_and(|seq| self.stuck.contains(&(volume.volume, seq)))
     }
 
+    /// The capacity end: the host whose live attach the plan ends to free a place on a full volume, `None` when it
+    /// ends none. The end applies to a shard with a need whose `plan` reads `Closed` under `AttachClosed` or
+    /// `NoCandidate` under `Headroom`, on a reservable volume of known health that holds `MAX_ATTACHED` live
+    /// attaches, in a tick that plans no other end for the shard (`ends`) under no hold that withholds it (`held`).
+    /// It takes the first live attach in entry order that is `reclaimable` and that `end_ready` admits, and judges a
+    /// copy of the records with that attach ended and, for a standby need under a live owner, its pair dropped.
+    ///
+    /// The end serves a new attach alone: it is planned only when the current entry host, or with no current entry
+    /// the host `choose` picks, takes a new attach (`Attach::Open`) on the copy. A host whose live attach holds no
+    /// enrolled pair and reads `Closed::PairCap` never reads `Open` there, so it gets no end of another host's attach
+    /// and its shard stays `Closed` with that bound: ending an enrolled attach frees no pair place until the owner
+    /// drops that attach's pair. The exits are the owner's drop of an ended entry's pair and a higher pair cap, each
+    /// of which lets that host enroll, and the loss or end of that host's attach, after which the entry goes to a
+    /// host `choose` accepts with a live, enrolled attach.
     fn crowded(
         &self,
         records: &ShardRecords,
@@ -1498,6 +1534,24 @@ impl<'a> Zone<'a> {
         let mut skipped = Vec::new();
         let mut paced = Vec::new();
         let mut waiting: Vec<Start<'a>> = Vec::new();
+        // What stops a start's attach under `key` with `opened` starts in the window, and the start credit the
+        // attach takes once admitted. A live attach meets neither a hold nor the window and takes no credit. A new
+        // attach whose start the window already holds takes no credit either, and the full window does not stop it.
+        let bars = |attach: Attach, key: (Shard, Host, VolumeId), opened: usize| {
+            if attach != Attach::Open {
+                return (None, 0);
+            }
+            let known = (context.starts.get(&key)).is_some_and(|&at| in_window(at));
+            let full = opened >= config.attach_starts_per_window as usize;
+            let bar = if holds.operator || holds.zone_host {
+                Some(Bar::Hold)
+            } else if !known && full {
+                Some(Bar::Window)
+            } else {
+                None
+            };
+            (bar, usize::from(!known))
+        };
         let fresh = queue.partition_point(|(_, start)| start.need == Need::Fresh);
         #[cfg(test)]
         let fresh = if FRESH_FIRST.get() { fresh } else { usize::MAX };
@@ -1530,18 +1584,12 @@ impl<'a> Zone<'a> {
                     else {
                         continue;
                     };
-                    let opens = attach == Attach::Open;
-                    let key = (shard, host, record.active);
-                    let known = (context.starts.get(&key)).is_some_and(|&at| in_window(at));
-                    let held = opens && (holds.operator || holds.zone_host);
-                    let paced =
-                        opens && !known && opened >= config.attach_starts_per_window as usize;
-                    if held || paced {
+                    let (bar, credit) = bars(attach, (shard, host, record.active), opened);
+                    if bar.is_some() {
                         continue;
                     }
                     refused += 1;
                     if refused <= places {
-                        let credit = usize::from(opens && !known);
                         opened += credit;
                         credits += credit;
                         self.charge(&mut tally, host, record);
@@ -1559,7 +1607,17 @@ impl<'a> Zone<'a> {
             let standby = charged > 0 && start.need == Need::Standby;
             if reserved >= config.enroll_inflight_max as usize && !exchange {
                 if standby {
-                    skipped.push(at);
+                    // A hold or the full window that would stop this start's new attach with a unit free judges
+                    // it: a start under a hold enters neither list, and one the window stops is the window's.
+                    let chosen = self.choose(start.records, start.need, start.incumbent, &tally);
+                    let bar = (chosen.ok()).and_then(|(host, attach)| {
+                        bars(attach, (shard, host, record.active), opened).0
+                    });
+                    match bar {
+                        Some(Bar::Hold) => {}
+                        Some(Bar::Window) => paced.push(at),
+                        None => skipped.push(at),
+                    }
                 }
                 continue;
             }
@@ -1586,20 +1644,20 @@ impl<'a> Zone<'a> {
                 phase,
                 host,
             };
-            let opens = attach == Attach::Open;
-            if opens && (holds.operator || holds.zone_host) {
-                continue;
-            }
-            if opens {
-                let key = (shard, host, record.active);
-                let known = (context.starts.get(&key)).is_some_and(|&at| in_window(at));
-                if !known && opened >= config.attach_starts_per_window as usize {
+            let key = (shard, host, record.active);
+            let (bar, credit) = bars(attach, key, opened);
+            match bar {
+                Some(Bar::Hold) => continue,
+                Some(Bar::Window) => {
                     if standby {
                         paced.push(at);
                     }
                     continue;
                 }
-                opened += usize::from(!known);
+                None => {}
+            }
+            if attach == Attach::Open {
+                opened += credit;
                 admitted.push(key);
             }
             if slot.is_none_or(|slot| slot.host != host) {
@@ -1706,7 +1764,8 @@ impl<'a> Zone<'a> {
 /// What [`Zone::admit`] decided: the attach starts it admitted, the `Need::Fresh` starts the census alone refused,
 /// the number of them it charged, each taking an in-flight unit, and the new start credits they took. `skipped` and
 /// `paced` list the queue's `Need::Standby` starts, by their index in the plan's shards, that the in-flight limit and
-/// the start window left unadmitted after a charge.
+/// the start window left unadmitted after a charge. A start past the in-flight limit whose new attach a hold would
+/// stop is in neither list, and one whose new attach the full window would stop is in `paced`.
 struct Admission {
     admitted: Vec<(Shard, Host, VolumeId)>,
     refused: usize,
@@ -1714,6 +1773,14 @@ struct Admission {
     credits: usize,
     skipped: Vec<usize>,
     paced: Vec<usize>,
+}
+
+/// What stops a start's new attach in [`Zone::admit`]: the operator or zone host hold (HOLDS), or the start window
+/// at `attach_starts_per_window`.
+#[derive(Clone, Copy)]
+enum Bar {
+    Hold,
+    Window,
 }
 
 fn reserves(step: &Step) -> bool {
@@ -1946,7 +2013,8 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
     // A standby start that a charged fresh start's start credit or in-flight unit left unadmitted, and whose entry
     // the tick releases, gives its place to the fresh need as a withheld one does, and reads so, ahead of its
     // host-side blocker. A start the window left out would have taken a unit with its credit, so it counts against
-    // the charged units as well.
+    // the charged units as well. `admit` lists no start a hold stops, and lists a start past the in-flight limit that
+    // the full window stops among the window's, so a charged unit marks no start that a hold or the window stops.
     let mut units = charged;
     for (mut yielded, taken) in [(paced, credits), (skipped, charged)] {
         yielded.retain(|&at| {

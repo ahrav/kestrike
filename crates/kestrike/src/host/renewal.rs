@@ -12,21 +12,20 @@
 //! or before the answer time.
 
 use crate::failover::records::{LabelState, ShardRecord};
-use crate::failover::retire::Target;
 use crate::failover::serving::{Cause, Event, State};
 use crate::net::ownership::Shard;
 use crate::net::{Datagrams, Owner};
-use crate::storage::store::{Client, Key, Naming, Read, Store, StoreError, WatermarkLog};
+use crate::storage::store::{Client, Enrolled, Key, Naming, Read, Store, StoreError, WatermarkLog};
 use crate::storage::{Basis, Disk, FormatId, Platform, Session, Volume};
 
 trait ShardRead {
     fn read_shard(&mut self, shard: Shard, sent_at: u64) -> Result<Read<ShardRecord>, StoreError>;
     fn label(
         &mut self,
-        read: &Read<ShardRecord>,
-        label: (Target, FormatId),
+        enrolled: &Enrolled,
+        label: (&Session, FormatId),
         state: LabelState,
-    ) -> Result<Read<ShardRecord>, StoreError>;
+    ) -> Result<Enrolled, StoreError>;
 }
 
 impl<S: Store, L: WatermarkLog> ShardRead for Client<S, L> {
@@ -36,13 +35,13 @@ impl<S: Store, L: WatermarkLog> ShardRead for Client<S, L> {
 
     fn label(
         &mut self,
-        read: &Read<ShardRecord>,
-        (target, id): (Target, FormatId),
+        enrolled: &Enrolled,
+        (session, id): (&Session, FormatId),
         state: LabelState,
-    ) -> Result<Read<ShardRecord>, StoreError> {
+    ) -> Result<Enrolled, StoreError> {
         match state {
-            LabelState::Pending => self.label_pending(read, target, id),
-            LabelState::Committed => self.label_commit(read, target, id),
+            LabelState::Pending => self.label_pending(enrolled, session, id),
+            LabelState::Committed => self.label_commit(enrolled, session, id),
         }
     }
 }
@@ -113,7 +112,7 @@ impl<P: Platform, D: Disk> Tenancy for Volume<'_, '_, P, D> {
 pub struct Renewal<'c> {
     client: &'c mut dyn ShardRead,
     sent_at: Option<u64>,
-    enrolled: Option<Read<ShardRecord>>,
+    enrolled: Option<Enrolled>,
 }
 
 impl<'c> Renewal<'c> {
@@ -126,24 +125,24 @@ impl<'c> Renewal<'c> {
         }
     }
 
-    pub(crate) fn enroll(&mut self, read: Option<Read<ShardRecord>>) {
-        self.enrolled = read;
+    pub(crate) fn enroll(&mut self, enrollment: Option<super::recover::Enrollment>) {
+        self.enrolled = enrollment.map(super::recover::Enrollment::into_enrolled);
     }
 
     pub(crate) fn enrolled(&self) -> Option<&Read<ShardRecord>> {
-        self.enrolled.as_ref()
+        self.enrolled.as_ref().map(Enrolled::read)
     }
 
     pub(crate) fn write_label(
         &mut self,
-        target: Target,
+        session: &Session,
         id: FormatId,
         state: LabelState,
     ) -> Result<(), StoreError> {
-        let Some(read) = self.enrolled.as_ref() else {
+        let Some(enrolled) = self.enrolled.as_ref() else {
             return Err(StoreError::Absent);
         };
-        let written = self.client.label(read, (target, id), state)?;
+        let written = self.client.label(enrolled, (session, id), state)?;
         self.enrolled = Some(written);
         Ok(())
     }
@@ -227,15 +226,9 @@ pub(crate) fn read_naming<P: Platform, D: Disk>(volume: &mut Volume<'_, '_, P, D
         active,
         ..crate::storage::store_tests::record()
     };
-    let store = crate::storage::store::sim::Shared::new();
+    let record = crate::storage::store_tests::instance_reach(record);
+    let store = crate::storage::store_tests::planted(&record);
     let mut client = crate::storage::store_tests::client(&store);
-    client.create_shard(record).expect("the naming record");
-    crate::failover::takeover::tests::rewrite(&store, |record| ShardRecord {
-        reach: crate::failover::records::Reach::Instance,
-        spare: None,
-        standby: None,
-        ..record
-    });
     Renewal::new(&mut client)
         .read(volume, 0)
         .expect("a naming read");

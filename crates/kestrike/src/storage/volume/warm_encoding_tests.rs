@@ -16,8 +16,8 @@ use crate::storage::store::sim::Shared;
 use crate::storage::store_tests::{client, shard};
 use crate::storage::volume_fixture::{OneBlock, attach_under};
 use crate::storage::warm_sim::{
-    append_suffix_as, attach_successor, block_unit, object_key, removal_of, row_unit, shard_store,
-    storage, tenure_a_with, tick,
+    append_suffix_as, append_suffix_to, attach_successor, block_unit, object_key, removal_of,
+    row_unit, shard_store, storage, tenure_a_with, tick,
 };
 use crate::storage::{IO_UNIT, MetadataOutcome, Readiness, ServingAuthority};
 
@@ -67,6 +67,7 @@ struct Case {
     objects: u8,
     insert: bool,
     failed: Option<Failed>,
+    hole: Option<u64>,
 }
 
 impl Case {
@@ -79,6 +80,7 @@ impl Case {
             objects: COUNT,
             insert: false,
             failed: None,
+            hole: None,
         }
     }
 }
@@ -167,7 +169,7 @@ fn recovered_by(case: Case) -> Seen {
             vec![removal_of(entry)]
         }
     };
-    if case.failed == Some(Failed::Block) {
+    if case.failed == Some(Failed::Block) || case.hole.is_some() {
         let entry = (a.entries.iter())
             .find(|entry| entry.key == object_key(COUNT))
             .expect("premise: the checkpoint holds the last object");
@@ -177,7 +179,13 @@ fn recovered_by(case: Case) -> Seen {
         Tail::Other => other(case.writer),
         Tail::Own | Tail::Neither => case.writer,
     };
-    let appended = append_suffix_as(&records, (0, write), &suffix, case.certified);
+    let appended = match case.hole {
+        Some(blocks) => {
+            let certified = (blocks > 0).then_some(blocks);
+            append_suffix_to(&records, (0, write), &suffix, certified)
+        }
+        None => append_suffix_as(&records, (0, write), &suffix, case.certified),
+    };
     assert!(
         appended.unreserved.is_none(),
         "premise: the suffix reserves"
@@ -190,7 +198,7 @@ fn recovered_by(case: Case) -> Seen {
     for (lsn, bytes) in &appended.blocks {
         let at = block_unit(*lsn) as usize * IO_UNIT;
         let mut bytes = bytes.clone();
-        if case.tail == Tail::Neither {
+        if case.tail == Tail::Neither || (case.hole.is_some() && *lsn == 0) {
             bytes.iter_mut().for_each(|byte| *byte = !*byte);
         }
         a.media.borrow_mut()[at..at + IO_UNIT].copy_from_slice(&bytes);
@@ -445,6 +453,97 @@ fn a_warm_load_of_a_sealed_tenure_on_an_area_admitted_atomic_refuses_its_sealed_
         assert!(
             seen.record_kept,
             "{case}: the shard record and the media are unchanged"
+        );
+    }
+}
+
+#[test]
+fn a_hole_below_the_certified_end_beside_a_block_of_the_other_encoding_refuses_as_the_other_encoding()
+ {
+    for area in [BlockWrite::Sealed, BlockWrite::Atomic] {
+        let both = recovered_by(Case {
+            hole: Some(1),
+            ..Case::of(area, Tail::Other)
+        });
+        held_with_nothing_written(&both, LoadRefusal::OtherEncoding, &format!("{area:?}"));
+        let alone = recovered_by(Case {
+            hole: Some(1),
+            ..Case::of(area, Tail::Own)
+        });
+        let case = format!("{area:?}, the hole with a block of its own encoding behind it");
+        held_with_nothing_written(&alone, LoadRefusal::StaleWrite, &case);
+    }
+}
+
+#[test]
+fn a_block_of_the_other_encoding_above_a_hole_at_the_certified_end_refuses_as_the_other_encoding() {
+    for area in [BlockWrite::Sealed, BlockWrite::Atomic] {
+        let above = recovered_by(Case {
+            hole: Some(0),
+            ..Case::of(area, Tail::Other)
+        });
+        held_with_nothing_written(&above, LoadRefusal::OtherEncoding, &format!("{area:?}"));
+        let own = recovered_by(Case {
+            hole: Some(0),
+            ..Case::of(area, Tail::Own)
+        });
+        let case = format!("{area:?}, the hole with a block of its own encoding above it");
+        held_with_nothing_written(&own, LoadRefusal::StaleWrite, &case);
+    }
+}
+
+#[test]
+fn a_host_restart_over_a_suffix_block_of_the_other_encoding_holds_with_the_same_checkpoint_named() {
+    use crate::failover::restart::tests::shard_now;
+    use crate::host::Exit;
+    use crate::host::serve::tests::{restart_over, warm_volume_from};
+    use crate::storage::warm_sim::{sealed_suffix_block, suffix_block};
+    for reader in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        let _facts = (reader == BlockWrite::Sealed).then(|| OneBlock::hold(reader));
+        let (store, media, _) = match reader {
+            BlockWrite::Atomic => warm_volume_from(0, sealed_suffix_block),
+            BlockWrite::Sealed => warm_volume_from(0, suffix_block),
+        };
+        let roots = [0, IO_UNIT].map(|at| {
+            let version = media.borrow()[at + 8..at + 10].try_into().unwrap();
+            u16::from_le_bytes(version)
+        });
+        let written = match reader {
+            BlockWrite::Atomic => 0x8004,
+            BlockWrite::Sealed => 0x8005,
+        };
+        assert_eq!(roots, [written; 2], "{reader:?}: the tenure's own roots");
+        let recorded = shard_now(&store);
+        let named = recorded.checkpoint;
+        assert!(named.is_some(), "{reader:?}: the record names a checkpoint");
+        let commits = || store.0.borrow().commit_count(&Key::Shard(shard()));
+        let committed = commits();
+        let before = media.borrow().clone();
+        let (exit, target, outcome, writes) = restart_over(&store, &media);
+        assert_eq!(
+            outcome,
+            Some(MetadataOutcome::Unloadable(LoadRefusal::OtherEncoding)),
+            "{reader:?}"
+        );
+        assert_eq!(exit, Exit::Held { recovery: target }, "{reader:?}");
+        assert_eq!(writes, 0, "{reader:?}: the attach writes nothing");
+        assert!(
+            *media.borrow() == before,
+            "{reader:?}: the media is unchanged"
+        );
+        let bumped = ShardRecord {
+            attempts: recorded.attempts + 1,
+            ..recorded
+        };
+        assert_eq!(
+            shard_now(&store),
+            bumped,
+            "{reader:?}: the record holds the restart's bump and the same named checkpoint"
+        );
+        assert_eq!(
+            commits(),
+            committed + 1,
+            "{reader:?}: the restart's bump is the shard record's one commit"
         );
     }
 }

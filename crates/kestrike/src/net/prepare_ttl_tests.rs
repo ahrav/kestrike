@@ -3,11 +3,14 @@
 //! tests' golden set and change one field at a time. A time to live of 1 ms or of the field's maximum
 //! parses and encodes. If the total or the count differs from the value computed from the manifest's two
 //! lengths, both the parser and the encoder reject the frame and name the field. The tests compute each
-//! expected value from the manifest's two lengths.
+//! expected value from the manifest's two lengths. The golden's total and its body need the same three
+//! fragments, so one more PREPARE, built here, has a total that needs a fragment more than its body: both
+//! entries refuse it with the body's count.
 
 use super::datagram::HEADER_LEN;
 use super::frame::{Field, FrameError, Header, Kind, encode, parse};
-use super::frame_tests::{crc, goldens, header_of, reseal};
+use super::frame_tests::{Raw, crc, goldens, header_of, reseal};
+use super::geometry::FRAGMENT_LEN;
 
 /// Where the header keeps the total, the fragment count and the time to live, big-endian.
 const TOTAL_AT: usize = 80;
@@ -18,8 +21,8 @@ const REMAINING_AT: usize = 124;
 /// fragments carry.
 const METADATA_LEN: u32 = 10;
 const BODY_LEN: u32 = 20_000;
-const TOTAL: u64 = 20_010;
-const COUNT: u32 = 3;
+const TOTAL: u64 = METADATA_LEN as u64 + BODY_LEN as u64;
+const COUNT: u32 = TOTAL.div_ceil(FRAGMENT_LEN as u64) as u32;
 
 /// The header's bytes as the encoder writes them, or its refusal. A PREPARE has no body.
 fn encoded(header: &Header) -> Result<[u8; HEADER_LEN], FrameError> {
@@ -158,4 +161,50 @@ fn a_put_prepare_whose_manifest_disagrees_fails_naming_the_total_or_the_count() 
         assert_eq!(received, refused(field), "parse: {case}");
         assert_eq!(sent.map(|_| ()), refused(field), "encode: {case}");
     }
+}
+
+/// The count is the fragment count of the total and not of the body alone. A PREPARE of 300 metadata bytes
+/// ahead of two full fragments of body has a total of three fragments; it parses and encodes with that count,
+/// and with the body's count of two the parser and the encoder each refuse it naming the count.
+#[test]
+fn a_put_prepare_with_the_fragment_count_of_its_body_alone_fails_naming_the_count() {
+    const METADATA: u32 = 300;
+    const BODY: u32 = 2 * FRAGMENT_LEN;
+    const OF_TOTAL: u32 = (METADATA + BODY).div_ceil(FRAGMENT_LEN);
+    const OF_BODY: u32 = BODY.div_ceil(FRAGMENT_LEN);
+    const _: () = assert!(
+        OF_TOTAL != OF_BODY,
+        "the total's fragment count differs from the body's"
+    );
+    let mut raw = Raw::put(Kind::PutPrepare as u8, METADATA, BODY);
+    raw.remaining = 1;
+    let header = header_of(&raw);
+    assert_eq!(
+        (header.kind, header.metadata_len, header.body_len),
+        (Kind::PutPrepare, METADATA, BODY),
+        "premise: the frame is a PREPARE of the two lengths"
+    );
+    assert_eq!(
+        (header.total, header.count, header.remaining_ms),
+        (u64::from(METADATA + BODY), OF_TOTAL, 1),
+        "premise: the frame states the sum, the sum's fragment count and a time to live"
+    );
+    let bytes = raw.bytes();
+    assert_eq!(
+        (parsed(&bytes), encoded(&header).map(|out| out.to_vec())),
+        (Ok(header), Ok(bytes)),
+        "premise: the PREPARE with its total's fragment count parses and encodes"
+    );
+    let received = parsed(&raw.edited(|b| {
+        b[COUNT_AT..COUNT_AT + 4].copy_from_slice(&OF_BODY.to_be_bytes());
+    }));
+    let sent = encoded(&Header {
+        count: OF_BODY,
+        ..header
+    });
+    assert_eq!(
+        (received, sent.map(|_| ())),
+        (refused(Field::Count), refused(Field::Count)),
+        "the parser and the encoder refuse the body's fragment count"
+    );
 }

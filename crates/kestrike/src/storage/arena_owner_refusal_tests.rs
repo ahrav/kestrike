@@ -12,49 +12,21 @@
 //! successor's as found, and leave the lists, the words and the bits as they
 //! were.
 //!
-//! Each test builds its own one-root arena on the heap, as
-//! `storage::blocks_tests` does. A step that only sets the scene is a
-//! premise and says so in its message; the judgments come after it.
+//! Each test builds its own arena on the heap from the tables of
+//! `storage::blocks_tests`, with one root. A step that only sets the scene
+//! is a premise and says so in its message; the judgments come after it.
 
 use super::allocation::AllocationId;
-use super::blocks::{ArenaError, ArenaLists, BIT_WORDS, Block, BlockArena, ROOT_WORDS};
+use super::blocks::{ArenaError, Block, BlockArena};
+use super::blocks_tests::{Tables, owner};
 use super::budget::WorkBudget;
 use super::extent::ExtentLocator;
-use super::tables::SlotIndex;
 
 /// The object slot whose sequence block is returned and taken again.
 const SLOT: usize = 5;
 /// The extent count of the blocks under test: 16 header bytes and four
 /// locators take one 64-byte block, two granules.
 const COUNT: u32 = 4;
-
-/// One root's arena tables on the heap, as the control mapping holds them.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Tables {
-    lists: ArenaLists,
-    words: Vec<u64>,
-    bits: Vec<u64>,
-}
-
-impl Tables {
-    fn new() -> Self {
-        let mut tables = Self {
-            lists: ArenaLists::EMPTY,
-            words: vec![0; ROOT_WORDS],
-            bits: vec![0; BIT_WORDS],
-        };
-        tables.arena().init();
-        tables
-    }
-
-    fn arena(&mut self) -> BlockArena<'_> {
-        BlockArena::attach(&mut self.lists, &mut self.words, &mut self.bits)
-    }
-}
-
-fn owner(slot: usize, incarnation: u32) -> AllocationId {
-    AllocationId::new(SlotIndex(slot), incarnation)
-}
 
 /// The locator a test appends at `index`, distinct for every index.
 fn locator(index: u32) -> ExtentLocator {
@@ -157,7 +129,7 @@ fn asked(tables: &mut Tables, block: Block, owner: AllocationId, count: u32) -> 
 #[test]
 fn an_earlier_incarnation_of_a_reused_slot_is_refused_owner_and_changes_nothing() {
     let (earlier, successor) = (owner(SLOT, 1), owner(SLOT, 2));
-    let mut tables = Tables::new();
+    let mut tables = Tables::new(1);
     let whole = tables.clone();
 
     let old_block = allocated(&mut tables, earlier, COUNT);
@@ -178,15 +150,8 @@ fn an_earlier_incarnation_of_a_reused_slot_is_refused_owner_and_changes_nothing(
     let before = tables.clone();
 
     let stale = asked(&mut tables, block, earlier, COUNT);
-    let own = {
-        let arena = tables.arena();
-        (
-            arena.held(block, successor, COUNT),
-            arena.prefix(block, successor, COUNT).map(<[u64]>::to_vec),
-        )
-    };
     let unchanged = tables == before;
-    returned(&mut tables, block, successor, COUNT);
+    let own = asked(&mut tables, block, successor, COUNT);
 
     assert_eq!(
         stale,
@@ -198,9 +163,14 @@ fn an_earlier_incarnation_of_a_reused_slot_is_refused_owner_and_changes_nothing(
     );
     assert!(unchanged, "the arena equals its state before the refusals");
     assert_eq!(
-        own,
-        (Ok(3), Ok(held_prefix)),
-        "the successor reads its own prefix of three locators after the refusals"
+        (own.held, own.open, own.prefix, own.free),
+        (Ok(3), Ok(3), Ok(held_prefix), Ok(())),
+        "the successor reads and opens its own prefix of three locators and returns its block after the refusals"
+    );
+    assert_eq!(
+        own.unchanged,
+        [true, true, true, false],
+        "of the successor's four calls only its free changes the arena"
     );
     assert_eq!(
         tables.lists, whole.lists,
@@ -217,7 +187,7 @@ fn an_earlier_incarnation_of_a_reused_slot_is_refused_owner_and_changes_nothing(
 fn a_handle_inside_the_successors_block_is_not_live_and_another_slot_is_refused_owner() {
     let (earlier, successor) = (owner(SLOT, 1), owner(SLOT, 2));
     let (neighbor, other) = (owner(SLOT + 1, 1), owner(SLOT + 1, 2));
-    let mut tables = Tables::new();
+    let mut tables = Tables::new(1);
     let whole = tables.clone();
 
     // Two one-granule blocks: the neighbor's at granule 0 and the earlier incarnation's at granule 1.
@@ -270,7 +240,7 @@ fn a_handle_inside_the_successors_block_is_not_live_and_another_slot_is_refused_
 #[test]
 fn the_prefix_its_owner_opened_appends_and_pops_without_an_owner_argument() {
     let successor = owner(SLOT, 2);
-    let mut tables = Tables::new();
+    let mut tables = Tables::new(1);
     let block = allocated(&mut tables, successor, COUNT);
 
     let (pushed, full, popped, length) = {

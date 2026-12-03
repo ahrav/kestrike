@@ -1202,10 +1202,17 @@ fn fragment_dropped(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
 pub(crate) const LOST_SOURCE_RELEASED: &str =
     "a lost fragment's source was released before its receipt";
 
+/// The premise of the custody judgment on a lost fragment: a turn saw its
+/// source held.
+const LOST_SOURCE_SEEN: &str = "the lost fragment's source was seen held";
+
 /// A lost fragment retains its source bytes for resends until the cumulative
 /// receipt covers it. The witness needs an observed hold: a turn before the
 /// receipt that saw the source held, or a source still held after it. A first
-/// turn after the release observes no hold and advances unmarked.
+/// turn after the release observes no hold and cannot tell a source freed
+/// behind its receipt from one freed ahead of it, so the premise is unformed:
+/// the step notes that and advances unmarked, and `lost_source_seen` ends
+/// the run under the premise's name behind the history's other judgments.
 fn lost_source_held(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     let object = long_b();
     let at = FRAGMENT_LEN as usize;
@@ -1213,6 +1220,7 @@ fn lost_source_held(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     let held = source_kept(&world.scene.clients[0], lost);
     if receipt_base(world) >= 2 {
         if !held && !world.history.lost_held {
+            world.history.lost_unseen = true;
             return 1;
         }
         return mark(world, "the lost fragment's source stayed held");
@@ -1222,6 +1230,19 @@ fn lost_source_held(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     }
     world.history.lost_held = true;
     STAY
+}
+
+/// Ends a run in which no turn saw the lost fragment's source held
+/// unsuccessful under that premise. The step stands behind the history's
+/// other judgments, so a violation of one of them is recorded first. A run
+/// with an observed hold, and a history whose script replaces `lost-held`,
+/// passes it as a removed step.
+fn lost_source_seen(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    if world.history.lost_unseen {
+        world.first.record(Failure::Unsuccessful(LOST_SOURCE_SEEN));
+        return 0;
+    }
+    1
 }
 
 fn mark_hole(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
@@ -1471,7 +1492,7 @@ const I3_PUT_HOLE: [Step; 16] = [
     step("later", past_retention, later_outcome),
     step("qualified-get", uploader_idle, fresh_get),
     step("qualified-read", fresh_decided, actual_exact),
-    step("pad", always, removed_step),
+    step("lost-seen", always, lost_source_seen),
     JUDGE,
 ];
 
@@ -2774,12 +2795,8 @@ fn judge_pressured_outcome(
             "a pressured request outlived its one deadline",
         );
     }
-    if outcome != Some(Outcome::Pressure(Status::RequestPressure)) {
-        return fail(
-            world,
-            Obligation::Resources,
-            "a GET past the share ended without a typed pressure outcome",
-        );
+    if pressured_outcome_untyped(world, outcome) {
+        return 0;
     }
     let _ = world.scene.clients[1].retire(id);
     world.history.ids.truncate(2);
@@ -2787,6 +2804,23 @@ fn judge_pressured_outcome(
         world,
         "the GET past the share ended typed within its deadline",
     )
+}
+
+/// Fails a GET past the share whose `outcome` is other than the refusal typed
+/// `Status::RequestPressure`. Whether it failed.
+pub(super) fn pressured_outcome_untyped(
+    world: &mut Mixed<'_, '_, '_>,
+    outcome: Option<Outcome>,
+) -> bool {
+    if outcome == Some(Outcome::Pressure(Status::RequestPressure)) {
+        return false;
+    }
+    fail(
+        world,
+        Obligation::Resources,
+        "a GET past the share ended without a typed pressure outcome",
+    );
+    true
 }
 
 const I4_GET_SHARE: [Step; 13] = [
@@ -7600,7 +7634,8 @@ const I11: &[Obligation] = &[Obligation::Progress];
 /// readings with the session left as it is. A premise that does not form
 /// ends the run unsuccessful under its name. `i14-known-result-changed` is a
 /// control: the first history's steps, with the second reading judged as
-/// `Failed(TimedOut)`.
+/// `Failed(TimedOut)`. `i14-known-result-dropped` is a second control: the
+/// same steps, with the second reading judged as absent.
 const I14_FIRST_PUBLISHED: &str = "the first reading was Published";
 const I14_OPENED: &str = "a fresh session opened";
 const I14_REPLACED: &str = "the session was replaced";
@@ -9050,6 +9085,13 @@ pub(crate) const INCIDENTS: [History; 117] = [
         ),
         &["the final DATA drop armed"],
     ),
+    // `lost-held` credits the custody witness from a turn that sees the lost
+    // fragment's source held, and the pass declared here is the ending of a
+    // run with such a turn. Under a root that gives the step its first turn
+    // after the receipt covered the fragment and the client freed the
+    // source, as 193, 274, 344 and 464 do, the run ends unsuccessful under
+    // the premise `LOST_SOURCE_SEEN`, which `lost-seen` records behind the
+    // history's other judgments.
     uploading(
         history(
             "i3-put-hole",
@@ -11740,12 +11782,79 @@ mod tests {
         assert_eq!(hole_at(8_865_281_517_519_135_030), (Outcome::Pass, None));
     }
 
+    /// The listed `i3-put-hole`, declared with the ending of a run in which no
+    /// turn saw the lost fragment's source held: unsuccessful under the
+    /// premise of the custody judgment.
+    fn unseen_hole() -> super::History {
+        let listed = INCIDENTS
+            .iter()
+            .find(|history| history.name == "i3-put-hole")
+            .expect("a listed history");
+        super::History {
+            expect: Expect::Unsuccessful(super::LOST_SOURCE_SEEN),
+            ..*listed
+        }
+    }
+
+    /// Under this root the first `lost-held` turn follows the release of the
+    /// lost fragment's source. The run ends unsuccessful under the premise
+    /// that a turn saw the source held, with an empty violation record, and
+    /// replays to an equal digest.
     #[test]
     fn a_lost_fragment_never_seen_held_leaves_its_custody_unwitnessed() {
-        assert_eq!(
-            hole_at(2_079_899_249_879_653_367),
-            (Outcome::Unsuccessful, None)
-        );
+        use super::super::tests::ends_as_declared_at;
+        ends_as_declared_at(&unseen_hole(), 2_079_899_249_879_653_367);
+    }
+
+    /// Under roots 193, 274, 344 and 464, the four of roots 1 to 500 with
+    /// this ending, the upload's receipt covers the lost fragment and the
+    /// client then frees its source before `lost-held` has its first turn, so
+    /// that turn finds the source free. Three of the four are pinned. Each run
+    /// ends unsuccessful under the premise that a turn saw the source held,
+    /// with an empty violation record, and replays to an equal digest. A step
+    /// that credited the witness unseen would pass these runs, one that judged
+    /// the unseen source as released early would end them in a violation, and
+    /// one that left them to end under the custody witness or another text
+    /// would record that text.
+    #[test]
+    fn a_lost_fragment_freed_before_its_first_custody_turn_ends_unsuccessful_under_the_premise() {
+        use super::super::tests::ends_as_declared_at;
+        let unseen = unseen_hole();
+        for root in [193, 274, 464] {
+            ends_as_declared_at(&unseen, root);
+        }
+    }
+
+    /// `i3-put-hole` with its qualified read judged against a version the
+    /// upload's outcome does not allow.
+    const I3_HOLE_READ_OTHER: [super::Step; 16] = super::replaced(
+        super::I3_PUT_HOLE,
+        "qualified-read",
+        super::step(
+            "qualified-read-other",
+            super::fresh_decided,
+            super::exact_against_other,
+        ),
+    );
+
+    /// The premise that a turn saw the lost fragment's source held is
+    /// recorded behind the history's other judgments. Under a root whose
+    /// first `lost-held` turn follows the release, a qualified read judged
+    /// against another version ends the run in that judgment's violation; a
+    /// premise recorded at `lost-held` would end it unsuccessful before the
+    /// read ran.
+    #[test]
+    fn a_later_judgment_s_violation_is_recorded_ahead_of_the_unseen_hold() {
+        for root in [193, 2_079_899_249_879_653_367] {
+            assert_eq!(
+                ended_under_at("i3-put-hole", &I3_HOLE_READ_OTHER, root).1,
+                Some(Failure::Violation(
+                    Obligation::Bytes,
+                    "a GET disagreed with the upload's judged outcome",
+                )),
+                "{root}"
+            );
+        }
     }
 
     /// A cancelled upload's supplied fragments reach the owner and are
@@ -12551,7 +12660,17 @@ mod tests {
     );
 
     fn ended_under(name: &str, script: &'static [super::Step]) -> (End, Option<Failure>) {
-        let (profile, mut plan, goal) = super::super::named(name, 3).expect(name);
+        ended_under_at(name, script, 3)
+    }
+
+    /// The end and the first failure of history `name` run under `root` with
+    /// `script` in place of its own.
+    fn ended_under_at(
+        name: &str,
+        script: &'static [super::Step],
+        root: u64,
+    ) -> (End, Option<Failure>) {
+        let (profile, mut plan, goal) = super::super::named(name, root).expect(name);
         plan.script = script;
         let chooser = profile.recorder(&super::super::super::sites_for(&plan));
         let (ran, first, _) = super::super::super::mixed_run(

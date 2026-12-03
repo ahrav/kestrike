@@ -63,6 +63,14 @@ COMPLETED_FUZZ = {
 FUZZ_ROWS = select.load_inventory(select.INVENTORY)["qualified"]["fuzz"]["rows"]
 
 
+# The case the workspace lane runs outside the hold, and the output of a passing run of it as `unheld.txt` holds it.
+MOUNT_CASE = re.search(r"^MOUNT_CASE=(\S+)$", (ROOT / "scripts/rust-lane.sh").read_text(), re.M).group(1)
+UNHELD_PASSED = f"test {MOUNT_CASE} ... ok\n"
+UNHELD_OUTPUT = ("     Running unittests src/lib.rs (target/debug/deps/kestrike-0123456789abcdef)\n\nrunning 1 test\n"
+                 f"{UNHELD_PASSED}\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 11501 filtered out; "
+                 "finished in 0.13s\n")
+
+
 def credit_in_process(*args, env=None):
     """Run `verify-receipts.py` with `args` in this process, with the catalog admission and the census, which other
     cases cover, left out and the step summary unset; return (code, report). `env` replaces the environment."""
@@ -288,7 +296,8 @@ class VerifyReceipts(unittest.TestCase):
     def workspace_evidence(self, name="workspace", **kwargs):
         """The workspace lane's evidence as `--cfg ordinary` judges its whole-workspace listing: every declared target
         of every crate, a required target with its witnesses and every other with one test, each with its declared
-        ignores, `kestrike` first."""
+        ignores, `kestrike` first, and `unheld.txt` with the passing run of the case the lane runs outside the
+        hold."""
         headers = {"kestrike": HEADER, "sim_worker": WORKER_HEADER, "soak_cli": SOAK_HEADER}
         self.assertLessEqual(set(WORKSPACE_TARGETS), set(headers), "a workspace record names a test of a target the fixture lists as generic")
         sections = []
@@ -300,7 +309,9 @@ class VerifyReceipts(unittest.TestCase):
                 sections.append((target, (header, runnable, declared["ignored"].get(target, []))))
         sections.sort(key=lambda section: section[0] != "kestrike")
         (header, runnable, ignored), *more = (section for _, section in sections)
-        return self.evidence(name, runnable, ignored, header=header, cfg_args=("--cfg", "ordinary"), more_targets=tuple(more), **kwargs)
+        evidence = self.evidence(name, runnable, ignored, header=header, cfg_args=("--cfg", "ordinary"), more_targets=tuple(more), **kwargs)
+        (evidence / "unheld.txt").write_text(UNHELD_OUTPUT)
+        return evidence
 
     def loom_evidence(self, module, name=None, **kwargs):
         declared = INVENTORY["loom"][module]
@@ -1595,6 +1606,61 @@ class VerifyReceipts(unittest.TestCase):
             {"code": "unbound-input", "record": None, "reason": "the imported receipt differs from the receipt derived from the evidence"},
             report["refusals"],
         )
+
+    def test_a_workspace_receipt_binds_the_run_of_the_case_that_mounts_outside_the_hold(self):
+        """The workspace lane writes `unheld.txt`, the output of its run, outside the hold, of the case
+        `scripts/rust-lane.sh` names as `MOUNT_CASE`, in every run. A completed workspace receipt binds the file and
+        credit reads it again: it credits only where the file's libtest outcome lines are that case's `ok` and no
+        other, so a file without the line, with the case failed or ignored, with another case's line or with a
+        second line is `missing-result`. Evidence without the file credits nothing, whatever else it holds: it is
+        `unbound-input` and `missing-result`, so no evidence stands for a suite that ran unheld by lacking it. A
+        file changed or removed behind the receipt, and a receipt that binds no digest for it, is `unbound-input`."""
+        credit = ("credit", "--job", "workspace", "--revision", REVISION)
+        evidence = self.workspace_evidence("ran")
+        code, report = self.run_script(*credit, "--evidence", str(evidence))
+        self.assertEqual((code, report["refusals"]), (0, []), report)
+        receipt = self.receipt_of(evidence)
+        self.assertIn("unheld.txt", receipt["inputs"])
+        lacking = self.workspace_evidence("lacking")
+        (lacking / "unheld.txt").unlink()
+        code, report = self.run_script(*credit, "--evidence", str(lacking))
+        self.assertEqual((code, self.codes(report)), (1, ["missing-result", "unbound-input"]), report)
+        reasons = [r["reason"] for r in report["refusals"]]
+        self.assertEqual(reasons[0], "the receipt binds no digest for unheld.txt")
+        self.assertRegex(reasons[1], rf"\Aunheld\.txt cannot be read for the run of {re.escape(MOUNT_CASE)} outside the hold: ")
+        for name, text, lines in (
+                ("no outcome line", UNHELD_OUTPUT.replace(UNHELD_PASSED, ""), []),
+                ("failed", UNHELD_OUTPUT.replace(UNHELD_PASSED, f"test {MOUNT_CASE} ... FAILED\n"), [f"{MOUNT_CASE} ... FAILED"]),
+                ("ignored", UNHELD_OUTPUT.replace(UNHELD_PASSED, f"test {MOUNT_CASE} ... ignored\n"), [f"{MOUNT_CASE} ... ignored"]),
+                ("another case", UNHELD_OUTPUT.replace(MOUNT_CASE, "bind::another::case"), ["bind::another::case ... ok"]),
+                ("a second line", UNHELD_OUTPUT + UNHELD_PASSED, [f"{MOUNT_CASE} ... ok"] * 2),
+                ("empty", "", [])):
+            with self.subTest(file=name):
+                changed = self.workspace_evidence(f"ran-{name.replace(' ', '-')}")
+                (changed / "unheld.txt").write_text(text)
+                code, report = self.run_script(*credit, "--evidence", str(changed))
+                self.assertEqual((code, self.codes(report)), (1, ["missing-result"]), report)
+                self.assertEqual([r["reason"] for r in report["refusals"]],
+                                 [f"unheld.txt holds the outcome lines {lines}, not the one passing run of {MOUNT_CASE} outside the hold"])
+        judged = evidence / "judged.json"
+        judged.write_text(json.dumps(receipt))
+        behind = (*credit, "--evidence", str(evidence), "--receipt", str(judged))
+        code, report = self.run_script(*behind)
+        self.assertEqual((code, report["refusals"]), (0, []), report)
+        unbound = {name: digest for name, digest in receipt["inputs"].items() if name != "unheld.txt"}
+        judged.write_text(json.dumps(dict(receipt, inputs=unbound)))
+        code, report = self.run_script(*behind)
+        self.assertEqual((code, self.codes(report)), (1, ["unbound-input"]), report)
+        self.assertIn("the receipt binds no digest for unheld.txt", [r["reason"] for r in report["refusals"]])
+        judged.write_text(json.dumps(receipt))
+        (evidence / "unheld.txt").write_text(UNHELD_OUTPUT + "\n")
+        code, report = self.run_script(*behind)
+        self.assertEqual((code, self.codes(report)), (1, ["unbound-input"]), report)
+        self.assertIn("unheld.txt changed since the receipt or is missing", [r["reason"] for r in report["refusals"]])
+        (evidence / "unheld.txt").unlink()
+        code, report = self.run_script(*behind)
+        self.assertEqual((code, self.codes(report)), (1, ["missing-result", "unbound-input"]), report)
+        self.assertIn("unheld.txt changed since the receipt or is missing", [r["reason"] for r in report["refusals"]])
 
     def test_a_miri_receipt_credits_the_detector_record_only_with_its_bound_control_outcomes(self):
         """`controls.txt`, one line per inventory control with its exit and whether its diagnostic appeared, is a
@@ -5738,8 +5804,18 @@ class Intake(unittest.TestCase):
         "`crates/kestrike/src/net/world_tests/narrate/rules.rs`, a model under `tla/` or `quint/`, or an item a row of "
         "`verification/models/links.json` cites",
         "It adds its `contract-change` row with `property_action`",
-        "A reviewer reports a contract change without its row",
+        "names each record whose `invariant` the pull request changes: the record's id is the `reference` of the row's "
+        "`property_action`, or stands whole in `changed`, with no letter, digit or `-` beside it",
+        "`python3 scripts/verify-receipts.py admit --base REF` holds that rule for a changed `invariant`",
+        "refuses, under the code `contract-change`, a changed one that no `contract-change` row absent from the merge base "
+        "names; the refusal names the record",
+        "A record the merge base lacks is new and needs no row",
+        "A call that names no base compares no earlier text and says so",
+        "`admit` compares no rule text, model or cited item with a base: a reviewer reports one of those changed without "
+        "its row",
     )
+    UNBASED_STEP = ("The `Obligation catalog admission` step of CI is such a call, so a reviewer still reports a changed "
+                    "`invariant` without its row")
 
     def test_the_guide_states_the_review_rules_and_every_word_admit_reads_and_review_md_points_at_it(self):
         self.assertIn("(docs/agents/ci.md#intake)", (verify.ROOT / "REVIEW.md").read_text())
@@ -5754,13 +5830,21 @@ class Intake(unittest.TestCase):
                  *verify.FIX_STATES, *verify.ACTION_PLACES, "id", "kind", "class", "property", "site", "fix", "pair",
                  "cause", "evidence", "catch", "exclusion", "property_action", "sources", "holds", "corrected",
                  "reason", "covers", "approval", "added", "none", "reference", "pull_request", "fix.regression",
-                 "catch.also"]
+                 "catch.also", "changed"]
         for word in words:
             with self.subTest(word=word):
                 self.assertIn(f"`{word}`", section)
         for cause, (first, second) in verify.CAUSE_EVIDENCE.items():
             with self.subTest(cause=cause):
                 self.assertIn(f"`{first}` and `{second}`", section)
+
+    def test_the_guide_says_the_ci_step_names_no_base_exactly_while_the_workflow_step_names_none(self):
+        guide = (verify.ROOT / "docs/agents/ci.md").read_text()
+        section = " ".join(guide.split("\n### Intake\n", 1)[1].split("\n## ", 1)[0].split())
+        self.assertEqual(WORKFLOW.count("      - name: Obligation catalog admission\n"), 1)
+        step = WORKFLOW.split("      - name: Obligation catalog admission\n", 1)[1].split("\n      - name: ", 1)[0]
+        self.assertIn("python3 scripts/verify-receipts.py admit", step)
+        self.assertEqual(self.UNBASED_STEP in section, "--base" not in step)
 
     def test_the_simulation_guide_counts_every_model_directory_admit_resolves_as_an_agreed_place(self):
         guide = " ".join((verify.ROOT / "docs/agents/simulation.md").read_text().split())
@@ -5891,6 +5975,265 @@ class ControlRatchet(unittest.TestCase):
                 code, report = self.admit()
                 self.assertEqual((code, report["credited"]), (verify.CRASHED, False), report)
                 self.assertIn(f"unreadable {self.list}", report["crash"])
+
+
+
+class ContractChange(unittest.TestCase):
+    """The comparison `admit --base` makes: a record whose `invariant` differs from the base's needs a
+    `contract-change` row the base lacks that names it. The judgment cases feed `contract_judgment` fixed records
+    and rows; the command cases run `admit` over a scratch repository the test commits."""
+
+    CHANGED, UNCHANGED, NEW = "store-keeps-order", "store-keeps-order-verified", "a-record-new-on-the-head"
+    EARLIER, LATER = "the earlier text", "the earlier text, and a clause"
+
+    @staticmethod
+    def record(name, invariant="i"):
+        return {**ControlRatchet.record(name), "invariant": invariant}
+
+    @staticmethod
+    def row(name, reference=None, changed="one clause", kind="contract-change"):
+        action = {"action": "added", "place": "obligation", "reference": reference} if reference else {"action": "none", "reason": "r"}
+        return {"id": name, "kind": kind, "changed": changed, "property_action": action}
+
+    def head(self, changed=LATER):
+        return {"records": [self.record(self.CHANGED, changed), self.record(self.UNCHANGED), self.record(self.NEW, "a new text")]}
+
+    def judge(self, *rows, held=(), catalog=None, base=None):
+        base = {self.CHANGED: self.EARLIER, self.UNCHANGED: "i"} if base is None else base
+        return verify.contract_judgment(catalog or self.head(), {row["id"]: row for row in rows}, base, set(held))
+
+    def assertRefused(self, judgment, *records):
+        refusals, _ = judgment
+        self.assertEqual([(r["code"], r["record"]) for r in refusals], [("contract-change", name) for name in records], refusals)
+        for refusal in refusals:
+            self.assertIn(f"the invariant of {refusal['record']} differs from the base's", refusal["reason"])
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix="kestrike-contract-")
+        self.addCleanup(temp.cleanup)
+        self.repo = Path(temp.name) / "repo"
+        self.environment = {**{name: value for name, value in os.environ.items() if not name.startswith("GIT_")},
+                            "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+        self.git("init", "-q", "-b", "main", str(self.repo), at=temp.name)
+
+    def git(self, *args, at=None):
+        return subprocess.run(("git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args), cwd=at or self.repo,
+                              env=self.environment, capture_output=True, text=True, check=True).stdout.strip()
+
+    def commit(self, catalog, *rows):
+        """Commits the tree that holds `catalog`, a catalog or its text or None for no catalog, and the intake
+        `rows` alone, and returns the commit."""
+        register = self.repo / "verification/intake"
+        shutil.rmtree(self.repo / "verification", ignore_errors=True)
+        register.mkdir(parents=True)
+        (self.repo / "kept").write_text("the tree is never empty\n")
+        if catalog is not None:
+            (self.repo / "verification/obligations.json").write_text(catalog if isinstance(catalog, str) else json.dumps(catalog))
+        for row in rows:
+            (register / f"{row['id']}.json").write_text(json.dumps(row))
+        self.git("add", "-A")
+        self.git("commit", "-q", "--allow-empty", "-m", "a tree")
+        return self.git("rev-parse", "HEAD")
+
+    def admit(self, *argv):
+        """Runs `admit` with `argv` in the scratch repository, with catalog admission, the census and the control
+        ratchet stubbed, and returns its exit code, its JSON report and its standard error."""
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.ExitStack() as stack:
+            for patch in (mock.patch.object(verify, "ROOT", self.repo), mock.patch.object(verify, "load_select_tests", return_value=select),
+                          mock.patch.object(verify, "CATALOG", self.repo / "verification/obligations.json"),
+                          mock.patch.object(verify, "INTAKE", self.repo / "verification/intake"),
+                          mock.patch.object(verify, "admit", return_value=[]),
+                          mock.patch.object(verify, "census_judgment", return_value=([], [])),
+                          mock.patch.object(verify, "ratchet_judgment", return_value=([], 0)),
+                          contextlib.redirect_stdout(out), contextlib.redirect_stderr(err)):
+                stack.enter_context(patch)
+            code = verify.main(["admit", *argv])
+        return code, json.loads(out.getvalue()), err.getvalue()
+
+    def earlier(self, *rows):
+        return self.commit({"records": [self.record(self.CHANGED, self.EARLIER), self.record(self.UNCHANGED)]}, *rows)
+
+    def assertRefusedBy(self, result, base, *records):
+        code, report, err = result
+        self.assertEqual((code, report["credited"], report.get("contract_base")), (verify.REFUSED, False, base), report)
+        self.assertEqual([(r["code"], r["record"]) for r in report["refusals"]], [("contract-change", name) for name in records])
+        for name in records:
+            self.assertIn(f"verify-receipts: contract-change: the invariant of {name} differs from the base's", err)
+
+    def assertAdmittedBy(self, result, base, changes):
+        code, report, _ = result
+        self.assertEqual((code, report["credited"], report["refusals"]), (verify.ADMITTED, True, []), report)
+        self.assertEqual((report.get("contract_base"), report.get("contract_changes")), (base, changes))
+
+    def test_a_changed_invariant_with_a_new_row_that_names_its_record_is_admitted(self):
+        self.assertIn("contract-change", verify.REFUSALS)
+        rows = [self.row("by-reference", reference=self.CHANGED)]
+        rows += [self.row(f"by-text-{at}", changed=text) for at, text in enumerate((
+            self.CHANGED, f"The invariant of {self.CHANGED} gains one clause.", f"{self.CHANGED}: one clause",
+            f"one clause of `{self.CHANGED}`", f"{self.CHANGED}'s invariant, and that of {self.UNCHANGED}"))]
+        for row in rows:
+            with self.subTest(row=row["id"]):
+                self.assertEqual(self.judge(row), ([], [{"record": self.CHANGED, "rows": [row["id"]]}]))
+        self.assertEqual(self.judge(*rows), ([], [{"record": self.CHANGED, "rows": sorted(row["id"] for row in rows)}]))
+
+    def test_a_changed_invariant_without_a_row_is_refused_and_the_refusal_names_the_record(self):
+        judgment = self.judge()
+        self.assertRefused(judgment, self.CHANGED)
+        self.assertEqual(judgment[1], [{"record": self.CHANGED, "rows": []}])
+        self.assertEqual(self.judge(catalog=self.head(self.EARLIER)), ([], []))
+
+    def test_a_record_new_on_the_head_is_admitted(self):
+        self.assertNotIn(self.NEW, {self.CHANGED, self.UNCHANGED})
+        self.assertEqual(self.judge(catalog=self.head(self.EARLIER)), ([], []))
+        self.assertEqual(self.judge(base={}), ([], []))
+        self.assertRefused(self.judge(base={self.CHANGED: self.EARLIER, self.UNCHANGED: "i", self.NEW: "an earlier text"}),
+                           self.CHANGED, self.NEW)
+
+    def test_a_row_that_names_another_record_is_refused(self):
+        longer, later = self.UNCHANGED, f"warm-{self.CHANGED}"
+        self.assertTrue(longer.startswith(self.CHANGED) and later.endswith(self.CHANGED))
+        # A small letter, a capital and a digit, each before the id and after it: the `-` rows alone would pass
+        # with the letters and digits gone from the pattern.
+        beside = [self.row(f"{mark}-{side}", changed=text) for mark in ("s", "S", "2") for side, text in (
+            ("before", f"{mark}{self.CHANGED} gains a clause"), ("after", f"{self.CHANGED}{mark} gain a clause"))]
+        self.assertEqual(len(beside), 6)
+        for row in (self.row("other-reference", reference=longer), self.row("other-text", changed=f"The invariant of {longer}."),
+                    self.row("longer-id", changed=longer), self.row("later-id", changed=f"{later} gains a clause"), *beside,
+                    self.row("no-name"), {"id": "wrong-types", "kind": "contract-change", "changed": [self.CHANGED],
+                                          "property_action": self.CHANGED}):
+            with self.subTest(row=row["id"]):
+                judgment = self.judge(row)
+                self.assertRefused(judgment, self.CHANGED)
+                self.assertEqual(judgment[1], [{"record": self.CHANGED, "rows": []}])
+
+    def test_a_row_the_base_holds_or_of_another_kind_names_no_change(self):
+        named = self.row("names-it", reference=self.CHANGED, changed=f"The invariant of {self.CHANGED}.")
+        self.assertEqual(self.judge(named)[0], [])
+        self.assertRefused(self.judge(named, held=["names-it"]), self.CHANGED)
+        for kind in ("incident", "escape", "disagreement", None):
+            with self.subTest(kind=kind):
+                self.assertRefused(self.judge({**named, "kind": kind}), self.CHANGED)
+
+    def test_each_changed_record_needs_a_row_that_names_it(self):
+        catalog = {"records": [self.record(self.CHANGED, self.LATER), self.record(self.UNCHANGED, "another text")]}
+        both = self.row("both", reference=self.CHANGED, changed=f"The invariants of {self.CHANGED} and {self.UNCHANGED}.")
+        self.assertEqual(self.judge(both, catalog=catalog),
+                         ([], [{"record": self.CHANGED, "rows": ["both"]}, {"record": self.UNCHANGED, "rows": ["both"]}]))
+        one = self.row("one", reference=self.CHANGED)
+        judgment = self.judge(one, catalog=catalog)
+        self.assertRefused(judgment, self.UNCHANGED)
+        self.assertEqual(judgment[1], [{"record": self.CHANGED, "rows": ["one"]}, {"record": self.UNCHANGED, "rows": []}])
+
+    def test_admit_with_a_base_refuses_a_changed_invariant_until_a_row_the_base_lacks_names_it(self):
+        stale = self.row("contract-change-earlier", reference=self.CHANGED, changed=f"The invariant of {self.CHANGED}.")
+        base = self.earlier(stale)
+        self.assertAdmittedBy(self.admit("--base", base), base, [])
+        self.commit(self.head(), stale)
+        self.assertRefusedBy(self.admit("--base", base), base, self.CHANGED)
+        self.assertRefusedBy(self.admit("--base", "HEAD^"), base, self.CHANGED)
+        other = self.row("contract-change-other", reference=self.UNCHANGED)
+        self.commit(self.head(), stale, other)
+        self.assertRefusedBy(self.admit("--base", base), base, self.CHANGED)
+        named = self.row("contract-change-later", changed=f"The invariant of {self.CHANGED} gains a clause.")
+        head = self.commit(self.head(), stale, other, named)
+        self.assertAdmittedBy(self.admit("--base", base), base, [{"record": self.CHANGED, "rows": ["contract-change-later"]}])
+        self.assertAdmittedBy(self.admit("--base", head), head, [])
+
+    def test_admit_without_a_base_compares_nothing_and_says_so(self):
+        self.earlier()
+        self.commit(self.head())
+        code, report, err = self.admit()
+        self.assertEqual((code, report["credited"], report["refusals"]), (verify.ADMITTED, True, []), report)
+        self.assertEqual((report["contract_base"], report["contract_changes"]), (None, None))
+        self.assertIn("verify-receipts: no --base names a commit", err)
+        self.assertNotIn("no --base", self.admit("--base", "HEAD")[2])
+
+    def test_admit_without_a_base_ends_and_reports_as_it_did_before_the_comparison_and_reads_no_commit(self):
+        # The call of the `Obligation catalog admission` step of CI. `before` is `admit` with the comparison taken
+        # out: a call with no base ends with its code and prints its report with two null members more, and its
+        # standard error holds one line more, over a changed invariant with no row and over a refused register.
+        self.earlier()
+        self.commit(self.head())
+        for refused in (False, True):
+            with self.subTest(refused=refused):
+                if refused:
+                    (self.repo / "verification/intake/no-row.json").write_text("{")
+                with mock.patch.object(verify, "contract_command", return_value=([], {})):
+                    before = self.admit()
+                with mock.patch.object(verify, "git_read", side_effect=AssertionError("a call with no base reads no commit")):
+                    code, report, err = self.admit()
+                self.assertEqual(code, verify.REFUSED if refused else verify.ADMITTED)
+                self.assertEqual([r["code"] for r in report["refusals"]], ["intake"] * refused)
+                self.assertNotIn("contract_base", before[1])
+                self.assertEqual((code, report), (before[0], {**before[1], "contract_base": None, "contract_changes": None}))
+                said = [line for line in err.splitlines() if "no --base names a commit" in line]
+                self.assertEqual(len(said), 1, err)
+                self.assertEqual([line for line in err.splitlines() if line not in said], before[2].splitlines())
+
+    def test_admit_judges_the_tree_against_the_merge_base_so_a_change_on_the_bases_side_is_none_of_its_own(self):
+        fork = self.earlier()
+        self.git("checkout", "-q", "-b", "side")
+        (self.repo / "kept").write_text("a change of the head's side\n")
+        self.git("commit", "-q", "-a", "-m", "the head's side")
+        self.git("checkout", "-q", "main")
+        ahead = self.commit(self.head())
+        self.git("checkout", "-q", "side")
+        self.assertNotEqual(ahead, fork)
+        self.assertAdmittedBy(self.admit("--base", "main"), fork, [])
+        self.assertAdmittedBy(self.admit("--base", ahead), fork, [])
+        self.git("merge", "-q", "--no-edit", "main")
+        self.assertAdmittedBy(self.admit("--base", "main"), ahead, [])
+        self.assertRefusedBy(self.admit("--base", fork), fork, self.CHANGED)
+
+    def test_a_base_without_a_catalog_holds_no_record_so_every_record_is_new(self):
+        empty = self.commit(None)
+        self.commit(self.head())
+        self.assertAdmittedBy(self.admit("--base", empty), empty, [])
+
+    def test_a_base_git_cannot_compare_or_whose_catalog_is_no_json_is_a_crash(self):
+        broken = self.commit("<<<<<<< HEAD\n{}\n")
+        listed = self.commit({"records": 7})
+        self.commit(self.head())
+        unrelated = self.git("commit-tree", "-m", "another history", self.git("hash-object", "-t", "tree", os.devnull))
+        for base, fragment in (("no-such-ref", "--base 'no-such-ref' names no commit"), ("", "--base '' names no commit"),
+                               ("HEAD:kept", "names no commit"), (unrelated, "shares no history with HEAD"),
+                               (broken, f"unreadable verification/obligations.json at {broken}"),
+                               (listed, f"unreadable verification/obligations.json at {listed}")):
+            with self.subTest(base=base):
+                code, report, err = self.admit("--base", base)
+                self.assertEqual((code, report["credited"], report["refusals"]), (verify.CRASHED, False, []), report)
+                self.assertIn(fragment, report["crash"])
+        read = verify.git_read
+        for command, fragment in (("ls-tree", "unreadable tree of "), ("show", "unreadable verification/obligations.json at ")):
+            with self.subTest(failed=command), mock.patch.object(
+                    verify, "git_read", side_effect=lambda *args, failed=command: None if args[0] == failed else read(*args)):
+                code, report, _ = self.admit("--base", "HEAD")
+                self.assertEqual(code, verify.CRASHED, report)
+                self.assertIn(fragment + self.git("rev-parse", "HEAD"), report["crash"])
+
+    def test_the_base_is_read_from_the_checkouts_own_repository_whatever_repository_the_caller_names(self):
+        base = self.earlier()
+        self.commit(self.head())
+        other = self.repo.parent / "other"
+        self.git("init", "-q", "-b", "main", str(other), at=self.repo.parent)
+        self.git("commit", "-q", "--allow-empty", "-m", "another repository", at=other)
+        places = {"GIT_DIR": other / ".git", "GIT_COMMON_DIR": other / ".git", "GIT_OBJECT_DIRECTORY": other / ".git/objects"}
+        for name, place in places.items():
+            with self.subTest(variable=name), mock.patch.dict(os.environ, {name: str(place)}):
+                self.assertRefusedBy(self.admit("--base", base), base, self.CHANGED)
+        self.assertEqual(set(verify.GIT_PLACES), set(places))
+
+    def test_a_base_with_another_command_is_an_argument_error(self):
+        scratch = str(self.repo.parent / "unwritten")
+        for command in (["credit", "--job", "workspace", "--evidence", scratch], ["receipt", "--job", "workspace", "--evidence", scratch],
+                        ["gate", "--event", "push"], ["aggregate", "--lanes", scratch, "--event", "push"]):
+            with self.subTest(command=command[0]):
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err, \
+                        self.assertRaises(SystemExit) as stop:
+                    verify.main([*command, "--base", "main"])
+                self.assertEqual(stop.exception.code, 2)
+                self.assertIn("--base names the commit admit compares the catalog with", err.getvalue())
 
 
 if __name__ == "__main__":

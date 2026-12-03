@@ -76,8 +76,6 @@ mod identify_bytes_tests;
 #[cfg(test)]
 mod identify_capture_tests;
 #[cfg(test)]
-mod identify_decode_tests;
-#[cfg(test)]
 pub(crate) mod identify_fixture;
 #[cfg(test)]
 mod identify_tests;
@@ -101,6 +99,8 @@ mod pool_census_tests;
 mod pool_replay_tests;
 #[cfg(test)]
 mod pool_tests;
+#[cfg(test)]
+mod power_cut_tests;
 mod profile;
 #[cfg(test)]
 mod profile_tests;
@@ -143,7 +143,11 @@ mod table_tests;
 #[cfg(test)]
 mod table_unaligned_tests;
 mod torn_write;
+#[cfg(test)]
+mod write_cache;
 
+#[cfg(test)]
+pub(crate) use acceptance::assume_supplies;
 pub(crate) use acceptance::attaches_kind;
 pub(crate) use acceptance::mechanism;
 pub use acceptance::{
@@ -151,8 +155,6 @@ pub use acceptance::{
     LossState, Mechanism, Observation, OwnershipReading, Provenance, Supply, SupplyRefusal,
     SupplySlot, SupplyVerdict,
 };
-#[cfg(test)]
-pub(crate) use acceptance::{Assumed, assume_supplies};
 pub use arena::{
     ArenaBacking, ArenaFailure, BufferArena, RegistrationHold, ReleaseBlocked, Released,
 };
@@ -211,6 +213,7 @@ pub use spdk::{
     SpdkAttachError, SpdkConfig, SpdkDisk, StatisticsError, StatisticsFailure, StatisticsHandle,
 };
 pub(crate) use spdk::{Native, Spdk};
+pub(crate) use spdk::{attaches_binding, recorded_identity};
 pub use status::{Classification, ControllerEvent, DeviceStatus};
 pub use table::{
     Admission, CommandTable, Failure, Operation, PollReport, QuiesceProgress, Quiesced, ReadDone,

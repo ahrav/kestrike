@@ -34,8 +34,6 @@ mod activation_tests;
 mod ahead_tests;
 mod attach;
 #[cfg(test)]
-mod attach_charge_registrant_tests;
-#[cfg(test)]
 mod attach_claim_order_tests;
 #[cfg(test)]
 mod attach_gate_tests;
@@ -85,6 +83,8 @@ mod ended_read_sweep_tests;
 #[cfg(test)]
 mod expired_report_tests;
 mod fence;
+#[cfg(test)]
+mod first_attach_tests;
 #[cfg(test)]
 mod label_tests;
 #[cfg(test)]
@@ -185,6 +185,8 @@ mod report_tests;
 mod reuse_tests;
 #[cfg(test)]
 mod root_area_tests;
+#[cfg(test)]
+mod sealed_bounds_tests;
 #[cfg(test)]
 mod sealed_older_root_tests;
 #[cfg(test)]

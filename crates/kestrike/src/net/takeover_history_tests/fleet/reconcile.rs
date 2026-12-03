@@ -2333,7 +2333,8 @@ impl Fleet<'_> {
 
     /// The slot-moved case: inside the census read of loop 0's first designation after the loss, a simulated second
     /// writer moves that shard's census slot to another running host of the zone, at the read version and with the
-    /// slot's target unchanged. The witness is set once that write committed, and the run reads planted from then on.
+    /// slot's target unchanged. The witness is set once that write committed, and the run's report reads planted from
+    /// it ([`super::Report::planted`]).
     pub(super) fn move_slot(&mut self, r: usize, survey: &Survey) {
         let due = self.config.scenario == Scenario::SlotMoved && r == 0;
         if !due || self.log.host_losses == 0 || self.recon.slot_moved.is_some() {
@@ -2392,8 +2393,10 @@ impl Fleet<'_> {
         effects.after = Some(Key::Shard(shard));
     }
 
-    /// Clears loop 0's read hook after its actuation, takes the slot-moved witness and marks the run planted if that
-    /// hook's write committed, and returns reconciler 1's loop from the race, which actuated its survey of the round.
+    /// Clears loop 0's read hook after its actuation, takes the slot-moved witness if that hook's write committed, and
+    /// returns reconciler 1's loop from the race, which actuated its survey of the round. The witness enters the log
+    /// alone, where the report reads the move, and the fleet's `planted` flag stays with the profile's one-shot
+    /// plants: it gates them, and one may fall due after the move.
     pub(super) fn raced_back(&mut self) {
         if self.reconcilers.is_empty() {
             return;
@@ -2404,7 +2407,6 @@ impl Fleet<'_> {
         drop(effects);
         if let Some(moved) = self.moved.borrow_mut().take() {
             self.recon.slot_moved = Some(moved);
-            self.planted = true;
         }
         let Some((other, survey, outcomes)) = self.raced.borrow_mut().take() else {
             let lost = unfired && self.config.scenario == Scenario::Racing;
