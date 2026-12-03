@@ -1,5 +1,6 @@
 //! A launch's identity: the checkout's revision and the facts of the mappings file a case binds.
 
+use std::convert::Infallible;
 use std::ffi::OsStr;
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
@@ -8,11 +9,13 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::process::Stdio;
+use std::thread;
 
 use crate::environ::{self, Environ};
 use crate::fixtures::close;
 use crate::json::{Object, Value};
 use crate::paths;
+use crate::process::{FIRST_PAUSE, POLL, drain, joined};
 use crate::python::{self, hexdigest};
 use crate::text::{Text, newlines, strip_str};
 
@@ -57,29 +60,96 @@ impl std::error::Error for RevisionError {}
 ///
 /// A refused name, a start or a wait that fails, an exit other than 0, and a stream that is no UTF-8.
 pub fn git_revision(top: &Path, environ: &Environ) -> Result<String, RevisionError> {
-    environ::check(environ).map_err(RevisionError::Start)?;
-    super::start::admitted().map_err(RevisionError::Start)?;
+    match git_revision_until(top, environ, || Ok::<(), Infallible>(())) {
+        Ok(revision) => revision,
+        Err(never) => match never {},
+    }
+}
+
+/// `git_revision_until` reads the revision as [`git_revision`] does and calls `raised` on each turn
+/// of its wait while `git` runs or a stream stays open. When `raised` returns an error,
+/// `git_revision_until` sends SIGKILL to a `git` it has not reaped, waits for that exit with no
+/// bound and returns the error. The kill by process id is sound only while the caller is the one
+/// waiter for children of the process.
+///
+/// # Errors
+///
+/// The outer error is the one `raised` returned. The inner error is [`git_revision`]'s.
+pub fn git_revision_until<E>(
+    top: &Path,
+    environ: &Environ,
+    mut raised: impl FnMut() -> Result<(), E>,
+) -> Result<Result<String, RevisionError>, E> {
+    let admitted = environ::check(environ).and_then(|()| super::start::admitted());
+    if let Err(error) = admitted {
+        return Ok(Err(RevisionError::Start(error)));
+    }
     let mut command = crate::git::command(environ, "git");
     command
         .arg("-C")
         .arg(top.join("scripts"))
         .args(["rev-parse", "HEAD"])
-        .stdin(Stdio::inherit());
-    let done = command.output().map_err(RevisionError::Start)?;
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => return Ok(Err(RevisionError::Start(error))),
+    };
+    let readers = drain(child.stdout.take()).and_then(|out| Ok((out, drain(child.stderr.take())?)));
+    let (out, err) = match readers {
+        Ok(readers) => readers,
+        Err(error) => {
+            let stopped = child.kill().and_then(|()| child.wait().map(drop));
+            return Ok(Err(RevisionError::Start(stopped.err().unwrap_or(error))));
+        }
+    };
+    let mut exited = None;
+    let mut pause = FIRST_PAUSE;
+    let status = loop {
+        if exited.is_none() {
+            match child.try_wait() {
+                Ok(status) => exited = status,
+                Err(error) => return Ok(Err(RevisionError::Start(error))),
+            }
+        }
+        if let Some(status) = exited
+            && out.is_finished()
+            && err.is_finished()
+        {
+            break status;
+        }
+        if let Err(stop) = raised() {
+            if exited.is_none() && child.kill().is_ok() {
+                let _ = child.wait();
+            }
+            return Err(stop);
+        }
+        thread::sleep(pause);
+        pause = (pause * 2).min(POLL);
+    };
+    let streams = joined(out).and_then(|stdout| Ok((stdout, joined(err)?)));
+    let (stdout, stderr) = match streams {
+        Ok(streams) => streams,
+        Err(error) => return Ok(Err(RevisionError::Start(error))),
+    };
     let decoded = |bytes: Vec<u8>| {
         String::from_utf8(bytes)
             .map(newlines)
             .map_err(|_| RevisionError::Undecodable)
     };
-    let (stdout, stderr) = (decoded(done.stdout)?, decoded(done.stderr)?);
-    let code = python::returncode(done.status);
+    let (stdout, stderr) = match decoded(stdout).and_then(|out| Ok((out, decoded(stderr)?))) {
+        Ok(texts) => texts,
+        Err(error) => return Ok(Err(error)),
+    };
+    let code = python::returncode(status);
     if code != 0 {
-        return Err(RevisionError::Exited {
+        return Ok(Err(RevisionError::Exited {
             code,
             stderr: strip_str(&stderr).to_owned(),
-        });
+        }));
     }
-    Ok(strip_str(&stdout).to_owned())
+    Ok(Ok(strip_str(&stdout).to_owned()))
 }
 
 /// The facts of the mappings file at `path` from one read of its bytes: `path`, the `sha256` of the

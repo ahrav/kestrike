@@ -7,7 +7,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{OpenOptionsExt, symlink};
 use std::path::Path;
 
-use super::{RevisionError, git_revision, mappings_facts};
+use super::{RevisionError, git_revision, git_revision_until, mappings_facts};
 use crate::environ::Environ;
 use crate::hardware_host::probe::{DIRECTORY, alone, chosen, finished, program, start_modes};
 use crate::hardware_host::within::{Opens, fifo, partner, released};
@@ -96,6 +96,46 @@ fn a_stream_outside_utf8_refuses_the_revision() {
         git_revision(Path::new("/top"), &control).expect("a revision"),
         "abc"
     );
+}
+
+/// The stand-in `git` writes its process id and then becomes a `sleep` of 60 seconds, so a wait
+/// that reads no signal fails the first arm after a minute.
+#[test]
+fn a_raised_signal_kills_and_reaps_a_git_that_still_runs() {
+    let scratch = Scratch::new("launch-raised");
+    let pid = scratch.0.join("pid");
+    let started = || {
+        fs::read_to_string(&pid)
+            .ok()
+            .filter(|text| text.ends_with('\n'))
+    };
+    let body = "printf '%s\\n' \"$$\" > \"${0%/*}/../pid\"; exec /usr/bin/sleep 60";
+    let blocks = stand_in(&scratch, "blocks", body);
+    let mut turns = 0;
+    let ended = git_revision_until(Path::new("/top"), &blocks, || {
+        turns += 1;
+        started().map_or(Ok(()), |_| Err(15))
+    });
+    assert!(matches!(ended, Err(15)), "{ended:?}");
+    let child = started().expect("the stand-in wrote its process id");
+    let record = Path::new("/proc").join(child.trim());
+    assert!(
+        !record.exists(),
+        "git {child:?} is reaped: an unreaped child keeps its process record"
+    );
+
+    let body = "/usr/bin/sleep 0.2; printf 'abc123\\n'";
+    let control = stand_in(&scratch, "control", body);
+    let mut turns = 0;
+    let ended = git_revision_until(Path::new("/top"), &control, || {
+        turns += 1;
+        Ok::<(), i32>(())
+    });
+    assert!(
+        matches!(&ended, Ok(Ok(revision)) if revision == "abc123"),
+        "{ended:?}"
+    );
+    assert!(turns > 1, "the wait reads the record while git runs: {turns}");
 }
 
 /// A `PATH` without `git` gives the start's error.

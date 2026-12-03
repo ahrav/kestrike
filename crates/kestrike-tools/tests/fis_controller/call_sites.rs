@@ -25,7 +25,7 @@ const LAUNCHES: [(&str, &str); 4] = [
     ("src/fis_controller/aws.rs", "child"),
     ("src/fis_controller/judge.rs", "judge"),
     ("src/fis_controller/lane_case.rs", "start"),
-    ("src/hardware_host/launch.rs", "git_revision"),
+    ("src/hardware_host/launch.rs", "git_revision_until"),
 ];
 
 const STARTS: [(&str, &str, &str); 9] = [
@@ -36,7 +36,7 @@ const STARTS: [(&str, &str, &str); 9] = [
     ("src/fis_controller/judge.rs", "judge", "output"),
     ("src/fis_controller/lane_case.rs", "start", "spawn"),
     ("src/fis_controller/lane_case.rs", "start", "spawn_holding"),
-    ("src/hardware_host/launch.rs", "git_revision", "output"),
+    ("src/hardware_host/launch.rs", "git_revision_until", "spawn"),
     ("src/hardware_host/reservation.rs", "spawn_holding", "spawn"),
 ];
 
@@ -803,7 +803,14 @@ const ITEMS: [(&str, &str); 29] = [
     ("plants", "files"),
 ];
 
-const PROCESS: [&str; 2] = ["refuse_ignored_sigchld", "ignore_file_size_signal"];
+const PROCESS: [&str; 6] = [
+    "refuse_ignored_sigchld",
+    "ignore_file_size_signal",
+    "FIRST_PAUSE",
+    "POLL",
+    "drain",
+    "joined",
+];
 
 fn modules() -> Vec<String> {
     fs::read_to_string(package().join("src/lib.rs"))
@@ -1143,10 +1150,10 @@ fn the_controller_s_source_sends_only_describes_and_fis_calls() {
         (
             "a second start of git's command",
             "src/hardware_host/launch.rs",
-            "    let done = command.output().map_err(RevisionError::Start)?;\n",
+            "        .stderr(Stdio::piped());\n",
             "    let _again = command.output();\n",
             Change {
-                start: Some(("src/hardware_host/launch.rs", "git_revision", "output")),
+                start: Some(("src/hardware_host/launch.rs", "git_revision_until", "output")),
                 ..Change::default()
             },
         ),
@@ -1250,7 +1257,7 @@ fn the_controller_s_source_sends_only_describes_and_fis_calls() {
             "        let _ = words(&[&fis, &verb, &flag, &id], self.operator);\n        Ok(Some(vec![OsString::from(\"ec2\"), OsString::from(\"detach-volume\")]))\n",
             Change {
                 send: &[
-                    ("src/fis_controller/stop.rs", "await_end"),
+                    ("src/fis_controller/stop.rs", "await_end_unguarded"),
                     ("src/fis_controller/stop.rs", "request_stop"),
                 ],
                 ..Change::default()
