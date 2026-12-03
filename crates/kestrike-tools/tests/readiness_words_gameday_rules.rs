@@ -3,12 +3,14 @@
 
 #![cfg(target_os = "linux")]
 
-use std::collections::BTreeSet;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 
 use kestrike_tools::gameday::CATALOG;
 use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::readiness;
 use kestrike_tools::text;
+use regex::{Captures, Regex};
 
 use crate::readiness_words::{Table, document, hand, hand_rows, table};
 
@@ -21,32 +23,35 @@ const READS: &str = "a_committed_package_whose_runbooks_use_a_blocked_read_names
 const FIRE: &str =
     "the_committed_fire_drill_links_only_the_revision_of_an_entry_a_met_rehearsal_verified";
 
-const HAND: [(&str, &str); 21] = [
-    (SHAPE, "host stops"),
-    (SHAPE, "guards"),
-    (SHAPE, "automatic"),
-    (SHAPE, "budgets"),
-    (ABANDON, "abort"),
-    (ABANDON, "sends"),
-    (ABANDON, "wave"),
-    (ABANDON, "capabilities"),
-    (STORE, "id"),
-    (STORE, "denied prefix"),
-    (STORE, "denied"),
-    (READS, "blocked"),
-    (READS, "read tools"),
-    (READS, "exempt"),
-    (READS, "unmarked"),
-    (READS, "link"),
-    (READS, "spellings"),
-    (FIRE, "id"),
-    (FIRE, "draft"),
-    (FIRE, "or"),
-    (FIRE, "met"),
-];
+/// `Rules::hand` adds each `(case, label)` it reads to `read`, so the hand-rows case compares the
+/// pairs the cases read with `hand_rows` of `table`.
+struct Rules {
+    table: Table,
+    read: RefCell<BTreeSet<(String, String)>>,
+}
 
-fn rules() -> Table {
-    table("gameday-rules").unwrap_or_else(|refused| panic!("{}", refused.join("\n")))
+impl Rules {
+    fn hand(&self, case: &str, label: &str) -> Result<&Value, String> {
+        self.read
+            .borrow_mut()
+            .insert((case.to_owned(), label.to_owned()));
+        hand(&self.table, case, label)
+    }
+
+    fn word(&self, case: &str, label: &str) -> Result<&str, String> {
+        text_in(self.hand(case, label)?, &format!("the hand row {label}"))
+    }
+
+    fn words(&self, case: &str, label: &str) -> Result<Vec<&str>, String> {
+        texts_in(self.hand(case, label)?, &format!("the hand row {label}"))
+    }
+}
+
+fn rules() -> Rules {
+    Rules {
+        table: table("gameday-rules").unwrap_or_else(|refused| panic!("{}", refused.join("\n"))),
+        read: RefCell::default(),
+    }
 }
 
 fn text_in<'a>(value: &'a Value, what: &str) -> Result<&'a str, String> {
@@ -77,14 +82,6 @@ fn object_in<'a>(value: &'a Value, what: &str) -> Result<&'a Object, String> {
         Value::Object(object) => Ok(object),
         _ => Err(format!("{what} is no object")),
     }
-}
-
-fn word<'a>(rules: &'a Table, case: &str, label: &str) -> Result<&'a str, String> {
-    text_in(hand(rules, case, label)?, &format!("the hand row {label}"))
-}
-
-fn words<'a>(rules: &'a Table, case: &str, label: &str) -> Result<Vec<&'a str>, String> {
-    texts_in(hand(rules, case, label)?, &format!("the hand row {label}"))
 }
 
 fn parsed(path: &str) -> Result<Value, String> {
@@ -124,6 +121,10 @@ impl<'a> Package<'a> {
     fn texts(&self, path: &[&str]) -> Result<Vec<&'a str>, String> {
         texts_in(self.get(path)?, &self.named(path))
     }
+
+    fn list(&self, path: &[&str]) -> Result<&'a [Value], String> {
+        list_in(self.get(path)?, &self.named(path))
+    }
 }
 
 fn packages(catalog: &Value) -> Result<Vec<Package<'_>>, String> {
@@ -158,8 +159,7 @@ fn counted(package: &Package) -> Result<(), String> {
         .iter()
         .find(|(id, _)| *id == package.id)
         .ok_or_else(|| format!("{}: no count of prerequisites", package.id))?;
-    let path = ["prerequisites"];
-    let held = list_in(package.get(&path)?, &package.named(&path))?.len();
+    let held = package.list(&["prerequisites"])?.len();
     if u64::try_from(held).ok() == Some(*count) {
         Ok(())
     } else {
@@ -170,18 +170,22 @@ fn counted(package: &Package) -> Result<(), String> {
     }
 }
 
-fn shape(rules: &Table) -> Result<(), String> {
-    let stops = words(rules, SHAPE, "host stops")?;
+fn shape(rules: &Rules) -> Result<(), String> {
+    let stops = rules.words(SHAPE, "host stops")?;
     if readiness::HOST_STOPS[..] != stops[..] {
         return Err(format!(
             "HOST_STOPS {:?} differs from {stops:?}",
             readiness::HOST_STOPS
         ));
     }
-    let guards = words(rules, SHAPE, "guards")?;
-    let automatic = word(rules, SHAPE, "automatic")?;
+    let guards = rules.words(SHAPE, "guards")?;
+    let automatic = rules.word(SHAPE, "automatic")?;
     let catalog = parsed(CATALOG)?;
-    for package in packages(&catalog)? {
+    let packages = packages(&catalog)?;
+    for id in &stops {
+        package(&packages, id)?;
+    }
+    for package in &packages {
         let id = package.id;
         for path in [
             &["oracle", "reach"][..],
@@ -218,10 +222,7 @@ fn shape(rules: &Table) -> Result<(), String> {
             }
         }
         let mut claimed = BTreeSet::new();
-        for clause in list_in(
-            package.get(&["hypothesis"])?,
-            &package.named(&["hypothesis"]),
-        )? {
+        for clause in package.list(&["hypothesis"])? {
             let items = object_in(clause, &package.named(&["hypothesis"]))?
                 .get("items")
                 .ok_or_else(|| format!("{id}: a hypothesis clause has no items"))?;
@@ -260,7 +261,7 @@ fn shape(rules: &Table) -> Result<(), String> {
             return Err(format!("the budget {name} holds a value other than null"));
         }
     }
-    let expected = list_in(hand(rules, SHAPE, "budgets")?, "the hand row budgets")?
+    let expected = list_in(rules.hand(SHAPE, "budgets")?, "the hand row budgets")?
         .iter()
         .map(|pair| texts_in(pair, "a pair of the hand row budgets"))
         .collect::<Result<Vec<_>, _>>()?;
@@ -271,13 +272,14 @@ fn shape(rules: &Table) -> Result<(), String> {
     }
 }
 
-fn abandon(rules: &Table) -> Result<(), String> {
-    let abort = word(rules, ABANDON, "abort")?;
-    let sends = word(rules, ABANDON, "sends")?;
-    let wave = format!("{}{}", word(rules, ABANDON, "wave")?, readiness::TBD);
-    let capabilities = words(rules, ABANDON, "capabilities")?;
-    let ending = format!(": {}", readiness::TBD);
+fn abandon(rules: &Rules) -> Result<(), String> {
+    let abort = rules.word(ABANDON, "abort")?;
+    let sends = rules.word(ABANDON, "sends")?;
+    let wave = format!("{}{}", rules.word(ABANDON, "wave")?, readiness::TBD);
+    let capabilities = rules.words(ABANDON, "capabilities")?;
+    let ending = format!("{}{}", rules.word(ABANDON, "ending")?, readiness::TBD);
     let catalog = parsed(CATALOG)?;
+    let mut abandoning = 0;
     for package in packages(&catalog)? {
         let id = package.id;
         let steps = package.text(&["restoration", "steps"])?;
@@ -285,6 +287,7 @@ fn abandon(rules: &Table) -> Result<(), String> {
         if !after.contains(sends) {
             continue;
         }
+        abandoning += 1;
         let prerequisites = package.texts(&["prerequisites"])?;
         let blocked: Vec<&str> = prerequisites
             .into_iter()
@@ -307,13 +310,18 @@ fn abandon(rules: &Table) -> Result<(), String> {
             }
         }
     }
+    if abandoning == 0 {
+        return Err(format!(
+            "no package's abort sends {sends:?} behind {abort:?}"
+        ));
+    }
     Ok(())
 }
 
-fn store(rules: &Table) -> Result<(), String> {
-    let id = word(rules, STORE, "id")?;
-    let prefix = word(rules, STORE, "denied prefix")?;
-    let denied = format!("{}{}", word(rules, STORE, "denied")?, readiness::TBD);
+fn store(rules: &Rules) -> Result<(), String> {
+    let id = rules.word(STORE, "id")?;
+    let prefix = rules.word(STORE, "denied prefix")?;
+    let denied = format!("{}{}", rules.word(STORE, "denied")?, readiness::TBD);
     let catalog = parsed(CATALOG)?;
     let packages = packages(&catalog)?;
     let drill = package(&packages, id)?;
@@ -330,11 +338,11 @@ fn store(rules: &Table) -> Result<(), String> {
     counted(drill)
 }
 
-fn fire(rules: &Table) -> Result<(), String> {
-    let id = word(rules, FIRE, "id")?;
-    let draft = word(rules, FIRE, "draft")?;
-    let joiner = word(rules, FIRE, "or")?;
-    let met = word(rules, FIRE, "met")?;
+fn fire(rules: &Rules) -> Result<(), String> {
+    let id = rules.word(FIRE, "id")?;
+    let draft = rules.word(FIRE, "draft")?;
+    let joiner = rules.word(FIRE, "or")?;
+    let met = rules.word(FIRE, "met")?;
     let names: Vec<&str> = readiness::VERIFIED.iter().map(|(name, _)| *name).collect();
     let statuses: Vec<&str> = readiness::STATUSES
         .into_iter()
@@ -392,7 +400,7 @@ fn sections(text: &str) -> Vec<(&str, &str)> {
     let starts: Vec<usize> = std::iter::once(0)
         .chain(text.match_indices('\n').map(|(at, _)| at + 1))
         .collect();
-    let (mut found, mut from) = (Vec::new(), 0);
+    let mut found = Vec::new();
     for (line, &start) in starts.iter().enumerate() {
         let Some(rest) = text[start..].strip_prefix("### ") else {
             continue;
@@ -400,7 +408,7 @@ fn sections(text: &str) -> Vec<(&str, &str)> {
         let Some((title, _)) = rest.split_once('\n') else {
             continue;
         };
-        if start < from || title.is_empty() {
+        if title.is_empty() {
             continue;
         }
         let body = starts[line + 1];
@@ -410,7 +418,6 @@ fn sections(text: &str) -> Vec<(&str, &str)> {
             .find(|&at| text[at..].starts_with('#'))
             .unwrap_or(text.len());
         found.push((title, &text[body..end]));
-        from = end;
     }
     found
 }
@@ -440,30 +447,20 @@ fn blocked_anchors(readme: &str) -> BTreeSet<String> {
         .collect()
 }
 
-/// `respelled` replaces `opens`, an anchor of one or more of `a-z`, `0-9` and `-`, and `closes` with
-/// `into.0`, the anchor and `into.1`.
-fn respelled(text: &str, (opens, closes): (&str, &str), into: (&str, &str)) -> String {
-    let (mut out, mut rest) = (String::new(), text);
-    while let Some(at) = rest.find(opens) {
-        let after = &rest[at + opens.len()..];
-        let run = after
-            .bytes()
-            .take_while(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'-'))
-            .count();
-        if run > 0 && after[run..].starts_with(closes) {
-            out.push_str(&rest[..at]);
-            out.push_str(into.0);
-            out.push_str(&after[..run]);
-            out.push_str(into.1);
-            rest = &after[run + closes.len()..];
-        } else {
-            let step = at + rest[at..].chars().next().map_or(1, char::len_utf8);
-            out.push_str(&rest[..step]);
-            rest = &rest[step..];
-        }
-    }
-    out.push_str(rest);
-    out
+fn link((opens, closes): (&str, &str)) -> Result<Regex, String> {
+    let pattern = format!(
+        "{}([a-z0-9-]+){}",
+        regex::escape(opens),
+        regex::escape(closes)
+    );
+    Regex::new(&pattern).map_err(|error| format!("the hand row link: {error}"))
+}
+
+fn respelled(text: &str, link: &Regex, (opens, closes): (&str, &str)) -> String {
+    link.replace_all(text, |found: &Captures| {
+        format!("{opens}{}{closes}", &found[1])
+    })
+    .into_owned()
 }
 
 fn same(found: &[&str], expected: &[&str], what: &str) -> Result<(), String> {
@@ -476,29 +473,31 @@ fn same(found: &[&str], expected: &[&str], what: &str) -> Result<(), String> {
     }
 }
 
-fn reads(rules: &Table) -> Result<(), String> {
+fn reads(rules: &Rules) -> Result<(), String> {
     let readme =
         document(readiness::README).map_err(|error| format!("{}: {error}", readiness::README))?;
     let blocked = blocked_anchors(&readme);
-    let named: BTreeSet<String> = words(rules, READS, "blocked")?
+    let named: BTreeSet<String> = rules
+        .words(READS, "blocked")?
         .into_iter()
         .map(str::to_owned)
         .collect();
     if blocked != named {
         return Err(format!("the blocked sections are {blocked:?}"));
     }
-    let read_tools = word(rules, READS, "read tools")?;
-    let mut exempt = words(rules, READS, "exempt")?;
+    let read_tools = rules.word(READS, "read tools")?;
+    let mut exempt = rules.words(READS, "exempt")?;
     exempt.sort_unstable();
-    let unmarked_id = word(rules, READS, "unmarked")?;
-    let [opens, closes] = words(rules, READS, "link")?[..] else {
+    let unmarked_id = rules.word(READS, "unmarked")?;
+    let [opens, closes] = rules.words(READS, "link")?[..] else {
         return Err("the hand row link holds no two texts".to_owned());
     };
+    let link = link((opens, closes))?;
     let index = parsed(&format!("{}index.json", readiness::RUNBOOKS))?;
     let index_entries = object_in(&index, "the runbook index")?
         .get("entries")
         .ok_or("the runbook index holds no entries")?;
-    let mut files = std::collections::BTreeMap::new();
+    let mut files = BTreeMap::new();
     for entry in list_in(index_entries, "the runbook index's entries")? {
         let entry = object_in(entry, "an entry of the runbook index")?;
         let member = |key: &str| {
@@ -554,11 +553,11 @@ fn reads(rules: &Table) -> Result<(), String> {
         &owing,
         "the unmarked catalog",
     )?;
-    for spelling in list_in(hand(rules, READS, "spellings")?, "the hand row spellings")? {
+    for spelling in list_in(rules.hand(READS, "spellings")?, "the hand row spellings")? {
         let [label, into_opens, into_closes] = texts_in(spelling, "a spelling")?[..] else {
             return Err("a spelling holds no three texts".to_owned());
         };
-        let spelled = |text: &str| respelled(text, (opens, closes), (into_opens, into_closes));
+        let spelled = |text: &str| respelled(text, &link, (into_opens, into_closes));
         same(
             &owed(&unmarked, &blocked, read_tools, &spelled)?,
             &owing,
@@ -601,20 +600,36 @@ fn the_committed_fire_drill_links_only_the_revision_of_an_entry_a_met_rehearsal_
 
 #[test]
 fn the_hand_rows_the_cases_read_are_the_hand_rows_of_the_table() {
-    assert_eq!(hand_rows(&rules()), HAND);
+    let rules = rules();
+    let ran = [
+        shape(&rules),
+        abandon(&rules),
+        store(&rules),
+        reads(&rules),
+        fire(&rules),
+    ];
+    assert!(ran.iter().all(Result::is_ok), "{ran:?}");
+    let rows: BTreeSet<(String, String)> = hand_rows(&rules.table)
+        .into_iter()
+        .map(|(case, label)| (case.to_owned(), label.to_owned()))
+        .collect();
+    assert_eq!(*rules.read.borrow(), rows);
 }
 
 #[test]
 fn the_section_walk_ends_a_section_at_a_line_that_opens_with_a_hash() {
     let marker = readiness::TBD.replace(" - ", "\n  -\n  ");
+    let tbd = readiness::TBD;
     let text = format!(
-        "intro\n### Reading A Host's Report (v2)\nsteps {marker}\n## Other\n### Plain\nnothing\n"
+        "intro\n### Reading A Host's Report (v2)\nsteps {marker}\n#tag {tbd}\n### Empty\n## Other\n\
+         ### \nx {tbd}\n### Plain\nnothing\n### Last"
     );
     let body = format!("steps {marker}\n");
     assert_eq!(
         sections(&text),
         [
             ("Reading A Host's Report (v2)", body.as_str()),
+            ("Empty", ""),
             ("Plain", "nothing\n")
         ]
     );
@@ -626,9 +641,12 @@ fn the_section_walk_ends_a_section_at_a_line_that_opens_with_a_hash() {
 
 #[test]
 fn the_link_spelling_rewrites_each_link_whose_anchor_is_a_run_of_slug_characters() {
-    let text = "[a](README.md#a-1) [b](README.md#) [c](README.md#B) [d](README.md#d)";
+    let text = "[a](README.md#a-1) [b](README.md#) [c](README.md#B) [d](README.md#d) \
+                [e](README.md#a b) [f](README.md#a_b) [g](README.md#e \"t\")";
+    let link = link(("(README.md#", ")")).expect("the pattern compiles");
     assert_eq!(
-        respelled(text, ("(README.md#", ")"), ("(<README.md#", ">)")),
-        "[a](<README.md#a-1>) [b](README.md#) [c](README.md#B) [d](<README.md#d>)"
+        respelled(text, &link, ("(<README.md#", ">)")),
+        "[a](<README.md#a-1>) [b](README.md#) [c](README.md#B) [d](<README.md#d>) \
+         [e](README.md#a b) [f](README.md#a_b) [g](README.md#e \"t\")"
     );
 }
