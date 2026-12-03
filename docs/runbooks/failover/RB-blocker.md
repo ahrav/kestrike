@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 35 |
+| Revision | 36 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) whose root version step M1 read, other than `0x8005`, is retired to the spare through [RB-retirement](RB-retirement.md) exit B under step M1's rollback check; a `foreign-format` entry whose root version reads `0x8005`, this build's sealed encoding, or cannot be read is held and escalated, and every other refusal is escalated, with the volume retained and unchanged. For a held single-reach open that ends `other-device` or `blank-device`, the operator knows which device the record's label binds and has escalated, as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a held single-reach open whose owner entry reads `entries.metadata` `other-device` or `blank-device` on a host report with no alarm ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). |
@@ -614,7 +614,8 @@ whose root version is unread, with the request standing and the volume retained,
 
 The code tells a volume of another format from a damaged one by the root pair:
 
-- Every attach probes root slot A and then slot B before it reads anything else: a cold attach (the tenure's shard
+- Every attach probes root slot A and then slot B before it reads anything else from the medium (a reservation
+  command is no medium I/O, and a due reservation Report may go out during the bootstrap): a cold attach (the tenure's shard
   record names no checkpoint) before it decides the RESET, and a warm one (a restart or takeover whose record names a
   checkpoint) before its first slot or suffix read (ROOT-GATE in `storage/volume/metadata.rs`, READ-ONLY-PREFIX in
   `storage/volume/warm.rs`). Neither probe writes.
@@ -657,8 +658,9 @@ The code tells a volume of another format from a damaged one by the root pair:
   the other slot holds a whole root of another version (`warm_gate` in `storage/recovery/root.rs`): that pair is
   undecided, since the unread slot may hold a valid root of this version. On a shard of single reach a warm attach
   also ends `slot-unreadable` where the label's check of the other root positions, over an atomic area, needs a
-  byte that no read returned, and where a read of a wider root, over a sealed area, fails or would end past the
-  device's usable capacity. In each case the attach writes nothing,
+  byte that no read returned and no whole candidate of the same check verifies, whose typed refusal comes first,
+  and where a read of a wider root, over a sealed area, fails or would end past the device's usable capacity. In
+  each case the attach writes nothing,
   the owner's entry reads `entries.metadata` `slot-unreadable` and `entries.readiness` `withheld`, and the bring-up
   holds (`Exit::Held`): the refusal raises no request, under an authority that stands included. The next attach
   probes both slots again and decides by what it reads. On a shard of shared reach it raises the request once both
@@ -773,12 +775,16 @@ The code tells a volume of another format from a damaged one by the root pair:
   while slot A's header records a unit of at most 16,384 bytes. Above that, up to the 262,144 bytes the longer read
   admits, a piece can lie on the activation unit (bytes 32,768 to 36,864) and past it. Slot A's later pieces run to
   the end of the recorded unit `U`. Two paths follow. A wider slot A that verifies sends the next read straight to
-  byte `U`, slot B's first piece, with no candidate scan. A wider slot A whose crc32c fails enters the candidate
-  scan at bytes 8192, 12288 and 16384 and reads byte `U` last; a candidate that ends the attach leaves the read at
-  byte `U` out. On either path the read of slot B goes on to byte `2U` only where the block at byte `U` holds the
-  magic and records `U`, as the cold item above states. Where the attach reaches them, the piece at byte 32,768 is
-  one of slot A's for a unit of 36,864 bytes or more, slot B's first for a unit of 32,768 bytes, and one of slot
-  B's later pieces for a unit of 20,480 to 28,672 bytes. A shard of shared reach issues none of these reads.
+  byte `U`, slot B's first piece, with no candidate scan. A wider slot A whose completed fold fails its crc32c
+  enters the candidate scan, which considers bytes 8192, 12288 and 16384 in order, whatever `U` is, and then byte
+  `U` where `U` is not among them, and stops at the first read or verdict that ends the attach. On either path a
+  slot B probe whose first piece records another unit than its byte offset ends with that piece; its continuation
+  to byte `2U` needs a header there that holds the magic and records `U`, and usable capacity for each piece, as
+  the cold item above states. No root probe ends past byte 524,288; that end is exclusive, and it bounds no
+  admitted checkpoint load. Where the attach reaches them, the piece at byte 32,768 lies on the activation unit
+  and the piece at byte 36,864 lies past it; the piece at byte 32,768 is one of slot A's for a unit of 36,864
+  bytes or more, slot B's first for a unit of 32,768 bytes, and one of slot B's later pieces for a unit of 20,480
+  to 28,672 bytes. A shard of shared reach issues none of these reads.
   On `ebs` and on every area admitted as atomic the `Foreign` and `Unsupported` items above hold as written.
 - A warm load over a volume whose root pair shows no other format admits each checkpoint unit and suffix block by
   its own identity. On a volume of the earlier layout whose roots were damaged, the named slot's units fail those
@@ -1180,13 +1186,18 @@ the format ID of the device's roots, recorded pending ahead of the device's firs
 two RESET roots and ahead of `Live`. Every open compares the label with both root slots after the root
 validation of the sections above and ahead of any device write (`decide_under` and `warm_gate_under` in
 `storage/recovery/root.rs`). On an atomic metadata area, an open that would format or reset, a warm open over
-two invalid slots, and a warm open whose nominal pair the label admits, first reads the root area's other blocks (the root area is the device's first 32,768 bytes), one block at a time, and behind each read verifies the root
-slots of every other layout and unit that the bytes read cover: the sealed layout's at bytes 0 and 4,096, and an atomic layout's at bytes 0
-and `u` for each unit `u` of 4,096, 8,192, 12,288 and 16,384 bytes (`elsewhere` in `storage/recovery/root.rs`).
-The first block whose read or whose bytes end the open is the last one read. On the warm open a nominal slot that the nominal decode refuses for its version or its recorded layout, beside a
-valid root of the label's ID, is judged on its whole block at every unit. A failed crc32c is a torn slot, and the
-open goes on. A whole block of another encoding version ends the open `unsupported` at that slot, whatever unit it
-records, with one exception: a whole sealed root (version `0x8005`) in a nominal slot of a 4,096-byte atomic area
+two invalid slots, and a warm open whose nominal pair the label admits, first checks the other root positions on
+the bytes of the two nominal probes and then reads the root area's other blocks (the root area is the device's
+first 32,768 bytes) one block at a time as needed, behind each read checking the positions newly covered. The
+positions are the root slots of every other layout and unit: the sealed layout's at bytes 0 and 4,096, and an
+atomic layout's at bytes 0 and `u` for each unit `u` of 4,096, 8,192, 12,288 and 16,384 bytes (`elsewhere` in
+`storage/recovery/root.rs`). A position is ruled out by its returned framing bytes, or its slot is verified once
+its whole bytes have been returned. The first read or slot that ends the open is the last, and no format, reset
+or warm load treats an outstanding position as clear. In the labeled atomic warm check a nominal slot that the
+nominal decode refuses for its version or its recorded layout, beside a valid root of the label's ID, is judged on
+its whole nominal block ahead of the other positions' filters, whatever unit its header records. A failed crc32c
+counts as a torn slot: it ends nothing by itself and admits nothing by itself. A whole block of another encoding
+version ends the open `unsupported` at that slot, with one exception: a whole sealed root (version `0x8005`) in a nominal slot of a 4,096-byte atomic area
 stands at the sealed layout's own position and ends `other-device` or `format-mismatch` by its format ID. A whole
 root of this version under another recorded layout ends `other-device` or `format-mismatch` by its format ID as
 well.
@@ -1217,9 +1228,10 @@ request; the bring-up holds (`Exit::Held`, HOST-LOSS-KEEPS-VOLUME):
   neither the device's identity nor a change of unit: retain the medium and the record and escalate. A read of
   the root area that fails ends the open `slot-unreadable` and proves neither. The one open that goes on past such a
   read is a warm open whose read nominal slot holds a valid root of the label's ID beside an unread nominal slot,
-  where the bytes read pass each other layout's position in one of two ways: its first 4,096 bytes rule out a root
-  by the magic, the recorded unit or the version, or its slot, read whole, fails verification; only
-  a unit of 16,384 bytes places every such position's first 4,096 bytes inside slot A. On a warm open under
+  where the bytes read clear each other layout's position in one of two ways: its returned first piece rules out a
+  root by the magic, the recorded unit or the other layout's version, or its slot, returned whole, fails
+  verification; with an unread nominal slot only a unit of 16,384 bytes allows that. A whole candidate of the same
+  check that verifies ends the open with its typed refusal ahead of an unread position. On a warm open under
   no label or a pending one, and under a committed label, retain both root slots and the record: clearing them
   does not make the next attempt cold, and under a committed label a cleared pair reads `blank-device`. A warm
   open under a pending label whose roots carry its ID retains the roots. In each case escalate to
