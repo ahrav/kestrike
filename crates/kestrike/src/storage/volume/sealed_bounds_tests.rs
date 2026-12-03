@@ -387,6 +387,12 @@ const DEEP: HostShare = HostShare {
     owners: 1,
 };
 
+const BRIM: HostShare = HostShare {
+    bytes: 554_577,
+    interval: 244,
+    owners: 1,
+};
+
 /// A sealed cold bootstrap reads a root that records this unit in four pieces of `PIECE` bytes.
 const UNIT: u32 = 16_384;
 
@@ -448,5 +454,12 @@ fn a_continuation_piece_the_device_refuses_at_its_submit_returns_its_charge_to_t
         [1, 2, 3, 4, 5, 7, 8, 10],
         "the bucket holds three pieces at the refusal at tick 6 and two behind its refund, so the retry fits at \
          tick 7, slot B's third piece at tick 8 and its fourth at tick 10"
+    );
+    let (_, brim, _) = continuation_refused(BRIM);
+    let ticks: Vec<u64> = brim.reads.iter().map(|&(tick, _)| tick).collect();
+    assert_eq!(
+        ticks,
+        [1, 2, 3, 4, 5, 7, 8, 10],
+        "behind the refund, slot B's fourth piece misses the bulk room by one byte-tick at tick 9 and fits at tick 10"
     );
 }

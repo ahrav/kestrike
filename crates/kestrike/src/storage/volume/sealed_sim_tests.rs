@@ -6,6 +6,7 @@ use super::super::device::{BlockWrite, CommandToken, DeviceStatus, Operation, Pe
 use super::super::owner_fixture::{CHUNK_LEN, FIXTURE, PREFIX_UNITS, arena, storage_prefixed_as};
 use super::super::publication_tests::publish;
 use super::super::publish_tests::key;
+use super::super::readiness::State;
 use super::super::record::Crc32c;
 use super::super::recovery::delta::{Block, BlockHole, open};
 use super::super::recovery::sealed_tests::{slot_images, unit_read};
@@ -1777,6 +1778,11 @@ fn a_format_request_during_the_slot_b_scan_is_refused_and_changes_nothing() {
         volume.format_from(|_| panic!("a refused format request draws no entropy")),
         Err(MetadataOutcome::Bootstrapping)
     );
+    assert_eq!(
+        volume.readiness(),
+        State::Loading,
+        "the refused request leaves the readiness word at the bootstrap's state"
+    );
     for _ in 0..8 {
         tick(&mut volume, &control);
     }
@@ -1808,6 +1814,19 @@ fn a_format_request_during_the_slot_b_scan_is_refused_and_changes_nothing() {
     assert!(*store.borrow() == before, "the media is unchanged");
     assert_eq!(volume.format_from(fixture_format), Ok(()));
     assert_eq!(run(&mut volume, &control), MetadataOutcome::Open);
+    assert!(
+        decoded_roots(&store, LAYOUT).iter().all(Option::is_some),
+        "both RESET roots decode on the media at the first `Open`"
+    );
+    assert!(
+        !storage.is_closed(),
+        "the storage's admission is open at `Open`"
+    );
+    assert_eq!(
+        volume.readiness(),
+        State::Loaded,
+        "both RESET roots persisted, so the load is complete at `Open`"
+    );
     assert_eq!(
         super::bootstrap_tests::writes(&control),
         [0, 4096],
