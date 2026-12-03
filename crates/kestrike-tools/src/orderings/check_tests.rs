@@ -6594,43 +6594,92 @@ fn a_site_nested_beside_a_statement_that_differs_by_a_space_is_refused_with_eith
 }
 
 /// A nested `fn` or `impl` is read as an item where the normalization joins its keyword to a code
-/// point that Unicode assigned after 13.0: a row whose site lies in `fn <c>inner`, in `impl <c>Spare`
-/// or in the `fn` of `a<c>fn inner` is refused as nested for U+1E4D0. For U+16F4, a letter of Unicode
-/// 7.0, the first two keep their space and are refused as nested, and `a<c>fn` is one name, so the
-/// third is accepted. The third also stands with the digits U+11F50 and U+0663, which start no name.
+/// point that Unicode assigned after 13.0, and a keyword is read wherever no word character of
+/// Unicode 13.0 stands beside it. A row whose site lies in `fn <c>inner` or in `impl <c>Spare` is
+/// refused as nested for U+1E4D0 as for U+16F4, a letter of Unicode 7.0; a digit starts no name, so
+/// with U+11F50 or U+0663 the file does not lex and is refused as a scope file. Behind `a<c>` and a
+/// space, the `fn` of a macro's tokens is an item for all four. Directly behind `a<c>`, and directly
+/// ahead of `<c>flag` in the name of a condition, `fn` and `impl` are read as keywords for the two
+/// later code points, whose rows are refused as nested, and as parts of one name for the two earlier
+/// ones, whose rows are accepted.
 #[test]
 fn a_nested_item_beside_a_code_point_assigned_after_unicode_13_is_still_an_item() {
     let store = "state.store(1, Ordering::Release);";
-    let checked_in = |body: String| {
-        let function = format!("fn extra(state: &AtomicU64) {{\n    {body}\n}}");
+    let refusals_in = |function: String| {
         let row = planted_row(&[
             ("op", string("store")),
             ("find", string(store)),
             ("replace", string(&store.replace("Release", "Relaxed"))),
         ]);
         let (report, code) = checked(with_extra(&function, vec![row]));
-        let refusals = items(member(&report, "refusals")).len();
-        assert_eq!(usize::from(code), refusals, "{report:?}");
-        messages_of(&report, "enclosing item")
+        let refusals: Vec<(String, String)> = items(member(&report, "refusals"))
+            .iter()
+            .map(
+                |entry| match (get(entry, "refusal"), get(entry, "message")) {
+                    (Value::String(refusal), Value::String(message)) => {
+                        (refusal.to_string(), message.to_string())
+                    }
+                    _ => panic!("a refusal names its class and its message: {entry:?}"),
+                },
+            )
+            .collect();
+        assert_eq!(code, u8::from(!refusals.is_empty()), "{report:?}");
+        refusals
     };
-    let nested = ["planted: its site lies in an item nested in fn extra"];
-    let none: [&str; 0] = [];
-    for c in ['\u{1e4d0}', '\u{16f4}'] {
-        let named = checked_in(format!(
+    let within =
+        |body: String| refusals_in(format!("fn extra(state: &AtomicU64) {{\n    {body}\n}}"));
+    let nested = [(
+        "enclosing item".to_owned(),
+        "planted: its site lies in an item nested in fn extra".to_owned(),
+    )];
+    let named = |c: char| {
+        within(format!(
             "fn {c}inner(state: &AtomicU64) {{\n        {store}\n    }}"
-        ));
-        assert_eq!(named, nested, "fn U+{:X}", u32::from(c));
-        let implemented = checked_in(format!(
+        ))
+    };
+    let implemented = |c: char| {
+        within(format!(
             "impl {c}Spare {{\n        const _: () = {store}\n    }}"
-        ));
-        assert_eq!(implemented, nested, "impl U+{:X}", u32::from(c));
+        ))
+    };
+    let spaced = |c: char| within(format!("probe! {{ a{c} fn inner() {{ {store} }} }}"));
+    let behind = |c: char| within(format!("probe! {{ a{c}fn inner() {{ {store} }} }}"));
+    let ahead = |keyword: &str, c: char| {
+        refusals_in(format!(
+            "fn extra(state: &AtomicU64, {keyword}{c}flag: bool) {{\n    if {keyword}{c}flag {{\n        \
+             {store}\n    }}\n}}"
+        ))
+    };
+    for letter in ['\u{1e4d0}', '\u{16f4}'] {
+        assert_eq!(named(letter), nested, "fn U+{:X}", u32::from(letter));
+        assert_eq!(
+            implemented(letter),
+            nested,
+            "impl U+{:X}",
+            u32::from(letter)
+        );
     }
-    let behind = |c: char| checked_in(format!("probe! {{ a{c}fn inner() {{ {store} }} }}"));
+    for digit in ['\u{11f50}', '\u{663}'] {
+        for found in [named(digit), implemented(digit)] {
+            let [(class, message)] = &found[..] else {
+                panic!("one refusal for U+{:X}: {found:?}", u32::from(digit));
+            };
+            assert_eq!(class, "scope file");
+            assert!(message.contains("a token does not lex"), "{message}");
+        }
+    }
+    for c in ['\u{11f50}', '\u{1e4d0}', '\u{663}', '\u{16f4}'] {
+        assert_eq!(spaced(c), nested, "U+{:X}", u32::from(c));
+    }
     for later in ['\u{11f50}', '\u{1e4d0}'] {
         assert_eq!(behind(later), nested, "U+{:X}", u32::from(later));
+        assert_eq!(ahead("fn", later), nested, "U+{:X}", u32::from(later));
+        assert_eq!(ahead("impl", later), nested, "U+{:X}", u32::from(later));
     }
     for earlier in ['\u{663}', '\u{16f4}'] {
-        assert_eq!(behind(earlier), none, "U+{:X}", u32::from(earlier));
+        assert_eq!(behind(earlier), [], "U+{:X}", u32::from(earlier));
+        assert_eq!(ahead("fn", earlier), [], "U+{:X}", u32::from(earlier));
+        assert_eq!(ahead("impl", earlier), [], "U+{:X}", u32::from(earlier));
     }
 }
 
