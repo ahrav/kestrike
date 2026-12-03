@@ -70,9 +70,9 @@ pub(crate) enum Kind {
 }
 
 /// One command, `run`, `restore` or `seal`, under one operator file and GD-2's admitted entry.
-/// `written` lists each mark that
-/// stands, a mark that stands with its durability unknown included; the caller owns it, so it
-/// outlives a panic that ends the run.
+/// `written` lists each mark whose write returned with the mark standing, even when the mark's
+/// durability remains unknown. If a write panics after linking a mark, `written` retains its
+/// pre-write contents. The caller owns the list, so it survives the panic.
 pub struct Controller<'c, 'a, S: Seam, F: Files> {
     pub(crate) cx: &'c mut Context<'a, S, F>,
     pub(crate) written: &'c mut Vec<&'static str>,
