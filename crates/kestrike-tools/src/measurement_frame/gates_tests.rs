@@ -360,9 +360,8 @@ fn refused(sentence: &str) -> Outcome {
     Outcome::Refused(Text::from(sentence))
 }
 
-const DIFFERENCES: [&str; 5] = [
+const DIFFERENCES: [&str; 4] = [
     "not_below_root",
-    "beside_later_letter",
     "parent_unsearchable",
     "name_too_long",
     "unassigned_directory",
@@ -645,12 +644,11 @@ fn a_file_beside_with_no_match_of_pathed_is_never_listed() {
 }
 
 #[test]
-fn a_letter_assigned_after_unicode_13_passes_the_word_class_of_a_path_line() {
+fn a_letter_assigned_after_unicode_13_is_no_word_character_of_a_path_line() {
     assert_eq!(
-        expected("beside_later_letter"),
+        agreed("beside_later_letter"),
         refused("no `mod helper;` line in src/lib.rs declares src/helper.rs")
     );
-    assert_eq!(differing("beside_later_letter"), Outcome::Value(true));
     assert_eq!(agreed("beside_later_letter_ascii"), Outcome::Value(true));
 }
 
