@@ -1,19 +1,20 @@
 //! The tick's slot cursor under intermittent output room: a call with fewer than two spare output slots leaves the cursor, so every ready read, and every waiting read once the share has room, is reached within `read_ops` calls that have room, whatever calls without room fall between them.
 //!
-//! Each bound test alternates a call whose output has one spare slot with a call whose output has a fixed number of spare slots, at least two, stepping the device before each call.
+//! Each bound test makes a fixed number of calls whose output has one spare slot before each call whose output has a fixed number of spare slots, at least two, stepping the device before each call.
+//! The slot runs take none, one and two calls without room before each call with room, on volumes of two, three and four slots; the other bound tests take one.
 //! In the slot and waiting-read tests a call with exactly two spare slots serves one read, which pushes its `Chunk` and `Done`, so the cursor alone decides which read a call reaches.
 //! With `plant`, the test advances the cursor and the waiting pass's cursor after each call without room, which restores the rule under which such a call moved them.
 
 use std::cell::Cell;
 use std::rc::Rc;
 
-use super::super::device::sim::{Event, SimControl};
+use super::super::device::sim::SimControl;
 use super::super::volume_fixture::open_stepping;
 use super::gate_fixture::{arena, attach_reserving, bounds_of, limits, ticks};
 use super::lifecycle_tests::dones;
 use super::volume_tests::{
     CHUNK, Record, SESSION, TICK, TestVolume, arena_with, attach, last_submitted, place,
-    queue_full, record, storage, storage_shared,
+    queue_full, record, refused, storage, storage_shared,
 };
 use super::{
     ReadEvent, ReadOp, ReadStatus, ServingAuthority, ServingClock, TickConfig, TickReport,
@@ -29,10 +30,11 @@ pub(super) const ROOMY: usize = 2;
 const LAPS: usize = 4;
 
 /// One device step, then a call whose output has one spare slot, which reports nothing and pushes nothing; with `plant`, the test then advances the cursor and the waiting pass's cursor.
-/// The checks read the cursors only after this call returns, so a cursor the call itself moved yields the same trace as the planted one.
+/// The bound checks read the cursors only after this call returns, so a cursor the call itself moved yields them the same trace as the planted one.
 fn blocked(volume: &mut TestVolume<'_, '_>, control: &SimControl, now: u64, plant: bool) {
     control.tick(8);
     let mut narrow = Vec::with_capacity(BLOCKED);
+    assert_eq!(narrow.capacity(), BLOCKED, "premise: one spare slot");
     assert_eq!(volume.poll_storage(now, &mut narrow), TickReport::default());
     assert!(narrow.is_empty(), "a call without room pushes no event");
     if plant {
@@ -61,41 +63,60 @@ fn folded(record: &Record) -> usize {
     record.layout.header_bytes() + record.layout.payload_len() as usize
 }
 
-/// Two short reads on a two-slot volume whose byte budget verifies one read per call, under alternating room.
+/// Short reads that fill a volume of `n` slots whose byte budget verifies one read per call, with `gap` calls without room before each call with room.
 /// Every read that completes is reissued at once and takes the slot it freed, so the slot a call reaches holds a read with arrived bytes ready to verify until it ends `TimedOut`.
 /// A read whose deadline is `expired` ends `TimedOut` and is not reissued.
 ///
 /// Bound: a call with room reaches the slot at its cursor first and advances the cursor by one, so with `n = read_ops` slots each slot is reached within `n` calls with room.
 /// The check asserts, after each call with room, that every live slot delivered a `Done` within the last `n` such calls, counting from the first; the witness asserts that each such call that completes a read folded the whole budget, so one read took it.
-fn alternate(plant: bool, expired: [bool; 2]) {
+/// Without `plant`, each call without room is also asserted to leave the cursor where it was.
+fn alternate(n: u32, gap: usize, plant: bool, expired: &[bool]) {
     const NOW: u64 = 10;
-    let storage = storage(2);
-    let arena = arena_with(4, 1);
-    let records = [
-        record(0, 0, 100, SESSION, 61),
-        record(2, 0, 100, SESSION, 62),
-    ];
+    let storage = storage(n);
+    let arena = arena_with(2 * n, 1);
+    let records: Vec<Record> = (0..u64::from(n))
+        .map(|at| record(at * 10, 0, 100, SESSION, 61 + at))
+        .collect();
     let budget = folded(&records[0]);
-    assert_eq!(budget, folded(&records[1]));
+    for record in &records {
+        assert_eq!(
+            folded(record),
+            budget,
+            "premise: every read folds the budget"
+        );
+    }
     let tick = TickConfig {
         validate_bytes: budget,
         ..TICK
     };
     let (mut volume, control) = attach(&storage, &arena, tick);
-    let deadlines = expired.map(|expired| if expired { NOW } else { u64::MAX });
-    let mut live = [true; 2];
+    assert_eq!(
+        expired.len(),
+        records.len(),
+        "premise: one deadline for each slot"
+    );
     for (at, record) in records.iter().enumerate() {
         place(&storage, &control, record);
-        let op = volume
-            .read_raw(&record.read, deadlines[at])
-            .expect("admitted");
+        let deadline = if expired[at] { NOW } else { u64::MAX };
+        let op = volume.read_raw(&record.read, deadline).expect("admitted");
         assert_eq!(op.slot as usize, at);
     }
     let n = volume.reads.len() as usize;
+    assert_eq!(n, records.len(), "premise: the volume has read_ops slots");
+    let mut live = vec![true; n];
     // The call with room that last delivered each slot's `Done`; zero before the first.
-    let mut last = [0; 2];
+    let mut last = vec![0; n];
     for call in 1..=LAPS * n {
-        blocked(&mut volume, &control, NOW, plant);
+        for _ in 0..gap {
+            let cursor = volume.cursor;
+            blocked(&mut volume, &control, NOW, plant);
+            if !plant {
+                assert_eq!(
+                    volume.cursor, cursor,
+                    "a call without room before call {call} moved the cursor"
+                );
+            }
+        }
         let (report, ended, pushed) = roomy(&mut volume, &control, NOW, ROOMY);
         let [(op, status)] = ended[..] else {
             panic!("call {call} ended {ended:?}");
@@ -124,35 +145,59 @@ fn alternate(plant: bool, expired: [bool; 2]) {
             );
         }
     }
-    assert_eq!(
-        live,
-        expired.map(|expired| !expired),
-        "only the expired read ended"
-    );
+    let unexpired: Vec<bool> = expired.iter().map(|expired| !expired).collect();
+    assert_eq!(live, unexpired, "only the expired read ended");
 }
 
 #[test]
 fn alternating_output_room_serves_each_slot_within_read_ops_calls_with_room() {
-    alternate(false, [false; 2]);
+    alternate(2, 1, false, &[false; 2]);
 }
 
 #[test]
 fn a_read_past_its_deadline_ends_timed_out_within_read_ops_calls_with_room() {
     // The control's history, and one whose expired slot is reached on the second call with room, the edge of the bound.
-    alternate(false, [true, false]);
-    alternate(false, [false, true]);
+    alternate(2, 1, false, &[true, false]);
+    alternate(2, 1, false, &[false, true]);
 }
 
 #[test]
 #[should_panic(expected = "slot 0 starved: no Done in the 2 calls with room through call 2")]
 fn negative_control_a_cursor_moved_by_each_call_without_room_starves_slot_0() {
-    alternate(true, [false; 2]);
+    alternate(2, 1, true, &[false; 2]);
 }
 
 #[test]
 #[should_panic(expected = "slot 0 starved: no Done in the 2 calls with room through call 2")]
 fn negative_control_a_cursor_moved_by_each_call_without_room_never_times_slot_0_out() {
-    alternate(true, [true, false]);
+    alternate(2, 1, true, &[true, false]);
+}
+
+#[test]
+fn room_on_every_call_serves_each_slot_within_read_ops_calls() {
+    alternate(2, 0, false, &[false; 2]);
+    alternate(4, 0, false, &[false; 4]);
+}
+
+#[test]
+fn alternating_output_room_serves_each_of_four_slots_within_read_ops_calls_with_room() {
+    alternate(4, 1, false, &[false; 4]);
+}
+
+/// Two calls without room before each call with room, on two, three and four slots.
+/// Three is the slot count on which a cursor moved by each such call would reach one slot every round: it would step three a round, which still reaches every slot of two and of four within `read_ops` rounds.
+#[test]
+fn two_calls_without_room_before_each_call_with_room_starve_no_slot() {
+    alternate(2, 2, false, &[false; 2]);
+    alternate(3, 2, false, &[false; 3]);
+    alternate(4, 2, false, &[false; 4]);
+}
+
+/// The planted moves step the cursor three a round on three slots, so one slot takes every `Done`.
+#[test]
+#[should_panic(expected = "slot 0 starved: no Done in the 3 calls with room through call 3")]
+fn negative_control_a_cursor_moved_by_two_calls_without_room_starves_slot_0_of_three() {
+    alternate(3, 2, true, &[false; 3]);
 }
 
 /// Waiting slots in slot order from `cursor`, wrapping once.
@@ -247,13 +292,6 @@ fn a_waiting_submit_refused_as_full_ends_the_call_s_waiting_submits() {
         }
     }
     assert_eq!(waiting_from(&volume, 0), [2, 3]);
-    let refused = |control: &SimControl| {
-        control
-            .events()
-            .iter()
-            .filter(|event| matches!(event, Event::Refused { .. }))
-            .count()
-    };
     for token in held {
         control.release(token);
     }

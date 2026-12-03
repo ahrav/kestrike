@@ -104,13 +104,21 @@ fn a_reset_attach_opens_fills_only_at_begin_replay() {
         Err(ReadinessError::AlreadyLive)
     );
     assert!(super::super::publication_tests::reserved(&storage, &key(2), &[1; 8]).is_ok());
-    // Later polls keep the volume `Live` and fills admitted. The refused
-    // and the dropped attempt each keep a fill record until fill service
-    // returns it, so one funded pass runs first.
-    let _ = storage.service_fills(
-        crate::index::ShardIndex(0),
-        1,
-        &mut WorkBudget::new(1 << 20),
+    // Later polls keep the volume `Live` and fills admitted. The maintenance
+    // calls above ran the Fills stage and returned the refused attempt's
+    // record, and the dropped attempt of `key(2)` keeps the table's other
+    // record until fill service returns it.
+    let served = storage
+        .service_fills(
+            crate::index::ShardIndex(0),
+            TRIES,
+            &mut super::super::publish_tests::budget(),
+        )
+        .unwrap();
+    assert_eq!(
+        (served.released, served.retained),
+        (1, 0),
+        "fill service returns the dropped attempt's record alone"
     );
     poll_unsubscribed(&mut volume, &control);
     assert_eq!(volume.readiness(), State::Live);
