@@ -601,11 +601,9 @@ impl Judged<'_> {
             return Err(Six::Late);
         }
         let successors = if own < other { theirs } else { case.ledger };
-        let tenure = (former.lines.iter().map(|line| line.session))
-            .chain([own.min(other)])
-            .max();
+        let tenure = (former.lines.iter().map(|line| line.session)).fold(own.min(other), u64::max);
         if !former.lines.iter().all(|line| line.session < successor)
-            || !(successors.lines.iter()).all(|line| Some(line.session) > tenure)
+            || !(successors.lines.iter()).all(|line| line.session > tenure)
             || (own < other && case.hits().next().is_some())
         {
             return Err(Six::Sessions);
@@ -625,7 +623,17 @@ impl Judged<'_> {
                 return Err(Six::Version);
             }
         }
-        let mut merged: Vec<&Line> = case.ledger.lines.iter().chain(&theirs.lines).collect();
+        let lost = unwritten.filter(|act| act.op == Op::Fill).map(|act| Line {
+            seq: former.lines.len() as u64,
+            op: act.op,
+            key: act.key,
+            version: act.version,
+            session: tenure,
+        });
+        let mut merged: Vec<&Line> = (case.ledger.lines.iter())
+            .chain(&theirs.lines)
+            .chain(&lost)
+            .collect();
         merged.sort_by_key(|line| (line.session, line.seq));
         if !self.rule_2(&index(merged, case.pattern.keys)) {
             return Err(Six::Covered);

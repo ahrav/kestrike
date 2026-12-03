@@ -3197,6 +3197,72 @@ fn rule_1_credits_the_formers_unwritten_second_fill_to_an_owner_above_it_alone()
 }
 
 #[test]
+fn rule_6_covers_a_hit_at_the_formers_first_unwritten_fill_behind_the_successors_invalidation() {
+    let pattern = pattern();
+    let acts = pattern.acts();
+    let at = acts.iter().position(|act| act.version == 2).unwrap();
+    let key = acts[at].key;
+    let based = pattern.clone().starting_at(3).unwrap();
+    let theirs = based.acts();
+    let gone = (theirs.iter())
+        .position(|act| (act.op, act.key) == (Op::Invalidate, key))
+        .unwrap();
+    let (before, after) = (
+        opening(Opened::Cold, session(3, 2)),
+        opening(Opened::Cold, session(3, 6)),
+    );
+    let mut answers = misses();
+    answers[key as usize] = hit(&based, key, 2);
+    let judged = |written: usize, rows: usize, answers: &[Answer]| {
+        let former = ledger_of(lines(&acts[..written], &vec![session(3, 2); written]));
+        let own = ledger_of(lines(&theirs[..rows], &vec![session(3, 6); rows]));
+        let case = Case {
+            pattern: &based,
+            ledger: &own,
+            open: &after,
+            clean: false,
+            answers,
+            event: Event::Successor,
+            peer: beside(&before, &former),
+            boundary: Some(observed(&former)),
+        };
+        (case.successor(), case.verdict())
+    };
+    assert_eq!(
+        judged(at, gone + 1, &answers),
+        (Ok(Err(Six::Covered)), Ok(Some("1"))),
+        "the former's ledger ends ahead of its fill at version 2, which the successor's invalidation covers"
+    );
+    assert_eq!(
+        judged(at + 1, gone + 1, &answers),
+        (Ok(Err(Six::Covered)), Ok(Some("1"))),
+        "the same fill with its line recorded"
+    );
+    assert_eq!(
+        judged(at, gone, &answers).0,
+        Ok(Ok(())),
+        "the successor's ledger ends ahead of its invalidation of the key"
+    );
+    assert_eq!(
+        judged(at, gone + 1, &misses()),
+        (Ok(Ok(())), Ok(None)),
+        "no hit of the key"
+    );
+    assert_eq!(
+        (acts[at - 1].op, acts[at - 1].key),
+        (Op::Invalidate, key),
+        "the act ahead of the key's second fill is its invalidation"
+    );
+    let mut first = misses();
+    first[key as usize] = hit(&based, key, 1);
+    assert_eq!(
+        judged(at - 1, 0, &first),
+        (Ok(Ok(())), Ok(None)),
+        "the former's first unwritten act is the key's invalidation, which covers no version"
+    );
+}
+
+#[test]
 fn the_first_unwritten_act_names_its_key_and_its_version() {
     let pattern = pattern();
     let acts = pattern.acts();
