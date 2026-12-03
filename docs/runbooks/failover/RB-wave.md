@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 14 |
+| Revision | 16 |
 | Status | DRAFT |
 | Outcome | The wave restarts its zone and color's hosts that own a shard in place under the deploy gate and reads `Done`, or it stands halted or held with no further admission, where an admitted action is released only on its evidence or by an approved `Abandon` (step 7) and an action with neither stands unreleased. |
 | Applies to / excludes | One wave: the shards whose owners are hosts of one zone and one deployment color. Excludes a rollback ([RB-rollback](RB-rollback.md)) and a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
@@ -33,6 +33,8 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   attempt is exempt from the bound and waits for its one retry (`Gate::retry`): the gate then reads `Held` with
   `resumed`, `moved`, `authorization` or the refusal of the retry's admission checks, or `Verifying` while that
   refusal is a cap, the spacing, the canary or a busy host. The bound runs again from the retry's admission.
+  With several resumed actions the gate tries each in admission order and admits the first retry whose checks
+  pass; when none passes it reads the refusal of the first (`Gate::advance`).
 - The gate watches each unreleased action, and each restart of the installed release from its basic evidence to
   its full evidence while the shard's record names its host owner at the restart's generation (`Gate::watched`).
   A fault of a watched action halts the gate: an unhealthy grade, or a retirement request, a held restart (the
@@ -44,7 +46,9 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   generation (`Gate::verified`). When a shard with no full evidence flips to a new generation on the same host,
   the wave proposes it again at its new tenure (`Gate::candidates`): its basic evidence does not count there. A
   shard with full evidence is not proposed again. The flip alone charges the host no slot (`Gate::owes`). A
-  color reads done when every host of the color holds full evidence for each shard it owns
+  shard that a host gains after it read finished (a verified restart of the release, no unreleased action and no
+  shard holding its slot, `Gate::finish`) charges it none either: the shard takes the slot at the admission of
+  its restart. A color reads done when every host of the color holds full evidence for each shard it owns
   (`Gate::color_done`). A host of the color that owns no shard takes no action and reads done at once, so `Done`
   says nothing of its build: its move to the target digest is the controller's own act outside the gate
   (`TBD - BLOCKS EXECUTION`: O-12 leaves the controller's contract to the owner).
@@ -52,7 +56,13 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   `control-plane`, `hosts`, `enrolling`). An expired authorization (`authorization`) clears only when the
   controller supplies a current one. `moved` holds while the canary's shard record names another owner or
   another generation than the canary's before its full evidence, until a `Start` or `Rollback` of another release
-  id replaces the canary's release. The gate accepts that command only once the canary is no longer unreleased:
+  id replaces the canary's release. It also holds on each tick with whole store reads that holds no record of
+  that canary's shard, and clears when a tick holds the record standing again (`Gate::check`). Such a tick holds
+  no record because the directory no longer lists the shard, or lists it while the store holds neither a shard
+  record nor a census slot for it (`ShardView::unread`, `ZoneLoop::gate_view`). A tick that could not read the
+  record, or that reads none under a census slot, holds `store` and not `moved`: the zone inputs are read ahead
+  of every check (`Gate::hold`, `Gate::advance`). The gate accepts a `Start` or `Rollback`
+  of another release id only once the canary is no longer unreleased:
   it refuses it `busy` while an unreleased action belongs to another release (`Gate::start`), so an unreleased
   moved canary is abandoned first (step 7). For a resumed action whose record moved, `moved` holds until an
   `Abandon` of that action. `Halted` latches until `Resume` or a `Rollback` the gate installs (`Gate::start`; a
@@ -197,7 +207,9 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   `Accepted` and leave the installed authorization, so the hold stays. `moved` clears when another release id
   replaces the canary's release, after an `Abandon` of the canary when it is still unreleased (step 7; until then
   the gate refuses the other release `busy`), or, for a resumed action whose record moved, by an `Abandon` of
-  that action (step 7).
+  that action (step 7). A `moved` that stands because the tick holds no record of the canary's shard clears by
+  itself once a tick holds the record again: step 7's proof 3 fails for it, so do not abandon. While the record
+  is unread the gate reads `store` and not `moved`, and this step's `store` input applies.
 - **Expected invariant:** the gate rechecks the input each tick and resumes admissions by itself when a zone input
   clears.
 - **Timeout:** `{wave_hold_alarm_us}`.

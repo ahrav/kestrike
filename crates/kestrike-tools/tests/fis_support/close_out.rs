@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use kestrike_tools::args::Parsed;
 use kestrike_tools::fis_controller::{
-    Failure, Invocation, Judged, Judgment, Launch, Seam, Stopped, check_manifest, check_operator,
-    episode, read,
+    Invocation, Judged, Judgment, Launch, Seam, Stopped, check_manifest, check_operator, episode,
+    read,
 };
 use kestrike_tools::host_stop::{Delivered, Disk, Files, Interrupted, Links, Record, Signal};
 use kestrike_tools::json::{Object, Text, Value};
@@ -37,6 +37,7 @@ pub(crate) enum Act {
     Panic,
     Look(PathBuf),
     Plant(PathBuf, PathBuf),
+    Remove(PathBuf),
     Advance(f64),
 }
 
@@ -107,6 +108,7 @@ impl Tapped<'_> {
                     }
                     std::os::unix::fs::symlink(target, link).expect("the link is planted");
                 }
+                Act::Remove(path) => fs::remove_file(path).expect("the entry is removed"),
                 Act::Advance(seconds) => {
                     self.stage
                         .clocks()
@@ -135,9 +137,11 @@ impl Seam for Tapped<'_> {
         answer
     }
 
-    fn starts(&mut self, _: &mut Record<'_>, _: &[OsString]) -> Result<bool, Failure> {
+    fn starts(&mut self, record: &mut Record<'_>, _: &[OsString]) -> Result<bool, Interrupted> {
         *self.counts.entry("call-start".to_owned()).or_insert(0) += 1;
         self.act("call-start", When::Before);
+        record.read()?;
+        self.act("call-start", When::After);
         Ok(true)
     }
 
@@ -177,6 +181,8 @@ pub(crate) struct Writes {
     pub(crate) marker_refused: bool,
     pub(crate) marker_refused_at: Option<usize>,
     pub(crate) unlstat: Option<PathBuf>,
+    pub(crate) unlstat_at: Option<usize>,
+    pub(crate) lstats: Cell<usize>,
     pub(crate) refused_paths: Vec<PathBuf>,
     pub(crate) refusals: Rc<Cell<usize>>,
     pub(crate) log: RefCell<Vec<String>>,
@@ -306,6 +312,12 @@ impl Files for Writes {
         if self.unlstat.as_deref() == Some(path) {
             return Err(io::Error::from_raw_os_error(libc::EACCES));
         }
+        if path == self.marker {
+            self.lstats.set(self.lstats.get() + 1);
+            if self.unlstat_at == Some(self.lstats.get()) {
+                return Err(io::Error::from_raw_os_error(libc::EACCES));
+            }
+        }
         fs::symlink_metadata(path)
     }
 
@@ -321,6 +333,8 @@ pub(crate) struct Campaigned {
     pub(crate) calls: Vec<String>,
     pub(crate) receipt: Option<Vec<u8>>,
     pub(crate) marker: Option<Vec<u8>>,
+    pub(crate) waits: Vec<Option<Duration>>,
+    pub(crate) signals: Vec<&'static str>,
 }
 
 #[derive(Debug)]
@@ -601,7 +615,7 @@ impl Scene {
         let (observer, artifacts, custody) = (
             shown(&self.path("observer")),
             shown(&self.path("artifacts")),
-            shown(&self.path("custody")),
+            shown(&self.custody()),
         );
         let mut args: Vec<std::ffi::OsString> = [
             words[0],
@@ -671,12 +685,15 @@ impl Scene {
             delivered,
         );
         let receipt = fs::read(self.receipt_path()).ok();
+        let handle = self.handle.as_ref().expect("the scene holds its case");
         Campaigned {
             code,
             err: String::from_utf8(err).expect("the error lines are UTF-8"),
             calls: fis.calls(),
             receipt,
             marker: fs::read(self.marker()).ok(),
+            waits: handle.waits(),
+            signals: handle.signals(),
         }
     }
 
@@ -757,7 +774,7 @@ impl Scene {
         let (observer, artifacts, custody) = (
             self.path("observer").into_os_string(),
             self.path("artifacts").into_os_string(),
-            self.path("custody").into_os_string(),
+            self.custody().into_os_string(),
         );
         let hardware = self.hardware.clone().unwrap_or_else(hardware_manifest);
         let lane = Text::from(self.lane.as_str());
