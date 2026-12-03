@@ -86,7 +86,7 @@ enum Direction {
 struct Seen {
     /// The refusal, or `None` for an accepted command.
     refusal: Option<Refusal>,
-    /// For a refusal, whether the buffer handed back is the one submitted: same offset, and same pool, index and incarnation.
+    /// For a refusal, whether the buffer handed back is the one submitted: same offset from the arena's base, which fixes its pool and index, and same incarnation.
     same_buffer: Option<bool>,
     /// The buffer pool's application-owned and storage-owned buffers after the call.
     owned: (u32, u32),

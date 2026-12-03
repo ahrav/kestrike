@@ -648,7 +648,8 @@ fn alignment_padding_is_charged_and_one_byte_short_refuses() {
     .unwrap();
     // 4 KiB, then 1 MiB - 4 KiB of padding before the 1 MiB stride, 2 MiB of receive buffers and 16 KiB of headers: 3 MiB + 16 KiB, rounded to two hugepages.
     assert_eq!(config.backing_len(), 4 << 20);
-    let charge = (4 << 20) + 7 * 20;
+    // The charge adds `Pools`, two 8-byte reference counts, and 20 bytes for each of the 7 buffers to the backing.
+    let charge = (4 << 20) + size_of::<crate::storage::device::Pools>() + 16 + 7 * 20;
     let mut short = EngineBudget::new(charge - 1);
     let before = short;
     assert!(BufferArena::initialize(&config, TestPlatform::heap(4096), &mut short).is_err());

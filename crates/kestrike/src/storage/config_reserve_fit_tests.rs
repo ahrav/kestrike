@@ -312,15 +312,17 @@ fn low_units_from_the_sum_to_the_ceiling_validates() {
 fn the_watermarks_refuse_in_the_property_s_order() {
     premises();
     let slots_out = [0, SLOTS, SLOTS + 1, usize::MAX];
-    // low_units out of range comes before the slot and retired terms.
-    for min_free_slots in slots_out {
-        let seen = outcome(marked(1, RECORD_UNITS, min_free_slots, 0));
-        assert_eq!(
-            seen,
-            Err(ConfigError::LowUnitsOutOfRange {
-                low_units: RECORD_UNITS
-            })
-        );
+    // low_units out of range at either end, one below the floor and one above the ceiling, comes before
+    // the slot and retired terms.
+    for low_units in [RECORD_UNITS, CEILING + 1] {
+        for min_free_slots in slots_out {
+            let seen = outcome(marked(1, low_units, min_free_slots, 0));
+            assert_eq!(
+                seen,
+                Err(ConfigError::LowUnitsOutOfRange { low_units }),
+                "low_units {low_units}, min_free_slots {min_free_slots}"
+            );
+        }
     }
     // With low_units in range, the slot term comes before the retired term.
     for min_free_slots in slots_out {

@@ -1,18 +1,20 @@
-//! The publication half of `PublishError`: `Contended` when every paid gate attempt found the
-//! shard busy, an attempt found its gate poisoned, or the attempt allowance was zero; `IndexFull` when, among
-//! other causes, the shard is terminal, while other shards may still have room.
+//! Three causes of a refused `Completed::publish`, one a step: `Contended` under an attempt allowance of
+//! zero, `IndexFull` on a terminal shard while another shard still has room, and `Contended` on a gate an
+//! attempt found poisoned. The busy gate, the other cause of `Contended`, is judged in `publish_tests`
+//! (`every_refusal_leaves_the_shard_unchanged_and_refunds_only_its_own_claims`). Each publication here
+//! meets a free gate or a poisoned one.
 //!
 //! One indexed storage of two shards under the `by_first_byte` seam: keys whose first byte is below 128 route to
 //! shard zero and the rest to shard one. The first test makes three refused publications and one granted, in
 //! this order, so that each refusal has one cause only:
-//!   (c) a zero allowance on shard one while its gate is free and its sequence stable: `Contended`, no
+//!   (a) a zero allowance on shard one while its gate is free and its sequence stable: `Contended`, no
 //!       coordination attempt charged, no failed try counted, nothing published; the same owner then publishes
 //!       with a nonzero allowance, which is the granted publication and shows that only the allowance refused;
-//!   (a) a nonzero allowance on shard zero after the production transition made it terminal: `IndexFull`, the
+//!   (b) a nonzero allowance on shard zero after the production transition made it terminal: `IndexFull`, the
 //!       sequence word as it was, while shard one still serves the key published before;
-//!   (b) a nonzero allowance on shard one after a panicking holder poisoned its gate: `Contended` after exactly
+//!   (c) a nonzero allowance on shard one after a panicking holder poisoned its gate: `Contended` after exactly
 //!       one charged coordination attempt of the two allowed, and one failed try counted.
-//! The second test is the sibling of (c): the same steps with an allowance of one, which publishes at the first
+//! The second test is the sibling of (a): the same steps with an allowance of one, which publishes at the first
 //! attempt.
 //!
 //! The expected answers come from the documentation of `PublishError` and from the allowance each call passes. Nothing is read
@@ -21,27 +23,13 @@
 use std::sync::atomic::Ordering;
 
 use super::budget::WorkBudget;
-use super::owner::Storage;
 use super::publish::terminate_if_exhausting;
 use super::publish_tests::{
-    TRIES, budget, by_first_byte, candidates, completed, discard, index_config, install_seam, key,
-    report, storage,
+    TRIES, budget, candidates, completed, discard, key, report, two_shards_at,
 };
 use super::test_platform::TestPlatform;
 use super::{Completed, PublishError};
 use crate::index::{ShardIndex, TERMINAL};
-
-/// Admissions each shard may hold.
-const LIMIT: usize = 4;
-
-/// Two shards of `LIMIT` admissions each, keys routed by their first byte.
-fn two_shards() -> Storage<TestPlatform> {
-    let limits = [LIMIT, LIMIT];
-    let config = index_config(&limits, (1, 1), 1);
-    let mut storage = storage(16, &config);
-    install_seam(&mut storage, by_first_byte);
-    storage
-}
 
 /// What a refused publication left: the owner, the refusal, and the coordination attempts it charged.
 fn refused<'s>(
@@ -61,7 +49,8 @@ fn refused<'s>(
 
 #[test]
 fn a_zero_allowance_a_terminal_shard_and_a_poisoned_gate_each_refuse_as_disclosed() {
-    let storage = two_shards();
+    // Two shards of four admissions each; a new shard's sequence is zero, which the fixture stores again.
+    let storage = two_shards_at(0);
     let index = storage
         .index
         .as_ref()
@@ -72,7 +61,7 @@ fn a_zero_allowance_a_terminal_shard_and_a_poisoned_gate_each_refuse_as_disclose
         "premise: shard one starts empty, stable and with no failed try: {before:?}"
     );
 
-    // (c) A zero allowance against a free gate.
+    // (a) A zero allowance against a free gate.
     let shard_one = index
         .image
         .shard(ShardIndex(1))
@@ -129,7 +118,7 @@ fn a_zero_allowance_a_terminal_shard_and_a_poisoned_gate_each_refuse_as_disclose
     assert_eq!(candidates(&storage, &key(200)), vec![published]);
     assert_eq!(report(&storage, 1).visible, 1);
 
-    // (a) A terminal shard. The production transition makes shard zero terminal from the last sequence a
+    // (b) A terminal shard. The production transition makes shard zero terminal from the last sequence a
     // commit may not leave.
     let shard_zero = index
         .image
@@ -170,7 +159,7 @@ fn a_zero_allowance_a_terminal_shard_and_a_poisoned_gate_each_refuse_as_disclose
     assert!(!report(&storage, 1).terminal);
     assert_eq!(candidates(&storage, &key(200)), vec![published]);
 
-    // (b) A poisoned gate: a holder that unwinds under shard one's gate poisons it.
+    // (c) A poisoned gate: a holder that unwinds under shard one's gate poisons it.
     let before = report(&storage, 1);
     std::thread::scope(|scope| {
         let holder = scope.spawn(|| {
@@ -206,10 +195,10 @@ fn a_zero_allowance_a_terminal_shard_and_a_poisoned_gate_each_refuse_as_disclose
     );
 }
 
-/// The sibling of case (c): the same steps with an allowance of one, which is enough against a free gate.
+/// The sibling of case (a): the same steps with an allowance of one, which is enough against a free gate.
 #[test]
 fn an_allowance_of_one_on_a_free_gate_publishes_at_its_first_attempt() {
-    let storage = two_shards();
+    let storage = two_shards_at(0);
     let owner = completed(&storage, key(200));
     let mut spent = budget();
     let published = match owner.publish(1, &mut spent) {
