@@ -249,8 +249,12 @@ item invocation of it counts with those of `mod.rs`. A module counted
 once at the crate root is followed only where `lib.rs` can be read and
 holds that include once and no other opaque item invocation, and no
 module at its top has a like name. A test named at the crate root has
-`mod.rs` as its model source only where `lib.rs` can be read and holds
-that include once and no other opaque item invocation. A module that
+`mod.rs` as its model source only where `lib.rs` can be read, holds
+that include once and no other opaque item invocation, and holds no
+`fn` among the entries at its top: a function written in `lib.rs`
+itself may be that test, and the lookup is handed no name to compare.
+The item invocations and declarations of `mod.rs` do not bear on such
+a test, whose path names no module. A module that
 `lib.rs` alone declares has no model source: the lookup counts the
 declarations of `lib.rs` and follows none. The lookup evaluates no
 `cfg` in `lib.rs`
@@ -286,7 +290,8 @@ it exits 2. A file the lookup reads, a module file, `lib.rs` or the model
 source, that holds a carriage return with no line feed behind it ends
 the lookup the same way, with the line of that carriage return. A file
 reached with no module of the path left is the model
-source, returned with its declarations unread. A path attribute's target
+source, returned with its declarations unread; at the crate root that
+file is `mod.rs`, under the conditions on `lib.rs` above. A path attribute's target
 is followed from the module file's own directory at the file's top, and
 inside inline modules from the directory a bare child of the innermost
 one loads from. Each link is followed before

@@ -5274,7 +5274,7 @@ fn the_lookup_counts_each_place_of_a_module() {
 #[test]
 fn a_declared_module_beside_an_item_macro_invocation_has_no_model_source() {
     let model = "crates/kestrike/src/model.rs";
-    let rows: [(&str, &str, bool); 43] = [
+    let rows: [(&str, &str, bool); 44] = [
         ("a macro another file defines", "emit!();", false),
         ("an include", "include!(\"decls.rs\");", false),
         (
@@ -5434,6 +5434,11 @@ fn a_declared_module_beside_an_item_macro_invocation_has_no_model_source() {
         (
             "a keyword before `::` and a macro's name behind an attribute",
             "#[cfg(any())]\nimpl ::m!() {}",
+            true,
+        ),
+        (
+            "a keyword before `::` and a path of two names in an impl's header",
+            "impl Fn(u8) for ::a::m!() {}",
             true,
         ),
         ("a path of one name from the crate root", "::m!();", false),
@@ -5813,6 +5818,12 @@ fn the_lookup_reads_the_item_invocations_of_the_module_it_stands_in() {
             "g::model::t",
             found(TREE),
         ),
+        (
+            "a brace body beside a module named by a metavariable inside another module's brace body",
+            inline("mod g { m! { mod model {} mod other { mod $n {} } } }\n"),
+            "g::model::t",
+            Ok(None),
+        ),
     ];
     for (label, files, test, expected) in rows {
         assert_eq!(lookup(files, test), expected, "{label}");
@@ -5846,8 +5857,9 @@ fn at_root(
 
 /// The items of the crate root are those of `mod.rs` and of each root wrapper. A module declared
 /// once at the root qualifies for lookup when each wrapper is readable, holds
-/// `::core::include!("mod.rs");` as its sole item invocation, and declares only modules whose names
-/// differ from the sought name.
+/// `::core::include!("mod.rs");` as the sole opaque item invocation at its top, and declares at its
+/// top only modules whose names are distinct from the sought name under the lookup rule. The rule
+/// treats U+212A as `K` and considers two non-ASCII names a match.
 #[test]
 fn an_item_of_a_root_wrapper_counts_at_the_crate_root() {
     let model = "crates/kestrike/src/model.rs";
@@ -5863,7 +5875,7 @@ fn an_item_of_a_root_wrapper_counts_at_the_crate_root() {
     for (tree, test, name, file) in steps {
         let wrapper = LIB;
         let looked = |held: Option<String>| at_root(Some(tree), held.as_deref(), test);
-        let rows: [(&str, Option<String>, Result<bool, String>); 18] = [
+        let rows: [(&str, Option<String>, Result<bool, String>); 23] = [
             ("the include alone", Some(SPLICE.to_owned()), Ok(true)),
             ("the committed wrapper", Some(committed(wrapper)), Ok(true)),
             (
@@ -5886,6 +5898,11 @@ fn an_item_of_a_root_wrapper_counts_at_the_crate_root() {
             (
                 "the include without its leading path",
                 Some("include!(\"mod.rs\");\n".to_owned()),
+                Ok(false),
+            ),
+            (
+                "the include without its leading `::`",
+                Some("core::include!(\"mod.rs\");\n".to_owned()),
                 Ok(false),
             ),
             (
@@ -5934,6 +5951,26 @@ fn an_item_of_a_root_wrapper_counts_at_the_crate_root() {
                 Some(format!("{SPLICE}mod other {{ mod {name}; }}\n")),
                 Ok(true),
             ),
+            (
+                "an inline module of the sought name inside a function",
+                Some(format!("{SPLICE}fn f() {{ mod {name} {{}} }}\n")),
+                Ok(true),
+            ),
+            (
+                "an item invocation inside an inline module",
+                Some(format!("{SPLICE}mod other {{ emit!(); }}\n")),
+                Ok(true),
+            ),
+            (
+                "the include inside an inline module beside an item invocation",
+                Some(format!("mod other {{ {SPLICE} }}\nemit!();\n")),
+                Ok(false),
+            ),
+            (
+                "a function beside the include",
+                Some(format!("{SPLICE}fn t() {{}}\n")),
+                Ok(true),
+            ),
             ("a wrapper that cannot be read", None, Ok(false)),
             (
                 "a wrapper that is no Rust",
@@ -5980,9 +6017,10 @@ fn an_item_of_a_root_wrapper_counts_at_the_crate_root() {
     }
 }
 
-/// `lib.rs` is the library target's root by the kernel's manifest: Cargo builds that target from
-/// `src/lib.rs` where the manifest holds a `lib` table that names no `path` or one that normalizes
-/// to `src/lib.rs`, or holds no `lib` table and leaves `autolib` on.
+/// `lib.rs` is the library target's root by `crates/kestrike/Cargo.toml`: Cargo builds that target
+/// from `src/lib.rs` when `package.autolib` is omitted or Boolean and the manifest has a `lib` table
+/// with an implicit `path` or one that normalizes to `src/lib.rs`, or has no `lib` table and
+/// `autolib` is omitted or `true`.
 #[test]
 fn the_root_wrappers_are_the_files_that_include_the_module_tree() {
     let rooted = |manifest: &str| {
@@ -5991,9 +6029,11 @@ fn the_root_wrappers_are_the_files_that_include_the_module_tree() {
         let discovered = document
             .get("package")
             .and_then(|package| package.get_ref().get("autolib"))
-            .is_none_or(|autolib| autolib.get_ref().as_bool() == Some(true));
+            .map_or(Some(true), |autolib| autolib.get_ref().as_bool());
         let roots = crate::measurement_frame::manifest_roots(manifest).expect("the reader runs");
-        roots.library() && (discovered || document.contains_key("lib"))
+        discovered.is_some_and(|discovered| {
+            roots.library() && (discovered || document.contains_key("lib"))
+        })
     };
     assert!(
         rooted(&committed("crates/kestrike/Cargo.toml")),
@@ -6008,6 +6048,7 @@ fn the_root_wrappers_are_the_files_that_include_the_module_tree() {
         ("autolib = false\n[lib]\npath = \"src/lib.rs\"\n", true),
         ("autolib = false\n", false),
         ("autolib = \"true\"\n", false),
+        ("autolib = \"true\"\n[lib]\npath = \"src/lib.rs\"\n", false),
         ("[lib]\npath = \"src/worker.rs\"\n", false),
         ("[lib]\npath = 1\n", false),
         ("[[lib]]\ndoctest = false\n", false),
@@ -6021,12 +6062,13 @@ fn the_root_wrappers_are_the_files_that_include_the_module_tree() {
 }
 
 /// A test named at the crate root has `mod.rs` as its model source where the root wrapper is
-/// readable and holds `::core::include!("mod.rs");` as its one opaque item invocation. The lookup
-/// asks for `mod.rs` first and for the wrapper only if that read succeeds.
+/// readable and holds `::core::include!("mod.rs");` as its one opaque item invocation. A `fn` among
+/// the wrapper's top-level entries gives `Ok(None)`. The lookup asks for `mod.rs` first and for the
+/// wrapper only if that read succeeds.
 #[test]
 fn a_test_named_at_the_crate_root_is_held_to_the_root_wrapper() {
-    let no_rust = "fn t() {\u{a0}}\n";
-    let reason = rust_tokens::read(no_rust)
+    let no_rust = format!("{SPLICE}const A: u8 =\u{a0}1;\n");
+    let reason = rust_tokens::read(&no_rust)
         .expect_err("U+00A0 is no white space")
         .reason()
         .to_string();
@@ -6049,7 +6091,13 @@ fn a_test_named_at_the_crate_root_is_held_to_the_root_wrapper() {
         (
             "a declaration beside the include",
             plain,
-            Some(format!("{SPLICE}mod model;\n")),
+            Some(format!("{SPLICE}mod t {{}}\n")),
+            found(),
+        ),
+        (
+            "a function inside an inline module of the wrapper",
+            plain,
+            Some(format!("{SPLICE}mod m {{ fn t() {{}} }}\n")),
             found(),
         ),
         (
@@ -6073,10 +6121,34 @@ fn a_test_named_at_the_crate_root_is_held_to_the_root_wrapper() {
         ),
         ("the include twice", plain, Some(SPLICE.repeat(2)), Ok(None)),
         (
+            "the include without its leading `::`",
+            plain,
+            Some("core::include!(\"mod.rs\");\n".to_owned()),
+            Ok(None),
+        ),
+        (
+            "the include inside an inline module beside an item invocation",
+            plain,
+            Some(format!("mod other {{ {SPLICE} }}\nemit!();\n")),
+            Ok(None),
+        ),
+        (
+            "a function beside the include",
+            plain,
+            Some(format!("{SPLICE}fn t() {{}}\n")),
+            Ok(None),
+        ),
+        (
+            "a function beside the include and another function in `mod.rs`",
+            Some("fn other() {}\n"),
+            Some(format!("{SPLICE}fn t() {{}}\n")),
+            Ok(None),
+        ),
+        (
             "a wrapper that is no Rust",
             plain,
-            Some(no_rust.to_owned()),
-            Err(format!("{LIB}:1: {reason}")),
+            Some(no_rust.clone()),
+            Err(format!("{LIB}:2: {reason}")),
         ),
         (
             "a `mod.rs` that cannot be read",
@@ -6096,6 +6168,16 @@ fn a_test_named_at_the_crate_root_is_held_to_the_root_wrapper() {
             };
             assert_eq!(asked, reads, "{test:?}: {label}");
         }
+        let read = |path: &str| match path {
+            TREE => Ok("fn t() {}\n".to_owned()),
+            LIB => Ok(SPLICE.to_owned()),
+            _ => Err(io::Error::from(io::ErrorKind::NotFound)),
+        };
+        assert_eq!(
+            super::module_file(test, &top(), &read),
+            Ok(Some((TREE.to_owned(), "fn t() {}\n".to_owned()))),
+            "{test:?}"
+        );
     }
 }
 
