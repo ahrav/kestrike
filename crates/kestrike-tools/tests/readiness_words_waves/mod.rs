@@ -264,24 +264,37 @@ fn listed(directory: &str) -> Vec<String> {
 #[test]
 fn the_step_walks_find_the_steps_a_heading_pattern_finds() {
     let text = "### Step 1: One\nalpha\n#### Sub\nbeta\n### Step 2b: Two\n## Section\n### Step : none\n\
-                gamma\n### Step \u{e9}3 (x): Three\ndelta\n### Step 4: tail";
+                gamma\n### Step \u{e9}3 (x): Three\ndelta\n### Step 4: tail\n### Step 5: end\nomega";
     assert_eq!(
         walk(text, "### Step "),
         [
             ("1", "### Step 1: One\nalpha\n"),
             ("2b", "### Step 2b: Two\n"),
             ("\u{e9}3", "### Step \u{e9}3 (x): Three\ndelta\n"),
+            ("4", "### Step 4: tail\n"),
+            ("5", "### Step 5: end\nomega"),
         ]
     );
     assert_eq!(
         colon_names(text, "### Step "),
-        ["1", "2b", "\u{e9}3 (x)", "4"]
+        ["1", "2b", "\u{e9}3 (x)", "4", "5"]
     );
-    assert_eq!(word_names(text, "### Step "), ["1", "2b", "4"]);
+    assert_eq!(word_names(text, "### Step "), ["1", "2b", "4", "5"]);
+    let tail = "### Step 1: One\n### Step 2: tail";
+    assert_eq!(walk(tail, "### Step "), [("1", "### Step 1: One\n")]);
+}
+
+/// The expected count is `len(re.findall(r"\badd_spare\b", text))` under `python3 -I` (Python
+/// 3.9.25) for the same text.
+#[test]
+fn the_use_count_reads_a_name_between_two_python_word_edges() {
+    let text = "add_spare x_add_spare add_spare\u{e9} (add_spare) \u{e9}add_spare add_spare2 \u{b2}add_spare \
+                add_spare";
+    assert_eq!(uses_of(text, "add_spare"), 3);
 }
 
 #[test]
-fn every_hand_row_of_the_tables_is_read_by_a_case() {
+fn the_hand_rows_read_are_the_hand_rows_of_the_tables() {
     let mut rows = Vec::new();
     for name in TABLES {
         let table = table(name).unwrap_or_else(|refused| panic!("{}", refused.join("\n")));
@@ -291,17 +304,17 @@ fn every_hand_row_of_the_tables_is_read_by_a_case() {
                 .map(|(case, label)| (name.to_owned(), case.to_owned(), label.to_owned())),
         );
     }
-    let read: Vec<(String, String, String)> = READ
+    let listed_read: Vec<(String, String, String)> = READ
         .iter()
         .map(|&(name, case, label)| (name.to_owned(), case.to_owned(), label.to_owned()))
         .collect();
-    assert_eq!(rows, read);
+    assert_eq!(rows, listed_read);
 }
 
 #[test]
 fn every_committed_runbook_states_its_effect_in_the_header_table_under_its_title() {
-    let words = words("runbooks", EFFECTS, "effects");
-    let index = parsed(string(at(&words, "index")));
+    let row = words("runbooks", EFFECTS, "effects");
+    let index = parsed(string(at(&row, "index")));
     let mut stated = BTreeMap::new();
     for entry in items(at(&index, "entries")) {
         let file = string(at(entry, "file"));
@@ -314,7 +327,7 @@ fn every_committed_runbook_states_its_effect_in_the_header_table_under_its_title
         .filter_map(|(file, effect)| effect.is_none().then_some(file))
         .collect();
     assert!(unstated.is_empty(), "no effect stated: {unstated:?}");
-    let counts = at(&words, "counts");
+    let counts = at(&row, "counts");
     let count = |wanted: Effect| {
         stated
             .values()
@@ -329,13 +342,22 @@ fn every_committed_runbook_states_its_effect_in_the_header_table_under_its_title
 
 #[test]
 fn a_committed_runbook_cites_a_source_by_its_symbol_and_never_by_a_line_number() {
-    let words = words("runbooks", CITES, "citations");
-    let directory = string(at(&words, "directory"));
+    let row = words("runbooks", CITES, "citations");
+    let directory = string(at(&row, "directory"));
     let word = classes::WORD.trim_start_matches('[').trim_end_matches(']');
-    let pattern = classes::compiled(&string(at(&words, "pattern")).replace(r"\w", word));
+    let pattern = classes::compiled(&string(at(&row, "pattern")).replace(r"\w", word));
+    let written = "see crates/\u{e9}/src/a.rs:12-14 and b.rs:3 or c.rs: none, d.rs:\u{663}";
+    let found: Vec<&str> = pattern
+        .find_iter(written)
+        .map(|found| found.as_str())
+        .collect();
+    assert_eq!(
+        found,
+        ["crates/\u{e9}/src/a.rs:12-14", "b.rs:3", "d.rs:\u{663}"]
+    );
     let mut cited = BTreeMap::new();
     for name in listed(directory) {
-        if !name.ends_with(string(at(&words, "suffix"))) {
+        if !name.ends_with(string(at(&row, "suffix"))) {
             continue;
         }
         let text = read(&format!("{directory}/{name}"));
@@ -345,25 +367,28 @@ fn a_committed_runbook_cites_a_source_by_its_symbol_and_never_by_a_line_number()
             .collect();
         cited.insert(name, lines);
     }
-    let read = string(at(&words, "read"));
-    assert!(cited.contains_key(read), "{directory}: {read} is not read");
+    let named = string(at(&row, "read"));
+    assert!(
+        cited.contains_key(named),
+        "{directory}: {named} is not read"
+    );
     cited.retain(|_, lines| !lines.is_empty());
     assert!(cited.is_empty(), "line citations: {cited:?}");
 }
 
 #[test]
 fn a_committed_control_plane_runbook_names_both_persons_of_each_two_person_step() {
-    let words = words("runbooks", PERSONS, "two persons");
-    let path = string(at(&words, "document"));
+    let row = words("runbooks", PERSONS, "two persons");
+    let path = string(at(&row, "document"));
     let text = read(path);
-    let effect = strings(at(&words, "effect"));
-    let (mark, persons) = (string(at(&words, "mark")), string(at(&words, "persons")));
+    let effect = strings(at(&row, "effect"));
+    let (mark, persons) = (string(at(&row, "mark")), string(at(&row, "persons")));
     let (mut guarded, mut unnamed) = (Vec::new(), Vec::new());
-    for name in colon_names(&text, string(at(&words, "step"))) {
-        let step = step(&text, name, path);
-        if ahead(behind(&step, effect[0]), effect[1]).contains(mark) {
+    for name in colon_names(&text, string(at(&row, "step"))) {
+        let body = step(&text, name, path);
+        if ahead(behind(&body, effect[0]), effect[1]).contains(mark) {
             guarded.push(name);
-            if !behind(&step, string(at(&words, "evidence"))).contains(persons) {
+            if !behind(&body, string(at(&row, "evidence"))).contains(persons) {
                 unnamed.push(name);
             }
         }
@@ -372,7 +397,7 @@ fn a_committed_control_plane_runbook_names_both_persons_of_each_two_person_step(
         unnamed.is_empty(),
         "{path}: no {persons:?} in the Evidence of {unnamed:?}"
     );
-    let named = string(at(&words, "guarded"));
+    let named = string(at(&row, "guarded"));
     assert!(
         guarded.contains(&named),
         "{path}: {mark} steps {guarded:?} lack {named}"
@@ -381,29 +406,29 @@ fn a_committed_control_plane_runbook_names_both_persons_of_each_two_person_step(
 
 #[test]
 fn a_committed_runbook_names_every_format_family_and_blocks_a_read_of_the_sealed_status() {
-    let words = words("RB-rollback", FAMILIES, "families");
-    let source = string(at(&words, "source"));
+    let row = words("RB-rollback", FAMILIES, "families");
+    let source = string(at(&row, "source"));
     let code = read(source);
-    let found = classes::compiled(string(at(&words, "pattern")))
+    let found = classes::compiled(string(at(&row, "pattern")))
         .captures(&code)
         .unwrap_or_else(|| panic!("{source}: no match of the count's pattern"));
     let count = python::decimal(&found[1]).unwrap_or_else(|error| panic!("{source}: {error}"));
-    let path = string(at(&words, "document"));
-    let listed = region_text(&read(path), at(&words, "region"), path);
-    let names = listed.split(string(at(&words, "separator"))).count();
-    assert_eq!(Integer::from(names), count, "{path}: {listed}");
+    let path = string(at(&row, "document"));
+    let families = region_text(&read(path), at(&row, "region"), path);
+    let names = families.split(string(at(&row, "separator"))).count();
+    assert_eq!(Integer::from(names), count, "{path}: {families}");
 }
 
 #[test]
 fn a_committed_fire_drill_injects_each_control_in_a_window_of_its_own_after_the_earlier_alarms_cleared()
  {
-    let words = words("runbooks", DRILL, "prerequisites");
-    let path = string(at(&words, "document"));
-    let length = match region(&read(path), at(&words, "region"), path) {
+    let row = words("runbooks", DRILL, "prerequisites");
+    let path = string(at(&row, "document"));
+    let length = match region(&read(path), at(&row, "region"), path) {
         Region::Text(text) => Some(text.chars().count()),
         Region::Value(value) => python::len(&value),
     };
-    let id = string(at(&words, "id"));
+    let id = string(at(&row, "id"));
     let asked = readiness::GAMEDAY_PREREQUISITES
         .iter()
         .find(|(name, _)| *name == id)
@@ -427,26 +452,30 @@ fn is_text(value: &Value, wanted: &str) -> bool {
 }
 
 fn anchors_action(entry: &Value, path: &str, symbol: &str) -> bool {
-    items(at(entry, "actions"))
+    let actions: Vec<(&Value, &Value)> = items(at(entry, "actions"))
         .iter()
-        .any(|action| is_text(at(action, "path"), path) && is_text(at(action, "symbol"), symbol))
+        .map(|action| (at(action, "path"), at(action, "symbol")))
+        .collect();
+    actions
+        .iter()
+        .any(|&(found, named)| is_text(found, path) && is_text(named, symbol))
 }
 
 #[test]
 fn a_committed_entry_anchors_the_command_function_its_runbook_sends_a_gate_command_through() {
-    let words = words("runbooks", SENDERS, "senders");
-    let mark = string(at(&words, "mark"));
-    let entries = entries(string(at(&words, "index")));
-    let senders: Vec<&Value> = entries
+    let row = words("runbooks", SENDERS, "senders");
+    let mark = string(at(&row, "mark"));
+    let indexed = entries(string(at(&row, "index")));
+    let senders: Vec<&Value> = indexed
         .iter()
         .filter(|entry| read(string(at(entry, "file"))).contains(mark))
         .collect();
-    let id = string(at(&words, "id"));
+    let id = string(at(&row, "id"));
     assert!(
         senders.iter().any(|entry| is_text(at(entry, "id"), id)),
         "{id} sends no {mark}"
     );
-    let (path, symbol) = (string(at(&words, "path")), string(at(&words, "symbol")));
+    let (path, symbol) = (string(at(&row, "path")), string(at(&row, "symbol")));
     let unanchored: Vec<String> = senders
         .iter()
         .filter(|entry| !anchors_action(entry, path, symbol))
@@ -461,11 +490,11 @@ fn a_committed_entry_anchors_the_command_function_its_runbook_sends_a_gate_comma
 #[test]
 fn a_committed_rollback_proves_the_authorization_past_the_actuation_clock_of_the_tick_that_takes_it()
  {
-    let words = words("RB-rollback", CLOCK, "anchored");
-    let id = string(at(&words, "id"));
-    let (path, symbol) = (string(at(&words, "path")), string(at(&words, "symbol")));
+    let row = words("RB-rollback", CLOCK, "anchored");
+    let id = string(at(&row, "id"));
+    let (path, symbol) = (string(at(&row, "path")), string(at(&row, "symbol")));
     assert!(
-        entries(string(at(&words, "index")))
+        entries(string(at(&row, "index")))
             .iter()
             .filter(|entry| is_text(at(entry, "id"), id))
             .any(|entry| anchors_action(entry, path, symbol)),
@@ -475,98 +504,68 @@ fn a_committed_rollback_proves_the_authorization_past_the_actuation_clock_of_the
 
 #[test]
 fn a_committed_wave_and_the_gates_docs_end_a_halt_by_a_rollback_the_gate_installs() {
-    let words = words("RB-wave", DOCS, "docs");
-    let source = string(at(&words, "source"));
-    let marker = string(at(&words, "marker"));
-    let lines = lines(&read(source));
-    let docs: Vec<&str> = lines
+    let row = words("RB-wave", DOCS, "docs");
+    let source = string(at(&row, "source"));
+    let marker = string(at(&row, "marker"));
+    let text_lines = lines(&read(source));
+    let docs: Vec<&str> = text_lines
         .iter()
         .filter_map(|line| text::strip_str(line).strip_prefix(marker))
         .map(text::strip_str)
         .collect();
     let docs = docs.join(" ");
-    for mark in strings(at(&words, "in")) {
+    for mark in strings(at(&row, "in")) {
         assert!(docs.contains(mark), "{source}: the docs lack {mark:?}");
     }
-    for mark in strings(at(&words, "out")) {
+    for mark in strings(at(&row, "out")) {
         assert!(!docs.contains(mark), "{source}: the docs hold {mark:?}");
     }
 }
 
 #[test]
 fn a_committed_store_hold_names_a_source_outside_the_report_for_a_denied_write_alone() {
-    let words = words("RB-blocker", STORE, "store route");
-    let catalog = parsed(string(at(&words, "document")));
-    let route = at(&words, "route");
+    let row = words("RB-blocker", STORE, "store route");
+    let catalog = parsed(string(at(&row, "document")));
+    let route = at(&row, "route");
     let mut store = BTreeMap::new();
-    for row in items(at(&catalog, "rows")) {
-        if python::equal(at(row, "route"), route) {
-            let read = (at(row, "source").clone(), at(row, "signal").clone());
-            store.insert(string(at(row, "id")).to_owned(), read);
+    for alarm in items(at(&catalog, "rows")) {
+        if python::equal(at(alarm, "route"), route) {
+            let fields = (at(alarm, "source").clone(), at(alarm, "signal").clone());
+            store.insert(string(at(alarm, "id")).to_owned(), fields);
         }
     }
-    let (report, status) = (at(&words, "report"), at(&words, "status"));
-    let reports: Vec<&str> = store
-        .iter()
-        .filter(|(_, (source, _))| python::equal(source, report))
-        .map(|(name, _)| name.as_str())
-        .collect();
-    assert_eq!(reports, strings(at(&words, "report ids")));
-    let sources: BTreeSet<String> = store
-        .values()
-        .map(|(source, _)| json::line(source))
-        .collect();
-    let asked: BTreeSet<String> = items(at(&words, "sources"))
-        .iter()
-        .map(json::line)
-        .collect();
-    assert_eq!(sources, asked);
-    let prefix = string(at(&words, "prefix"));
+    let (report, status) = (at(&row, "report"), at(&row, "status"));
+    let prefix = string(at(&row, "prefix"));
+    let (mut reports, mut sources, mut signals) = (Vec::new(), BTreeSet::new(), Object::new());
     for (name, (source, signal)) in &store {
+        sources.insert(json::line(source));
         if python::equal(source, report) {
-            assert!(
-                string(signal).starts_with(prefix),
-                "{name}: {}",
-                json::line(signal)
-            );
+            reports.push(name.as_str());
+            let read = string(signal);
+            assert!(read.starts_with(prefix), "{name}: {read}");
         }
-    }
-    let mut signals = Object::new();
-    for (name, (source, signal)) in &store {
         if python::equal(source, status) {
             signals.insert(name.as_str(), signal.clone());
         }
     }
+    assert_eq!(reports, strings(at(&row, "report ids")));
+    let asked: BTreeSet<String> = items(at(&row, "sources")).iter().map(json::line).collect();
+    assert_eq!(sources, asked);
+    let signals = Value::Object(signals);
     assert!(
-        python::equal(
-            &Value::Object(signals.clone()),
-            at(&words, "status signals")
-        ),
+        python::equal(&signals, at(&row, "status signals")),
         "the status rows read {}",
-        json::line(&Value::Object(signals))
+        json::line(&signals)
     );
 }
 
 fn uses_of(code: &str, name: &str) -> usize {
-    let (mut count, mut from) = (0, 0);
-    while let Some(found) = code[from..].find(name) {
-        let (start, end) = (from + found, from + found + name.len());
-        let opens = code[..start]
-            .chars()
-            .next_back()
-            .is_none_or(|c| !classes::is_word(c));
-        let closes = code[end..]
-            .chars()
-            .next()
-            .is_none_or(|c| !classes::is_word(c));
-        if opens && closes {
-            count += 1;
-            from = end;
-        } else {
-            from = start + code[start..].chars().next().map_or(1, char::len_utf8);
-        }
-    }
-    count
+    classes::bounded_iter(&classes::compiled(&regex::escape(name)), code).count()
+}
+
+fn key(text: &Text) -> &str {
+    text.to_str()
+        .unwrap_or_else(|| panic!("{} holds a lone surrogate", text.repr()))
 }
 
 fn files(root: &str, suffix: &str, skip: &str) -> Vec<String> {
@@ -592,12 +591,7 @@ fn counts(value: &Value) -> BTreeMap<String, usize> {
     match value {
         Value::Object(object) => object
             .iter()
-            .map(|(key, count)| {
-                (
-                    string(&Value::String(key.clone())).to_owned(),
-                    number(count),
-                )
-            })
+            .map(|(name, count)| (key(name).to_owned(), number(count)))
             .collect(),
         _ => panic!("{} is no object", json::line(value)),
     }
@@ -605,12 +599,21 @@ fn counts(value: &Value) -> BTreeMap<String, usize> {
 
 #[test]
 fn a_committed_activation_waits_for_a_retirement_that_proves_its_volume_is_its_shards() {
+    retire_steps();
+    retire_sweep();
+    retire_codes();
+    retire_uses();
+}
+
+fn retire_steps() {
     let steps = words("RB-activation", RETIRE, "steps");
     let path = string(at(&steps, "document"));
     let text = read(path);
     let names = word_names(&text, string(at(&steps, "step")));
     assert_eq!(names, strings(at(&steps, "steps")), "{path}");
+}
 
+fn retire_sweep() {
     let sweep = words("RB-activation", RETIRE, "sweep");
     let drives = classes::compiled(string(at(&sweep, "drives")));
     let (action, blocked) = (strings(at(&sweep, "action")), string(at(&sweep, "blocked")));
@@ -649,15 +652,17 @@ fn a_committed_activation_waits_for_a_retirement_that_proves_its_volume_is_its_s
             "the sweep's pattern misses {spelling}"
         );
     }
+}
 
+fn retire_codes() {
     let code = words("RB-activation", RETIRE, "code");
     let marker = string(at(&code, "marker"));
     let Value::Object(sources) = at(&code, "counts") else {
         panic!("the counts are no object");
     };
     for (source, codes) in sources.iter() {
-        let source = string(&Value::String(source.clone())).to_owned();
-        let flat = joined(&read(&source).replace(marker, " "));
+        let source = key(source);
+        let flat = joined(&read(source).replace(marker, " "));
         for (code, asked) in counts(codes) {
             assert_eq!(
                 flat.matches(code.as_str()).count(),
@@ -666,7 +671,9 @@ fn a_committed_activation_waits_for_a_retirement_that_proves_its_volume_is_its_s
             );
         }
     }
+}
 
+fn retire_uses() {
     let uses = words("RB-activation", RETIRE, "uses");
     let comment = string(at(&uses, "comment"));
     let mut sources = Vec::new();
@@ -675,8 +682,8 @@ fn a_committed_activation_waits_for_a_retirement_that_proves_its_volume_is_its_s
         string(at(&uses, "suffix")),
         string(at(&uses, "skip")),
     ) {
-        let lines = lines(&read(&file));
-        let code: Vec<&str> = lines
+        let text_lines = lines(&read(&file));
+        let code: Vec<&str> = text_lines
             .iter()
             .map(String::as_str)
             .filter(|line| !text::strip_str(line).starts_with(comment))
@@ -687,10 +694,10 @@ fn a_committed_activation_waits_for_a_retirement_that_proves_its_volume_is_its_s
         panic!("the uses are no object");
     };
     for (name, asked) in names.iter() {
-        let name = string(&Value::String(name.clone())).to_owned();
+        let name = key(name);
         let found: BTreeMap<String, usize> = sources
             .iter()
-            .map(|(file, code)| (file.clone(), uses_of(code, &name)))
+            .map(|(file, code)| (file.clone(), uses_of(code, name)))
             .filter(|&(_, count)| count > 0)
             .collect();
         assert_eq!(found, counts(asked), "the uses of {name}");
@@ -737,7 +744,7 @@ fn roll_fields(words: &Value) {
     let mut fields: Vec<String> = match region(&read(path), at(words, "region"), path) {
         Region::Value(Value::Object(object)) => object
             .iter()
-            .map(|(key, _)| string(&Value::String(key.clone())).to_owned())
+            .map(|(name, _)| key(name).to_owned())
             .collect(),
         Region::Value(Value::Array(items)) => {
             items.iter().map(|item| string(item).to_owned()).collect()
@@ -752,6 +759,12 @@ fn roll_fields(words: &Value) {
 #[test]
 fn a_committed_activation_asks_all_three_builders_of_every_owner_and_no_sequence_arena_of_every_host()
  {
+    builders_decide();
+    anchored(&words("RB-activation", BUILDERS, "anchor"));
+    builders_named();
+}
+
+fn builders_decide() {
     let decide = words("RB-activation", BUILDERS, "decide");
     let path = string(at(&decide, "document"));
     let (steps, text) = decided(&decide);
@@ -761,22 +774,23 @@ fn a_committed_activation_asks_all_three_builders_of_every_owner_and_no_sequence
         let [head, back, tail] = items(mark) else {
             panic!("{} is no mark of three parts", json::line(mark));
         };
-        let at = last
+        let place = last
             .checked_sub(number(back))
             .unwrap_or_else(|| panic!("{path}: {last} steps"));
-        let mark = format!("{}{at}{}", string(head), string(tail));
+        let mark = format!("{}{place}{}", string(head), string(tail));
         assert!(flat.contains(&mark), "{path}: no {mark:?}");
     }
     let effect = string(at(&decide, "ahead"));
     for number in 1..last {
-        let step = step(&text, &number.to_string(), path);
+        let body = step(&text, &number.to_string(), path);
         assert!(
-            step.contains(effect),
+            body.contains(effect),
             "{path}: step {number} lacks {effect:?}"
         );
     }
-    anchored(&words("RB-activation", BUILDERS, "anchor"));
+}
 
+fn builders_named() {
     let named = words("RB-activation", BUILDERS, "named");
     let directory = string(at(&named, "directory"));
     let (word, comment) = (string(at(&named, "word")), string(at(&named, "comment")));
@@ -815,9 +829,9 @@ fn a_committed_activation_blocks_on_the_rollout_of_a_report_schema_change() {
         .collect();
     let title = string(at(&schema, "title"));
     let number = named.get(title).copied();
-    let ahead: Vec<String> = (1..steps.len()).map(|at| at.to_string()).collect();
+    let earlier: Vec<String> = (1..steps.len()).map(|at| at.to_string()).collect();
     assert!(
-        number.is_some_and(|number| ahead.iter().any(|at| at == number)),
+        number.is_some_and(|number| earlier.iter().any(|at| at == number)),
         "{path}: {title:?} is step {number:?} of {}",
         steps.len()
     );
