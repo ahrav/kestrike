@@ -1,4 +1,5 @@
 use std::io::Write;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::time::Duration;
 
@@ -7,16 +8,16 @@ use super::binding::{Binder, Host, Manifest, OwnerLock, Recorded};
 use super::channel::{Call, Remote, SOCKET, dial};
 use super::device::{Spdk, arena, authorities, bound, finish, no_iommu_allowed, reported, unbound};
 use super::exercise::{
-    Ended, Exercise, Scene, USAGE, clean, end_record, end_status, identity_serial, in_host_time,
-    last_start, open_record, opening, record_name, serial_held, serve, start_reading, start_record,
-    started, successor_pattern,
+    Ended, Exercise, Scene, USAGE, blank_book, clean, end_record, end_status, fill_through,
+    identity_serial, in_host_time, last_start, open_record, opening, record_name, serial_held,
+    serve, start_reading, start_record, started, successor_pattern,
 };
 use super::inputs::{Base, Reader};
-use super::ledger::{Book, Header, Ledger, MAX_LEDGER};
+use super::ledger::{Book, Header, LEDGER, Ledger, MAX_LEDGER};
 use super::measure::{
     Admitted, IDENTITY_UNSYNCED, NODE_POLL, Standing, Stopped, Untenured, admit, bind, clock_us,
-    collides, custody_begun, custody_ended, handed_back, marked, placed, release, state_rule,
-    tagged, unrecorded_read,
+    collides, custody_begun, custody_ended, handed_back, inside, marked, placed, release,
+    state_rule, tagged, unrecorded_read,
 };
 use super::owner::{FORM, OpenRecord, Opened, Refused, Shape, Storages, open};
 use super::pattern::Pattern;
@@ -24,7 +25,10 @@ use super::record::Released;
 use super::rules::{Case, Event, Opening};
 use super::state;
 use super::tools::{children_awaited, limits_as_errors, sha256_of};
-use super::units::{POLL, Systemd, Units, awaited, ended, prefix, run_words, stop_exit, unit_name};
+use super::units::{
+    POLL, Systemd, Units, Unlaunched, awaited, ended, prefix, ready_name, run_words, stop_exit,
+    unit_name,
+};
 use crate::net::serving::Serving;
 use crate::storage::os::clock_ticks;
 use crate::storage::owner_fixture::TestPlatform;
@@ -44,6 +48,7 @@ const PASSED: [&str; 10] = [
 ];
 
 type Var<'v> = &'v dyn Fn(&str) -> Option<String>;
+pub(crate) type Publish<'p> = &'p mut dyn FnMut(&Path, &str, &[u8]) -> std::io::Result<()>;
 
 fn usage(why: &str) -> i32 {
     eprintln!("cell: {why}\n{USAGE}");
@@ -125,14 +130,19 @@ pub(crate) fn ceased(
 ) -> Result<(), String> {
     let unit = unit_name(base, ordinal);
     let limit = window(clock, base.limit_s).ok_or("the clock")?;
-    units.stop(&unit)?;
-    while (units.active(&prefix(base))?.iter()).any(|live| live.unit == unit) {
+    units.stop(&unit, limit)?;
+    loop {
+        let live = units.active(&prefix(base), limit)?;
         if !clock().is_some_and(|now| now < limit) {
-            return Err(format!("the unit {unit} stayed active past the limit"));
+            return Err(format!(
+                "the unit {unit} was not seen ended inside the limit"
+            ));
+        }
+        if !live.iter().any(|live| live.unit == unit) {
+            return Ok(());
         }
         std::thread::sleep(POLL);
     }
-    Ok(())
 }
 
 fn binder(base: &Base) -> Binder {
@@ -175,6 +185,9 @@ pub(crate) fn admitted_start(
         let last = last_start(&base.state)
             .map_err(|error| format!("the start history: {:?}", error.kind()))?;
         super::units::none_above(&base.state, last)?;
+        if last > 0 {
+            started(&base.state, last, base)?;
+        }
         next = Some(
             last.checked_add(1)
                 .ok_or("the cycle's starts are past u64")?,
@@ -207,13 +220,17 @@ pub(crate) fn settle_step(held: Result<Option<bool>, String>) -> Settle {
     }
 }
 
-pub(crate) fn settle_of(dir: &Path, pair: Option<(String, String)>) -> Settle {
+pub(crate) fn settle_of(dir: &Path, serial: &str, pair: Option<(String, String)>) -> Settle {
     let held = OwnerLock::acquire(dir)
         .map_err(|error| format!("the owner lock: {:?}", error.kind()))
         .and_then(|lock| {
             let (instance, boot) = pair.ok_or_else(|| "the host's identity".to_owned())?;
-            let held = super::binding::held(&lock, (&instance, &boot))?;
-            Ok(held.map(|(_, current)| current))
+            match super::binding::held(&lock, (&instance, &boot))? {
+                Some((recorded, _)) if recorded.serial() != serial => {
+                    Err("the mappings record names another volume".to_owned())
+                }
+                held => Ok(held.map(|(_, current)| current)),
+            }
         });
     if let Ok(Some(false)) = held {
         eprintln!("cell: the mappings file is of an earlier boot: stop reads the block node");
@@ -252,8 +269,11 @@ pub(crate) fn outside_state(state: &Path, given: &[(&str, &Path)]) -> Result<(),
             state.display()
         )
     })?;
-    let refused =
-        |path: &Path| within_state(&resolved, path) || collides(&resolved, path).unwrap_or(true);
+    let refused = |path: &Path| {
+        within_state(&resolved, path)
+            || collides(&resolved, path).unwrap_or(true)
+            || crosses(&resolved, path).unwrap_or(true)
+    };
     match given.iter().find(|(_, path)| refused(path)) {
         Some((short, _)) => Err(format!(
             "{}: a path outside the state directory",
@@ -263,6 +283,56 @@ pub(crate) fn outside_state(state: &Path, given: &[(&str, &Path)]) -> Result<(),
     }
 }
 
+const LINKS: usize = 40;
+
+pub(crate) fn crosses(state: &Path, path: &Path) -> std::io::Result<bool> {
+    use std::path::Component;
+    let mut left: Vec<std::ffi::OsString> = Vec::new();
+    let mut at = match path.is_absolute() {
+        true => std::path::PathBuf::from("/"),
+        false => std::env::current_dir()?.canonicalize()?,
+    };
+    let parts = |path: &Path, left: &mut Vec<std::ffi::OsString>| {
+        let parts: Vec<_> = path.components().collect();
+        for part in parts.iter().rev() {
+            match part {
+                Component::Normal(name) => left.push(name.to_os_string()),
+                Component::ParentDir => left.push("..".into()),
+                Component::RootDir | Component::CurDir | Component::Prefix(_) => {}
+            }
+        }
+    };
+    parts(path, &mut left);
+    let mut links = 0;
+    while let Some(name) = left.pop() {
+        if name == ".." {
+            at.pop();
+            continue;
+        }
+        let entry = at.join(&name);
+        if entry.starts_with(state) {
+            return Ok(true);
+        }
+        match std::fs::symlink_metadata(&entry) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                links += 1;
+                if links > LINKS {
+                    return Err(std::io::Error::from_raw_os_error(libc::ELOOP));
+                }
+                let target = std::fs::read_link(&entry)?;
+                if target.is_absolute() {
+                    at = std::path::PathBuf::from("/");
+                }
+                parts(&target, &mut left);
+            }
+            Ok(_) => at = entry,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => at = entry,
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(false)
+}
+
 fn settled(
     base: &Base,
     (serial, whole): (&str, Option<&Recorded>),
@@ -270,19 +340,19 @@ fn settled(
     limit_us: u64,
 ) -> (String, Result<(), String>) {
     settled_by(
-        settle_of(&base.state, binder.host().instance_and_boot()),
+        settle_of(&base.state, serial, binder.host().instance_and_boot()),
         || release(serial, whole, binder, || limit_us),
         || unrecorded_read(binder.host(), serial),
         (&mut clock_us, limit_us),
     )
 }
 
-/// The label and status are independent: a block-node label can accompany an error. A refused release still waits
-/// up to `limit_us` for `read` to return a label, and a read with no release settles only where its label is `ok`.
+/// `settled_by` returns an accepted label alongside the error from `release` or `Settle::Refuse`. For
+/// `Settle::Read`, `settled_by` returns the label with `Ok(())` when both clock checks around `read` pass.
 pub(crate) fn settled_by(
     step: Settle,
     release: impl FnOnce() -> Released,
-    read: impl FnMut() -> Option<String>,
+    mut read: impl FnMut() -> Option<String>,
     (clock, limit_us): (&mut dyn FnMut() -> Option<u64>, u64),
 ) -> (String, Result<(), String>) {
     let refused = match step {
@@ -293,18 +363,21 @@ pub(crate) fn settled_by(
         Settle::Read => Ok(()),
         Settle::Refuse(why) => Err(why),
     };
-    let pause = || std::thread::sleep(NODE_POLL);
-    match (
-        super::measure::awaited(read, clock, limit_us, pause),
-        refused,
-    ) {
-        (Some(label), refused) => {
-            let verified = match label.as_str() {
-                "ok" => Ok(()),
-                other => Err(format!("the volume's block node read {other}")),
-            };
-            (label, refused.and(verified))
+    let label = loop {
+        if !inside(clock(), limit_us) {
+            break None;
         }
+        let found = read();
+        if !inside(clock(), limit_us) {
+            break None;
+        }
+        if found.is_some() {
+            break found;
+        }
+        std::thread::sleep(NODE_POLL);
+    };
+    match (label, refused) {
+        (Some(label), refused) => (label, refused),
         (None, refused) => {
             let late = "the volume's block node did not return inside the limit";
             let why = refused
@@ -484,19 +557,133 @@ pub(crate) fn entered(dir: &Path, ordinal: u64, _lock: &OwnerLock) -> Result<(),
 }
 
 /// `taken` can return a took publication error after `custody_begun` succeeds.
-pub(crate) fn taken(dir: &Path, ordinal: u64, boot: &str, early: bool) -> Result<(), Untenured> {
-    custody_begun(dir, boot, early)?;
-    let took = took_record(ordinal, boot);
-    state::publish(dir, &record_name("took", ordinal), took.as_bytes())
-        .map_err(|error| Untenured::refused(format!("the took record: {:?}", error.kind())))
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Untaken {
+    Custody(Untenured),
+    Took(String),
 }
 
-fn tenure(exercise: &Exercise, ordinal: u64, serial: &str, shape: &Shape) -> bool {
-    let (base, dir) = (&exercise.base, exercise.base.state.as_path());
-    let noted = |record: &OpenRecord| {
-        let line = open_record(base, ordinal, record);
-        state::publish(dir, &record_name("open", ordinal), line.as_bytes()).is_ok()
+pub(crate) fn taken(dir: &Path, ordinal: u64, boot: &str, early: bool) -> Result<(), Untaken> {
+    custody_begun(dir, boot, early).map_err(Untaken::Custody)?;
+    let took = took_record(ordinal, boot);
+    state::publish(dir, &record_name("took", ordinal), took.as_bytes())
+        .map_err(|error| Untaken::Took(format!("the took record: {:?}", error.kind())))
+}
+
+impl Untaken {
+    pub(crate) fn why(&self) -> &str {
+        match self {
+            Self::Custody(refused) => refused.why(),
+            Self::Took(why) => why,
+        }
+    }
+
+    pub(crate) fn is_marked(&self) -> bool {
+        matches!(self, Self::Custody(refused) if refused.is_marked())
+    }
+}
+
+pub(crate) fn relinquished(
+    dir: &Path,
+    (ordinal, boot, early): (u64, &str, bool),
+    refused: &Untaken,
+    unbound: Result<(), String>,
+) -> bool {
+    if let Err(unfinished) = unbound {
+        eprintln!("cell: {unfinished}");
+        return false;
+    }
+    match refused {
+        Untaken::Custody(refused) => !refused.is_marked(),
+        Untaken::Took(_) => untook(dir, ordinal, boot, early),
+    }
+}
+
+fn untook(dir: &Path, ordinal: u64, boot: &str, early: bool) -> bool {
+    let name = record_name("took", ordinal);
+    let read = state::read(dir, &name);
+    let own = read.is_ok_and(|text| text.as_deref() == Some(took_record(ordinal, boot).as_str()));
+    if own && let Err(error) = state::remove(dir, &name) {
+        eprintln!("cell: {name}: {:?}", error.kind());
+        return false;
+    }
+    match custody_ended(dir, boot, early, Ok(((), Stopped::Clean))) {
+        Ok((_, Stopped::Clean)) => true,
+        Ok((_, Stopped::Unfinished(why) | Stopped::Unproven(why))) => {
+            eprintln!("cell: {why}");
+            false
+        }
+        Err(refused) => {
+            eprintln!("cell: {}", refused.why());
+            false
+        }
+    }
+}
+
+pub(crate) fn published(
+    dir: &Path,
+    name: &str,
+    (line, spare): (&str, &str),
+    publish: Publish<'_>,
+) -> std::io::Result<()> {
+    let Err(error) = publish(dir, name, line.as_bytes()) else {
+        return Ok(());
     };
+    if publish(dir, name, spare.as_bytes()).is_err()
+        && let Err(kept) = state::remove(dir, name)
+    {
+        eprintln!("cell: {name} stays: {:?}", kept.kind());
+    }
+    Err(error)
+}
+
+pub(crate) fn open_published(
+    base: &Base,
+    ordinal: u64,
+    record: &OpenRecord,
+    publish: Publish<'_>,
+) -> bool {
+    let line = open_record(base, ordinal, record);
+    let spare = open_record(base, ordinal, &refusal("publication"));
+    let name = record_name("open", ordinal);
+    match published(&base.state, &name, (&line, &spare), publish) {
+        Ok(()) => true,
+        Err(error) => {
+            eprintln!("cell: the open record: {:?}", error.kind());
+            false
+        }
+    }
+}
+
+pub(crate) fn owned(dir: &Path, ordinal: u64, tenure: impl FnOnce(OwnerLock) -> bool) -> i32 {
+    let claimed = OwnerLock::acquire(dir)
+        .map_err(|_| "lock".to_owned())
+        .and_then(|lock| match entered(dir, ordinal, &lock) {
+            Ok(()) => Ok(lock),
+            Err(refused) => Err(refused.code),
+        });
+    match claimed {
+        Ok(lock) => {
+            let ended = match tenure(lock) {
+                true => Ended::Clean,
+                false => Ended::Failed,
+            };
+            end_published(dir, ordinal, ended)
+        }
+        Err(code) => failed(&format!(
+            "start {ordinal} is another owner's or none's: {code}"
+        )),
+    }
+}
+
+fn tenure(
+    exercise: &Exercise,
+    (ordinal, lock): (u64, OwnerLock),
+    serial: &str,
+    shape: &Shape,
+) -> bool {
+    let (base, dir) = (&exercise.base, exercise.base.state.as_path());
+    let noted = |record: &OpenRecord| open_published(base, ordinal, record, &mut state::publish);
     let handed = |lock: OwnerLock, marked: bool| {
         if marked && no_iommu_allowed() {
             refused_cleared(dir, ordinal, boot_id());
@@ -508,14 +695,6 @@ fn tenure(exercise: &Exercise, ordinal: u64, serial: &str, shape: &Shape) -> boo
             eprintln!("cell: {error}");
         }
     };
-    let Ok(lock) = OwnerLock::acquire(dir) else {
-        noted(&refusal("lock"));
-        return false;
-    };
-    if let Err(refused) = entered(dir, ordinal, &lock) {
-        noted(&refusal(&refused.code));
-        return false;
-    }
     let binding = (Host::system().instance_and_boot())
         .ok_or_else(|| Refused::new("host"))
         .and_then(|(instance, boot)| {
@@ -547,13 +726,13 @@ fn tenure(exercise: &Exercise, ordinal: u64, serial: &str, shape: &Shape) -> boo
             return false;
         }
     };
-    if let Err(refused) = taken(dir, ordinal, &boot, no_iommu_allowed()) {
+    let early = no_iommu_allowed();
+    if let Err(refused) = taken(dir, ordinal, &boot, early) {
         eprintln!("cell: {}", refused.why());
         noted(&refusal("custody"));
-        match (unbound(env), refused.is_marked()) {
-            (Ok(()), false) => handed(lock, false),
-            (Ok(()), true) => drop(lock),
-            (Err(unfinished), _) => eprintln!("cell: {unfinished}"),
+        match relinquished(dir, (ordinal, &boot, early), &refused, unbound(env)) {
+            true => handed(lock, false),
+            false => drop(lock),
         }
         return false;
     }
@@ -586,7 +765,11 @@ fn tenure(exercise: &Exercise, ordinal: u64, serial: &str, shape: &Shape) -> boo
     let storages = Storages::default();
     let (record, tenure) = open(&mut rig, dir, shape, &storages, &mut || Ok(()));
     reported(&mut rig.started);
-    let served = match (tenure, noted(&record)) {
+    let noted = noted(&record);
+    if noted {
+        let _ = state::publish(dir, &ready_name(ordinal), format!("{ordinal}\n").as_bytes());
+    }
+    let served = match (tenure, noted) {
         (Some(tenure), true) => serve(
             &mut rig,
             dir,
@@ -655,19 +838,29 @@ pub(crate) fn owner_as(
 
 fn served(exercise: &Exercise, ordinal: u64, serial: &str, shape: &Shape) -> i32 {
     let serving = Serving::start(Duration::MAX);
-    let ended = match tenure(exercise, ordinal, serial, shape) {
-        true => Ended::Clean,
-        false => Ended::Failed,
-    };
-    let exit = end_published(&exercise.base.state, ordinal, ended);
+    let exit = owned(&exercise.base.state, ordinal, |lock| {
+        tenure(exercise, (ordinal, lock), serial, shape)
+    });
     drop(serving);
     exit
 }
 
 /// `end_published` returns exit status 1 if publication fails or `ended` equals `Ended::Failed`; otherwise it returns 0.
 pub(crate) fn end_published(dir: &Path, ordinal: u64, ended: Ended) -> i32 {
-    let line = end_record(ordinal, ended);
-    match state::publish(dir, &record_name("end", ordinal), line.as_bytes()) {
+    end_published_by(dir, ordinal, ended, &mut state::publish)
+}
+
+pub(crate) fn end_published_by(
+    dir: &Path,
+    ordinal: u64,
+    ended: Ended,
+    publish: Publish<'_>,
+) -> i32 {
+    let (line, spare) = (
+        end_record(ordinal, ended),
+        end_record(ordinal, Ended::Failed),
+    );
+    match published(dir, &record_name("end", ordinal), (&line, &spare), publish) {
         Ok(()) => i32::from(ended == Ended::Failed),
         Err(error) => {
             eprintln!("cell: the end record: {:?}", error.kind());
@@ -677,13 +870,27 @@ pub(crate) fn end_published(dir: &Path, ordinal: u64, ended: Ended) -> i32 {
 }
 
 fn idle(units: &mut dyn Units, base: &Base) -> Result<(), i32> {
-    match units.active(&prefix(base)) {
+    let Some(limit) = window(&mut clock_us, base.limit_s) else {
+        return Err(failed("the clock"));
+    };
+    match units.active(&prefix(base), limit) {
         Ok(live) if live.is_empty() => Ok(()),
         Ok(live) => {
             let live = super::units::named(&live);
             Err(usage(&format!("the unit {live} is still active")))
         }
         Err(error) => Err(failed(&error)),
+    }
+}
+
+pub(crate) fn ceasing(
+    unlaunched: Option<&Unlaunched>,
+    shown: impl FnOnce() -> Result<bool, String>,
+) -> Result<bool, String> {
+    match unlaunched {
+        None => Ok(true),
+        Some(Unlaunched::Unstarted(_)) => Ok(false),
+        Some(Unlaunched::Refused(_) | Unlaunched::Unknown(_)) => shown(),
     }
 }
 
@@ -854,17 +1061,24 @@ fn launched(
         env.push(("KESTRIKE_ALLOW_NO_IOMMU".to_owned(), "1".to_owned()));
     }
     let words = run_words(&unit_name(base, ordinal), base.limit_s, &env, &executable);
-    let opened = units
-        .run(&words)
+    let ran = units.run(&words);
+    let unlaunched = ran.as_ref().err().cloned();
+    let opened = ran
         .map_err(|unlaunched| unlaunched.to_string())
         .and_then(|()| units.deadline())
         .and_then(|limit| awaited((dir, base, ordinal), units, (&mut clock_us, limit)));
     if opened_by(opened, &mut std::io::stdout().lock()) {
         return 0;
     }
-    let ceased = ceased(units, base, ordinal, &mut clock_us);
-    if let Err(error) = ceased {
-        eprintln!("cell: {error}");
+    let unit = unit_name(base, ordinal);
+    match ceasing(unlaunched.as_ref(), || units.shows(&unit, dir, ordinal)) {
+        Ok(true) => {
+            if let Err(error) = ceased(units, base, ordinal, &mut clock_us) {
+                eprintln!("cell: {error}");
+            }
+        }
+        Ok(false) => eprintln!("cell: start launched no unit {unit} and stops none"),
+        Err(error) => eprintln!("cell: {error}: start stops no unit {unit}"),
     }
     if let Some(limit) = window(&mut clock_us, base.limit_s) {
         released(base, (&device.serial, None), limit);
@@ -956,15 +1170,15 @@ pub(crate) fn alone(
     let limit = window(clock, base.limit_s).ok_or("the clock")?;
     let mut ended_now = false;
     loop {
+        if !clock().is_some_and(|now| now < limit) {
+            return Err(format!("another command held {LIFECYCLE} past the limit"));
+        }
         match lifecycle(&base.state) {
             Ok(cycle) => return Ok((cycle, ended_now)),
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
             Err(error) => return Err(format!("{LIFECYCLE}: {:?}", error.kind())),
         }
         ended_now |= ended(base, units, (&mut *clock, limit))?;
-        if !clock().is_some_and(|now| now < limit) {
-            return Err(format!("another command held {LIFECYCLE} past the limit"));
-        }
         std::thread::sleep(POLL);
     }
 }
@@ -1011,6 +1225,13 @@ fn last_open(exercise: &Exercise) -> Result<(u64, Opening), String> {
 ///
 /// `answering` returns any other connect error by its kind.
 pub(crate) fn answering(dir: &Path) -> Result<bool, String> {
+    use std::os::unix::fs::FileTypeExt;
+    match std::fs::symlink_metadata(dir.join(SOCKET)) {
+        Ok(entry) if entry.file_type().is_socket() => {}
+        Ok(_) => return Err("the owner's socket: its entry is no socket".to_owned()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(format!("the owner's socket: {:?}", error.kind())),
+    }
     match dial(&dir.join(SOCKET)) {
         Ok(_) => Ok(true),
         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => Ok(true),
@@ -1115,7 +1336,9 @@ pub(crate) fn filled<C: Call>(
     exercise: &Exercise,
     connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
 ) -> i32 {
-    let read = exercise.snapshot().and_then(|workload| {
+    let input = [("WORKLOAD", exercise.workload.as_path())];
+    let read = outside_state(&exercise.base.state, &input).and_then(|()| {
+        let workload = exercise.snapshot()?;
         let (pattern, _) = exercise.shaped(&workload)?;
         let (last, opening) = last_open(exercise)?;
         let peer = peer(exercise)?;
@@ -1130,10 +1353,10 @@ pub(crate) fn filled<C: Call>(
             };
             historied(&pattern, &empty, &opening, exercise.event, peered)?;
         }
-        let (record, standing) = patterned(exercise, &workload)?;
-        Ok((pattern, last, opening, record, standing))
+        patterned(exercise, &workload)?;
+        Ok((pattern, last, opening, workload))
     });
-    let (pattern, last, opening, record, standing) = match read {
+    let (pattern, last, opening, workload) = match read {
         Ok(read) => read,
         Err(reason) => return usage(&reason),
     };
@@ -1145,16 +1368,38 @@ pub(crate) fn filled<C: Call>(
     }
     let dir = exercise.base.state.as_path();
     let filled = connect(exercise, &pattern, &opening).and_then(|mut call| {
+        let mut book = blank_book(dir, &exercise.header())?;
+        let (record, standing) = patterned(exercise, &workload)?;
         if !standing {
             state::publish(dir, PATTERN, record.as_bytes())
                 .map_err(|error| format!("the pattern record: {:?}", error.kind()))?;
         }
-        super::exercise::fill(&mut call, dir, &exercise.header(), &pattern)
+        fill_through(&mut call, &mut book, &pattern)
     });
     match filled {
         Ok(()) => 0,
         Err(error) => failed(&error),
     }
+}
+
+fn identified(path: &Path, limit: usize) -> std::io::Result<(Vec<u8>, (u64, u64))> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let meta = file.metadata()?;
+    if !meta.file_type().is_file() {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    let mut bytes = Vec::new();
+    file.take((limit as u64).saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > limit {
+        return Err(std::io::ErrorKind::FileTooLarge.into());
+    }
+    Ok((bytes, (meta.dev(), meta.ino())))
 }
 
 pub(crate) fn peer(exercise: &Exercise) -> Result<Option<(Opening, Ledger)>, String> {
@@ -1177,11 +1422,15 @@ pub(crate) fn peer(exercise: &Exercise) -> Result<Option<(Opening, Ledger)>, Str
         .ok_or_else(|| format!("{}: the peer's open record", Reader::name("PEER_OPEN")))?;
     let own = exercise.header();
     let expected = Header::new(&opening.run, opening.cycle, own.seed, own.keys);
-    let held = bytes(
-        ledger,
-        "PEER_LEDGER",
-        usize::try_from(MAX_LEDGER).unwrap_or(usize::MAX),
-    )?;
+    let limit = usize::try_from(MAX_LEDGER).unwrap_or(usize::MAX);
+    let (held, identity) = identified(ledger, limit).map_err(|_| unread("PEER_LEDGER"))?;
+    let local = std::fs::symlink_metadata(exercise.base.state.join(LEDGER));
+    if local.is_ok_and(|local| (local.dev(), local.ino()) == identity) {
+        let name = Reader::name("PEER_LEDGER");
+        return Err(format!(
+            "{name}: the peer's ledger is this cycle's own ledger"
+        ));
+    }
     let whole = (held.iter().rposition(|&byte| byte == b'\n')).map_or(0, |at| at + 1);
     let text = std::str::from_utf8(&held[..whole]).map_err(|_| unread("PEER_LEDGER"))?;
     let ledger = Ledger::parse(text, Some(&expected)).map_err(|error| {
@@ -1238,7 +1487,9 @@ pub(crate) fn checked<C: Call>(
     clock: &mut dyn FnMut() -> Option<u64>,
     out: &mut impl Write,
 ) -> i32 {
-    let read = exercise.snapshot().and_then(|workload| {
+    let input = [("WORKLOAD", exercise.workload.as_path())];
+    let read = outside_state(&exercise.base.state, &input).and_then(|()| {
+        let workload = exercise.snapshot()?;
         let (pattern, _) = exercise.shaped(&workload)?;
         let (base, dir) = (&exercise.base, exercise.base.state.as_path());
         let (last, opening) = last_open(exercise)?;

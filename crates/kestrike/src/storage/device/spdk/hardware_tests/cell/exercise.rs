@@ -62,7 +62,8 @@ owner writes it ahead of its attach on a host with no IOMMU and
 behind an unproven driver stop on every host, and a proven stop removes it. A state directory whose records
 the commands refuse ends stop with 1 behind the unit's end and the release. Over a state directory of another
 identity stop ends the cycle's units and releases nothing: it exits 1 where it ended a unit now or a unit's
-end failed, and 2 where it ended none. While a start of the state directory runs, stop ends the cycle's units
+end failed, and 2 where it ended none and no custody mark holds it at 1. While a start of the state directory
+runs, stop ends the cycle's units
 and waits one limit for that start's end; where the start still runs then, stop exits 1 and releases
 nothing. stop exits 1 otherwise.
 check exits 0 where it printed RESULT. Behind inputs it took, check exits 1 where it printed no RESULT: the
@@ -77,6 +78,11 @@ reading in each hit reply, and check tests its own. first_hit_ms, from the start
 refill_s, from the start's reading to check's, are null where check or a reading they subtract was under another
 boot than check's or outside the host's time namespace, or where a reading carries no such statement. A kernel
 with no time namespaces counts as the host's.";
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static SNAPSHOTS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Exercise {
@@ -133,6 +139,8 @@ impl Exercise {
     }
 
     pub(crate) fn snapshot(&self) -> Result<Vec<u8>, String> {
+        #[cfg(test)]
+        SNAPSHOTS.set(SNAPSHOTS.get() + 1);
         super::measure::regular(&self.workload).map_err(|_| Reader::name("WORKLOAD"))
     }
 
@@ -417,7 +425,7 @@ pub(crate) fn clean(dir: &Path, ordinal: u64, open: &Opening, base: &Base) -> Re
     Ok(false)
 }
 
-fn entered(dir: &Path, ordinal: u64) -> Result<bool, String> {
+pub(crate) fn entered(dir: &Path, ordinal: u64) -> Result<bool, String> {
     let name = record_name("tenure", ordinal);
     match state::read(dir, &name).map_err(|error| format!("{name}: {:?}", error.kind()))? {
         None => Ok(false),
@@ -520,13 +528,22 @@ pub(crate) fn fill(
     header: &Header,
     pattern: &Pattern,
 ) -> Result<(), String> {
-    let mut book = match Book::open(dir, header)? {
-        None => Book::create(dir, header)?,
-        Some((ledger, book)) if ledger.lines.is_empty() => book,
-        Some(_) => {
-            return Err("the ledger holds acts: a cycle's pattern is written once".to_owned());
-        }
-    };
+    fill_through(call, &mut blank_book(dir, header)?, pattern)
+}
+
+pub(crate) fn blank_book(dir: &Path, header: &Header) -> Result<Book, String> {
+    match Book::open(dir, header)? {
+        None => Book::create(dir, header),
+        Some((ledger, book)) if ledger.lines.is_empty() => Ok(book),
+        Some(_) => Err("the ledger holds acts: a cycle's pattern is written once".to_owned()),
+    }
+}
+
+pub(crate) fn fill_through(
+    call: &mut dyn Call,
+    book: &mut Book,
+    pattern: &Pattern,
+) -> Result<(), String> {
     for act in pattern.acts() {
         let reply = call.call(asked(pattern, act.op, act.key, act.version))?;
         if reply.replied != Replied::Acked {

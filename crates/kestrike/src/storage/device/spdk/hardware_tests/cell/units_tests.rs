@@ -14,10 +14,10 @@ use super::owner_tests::Scratch;
 use super::state;
 use super::tools::Watched;
 use super::units::{
-    LISTING_BYTES, Live, OWNER_CASE, Ran, Stopped, Systemd, TOOL_PATH, Units, Unlaunched, Waited,
-    awaited, census, ended, jobs_words, launched, list_words, live_units, named, none_above,
-    queued_units, ran, reaped, run_words, stop_exit, stop_status, stop_timeout_ms, stop_words,
-    system_tool, unit_name, waited,
+    LISTING_BYTES, Listing, Live, OWNER_CASE, Ran, Stopped, Systemd, TOOL_PATH, Units, Unlaunched,
+    Waited, awaited, census, closed, ended, jobs_words, launched, list_words, live_units, named,
+    none_above, own_unit, queued_units, ran, reaped, run_words, show_words, stop_exit, stop_status,
+    stop_timeout_ms, stop_words, system_tool, unit_name, waited,
 };
 
 #[derive(Default)]
@@ -31,7 +31,7 @@ struct Fake {
 }
 
 impl Units for Fake {
-    fn active(&mut self, prefix: &str) -> Result<Vec<Live>, String> {
+    fn active(&mut self, prefix: &str, _: u64) -> Result<Vec<Live>, String> {
         assert_eq!(prefix, "made-run-1-4-");
         if let Some((dir, line)) = self.published.take() {
             publish(&dir, "open", 1, &line);
@@ -44,7 +44,7 @@ impl Units for Fake {
         Ok(self.live.iter().map(live).collect())
     }
 
-    fn stop(&mut self, unit: &str) -> Result<Stopped, String> {
+    fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, String> {
         self.stopped.push(unit.to_owned());
         if self.refused.as_deref() == Some(unit) {
             return Err(format!("systemctl stop {unit}: exit status: 1"));
@@ -136,6 +136,65 @@ fn stop_exits_0_only_behind_a_clean_stop_on_record() {
         stop_exit(dir, &base, false).is_err(),
         "an end record of another ordinal"
     );
+}
+
+#[test]
+fn a_clean_end_record_beside_a_refused_open_is_no_clean_stop() {
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    let start = start_record(&base, 1, "boot", (5, None, None), true);
+    publish(dir, "start", 1, &start);
+    publish(dir, "end", 1, &end_record(1, Ended::Clean));
+    for (open, exit) in [
+        (Opened::Warm, Some(0)),
+        (Opened::Cold, Some(0)),
+        (Opened::Refused, None),
+    ] {
+        publish(dir, "open", 1, &open_record(&base, 1, &record(open)));
+        assert_eq!(stop_exit(dir, &base, false).ok(), exit, "{open:?}");
+        assert_eq!(stop_exit(dir, &base, true).ok(), exit, "{open:?}");
+    }
+}
+
+#[test]
+fn stop_refuses_a_tenure_record_whose_text_is_not_its_ordinal() {
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    let start = start_record(&base, 1, "boot", (5, None, None), true);
+    publish(dir, "start", 1, &start);
+    publish(
+        dir,
+        "open",
+        1,
+        &open_record(&base, 1, &record(Opened::Warm)),
+    );
+    publish(dir, "end", 1, &end_record(1, Ended::Clean));
+    for (text, exit) in [("1\n", Some(0)), ("2\n", None), ("", None), ("1", None)] {
+        publish(dir, "tenure", 1, text);
+        assert_eq!(stop_exit(dir, &base, false).ok(), exit, "{text:?}");
+    }
+}
+
+#[test]
+fn a_unit_is_a_start_s_own_only_with_its_state_directory_and_ordinal_in_its_environment() {
+    let words = show_words("made-run-1-4-3");
+    let shown = [
+        "show",
+        "--property=Environment",
+        "--value",
+        "--",
+        "made-run-1-4-3.service",
+    ];
+    assert_eq!(words, shown);
+    let state = Path::new("/var/lib/cell");
+    let environment = "KESTRIKE_CELL_RUN=made-run-1 KESTRIKE_CELL_STATE=/var/lib/cell \
+                       KESTRIKE_CELL_ORDINAL=3\n";
+    assert!(own_unit(environment, state, 3));
+    assert!(!own_unit(environment, state, 31), "another ordinal");
+    assert!(!own_unit(environment, Path::new("/var/lib/cel"), 3));
+    assert!(!own_unit(environment, Path::new("/var/lib/cell/2"), 3));
+    assert!(!own_unit("KESTRIKE_CELL_ORDINAL=3\n", state, 3), "no state");
+    assert!(!own_unit("", state, 3), "a unit with no environment");
 }
 
 #[test]
@@ -348,8 +407,19 @@ fn the_waits_on_a_unit_end_with_the_record_the_units_end_or_the_limit() {
         1,
         &open_record(&base, 1, &record(Opened::Warm)),
     );
-    let waited = awaited((dir, &base, 1), &mut units, (&mut clock(), u64::MAX));
-    assert_eq!(waited.unwrap().unwrap().0.open, Opened::Warm);
+    let waited = awaited((dir, &base, 1), &mut units, (&mut clock(), 3));
+    assert!(
+        waited.unwrap_err().contains("limit"),
+        "a warm open record with no ready record"
+    );
+    let ended_unit = &mut Fake::default();
+    let waited = awaited((dir, &base, 1), ended_unit, (&mut clock(), u64::MAX));
+    assert_eq!(waited, Ok(None), "the same record behind the unit's end");
+    publish(dir, "ready", 1, "1\n");
+    for units in [&mut units, ended_unit] {
+        let waited = awaited((dir, &base, 1), units, (&mut clock(), u64::MAX));
+        assert_eq!(waited.unwrap().unwrap().0.open, Opened::Warm);
+    }
 
     assert_eq!(ended(&base, &mut units, (&mut clock(), u64::MAX)), Ok(true));
     assert_eq!(units.stopped, std::slice::from_ref(&unit));
@@ -591,6 +661,87 @@ made-run-1-4-7.service loaded failed failed seven
     assert_eq!(queued.len(), 1, "{queued:?}");
     assert_eq!(queued[0].unit, "made-run-1-4-3");
     assert_eq!(queued[0].state.as_deref(), Some("start waiting job"));
+}
+
+#[test]
+fn a_systemd_call_ends_at_the_deadline_of_the_wait_it_serves() {
+    let mut units = Systemd::new(60);
+    let late = units.active("made-run-1-4-", 0).unwrap_err();
+    assert!(
+        late.contains("the limit passed ahead of its start"),
+        "{late}"
+    );
+    let late = units.stop("made-run-1-4-1", 0).unwrap_err();
+    assert!(
+        late.contains("the limit passed ahead of its start"),
+        "{late}"
+    );
+}
+
+#[test]
+fn a_wait_reads_its_deadline_behind_the_census_or_record_that_ends_it() {
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    let mut units = Fake::default();
+    let late = ended(&base, &mut units, (&mut clock(), 1)).unwrap_err();
+    assert!(late.contains("at or past the limit"), "{late}");
+    assert_eq!(ended(&base, &mut units, (&mut clock(), 2)), Ok(false));
+    publish(
+        dir,
+        "open",
+        1,
+        &open_record(&base, 1, &record(Opened::Warm)),
+    );
+    publish(dir, "ready", 1, "1\n");
+    let late = awaited((dir, &base, 1), &mut units, (&mut clock(), 1)).unwrap_err();
+    assert!(late.contains("inside the limit"), "{late}");
+    let waited = awaited((dir, &base, 1), &mut units, (&mut clock(), 2));
+    assert_eq!(waited.unwrap().unwrap().0.open, Opened::Warm);
+}
+
+#[test]
+fn a_listing_s_read_returns_inside_its_wait_while_its_reader_is_stuck_in_the_pipe() {
+    let (pipe, out) = std::io::pipe().unwrap();
+    let out = std::sync::Arc::new(std::sync::Mutex::new(Some(out)));
+    let held = out.clone();
+    let guard = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(5));
+        drop(held.lock().unwrap().take());
+    });
+    let began = Instant::now();
+    let mut listing = Listing::over(pipe).unwrap();
+    listing.read(Duration::from_millis(20)).unwrap();
+    assert!(
+        began.elapsed() < Duration::from_secs(2),
+        "the read waited on the pipe"
+    );
+    assert!(!listing.ended && listing.text.is_empty());
+    {
+        use std::io::Write;
+        let mut out = out.lock().unwrap();
+        out.as_mut()
+            .unwrap()
+            .write_all(b"made-run-1-4-1.service\n")
+            .unwrap();
+        drop(out.take());
+    }
+    while !listing.ended {
+        listing.read(Duration::from_millis(20)).unwrap();
+        assert!(began.elapsed() < Duration::from_secs(2));
+    }
+    assert_eq!(listing.text, b"made-run-1-4-1.service\n");
+    drop(guard);
+}
+
+#[test]
+fn an_end_of_output_read_at_or_past_the_limit_is_no_timely_end() {
+    for (limit, timely) in [(2, false), (3, true)] {
+        let mut listing = Listing::over(std::io::empty()).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        let ended = closed(&mut listing, "systemctl", (&mut clock(), limit));
+        assert_eq!(ended.is_ok(), timely, "{ended:?}");
+        assert!(listing.ended);
+    }
 }
 
 #[test]
@@ -895,7 +1046,7 @@ struct Appearing {
 }
 
 impl Units for Appearing {
-    fn active(&mut self, _: &str) -> Result<Vec<Live>, String> {
+    fn active(&mut self, _: &str, _: u64) -> Result<Vec<Live>, String> {
         self.listings += 1;
         if self.listings == 2 {
             self.live.push("made-run-1-4-2".to_owned());
@@ -907,7 +1058,7 @@ impl Units for Appearing {
         Ok(self.live.iter().map(live).collect())
     }
 
-    fn stop(&mut self, unit: &str) -> Result<Stopped, String> {
+    fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, String> {
         self.stopped.push(unit.to_owned());
         self.live.retain(|live| live != unit);
         Ok(Stopped::Ended)
