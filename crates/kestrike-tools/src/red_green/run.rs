@@ -64,7 +64,8 @@ const OPTIONS: &str = "options:
                         assertion message
   --carry CARRY [CARRY ...]
                         test files from the head
-  --base BASE           default: the merge base of the head with origin/main
+  --base BASE           default: the merge base of the head with the
+                        remote-tracking ref refs/remotes/origin/main
   --head HEAD
   --watchdog WATCHDOG   seconds per attempt (default 1500)
   --artifacts ARTIFACTS
@@ -78,6 +79,9 @@ pub const SOURCES: [&str; 2] = ["reproduce-test.py", "select-tests.py"];
 
 /// The prefix of the run's temporary directory.
 pub const TEMP_PREFIX: &str = "kestrike-red-green-";
+
+/// The remote-tracking ref whose merge base with the head is the default base.
+const MAIN: &str = "refs/remotes/origin/main";
 
 /// The host facts a caller may replace. The run reads its environment, its working directory, its
 /// process ID and the clock itself, so a caller that varies those starts a process of its own.
@@ -449,6 +453,72 @@ impl Checks<'_> {
         Ok(found.text().strip())
     }
 
+    /// `main_id` returns the object ID that [`MAIN`] names. `git show-ref --verify` reads a ref by its
+    /// exact name: a loose or packed ref, or a symbolic ref that resolves. The exact read keeps the
+    /// default base on the remote-tracking ref alone. After a failed read, `main_id` checks the exit
+    /// of a second, quiet read. Exit 1 means Git read no ref of that name: the clone holds none, or
+    /// holds one that is unreadable, malformed or a symbolic ref to an absent ref. Any other exit
+    /// rejects the run with the first read's standard error.
+    ///
+    /// On a file system that folds case, Git opens a loose ref file whose name differs from [`MAIN`]
+    /// in case alone.
+    ///
+    /// The reply must be a full object ID of the length of `head`, the full ID Git printed for the
+    /// head in this repository. Git reads an ID of the other hash's length as a name, which a tag or
+    /// a branch can carry.
+    fn main_id(&self, head: &str) -> Result<Text, Halt> {
+        let read = ["show-ref", "--verify", "--hash", "--", MAIN].map(OsStr::new);
+        let found = self.git(&read)?;
+        if found.code != 0 {
+            let probe = ["show-ref", "--verify", "--quiet", "--", MAIN].map(OsStr::new);
+            return Err(Halt::Rejected(if self.git(&probe)?.code == 1 {
+                text!("Git reads no ref ", MAIN, " in this clone; name --base")
+            } else {
+                text!("git ", words(&read), ": ", found.error())
+            }));
+        }
+        found
+            .stdout
+            .strip_suffix(b"\n")
+            .and_then(|id| std::str::from_utf8(id).ok())
+            .filter(|id| git::is_object_id(id) && id.len() == head.len())
+            .map(Text::from)
+            .ok_or_else(|| Halt::Rejected(text!("git ", words(&read), " printed no object ID")))
+    }
+
+    /// `main_base` returns the merge base of `head` and the commit [`MAIN`] names, which is the
+    /// default base. `main_base` passes `git merge-base` the object ID that [`Self::main_id`] read,
+    /// so the base comes from that one read of the ref whatever the clone's refs hold afterward.
+    /// `main_base` requires a full object ID for `head` because [`Self::main_id`] uses its length to
+    /// validate the ref's object ID.
+    fn main_base(&self, head: &Text) -> Result<Text, Halt> {
+        let Some(id) = head.to_str().filter(|id| git::is_object_id(id)) else {
+            return Err(Halt::Rejected(Text::from(
+                "git rev-parse --verify printed no object ID for the head",
+            )));
+        };
+        let main = self.main_id(id)?;
+        let found = self.git(&[OsStr::new("merge-base"), &os(&main), &os(head)])?;
+        match found.code {
+            0 => Ok(found.text().strip()),
+            1 => Err(Halt::Rejected(text!(
+                "the head ",
+                short(head),
+                " has no merge base with ",
+                MAIN,
+                "; name --base"
+            ))),
+            _ => Err(Halt::Rejected(text!(
+                "git merge-base ",
+                short(&main),
+                " ",
+                short(head),
+                ": ",
+                found.error()
+            ))),
+        }
+    }
+
     fn shared(&self, found: Vec<PathBuf>, then: &str) -> Result<(), Halt> {
         if found.is_empty() {
             return Ok(());
@@ -512,21 +582,7 @@ impl Checks<'_> {
         let head = self.commit(&options.head)?;
         let base = match &options.base {
             Some(base) => base.clone(),
-            None => {
-                let found = self.git(&[
-                    OsStr::new("merge-base"),
-                    OsStr::new("origin/main"),
-                    &os(&head),
-                ])?;
-                if found.code != 0 {
-                    return Err(Halt::Rejected(text!(
-                        "the head ",
-                        short(&head),
-                        " has no merge base with origin/main; name --base"
-                    )));
-                }
-                found.text().strip()
-            }
+            None => self.main_base(&head)?,
         };
         let base = self.commit(&base)?;
         let ancestor = self.git(&[
