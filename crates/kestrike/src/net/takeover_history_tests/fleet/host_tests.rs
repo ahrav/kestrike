@@ -11164,6 +11164,29 @@ fn a_hold_of_several_incarnations_publishes_its_age_and_its_attempt_count() {
     assert_eq!(other.status().recovery(now).attempts, Some(1));
 }
 
+/// A recovery status lasts for one boot of its host, as the status of a report writer's boot does. On the host-loss
+/// layout the fleet holds a status of one started attempt for H3's and for H0's owner process on s3. H3's crash ends
+/// H3's and leaves H0's.
+#[test]
+fn a_host_s_crash_ends_the_recovery_statuses_of_its_owner_processes_and_no_other_host_s() {
+    use crate::failover::report::{RecoveryKind, RecoveryStatus};
+    const S3: usize = 3;
+    let config = Config::host_loss(1);
+    let (mut fleet, _) = hosted(&config);
+    let h3 = (fleet.member_of(Host::new(H3).unwrap())).expect("H3's member");
+    let mut started = RecoveryStatus::NO_ATTEMPT;
+    started.start(RecoveryKind::Restart, 7);
+    let [crashed, running] = [H3, H0].map(|host| Host::new(host).unwrap());
+    for host in [crashed, running] {
+        fleet.cells[S3].mark(host, started);
+    }
+    let mut live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
+    let lost = fleet.lose_host(&mut live, h3, hosts::Up::Down);
+    lost.expect("a crash with no GET in flight");
+    assert_eq!(fleet.cells[S3].marked(crashed), RecoveryStatus::NO_ATTEMPT);
+    assert_eq!(fleet.cells[S3].marked(running), started);
+}
+
 /// A hold the store caused, with the device up, turns the owner's host unhealthy and its named standby takes the
 /// shard over, as the host health rule has it. On the host-loss layout H3 crashes and returns two rounds later, and
 /// its restart of s3 meets a bump whose reply is unknown with no commit, so the restart ends `Exit::Held` with the
