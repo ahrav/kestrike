@@ -1,8 +1,6 @@
 //! Retention and preservation read a `Dropped` row by its tenure tag and
 //! its cut, and the ownership monitor reads a `Dropped` step by the same
-//! pair. A cold start passes behind the drop of the latest activated cut by
-//! the tenure that activated it, until a capture or a cut record follows
-//! the drop.
+//! pair.
 
 use super::action::ActionKind;
 use super::checker::check;
@@ -50,6 +48,7 @@ enum Refused {
     UninformedLookup,
     RecordedThenDropped,
     LateDrop,
+    DroppedFor(LoadCause),
 }
 
 /// `After` selects what the history records once `T1_SECOND` has activated.
@@ -77,6 +76,7 @@ fn history(refused: Refused, second: Option<CutId>, after: After) -> History {
     s.activate(RECOVERED, Some(T1), Some(CUT));
     match refused {
         Refused::Dropped => s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved),
+        Refused::DroppedFor(cause) => s.dropped(RECOVERED, (T1, CUT), cause),
         Refused::NoDrop | Refused::BeforeActivation | Refused::LateDrop => {}
         Refused::MissedOne => {
             s.lookup(K, MISSING, None);
@@ -250,6 +250,65 @@ fn a_history_with_no_drop_row_keeps_the_refusing_tenures_retained_set() {
     assert!(matches!(dropped, Verdict::Pass(_)), "{dropped:?}");
     let undropped = history(Refused::NoDrop, None, After::Served);
     assert_eq!(violated(&undropped), LOST);
+}
+
+/// A `Dropped` row counts when `load_cause` is `Saved` or `Limit`. Under `Clock`, `T1` keeps its retained set and the
+/// history fails at the first captured entry `T1` never restored.
+#[test]
+fn control_a_drop_behind_a_load_refused_for_the_clock_keeps_the_retained_set() {
+    let counted = history(Refused::Dropped, None, After::Served);
+    for cause in [LoadCause::Saved, LoadCause::Limit] {
+        let dropped = history(Refused::DroppedFor(cause), None, After::Served);
+        assert!(
+            passes_with_no_member(&dropped),
+            "{cause:?}: {:?}",
+            check(&dropped)
+        );
+    }
+    let planted = history(Refused::DroppedFor(LoadCause::Clock), None, After::Served);
+    assert_eq!(planted.rows().len(), counted.rows().len());
+    let differing: Vec<_> = (planted.rows().iter().zip(counted.rows()))
+        .filter(|(planted, counted)| planted != counted)
+        .collect();
+    let [(clock, saved)] = differing.as_slice() else {
+        panic!("{differing:?}");
+    };
+    assert_eq!(clock.kind, ActionKind::Dropped);
+    assert_eq!((clock.tenure, clock.cut), (Some(T1), Some(CUT)));
+    assert_eq!(
+        (clock.load_cause, saved.load_cause),
+        (Some(LoadCause::Clock), Some(LoadCause::Saved))
+    );
+    let mut unchanged = (*clock).clone();
+    unchanged.load_cause = saved.load_cause;
+    assert_eq!(&unchanged, *saved, "the rows differ in the cause alone");
+    let captured = (planted.rows().iter()).find(|row| row.kind == ActionKind::Captured);
+    let entry = captured.expect("a captured entry").op;
+    let Verdict::Violation(failed) = check(&planted) else {
+        panic!("{:?}", check(&planted));
+    };
+    let lost = "a retained entry outside every damage set was lost on host loss";
+    assert_eq!(
+        (failed.obligation, failed.rule, failed.op),
+        (Obligation::Restart, lost, entry)
+    );
+    assert!(matches!(preserved(&planted), Err(Verdict::Violation(failed)) if failed.rule == lost));
+    let again = history(
+        Refused::DroppedFor(LoadCause::Clock),
+        None,
+        After::ColdAgain,
+    );
+    assert_eq!(violated(&again), lost);
+    let restored = history(
+        Refused::DroppedFor(LoadCause::Clock),
+        Some(CUT),
+        After::RestoredAndServed,
+    );
+    let verdict = check(&restored);
+    assert!(
+        matches!(verdict, Verdict::Violation(failed) if failed.rule == lost),
+        "{verdict:?}"
+    );
 }
 
 #[test]
@@ -440,7 +499,11 @@ fn cold(tenure: Tenure) -> [Step; 2] {
 }
 
 fn dropped(tenure: Tenure, cut: CutId) -> [Step; 1] {
-    [Step::Dropped { tenure, cut }]
+    dropped_for(tenure, cut, LoadCause::Saved)
+}
+
+fn dropped_for(tenure: Tenure, cut: CutId, cause: LoadCause) -> [Step; 1] {
+    [Step::Dropped { tenure, cut, cause }]
 }
 
 fn steps(parts: &[&[Step]]) -> Vec<Step> {
@@ -470,6 +533,40 @@ fn the_monitor_admits_cutless_fences_behind_the_latest_tenures_drop_of_its_durab
     assert_eq!(judge(&second), Ok(()));
     let renewed = steps(&[&first, &warm(S3, OTHER_CUT)]);
     assert_eq!(judge(&renewed), Ok(()));
+}
+
+/// A `Dropped` step counts when its cause is `Saved` or `Limit`. Under `Clock`, `S2`'s cutless fence expects `CUT`, so
+/// `judge` reports an O3 violation at step 4, the cold recovery of `S2`.
+#[test]
+fn control_the_monitor_counts_no_drop_behind_a_load_refused_for_the_clock() {
+    let list = |cause| steps(&[&warm(S1, CUT), &dropped_for(S1, CUT, cause), &cold(S2)]);
+    for cause in [LoadCause::Saved, LoadCause::Limit] {
+        assert_eq!(judge(&list(cause)), Ok(()), "{cause:?}");
+    }
+    let (planted, counted) = (list(LoadCause::Clock), list(LoadCause::Saved));
+    let differing: Vec<_> = (planted.iter().zip(&counted))
+        .enumerate()
+        .filter(|(_, (planted, counted))| planted != counted)
+        .collect();
+    let clock = Step::Dropped {
+        tenure: S1,
+        cut: CUT,
+        cause: LoadCause::Clock,
+    };
+    assert_eq!(differing, [(2, (&clock, &dropped(S1, CUT)[0]))]);
+    let recovered =
+        "a successor recovered from a cut other than the one its volume last made durable";
+    assert_eq!(recovered, O3);
+    assert_eq!(o3_at(&planted), 4);
+    let uncounted = dropped_for(S1, CUT, LoadCause::Clock);
+    let second = steps(&[&planted, &cold(S3)]);
+    assert_eq!(o3_at(&second), 4);
+    let unretired = steps(&[&warm(S1, CUT), &uncounted, &warm(S2, CUT)]);
+    assert_eq!(judge(&unretired), Ok(()));
+    let then_counted = steps(&[&warm(S1, CUT), &uncounted, &dropped(S1, CUT), &cold(S2)]);
+    assert_eq!(judge(&then_counted), Ok(()));
+    let counted_first = steps(&[&warm(S1, CUT), &dropped(S1, CUT), &uncounted, &cold(S2)]);
+    assert_eq!(o3_at(&counted_first), 5);
 }
 
 #[test]

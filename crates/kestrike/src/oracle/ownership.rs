@@ -119,6 +119,7 @@
 
 use super::ids::{CutId, OpId, Tenure};
 use super::obligation::Obligation;
+use super::outcome::LoadCause;
 use super::row::Field;
 use super::verdict::{Inconclusive, Verdict, Violation};
 
@@ -160,6 +161,7 @@ pub(crate) enum Step {
     Dropped {
         tenure: Tenure,
         cut: CutId,
+        cause: LoadCause,
     },
 }
 
@@ -260,10 +262,10 @@ pub(crate) fn judge(steps: &[Step]) -> Result<(), Verdict> {
                     first.get_or_insert(violation(O3));
                 }
             }
-            Step::Dropped { tenure, cut } => {
+            Step::Dropped { tenure, cut, cause } => {
                 let latest = fences.last_mut().ok_or(malformed)?;
                 let observed = latest.tenure == *tenure && latest.durable == Some(*cut);
-                if observed && latest.recovered && !retired.contains(cut) {
+                if observed && latest.recovered && !retired.contains(cut) && cause.counts() {
                     kept = None;
                     retired.push(*cut);
                 } else {

@@ -60,7 +60,7 @@ use super::coverage::Cover;
 use super::ids::{CutId, OpId, Ordinal, Tenure};
 use super::ledger::REVIVED;
 use super::obligation::Obligation;
-use super::outcome::{Outcome, VisibilityCause};
+use super::outcome::{LoadCause, Outcome, VisibilityCause};
 use super::row::Row;
 use super::tenure::{Activation, ActivationLog};
 use super::verdict::{Activations, Violation};
@@ -544,6 +544,7 @@ fn dropped_by(rows: &[&Row], log: &ActivationLog, activation: &Activation) -> Op
                 && row.records_event()
                 && row.tenure == Some(tenure)
                 && row.cut == Some(cut)
+                && row.load_cause.is_some_and(LoadCause::counts)
         })
         .filter_map(|row| row.responded)
         .filter(|&at| at > activation.at && next.is_none_or(|next| at < next))
