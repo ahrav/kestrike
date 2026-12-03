@@ -254,7 +254,7 @@ impl Wide {
         self.fold.as_ref().map(Fold::unit)
     }
 
-    /// The caller supplies the same `area` passed to [`candidate`](Self::candidate) or [`probe`] and the bytes read at [`block`](Self::block) in that area. `feed` requests the next block or returns the decode result. A whole root with a matching crc32c yields its refusal. A crc32c failure, a candidate byte offset past the `u32` range, or a first block that fails root validation for the candidate's expected unit yields `Invalid`.
+    /// The caller supplies the same `area` passed to [`candidate`](Self::candidate) or [`probe`] and the bytes read at [`block`](Self::block) in that area. `feed` requests the next block or returns the decode result. A whole root with a matching crc32c yields its refusal. A crc32c failure, a candidate byte offset past the `u32` range, or a candidate's first block whose length, magic or recorded unit [`Fold::begin`] refuses yields `Invalid`.
     ///
     /// # Panics
     ///
