@@ -633,6 +633,27 @@ pub(crate) fn is_word(c: char) -> bool {
     }
 }
 
+static ASSIGNED_CLASS: LazyLock<Class> = LazyLock::new(|| Class::new(r"\p{age:13.0}"));
+
+/// Returns `true` when `c` continues an identifier of Python 3.9: `c` is in `XID_Continue` and
+/// Unicode 13.0, the version of that interpreter's tables, had assigned it. U+200C, U+200D, U+30FB
+/// and U+FF65 joined `XID_Continue` after Unicode 13.0, so the function returns `false` for them.
+pub(crate) fn continues_identifier(c: char) -> bool {
+    if c.is_ascii() {
+        c.is_ascii_alphanumeric() || c == '_'
+    } else {
+        unicode_ident::is_xid_continue(c)
+            && ASSIGNED_CLASS.contains(c)
+            && !matches!(c, '\u{200c}' | '\u{200d}' | '\u{30fb}' | '\u{ff65}')
+    }
+}
+
+/// Returns `true` when `c` starts an identifier of Python 3.9: `c` is `_`, or is in `XID_Start`
+/// and Unicode 13.0 had assigned it.
+pub(crate) fn starts_identifier(c: char) -> bool {
+    c == '_' || (unicode_ident::is_xid_start(c) && ASSIGNED_CLASS.contains(c))
+}
+
 /// Whether `code` is a decimal digit that Unicode assigned after 13.0, which Python 3.9 reads as no
 /// digit.
 pub(crate) fn is_later_digit(code: u32) -> bool {
