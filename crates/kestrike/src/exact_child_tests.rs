@@ -112,11 +112,11 @@ fn reaped(pid: u32) -> bool {
 }
 
 /// Once the kernel releases a child's process ID, another process can take
-/// that number. `released` returns `true` when `/proc/<pid>/stat` is absent,
-/// or when its fourth field, the parent's process ID, names another process
-/// than this one.
+/// that number. `released` returns `true` when `/proc/<pid>/stat` is absent
+/// or vanishes during the read, or when its fourth field, the parent's
+/// process ID, names another process than this one.
 fn released(pid: u32) -> bool {
-    let stat = match fs::read_to_string(format!("/proc/{pid}/stat")) {
+    let stat = match fs::read(format!("/proc/{pid}/stat")) {
         Ok(stat) => stat,
         Err(error)
             if error.kind() == std::io::ErrorKind::NotFound
@@ -126,12 +126,21 @@ fn released(pid: u32) -> bool {
         }
         Err(error) => panic!("look up /proc/{pid}/stat: {error}"),
     };
-    let parent = stat
-        .rsplit_once(')')
-        .and_then(|(_, fields)| fields.split_whitespace().nth(1))
-        .and_then(|parent| parent.parse::<u32>().ok())
-        .unwrap_or_else(|| panic!("read the parent in /proc/{pid}/stat: {stat:?}"));
+    let parent = parent_in(&stat).unwrap_or_else(|| {
+        panic!(
+            "read the parent in /proc/{pid}/stat: {:?}",
+            String::from_utf8_lossy(&stat)
+        )
+    });
     parent != std::process::id()
+}
+
+/// The command name in `/proc/<pid>/stat` can contain non-UTF-8 bytes,
+/// spaces and `)`, so the final `)` marks the end of the name.
+fn parent_in(stat: &[u8]) -> Option<u32> {
+    let close = stat.iter().rposition(|byte| *byte == b')')?;
+    let fields = std::str::from_utf8(&stat[close + 1..]).ok()?;
+    fields.split_ascii_whitespace().nth(1)?.parse().ok()
 }
 
 fn within(until: Instant, done: impl Fn() -> bool) -> bool {
@@ -230,7 +239,7 @@ fn signals_behind_a_failed_wait() {
     assert!(back, "this process stands in group {own} again");
     assert!(
         pinned,
-        "child {ended_pid} reported {reports:?} and is released by {DEADLINE:?} with this process in its group"
+        "child {ended_pid} reported {reports:?} and is reaped by {DEADLINE:?} with this process in its group"
     );
     let killed = stalling("stall", until);
     let killed_pid = killed.id();
@@ -282,7 +291,7 @@ fn signals_behind_a_failed_wait() {
         format!("wait for child {late_pid}: {echild}")
     );
     let esrch = std::io::Error::from_raw_os_error(libc::ESRCH);
-    let ended = ended.expect_err("the kill of a released child fails");
+    let ended = ended.expect_err("the kill of a reaped child fails");
     assert_eq!(
         panic_text(&*ended),
         format!("kill child {ended_pid}: {esrch}")
@@ -761,6 +770,13 @@ fn released_reads_a_running_child_as_held_and_any_other_entry_or_none_as_release
         "{outcome:?}"
     );
     assert!(released(pid), "the killed child {pid} is reaped");
+}
+
+#[test]
+fn the_parent_is_read_behind_the_last_parenthesis_of_the_command_name() {
+    assert_eq!(parent_in(b"7 (a) b\xff c) S 42 7 7 0"), Some(42));
+    assert_eq!(parent_in(b"7 (a) S"), None);
+    assert_eq!(parent_in(b"7 a S 42"), None);
 }
 
 #[test]
