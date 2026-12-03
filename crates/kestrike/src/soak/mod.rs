@@ -1329,7 +1329,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                 store: self.closed_store,
             });
         }
-        if self.stepped > 0 {
+        if self.stepped > 0 || self.settled > 0 {
             self.checkpoint();
         }
         let _ = self.release(self.leases.len());

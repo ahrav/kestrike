@@ -2426,6 +2426,41 @@ fn a_pause_longer_than_a_window_of_turns_cuts_no_empty_window() {
 }
 
 #[test]
+fn settlements_of_trailing_paused_turns_stand_in_the_close_s_cut() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    let (state, mut lock) = scratch("reach-paused-cut");
+    let device = media(MEDIA);
+    let mut window = 0;
+    let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
+        let live = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Live;
+        assert!(scene.until(400, live));
+        staged_fill(scene).expect("a staged fill's write");
+        scene.soak.checkpoint();
+        window = scene.soak.window;
+        close_by_an_unavailable_read(scene, lock);
+        for _ in 0..20 {
+            if scene.soak.filling.is_none() {
+                break;
+            }
+            scene.step();
+        }
+        assert!(scene.soak.paused(), "premise: paused");
+        assert!(
+            scene.soak.aborted_fill,
+            "premise: the pause settled the fill"
+        );
+        assert_eq!(scene.soak.stepped, 0, "premise: paused turns alone");
+        assert!(scene.soak.settled > 0, "premise: a settlement uncut");
+        assert_eq!(scene.soak.window, window, "premise: no cut yet");
+    })
+    .unwrap();
+    let cut = format!("\"windows\": {},", window + 1);
+    assert!(run.line.contains(&cut), "the close cuts them: {run:?}");
+    drop(lock);
+    remove(&state);
+}
+
+#[test]
 fn a_withdrawing_read_that_lands_with_a_fill_write_in_flight_drains_the_write_at_close() {
     let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let (state, mut lock) = scratch("reach-withdrawn-in-flight");
