@@ -24,7 +24,7 @@ use super::{
 use crate::acceptance::{self, Digests, ExistingJudges, LANE_TIMEOUT, LaneAdapter, QUINT};
 use crate::args::{Commands, Kind, Opt, Parsed, Prefixes, Reader, Values, Word, any};
 use crate::environ::Environ;
-use crate::hardware_lane::{self, judge_profile};
+use crate::hardware_lane::{self, profile_lane};
 use crate::hit_gate::{self, Form, MANIFEST, OBLIGATIONS, Refusal};
 use crate::hook::LAUNCHER;
 use crate::json::{self, Object, Value};
@@ -412,7 +412,13 @@ fn judged(
     let (python, limit) = (sources.python().to_owned(), sources.limit());
     let registry = |profiles: &Value| registry_rows(&python, &environ, limit, root, profiles);
     let adapters = Adapters::new(
-        &committed, &lane, &owning, HIT_GATE, &command, &target, &environ,
+        &committed,
+        &profile_lane,
+        &owning,
+        HIT_GATE,
+        &command,
+        &target,
+        &environ,
     );
     let digests = digests(&owning);
     let adapter = LaneAdapter {
@@ -433,7 +439,7 @@ fn judged(
                 ctx,
                 log,
                 &mut frame,
-                &lane,
+                &profile_lane,
                 adapter,
                 digests,
                 &mut constants,
@@ -568,24 +574,6 @@ fn ready_exit(receipt: &Value) -> Result<u8, Refusal> {
         Some(ready) => Ok(u8::from(!python::truthy(ready))),
         None => Err(Refusal::fault(text!("the receipt holds no member 'ready'"))),
     }
-}
-
-fn lane(
-    platforms: &Value,
-    profile_name: &Text,
-    profile: &Value,
-    receipts: &[Value],
-    manifest_sha256: &Text,
-    revision: &Text,
-) -> Result<Vec<Text>, Text> {
-    judge_profile(
-        platforms,
-        profile_name,
-        profile,
-        receipts,
-        manifest_sha256,
-        Some(revision),
-    )
 }
 
 const LANE_FILE: &str = "hardware-lane.py";
