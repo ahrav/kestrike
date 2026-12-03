@@ -75,9 +75,11 @@ buffer_bytes, the read pool the larger of read_ops * (1 + read_ahead) and 4, plu
 and the maintenance pool metadata_commands; each attach's command table is table_depth deep over a requested SPDK
 queue of the larger of 10 and table_depth. The input check runs the build's attach checks on the record with the
 device's reservation limits and no device: a record they refuse, a depth below 8 or a zero among them, ends with
-exit 2 and the reason `shape-record: ` and the check's variant, as does a read_ops below rates.concurrency. The
-queue the driver grants and the device's largest transfer are read at the bind: a record they refuse is refused
-at the first open, and the run ends with exit 1 and its cut.
+exit 2 and the reason `shape-record: ` and the attach's variant, or the text of the plan's or the pools' check
+that refused it, as does a read_ops below rates.concurrency and a record whose attach charges more than the
+2^28 bytes of a tenure's attach (Envelope). The check attaches cold: the warm load's own limits, the queue the
+driver grants and the device's largest transfer are read behind the bind, and a record they refuse is refused at
+that open, where the run ends with exit 1 and its cut.
 Optional: KESTRIKE_ALLOW_NO_IOMMU=1 on a host with no guest IOMMU. A run the controller ends at its limit
 there is a killed owner: reboot the host before the next bind. A run whose RECORD holds `unstopped` ended with a
 driver's stop unproven, or found the stop mark of such a run of this boot, and the device is still bound: reboot

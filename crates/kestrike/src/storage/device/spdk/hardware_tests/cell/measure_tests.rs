@@ -198,9 +198,9 @@ pub(crate) const WORKLOAD: &str = r#"{"kind":"made","inputs":[],
 "rates":{"concurrency":2,"requests_per_second":3,"miss_share":0.25,"raw_flush":false},
 "durations":{"steady_s":2,"saturation_s":1,"restart_span_s":3,"refill_cap_s":60},"seeds":[6,5]}"#;
 
-const GOLDEN_WORKLOAD: &[u8] =
+pub(crate) const GOLDEN_WORKLOAD: &[u8] =
     include_bytes!("../../../../../../../kestrike-tools/tests/measure/workload.json");
-const WARM_WORKLOAD: &[u8] = include_bytes!("fixtures/workload.json");
+pub(crate) const WARM_WORKLOAD: &[u8] = include_bytes!("fixtures/workload.json");
 
 fn sized_as(plan: Plan) -> Plan {
     let keys = 8 + 2;

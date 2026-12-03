@@ -143,6 +143,7 @@ fn each_variable_is_read_once() {
     for (name, first) in [
         ("KESTRIKE_CELL_DEVICE", "/dev/../etc/passwd"),
         ("KESTRIKE_CELL_TARGETS", "relative.json"),
+        ("KESTRIKE_CELL_SHAPE", "relative.json"),
     ] {
         let asked = RefCell::new(0);
         let changing = |asked_name: &str| {

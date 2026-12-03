@@ -4,14 +4,15 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 
 use super::cap::Capped;
-use super::owner::{CellRig, Cut, Refused, variant};
+use super::owner::{CellRig, Cut, ENGINE_BUDGET, Refused, Shape, variant};
 use super::phases::{Bench, Runner, Stretch};
+use super::shape::TABLE_DEPTH;
 use crate::storage::device::sim::{
     Media, QuiesceMode, SimConfig, SimControl, SimDisk, media, sim_attached,
 };
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::recovery::session_at;
-use crate::storage::volume_fixture::{DEPTH, TICK, config_for, facts_for, step};
+use crate::storage::volume_fixture::{TICK, config_for, facts_for, step};
 use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
 use crate::storage::{
     BufferArena, EngineBudget, IO_UNIT, PoolKind, ReadEvent, ServingAuthority, Storage, Volume,
@@ -57,7 +58,7 @@ impl<'a> Sim<'a> {
             arena,
             control: None,
             bytes,
-            depth: DEPTH,
+            depth: TABLE_DEPTH,
             cap: None,
             attempts: 1,
             serial: SERIAL.to_owned(),
@@ -69,11 +70,18 @@ impl<'a> Sim<'a> {
             driver_refused: None,
             facts: None,
             fault: None,
-            budget: 1 << 28,
+            budget: ENGINE_BUDGET,
             stops: 0,
             stop_refuses: false,
             stop_refused_at: None,
             watch: None,
+        }
+    }
+
+    pub(crate) fn shaped(arena: &'a BufferArena<TestPlatform>, shape: &Shape) -> Self {
+        Self {
+            depth: shape.values().table_depth,
+            ..Self::new(arena, shape.bytes)
         }
     }
 

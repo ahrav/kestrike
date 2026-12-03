@@ -12,7 +12,7 @@ use super::super::{CONFIG, PATIENCE, TICK, Unreachable, address};
 use super::binding::{Host, OwnerLock, Recorded, admitted_volume, attach};
 use super::cap::Capped;
 use super::measure::{Untenured, marked};
-use super::owner::{CellRig, Cut, Refused, Shape, drawn_behind_zero, variant};
+use super::owner::{CellRig, Cut, ENGINE_BUDGET, Refused, Shape, drawn_behind_zero, variant};
 use super::phases::{Bench, Runner, Stretch};
 use crate::native::{ArenaRegistration, DmaPolicy, EnvConfig, Environment, Watchdog};
 use crate::storage::owner_fixture::TestPlatform;
@@ -434,7 +434,7 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
         let disk = self.start()?;
         self.io = io_shape(storage, self.arena, self.depth).ok();
         let clock = crate::storage::portable::scripted::ScriptedClock::trusted();
-        let mut budget = EngineBudget::new(1 << 28);
+        let mut budget = EngineBudget::new(ENGINE_BUDGET);
         match Volume::attach(
             storage,
             self.arena,

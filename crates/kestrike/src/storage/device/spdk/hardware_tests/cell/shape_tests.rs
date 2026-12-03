@@ -6,13 +6,13 @@ use super::device::{io_shape, requested};
 use super::inputs::{USAGE, Workload};
 use super::inputs_tests::{admitted as variables_of, refusal};
 use super::measure::checked;
-use super::measure_tests::{inputs, provenance, released};
+use super::measure_tests::{GOLDEN_WORKLOAD, WARM_WORKLOAD, inputs, provenance, released};
 use super::owner::Shape;
 use super::owner_tests::Scratch;
 use super::phases::{Plan, five_phases};
-use super::phases_tests::{TAPE, plan};
+use super::phases_tests::{TAPE, WARM_TAPE, plan};
 use super::record::{Provenance, Unjudged, ended};
-use super::shape::{Dry, REFUSED, Record, TABLE_DEPTH, VARIABLE, Values, admitted};
+use super::shape::{Dry, REFUSED, Record, TABLE_DEPTH, VARIABLE, Values, dry_checked};
 use super::sim::Sim;
 use super::tape::Tape;
 use super::tools::sha256_of;
@@ -21,8 +21,6 @@ use crate::storage::{Disk, MAX_READ_AHEAD, PoolKind, QuiesceStatus};
 
 const DEFAULT: &str = r#"{"read_ops":2,"read_commands":4,"read_ahead":0,"buffer_bytes":16384,"table_depth":8,"metadata_commands":1}"#;
 const WIDE: &str = r#"{"read_ops":5,"read_commands":6,"read_ahead":2,"buffer_bytes":32768,"table_depth":12,"metadata_commands":2}"#;
-const GOLDEN_WORKLOAD: &[u8] =
-    include_bytes!("../../../../../../../kestrike-tools/tests/measure/workload.json");
 
 fn recorded(text: &str) -> Record {
     Record::parse(text.as_bytes()).unwrap()
@@ -65,6 +63,12 @@ fn planned(shape: &Shape, warm: bool) -> [u32; 4] {
     ]
 }
 
+fn recovery(shape: &Shape) -> (usize, usize) {
+    let (_, config, _) = shape.plan(false).unwrap();
+    let recovery = config.volume().recovery;
+    (recovery.input_bytes, recovery.output_bytes)
+}
+
 fn driven(rig: &mut Sim<'_>) -> (u32, u32) {
     use super::owner::CellRig;
     let disk = rig.driver().unwrap();
@@ -91,6 +95,11 @@ fn an_absent_record_builds_the_plan_and_the_pools_of_a_file_of_the_default_s_val
         assert_eq!(planned(&absent, warm), [2, 4, 0, 1]);
         assert_eq!(absent.plan(warm).unwrap(), filed.plan(warm).unwrap());
     }
+    let fixture = crate::storage::test_volume_with(1 << 20, 64, 4).recovery;
+    assert_eq!(
+        recovery(&absent),
+        (fixture.input_bytes, fixture.output_bytes)
+    );
     let today = [(8, 16384), (16, 16384), (1, 16384), (2, 4096)];
     assert_eq!((pools(&absent), pools(&filed)), (today, today));
     let wide = Shape {
@@ -103,6 +112,10 @@ fn an_absent_record_builds_the_plan_and_the_pools_of_a_file_of_the_default_s_val
     let arena = absent.arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, absent.bytes);
     assert_eq!((rig.depth, driven(&mut rig)), (8, (8, 16384)));
+    assert_eq!(
+        (dry_checked(&absent), dry_checked(&filed)),
+        (Ok(()), Ok(()))
+    );
     let shape = filed.record.as_ref().map(Record::json);
     assert_eq!(shape.unwrap()["sha256"], sha256_of(DEFAULT.as_bytes()));
 }
@@ -123,6 +136,8 @@ fn a_record_that_differs_in_every_member_holds_in_the_plan_the_pools_and_io() {
     for warm in [false, true] {
         assert_eq!(planned(&wide, warm), [5, 6, 2, 2]);
     }
+    let (window, decoded) = recovery(&absent);
+    assert_eq!(recovery(&wide), (2 * window, 2 * decoded));
     let held = [(19, 32768), (38, 32768), (2, 32768), (2, 4096)];
     assert_eq!(pools(&wide), held);
     let storage = wide.storage(false).unwrap();
@@ -139,45 +154,54 @@ fn a_record_that_differs_in_every_member_holds_in_the_plan_the_pools_and_io() {
         "buffer_bytes": 32768,
     });
     assert_eq!(io, expected);
-    let mut rig = Sim::new(&arena, wide.bytes);
-    rig.depth = read.table_depth;
+    let mut rig = Sim::shaped(&arena, &wide);
     assert_eq!(driven(&mut rig), (12, 32768));
-    assert_eq!(admitted(&wide), Ok(()));
+    assert_eq!(dry_checked(&wide), Ok(()));
 }
 
 #[test]
 fn five_phases_over_the_simulated_rig_at_a_read_ahead_of_2_and_6_read_commands_end_whole_and_unrefused()
  {
-    let workload = Workload::parse(GOLDEN_WORKLOAD).unwrap();
-    let tape = Tape::parse(TAPE).unwrap();
-    let plan = workload.plan("made-run-1", 67108864, u64::MAX);
-    let mut sized = workload.sized(&plan, &tape).unwrap();
-    let text = member(&member(DEFAULT, "read_commands", "6"), "read_ahead", "2");
-    let text = member(&text, "table_depth", "12");
-    sized.shape.record = Some(recorded(&text));
-    assert_eq!(admitted(&sized.shape), Ok(()));
-    let ran = run(&sized, &tape);
-    assert_eq!(ran.cut, None);
-    assert!(ran.samples.whole());
-    let rows = (ran.samples.text().lines()).filter(|line| line.starts_with('['));
-    let rows: Vec<serde_json::Value> = rows.map(|row| serde_json::from_str(row).unwrap()).collect();
-    let gets = rows.iter().filter(|row| row[3] == "get");
-    let hits = gets
-        .filter(|row| row[6] == "hit" && row[5] == 1048576)
-        .count();
-    assert!(hits > 0, "{}", ran.samples.text());
-    assert!(
-        rows.iter().all(|row| row[6] != "refused"),
-        "{}",
-        ran.samples.text()
-    );
+    let ahead = member(&member(DEFAULT, "read_commands", "6"), "read_ahead", "2");
+    let ahead = member(&ahead, "table_depth", "12");
+    let four = member(&ahead, "read_ops", "4");
+    for (bytes, text, record, concurrency, body) in [
+        (GOLDEN_WORKLOAD, TAPE, ahead.as_str(), 2, 1048576),
+        (GOLDEN_WORKLOAD, TAPE, four.as_str(), 4, 1048576),
+        (WARM_WORKLOAD, WARM_TAPE, WIDE, 2, 0),
+    ] {
+        let (workload, tape) = (Workload::parse(bytes).unwrap(), Tape::parse(text).unwrap());
+        let mut plan = workload.plan("made-run-1", 67108864, u64::MAX);
+        plan.shape.concurrency = concurrency;
+        plan.shape.record = Some(recorded(record));
+        let sized = workload.sized(&plan, &tape).unwrap();
+        assert_eq!(sized.shape.record, plan.shape.record);
+        assert_eq!(dry_checked(&sized.shape), Ok(()));
+        let ran = run(&sized, &tape);
+        assert_eq!(ran.cut, None, "{record}");
+        assert!(ran.samples.whole());
+        let samples = ran.samples.text();
+        let rows = samples.lines().filter(|line| line.starts_with('['));
+        let rows: Vec<serde_json::Value> =
+            rows.map(|row| serde_json::from_str(row).unwrap()).collect();
+        let hit = |row: &&serde_json::Value| row[3] == "get" && row[6] == "hit";
+        let hits = rows.iter().filter(hit);
+        assert!(
+            hits.filter(|row| row[5].as_u64() >= Some(body)).count() > 0,
+            "{samples}"
+        );
+        assert!(
+            rows.iter()
+                .all(|row| row[3] != "get" || row[6] != "refused"),
+            "{samples}"
+        );
+    }
 }
 
 fn run(plan: &Plan, tape: &Tape) -> super::phases::Ran {
     let scratch = Scratch::new();
     let arena = plan.shape.arena(TestPlatform::heap(4096));
-    let mut rig = Sim::new(&arena, plan.shape.bytes);
-    rig.depth = plan.shape.values().table_depth;
+    let mut rig = Sim::shaped(&arena, &plan.shape);
     let mut now = 1_000_000u64;
     five_phases(&mut rig, scratch.path(), plan, tape, || {
         now += 250;
@@ -187,7 +211,9 @@ fn run(plan: &Plan, tape: &Tape) -> super::phases::Ran {
 
 #[test]
 fn the_dry_driver_refuses_each_submit_and_reads_as_stopped() {
-    use crate::storage::{CommandToken, CompletionSink, DeviceRange, DmaRange};
+    use crate::storage::{
+        CommandToken, CompletionSink, DeviceRange, DmaRange, RefusalReason, SubmitRefusal,
+    };
     let values = plan().shape.values();
     let limits = super::device::limits().unwrap();
     let mut disk = Dry::new(64 << 20, &values, limits);
@@ -202,18 +228,27 @@ fn the_dry_driver_refuses_each_submit_and_reads_as_stopped() {
     );
     assert_eq!(disk.reservation_limits(), Some(limits));
     assert!(disk.attach_facts().is_some());
+    let gone = Err(SubmitRefusal {
+        reason: RefusalReason::DeviceGone,
+        code: None,
+    });
     let device = DeviceRange::new(0, 4096).unwrap();
-    let memory = DmaRange::new(std::ptr::NonNull::dangling(), 0, 4096);
-    // SAFETY: `Dry` reads neither range and refuses the command, so the call leaves no obligation on `memory`.
+    let mut page = [0u8; 4096];
+    let memory = DmaRange::new(std::ptr::NonNull::from(&mut page).cast(), 0, 4096);
+    // SAFETY: No reference to `page` lives across the call. `memory` and `device` each hold 4096 bytes, a multiple
+    // of the 512-byte block, and `Dry` holds no outstanding token. `Dry` refuses the command, which ends the
+    // obligation on `memory` at once.
     let read = unsafe { disk.submit_read(CommandToken::from_raw(1), device, memory) };
     // SAFETY: As for the read above.
     let write = unsafe { disk.submit_write(CommandToken::from_raw(2), device, memory) };
-    assert!(read.is_err() && write.is_err());
+    assert_eq!((read, write), (gone, gone));
     let mut out = Vec::new();
     disk.pick_completions(&mut CompletionSink::new(&mut out, 4));
     assert!(out.is_empty());
     assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
-    assert_eq!(admitted(&plan().shape), Ok(()));
+    // SAFETY: As for the read above.
+    let late = unsafe { disk.submit_read(CommandToken::from_raw(3), device, memory) };
+    assert_eq!(late, gone);
 }
 
 fn shaped(scratch: &Scratch) -> (HashMap<String, String>, std::path::PathBuf) {
@@ -231,12 +266,15 @@ fn refused_as(scratch: &Scratch, text: &str) -> Option<String> {
 fn the_input_check_reads_the_record_onto_the_plan_s_shape() {
     let scratch = Scratch::new();
     let (mut whole, file) = shaped(&scratch);
-    let read = checked(&|name| whole.get(name).cloned()).ok().unwrap();
-    assert_eq!(read.plan.shape.record, None);
+    let read = checked(&|name| whole.get(name).cloned());
+    let read = read.unwrap_or_else(|refused| panic!("{refused}"));
+    assert_eq!((&read.plan.shape.record, &read.shape), (&None, &None));
     std::fs::write(&file, WIDE).unwrap();
     whole.insert(VARIABLE.to_owned(), file.to_str().unwrap().to_owned());
-    let read = checked(&|name| whole.get(name).cloned()).ok().unwrap();
+    let read = checked(&|name| whole.get(name).cloned());
+    let read = read.unwrap_or_else(|refused| panic!("{refused}"));
     assert_eq!(read.plan.shape.record, Some(recorded(WIDE)));
+    assert_eq!(read.shape, Some(recorded(WIDE).json()));
     assert_eq!(read.plan.shape.values().table_depth, 12);
     assert!(!scratch.path().join("state").exists());
 }
@@ -259,16 +297,34 @@ fn a_record_the_attach_refuses_ends_the_input_check_with_the_product_s_variant()
     let few = member(DEFAULT, "read_ops", "1");
     let below = format!("{REFUSED}: read_ops 1 is below rates.concurrency 2");
     assert_eq!(refused(&few), Some(below));
-    for name in [
-        "read_ops",
-        "read_commands",
-        "buffer_bytes",
-        "table_depth",
-        "metadata_commands",
+    for (name, why) in [
+        ("read_ops", "read_ops 0 is below rates.concurrency 2"),
+        ("read_commands", "ReadCommandsOutOfRange"),
+        ("buffer_bytes", "arena config: ZeroBufferLen(ReadResponse)"),
+        ("table_depth", "Table"),
+        ("metadata_commands", "arena config: ZeroCount(Maintenance)"),
     ] {
-        let zero = refused(&member(DEFAULT, name, "0")).unwrap_or_default();
-        assert!(zero.starts_with(&format!("{REFUSED}: ")), "{name}: {zero}");
+        assert_eq!(refused(&member(DEFAULT, name, "0")), named(why), "{name}");
     }
+    for (ops, why) in [
+        ("200000", "Envelope"),
+        (
+            "1000000000",
+            "the buffer pools' records take 60000000988 bytes, above 268435456",
+        ),
+        ("4294967295", "read_ops: the buffer pools"),
+    ] {
+        assert_eq!(
+            refused(&member(DEFAULT, "read_ops", ops)),
+            named(why),
+            "{ops}"
+        );
+    }
+    assert_eq!(refused(&member(DEFAULT, "read_ops", "150000")), None);
+    let (whole, file) = shaped(&scratch);
+    std::fs::write(&file, shallow).unwrap();
+    let unpinned = [("SHAPE", file.to_str().unwrap()), ("TOOLS", "/nonexistent")];
+    assert_eq!(refusal(&whole, &unpinned), named("BurstAboveDepth"));
     assert!(!scratch.path().join("state").exists());
 }
 
@@ -280,7 +336,7 @@ fn a_read_ahead_of_4_is_admitted_exactly_where_the_build_s_cap_is_4_or_more() {
     let expected = (MAX_READ_AHEAD < 4).then(|| format!("{REFUSED}: ReadAheadOutOfRange"));
     assert_eq!(refused, expected);
     let held = with(&plan().shape, &four);
-    assert_eq!(admitted(&held).is_ok(), MAX_READ_AHEAD >= 4);
+    assert_eq!(dry_checked(&held).is_ok(), MAX_READ_AHEAD >= 4);
 }
 
 #[test]
@@ -295,8 +351,6 @@ fn a_malformed_record_is_refused_by_the_variable_s_name_and_its_member() {
     std::fs::write(&file, DEFAULT).unwrap();
     std::os::unix::fs::symlink(&file, at("link.json")).unwrap();
     assert_eq!(refusal(&whole, &[("SHAPE", &at("link.json"))]), named);
-    let state = at("state/cell-record");
-    assert_eq!(refusal(&whole, &[("SHAPE", &state)]), named);
     let padded = format!("{DEFAULT}{}", " ".repeat((1 << 20) + 1 - DEFAULT.len()));
     assert_eq!(refused_as(&scratch, &padded), named);
     let edge = format!("{DEFAULT}{}", " ".repeat((1 << 20) - DEFAULT.len()));
@@ -347,6 +401,11 @@ fn a_malformed_record_is_refused_by_the_variable_s_name_and_its_member() {
         );
     }
     assert!(!scratch.path().join("state").exists());
+    std::fs::create_dir(scratch.path().join("state")).unwrap();
+    let inside = at("state/cell-record");
+    std::fs::write(&inside, DEFAULT).unwrap();
+    assert_eq!(refusal(&whole, &[("SHAPE", &inside)]), named);
+    assert_eq!(std::fs::read(&inside).unwrap(), DEFAULT.as_bytes());
 }
 
 #[test]
@@ -438,5 +497,24 @@ fn the_usage_text_names_the_variable_its_members_the_refusal_and_the_key() {
     ];
     for word in words {
         assert!(USAGE.contains(word), "{word}");
+    }
+}
+
+#[test]
+fn the_device_rig_takes_the_shape_s_depth_for_its_queue_its_attach_and_io() {
+    let (measure, device) = (include_str!("measure.rs"), include_str!("device.rs"));
+    let carried = [
+        (measure, "        depth: of.shape.values().table_depth,\n"),
+        (measure, "        shape,\n    };\n    let binder"),
+        (device, "            depth: self.depth,\n"),
+        (device, "            requested(self.depth),\n"),
+        (device, "io_shape(storage, self.arena, self.depth)"),
+        (
+            device,
+            "            authority,\n            self.depth,\n            TICK,",
+        ),
+    ];
+    for (source, line) in carried {
+        assert_eq!(source.matches(line).count(), 1, "{line}");
     }
 }

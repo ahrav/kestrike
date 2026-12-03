@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use super::super::TICK;
 use super::device::{limits, requested};
 use super::json::{self, Field};
-use super::owner::{BUFFER_BYTES, READ_AHEAD, READ_COMMANDS, Shape, variant};
+use super::owner::{BUFFER_BYTES, ENGINE_BUDGET, Shape, variant};
 use super::tools::sha256_of;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::portable::scripted::ScriptedClock;
@@ -23,19 +23,13 @@ pub(crate) const VARIABLE: &str = "KESTRIKE_CELL_SHAPE";
 /// A refusal of a record's values starts with this word.
 pub(crate) const REFUSED: &str = "shape-record";
 pub(crate) const TABLE_DEPTH: u16 = 8;
-pub(crate) const METADATA_COMMANDS: u32 = 1;
-const MEMBERS: [&str; 6] = [
-    "read_ops",
-    "read_commands",
-    "read_ahead",
-    "buffer_bytes",
-    "table_depth",
-    "metadata_commands",
-];
+const READ_COMMANDS: u32 = 4;
+const READ_AHEAD: u8 = 0;
+const METADATA_COMMANDS: u32 = 1;
 const SECTOR: u32 = 512;
 const PAGE: usize = 4096;
 const DECLINED: SubmitRefusal = SubmitRefusal {
-    reason: RefusalReason::Unsupported,
+    reason: RefusalReason::DeviceGone,
     code: None,
 };
 
@@ -76,8 +70,8 @@ impl Values {
 /// `sha256` is the digest of the record file's bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Record {
-    pub(crate) sha256: String,
-    pub(crate) values: Values,
+    sha256: String,
+    values: Values,
 }
 
 fn whole<T>(field: &Field<'_>, high: T) -> Result<T, String>
@@ -97,28 +91,41 @@ impl Record {
     /// `parse` prefixes each error with `VARIABLE` and `: `. It refuses text that is no JSON object, a repeated,
     /// unknown or missing member, or a value that violates its member's digits-only format or numeric range.
     pub(crate) fn parse(bytes: &[u8]) -> Result<Self, String> {
-        let named = |error: String| format!("{VARIABLE}: {error}");
-        let root = json::parse(bytes).map_err(named)?;
-        let [
-            read_ops,
-            read_commands,
-            read_ahead,
-            buffer_bytes,
-            table_depth,
-            metadata_commands,
-        ] = Field::root(&root).members(MEMBERS).map_err(named)?;
-        let values = Values {
-            read_ops: whole(&read_ops, u32::MAX).map_err(named)?,
-            read_commands: whole(&read_commands, u32::MAX).map_err(named)?,
-            read_ahead: whole(&read_ahead, u8::MAX).map_err(named)?,
-            buffer_bytes: whole(&buffer_bytes, u32::MAX).map_err(named)?,
-            table_depth: whole(&table_depth, u16::MAX).map_err(named)?,
-            metadata_commands: whole(&metadata_commands, u32::MAX).map_err(named)?,
+        let read = || {
+            let root = json::parse(bytes)?;
+            let [
+                read_ops,
+                read_commands,
+                read_ahead,
+                buffer_bytes,
+                table_depth,
+                metadata_commands,
+            ] = Field::root(&root).members([
+                "read_ops",
+                "read_commands",
+                "read_ahead",
+                "buffer_bytes",
+                "table_depth",
+                "metadata_commands",
+            ])?;
+            Ok(Values {
+                read_ops: whole(&read_ops, u32::MAX)?,
+                read_commands: whole(&read_commands, u32::MAX)?,
+                read_ahead: whole(&read_ahead, u8::MAX)?,
+                buffer_bytes: whole(&buffer_bytes, u32::MAX)?,
+                table_depth: whole(&table_depth, u16::MAX)?,
+                metadata_commands: whole(&metadata_commands, u32::MAX)?,
+            })
         };
+        let values = read().map_err(|error: String| format!("{VARIABLE}: {error}"))?;
         Ok(Self {
             sha256: sha256_of(bytes),
             values,
         })
+    }
+
+    pub(crate) fn values(&self) -> Values {
+        self.values
     }
 
     pub(crate) fn json(&self) -> Value {
@@ -158,8 +165,11 @@ impl Dry {
     }
 }
 
-// SAFETY: `Dry` refuses every submit, so no call leaves it an obligation on memory, and its geometry, limits and
-// facts are fields it owns and never changes.
+// SAFETY: Every submit returns a constant refusal and reads neither range, so `Dry` accepts no command, holds no
+// memory and has no completion to report. `quiesce` returns `Stopped` over zero accepted commands, and each submit
+// refuses `DeviceGone`. The geometry, limits and facts are owned fields that never change. `dry_checked` lends
+// `Dry` to `attach_charge` alone, which submits nothing, so the default reservation submit and report check stay
+// uncalled.
 unsafe impl Disk for Dry {
     fn geometry(&self) -> DeviceGeometry {
         self.geometry
@@ -200,14 +210,15 @@ unsafe impl Disk for Dry {
 
 /// Admission requires `read_ops >= shape.concurrency` and a pass of the product's attach checks. The attach check
 /// uses the shape's storage and heap arena, `values.table_depth`, `TICK`, and the limits shared by `Dry` and
-/// `ServingAuthority`. `admitted` drops the storage and arena before returning.
+/// `ServingAuthority`. `dry_checked` checks pool bookkeeping and the attach charge separately against
+/// `ENGINE_BUDGET` and drops the storage and arena before returning.
 ///
 /// # Errors
 ///
 /// Every error starts with `REFUSED`. When `read_ops < shape.concurrency`, the error includes both values. For
-/// plan and arena refusals, `admitted` appends the error text to the prefix. For attach refusals, it appends the
-/// error variant.
-pub(crate) fn admitted(shape: &Shape) -> Result<(), String> {
+/// plan and arena refusals, `dry_checked` appends the error text to the prefix. For attach refusals, it appends
+/// the error variant, and `Envelope` for a charge above `ENGINE_BUDGET`.
+pub(crate) fn dry_checked(shape: &Shape) -> Result<(), String> {
     let values = shape.values();
     if values.read_ops < shape.concurrency {
         return Err(format!(
@@ -217,6 +228,12 @@ pub(crate) fn admitted(shape: &Shape) -> Result<(), String> {
     }
     let refused = |why: String| format!("{REFUSED}: {why}");
     shape.admitted().map_err(refused)?;
+    let [_, bookkeeping] = shape.pools().map_err(refused)?.charges();
+    if bookkeeping > ENGINE_BUDGET {
+        return Err(refused(format!(
+            "the buffer pools' records take {bookkeeping} bytes, above {ENGINE_BUDGET}"
+        )));
+    }
     let storage = shape.storage(false).map_err(refused)?;
     let arena = shape.try_arena(TestPlatform::heap(PAGE)).map_err(refused)?;
     let limits = limits().map_err(|limits| refused(limits.code))?;
@@ -231,5 +248,9 @@ pub(crate) fn admitted(shape: &Shape) -> Result<(), String> {
         values.table_depth,
         TICK,
     );
-    charged.map(drop).map_err(|error| refused(variant(&error)))
+    match charged {
+        Ok(charge) if charge > ENGINE_BUDGET => Err(refused("Envelope".to_owned())),
+        Ok(_) => Ok(()),
+        Err(error) => Err(refused(variant(&error))),
+    }
 }
