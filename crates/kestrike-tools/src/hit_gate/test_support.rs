@@ -1,6 +1,9 @@
 //! The inputs the cases of the gate's rules share: the checkout's top, the committed manifest and
 //! catalog read in place, the revisions and digest of a campaign with its recorded seed and id, and the
 //! committed manifest with the open items an approved campaign fills.
+//!
+//! [`sparse`] sizes the file a case plants at or past a read limit and panics where the soft
+//! file-size limit is below the length.
 
 use std::fs::File;
 use std::path::PathBuf;
