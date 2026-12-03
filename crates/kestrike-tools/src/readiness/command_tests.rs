@@ -1901,7 +1901,7 @@ fn each_twin_row_gives_the_script_s_exit_streams_and_receipt() {
             held += 1;
         }
     }
-    assert_eq!(held, 22);
+    assert_eq!(held, 23);
     for (name, ..) in TWIN_DIFFERS {
         assert!(row(name).get("twin").is_some(), "{name}");
     }
@@ -2462,6 +2462,32 @@ fn judge_exits_1_with_no_evidence_and_writes_its_receipt() {
     assert_eq!((code, out, err), (2, String::new(), refusal(&sentence)));
     assert_eq!(fs::read(&plain).expect("the file reads"), b"kept\n");
     assert!(!Path::new(&case.path("new.json")).exists());
+}
+
+/// `judge` refuses a `..` step in `--output` before looking up the path.
+#[test]
+fn an_output_with_a_step_up_to_an_existing_file_is_refused_for_the_step() {
+    let mut judging = judging(IDLE_LANE, ADMITS);
+    let case = Case::new();
+    let inputs = case.inputs(&judging.head.clone(), false);
+    let kept = case.path("receipt.json");
+    written(Path::new(&kept), b"kept\n");
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(case.path("sub"))
+        .expect("the directory is made");
+    let stepped = format!("{}/../receipt.json/", case.path("sub"));
+    let (code, out, err) = judging.judge(&["judge", "--inputs", &inputs, "--output", &stepped]);
+    let sentence = format!("--output '{stepped}' holds a `..` step; name the path without one");
+    assert_eq!((code, out, err), (2, String::new(), refusal(&sentence)));
+    let plain = format!("{kept}/");
+    let (code, out, err) = judging.judge(&["judge", "--inputs", &inputs, "--output", &plain]);
+    let sentence = format!(
+        "--output '{plain}' names an existing entry: the judge creates its receipt and replaces no \
+         file"
+    );
+    assert_eq!((code, out, err), (2, String::new(), refusal(&sentence)));
+    assert_eq!(fs::read(&kept).expect("the file reads"), b"kept\n");
 }
 
 /// The exit is the receipt's `ready` by Python's truth, and a receipt without `ready` is a fault.

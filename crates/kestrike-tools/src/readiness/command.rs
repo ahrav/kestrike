@@ -182,9 +182,11 @@ const fn optional(names: &'static [&'static str]) -> Opt {
 /// changed, replaces it at that resolved path, and [`hit_gate::write_receipt`] resolves that path by
 /// name at each step. `pin` resolves the record's links by recursion, one level a link up to
 /// [`paths::DEPTH`], on the calling thread's stack, and `judge` resolves `--output`, the paths its
-/// guard names and each evidence path the inputs name the same way. While the call runs, the call is each child's only
-/// waiter until the call reaps the child, SIGCHLD stays at its default disposition or at a handler
-/// without `SA_NOCLDWAIT`, and SIGPIPE stays ignored.
+/// guard names and each evidence path the inputs name the same way. The caller runs `run` on a thread
+/// whose stack holds [`paths::DEPTH`] levels of that recursion, since a stack overflow ends the
+/// process. While the call runs, the call is each child's only waiter until the call reaps the child,
+/// SIGCHLD stays at its default disposition or at a handler without `SA_NOCLDWAIT`, and SIGPIPE stays
+/// ignored.
 ///
 /// `run` returns 120 when a write to a standard stream returns an error. A write to a standard stream
 /// past the soft file size limit returns `EFBIG` where the process catches SIGXFSZ with the handler of
@@ -492,7 +494,9 @@ fn document(path: &Path, what: &str, limit: Option<u64>) -> Result<(Value, Text)
 }
 
 /// `published` writes `text` at `output` behind [`guard_output`] over `named` and the test for an
-/// existing entry at the path's pure POSIX form, the path [`hit_gate::write_receipt`] writes.
+/// existing entry at the path's pure POSIX form, the path [`hit_gate::write_receipt`] writes. A path
+/// with a `..` component goes directly from [`guard_output`] to [`hit_gate::write_receipt`], which
+/// refuses the path.
 fn published(
     output: &OsStr,
     adapters: &Adapters<'_>,
@@ -504,7 +508,8 @@ fn published(
     // `guard_output` reads the path as given, so a path ending in `/` or `/.` passes it over a
     // regular file or a dangling link that the writer's folded path names.
     let folded = paths::pure_os(output.as_bytes());
-    if fs::symlink_metadata(OsStr::from_bytes(&folded)).is_ok() {
+    let stepped = folded.split(|byte| *byte == b'/').any(|name| name == b"..");
+    if !stepped && fs::symlink_metadata(OsStr::from_bytes(&folded)).is_ok() {
         return Err(Refusal::refused(text!(
             "--output ",
             given.repr(),
