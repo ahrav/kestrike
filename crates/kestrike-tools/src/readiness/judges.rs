@@ -122,7 +122,11 @@ impl<'a> Adapters<'a> {
         self.seen = Object::new();
     }
 
-    /// `opened` holds each file path the adapters resolved after reading it, across the whole run.
+    /// `opened` holds, across the whole run, the path `paths::resolve` gives for the name of each
+    /// file the adapters read, resolved behind the read; that path can name another entry than the
+    /// one the read opened. A read whose name then fails to resolve leaves its digest in `seen` and
+    /// adds no path. `opened` also holds the path of each file [`Adapters::evidence`] recorded,
+    /// which records the path by name resolution alone.
     pub fn opened(&self) -> &BTreeSet<OsString> {
         &self.opened
     }
@@ -356,6 +360,10 @@ fn pair(name: &str, value: Value, identity: Object) -> Value {
 /// [`Text::repr`] of `path`. It finds the first component that holds a NUL or a surrogate
 /// `path.to_os()` gives no bytes for and checks the prefix ahead of it, its empty and `.` components
 /// dropped, with `paths::walks_whole_spelled`.
+/// If the walk of that prefix fails, in `paths::walks_whole_spelled` or in
+/// `paths::realpath_spelled`, with a link that cannot be read, links nested more than
+/// `paths::DEPTH` deep or, for a relative prefix, a working directory that cannot be read,
+/// `resolved` refuses with the walk's error text as `<reason>`.
 /// If the prefix walk is whole, that component gives `the path holds a surrogate that names no
 /// file` where it holds such a surrogate and `embedded null byte` otherwise. If the prefix walk
 /// stops at a link loop, `resolved` appends the remaining components to the prefix as
@@ -464,6 +472,11 @@ fn pure(codes: &[u32]) -> Text {
     Text::from_code_points(pure).expect("the code points of a text are a text's")
 }
 
+/// `normalized` returns the count of root slashes and the components of `codes`, the code points of
+/// an absolute path: two root slashes where `codes` open with exactly two and one otherwise, with
+/// empty and `.` components dropped and each `..` removing the component ahead of it, or nothing at
+/// the root. Its caller passes the walked prefix, which is absolute, with the rest of the path; for
+/// a relative path the result would gain a root slash and lose its leading `..` components.
 fn normalized(codes: &[u32]) -> (usize, Vec<&[u32]>) {
     let slash = u32::from(b'/');
     let root = if codes.starts_with(&[slash, slash]) && codes.get(2) != Some(&slash) {
@@ -506,12 +519,18 @@ fn renamed(refusal: Refusal, lead: &Text, named: &Text) -> Refusal {
 /// # Errors
 ///
 /// `guard_output` returns the first error that applies: the refusal of [`resolved`] of `path` with
-/// the subject `--output`; a [`Refusal::fault`] where a path of `named` or a pinned path under the
-/// context's root holds a NUL or does not resolve; `--output <repr> names evidence this run read`
+/// the subject `--output`; a [`Refusal::fault`] where [`resolved`] refuses a path of `named` or a
+/// pinned path under the context's root; `--output <repr> names evidence this run read`
 /// where the resolved `path` equals one of those paths resolved or a member of `opened`, or is a
 /// member of `trees` or lies under one by whole components, each path compared by its exact bytes; and
 /// `--output <repr> names an existing entry: the judge creates its receipt and replaces no file`
 /// where `fs::symlink_metadata` of `path` succeeds, a dangling link included.
+///
+/// A named path may hold a NUL in a component that a later `..` removes behind a link loop:
+/// [`resolved`] returns the normalized path for it where no component with a NUL or an unencodable
+/// surrogate survives and the lookup of the normalized path reports no loop, and `guard_output`
+/// compares the target with the resolved evidence paths once every named and pinned path has
+/// resolved.
 ///
 /// The test for an existing entry reads the path as given, so for a path that ends in `/` or `/.` it
 /// misses an entry that is no directory, a regular file and a dangling link included;
