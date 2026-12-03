@@ -52,6 +52,34 @@ struct Bench {
 
 type Held = (Result<Judged, Interrupted>, File);
 
+fn sleeps_30(cmdline: &[u8]) -> bool {
+    let Some(words) = cmdline.strip_suffix(b"\0") else {
+        return false;
+    };
+    let mut words = words.rsplit(|byte| *byte == 0);
+    words.next() == Some(&b"30"[..]) && words.next().is_some_and(|word| word.ends_with(b"sleep"))
+}
+
+#[test]
+fn the_last_sleep_is_told_by_its_last_two_words_whatever_names_the_program() {
+    let stand_in = b"/bin/sh\0/scratch/python3\0-I\0-c\0lines\0/manifests/hardware.json\0{}\0";
+    let rows: [(&[u8], bool); 9] = [
+        (b"/usr/bin/sleep\x0030\0", true),
+        (b"sleep\x0030\0", true),
+        (b"/usr/bin/coreutils\0--coreutils-prog=sleep\x0030\0", true),
+        (stand_in, false),
+        (b"/usr/bin/sleep\x000.01\0", false),
+        (b"/usr/bin/sleep\x00300\0", false),
+        (b"/bin/sh\0-c\0/usr/bin/sleep 30\0", false),
+        (b"/usr/bin/sleep\x0030", false),
+        (b"30\0", false),
+    ];
+    for (cmdline, asleep) in rows {
+        let shown = String::from_utf8_lossy(cmdline).replace('\0', " ");
+        assert_eq!(sleeps_30(cmdline), asleep, "{shown}");
+    }
+}
+
 fn executable(path: &Path, text: &str) {
     let mut writer = Command::new("/bin/sh")
         .args(["-c", r#"/bin/cat > "$1" && /bin/chmod 700 "$1""#, "sh"])
@@ -132,7 +160,7 @@ impl Bench {
     fn asleep(&self) {
         let cmdline = format!("/proc/{}/cmdline", self.pid());
         let deadline = Instant::now() + Duration::from_secs(20);
-        while fs::read(&cmdline).ok().as_deref() != Some(b"/usr/bin/sleep\x0030\x00") {
+        while !fs::read(&cmdline).is_ok_and(|words| sleeps_30(&words)) {
             assert!(
                 Instant::now() < deadline,
                 "the stand-in reached its last sleep"
