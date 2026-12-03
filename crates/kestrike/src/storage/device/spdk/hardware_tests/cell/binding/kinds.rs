@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use super::super::commands::{Owner, owner_of, start_of, stop_of};
 use super::super::device::started;
 use super::super::exercise::{USAGE, identity_serial};
-use super::super::inputs::{Base, Reader, Workload};
-use super::super::measure::{Reads, Steps, Untenured, command, marked, regular};
+use super::super::inputs::Reader;
+use super::super::measure::{Reads, Steps, Untenured, command, marked};
 use super::super::owner::Refused;
 use super::super::tools::{children_awaited, limits_as_errors};
 use super::{
@@ -149,12 +149,7 @@ impl Local {
     }
 
     /// `worded` reads the binding variables only after validating the workload kind as `nvme` or `hdd`, then requires the stated kind to match the workload kind.
-    pub(crate) fn worded(var: Var<'_>, binder: Binder) -> Result<Self, String> {
-        let path = Reader(var).path("WORKLOAD")?;
-        let bytes = regular(&path).map_err(|_| Reader::name("WORKLOAD"))?;
-        let workload = Workload::parse(&bytes)
-            .map_err(|error| format!("{}: {error}", Reader::name("WORKLOAD")))?;
-        let word = workload.kind.as_str();
+    pub(crate) fn worded(var: Var<'_>, binder: Binder, word: &str) -> Result<Self, String> {
         if !matches!(
             DeviceKind::parse(word),
             Some(DeviceKind::Nvme | DeviceKind::Hdd)
@@ -328,14 +323,9 @@ impl Owner for Local {
         [Some(volume), serial].into_iter().flatten().collect()
     }
 
-    fn serial_held(&self, base: &Base) -> Result<String, String> {
-        let serial = identity_serial(self.state_dir(), base)?;
-        match self.recorded()? {
-            Some(nvme) if nvme.serial() != serial => {
-                Err("the mappings record names another device".to_owned())
-            }
-            _ => Ok(serial),
-        }
+    fn recorded_serial(&self) -> Result<Option<String>, String> {
+        let recorded = self.recorded()?;
+        Ok(recorded.map(|nvme| nvme.serial().to_owned()))
     }
 }
 
@@ -452,22 +442,23 @@ impl Kernel for Restoring<'_> {
     }
 }
 
-fn owned(var: Var<'_>, binder: Binder) -> Result<Box<dyn Owner>, String> {
-    Local::worded(var, binder).map(|local| Box::new(local) as Box<dyn Owner>)
+fn owned(var: Var<'_>, binder: Binder, word: Option<&str>) -> Result<Box<dyn Owner>, String> {
+    let word = word.ok_or("the workload's kind word")?;
+    Local::worded(var, binder, word).map(|local| Box::new(local) as Box<dyn Owner>)
 }
 
 fn measure_command(var: Var<'_>) -> i32 {
     command(var, &|binder| {
-        Local::worded(var, binder).map(|local| Box::new(local) as Box<dyn Steps>)
+        Local::of(var, binder).map(|local| Box::new(local) as Box<dyn Steps>)
     })
 }
 
 fn owner_command(var: Var<'_>) -> i32 {
-    owner_of(var, &|binder| owned(var, binder))
+    owner_of(var, &|binder, word| owned(var, binder, word))
 }
 
 fn start_command(var: Var<'_>) -> i32 {
-    start_of(var, &|binder| owned(var, binder))
+    start_of(var, &|binder, word| owned(var, binder, word))
 }
 
 fn stopping(var: Var<'_>, binder: Binder) -> Result<Box<dyn Owner>, String> {
@@ -483,7 +474,7 @@ fn stopping(var: Var<'_>, binder: Binder) -> Result<Box<dyn Owner>, String> {
 }
 
 fn stop_command(var: Var<'_>) -> i32 {
-    stop_of(var, &|binder| stopping(var, binder))
+    stop_of(var, &|binder, _| stopping(var, binder))
 }
 
 /// `Stated::read` can distinguish an unset `KESTRIKE_CELL_SERIAL` or `KESTRIKE_CELL_VOLUME` from a value containing invalid UTF-8: `entry_var` preserves the latter as `Some` with replacement characters.

@@ -8,7 +8,7 @@ use super::super::super::measure::{
     Reads, Standing, Steps, Stopped, bind, concluded, custody_ended, device as probed, returned,
 };
 use super::super::super::measure_steps_tests::{freed, made_host};
-use super::super::super::measure_tests::{WORKLOAD, clock, inputs, provenance, variables};
+use super::super::super::measure_tests::{clock, inputs, provenance, variables};
 use super::super::super::owner::Refused;
 use super::super::super::owner_tests::Scratch;
 use super::super::super::record::{Binding, Unjudged, ended};
@@ -682,16 +682,8 @@ fn the_spare_disk_and_a_directly_attached_rotating_disk_are_refused_with_nothing
 }
 
 fn worded(state: &Path, word: &str, pairs: &[(&str, &str)]) -> Result<Local, String> {
-    let workload = WORKLOAD.replacen("\"kind\":\"made\"", &format!("\"kind\":\"{word}\""), 1);
-    assert!(
-        workload.contains(&format!("\"kind\":\"{word}\",")),
-        "{word}"
-    );
-    std::fs::write(state.join("workload.json"), workload).unwrap();
-    let named = variables(state);
-    let stated = var(pairs);
-    let var = |name: &str| stated(name).or_else(|| named.get(name).cloned());
-    Local::worded(&var, Binder::new(Host::system(), state.to_owned()))
+    let binder = Binder::new(Host::system(), state.to_owned());
+    Local::worded(&var(pairs), binder, word)
 }
 
 #[test]
@@ -726,7 +718,6 @@ fn each_entry_refuses_ebs_and_every_word_but_its_own_two_ahead_of_any_write_of_s
         ("hdd", &hdd_pairs, Ok(DeviceKind::Hdd)),
     ];
     for (word, pairs, kind) in words {
-        std::fs::write(state.join("workload.json"), "").unwrap();
         let before = listing(state);
         let made = worded(state, word, pairs);
         assert_eq!(
@@ -736,15 +727,19 @@ fn each_entry_refuses_ebs_and_every_word_but_its_own_two_ahead_of_any_write_of_s
         );
         if let Ok(local) = made {
             assert_eq!(local.attached(word), Ok(()));
-            assert!(local.attached("ebs").is_err() && local.attached("made").is_err());
+            for other in ["ebs", "made"] {
+                assert_eq!(local.attached(other), Err(alone(other)), "{word}");
+            }
         }
-        let var = |name: &str| {
-            let named = variables(state);
-            var(pairs)(name).or_else(|| named.get(name).cloned())
-        };
-        let binder = Binder::new(Host::system(), state.to_owned());
-        let owner = owned(&var, binder).map(|owner| owner.case());
+        let binder = || Binder::new(Host::system(), state.to_owned());
+        let owner = owned(&var(pairs), binder(), Some(word)).map(|owner| owner.case());
         assert_eq!(owner, kind.map(|_| OWNER_CASE), "{word}");
+        let unworded = owned(&var(pairs), binder(), None).err();
+        assert_eq!(
+            unworded.as_deref(),
+            Some("the workload's kind word"),
+            "{word}"
+        );
         assert_eq!(listing(state), before, "{word}");
     }
     let refused = worded(state, "ebs", &nvme_pairs).err().unwrap();
@@ -771,25 +766,29 @@ fn each_entry_refuses_ebs_and_every_word_but_its_own_two_ahead_of_any_write_of_s
     ordered(
         "\npub(crate) fn owner_by(",
         &[
-            "let binder = kind(binder(&exercise.base))?;",
-            "let serial = binder.serial_held(&exercise.base)?;",
+            "let (word, shape) = worded(&exercise)?;",
+            "let binder = kind(binder(&exercise.base), Some(&word))?;",
+            "let serial = identity_serial(&exercise.base.state, &exercise.base)?;",
+            "if (binder.recorded_serial()?).is_some_and(|recorded| recorded != serial) {",
             "unentered(&exercise.base.state, ordinal)?;",
             "serve(&exercise, (ordinal, &serial, &shape), &*binder)",
             "Err(reason) => usage(&reason),",
         ],
     );
     ordered(
-        "\nfn launched(",
+        "\npub(crate) fn start_by<",
         &[
-            "match kind(binder(base)) {",
+            "let (word, _) = worded(&exercise)?;",
+            "let binder = kind(binder(&exercise.base), Some(&word))?;",
             "Err(reason) => return usage(&reason),",
-            "super::measure::settled(&base.state, 0)",
+            "idle(&mut units, &exercise.base)",
+            "launch(&exercise, &manifest, &mut units, &*binder)",
         ],
     );
     ordered(
         "\npub(crate) fn stop_by(",
         &[
-            "match kind(binder(base)) {",
+            "match kind(binder(base), None) {",
             "Err(reason) => return usage(&reason),",
             "stop_run(",
         ],
@@ -962,6 +961,7 @@ struct Cycle {
     _scratch: Scratch,
     state: PathBuf,
     vars: HashMap<String, String>,
+    word: String,
     guarded: bool,
 }
 
@@ -1009,6 +1009,7 @@ impl Cycle {
             _scratch: scratch,
             state,
             vars,
+            word: word.to_owned(),
             guarded: in_host && premise,
         }
     }
@@ -1020,14 +1021,10 @@ impl Cycle {
         )
     }
 
-    fn local(&self) -> Result<Local, String> {
+    fn recorded(&self) -> Result<Option<String>, String> {
         let var = |name: &str| self.vars.get(name).cloned();
-        Local::worded(&var, Binder::new(Host::system(), self.state.clone()))
-    }
-
-    fn held(&self) -> Result<String, String> {
-        let base = Reader(&|name| self.vars.get(name).cloned()).base().unwrap();
-        self.local()?.serial_held(&base)
+        let binder = Binder::new(Host::system(), self.state.clone());
+        Local::worded(&var, binder, &self.word)?.recorded_serial()
     }
 
     fn owner(&self) -> (i32, Vec<(String, &'static str)>) {
@@ -1035,15 +1032,14 @@ impl Cycle {
         let before = self.stood();
         let mut seen = Vec::new();
         let caller = (euid(), (0, &Host::system()));
-        let exit = owner_by(
-            &var,
-            caller,
-            &|binder| owned(&var, binder),
-            |_, turn, owner| {
-                seen.push((turn.1.to_owned(), owner.case()));
-                0
-            },
-        );
+        let kind = |binder: Binder, word: Option<&str>| {
+            assert_eq!(word, Some(self.word.as_str()));
+            owned(&var, binder, word)
+        };
+        let exit = owner_by(&var, caller, &kind, |_, turn, owner| {
+            seen.push((turn.1.to_owned(), owner.case()));
+            0
+        });
         assert_eq!(self.stood(), before, "the owner's reads write nothing");
         (exit, seen)
     }
@@ -1073,15 +1069,17 @@ fn the_owner_of_each_kind_reaches_its_serve_over_the_record_its_start_wrote() {
     for (word, pairs, serial, own, other) in rows {
         let cycle = Cycle::of(word, pairs, serial);
         let reached = (0, vec![(serial.to_owned(), OWNER_CASE)]);
-        let admitted = |row: &str| {
-            assert_eq!(cycle.held().as_deref(), Ok(serial), "{word}: {row}");
+        let admitted = |recorded: Option<&str>| {
+            let read = cycle.recorded();
+            let read = read.as_ref().map(|read| read.as_deref());
+            assert_eq!(read, Ok(recorded), "{word}");
             if cycle.guarded {
-                assert_eq!(cycle.owner(), reached, "{word}: {row}");
+                assert_eq!(cycle.owner(), reached, "{word}: {recorded:?}");
             }
         };
-        admitted("no record");
+        admitted(None);
         own.write(&cycle.state);
-        admitted("its own record");
+        admitted(Some(serial));
         let renamed = changed(&own, |nvme| nvme.pci = (0x1d0f, 0xcd02));
         let refusals = [
             (other, "the mappings file records another kind"),
@@ -1090,19 +1088,24 @@ fn the_owner_of_each_kind_reaches_its_serve_over_the_record_its_start_wrote() {
         ];
         for (refused, why) in refusals {
             refused.write(&cycle.state);
-            assert_eq!(cycle.held(), Err(why.to_owned()), "{word}");
+            assert_eq!(cycle.recorded(), Err(why.to_owned()), "{word}");
             if cycle.guarded {
                 assert_eq!(cycle.owner(), (2, Vec::new()), "{word}: {why}");
             }
         }
         own.write_in_the_other_format(&cycle.state);
         let unread = "the mappings record: Version".to_owned();
-        assert_eq!(cycle.held(), Err(unread), "{word}");
+        assert_eq!(cycle.recorded(), Err(unread), "{word}");
+        if cycle.guarded {
+            assert_eq!(cycle.owner(), (2, Vec::new()), "{word}: the other format");
+        }
         let foreign = Cycle::of(word, pairs, SPARE_SERIAL);
-        assert_eq!(foreign.held().as_deref(), Ok(SPARE_SERIAL), "{word}");
+        if foreign.guarded {
+            let unrecorded = (0, vec![(SPARE_SERIAL.to_owned(), OWNER_CASE)]);
+            assert_eq!(foreign.owner(), unrecorded, "{word}: no record");
+        }
         own.write(&foreign.state);
-        let unheld = "the mappings record names another device".to_owned();
-        assert_eq!(foreign.held(), Err(unheld), "{word}");
+        assert_eq!(foreign.recorded(), Ok(Some(serial.to_owned())), "{word}");
         if foreign.guarded {
             assert_eq!(foreign.owner(), (2, Vec::new()), "{word}");
         }
@@ -1175,7 +1178,10 @@ fn a_stop_refuses_a_record_of_another_kind_or_stated_part_ahead_of_any_unit_s_st
         };
         let before = cycle.stood();
         let caller = (euid(), (0, &Host::system()));
-        let kind = |binder: Binder| stopping(&var, binder);
+        let kind = |binder: Binder, word: Option<&str>| {
+            assert_eq!(word, None, "stop is given no kind word");
+            stopping(&var, binder)
+        };
         let exit = stop_by(&base, caller, &kind, &mut units, &mut clock());
         match refusal {
             Some(_) => {
@@ -1325,26 +1331,34 @@ fn each_entry_runs_its_own_command_over_its_own_factory_behind_the_two_signal_di
     }
     assert!(body("\nfn measure() {").contains(&format!("measure_{read}")));
     assert_eq!(kinds.matches("measure_command(").count(), 2);
-    let worded = "Local::worded(var, binder).map(|local| Box::new(local) as Box<dyn ";
     let calls = [
-        ("\nfn measure_command(", format!("{worded}Steps>)")),
-        ("\nfn owned(", format!("{worded}Owner>)")),
+        (
+            "\nfn measure_command(",
+            "Local::of(var, binder).map(|local| Box::new(local) as Box<dyn Steps>)",
+        ),
+        (
+            "\nfn owned(",
+            "Local::worded(var, binder, word).map(|local| Box::new(local) as Box<dyn Owner>)",
+        ),
         (
             "\nfn owner_command(",
-            "owner_of(var, &|binder| owned(var, binder))".to_owned(),
+            "owner_of(var, &|binder, word| owned(var, binder, word))",
         ),
         (
             "\nfn start_command(",
-            "start_of(var, &|binder| owned(var, binder))".to_owned(),
+            "start_of(var, &|binder, word| owned(var, binder, word))",
         ),
         (
             "\nfn stop_command(",
-            "stop_of(var, &|binder| stopping(var, binder))".to_owned(),
+            "stop_of(var, &|binder, _| stopping(var, binder))",
         ),
-        ("\nfn stopping(", "Local::of(var, binder)?".to_owned()),
+        ("\nfn stopping(", "Local::of(var, binder)?"),
     ];
     for (entry, call) in calls {
-        assert!(body(entry).contains(&call), "{entry}");
+        assert!(body(entry).contains(call), "{entry}");
+    }
+    for read in ["WORKLOAD", "Workload"] {
+        assert!(!kinds.contains(read), "{read}");
     }
     let stopping = body("\nfn stopping(");
     for workload in ["worded(", " owned(", "WORKLOAD"] {
