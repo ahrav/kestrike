@@ -21,13 +21,13 @@ use super::refusal::{
     Error, Refusal, listed, lookup, member, openable, read_error, string, strings, text, texts,
     tool_failure,
 };
-use crate::classes::{compiled, is_word};
+use crate::classes::compiled;
 use crate::genmc::{bodies, normalized, read_decoded};
 use crate::json::{Integer, Text, Value};
 use crate::orderings::check::{STAND_IN_PLANES, normal_forms};
 use crate::orderings::sites::SourceRefusal;
 use crate::paths::{confined, joined};
-use crate::python::{WORD, equal, repr, same, str_of, truthy};
+use crate::python::{self, WORD, equal, repr, same, str_of, truthy};
 
 static ORDERING: LazyLock<Regex> =
     LazyLock::new(|| compiled(&format!(r"^(?:{w}+::)*Ordering::({w}+)$", w = *WORD)));
@@ -107,7 +107,7 @@ fn contains(container: &Value, needle: &Value) -> Result<bool, Error> {
 /// The two forms [`normal_forms`] gives, with each surrogate read as a private-use code point of one
 /// plane and then of another, differ exactly where a surrogate stays, and there the result takes the
 /// surrogate. A private-use code point of the text itself is the same in both forms and stays.
-fn normalized_text(text: &Text) -> Text {
+pub(crate) fn normalized_text(text: &Text) -> Text {
     if let Some(plain) = text.to_str() {
         return Text::from(normalized(plain));
     }
@@ -238,8 +238,9 @@ struct Located {
 }
 
 /// The byte offset of the `(` after each occurrence of `call` in `scope` that no word character, `.` or
-/// `$` precedes, with an optional `::<...>` holding no `>` between the callee and the `(`. A rejected
-/// occurrence moves the search one code point on, and an accepted one past its `(`.
+/// `$` precedes, with an optional `::<...>` holding no `>` between the callee and the `(`. A word
+/// character is a member of [`WORD`]. A rejected occurrence moves the search one code point on, and an
+/// accepted one past its `(`.
 fn calls(scope: &str, call: &str) -> Vec<usize> {
     let mut found = Vec::new();
     let mut at = 0;
@@ -250,7 +251,7 @@ fn calls(scope: &str, call: &str) -> Vec<usize> {
     {
         let before = scope[..start].chars().next_back();
         let next = start + scope[start..].chars().next().map_or(1, char::len_utf8);
-        if before.is_some_and(|c| is_word(c) || c == '.' || c == '$') {
+        if before.is_some_and(|c| python::is_word(c) || c == '.' || c == '$') {
             at = next;
             continue;
         }

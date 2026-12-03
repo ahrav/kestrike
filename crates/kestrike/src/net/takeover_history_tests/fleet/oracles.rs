@@ -850,7 +850,7 @@ pub(crate) type PageFences = (Shard, Vec<Vec<u64>>);
 /// unknown reply and its confirming write both carry the session, and the first one is taken; the fleet's zone
 /// scenarios arm no store fault, so each page holds one fence write per tenure.
 pub(crate) fn fence_commits(pages: &[Vec<u64>], tenure: Tenure) -> Vec<Option<usize>> {
-    let session = (tenure.g << 32) | tenure.a;
+    let session = super::degraded::fence_of(tenure);
     let commit = |versions: &Vec<u64>| {
         let first = versions.iter().position(|&fence| fence == session);
         first.map(|at| at + 1)

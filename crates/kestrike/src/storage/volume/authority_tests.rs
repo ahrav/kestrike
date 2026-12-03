@@ -4613,6 +4613,50 @@ fn a_report_that_times_out_after_the_close_leaves_the_closed_snapshot() {
     );
 }
 
+/// On the Report basis, `authority_event` refuses an in-window root read on the same pass that records the clock
+/// fault.
+#[test]
+fn a_root_read_dated_inside_the_window_a_clock_fault_closed_is_refused_on_the_report_basis() {
+    use super::gate_fixture::{arena, attach_reserving, ticks};
+    use crate::failover::serving::{MetadataKind, Outcome};
+    for fault in [None, Some(40)] {
+        let arena = arena();
+        let storage = super::gate_fixture::storage();
+        let authority = super::ServingAuthority::fixture();
+        let (mut volume, control, _registry) = attach_reserving(&storage, &arena, authority);
+        let time = Rc::new(Cell::new(Some(0)));
+        volume.set_serving_clock(Box::new(Faulty(Rc::clone(&time))));
+        ticks(&mut volume, &control, 64);
+        assert_eq!(
+            volume.window_basis(),
+            Some(crate::storage::Basis::Report),
+            "premise: the volume crossed on the Report basis"
+        );
+        let token = volume.serving_token().expect("a serving token");
+        let root = |now| Event::Metadata {
+            token,
+            now,
+            kind: MetadataKind::CheckpointRoot,
+        };
+        time.set(Some(60));
+        assert!(
+            matches!(volume.authority_event(root(55)), Outcome::Admitted(_)),
+            "{fault:?}: premise: a root read inside the window is admitted"
+        );
+        time.set(fault);
+        let judged = volume.authority_event(root(57));
+        assert!(
+            !matches!(judged, Outcome::Admitted(_)),
+            "{fault:?}: {judged:?}"
+        );
+        assert_eq!(
+            volume.authority_report().refusal,
+            Some(AuthorityRefusal::Clock),
+            "{fault:?}: the pass recorded the clock fault"
+        );
+    }
+}
+
 /// A closed machine keeps the refusal it closed with through a clock fault, a failed reading or one below the
 /// latest deadline sample, whether the close recorded a refusal (a failed Report's `ReportMalformed`) or none, while
 /// the open machine records `Clock`. The fault still retires every earlier Report from the poll, closed or open.

@@ -1523,6 +1523,38 @@ fn the_keyword_table_is_of_the_kernel_packages_edition() {
     }
 }
 
+/// The model source lookup reads the module files of `crates/kestrike` by [`super::KEYWORDS`], so
+/// the library target of that package has the edition `EDITION`: the `edition` of its `lib` table,
+/// or of its `package` table where the `lib` table holds none.
+#[test]
+fn the_keyword_table_is_of_the_edition_of_the_crate_the_lookup_reads() {
+    let edition = |manifest: &str| {
+        let document = toml::de::DeTable::parse(manifest).expect("the manifest is TOML");
+        let of = |table: &str| {
+            let table = document.get_ref().get(table)?.get_ref();
+            let edition = table.get("edition")?.get_ref();
+            Some(edition.as_str().map(str::to_owned))
+        };
+        of("lib").or_else(|| of("package")).flatten()
+    };
+    assert_eq!(
+        edition(&committed("crates/kestrike/Cargo.toml")).as_deref(),
+        Some(super::EDITION)
+    );
+    let rows = [
+        ("[package]\nedition = \"2021\"\n", Some("2021")),
+        (
+            "[package]\nedition = \"2024\"\n[lib]\nedition = \"2021\"\n",
+            Some("2021"),
+        ),
+        ("[package]\nedition.workspace = true\n", None),
+        ("[package]\nname = \"p\"\n", None),
+    ];
+    for (manifest, found) in rows {
+        assert_eq!(edition(manifest).as_deref(), found, "{manifest}");
+    }
+}
+
 #[test]
 fn a_kernel_source_with_a_lone_carriage_return_is_refused_beside_its_crlf_control() {
     let planted = |text: &str| {

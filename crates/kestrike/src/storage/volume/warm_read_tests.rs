@@ -2457,7 +2457,7 @@ fn a_sealed_warm_attach_under_a_label_reads_the_wider_roots_before_it_reads_two_
     );
     let nominal = vec![(0, 4096), (4096, 4096)];
     let attach = |store: &Media, label: Labeled, fault: Option<u64>| {
-        labeled_attach(store, label, (named, layout), fault)
+        labeled_attach(store, label, (named, layout), fault.map(|at| (at, 0)))
     };
     assert_eq!(
         attach(&store, Labeled::Committed(own), None),
@@ -2495,9 +2495,12 @@ fn a_sealed_warm_attach_under_a_label_reads_the_wider_roots_before_it_reads_two_
             "{label:?}: blank"
         );
         assert_eq!(
-            attach(&zeroed, label, Some(12_288)).0,
-            MetadataOutcome::SlotUnreadable { slot: Slot::B },
-            "{label:?}: a failed candidate read"
+            attach(&zeroed, label, Some(12_288)),
+            (
+                MetadataOutcome::SlotUnreadable { slot: Slot::B },
+                scanned[..4].to_vec()
+            ),
+            "{label:?}: a failed candidate read stops the scan"
         );
         assert_eq!(
             refused_attach(&zeroed, label, (named, layout), 8192),
@@ -2545,6 +2548,54 @@ fn a_sealed_warm_attach_under_a_label_reads_the_wider_roots_before_it_reads_two_
                     scanned[..3].to_vec()
                 ),
                 "{label:?}: the continuation candidate refused for good at submit stops the probes, another version {other_version}"
+            );
+        }
+        for label in labels {
+            assert_eq!(
+                labeled_attach(&at_a, label, (named, layout), Some((4096, 1))),
+                (
+                    MetadataOutcome::SlotUnreadable { slot: Slot::A },
+                    vec![(0, 4096), (4096, 4096), (4096, 4096)]
+                ),
+                "{label:?}: a failed wider slot A piece stops the probes, another version {other_version}"
+            );
+            assert_eq!(
+                labeled_attach(&at_b, label, (named, layout), Some((12_288, 0))),
+                (
+                    MetadataOutcome::SlotUnreadable { slot: Slot::B },
+                    scanned[..4].to_vec()
+                ),
+                "{label:?}: a failed continuation of a candidate stops the probes, another version {other_version}"
+            );
+        }
+        let mut torn = wide_root(8192, other_version, Slot::A);
+        torn[5000] ^= 1;
+        let torn_a = blank(&store);
+        torn_a.borrow_mut()[..8192].copy_from_slice(&torn);
+        let beside_b = blank(&store);
+        beside_b.borrow_mut()[..8192].copy_from_slice(&torn);
+        beside_b.borrow_mut()[8192..16_384].copy_from_slice(&wide_root(
+            8192,
+            other_version,
+            Slot::B,
+        ));
+        let after_torn: Vec<(u64, u32)> = [0, 4096, 4096, 8192, 12_288, 16_384]
+            .map(|at| (at, 4096))
+            .into();
+        for label in labels {
+            let ended = match label {
+                Labeled::Committed(_) => MetadataOutcome::BlankDevice,
+                _ => MetadataOutcome::OtherDevice,
+            };
+            assert_eq!(
+                attach(&torn_a, label, None),
+                (ended, after_torn.clone()),
+                "{label:?}: a torn wider slot A with no candidate root, another version {other_version}"
+            );
+            assert_eq!(
+                attach(&beside_b, label, None),
+                (refusals(other_version, Slot::B), after_torn[..5].to_vec()),
+                "{label:?}: a whole candidate root behind a torn wider slot A, another version {other_version}"
             );
         }
         assert_eq!(
@@ -2600,7 +2651,7 @@ fn labeled_attach(
     store: &Media,
     label: super::super::super::recovery::Labeled,
     (named, layout): (NamedCheckpoint, Layout),
-    fault: Option<u64>,
+    fault: Option<(u64, usize)>,
 ) -> (MetadataOutcome, Vec<(u64, u32)>) {
     use super::super::super::device::DeviceStatus;
     use super::super::super::device::sim::Fault;
@@ -2616,9 +2667,11 @@ fn labeled_attach(
                     break;
                 }
                 if !faulted
+                    && let Some((at, nth)) = fault
                     && let Some(&(token, _)) = submitted(control, Operation::Read)
                         .iter()
-                        .find(|(_, start)| Some(*start) == fault)
+                        .filter(|(_, start)| *start == at)
+                        .nth(nth)
                 {
                     control.fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
                     faulted = true;

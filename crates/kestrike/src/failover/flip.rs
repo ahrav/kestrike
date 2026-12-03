@@ -540,6 +540,17 @@ mod tests {
             reach: Reach::Instance,
             spare: None,
             standby: None,
+            checkpoint: Some(crate::failover::records::NamedCheckpoint {
+                slot: 1,
+                session: 2,
+                capture: 3,
+                units: 4,
+            }),
+            binding: Some(TenureBinding {
+                instance: crate::failover::attachments::InstanceId::new("i-0123456789abcdef0")
+                    .unwrap(),
+                execution: crate::failover::records::Execution::new(*b"incarnat"),
+            }),
             ..record()
         };
         let with = |label: Option<Label>| ShardRecord { label, ..single };
@@ -618,6 +629,42 @@ mod tests {
         ];
         for (case, result) in refused {
             assert_eq!(result, Err(TenureRefusal::Target), "{case}");
+        }
+        let tenure = Target::of(&pending);
+        let elsewhere = [
+            (
+                "a later attempt",
+                Target {
+                    attempts: tenure.attempts + 1,
+                    ..tenure
+                },
+            ),
+            (
+                "another owner",
+                Target {
+                    owner: Host::new(tenure.owner.get() + 1).unwrap(),
+                    ..tenure
+                },
+            ),
+            (
+                "a later generation",
+                Target {
+                    generation: ShardGeneration::new(tenure.generation.get() + 1).unwrap(),
+                    ..tenure
+                },
+            ),
+        ];
+        for (case, target) in elsewhere {
+            assert_eq!(
+                label_pending(&single, (single.shard, target), own),
+                Err(TenureRefusal::Target),
+                "pending for a tenure of {case}"
+            );
+            assert_eq!(
+                label_committed(&pending, (pending.shard, target), own),
+                Err(TenureRefusal::Target),
+                "commit for a tenure of {case}"
+            );
         }
     }
 
