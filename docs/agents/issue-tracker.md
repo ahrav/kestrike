@@ -166,7 +166,7 @@ Resolve each unknown item by its exact marker:
    the outcome unknown. Report the numbers read; where absence cannot be shown,
    report the outcome as unknown and do not retry.
 
-Resume only after every unknown outcome is resolved, the remaining mutation
-set is recomputed, and a fresh preview of that remaining set passes the
-Mutation Gate's check. Never repeat the
-full create loop.
+Resume only after every unknown outcome is resolved or stands reported as
+unknown under the steps above, the remaining mutation set is recomputed
+without the items that reference one, and a fresh preview of that remaining
+set passes the Mutation Gate's check. Never repeat the full create loop.
