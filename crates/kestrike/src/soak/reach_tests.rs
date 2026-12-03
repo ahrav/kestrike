@@ -3037,9 +3037,15 @@ fn a_marked_fill_s_failed_write_in_the_close_s_polls_fails_the_run() {
     let device = media(MEDIA);
     let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
         let token = a_marked_fill_behind_a_renewal(scene, lock);
-        scene.soak.device.clone().unwrap().release(token);
+        let control = scene.soak.device.clone().unwrap();
+        super::AT_ADVANCE
+            .with_borrow_mut(|hook| *hook = Some(Box::new(move || control.release(token))));
     })
     .unwrap();
+    assert!(
+        super::AT_ADVANCE.with_borrow(Option::is_none),
+        "premise: the close's first poll released the write behind its device tick"
+    );
     assert!(
         matches!(run.failure, Some(SoakFailure::Fill { .. })),
         "{run:?}"
@@ -3103,11 +3109,18 @@ fn a_marked_fill_whose_writes_complete_in_the_close_s_polls_is_aborted_and_never
             publication.is_some_and(|publication| publication.resident)
         };
         published = (0..CONFIG.keys.get()).filter(resident).collect();
+        let last = held.pop().expect("premise: a held write");
         for token in held {
             control.release(token);
         }
+        super::AT_ADVANCE
+            .with_borrow_mut(|hook| *hook = Some(Box::new(move || control.release(last))));
     })
     .unwrap();
+    assert!(
+        super::AT_ADVANCE.with_borrow(Option::is_none),
+        "premise: the close's first poll released the last write behind its device tick"
+    );
     let marked = marked.expect("premise: a marked fill");
     let resident = run.resident.as_ref();
     let resident = resident.expect("premise: the storage admits a reader behind the close");
@@ -3134,11 +3147,13 @@ fn an_unmarked_fill_whose_write_failed_on_the_last_turn_s_poll_fails_the_run_at_
     let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let (state, mut lock) = scratch("reach-unmarked-close");
     let device = media(MEDIA);
+    let mut key = None;
     let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
         let live = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Live;
         assert!(scene.until(400, live));
         let control = scene.soak.device.clone().unwrap();
         let token = staged_fill(scene).expect("a staged fill's write");
+        key = scene.soak.filling.as_ref().map(|fill| fill.key);
         control.hold(token);
         control.fault(token, failed_write(-5));
         control.release(token);
@@ -3157,10 +3172,10 @@ fn an_unmarked_fill_whose_write_failed_on_the_last_turn_s_poll_fails_the_run_at_
         assert_eq!(scene.soak.failure(), None, "premise: no turn read the mark");
     })
     .unwrap();
-    assert!(
-        matches!(run.failure, Some(SoakFailure::Fill { .. })),
-        "{run:?}"
-    );
+    let key = key.expect("premise: the fill's key");
+    assert_eq!(run.failure, Some(SoakFailure::Fill { key }), "{run:?}");
+    let resident = run.resident.as_ref().expect("premise: a reader");
+    assert!(!resident.contains(&key), "the close published: {run:?}");
     assert!(run.line.contains("\"aborted_fill\": true"), "{run:?}");
     assert!(run.line.contains("\"lifecycle\": \"drained\""), "{run:?}");
     drop(lock);
