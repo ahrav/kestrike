@@ -1203,7 +1203,8 @@ fn admission(files: Files, state: impl FnOnce(&mut Value), pinned: &str, absent:
             .arg("--record")
             .arg(&stated)
             .arg("--seal")
-            .arg(pinned),
+            .arg(pinned)
+            .env_remove("BASH_ENV"),
     )
     .expect("bash starts the launcher");
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
