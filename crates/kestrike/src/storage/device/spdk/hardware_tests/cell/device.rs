@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 use std::io::Write;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -12,7 +12,9 @@ use super::super::{CONFIG, PATIENCE, TICK, Unreachable, address};
 use super::binding::{Host, OwnerLock, Recorded, admitted_volume, attach};
 use super::cap::Capped;
 use super::measure::{Untenured, marked};
-use super::owner::{BUFFER_BYTES, CellRig, Cut, Refused, Shape, drawn_behind_zero, variant};
+use super::owner::{
+    BUFFER_BYTES, CellRig, Cut, Refused, Shape, drawn_behind_zero, state_admitted, variant,
+};
 use super::phases::{Bench, Runner, Stretch};
 use crate::native::{ArenaRegistration, DmaPolicy, EnvConfig, Environment, Watchdog};
 use crate::storage::owner_fixture::TestPlatform;
@@ -105,7 +107,7 @@ pub(crate) fn unmarked<E>(
 ) -> Result<(OwnerLock, E), Untenured> {
     let refused = |refused: Refused| Untenured::refused(refused.code);
     let (lock, nvme) = attachable(host, state, binding).map_err(refused)?;
-    read(state, boot).map_err(Untenured::marked)?;
+    read(lock.0.state_dir(), boot).map_err(Untenured::marked)?;
     let env = start(&nvme).map_err(refused)?;
     Ok((lock, env))
 }
@@ -169,6 +171,18 @@ pub(crate) fn authorities(
         .collect()
 }
 
+/// `held_dir` checks [`state_admitted`] only after `dir` resolves to `lock`'s state directory. Callers that use the returned path stay in the locked directory even if an ancestor symlink in `dir` changes target.
+pub(crate) fn held_dir(lock: &OwnerLock, dir: &Path) -> Result<PathBuf, Cut> {
+    let held = lock.0.state_dir();
+    match std::fs::canonicalize(dir) {
+        Ok(real) if real == held => {}
+        Ok(_) => return Err(Cut::new("state-directory: the owner lock holds another")),
+        Err(error) => return Err(Cut::new(format!("state-directory {:?}", error.kind()))),
+    }
+    state_admitted(dir)?;
+    Ok(held.to_owned())
+}
+
 /// `Sessions` draws sessions for a run's opens from the soak store in the owner lock's state directory. Each draw requires exclusive access to the lock.
 pub(crate) struct Sessions<'b> {
     lock: &'b mut OwnerLock,
@@ -183,13 +197,9 @@ impl<'b> Sessions<'b> {
         }
     }
 
-    /// `admits` requires `dir` to resolve to the lock's state directory so the runner's zeroing and cleanup after a refused draw target the store that supplies the sessions.
-    pub(crate) fn admits(&self, dir: &Path) -> Result<(), Cut> {
-        match std::fs::canonicalize(dir) {
-            Ok(real) if real == self.lock.0.state_dir() => Ok(()),
-            Ok(_) => Err(Cut::new("state-directory: the owner lock holds another")),
-            Err(error) => Err(Cut::new(format!("state-directory {:?}", error.kind()))),
-        }
+    /// The returned directory contains the soak store that supplies sessions for the run's opens.
+    pub(crate) fn admits(&self, dir: &Path) -> Result<PathBuf, Cut> {
+        held_dir(self.lock, dir)
     }
 
     /// Each draw replaces the previous sessions and reserves two per open: one for attach and one for cold fallback if the warm load is refused. Call `draw` immediately after zeroing completes so [`drawn_behind_zero`] can remove the store in the lock's state directory and retry once if a session is refused.
@@ -270,7 +280,7 @@ impl<'a> Bench<'a> for Bound<'a, '_> {
         ended
     }
 
-    fn admits(&self, dir: &Path) -> Result<(), Cut> {
+    fn admits(&self, dir: &Path) -> Result<PathBuf, Cut> {
         self.sessions.admits(dir)
     }
 
