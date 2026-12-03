@@ -119,7 +119,7 @@
 //!   mount over `/proc` determines what the fixed-path reads see. It also
 //!   determines what the namespace check sees when the host's `proc` root is
 //!   `/proc`. A bind and a release resolve every other path they read under
-//!   `proc` and `sys` through [`Host::shown`] and refuse a covered one as
+//!   `proc` and `sys` through `Host::shown` and refuse a covered one as
 //!   unreadable; their writes under `sys` name their paths directly. The
 //!   configfs listings and each process's directory are judged once for a
 //!   whole check. The mount table is the one text the covers are judged
@@ -267,7 +267,7 @@ pub use eni::{Eni, EniError, NetState, is_eni_id};
 pub use host::{Fed, Host, Kernel, Started, SysfsKernel, is_cache_volume, is_volume_id};
 pub(crate) use host::{STATUS_BYTES, serial_of};
 pub use identity::{Controller, IdentityError};
-pub(crate) use identity::{ControllerIdentity, IDENTITIES, SerialRule, format_pci};
+pub(crate) use identity::{ControllerIdentity, IDENTITIES, SerialRule, format_pci, identity_reach};
 pub use kind::{DeviceKind, DeviceRequest, is_serial};
 pub(crate) use lock::DEVICE_LOCKS;
 pub use lock::{DeviceLock, OverflowUserRefusal, OwnerLock};

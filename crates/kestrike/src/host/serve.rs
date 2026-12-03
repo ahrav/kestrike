@@ -978,4 +978,4 @@ pub(super) mod loop_tests;
 mod record_tests;
 #[cfg(test)]
 #[path = "serve_tests.rs"]
-pub(super) mod tests;
+pub(crate) mod tests;

@@ -19,7 +19,7 @@
 //!    the self Preempt-and-Abort, so an unrecorded one refuses here, before any further command; an enrolled
 //!    standby's registration survives it while the own pair stays the one holder. When Report #1 shows instead a
 //!    pair the volume record read after it records for another host as the one holder, with every other registrant
-//!    recorded or under an ended attach's key ([`LineagePreempt::resolve_counted`] over the census above), the
+//!    recorded or under an ended attach's key (`LineagePreempt::resolve_counted` over the census above), the
 //!    restart takes the lineage arm of steps 6 to 9.
 //! 6. Bump `E: n -> n + 1` by an exact-version compare-and-swap on the shard record read in step 1, and proceed only
 //!    on its acknowledged success; the session is `g·2^32 + 2n + 2`.
@@ -28,21 +28,21 @@
 //!    this active volume, and issues the Preempt-and-Abort naming the own key as CRKEY and the holder's key as PRKEY.
 //!    A Report #1 that lists no record of the own pair and counts `N_reg` registrants refuses the arm before step 6
 //!    ([`Lineage::Full`], REGISTER-ROOM), so the arm's own Register leaves at most `N_reg` registrants. Report #1
-//!    is parsed by [`parse_first`]: a count of `N_reg + 1` whose one row above the bound is the own pair's
+//!    is parsed by `parse_first`: a count of `N_reg + 1` whose one row above the bound is the own pair's
 //!    registration, holding nothing, reads as the table at `N_reg` with the own pair registered, the state a
 //!    takeover's Register into a full table leaves until its preempt, so the arm takes it with no Register. A count
 //!    of `N_reg + 1` with no row of the own host ID, or whose one own-host row is the own pair holding, the table a
 //!    stopped takeover's Register leaves another host, is judged under `N_reg + 1` and refuses (FULL-ABOVE-HOLDS,
-//!    [`Restart::above`]): `Lineage::Full` with no flip where the arm would take it, [`Check::Unobserved`] with no
+//!    `Restart::above`): `Lineage::Full` with no flip where the arm would take it, [`Check::Unobserved`] with no
 //!    flip where the own pair holds beside admitted rows, and the judgment's own refusal otherwise.
 //!    A handoff target, a successor whose takeover write committed with an unknown reply, and a tenure that
 //!    withdrew under another host's recorded holder while the record still names it owner take this arm.
 //! 8. Report #2: the own pair as the one holder, with one own record and every other registrant a recorded pair of
-//!    the volume record or under an ended attach's key. [`Fenced::restarted`] reads Report #2 as the fencing
+//!    the volume record or under an ended attach's key. `Fenced::restarted` reads Report #2 as the fencing
 //!    boundary over those admitted pairs, which the tenure's serving authority starts from. The lineage arm then
 //!    reads the shard record again, and that read must still name the bumped tenure and this active volume: its
 //!    preempt named another host's key, and a takeover can commit over the bumped tenure while that preempt runs.
-//! 9. Fence every coverage page under the new session ([`Fencing::fenced`]), so the acknowledged invalidations
+//! 9. Fence every coverage page under the new session (`Fencing::fenced`), so the acknowledged invalidations
 //!    precede the tenure's service; the shard record read at step 1, or for the lineage arm its read after
 //!    Report #2, names the checkpoint, cut and ancestry the tenure's warm bootstrap reads ([`WarmSource`]).
 //!
@@ -151,7 +151,7 @@ use crate::failover::attachments::Peer;
 use crate::failover::bounds::Bounds;
 use crate::failover::evidence::{Holding, NotSole, Pair, Registrant, Report};
 use crate::failover::identity::Exhid;
-use crate::failover::poll::{Contradiction, Holder, contradiction};
+use crate::failover::poll::{Contradiction, Holder, contradiction, own_ended};
 use crate::failover::record::{LocalRecord, RecordError};
 use crate::failover::records::{ATTEMPTS_MAX, Reach, ShardRecord, VolumeRecord};
 use crate::failover::retire::{Role, Target, Trigger};
@@ -164,7 +164,7 @@ use crate::storage::{
     SpdkAttachError, WarmSource, parse_extended_report,
 };
 
-/// Rounds of [`Fencing::fence_all`] a fresh activation, a restart or a takeover runs before it refuses an unresolved
+/// Rounds of `Fencing::fence_all` a fresh activation, a restart or a takeover runs before it refuses an unresolved
 /// page.
 pub const FENCE_ROUNDS: usize = 4;
 
@@ -270,7 +270,7 @@ pub enum Local {
     Unenrolled,
     /// The volume record enrolls another pair for this host's live attach.
     Altered,
-    /// ENDED-GRANTS-NOTHING: [`VolumeRecord::ended`] returns `true` for the holder's host, so the restart refuses
+    /// ENDED-GRANTS-NOTHING: `VolumeRecord::ended` returns `true` for the holder's host, so the restart refuses
     /// admission.
     Ended,
 }
@@ -348,7 +348,7 @@ pub enum Check {
     ///
     /// Step 5, under limits equal to `N_reg`, as attach requires, at any `N_reg` (FULL-ABOVE-HOLDS): Report #1
     /// counts `N_reg + 1`, the own pair holds, and every other row is a recorded pair or a registration under an
-    /// ended attach's key. [`Restart::above`] judges that Report under [`Bounds::one_above`], where its count stands
+    /// ended attach's key. `Restart::above` judges that Report under `Bounds::one_above`, where its count stands
     /// within the bound and each row is judged by its pair alone: a recorded pair listed on two controllers beside
     /// the own holder refuses here as well. Under those limits the parser refuses a count of `N_reg + 2` or more at
     /// Report #1, and every count above `N_reg` at Report #2, before it reads a row, as `NotHolding(Excess)` and
@@ -363,7 +363,7 @@ pub enum Check {
     /// Step 8: Report #2 refuses the own pair as the holder among recorded registrants. An observed refusal requests
     /// the flip; [`NotSole::Unreadable`] holds (DEVICE-FAILURE-HOLD).
     NotSole(NotSole),
-    /// Step 9: [`Fencing::fenced`] refused to fence the coverage pages under the new session. Every coverage refusal
+    /// Step 9: `Fencing::fenced` refused to fence the coverage pages under the new session. Every coverage refusal
     /// leaves `flip` `None` and carries the bumped target in [`Refused::recovery`]. A newer fence belongs to a later tenure and an unresolved page to contention. A malformed
     /// page, or a `C_page` below the encoded empty page, is shard-record state every replacement volume reads
     /// unchanged; the shard stays unavailable until an operator rewrites the page or the record.
@@ -398,7 +398,7 @@ pub enum Lineage {
 /// A refused restart: the check that refused, and the flip it requests, naming the `(g, owner, E)` the shard record holds.
 /// `recovery` names the record's target for each refusal that holds (DEVICE-FAILURE-HOLD), whose holder a rerun's
 /// Report #1 judges: the step-1 target before the bump, a full table's [`Lineage::Full`] included, the target
-/// [`bump_target`] names for a bump error, and the bumped target after the bump. The shard record may have moved since, so the hint is an observation for the
+/// `bump_target` names for a bump error, and the bumped target after the bump. The shard record may have moved since, so the hint is an observation for the
 /// fresh-host recovery that licenses no write or session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refused {
@@ -669,7 +669,7 @@ impl Restart<'_> {
                         .register(own)
                         .map_err(|failed| refuse(Check::Lineage(Lineage::Register(failed))))?;
                 }
-                self.attached(client, pin, shard.value()).map_err(refuse)?;
+                self.attached(client, pin).map_err(refuse)?;
                 self.current(client, &session).map_err(refuse)?;
                 device
                     .preempt_lineage(preempt)
@@ -726,26 +726,18 @@ impl Restart<'_> {
     /// active.
     /// The lineage arm rereads the volume before the shard to detect a local attachment that ended after Report #1's
     /// volume reread. If the attachment ended, `attached` returns `Check::Local(Local::Ended)` before the preempt
-    /// (ENDED-GRANTS-NOTHING).
+    /// (ENDED-GRANTS-NOTHING). The read judges the own entry alone ([`own_ended`]) and not the record's state, which
+    /// step 1 and each Report's reread judge, so a record that reads retired or deleted refuses here as an active
+    /// one does.
     fn attached<S: Store, L: WatermarkLog>(
         &self,
         client: &mut Client<S, L>,
         own: (Pair, Option<u32>),
-        shard: &ShardRecord,
     ) -> Result<(), Check> {
         let volume = client
             .read::<VolumeRecord>(Key::Volume(self.holder.volume))
             .map_err(|error| Check::Lineage(Lineage::Reread(error)))?;
-        let volume = volume.value();
-        let judged = contradiction(
-            Role::Active,
-            Some(self.peers),
-            Some(own),
-            &self.holder,
-            shard,
-            volume,
-        );
-        match volume.ended(self.holder.host) || judged == Some(Contradiction::Ended) {
+        match own_ended(&self.holder, volume.value(), Some(own)) {
             true => Err(Check::Local(Local::Ended)),
             false => Ok(()),
         }

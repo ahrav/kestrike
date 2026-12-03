@@ -1,5 +1,7 @@
 //! [`Plan`] reads a push's ref lines one at a time and keeps, in first-seen order, each tip's checks, the
 //! scan ranges, the tips whose chaos records are guarded and the commits the push may send.
+//! It also keeps the base that each tip's admission names, which [`Plan::line`] reads for a line whose
+//! checks hold `Check::Admit`.
 
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
@@ -11,10 +13,12 @@ use crate::text::{Text, words};
 
 use super::guard::{pushed_records, read_accounts, record_pathspecs, tip_records};
 use super::reads::{
-    Probe, Reads, changes_ignore, comparison_base, destination_refs, git, holds_check, links,
-    null_id, sources,
+    Probe, Reads, admission_base, changes_ignore, comparison_base, destination_refs, git, holds,
+    holds_check, links, null_id, sources,
 };
-use super::table::{JUDGES_SOURCES, chaos_change, gameday_input, host_stop_input, host_stop_own};
+use super::table::{
+    JUDGES_SOURCES, LINKS_REGISTRY, chaos_change, gameday_input, host_stop_input, host_stop_own,
+};
 use super::{Check, Failure, Held, Members, argument, checks_for, short};
 
 /// The note of a ref line with no comparison base; `Display` writes
@@ -39,7 +43,7 @@ pub struct Plan {
     environ: Environ,
     probe: Probe,
     tracked: Vec<OsString>,
-    planned: Vec<(Text, Vec<Check>)>,
+    planned: Vec<(Text, Vec<Check>, Option<Text>)>,
     scans: Vec<(Text, Text)>,
     guarded: Vec<Text>,
     pushed: Vec<Text>,
@@ -117,13 +121,24 @@ impl Plan {
     pub fn checks(&self) -> Vec<(&Text, Vec<Check>)> {
         self.planned
             .iter()
-            .filter(|(_, checks)| !checks.is_empty())
-            .map(|(tip, checks)| {
+            .filter(|(_, checks, _)| !checks.is_empty())
+            .map(|(tip, checks, _)| {
                 let mut ordered = checks.clone();
                 ordered.sort_unstable();
                 (tip, ordered)
             })
             .collect()
+    }
+
+    /// `admission_base` returns the base that the admission of `tip` names, as the first line of `tip`
+    /// whose checks hold `Check::Admit` read it. `admission_base` matches `tip` against the full
+    /// lowercase object id that [`Plan::checks`] gives. `None` stands for a tip the plan holds no entry
+    /// for, a tip whose checks hold no `Check::Admit`, or a first admitting line that read no base.
+    pub fn admission_base(&self, tip: &Text) -> Option<&Text> {
+        self.planned
+            .iter()
+            .find(|(planned, _, _)| planned == tip)
+            .and_then(|(_, _, base)| base.as_ref())
     }
 
     /// `object_ids` reads the local and the remote object id of one ref line, as the hook's caller decoded
@@ -157,7 +172,8 @@ impl Plan {
 
     /// `line` adds one ref line, as the hook's caller decoded it from its input. A line with no comparison
     /// base gives `note` its [`Skipped`] note once the base and the links registry are read, before the
-    /// line's later reads.
+    /// line's later reads. Only a line whose own checks hold `Check::Admit` reads the admission's base,
+    /// in up to three Git reads, before its pushed commits.
     ///
     /// # Errors
     ///
@@ -186,6 +202,11 @@ impl Plan {
                 (checks, chaos_change(&paths))
             }
         };
+        let mut admitted = if checks.contains(&Check::Admit) {
+            admission_base(reads, &local)?
+        } else {
+            None
+        };
         let known = base.as_ref() == Some(&remote);
         let commits = self.record_commits(&local, known.then_some(&remote))?;
         if let Some(base) = base {
@@ -202,15 +223,19 @@ impl Plan {
                 self.pushed.push(commit);
             }
         }
-        let planned = match self.planned.iter().position(|(tip, _)| *tip == local) {
-            Some(at) => &mut self.planned[at].1,
-            None => {
-                self.planned.push((local, Vec::new()));
-                &mut self.planned.last_mut().expect("a tip was just added").1
-            }
-        };
+        let (_, planned, planned_base) =
+            match self.planned.iter().position(|(tip, _, _)| *tip == local) {
+                Some(at) => &mut self.planned[at],
+                None => {
+                    self.planned.push((local, Vec::new(), None));
+                    self.planned.last_mut().expect("a tip was just added")
+                }
+            };
         for check in checks {
             if !planned.contains(&check) {
+                if check == Check::Admit {
+                    *planned_base = admitted.take();
+                }
                 planned.push(check);
             }
         }
@@ -283,17 +308,24 @@ fn changed_paths(reads: Reads<'_>, base: &Text, local: &Text) -> Result<Vec<Stri
         .collect())
 }
 
-/// `unbased_checks` are the checks of a tip with no comparison base: every check, the links checks unless
-/// the tip holds neither the registry nor its check, and each check that asks for a file only where the tip
-/// holds it, the replay only beside the contract.
+/// For a tip with no comparison base, `unbased_checks` always includes `SelectTests`, `Admit` and
+/// `Reconcile`. It includes `Links` when `links` is `None` or the tip holds `LINKS_REGISTRY` or the
+/// links tool, and each remaining check that asks for a file where the tip holds that file, the replay
+/// only beside the contract.
 fn unbased_checks(
     reads: Reads<'_>,
     local: &Text,
     links: Option<&Members>,
 ) -> Result<Vec<Check>, Failure> {
     let mut checks = vec![Check::SelectTests, Check::Admit, Check::Reconcile];
-    if links.is_none_or(|links| !links.is_empty()) {
-        checks.extend([Check::Links, Check::LinksSelfTest]);
+    if links.is_none()
+        || holds(reads, local, LINKS_REGISTRY)?
+        || holds_check(reads, local, Check::Links)?
+    {
+        checks.push(Check::Links);
+    }
+    if holds_check(reads, local, Check::LinksSelfTest)? {
+        checks.push(Check::LinksSelfTest);
     }
     if holds_check(reads, local, Check::Contract)? {
         checks.extend([Check::Contract, Check::Replay]);

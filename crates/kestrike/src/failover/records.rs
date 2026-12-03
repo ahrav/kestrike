@@ -89,7 +89,7 @@
 //!   ID under a pending or committed state.
 //! - The attempt counter `E` stays at or below [`ATTEMPTS_MAX`], so the activated epoch `2E` fits its type.
 //! - BOUNDED-MANIFEST: a shard record's cut is zero without a checkpoint and at most `LSN_LIMIT + 1`, one past
-//!   [`LSN_LIMIT`], the last LSN a journal issues. Its ancestry holds at most [`MAX_CHAIN`] suffixes, each of an
+//!   `LSN_LIMIT`, the last LSN a journal issues. Its ancestry holds at most [`MAX_CHAIN`] suffixes, each of an
 //!   activated session `(g, a)` with `2 <= a <= 2E`, a nonempty range `[start, end)` with `end` at most
 //!   `LSN_LIMIT + 1` and a certified end in `start..=end`, in increasing session order over disjoint ascending LSN
 //!   ranges, the first ending above the cut. A volume record holds at most [`MAX_REGISTRANTS`] distinct recorded
@@ -1846,7 +1846,7 @@ impl VolumeRecord {
     /// [`Record::succeeds`] admits because the record holds each dropped pair's entry ended, and one the decoder
     /// reads. `session` is the serving owner's activated session `g·2^32 + a`: it decides only whether the
     /// constructor answers and is written nowhere. `None` when `pairs` is empty, names a pair that is not a
-    /// recorded pair of an ended entry ([`VolumeRecord::ended_pairs`]), or `session` is not an activated session.
+    /// recorded pair of an ended entry (`VolumeRecord::ended_pairs`), or `session` is not an activated session.
     /// The write raises no fence, so the successor check judges it by the ended entries and refuses the same
     /// record with a live attach's pair dropped as well. EndOrder: the caller first sees the pair pinned to its
     /// ended entry, and drops the pair once a Report that the owner submitted after that sighting, while serving

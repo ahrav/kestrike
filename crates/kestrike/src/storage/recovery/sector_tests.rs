@@ -452,6 +452,14 @@ fn replay_report(
     write: BlockWrite,
     block: &[u8],
 ) -> (Vec<CaptureEntry>, super::delta_replay::SuffixReport) {
+    replay_through(write, 10, |_| block.to_vec())
+}
+
+fn replay_through(
+    write: BlockWrite,
+    end: u64,
+    block: impl Fn(u64) -> Vec<u8>,
+) -> (Vec<CaptureEntry>, super::delta_replay::SuffixReport) {
     use crate::failover::records::{FIRST_SLOT_UNIT, Layout as Prefix, Suffix};
     let prefix = Prefix {
         units: FIRST_SLOT_UNIT + (1 << 20),
@@ -463,7 +471,7 @@ fn replay_report(
         session: SESSION,
         start: 9,
         certified: 9,
-        end: 10,
+        end,
     };
     let (live, report, _) = patch(
         write,
@@ -471,8 +479,8 @@ fn replay_report(
         (&prefix, &super::delta_replay_tests::limits()),
         0,
         &[suffix],
-        |_, unit| {
-            unit.copy_from_slice(block);
+        |lsn, unit| {
+            unit.copy_from_slice(&block(lsn));
             true
         },
     )
@@ -500,6 +508,22 @@ fn a_replay_names_the_lsn_of_a_block_of_the_other_encoding_only_when_its_header_
             "a report that names a block of the other encoding does not install"
         );
     }
+    let above = [
+        (SEALED, packed(10, &records)[0].to_vec()),
+        (
+            BlockWrite::Atomic,
+            packed_sectored(10, &records)[0].to_vec(),
+        ),
+    ];
+    for (write, other) in above {
+        let hole_then_other = |lsn| match lsn {
+            9 => vec![0xa5; UNIT_LEN],
+            _ => other.clone(),
+        };
+        let report = replay_through(write, 11, hole_then_other).1;
+        assert_eq!(report.other, [10], "one LSN above the certified end");
+        assert!(!report.installable());
+    }
     let none = Vec::<u64>::new();
     let (_, _, torn) = delta_images();
     assert_eq!(chunk(&torn).0, chunk(&torn).1, "the mix keeps the crc");
@@ -515,6 +539,21 @@ fn a_replay_names_the_lsn_of_a_block_of_the_other_encoding_only_when_its_header_
         crossed(BlockWrite::Atomic, &flipped_tagged),
         none,
         "sealed chunk"
+    );
+    let header_flipped = |block: &[u8]| {
+        let mut block = block.to_vec();
+        block[12] ^= 1;
+        block
+    };
+    assert_eq!(
+        crossed(SEALED, &header_flipped(&plain)),
+        none,
+        "atomic header crc"
+    );
+    assert_eq!(
+        crossed(BlockWrite::Atomic, &header_flipped(&tagged)),
+        none,
+        "sealed header crc"
     );
     let earlier = packed(8, &records)[0].to_vec();
     assert_eq!(crossed(SEALED, &earlier), none, "atomic lsn");
@@ -988,6 +1027,17 @@ fn a_sealed_data_unit_whose_row_count_is_zero_or_past_the_rows_a_unit_holds_read
     over[next..next + STRIDE].copy_from_slice(&row);
     over[HEADER..HEADER + 4].copy_from_slice(&(rows as u32 + 1).to_le_bytes());
     assert_eq!(resealed(over), damaged, "a count of 42");
+
+    for count in [rows as u32 + 1, 46, u32::MAX] {
+        let mut counted = logical(1);
+        assert!(counted[next..].iter().all(|&byte| byte == 0));
+        counted[HEADER..HEADER + 4].copy_from_slice(&count.to_le_bytes());
+        assert_eq!(
+            resealed(counted),
+            damaged,
+            "a count of {count} over a zero tail"
+        );
+    }
 }
 
 #[test]

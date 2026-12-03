@@ -13,14 +13,31 @@ use std::path::Path;
 /// Durable assignment/record agreement used by the production driver.
 #[derive(Debug)]
 pub(crate) struct AttachAuthority {
-    pub(crate) record: LocalRecord,
+    record: LocalRecord,
     /// The mapped device entry of the locked mappings file that the connect is checked against: the admission's read
     /// for an attach, the restart's own read for a restart.
-    pub(crate) mapped: NvmeBinding,
+    mapped: NvmeBinding,
 }
 impl AttachAuthority {
     pub(crate) fn pair(&self) -> crate::failover::evidence::Pair {
         self.record.pair()
+    }
+
+    pub(crate) fn mapped(&self) -> &NvmeBinding {
+        &self.mapped
+    }
+
+    pub(crate) fn into_record(self) -> LocalRecord {
+        self.record
+    }
+
+    pub(crate) fn matches(&self, other: &Self) -> bool {
+        self.record == other.record && self.mapped == other.mapped
+    }
+
+    #[cfg(test)]
+    pub(crate) fn of(record: LocalRecord, mapped: NvmeBinding) -> Self {
+        Self { record, mapped }
     }
 }
 
@@ -81,6 +98,36 @@ pub(crate) fn authority_directory(state_dir: &Path) -> Result<u32, AdmissionErro
 }
 
 impl OwnerLock {
+    /// A restart pairs `record` with the matching device entry from the locked mappings file. The outer error is the
+    /// file's read error.
+    ///
+    /// # Errors
+    ///
+    /// `Instance` when the host reports no instance or boot. `Binding` when the file mismatches the host's instance
+    /// or boot, when `record` names another instance, and when the file holds no device entry of `record`'s volume.
+    pub(crate) fn restart_authority(
+        &self,
+        host: &Host,
+        record: LocalRecord,
+    ) -> Result<Result<AttachAuthority, AdmissionError>, super::MappingsError> {
+        let Some((instance, boot)) = host.instance_and_boot() else {
+            return Ok(Err(AdmissionError::Instance));
+        };
+        let mut mappings = self.mappings()?;
+        let binding = record.binding();
+        if mappings.check_current(&instance, &boot).is_err() || binding.instance != instance {
+            return Ok(Err(AdmissionError::Binding));
+        }
+        let Some(mapped) = mappings
+            .nvme
+            .take()
+            .filter(|nvme| nvme.volume == binding.volume)
+        else {
+            return Ok(Err(AdmissionError::Binding));
+        };
+        Ok(Ok(AttachAuthority { record, mapped }))
+    }
+
     /// Writes `record` as the state directory's local record; a test seeds a connect's record through it.
     #[cfg(test)]
     pub(crate) fn persist_local(&mut self, record: &LocalRecord) -> Result<(), AdmissionError> {
@@ -323,11 +370,11 @@ impl OwnerLock {
         {
             return Err(AdmissionError::Instance);
         }
-        let mappings = self.mappings().map_err(|_| AdmissionError::Volume)?;
+        let mut mappings = self.mappings().map_err(|_| AdmissionError::Volume)?;
         mappings
             .check_current(&instance, &boot)
             .map_err(|_| AdmissionError::Binding)?;
-        let nvme = mappings.nvme.as_ref().ok_or(AdmissionError::Volume)?;
+        let nvme = mappings.nvme.take().ok_or(AdmissionError::Volume)?;
         let az = || {
             let az = metadata
                 .get("placement/availability-zone")
@@ -338,9 +385,9 @@ impl OwnerLock {
             }
             Ok(az.to_owned())
         };
-        let reach = crate::storage::device::reach_of(nvme.kind, nvme.pci);
-        admission::admit(assignment, &instance, az, (&nvme.volume, reach))
-            .map(|binding| (binding, nvme.clone()))
+        let reach = crate::bind::identity_reach(nvme.kind, nvme.pci);
+        let binding = admission::admit(assignment, &instance, az, (&nvme.volume, reach))?;
+        Ok((binding, nvme))
     }
     /// `owner` comes from this preparation's directory check, which found the
     /// directory owned by `owner` with mode 0700 and every ancestor of its path

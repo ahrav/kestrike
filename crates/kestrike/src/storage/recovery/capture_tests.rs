@@ -1819,9 +1819,13 @@ fn closed_tenure() -> (Storage<TestPlatform>, [[u8; 32]; 3]) {
     s.close();
     (s, keys)
 }
-/// The shard and session of the tenure `closed_tenure` proves its passes under.
+/// The shard and session of the tenure `closed_tenure` proves its passes under: the session is [`SUFFIX_SESSION`],
+/// the one `open_suffix` opens the tenure's log under.
 fn tenure() -> (crate::net::ownership::Shard, u64) {
-    (crate::net::ownership::Shard::new(7).unwrap(), 2)
+    (
+        crate::net::ownership::Shard::new(7).unwrap(),
+        SUFFIX_SESSION,
+    )
 }
 fn drain_closed(s: &Storage<TestPlatform>) -> usize {
     let mut removed = 0;
@@ -1963,12 +1967,7 @@ fn a_capture_start_seals_the_suffix_cut_between_the_records_before_and_after_it(
         s.capture_visit(started.counter, 1, |_| {}).unwrap();
     }
     assert_eq!(
-        s.cut_intact(
-            (crate::net::ownership::Shard::new(7).unwrap(), 2),
-            started.counter
-        )
-        .unwrap()
-        .cut(),
+        s.cut_intact(tenure(), started.counter).unwrap().cut(),
         cut,
         "the sealed block is below the proof's cut"
     );
@@ -1997,7 +1996,10 @@ fn a_capture_start_seals_the_suffix_cut_between_the_records_before_and_after_it(
     }
     finish(&s, started.counter).unwrap();
 }
-/// Opens `log` at LSN 5 of a 20-block delta region, reserved to LSN 20, with nothing sealed and nothing durable.
+/// The session `open_suffix` opens its log under.
+const SUFFIX_SESSION: u64 = (3 << 32) | 2;
+/// Opens `log` under [`SUFFIX_SESSION`] at LSN 5 of a 20-block delta region, reserved to LSN 20, with nothing sealed
+/// and nothing durable.
 fn open_suffix(log: &mut super::suffix::SuffixLog) {
     let layout = crate::failover::records::Layout {
         units: 21,
@@ -2012,7 +2014,7 @@ fn open_suffix(log: &mut super::suffix::SuffixLog) {
         uncertified: 1 << 20,
     };
     let suffix = crate::failover::records::Suffix {
-        session: (3 << 32) | 2,
+        session: SUFFIX_SESSION,
         start: 5,
         certified: 5,
         end: 20,
@@ -2041,7 +2043,12 @@ fn append(capture: &mut Capture, slot: usize) -> Result<u64, super::suffix::Suff
 }
 /// The cut the proof of the pass in flight carries, under the tenure `open_suffix` opens the log for.
 fn proven_cut(capture: &Capture) -> Result<u64, CaptureError> {
-    let tenure = (crate::net::ownership::Shard::new(7).unwrap(), 2);
+    let tenure = tenure();
+    assert_eq!(
+        capture.suffix.recorded().session,
+        tenure.1,
+        "premise: the proof's tenure names the session the log was opened under"
+    );
     capture
         .intact(tenure, CaptureEpoch::default())
         .map(|proof| proof.cut())

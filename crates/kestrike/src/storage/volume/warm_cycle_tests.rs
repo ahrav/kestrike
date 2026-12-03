@@ -40,8 +40,8 @@ use super::super::super::publish_tests::{TRIES, budget, key};
 use super::super::super::record::Crc32c;
 use super::super::super::recovery::capture_tests::drain;
 use super::super::super::recovery::checkpoint::Checkpoint;
-use super::super::super::recovery::session_at;
-use super::super::super::store_tests::{record, shard};
+use super::super::super::recovery::{Session, session_at};
+use super::super::super::store_tests::record;
 use super::super::super::test_platform::TestPlatform;
 use super::super::super::volume_fixture::{
     BUFFER, MEDIA, ample_io, attach_under, close_and_release, device_byte, fenced, open_stepping,
@@ -275,7 +275,7 @@ pub(crate) struct Retained {
 /// the checkpoint, and hands the live volume to the rig's fault.
 pub(crate) fn before<'a, R: Rig<'a>>(rig: &mut R, authority: ServingAuthority) -> Captured {
     let storage = storage(1);
-    let session = authority.session().get();
+    let (tenure, session) = (authority.session().shard(), authority.session().get());
     let mut volume = rig.attach(&storage, authority);
     let mut out = Vec::with_capacity(16);
     open(rig, &mut volume, &mut out);
@@ -292,9 +292,9 @@ pub(crate) fn before<'a, R: Rig<'a>>(rig: &mut R, authority: ServingAuthority) -
         usize::from(OBJECTS),
         "the pass captures every object"
     );
-    let mut possible = PossiblyNamed::new((shard(), session), layout(), None);
+    let mut possible = PossiblyNamed::new((tenure, session), layout(), None);
     let checkpoint = Checkpoint {
-        shard: shard(),
+        shard: tenure,
         session,
         capture: CAPTURE,
     };
@@ -359,6 +359,7 @@ pub(crate) fn after<'a, R: Rig<'a>>(
     };
     if let Some(coverage) = &coverage {
         let record = ShardRecord {
+            shard: authority.session().shard(),
             generation: ShardGeneration::new(generation).unwrap(),
             checkpoint: Some(captured.named),
             cut: 0,
@@ -829,14 +830,28 @@ impl<'a> Rig<'a> for Simulated<'a> {
 /// record on the medium between the tenures when it names one. Tenure one serves under session `(3, 2)`, tenure
 /// two under `(3, 3)`.
 fn cycle(fault: Fault, treatment: Treatment, damage: Option<Damage>) -> (Captured, Retained) {
+    cycle_under(
+        (session_at(3, 2), session_at(3, 3)),
+        fault,
+        treatment,
+        damage,
+    )
+}
+
+fn cycle_under(
+    (first, second): (Session, Session),
+    fault: Fault,
+    treatment: Treatment,
+    damage: Option<Damage>,
+) -> (Captured, Retained) {
     let arena = arena_on(TestPlatform::heap(4096));
     let mut rig = Simulated::new(&arena, fault);
     rig.damage = damage;
-    let captured = before(&mut rig, ServingAuthority::fixture_under(session_at(3, 2)));
+    let captured = before(&mut rig, ServingAuthority::fixture_under(first));
     assert_eq!(Captured::parse(&captured.line()), Some(captured));
     let retained = after(
         &mut rig,
-        ServingAuthority::fixture_under(session_at(3, 3)),
+        ServingAuthority::fixture_under(second),
         captured,
         treatment,
     );
@@ -919,6 +934,18 @@ fn a_controller_reset_keeps_the_retained_set_over_the_simulated_device_uncredite
 #[test]
 fn a_killed_owner_keeps_the_retained_set_over_the_simulated_device_uncredited() {
     let (captured, retained) = cycle(Fault::ProcessDeath, Treatment::Warm, None);
+    assert_retained(&captured, &retained);
+}
+
+/// The first tenure stages checkpoint units on its attached shard (shard 1), and the second loads them warm.
+#[test]
+fn the_cycle_under_a_shard_other_than_the_fixture_shard_keeps_the_retained_set() {
+    use super::super::super::recovery::session_on;
+    let soak = crate::net::ownership::Shard::new(1).unwrap();
+    let sessions = (session_on(soak, 3, 2), session_on(soak, 3, 3));
+    let (captured, retained) = super::sim_tests::inline(|| {
+        cycle_under(sessions, Fault::ControllerReset, Treatment::Warm, None)
+    });
     assert_retained(&captured, &retained);
 }
 

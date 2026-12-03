@@ -1,0 +1,31 @@
+{
+ "recorder": {
+  "commit": "1fc75f673b91f59bfefba612003ca5995c9c6e79",
+  "python": "3.9.25"
+ },
+ "judge_sha256": "37d4dce44be5ef720255aee2c3bc6a05c22b2beea907b434451dc560e9f9b8b2",
+ "hit_gate": {
+  "verdict": "inconclusive",
+  "reasons": [
+   "the campaign's registration or id is unestablished, so the hit gate's samples bind nothing and its verdict decides nothing"
+  ],
+  "gate": {
+   "manifest_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+   "judge_sha256": "58fdfedb675a041821215aba622dae290e9619c6eb485271778ff1dc82f79974",
+   "campaign": "hit-gate-dfc7092ba1c56913",
+   "main": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "candidate": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+   "seed": 16124867073825663251,
+   "reasons": [],
+   "cells": {
+    "request-weighted/idle/0": {
+     "verdict": "fail",
+     "reasons": [
+      "p90 regresses past 0.05 ms in every block: [0.6, 0.6]",
+      "p99 regresses past 0.2 ms in every block: [0.6, 0.6]"
+     ]
+    }
+   }
+  }
+ }
+}
