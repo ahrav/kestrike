@@ -5,12 +5,14 @@ Usage:
       [--max-mutants N] [--shard K/N] [--tests=ARGS] [--artifacts DIR]
       [--cargo PATH]
 
-The base defaults to the merge base of the head with `origin/main`, the head
-to `HEAD`, `--max-mutants` to 40 and `--artifacts` to `target/mutants` under
-the invoking checkout's top level. `--cargo PATH` replaces `cargo`; a path
-with a `/` is resolved against the invoking directory. Write `--tests=ARGS`
-with `=`, so a value that starts with `-` stays a value. Options are matched
-by their full names only.
+The base defaults to the merge base of the head with the remote-tracking ref
+`refs/remotes/origin/main`, the head to `HEAD`, `--max-mutants` to 40 and
+`--artifacts` to `target/mutants` under the invoking checkout's top level. A
+clone that holds no ref of exactly that name is rejected input, which
+`--base` resolves. `--cargo PATH` replaces `cargo`; a path with a `/` is
+resolved against the invoking directory. Write `--tests=ARGS` with `=`, so a
+value that starts with `-` stays a value. Options are matched by their full
+names only.
 
 The run judges the head commit, in this order:
 
@@ -165,8 +167,10 @@ rejected input and writes no report: malformed arguments; a start with
 SIGCHLD ignored, under which no child's exit can be read; a set `GIT_DIR`,
 `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_COMMON_DIR` or
 `GIT_OBJECT_DIRECTORY`; an inherited variable that step 4 refuses; a
-directory outside a Git checkout; an unknown revision or no merge base with
-`origin/main`; a configuration without one pin line or a workflow without one
+directory outside a Git checkout; an unknown revision; a default base in a
+clone that holds no ref of exactly the name `refs/remotes/origin/main`, or
+with no merge base with that ref; a configuration without one pin line or a
+workflow without one
 `STABLE` pin, or one of them unreadable; an absent tool or a `cargo -vV`
 without a host; a tool version other than the pin; an artifacts directory
 that cannot be resolved, that another user owns or can write, that has such a

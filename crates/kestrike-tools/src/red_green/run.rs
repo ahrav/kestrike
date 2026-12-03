@@ -64,7 +64,8 @@ const OPTIONS: &str = "options:
                         assertion message
   --carry CARRY [CARRY ...]
                         test files from the head
-  --base BASE           default: the merge base of the head with origin/main
+  --base BASE           default: the merge base of the head with the
+                        remote-tracking ref refs/remotes/origin/main
   --head HEAD
   --watchdog WATCHDOG   seconds per attempt (default 1500)
   --artifacts ARTIFACTS
@@ -78,6 +79,9 @@ pub const SOURCES: [&str; 2] = ["reproduce-test.py", "select-tests.py"];
 
 /// The prefix of the run's temporary directory.
 pub const TEMP_PREFIX: &str = "kestrike-red-green-";
+
+/// The remote-tracking ref whose merge base with the head is the default base.
+const MAIN: &str = "refs/remotes/origin/main";
 
 /// The host facts a caller may replace. The run reads its environment, its working directory, its
 /// process ID and the clock itself, so a caller that varies those starts a process of its own.
@@ -453,6 +457,43 @@ impl Checks<'_> {
         Ok(found.text().strip())
     }
 
+    /// `main_base` returns the merge base of `head` and [`MAIN`]. It asks Git for the merge base by
+    /// that full name once `git for-each-ref` lists a ref of exactly that name. Git reads a name as
+    /// itself first, so the listed ref answers ahead of a tag or a branch named `origin/main`. With no
+    /// such ref Git would look the full name up under `refs/`, `refs/tags/`, `refs/heads/` and
+    /// `refs/remotes/`, where a branch or a tag could match. `main_base` therefore rejects a missing
+    /// [`MAIN`] before calling `git merge-base`.
+    fn main_base(&self, head: &Text) -> Result<Text, Halt> {
+        let listed = self.git(&["for-each-ref", "--format=%(refname)", MAIN].map(OsStr::new))?;
+        if listed.code != 0 {
+            return Err(Halt::Rejected(text!(
+                "git for-each-ref ",
+                MAIN,
+                ": ",
+                listed.error()
+            )));
+        }
+        let mut names = listed.stdout.split(|&byte| byte == b'\n');
+        if !names.any(|name| name == MAIN.as_bytes()) {
+            return Err(Halt::Rejected(text!(
+                "this clone holds no ref ",
+                MAIN,
+                "; name --base"
+            )));
+        }
+        let found = self.git(&[OsStr::new("merge-base"), OsStr::new(MAIN), &os(head)])?;
+        if found.code != 0 {
+            return Err(Halt::Rejected(text!(
+                "the head ",
+                short(head),
+                " has no merge base with ",
+                MAIN,
+                "; name --base"
+            )));
+        }
+        Ok(found.text().strip())
+    }
+
     fn shared(&self, found: Vec<PathBuf>, then: &str) -> Result<(), Halt> {
         if found.is_empty() {
             return Ok(());
@@ -516,21 +557,7 @@ impl Checks<'_> {
         let head = self.commit(&options.head)?;
         let base = match &options.base {
             Some(base) => base.clone(),
-            None => {
-                let found = self.git(&[
-                    OsStr::new("merge-base"),
-                    OsStr::new("origin/main"),
-                    &os(&head),
-                ])?;
-                if found.code != 0 {
-                    return Err(Halt::Rejected(text!(
-                        "the head ",
-                        short(&head),
-                        " has no merge base with origin/main; name --base"
-                    )));
-                }
-                found.text().strip()
-            }
+            None => self.main_base(&head)?,
         };
         let base = self.commit(&base)?;
         let ancestor = self.git(&[

@@ -3,6 +3,7 @@
 //! process of their own.
 #![cfg(target_os = "linux")]
 
+mod default_base;
 mod fixture;
 mod functions;
 mod inputs;
@@ -935,7 +936,7 @@ fn the_report_binds_the_diff_the_configuration_and_the_test_arguments() {
     assert_eq!(
         fs::read_to_string(&diff).expect("UTF-8"),
         fx.git(&diff_args),
-        "the default base is the merge base of the head with origin/main"
+        "the default base is the merge base of the head with refs/remotes/origin/main"
     );
     let fields = ["base", "head", "tool_version"].map(|key| string(get(&report, key)));
     assert_eq!(fields, [fx.base.clone(), head.clone(), "27.1.0".to_owned()]);

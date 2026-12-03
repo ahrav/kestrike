@@ -5,9 +5,11 @@ Usage:
       --expect TEXT --carry PATH [PATH...] [--base REV] [--head REV]
       [--watchdog SECONDS] [--release] [--artifacts DIR] [--cargo PATH]
 
-The base defaults to the merge base of the head with `origin/main` and the
-head to `HEAD`. Each `--carry` path names a regular file from the repository
-root that the head holds; together they are the test files laid over the base.
+The base defaults to the merge base of the head with the remote-tracking ref
+`refs/remotes/origin/main` and the head to `HEAD`. A clone that holds no ref
+of exactly that name is rejected input, which `--base` resolves. Each
+`--carry` path names a regular file from the repository root that the head
+holds; together they are the test files laid over the base.
 
 The command creates a detached worktree of the base under the resolved path of
 the temporary directory, `TMPDIR` when it is set and not empty and `/tmp`
@@ -137,7 +139,9 @@ run; a start with SIGCHLD ignored, under which no child's exit can be read; a
 build directory, or an ancestor of it, that such a user owns or that its group
 or all users can write, where the files the legs build and run could be
 replaced; an invoking directory outside a Git checkout; an unknown revision; a
-default base with no merge base, which `--base` resolves; a base that is the
+default base in a clone that holds no ref of exactly the name
+`refs/remotes/origin/main`, or with no merge base with that ref, each of which
+`--base` resolves; a base that is the
 head or not its ancestor, since a receipt compares a commit with the history
 that fixed it; a carried path the head does not hold as a regular file; a head
 whose changes from the base all lie in carried paths or in base paths the

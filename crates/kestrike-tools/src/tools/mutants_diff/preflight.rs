@@ -25,6 +25,8 @@ use crate::paths;
 use crate::text::{Text, text};
 
 pub(super) const CONFIG: &str = ".cargo/mutants.toml";
+/// The remote-tracking ref whose merge base with the head is the default base.
+const MAIN: &str = "refs/remotes/origin/main";
 const WORKFLOW: &str = ".github/workflows/agent-checks.yml";
 const DEFAULT_PATH: &str = "/bin:/usr/bin";
 pub(super) const DEFAULT_TESTS: [&str; 8] = [
@@ -156,7 +158,12 @@ fn commit(git_env: &Environ, top: &Path, revision: &OsStr) -> Result<String, Sto
     }
 }
 
-/// `base_commit` is the given base, or the merge base of `head` with `origin/main`.
+/// `base_commit` resolves a given `base` to its commit ID, or returns the merge base of `head` and
+/// [`MAIN`]. It asks Git for the merge base by that full name once `git for-each-ref` lists a ref of
+/// exactly that name. Git reads a name as itself first, so the listed ref answers ahead of a tag or a
+/// branch named `origin/main`. With no such ref Git would look the full name up under `refs/`,
+/// `refs/tags/`, `refs/heads/` and `refs/remotes/`, where a branch or a tag could match. `base_commit`
+/// therefore rejects a missing [`MAIN`] before calling `git merge-base`.
 fn base_commit(
     git_env: &Environ,
     top: &Path,
@@ -166,11 +173,17 @@ fn base_commit(
     if let Some(base) = base {
         return commit(git_env, top, base);
     }
-    let args = [
-        OsStr::new("merge-base"),
-        OsStr::new(head),
-        OsStr::new("origin/main"),
-    ];
+    let listing = ["for-each-ref", "--format=%(refname)", MAIN].map(OsStr::new);
+    let listed = git(git_env, top.as_os_str(), &listing).map_err(GitError::rejected)?;
+    let mut names = listed.split(|&byte| byte == b'\n');
+    if !names.any(|name| name == MAIN.as_bytes()) {
+        return Err(Stop::rejected(text!(
+            "this clone holds no ref ",
+            MAIN,
+            "; name --base"
+        )));
+    }
+    let args = [OsStr::new("merge-base"), OsStr::new(head), OsStr::new(MAIN)];
     hex(&git(git_env, top.as_os_str(), &args).map_err(GitError::rejected)?)
 }
 

@@ -242,8 +242,8 @@ fn a_checkout_hook_never_runs_in_a_leg_worktree() {
 }
 
 /// A named head, package, integration target, release profile and build directory reach both legs: the
-/// default base is the merge base with `origin/main`, a `--cargo` without a directory part runs from
-/// `PATH`, and the invoking checkout's index and working tree stay as they were.
+/// default base is the merge base with `refs/remotes/origin/main`, a `--cargo` without a directory
+/// part runs from `PATH`, and the invoking checkout's index and working tree stay as they were.
 #[test]
 fn a_named_head_package_target_release_and_build_directory_reach_both_legs() {
     let mut fx = Fixture::new();
@@ -345,9 +345,9 @@ fn a_named_head_package_target_release_and_build_directory_reach_both_legs() {
     fx.assert_checkout_unchanged();
 }
 
-/// The default base is the merge base with `origin/main` and the default head `HEAD`, and a relative
-/// `--artifacts` and a `--cargo` with a directory part are made absolute against the invoking
-/// directory, in the receipt's command too.
+/// The default base is the merge base with `refs/remotes/origin/main` and the default head `HEAD`,
+/// and the tool resolves a relative `--artifacts` and a `--cargo` with a directory part against the
+/// invoking directory, in the receipt's command too.
 #[test]
 fn the_default_base_is_the_merge_base_and_relative_paths_are_anchored_at_the_invoking_directory() {
     let fx = Fixture::new();
@@ -388,6 +388,54 @@ fn the_default_base_is_the_merge_base_and_relative_paths_are_anchored_at_the_inv
         fx.root.join("receipts").display()
     )));
     assert!(command.contains(&format!("--cargo={}", fx.state.join("cargo").display())));
+    fx.assert_checkout_unchanged();
+}
+
+/// The fixture holds the remote-tracking ref at its base. Placing `shadow` at the head makes selection
+/// of the wrong ref observable: a base that is the head is rejected, and the receipt of a proven run
+/// names the base it took.
+fn shadowed(shadow: &str) {
+    let fx = Fixture::new();
+    fx.git(&["update-ref", shadow, &fx.head]);
+    let done = fx.run(|call| call.base = Some(String::new()));
+    assert_eq!(done.code, 0, "{}", done.shown());
+    let (_, receipt) = fx.receipt(&done);
+    assert_eq!(
+        [text(at(&receipt, "base")), text(at(&receipt, "head"))],
+        [fx.base.clone(), fx.head.clone()]
+    );
+    assert_eq!(fx.build_legs(), ["base", "head"]);
+    fx.assert_checkout_unchanged();
+}
+
+/// A tag `origin/main` at the head, which Git reads ahead of the remote-tracking ref for the short
+/// name, leaves the default base at the commit the remote-tracking ref names.
+#[test]
+fn a_tag_named_origin_main_at_the_head_leaves_the_default_base_at_the_remote_tracking_ref() {
+    shadowed("refs/tags/origin/main");
+}
+
+#[test]
+fn a_branch_named_origin_main_at_the_head_leaves_the_default_base_at_the_remote_tracking_ref() {
+    shadowed("refs/heads/origin/main");
+}
+
+/// The remote-tracking ref stands at the fixture's head and the tag `origin/main` at a later head, so
+/// a receipt naming the fixture's base distinguishes `--base` from both refs.
+#[test]
+fn a_named_base_is_used_beside_a_tag_named_origin_main() {
+    let fx = Fixture::new();
+    let later = fx.commit(&[(b"notes.txt", "a later head\n")]);
+    fx.git(&["update-ref", "refs/remotes/origin/main", &fx.head]);
+    fx.git(&["update-ref", "refs/tags/origin/main", &later]);
+    let done = fx.run(|call| call.head = Some(later.clone()));
+    assert_eq!(done.code, 0, "{}", done.shown());
+    let (_, receipt) = fx.receipt(&done);
+    assert_eq!(
+        [text(at(&receipt, "base")), text(at(&receipt, "head"))],
+        [fx.base.clone(), later]
+    );
+    assert_eq!(fx.build_legs(), ["base", "head"]);
     fx.assert_checkout_unchanged();
 }
 

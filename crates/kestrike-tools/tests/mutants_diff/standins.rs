@@ -148,7 +148,8 @@ exit "$code"
 "#;
 
 /// `GIT` runs the real Git named in place of `__REAL__`, or in the mode `FAKE_GIT_MODE` names: `fail-add`
-/// exits 3 on a worktree add, `plant-diff` links each run directory's `diff.patch` to the fixture's
+/// exits 3 on a worktree add, `fail-refs` exits 128 on `for-each-ref` with `fatal: refused`, `plant-diff`
+/// links each run directory's `diff.patch` to the fixture's
 /// `victim` and records each link in `planted` before a diff runs, `fail-remove` refuses a worktree removal with `fatal: refused`, `hang-add`
 /// adds a locked worktree, publishes `ready` and sleeps, and `bad-rev` and `bad-base` make a successful
 /// `rev-parse --verify` or `merge-base` print the byte 0xff and a line feed.
@@ -166,6 +167,10 @@ has() {
   return 1
 }
 if has worktree "$@" && has add "$@" && [ "$mode" = fail-add ]; then exit 3; fi
+if has for-each-ref "$@" && [ "$mode" = fail-refs ]; then
+  echo 'fatal: refused' >&2
+  exit 128
+fi
 if has diff "$@" && [ "$mode" = plant-diff ]; then
   for run in "$state"/artifacts/*/; do
     ln -s "$state/victim" "${run}diff.patch" || exit 97
