@@ -189,7 +189,9 @@ search, so a header whose signature holds a `;`, such as `[W; N]`, is
 named through its return type. A header that is empty once comments
 and white space are normalized names no item. The site must lie in
 the body at its own place, so a matching statement elsewhere in the
-text does not stand for it. A bound row's enclosing item is its
+text does not stand for it, and neither does another item whose body has
+the same text: where two items have one body text, a row scoped to the
+first whose site stands in the second is refused. A bound row's enclosing item is its
 binding's production scope, and its `find` holds the binding's call. A
 bound row whose binding has an empty production scope list, or none,
 passes the enclosing-item check; its file and call are still checked. The
@@ -441,7 +443,7 @@ around it, holds a character outside letters, numbers and `_`, or U+212A.
 - `enclosing item`: a row without a binding and without a `scope`, or a
   row whose enclosing item resolves to other than one body (a header that
   normalizes to empty text resolves to none), whose site lies outside
-  that body's text, whose body
+  that body, in another item with the same body text included, whose body
   lacks the row's `find`, or whose site lies in an `fn` or `impl` nested in
   that body;
 - `revision`: a `kill` or `survives` row whose `revision` is no string of
