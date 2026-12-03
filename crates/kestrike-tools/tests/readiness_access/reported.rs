@@ -1,3 +1,7 @@
+//! Cases that hold each rule of [`scans`](super::scans) to texts written for it: the escalation and
+//! step-effect rules, each branch of the three matchers written as code, and each refusal of the
+//! access and escalation scans.
+
 use std::collections::BTreeMap;
 
 use super::scans::{
