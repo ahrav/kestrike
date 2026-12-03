@@ -36,10 +36,14 @@ commit lacks, and the rigs' other files call each of them through it. The two fo
 | `head_form!` | expands its tokens | expands to nothing |
 | `forward_single_reach!` | the capped driver's forward of the single-reach statement | expands to nothing |
 
-The start form therefore runs no record-window pause and no shard-record read. A baseline measured on the start
-form and a run on the head form differ by those calls on a single-reach cell, and by none of them on a cell of
-`ebs`, where the head form's rig draws a tenancy with no store handle, its window check reads open off the record
-basis, and its format and replay are the volume's own.
+The start form therefore runs no record-window pause and no shard-record read. The measure command attaches a
+cell of `ebs` alone, in both forms: the head form's device rig refuses a mapping of another kind at its admission
+with the code `mappings`, ahead of the soak store, and the start commit's mappings record holds no kind. A
+baseline measured on the start form and a run on the head form are therefore both runs on `ebs`, where the head
+form's rig draws a tenancy with no store handle, its window check reads open off the record basis, and its format
+and replay are the volume's own, so the two differ by none of those calls. The head form makes those calls on
+single reach in its simulated cases alone (`cell/owner_reach_tests.rs` over `cell/sim.rs`), which the start tree
+keeps as text.
 
 `head_form!` holds what the start commit's crate cannot express in two files: the simulated rig's statement of
 single reach (`cell/sim.rs`) and the module line of the owner's single-reach cases (`cell/owner_tests.rs`, whose
