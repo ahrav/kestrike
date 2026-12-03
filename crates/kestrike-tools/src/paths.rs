@@ -26,6 +26,11 @@ use std::path::{Path, PathBuf};
 /// the next.
 pub const DEPTH: usize = 993;
 
+/// `resolve` gives the path that `Path.resolve()` of Python 3.9.23 and of each later release of
+/// Python 3.9 gives: those releases walk the path with `os.path.realpath` and look the result up once.
+/// Up to Python 3.9.22 that method walks the path with a resolver of its own, which this function
+/// does not follow.
+///
 /// # Errors
 ///
 /// `resolve` returns an error when reading the working directory fails for a relative `path`, when a link
