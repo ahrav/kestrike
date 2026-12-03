@@ -5,6 +5,7 @@ mod check;
 mod checkout;
 mod citations;
 mod classes;
+mod command;
 mod committed;
 mod constants;
 mod decode;
@@ -21,9 +22,12 @@ mod inputs;
 pub(crate) mod inputs_support;
 mod items;
 mod judges;
+#[cfg(test)]
+pub(crate) mod judges_support;
 mod marks;
 mod pin;
 mod reads;
+mod receipt;
 mod record;
 #[cfg(test)]
 pub(crate) mod record_support;
@@ -41,11 +45,12 @@ pub use check::{check, check_gates, contradictions};
 pub use checkout::{checkout_commit, modified_files};
 pub use citations::{
     Citations, cited_sources, linked_source, named, named_sources, production, source_citations,
-    source_files,
+    source_files, untagged,
 };
 pub use classes::{
     acceptance_cited, check_citation, check_class, check_classes, gameday_kind, one_home,
 };
+pub use command::{ACCEPTANCE, HIT_GATE, OWNING, OwningKeys, RECORD, run};
 pub use committed::{Committed, context};
 pub use constants::{INPUT_LIMIT, README, RUNBOOKS};
 pub use decode::{decoded, unescape, unquote, unseen};
@@ -71,6 +76,7 @@ pub use marks::{
 };
 pub use pin::pinned;
 pub use reads::{Reached, open_beneath, optional_file, pinned_files, readme_text, runbook_file};
+pub use receipt::{Caller, ENVELOPE, Shown, evidence_identity, judge, objectives_of};
 pub use record::{
     ACTION_KEYS, ACTIVATION, AUTHORIZATION, BUDGETS, CLASS_KEYS, Cited, Context, DEFERRED,
     DELEGATE, DELEGATED_FAILURE_CLASSES, DOMAINS, END, ENTRY_KEYS, FAILURE_CLASSES, FLOOR_ITEMS,

@@ -235,7 +235,14 @@ impl Tree {
             Value::String(text) => text.to_os().expect("a recorded text names bytes"),
             _ => panic!("a recorded text"),
         };
-        let path = self.root.join(os(member(request, "resolved")));
+        let resolved = os(member(request, "resolved"));
+        assert!(
+            Path::new(&resolved)
+                .components()
+                .all(|part| matches!(part, std::path::Component::Normal(_))),
+            "{name} plants its file under the tree's root"
+        );
+        let path = self.root.join(resolved);
         let parent = path.parent().expect("a planted file has a directory");
         fs::create_dir_all(parent).expect("the planted file's directory is made");
         let planted = os(member(entry, "planted"));

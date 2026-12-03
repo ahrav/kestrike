@@ -269,8 +269,8 @@ impl Sink {
     }
 }
 
-/// The bound that [`Sink::Closed`] gives [`unread`] for the last reader of its pipe to close.
-const UNREAD_WITHIN: Duration = Duration::from_secs(120);
+/// The bound that a caller gives [`unread`] for the last reader of its pipe to close.
+pub(crate) const UNREAD_WITHIN: Duration = Duration::from_secs(120);
 
 /// `unread` closes the reading end it is given and returns the writing end once no open file reads
 /// the pipe, so a write to it fails with `EPIPE`.
@@ -285,7 +285,7 @@ const UNREAD_WITHIN: Duration = Duration::from_secs(120);
 ///
 /// `unread` panics if no poll shows the pipe without a reader within `within`, or `poll` fails with
 /// an error other than `EINTR`.
-fn unread(
+pub(crate) fn unread(
     (reader, writer): (io::PipeReader, io::PipeWriter),
     label: &str,
     within: Duration,
