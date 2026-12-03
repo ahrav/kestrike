@@ -445,6 +445,37 @@ fn a_read_ahead_of_4_is_admitted_exactly_where_the_build_s_cap_is_4_or_more() {
 }
 
 #[test]
+fn a_member_at_the_largest_value_of_its_type_reads_that_value_and_one_above_it_is_out_of_range() {
+    let largest = r#"{"read_ops":4294967295,"read_commands":4294967295,"read_ahead":255,"buffer_bytes":4294967295,"table_depth":65535,"metadata_commands":4294967295}"#;
+    let values = recorded(largest).values();
+    assert_eq!(
+        (values.read_ops, values.read_commands),
+        (u32::MAX, u32::MAX)
+    );
+    assert_eq!(
+        (values.buffer_bytes, values.metadata_commands),
+        (u32::MAX, u32::MAX)
+    );
+    assert_eq!((values.read_ahead, values.table_depth), (u8::MAX, u16::MAX));
+    let above = [
+        ("read_ops", "4294967296", "4294967295"),
+        ("read_commands", "4294967296", "4294967295"),
+        ("read_ahead", "256", "255"),
+        ("buffer_bytes", "4294967296", "4294967295"),
+        ("table_depth", "65536", "65535"),
+        ("metadata_commands", "4294967296", "4294967295"),
+    ];
+    for (name, value, high) in above {
+        let refused = Record::parse(member(largest, name, value).as_bytes()).err();
+        let why = format!("{name}: is not an integer from 0 to {high}");
+        assert!(
+            refused.as_ref().is_some_and(|text| text.ends_with(&why)),
+            "{name}: {refused:?}"
+        );
+    }
+}
+
+#[test]
 fn a_malformed_record_is_refused_by_the_variable_s_name_and_its_member() {
     let scratch = Scratch::new();
     let (whole, file) = shaped(&scratch);

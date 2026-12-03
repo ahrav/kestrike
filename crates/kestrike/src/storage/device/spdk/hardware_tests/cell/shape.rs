@@ -86,7 +86,9 @@ where
     u64: From<T>,
 {
     let read = field.integer(0, u64::from(high))?;
-    T::try_from(read).map_err(|_| field.refuse("is outside its type"))
+    let converted = T::try_from(read);
+    Ok(converted
+        .unwrap_or_else(|_| unreachable!("`integer` bounds {read} by `high`, a value of the type")))
 }
 
 impl Record {
