@@ -100,6 +100,9 @@ const _: () = assert!(
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 const VOLUME_UNIT_LIMIT: u64 = super::extent::LOCATOR_START_LIMIT;
 
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) const PREFIX_UNIT_MAX: u64 = VOLUME_UNIT_LIMIT - 2;
+
 /// Unvalidated storage configuration. Every field is a required caller input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StorageConfig {

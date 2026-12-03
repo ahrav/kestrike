@@ -234,12 +234,21 @@ fn a_lost_volume_is_evidence_from_the_zone_s_own_row_once_its_run_completes_and_
 }
 
 fn lost_owner(reach: Reach, unlisted: bool) -> Cell {
-    let mut cell = Cell::new(HOSTS, 1);
+    let cell = Cell::new(HOSTS, 1);
+    let attempts = cell.shard(1).attempts;
+    lost_owner_at(cell, reach, unlisted, attempts)
+}
+
+fn lost_owner_at(mut cell: Cell, reach: Reach, unlisted: bool, attempts: u32) -> Cell {
     rewrite::<ShardRecord>(cell.store(), Key::Shard(id(1)), |record| ShardRecord {
         reach,
+        attempts,
         ..record
     });
-    assert_eq!(cell.shard(1).reach, reach);
+    assert_eq!(
+        (cell.shard(1).reach, cell.shard(1).attempts),
+        (reach, attempts)
+    );
     cell.lose(owner_of(1, HOSTS).get());
     match unlisted {
         true => (cell.fixture.world.volumes).retain(|listed| listed.volume != volume(1)),
@@ -256,39 +265,37 @@ fn run(cell: &mut Cell) -> (Vec<Survey>, BTreeMap<Key, usize>) {
 
 #[test]
 fn the_loop_plans_nothing_for_a_single_reach_shard_whose_owner_is_lost() {
+    let rows = [(0, ShardState::Initial), (1, ShardState::StandbyUnknown)];
     for reach in [Reach::Instance, Reach::Attached] {
         for unlisted in [false, true] {
-            let mut cell = lost_owner(reach, unlisted);
-            let (surveys, before) = run(&mut cell);
-            for (tick, survey) in surveys.iter().enumerate() {
-                assert_no_plan(
-                    survey,
-                    &format!("{reach:?} unlisted {unlisted} tick {tick}"),
-                );
+            for (attempts, retained) in rows {
+                let context = format!("{reach:?} unlisted {unlisted} attempts {attempts}");
+                let fresh = Cell::new(HOSTS, 1);
+                let mut cell = lost_owner_at(fresh, reach, unlisted, attempts);
+                let (surveys, before) = run(&mut cell);
+                for (tick, survey) in surveys.iter().enumerate() {
+                    assert_no_plan(survey, &format!("{context} tick {tick}"));
+                }
+                assert_no_writes(&cell, &before, &context);
+                let last = surveys.last().unwrap();
+                assert!(last.observation.complete.store, "every shard read");
+                assert!(!last.plan.holds.warm_up);
+                if !unlisted {
+                    let run = loss_run(cell.bounds.config().loss_ticks);
+                    assert!(
+                        judgement(last).streak >= run,
+                        "{context}: {:?}",
+                        judgement(last)
+                    );
+                    let row = last.plan.shards.iter().find(|plan| plan.shard == id(1));
+                    assert_eq!(
+                        (judgement(last).health, row.map(|row| row.state)),
+                        (Some(Health::Lost), Some(retained)),
+                        "{context}: the row of a retained shard behind its complete loss run"
+                    );
+                }
+                cell.clean();
             }
-            assert_no_writes(&cell, &before, &format!("{reach:?} unlisted {unlisted}"));
-            let last = surveys.last().unwrap();
-            assert!(last.observation.complete.store, "every shard read");
-            assert!(!last.plan.holds.warm_up);
-            if !unlisted {
-                let run = loss_run(cell.bounds.config().loss_ticks);
-                assert!(
-                    judgement(last).streak >= run,
-                    "{reach:?}: {:?}",
-                    judgement(last)
-                );
-                let row = last.plan.shards.iter().find(|plan| plan.shard == id(1));
-                let retained = match cell.shard(1).attempts {
-                    0 => ShardState::Initial,
-                    _ => ShardState::StandbyUnknown,
-                };
-                assert_eq!(
-                    (judgement(last).health, row.map(|row| row.state)),
-                    (Some(Health::Lost), Some(retained)),
-                    "{reach:?}: the row of a retained shard behind its complete loss run"
-                );
-            }
-            cell.clean();
         }
     }
 }

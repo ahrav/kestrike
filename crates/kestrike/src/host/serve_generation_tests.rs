@@ -15,6 +15,7 @@ use crate::failover::restart::tests::shard_now;
 use crate::failover::restart::{Local, LocalSource};
 use crate::failover::retire::Target;
 use crate::failover::single_reach::tests::{fenced_under, fresh_store, single};
+use crate::failover::supersede_tests::assert_started;
 use crate::host::recover::{Role, survey};
 use crate::host::recover_reach_tests::{recovered, recovered_as, tenure};
 use crate::host::serve::Rising;
@@ -177,10 +178,7 @@ fn superseded_record(lost: &Lost, evidence: Evidence) -> ShardRecord {
     let superseded = Key::Volume(lost.held.active);
     let left = lost.store.0.borrow().commit_count(&superseded);
     let started = reconciler(&lost.store).supersede(shard(), evidence, successor(&lost.held));
-    assert!(
-        matches!(started, Ok(Supersession::Started(_))),
-        "{started:?}"
-    );
+    assert_started(&started, successor(&lost.held));
     assert_eq!(commits(&lost.store), before + 1, "one write starts g + 1");
     assert_eq!(
         lost.store.0.borrow().commit_count(&superseded),
@@ -312,10 +310,7 @@ fn old_owner_behind_a_successor(renewal_read: bool) {
         let held = shard_now(&world.store);
         let started =
             reconciler(&world.store).supersede(shard(), lost_alone(&held), successor(&held));
-        assert!(
-            matches!(started, Ok(Supersession::Started(_))),
-            "{started:?}"
-        );
+        assert_started(&started, successor(&held));
         rewrite(&world.store, |next| ShardRecord {
             attempts: 1,
             ..next
@@ -491,22 +486,35 @@ fn negative_control_a_successor_record_that_names_the_label_of_g() {
 }
 
 #[test]
-fn a_successor_write_that_keeps_the_label_is_refused_before_any_request() {
+fn a_successor_write_that_keeps_the_label_is_refused_before_any_write_request() {
     use crate::failover::loss::tests::{Plant, with_plant};
     use crate::failover::reconcile::ReconcileError;
     use crate::failover::records::CodecError;
     use crate::storage::store::StoreError;
+    use crate::storage::store::sim::{Recorder, Request};
     for reach in [Reach::Instance, Reach::Attached] {
         let arena = arena_with(16, 9);
         lost_then(reach, &arena, |lost, evidence| {
             let before = commits(&lost.store);
+            let recorder = Recorder::new(&lost.store);
+            let recorded = Client::open(AsReconciler(recorder.clone()), MemLog::default());
+            let mut step = Reconciler::new(recorded.unwrap());
             let started = with_plant(Plant::KeepsLabel, || {
-                reconciler(&lost.store).supersede(shard(), evidence, successor(&lost.held))
+                step.supersede(shard(), evidence, successor(&lost.held))
             });
             assert_eq!(
                 started,
                 Err(ReconcileError::Store(StoreError::Codec(CodecError::Field))),
                 "{reach:?}: the record codec refuses a label at E = 0"
+            );
+            let sent = recorder.take();
+            assert_eq!(
+                sent,
+                [
+                    Request::Read(Key::Shard(shard())),
+                    Request::Read(Key::Volume(successor(&lost.held).volume))
+                ],
+                "{reach:?}: the step reads the shard record and the successor volume's key and sends no write request"
             );
             assert_eq!(commits(&lost.store), before, "{reach:?}: no write commits");
             assert_eq!(shard_now(&lost.store), lost.held, "{reach:?}");
@@ -524,10 +532,7 @@ fn the_old_device_under_the_new_name_ends_other_device_before_and_after_the_labe
             let written = commits(&lost.store);
             let rerun =
                 reconciler(&lost.store).supersede(shard(), again.unwrap(), successor(&lost.held));
-            assert!(
-                matches!(rerun, Ok(Supersession::Started(_))),
-                "the refusal used a second time under custody finds its successor started: {rerun:?}"
-            );
+            assert_started(&rerun, successor(&lost.held));
             assert_eq!(commits(&lost.store), written, "and writes no shard record");
             next
         });

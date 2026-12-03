@@ -170,7 +170,7 @@ use crate::failover::record::LocalRecord;
 use crate::failover::records::{
     AttachmentEvent, CoveragePage, CreationSource, Enrollment, EventKind, Host, Layout,
     LayoutRefusal, Lineage, MAX_EVENTS, MIN_ERA, Reach, ShardRecord, VolumeId, VolumeRecord,
-    VolumeState, attachment_key,
+    VolumeState, attachment_key, delta_blocks,
 };
 use crate::failover::report::HostReport;
 use crate::failover::retire::{Retirement, Role, Target};
@@ -595,13 +595,14 @@ pub struct Successor {
 impl Successor {
     /// `started` recognizes the designated tenure by its identity and initial record state.
     fn started(&self, record: &ShardRecord) -> bool {
+        let written = (2..u64::from(u32::MAX)).contains(&self.generation.get());
         let named = self.names(record) && record.attempts == 0;
         let cleared = record.label.is_none()
             && record.binding.is_none()
             && record.checkpoint.is_none()
             && record.cut == 0
             && record.ancestry.as_slice().is_empty();
-        record.reach != Reach::Shared && named && cleared
+        record.reach != Reach::Shared && written && named && cleared
     }
 
     fn names(&self, record: &ShardRecord) -> bool {
@@ -611,8 +612,9 @@ impl Successor {
 
     fn check(&self) -> Result<(), ReconcileError> {
         self.layout.check_floor().map_err(ReconcileError::Layout)?;
-        let placed = self.layout.units < crate::storage::LOCATOR_START_LIMIT;
-        (placed && self.era >= MIN_ERA)
+        let placed = self.layout.units <= crate::storage::PREFIX_UNIT_MAX;
+        let logged = delta_blocks(&self.layout) > 0;
+        (placed && logged && self.era >= MIN_ERA)
             .then_some(())
             .ok_or(ReconcileError::Conflict)
     }
@@ -1794,9 +1796,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// after the attach event names another generation, volume or owner.
     /// Other errors come from the store client, [`Reconciler::provision`] and [`Reconciler::record_attach`].
     ///
-    /// The caller keeps `successor.volume` exclusive to this shard. The step reads `Key::Volume(successor.volume)`
-    /// once before its write. From the read until creation, two shards' steps or a concurrent create can name one
-    /// volume; the creation entries accept a record of equal layout whatever [`VolumeRecord::shard`] holds.
+    /// The caller must keep `successor.volume` exclusive to this shard.
     pub fn supersede(
         &mut self,
         shard: Shard,
@@ -1854,7 +1854,10 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         match self.client.replace(read, *read.value()) {
             Ok(_) => Err(ReconcileError::Retry),
             Err(StoreError::Refused(Refusal::Condition)) => {
-                let moved = self.client.read::<ShardRecord>(Key::Shard(shard))?;
+                let moved = self
+                    .client
+                    .read::<ShardRecord>(Key::Shard(shard))
+                    .map_err(|_| StoreError::Unknown)?;
                 match successor.started(moved.value()) {
                     true => self.create_successor(shard, successor),
                     false => outrun(moved.value(), evidence),
@@ -1875,14 +1878,14 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             Err(ReconcileError::Conflict) => {
                 let key = Key::Volume(successor.volume);
                 let held = self.client.read::<VolumeRecord>(key)?;
-                if held.value().layout != successor.layout {
+                if held.value().layout != successor.layout || foreign(held.value(), shard) {
                     return Err(ReconcileError::Conflict);
                 }
             }
             Err(error) => return Err(error),
         }
         let attached = match self.record_attach(successor.volume, successor.host, successor.era) {
-            Err(ReconcileError::Conflict) => self.pair_enrolled(successor)?,
+            Err(ReconcileError::Conflict) => self.pair_enrolled(shard, successor)?,
             attached => attached?,
         };
         let now = self.client.read::<ShardRecord>(Key::Shard(shard))?;
@@ -1892,7 +1895,11 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         }
     }
 
-    fn pair_enrolled(&mut self, successor: Successor) -> Result<AttachRecorded, ReconcileError> {
+    fn pair_enrolled(
+        &mut self,
+        shard: Shard,
+        successor: Successor,
+    ) -> Result<AttachRecorded, ReconcileError> {
         let read = self
             .client
             .read::<VolumeRecord>(Key::Volume(successor.volume))?;
@@ -1901,6 +1908,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         let keyed = attachment_key(attach.seq);
         let own = matches!(held.pairs.as_slice(), [enrolled] if Some(enrolled.pair.key) == keyed);
         let attached = held.state == VolumeState::Fresh && held.events.as_slice() == [attach];
+        let own = own && !foreign(held, shard);
         (attached && own && unfenced(held) && held.layout == successor.layout)
             .then_some(AttachRecorded {
                 volume: successor.volume,
@@ -2213,6 +2221,10 @@ fn outrun(moved: &ShardRecord, evidence: &Evidence) -> Result<Supersession, Reco
         Decision::Provision(_) => Err(ReconcileError::Retry),
         Decision::Hold(_) => Err(ReconcileError::Exhausted),
     }
+}
+
+fn foreign(held: &VolumeRecord, shard: Shard) -> bool {
+    held.shard.is_some_and(|named| named != shard)
 }
 
 /// The volume record [`Reconciler::reserve`] reserves a census slot on: fresh or active, and with its origin intact.
