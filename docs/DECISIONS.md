@@ -25,7 +25,7 @@ every figure of spend.
   candidate until its run: the wrong implementation runs first, and a candidate
   that a test on `main` already fails is recorded with that test's name.
   Reason: several such claims were refuted by a run.
-- 2026-12-03 03:23. The review host's `workspace` lane and the jobs `rc11` and
+- 2026-12-03 03:23, corrected 15:05. The review host's `workspace` lane and the jobs `rc11` and
   `rust-gate` of `.github/workflows/agent-checks.yml` stand outside a head's
   verdict. The landing's gate runs its own list on every joined tree. The
   pass text of the gate that landed at 10:21:06 on 3 December holds 46
@@ -45,13 +45,21 @@ every figure of spend.
   lane judges are unrun at a landing either way. A
   regression that only one of those catches is not held at a landing. It is
   read behind the landing: every two hours the campaign that lands the pull
-  requests runs, whole and on a host of its own, on the tip of `main`, what
-  the jobs outside the verdict and the jobs `campaigns` and `search` judge,
-  and a red line there gets its fix first. Reason: three landing gates passed and landed nothing behind a
+  requests runs four lanes whole on the tip of `main`, on hosts of its own,
+  each through `scripts/rust-lane.sh`: `rc11`, `workspace`, `campaigns` and
+  `search`. A red line there gets its fix first. The receipt aggregation of
+  `rust-gate` is in no such run. Reason: three landing gates passed and landed nothing behind a
   `workspace` run that its runner killed, and `rust-gate` needs `workspace`.
   For `rc11` one run was read: on the head of pull request #2881 the job
   ended at `bash scripts/rust-lane.sh herdtools`, its check of the runner's
-  herdtools7, ahead of the litmus judge.
+  herdtools7, ahead of the litmus judge. The first form of this entry said
+  that the run reads what the jobs outside the verdict judge. That was wrong
+  for `rust-gate`: the run holds the four lanes and no step of that job.
+  The runs that ended before pull request #2908 landed held the `workspace`
+  lane in part: on their aarch64 hosts it stopped at the selection judge's
+  listing check, and its remaining steps were run by hand behind that step.
+  With #2908 that judge asks a host of either architecture for the same
+  rows.
 - 2026-12-03 04:44. `.gitignore` takes no line for `evidence/`. Reason: the
   hardware lane refuses a tree that holds a stray untracked file, and its list
   comes from `git status --porcelain --untracked-files=all` in
@@ -197,6 +205,26 @@ every figure of spend.
   what is provisioned and its running cost, and the rules on asks,
   allowances, horizons and the watch were this change's own invention, in
   which each review round found the next hole.
+- 2026-12-03 15:05. `docs/agents/ci.md` states the landing rule once, in its
+  section on the landing gate: the verdict on a head, the gate's list on the
+  joined tree, the run on the tip of `main` every two hours and what none of
+  the three reads. `docs/agents/issue-tracker.md` and the tracker sentence of
+  `AGENTS.md` name the approver of the entry of 08:20 and the approval's
+  record, in the one change that entry asks for. Reason: the entries of
+  03:23, 08:20 and 10:15 stated rulings that no guide carried, so the guides
+  still gave a merge rule that no landing follows and an approver that no
+  run has. One text for each rule leaves a later correction one place to
+  make. The guide's gate also binds a ticket that another guide has an agent
+  draft, the debt ticket of `docs/agents/design.md` among them: that guide
+  asks the user to approve the debt, the ticket is published only with the
+  gate's approver, and a run with no approver reports the draft. Reason: the
+  two guides read together otherwise left an agent to choose between
+  publishing on the user's word and making no mutation; the design guide's
+  sentence keeps its bytes in this change. For an edit or a close of an issue
+  by the chaos loop the owner stands in the approver's place, since
+  `chaos/approval-policy.md` has that mutation wait for the owner's approval
+  of the exact change: a mutation keeps one approver, and the narrower rule
+  names it.
 - 2026-12-03 15:55. An escape row written for a defect that no finding of
   the register's first population reported takes a descriptive id, `escape-`
   and the defect in words, and names the pull request that fixed it in
@@ -216,3 +244,36 @@ every figure of spend.
   generation and one count of attempts both stand, and no row reconciles
   them. A judge that counted the second owner only where the file lacks the
   named version would read a pass on the same package with one more row.
+- 2026-12-03 16:20. A job inside a head's verdict that ended failing does
+  not hold the head where an entry of the campaign's aside file covers that
+  check. The entry names the check, its failing run, a cause that lies
+  outside the pull request's change, such as a runner that killed the job,
+  and what shows that cause; the verdict flags the check with the cause. A
+  seat other than the session that acts on the head writes and approves the
+  entry: the campaign's lead, or another seat of the campaign where the lead
+  acts. The entry lifts no step of the flaky-test rule of
+  `docs/agents/ci.md`. Reason: a check that is red for a cause outside the
+  head's change says nothing about the head, and the owner's instruction to
+  the campaign is "do not let CI be the bottleneck"; the second seat keeps
+  the session that wants a head landed from judging that head's red check.
+  The entry of 10:15 stated the hold with no exception, while the verdict's
+  programs, which lie outside this repository, already made this one. The
+  cost: a failed job that an entry covers leaves unread what the same job
+  leaves unread when the verdict passes it over, which neither the landing's
+  gate nor the run on `main` every two hours reads: the `preflight` or
+  `fuzz-smoke` lane, the receipt credit of `campaigns` or `search`, the 11
+  cases of `lane-script` that run on x86_64 alone, and the pinned stable's
+  rustfmt of `rust-format`. An entry with a wrong cause lets a regression
+  that only that job catches reach `main`.
+- 2026-12-03 17:50. The landing's gate runs the `rc11` job as a command of
+  its list, with the job's credit, and `docs/agents/ci.md` names that as the
+  lane's cover at every landing. The list holds the command since 16:36:44
+  on 3 December, and it ran green in the landings of 17:05 and after, as the
+  campaign's driver read the gate's lines to the change that wrote this
+  entry. Reason: the entry of 03:23 left the litmus tests unjudged at a
+  landing, and the lane asks of its host the pinned herd7 alone, which its
+  first step checks. Not on record: a red run of the lane on the gate's
+  host. The guide took this entry "once its host has run the lane green and
+  red with its herd7"; the green half is on record and the red half
+  remains, so the table's row says that no run has shown the list to stop a
+  landing on this command's refusal.

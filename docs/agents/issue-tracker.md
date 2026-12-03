@@ -3,8 +3,14 @@
 ## Backend
 
 GitHub Issues in `ahrav/kestrike`. Every command below carries
-`-R ahrav/kestrike`. Do not use another tracker or migrate historical tasks
-without explicit approval. Specifications, plans, and issue state live here;
+`-R ahrav/kestrike`. Use another tracker or migrate historical tasks only with
+the approval of the approver that [the mutation gate](#mutation-gate) names,
+on record ahead of the first use or write, and with the decision and its
+reason recorded in `docs/DECISIONS.md`; a migration's writes pass that gate.
+The change that records the decision rewrites this section and the commands
+of this guide for the new backend, ahead of the first use, so the guide
+names one tracker at every commit. Specifications,
+plans, and issue state live here;
 local planning files are not a second tracker.
 
 Write issue content as public-safe material regardless of repository visibility.
@@ -68,8 +74,9 @@ every exit path.
 
 ## Update Existing Items
 
-Title and body updates require approval of an exact preview: issue numbers and
-URLs, current title/body hashes, replacement titles, full body diffs, preserved
+Title and body updates require the approver's approval of an exact preview,
+as [the mutation gate](#mutation-gate) states it: issue numbers and URLs,
+current title/body hashes, replacement titles, full body diffs, preserved
 state, labels, relationships and work-item markers, and execution order.
 Approval covers only that unchanged set. Apply serially. Immediately before each
 write, re-fetch that exact issue and compare its title/body hashes and preserved
@@ -78,13 +85,13 @@ metadata with the approved preview. Stop before writing if anything differs.
 Use an atomic conditional update only when the endpoint's support is verified;
 bind it to the version just checked and stop on a precondition failure. Without
 that support, the pre-write read and write still race. Disclose this limit in the
-preview and require approval of that limitation before proceeding. Never claim
+preview, so that the approval covers it, before proceeding. Never claim
 that a later readback prevents lost concurrent edits.
 
 Read each issue back after writing to verify approved content and preserved
 metadata. Stop on the first failure, observed concurrent edit, or unknown outcome.
-Reconcile by exact issue number and readback; never retry blindly. Re-preview and
-obtain approval for the remaining set before resuming. Keep temporary manifests
+Reconcile by exact issue number and readback; never retry blindly. Re-preview
+the remaining set and resume once the approver has approved that preview. Keep temporary manifests
 and journals outside the worktree and remove them after reconciliation. Do not
 edit comments.
 
@@ -118,22 +125,44 @@ not create one.
 ## Mutation Gate
 
 No tracker mutation is implied by a coding request. State changes, labels,
-assignments, and relationships also require approval of the exact target and
-change, followed by readback. Do not add, edit, or delete comments. Never
+assignments, and relationships also require the approver's approval of the
+exact target and change, followed by readback. Do not add, edit, or delete comments. Never
 stage, commit, push, or run an automatic repository sync as a tracker step.
+
+Every mutation in this guide has one approver, a seat other than the agent
+that writes: the campaign's lead, or, where the lead is the agent that writes,
+another seat of its campaign. Where no such seat approves, the mutation is not
+made; a run outside any campaign has no approver and makes none. The approver
+approves an exact mutation set by its digest, the SHA-256 of the preview's
+text as shown. The approval is a record ahead of the first write: the approver
+writes the digest and the word `approved` where the campaign keeps its
+records. Immediately before the first write the agent computes the digest of
+the set again and mutates only where it equals the approved one. An approver
+that refuses says so, and the set is not applied. For the chaos loop
+`chaos/approval-policy.md` stays the narrower rule: there an edit or a close
+of an existing issue waits for the owner's approval of the exact change, and
+the owner stands in the approver's place for that mutation. The preview, its
+digest and the record ahead of the first write stay as this gate states them.
+A guide that has an agent draft a ticket, as
+[the design guide](design.md#accretive-design) does for a debt it leaves,
+sets its own condition on that ticket and lifts none of this gate: the ticket
+is published only with this gate's approver, and a run with no approver
+reports the draft and publishes none.
 
 Before any create command, show every title, complete body including its
 work-item marker, parent link, blocker edge, and execution order. Require one
-explicit user approval for that exact mutation set.
+explicit approval of the approver for that exact mutation set.
 
 A reference to an item in the same set does not exist before publication.
 Show it as `<ref: <marker>>`, where `<marker>` is the referenced item's
 work-item marker. Approval covers replacing exactly that placeholder with the
-created issue URL. Any other body change requires fresh approval.
+created issue URL. Any other body change requires a new preview and a new
+approval.
 
 ## Failure Recovery
 
-After any partial failure, stop. Report every created issue URL, every
+After any partial failure, make no further tracker write before the recovery
+below. Report every created issue URL, every
 uncreated item, and every item whose outcome is unknown. A timeout, lost
 connection, or successful exit without a printed URL produces an unknown
 outcome. Never retry creation blindly.
@@ -142,7 +171,8 @@ Resolve each unknown item by its exact marker:
 
 1. Run the marker search from Read Operations. One hit resolves the item to
    that URL. Two or more hits mean the marker was reused; report every URL and
-   ask the user which issue to keep.
+   ask the approver which issue to keep. A close of another one is a state
+   change under [the mutation gate](#mutation-gate).
 2. Zero hits do not prove failure because GitHub search lag has no documented
    bound. Also run:
 
@@ -151,9 +181,12 @@ Resolve each unknown item by its exact marker:
    Resolve only an issue whose body contains the exact marker line. Matching
    title or creation time alone is insufficient.
 3. If both checks fail, report the marker, exact title, and attempt time.
-   Keep the outcome unknown. Recreate only after the user inspects the
-   repository and confirms the issue is absent.
+   Keep the outcome unknown. Recreate only after the approver confirms the
+   issue is absent from reads by number, which do not depend on the search
+   index: every issue from the newest number down to one created before the
+   attempt time, none of which holds the marker line. The recreation takes a
+   new preview that shows those reads.
 
 Resume only after every unknown outcome is resolved, the remaining mutation
-set is recomputed, and the user approves that remaining set. Never repeat the
+set is recomputed, and the approver approves that remaining set. Never repeat the
 full create loop.

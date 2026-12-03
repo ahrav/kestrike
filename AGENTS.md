@@ -256,5 +256,8 @@ workflows or reasoning about CI lane order and runner capacity. Apply its
 nightly/manual admission rule before adding or reclassifying a CI lane. When a test
 fails in CI or needs an ignore, follow the flaky-test policy in
 [the lane evidence rules](docs/agents/ci.md#lane-evidence-and-flaky-tests).
-Tracker mutations require approval of the exact preview. Do not publish
-private source references in GitHub issues.
+Make a tracker mutation only from an exact preview that its approver has
+approved by its digest, with the approval on record ahead of the first write.
+`docs/agents/issue-tracker.md` names the approver: the campaign's lead, or
+another seat of the campaign where the lead writes; a run with no approver
+makes none. Do not publish private source references in GitHub issues.

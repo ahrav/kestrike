@@ -105,26 +105,119 @@ selects the full suite.
 
 ### A landing gate outside the workflow
 
-A gate that lands branches on `main` from outside this workflow takes its
-verdict on a joined tree from `cargo test --workspace --no-fail-fast` and from
-the script commands of the `comment-policy` and `lane-script` jobs. The
-`rust-format`, `preflight`, `workspace`, `campaigns`, `search`, `fuzz-smoke`,
-`rc11` and `rust-gate` jobs then stand outside that verdict. The table names,
-for each judgment those jobs make beyond the suite's pass, the cover it has
-today: a command the gate runs at every landing, from the checkout's root with
-the workflow's pins in its environment; a whole run of the lane on `main`'s
-tip every two hours; or the workflow's own runs alone. An entry the gate does
-not run yet is named as one, with the commands it takes.
+A campaign that lands branches on `main` from outside this workflow reads a
+change three times: in the verdict on the pull request's head, in its gate's
+list on the joined tree at every landing, and in a run on `main`'s tip every
+two hours. This section is the one text of that rule;
+[the decision record](../DECISIONS.md) holds the rulings in its entries of
+2026-12-03 03:23, 10:15, 16:20 and 17:50.
+
+The verdict on a head reads the jobs of the head's `agent-checks` run and
+neither the run's conclusion nor its gate job: `workspace`, `rc11` and
+`rust-gate` stand outside it, and no result of theirs holds a head. On a
+pull request the jobs inside it are `comment-policy`, `lane-script`,
+`rust-format`, `preflight`, `fuzz-smoke`, `campaigns` and `search`. A job
+inside the verdict that ended failing holds the head, unless an entry of the
+campaign's aside file covers that check: the entry names the check, its
+failing run, a cause that lies outside the pull request's change and what
+shows that cause, and the verdict then flags the check with the cause and
+holds nothing on it. A seat other than the session that acts on the head
+writes and approves the entry: the campaign's lead, or another seat of the
+campaign where the lead acts. The entry lifts no step of
+[the lane evidence rules](#lane-evidence-and-flaky-tests): a test that
+failed once in CI takes its `scripts/reproduce-test.py` run whatever the
+entry says. One that is queued,
+running or cancelled is passed over by the verdict, which
+carries a flag for the owner that counts it: by the owner's rule no landing
+waits on CI. `campaigns` and `search` need `workspace`, so both stay queued
+until it ends and are passed over at an ordinary landing, and a `workspace`
+run that does not succeed leaves both skipped; their lane judges are unrun
+at a landing either way. A sentence of this guide that says a gate stays
+unsuccessful, that a lane requires its own passing evidence or that a
+cancelled or pending run is not a passing gate states what the run and its
+gate job do, and no hold on a landing.
+
+At every landing the gate runs its list on the joined tree, from the
+checkout's root with the workflow's pins in its environment; the verdict's
+jobs ran on the test merge of the head with the base of their run. The list
+holds `rustfmt --check` over every tracked Rust file,
+`cargo check --workspace`,
+`cargo clippy --workspace --all-targets -- -D warnings`,
+`cargo test --workspace --no-fail-fast`, the script commands of the
+`comment-policy` and `lane-script` jobs, and the two script commands the
+table gives the `workspace` and `rust-gate` jobs at every landing. The
+script commands of `comment-policy` hold
+`bash scripts/forbid-comment-markers.sh`, and
+`python3 scripts/verify-receipts.py admit` and
+`python3 scripts/scan-weakened-tests.py`, each with its base, so a head
+whose `comment-policy`, `lane-script` or `rust-format` job has not ended
+meets that job's checks on the joined tree, under the toolchain the gate's
+host carries, except the 11 cases of `python3 scripts/test-rust-lane.py`
+that are marked for x86_64 alone: the gate's host is aarch64 and skips them
+at every landing. Of `scripts/rust-lane.sh` the list holds one run, the
+`rc11` job as a command of its own with the job's credit, and it holds no
+step that installs the pinned toolchain.
+
+Every two hours the campaign that lands the pull requests runs four lanes
+whole on the tip of `main`, on aarch64 hosts of its own: `rc11`, `workspace`,
+`campaigns` and `search`, each through `scripts/rust-lane.sh`. The decision
+record names that run by its lanes alone, and no record in this repository
+shows a job's credit command behind a lane, so the credit of the
+`workspace`, `campaigns` and `search` receipts has the workflow's own runs
+alone; the gate's `rc11` command credits that lane's receipt at every
+landing. A red line of
+that run gets its fix first in the campaign's order. The `preflight` and
+`fuzz-smoke` lanes and the `gate` and `aggregate` steps of `rust-gate` are
+in neither the gate's list nor that run.
+
+The cost is what none of the three reads. At any landing it is the `gate`
+and `aggregate` steps of `rust-gate`; the receipt credit of the
+`workspace` lane; and, of the Rust code and tests that an aarch64 build
+leaves out, under `cfg(target_arch = "x86_64")` or
+`cfg(not(target_arch = "aarch64"))`, `mod avx512` of
+`crates/kestrike/src/index/lanes.rs` and the libc `getrandom` path of
+`crates/kestrike/src/entropy.rs` among them, the clippy lints and the run
+of the tests, which the `workspace` job on the review host's x64 runner
+alone holds, outside the verdict. The compile of
+that code is unread of a head that lands while `fuzz-smoke`, `campaigns`
+and `search` are each queued, running, cancelled or skipped or under an
+aside entry:
+those three jobs build `kestrike` on x64 runners inside the verdict. Of
+a head that lands while a job is queued, running, cancelled or skipped, or
+with an aside entry over that job's failure, it is what the job alone reads:
+the `preflight` or `fuzz-smoke` lane; the receipt credit of the `campaigns`
+or `search` lane, which a `workspace` run that does not succeed leaves
+skipped; for `lane-script`, the 11 cases of the lane self-test that
+the gate's aarch64 host skips and the review host's x64 runner runs; and for
+`rust-format`, the pinned stable's rustfmt. The gate installs
+no toolchain and runs under the one its host carries. Its log of the lane
+self-test at the landing of 15:21 on 3 December holds the test that starts
+the pinned stable's Cargo as run, so the pinned release's `cargo` and
+`rustc` stood on that host's path; no line of its pass text names the
+rustfmt of its `rustfmt --check`. The workflow's run on `main` judges each
+of those behind the landing where its job ends, and holds nothing. Where
+that run's `workspace` job fails at its build, which
+[Runner capacity and isolation](#runner-capacity-and-isolation) expects of
+the present runners, it judges nothing of `workspace` and skips `campaigns`
+and `search`.
+
+The table names, for each judgment the `rust-format`, `preflight`,
+`workspace`, `campaigns`, `search`, `fuzz-smoke`, `rc11` and `rust-gate`
+jobs make beyond the suite's pass, the cover it has today: a command of the
+gate's list at every landing; a whole run of the lane on `main`'s tip every
+two hours; or the workflow's own runs alone. An entry the gate does not run
+yet is named as one, with the commands it takes.
 
 | Job | Judgment | Cover |
 | --- | --- | --- |
 | `workspace` | the atomic-site census self-test | every landing: `python3 scripts/test-classify-atomics.py` |
 | `rust-gate` | the Verus trust inventory | every landing: `python3 scripts/judge-verus.py reconcile` |
-| `rust-format` | the pinned stable rustfmt over every tracked Rust file, the Verus, GenMC and fuzz sources outside the workspace among them | every landing: `rustup run "$STABLE" rustfmt --check` over the files `git ls-files -z '*.rs'` lists |
-| `workspace` | format, check and clippy, the peak bound, the protocol contract case, the receipt and its credit | every two hours: `bash scripts/rust-lane.sh workspace`, then the job's credit command |
-| `campaigns`, `search` | each row's witness, member and bound lines, the receipt and its credit | every two hours: `bash scripts/rust-lane.sh campaigns` and `bash scripts/rust-lane.sh search`, each followed by its job's credit command |
+| `rust-format` | the pinned stable rustfmt over every tracked Rust file, the Verus, GenMC and fuzz sources outside the workspace among them | every landing: `rustfmt --check` over the files `git ls-files -z '*.rs'` lists, with the rustfmt the gate's host carries. No line of the gate's pass text names a toolchain, so the pinned stable's rustfmt has on record the workflow's own runs alone |
+| `workspace` | the lane's own format, check and clippy steps, the peak bound, the protocol contract case, the receipt and its credit | every two hours: `bash scripts/rust-lane.sh workspace`, whose check and clippy on the run's aarch64 hosts read no code that an aarch64 build leaves out. The receipt's credit: the workflow's own runs alone |
+| `campaigns`, `search` | each row's witness, member and bound lines, the receipt and its credit | every two hours: `bash scripts/rust-lane.sh campaigns` and `bash scripts/rust-lane.sh search`. Each receipt's credit: the workflow's own runs alone |
 | `workspace` | the selection judge's listing and execution checks | every two hours, as a step of the workspace lane's run. Not run at a landing today: the gate takes that entry next, with `python3 scripts/suite-with-selection.py` as its suite command in place of `cargo test --workspace --no-fail-fast`. The script runs the suite, its two listings and then `python3 scripts/select-tests.py run --cfg ordinary --arch ARCH` over the listings, the suite's output and its exit status |
-| `rc11` | the pinned herd7, each litmus outcome, the receipt and its credit | the workflow's own runs alone. Not run by the gate today: it takes this entry next, once its host has run the lane green and red with its herd7, as `bash scripts/rust-lane.sh herdtools`, `bash scripts/rust-lane.sh rc11`, then the job's credit command |
+| `workspace` | the clippy lints of the code that an aarch64 build leaves out, under `cfg(target_arch = "x86_64")` or `cfg(not(target_arch = "aarch64"))`, `mod avx512` of `crates/kestrike/src/index/lanes.rs` and the libc `getrandom` path of `crates/kestrike/src/entropy.rs` among it, and the run of the tests under those attributes | the workflow's own runs alone; the `fuzz-smoke`, `campaigns` and `search` jobs compile that code on x64 runners inside the verdict. Not run by the gate today: the entry it takes next is a `cargo check` and a `cargo clippy` for the target `x86_64-unknown-linux-gnu` on its aarch64 host, once that host holds what the build script of `spdk-sys` asks for that target: an x86_64 SPDK install whose flags an install record names, a C compiler and an `nm` for x86_64, and the x86_64 standard library. With the host's own install the script ends at "no install record names". The tests under those attributes keep the workflow's own runs |
+| `rc11` | the pinned herd7, each litmus outcome, the receipt and its credit | every landing: the `rc11` job as one command of the gate's list, `bash scripts/rust-lane.sh rc11`, whose first step holds the host's herd7 to the pin, with the job's credit command. The command ran green at landings; no red run of the lane on the gate's host is on record, so that the list stops a landing on this command's refusal remains to be shown by one run of the lane red with its herd7. Every two hours: `bash scripts/rust-lane.sh rc11` |
 | `preflight` | the native pins, the install's identity and the count of the registry tests listed and passed | the workflow's own runs alone |
 | `fuzz-smoke` | the pinned cargo-fuzz, the instrumented build, each target's seeds and timed run, the planted control, the receipt and its credit | the workflow's own runs alone |
 | `rust-gate` | the job results and the receipts of one run | the workflow's own runs alone: `gate` and `aggregate` read what only a workflow run holds |
@@ -586,9 +679,10 @@ succeed and checks that unselected heavy lanes are skipped on pull requests and
 pushes. It runs after failed dependencies, but a cancelled pull-request run does
 not queue a gate job on the fast runner. A cancelled pull-request run provides
 no passing gate or successful receipt aggregation: its gate job is skipped.
-GitHub reports a skipped job as a successful required status check, so the
-merge rule in [Concurrency](#concurrency) reads the run's conclusion, and a
+GitHub reports a skipped job as a successful required status check, so a
 branch rule that required only the gate check would admit a cancelled run.
+[The landing rule](#a-landing-gate-outside-the-workflow) states what holds a
+head at a landing.
 Scheduled and manual runs retain their
 advisory ASan cancellation rule. While no online runner carries an enabled
 lane's label, the job stays queued, the gate stays unsuccessful, and the run stays open until GitHub ends
@@ -2318,9 +2412,10 @@ a newer push to the pull request starts even when the previous revision awaits
 an unavailable runner; enabled lanes still require their own passing evidence.
 Pushes to a branch queue behind the running run of that branch instead of cancelling it, so every
 merge to `main` is followed by a completed run of the merged revision or of a
-later one. Scheduled and manual runs keep non-cancelling groups. A pull request
-merges only after its latest `agent-checks` run completed; a cancelled or
-pending run is not a passing gate. The closed-event workflow
+later one. Scheduled and manual runs keep non-cancelling groups. A cancelled
+or pending run is not a passing gate;
+[the landing rule](#a-landing-gate-outside-the-workflow) states what holds a
+head at a landing. The closed-event workflow
 shares the pull-request group and has no runnable job, checkout, token
 permissions, or Rust gate. Verify cancellation of queued and running work on
 GitHub; the local contract test does not exercise GitHub's scheduler.
