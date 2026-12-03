@@ -6388,13 +6388,14 @@ fn a_file_with_crlf_line_ends_and_a_record_with_any_line_ends_read_as_the_commit
     }
 }
 
-/// The refusals of seven checks over a store planted in the fill file with `c` beside a place the check
+/// The refusals of eight checks over a store planted in the fill file with `c` beside a place the check
 /// reads as a word edge. Rows one and two give the row's scope `fn extra` a second header of that
 /// spelling, with `c` directly behind it and with `c` directly ahead of it in a macro's tokens. Rows
 /// three and four plant the store under `impl Tr<c> for Extra` and name that scope without the spaces
 /// beside `c` and with them. Rows five and six pass `v<c> as u64` to the store and bind a call that
-/// spells the argument without the space behind `c` and with it. Row seven is the store with no `c`.
-fn word_edge_refusals(c: char) -> [Vec<(String, String)>; 7] {
+/// spells the argument without the space behind `c` and with it. Row seven plants `fn extra<c>` alone
+/// under the scope `fn extra`. Row eight names the scope of rows three and four up to `c`, `impl Tr<c>`.
+fn word_edge_refusals(c: char) -> [Vec<(String, String)>; 8] {
     let store = "state.store(1, Ordering::Release);";
     let function = format!("fn extra(state: &AtomicU64) {{\n    {store}\n}}");
     let implemented = format!(
@@ -6448,7 +6449,14 @@ fn word_edge_refusals(c: char) -> [Vec<(String, String)>; 7] {
         ),
         bound(format!("state.store(v{c}as u64")),
         bound(format!("state.store(v{c} as u64")),
-        with_extra(&function, vec![scoped(&["fn extra"])]),
+        with_extra(
+            &format!("fn extra{c}(state: &AtomicU64) {{\n    {store}\n}}"),
+            vec![scoped(&["fn extra"])],
+        ),
+        with_extra(
+            &implemented,
+            vec![scoped(&[&format!("impl Tr{c}"), "fn run"])],
+        ),
     ]
     .map(|plants| {
         let (report, code) = checked(plants);
@@ -6472,9 +6480,13 @@ fn word_edge_refusals(c: char) -> [Vec<(String, String)>; 7] {
 /// production file, a scope header, a find or a binding's call, or looks for a header: a second
 /// header with one directly behind it or ahead of it gives the scope two bodies, and the spaces beside
 /// one close, so a scope or a call spelled without them is held. A word character of Unicode 13.0 in
-/// the same place hides the second header and keeps its spaces. A scope and a call spelled as the
-/// source spells them are held with either. U+11F50 is a later decimal digit and U+1E4D0 a later
-/// letter; U+0663 is a digit and U+16F4 a letter of Unicode 13.0.
+/// the same place hides the second header and keeps its spaces. A whole header and a call spelled as
+/// the source spells them are held with either. A header with one directly behind it is a header, so
+/// `fn extra<c>` alone gives the scope `fn extra` its one body; and a scope named up to one, with a
+/// space and a word behind it in the source, is a header no longer, since that space closes. With a
+/// word character of Unicode 13.0 the first has no body and the second has its one. U+11F50 is a
+/// later decimal digit and U+1E4D0 a later letter; U+0663 is a digit and U+16F4 a letter of Unicode
+/// 13.0.
 #[test]
 fn a_code_point_assigned_after_unicode_13_is_no_word_character_of_a_scope_or_a_binding_s_call() {
     let two = (
@@ -6492,6 +6504,13 @@ fn a_code_point_assigned_after_unicode_13_is_no_word_character_of_a_scope_or_a_b
                 Vec::new(),
                 Vec::new(),
                 Vec::new(),
+                vec![(
+                    "enclosing item".to_owned(),
+                    format!(
+                        "planted: impl Tr{later} > fn run resolves to 0 bodies, or its body lacks the \
+                         find"
+                    ),
+                )],
             ],
             "U+{:X}",
             u32::from(later)
@@ -6519,6 +6538,10 @@ fn a_code_point_assigned_after_unicode_13_is_no_word_character_of_a_scope_or_a_b
                     ),
                 )],
                 Vec::new(),
+                vec![(
+                    "enclosing item".to_owned(),
+                    "planted: fn extra resolves to 0 bodies, or its body lacks the find".to_owned(),
+                )],
                 Vec::new(),
             ],
             "U+{:X}",
@@ -6538,6 +6561,12 @@ fn a_site_nested_beside_a_statement_that_differs_by_a_space_is_refused_with_eith
     for c in ['\u{11f50}', '\u{1e4d0}', '\u{663}', '\u{16f4}'] {
         let outer = format!("state.store(v{c} as u64, Ordering::Release);");
         let inner = format!("state.store(v{c}as u64, Ordering::Release);");
+        assert_eq!(
+            crate::genmc::normalized(&outer) == crate::genmc::normalized(&inner),
+            matches!(c, '\u{11f50}' | '\u{1e4d0}'),
+            "U+{:X}",
+            u32::from(c)
+        );
         let function = format!(
             "fn extra(state: &AtomicU64) {{\n    {outer}\n    fn inner(state: &AtomicU64) {{\n        \
              {inner}\n    }}\n}}"
@@ -6561,5 +6590,68 @@ fn a_site_nested_beside_a_statement_that_differs_by_a_space_is_refused_with_eith
             u32::from(c)
         );
         assert_eq!(items(member(&report, "refusals")).len(), 1, "{report:?}");
+    }
+}
+
+/// A nested `fn` or `impl` is read as an item where the normalization joins its keyword to a code
+/// point that Unicode assigned after 13.0: a row whose site lies in `fn <c>inner`, in `impl <c>Spare`
+/// or in the `fn` of `a<c>fn inner` is refused as nested for U+1E4D0. For U+16F4, a letter of Unicode
+/// 7.0, the first two keep their space and are refused as nested, and `a<c>fn` is one name, so the
+/// third is accepted. The third also stands with the digits U+11F50 and U+0663, which start no name.
+#[test]
+fn a_nested_item_beside_a_code_point_assigned_after_unicode_13_is_still_an_item() {
+    let store = "state.store(1, Ordering::Release);";
+    let checked_in = |body: String| {
+        let function = format!("fn extra(state: &AtomicU64) {{\n    {body}\n}}");
+        let row = planted_row(&[
+            ("op", string("store")),
+            ("find", string(store)),
+            ("replace", string(&store.replace("Release", "Relaxed"))),
+        ]);
+        let (report, code) = checked(with_extra(&function, vec![row]));
+        let refusals = items(member(&report, "refusals")).len();
+        assert_eq!(usize::from(code), refusals, "{report:?}");
+        messages_of(&report, "enclosing item")
+    };
+    let nested = ["planted: its site lies in an item nested in fn extra"];
+    let none: [&str; 0] = [];
+    for c in ['\u{1e4d0}', '\u{16f4}'] {
+        let named = checked_in(format!(
+            "fn {c}inner(state: &AtomicU64) {{\n        {store}\n    }}"
+        ));
+        assert_eq!(named, nested, "fn U+{:X}", u32::from(c));
+        let implemented = checked_in(format!(
+            "impl {c}Spare {{\n        const _: () = {store}\n    }}"
+        ));
+        assert_eq!(implemented, nested, "impl U+{:X}", u32::from(c));
+    }
+    let behind = |c: char| checked_in(format!("probe! {{ a{c}fn inner() {{ {store} }} }}"));
+    for later in ['\u{11f50}', '\u{1e4d0}'] {
+        assert_eq!(behind(later), nested, "U+{:X}", u32::from(later));
+    }
+    for earlier in ['\u{663}', '\u{16f4}'] {
+        assert_eq!(behind(earlier), none, "U+{:X}", u32::from(earlier));
+    }
+}
+
+/// The place of a site in a normalized text is the length of the normalized text ahead of it, read
+/// with the class the whole text was normalized with. Ahead of the store below, the space behind
+/// U+1E4D0 closes and the space behind U+1E2C0, a letter of Unicode 12.0 of the same length in UTF-8,
+/// stays, so the store stands one byte further on with the earlier letter.
+#[test]
+fn a_site_s_place_counts_the_spaces_the_normalization_keeps() {
+    let store = "state.store(1, Ordering::Release);";
+    for (c, place) in [('\u{1e4d0}', 14), ('\u{1e2c0}', 15)] {
+        let production = format!("fn f() {{ a{c} b; {store} }}");
+        let normal = crate::genmc::normalized(&production);
+        let start = production
+            .find(store)
+            .expect("the store stands in the text");
+        assert_eq!(
+            super::place_of(&normal, &production, start),
+            place,
+            "{normal}"
+        );
+        assert_eq!(&normal[place..place + 11], "state.store", "{normal}");
     }
 }
