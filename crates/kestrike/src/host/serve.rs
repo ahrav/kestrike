@@ -113,8 +113,7 @@ pub type BringUp<'s, 'a, 'm, P, D, T> =
 /// owner in custody. A clock advance alone does not complete a bootstrap, which also needs device and authority
 /// progress.
 ///
-/// A tenure whose record names no checkpoint starts cold, and `bring_up` formats its volume when the bootstrap reads
-/// `Unformatted`, both root slots invalid.
+/// A tenure whose record names no checkpoint starts cold.
 ///
 /// The host has no invalidation-feed client. A loaded volume begins replay at position 0 of the storage's own feed
 /// contract and reports it complete at once, so a `Live` warm tenure honors the invalidations its fenced coverage
