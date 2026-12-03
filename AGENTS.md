@@ -115,10 +115,10 @@ block device.
   `cargo test -p kestrike-tools --test tools -- host_stop_controller:: host_stop:: host_stop_checks:: host_stop_support::`.
   The pre-push hook runs those cases on the pushed tips that need them, and the
   `workspace` job runs them with every case of the crate.
-- Do not run Miri unless the user asks for it or a change touches `unsafe`
-  code in a way the test suite cannot otherwise check. A Miri pass over
-  `kestrike` takes many minutes; when it is needed, run it after the push,
-  not as a gate before it.
+- Run Miri only where a change touches `unsafe` code in a way the test suite
+  cannot otherwise check, or where you judge its evidence worth its cost and
+  record the reason in the pull request. A Miri pass over `kestrike` takes many
+  minutes; when it is needed, run it after the push, not as a gate before it.
 - Never append a comment-lint `allow(...)` override marker. Rewrite or delete
   the comment instead. `.githooks/pre-commit` checks staged additions with
   `scripts/forbid-comment-markers.sh --staged`.
@@ -132,9 +132,9 @@ Apply these rules to every commit and PR.
   outside the repo. A PR lands the selected implementation and its tests, not
   the candidates or the measurements that chose it.
 - Ship one implementation per mechanism. Do not add a fallback, a second
-  backend, or a runtime switch between approaches unless the user approves a
-  specific reason. Runtime CPU-feature dispatch over a reference path is one
-  mechanism.
+  backend, or a runtime switch between approaches without a specific reason
+  recorded in `docs/DECISIONS.md` in the same change. Runtime CPU-feature
+  dispatch over a reference path is one mechanism.
 - This system chooses performance over simplicity. A change made for
   performance records the figure, its baseline, the host and the workload in
   the pull request or a commit message. A gain recorded that way outranks a
@@ -143,8 +143,8 @@ Apply these rules to every commit and PR.
   measurement frame's PASS receipt; see
   [Hardware and FIS](docs/agents/ci.md#hardware-and-fis).
 - Before committing, check the diff for a benchmark, feature flag, or code
-  path that exists only to compare or measure alternatives. Remove it, or stop
-  and ask.
+  path that exists only to compare or measure alternatives. Remove it, or
+  keep it with the reason recorded in `docs/DECISIONS.md`.
 
 ## Documentation
 
@@ -202,8 +202,8 @@ workflows or reasoning about CI lane order and runner capacity. Apply its
 nightly/manual admission rule before adding or reclassifying a CI lane. When a test
 fails in CI or needs an ignore, follow the flaky-test policy in
 [the lane evidence rules](docs/agents/ci.md#lane-evidence-and-flaky-tests).
-Tracker mutations require approval of the exact preview. Do not publish
-private source references in GitHub issues.
+Make a tracker mutation from its exact preview, checked as the tracker guide
+directs. Do not publish private source references in GitHub issues.
 
 ## Ownership and autonomy
 
@@ -257,4 +257,4 @@ End each run with a short report for a reader who saw none of your work: what
 changed, what you decided and why, what you tried that failed, and what comes
 next. List every behavior change, including small ones.
 
-**In this repository.** Decisions that change what this repository holds are recorded in `docs/DECISIONS.md`, each with its reason. A merge follows the decision under "Landing" there: a pull request lands behind the gate on the merged tree and the read of both automated reviewers, and that is what "CI is green" means here. This repository is public, so no spend figure, account number, host name or credential is written into it; `docs/SPEND.md` says where the spend record is kept and who holds the sum. The roadmap is kept in the tracker, as the parent specifications and their tickets. Left as blocked on purpose: every path that `frozen_paths` of `chaos/project.yaml` lists, which the chaos contract freezes, and the value of every secret, which is written into no file, pull request, issue or log; a credential is created or rotated through the secret store by the role that holds it. A run or a step that a safety classifier stops is blocked on purpose: it stays stopped, you report it as stopped with the path of its record, and you go on with other work.
+**In this repository.** Decisions that change what this repository holds are recorded in `docs/DECISIONS.md`, each with its reason. A merge follows the decision under "Landing" there, and that decision is what "CI is green" means here. This repository is public, so no spend figure, account number, host name or credential is written into it; `docs/SPEND.md` says where the spend record is kept and who holds the sum. The roadmap is kept in the tracker, as the parent specifications and their tickets. Left as blocked on purpose: every path that `frozen_paths` of `chaos/project.yaml` lists, which the chaos contract freezes, and the value of every secret, which is written into no file, pull request, issue or log; a credential is created or rotated through the secret store by the role that holds it. A run or a step that a safety classifier stops is blocked on purpose: it stays stopped, you report it as stopped with the path of its record, and you go on with other work.

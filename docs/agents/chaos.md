@@ -270,8 +270,9 @@ rule above holds for every later sweep, a run of record made again included.
 Before the first run of a session, before any run on a worker other than the one the
 fence receipts under `chaos/receipts/fences/` name, and once in every 24 hours of a
 session, the fences are checked in this order. First run the contract check. When it names
-a fence `probe-not-refused`, keep that receipt as it is, start no run, and ask the owner
-or the workstream's lead. Otherwise record again the probe of each fence that meets both
+a fence `probe-not-refused`, keep that receipt as it is, start no run, and take the
+fence to the workstream's lead or the role that holds the credential it probes.
+Otherwise record again the probe of each fence that meets both
 conditions of "Validate the contract", with the probe command there, since the probe
 replaces the fence's receipt. While their strings equal the row at the base or the freeze,
 all five fences meet the first condition: the four credential fences, whose probe strings

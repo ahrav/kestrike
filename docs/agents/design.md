@@ -35,9 +35,9 @@ When you see it:
    with two types.
 3. Size it in call sites and lines. When its one-time cost is comparable to the
    accretive change plus its debt, do the refactor.
-4. When the refactor exceeds the task's scope, draft a ticket under
-   [the issue workflow](issue-tracker.md) and ask the user to approve the debt.
-   Publish the ticket or take the shortcut only with that approval.
+4. When the refactor exceeds the task's scope, draft a ticket that names the
+   debt and publish it under [the issue workflow](issue-tracker.md). Take the
+   shortcut only once that ticket stands.
 
 Locally minimal changes remain the default. A new input is sometimes a new
 input. Callbacks, builders, options structs, and generics are fine when chosen

@@ -27,8 +27,10 @@ builds allows both lints, including simulation doubles such as
 `storage::device::sim`. Each integration-test root checks both lists unless it
 opts out. Give each exception a reason naming the seam or explaining why the use
 lies outside simulation. For a listed use in simulated code with no confirmed
-seam, [classify the finding](#classify-every-result) and obtain owner approval
-before recording the open point in an exception. Fresh-process replay checks
+seam, [classify the finding](#classify-every-result), and record the open
+point in an exception only once the lead of the work that owns that code
+decides it, with the decision recorded in `docs/DECISIONS.md`.
+Fresh-process replay checks
 determinism on the paths the worker runs with recovery helpers inline, and
 with a store lane inline when a path starts one under the worker's flag.
 Thread timing needs separate evidence.
@@ -40,8 +42,8 @@ Thread timing needs separate evidence.
 | Safety bug | The cache serves or publishes bytes other than the object's, loses an object it published or an upload whose publication it acknowledged, admits one wire identity twice, releases custody a device still holds, or crosses a session or owner isolation boundary. | Critical |
 | Correctness bug | The cache breaks any other agreed property: an assertion in cache code fails, a frame states something false, a state machine reaches a state its invariant excludes, or a model invariant fails. | Critical |
 | Minor bug | An agreed property breaks and the effect stays in a report counter, a diagnostic, a status more conservative than the contract states, a document or comment that misstates a contract the code keeps, or the test harness. | Normal; fix it |
-| Availability or performance observation | Every agreed property holds, and the cache refuses, delays or spends more than it could: a typed refusal or a timeout inside the request's deadline, latency, memory, or repeated work. | Owner decides |
-| Design question | The cache does what its agreed contract says, and you propose a different contract. | Owner decides |
+| Availability or performance observation | Every agreed property holds, and the cache refuses, delays or spends more than it could: a typed refusal or a timeout inside the request's deadline, latency, memory, or repeated work. | The lead of the work that owns the contract decides |
+| Design question | The cache does what its agreed contract says, and you propose a different contract. | The lead of the work that owns the contract decides |
 | Harness result | The run ended `unsuccessful` or `inconclusive`, or the scenario's own goal or generator stopped it. | Fix when it costs coverage |
 
 Classify a violation by the effect its replay shows. When the effects with
@@ -103,12 +105,16 @@ observed makes that behavior the contract unless another of the six places
 forbids it, and your finding is then an observation or a design question.
 
 A bound, deadline or expectation that you introduce is a hypothesis. A run
-that exceeds it is an observation until the owner adopts the bound as a
-property. When two sources disagree, such as a comment and a merged pull
+that exceeds it is an observation until the lead of the work that owns the
+contract adopts the bound as a property, with the decision recorded in
+`docs/DECISIONS.md`. When two sources disagree, such as a comment and a
+merged pull
 request's notes, or a merged pull request's disclosure and an obligation
 record, report the disagreement, classify the finding against the source
-that forbids the behavior, and ask the owner which one holds. Correct the
-other text after the owner answers; that correction is a minor bug fix.
+that forbids the behavior, and take the question of which one holds to the
+lead of the work that owns the contract. Correct the other text once that
+lead's decision is recorded in `docs/DECISIONS.md`; that correction is a
+minor bug fix.
 
 ## Write a profile or scripted history
 
@@ -335,8 +341,8 @@ contract run. When a defect escaped simulation because the two devices
 differ, add a row and a pin for each side in the fix's pull request. The
 guard `every_listed_difference_is_pinned` checks each pin against the
 obligation catalog, the test inventory and the hardware manifest, and names
-what is missing. The owner approves, in that pull request, each new
-or changed row whose treatment is `Outside`.
+what is missing. The lead of the work that owns the disk contract decides,
+in that pull request, each new or changed row whose treatment is `Outside`.
 
 ### Replay a control run
 
@@ -718,8 +724,8 @@ report it as a candidate.
    agree. A split verdict keeps it a candidate at its class; report both
    verdicts. A verdict that depends on the owner's intent makes it a design
    question. When that intent is which of two disagreeing sources holds, the
-   finding keeps the class that disagreement gives it until the owner
-   answers.
+   finding keeps the class that disagreement gives it until the lead of the
+   work that owns the contract decides which source holds.
 5. When a model under `tla/` or `quint/` covers the property, its model case
    passes.
 6. The effect is stated for builds with and without debug assertions, and the
@@ -732,8 +738,8 @@ requires.
 ## Act on each class
 
 - **Safety, correctness and minor bugs.** Preview a ticket with the class,
-  the property, the trigger, the effect and the evidence, and open it after
-  approval of the exact preview, as [the tracker guide](issue-tracker.md)
+  the property, the trigger, the effect and the evidence, and open it from
+  that exact preview, as [the tracker guide](issue-tracker.md)
   directs. Land the fix and its regression in one pull request that names the
   invariant.
   When the ticket opens ahead of its fix and a scripted history can reach

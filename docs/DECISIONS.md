@@ -25,4 +25,4 @@ Decisions that change what this repository holds, each with its reason. A new de
 
 ## Landing
 
-- **2026-11-28. A pull request lands behind a local gate on the merged tree and the read of both automated reviewers on its head, with no review thread left open, as one merge commit.** Reason: `main` then holds only trees a gate ran on, and each change keeps its history. A blocker a reviewer raised is fixed, or its decline is confirmed by a second reading, before its thread closes.
+- **2026-11-28. A pull request lands behind a local gate on the merged tree and the read of both automated reviewers on its head, with no review thread left open, as one merge commit.** Reason: `main` then holds only trees a gate ran on, and each change keeps its history. A blocker a reviewer raised is fixed, or its decline is confirmed by a second reading that reviewers who did not raise the finding make, before its thread closes, and the section "Findings" of `REVIEW.md` governs how a finding's thread closes.
