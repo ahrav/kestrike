@@ -9,8 +9,8 @@ use kestrike_tools::text::Text;
 
 use super::signals::{stopped, stub_top};
 use super::support::{
-    Call, Fixture, Running, SPAWN, assert_alive, at, executable, kill, pid_in, private_dir,
-    real_git, state_of, text, wait_for, write,
+    Call, Fixture, Running, SPAWN, assert_alive, at, executable, pid_in, private_dir, real_git,
+    state_of, text, wait_for, write,
 };
 use crate::pre_push_checks::file_size::started;
 use crate::scratch_support::{
@@ -259,7 +259,9 @@ fn a_runner_that_exits_while_a_descendant_holds_its_pipe() {
         });
         let holder_file = fx.state.join("holder.pid");
         wait_for(&holder_file);
-        let holder = Holder(pid_in(&holder_file));
+        let holder = fx
+            .pinned(&holder_file)
+            .expect("the holder carries the fixture's state directory");
         let stub = pid_in(&fx.state.join("stub.pid"));
         let start = Instant::now();
         while state_of(stub).is_some() {
@@ -273,11 +275,15 @@ fn a_runner_that_exits_while_a_descendant_holds_its_pipe() {
             running.signal(libc::SIGTERM);
             let done = running.finish();
             stopped(&fx, &done, libc::SIGTERM);
-            assert_alive(holder.0);
+            assert_alive(holder.pid);
         } else {
             std::thread::sleep(Duration::from_millis(500));
             assert_alive(running.pid());
-            assert!(kill(holder.0, libc::SIGKILL));
+            assert_eq!(
+                holder.signal(libc::SIGKILL).ok(),
+                Some(true),
+                "the holder takes SIGKILL"
+            );
             let done = running.finish();
             assert_eq!(done.code, 0, "{}", done.shown());
             fx.assert_checkout_unchanged();
@@ -300,7 +306,9 @@ fn a_signal_after_the_runner_exits_skips_the_held_pipe() {
     }));
     let holder_file = fx.state.join("holder.pid");
     wait_for(&holder_file);
-    let holder = Holder(pid_in(&holder_file));
+    let holder = fx
+        .pinned(&holder_file)
+        .expect("the holder carries the fixture's state directory");
     let start = Instant::now();
     let done = running.finish();
     assert!(
@@ -308,15 +316,7 @@ fn a_signal_after_the_runner_exits_skips_the_held_pipe() {
         "the stop returns while the pipe is held"
     );
     stopped(&fx, &done, libc::SIGTERM);
-    assert_alive(holder.0);
-}
-
-struct Holder(i32);
-
-impl Drop for Holder {
-    fn drop(&mut self) {
-        kill(self.0, libc::SIGKILL);
-    }
+    assert_alive(holder.pid);
 }
 
 #[test]
