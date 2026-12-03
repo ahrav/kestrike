@@ -1183,6 +1183,21 @@ fn a_second_blob_limit_is_a_fault_over_warm_tables_beside_a_second_sources_of_th
         (fault.kind(), fault.sentence()),
         (Kind::Fault, &crossed(limit, first))
     );
+    let fault = constant(&mut planted.sources(), &mut fresh, &path, &name)
+        .expect_err("a Sources of the default limit is refused behind a named one");
+    assert_eq!(
+        (fault.kind(), fault.sentence()),
+        (Kind::Fault, &crossed(limit, READ_LIMIT))
+    );
+    let mut unnamed = Constants::new();
+    let bound = anchored(&mut planted.sources(), &mut unnamed, &path, &symbol);
+    assert_eq!(bound, Ok(None));
+    let fault = constant(&mut lowered(), &mut unnamed, &path, &name)
+        .expect_err("a named limit is refused over a table read under the default one");
+    assert_eq!(
+        (fault.kind(), fault.sentence()),
+        (Kind::Fault, &crossed(READ_LIMIT, limit))
+    );
 }
 
 #[test]
