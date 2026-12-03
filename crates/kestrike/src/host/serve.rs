@@ -1,3 +1,49 @@
+//! [`bring_up`] takes the [`Tenure`] that [`recover`](super::recover::recover) returned to a `Live` owner endpoint
+//! over that tenure's volume. [`serve`] polls that owner until one [`Exit`] ends its tenure and tears it down, and
+//! [`wait`] holds a process with no tenure, rereading its role once per view period.
+//!
+//! Invariants:
+//!
+//! - FENCE-BEFORE-USE: [`bring_up`] installs the tenure's coverage fencing before the owner's first poll, so the
+//!   fencing covers every FILL and INVALIDATE the tenure admits.
+//! - ONE-ATTACH: an incarnation attaches its volume once and reaches `Live` only through the bootstrap of that
+//!   attach.
+//! - CUSTODY-RETURNS: a bring-up that ends short of `Live` returns the transport and the value that holds the
+//!   driver, in [`Custody`], so the caller can stop the driver.
+//! - HOST-LOSS-KEEPS-VOLUME: a bring-up that ends short of `Live` requests a flip only where the tenure's authority
+//!   withdrew with one or the volume shows another build's format to a tenure of shared reach. When the bootstrap
+//!   or the replay ends short of `Live`, a withdrawal that requested a flip yields [`Exit::Retire`] at its target, a
+//!   volume of another build's format yields the exit STORED-FORMAT-RETIRES gives it, and every other outcome
+//!   yields [`Exit::Held`] at the tenure's `(g, owner, E)`. A refused setup step yields [`Exit::Fault`], and a turn
+//!   that unwinds yields [`Rerun::Unwound`].
+//! - HELD-LOAD: a bring-up that ends [`Exit::Held`] over a warm load that ended refused returns the owner, which
+//!   holds the refusal, the retention account and the read count. [`bring_up`] reads them
+//!   ([`Unbrought::refused_load`]), builds the incarnation's one final status from them and from the volume's
+//!   recovery status ([`held_load_status`]) and hands it over to the incarnation's status cell ([`hand_over`])
+//!   before it returns, so before the caller tears the owner down. A hand-over that failed on every try comes back
+//!   in [`Unbrought::unpublished`]. Every other end of a bring-up publishes nothing.
+//! - STORED-FORMAT-RETIRES: a bootstrap that ends `MetadataOutcome::ForeignFormat`, a root pair whose whole root
+//!   another encoding version wrote, under an authority that stands yields [`Exit::Retire`] at the tenure's
+//!   `(g, owner, E)`, the request a restart refused on `restart::Check::Volume` raises: no retry changes a stored
+//!   format, and the remedy is the volume's retirement to the spare. Where that authority's basis is the record (a
+//!   single-reach tenure, whatever its label), the same end yields [`Exit::Fault`] with [`SINGLE_REACH_FOREIGN`]
+//!   in place of the retirement request, and the process ends. An authority that withdrew with no flip request, or
+//!   closed, holds, and the next tenure of shared reach that attaches the volume raises the request. A root whose
+//!   version field is damaged reads `Unsupported`, a root slot whose read failed reads `SlotUnreadable`, beside a
+//!   whole root of another version included, and a slot that fails its identity reads `Unloadable`; each holds,
+//!   since none shows the format.
+//! - ONE-ARENA: the volume attaches over the arena the tenure's fencer built its table over, the one whose memory
+//!   the recovered driver registered.
+//! - ONE-EXIT, NoPredecessorEffectAfterFB: [`serve`] ends its tenure through one [`Exit`], then closes the owner
+//!   and polls until [`Owner::blockers`] reports nothing, a close or a poll unwinds, or the caller's patience ends.
+//!   [`Owner::shutdown`] follows and returns the driver and the transport for the proven stop only for an owner
+//!   with no blocker, and [`serve`] returns the exit as the caller's to act on only beside those parts
+//!   ([`Served::Ended`]); any other owner comes back whole ([`Served::Kept`]).
+//! - ROLE-BOUND: a tenure whose authority observed a later tenure ends `Deposed` with no retirement request of its
+//!   own; a tenure whose planned transfer the store acknowledged ends `Stopped`, with no retirement request, though
+//!   its committed record shows the later tenure. [`wait`] issues only role reads: no store write and no device command. A role read that raises the
+//!   client's watermark records it in the client's host-local log.
+
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 
