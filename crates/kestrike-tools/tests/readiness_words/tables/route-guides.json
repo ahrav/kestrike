@@ -31,7 +31,7 @@
   {"case": "the_committed_standby_capacity_guide_ends_the_warm_up_hold_for_a_run_that_admitted_a_hostless_directory",
    "hand": "closing",
    "words": {"document": "docs/runbooks/failover/RB-route-standby-capacity.md",
-             "region": [{"after": "A row of the four fires on this tree only"}],
+             "behind": [{"after": "A row of the four fires on this tree only"}],
              "in": ["in a run that admitted a directory with no host in the zone at some tick",
                     "latches",
                     "`survey` in `failover/zone_loop/plan.rs`"],

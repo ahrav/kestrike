@@ -1,11 +1,11 @@
 #![cfg(target_os = "linux")]
-//! Each case reads its document path, cuts and expected words from a hand row in
+//! Each hand case reads its document path, cuts and expected words from a hand row in
 //! `readiness_words/tables/route-guides.json`.
 
 use std::collections::BTreeSet;
 
 use kestrike_tools::classes;
-use kestrike_tools::json::Value;
+use kestrike_tools::json::{Object, Value};
 use kestrike_tools::readiness;
 
 use crate::readiness_words::{
@@ -25,26 +25,29 @@ const NEED: &str = "the_committed_standby_capacity_guide_reads_the_fresh_need_co
 const BRANCH: &str = "no_committed_runbook_states_what_a_branch_of_the_repository_does";
 const RECORD: &str = "the_committed_guides_take_no_count_from_an_alarm_record_and_name_the_sealed_status_as_its_one_home";
 
-/// `READ` lists `(case, label)` of each hand row the cases of this module read, in table order.
-const READ: [(&str, &str); 18] = [
-    (STORE, "withdrawal"),
-    (HOLD, "closing"),
-    (LABELS, "restarting-planned"),
-    (LABELS, "restarting-transfer-refused"),
-    (LABELS, "restarting-transfer-unknown"),
-    (DEVICE, "retired"),
-    (DEVICE, "lookahead"),
-    (DEVICE, "anchors"),
-    (FLIP, "flip-true"),
-    (FLIP, "flip-false"),
-    (FLIP, "other-withdrawal"),
-    (SCHEMA, "rollback"),
-    (SCHEMA, "returned"),
-    (SILENT, "ending"),
-    (NEED, "first"),
-    (BRANCH, "sweep"),
-    (RECORD, "fired"),
-    (RECORD, "sweep"),
+type Check = fn(&Words);
+
+/// `READ` lists each hand row the cases of this module read, in table order, with the check that
+/// reads it.
+const READ: [(&str, &str, Check); 18] = [
+    (STORE, "withdrawal", linked),
+    (HOLD, "closing", closing),
+    (LABELS, "restarting-planned", sentence_links),
+    (LABELS, "restarting-transfer-refused", sentence_links),
+    (LABELS, "restarting-transfer-unknown", sentence_links),
+    (DEVICE, "retired", sentence_links),
+    (DEVICE, "lookahead", lookahead),
+    (DEVICE, "anchors", anchors),
+    (FLIP, "flip-true", sentence_links),
+    (FLIP, "flip-false", sentence_links),
+    (FLIP, "other-withdrawal", sentence_links),
+    (SCHEMA, "rollback", linked),
+    (SCHEMA, "returned", linked),
+    (SILENT, "ending", ending),
+    (NEED, "first", first),
+    (BRANCH, "sweep", branch),
+    (RECORD, "fired", fired),
+    (RECORD, "sweep", record_sweep),
 ];
 
 fn rows() -> Table {
@@ -59,19 +62,34 @@ struct Words {
 }
 
 impl Words {
-    fn of(case: &str, label: &str) -> Self {
+    fn of(table: &Table, case: &str, label: &str) -> Self {
         let name = format!("hand row {label:?} of case {case}");
-        let words = hand(&rows(), case, label)
+        let words = hand(table, case, label)
             .unwrap_or_else(|error| panic!("{name}: {error}"))
             .clone();
         Self { name, words }
     }
 
-    fn get(&self, key: &str) -> Option<&Value> {
+    fn object(&self) -> &Object {
         match &self.words {
-            Value::Object(words) => words.get(key),
+            Value::Object(words) => words,
             _ => panic!("{}: the words are no object", self.name),
         }
+    }
+
+    fn only(&self, keys: &[&str]) {
+        for (key, _) in self.object().iter() {
+            assert!(
+                key.to_str().is_some_and(|key| keys.contains(&key)),
+                "{}: the key {} is unknown to its check",
+                self.name,
+                key.repr()
+            );
+        }
+    }
+
+    fn get(&self, key: &str) -> Option<&Value> {
+        self.object().get(key)
     }
 
     fn value(&self, key: &str) -> &Value {
@@ -91,25 +109,6 @@ impl Words {
         .unwrap_or_else(|| panic!("{}: {key} is no list of texts", self.name))
     }
 
-    fn document(&self, path: &str) -> String {
-        document(path).unwrap_or_else(|error| panic!("{}: document {path}: {error}", self.name))
-    }
-
-    /// `cut_text` applies the cuts of the row's `region` to `text`; `path` names the document in the
-    /// panic message.
-    fn cut_text(&self, text: &str, path: &str) -> String {
-        match cut(text, self.value("region")) {
-            Ok(Region::Text(text)) => text,
-            Ok(Region::Value(_)) => panic!("{}: document {path}: the region is no text", self.name),
-            Err(error) => panic!("{}: document {path}: {error}", self.name),
-        }
-    }
-
-    fn region(&self) -> String {
-        let path = self.text("document");
-        self.cut_text(&self.document(path), path)
-    }
-
     fn integer(&self, key: &str) -> usize {
         match self.value(key) {
             Value::Integer(n) => n.to_string().parse().ok(),
@@ -118,17 +117,38 @@ impl Words {
         .unwrap_or_else(|| panic!("{}: {key} is no integer", self.name))
     }
 
+    fn document(&self, path: &str) -> String {
+        document(path).unwrap_or_else(|error| panic!("{}: document {path}: {error}", self.name))
+    }
+
+    fn cut_text(&self, text: &str, path: &str, key: &str) -> String {
+        match cut(text, self.value(key)) {
+            Ok(Region::Text(text)) => text,
+            Ok(Region::Value(_)) => panic!("{}: document {path}: the region is no text", self.name),
+            Err(error) => panic!("{}: document {path}: {error}", self.name),
+        }
+    }
+
+    fn region(&self) -> String {
+        let path = self.text("document");
+        self.cut_text(&self.document(path), path, "region")
+    }
+
     fn selected(&self) -> Vec<String> {
         let link = self.get("link").map(|value| {
             pair(value).unwrap_or_else(|| panic!("{}: link is no pair of texts", self.name))
         });
         let mark = self.get("mark").map(|_| self.text("mark"));
+        assert!(
+            link.is_none() || mark.is_none(),
+            "{}: link and mark both stand",
+            self.name
+        );
         sentences(&self.region())
             .into_iter()
-            .filter(|part| match (&link, mark) {
-                (Some(link), _) => links(part).contains(link),
-                (None, Some(mark)) => part.contains(mark),
-                (None, None) => true,
+            .filter(|part| {
+                link.as_ref().is_none_or(|link| links(part).contains(link))
+                    && mark.is_none_or(|mark| part.contains(mark))
             })
             .collect()
     }
@@ -151,8 +171,16 @@ fn pair(value: &Value) -> Option<(String, String)> {
     }
 }
 
-fn linked(case: &str, label: &str) {
-    let words = Words::of(case, label);
+fn held<'a>(text: &str, marks: &[&'a str]) -> Vec<&'a str> {
+    marks
+        .iter()
+        .copied()
+        .filter(|mark| text.contains(mark))
+        .collect()
+}
+
+fn linked(words: &Words) {
+    words.only(&["document", "region", "link", "mark", "count", "in"]);
     let chosen = words.selected();
     if words.get("count").is_some() {
         let count = words.integer("count");
@@ -173,8 +201,8 @@ fn linked(case: &str, label: &str) {
     }
 }
 
-fn sentence_links(case: &str, label: &str) {
-    let words = Words::of(case, label);
+fn sentence_links(words: &Words) {
+    words.only(&["document", "region", "mark", "links"]);
     let found: Vec<Vec<(String, String)>> =
         words.selected().iter().map(|part| links(part)).collect();
     let asked: Option<Vec<Vec<(String, String)>>> = match words.value("links") {
@@ -191,6 +219,25 @@ fn sentence_links(case: &str, label: &str) {
     assert_eq!(found, asked, "{}", words.name);
 }
 
+fn closing(words: &Words) {
+    words.only(&["document", "behind", "in", "out"]);
+    let path = words.text("document");
+    let found = passages(&words.document(path));
+    let closing = found
+        .last()
+        .unwrap_or_else(|| panic!("{}: document {path} holds no passage", words.name));
+    let behind = words.cut_text(closing, path, "behind");
+    for mark in words.texts("in") {
+        assert!(behind.contains(mark), "{}: {mark:?} is absent", words.name);
+    }
+    let present = held(closing, &words.texts("out"));
+    assert!(
+        present.is_empty(),
+        "{}: {present:?} stand in the passage",
+        words.name
+    );
+}
+
 fn unfollowed(text: &str, head: &str, tail: &str) -> Vec<usize> {
     text.char_indices()
         .map(|(at, _)| at)
@@ -198,78 +245,14 @@ fn unfollowed(text: &str, head: &str, tail: &str) -> Vec<usize> {
         .collect()
 }
 
-fn swept(words: &Words) -> usize {
-    let index = words.text("index");
-    let files: BTreeSet<String> = match cut(&words.document(index), words.value("files")) {
-        Ok(Region::Value(Value::Array(items))) => items
-            .iter()
-            .map(|item| text_of(item).map(str::to_owned))
-            .collect::<Option<_>>()
-            .unwrap_or_else(|| panic!("{}: document {index}: a file is no text", words.name)),
-        Ok(_) => panic!("{}: document {index}: the files are no list", words.name),
-        Err(error) => panic!("{}: document {index}: {error}", words.name),
-    };
-    let mut found = Vec::new();
-    for file in &files {
-        let joined = words.cut_text(&words.document(file), file);
-        let held = words
-            .texts("out")
-            .into_iter()
-            .filter(|mark| joined.contains(mark));
-        found.extend(held.map(|mark| format!("{file}: {mark:?}")));
-    }
-    assert!(found.is_empty(), "{}: {}", words.name, found.join("; "));
-    files.len()
+fn lookahead(words: &Words) {
+    words.only(&["document", "region", "head", "tail"]);
+    let places = unfollowed(&words.region(), words.text("head"), words.text("tail"));
+    assert_eq!(places, Vec::<usize>::new(), "{}", words.name);
 }
 
-fn each_of(case: &str, check: fn(&str, &str)) {
-    for (_, label) in READ.iter().filter(|(read, _)| *read == case) {
-        check(case, label);
-    }
-}
-
-#[test]
-fn the_hand_rows_read_here_are_the_hand_rows_of_the_table() {
-    assert_eq!(hand_rows(&rows()), READ);
-}
-
-#[test]
-fn the_committed_store_guide_sends_a_host_log_withdrawal_that_reads_clear_again_to_the_step_that_escalates_it()
- {
-    linked(STORE, "withdrawal");
-}
-
-#[test]
-fn the_committed_standby_capacity_guide_ends_the_warm_up_hold_for_a_run_that_admitted_a_hostless_directory()
- {
-    let words = Words::of(HOLD, "closing");
-    let path = words.text("document");
-    let found = passages(&words.document(path));
-    let closing = found
-        .last()
-        .unwrap_or_else(|| panic!("{}: document {path} holds no passage", words.name));
-    let behind = words.cut_text(closing, path);
-    for mark in words.texts("in") {
-        assert!(behind.contains(mark), "{}: {mark:?} is absent", words.name);
-    }
-    for mark in words.texts("out") {
-        assert!(
-            !closing.contains(mark),
-            "{}: {mark:?} is present",
-            words.name
-        );
-    }
-}
-
-#[test]
-fn the_committed_deploy_guide_sends_each_restart_label_to_the_procedure_of_the_request_it_ends() {
-    each_of(LABELS, sentence_links);
-}
-
-#[test]
-fn the_committed_device_guide_routes_a_lost_volume_that_stands_behind_a_retirement_request() {
-    sentence_links(DEVICE, "retired");
-    let words = Words::of(DEVICE, "anchors");
+fn anchors(words: &Words) {
+    words.only(&["document", "anchors"]);
     let anchors = readiness::anchors(&words.document(words.text("document")));
     for anchor in words.texts("anchors") {
         assert!(
@@ -278,36 +261,10 @@ fn the_committed_device_guide_routes_a_lost_volume_that_stands_behind_a_retireme
             words.name
         );
     }
-    let words = Words::of(DEVICE, "lookahead");
-    let places = unfollowed(&words.region(), words.text("head"), words.text("tail"));
-    assert_eq!(places, Vec::<usize>::new(), "{}", words.name);
 }
 
-#[test]
-fn unfollowed_gives_each_place_of_the_head_that_the_tail_does_not_follow() {
-    assert_eq!(
-        unfollowed("x head, tail y", "head", ", tail"),
-        Vec::<usize>::new()
-    );
-    assert_eq!(unfollowed("x head y", "head", ", tail"), [2]);
-    assert_eq!(unfollowed("head, tail head.", "head", ", tail"), [11]);
-}
-
-#[test]
-fn the_committed_ownership_guide_routes_a_foreign_enumeration_by_the_flip_request() {
-    each_of(FLIP, sentence_links);
-}
-
-#[test]
-fn the_committed_deploy_guide_blocks_the_sealed_schema_count_and_the_return_of_a_host_outside_the_format_set()
- {
-    each_of(SCHEMA, linked);
-}
-
-#[test]
-fn the_committed_telemetry_guide_counts_a_host_with_no_report_advance_silent_and_blocks_the_sealed_gauge()
- {
-    let words = Words::of(SILENT, "ending");
+fn ending(words: &Words) {
+    words.only(&["document", "region", "out_end"]);
     let ending = words.text("out_end");
     assert!(
         !words.region().ends_with(ending),
@@ -316,10 +273,8 @@ fn the_committed_telemetry_guide_counts_a_host_with_no_report_advance_silent_and
     );
 }
 
-#[test]
-fn the_committed_standby_capacity_guide_reads_the_fresh_need_count_as_sealed_and_over_every_read_shard()
- {
-    let words = Words::of(NEED, "first");
+fn first(words: &Words) {
+    words.only(&["document", "region", "in"]);
     let found = sentences(&words.region());
     let first = found
         .first()
@@ -333,10 +288,34 @@ fn the_committed_standby_capacity_guide_reads_the_fresh_need_count_as_sealed_and
     }
 }
 
-#[test]
-fn no_committed_runbook_states_what_a_branch_of_the_repository_does() {
-    let words = Words::of(BRANCH, "sweep");
-    let files = swept(&words);
+fn swept(words: &Words) -> usize {
+    let index = words.text("index");
+    let files: BTreeSet<String> = match cut(&words.document(index), words.value("files")) {
+        Ok(Region::Value(Value::Array(items))) => items
+            .iter()
+            .map(|item| text_of(item).map(str::to_owned))
+            .collect::<Option<_>>()
+            .unwrap_or_else(|| panic!("{}: document {index}: a file is no text", words.name)),
+        Ok(_) => panic!("{}: document {index}: the files are no list", words.name),
+        Err(error) => panic!("{}: document {index}: {error}", words.name),
+    };
+    let marks = words.texts("out");
+    let mut found = Vec::new();
+    for file in &files {
+        let joined = words.cut_text(&words.document(file), file, "region");
+        found.extend(
+            held(&joined, &marks)
+                .into_iter()
+                .map(|mark| format!("{file}: {mark:?}")),
+        );
+    }
+    assert!(found.is_empty(), "{}: {}", words.name, found.join("; "));
+    files.len()
+}
+
+fn branch(words: &Words) {
+    words.only(&["index", "files", "region", "out", "above"]);
+    let files = swept(words);
     assert!(
         files > words.integer("above"),
         "{}: {files} files",
@@ -344,10 +323,13 @@ fn no_committed_runbook_states_what_a_branch_of_the_repository_does() {
     );
 }
 
-#[test]
-fn the_committed_guides_take_no_count_from_an_alarm_record_and_name_the_sealed_status_as_its_one_home()
- {
-    let words = Words::of(RECORD, "fired");
+fn record_sweep(words: &Words) {
+    words.only(&["index", "files", "region", "out"]);
+    swept(words);
+}
+
+fn fired(words: &Words) {
+    words.only(&["document", "opening", "field", "names"]);
     let source = words.document(words.text("document"));
     let opening = regex::escape(words.text("opening"));
     let body = classes::compiled(&format!(r"(?ms)^{opening}\n(.*?)^\}}"));
@@ -366,5 +348,100 @@ fn the_committed_guides_take_no_count_from_an_alarm_record_and_name_the_sealed_s
         .filter_map(|found| found.get(1).map(|name| name.as_str()))
         .collect();
     assert_eq!(names, words.texts("names"), "{}", words.name);
-    swept(&Words::of(RECORD, "sweep"));
+}
+
+fn each_of(case: &str) {
+    let table = rows();
+    let read: Vec<_> = READ.iter().filter(|(read, _, _)| *read == case).collect();
+    assert!(!read.is_empty(), "no hand row of case {case} is read");
+    for (_, label, check) in read {
+        check(&Words::of(&table, case, label));
+    }
+}
+
+#[test]
+fn the_hand_rows_read_here_are_the_hand_rows_of_the_table() {
+    let read: Vec<(&str, &str)> = READ
+        .iter()
+        .map(|(case, label, _)| (*case, *label))
+        .collect();
+    assert_eq!(hand_rows(&rows()), read);
+}
+
+#[test]
+fn unfollowed_gives_each_place_of_the_head_that_the_tail_does_not_follow() {
+    assert_eq!(
+        unfollowed("x head, tail y", "head", ", tail"),
+        Vec::<usize>::new()
+    );
+    assert_eq!(unfollowed("x head y", "head", ", tail"), [2]);
+    assert_eq!(unfollowed("head, tail head.", "head", ", tail"), [11]);
+}
+
+#[test]
+fn held_gives_each_mark_of_a_text_the_sweeps_cut_joins() {
+    let words = Words::of(&rows(), RECORD, "sweep");
+    let joined = |text: &str| words.cut_text(text, "a written text", "region");
+    assert_eq!(held(&joined("a mark b"), &["mark", "gone"]), ["mark"]);
+    assert_eq!(
+        held(&joined("a two\nwords b"), &["two words"]),
+        ["two words"]
+    );
+    assert_eq!(held(&joined("a b"), &["mark"]), Vec::<&str>::new());
+}
+
+#[test]
+fn the_committed_store_guide_sends_a_host_log_withdrawal_that_reads_clear_again_to_the_step_that_escalates_it()
+ {
+    each_of(STORE);
+}
+
+#[test]
+fn the_committed_standby_capacity_guide_ends_the_warm_up_hold_for_a_run_that_admitted_a_hostless_directory()
+ {
+    each_of(HOLD);
+}
+
+#[test]
+fn the_committed_deploy_guide_sends_each_restart_label_to_the_procedure_of_the_request_it_ends() {
+    each_of(LABELS);
+}
+
+#[test]
+fn the_committed_device_guide_routes_a_lost_volume_that_stands_behind_a_retirement_request() {
+    each_of(DEVICE);
+}
+
+#[test]
+fn the_committed_ownership_guide_routes_a_foreign_enumeration_by_the_flip_request() {
+    each_of(FLIP);
+}
+
+#[test]
+fn the_committed_deploy_guide_blocks_the_sealed_schema_count_and_the_return_of_a_host_outside_the_format_set()
+ {
+    each_of(SCHEMA);
+}
+
+#[test]
+fn the_committed_telemetry_guide_counts_a_host_with_no_report_advance_silent_and_blocks_the_sealed_gauge()
+ {
+    each_of(SILENT);
+}
+
+#[test]
+fn the_committed_standby_capacity_guide_reads_the_fresh_need_count_as_sealed_and_over_every_read_shard()
+ {
+    each_of(NEED);
+}
+
+#[test]
+fn no_committed_runbook_states_what_a_branch_of_the_repository_does() {
+    each_of(BRANCH);
+}
+
+#[test]
+fn the_committed_guides_take_no_count_from_an_alarm_record_and_name_the_sealed_status_as_its_one_home()
+ {
+    each_of(RECORD);
 }
