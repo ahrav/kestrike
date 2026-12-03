@@ -81,20 +81,26 @@ fn answer(planted: &Planted, records: &Records, worksheet: &Value) -> Value {
 }
 
 /// `paired` returns the answer a row expects of the library: the recorded `script` answer, or the
-/// row's `library` beside a non-empty `differs`. A fault pairs with a raised exception in both
-/// directions: a `script` that raised comes with a `library` of the one member `fault`, a
-/// non-empty text, and such a `library` comes with a `script` that raised. The row's `raises` then
-/// names the exception, `TypeError` or `KeyError`, and its `differs` holds that name.
+/// row's `library` beside a non-empty `differs`. A `script` is an object of one member, `open`,
+/// `refused` or `raises`, and a `library` of one member, `open`, `refused` or `fault`. A fault pairs
+/// with a raised exception in both directions: a `script` that raised comes with a `library` whose
+/// `fault` is a non-empty text, and such a `library` comes with a `script` that raised. The row's
+/// `raises` then names the exception, `TypeError` or `KeyError`, and its `differs` holds that
+/// name. `paired` rejects a row-level `raises` unless the `script` raised.
 fn paired(row: &Object) -> Result<&Value, String> {
+    let one = |answer: &Value, key: &str| matches!(answer, Value::Object(answer) if answer.len() == 1 && answer.get(key).is_some());
     let script = row.get("script").ok_or("a row holds the script's answer")?;
-    let raised = match script {
-        Value::Object(answer) => answer.get("raises"),
-        _ => None,
-    };
+    if !["open", "refused", "raises"]
+        .iter()
+        .any(|key| one(script, key))
+    {
+        return Err("a script's answer is one member: open, refused or raises".to_owned());
+    }
+    let raised = members(script).get("raises");
     let Some(library) = row.get("library") else {
-        return match raised {
-            None => Ok(script),
-            Some(_) => Err("a row whose script raises states the library's fault".to_owned()),
+        return match (raised, row.get("raises")) {
+            (None, None) => Ok(script),
+            _ => Err("a row whose script raises states the library's fault".to_owned()),
         };
     };
     let Some(Value::String(differs)) = row.get("differs").filter(|named| is_filled(named)) else {
@@ -103,14 +109,18 @@ fn paired(row: &Object) -> Result<&Value, String> {
     if json::dump(library) == json::dump(script) {
         return Err("a library answer differs from the script's".to_owned());
     }
-    let fault = matches!(library, Value::Object(answer)
-        if answer.len() == 1 && answer.get("fault").is_some_and(is_filled));
+    if !["open", "refused", "fault"]
+        .iter()
+        .any(|key| one(library, key))
+    {
+        return Err("a library answer is one member: open, refused or fault".to_owned());
+    }
+    let fault = members(library).get("fault");
     match (raised, row.get("raises")) {
-        (None, None) if !fault => Ok(library),
+        (None, None) if fault.is_none() => Ok(library),
         (Some(Value::String(raised)), Some(Value::String(named)))
-            if fault
+            if fault.is_some_and(is_filled)
                 && raised == named
-                && members(script).len() == 1
                 && ["TypeError", "KeyError"]
                     .iter()
                     .any(|name| *raised == *name)
@@ -351,11 +361,23 @@ fn every_row_that_names_a_control_differs_from_it_in_one_member() {
     assert_eq!(named.len(), 86, "the rows name their controls");
 }
 
-/// Each triple holds a rule's number in the order the rules run, a part of its refusal's sentence
-/// and a row that breaks that rule beside a passing control. Behind its own rule a row keeps every
-/// later rule, with four exceptions: the row of 395 leaves the later rules no tables to read, the
-/// row of 414 names an input the later rules look up and the worksheet lacks, the row of 437
-/// breaks the same rule in a second scenario, and the row of 454 also breaks rule 461.
+#[test]
+fn a_row_of_an_unassigned_code_point_differs_from_the_script_in_its_escape_alone() {
+    let row = row("an unread input named by an unassigned code point");
+    let script = refused_with(row.get("script").expect("the script's answer"));
+    assert!(script.contains("\\u0378"), "{script}");
+    assert_eq!(
+        refused_with(expected(row)),
+        script.replace("\\u0378", "\u{378}")
+    );
+}
+
+/// Each triple holds the number of a rule, which rises in the order the rules run, a part of the
+/// rule's refusal and a row that breaks that rule beside a passing control. Behind its own rule a
+/// row keeps every later rule, with four exceptions: the row of 395 makes `scenarios` a list,
+/// which the scenarios' rules read as an object, while its inputs and rows stay objects; the row
+/// of 414 names an input the later rules look up and the worksheet lacks; the row of 437 breaks
+/// the same rule in a second scenario; and the row of 454 also breaks rule 461.
 const ALONE: [(u32, &str, &str); 26] = [
     (383, "the worksheet keys are not", "version 0"),
     (386, "the worksheet pins another", "T844 row 47"),
@@ -467,7 +489,7 @@ fn named_rows(names: &[&str]) -> Vec<Value> {
 
 #[test]
 fn every_new_row_answers_as_recorded() {
-    assert_eq!(answers("new"), 145);
+    assert_eq!(answers("new"), 146);
 }
 
 #[test]
@@ -629,46 +651,70 @@ fn the_constants_are_the_scripts() {
     assert_eq!(one("WORKSHEET"), WORKSHEET);
 }
 
+/// Each copy of a recorded row breaks one condition of [`paired`] and keeps the others.
 #[test]
 fn a_fault_pairs_with_the_exception_the_script_raised_in_both_directions() {
     let text = |word: &str| Value::String(Text::from(word));
-    let raises = |name: &str| {
-        let mut raised = Object::new();
-        raised.insert("raises", text(name));
-        Value::Object(raised)
+    let one = |key: &str, value: Value| {
+        let mut answer = Object::new();
+        answer.insert(key, value);
+        Value::Object(answer)
     };
-    let fault = row("a list class");
-    assert!(paired(fault).is_ok());
-    let changed = |row: &Object, edits: &[(&str, Value)]| {
+    let raises = |name: &str| one("raises", text(name));
+    let changed = |row: &Object, edits: &[(&str, Option<Value>)]| {
         let mut row = row.clone();
         for (key, value) in edits {
-            row.insert(*key, value.clone());
+            match value {
+                Some(value) => row.insert(*key, value.clone()),
+                None => drop(row.remove(key)),
+            }
         }
         paired(&row).map(|_| ())
     };
-    let another = [
-        ("raises", text("ValueError")),
-        ("script", raises("ValueError")),
+    let fault = row("a list class");
+    let differs = word(fault.get("differs").expect("the row names its difference"));
+    assert!(differs.ends_with("TypeError"), "{differs}");
+    assert_eq!(paired(fault).map(|_| ()), Ok(()));
+    let outside = [
+        ("raises", Some(text("ValueError"))),
+        ("script", Some(raises("ValueError"))),
+        (
+            "differs",
+            Some(text(&differs.replace("TypeError", "ValueError"))),
+        ),
     ];
-    assert!(changed(fault, &another).is_err());
-    assert!(changed(fault, &[("raises", text("KeyError"))]).is_err());
-    let mut refused = Object::new();
-    refused.insert("refused", text("a sentence"));
-    assert!(changed(fault, &[("script", Value::Object(refused))]).is_err());
+    assert!(changed(fault, &outside).is_err());
+    let unnamed = differs.replace("TypeError", "an exception");
+    assert!(changed(fault, &[("differs", Some(text(&unnamed)))]).is_err());
+    assert!(changed(fault, &[("raises", Some(text("KeyError")))]).is_err());
+    let mut wide = Object::new();
+    wide.insert("raises", text("TypeError"));
+    wide.insert("more", Value::Null);
+    assert!(changed(fault, &[("script", Some(Value::Object(wide)))]).is_err());
+    let sentence = one("refused", text("a sentence"));
+    let unraised = [("script", Some(sentence.clone())), ("raises", None)];
+    assert!(changed(fault, &unraised).is_err());
     let refusal = row("T844 row 32");
-    assert!(paired(refusal).is_ok());
-    assert!(changed(refusal, &[("script", raises("TypeError"))]).is_err());
-    let both = [
-        ("script", raises("TypeError")),
-        ("raises", text("TypeError")),
+    assert_eq!(paired(refusal).map(|_| ()), Ok(()));
+    let raised = [
+        ("script", Some(raises("TypeError"))),
+        ("raises", Some(text("TypeError"))),
+        ("differs", Some(text(differs))),
     ];
-    assert!(changed(refusal, &both).is_err());
+    assert!(changed(refusal, &raised).is_err());
+    let alone = row("version 0");
+    assert!(alone.get("library").is_none());
+    assert_eq!(paired(alone).map(|_| ()), Ok(()));
+    assert!(changed(alone, &[("script", Some(raises("TypeError")))]).is_err());
+    assert!(changed(alone, &[("raises", Some(text("TypeError")))]).is_err());
+    let faulted = one("fault", text("a sentence"));
+    assert!(changed(alone, &[("script", Some(faulted))]).is_err());
+    assert!(changed(alone, &[("script", Some(text("a sentence")))]).is_err());
 }
 
 #[test]
 fn a_fault_for_an_absent_member_names_the_input_that_lacks_it() {
     let records = records();
-    let name = |name: &str| Text::from(name);
     let dropped = |edits: &str| {
         let mut edited = worksheet();
         apply(
@@ -684,18 +730,24 @@ fn a_fault_for_an_absent_member_names_the_input_that_lacks_it() {
     };
     let floor = |worksheet: &Value| {
         let tables = super::tables(worksheet, &records).expect("the tables are read");
-        let slots = name("checkpoint_slots");
+        let slots = Text::from("checkpoint_slots");
         super::floor(&tables, &slots, tables.input(&slots).expect("the input"))
     };
     let ratios = |worksheet: &Value| {
         let tables = super::tables(worksheet, &records).expect("the tables are read");
-        let scenario = members(tables.scenarios.get("standby-takeover").expect("it"));
-        let steps = items(scenario.get("steps").expect("the scenario's steps"));
-        super::ratios(&tables, &name("standby-takeover"), steps).map(|_| ())
+        let rows = super::row_reads(&tables).expect("the rows keep their rules");
+        let scenario = Text::from("standby-takeover");
+        let listed = members(tables.scenarios.get("standby-takeover").expect("it"))
+            .get("steps")
+            .expect("the scenario's steps");
+        let steps = super::steps(&rows, super::Subject("scenario", &scenario), listed)
+            .expect("no step names a row by a list")
+            .expect("the steps keep their rule");
+        super::ratios(&tables, &scenario, steps).map(|_| ())
     };
     let open_item = |worksheet: &Value, input: &str| {
         let tables = super::tables(worksheet, &records).expect("the tables are read");
-        let input = name(input);
+        let input = Text::from(input);
         super::open_item(&tables, &input, tables.input(&input).expect("the input")).map(|_| ())
     };
     let committed = worksheet();
@@ -715,6 +767,8 @@ fn a_fault_for_an_absent_member_names_the_input_that_lacks_it() {
         ))),
         "input checkpoint_slots holds no member value"
     );
+    let at_floor = r#"[["set", ["inputs", "checkpoint_slots", "value"], 3]]"#;
+    assert_eq!(floor(&dropped(at_floor)), Ok(()));
     assert_eq!(
         fault(floor(&dropped(
             r#"[["set", ["inputs", "checkpoint_slots", "value"], 3],
@@ -881,8 +935,13 @@ fn a_step_s_shape_is_refused_ahead_of_another_step_s_ratio_in_either_order() {
             "an earlier step of the detection row ahead of a later step's ratio of unit s",
         ),
     ];
+    refused_by(&[
+        (pairs[0].0, shape),
+        (pairs[0].1, ratio),
+        (pairs[1].0, shape),
+        (pairs[1].1, ratio),
+    ]);
     for (broken, control) in pairs {
-        refused_by(&[(broken, shape), (control, ratio)]);
         assert_eq!(
             differences(&edited(row(broken)), &edited(row(control))),
             1,
@@ -903,31 +962,33 @@ fn an_at_that_is_no_object_is_refused_by_the_input_s_own_rule() {
     );
 }
 
-/// The second `at` value must name an envelope, structural, or owner input. A scenario reads the
-/// input that the second value of a ratio's `at` names.
+/// Each `at` value must name an envelope, structural, or owner input, and a scenario reads the
+/// input named by each value of a ratio's `at`.
 #[test]
 fn each_value_of_an_at_is_held_to_its_rule_and_read_by_the_scenario() {
+    let measured = "malformed sizing worksheet: input peak_ram is measured at no \
+                    envelope/structural/owner input";
+    let unrecorded = "owner input ratio_objects is unrecorded (x)";
+    let unread = "an owner input unread beside a ratio's second at";
+    let first = "an owner input reached through a ratio's first at alone";
     let found = named_rows(&[
         "peak_ram at two envelope inputs",
         "peak_ram at an envelope input and a measured input",
+        "peak_ram at a measured input and an envelope input",
         "an owner input reached through a ratio's second at alone",
-        "an owner input unread beside a ratio's second at",
+        first,
+        unread,
     ]);
     assert!(passes(&found[0]));
+    assert_eq!(refused_with(&found[1]), measured);
+    assert_eq!(refused_with(&found[2]), measured);
+    assert!(open_of(&found[3]).iter().any(|item| item == unrecorded));
+    assert!(open_of(&found[4]).iter().any(|item| item == unrecorded));
     assert_eq!(
-        refused_with(&found[1]),
-        "malformed sizing worksheet: input peak_ram is measured at no \
-         envelope/structural/owner input"
-    );
-    assert!(
-        open_of(&found[2])
-            .iter()
-            .any(|item| item == "owner input ratio_objects is unrecorded (x)")
-    );
-    assert_eq!(
-        refused_with(&found[3]),
+        refused_with(&found[5]),
         "malformed sizing worksheet: inputs ['ratio_objects'] are read by no scenario"
     );
+    assert_eq!(differences(&edited(row(first)), &edited(row(unread))), 1);
 }
 
 /// The pins compare by Python's equality: a version of `4.0` and the pin's keys in another order
@@ -1088,22 +1149,10 @@ fn load_reads_a_worksheet_nested_to_the_readers_depth_that_the_script_refuses() 
     let directory = Scratch::new("worksheet-deep");
     let path = directory.0.join("deep.json");
     let (bytes, script) = loads("a worksheet nested 1,000 levels deep");
-    let (mut depth, mut deepest, mut quoted, mut escaped) = (0_usize, 0, false, false);
-    for byte in &bytes {
-        match byte {
-            _ if escaped => escaped = false,
-            b'\\' if quoted => escaped = true,
-            b'"' => quoted = !quoted,
-            b'{' | b'[' if !quoted => {
-                depth += 1;
-                deepest = deepest.max(depth);
-            }
-            b'}' | b']' if !quoted => depth -= 1,
-            _ => {}
-        }
-    }
-    assert_eq!((deepest, depth), (json::MAX_DEPTH, 0));
-    fs::write(&path, bytes).expect("the file is written");
+    let text = std::str::from_utf8(&bytes).expect("the load is UTF-8");
+    let deeper = json::parse(&format!("[{text}]")).expect_err("one more level is refused");
+    assert_eq!(deeper.reason(), json::DEPTH_REASON);
+    fs::write(&path, &bytes).expect("the file is written");
     assert!(
         word(script.get("refused").expect("the script refuses it"))
             .starts_with("sizing worksheet is not JSON: maximum recursion depth exceeded")
@@ -1133,7 +1182,7 @@ fn each_conjunct_of_a_rule_refuses_beside_its_control() {
         "a row that is no object",
         "the assumptions without host-loss-keeps-volume",
         "the assumptions without actual-volume-loss",
-        "a property map without R17",
+        "T844 row 48",
         "a property map with R18 beside R14 and R17",
         "a floor naming an absent input",
         "a floor naming an owner input of its unit",

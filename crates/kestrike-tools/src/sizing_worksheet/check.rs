@@ -10,6 +10,7 @@ use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
+use super::input::listed;
 use super::{Constants, check_input, malformed, names};
 use crate::hit_gate::{Form, QUANTILES, Refusal, integer, parse, read_file};
 use crate::json::{Integer, Object, Value};
@@ -168,7 +169,7 @@ type Index<'w> = HashMap<&'w Text, &'w Value>;
 
 struct Tables<'w> {
     assumptions: &'w Object,
-    /// The assumptions' names, built at the first row or scenario that names an assumption.
+    /// The assumptions' names, built at the first lookup of an assumption's name.
     assumed: OnceCell<HashSet<&'w Text>>,
     inputs: &'w Object,
     /// The inputs by name, built at the first lookup of an input by its name.
@@ -401,9 +402,29 @@ struct Row<'w> {
 
 type Rows<'w> = HashMap<&'w Text, Row<'w>>;
 
-fn unit_of(rows: &Rows<'_>, name: &Value, unit: &str) -> bool {
-    matches!(name, Value::String(name)
-        if rows.get(name).is_some_and(|row| spells(row.members.get("unit"), &[unit])))
+/// `of_unit` holds where each member of `listed` is a text that names a row of `rows` whose
+/// `unit` is `unit`.
+///
+/// # Errors
+///
+/// `of_unit` returns a fault naming `what` if the first member that fails the row test is an array
+/// or object.
+fn of_unit(
+    rows: &Rows<'_>,
+    subject: Subject<'_>,
+    what: &str,
+    unit: &str,
+    listed: &[Value],
+) -> Result<bool, Refusal> {
+    for row in listed {
+        hashable(subject, what, row)?;
+        let held = matches!(row, Value::String(name)
+            if rows.get(name).is_some_and(|row| spells(row.members.get("unit"), &[unit])));
+        if !held {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 fn row_reads<'w>(tables: &Tables<'w>) -> Result<Rows<'w>, Refusal> {
@@ -596,7 +617,9 @@ fn scenario_check(
     };
     let ratios = ratios(tables, name, steps)?;
     let capacity = match key(subject, scenario, "capacity")? {
-        Value::Array(capacity) if ratio_rows(rows, subject, capacity)? => capacity,
+        Value::Array(capacity) if of_unit(rows, subject, "a capacity row", "ratio", capacity)? => {
+            capacity
+        }
         _ => {
             return refused(text!(
                 "scenario ",
@@ -618,7 +641,7 @@ fn scenario_check(
         return refused(text!("scenario ", name, " does not carry ", needed));
     }
     let mut mine = BTreeSet::new();
-    for row in parts(steps).flat_map(|(rows, _)| rows).chain(capacity) {
+    for row in steps.parts().flat_map(|(rows, _)| rows).chain(capacity) {
         mine.insert(named(subject, row)?);
     }
     let mut needs = BTreeSet::new();
@@ -672,57 +695,63 @@ fn steps<'s>(
     rows: &Rows<'_>,
     subject: Subject<'_>,
     steps: &'s Value,
-) -> Result<Option<&'s [Value]>, Refusal> {
+) -> Result<Option<Steps<'s>>, Refusal> {
     let Value::Array(steps) = steps else {
         return Ok(None);
     };
     if steps.is_empty() {
         return Ok(None);
     }
-    for step in steps {
-        let Value::Object(step) = step else {
+    for held in steps {
+        let Some((held, _)) = step(held) else {
             return Ok(None);
         };
-        if !step
-            .iter()
-            .all(|(key, _)| *key == "rows" || *key == "ratio")
-        {
+        if held.is_empty() || !of_unit(rows, subject, "a step's row", "s", held)? {
             return Ok(None);
-        }
-        let Some(Value::Array(held)) = step.get("rows") else {
-            return Ok(None);
-        };
-        if held.is_empty() {
-            return Ok(None);
-        }
-        for row in held {
-            hashable(subject, "a step's row", row)?;
-            if !unit_of(rows, row, "s") {
-                return Ok(None);
-            }
         }
     }
-    Ok(Some(steps))
+    Ok(Some(Steps(steps)))
 }
 
-/// `parts` yields the rows and the ratio of each step of a list that [`steps`] returned.
-fn parts(steps: &[Value]) -> impl Iterator<Item = (&[Value], Option<&Value>)> {
-    steps.iter().filter_map(|step| match step {
-        Value::Object(step) => match step.get("rows") {
-            Some(Value::Array(rows)) => Some((rows.as_slice(), step.get("ratio"))),
-            _ => None,
-        },
+/// `step` returns the rows and the ratio of a step that is an object with a list under `rows` and
+/// `ratio` as its only optional key.
+fn step(step: &Value) -> Option<(&[Value], Option<&Value>)> {
+    let Value::Object(step) = step else {
+        return None;
+    };
+    if !step
+        .iter()
+        .all(|(key, _)| *key == "rows" || *key == "ratio")
+    {
+        return None;
+    }
+    match step.get("rows") {
+        Some(Value::Array(rows)) => Some((rows.as_slice(), step.get("ratio"))),
         _ => None,
-    })
+    }
+}
+
+/// [`steps`] alone makes a `Steps`, so each of its members decodes by [`step`].
+#[derive(Clone, Copy)]
+struct Steps<'s>(&'s [Value]);
+
+impl<'s> Steps<'s> {
+    fn parts(self) -> impl Iterator<Item = (&'s [Value], Option<&'s Value>)> {
+        self.0.iter().filter_map(step)
+    }
 }
 
 /// `ratios` returns the names of the steps' `ratio` inputs. It checks each ratio's kind and unit in
 /// step order, and then each ratio's `store`.
-fn ratios<'w>(tables: &Tables<'w>, name: &Text, steps: &[Value]) -> Result<Vec<&'w Text>, Refusal> {
+fn ratios<'w>(
+    tables: &Tables<'w>,
+    name: &Text,
+    steps: Steps<'_>,
+) -> Result<Vec<&'w Text>, Refusal> {
     let mut ratios = Vec::new();
-    for ratio in parts(steps).filter_map(|(_, ratio)| ratio) {
+    for ratio in steps.parts().filter_map(|(_, ratio)| ratio) {
         hashable(Subject("scenario", name), "a step's ratio", ratio)?;
-        let measured = match tables.lookup(ratio)? {
+        match tables.lookup(ratio)? {
             Some((input, entry))
                 if spells(entry.get("kind"), &["measured"])
                     && spells(
@@ -730,18 +759,16 @@ fn ratios<'w>(tables: &Tables<'w>, name: &Text, steps: &[Value]) -> Result<Vec<&
                         &["ratio"],
                     ) =>
             {
-                Some((input, entry))
+                ratios.push((input, entry));
             }
-            _ => None,
-        };
-        let Some(measured) = measured else {
-            return refused(text!(
-                "scenario ",
-                name,
-                " scales a step by no measured ratio input"
-            ));
-        };
-        ratios.push(measured);
+            _ => {
+                return refused(text!(
+                    "scenario ",
+                    name,
+                    " scales a step by no measured ratio input"
+                ));
+            }
+        }
     }
     if ratios
         .iter()
@@ -754,16 +781,6 @@ fn ratios<'w>(tables: &Tables<'w>, name: &Text, steps: &[Value]) -> Result<Vec<&
         ));
     }
     Ok(ratios.into_iter().map(|(input, _)| input).collect())
-}
-
-fn ratio_rows(rows: &Rows<'_>, subject: Subject<'_>, capacity: &[Value]) -> Result<bool, Refusal> {
-    for row in capacity {
-        hashable(subject, "a capacity row", row)?;
-        if !unit_of(rows, row, "ratio") {
-            return Ok(false);
-        }
-    }
-    Ok(true)
 }
 
 impl Cover {
@@ -900,16 +917,6 @@ fn named(subject: Subject<'_>, value: &Value) -> Result<Text, Refusal> {
             repr(other)
         ))),
     }
-}
-
-fn listed(names: &[&str]) -> String {
-    listed_texts(
-        names
-            .iter()
-            .map(|name| Text::from(*name))
-            .collect::<Vec<_>>()
-            .iter(),
-    )
 }
 
 fn listed_texts<'t>(names: impl IntoIterator<Item = &'t Text>) -> String {

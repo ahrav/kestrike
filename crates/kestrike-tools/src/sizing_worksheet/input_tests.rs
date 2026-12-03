@@ -1,6 +1,6 @@
 use std::fs;
 use std::os::unix::fs::symlink;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
 use super::{COUNTS, INPUT_KEYS, OPTIONAL, OPTIONAL_BY_KIND, UNITS, check_input};
@@ -151,6 +151,19 @@ fn planted() -> Planted {
                 other => panic!("a file is a path and a text, not {other:?}"),
             })
             .collect();
+    for path in files
+        .iter()
+        .map(|(path, _)| *path)
+        .chain(links().into_iter().map(|(link, _)| link))
+    {
+        assert!(
+            !path.is_empty()
+                && Path::new(path)
+                    .components()
+                    .all(|part| matches!(part, Component::Normal(name) if name != ".git")),
+            "a planted path is relative and of plain names, not {path:?}"
+        );
+    }
     let tree = repository("input", &files);
     let root = tree.0.clone();
     for (link, target) in links() {
@@ -192,10 +205,6 @@ fn planted() -> Planted {
 impl Planted {
     fn sources(&self) -> Sources {
         sources(&self.root).with_cargo(self.cargo.clone().into())
-    }
-
-    fn answer(&self, sources: &mut Sources, constants: &mut Constants, call: &Call) -> Value {
-        answer(&self.root, sources, constants, call)
     }
 
     fn relink(&self, target: &str) {
@@ -256,8 +265,10 @@ fn expected(row: &Object) -> &Value {
     match row.get("library") {
         None => {
             assert!(
-                !raised,
-                "a row whose script raises states the library's fault: {row:?}"
+                *script == Value::Null
+                    || matches!(script, Value::Object(answer)
+                        if answer.len() == 1 && answer.get("refused").is_some()),
+                "a row without a library answer holds a script that passed or refused: {row:?}"
             );
             script
         }
@@ -303,11 +314,13 @@ fn answers(case: &str) -> usize {
         .collect();
     assert!(!rows.is_empty(), "{case} holds a row");
     let planted = rows.iter().any(|row| structural(&call(row))).then(planted);
-    let bare = planted.is_none().then(|| Scratch::new("input-bare"));
-    let (root, mut sources) = match (&planted, &bare) {
-        (Some(planted), _) => (planted.root.as_path(), planted.sources()),
-        (None, Some(bare)) => (bare.0.as_path(), sources(&bare.0)),
-        (None, None) => unreachable!("a case without the planted tree holds a bare directory"),
+    let bare;
+    let (root, mut sources) = match &planted {
+        Some(planted) => (planted.root.as_path(), planted.sources()),
+        None => {
+            bare = Scratch::new("input-bare");
+            (bare.0.as_path(), sources(&bare.0))
+        }
     };
     let mut constants = Constants::new();
     for row in &rows {
@@ -605,6 +618,28 @@ fn only_the_stated_rows_answer_otherwise_than_the_script() {
 }
 
 #[test]
+fn a_row_of_an_unassigned_code_point_differs_from_the_script_in_its_escape_alone() {
+    let spelled = "a code point Unicode 13.0 leaves unassigned is written as itself";
+    let sentence = |answer: &Value| {
+        word(members(answer).get("refused").expect("the row is refused")).to_owned()
+    };
+    let mut held = 0;
+    for row in rows().filter(|row| {
+        row.get("differs")
+            .is_some_and(|named| word(named).starts_with(spelled))
+    }) {
+        let script = sentence(row.get("script").expect("the script's answer"));
+        let escaped = [("\\u0378", "\u{378}"), ("\\u0870", "\u{870}")]
+            .into_iter()
+            .find(|(escape, _)| script.contains(escape));
+        let (escape, code_point) = escaped.unwrap_or_else(|| panic!("{script} holds an escape"));
+        assert_eq!(sentence(expected(row)), script.replace(escape, code_point));
+        held += 1;
+    }
+    assert_eq!(held, 3);
+}
+
+#[test]
 fn the_count_of_differences_sees_two_members_in_the_entry_and_in_the_frame() {
     let entry = call(row("keys break before the unit"));
     assert_eq!(differences(&entry, &call(row("handoff passes"))), 2);
@@ -675,7 +710,12 @@ fn each_of_the_fourteen_rules_fires_alone_beside_a_control() {
     for (sentence, name) in ALONE {
         let row = row(name);
         let control = beside(row);
-        let found = planted.answer(&mut sources, &mut Constants::new(), &call(row));
+        let found = answer(
+            &planted.root,
+            &mut sources,
+            &mut Constants::new(),
+            &call(row),
+        );
         let Value::Object(refused) = &found else {
             panic!("{name} is refused, not {found:?}");
         };
@@ -685,7 +725,12 @@ fn each_of_the_fourteen_rules_fires_alone_beside_a_control() {
             assert!(!said.contains(other), "{name} breaks one rule: {said:?}");
         }
         assert_eq!(
-            planted.answer(&mut sources, &mut Constants::new(), &call(control)),
+            answer(
+                &planted.root,
+                &mut sources,
+                &mut Constants::new(),
+                &call(control)
+            ),
             Value::Null,
             "{name}"
         );
@@ -698,7 +743,12 @@ fn a_structural_row_passes_over_the_planted_tree_and_not_over_a_bare_directory()
     assert!(structural(&call));
     let planted = planted();
     assert_eq!(
-        planted.answer(&mut planted.sources(), &mut Constants::new(), &call),
+        answer(
+            &planted.root,
+            &mut planted.sources(),
+            &mut Constants::new(),
+            &call
+        ),
         Value::Null
     );
     let bare = Scratch::new("input-bare");
@@ -724,7 +774,12 @@ fn a_value_refused_ahead_of_the_anchor_lists_no_source_beside_its_control() {
     let row = row("value 0");
     let control = beside(row);
     assert_ne!(
-        planted.answer(&mut sources, &mut Constants::new(), &call(row)),
+        answer(
+            &planted.root,
+            &mut sources,
+            &mut Constants::new(),
+            &call(row)
+        ),
         Value::Null
     );
     assert_eq!(
@@ -733,7 +788,12 @@ fn a_value_refused_ahead_of_the_anchor_lists_no_source_beside_its_control() {
         "the refused value lists no source"
     );
     assert_eq!(
-        planted.answer(&mut sources, &mut Constants::new(), &call(control)),
+        answer(
+            &planted.root,
+            &mut sources,
+            &mut Constants::new(),
+            &call(control)
+        ),
         Value::Null
     );
     assert_eq!(

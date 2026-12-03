@@ -6,7 +6,7 @@
   "machine": "aarch64",
   "libc": "glibc 2.34",
   "recorder_sha256": "8605745a0e9e2aae39724ed416265b79183d78139306825b12e64593acbe9f61",
-  "cases_sha256": "538b376f0346c626c5dd670b8a5c8629549c19d4edfbf2c66d0aa675b7adcaeb",
+  "cases_sha256": "80dd922aa906190a7c756320885bd78274d4df326df7d3e9bf29cc222ec27e20",
   "commands": [
    "python3 -I -B build.py cases.json",
    "python3 -I -B record.py <checkout> cases.json check_recorded.json"
@@ -7058,20 +7058,103 @@
   },
   {
    "case": "new",
-   "name": "a property map without R17",
+   "name": "peak_ram at a measured input and an envelope input",
    "edits": [
     [
-     "drop",
+     "set",
      [
-      "properties",
-      "R17"
-     ]
+      "inputs",
+      "peak_ram",
+      "at"
+     ],
+     {
+      "objects_measured": "detection",
+      "e_max": "e_max"
+     }
     ]
    ],
-   "beside": "the recorded worksheet",
-   "worksheet_sha256": "95d7f6d64e616d9b3414b38f17626366b5e9ff85f2d84d0e4029533806b27e2b",
+   "beside": "peak_ram at two envelope inputs",
+   "worksheet_sha256": "a526ad6de825f09a9b510958bdc5b8fefede856edf17e32a9040fdb77f42e361",
    "script": {
-    "refused": "malformed sizing worksheet: the property map does not name ['R14', 'R17']"
+    "refused": "malformed sizing worksheet: input peak_ram is measured at no envelope/structural/owner input"
+   }
+  },
+  {
+   "case": "new",
+   "name": "an owner input reached through a ratio's first at alone",
+   "edits": [
+    [
+     "set",
+     [
+      "inputs",
+      "ratio_objects"
+     ],
+     {
+      "kind": "owner",
+      "unit": "objects",
+      "owner": "x",
+      "value": null
+     }
+    ],
+    [
+     "set",
+     [
+      "inputs",
+      "l_data_ratio",
+      "at"
+     ],
+     {
+      "objects_measured": "ratio_objects",
+      "e_max": "e_max"
+     }
+    ]
+   ],
+   "worksheet_sha256": "5d853f5708d13059da808ac11977d0ba9d7a09b0b075e7505fa82b8cb7224c40",
+   "script": {
+    "open": [
+     "scenario standby-takeover records no quantile",
+     "scenario fresh-host-recovery records no quantile",
+     "scenario actual-volume-loss records no quantile",
+     "the frame envelope declares no n_max",
+     "the frame envelope declares no volume_size_bytes",
+     "the frame envelope declares no iops",
+     "input recovery_ops has no measured source: #137: The recovery record a credited receipt binds counts the device operations the warm load issues.",
+     "input index_bytes has no measured source: #132: The warm activation reports the index bytes it builds in RAM.",
+     "input volume_create_latency has no measured source: #134: The reconciler's actual-volume-loss path records the loss judgment, the create request and the replacement volume's attach.",
+     "input fresh_host_designation has no measured source: #134: The reconciler's fresh-host path records the joint loss of owner and standby and its attach request of the designated host.",
+     "input recovery_ram has no measured source: #132: The warm activation reports its peak helper, allocator and buffer bytes above the index it builds.",
+     "input shard_ram has no measured source: #132: The warm activation reports a served shard's steady bytes beside its index.",
+     "input designation_store_requests has no measured source: #123: The store clients of the reconciler and of the designated host count every request of one fresh-host designation: the census reservation, the attach event, the pair's enrollment and the designation.",
+     "input replacement_store_requests has no measured source: #123: The store clients of the reconciler and of the replacement's owner count every request of one replacement: the receipt, volume-record, attach-event, spare and flip writes and the owner's enrollment, bump, Confirm and coverage fences.",
+     "input runtime_ram has no measured source: #137: The qualification host report records the RAM in use before the host's first attach.",
+     "owner input shards_per_host is unrecorded (fleet owners (#91 Q11))",
+     "owner input standbys_per_host is unrecorded (fleet owners (#91 Q11))",
+     "owner input handoffs_per_host is unrecorded (fleet owners (#91 Q11))",
+     "owner input enrollments_per_host is unrecorded (fleet owners (#91 Q11))",
+     "owner input concurrent_recoveries_per_host is unrecorded (fleet owners (#91 Q11))",
+     "owner input concurrent_recoveries_per_az is unrecorded (fleet owners (#91 Q11))",
+     "owner input shards_per_az is unrecorded (fleet owners (#91 Q11))",
+     "owner input standby_cap_per_az is unrecorded (fleet owners (#91 Q11))",
+     "owner input live_attaches_per_volume is unrecorded (fleet owners (#91 Q11))",
+     "owner input checkpoint_slots is unrecorded (fleet owners (#91 Q11))",
+     "owner input delta_blocks is unrecorded (fleet owners (#91 Q11))",
+     "owner input extents_per_object is unrecorded (fleet owners (#91 Q11))",
+     "owner input mutation_rate is unrecorded (fleet owners (#91 Q11))",
+     "owner input foreground_link_share is unrecorded (fleet owners (#91 Q11))",
+     "owner input foreground_iops_share is unrecorded (fleet owners (#91 Q11))",
+     "owner input host_attachment_limit is unrecorded (platform owner)",
+     "owner input host_ram_bytes is unrecorded (platform owner)",
+     "owner input recovery_share_rate is unrecorded (platform owner)",
+     "owner input recovery_helpers is unrecorded (platform owner)",
+     "owner input store_request_headroom is unrecorded (store owner (#123))",
+     "owner input store_burst_window is unrecorded (store owner (#123))",
+     "owner input concurrent_volume_losses is unrecorded (fleet owners (#91 Q11))",
+     "owner input replacement_attaches_per_host is unrecorded (fleet owners (#91 Q11))",
+     "owner input volume_create_burst is unrecorded (provider quota owner)",
+     "owner input volume_bytes_headroom is unrecorded (provider quota owner)",
+     "owner input volume_iops_headroom is unrecorded (provider quota owner)",
+     "owner input ratio_objects is unrecorded (x)"
+    ]
    }
   },
   {
