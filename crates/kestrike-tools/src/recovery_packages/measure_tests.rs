@@ -14,7 +14,7 @@ use crate::red_green::tree::blob_id;
 use crate::text::Text;
 
 static RECORDED: LazyLock<Value> = LazyLock::new(|| {
-    json::parse(include_str!("measure_recorded.json")).expect("the recorded file is JSON")
+    json::parse_unique(include_str!("measure_recorded.json")).expect("the recorded file is JSON")
 });
 
 const KINDS: [&str; 5] = [

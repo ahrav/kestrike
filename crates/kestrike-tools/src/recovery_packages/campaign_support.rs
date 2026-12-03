@@ -27,7 +27,7 @@ use crate::python;
 use crate::text::Text;
 
 pub(crate) static RECORDED: LazyLock<Value> = LazyLock::new(|| {
-    json::parse(include_str!("judge_recorded.json")).expect("the recorded document is JSON")
+    json::parse_unique(include_str!("judge_recorded.json")).expect("the recorded document is JSON")
 });
 
 pub(crate) fn member<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {

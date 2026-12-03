@@ -6,12 +6,13 @@
 
 use std::ffi::OsStr;
 use std::fs::{self, DirBuilder};
-use std::io;
+use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, symlink};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use crate::ownership::{real_uid, shared_directories};
 use crate::paths::{
     DEPTH, Leaves, Outside, confined, plain, reached, realpath, realpath_spelled, resolve,
     resolve_spelled, single, within,
@@ -39,11 +40,38 @@ pub(crate) fn on_main_thread_stack(body: impl FnOnce() + Send + 'static) {
 /// that already exists is left as it is and the next name is tried.
 pub(crate) struct Scratch(pub(crate) PathBuf);
 
+/// `exposed` returns the first member of `parent`'s lineage that [`shared_directories`] returns and
+/// that an account other than `uid` and root owns or that has no sticky bit. In a sticky directory
+/// of `uid` or root, group and others rename their own entries alone.
+fn exposed(parent: &Path, uid: u32) -> Option<PathBuf> {
+    let shared = shared_directories(parent).expect("the lineage of the temporary directory reads");
+    shared.into_iter().find(|member| {
+        let status = fs::metadata(member).expect("a member of the lineage reads");
+        ![uid, 0].contains(&status.uid()) || status.mode() & 0o1000 == 0
+    })
+}
+
 impl Scratch {
+    /// `new` makes the directory in the canonical temporary directory.
+    ///
+    /// # Panics
+    ///
+    /// `new` panics where [`exposed`] returns a member of the temporary directory's lineage: an
+    /// account that renames the scratch directory's entry, or one above it, chooses what a case then
+    /// writes and reads by name.
     pub(crate) fn new(label: &str) -> Self {
         let parent = std::env::temp_dir()
             .canonicalize()
             .expect("the temporary directory resolves");
+        if let Some(member) = exposed(&parent, real_uid()) {
+            panic!(
+                "the temporary directory {} lies in {}, which another account owns or which group or \
+                 others can write without the sticky bit; set TMPDIR to a private directory, one \
+                 that you own and only you can write",
+                parent.display(),
+                member.display()
+            );
+        }
         Self::under(&parent, label)
     }
 
@@ -897,4 +925,86 @@ fn the_bytes_of_a_text_read_back_as_that_text_and_other_bytes_as_none() {
     ] {
         assert_eq!(super::text_of(malformed), None, "{malformed:?}");
     }
+}
+
+const ROLE: &str = "KESTRIKE_PATHS_SCRATCH_ROLE";
+const ROLE_FILTER: &str = "paths::tests::role_that_makes_a_scratch";
+
+/// Each row starts the role with `TMPDIR` on a directory of the row's mode inside a scratch
+/// directory. For a refused mode, the role panics before `mkdir` and advises setting `TMPDIR` to a
+/// private directory, so the directory stays empty. For an admitted mode, the role leaves the file
+/// `made`, which names the scratch it made there.
+#[test]
+fn a_temporary_directory_that_group_or_others_can_write_is_refused_unless_it_is_sticky() {
+    for (mode, refused) in [
+        (0o777, true),
+        (0o770, true),
+        (0o702, true),
+        (0o1777, false),
+        (0o700, false),
+    ] {
+        let scratch = Scratch::new("paths-parent");
+        let parent = scratch.0.join("tmp");
+        DirBuilder::new()
+            .mode(0o700)
+            .create(&parent)
+            .expect("the directory is made");
+        fs::set_permissions(&parent, fs::Permissions::from_mode(mode)).expect("the mode is set");
+        let output = std::process::Command::new(std::env::current_exe().expect("the executable"))
+            .args(["--exact", ROLE_FILTER, "--test-threads=1"])
+            .env(ROLE, &parent)
+            .env("TMPDIR", &parent)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("the role starts");
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o700)).expect("set to 0700");
+        let printed = String::from_utf8_lossy(&output.stdout);
+        if refused {
+            let sentence = format!(
+                "the temporary directory {0} lies in {0}, which another account owns or which \
+                 group or others can write without the sticky bit; set TMPDIR to a private \
+                 directory, one that you own and only you can write",
+                parent.display()
+            );
+            assert!(!output.status.success(), "{mode:o}: {printed}");
+            assert!(printed.contains(&sentence), "{mode:o}: {printed}");
+            assert_eq!(names_in(&parent), Vec::<String>::new(), "{mode:o}");
+        } else {
+            assert!(output.status.success(), "{mode:o}: {printed}");
+            assert_eq!(names_in(&parent), ["made"], "{mode:o}");
+            let made = fs::read_to_string(parent.join("made")).expect("the role's note reads");
+            assert!(
+                made.starts_with("kestrike-tools-paths-role-"),
+                "{mode:o}: {made}"
+            );
+        }
+    }
+}
+
+#[test]
+fn role_that_makes_a_scratch() {
+    let started: Vec<String> = std::env::args().skip(1).collect();
+    if started != ["--exact", ROLE_FILTER, "--test-threads=1"] {
+        return;
+    }
+    let Some(parent) = std::env::var_os(ROLE) else {
+        return;
+    };
+    let scratch = Scratch::new("paths-role");
+    assert_eq!(scratch.0.parent(), Some(Path::new(&parent)));
+    let name = scratch.0.file_name().expect("a scratch has a name");
+    fs::File::create_new(Path::new(&parent).join("made"))
+        .and_then(|mut made| made.write_all(name.as_bytes()))
+        .expect("the note is written");
+}
+
+#[test]
+fn a_sticky_directory_of_another_account_is_refused() {
+    let scratch = Scratch::new("paths-owner");
+    fs::set_permissions(&scratch.0, fs::Permissions::from_mode(0o1777)).expect("the mode is set");
+    let uid = real_uid();
+    assert_eq!(exposed(&scratch.0, uid), None);
+    assert_eq!(exposed(&scratch.0, uid + 1), Some(scratch.0.clone()));
+    fs::set_permissions(&scratch.0, fs::Permissions::from_mode(0o700)).expect("set to 0700");
+    assert_eq!(exposed(&scratch.0, uid), None);
 }

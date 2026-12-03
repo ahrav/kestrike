@@ -16,6 +16,7 @@ use crate::hit_gate::statistics::tests::granting;
 use crate::hit_gate::test_support::DIGEST;
 use crate::hit_gate::{Kind, Lane, Refusal};
 use crate::json::{self, Object, Value};
+use crate::measurement_frame::test_support::Opens;
 use crate::paths::tests::Scratch;
 use crate::recovery_packages::repeat_support::{
     MANIFEST, MAPPINGS, RECORDED, REVISION, Run, SUMMARY, Written, base, campaign, counts, entry,
@@ -176,9 +177,10 @@ fn expanded(sentence: &str, directory: &str) -> String {
 }
 
 /// `refused_as` holds `refusal` to the recorded `template`, with `directory` in place of `{dir}` where
-/// one is given. Where the template holds a marker of [`REASONS`], the library's sentence starts with
-/// the expanded template through that marker and equals `whole`; otherwise it equals the expanded
-/// template.
+/// one is given. A row with `whole` holds the interpreter's reason behind the first marker of
+/// [`REASONS`] in its template: the library's sentence starts with the expanded template through that
+/// marker and equals `whole`. Every other row's sentence equals the expanded template, a marker that
+/// the sentence quotes included.
 fn refused_as(
     name: &str,
     refusal: &Refusal,
@@ -189,17 +191,43 @@ fn refused_as(
     assert_eq!(refusal.kind(), Kind::Refused, "{name}: {refusal}");
     let sentence = refusal.to_string();
     let expand = |text: &str| directory.map_or_else(|| text.to_owned(), |at| expanded(text, at));
-    match REASONS.iter().find_map(|reason| {
-        template
-            .find(reason)
-            .map(|at| &template[..at + reason.len()])
-    }) {
-        Some(head) => {
-            assert!(sentence.starts_with(&expand(head)), "{name}: {sentence}");
-            assert_eq!(Some(sentence), whole, "{name}");
-        }
-        None => assert_eq!(sentence, expand(template), "{name}"),
-    }
+    let Some(whole) = whole else {
+        assert_eq!(sentence, expand(template), "{name}");
+        return;
+    };
+    let head = REASONS
+        .iter()
+        .filter_map(|reason| {
+            template
+                .find(reason)
+                .map(|at| &template[..at + reason.len()])
+        })
+        .min_by_key(|head| head.len())
+        .unwrap_or_else(|| panic!("{name}: {template:?} holds a marker of a reason"));
+    assert!(sentence.starts_with(&expand(head)), "{name}: {sentence}");
+    assert_eq!(sentence, whole, "{name}");
+}
+
+/// The residual line quotes a marker from [`REASONS`] as witness text, so the template comparison
+/// must include the text after the marker.
+#[test]
+fn a_sentence_that_quotes_a_reason_marker_is_held_whole() {
+    let quoted = "the residual line does not carry the declared witness 'x is not JSON: y'";
+    let refusal = Refusal::refused(Text::from(quoted));
+    refused_as("quoted", &refusal, quoted, None, None);
+    let held = |template: &'static str, whole: Option<&'static str>| {
+        let refusal = refusal.clone();
+        std::panic::catch_unwind(move || {
+            refused_as("held", &refusal, template, None, whole.map(str::to_owned));
+        })
+        .is_ok()
+    };
+    let other = "the residual line does not carry the declared witness 'x is not JSON: z'";
+    assert!(!held(other, None));
+    assert!(held(other, Some(quoted)));
+    assert!(!held(other, Some(other)));
+    let unmarked = "the residual line does not carry the declared witness 'x'";
+    assert!(!held(unmarked, Some(quoted)));
 }
 
 #[test]
@@ -1252,6 +1280,22 @@ fn text_of(value: &Value) -> &Text {
     }
 }
 
+/// [`agrees`] and [`outcome_of`] read the member that fits the library's outcome, so a row that
+/// holds both a success expectation and a `refused` expectation can pass whichever one matches the
+/// result. Both helpers check `fault` only when those two members are absent.
+#[test]
+fn every_recorded_row_holds_one_outcome() {
+    let rows = recorded_rows("");
+    assert!(rows.len() > 200, "{} rows", rows.len());
+    for (name, recorded) in rows {
+        let held: Vec<&str> = ["admitted", "refused", "fault", "value"]
+            .into_iter()
+            .filter(|key| member(recorded, key).is_some())
+            .collect();
+        assert_eq!(held.len(), 1, "{name} holds {held:?}");
+    }
+}
+
 #[test]
 fn each_artifact_path_is_the_one_the_script_forms() {
     for (name, recorded) in recorded_rows("stem/") {
@@ -1404,6 +1448,13 @@ fn the_ranges_and_the_complete_lines_are_those_splitlines_gives_at_each_line_bre
         ranges(&[0x61, 0x2028, 0x85, 0x62, 0xa, 0x63]),
         [0..1, 4..4, 6..7]
     );
+    // Each empty line behind a lone line feed and behind CR LF starts behind that break's last byte.
+    assert_eq!(ranges(&[0xa, 0xa]), [0..0, 1..1]);
+    assert_eq!(ranges(&[0xd, 0xa, 0xd, 0xa]), [0..0, 2..2]);
+    assert_eq!(
+        ranges(&[0x61, 0xa, 0xa, 0x62, 0xd, 0xa, 0xd, 0xa, 0x63, 0xa]),
+        [0..1, 2..2, 3..4, 6..6, 8..9]
+    );
 }
 
 /// The byte total detects allocation requests that exceed the range's byte length in aggregate. The
@@ -1429,15 +1480,26 @@ fn a_copy_asks_for_exactly_the_bytes_of_its_range() {
     let refusal = copied(&text, &(0..usize::MAX), "the bytes").expect_err("no such allocation");
     assert_eq!(refusal.kind(), Kind::Fault);
     assert_eq!(refusal.to_string(), "the bytes do not fit in memory");
-    let (short, long) = (Text::from("abc\n"), Text::from("abcdefghi\n"));
-    let (lines, few) = asked(|| complete_lines(&short));
-    assert_eq!(lines, [Text::from("abc")]);
-    let (lines, many) = asked(|| complete_lines(&long));
-    assert_eq!(lines, [Text::from("abcdefghi")]);
+    let refused = granting(0, || copied(&text, &(0..3), "the bytes"));
+    let refusal = refused.expect_err("the reservation of three bytes is refused");
+    assert_eq!(refusal.kind(), Kind::Fault);
+    assert_eq!(refusal.to_string(), "the bytes do not fit in memory");
+    let granted = granting(1, || copied(&text, &(0..3), "the bytes"));
+    assert_eq!(granted.expect("one grant"), Text::from("a\u{e9}"));
+    let asked_by = |text: &str, lines: &[&str]| {
+        let text = Text::from(text);
+        let (found, bytes) = asked(|| complete_lines(&text));
+        let lines: Vec<Text> = lines.iter().copied().map(Text::from).collect();
+        assert_eq!(found, lines);
+        bytes
+    };
+    let one = asked_by("abc\n", &["abc"]);
+    let two = asked_by("abc\nabcdefghi\n", &["abc", "abcdefghi"]);
+    let three = asked_by("abc\nabcdefghi\nabcde\n", &["abc", "abcdefghi", "abcde"]);
     assert_eq!(
-        few + 6,
-        many,
-        "a line of complete_lines takes its own bytes"
+        (two, three),
+        (one + 9, one + 9 + 5),
+        "each further line of complete_lines takes its own bytes"
     );
 }
 
@@ -1603,8 +1665,12 @@ fn lines_asks_for_the_same_bytes_whatever_the_count_of_lines_or_of_matches_in_a_
         measured(&entry, &stdout, &with(&noise, &stderr, "")),
         (Ok(moved), bytes)
     );
-    let again = "observe: retained x\n";
-    let twice = |count: usize| measured(&entry, &stdout, &with("", &stderr, &again.repeat(count)));
+    let again = |count: usize| -> String {
+        (0..count)
+            .map(|at| format!("observe: retained x{at}\n"))
+            .collect()
+    };
+    let twice = |count: usize| measured(&entry, &stdout, &with("", &stderr, &again(count)));
     let held = |count: usize| {
         Err(format!(
             "the raw stderr artifact holds {count} retained lines, not one"
@@ -1613,8 +1679,7 @@ fn lines_asks_for_the_same_bytes_whatever_the_count_of_lines_or_of_matches_in_a_
     let (few, few_bytes) = twice(9);
     assert_eq!(few, held(10));
     assert_eq!(twice(89), (held(90), few_bytes));
-    let printed =
-        |count: usize| measured(&entry, &with("", &stdout, &again.repeat(count)), &stderr);
+    let printed = |count: usize| measured(&entry, &with("", &stdout, &again(count)), &stderr);
     let on_stdout = Err("the raw stdout artifact holds a retained line".to_owned());
     let (one, one_bytes) = printed(1);
     assert_eq!(one, on_stdout);
@@ -2426,9 +2491,22 @@ fn a_code_point_of_a_text_is_read_by_its_index_from_either_end() {
 #[test]
 fn an_assembly_fills_exactly_the_space_its_sizing_reserved() {
     for (first, second, joined) in [
-        (&[][..], &["x"][..], None),
-        (&["xy"][..], &["x"][..], None),
-        (&["x", "y"][..], &["x", "y"][..], Some("xy")),
+        (
+            &[][..],
+            &["x"][..],
+            Err("the pieces outgrow their reserved 0 bytes"),
+        ),
+        (
+            &["x"][..],
+            &["x", "y"][..],
+            Err("the pieces outgrow their reserved 1 bytes"),
+        ),
+        (
+            &["xy"][..],
+            &["x"][..],
+            Err("the pieces fill 1 of their reserved 2 bytes"),
+        ),
+        (&["x", "y"][..], &["x", "y"][..], Ok("xy")),
     ] {
         let calls = std::cell::Cell::new(0);
         let pieces = || {
@@ -2437,17 +2515,19 @@ fn an_assembly_fills_exactly_the_space_its_sizing_reserved() {
             pieces.iter().copied()
         };
         let found = super::assembled(pieces, "the pieces");
-        match joined {
-            Some(joined) => assert_eq!(found.expect(joined), joined),
-            None => assert_eq!(found.expect_err("a fault").kind(), Kind::Fault),
-        }
+        let found = found.map_err(|refusal| (refusal.kind(), refusal.to_string()));
+        let joined = joined
+            .map(str::to_owned)
+            .map_err(|sentence: &str| (Kind::Fault, sentence.to_owned()));
+        assert_eq!(found, joined);
     }
 }
 
 /// The decoded artifacts and their joined text each fill the capacity reserved for them: a
 /// replacement character takes three bytes, stripping removes each end's white space, and the join
 /// adds one line feed. Each length here is below 8 bytes, the least capacity a growing `Vec<u8>`
-/// takes, so a reservation that fell short would leave a capacity of 8 or more.
+/// takes, so a reservation that fell short would leave a capacity of 8 or more. Each call asks the
+/// allocator for the bytes of its text alone, so a copy made beside the reservation would show.
 #[test]
 fn each_decoded_text_fills_the_capacity_reserved_for_it() {
     for (raw, decoded) in [
@@ -2455,14 +2535,17 @@ fn each_decoded_text_fills_the_capacity_reserved_for_it() {
         (b" x\xff ", " x\u{fffd} "),
         (b"\xff\xfe", "\u{fffd}\u{fffd}"),
     ] {
-        let found = super::lossy(raw, "the raw bytes").expect("the reservation is granted");
+        let (found, bytes) = asked(|| super::lossy(raw, "the raw bytes"));
+        let found = found.expect("the reservation is granted");
         assert_eq!(found, String::from_utf8_lossy(raw), "{raw:?}");
         assert_eq!(found, decoded, "{raw:?}");
         assert_eq!(found.capacity(), found.len(), "{raw:?}");
+        assert_eq!(bytes, decoded.len(), "{raw:?}");
     }
-    let joined = super::output(" x\u{fffd} ", "\ty\n").expect("the reservation is granted");
+    let (joined, bytes) = asked(|| super::output(" x\u{fffd} ", "\ty\n"));
+    let joined = joined.expect("the reservation is granted");
     assert_eq!(joined, "x\u{fffd}\ny");
-    assert_eq!((joined.len(), joined.capacity()), (6, 6));
+    assert_eq!((joined.len(), joined.capacity(), bytes), (6, 6, 6));
 }
 
 #[test]
@@ -2474,71 +2557,6 @@ fn the_reads_of_both_artifacts_run_ahead_of_the_reservations() {
     };
     let (outcome, directory) = granting(0, || admitted(&case, name));
     agrees(name, &outcome, &directory);
-}
-
-/// `Opens` watches one directory for `IN_OPEN`, `IN_ACCESS` and `IN_CLOSE_NOWRITE` events. The queue
-/// merges an event into an identical event queued just before it, so an `IN_ACCESS` between two opens
-/// of one file keeps the two opens apart.
-struct Opens(std::fs::File);
-
-impl Opens {
-    fn of(directory: &Path) -> Self {
-        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-        use std::os::unix::ffi::OsStrExt;
-        let name = std::ffi::CString::new(directory.as_os_str().as_bytes())
-            .expect("a path without a NUL byte");
-        // SAFETY: `inotify_init1` takes these flags by value and returns a new descriptor that the
-        // caller owns.
-        let queue = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
-        assert!(
-            queue >= 0,
-            "inotify_init1: {}",
-            std::io::Error::last_os_error()
-        );
-        // SAFETY: `queue` is the open descriptor that `inotify_init1` returned, owned here alone.
-        let queue = unsafe { OwnedFd::from_raw_fd(queue) };
-        let events = libc::IN_OPEN | libc::IN_ACCESS | libc::IN_CLOSE_NOWRITE;
-        // SAFETY: `queue` is open, and `name` is a NUL-terminated string that outlives the call.
-        let watch = unsafe { libc::inotify_add_watch(queue.as_raw_fd(), name.as_ptr(), events) };
-        assert!(
-            watch >= 0,
-            "inotify_add_watch: {}",
-            std::io::Error::last_os_error()
-        );
-        Self(std::fs::File::from(queue))
-    }
-
-    /// `opened` returns the names of the entries opened since its last call, in order.
-    fn opened(&mut self) -> Vec<String> {
-        use std::io::Read;
-        let mut names = Vec::new();
-        let mut records = vec![0_u8; 1 << 16];
-        loop {
-            let read = match self.0.read(&mut records) {
-                Ok(read) => read,
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return names,
-                Err(error) => panic!("the watch's queue reads: {error}"),
-            };
-            assert!(read > 0, "the watch's queue ended");
-            let head = std::mem::size_of::<libc::inotify_event>();
-            let mut at = 0;
-            while at < read {
-                let field = |offset: usize| {
-                    let bytes = &records[at + offset..at + offset + 4];
-                    u32::from_ne_bytes(bytes.try_into().expect("four bytes"))
-                };
-                let mask = field(std::mem::offset_of!(libc::inotify_event, mask));
-                let length = usize::try_from(field(std::mem::offset_of!(libc::inotify_event, len)))
-                    .expect("a name length fits in usize");
-                let name = &records[at + head..at + head + length];
-                if mask & libc::IN_OPEN != 0 {
-                    let end = name.iter().position(|&byte| byte == 0).unwrap_or(length);
-                    names.push(String::from_utf8_lossy(&name[..end]).into_owned());
-                }
-                at += head + length;
-            }
-        }
-    }
 }
 
 #[test]

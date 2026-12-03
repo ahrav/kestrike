@@ -18,7 +18,7 @@ use crate::red_green::tree::blob_id;
 use crate::text::Text;
 
 static RECORDED: LazyLock<Value> = LazyLock::new(|| {
-    json::parse(include_str!("packages_recorded.json")).expect("the recorded file is JSON")
+    json::parse_unique(include_str!("packages_recorded.json")).expect("the recorded file is JSON")
 });
 
 const RECORD_AGAIN: &str = "record packages_recorded.json again with the python3 -I recorder command over \

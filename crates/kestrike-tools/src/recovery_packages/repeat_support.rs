@@ -26,7 +26,7 @@ pub(crate) const SUMMARY: &str =
     "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.00s";
 
 pub(crate) static RECORDED: LazyLock<Value> = LazyLock::new(|| {
-    json::parse(include_str!("admit_recorded.json")).expect("the recorded document is JSON")
+    json::parse_unique(include_str!("admit_recorded.json")).expect("the recorded document is JSON")
 });
 
 pub(crate) static MANIFEST: LazyLock<Value> = LazyLock::new(document);
