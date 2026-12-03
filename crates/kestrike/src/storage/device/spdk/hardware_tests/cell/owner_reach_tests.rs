@@ -4,6 +4,7 @@ use super::*;
 /// `Live` behind a shard-record read, and its fills are acknowledged.
 #[test]
 fn a_single_reach_device_opens_cold_through_the_soak_s_composition_and_serves_fills() {
+    let _assumed = crate::storage::device::assume_supplies(crate::bind::DeviceKind::Nvme);
     use crate::failover::records::{LabelState, Reach};
     let _gated = crate::storage::gated();
     let mut setup = crate::bind::authority_tests::Setup::new();
@@ -89,6 +90,7 @@ fn single_reach<'a>(
 
 #[test]
 fn a_cold_single_reach_open_whose_window_closes_at_loaded_goes_live_behind_the_next_read() {
+    let _assumed = crate::storage::device::assume_supplies(crate::bind::DeviceKind::Nvme);
     use crate::storage::Readiness;
     let _gated = crate::storage::gated();
     let mut setup = crate::bind::authority_tests::Setup::new();
@@ -131,6 +133,7 @@ fn a_cold_single_reach_open_whose_window_closes_at_loaded_goes_live_behind_the_n
 
 #[test]
 fn a_cold_single_reach_open_whose_tenure_is_superseded_ends_with_the_withdrawal() {
+    let _assumed = crate::storage::device::assume_supplies(crate::bind::DeviceKind::Nvme);
     let _gated = crate::storage::gated();
     let mut setup = crate::bind::authority_tests::Setup::new();
     let scratch = Scratch::new();
@@ -154,6 +157,7 @@ fn a_cold_single_reach_open_whose_tenure_is_superseded_ends_with_the_withdrawal(
 
 #[test]
 fn a_warm_single_reach_open_spends_one_wait_on_its_load_and_its_replay() {
+    let _assumed = crate::storage::device::assume_supplies(crate::bind::DeviceKind::Nvme);
     use crate::storage::Readiness;
     const POLLS: usize = 512;
     let _gated = crate::storage::gated();
@@ -209,6 +213,7 @@ fn a_warm_single_reach_open_spends_one_wait_on_its_load_and_its_replay() {
 
 #[test]
 fn a_read_failure_at_the_warm_wait_s_last_step_refuses_the_open_with_that_failure() {
+    let _assumed = crate::storage::device::assume_supplies(crate::bind::DeviceKind::Nvme);
     use crate::storage::Readiness;
     const POLLS: usize = 512;
     let _gated = crate::storage::gated();
@@ -284,6 +289,7 @@ fn plant_undecodable_shard(state: &std::path::Path) {
 
 #[test]
 fn a_shard_record_that_does_not_decode_ends_the_exercise_loop_with_the_store_s_refusal() {
+    let _assumed = crate::storage::device::assume_supplies(crate::bind::DeviceKind::Nvme);
     let _gated = crate::storage::gated();
     let mut setup = crate::bind::authority_tests::Setup::new();
     let state = setup.state.clone();
@@ -303,7 +309,7 @@ fn a_shard_record_that_does_not_decode_ends_the_exercise_loop_with_the_store_s_r
         ("made-run-1", 1),
         tenure,
         || started.elapsed() > std::time::Duration::from_secs(10),
-        (|| Some(0), 60),
+        (|| Some(0), || true, 60),
     );
     let cut = served.expect_err("a shard record that does not decode gave a clean stop");
     assert!(
@@ -318,6 +324,7 @@ fn a_shard_record_that_does_not_decode_ends_the_exercise_loop_with_the_store_s_r
 
 #[test]
 fn a_single_reach_rig_zeroes_behind_an_enrolled_tenure_and_the_next_open_enrolls_again() {
+    let _assumed = crate::storage::device::assume_supplies(crate::bind::DeviceKind::Nvme);
     let _gated = crate::storage::gated();
     let mut setup = crate::bind::authority_tests::Setup::new();
     let scratch = Scratch::new();
@@ -342,6 +349,7 @@ fn a_single_reach_rig_zeroes_behind_an_enrolled_tenure_and_the_next_open_enrolls
 
 #[test]
 fn a_damaged_warm_load_that_ends_on_the_wait_s_last_poll_takes_the_cold_fallback() {
+    let _assumed = crate::storage::device::assume_supplies(crate::bind::DeviceKind::Nvme);
     const LOAD_POLLS: usize = 13;
     let _gated = crate::storage::gated();
     let mut setup = crate::bind::authority_tests::Setup::new();

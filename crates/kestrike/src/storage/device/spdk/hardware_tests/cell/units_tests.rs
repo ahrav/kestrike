@@ -12,11 +12,12 @@ use super::measure_tests::clock;
 use super::owner::{OpenRecord, Opened};
 use super::owner_tests::Scratch;
 use super::state;
+use super::tools::Watched;
 use super::units::{
     LISTING_BYTES, Live, OWNER_CASE, Ran, Stopped, Systemd, TOOL_PATH, Units, Unlaunched, Waited,
-    Watched, awaited, census, ended, jobs_words, launched, list_words, live_units, named,
-    none_above, queued_units, ran, reaped, run_words, stop_exit, stop_status, stop_timeout_ms,
-    stop_words, system_tool, unit_name, waited,
+    awaited, census, ended, jobs_words, launched, list_words, live_units, named, none_above,
+    queued_units, ran, reaped, run_words, stop_exit, stop_status, stop_timeout_ms, stop_words,
+    system_tool, unit_name, waited,
 };
 
 #[derive(Default)]
@@ -68,6 +69,7 @@ fn record(open: Opened) -> OpenRecord {
             "Open"
         }
         .to_owned(),
+        reason: None,
         generation: Some(3),
         session: Some((3 << 32) + 2),
         owner_file: open == Opened::Warm,
@@ -91,7 +93,7 @@ fn stop_exits_0_only_behind_a_clean_stop_on_record() {
         dir,
         "start",
         1,
-        &start_record(&base, 1, "boot", (5, None, None)),
+        &start_record(&base, 1, "boot", (5, None, None), true),
     );
     assert_eq!(stop_exit(dir, &base, false), Ok(0));
     assert_eq!(stop_exit(dir, &base, true), Ok(1));
@@ -114,7 +116,7 @@ fn stop_exits_0_only_behind_a_clean_stop_on_record() {
         dir,
         "start",
         2,
-        &start_record(&base, 2, "boot", (9, None, None)),
+        &start_record(&base, 2, "boot", (9, None, None), true),
     );
     assert_eq!(
         stop_exit(dir, &base, false),
@@ -144,7 +146,7 @@ fn a_refused_open_reads_1_and_a_clean_later_start_behind_it_reads_0() {
         dir,
         "start",
         1,
-        &start_record(&base, 1, "boot", (5, None, None)),
+        &start_record(&base, 1, "boot", (5, None, None), true),
     );
     publish(
         dir,
@@ -158,7 +160,7 @@ fn a_refused_open_reads_1_and_a_clean_later_start_behind_it_reads_0() {
         dir,
         "start",
         2,
-        &start_record(&base, 2, "boot", (9, None, None)),
+        &start_record(&base, 2, "boot", (9, None, None), true),
     );
     publish(
         dir,
@@ -183,7 +185,7 @@ fn the_last_starts_clean_end_decides_ahead_of_an_older_open_record() {
         dir,
         "start",
         1,
-        &start_record(&base, 1, "boot", (5, None, None)),
+        &start_record(&base, 1, "boot", (5, None, None), true),
     );
     publish(
         dir,
@@ -200,7 +202,7 @@ fn the_last_starts_clean_end_decides_ahead_of_an_older_open_record() {
         dir,
         "start",
         2,
-        &start_record(&base, 2, "boot", (9, None, None)),
+        &start_record(&base, 2, "boot", (9, None, None), true),
     );
     publish(dir, "end", 2, &end_record(2, Ended::Clean));
     assert!(
@@ -228,7 +230,7 @@ fn stop_credits_a_clean_end_only_behind_the_cycles_own_start_and_open() {
         dir,
         "start",
         1,
-        &start_record(&other, 1, "boot", (5, None, None)),
+        &start_record(&other, 1, "boot", (5, None, None), true),
     );
     publish(
         dir,
@@ -243,7 +245,7 @@ fn stop_credits_a_clean_end_only_behind_the_cycles_own_start_and_open() {
         dir,
         "start",
         1,
-        &start_record(&base, 1, "boot", (5, None, None)),
+        &start_record(&base, 1, "boot", (5, None, None), true),
     );
     assert_eq!(stop_exit(dir, &base, false), Ok(0));
     for kind in ["open", "end"] {
@@ -265,7 +267,7 @@ fn stop_credits_a_clean_end_only_behind_the_cycles_own_start_and_open() {
 }
 
 #[test]
-fn stop_reads_the_open_records_that_stand_and_no_other_ordinal() {
+fn stop_reads_the_open_records_that_stand_and_refuses_a_name_the_other_commands_refuse() {
     let scratch = Scratch::new();
     let (dir, base) = (scratch.path(), base(scratch.path()));
     let last = u64::MAX;
@@ -273,12 +275,29 @@ fn stop_reads_the_open_records_that_stand_and_no_other_ordinal() {
         dir,
         "start",
         last,
-        &start_record(&base, last, "boot", (5, None, None)),
+        &start_record(&base, last, "boot", (5, None, None), true),
     );
     assert_eq!(stop_exit(dir, &base, false), Ok(0));
-    std::fs::write(dir.join("cell-open.03"), "no record\n").unwrap();
-    std::fs::write(dir.join("cell-open.0"), "no record\n").unwrap();
-    assert_eq!(stop_exit(dir, &base, false), Ok(0), "names stop skips");
+    for name in [
+        "cell-open.03",
+        "cell-open.0",
+        "cell-tenure.03",
+        "cell-tenure.0",
+    ] {
+        std::fs::write(dir.join(name), "no record\n").unwrap();
+        let refused = stop_exit(dir, &base, false).unwrap_err();
+        assert!(refused.contains("InvalidData"), "{name}: {refused}");
+        std::fs::remove_file(dir.join(name)).unwrap();
+    }
+    for name in ["cell-open.2", "cell-tenure.1"] {
+        std::fs::create_dir(dir.join(name)).unwrap();
+        let refused = stop_exit(dir, &base, false).unwrap_err();
+        assert!(
+            refused.contains("InvalidData"),
+            "a directory {name}: {refused}"
+        );
+        std::fs::remove_dir(dir.join(name)).unwrap();
+    }
     publish(
         dir,
         "open",
@@ -292,13 +311,14 @@ fn stop_reads_the_open_records_that_stand_and_no_other_ordinal() {
 fn the_pinned_record_lines_read_back() {
     let scratch = Scratch::new();
     let (dir, base) = (scratch.path(), base(scratch.path()));
-    let start = "{\"boot_id\":\"boot\",\"boottime_us\":null,\"cycle\":4,\"form\":1,\"monotonic_us\":5,\"ordinal\":1,\"run\":\"made-run-1\",\"wall_us\":null}\n";
+    let start = "{\"boot_id\":\"boot\",\"boottime_us\":null,\"cycle\":4,\"form\":1,\"host_time\":true,\"monotonic_us\":5,\"ordinal\":1,\"run\":\"made-run-1\",\"wall_us\":null}\n";
     let open = "{\"authority\":\"fixture\",\"coverage\":\"harness\",\"cycle\":4,\"fallback\":null,\"form\":1,\"format_version\":32772,\"generation\":3,\"open\":\"cold\",\"ordinal\":1,\"owner_file\":false,\"reason_code\":\"Open\",\"run\":\"made-run-1\",\"session\":12884901890}\n";
     let end = "{\"form\":1,\"ordinal\":1,\"status\":1}\n";
-    assert_eq!(start_record(&base, 1, "boot", (5, None, None)), start);
+    assert_eq!(start_record(&base, 1, "boot", (5, None, None), true), start);
     assert_eq!(open_record(&base, 1, &record(Opened::Cold)), open);
     assert_eq!(end_record(1, Ended::Failed), end);
     for (kind, line) in [("start", start), ("open", open), ("end", end)] {
+        assert_eq!(record_name(kind, 1), format!("cell-{kind}.1"));
         std::fs::write(dir.join(record_name(kind, 1)), line).unwrap();
     }
     assert_eq!(started(dir, 1, &base).unwrap().monotonic_us, 5);
@@ -365,7 +385,7 @@ fn a_unit_gone_at_the_stop_request_is_no_unit_ended_now() {
         dir,
         "start",
         1,
-        &start_record(&base, 1, "boot", (5, None, None)),
+        &start_record(&base, 1, "boot", (5, None, None), true),
     );
     for (absent, exit) in [(true, 0), (false, 1)] {
         let mut units = Fake {
@@ -611,14 +631,33 @@ fn a_failed_wait_is_no_limit_and_only_a_running_child_at_the_limit_is_killed() {
 
 #[test]
 fn a_listing_whose_pipe_outlives_the_child_ends_at_the_limit() {
+    let scratch = Scratch::new();
+    let exiting = scratch.path().join("exiting");
+    let script = format!("sleep 4 & echo listed; : > '{}'", exiting.display());
+    // The clock starts when it first sees `exiting`, so startup delays do not consume the pipe timeout.
+    let mut opened = None::<Instant>;
+    let mut clock = || {
+        if opened.is_none() && exiting.exists() {
+            opened = Some(Instant::now());
+        }
+        Some(opened.map_or(0, |opened| opened.elapsed().as_micros() as u64))
+    };
+    let ran = ran("sh", shell(&script), true, (&mut clock, 300_000));
+    assert!(matches!(ran, Err(Ran::Unknown(why)) if why.contains("stayed open")));
+    let since = opened.unwrap().elapsed();
+    assert!(since < Duration::from_secs(3), "{since:?}");
+}
+
+#[test]
+fn a_listing_child_that_outlives_the_limit_beside_a_writer_that_never_pauses_ends_at_the_limit() {
     let begun = Instant::now();
     let ran = ran(
         "sh",
-        shell("sleep 4 & echo listed"),
+        shell("yes & exec sleep 4"),
         true,
         (&mut clock_us, within(300)),
     );
-    assert!(matches!(ran, Err(Ran::Unknown(why)) if why.contains("stayed open")));
+    assert!(matches!(ran, Err(Ran::Unknown(why)) if why.contains("unfinished")));
     assert!(
         begun.elapsed() < Duration::from_secs(3),
         "{:?}",
@@ -739,6 +778,7 @@ fn a_systemd_run_that_never_started_or_was_refused_is_told_apart_from_an_unknown
 struct Watch {
     ran: Vec<&'static str>,
     exits_after: Option<u32>,
+    unkillable: bool,
 }
 
 impl Watched for Watch {
@@ -754,9 +794,16 @@ impl Watched for Watch {
         }
     }
 
+    fn pause(&mut self, _: Duration) {
+        self.ran.push("pause");
+    }
+
     fn kill(&mut self) -> std::io::Result<()> {
         self.ran.push("kill");
-        Ok(())
+        match self.unkillable {
+            true => Err(std::io::Error::from_raw_os_error(libc::EPERM)),
+            false => Ok(()),
+        }
     }
 
     fn wait(&mut self) -> std::io::Result<ExitStatus> {
@@ -769,7 +816,9 @@ impl Watched for Watch {
 fn a_failed_wait_in_ran_sends_no_signal_and_a_child_running_at_the_limit_is_killed() {
     for limit in [u64::MAX, 0] {
         let mut child = Watch::default();
-        let failed = reaped(&mut child, "systemctl", (&mut clock(), limit));
+        let failed = reaped(&mut child, "systemctl", (&mut clock(), limit), &mut || {
+            Ok(())
+        });
         assert_eq!(
             failed,
             Err(Ran::Unknown("systemctl: its wait: NotFound".to_owned()))
@@ -780,16 +829,46 @@ fn a_failed_wait_in_ran_sends_no_signal_and_a_child_running_at_the_limit_is_kill
         exits_after: Some(2),
         ..Watch::default()
     };
-    let exited = reaped(&mut child, "systemctl", (&mut clock(), u64::MAX));
+    let exited = reaped(
+        &mut child,
+        "systemctl",
+        (&mut clock(), u64::MAX),
+        &mut || Ok(()),
+    );
     assert_eq!(exited, Ok(ExitStatus::from_raw(0)));
     assert_eq!(child.ran, ["try_wait"; 3]);
     let mut child = Watch {
         exits_after: Some(5),
         ..Watch::default()
     };
-    let unfinished = reaped(&mut child, "systemctl", (&mut clock(), 3));
+    let unfinished = reaped(&mut child, "systemctl", (&mut clock(), 3), &mut || Ok(()));
     assert!(matches!(unfinished, Err(Ran::Unknown(why)) if why.contains("unfinished")));
     assert_eq!(child.ran[child.ran.len() - 2..], ["kill", "wait"]);
+}
+
+#[test]
+fn a_refused_kill_in_ran_is_named_with_one_more_reading_of_the_child_and_no_wait_that_can_sleep() {
+    let unreached = "no kill reached it (PermissionDenied): it still runs";
+    let unkillable = || Watch {
+        exits_after: Some(9),
+        unkillable: true,
+        ..Watch::default()
+    };
+    let mut child = unkillable();
+    let unfinished = reaped(&mut child, "systemctl", (&mut clock(), 3), &mut || Ok(()));
+    let late = format!("systemctl: unfinished at the limit; {unreached}");
+    assert_eq!(unfinished, Err(Ran::Unknown(late)));
+    assert_eq!(child.ran[child.ran.len() - 2..], ["kill", "try_wait"]);
+    let mut child = unkillable();
+    let unread = reaped(
+        &mut child,
+        "systemctl",
+        (&mut clock(), u64::MAX),
+        &mut || Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe)),
+    );
+    let broken = format!("systemctl: BrokenPipe; {unreached}");
+    assert_eq!(unread, Err(Ran::Unknown(broken)));
+    assert_eq!(child.ran, ["kill", "try_wait"]);
 }
 
 #[test]

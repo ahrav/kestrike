@@ -5,7 +5,7 @@ use std::path::Path;
 use super::bound::{
     COMMANDS, HUGEPAGE, OperatorInputError, Read, count, number, operator_reservations,
 };
-use crate::bind::{DeviceKind, NvmeBinding};
+use crate::bind::NvmeBinding;
 use crate::failover::records::Reach;
 use crate::failover::single_reach::SingleReachCheck;
 use crate::storage::device::{Exclusion, exclusion};
@@ -13,7 +13,7 @@ use crate::storage::{OpenReason, ReservationLimits};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Refused {
-    pub(super) kind: DeviceKind,
+    pub(super) kind: &'static str,
     pub(super) reach: Reach,
     pub(super) code: OpenReason,
 }
@@ -36,7 +36,7 @@ pub(super) fn admitted(
     let reserves = exclusion(nvme.kind.name(), nvme.pci) == Some(Exclusion::Reservations);
     if reservations.is_none() && reserves {
         return Err(Refused {
-            kind: nvme.kind,
+            kind: nvme.kind.name(),
             reach,
             code: OpenReason::SingleReach(SingleReachCheck::Reach(reach)),
         });

@@ -18,7 +18,7 @@ pub enum IdentityPart {
     SerialRule,
     /// SPDK returned no controller Identify data.
     Controller,
-    /// The controller holds no namespace of the recorded ID.
+    /// The namespace of the recorded ID is absent from the controller, or differs between the attach's two reads.
     Namespace,
     /// `read: Some` holds a serial that differs from the recorded serial; `read: None` means the serial failed to
     /// decode as text.
@@ -48,6 +48,14 @@ impl std::fmt::Display for IdentityPart {
             Self::Pci { read: None } => f.write_str("part=pci read=unreadable"),
         }
     }
+}
+
+/// Whether the driver's attach accepts `binding` at the checks it makes before its connect: each supply of the
+/// recorded kind and PCI pair has a mechanism ([`attaches_kind`](crate::storage::device::attaches_kind)), and the
+/// recorded serial keeps its row's [`SerialRule`] ([`recorded_identity`]).
+pub(crate) fn attaches_binding(binding: &NvmeBinding) -> bool {
+    crate::storage::device::attaches_kind(binding.kind, binding.pci)
+        && recorded_identity(binding).is_ok()
 }
 
 /// Validates `binding` against [`IDENTITIES`] and takes the model from the

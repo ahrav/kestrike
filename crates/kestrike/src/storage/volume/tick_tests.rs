@@ -143,13 +143,32 @@ fn a_command_ahead_the_device_accepts_spends_the_grant() {
     assert_eq!(kept(&volume, op), Some(false));
 }
 
-/// The payload bytes of `trace`'s chunks, in delivery order, and the statuses of its `Done`s.
-fn bytes_and_ends(trace: &[Seen]) -> (Vec<u8>, Vec<ReadStatus>) {
+/// The payload bytes of `trace`'s chunks, in delivery order, and the statuses of its `Done`s. Asserts that the
+/// chunks continue one another from payload offset `offset`, each range as long as its bytes, and that a `Done`
+/// names the read `op` and is the trace's last event.
+fn bytes_and_ends(trace: &[Seen], op: ReadOp, offset: u64) -> (Vec<u8>, Vec<ReadStatus>) {
     let (mut bytes, mut ends) = (Vec::new(), Vec::new());
-    for seen in trace {
+    let mut next = offset;
+    for (at, seen) in trace.iter().enumerate() {
         match seen {
-            Seen::Chunk(_, chunk) => bytes.extend_from_slice(chunk),
-            Seen::Done(_, status) => ends.push(*status),
+            Seen::Chunk(range, chunk) => {
+                assert_eq!(
+                    range.start, next,
+                    "event {at}: a chunk starts where the payload handed off so far ends"
+                );
+                assert_eq!(
+                    range.end - range.start,
+                    chunk.len() as u64,
+                    "event {at}: a chunk's range spans its bytes"
+                );
+                next = range.end;
+                bytes.extend_from_slice(chunk);
+            }
+            Seen::Done(done, status) => {
+                assert_eq!(*done, op, "event {at}: the Done names the read");
+                assert_eq!(at + 1, trace.len(), "the Done is the trace's last event");
+                ends.push(*status);
+            }
         }
     }
     (bytes, ends)
@@ -157,9 +176,8 @@ fn bytes_and_ends(trace: &[Seen]) -> (Vec<u8>, Vec<ReadStatus>) {
 
 /// The grant an accepted command ahead spent admits nothing more. Once the current command and the command ahead
 /// have reached their terminals and handed off their chunks, the device has accepted no third command, the read
-/// holds no kept grant, and it stays open with a proper prefix of its payload handed off. The next grant is
-/// `Added` and admits exactly one command, and with one more grant before each later round the read ends
-/// `Complete` with its whole payload.
+/// holds no kept grant, and it stays open with exactly those two commands' chunks handed off. The next grant is
+/// `Added` and admits exactly one command, the read's last, and the read ends `Complete` with its whole payload.
 #[test]
 fn after_an_accepted_command_ahead_the_next_command_waits_for_its_own_grant() {
     use super::lifecycle_tests::step;
@@ -193,15 +211,14 @@ fn after_an_accepted_command_ahead_the_next_command_waits_for_its_own_grant() {
         (Some(false), 1),
         "with the grant spent, no further command reaches the device until the next grant"
     );
-    let (handed, early) = bytes_and_ends(&trace);
+    let (handed, early) = bytes_and_ends(&trace, op, 0);
     assert_eq!(early, [], "the read is still open");
+    let two = placed.layout.chunk(3).expect("in range").end as usize;
+    assert!(two < placed.payload.len(), "a later command remains");
     assert!(
-        !handed.is_empty()
-            && handed.len() < placed.payload.len()
-            && placed.payload.starts_with(&handed),
-        "the two commands handed off a proper prefix of the payload: {} of {} bytes",
-        handed.len(),
-        placed.payload.len()
+        handed == placed.payload[..two],
+        "the two commands handed off their chunks and no later byte: {} of {two} bytes",
+        handed.len()
     );
 
     assert_eq!(
@@ -219,9 +236,13 @@ fn after_an_accepted_command_ahead_the_next_command_waits_for_its_own_grant() {
         if trace.iter().any(|seen| matches!(seen, Seen::Done(..))) {
             break;
         }
-        let _ = volume.grant_read(op);
     }
-    let (rest, ended) = bytes_and_ends(&trace);
+    assert_eq!(
+        control.accepted(Operation::Read) - accepted,
+        2,
+        "the read ended on the command its one grant admitted"
+    );
+    let (rest, ended) = bytes_and_ends(&trace, op, two as u64);
     assert_eq!(ended, [ReadStatus::Complete]);
     assert_eq!(
         [handed, rest].concat(),

@@ -14,6 +14,7 @@ const UNSTOPPED_NOTE: &str = "a driver's stop is unproven and the device stays b
                               reboot the host before the next bind";
 const LIMIT_NOTE: &str = "the command passed its limit and ended in process with exit 1; a run the controller ends at its limit \
                           on a host with no IOMMU is a killed owner, and the host is rebooted before the next bind";
+pub(crate) const JUDGE_LATE: &str = "the judge ended past the limit";
 
 const TEXT_LIMIT: usize = 256;
 
@@ -76,6 +77,13 @@ pub(crate) struct Provenance {
 /// `Ok` contains the post-release kernel read's label; `Err` contains the reason for failure.
 pub(crate) type Released = Result<String, String>;
 
+/// A judge error with `late: true` sets `limit_reached` even when `provenance.limit_reached` is false.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Unjudged {
+    pub(crate) why: String,
+    pub(crate) late: bool,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Ended {
     pub(crate) exit: i32,
@@ -88,12 +96,12 @@ pub(crate) fn ended(
     (inputs, kind): (&Inputs, &str),
     ran: Result<&Ran, String>,
     released: Released,
-    judge: impl FnOnce() -> Result<Vec<String>, String>,
+    judge: impl FnOnce() -> Result<Vec<String>, Unjudged>,
     provenance: Provenance,
 ) -> Ended {
     let cut = match &ran {
         Err(refused) => Some(refused.clone()),
-        Ok(ran) => ran.cut.clone(),
+        Ok(ran) => ran.cut.as_ref().map(|cut| cut.what.clone()),
     };
     let ran = ran.ok();
     let whole = ran.filter(|ran| ran.cut.is_none() && ran.samples.whole());
@@ -115,7 +123,8 @@ pub(crate) fn ended(
     let opens: Vec<Value> = ran.map_or(Vec::new(), |ran| {
         ran.opens.iter().map(|open| open.json()).collect()
     });
-    let judged = verdict.and_then(Result::err);
+    let judged: Option<Unjudged> = verdict.and_then(Result::err);
+    let limit_reached = provenance.limit_reached || judged.as_ref().is_some_and(|cut| cut.late);
     let record = json!({
         "form": FORM,
         "run": inputs.run,
@@ -140,10 +149,10 @@ pub(crate) fn ended(
         "unstopped": if provenance.unstopped { Some(UNSTOPPED_NOTE) } else { None },
         "release": released.as_deref().err().map(|refused| clipped(refused)),
         "kernel_read": released.as_deref().ok().map(clipped),
-        "judge": judged.as_deref().map(clipped),
+        "judge": judged.as_ref().map(|cut| clipped(&cut.why)),
         "measures": measures.len(),
         "verdict": if exit == 0 && measures.is_empty() { Some("none") } else { None },
-        "limit": if provenance.limit_reached { Some(LIMIT_NOTE) } else { None },
+        "limit": if limit_reached { Some(LIMIT_NOTE) } else { None },
         "authority": "fixture",
         "coverage": "harness",
         "exit": exit,

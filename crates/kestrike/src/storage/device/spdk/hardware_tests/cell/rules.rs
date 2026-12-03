@@ -1,5 +1,6 @@
 //! `Case::verdict` names the first rule an exercise's answers fail, judged against the pattern, the ledger and the open record of the judged start.
 
+use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
 use super::ledger::{Ledger, Line};
@@ -192,6 +193,11 @@ impl Boundary<'_> {
     fn behind(&self, line: &Line) -> bool {
         self.last_seq.is_none_or(|last| line.seq > last)
     }
+
+    /// Each line's `seq` equals its index in an admitted ledger.
+    fn held(&self, former: &Ledger) -> bool {
+        (self.last_seq).is_none_or(|last| last < former.lines.len() as u64)
+    }
 }
 
 /// `Six` names the part of rule 6 that fails.
@@ -249,6 +255,11 @@ pub(crate) fn filled(ledger: &Ledger, key: u64) -> Option<u64> {
     (ledger.last(key)).and_then(|line| (line.op == Op::Fill).then_some(line.version))
 }
 
+/// The checker requires nondecreasing sessions in the case's ledger and in any peer ledger.
+fn rising(ledger: &Ledger) -> bool {
+    (ledger.lines.windows(2)).all(|pair| pair[0].session <= pair[1].session)
+}
+
 fn demanded(open: &Opening, clean: bool, event: Event) -> bool {
     (clean || open.owner_file) && event != Event::Replace
 }
@@ -296,6 +307,17 @@ impl Case<'_> {
             .filter(|(peer, _)| peer.open != Opened::Refused)
             .and_then(|(peer, _)| peer.session);
         (self.open.session.zip(peer)).is_some_and(|(own, other)| own < other)
+    }
+
+    /// The opens' sessions order the two owners: `ordered` returns the former owner's ledger and the successor's session. It returns `None` where the case has no peer, an open names no session, or the two sessions are equal.
+    fn ordered(&self) -> Option<(&Ledger, u64)> {
+        let (peer, theirs) = self.peer?;
+        let (own, other) = self.open.session.zip(peer.session)?;
+        match own.cmp(&other) {
+            Ordering::Less => Some((self.ledger, other)),
+            Ordering::Greater => Some((theirs, own)),
+            Ordering::Equal => None,
+        }
     }
 
     fn admissible(&self, acts: &[Act]) -> Result<(), String> {
@@ -347,6 +369,9 @@ impl Case<'_> {
         if !sequenced(self.ledger) || self.peer.is_some_and(|(_, theirs)| !sequenced(theirs)) {
             return Err("a ledger line's seq is not its index".to_owned());
         }
+        if !rising(self.ledger) || self.peer.is_some_and(|(_, theirs)| !rising(theirs)) {
+            return Err("a ledger's sessions fall as its sequence rises".to_owned());
+        }
         if !activated(self.ledger) {
             return Err("a ledger line names a session no tenure activated".to_owned());
         }
@@ -372,6 +397,12 @@ impl Case<'_> {
             if !follows_acts(&based.acts(), theirs) {
                 return Err("the peer ledger's lines are not a pattern's".to_owned());
             }
+        }
+        let former = self.ordered().map(|(former, _)| former);
+        if (former.zip(self.boundary)).is_some_and(|(former, boundary)| !boundary.held(former)) {
+            return Err(
+                "the takeover boundary marks a line the former's ledger does not hold".to_owned(),
+            );
         }
         Ok(())
     }
@@ -477,15 +508,11 @@ impl Judged<'_> {
         let (Some(own), Some(other)) = (case.open.session, peer.session) else {
             return Err(Six::Peer);
         };
-        if own == other || peer.open == Opened::Refused {
+        if own == other || [case.open.open, peer.open].contains(&Opened::Refused) {
             return Err(Six::Peer);
         }
         let boundary = case.boundary.ok_or(Six::BoundaryAbsent)?;
-        let (former, successor) = if own < other {
-            (case.ledger, other)
-        } else {
-            (theirs, own)
-        };
+        let (former, successor) = case.ordered().ok_or(Six::Peer)?;
         let late_line = (former.lines.iter()).any(|line| boundary.behind(line));
         let late_reply = (boundary.replies.iter())
             .any(|reply| matches!(reply, (_, Outcome::Acked) | (Op::Get, Outcome::Hit)));

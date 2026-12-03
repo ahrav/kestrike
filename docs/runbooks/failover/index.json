@@ -527,6 +527,16 @@
      "path": "crates/kestrike/src/storage/checkpoint.rs",
      "symbol": "pub fn reserve_suffix",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/single_reach.rs",
+     "symbol": "pub enum SingleReachCheck",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/recover.rs",
+     "symbol": "pub(crate) fn single_exit",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -934,6 +944,21 @@
      "path": "crates/kestrike/src/failover/zone_loop/plan.rs",
      "symbol": "fn holds_device",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/volume/authority.rs",
+     "symbol": "pub fn owner_reclaim",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/device/reach.rs",
+     "symbol": "pub(crate) fn reach_of",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/single_reach.rs",
+     "symbol": "pub enum SingleReachCheck",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -1137,6 +1162,16 @@
      "path": "crates/kestrike/src/storage/checkpoint.rs",
      "symbol": "pub fn reserve_suffix",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/single_reach.rs",
+     "symbol": "pub enum SingleReachCheck",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/recover.rs",
+     "symbol": "pub(crate) fn single_exit",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -1338,6 +1373,16 @@
     {
      "path": "crates/kestrike/src/storage/checkpoint.rs",
      "symbol": "pub fn reserve_suffix",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/single_reach.rs",
+     "symbol": "pub enum SingleReachCheck",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/recover.rs",
+     "symbol": "pub(crate) fn single_exit",
      "sha256": null
     }
    ],
@@ -1943,6 +1988,11 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/host/duties_capture.rs",
+     "symbol": "pub(super) fn stage_refused",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/failover/standbys.rs",
      "symbol": "pub fn need",
      "sha256": null
@@ -2004,6 +2054,11 @@
     {
      "path": "crates/kestrike/src/failover/zone_loop/plan.rs",
      "symbol": "fn zone_host_hold",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/directory.rs",
+     "symbol": "pub fn largest_partition",
      "sha256": null
     },
     {
@@ -2411,6 +2466,16 @@
      "path": "crates/kestrike/src/storage/checkpoint.rs",
      "symbol": "pub fn reserve_suffix",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/single_reach.rs",
+     "symbol": "pub enum SingleReachCheck",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/recover.rs",
+     "symbol": "pub(crate) fn single_exit",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -2612,6 +2677,16 @@
     {
      "path": "crates/kestrike/src/storage/checkpoint.rs",
      "symbol": "pub fn reserve_suffix",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/single_reach.rs",
+     "symbol": "pub enum SingleReachCheck",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/recover.rs",
+     "symbol": "pub(crate) fn single_exit",
      "sha256": null
     }
    ],
@@ -2815,6 +2890,16 @@
      "path": "crates/kestrike/src/storage/checkpoint.rs",
      "symbol": "pub fn reserve_suffix",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/single_reach.rs",
+     "symbol": "pub enum SingleReachCheck",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/recover.rs",
+     "symbol": "pub(crate) fn single_exit",
+     "sha256": null
     }
    ],
    "alarms": [],
@@ -2889,6 +2974,11 @@
     {
      "path": "crates/kestrike/src/host/agent.rs",
      "symbol": "pub fn healthy",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/recover.rs",
+     "symbol": "pub(crate) fn single_exit",
      "sha256": null
     }
    ],

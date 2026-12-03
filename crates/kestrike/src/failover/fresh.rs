@@ -6,9 +6,9 @@
 //! FB value; the durable retention of the attachment's refusal; the activation record's write and read-back at its
 //! unit; the Confirm of the tenure's `(g, owner, E)` on a shard record whose `checkpoint` is `None`, first conditioned
 //! on the bump's committed version, so a record unchanged since the bump confirms on that first write; the fence of
-//! every coverage page in at most [`FENCE_ROUNDS`] rounds, each round a [`Fencing::fence_all`] pass; and the release
+//! every coverage page in at most [`FENCE_ROUNDS`] rounds, each round a `Fencing::fence_all` pass; and the release
 //! of that retention. The tenure starts with
-//! an empty index and serves misses until [`Fencing::coverage`] answers, so every FILL follows the fence of every
+//! an empty index and serves misses until `Fencing::coverage` answers, so every FILL follows the fence of every
 //! page.
 //!
 //! Invariants:
@@ -112,7 +112,9 @@ pub trait LocalRecords {
     /// admits for the holder's live attach: the key of the pair already recorded for it, or else
     /// [`VolumeRecord::attach_key`] (KEY-PER-ATTACH). An implementation returns [`AdmissionError::Key`], before any
     /// write, when the record it would write or keep carries another full key than `key`. If the attachment has a
-    /// retained refusal, `persist` returns [`AdmissionError::Retained`] before any write.
+    /// retained refusal, `persist` returns [`AdmissionError::Retained`] before any write. For a mapped device the
+    /// driver's attach refuses before its connect, it returns [`AdmissionError::Unattached`] before any local-record
+    /// access.
     fn persist(
         &mut self,
         holder: &Holder,

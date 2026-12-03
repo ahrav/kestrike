@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use super::channel::{Call, Desk, Replied, SOCKET, Server};
+use super::channel::{Call, Desk, Replied, SOCKET, Server, Stamp};
 use super::inputs::{Base, Reader, Workload};
 use super::ledger::{Book, Header, Ledger};
 use super::ops::{Local, Op, Ops, Request};
@@ -12,7 +12,6 @@ use super::owner::{
 use super::pattern::{DEFAULT_KEYS, Pattern};
 use super::rules::{Answer, Case, Event, Opening, admitted, follows, unjudged};
 use super::state;
-use crate::bind::{Mappings, MappingsError, mappings_path};
 
 pub(crate) const USAGE: &str = "\
 owner, start, fill, stop, check: one exercise cycle on a bound EBS volume.
@@ -24,16 +23,21 @@ pattern and the ledger; stop ends the unit, releases the device and prints RELEA
 holds each answer to the seven rules and prints RESULT and CLOCK. Behind a cold open that rule 3 admits,
 check refills each key that missed and whose last ledger line is a fill, appends each acknowledged refill to
 the ledger and reads those keys again, so a later check reads the ledger an earlier one extended.
+The unit's stop timeout is half of KESTRIKE_CELL_LIMIT_S: the owner drains for at most a quarter of the limit,
+which leaves it a quarter for its clean stop before the service manager kills it, and stop waits one whole
+limit for the unit's end.
 Required variables:
   KESTRIKE_CELL_RUN          the run's name: 1 to 64 of A-Z a-z 0-9 . _ -
   KESTRIKE_CELL_CYCLE        the cycle, a whole number
   KESTRIKE_CELL_DEVICE       the volume's block node, /dev/<name>
   KESTRIKE_CELL_BYTES        the bytes the owner may write: a multiple of 4096, sizes.volume_gib * 2^30,
                              and at least 4096 below the device's size
-  KESTRIKE_CELL_STATE        the state directory: mode 0700 under root-only ancestors, outside /run
+  KESTRIKE_CELL_STATE        the state directory: mode 0700 under root-only ancestors, outside /run and
+                             /var/run as spelled and as resolved;
+                             its path with /owner.sock fits a Unix socket address, 107 bytes at most
   KESTRIKE_CELL_LIMIT_S      seconds of CLOCK_MONOTONIC each wait of a command may take, 1 to 604800
   KESTRIKE_CELL_WC_MANIFEST  the write-combining manifest a bind checks
-  KESTRIKE_CELL_WORKLOAD     the workload file, for its sizes and weights
+  KESTRIKE_CELL_WORKLOAD     the workload file, for its sizes and weights: a regular file of 1 MiB at most
   KESTRIKE_CELL_SEED         the pattern's seed
 Optional:
   KESTRIKE_CELL_KEYS         the pattern's key count, 1 to 16777216; 2048 where unset
@@ -47,16 +51,32 @@ Set by start for the owner alone:
   KESTRIKE_CELL_ORDINAL      the start's ordinal, which names its records and its unit
 Every command exits 2 for this text, a refused input or a state directory of another identity.
 start exits 0 for a warm or cold open, 1 for a refused open or a unit that ended with no open record, 2 for
-a unit of the cycle still active. fill exits 0 at the pattern's end, 2 where the ledger already holds an
+a unit of the cycle still active. start refuses a state directory that does not exist with exit 2 and
+creates none. fill exits 0 at the pattern's end, 2 where the ledger already holds an
 act (a cycle's pattern is written once, and a cut fill leaves its cycle to check), and 1 where the owner
 refuses or the channel ends. stop exits 0 in three cases, each with the device released before the limit:
 stop ended the unit now and the last start's end record reads status 0; it found no unit and that end record
-reads status 0; or no start of the cycle left an open record and stop ended no unit now. On a host with no
-IOMMU, stop exits 1 while a custody mark of this boot stands, which a start writes ahead of its owner's attach
-and a proven stop removes. stop exits 1 otherwise.
-check exits 0 where it printed RESULT and 1 where no owner answers an open that is not refused.
-RESULT's first_hit_ms and refill_s are null where check runs under another boot than the start or outside the
-host's time namespace.";
+reads status 0; or no start of the cycle left an open record and stop ended no unit now. stop exits 1
+while a custody mark of this boot stands, and while any mark stands where the boot id is unreadable: the
+owner writes it ahead of its attach on a host with no IOMMU and
+behind an unproven driver stop on every host, and a proven stop removes it. A state directory whose records
+the commands refuse ends stop with 1 behind the unit's end and the release. Over a state directory of another
+identity stop ends the cycle's units and releases nothing: it exits 1 where it ended a unit now or a unit's
+end failed, and 2 where it ended none. While a start of the state directory runs, stop ends the cycle's units
+and waits one limit for that start's end; where the start still runs then, stop exits 1 and releases
+nothing. stop exits 1 otherwise.
+check exits 0 where it printed RESULT. Behind inputs it took, check exits 1 where it printed no RESULT: the
+last start's owner has ended or its end record is unreadable; behind a refused open, the socket's probe fails
+or an owner listens and the connect fails; no owner answers within the limit, the channel ends or a wait
+reaches the limit; the owner answers another run or cycle, acknowledges a read or answers a refill with
+anything but an acknowledgment; the ledger's lines are not the pattern's; a ledger append fails; or standard
+output refuses RESULT or CLOCK.
+A span is printed where check and each reading it subtracts were in the host's time namespace of one boot: start
+records its boot id and whether it read its clock in the host's time namespace, the owner states the same of the
+reading in each hit reply, and check tests its own. first_hit_ms, from the start's reading to the owner's, and
+refill_s, from the start's reading to check's, are null where check or a reading they subtract was under another
+boot than check's or outside the host's time namespace, or where a reading carries no such statement. A kernel
+with no time namespaces counts as the host's.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Exercise {
@@ -112,10 +132,16 @@ impl Exercise {
         Header::new(&self.base.run, self.base.cycle, self.seed, self.keys)
     }
 
+    pub(crate) fn snapshot(&self) -> Result<Vec<u8>, String> {
+        super::measure::regular(&self.workload).map_err(|_| Reader::name("WORKLOAD"))
+    }
+
     pub(crate) fn loaded(&self) -> Result<(Pattern, Shape), String> {
-        let bytes =
-            super::measure::regular(&self.workload).map_err(|_| Reader::name("WORKLOAD"))?;
-        let workload = Workload::parse(&bytes)
+        self.shaped(&self.snapshot()?)
+    }
+
+    pub(crate) fn shaped(&self, bytes: &[u8]) -> Result<(Pattern, Shape), String> {
+        let workload = Workload::parse(bytes)
             .map_err(|error| format!("{}: {error}", Reader::name("WORKLOAD")))?;
         let classes = workload.classes().ok_or(Reader::name("WORKLOAD"))?;
         let pattern = Pattern::new(self.seed, self.keys, classes.clone(), workload.weights())
@@ -144,9 +170,8 @@ impl Exercise {
     }
 }
 
-/// `serial_held` returns the identity record's serial only if the record matches `base` and a mappings record
-/// in `dir`, if present, names the same NVMe serial.
-pub(crate) fn serial_held(dir: &Path, base: &Base) -> Result<String, String> {
+/// `identity_serial` returns the identity record's serial only if the record matches `base`.
+pub(crate) fn identity_serial(dir: &Path, base: &Base) -> Result<String, String> {
     let text = state::read(dir, super::record::IDENTITY)
         .map_err(|error| format!("the identity record: {:?}", error.kind()))?
         .ok_or("the state directory holds no identity record")?;
@@ -158,24 +183,26 @@ pub(crate) fn serial_held(dir: &Path, base: &Base) -> Result<String, String> {
     if super::record::identity(base, serial, namespace) != text {
         return Err("the state directory is of another run, cycle, size or device".to_owned());
     }
-    match Mappings::read_regular(&mappings_path(dir)) {
-        Err(MappingsError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(format!("the mappings record: {error:?}")),
-        Ok(mappings)
-            if mappings
-                .nvme
-                .as_ref()
-                .is_some_and(|nvme| nvme.serial == serial) => {}
-        Ok(_) => return Err("the mappings record names another device".to_owned()),
-    }
     Ok(serial.to_owned())
+}
+
+/// `serial_held` returns the identity record's serial only if the record matches `base` and a mappings record
+/// in `dir`, if present, names the same NVMe serial.
+pub(crate) fn serial_held(dir: &Path, base: &Base) -> Result<String, String> {
+    let serial = identity_serial(dir, base)?;
+    match super::binding::recorded_serial(dir)? {
+        None => {}
+        Some(recorded) if recorded == serial => {}
+        Some(_) => return Err("the mappings record names another device".to_owned()),
+    }
+    Ok(serial)
 }
 
 pub(crate) fn record_name(kind: &str, ordinal: u64) -> String {
     format!("cell-{kind}.{ordinal}")
 }
 
-fn ordinals(dir: &Path, kind: &str) -> std::io::Result<Vec<u64>> {
+pub(crate) fn ordinals(dir: &Path, kind: &str) -> std::io::Result<Vec<u64>> {
     use std::os::unix::ffi::OsStrExt;
     let prefix = format!("cell-{kind}.");
     let invalid = |what: String| std::io::Error::new(std::io::ErrorKind::InvalidData, what);
@@ -220,6 +247,7 @@ pub(crate) fn last_start(dir: &Path) -> std::io::Result<u64> {
 pub(crate) struct Started {
     pub(crate) boot_id: String,
     pub(crate) monotonic_us: u64,
+    pub(crate) host_time: bool,
 }
 
 pub(crate) fn start_record(
@@ -227,6 +255,7 @@ pub(crate) fn start_record(
     ordinal: u64,
     boot_id: &str,
     (monotonic_us, boottime_us, wall_us): (u64, Option<u64>, Option<u64>),
+    host_time: bool,
 ) -> String {
     let value = json!({
         "form": FORM,
@@ -235,6 +264,7 @@ pub(crate) fn start_record(
         "ordinal": ordinal,
         "boot_id": boot_id,
         "monotonic_us": monotonic_us,
+        "host_time": host_time,
         "boottime_us": boottime_us,
         "wall_us": wall_us,
     });
@@ -326,13 +356,19 @@ pub(crate) fn started(dir: &Path, ordinal: u64, base: &Base) -> Result<Started, 
             .ok_or("the start record's boot id")?
             .to_owned(),
         monotonic_us: (value["monotonic_us"].as_u64()).ok_or("the start record's clock")?,
+        host_time: match value.get("host_time") {
+            None => false,
+            Some(stated) => stated
+                .as_bool()
+                .ok_or("the start record's time namespace")?,
+        },
     })
 }
 
-/// `start_reading` returns the start record's `CLOCK_MONOTONIC` reading where the reader shares its time base: the
-/// same boot and the host's time namespace (`host_time`).
+/// A span subtracts readings only when `boot` matches the start record's boot id and both `host_time` flags are `true`, placing both readings in the same boot and the host's time namespace.
 pub(crate) fn start_reading(started: &Started, boot: Option<&str>, host_time: bool) -> Option<u64> {
-    (host_time && boot == Some(started.boot_id.as_str())).then_some(started.monotonic_us)
+    let shared = host_time && started.host_time && boot == Some(started.boot_id.as_str());
+    shared.then_some(started.monotonic_us)
 }
 
 /// `in_host_time` reports whether this process reads the host's clocks. Each time namespace offsets
@@ -404,13 +440,13 @@ pub(crate) fn serve<'a, R: CellRig<'a>>(
     (run, cycle): (&str, u64),
     mut tenure: Tenure<'_, 'a, R::Disk>,
     mut requested: impl FnMut() -> bool,
-    (mut clock, limit_s): (impl FnMut() -> Option<u64>, u64),
+    (mut clock, mut timed, limit_s): (impl FnMut() -> Option<u64>, impl FnMut() -> bool, u64),
 ) -> Result<OwnerFile, Cut> {
-    if dir != tenure.dir {
+    if dir != tenure.marks().dir() {
         let cut = Cut::new("the socket's directory is not the tenure's");
         return Err(cut.behind(stop(rig, tenure)));
     }
-    let desk = Desk::new(run, cycle, tenure.volume.session());
+    let desk = Desk::new(run, cycle, tenure.volume().session());
     let mut server = match Server::bind(dir, desk) {
         Ok(server) => server,
         Err(error) => {
@@ -433,7 +469,12 @@ pub(crate) fn serve<'a, R: CellRig<'a>>(
                 let at_us = clock();
                 ops.settle(&mut ended);
                 for (_, outcome) in ended.drain(..) {
-                    server.ended(outcome, ops.verified.take(), at_us);
+                    let verified = ops.verified.take();
+                    let stamp = (at_us.filter(|_| verified.is_some())).map(|at_us| Stamp {
+                        at_us,
+                        host_time: timed(),
+                    });
+                    server.ended(outcome, verified, stamp);
                 }
             };
             while !requested() && ops.failed().is_none() {

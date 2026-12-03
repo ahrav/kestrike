@@ -7,6 +7,6 @@
     "action": "added",
     "place": "obligation",
     "reference": "zone-loop-enrollment-actuation",
-    "reason": "The record states the planner's reading of an unenrolled named standby and names the planner tests that pin it: the protection and fresh need with the census entry naming the standby, another host or none, the in-flight unit in the recorded and bare phases at a limit of one, the standby's entry at a full pair set that holds no unit, the standby with no census entry that stays the one host reserved, and the status part's need counts; the deploy record names the transfer-hold test for an unenrolled target under a lost owner."
+    "reason": "The record states the planner's reading of an unenrolled named standby and names the planner tests that pin it: the protection and fresh need with the census entry naming the standby, another host or none, the in-flight unit in the recorded and bare phases at a limit of one, the standby's entry at a full pair set that holds no unit, the standby with no census entry that stays the one host reserved, and the status part's need counts; the deploy record names the transfer-hold test for an unenrolled target under a lost owner; the status record names a_named_standby_s_unknown_host_reads_unknown_in_every_survey_state for the unknown reading limited to an enrolled pair."
   }
 }

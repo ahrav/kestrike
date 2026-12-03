@@ -1156,40 +1156,46 @@ fn unwound_restart(bomb: Option<Dropped>) {
 
 /// The fresh arm's own unwind boundary: a fresh path whose clock unwinds after it submitted Register, with the
 /// Register outstanding, ends `Rerun(Unwound)` after its acknowledged bump with no refusal, and returns the fencer's
-/// table, which still owns the Register, for the proven stop.
+/// table, which still owns the Register, for the proven stop. The same holds when dropping the unwind's payload
+/// panics.
 #[test]
 fn a_fresh_sequence_that_unwinds_returns_the_table_that_owns_its_register() {
-    let store = fresh_tests::store(fresh_tests::shard_record(0), fresh_tests::volume_record());
-    let registry = shared_table(Vec::new());
-    registry.borrow_mut().budget = Some(0);
-    let (disk, control) = fresh_driver(&registry);
-    let arena = arena_with(16, 9);
-    let clock = UnwindsAfterSubmit::over(&registry, None);
-    let log = fresh_tests::Log::default();
-    let fencer = fencer_of(disk, fresh_tests::own(), &arena, &clock);
-    let (recovery, _) = traced_recovery(
-        Role::Fresh,
-        &store,
-        fencer,
-        (
-            &mut fresh_tests::records(&log),
-            &[],
-            &mut Refusals::default(),
-        ),
-    );
-    let (exit, device, next) = ended_with_class(recovery);
-    assert_eq!(exit, Exit::Rerun(Rerun::Unwound));
-    assert_eq!(next, None, "an unwound sequence made no refusal");
-    assert_eq!(commands(&registry), ["register"]);
-    let Release::Outstanding(table) = device else {
-        panic!("the pending Register keeps its table");
-    };
-    drop(stop(table, &control));
-    assert_eq!(
-        fresh_tests::shard_now(&store).attempts,
-        1,
-        "the bump committed"
-    );
+    for bomb in [None, Some(Dropped::default())] {
+        let store = fresh_tests::store(fresh_tests::shard_record(0), fresh_tests::volume_record());
+        let registry = shared_table(Vec::new());
+        registry.borrow_mut().budget = Some(0);
+        let (disk, control) = fresh_driver(&registry);
+        let arena = arena_with(16, 9);
+        let clock = UnwindsAfterSubmit::over(&registry, bomb.clone());
+        let log = fresh_tests::Log::default();
+        let fencer = fencer_of(disk, fresh_tests::own(), &arena, &clock);
+        let (recovery, _) = traced_recovery(
+            Role::Fresh,
+            &store,
+            fencer,
+            (
+                &mut fresh_tests::records(&log),
+                &[],
+                &mut Refusals::default(),
+            ),
+        );
+        let (exit, device, next) = ended_with_class(recovery);
+        assert_eq!(exit, Exit::Rerun(Rerun::Unwound));
+        assert_eq!(next, None, "an unwound sequence made no refusal");
+        assert_eq!(commands(&registry), ["register"]);
+        let Release::Outstanding(table) = device else {
+            panic!("the pending Register keeps its table");
+        };
+        drop(stop(table, &control));
+        assert_eq!(
+            fresh_tests::shard_now(&store).attempts,
+            1,
+            "the bump committed"
+        );
+        if let Some(dropped) = bomb {
+            assert_eq!(*dropped.lock().unwrap(), ["bomb"]);
+        }
+    }
 }
 
 /// Each seeded coverage page ends both sequences through `recover` in one exit: entries past the interval bound, a
@@ -1801,7 +1807,7 @@ fn an_owned_single_reach_record_runs_its_single_reach_sequence_which_refuses_a_r
                     true => (
                         Role::Fresh,
                         Exit::Rerun(Rerun::Unactivated),
-                        RecoveryNext::Restart,
+                        RecoveryNext::Stop,
                     ),
                     false => (
                         Role::Restart,
@@ -1871,28 +1877,30 @@ fn the_same_owned_records_at_shared_reach_run_their_sequence_to_its_bump() {
 }
 
 #[test]
-fn a_single_reach_record_keeps_each_role_the_volume_state_gives_ahead_of_the_reach_check() {
+fn a_single_reach_record_keeps_each_role_the_volume_state_gives_ahead_of_its_owner_s_fresh_or_restart_role()
+ {
     use crate::failover::records::Reach;
     use crate::failover::takeover::tests::rewrite;
     let elsewhere = VolumeId::new("vol-0c").unwrap();
     let cases = [
-        (volume_id(), VolumeState::Retired, Role::Retired),
-        (volume_id(), VolumeState::Deleted, Role::Retired),
-        (elsewhere, VolumeState::Active, Role::Retired),
-        (elsewhere, VolumeState::Retired, Role::Retired),
-        (elsewhere, VolumeState::Fresh, Role::Unnamed),
-        (elsewhere, VolumeState::Provisioning, Role::Unnamed),
-        (volume_id(), VolumeState::Active, Role::Restart),
-        (volume_id(), VolumeState::Fresh, Role::Restart),
-        (volume_id(), VolumeState::Provisioning, Role::Restart),
+        (volume_id(), VolumeState::Retired, Some(Role::Retired)),
+        (volume_id(), VolumeState::Deleted, Some(Role::Retired)),
+        (elsewhere, VolumeState::Active, Some(Role::Retired)),
+        (elsewhere, VolumeState::Retired, Some(Role::Retired)),
+        (elsewhere, VolumeState::Fresh, Some(Role::Unnamed)),
+        (elsewhere, VolumeState::Provisioning, Some(Role::Unnamed)),
+        (volume_id(), VolumeState::Active, None),
+        (volume_id(), VolumeState::Fresh, None),
+        (volume_id(), VolumeState::Provisioning, None),
     ];
     for reach in [Reach::Instance, Reach::Attached] {
         for attempts in [0, 4] {
-            for (active, state, expected) in cases {
-                let expected = match expected {
-                    Role::Restart if attempts == 0 => Role::Fresh,
-                    other => other,
-                };
+            let owned = match attempts {
+                0 => Role::Fresh,
+                _ => Role::Restart,
+            };
+            for (active, state, by_state) in cases {
+                let expected = by_state.unwrap_or(owned);
                 let held = VolumeRecord { state, ..with_c() };
                 let named = ShardRecord {
                     active,
@@ -1909,10 +1917,7 @@ fn a_single_reach_record_keeps_each_role_the_volume_state_gives_ahead_of_the_rea
                 let context = format!("{reach:?} E {attempts} {active:?} {state:?}");
                 assert_eq!(read, Ok(expected), "{context}");
                 assert_eq!(calls, two_reads(), "{context}");
-                let unnamed = match expected {
-                    Role::Restart | Role::Fresh => Role::Unnamed,
-                    other => other,
-                };
+                let unnamed = by_state.unwrap_or(Role::Unnamed);
                 for other in [b_host(), c_host()] {
                     let (read, calls) = traced_role(&store, &holder_of(other));
                     assert_eq!(read, Ok(unnamed), "{context} {other:?}");

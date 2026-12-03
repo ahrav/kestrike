@@ -174,22 +174,28 @@ pub fn blocked<T>(body: impl FnOnce() -> T) -> io::Result<T> {
 
 /// `ignored` holds when the signal's disposition is to ignore it.
 fn ignored(signal: i32) -> io::Result<bool> {
-    Ok(action(signal)?.sa_sigaction == libc::SIG_IGN)
+    let (handler, _flags) = action(signal)?;
+    Ok(handler == libc::SIG_IGN)
 }
 
-/// `action` is the signal's current disposition.
-fn action(signal: i32) -> io::Result<libc::sigaction> {
-    // SAFETY: `sigaction` is a plain C struct for which all-zero bytes are a valid value. A null new
-    // action makes `sigaction` only write the current disposition into `current`, which outlives the call.
-    let (status, current) = unsafe {
-        let mut current: libc::sigaction = std::mem::zeroed();
-        let status = libc::sigaction(signal, std::ptr::null(), &mut current);
-        (status, current)
-    };
+/// `action` returns the current disposition of `signal` as `(handler, flags)`.
+fn action(signal: i32) -> io::Result<(libc::sighandler_t, libc::c_int)> {
+    let mut current = std::mem::MaybeUninit::<libc::sigaction>::zeroed();
+    // SAFETY: a null new action makes `sigaction` only write the current disposition into
+    // `current`, writable storage for one `sigaction` that outlives the call.
+    let status = unsafe { libc::sigaction(signal, std::ptr::null(), current.as_mut_ptr()) };
     if status != 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok(current)
+    let read = current.as_ptr();
+    // SAFETY: `read` points at the storage the call filled, and the handler and the flags are
+    // integers the call wrote.
+    Ok(unsafe {
+        (
+            std::ptr::addr_of!((*read).sa_sigaction).read(),
+            std::ptr::addr_of!((*read).sa_flags).read(),
+        )
+    })
 }
 
 /// `handled_set` is the signal set that holds each of [`SIGNALS`].
@@ -383,7 +389,7 @@ pub(crate) const SIGCHLD_IGNORED: &str = "SIGCHLD is ignored, so the child's exi
 /// The sentence [`sigchld_refusal`] gives, or that of a disposition that cannot be read.
 pub(crate) fn refuse_ignored_sigchld() -> Result<(), String> {
     match action(libc::SIGCHLD) {
-        Ok(current) => sigchld_refusal(&current),
+        Ok((handler, flags)) => sigchld_refusal(handler, flags),
         Err(error) => Err(format!("SIGCHLD's disposition cannot be read: {error}")),
     }
 }
@@ -398,11 +404,14 @@ pub(crate) const SIGCHLD_NOCLDWAIT: &str =
 /// # Errors
 ///
 /// [`SIGCHLD_IGNORED`] for an ignored action, else [`SIGCHLD_NOCLDWAIT`] for one with `SA_NOCLDWAIT`.
-pub(crate) fn sigchld_refusal(current: &libc::sigaction) -> Result<(), String> {
-    if current.sa_sigaction == libc::SIG_IGN {
+pub(crate) fn sigchld_refusal(
+    handler: libc::sighandler_t,
+    flags: libc::c_int,
+) -> Result<(), String> {
+    if handler == libc::SIG_IGN {
         return Err(SIGCHLD_IGNORED.to_owned());
     }
-    if current.sa_flags & libc::SA_NOCLDWAIT != 0 {
+    if flags & libc::SA_NOCLDWAIT != 0 {
         return Err(SIGCHLD_NOCLDWAIT.to_owned());
     }
     Ok(())

@@ -12,7 +12,7 @@ pub(in crate::soak) fn mapped(setup: &Setup, kind: DeviceKind, pci: (u16, u16)) 
         kind,
         pci,
         serial: match kind {
-            DeviceKind::Ebs => recorded.serial.clone(),
+            DeviceKind::Ebs => crate::bind::serial_of(&recorded.volume).unwrap(),
             DeviceKind::Nvme | DeviceKind::Hdd => "AWS1F2E3D4C5B6A7980".into(),
         },
         ..recorded
@@ -183,6 +183,7 @@ fn a_single_reach_run_keeps_both_baseline_rules_over_the_registrants_and_the_rep
 /// with the reach refusal ahead of the store's bump, and the unrewritten file opens the store on single reach.
 #[test]
 fn mappings_rewritten_to_ebs_between_the_two_reads_end_with_the_reach_refusal_ahead_of_the_store() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let mut setup = crate::bind::authority_tests::Setup::new();
     let path = setup.state.join("mappings");
     let shared = setup.lock.mappings().unwrap();
@@ -224,7 +225,7 @@ fn mappings_rewritten_to_ebs_between_the_two_reads_end_with_the_reach_refusal_ah
     single.write(&path).unwrap();
     let (nvme, reach, opened, _) = store_opened(&host, &mut setup.lock, None).unwrap();
     assert_eq!((nvme.kind, reach), (DeviceKind::Nvme, Reach::Instance));
-    assert_eq!(opened.read.value().reach, Reach::Instance);
+    assert_eq!(opened.read.read().value().reach, Reach::Instance);
     let mut unowned = single.clone();
     unowned.nvme = single.nvme.clone().map(|nvme| NvmeBinding {
         kind: DeviceKind::Hdd,

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 4 |
+| Revision | 5 |
 | Status | DRAFT |
 | Outcome | The operator knows which of the reconciler's sources read in part and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `control-plane` and whose `runbook` is this guide. `enumeration-unlisted` names [RB-control-plane](RB-control-plane.md) and `attach-failed` names [RB-attach-slots](RB-attach-slots.md) directly. |
@@ -26,7 +26,7 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
 | --- | --- | --- | --- | --- |
 | `sources-unread` | ticket | All four sources read incomplete on six ticks in a row: the store, the host reports, the instance listing and the volume listing. A tick whose directory read failed or was refused reads all four false and reads no record. | `complete` in `status.json`; shard rows with `source` `Directory` or `Succession` | [RB-control-plane](RB-control-plane.md); a directory file the loop refused: the procedure step that made the edit restores it under its own approvals ([RB-zone-hold](RB-zone-hold.md#step-1-set-or-clear-the-flag), [RB-handoff](RB-handoff.md#step-5-drain-a-host), [RB-host-replacement](RB-host-replacement.md)), as the last rule of [editing the directory file](README.md#editing-the-directory-file) states. |
 | `instances-unread` | ticket | The instance listing read incomplete on six ticks in a row, or held two differing rows for one tracked instance, alone or with the other sources; with all four false, `sources-unread` fires beside it. | `complete.instances`, `verdicts` | [RB-control-plane](RB-control-plane.md) |
-| `warm-up-unended` | ticket | The zone part read `zones.flags.warm-up` true on 30 statuses in a row (an assumed window). The survey holds every step for warm-up until the settle time has passed and each source (the host reports, the instance listing, the volume listing and the store) has read whole on some tick of the run (`survey` in `zone_loop/plan.rs`). While the hold is on the loop plans no step, and the rows that guard on it are held. | `holds.warm_up` in `status.json`, then the `complete` field of each tick's status line in the journal since the service started, since `status.json` holds only the latest tick: a source that no line lists holds the warm-up. For the store the hold waits for a tick on which the store answered every read (`answered` in `survey`; [the reconciler guide](../../agents/reconciler.md)): stored bytes that do not decode count as an answer, so a tick whose only unread shards failed to decode credits the store while its line omits `store` from `complete` | The source names it. `instances` or `volumes`: [RB-control-plane](RB-control-plane.md). `store`: [RB-store-degraded](RB-store-degraded.md). `reports`: observation; on this tree the hold stays on for a run whose every admitted directory listed a host in the zone ([RB-activation](RB-activation.md#step-4-the-service-has-a-report-source)). |
+| `warm-up-unended` | ticket | The zone part read `zones.flags.warm-up` true on 30 statuses in a row (an assumed window). The survey holds every step for warm-up until the settle time has passed and each source (the host reports, the instance listing, the volume listing and the store) has read whole on some tick of the run (`survey` in `zone_loop/plan.rs`). While the hold is on the loop plans no step, and the rows that guard on it are held. | `holds.warm_up` in `status.json`, then the `complete` field of each tick's status line in the journal since the service started, since `status.json` holds only the latest tick: a source that no line lists holds the warm-up. For the store the hold waits for a tick on which the store answered every read (`answered` in `survey`; [the reconciler guide](../../agents/reconciler.md)): stored bytes that do not decode, and an absent record of a shard's active, spare or later-generation replacement volume, count as an answer, so a tick whose only unread shards have one of the two credits the store while its line omits `store` from `complete` | The source names it. `instances` or `volumes`: [RB-control-plane](RB-control-plane.md). `store`: [RB-store-degraded](RB-store-degraded.md). `reports`: observation; on this tree the hold stays on for a run whose every admitted directory listed a host in the zone ([RB-activation](RB-activation.md#step-4-the-service-has-a-report-source)). |
 
 ### Step G1: Tell the rows apart
 
@@ -50,18 +50,23 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   that no line lists holds the warm-up; a source that read whole once no longer holds it, though it reads false
   now. The store is the exception: warm-up credits a tick on which the store answered every read, and keeps that
   credit for the rest of the run (`seen.store` in `survey`). A shard record, a shard's volume record or receipt
-  whose bytes do not decode counts as answered while `complete` omits `store` on that tick, and a shard record
-  that is absent under a census slot counts as answered too, as does an absent record of a shard's active, spare
-  or later-generation replacement volume. A failed read, a census that does not decode, a
+  whose bytes do not decode counts as answered while `complete` omits `store` on that tick, and so does an absent
+  record of a shard's active, spare or later-generation replacement volume. A shard record that is absent under
+  a census slot counts as answered too, and that absence leaves `store` in `complete`. A failed read, a census
+  that does not decode, a
   failed volume lookup and a failed receipt reread count as unanswered, and the last two leave every shard row
   as it was (ANSWERED-STORE in `zone_loop/observe.rs`). No field of `status.json` or of the journal prints that credit: a line that lists
   `store` shows it, and a line that omits `store` decides nothing. So name the store by elimination. The store
   holds the warm-up when `holds.warm_up` reads true although `reports`, `instances` and `volumes` each stand in
-  some line since the start and the settle time has passed since the first line (the larger of twice
-  `report_period_us` and `attach_settle_us` of the service's configuration). While another source stands in no
-  line, or the settle time has not passed, that holds the warm-up and the store stays undecided: follow that
-  source first and read again. The shard rows of `status.json` on the current and the next ticks say which store
-  read fails now and decide nothing about the warm-up by themselves, since an earlier tick may hold the credit. A
+  some line since the start and `observed_us - started_us` of that `status.json` reads at least the settle time
+  (the larger of twice `report_period_us` and `attach_settle_us` of the service's configuration): both fields are
+  readings of the loop's clock, and `survey` compares the same two for the tick whose `holds.warm_up` the document
+  prints. A status line carries no reading of that clock and is printed when its tick has ended, so the time since
+  the journal's first line does not measure the settle time. While another source stands in no line, or
+  `observed_us - started_us` reads below the settle time, that holds the warm-up and the store stays undecided:
+  follow that source first and read again. The shard rows of `status.json` on the current and the next ticks say
+  which store read fails now and decide nothing about the warm-up by themselves, since an earlier tick may hold the
+  credit. A
   row that reads `state` `Unobserved`, `source` `Store` and an `error` other than `Codec(...)` or `Absent`, or
   every shard row reading `Unobserved` from `Store`, as a failed or undecodable census leaves them, is a store
   read that failed on that tick: follow [RB-store-degraded](RB-store-degraded.md) for it, whatever holds the

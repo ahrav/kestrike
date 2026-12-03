@@ -2685,11 +2685,16 @@ const RECOVERY_STAGES: [RecoveryStage; 5] = [
 /// A stall at each recovery stage, the recheck's in the registration and every other in the port, holds the
 /// owner thread inside that stage's call until the watchdog expires on its own clock and asks to contain. The
 /// episode then records that stage as the expiry's and the request once, the port ran exactly the stages up to the
-/// stalled one, the link is lost, no restart error is recorded and every buffer the stall saw held stays held
-/// afterwards: an uncertain post's quarantined chain stays held with every chain the device had, and buffers the
-/// stalled call itself posted stay with the device. A stop that stalls and then proves itself still leaves the
-/// quarantine unreconciled; the mock device's proven stop returned the chains it held, so that row asserts its one
-/// stop in place of the census. `into_port` hands the port back after the expiry with its stop count unchanged.
+/// stalled one, the link is lost and no restart error is recorded. Every buffer held when the stall begins stays
+/// held, and the row's census is exact at the stall and after the episode. A stop that stalls and ends unproven
+/// keeps the uncertain post's quarantined header buffer at both. On each later row the mock device's proven first
+/// stop returned that buffer, so the stall finds every pool whole and so does the census after it, but for the
+/// restart: its stall runs ahead of the start's posting, and the 7 receive buffers the start then posts stay with
+/// the device. A stop that stalls and then proves itself still leaves the quarantine unreconciled; the mock
+/// device's proven stop returned the chains it held, so that row asserts its one stop in place of the census. On
+/// every row `into_port` hands the port back after the expiry with its stop count unchanged, whether an expired
+/// stop left the quarantine pending or a proven stop reconciled it before a later stage expired, and a census read
+/// once the handed-back port is dropped equals the one read before the hand-back.
 ///
 /// Each row runs under a supervisor that verifies its containment and under one that contains without verifying,
 /// and the episode records the verification under the first alone. Every row hands the port back, and the request
@@ -2757,6 +2762,7 @@ fn a_stall_at_each_recovery_stage_expires_the_watchdog_and_holds_every_buffer() 
         let (requests, rechecked) = counts();
         let handed_back = f.burst.into_port().stops;
         let dropped = counts();
+        let left = census(arena);
         assert_eq!(
             report.episode,
             RecoveryEpisode {
@@ -2797,6 +2803,14 @@ fn a_stall_at_each_recovery_stage_expires_the_watchdog_and_holds_every_buffer() 
             report.restart_error, None,
             "{case}: an episode that expired records no restart error"
         );
+        assert_eq!(
+            handed_back, stops,
+            "{case}: the hand-back leaves the port's stop count as the episode left it"
+        );
+        assert_eq!(
+            left, after,
+            "{case}: the hand-back takes no buffer and returns none"
+        );
         if stalled == RecoveryStage::Stop {
             assert!(
                 poisoned,
@@ -2806,10 +2820,6 @@ fn a_stall_at_each_recovery_stage_expires_the_watchdog_and_holds_every_buffer() 
                 (report.quarantine_returned, report.quarantine_released),
                 (0, 0),
                 "{case}"
-            );
-            assert_eq!(
-                handed_back, stops,
-                "{case}: the handed-back port is not stopped again to settle the quarantine"
             );
             if proven {
                 assert_eq!(
@@ -2821,9 +2831,16 @@ fn a_stall_at_each_recovery_stage_expires_the_watchdog_and_holds_every_buffer() 
             }
         }
         let seen = seen.lock().unwrap().expect("the stall ran");
-        assert!(
-            after.iter().zip(seen).all(|(after, seen)| *after >= seen),
-            "{case}: nothing the stall saw held was released: {seen:?} then {after:?}"
+        let held = if unproven { [1, 0, 0] } else { [0, 0, 0] };
+        let posted = if stalled == RecoveryStage::Restart {
+            [0, 7, 0]
+        } else {
+            held
+        };
+        assert_eq!(
+            (seen, after),
+            (held, posted),
+            "{case}: the buffers held at the stall and after the episode"
         );
     }
 }
@@ -5707,9 +5724,13 @@ fn a_watchdog_expired_by_the_return_of_a_failed_reset_or_reinitialization_record
 
 /// A reset that stalls until the watchdog expired and then fails, in a recovery an uncertain post's poison began,
 /// hands no outcome on. The episode records the reset as the last stage begun and as the expiry's, with the
-/// containment requested once and not verified. The port ran the stop and the reset and no settling stop after
-/// them, the registration was rechecked once, the link is lost, the restart error stays unset, and every buffer
-/// the stall saw held stays held. The request and recheck counts are read once the handed-back port is dropped.
+/// containment requested once and not verified. The handed-back port's stages are the stop and the reset alone and
+/// its one stop is the episode's first: the failed reset earns no second stop inside the episode, and the hand-back
+/// adds none. The registration was rechecked once, the link is lost and the restart error stays unset. The mock
+/// device's proven first stop returned the quarantined header buffer and the datagram's payload was inline, so the
+/// stall inside the reset finds every header and receive buffer in its pool and no source buffer held by a chain.
+/// A census read once the handed-back port is dropped finds the same: the expired reset and the hand-back took
+/// none. The request and recheck counts are read after that drop too.
 #[test]
 fn a_reset_that_fails_after_the_expiry_records_no_restart_error() {
     let (clock, containment) = (StallClock::default(), Arc::new(Containment::default()));
@@ -5734,10 +5755,10 @@ fn a_reset_that_fails_after_the_expiry_records_no_restart_error() {
     f.burst.reclaim();
     let report = f.burst.report();
     let link = f.burst.link();
-    let stages = f.burst.port_mut().stages.clone();
-    let stops = f.burst.port_mut().stops;
-    let after = census(f.arena);
-    drop(f.burst.into_port());
+    let handed_back = f.burst.into_port();
+    let (stages, stops) = (handed_back.stages.clone(), handed_back.stops);
+    drop(handed_back);
+    let after = census(arena);
     assert_eq!(
         report.episode,
         RecoveryEpisode {
@@ -5755,18 +5776,19 @@ fn a_reset_that_fails_after_the_expiry_records_no_restart_error() {
     assert_eq!(
         stages,
         [RecoveryStage::Stop, RecoveryStage::Reset],
-        "the port ran the stages up to the stall, and no later one"
+        "the handed-back port's stages are the ones up to the stall"
     );
     assert_eq!(*rechecks.lock().unwrap(), 1);
     assert_eq!(report.restart_error, None);
     let seen = seen.lock().unwrap().expect("the stall ran");
-    assert!(
-        after.iter().zip(seen).all(|(after, seen)| *after >= seen),
-        "nothing the stall saw held was released: {seen:?} then {after:?}"
+    assert_eq!(
+        (seen, after),
+        ([0, 0, 0], [0, 0, 0]),
+        "every buffer is in its pool at the stalled reset and after the hand-back"
     );
     assert_eq!(
         stops, 1,
-        "only the episode's first stop ran before the expiry"
+        "the handed-back port stopped once, in the episode's first stage"
     );
 }
 

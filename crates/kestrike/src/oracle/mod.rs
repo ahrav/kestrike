@@ -75,7 +75,7 @@ pub(crate) use self::golden::BOUNDARY as QUALIFIED_BOUNDARY;
 pub(crate) use self::history::History;
 pub(crate) use self::ids::{
     ClientId, ClockSample, CutId, Episode, Incarnation, KeyId, Label, OpId, Ordinal, Owner,
-    ResourceKind, Tenure, WideOp,
+    ResourceKind, SessionId, Tenure, WideOp,
 };
 pub(crate) use self::obligation::{EvidenceLabel, OBLIGATIONS, Obligation};
 pub(crate) use self::outcome::{Failure, NoInformation, Outcome, VisibilityCause};

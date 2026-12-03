@@ -996,12 +996,19 @@ fn a_binding_of_another_ebs_volume_refuses_at_the_store_and_leaves_its_files() {
         "an ebs binding whose volume ID does not parse refuses"
     );
     assert_eq!(no_store, None, "the refused volume ID leaves no store");
-    for error in [refused.unwrap_err(), by_volume_alone.unwrap_err()] {
-        assert!(
-            error.contains("soak store: shard 1 names") && error.contains("not vol-0b"),
-            "{error}"
-        );
-    }
+    let refused = refused.unwrap_err();
+    assert!(
+        refused.contains("soak store: shard 1 names") && refused.contains("not vol-0b"),
+        "{refused}"
+    );
+    assert_eq!(
+        by_volume_alone,
+        Err(
+            "the mappings record kind ebs with serial \"vol0a\", whose identity row the driver refuses for volume vol-0b"
+                .to_owned()
+        ),
+        "a binding of another volume that keeps the first volume's serial breaks the serial rule ahead of the store"
+    );
     assert!(
         (before.iter().flatten()).any(|(name, _)| name == "shard-1"),
         "premise: the first session left its shard record: {before:?}"
@@ -1010,9 +1017,11 @@ fn a_binding_of_another_ebs_volume_refuses_at_the_store_and_leaves_its_files() {
     assert_eq!((first, second), (2, 4));
 }
 
-/// a state directory without a soak store gains none, and a store an `ebs`
-/// run left keeps every byte, so the next `ebs` run takes the session that
-/// follows the first `ebs` run's.
+/// A soak over an `nvme` or `hdd` binding of single reach refuses by its reach
+/// code, and one over a kind and PCI pair the driver does not attach refuses
+/// by the attach check, each before its session: a state directory without a
+/// soak store gains none, and a store an `ebs` run left keeps every byte, so
+/// the next `ebs` run takes the session that follows the first `ebs` run's.
 #[test]
 fn a_binding_of_a_kind_the_driver_does_not_attach_refuses_before_the_soak_store() {
     use super::policy::tests::mapped;
@@ -1052,6 +1061,7 @@ fn a_binding_of_a_kind_the_driver_does_not_attach_refuses_before_the_soak_store(
 
 #[test]
 fn a_second_single_reach_soak_of_one_mapping_ends_at_the_device_lock_ahead_of_its_shard_bump() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     use super::policy::tests::mapped;
     use crate::bind::authority_tests::Setup;
     use crate::storage::device::DeviceClaim;
@@ -1067,7 +1077,7 @@ fn a_second_single_reach_soak_of_one_mapping_ends_at_the_device_lock_ahead_of_it
     );
     let open = |setup: &mut Setup| {
         store_opened(&host, &mut setup.lock, Some(limits))
-            .map(|(_, _, opened, claim)| (opened.read.value().attempts, claim))
+            .map(|(_, _, opened, claim)| (opened.read.read().value().attempts, claim))
     };
     let owner = DeviceClaim::acquire(&host, &nvme).unwrap();
     let refused = open(&mut second).map(|(attempts, _)| attempts);

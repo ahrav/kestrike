@@ -1,0 +1,29 @@
+diff --git a/crates/kestrike/src/storage/volume/warm_cycle_tests.rs b/crates/kestrike/src/storage/volume/warm_cycle_tests.rs
+index 862c95b..6b3ef70 100644
+--- a/crates/kestrike/src/storage/volume/warm_cycle_tests.rs
++++ b/crates/kestrike/src/storage/volume/warm_cycle_tests.rs
+@@ -135,6 +135,10 @@ pub(crate) trait Rig<'a> {
+     /// Runs the device and then the volume once, collecting the volume's read events in `out`.
+     fn step(&mut self, volume: &mut RigVolume<'_, 'a, Self::Disk>, out: &mut Vec<ReadEvent<'a>>);
+ 
++    fn read_failure(&self) -> Option<String> {
++        None
++    }
++
+     /// The package's fault, which ends tenure one's incarnation after its checkpoint `captured` is written; its index
+     /// ends with its storage. A rig whose fault ends the process does not return.
+     fn fault(&mut self, volume: RigVolume<'_, 'a, Self::Disk>, captured: Captured);
+@@ -467,6 +471,13 @@ pub(crate) fn after<'a, R: Rig<'a>>(
+     retained
+ }
+ 
++/// A harness outside the volume module can supply a [`WarmSource`] built from its own `ShardRecord` for attachment;
++/// the volume module controls access to `ServingAuthority::warm`.
++pub(crate) fn warmed(mut authority: ServingAuthority, source: WarmSource) -> ServingAuthority {
++    authority.warm = Some(Box::new(source));
++    authority
++}
++
+ /// The pool's residuals against the cycle's account, with `installed` the entries the warm load installed, and its
+ /// retirement counts.
+ fn inventory(

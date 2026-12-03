@@ -5,10 +5,10 @@
 //! fingerprint are the ones the reduction must not read: a reduction that multiplied all 64
 //! bits would return up to `count * 128 - 1`.
 //!
-//! The first test calls `reduce` with extreme and generated words whose high seven bits are
-//! set, against counts from 1 upward, and requires each result below its count and equal to the
-//! widening-multiply reduction of the low 57 bits, computed here without `reduce`. The second
-//! compares `reduce` on the same words, after clearing their high seven bits, with that
+//! The first test calls `reduce` with extreme and generated words with one or all of their high
+//! seven bits set, against counts from 1 upward, and requires each result below its count and
+//! equal to the widening-multiply reduction of the low 57 bits, computed here without `reduce`.
+//! The second compares `reduce` on the same words, after clearing their high seven bits, with that
 //! reduction, and checks that `reduce` returns the same position for each word with its high
 //! seven bits cleared or set. The
 //! third routes generated keys over an index of five enabled shards and checks each route's
@@ -84,10 +84,10 @@ fn a_word_with_its_high_seven_bits_set_reduces_below_every_count() {
     let mut wrong = None;
     let mut reduced = 0;
     for bit in (WIDTH..u64::BITS).map(|bit| 1u64 << bit).chain([HIGH]) {
-        let words = words(|word| word | bit);
+        let words = words(|word| (word & !HIGH) | bit);
         assert!(
-            words.iter().all(|word| word & HIGH != 0),
-            "premise: every word carries a high bit"
+            words.iter().all(|word| word & HIGH == bit),
+            "premise: every word carries the forced high bits and no other"
         );
         let (first, upper) = reduce_all(&words);
         wrong = wrong.or(first);

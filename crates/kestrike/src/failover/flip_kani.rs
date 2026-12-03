@@ -9,6 +9,7 @@
 //! - Each writer's record: the bump keeps `g`, the owner and the standby and raises `E` by one; the takeover keeps
 //!   `g`, names the successor owner, raises `E` by one and clears the standby; the transfer keeps `g`, names its
 //!   target owner, raises `E` by one and clears the standby; the designation names the standby;
+//!   the single-reach bump keeps `g`, the owner and the standby, raises `E` by one and sets the binding;
 //!   the flip raises `g` by one, names the spare and its host active and owner, sets `E = 0` and clears the spare,
 //!   the checkpoint, the cut, the ancestry and the standby. Every field a writer does not name is the read record's.
 //! - Each refusal arm on exactly its condition: the bump and the takeover refuse `AttemptsExhausted` at
@@ -18,6 +19,7 @@
 //!   `ATTEMPTS_MAX`, the
 //!   designation refuses `Target` for another target, `E = 0` or the owner as standby, and the flip refuses
 //!   `NoSpare` before `GenerationExhausted`.
+//!   The single-reach bump refuses `AttemptsExhausted` at `E >= ATTEMPTS_MAX`.
 //!
 //! Bounds: the functions are loop-free, and every loop of the harness runs a constant count: the record generator
 //! fills and the record comparison reads `MAX_CHAIN` suffixes, and the volume name check builds its 16-byte lane word
@@ -66,10 +68,12 @@ mod verification {
             target: Host,
         },
         LabelPending {
+            shard: Shard,
             target: Target,
             id: FormatId,
         },
         LabelCommitted {
+            shard: Shard,
             target: Target,
             id: FormatId,
         },
@@ -99,9 +103,18 @@ mod verification {
             Some(label) if kani::any() => label.id,
             _ => FormatId(kani::any()),
         };
+        let labelled = if kani::any() { read.shard } else { shard() };
         match kani::any::<u8>() % 8 {
-            6 => Writer::LabelPending { target, id },
-            7 => Writer::LabelCommitted { target, id },
+            6 => Writer::LabelPending {
+                shard: labelled,
+                target,
+                id,
+            },
+            7 => Writer::LabelCommitted {
+                shard: labelled,
+                target,
+                id,
+            },
             0 => Writer::Flip,
             1 => Writer::Bump,
             5 => Writer::Bound {
@@ -138,11 +151,11 @@ mod verification {
             Writer::Transfer { shard, own, target } => {
                 transferred(read, (shard, own), target).map_err(Refused::Tenure)
             }
-            Writer::LabelPending { target, id } => {
-                label_pending(read, target, id).map_err(Refused::Tenure)
+            Writer::LabelPending { shard, target, id } => {
+                label_pending(read, (shard, target), id).map_err(Refused::Tenure)
             }
-            Writer::LabelCommitted { target, id } => {
-                label_committed(read, target, id).map_err(Refused::Tenure)
+            Writer::LabelCommitted { shard, target, id } => {
+                label_committed(read, (shard, target), id).map_err(Refused::Tenure)
             }
         }
     }
@@ -197,8 +210,9 @@ mod verification {
                         .then_some(Refused::Tenure(TenureRefusal::AttemptsExhausted))
                 }
             }
-            Writer::LabelPending { target, .. } => {
-                let stale = Target::of(read) != target
+            Writer::LabelPending { shard, target, .. } => {
+                let stale = read.shard != shard
+                    || Target::of(read) != target
                     || read.attempts == 0
                     || read.reach == Reach::Shared
                     || read
@@ -206,8 +220,9 @@ mod verification {
                         .is_some_and(|label| label.state == LabelState::Committed);
                 stale.then_some(Refused::Tenure(TenureRefusal::Target))
             }
-            Writer::LabelCommitted { target, id } => {
-                let stale = Target::of(read) != target
+            Writer::LabelCommitted { shard, target, id } => {
+                let stale = read.shard != shard
+                    || Target::of(read) != target
                     || read.attempts == 0
                     || read.reach == Reach::Shared
                     || read.label
@@ -420,10 +435,40 @@ mod verification {
         kani::cover!(next == stale && owner_alone);
         let pending = matches!(writer, Writer::LabelPending { .. });
         let committing = matches!(writer, Writer::LabelCommitted { .. });
-        kani::cover!(next.is_ok() && pending && read.label.is_some());
+        // Every label-write refusal cover requires `tenure`; the `eligible` covers also require a matching shard to
+        // isolate label checks.
+        let (labelled, written_id, tenure) = match writer {
+            Writer::LabelPending { shard, target, id }
+            | Writer::LabelCommitted { shard, target, id } => (
+                read.shard == shard,
+                Some(id),
+                Target::of(&read) == target && read.attempts > 0 && read.reach != Reach::Shared,
+            ),
+            Writer::Flip
+            | Writer::Bump
+            | Writer::Bound { .. }
+            | Writer::Takeover { .. }
+            | Writer::Designation { .. }
+            | Writer::Transfer { .. } => (false, None, false),
+        };
+        let eligible = labelled && tenure;
+        let held_pending = |same: bool| {
+            read.label.is_some_and(|label| {
+                label.state == LabelState::Pending && (Some(label.id) == written_id) == same
+            })
+        };
+        let held_committed = read
+            .label
+            .is_some_and(|label| label.state == LabelState::Committed);
+        kani::cover!(next.is_ok() && pending && read.label.is_none());
+        kani::cover!(next.is_ok() && pending && held_pending(false));
+        kani::cover!(next == stale && pending && eligible && held_committed);
         kani::cover!(next.is_ok() && committing);
-        kani::cover!(next == stale && pending && read.reach != Reach::Shared);
-        kani::cover!(next == stale && committing && read.reach != Reach::Shared);
+        kani::cover!(next == stale && committing && eligible && read.label.is_none());
+        kani::cover!(next == stale && committing && eligible && held_committed);
+        kani::cover!(next == stale && committing && eligible && held_pending(false));
+        kani::cover!(next == stale && pending && !labelled && tenure && !held_committed);
+        kani::cover!(next == stale && committing && !labelled && tenure && held_pending(true));
         let overlap = match writer {
             Writer::Takeover { target, successor } => {
                 Target::of(&read) != target && read.standby == Some(successor)
