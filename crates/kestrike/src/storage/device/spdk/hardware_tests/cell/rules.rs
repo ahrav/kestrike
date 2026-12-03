@@ -3,7 +3,7 @@
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
-use super::ledger::{Ledger, Line};
+use super::ledger::{Ledger, Line, named};
 use super::ops::{Op, Outcome};
 use super::owner::{FORM, Opened};
 use super::pattern::{Act, Pattern};
@@ -80,7 +80,7 @@ impl Opening {
         let loaded = match open {
             Opened::Warm => owner_file && !fallback,
             Opened::Cold => owner_file == fallback,
-            Opened::Refused => true,
+            Opened::Refused => !fallback,
         };
         let reason_code = object.get("reason_code")?.as_str()?;
         let plain = open != Opened::Refused && !fallback;
@@ -93,7 +93,9 @@ impl Opening {
             generation,
             session,
             owner_file,
-            run: object.get("run")?.as_str()?.to_owned(),
+            run: (object.get("run")?.as_str())
+                .filter(|run| named(run))?
+                .to_owned(),
             cycle: object.get("cycle")?.as_u64()?,
             format_version,
         };
@@ -166,7 +168,7 @@ impl Answer {
     }
 }
 
-/// For an accepted open, `answers[key]` gives the owner's answer for each pattern key. `peer` pairs the other cell's open record with its ledger under `successor`, and `boundary` is the takeover boundary rule 6 judges the former owner by.
+/// For an accepted open, `answers[key]` gives the owner's answer for each pattern key. `peer` holds the other cell's records under `successor`, and `boundary` is the takeover boundary rule 6 judges the former owner by.
 pub(crate) struct Case<'c> {
     pub(crate) pattern: &'c Pattern,
     pub(crate) ledger: &'c Ledger,
@@ -174,10 +176,16 @@ pub(crate) struct Case<'c> {
     pub(crate) clean: bool,
     pub(crate) answers: &'c [Answer],
     pub(crate) event: Event,
-    pub(crate) peer: Option<(&'c Opening, &'c Ledger)>,
+    pub(crate) peer: Option<Peer<'c>>,
     pub(crate) boundary: Option<Boundary<'c>>,
-    /// `refilled` counts the trailing refill lines of `ledger`. For `Event::Cut`, rule 7 takes the highest generation across every line ahead of them and any of them under another session.
-    pub(crate) refilled: usize,
+}
+
+/// `Peer` holds the other cell's open record and ledger. A peer ledger with a line starts its pattern at the first line's version; an empty peer ledger starts its pattern at `base`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Peer<'c> {
+    pub(crate) open: &'c Opening,
+    pub(crate) ledger: &'c Ledger,
+    pub(crate) base: u64,
 }
 
 /// `Boundary` is the former owner's exclusion, the instant its authority to acknowledge ends. Every acknowledgment the former owner started has finished by then.
@@ -209,9 +217,9 @@ pub(crate) enum Six {
     BoundaryAbsent,
     /// After the boundary, the former ledger records a line, or the former owner acknowledges an operation or returns a hit for `Op::Get`.
     Late,
-    /// Rule 6 requires disjoint ledger sessions, former sessions below the successor's, and hits answered by the successor's cell alone.
+    /// Rule 6 requires each owner's sessions, its open's and its ledger lines', disjoint from the other owner's, former line sessions below the successor's, and hits answered by the successor's cell alone.
     Sessions,
-    /// Rule 6 requires every version of the successor's ledger, and of its pattern where the case is the successor, above the former ledger's highest version.
+    /// The version floor is the highest version among the former ledger's lines and the former pattern's first act past those lines. Rule 6 fails with `Version` when a line of the successor's ledger, or an act of the pattern of a successor case, has a version at or below the floor.
     Version,
     Covered,
 }
@@ -225,30 +233,38 @@ fn opened() -> String {
     format!("{:?}", crate::failover::report::Metadata::Open)
 }
 
-fn prefix(acts: &[Act], ledger: &Ledger) -> usize {
-    (ledger.lines.iter().zip(acts))
-        .take_while(|(line, act)| {
-            (line.op, line.key, line.version) == (act.op, act.key, act.version)
+/// `matched` returns the length of the prefix where ledger lines and pattern acts agree on `(op, key, version)`, plus the next pattern act, if any.
+fn matched(pattern: &Pattern, ledger: &Ledger) -> (usize, Option<Act>) {
+    let mut acts = pattern.steps().peekable();
+    let written = (ledger.lines.iter())
+        .take_while(|line| {
+            let equal =
+                |act: &Act| (line.op, line.key, line.version) == (act.op, act.key, act.version);
+            acts.next_if(equal).is_some()
         })
-        .count()
+        .count();
+    (written, acts.next())
 }
 
-fn follows_acts(acts: &[Act], ledger: &Ledger) -> bool {
-    let written = prefix(acts, ledger);
-    let last: HashMap<u64, (Op, u64)> = (ledger.lines[..written].iter())
+/// `refills` returns `true` if every line after the first `written` is a fill and the last line for its key among the first `written` is a fill at the same version.
+fn refills(ledger: &Ledger, written: usize) -> bool {
+    let (matched, tail) = ledger.lines.split_at(written);
+    if tail.is_empty() {
+        return true;
+    }
+    let last: HashMap<u64, (Op, u64)> = (matched.iter())
         .map(|line| (line.key, (line.op, line.version)))
         .collect();
-    (ledger.lines[written..].iter())
+    (tail.iter())
         .all(|line| line.op == Op::Fill && last.get(&line.key) == Some(&(Op::Fill, line.version)))
 }
 
 pub(crate) fn follows(pattern: &Pattern, ledger: &Ledger) -> bool {
-    follows_acts(&pattern.acts(), ledger)
+    refills(ledger, matched(pattern, ledger).0)
 }
 
 pub(crate) fn unjudged(pattern: &Pattern, ledger: &Ledger) -> Option<u64> {
-    let acts = pattern.acts();
-    acts.get(prefix(&acts, ledger)).map(|act| act.key)
+    matched(pattern, ledger).1.map(|act| act.key)
 }
 
 pub(crate) fn filled(ledger: &Ledger, key: u64) -> Option<u64> {
@@ -289,6 +305,7 @@ struct Judged<'j> {
     case: &'j Case<'j>,
     written: usize,
     next: Option<Act>,
+    unwritten: Option<Act>,
     own: Vec<Vec<&'j Line>>,
     /// For a successor case, `inherited` groups the former's lines by key so rule 1 can credit a version the former issued.
     inherited: Option<Vec<Vec<&'j Line>>>,
@@ -304,24 +321,24 @@ impl Case<'_> {
 
     fn former(&self) -> bool {
         let peer = (self.peer)
-            .filter(|(peer, _)| peer.open != Opened::Refused)
-            .and_then(|(peer, _)| peer.session);
+            .filter(|peer| peer.open.open != Opened::Refused)
+            .and_then(|peer| peer.open.session);
         (self.open.session.zip(peer)).is_some_and(|(own, other)| own < other)
     }
 
     /// The opens' sessions order the two owners: `ordered` returns the former owner's ledger and the successor's session. It returns `None` where the case has no peer, an open names no session, or the two sessions are equal.
     fn ordered(&self) -> Option<(&Ledger, u64)> {
-        let (peer, theirs) = self.peer?;
-        let (own, other) = self.open.session.zip(peer.session)?;
+        let Peer { open, ledger, .. } = self.peer?;
+        let (own, other) = self.open.session.zip(open.session)?;
         match own.cmp(&other) {
             Ordering::Less => Some((self.ledger, other)),
-            Ordering::Greater => Some((theirs, own)),
+            Ordering::Greater => Some((ledger, own)),
             Ordering::Equal => None,
         }
     }
 
-    fn admissible(&self, acts: &[Act]) -> Result<(), String> {
-        self.histories(acts)?;
+    fn admissible(&self) -> Result<(usize, Option<Act>, Option<Act>), String> {
+        let reached = self.histories()?;
         let keys = usize::try_from(self.pattern.keys).map_err(|error| error.to_string())?;
         let counted = match self.open.open {
             Opened::Refused => self.answers.is_empty() || self.answers.len() == keys,
@@ -340,21 +357,19 @@ impl Case<'_> {
                     .to_owned(),
             );
         }
-        Ok(())
+        Ok(reached)
     }
 
-    fn histories(&self, acts: &[Act]) -> Result<(), String> {
+    fn histories(&self) -> Result<(usize, Option<Act>, Option<Act>), String> {
         let header = &self.ledger.header;
         if (header.seed, header.keys) != (self.pattern.seed, self.pattern.keys) {
             return Err("the ledger is of another seed or key count than the pattern".to_owned());
         }
-        if !follows_acts(acts, self.ledger) {
+        let (written, next) = matched(self.pattern, self.ledger);
+        if !refills(self.ledger, written) {
             return Err("the ledger's lines are not the pattern's".to_owned());
         }
-        if self.refilled > self.ledger.lines.len() - prefix(acts, self.ledger) {
-            return Err("the refilled lines reach into the pattern's lines".to_owned());
-        }
-        let opens = std::iter::once(self.open).chain(self.peer.map(|(peer, _)| peer));
+        let opens = std::iter::once(self.open).chain(self.peer.map(|peer| peer.open));
         if !opens.into_iter().all(Opening::consistent) {
             return Err("an open record's generation and session disagree".to_owned());
         }
@@ -366,16 +381,22 @@ impl Case<'_> {
         let sequenced = |ledger: &Ledger| {
             (ledger.lines.iter().enumerate()).all(|(at, line)| line.seq == at as u64)
         };
-        if !sequenced(self.ledger) || self.peer.is_some_and(|(_, theirs)| !sequenced(theirs)) {
+        if !sequenced(self.ledger) || self.peer.is_some_and(|peer| !sequenced(peer.ledger)) {
             return Err("a ledger line's seq is not its index".to_owned());
         }
-        if !rising(self.ledger) || self.peer.is_some_and(|(_, theirs)| !rising(theirs)) {
+        if !rising(self.ledger) || self.peer.is_some_and(|peer| !rising(peer.ledger)) {
             return Err("a ledger's sessions fall as its sequence rises".to_owned());
         }
         if !activated(self.ledger) {
             return Err("a ledger line names a session no tenure activated".to_owned());
         }
-        if let Some((peer, theirs)) = self.peer {
+        let mut unwritten = None;
+        if let Some(Peer {
+            open: peer,
+            ledger: theirs,
+            base,
+        }) = self.peer
+        {
             let other = &theirs.header;
             if (other.seed, other.keys) != (header.seed, header.keys) {
                 return Err("the peer's ledger is of another seed or key count".to_owned());
@@ -388,15 +409,13 @@ impl Case<'_> {
             if !activated(theirs) {
                 return Err("a peer ledger line names a session no tenure activated".to_owned());
             }
-            let based = theirs
-                .lines
-                .first()
-                .map_or(Ok(self.pattern.clone()), |line| {
-                    self.pattern.clone().starting_at(line.version)
-                })?;
-            if !follows_acts(&based.acts(), theirs) {
+            let base = theirs.lines.first().map_or(base, |line| line.version);
+            let based = self.pattern.clone().starting_at(base)?;
+            let (reached, past) = matched(&based, theirs);
+            if !refills(theirs, reached) {
                 return Err("the peer ledger's lines are not a pattern's".to_owned());
             }
+            unwritten = past;
         }
         let former = self.ordered().map(|(former, _)| former);
         if (former.zip(self.boundary)).is_some_and(|(former, boundary)| !boundary.held(former)) {
@@ -404,7 +423,7 @@ impl Case<'_> {
                 "the takeover boundary marks a line the former's ledger does not hold".to_owned(),
             );
         }
-        Ok(())
+        Ok((written, next, unwritten))
     }
 
     /// `history` lets callers validate ledgers and open records before their first request using the checks `verdict` runs before evaluating answers.
@@ -413,22 +432,21 @@ impl Case<'_> {
     ///
     /// `history` returns `verdict`'s error message for the first failing check.
     pub(crate) fn history(&self) -> Result<(), String> {
-        self.histories(&self.pattern.acts())
+        self.histories().map(drop)
     }
 
     fn judged(&self) -> Result<Judged<'_>, String> {
-        let acts = self.pattern.acts();
-        self.admissible(&acts)?;
-        let written = prefix(&acts, self.ledger);
+        let (written, next, unwritten) = self.admissible()?;
         Ok(Judged {
             case: self,
             written,
-            next: acts.get(written).copied(),
+            next,
+            unwritten,
             own: index(&self.ledger.lines, self.pattern.keys),
             inherited: (self.peer)
-                .filter(|(peer, _)| self.event == Event::Successor && peer.open != Opened::Refused)
+                .filter(|peer| self.event == Event::Successor && peer.open.open != Opened::Refused)
                 .filter(|_| !self.former())
-                .map(|(_, theirs)| index(&theirs.lines, self.pattern.keys)),
+                .map(|peer| index(&peer.ledger.lines, self.pattern.keys)),
         })
     }
 
@@ -459,7 +477,9 @@ impl Judged<'_> {
                 key,
                 version,
             };
-            let issued = fills().any(|line| line.version == version) || self.next == Some(lost);
+            let credited = [self.next, self.inherited.as_ref().and(self.unwritten)];
+            let issued =
+                fills().any(|line| line.version == version) || credited.contains(&Some(lost));
             issued && version >= last && intact
         })
     }
@@ -487,22 +507,24 @@ impl Judged<'_> {
                 }))
     }
 
+    /// Rules 4 and 7 use the highest generation among the pattern's lines and the lines under another session than the open's. Each check of one open reads that baseline, including a check behind an earlier check that appended refills under the open's session.
     fn generation(&self) -> Option<u64> {
         let case = self.case;
         let session = case.open.session;
-        let kept = match case.event {
-            Event::Cut => case.ledger.lines.len() - case.refilled,
-            _ => self.written,
-        };
         (case.ledger.lines.iter().enumerate())
-            .filter(|(at, line)| *at < kept || Some(line.session) != session)
+            .filter(|(at, line)| *at < self.written || Some(line.session) != session)
             .map(|(_, line)| line.session >> 32)
             .max()
     }
 
     fn rule_6(&self) -> Result<(), Six> {
         let case = self.case;
-        let Some((peer, theirs)) = case.peer else {
+        let Some(Peer {
+            open: peer,
+            ledger: theirs,
+            ..
+        }) = case.peer
+        else {
             return Err(Six::Peer);
         };
         let (Some(own), Some(other)) = (case.open.session, peer.session) else {
@@ -519,8 +541,12 @@ impl Judged<'_> {
         if late_line || late_reply {
             return Err(Six::Late);
         }
-        let sessions: HashSet<u64> = theirs.lines.iter().map(|line| line.session).collect();
-        let disjoint = !(case.ledger.lines.iter()).any(|line| sessions.contains(&line.session));
+        let sessions = |open: u64, ledger: &Ledger| -> HashSet<u64> {
+            (ledger.lines.iter().map(|line| line.session))
+                .chain([open])
+                .collect()
+        };
+        let disjoint = sessions(own, case.ledger).is_disjoint(&sessions(other, theirs));
         if !disjoint
             || !former.lines.iter().all(|line| line.session < successor)
             || (own < other && case.hits().next().is_some())
@@ -528,10 +554,17 @@ impl Judged<'_> {
             return Err(Six::Sessions);
         }
         let successors = if own < other { theirs } else { case.ledger };
-        let pattern = (own > other).then(|| case.pattern.acts());
-        if let Some(floor) = former.lines.iter().map(|line| line.version).max() {
+        let pattern = (own > other).then(|| case.pattern.steps());
+        let unwritten = if own < other {
+            self.next
+        } else {
+            self.unwritten
+        };
+        let issued =
+            (former.lines.iter().map(|line| line.version)).chain(unwritten.map(|act| act.version));
+        if let Some(floor) = issued.max() {
             let versions = (successors.lines.iter().map(|line| line.version))
-                .chain(pattern.iter().flatten().map(|act| act.version));
+                .chain(pattern.into_iter().flatten().map(|act| act.version));
             if versions.into_iter().any(|version| version <= floor) {
                 return Err(Six::Version);
             }

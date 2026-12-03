@@ -125,23 +125,24 @@ impl Pattern {
         content(self.seed, key, version, self.length(key))
     }
 
-    /// `acts` orders all base-version fills before any invalidation or second fill. Both passes visit keys in ascending order.
-    pub(crate) fn acts(&self) -> Vec<Act> {
+    /// `steps` yields all base-version fills before any invalidation or second fill. Both passes visit keys in ascending order. The second pass computes each key's acts together when it reaches that key.
+    pub(crate) fn steps(&self) -> impl Iterator<Item = Act> + '_ {
         let (first, second) = (self.base, self.base + 1);
         let act = |op, key, version| Act { op, key, version };
-        let mut acts: Vec<Act> = (0..self.keys)
-            .map(|key| act(Op::Fill, key, first))
-            .collect();
-        for key in 0..self.keys {
-            match self.fate(key) {
-                Fate::Once => {}
-                Fate::Twice => {
-                    acts.push(act(Op::Invalidate, key, first));
-                    acts.push(act(Op::Fill, key, second));
-                }
-                Fate::Invalidated => acts.push(act(Op::Invalidate, key, first)),
-            }
-        }
-        acts
+        let fills = (0..self.keys).map(move |key| act(Op::Fill, key, first));
+        let fates = (0..self.keys).flat_map(move |key| {
+            let gone = Some(act(Op::Invalidate, key, first));
+            let later = match self.fate(key) {
+                Fate::Once => [None, None],
+                Fate::Twice => [gone, Some(act(Op::Fill, key, second))],
+                Fate::Invalidated => [gone, None],
+            };
+            later.into_iter().flatten()
+        });
+        fills.chain(fates)
+    }
+
+    pub(crate) fn acts(&self) -> Vec<Act> {
+        self.steps().collect()
     }
 }

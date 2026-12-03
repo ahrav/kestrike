@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
@@ -10,7 +11,7 @@ use super::owner::{
     CellRig, Cut, FORM, OpenRecord, Opened, OwnerFile, Shape, Tenure, clean_stop, stop,
 };
 use super::pattern::{DEFAULT_KEYS, Pattern};
-use super::rules::{Answer, Case, Event, Opening, admitted, follows, unjudged};
+use super::rules::{Answer, Case, Event, Opening, Peer, admitted, follows, unjudged};
 use super::state;
 
 pub(crate) const USAGE: &str = "\
@@ -79,24 +80,24 @@ pub(crate) struct Exercise {
 }
 
 impl Exercise {
-    pub(crate) fn read(var: &dyn Fn(&str) -> Option<String>) -> Result<Self, String> {
+    pub(crate) fn read(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Self, String> {
         let reader = Reader(var);
         let base = reader.base()?;
         if std::os::unix::net::SocketAddr::from_pathname(base.state.join(SOCKET)).is_err() {
             return Err(Reader::name("STATE"));
         }
         let (workload, seed) = (reader.path("WORKLOAD")?, reader.number("SEED")?);
-        let once = |text: String| move |_: &str| Some(text.clone());
-        let keys = match reader.set("KEYS") {
+        let once = |text: String| move |_: &str| Some(OsString::from(text.clone()));
+        let keys = match reader.set("KEYS")? {
             Some(text) => Reader(&once(text)).number("KEYS")?,
             None => DEFAULT_KEYS,
         };
-        let event = Event::parse(reader.set("EVENT").as_deref()).ok_or(Reader::name("EVENT"))?;
+        let event = Event::parse(reader.set("EVENT")?.as_deref()).ok_or(Reader::name("EVENT"))?;
         let successor = event == Event::Successor;
         let peer = match (
             successor,
-            reader.set("PEER_OPEN"),
-            reader.set("PEER_LEDGER"),
+            reader.set("PEER_OPEN")?,
+            reader.set("PEER_LEDGER")?,
         ) {
             (true, Some(open), Some(ledger)) => Some((
                 Reader(&once(open)).path("PEER_OPEN")?,
@@ -575,19 +576,18 @@ pub(crate) fn fill(
 pub(crate) fn successor_pattern(
     pattern: Pattern,
     open: &Opening,
-    peer: Option<(&Opening, &Ledger)>,
+    peer: Option<Peer<'_>>,
 ) -> Result<Pattern, String> {
-    let former = peer.filter(|(peer, _)| {
-        peer.session
+    let former = peer.filter(|peer| {
+        (peer.open.session)
             .zip(open.session)
             .is_some_and(|(peer, own)| peer < own)
     });
-    let Some((_, ledger)) = former else {
+    let Some(Peer { ledger, base, .. }) = former else {
         return Ok(pattern);
     };
-    let theirs = (ledger.lines.first()).map_or(Ok(pattern.clone()), |line| {
-        pattern.clone().starting_at(line.version)
-    })?;
+    let base = ledger.lines.first().map_or(base, |line| line.version);
+    let theirs = pattern.clone().starting_at(base)?;
     let next = unjudged(&theirs, ledger).map(|key| theirs.issued(key));
     let highest = (ledger.lines.iter().map(|line| line.version))
         .chain(next)
@@ -608,7 +608,7 @@ pub(crate) struct Scene<'c> {
     pub(crate) open: &'c Opening,
     pub(crate) clean: bool,
     pub(crate) event: Event,
-    pub(crate) peer: Option<(&'c Opening, &'c Ledger)>,
+    pub(crate) peer: Option<Peer<'c>>,
     pub(crate) start_us: Option<u64>,
 }
 
@@ -644,7 +644,6 @@ pub(crate) fn check(
         event: scene.event,
         peer: scene.peer,
         boundary: None,
-        refilled: 0,
     };
     history.history()?;
     let admitted = admitted(open, scene.clean, scene.event);
@@ -655,7 +654,6 @@ pub(crate) fn check(
         *slot = (line.op == Op::Fill).then_some(line.version);
     }
     let mut answers = Vec::with_capacity(keys);
-    let mut refill_lines = 0;
     let (mut first_us, mut last_us) = (None::<Option<u64>>, None);
     let call = match (call, open.open) {
         (Some(call), _) => Some(call),
@@ -693,7 +691,6 @@ pub(crate) fn check(
             .filter(|&key| refills && answers[key as usize] == Answer::Miss)
             .filter_map(|key| Some((key, fills[key as usize]?)))
             .collect();
-        let unrefilled = ledger.lines.len();
         for &(key, version) in &missed {
             let reply = call.call(asked(pattern, Op::Fill, key, version))?;
             if reply.replied != Replied::Acked {
@@ -709,7 +706,6 @@ pub(crate) fn check(
             let line = book.append(Op::Fill, key, version, reply.session)?;
             ledger.lines.push(line);
         }
-        refill_lines = ledger.lines.len() - unrefilled;
         for &(key, _) in &missed {
             answers[key as usize] = read(call, key)?;
         }
@@ -723,7 +719,6 @@ pub(crate) fn check(
         event: scene.event,
         peer: scene.peer,
         boundary: None,
-        refilled: refill_lines,
     };
     let failed = case.verdict()?;
     let timed = open.open == Opened::Warm || admitted;

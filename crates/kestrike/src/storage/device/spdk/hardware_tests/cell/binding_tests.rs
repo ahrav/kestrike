@@ -744,10 +744,10 @@ fn a_bind_request_names_the_volume_alone_and_a_request_for_an_eni_is_refused() {
         assert!(requests_a_volume_alone(serial, &manifest), "{serial}");
     }
     assert_eq!(without_eni(&|_| None), Ok(()));
-    let asked = |name: &str| (name == "KESTRIKE_CELL_ENI").then(|| "eni-0abc".to_owned());
+    let asked = |name: &str| (name == "KESTRIKE_CELL_ENI").then(|| "eni-0abc".into());
     let refused = without_eni(&asked).unwrap_err();
     assert!(refused.starts_with("KESTRIKE_CELL_ENI: "), "{refused}");
-    let empty = |name: &str| (name == "KESTRIKE_CELL_ENI").then(String::new);
+    let empty = |name: &str| (name == "KESTRIKE_CELL_ENI").then(std::ffi::OsString::new);
     assert!(without_eni(&empty).is_err());
 }
 

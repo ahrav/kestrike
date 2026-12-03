@@ -78,7 +78,7 @@ pub(crate) fn attached(kind: &str) -> Result<(), String> {
     }
 }
 
-pub(crate) fn without_eni(var: &dyn Fn(&str) -> Option<String>) -> Result<(), String> {
+pub(crate) fn without_eni(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Result<(), String> {
     match var("KESTRIKE_CELL_ENI") {
         None => Ok(()),
         Some(_) => Err("KESTRIKE_CELL_ENI: the measure command binds no ENI".to_owned()),

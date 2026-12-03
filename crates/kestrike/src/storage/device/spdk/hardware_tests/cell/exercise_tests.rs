@@ -17,7 +17,7 @@ use super::ops::{Local, Op, Ops, Outcome, Request};
 use super::owner::{Opened, Shape, Storages, clean_stop, open, stop};
 use super::owner_tests::Scratch;
 use super::pattern::{DEFAULT_KEYS, Fate};
-use super::rules::{Event, Opening, filled, superseded, unjudged};
+use super::rules::{Event, Opening, Peer, filled, superseded, unjudged};
 use super::rules_tests::{KEYS, SEED, classes, pattern};
 use super::sim::Sim;
 use super::state;
@@ -47,6 +47,14 @@ pub(crate) fn base(dir: &Path) -> Base {
         limit_s: 60,
         wc_manifest: "/etc/kestrike/wc.json".into(),
     }
+}
+
+fn beside<'p>(open: &'p Opening, ledger: &'p Ledger) -> Option<Peer<'p>> {
+    Some(Peer {
+        open,
+        ledger,
+        base: 1,
+    })
 }
 
 fn header(base: &Base) -> Header {
@@ -253,7 +261,7 @@ impl Cycle {
             open: &noted,
             clean: clean(dir, last, &noted, &self.base).unwrap(),
             event,
-            peer,
+            peer: peer.and_then(|(open, ledger)| beside(open, ledger)),
             start_us: start_reading(&start, Some(BOOT), true),
         };
         let (ledger, mut book) = self.ledger();
@@ -1023,7 +1031,8 @@ fn the_exercises_variables_are_refused_by_name() {
     let all: HashMap<String, String> = (pairs.iter())
         .map(|(name, value)| (format!("KESTRIKE_CELL_{name}"), (*value).to_owned()))
         .collect();
-    let read = |vars: &HashMap<String, String>| Exercise::read(&|name| vars.get(name).cloned());
+    let read =
+        |vars: &HashMap<String, String>| Exercise::read(&|name| vars.get(name).map(Into::into));
     let whole = read(&all).unwrap();
     assert_eq!(
         whole.header(),
@@ -2387,7 +2396,7 @@ fn check_refuses_a_peer_of_another_seed_before_its_first_request() {
         open: &opening,
         clean: true,
         event: Event::Successor,
-        peer: Some((&peer, &foreign)),
+        peer: beside(&peer, &foreign),
         start_us: Some(0),
     };
     let (ledger, mut book) = cycle.ledger();
@@ -2563,7 +2572,7 @@ fn a_successor_filled_on_the_pattern_above_its_former_passes_rule_6s_version_cla
         let dir = successor.dir();
         let last = last_start(dir).unwrap();
         let (noted, _) = opening(dir, last, &successor.base).unwrap().unwrap();
-        let based = successor_pattern(pattern(), &noted, Some((&before, &theirs))).unwrap();
+        let based = successor_pattern(pattern(), &noted, beside(&before, &theirs)).unwrap();
         let header = header(&successor.base);
         fill(
             call.unwrap(),
@@ -2584,17 +2593,16 @@ fn a_successor_filled_on_the_pattern_above_its_former_passes_rule_6s_version_cla
         clean: true,
         answers: &answers,
         event: Event::Successor,
-        peer: Some((&before, &theirs)),
+        peer: beside(&before, &theirs),
         boundary: Some(Boundary {
             last_seq: theirs.lines.last().map(|line| line.seq),
             replies: &[],
         }),
-        refilled: 0,
     };
     let judged = case.successor().unwrap();
     assert_ne!(judged, Err(Six::Version), "{judged:?}");
     assert_eq!(
-        successor_pattern(pattern(), &before, Some((&after, &own))).unwrap(),
+        successor_pattern(pattern(), &before, beside(&after, &own)).unwrap(),
         pattern(),
         "a peer of the higher session leaves the pattern as it is"
     );
@@ -2604,7 +2612,7 @@ fn a_successor_filled_on_the_pattern_above_its_former_passes_rule_6s_version_cla
     let mut lost = theirs.clone();
     lost.lines.truncate(second);
     assert!(lost.lines.iter().all(|line| line.version == 1));
-    let based = successor_pattern(pattern(), &after, Some((&before, &lost))).unwrap();
+    let based = successor_pattern(pattern(), &after, beside(&before, &lost)).unwrap();
     assert!(
         based.acts().iter().all(|act| act.version > 2),
         "the successor stands above the lost second fill"
@@ -2642,9 +2650,9 @@ fn each_optional_exercise_variable_is_read_once() {
             match changing.iter().find(|(changed, ..)| *changed == name) {
                 Some((changed, first, later)) => {
                     let valid = *changed != refused || *count > 1;
-                    Some(if valid { *later } else { *first }.to_owned())
+                    Some(if valid { *later } else { *first }.into())
                 }
-                None => all.get(name).cloned(),
+                None => all.get(name).map(Into::into),
             }
         };
         assert_eq!(Exercise::read(&var), Err(refused.to_owned()));

@@ -1,6 +1,7 @@
 //! What `measure` is given: the `KESTRIKE_CELL_*` variables and the keys of the workload file this crate reads.
 
 use std::collections::HashSet;
+use std::ffi::OsString;
 use std::path::PathBuf;
 
 use super::json::{self, Field, Value};
@@ -115,7 +116,7 @@ pub(crate) struct Inputs {
     pub(crate) targets: Option<PathBuf>,
 }
 
-pub(crate) struct Reader<'v>(pub(crate) &'v dyn Fn(&str) -> Option<String>);
+pub(crate) struct Reader<'v>(pub(crate) &'v dyn Fn(&str) -> Option<OsString>);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Base {
@@ -145,12 +146,16 @@ impl Reader<'_> {
         format!("KESTRIKE_CELL_{short}")
     }
 
-    pub(crate) fn set(&self, short: &str) -> Option<String> {
-        (self.0)(&Self::name(short))
+    /// # Errors
+    ///
+    /// `set` returns the variable's name when the provider holds a value that is not UTF-8. An absent variable is `Ok(None)`.
+    pub(crate) fn set(&self, short: &str) -> Result<Option<String>, String> {
+        let value = (self.0)(&Self::name(short)).map(OsString::into_string);
+        value.transpose().map_err(|_| Self::name(short))
     }
 
     pub(crate) fn text(&self, short: &str) -> Result<String, String> {
-        self.set(short).ok_or_else(|| Self::name(short))
+        self.set(short)?.ok_or_else(|| Self::name(short))
     }
 
     pub(crate) fn number(&self, short: &str) -> Result<u64, String> {
@@ -217,7 +222,7 @@ impl Inputs {
     /// # Errors
     ///
     /// The name of the first variable that is missing or malformed, in the usage text's order.
-    pub(crate) fn read(var: &dyn Fn(&str) -> Option<String>) -> Result<Self, String> {
+    pub(crate) fn read(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Self, String> {
         let reader = Reader(var);
         let Base {
             run,
@@ -235,7 +240,7 @@ impl Inputs {
         let (tools, top) = (reader.path("TOOLS")?, reader.path("TOP")?);
         let class = reader.text("CLASS")?;
         Reader::held("CLASS", CLASSES.contains(&class.as_str()))?;
-        let targets = match (class == "candidate", reader.set("TARGETS")) {
+        let targets = match (class == "candidate", reader.set("TARGETS")?) {
             (true, Some(targets)) => Some(PathBuf::from(targets)),
             (false, None) => None,
             _ => return Err(Reader::name("TARGETS")),
