@@ -13,7 +13,7 @@
    "in": ["links the runbook its catalog row names"]},
   {"case": "the_committed_fire_drill_walks_no_runbook_and_lists_none",
    "document": "verification/readiness/gamedays.json",
-   "region": [{"member": ["entries", {"id": "GD-14"}, "prerequisites"]}, {"flat": true}],
+   "region": [{"member": ["entries", {"id": "GD-14"}, "prerequisites", "*"]}, {"flat": true}],
    "in": ["every runbook a drilled alarm's catalog row names"]},
   {"case": "the_committed_store_guide_sends_a_host_log_withdrawal_that_reads_clear_again_to_the_step_that_escalates_it",
    "document": "docs/runbooks/failover/RB-route-store.md",
