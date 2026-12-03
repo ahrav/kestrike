@@ -1539,6 +1539,18 @@ fn taken(path: &std::path::Path) -> bool {
     }
 }
 
+/// `held_past` holds where another open file holds the lock of `path` at each reading for `limit`.
+fn held_past(path: &std::path::Path, limit: Duration) -> bool {
+    let start = Instant::now();
+    while taken(path) {
+        if start.elapsed() >= limit {
+            return true;
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    false
+}
+
 fn tip() -> crate::text::Text {
     crate::text::Text::from("0123456789abcdef")
 }
@@ -1893,8 +1905,9 @@ fn the_kept_worktree_s_line_quotes_its_path_for_a_shell() {
 /// left held with no unlock, the reap's line is written, and the row ends with exit 1. The arms fail
 /// the reap of the first leader, that of a leader behind a group that is gone, and that of a leader
 /// behind one that still runs. With no other holder of the lock's descriptor, the lock is free when
-/// the reap's line is written, so the tool has closed its descriptor by then. The control reaps both
-/// leaders, finds both groups gone and unlocks.
+/// the reap's line is written, so the tool has closed its descriptor by then; that arm reads the lock
+/// for [`LIMIT`] at most, since a child that another test thread forked holds a copy of the descriptor
+/// until its `execve`. The control reaps both leaders, finds both groups gone and unlocks.
 #[test]
 fn a_reap_that_fails_is_reported_in_the_row_s_result_and_its_group_gets_no_probe() {
     use super::super::lock;
@@ -1939,15 +1952,22 @@ fn a_reap_that_fails_is_reported_in_the_row_s_result_and_its_group_gets_no_probe
             absent(libc::pid_t::try_from(group).expect("a process id fits pid_t"))
         };
         let lines = RefCell::new(Vec::new());
+        let held_now = || {
+            if held_elsewhere {
+                taken(&path)
+            } else {
+                held_past(&path, LIMIT)
+            }
+        };
         let say = |line: &str| {
-            lines.borrow_mut().push((line.to_owned(), taken(&path)));
+            lines.borrow_mut().push((line.to_owned(), held_now()));
             Ok(())
         };
         let ran = Ok(vec!["a failed check".to_owned()]);
         let settled = finished(Ok(held), &mut groups, ran, &path, &tip(), say, |groups| {
             lingering_by(groups, reap, probe, || Paced::new(&pauses))
         });
-        let locked = taken(&path);
+        let locked = held_now();
         if let Some(holder) = holder {
             ended_of(holder);
         }
