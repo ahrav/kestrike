@@ -280,14 +280,15 @@ pub(crate) fn elsewhere(
     area: &Area,
     read: &[u8],
     from: usize,
+    own_slots: [bool; 2],
 ) -> Option<Result<FormatId, Undecodable>> {
     let unit = super::layout::UNIT_BYTES as usize;
     let own = (area.layout().unit as usize, area.block_write());
     let atomic = (1..=MAX_ROOT_UNIT as usize / unit).map(|n| (n * unit, BlockWrite::Atomic));
     std::iter::once((unit, BlockWrite::Sealed))
         .chain(atomic)
-        .filter(|&layout| layout != own)
         .flat_map(|(len, write)| [Slot::A, Slot::B].map(|slot| (slot, len, write)))
+        .filter(|&(slot, len, write)| (len, write) != own || own_slots[slot.block() as usize])
         .find_map(|(slot, len, write)| {
             let at = slot.block() as usize * len;
             if at + len <= from {

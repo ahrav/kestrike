@@ -869,7 +869,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             Labeled::Pending(id) | Labeled::Committed(id) => Some(id),
             Labeled::Shared | Labeled::Unlabeled => None,
         };
-        match elsewhere(self.crc, &self.metadata.area, &read[..to], from)? {
+        let layouts = [&pair.0, &pair.1]
+            .map(|probed| matches!(probed, Some(Err(Undecodable::ForeignLayout))));
+        match elsewhere(self.crc, &self.metadata.area, &read[..to], from, layouts)? {
             Ok(format) if Some(format) == own => Some(MetadataOutcome::FormatMismatch),
             Ok(_) => Some(MetadataOutcome::OtherDevice),
             Err(whole) => Some(beside(&pair.0, &pair.1, whole)),

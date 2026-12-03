@@ -2772,6 +2772,41 @@ fn an_atomic_warm_attach_under_a_committed_label_refuses_its_root_pair_before_an
             "{under:?}: a failed read of another position is no pass"
         );
     }
+    let prefixed = |format, slot: Slot| {
+        use super::super::super::volume_fixture::root_of_unit;
+        let mut block = root_of_unit(4096, format, 3, slot);
+        block[16..24].copy_from_slice(&8u64.to_le_bytes());
+        super::super::super::recovery::sealed_tests::reseal(&mut block);
+        block
+    };
+    let other = super::super::super::recovery::FormatId([0x5a; 16]);
+    for (slot, format, ended) in [
+        (Slot::B, other, MetadataOutcome::OtherDevice),
+        (Slot::A, other, MetadataOutcome::OtherDevice),
+        (Slot::B, own, MetadataOutcome::FormatMismatch),
+    ] {
+        for torn in [false, true] {
+            let mut block = prefixed(format, slot);
+            if torn {
+                block[300] ^= 1;
+            }
+            let mut bytes = clean.clone();
+            let at = slot.block() as usize * IO_UNIT;
+            bytes[at..at + IO_UNIT].copy_from_slice(&block);
+            *store.borrow_mut() = bytes;
+            let before = store.borrow().clone();
+            let opened = match torn {
+                false => (ended, blocks(2)),
+                true => (MetadataOutcome::Open, blocks(8)),
+            };
+            assert_eq!(
+                labeled_attach(&store, label, (named, layout), None),
+                opened,
+                "{slot:?} under another prefix, torn {torn}"
+            );
+            assert!(*store.borrow() == before, "the medium is unchanged");
+        }
+    }
 }
 
 #[test]
