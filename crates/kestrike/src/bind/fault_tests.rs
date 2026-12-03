@@ -194,7 +194,13 @@ impl<'a> Run<'a> {
     }
 
     fn judge(self) {
-        match self.returned.recv_timeout(self.case.bound) {
+        self.judge_by(Receiver::recv_timeout)
+    }
+
+    /// The wait is a parameter so that a control reads the duration the
+    /// judge hands it without waiting that long.
+    fn judge_by(self, wait: impl FnOnce(&Receiver<()>, Duration) -> Result<(), RecvTimeoutError>) {
+        match wait(&self.returned, self.case.bound) {
             Ok(()) => self.worker.join().unwrap(),
             Err(RecvTimeoutError::Disconnected) => {
                 std::panic::resume_unwind(self.worker.join().unwrap_err())
@@ -1400,7 +1406,7 @@ impl Gate {
 
 /// How long [`judged_while_held`] waits for the judge's verdict before it
 /// opens the gate itself and fails the control.
-const WATCHDOG: Duration = Duration::from_secs(60);
+const WATCHDOG: Duration = BOUND;
 
 fn judged_while_held(gate: &'static Gate, check: impl FnOnce()) -> Box<dyn Any + Send> {
     let (judged, verdict) = mpsc::channel::<()>();
@@ -1430,10 +1436,13 @@ fn negative_control_a_case_past_its_deadline_is_missing_evidence() {
         run: || HUNG.hold(),
     }];
     let payload = judged_while_held(&HUNG, || witness_all(&late, &["control/late"]));
-    let named = payload
-        .downcast_ref::<String>()
-        .is_some_and(|text| text.starts_with("control/late gave no witness"));
-    assert!(named, "the judge's failure names control/late");
+    let text = payload.downcast_ref::<String>().map(String::as_str);
+    // The assertion's message is fixed, so only the judge's resumed panic
+    // meets the expected panic text.
+    assert!(
+        text == Some("control/late gave no witness within 50ms: missing evidence"),
+        "the judge's failure is the timeout text of control/late"
+    );
     std::panic::resume_unwind(payload);
 }
 
@@ -1448,7 +1457,7 @@ fn a_late_pass_the_parent_finds_already_sent_is_witnessed() {
     let began = Instant::now();
     while !run.worker.is_finished() {
         assert!(
-            began.elapsed() < WATCHDOG,
+            began.elapsed() < WATCHDOG || run.worker.is_finished(),
             "the late run gave no return within {WATCHDOG:?}"
         );
         thread::sleep(Duration::from_millis(1));
@@ -1486,11 +1495,7 @@ fn negative_control_a_required_case_no_declared_case_witnesses_is_missing_eviden
 fn each_required_name_no_case_witnesses_fails_by_its_own_name() {
     for missing in REQUIRED {
         let rest: Vec<Case> = (REQUIRED.iter().filter(|name| **name != missing))
-            .map(|name| Case {
-                name,
-                bound: BOUND,
-                run: || (),
-            })
+            .map(|name| case(name, || ()))
             .collect();
         let payload = std::panic::catch_unwind(|| witness_all(&rest, &REQUIRED))
             .expect_err("a required name that lacks a case is unwitnessed");
@@ -1503,38 +1508,75 @@ fn each_required_name_no_case_witnesses_fails_by_its_own_name() {
 
 #[test]
 fn the_declared_cases_carry_the_required_names_and_the_bound() {
-    assert!(CASES.iter().map(|case| case.name).eq(REQUIRED));
+    assert_eq!(
+        CASES.iter().map(|case| case.name).collect::<Vec<_>>(),
+        REQUIRED
+    );
     for case in &CASES {
         assert_eq!(case.bound, Duration::from_secs(300), "{}", case.name);
     }
 }
 
+static SLOW: Gate = Gate::new();
+
 #[test]
 fn a_case_that_returns_behind_ten_seconds_is_witnessed() {
-    witness(&Case {
-        name: "control/slow",
-        bound: BOUND,
-        run: || thread::sleep(Duration::from_millis(10_500)),
+    let slow = case("control/slow", || {
+        SLOW.hold();
+        thread::sleep(Duration::from_millis(10_500));
     });
+    let run = Run::start(&slow);
+    SLOW.open();
+    run.judge();
+}
+
+#[test]
+fn the_judge_waits_the_bound_its_case_declares() {
+    let brief = Case {
+        name: "control/brief",
+        bound: Duration::from_millis(250),
+        run: || (),
+    };
+    for (case, declared) in [
+        (&brief, Duration::from_millis(250)),
+        (&CASES[0], Duration::from_secs(300)),
+    ] {
+        let mut waited = None;
+        Run::start(case).judge_by(|returned, bound| {
+            waited = Some(bound);
+            returned.recv_timeout(bound)
+        });
+        assert_eq!(waited, Some(declared), "{}", case.name);
+    }
+}
+
+#[test]
+fn a_full_count_of_cases_with_one_name_outside_the_inventory_fails_by_the_name_it_lacks() {
+    let last = REQUIRED.len() - 1;
+    let mut cases = REQUIRED.map(|name| case(name, || ()));
+    cases[last].name = "control/outside";
+    let payload = std::panic::catch_unwind(|| witness_all(&cases, &REQUIRED))
+        .expect_err("a case outside the inventory witnesses no required name");
+    assert_eq!(
+        payload.downcast_ref::<String>(),
+        Some(&format!(
+            "{} is required but no case witnessed it",
+            REQUIRED[last]
+        ))
+    );
 }
 
 #[test]
 fn a_witnessed_name_s_later_invocation_fails_with_its_own_panic() {
-    let returns = Case {
-        name: "control/twice",
-        bound: BOUND,
-        run: || (),
-    };
-    let panics = Case {
-        run: || panic!("the second run refused"),
-        ..returns
-    };
-    witness(&returns);
-    let payload = std::panic::catch_unwind(|| witness(&panics))
+    let returns = case("control/twice", || ());
+    let panics = case("control/twice", || {
+        std::panic::panic_any(String::from("the second run refused"))
+    });
+    let payload = std::panic::catch_unwind(|| witness_all(&[returns, panics], &["control/twice"]))
         .expect_err("the second invocation is judged by its own run");
     assert_eq!(
-        payload.downcast_ref::<&str>(),
-        Some(&"the second run refused")
+        payload.downcast_ref::<String>().map(String::as_str),
+        Some("the second run refused")
     );
 }
 
