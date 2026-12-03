@@ -16,7 +16,7 @@ use super::measure::{
     persisted_by, pinned, placed, published, read_label, released_then, retired, runnable, sealed,
     sealed_by, settled, shed, shown_attribute, staged, stale_step, stopped,
 };
-use super::measure_tests::{clock, inputs, provenance, released, sh, stand_in, whole};
+use super::measure_tests::{clock, inputs, on_low_cpus, provenance, released, sh, stand_in, whole};
 use super::owner::{Refused, redrawn};
 use super::owner_tests::Scratch;
 use super::phases_tests::{SAMPLES, TAPE};
@@ -438,7 +438,7 @@ fn a_refused_tools_image_ends_the_run_ahead_of_the_bind_with_exit_1_and_no_measu
         let mut given = variables.clone();
         let tools = tools.to_str().unwrap().to_owned();
         given.insert("KESTRIKE_CELL_TOOLS".to_owned(), tools);
-        checked(&|name| given.get(name).cloned().map(Into::into))
+        on_low_cpus(|| checked(&|name| given.get(name).cloned().map(Into::into)))
     };
     let usage = Some("KESTRIKE_CELL_TOOLS".to_owned());
     let mode = |file: &File, mode| {
@@ -767,7 +767,7 @@ fn an_input_file_above_its_bound_is_refused_and_the_digests_are_taken() {
     std::fs::write(&workload, super::measure_tests::WORKLOAD).unwrap();
     let path = workload.to_str().unwrap().to_owned();
     whole.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), path.clone());
-    let read = checked(&|name| whole.get(name).cloned().map(Into::into))
+    let read = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into)))
         .unwrap_or_else(|why| panic!("{why}"));
     let shell = sha256_through(&File::open("/bin/sh").unwrap()).unwrap();
     let own = sha256_through(&File::open(std::env::current_exe().unwrap()).unwrap()).unwrap();
@@ -796,7 +796,8 @@ fn an_input_file_above_its_bound_is_refused_and_the_digests_are_taken() {
         "KESTRIKE_CELL_TARGETS".to_owned(),
         targets.to_str().unwrap().to_owned(),
     );
-    checked(&|name| whole.get(name).cloned().map(Into::into)).unwrap_or_else(|why| panic!("{why}"));
+    on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into)))
+        .unwrap_or_else(|why| panic!("{why}"));
     std::fs::write(&targets, &padded).unwrap();
     let long = checked(&|name| whole.get(name).cloned().map(Into::into)).err();
     assert_eq!(long.as_deref(), Some("KESTRIKE_CELL_TARGETS"));
@@ -1236,7 +1237,7 @@ fn an_input_at_a_name_of_the_state_directory_is_refused_and_stands_unchanged() {
         if name == "TARGETS" {
             changed.insert("KESTRIKE_CELL_CLASS".to_owned(), "candidate".to_owned());
         }
-        checked(&|name| changed.get(name).cloned().map(Into::into)).err()
+        on_low_cpus(|| checked(&|name| changed.get(name).cloned().map(Into::into)).err())
     };
     let beside = state.join("workload.json");
     std::fs::write(&beside, super::measure_tests::WORKLOAD).unwrap();
@@ -1895,7 +1896,7 @@ fn a_state_path_with_a_parent_step_is_refused_with_nothing_created() {
         let path = workload.to_str().unwrap().to_owned();
         whole.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), path);
         whole.insert("KESTRIKE_CELL_TOP".to_owned(), "/".to_owned());
-        checked(&|name| whole.get(name).cloned().map(Into::into)).err()
+        on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into)).err())
     };
     for detour in ["absent/../elsewhere", "absent/elsewhere/..", "../state"] {
         let refused = refusal(&scratch.path().join(detour));

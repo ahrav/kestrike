@@ -49,6 +49,29 @@ fn read(variables: &HashMap<String, String>) -> Result<Inputs, String> {
     Inputs::read(&|name| variables.get(name).cloned().map(Into::into))
 }
 
+/// `run` executes on a scoped thread restricted to the first three CPUs in the caller's permitted set, or all of them if fewer than three are permitted. The caller retains its affinity mask.
+pub(crate) fn on_low_cpus<T: Send>(run: impl FnOnce() -> T + Send) -> T {
+    let masked = || {
+        let lowest: Vec<usize> = CpuSet::current().unwrap().cpus().take(3).collect();
+        let mask = CpuSet::from_cpus(&lowest).unwrap();
+        mask.apply_current().unwrap();
+        run()
+    };
+    std::thread::scope(|scope| match scope.spawn(masked).join() {
+        Ok(ran) => ran,
+        Err(panic) => std::panic::resume_unwind(panic),
+    })
+}
+
+#[test]
+fn a_run_on_low_cpus_holds_the_three_lowest_permitted_cpus_and_leaves_its_starter_s_mask() {
+    let permitted = CpuSet::current().unwrap();
+    let lowest: Vec<usize> = permitted.cpus().take(3).collect();
+    let held = on_low_cpus(|| CpuSet::current().unwrap());
+    assert_eq!(held, CpuSet::from_cpus(&lowest).unwrap());
+    assert_eq!(CpuSet::current().unwrap(), permitted);
+}
+
 pub(crate) fn inputs(state: &Path) -> Inputs {
     read(&variables(state)).unwrap()
 }
@@ -972,7 +995,7 @@ fn a_refused_input_is_named_before_any_effect() {
         assert_eq!(refusal("TOP", inside), Some("KESTRIKE_CELL_TOP".to_owned()));
     }
     let before_us = monotonic_us();
-    let read = checked(&|name| whole.get(name).cloned().map(Into::into))
+    let read = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into)))
         .unwrap_or_else(|why| panic!("{why}"));
     let after_us = monotonic_us();
     let first_us = read.plan.limit_us - 600 * 1_000_000;
