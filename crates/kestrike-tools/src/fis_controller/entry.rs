@@ -21,7 +21,7 @@ use crate::args::Parsed;
 use crate::environ::{self, Environ};
 use crate::fixtures::close;
 use crate::hardware_host::{
-    BOOT_ID, Clocks, CustodyError, Reservation, held_custody, reserve_host,
+    BOOT_ID, Clocks, CustodyError, Reservation, held_custody_in, reserve_host,
 };
 use crate::hardware_lane::{self, HELD, INTERRUPTED, platform_refusal, read_manifest};
 use crate::host_stop::{Delivered, Disk, Files, Links};
@@ -312,11 +312,17 @@ fn checked<S: Seam>(
         written_line(out, &line).map_err(|error| Ended::Output(error.to_string()))?;
         return Ok(HELD);
     };
-    files
+    let held = files
         .open_directory(custody, Links::Follow)
-        .map_err(listing)?;
-    let held = held_custody(custody, Path::new("/proc"), Path::new(BOOT_ID))
-        .map_err(|error| custody_failure(&error))?;
+        .map_err(listing)
+        .and_then(|opened| {
+            held_custody_in(&opened, custody, Path::new("/proc"), Path::new(BOOT_ID)).map_err(
+                |error| match error {
+                    CustodyError::Listing(cause) => listing(cause),
+                    other => custody_failure(&other),
+                },
+            )
+        })?;
     if !held.is_empty() {
         let listed = Value::Array(held.into_iter().map(Value::String).collect());
         let line = text!(

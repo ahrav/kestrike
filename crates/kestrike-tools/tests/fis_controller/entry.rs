@@ -1145,11 +1145,18 @@ fn a_marker_at_an_episode_s_name_ends_the_entry_held_and_stays_as_it_stood() {
 }
 
 /// On a request to open `custody`, `Unopened` records whether `try_lock` reports `WouldBlock` for
-/// `fis.lock`, then fails the request with `errno` if set.
+/// `fis.lock`, then answers as `opens` says: an error, the open lock file, or the directory.
 struct Unopened {
     custody: PathBuf,
-    errno: Option<i32>,
+    opens: Opens,
     reserved: Cell<Option<bool>>,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Opens {
+    Fails(i32),
+    File,
+    Directory,
 }
 
 impl Files for Unopened {
@@ -1157,12 +1164,21 @@ impl Files for Unopened {
         if path != self.custody {
             return Disk.open_directory(path, links);
         }
-        let lock = File::open(self.custody.join("fis.lock")).expect("the lock file opens");
-        let taken = matches!(lock.try_lock(), Err(TryLockError::WouldBlock));
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(self.custody.join("fis.lock"))
+            .expect("the lock file opens");
+        let taken = match lock.try_lock() {
+            Ok(()) => false,
+            Err(TryLockError::WouldBlock) => true,
+            Err(TryLockError::Error(error)) => panic!("the lock of fis.lock is tried: {error}"),
+        };
         self.reserved.set(Some(taken));
-        match self.errno {
-            Some(errno) => Err(io::Error::from_raw_os_error(errno)),
-            None => Disk.open_directory(path, links),
+        match self.opens {
+            Opens::Fails(errno) => Err(io::Error::from_raw_os_error(errno)),
+            Opens::File => File::open(self.custody.join("fis.lock")),
+            Opens::Directory => Disk.open_directory(path, links),
         }
     }
 }
@@ -1170,11 +1186,12 @@ impl Files for Unopened {
 #[test]
 fn a_custody_directory_that_does_not_open_under_the_reservation_is_unusable() {
     let rows = [
-        (Some(libc::EACCES), "[Errno 13] Permission denied"),
-        (Some(libc::ENOTDIR), "[Errno 20] Not a directory"),
-        (None, ""),
+        (Opens::Fails(libc::EACCES), Some(libc::EACCES)),
+        (Opens::Fails(libc::ENOTDIR), Some(libc::ENOTDIR)),
+        (Opens::File, Some(libc::ENOTDIR)),
+        (Opens::Directory, None),
     ];
-    for (errno, words) in rows {
+    for (opens, errno) in rows {
         let fixture = Fixture::new("entry-custody-unopened");
         let inputs = Inputs::base();
         let name = format!("fis-{}.json", inputs.episode);
@@ -1182,15 +1199,17 @@ fn a_custody_directory_that_does_not_open_under_the_reservation_is_unusable() {
         let marker = custody.join(&name);
         let files = Unopened {
             custody: custody.clone(),
-            errno,
+            opens,
             reserved: Cell::new(None),
         };
         let args = table_args(&fixture, &inputs);
         let entered = enter_over(&args, &fixture.environ(&[]), &fixture.aws_word(), &files);
-        let expected = if errno.is_some() {
+        let expected = if let Some(errno) = errno {
+            let refused = io::Error::from_raw_os_error(errno);
             let line = format!(
-                "rejected input: Rejected: the custody directory {shown} is unusable: {words}: '{shown}'\n",
-                shown = custody.display()
+                "rejected input: Rejected: the custody directory {} is unusable: {}\n",
+                Text::from_os(custody.as_os_str()),
+                kestrike_tools::fis_controller::SystemError::of(&refused, &[&custody])
             );
             (Some(2), line)
         } else {
@@ -1200,19 +1219,19 @@ fn a_custody_directory_that_does_not_open_under_the_reservation_is_unusable() {
             )];
             (Some(4), held_line(&custody, &held))
         };
-        assert_eq!((entered.code, entered.out), expected, "{errno:?}");
-        assert_eq!(entered.err, "", "{errno:?}");
+        assert_eq!((entered.code, entered.out), expected, "{opens:?}");
+        assert_eq!(entered.err, "", "{opens:?}");
         assert_eq!(
             files.reserved.get(),
             Some(true),
-            "{errno:?}: the directory is opened once the host's lock is taken"
+            "{opens:?}: the directory is opened once the host's lock is taken"
         );
         assert_eq!(
             fs::read_to_string(&marker).expect("the marker stays"),
             DURABLE,
-            "{errno:?}"
+            "{opens:?}"
         );
-        no_call(&fixture, words);
+        no_call(&fixture, &format!("{opens:?}"));
     }
 }
 

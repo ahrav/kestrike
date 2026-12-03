@@ -5,6 +5,7 @@ use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Read};
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
@@ -109,6 +110,38 @@ fn is_identity(text: &Text) -> bool {
 /// for a member key of more digits than an integer holds, and the errors of reading the process
 /// table.
 pub fn held_custody(directory: &Path, proc: &Path, boot: &Path) -> Result<Vec<Text>, CustodyError> {
+    held(proc, boot, || markers(directory))
+}
+
+/// [`held_custody`] over the names listed through `opened`, an open descriptor of `directory`.
+/// The listing reads `/proc/self/fd/<opened>`, so it names the entries of the directory the
+/// descriptor holds. `held_custody_in` reads each marker by its path under `directory` and
+/// attempts removal at that path only when `judged` returns `Ok(None)`.
+///
+/// # Errors
+///
+/// [`CustodyError::Listing`] for every failure of the listing, a descriptor of a file that is
+/// not a directory and a refused permission among them. An empty `proc` yields
+/// [`CustodyError::Processes`] before listing; marker judgment propagates the same errors as
+/// [`held_custody`].
+pub fn held_custody_in(
+    opened: &File,
+    directory: &Path,
+    proc: &Path,
+    boot: &Path,
+) -> Result<Vec<Text>, CustodyError> {
+    held(proc, boot, || {
+        let through = PathBuf::from(format!("/proc/self/fd/{}", opened.as_raw_fd()));
+        let names = listed(&through).map_err(CustodyError::Listing)?;
+        Ok(ordered(directory, names))
+    })
+}
+
+fn held(
+    proc: &Path,
+    boot: &Path,
+    markers: impl FnOnce() -> Result<Vec<PathBuf>, CustodyError>,
+) -> Result<Vec<Text>, CustodyError> {
     if proc.as_os_str().is_empty() {
         return Err(CustodyError::Processes(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -118,7 +151,7 @@ pub fn held_custody(directory: &Path, proc: &Path, boot: &Path) -> Result<Vec<Te
     let mut held = Vec::new();
     let current = boot_id(boot);
     let proc = pure(proc);
-    for marker in markers(directory)? {
+    for marker in markers()? {
         match judged(&marker, current.as_ref(), &proc, boot)? {
             Some(holding) => held.push(holding),
             None => {
@@ -240,28 +273,32 @@ fn read_closed(path: &Path) -> io::Result<Vec<u8>> {
     read.and(closed).map(|()| bytes)
 }
 
+fn listed(directory: &Path) -> io::Result<Vec<OsString>> {
+    fs::read_dir(directory)?
+        .map(|entry| entry.map(|entry| entry.file_name()))
+        .collect()
+}
+
+fn ordered(directory: &Path, mut names: Vec<OsString>) -> Vec<PathBuf> {
+    names.retain(|name| name.as_bytes().ends_with(b".json"));
+    names.sort_by_cached_key(|name| Text::from_os(name));
+    names
+        .into_iter()
+        .map(|name| pure(&directory.join(name)))
+        .collect()
+}
+
 /// The path of each entry of `directory` whose name ends in `.json`, in the order of the names, in the
 /// form of [`paths::pure_bytes`].
 fn markers(directory: &Path) -> Result<Vec<PathBuf>, CustodyError> {
     if !directory.is_dir() {
         return Ok(Vec::new());
     }
-    let listed: io::Result<Vec<OsString>> = fs::read_dir(pure(directory)).and_then(|listing| {
-        listing
-            .map(|entry| entry.map(|entry| entry.file_name()))
-            .collect()
-    });
-    let mut names = match listed {
-        Ok(names) => names,
-        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => return Ok(Vec::new()),
-        Err(error) => return Err(CustodyError::Listing(error)),
-    };
-    names.retain(|name| name.as_bytes().ends_with(b".json"));
-    names.sort_by_cached_key(|name| Text::from_os(name));
-    Ok(names
-        .into_iter()
-        .map(|name| pure(&directory.join(name)))
-        .collect())
+    match listed(&pure(directory)) {
+        Ok(names) => Ok(ordered(directory, names)),
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => Ok(Vec::new()),
+        Err(error) => Err(CustodyError::Listing(error)),
+    }
 }
 
 /// The recorded members of a marker, each a pid and its start time, or none when `members` is no object
