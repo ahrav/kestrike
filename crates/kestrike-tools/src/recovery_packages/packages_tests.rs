@@ -1,29 +1,25 @@
 use std::sync::LazyLock;
 
-use sha1::Sha1;
-
 use super::{KINDS, MAX_REPEATS, check, credit, declares, gaps, string};
 use crate::classes;
 use crate::hardware_lane::MANIFEST;
 use crate::heap::asked;
 use crate::hit_gate::run_support::as_object_mut as object_of;
 use crate::hit_gate::statistics::tests::member;
-use crate::hit_gate::test_support::{document, top};
+use crate::hit_gate::test_support::document;
 use crate::json::{self, Object, Value};
 use crate::python;
 use crate::recovery_packages::filled::{CUSTODY, filled, open_filled};
 use crate::recovery_packages::test_support::lines;
 use crate::recovery_packages::{Injection, Kind, Refusal, measure, verdicts};
-use crate::red_green::tree::blob_id;
 use crate::text::Text;
 
 static RECORDED: LazyLock<Value> = LazyLock::new(|| {
     json::parse_unique(include_str!("packages_recorded.json")).expect("the recorded file is JSON")
 });
 
-const RECORD_AGAIN: &str = "record packages_recorded.json again with the python3 -I recorder command over \
-                            scripts/recovery-packages.py and scripts/test-recovery-packages.py, which \
-                            stands in the body of the pull request that adds packages_recorded.json";
+const RECORD_AGAIN: &str = "record packages_recorded.json again with the recorder it holds as its member \
+                            `recorder`";
 
 const CONDITIONS: [(u64, &str); 23] = [
     (187, r"\Atop-level keys\z"),
@@ -732,18 +728,102 @@ fn new_a_fault_names_the_path_of_the_member_it_read() {
     }
 }
 
+fn members(value: &Value) -> &Object {
+    match value {
+        Value::Object(members) => members,
+        other => panic!("an object, not {other:?}"),
+    }
+}
+
+/// `named_profiles` returns the name of each profile that a package of the committed manifest runs.
+fn named_profiles() -> Vec<Text> {
+    let committed = document();
+    let packages = members(member(member(&committed, "packages"), "packages"));
+    let mut named: Vec<Text> = packages
+        .iter()
+        .map(|(_, package)| text(member(package, "profile")).clone())
+        .collect();
+    named.sort();
+    named.dedup();
+    named
+}
+
+/// `read_parts` returns the members of the manifest `document` that the recorded rows read: its
+/// platforms, its packages and the profiles of [`named_profiles`].
+fn read_parts(document: &Value) -> Value {
+    let mut profiles = Object::new();
+    for name in named_profiles() {
+        let profile = members(member(document, "profiles")).get_text(&name);
+        profiles.insert(
+            name,
+            profile.expect("the manifest holds the profile").clone(),
+        );
+    }
+    let mut parts = Object::new();
+    parts.insert("platforms", member(document, "platforms").clone());
+    parts.insert("packages", member(document, "packages").clone());
+    parts.insert("profiles", Value::Object(profiles));
+    Value::Object(parts)
+}
+
+/// The recorded digest is of the parts of the committed manifest that the rows read, as JSON with
+/// sorted keys, so a change of another profile leaves it and a change of a part asks for a new
+/// recording.
 #[test]
 fn new_the_recorded_file_names_the_manifest_it_was_recorded_over() {
     let recorded = member(&RECORDED, "recorded");
-    let path = top().join(MANIFEST);
-    let data = std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let read = python::hexdigest(json::line_sorted(&read_parts(&document())).as_bytes());
     assert_eq!(
-        *text(member(recorded, "manifest_blob")),
-        blob_id::<Sha1>(&data).as_str(),
-        "{MANIFEST} changed: {RECORD_AGAIN}"
+        *text(member(recorded, "manifest_read")),
+        read.as_str(),
+        "the platforms, the packages or a profile a package names changed in {MANIFEST}: \
+         {RECORD_AGAIN}"
     );
     assert_eq!(text(member(recorded, "commit")).len(), 40);
     assert_eq!(*text(member(recorded, "python")), "3.9.25");
+    let recorder = text(member(recorded, "recorder"));
+    assert!(recorder.contains(&Text::from("packages_recorded.json")));
+}
+
+/// The rows of the base `filled` run on the test support's manifest, and the recorder ran them on the
+/// self-test's. The recorded row holds the self-test's manifest in the parts the rows read; in every
+/// other member the test support's manifest is the committed one.
+#[test]
+fn new_the_filled_manifest_is_the_self_tests_in_each_part_the_rows_read() {
+    let row = named_row("filled: the parts of the self-test's filled manifest that the rows read");
+    let Recorded::Value(parts) = recorded(row) else {
+        panic!("the row records the parts");
+    };
+    let (filled, committed) = (filled(), document());
+    assert_eq!(
+        json::line_sorted(&read_parts(&filled)),
+        json::line_sorted(parts)
+    );
+    assert_ne!(
+        json::line_sorted(&read_parts(&committed)),
+        json::line_sorted(parts)
+    );
+    let named = named_profiles();
+    let keys = |value: &Value| -> Vec<Text> {
+        members(value).iter().map(|(key, _)| key.clone()).collect()
+    };
+    assert_eq!(keys(&filled), keys(&committed));
+    for (key, value) in members(&committed).iter() {
+        if *key == "platforms" || *key == "packages" {
+            continue;
+        }
+        let other = members(&filled).get_text(key).expect("the same keys");
+        if *key != "profiles" {
+            assert_eq!(other, value, "{key:?}");
+            continue;
+        }
+        assert_eq!(keys(other), keys(value));
+        for (name, profile) in members(value).iter() {
+            if !named.contains(name) {
+                assert_eq!(members(other).get_text(name), Some(profile), "{name:?}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -751,7 +831,7 @@ fn new_every_row_names_a_function_a_case_runs_and_no_name_twice() {
     let all = all_rows();
     let run_ = all
         .iter()
-        .filter(|row| ["check", "gaps", "credit"].contains(&function(row)))
+        .filter(|row| ["check", "gaps", "credit", "filled"].contains(&function(row)))
         .count();
     assert_eq!(run_, all.len());
     for (at, row) in all.iter().enumerate() {
