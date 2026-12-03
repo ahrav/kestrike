@@ -5,7 +5,6 @@ use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Read};
-use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
@@ -21,7 +20,8 @@ pub const BOOT_ID: &str = "/proc/sys/kernel/random/boot_id";
 /// Why [`held_custody`] gave no judgment.
 #[derive(Debug)]
 pub enum CustodyError {
-    /// Listing the custody directory failed other than by a refused permission.
+    /// The custody directory scan encounters a metadata error, a non-directory path, or a listing
+    /// error.
     Listing(io::Error),
     /// Listing the process table failed.
     Processes(io::Error),
@@ -113,26 +113,28 @@ pub fn held_custody(directory: &Path, proc: &Path, boot: &Path) -> Result<Vec<Te
     held(proc, boot, || markers(directory))
 }
 
-/// [`held_custody`] over the names listed through `opened`, an open descriptor of `directory`.
-/// The listing reads `/proc/self/fd/<opened>`, so it names the entries of the directory the
-/// descriptor holds. `held_custody_in` reads each marker by its path under `directory` and
-/// attempts removal at that path only when `judged` returns `Ok(None)`.
+/// [`held_custody`] with each failure of the scan of `directory` returned as an error. The scan
+/// reads the status of `directory` by its spelling as given and lists it in the form of
+/// [`paths::pure_bytes`], as [`held_custody`] does.
 ///
 /// # Errors
 ///
-/// [`CustodyError::Listing`] for every failure of the listing, a descriptor of a file that is
-/// not a directory and a refused permission among them. An empty `proc` yields
-/// [`CustodyError::Processes`] before listing; marker judgment propagates the same errors as
-/// [`held_custody`].
-pub fn held_custody_in(
-    opened: &File,
+/// [`CustodyError::Listing`] for a status that cannot be read, for a path that is not a
+/// directory, with `ENOTDIR`, and for every failure of the listing, a refused permission among
+/// them. An empty `proc` yields [`CustodyError::Processes`] before the scan; marker judgment
+/// propagates the same errors as [`held_custody`].
+pub fn held_custody_strict(
     directory: &Path,
     proc: &Path,
     boot: &Path,
 ) -> Result<Vec<Text>, CustodyError> {
     held(proc, boot, || {
-        let through = PathBuf::from(format!("/proc/self/fd/{}", opened.as_raw_fd()));
-        let names = listed(&through).map_err(CustodyError::Listing)?;
+        let status = fs::metadata(directory).map_err(CustodyError::Listing)?;
+        if !status.is_dir() {
+            let refused = io::Error::from_raw_os_error(libc::ENOTDIR);
+            return Err(CustodyError::Listing(refused));
+        }
+        let names = listed(&pure(directory)).map_err(CustodyError::Listing)?;
         Ok(ordered(directory, names))
     })
 }

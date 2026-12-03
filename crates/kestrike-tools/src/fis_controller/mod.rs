@@ -24,8 +24,8 @@
 //! child of an `--aws` call and the child [`Aws::starts`] starts inherit each descriptor above 2
 //! that the controller's process holds open across exec.
 //!
-//! Once [`entry`] holds the host's reservation, it opens the custody directory and rejects one
-//! that fails to open as a directory.
+//! Once [`entry`] holds the host's reservation, it scans the custody directory by its path and
+//! rejects one whose status cannot be read, that is not a directory, or whose listing fails.
 //!
 //! [`check_operator`] admits the contract as an [`Operator`] and [`check_manifest`] the profiles file
 //! as a [`Manifest`]; the checks and bounds after them take those. A bound is a sum of seconds and

@@ -21,10 +21,10 @@ use crate::args::Parsed;
 use crate::environ::{self, Environ};
 use crate::fixtures::close;
 use crate::hardware_host::{
-    BOOT_ID, Clocks, CustodyError, Reservation, held_custody_in, reserve_host,
+    BOOT_ID, Clocks, CustodyError, Reservation, held_custody_strict, reserve_host,
 };
 use crate::hardware_lane::{self, HELD, INTERRUPTED, platform_refusal, read_manifest};
-use crate::host_stop::{Delivered, Disk, Files, Links};
+use crate::host_stop::{Delivered, Disk, Files};
 use crate::host_stop_controller::os_error_class;
 use crate::json::{self, Value};
 use crate::python::{format_g, hexdigest, repr, truthy};
@@ -312,16 +312,12 @@ fn checked<S: Seam>(
         written_line(out, &line).map_err(|error| Ended::Output(error.to_string()))?;
         return Ok(HELD);
     };
-    let held = files
-        .open_directory(custody, Links::Follow)
-        .map_err(listing)
-        .and_then(|opened| {
-            held_custody_in(&opened, custody, Path::new("/proc"), Path::new(BOOT_ID)).map_err(
-                |error| match error {
-                    CustodyError::Listing(cause) => listing(cause),
-                    other => custody_failure(&other),
-                },
-            )
+    let held =
+        held_custody_strict(custody, Path::new("/proc"), Path::new(BOOT_ID)).map_err(|error| {
+            match error {
+                CustodyError::Listing(cause) => listing(cause),
+                other => custody_failure(&other),
+            }
         })?;
     if !held.is_empty() {
         let listed = Value::Array(held.into_iter().map(Value::String).collect());
