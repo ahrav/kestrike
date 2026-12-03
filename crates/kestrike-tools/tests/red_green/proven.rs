@@ -8,9 +8,10 @@ use kestrike_tools::python::say;
 use kestrike_tools::text::Text;
 
 use super::support::{
-    Call, EXPECT, Fixture, TEST, at, chmod, executable, json_of, keys, members, private_dir, read,
-    root, sha256, split, text, texts, write,
+    Call, Done, EXPECT, Fixture, TEST, at, chmod, executable, json_of, keys, members, private_dir,
+    read, root, sha256, split, text, texts, write,
 };
+use crate::main_ref_support::{CARRIERS, MAIN};
 
 /// A red base and a green head are proven: the receipt names both commits, the carried blob, the
 /// digests of the runner and its selector and of each leg's artifact and attempt output, and the
@@ -242,8 +243,8 @@ fn a_checkout_hook_never_runs_in_a_leg_worktree() {
 }
 
 /// A named head, package, integration target, release profile and build directory reach both legs: the
-/// default base is the merge base with `origin/main`, a `--cargo` without a directory part runs from
-/// `PATH`, and the invoking checkout's index and working tree stay as they were.
+/// default base is the merge base with `refs/remotes/origin/main`, a `--cargo` without a directory
+/// part runs from `PATH`, and the invoking checkout's index and working tree stay as they were.
 #[test]
 fn a_named_head_package_target_release_and_build_directory_reach_both_legs() {
     let mut fx = Fixture::new();
@@ -345,9 +346,9 @@ fn a_named_head_package_target_release_and_build_directory_reach_both_legs() {
     fx.assert_checkout_unchanged();
 }
 
-/// The default base is the merge base with `origin/main` and the default head `HEAD`, and a relative
-/// `--artifacts` and a `--cargo` with a directory part are made absolute against the invoking
-/// directory, in the receipt's command too.
+/// The default base is the merge base with `refs/remotes/origin/main` and the default head `HEAD`,
+/// and the tool resolves a relative `--artifacts` and a `--cargo` with a directory part against the
+/// invoking directory, in the receipt's command too.
 #[test]
 fn the_default_base_is_the_merge_base_and_relative_paths_are_anchored_at_the_invoking_directory() {
     let fx = Fixture::new();
@@ -389,6 +390,120 @@ fn the_default_base_is_the_merge_base_and_relative_paths_are_anchored_at_the_inv
     )));
     assert!(command.contains(&format!("--cargo={}", fx.state.join("cargo").display())));
     fx.assert_checkout_unchanged();
+}
+
+fn assert_proven(fx: &Fixture, done: &Done, head: &str) {
+    assert_eq!(done.code, 0, "{}", done.shown());
+    let (_, receipt) = fx.receipt(done);
+    assert_eq!(
+        [text(at(&receipt, "base")), text(at(&receipt, "head"))],
+        [fx.base.as_str(), head]
+    );
+    assert_eq!(fx.build_legs(), ["base", "head"]);
+    fx.assert_checkout_unchanged();
+}
+
+/// The fixture holds the remote-tracking ref at its base. Placing `shadow` at the head makes selection
+/// of the wrong ref observable: a base that is the head is rejected, and the receipt of a proven run
+/// names the base it took.
+fn shadowed(shadow: &str) {
+    let fx = Fixture::new();
+    fx.git(&["update-ref", shadow, &fx.head]);
+    let done = fx.run(|call| call.base = Some(String::new()));
+    assert_proven(&fx, &done, &fx.head);
+}
+
+/// A tag `origin/main` at the head, which Git reads ahead of the remote-tracking ref for the short
+/// name, leaves the default base at the commit the remote-tracking ref names.
+#[test]
+fn a_tag_named_origin_main_at_the_head_leaves_the_default_base_at_the_remote_tracking_ref() {
+    shadowed("refs/tags/origin/main");
+}
+
+#[test]
+fn a_branch_named_origin_main_at_the_head_leaves_the_default_base_at_the_remote_tracking_ref() {
+    shadowed("refs/heads/origin/main");
+}
+
+/// Git gives the exact remote-tracking ref precedence over a branch or tag that carries its full
+/// name.
+#[test]
+fn a_ref_that_carries_the_full_name_at_the_head_leaves_the_default_base_at_the_remote_tracking_ref()
+{
+    for carrier in CARRIERS {
+        shadowed(carrier);
+    }
+}
+
+/// Git stores a symbolic ref made under `core.preferSymlinkRefs` as a symbolic link, which a listing
+/// of refs can leave out and a read by the exact name follows to the branch at the fixture's base.
+#[test]
+fn a_remote_tracking_ref_stored_as_a_symbolic_link_names_the_default_base() {
+    let fx = Fixture::new();
+    fx.git(&["update-ref", "-d", MAIN]);
+    fx.git(&["update-ref", "refs/heads/early", &fx.base]);
+    let link = ["-c", "core.preferSymlinkRefs=true", "symbolic-ref"];
+    fx.git(&[&link[..], &[MAIN, "refs/heads/early"]].concat());
+    let stored = fs::symlink_metadata(fx.repo.join(".git").join(MAIN)).expect("the ref is stored");
+    assert!(stored.file_type().is_symlink());
+    let done = fx.run(|call| call.base = Some(String::new()));
+    assert_proven(&fx, &done, &fx.head);
+}
+
+/// A loose ref in a directory of mode 0300 opens by its name while the directory's entries stay
+/// hidden from a listing. A user who can list such a directory, as root can, ends the case early.
+#[test]
+fn a_remote_tracking_ref_in_a_directory_that_cannot_be_listed_names_the_default_base() {
+    let fx = Fixture::new();
+    let directory = fx.repo.join(".git/refs/remotes/origin");
+    chmod(&directory, 0o300);
+    if fs::read_dir(&directory).is_ok() {
+        return;
+    }
+    assert!(fs::read(directory.join("main")).is_ok());
+    let done = fx.run(|call| call.base = Some(String::new()));
+    chmod(&directory, 0o700);
+    assert_proven(&fx, &done, &fx.head);
+}
+
+/// Deleting the remote-tracking ref behind its read exposes a second lookup: Git would resolve the
+/// same name to the branch at the head, and the run rejects a base equal to the head.
+#[test]
+fn a_ref_deleted_behind_its_read_leaves_the_base_the_read_named() {
+    let fx = Fixture::new();
+    fx.git(&["update-ref", CARRIERS[0], &fx.head]);
+    let dropping = format!(
+        "case \"$1\" in show-ref) id=$(GIT \"$@\") || exit\n\
+         GIT update-ref -d {MAIN} || exit 97\nprintf '%s\\n' \"$id\"\nexit 0;;\nesac\n\
+         exec GIT \"$@\"\n"
+    );
+    let env = fx.git_wrapper(&dropping);
+    let done = fx.run(|call| {
+        call.base = Some(String::new());
+        call.env = Some(env);
+    });
+    assert_proven(&fx, &done, &fx.head);
+    assert_eq!(
+        fx.git(&["for-each-ref", MAIN]),
+        "",
+        "the stand-in deleted the ref"
+    );
+}
+
+/// The tag `origin/main` stands at the fixture's base and the remote-tracking ref at its head, below
+/// a later head, so a receipt naming the fixture's base shows that `--base origin/main` reached Git
+/// for tag resolution.
+#[test]
+fn a_named_base_is_used_beside_a_tag_named_origin_main() {
+    let fx = Fixture::new();
+    let later = fx.commit(&[(b"notes.txt", "a later head\n")]);
+    fx.git(&["update-ref", MAIN, &fx.head]);
+    fx.git(&["update-ref", "refs/tags/origin/main", &fx.base]);
+    let done = fx.run(|call| {
+        call.base = Some("origin/main".to_owned());
+        call.head = Some(later.clone());
+    });
+    assert_proven(&fx, &done, &later);
 }
 
 /// A Cargo home that all users can write is used as the environment provides it: the run proves.
