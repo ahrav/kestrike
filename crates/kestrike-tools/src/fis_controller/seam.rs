@@ -61,7 +61,11 @@ pub trait Seam {
     /// # Errors
     ///
     /// The host implementation returns `Err` if an armed record raises a signal.
-    fn starts(&mut self, _record: &mut Record<'_>, _words: &[OsString]) -> Result<bool, Failure> {
+    fn starts(
+        &mut self,
+        _record: &mut Record<'_>,
+        _words: &[OsString],
+    ) -> Result<bool, Interrupted> {
         Ok(true)
     }
 

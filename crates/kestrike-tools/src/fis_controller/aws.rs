@@ -78,8 +78,8 @@ impl Aws {
     /// # Errors
     ///
     /// The signal an armed record raised before the start or after the wait.
-    pub fn starts(&self, record: &mut Record<'_>, words: &[OsString]) -> Result<bool, Failure> {
-        Ok(self.started_by(record, words, Child::kill, Child::wait)?)
+    pub fn starts(&self, record: &mut Record<'_>, words: &[OsString]) -> Result<bool, Interrupted> {
+        self.started_by(record, words, Child::kill, Child::wait)
     }
 
     /// `started_by` implements [`Aws::starts`] using `kill` and `wait` to stop the child.

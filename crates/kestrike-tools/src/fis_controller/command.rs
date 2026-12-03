@@ -18,6 +18,7 @@ pub const TOOL: &str = "fis-controller";
 
 const USAGE: &str = "usage: fis-controller [-h] {episode,campaign} ...";
 
+/// The help text [`read`] gives for a help option ahead of the command's word.
 pub const HELP: &str = "usage: fis-controller [-h] {episode,campaign} ...\n\n\
 Qualify the SPDK driver under one AWS FIS fault.\n\n\
 positional arguments:\n  {episode,campaign}\n\n\
@@ -117,6 +118,8 @@ const CAMPAIGN_USAGE: &str = "usage: fis-controller campaign [-h] --operator OPE
 [--kill-grace-seconds KILL_GRACE_SECONDS] [--aws-seconds AWS_SECONDS] [--profiles PROFILES] \
 [--budget-seconds BUDGET_SECONDS]";
 
+/// The option rows both words share, in the order of the options' tables and laid out for 80
+/// columns: a row's help text starts at column 24 or on the line below a longer option.
 const SHARED_OPTIONS: &str = "optional arguments:\n  \
 -h, --help            show this help message and exit\n  \
 --operator OPERATOR\n  \

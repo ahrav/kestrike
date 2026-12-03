@@ -61,7 +61,7 @@ impl Seam for Real {
         self.aws.call(record, words, limit)
     }
 
-    fn starts(&mut self, record: &mut Record<'_>, words: &[OsString]) -> Result<bool, Failure> {
+    fn starts(&mut self, record: &mut Record<'_>, words: &[OsString]) -> Result<bool, Interrupted> {
         self.starts += 1;
         self.aws.starts(record, words)
     }
