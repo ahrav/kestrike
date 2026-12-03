@@ -226,7 +226,7 @@ mod rings_tests;
 mod round_trip_tests;
 mod tool;
 #[cfg(test)]
-mod tool_tests;
+pub(crate) mod tool_tests;
 #[cfg(test)]
 mod uptime_tests;
 mod walk;
@@ -257,7 +257,9 @@ mod wc_value_equals_tests;
 pub use authority::FreshRecords;
 #[cfg(test)]
 pub(crate) use authority::private_read;
-pub(crate) use authority::{AttachAuthority, REFUSAL_PREFIX, authority_directory};
+pub(crate) use authority::{
+    AttachAuthority, REFUSAL_PREFIX, UNCONFIRMED_PREFIX, authority_directory,
+};
 pub use binder::{
     BindError, BindRequest, Binder, DeviceState, EniRequest, RELEASE_SCOPE, VfioPosture,
     mappings_path, prepare_state_dir, private_state_dir,
@@ -267,7 +269,9 @@ pub use eni::{Eni, EniError, NetState, is_eni_id};
 pub use host::{Fed, Host, Kernel, Started, SysfsKernel, is_cache_volume, is_volume_id};
 pub(crate) use host::{STATUS_BYTES, serial_of};
 pub use identity::{Controller, IdentityError};
-pub(crate) use identity::{ControllerIdentity, IDENTITIES, SerialRule, format_pci, identity_reach};
+pub(crate) use identity::{
+    ControllerIdentity, SerialRule, format_pci, identity_reach, identity_row,
+};
 pub use kind::{DeviceKind, DeviceRequest, is_serial};
 pub(crate) use lock::DEVICE_LOCKS;
 pub use lock::{DeviceLock, OverflowUserRefusal, OwnerLock};

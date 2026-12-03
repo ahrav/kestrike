@@ -16,7 +16,7 @@ use super::measure::{
     persisted_by, pinned, placed, published, read_label, released_then, retired, runnable, sealed,
     sealed_by, settled, shed, shown_attribute, staged, stale_step, stopped,
 };
-use super::measure_tests::{clock, inputs, provenance, released, sh, stand_in, whole};
+use super::measure_tests::{clock, inputs, on_low_cpus, provenance, released, sh, stand_in, whole};
 use super::owner::{Refused, redrawn};
 use super::owner_tests::Scratch;
 use super::phases_tests::{SAMPLES, TAPE};
@@ -281,7 +281,7 @@ fn a_reused_binding_needs_its_identity_record_and_a_fresh_bind_writes_one() {
     let scratch = Scratch::new();
     let (dir, inputs) = (scratch.path(), inputs(scratch.path()));
     let user = owner(dir);
-    let line = identity(&inputs, "vol0abc", "nvme1n1");
+    let line = identity(&inputs.base(), "vol0abc", "nvme1n1");
     let held = || state::read(dir, "cell-identity").unwrap();
     let reused = freed(|| admit(&inputs, user, |_| Ok(device(&inputs, Binding::Reuse))));
     assert!(reused.err().unwrap().contains("no identity record"));
@@ -438,7 +438,7 @@ fn a_refused_tools_image_ends_the_run_ahead_of_the_bind_with_exit_1_and_no_measu
         let mut given = variables.clone();
         let tools = tools.to_str().unwrap().to_owned();
         given.insert("KESTRIKE_CELL_TOOLS".to_owned(), tools);
-        checked(&|name| given.get(name).cloned())
+        on_low_cpus(|| checked(&|name| given.get(name).cloned().map(Into::into)))
     };
     let usage = Some("KESTRIKE_CELL_TOOLS".to_owned());
     let mode = |file: &File, mode| {
@@ -452,9 +452,9 @@ fn a_refused_tools_image_ends_the_run_ahead_of_the_bind_with_exit_1_and_no_measu
     mode(&File::open(&script).unwrap(), 0o755);
     assert_eq!(preflight(&script).err(), usage);
     mode(&above, 0o755);
-    let Ok(read) = preflight(&sparse) else {
-        panic!("a refused image ended the preflight with the usage text");
-    };
+    let read = preflight(&sparse).unwrap_or_else(|why| {
+        panic!("a refused image ended the preflight with the usage text: {why}")
+    });
     let why = format!(
         "the tools image: the binary is above {} bytes",
         super::tools::IMAGE_BYTES
@@ -767,7 +767,8 @@ fn an_input_file_above_its_bound_is_refused_and_the_digests_are_taken() {
     std::fs::write(&workload, super::measure_tests::WORKLOAD).unwrap();
     let path = workload.to_str().unwrap().to_owned();
     whole.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), path.clone());
-    let read = checked(&|name| whole.get(name).cloned()).ok().unwrap();
+    let read = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into)))
+        .unwrap_or_else(|why| panic!("{why}"));
     let shell = sha256_through(&File::open("/bin/sh").unwrap()).unwrap();
     let own = sha256_through(&File::open(std::env::current_exe().unwrap()).unwrap()).unwrap();
     assert_eq!(
@@ -785,7 +786,7 @@ fn an_input_file_above_its_bound_is_refused_and_the_digests_are_taken() {
         " ".repeat(1024 * 1024)
     );
     std::fs::write(&workload, &padded).unwrap();
-    let long = checked(&|name| whole.get(name).cloned()).err();
+    let long = checked(&|name| whole.get(name).cloned().map(Into::into)).err();
     assert_eq!(long.as_deref(), Some("KESTRIKE_CELL_WORKLOAD"));
     std::fs::write(&workload, super::measure_tests::WORKLOAD).unwrap();
     let targets = scratch.path().join("targets.json");
@@ -795,12 +796,13 @@ fn an_input_file_above_its_bound_is_refused_and_the_digests_are_taken() {
         "KESTRIKE_CELL_TARGETS".to_owned(),
         targets.to_str().unwrap().to_owned(),
     );
-    assert!(checked(&|name| whole.get(name).cloned()).is_ok());
+    on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into)))
+        .unwrap_or_else(|why| panic!("{why}"));
     std::fs::write(&targets, &padded).unwrap();
-    let long = checked(&|name| whole.get(name).cloned()).err();
+    let long = checked(&|name| whole.get(name).cloned().map(Into::into)).err();
     assert_eq!(long.as_deref(), Some("KESTRIKE_CELL_TARGETS"));
     whole.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), "/dev/null".to_owned());
-    let special = checked(&|name| whole.get(name).cloned()).err();
+    let special = checked(&|name| whole.get(name).cloned().map(Into::into)).err();
     assert_eq!(special.as_deref(), Some("KESTRIKE_CELL_WORKLOAD"));
     assert!(!state.exists());
 }
@@ -819,7 +821,9 @@ fn a_metadata_prefix_that_fills_the_volume_is_refused_ahead_of_any_effect() {
     std::fs::write(&workload, populous).unwrap();
     let path = workload.to_str().unwrap().to_owned();
     whole.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), path);
-    let refused = checked(&|name| whole.get(name).cloned()).err().unwrap();
+    let refused = checked(&|name| whole.get(name).cloned().map(Into::into))
+        .err()
+        .unwrap();
     let named = "KESTRIKE_CELL_WORKLOAD: bytes: the metadata prefix fills the volume";
     assert_eq!(refused, named);
     assert!(!state.exists());
@@ -901,8 +905,8 @@ fn the_samples_are_published_under_the_owner_lock_with_their_digest() {
 fn the_first_identity_record_is_claimed_and_a_second_claim_leaves_it() {
     let scratch = Scratch::new();
     let (dir, inputs) = (scratch.path(), inputs(scratch.path()));
-    let first = identity(&inputs, "vol0abc", "nvme1n1");
-    let second = identity(&inputs, "vol0abd", "nvme1n1");
+    let first = identity(&inputs.base(), "vol0abc", "nvme1n1");
+    let second = identity(&inputs.base(), "vol0abd", "nvme1n1");
     assert!(claimed(dir, &first).unwrap());
     assert!(!claimed(dir, &second).unwrap());
     assert!(!claimed(dir, &first).unwrap());
@@ -1012,8 +1016,8 @@ fn a_state_directory_under_run_is_refused_with_nothing_created() {
 fn the_second_of_two_first_claimants_is_refused_and_the_first_identity_stands() {
     let scratch = Scratch::new();
     let (dir, inputs) = (scratch.path(), inputs(scratch.path()));
-    let first = identity(&inputs, "vol0abc", "nvme1n1");
-    let second = identity(&inputs, "vol0abd", "nvme1n1");
+    let first = identity(&inputs.base(), "vol0abc", "nvme1n1");
+    let second = identity(&inputs.base(), "vol0abd", "nvme1n1");
     assert_eq!(admitted(dir, &first, Binding::Bind), Ok(()));
     let loser = admitted(dir, &second, Binding::Bind).unwrap_err();
     assert!(matches!(&loser, Unclaimed::Refused(why) if why.contains("of another run")));
@@ -1233,7 +1237,7 @@ fn an_input_at_a_name_of_the_state_directory_is_refused_and_stands_unchanged() {
         if name == "TARGETS" {
             changed.insert("KESTRIKE_CELL_CLASS".to_owned(), "candidate".to_owned());
         }
-        checked(&|name| changed.get(name).cloned()).err()
+        on_low_cpus(|| checked(&|name| changed.get(name).cloned().map(Into::into)).err())
     };
     let beside = state.join("workload.json");
     std::fs::write(&beside, super::measure_tests::WORKLOAD).unwrap();
@@ -1604,7 +1608,7 @@ fn an_identity_left_linked_and_unsynced_ends_through_the_record_with_exit_1_and_
     let scratch = Scratch::new();
     let (dir, inputs) = (scratch.path(), inputs(scratch.path()));
     let user = owner(dir);
-    let line = identity(&inputs, "vol0abc", "nvme1n1");
+    let line = identity(&inputs.base(), "vol0abc", "nvme1n1");
     let held = || state::read(dir, "cell-identity").unwrap();
     std::fs::write(dir.join("cell-samples"), "an earlier run's samples\n").unwrap();
     let errno = io::Error::from_raw_os_error;
@@ -1688,8 +1692,8 @@ fn a_name_installed_ahead_of_a_failed_directory_sync_is_removed_again() {
     let _quiet = super::binding::spawn_quiet();
     let scratch = Scratch::new();
     let (dir, inputs) = (scratch.path(), inputs(scratch.path()));
-    let first = identity(&inputs, "vol0abc", "nvme1n1");
-    let second = identity(&inputs, "vol0abd", "nvme1n1");
+    let first = identity(&inputs.base(), "vol0abc", "nvme1n1");
+    let second = identity(&inputs.base(), "vol0abd", "nvme1n1");
     let unsynced = with_one_failed_directory_sync(|| claimed(dir, &first)).unwrap_err();
     assert!(
         matches!(&unsynced, Unclaimed::Refused(why) if why.contains("removed again")),
@@ -1892,7 +1896,7 @@ fn a_state_path_with_a_parent_step_is_refused_with_nothing_created() {
         let path = workload.to_str().unwrap().to_owned();
         whole.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), path);
         whole.insert("KESTRIKE_CELL_TOP".to_owned(), "/".to_owned());
-        checked(&|name| whole.get(name).cloned()).err()
+        on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into)).err())
     };
     for detour in ["absent/../elsewhere", "absent/elsewhere/..", "../state"] {
         let refused = refusal(&scratch.path().join(detour));
@@ -1907,7 +1911,7 @@ fn a_state_path_with_a_parent_step_is_refused_with_nothing_created() {
     let mut whole = super::measure_tests::variables(&scratch.path().join("absent/../state"));
     let inside = state.join("cell-tape").to_str().unwrap().to_owned();
     whole.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), inside);
-    let spelled = checked(&|name| whole.get(name).cloned()).err();
+    let spelled = checked(&|name| whole.get(name).cloned().map(Into::into)).err();
     assert_eq!(spelled.as_deref(), Some("KESTRIKE_CELL_STATE"));
 }
 
@@ -2135,12 +2139,32 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
     let command = &source[source.find("fn command(").unwrap()..];
     let command = &command[..command.find("\n}\n").unwrap()];
     let sized = "let plan = workload.sized(&plan, tape).map_err(Untenured::refused)?;";
-    let first =
-        "{\n    if let Err(reason) = limits_as_errors().and_then(|()| children_awaited()) {";
+    let head = "{
+    if let Err(reason) = limits_as_errors().and_then(|()| children_awaited()) {
+        return usage(&reason);
+    }
+    let Checked {
+        inputs,
+        workload,
+        plan,
+        executable_sha256,
+        tools,
+        cpus,
+        bytes,
+        limit_us,
+    } = match checked(var) {
+        Ok(checked) => checked,
+        Err(reason) => return usage(&reason),
+    };
+    let host = Host::system();
+";
     let opened = &command[command.find("-> i32 {").unwrap() + "-> i32 ".len()..];
-    assert!(opened.starts_with(first), "{}", &opened[..first.len()]);
+    assert_eq!(opened.get(..head.len()), Some(head));
     let order = [
-        "if let Err(reason) = limits_as_errors().and_then(|()| children_awaited()) {",
+        "if let Err(reason) = settled(&inputs.state, 0) {",
+        "match admit(&inputs, 0, |lock| device(&inputs, &host, lock)) {",
+        "    let mut provenance = Provenance {",
+        "        io: None,\n        cpus,\n    };\n",
         "let tape = taped(",
         "let tape = tape.and_then(|tape| tools.unchanged((&mut now, limit_us)).map(|()| tape));",
         "let ran = staged(tape, &mut now, limit_us, |tape| {",
@@ -2154,7 +2178,7 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
         "judged(judging, &workload.kind, &samples, (&mut now, limit_us))?;",
         "tools.unchanged((&mut now, limit_us)).map(|()| lines)",
     ];
-    let mut rest = command;
+    let mut rest = &opened[head.len()..];
     for step in order {
         let at = rest.find(step).unwrap_or_else(|| panic!("{step}"));
         rest = &rest[at + step.len()..];
@@ -2169,6 +2193,8 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
         ("five_phases(", 1),
         ("tenures(", 1),
         ("limit_reached =", 1),
+        ("checked(var)", 1),
+        ("cpus", 2),
     ] {
         assert_eq!(command.matches(call).count(), count, "{call}");
     }
@@ -2399,14 +2425,36 @@ fn a_tenure_is_refused_under_a_stop_mark_of_this_boot_and_the_mark_stands() {
     let body = &source[from..];
     let body = &body[..body.find("\n}\n").unwrap()];
     let at = |call: &str| body.find(call).unwrap();
-    let (locked, checked) = (at("bound(of.state"), at("custody_begun(of.state"));
+    let full = "bound(of.state, of.binding, of.boot, of.shape.cpus)?;";
+    let (locked, checked) = (at(full), at("custody_begun(of.state"));
+    assert_eq!(body.matches("bound(of.").count(), 1);
     let device = include_str!("device.rs");
     let from = device.find("pub(crate) fn bound(").unwrap();
     let bound = &device[from..];
     let bound = &bound[..bound.find("\n}\n").unwrap()];
-    let forward = "    unmarked(&Host::system(), (state, boot), binding, marked, started)";
-    assert_eq!(bound.lines().last(), Some(forward));
+    let forward = [
+        "    unmarked(",
+        "        &Host::system(),",
+        "        (state, boot),",
+        "        binding,",
+        "        marked,",
+        "        started(cpus),",
+        "    )",
+    ];
+    let body = bound.split_once(" {\n").map(|(_, body)| body);
+    assert_eq!(body, Some(forward.join("\n").as_str()), "{bound}");
     assert_eq!(bound.matches(';').count(), 0);
+    assert!(!device.contains("sched_getcpu"));
+    let from = device.find("pub(crate) fn started(").unwrap();
+    let started = &device[from..];
+    let started = &started[..started.find("\n}\n").unwrap()];
+    let core = "let core = cpus.ok_or_else(|| Refused::new(\"recovery-cpus\"))?.owner();";
+    assert_eq!(started.matches(core).count(), 1, "{started}");
+    assert_eq!(
+        started.matches("EnvConfig {\n            core,\n").count(),
+        1
+    );
+    assert_eq!(started.matches("core").count(), 2, "{started}");
     let (driven, closed) = (
         at("driven(of"),
         at("closed(of.state, of.boot, early, driven)"),

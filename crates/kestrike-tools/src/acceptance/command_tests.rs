@@ -3,7 +3,9 @@
 //! `scripts/verify-receipts.py`. The tests commit the tree so the scratch tree's `HEAD` identifies the
 //! input revision. The tree's Python command runs the replaying stand-in when its first argument is
 //! `-I` and `/bin/sh` otherwise, so each lane starts the stand-in verifier, which logs each start and
-//! prints the recorded report under the tree's revision. The stream case runs [`command`] through
+//! prints the recorded report under the tree's revision. The sizing case runs [`command`] over the
+//! worksheet's one tree, whose stand-ins replay the worksheet's recorded replies, with the committed
+//! documents written over it. The stream case runs [`command`] through
 //! [`Unbuffered`] over a bare scratch directory. The other cases call `exit`, `refused`,
 //! `unresolved`, `digests`, `adapter` and `LANE` directly.
 //!
@@ -24,6 +26,7 @@ use super::{
     CHECK_HELP, CHECK_USAGE, HELP, JUDGE_HELP, JUDGE_USAGE, LANE, QUINT, RECORD, UNITS, USAGE,
     adapter, command, digests, exit, refused,
 };
+use crate::acceptance::context_support::Listed;
 use crate::acceptance::lane_support::{directory, verifier};
 use crate::acceptance::{Context, LANE_TIMEOUT, check, context};
 use crate::environ::{remove, set};
@@ -43,6 +46,7 @@ use crate::measurement_frame::{
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
 use crate::recovery_packages as rp;
+use crate::sizing_worksheet::check_support::command_support::one_tree;
 use crate::sizing_worksheet::check_support::word;
 use crate::sizing_worksheet::{COUNTS, WORKSHEET};
 use crate::stream::Unbuffered;
@@ -711,7 +715,7 @@ fn checked(twin: &Twin, sources: &mut Sources) {
     let record = json::parse(std::str::from_utf8(&committed(RECORD)).expect("UTF-8"))
         .expect("the record is JSON");
     let (gates, unrun) = check(&record, &ctx).expect("the committed record passes its check");
-    assert!(!gates.is_empty() && !unrun.is_empty());
+    Listed::asserted(&gates, &unrun);
     let mut object = Object::new();
     for (key, list) in [("gates", gates), ("unrun", unrun)] {
         object.insert(
@@ -770,6 +774,13 @@ struct Bench {
     scratch: Scratch,
 }
 
+fn sizing_inputs(receipt: &str) -> String {
+    format!(
+        "{{\"receipt\": {{\"path\": \"{receipt}\", \"sha256\": \"{}\"}}, \"values\": {{}}}}",
+        "0".repeat(64)
+    )
+}
+
 impl Bench {
     fn new(twin: &Twin) -> Self {
         let bench = Self {
@@ -777,10 +788,7 @@ impl Bench {
         };
         let at = bench.at().to_owned();
         directory(&bench.path("lane"));
-        let sizing = format!(
-            "{{\"receipt\": {{\"path\": \"no-such-receipt.json\", \"sha256\": \"{}\"}}, \"values\": {{}}}}",
-            "0".repeat(64)
-        );
+        let sizing = sizing_inputs("no-such-receipt.json");
         let inputs = format!(
             "{{\"revision\": \"{rev}\", \"lanes\": [{{\"job\": \"workspace\", \"module\": null, \"evidence\": \"{at}/lane\"}}], \"sizing\": \"{at}/sizing.json\", \"packages\": {{\"CR-1\": \"{at}/pkg.json\"}}, \"comparisons\": {{\"host-loss\": \"{at}/cmp.json\"}}}}",
             rev = twin.revision
@@ -960,6 +968,63 @@ fn the_cli_checks_and_judges_through_the_real_judges_and_refuses_with_exit_2() {
         assert_eq!(last.last().map(String::as_str), Some("summary=x"));
     }
     judged_again(&twin, &bench, &mut sources);
+}
+
+/// `one_tree` builds its tree from the frame recorded in the worksheet's `command_recorded.json` and
+/// the structural sources recorded in its `check_recorded.json`, so the case holds while those
+/// recordings satisfy the committed documents written over the tree. A committed frame that names an
+/// anchor the tree lacks makes `judge` exit with status 2, and a committed worksheet that names a
+/// structural input the tree lacks leaves the worksheet's refusal under `evidence.sizing`; either
+/// failure requires an updated recording of the worksheet's command and check documents.
+#[test]
+fn judge_over_the_worksheet_s_tree_gives_both_classes_their_sizing_scenarios() {
+    let tree = one_tree();
+    for path in DOCUMENTS {
+        added(&tree.root.join(path), &committed(path));
+    }
+    let replied = tree.unread();
+    assert!(!tree.framed.is_empty() && tree.framed.iter().all(|digest| replied.contains(digest)));
+    let mut sources = tree.sources();
+    let scratch = Scratch::new("acceptance-sizing");
+    let dir = path_text(&scratch.0);
+    let sizing = sizing_inputs(&format!("{dir}/no-such-receipt.json"));
+    let inputs = format!(
+        "{{\"revision\": \"{}\", \"sizing\": \"{dir}/sizing.json\"}}",
+        "a".repeat(40)
+    );
+    added(&scratch.0.join("sizing.json"), sizing.as_bytes());
+    added(&scratch.0.join("in.json"), inputs.as_bytes());
+    let args = owned(&[
+        "judge",
+        "--inputs",
+        &format!("{dir}/in.json"),
+        "--output",
+        &format!("{dir}/out.json"),
+    ]);
+    assert_eq!(
+        ran(&tree.root, &args, &mut sources),
+        expect(1, String::new(), String::new())
+    );
+    assert_eq!(tree.unread(), Vec::<String>::new());
+    let receipt = read_receipt(&scratch.0.join("out.json"));
+    let evaluation = at(&receipt, &["evidence", "sizing"]);
+    assert!(
+        matches!(evaluation, Value::String(digest) if hit_gate::DIGEST.fullmatch(digest)),
+        "{evaluation:?}"
+    );
+    let scenarios = items(at(&receipt, &["classes", "host-loss", "sizing"]));
+    assert!(!scenarios.is_empty());
+    for entry in scenarios {
+        assert!(
+            matches!(members(entry).get("scenario"), Some(Value::String(_))),
+            "{entry:?}"
+        );
+        assert!(
+            matches!(members(entry).get("label"), Some(Value::String(label)) if !label.is_empty()),
+            "{entry:?}"
+        );
+    }
+    assert!(!items(at(&receipt, &["classes", "actual-volume-loss", "sizing"])).is_empty());
 }
 
 fn campaign_of(twin: &Twin, records: &Records) -> String {

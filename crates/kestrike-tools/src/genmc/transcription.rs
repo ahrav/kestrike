@@ -469,7 +469,9 @@ fn anchor_drift(
 /// a binding's side, a path that is absolute, holds a `..` component or leaves `root` through a link is
 /// a tool failure whose completion is `tool failure`, which [`Refusal::is_drift`] tells from a drift;
 /// path validation fails before the read. A lone `\r` in a source triggers a tool failure of the same
-/// completion, with the path as declared and the line of that `\r` counted by line feeds.
+/// completion, with the path given to `Sources::normalized`, which for a strength's file and for a
+/// kernel side is `package_path(package, file)` and for a production side the declared file, and
+/// the line of that `\r` counted by line feeds.
 pub fn transcription_drift(declared: &Value, root: &Path) -> Result<Vec<String>, Error> {
     let package = string(member(declared, "package")?, "the declared package")?;
     let bindings = match lookup(declared, "bindings")? {
