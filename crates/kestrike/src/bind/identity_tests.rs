@@ -7306,13 +7306,14 @@ fn the_controller_scan_refuses_an_entry_that_fails_to_read_behind_a_good_one() {
     let serial = "vol0123456789abcdef0";
     let (good, other) = (Path::new("/c/nvme1"), Path::new("/c/nvme2"));
     let unreadable = Path::new("/c/nvme3");
+    let twin = Path::new("/c/nvme4");
     let identity = |path: &Path| {
         let controller = path.parent()?;
         if controller == unreadable {
             return None;
         }
         Some(
-            if controller == good {
+            if controller == good || controller == twin {
                 serial
             } else {
                 "vol0aaaaaaaaaaaaaaaaa"
@@ -7349,7 +7350,12 @@ fn the_controller_scan_refuses_an_entry_that_fails_to_read_behind_a_good_one() {
         "an unreadable serial ahead of a failed entry: the first refusal in listing order"
     );
     assert_eq!(
-        scan(vec![Ok(good.into()), Ok(good.into()), failed()]),
+        scan(vec![Ok(good.into()), Ok(unreadable.into())]),
+        Err(IdentityError::Attribute("serial")),
+        "an unreadable serial behind the matching controller"
+    );
+    assert_eq!(
+        scan(vec![Ok(good.into()), Ok(twin.into()), failed()]),
         Err(IdentityError::Duplicate),
         "a second match ahead of a failed entry: the first refusal in listing order"
     );
