@@ -2024,3 +2024,38 @@ fn a_rerun_over_an_enrolled_volume_record_that_names_its_own_shard_returns_the_a
         before
     );
 }
+
+#[test]
+fn an_unknown_attach_write_ends_the_step_unknown_and_a_rerun_returns_the_witness() {
+    for commit in [false, true] {
+        let read = populated(Reach::Instance);
+        let store = store_of(read);
+        let next = successor("vol-0c");
+        let at = Key::Volume(next.volume);
+        let armed = store.clone();
+        let hook = hooked(&store, at, Point::BeforeWrite, move || {
+            armed.schedule(Arm::Pass);
+            armed.schedule(Arm::Pass);
+            armed.schedule(Arm::Timeout { commit });
+        });
+        let mut step = Reconciler::new(Client::open(hook, MemLog::default()).unwrap());
+        assert_eq!(
+            step.supersede(shard(), ended(b"incarn-7"), next),
+            Err(ReconcileError::Store(StoreError::Unknown)),
+            "commit {commit}: the attach write's unknown reply leaves the step unknown"
+        );
+        assert_eq!(stored(&store).1, expected(&read, next), "commit {commit}");
+        let attached: &[u32] = match commit {
+            true => &[next.era],
+            false => &[],
+        };
+        assert_eq!(attach_era(&store, next.volume), attached, "commit {commit}");
+        let rerun = reconciler(&store).supersede(shard(), ended(b"incarn-9"), next);
+        assert_started(&rerun, next);
+        assert_eq!(
+            attach_era(&store, next.volume),
+            [next.era],
+            "commit {commit}"
+        );
+    }
+}
