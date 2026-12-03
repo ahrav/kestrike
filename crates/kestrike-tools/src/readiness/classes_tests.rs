@@ -122,15 +122,36 @@ fn called(row: &Value) -> Result<Value, Refusal> {
     }
 }
 
+/// Whether `row` marks a stated difference: its member `library` is the text `fault`, the kind the
+/// library answers with where the row records a refusal.
+fn library_faults(row: &Value) -> bool {
+    match member(row, "library") {
+        None => false,
+        Some(Value::String(marker)) if *marker == "fault" => true,
+        Some(other) => panic!("{}: library is {other:?}", name(row)),
+    }
+}
+
+fn faults(row: &Value) -> bool {
+    expected(row).get("fault").is_some() || library_faults(row)
+}
+
 fn assert_outcome(row: &Value, found: &Result<Value, Refusal>) {
     let name = name(row);
     let expected = expected(row);
+    let differs = library_faults(row);
     match (
         expected.get("value"),
         expected.get("refusal"),
         expected.get("fault"),
         found,
     ) {
+        (None, Some(Value::String(_)), None, Err(refusal)) if differs => {
+            assert_eq!(refusal.kind(), Kind::Fault, "{name}: {refusal}");
+        }
+        (_, _, _, found) if differs => {
+            panic!("{name}: {found:?} against a fault beside the recorded {expected:?}")
+        }
         (Some(value), None, None, Ok(found)) => assert_eq!(found, value, "{name}"),
         (None, Some(Value::String(sentence)), None, Err(refusal)) => {
             assert_eq!(refusal.kind(), Kind::Refused, "{name}: {refusal}");
@@ -426,9 +447,9 @@ fn a_catalog_entry_that_reads_as_false_is_its_own_kind() {
 fn each_fault_fires_beside_a_control_that_passes() {
     let faults: Vec<_> = rows()
         .iter()
-        .filter(|row| expected(row).get("fault").is_some() && member(row, "order").is_none())
+        .filter(|row| faults(row) && member(row, "order").is_none())
         .collect();
-    assert_eq!(faults.len(), 39);
+    assert_eq!(faults.len(), 40);
     let mut passed = BTreeSet::new();
     for row in faults {
         let refusal = checked(row).expect_err("a fault row refuses");
@@ -454,9 +475,50 @@ fn a_row_that_passes_a_function_too_many_arguments_is_refused_before_its_call() 
 
 #[test]
 fn every_row_gives_the_recorded_outcome() {
-    assert_eq!(rows().len(), 289);
+    assert_eq!(rows().len(), 301);
     for row in rows() {
         let _outcome = checked(row);
+    }
+}
+
+const NUMBER_ALONE: &str = "the acceptance record's classes a list of a number alone";
+
+#[test]
+fn acceptance_classes_of_a_number_alone_fault_beside_the_recorded_refusal() {
+    let marked = rows_with("library");
+    assert_eq!(marked.len(), 1);
+    assert_eq!(name(marked[0]), NUMBER_ALONE);
+    assert!(recorded_refusal(marked[0]).ends_with(", and the acceptance record holds [5]"));
+    assert_eq!(
+        checked(marked[0]).map_err(|refusal| refusal.kind()),
+        Err(Kind::Fault)
+    );
+}
+
+#[test]
+#[should_panic(expected = "the acceptance record's classes a list of a number alone")]
+fn a_refusal_in_the_recorded_sentence_fails_a_row_marked_as_a_fault() {
+    let row = row(NUMBER_ALONE);
+    let sentence = Text::from(recorded_refusal(row).as_str());
+    assert_outcome(row, &Err(Refusal::refused(sentence)));
+}
+
+#[test]
+fn a_package_that_is_a_number_or_a_boolean_is_left_out_of_the_cited_ids() {
+    let cited = |named: &str| {
+        let found = checked(row(named)).expect("the citations are read");
+        items(members(&found).get("cited").expect("the cited ids")).to_vec()
+    };
+    let recorded = cited("the recorded acceptance record's citations");
+    let without: Vec<Value> = recorded
+        .iter()
+        .filter(|id| *string(id) != "CR-1")
+        .cloned()
+        .collect();
+    assert_eq!(without.len() + 1, recorded.len());
+    for form in ["a number", "true"] {
+        let named = format!("the citations with a package that is {form}");
+        assert_eq!(cited(&named), without, "{named}");
     }
 }
 
@@ -543,7 +605,8 @@ fn tags(key: &str) -> Vec<Vec<u64>> {
     tags
 }
 
-const ORDERS: [[u64; 2]; 35] = [
+const ORDERS: [[u64; 2]; 39] = [
+    [895, 952],
     [896, 898],
     [898, 907],
     [898, 947],
@@ -565,7 +628,10 @@ const ORDERS: [[u64; 2]; 35] = [
     [966, 973],
     [969, 973],
     [969, 973],
+    [969, 973],
     [975, 978],
+    [975, 978],
+    [975, 984],
     [978, 979],
     [979, 981],
     [981, 984],
@@ -583,7 +649,7 @@ const ORDERS: [[u64; 2]; 35] = [
 
 const LISTS: [u64; 10] = [939, 939, 981, 981, 984, 986, 988, 994, 996, 999];
 
-const WALKS: [u64; 9] = [898, 898, 915, 915, 932, 934, 975, 975, 990];
+const WALKS: [u64; 10] = [898, 898, 898, 915, 915, 932, 934, 975, 975, 990];
 
 #[test]
 fn the_rows_file_tags_the_orders_lists_and_walks_the_recorder_wrote() {

@@ -1,10 +1,11 @@
 //! The rules that hold the readiness record's source table, its class rows with their citations, and
 //! its map of failure classes to the acceptance record and the game-day packages a [`Context`] holds.
 //! Each check reads decoded values alone and refuses at the first rule broken. [`check_classes`] reads,
-//! in this order, the record's `sources`, `classes` and `unmapped`, the acceptance record's classes, each
-//! source, the reserved name `gameday`, the class table's shape, the names of both tables, the sources
-//! named like the acceptance record, each class row, the sources no row cites, the delegated rows and the
-//! failure-class map, and walks each table in document order.
+//! in this order, the record's `sources`, `classes` and `unmapped`, the acceptance record's classes, the
+//! source table's shape, each source, the reserved name `gameday`, the class table's shape, the names of
+//! both tables, the sources named like the acceptance record, each class row, the sources no row cites,
+//! the delegated rows, the reasons of `unmapped` and the failure-class map, and walks each table in
+//! document order.
 
 use std::borrow::Cow;
 use std::cell::OnceCell;
