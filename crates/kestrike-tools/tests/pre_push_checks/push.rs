@@ -28,8 +28,10 @@
 //! and `CARGO_CACHE_RUSTC_INFO` with the state of its working directory's `Cargo.lock` (`absent`,
 //! `checkout` for the bytes of the lock under `STUB_TOP`, the checkout's top, or `own`) to
 //! `STUB_LOG.build`, the count of its arguments and each argument on a line of its own to
-//! `STUB_LOG.args`, and its physical working directory to `STUB_LOG.cwd`, and exits with the value of
-//! `STUB_CARGO`, or 0.
+//! `STUB_LOG.args`, its physical working directory to `STUB_LOG.cwd`, and its process id to
+//! `STUB_LOG.leaders`, and exits with the value of `STUB_CARGO`, or 0. With `STUB_LEAVE_AT` set to a
+//! number, only the stand-in that writes the line of that number to `STUB_LOG.leaders` acts on
+//! `STUB_LEAVE`.
 //!
 //! [`records`] and [`cases`] supply the record and test file contents for `tests/agent_hooks.rs`.
 //! [`hunks`] returns the worktree and staged text of both files.
@@ -189,6 +191,8 @@ printf '%s %s %s\n' "${CARGO_BUILD_BUILD_DIR-unset}" "${CARGO_CACHE_RUSTC_INFO-u
 printf '%s\n' "$#" "$@" >> "$STUB_LOG.args"
 pwd -P >> "$STUB_LOG.cwd"
 holds_lock >> "$STUB_LOG.lock"
+printf '%s\n' "$$" >> "$STUB_LOG.leaders"
+if [ -n "${STUB_LEAVE_AT-}" ] && [ "$(wc -l < "$STUB_LOG.leaders")" -ne "$STUB_LEAVE_AT" ]; then STUB_LEAVE=; fi
 if [ -n "${STUB_RELOCK-}" ]; then printf '# relocked\n' >> Cargo.lock && cat Cargo.lock > "$STUB_LOG.relocked"; fi
 for leave in ${STUB_LEAVE-}; do
   case "$leave" in
@@ -445,6 +449,7 @@ impl Fixture {
         env.retain(|(key, _)| key != "PATH" && key != "TMPDIR");
         for (key, value) in [
             ("GIT_CONFIG_NOSYSTEM", OsString::from("1")),
+            ("GIT_ATTR_NOSYSTEM", OsString::from("1")),
             ("GIT_CONFIG_GLOBAL", temp.join("global").into_os_string()),
             ("GIT_CEILING_DIRECTORIES", temp.clone().into_os_string()),
             ("XDG_CONFIG_HOME", temp.join("config").into_os_string()),
@@ -470,7 +475,7 @@ impl Fixture {
             base: String::new(),
             umask: 0o022,
         };
-        fixture.git(&["init", "-q", "-b", "main"]);
+        fixture.git(&["init", "-q", "-b", "main", "--template="]);
         fixture.base = fixture.commit(&[
             ("scripts/test-select-tests.py", STUB),
             ("scripts/verify-receipts.py", STUB),
@@ -568,6 +573,7 @@ impl Fixture {
             ".argv",
             ".child",
             ".leader",
+            ".leaders",
             ".lingering",
             ".links",
             ".links-stat",
@@ -955,6 +961,20 @@ pub fn group_alive(group: libc::pid_t) -> bool {
         while libc::waitpid(-group, std::ptr::null_mut(), libc::WNOHANG) > 0 {}
         libc::killpg(group, 0) == 0
     }
+}
+
+/// `overflow_id` is the id that `bytes`, the content of one of the kernel's overflow id files, hold,
+/// read as the tool reads it: at most 16 bytes, decimal digits with no leading zero before one line
+/// feed, below `u32::MAX`.
+pub fn overflow_id(bytes: &[u8]) -> Option<u32> {
+    std::str::from_utf8(bytes)
+        .ok()
+        .filter(|_| bytes.len() <= 16)
+        .and_then(|text| text.strip_suffix('\n'))
+        .filter(|digits| !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()))
+        .filter(|digits| *digits == "0" || !digits.starts_with('0'))
+        .and_then(|digits| digits.parse::<u32>().ok())
+        .filter(|id| *id != u32::MAX)
 }
 
 /// `signal` sends `signal` to `pid`.

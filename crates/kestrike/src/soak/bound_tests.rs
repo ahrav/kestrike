@@ -986,6 +986,12 @@ fn a_binding_of_another_ebs_volume_refuses_at_the_store_and_leaves_its_files() {
         ..ebs.clone()
     };
     let malformed_refused = session(&mut lock, &malformed).map(|session| session.epoch().get());
+    let unparsed_off_serial = NvmeBinding {
+        volume: "volume-0c".into(),
+        ..ebs.clone()
+    };
+    let unparsed_refused =
+        session(&mut lock, &unparsed_off_serial).map(|session| session.epoch().get());
     let no_store = store_files(&state);
     let first = session(&mut lock, &ebs).unwrap().epoch().get();
     let before = store_files(&state);
@@ -1000,6 +1006,15 @@ fn a_binding_of_another_ebs_volume_refuses_at_the_store_and_leaves_its_files() {
         malformed_refused,
         Err("soak store: the mappings' volume ID".to_owned()),
         "an ebs binding whose volume ID does not parse refuses"
+    );
+    assert!(
+        crate::storage::device::recorded_identity(&unparsed_off_serial).is_err(),
+        "premise: the serial rule refuses the binding whose volume ID does not parse"
+    );
+    assert_eq!(
+        unparsed_refused,
+        Err("soak store: the mappings' volume ID".to_owned()),
+        "the volume ID's parse runs ahead of the serial rule"
     );
     assert_eq!(no_store, None, "the refused volume ID leaves no store");
     let refused = refused.unwrap_err();

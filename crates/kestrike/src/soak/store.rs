@@ -281,6 +281,7 @@ pub(super) fn session(lock: &mut OwnerLock, nvme: &NvmeBinding) -> Result<Sessio
             nvme.kind
         ));
     }
+    VolumeId::new(&nvme.volume).ok_or("soak store: the mappings' volume ID")?;
     if crate::storage::device::recorded_identity(nvme).is_err() {
         return Err(format!(
             "the mappings record kind {} with serial {:?}, whose identity row the driver refuses for volume {}",

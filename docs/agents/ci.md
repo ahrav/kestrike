@@ -1152,8 +1152,8 @@ stands there it is left as it stands, and the run ends with the line of an
 entry that appeared. The look tells files apart by device and inode number, so
 on a network file system whose client folds inode numbers or serves a name
 from its cache it can read another writer's file as this run's record. Three arguments serve
-`scripts/readiness.py`, which starts the tool for its rerun, and change
-nothing of the judgment: `--catalog CATALOG`
+`scripts/readiness.py` and the tool `readiness-admission`, each of which starts the tool for its
+rerun, and change nothing of the judgment: `--catalog CATALOG`
 and `--profiles PROFILES` name the game-day catalog and the fault-injection
 profiles in place of `verification/readiness/gamedays.json` and
 `scripts/fis-profiles.json` of its tree, and `--identity` prints `sha256`, a
@@ -1529,9 +1529,17 @@ it does not show that a guardrail's source still reports, so the owner
 qualifies each alarm to signal the loss of its source within
 `observe_seconds`. The controller shows the stop by a status read and a
 `describe-instances` record apart from the request's reply, and its one abort
-path writes `abort.json` and sends no call that changes an instance. The abort
-path starts once `roles.json` stands: a failure before that ends as a
+path attempts `abort.json` and sends no call that changes an instance; a write
+of `abort.json` that fails is named on standard error, and the run still
+exits 1. The abort
+path starts once `roles.json` counts as written, which is once its write
+returns with the mark standing: a failure of a run that has made
+`injection/`, before that, ends as a
 refusal, so the controller writes `abort.json` only beside `roles.json`. A
+failure the controller did not foresee between the mark's link and the return
+of its write leaves the mark uncounted, so that run ends with exit 2 and a
+refusal; where the mark's name is still linked, the refusal names
+`injection/` as possibly standing, with `roles.json` in it. A
 run that holds the lock of `injection/` then attempts to remove the directory
 again and to sync `DIR` before it frees the lock; where the removal or the
 sync fails, its refusal names `injection/` as possibly standing. A run that
@@ -1604,8 +1612,13 @@ the judge refuses the evidence while that unsealed mark stands. `seal` also refu
 package other than the approval's, a package of kind other than `staging` (a
 simulation export seals its own files), a second seal, a held lock and a time
 before the run window's end, when a collection may still grow. A signal
-before the mark's write is held ends it with nothing written; one during the
-write waits for the write's end. `seal` checks for an existing mark and writes its own by
+raises in `seal` from the lock to the read of the signal record that ends its
+checks, ahead of the mark's write. That seal ends with exit 2 ahead of its
+mark's write, a `collected.json` that an earlier seal wrote keeps its bytes,
+and standard error holds
+`host-stop-controller: signal <name> before the seal's mark; this seal wrote no collected.json and the run's marks stand as they were`.
+A signal that arrives after that read stays stored through the mark's write
+and the seal's end. `seal` checks for an existing mark and writes its own by
 the pathname `DIR/injection`, as `restore` does, and refuses in the same way
 once it holds the lock, before it reads a file: a run that holds the lock can
 remove its new, empty `injection/` between a seal's open of the directory and
@@ -1715,7 +1728,16 @@ answered `ENOTDIR`, as where the automount daemon ended the mount request
 with that error, is refused: the push ends with exit 1 and
 `pre-push-checks: ENTRY: the open that asks for a directory answered ENOTDIR for a directory, as a failed automount does`.
 The walk's directory-first open of an automount point waits on the
-automount daemon with no bound of the tool's own (Refs #557). A
+automount daemon with no bound of the tool's own (Refs #557). The walk
+reads an entry's mount id, and the listing where the mount is new to it,
+ahead of the entry's status, and the open itself reads no status: for a
+mount that the listing refuses, the tool makes no status read of its own
+and opens nothing below it. The request for the mount id can itself reach
+the server of the mount's file system. The walk's other
+calls on a mount it passed, the reads of an entry's status, mount id and
+link text, the open by name that confirms a recorded mount and the `mkdir`
+of the worktree, wait on that mount's file system with no bound of the
+tool's own either. A
 name that the walk looks up a second time in one directory resolves to the
 entry it holds for that name. For a `..` the walk opens `..` in the
 directory it stands in and steps to the directory it holds above where the
@@ -1779,10 +1801,12 @@ outside the container if `/` is one. For `/`, each directory on the way,
 each link itself and the scratch directory, the tool takes the id of the
 entry's mount from `statx` on the descriptor it holds for the entry and
 reads that mount's line of
-`/proc/self/mountinfo`. The tool reads an early listing before the walk. It
+`/proc/self/mountinfo`. The tool reads the listing each time the walk
+crosses to a mount it has not read yet, behind the open of that mount's
+first entry and ahead of its next open. It
 also opens a separate descriptor for the final listing before the walk
 reserves its entry descriptors. It reads the final contents after the walk's
-last open, with every entry still held. It takes both readings from procfs alone and
+last open, with every entry still held. It takes every reading from procfs alone and
 reads to a bound of 4 MiB, as bytes: a mount's name may hold any byte, and
 only the judged mount's own line is parsed. An entry whose mount has the option `idmapped`
 among its per-mount options, the line's sixth field, is refused with exit 2
@@ -1800,15 +1824,24 @@ held descriptor keeps its mount ID allocated through the listing read.
 A detached mount has no genuine record in the listing, which normally
 leads to an unlisted refusal. The text parser cannot distinguish a
 record-shaped continuation from a genuine mount record where a filesystem
-supplies an unescaped line feed. Where the held mount has been detached and
-such a continuation carries its id, the walk passes that mount; planting the
-text takes the right to mount a filesystem that prints raw strings (CIFS,
-9p, AFS) in the pusher's mount namespace. An early FUSE or ID-mapped refusal stops
-the walk before it opens another entry. An absent mount in the early listing
-leaves the decision to the final read, which governs all passes and any mount
-refusal still pending. A server can observe and delay lookups before its
-mount is refused, including lookups below a mount that only the final
-reading refuses. A mount refusal takes precedence over the walk's other
+supplies an unescaped line feed, as CIFS, 9p and AFS can, so the listing
+alone does not show that a held mount is still attached. Behind the final
+listing, with every entry still held, the tool therefore opens by name the
+path at which it first read each mount, with `O_PATH` and `O_NOFOLLOW` and
+no request for a directory, and requires the same mount id there: a
+detached mount stands at no path, and its id names no other mount while
+the walk holds its entry. Where a path names an entry on another mount or
+cannot be opened, the push ends with exit 1 and
+`pre-push-checks: ENTRY: the path names an entry on another mount than the one the walk read it on, as where a mount was placed or detached on the path while it was read`,
+or the open's error. A mount that the listing read at its crossing refuses,
+or does not hold on one line, or a listing that cannot be read there, stops
+the walk before it opens another entry, so the walk opens no entry below a
+mount it has not judged by a listing read behind the open of that mount's
+first entry. The final read governs all passes. A server of a refused
+mount has seen the lookup of the mount's first entry, which the walk needs
+in order to read the mount's id, and can delay it; a mount whose line
+changes behind its crossing is refused by the final reading with entries
+below it opened. A mount refusal takes precedence over the walk's other
 results. A recorded signal takes precedence over both. A mount that the walk's own
 opens bring up, an automount, stands in the listing by the time it is
 read. Inside a plain chroot whose directory is no
@@ -1844,7 +1877,11 @@ the same line. Under any other reading of the map, one that covers every id
 in other lines included, since such a map can exchange two ids, the walk refuses
 every mount of such a type, with a sentence that says it cannot tell which
 account the id names, and the remedy is a `TMPDIR` on another file system
-or a push from the host's initial user namespace. A rootless container
+or a push from the host's initial user namespace. Where the map cannot be
+read or has another form, the pusher may stand in the initial user
+namespace under a sandbox that hides the file, so the sentence says that
+the tool cannot read `/proc/self/uid_map` as a map of user ids, and its
+second remedy is a view of `/proc` that shows that file. A rootless container
 whose root is such a mount, as fuse-overlayfs gives it, is refused so for
 every path. In the initial namespace one limit stays: a mount that another
 user namespace made and that was brought into the pusher's mount namespace
@@ -1860,11 +1897,16 @@ allows FUSE implementations that honor it to use cached attributes for this
 mount-ID request. The tool reads the entry's owner, mode, kind, device and inode
 from a separate metadata request on the same descriptor. An `ENOSYS` from the
 mount-ID request counts as an unavailable syscall only if a separate null-path
-probe also returns `ENOSYS`. Where the
+probe also returns `ENOSYS`. The probe asks with no flag at the working
+directory, a second descriptor, so a filter that answers `ENOSYS` for the
+entry's descriptor or for the request's flags alone ends the push with exit
+1; a filter that answers every `statx` so reads as a kernel without the
+call. Where the
 kernel refuses the call with `EPERM` or `EACCES`, as a sandbox's
-system-call filter does, the tool refuses the scratch directory with exit 2
+system-call filter does and as a file system does that admits another
+account alone, the tool refuses the scratch directory with exit 2
 and a sentence that names the call and the entry, and the remedy is a
-sandbox that allows `statx`. `ENOSYS` reads as a kernel that reports no
+sandbox that allows `statx` or a `TMPDIR` on another file system. `ENOSYS` reads as a kernel that reports no
 mount id. Every other failure of the call ends the push with
 exit 1.
 The tool
@@ -1964,8 +2006,9 @@ cannot be read, on Linux, a reported owner of 0 that is not the pusher's is
 root's only where the owner of the overflow file reads as 0, the rule the
 host stop row has; where that owner reads otherwise, an owner of 0 is
 another account's and is refused as one. Where neither file can be read,
-as in a tree with no procfs or under a sandbox that hides both, the tool
-refuses the scratch directory with exit 2 and
+as in a tree with no procfs or under a sandbox that hides both, and where
+the map cannot be read beside an overflow file that reads and holds no id,
+the tool refuses the scratch directory with exit 2 and
 `pre-push: the scratch directory PATH is refused: the tool can read neither /proc/self/uid_map nor /proc/sys/kernel/overflowuid, so it cannot tell whether a directory that reads as owned by 0 is root's; mount procfs at /proc, or push from a sandbox that lets the tool read one of the two files`.
 On a system that is not Linux, owners are compared by their reported ids,
 0 included. Where a range of the map covers the overflow
@@ -2256,9 +2299,36 @@ require:
   signal 0 for at most one second and takes the group as gone where the
   answer is `ESRCH`. It reads no listing of `/proc` for this. The tool keeps
   each `cargo` it started unreaped until this probe, also where a recorded
-  signal ended it: on a record the tool sends SIGKILL and waits for that
-  `cargo` to end without reaping it, so the worktree is removed behind its
-  end, though not behind the end of every member of its group. The group's
+  signal ended it: on a record the tool sends SIGKILL and polls for that
+  `cargo`'s end for at most ten seconds without reaping it, so the worktree
+  is removed behind its end, though not behind the end of every member of
+  its group. A `cargo` that has not ended at those ten seconds, as one held
+  in an uninterruptible kernel wait, leaves the row unstopped: the tool
+  prints
+  `pre-push-checks: cargo: the process PID has not ended 10 seconds after its SIGKILL`
+  and
+  `pre-push: TIP: the worktree PATH stays, since a process of the check may still run in it; once none does, remove it with git worktree remove --force --force -- PATH`,
+  with the command's PATH written as one word of a POSIX shell, or, for a
+  path that is no UTF-8, the command and the words
+  `and the worktree's path as one argument` in its place. The tool
+  leaves the worktree registered and its directory in place and exits
+  `128 + n`. The group's probe still runs for its second behind those ten:
+  where that `cargo` ends inside it and its group is gone, the tool unlocks
+  as for a row that ended; otherwise it closes the
+  lock's descriptor without an unlock, so the lock stays held while that
+  `cargo` or a process it started holds the descriptor. The tool ends the same way, with the error's text in the first
+  line, where the SIGKILL or a poll behind it fails. It keeps the
+  worktree in the same way where the stop of `git worktree add` fails, with
+  `git` in the first line's place of `cargo`; a row's lock is then
+  unlocked, since the row started no `cargo` and Git holds no copy of the
+  lock's descriptor. Where one of the two lines
+  cannot be written, the tool still writes the other and exits 120 where no
+  signal is recorded, and `128 + n` on a record. Where the reap of a
+  `cargo` fails at the probe, that `cargo` may no longer be the tool's
+  child: the tool sends its group no probe, closes the lock's descriptor
+  without an unlock, then prints
+  `pre-push-checks: the reap of the row's process PID failed: ERROR`
+  and exits 1, or `128 + n` on a record. The group's
   number names no other group before the
   probe: the probe reaps that `cargo` and asks at once. Once one group still
   answers, the tool reaps each later `cargo` and does not probe its group. From the reap on,
@@ -2609,10 +2679,33 @@ whose `invariant` differs from the text at that merge base unless a
 [Intake](#intake) states. The tool starts
 `python3 scripts/verify-receipts.py admit` with no base where the tip's
 `scripts/verify-receipts.py` holds no text `"--base"`, where the clone lists
-no ref under `refs/remotes/origin/main`, and where `origin/main` shares no
-history with the tip. In a clone without the hook, after a change to an
+no ref under `refs/remotes/origin/main`, and where the remote-tracking ref
+of that name shares no history with the tip. The tool reads the merge base with `origin/main`, for
+the comparison base and for BASE alike, in two Git commands: it lists the
+refs under `refs/remotes/origin/main`, which matches by prefix, and where
+the listing prints a line it starts
+`git merge-base refs/remotes/origin/main TIP`. Git reads the remote-tracking
+ref of that full name ahead of every other ref, so a local branch or a tag
+named `origin/main` decides nothing. Where the listing holds no line equal
+to the full name, as in a clone whose only refs stand below it
+(`refs/remotes/origin/main/child`, or `refs/remotes/origin/main/HEAD` of a
+remote named `origin/main`), Git looks the name up as `refs/<name>`,
+`refs/tags/<name>`, `refs/heads/<name>`, `refs/remotes/<name>` and
+`refs/remotes/<name>/HEAD`. With none of them the push ends with the merge
+base's error and exit 2. Each answer Git still gives there, a commit or no
+shared history, the tool refuses with exit 2 and the sentence
+`pre-push: no remote-tracking ref refs/remotes/origin/main is listed in this
+clone, and git merge-base still answered for that name`. The tool makes the
+two reads one after the other and judges by the listing it made first.
+In a clone without the hook, after a change to an
 `invariant` of `verification/obligations.json`, run
 `python3 scripts/verify-receipts.py admit --base origin/main` yourself.
+The script reads its `--base` argument as Git reads any revision, a tag or a
+local branch of that name first, so in a clone where another ref answers to
+`origin/main`, a tag or a branch of that name among them, pass the id that
+`git show-ref --verify --hash refs/remotes/origin/main` prints: that command
+reads the ref of the exact name alone, and where none stands it prints
+nothing and `admit` ends with a crash that names the empty base.
 
 Before the guard, each ref line with a comparison base runs the weakened-test
 scan of `scan-weakened-tests` over FROM..TIP inside the tool, FROM the line's
@@ -2661,14 +2754,17 @@ code, as the standard library gives for an argument it refuses, a Git read
 that exits
 nonzero where the read is not a presence test (Git's own text), Git output
 that is not UTF-8, a tree entry or a raw diff record of a form Git's manual
-does not give (the tool's
+does not give and an answer of `git merge-base` for
+`refs/remotes/origin/main` where the listing holds no line equal to that name
+(the tool's
 text), and a `git worktree add` that exits nonzero, which exits 1 where Git
 cannot start for the removal; 2 is also signal handlers that cannot be
 installed, named by a `pre-push-checks: ` line. A guarded chaos record that is
 missing or not JSON is a failure listed at the end, and exits 1 with the
 failed checks. A presence read, and a read of the inventory or the registry,
 whose Git command exits nonzero reads as an absent file, a `git merge-base`
-of `origin/main` and a tip that exits 1 with no output names no base, and a
+of `refs/remotes/origin/main` and a tip that exits 1 with no output names no
+base where the listing holds that name, and a
 removal that
 Git refuses is a warning. 120 is a failed write to standard error. A panic in
 the scan ends the tool with 101.
@@ -2700,19 +2796,27 @@ On a record the tool sends SIGKILL to the group of the running check or add
 while its leader is the tool's own child that it has not reaped, a leader that
 ended and waits for its reap included, then reaps the leader; a leader already
 reaped gets no signal. The `cargo` of a row that builds into `target/tools`
-is the one kind of leader the tool does not reap there: it waits for that `cargo` to end and leaves
-its reap to the probe of its group, behind the worktree's removal. On Apple's systems a `killpg` that fails with `EPERM`
+is the one kind of leader the tool does not reap there: it polls for that `cargo`'s end for at most
+ten seconds and leaves its reap to the probe of its group, behind the worktree's removal. On Apple's systems a `killpg` that fails with `EPERM`
 beside a leader that has ended reads as a group already ended, also where the
 group's only live members are processes the tool may not signal, which then
 run on; Linux reports success in both cases. It removes the worktree once, and the removal runs to
 its end, since a signal to the tool's process group does not reach it. It
-prints only a failed removal and a check whose SIGKILL or reap failed, and
-exits `128 + n`. The read of standard input, each Git read of a plan or of
+prints only a failed removal, a check whose SIGKILL or reap failed with the
+line of its kept worktree, and a row's leader whose reap failed, and
+exits `128 + n`. Where a check's SIGKILL or the wait behind it failed, or the
+`cargo` of a row had not ended ten seconds after its SIGKILL, a process of
+the check may still run in the worktree: the tool then keeps the worktree,
+prints the check's line and the worktree's path with the command that
+removes it, and exits `128 + n`. The same holds, with exit 1, where a probe
+of a check fails with no signal recorded and the stop that follows fails
+too. The read of standard input, each Git read of a plan or of
 the guard, and the scan are not interrupted; the record is acted on when each
 returns, also when it failed, before its result is used or a skipped scan's
 note is printed, so a tool started by hand with a
 pipe or a terminal on standard input waits for that input to end. No check
-has a time limit. On Linux the group's SIGKILL also reaches a process that a
+has a time limit, and the reap behind the SIGKILL of a check other than a
+row's `cargo` blocks until that leader has ended. On Linux the group's SIGKILL also reaches a process that a
 member of the group forks while it is delivered; on other systems such a
 process can run on.
 A `git worktree add` that ends after registering a locked worktree whose

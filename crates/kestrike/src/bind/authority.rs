@@ -65,6 +65,9 @@ fn attached(mapped: &NvmeBinding) -> Result<(), AdmissionError> {
     }
 }
 
+/// The single-reach hold's file names start with this prefix.
+pub(crate) const UNCONFIRMED_PREFIX: &str = "authority-unconfirmed-";
+
 /// The zero separators preserve field boundaries in the hash input.
 pub(super) fn refusal_name(binding: &Binding, incarnation: Incarnation) -> String {
     let mut digest = Sha256::new();
@@ -75,6 +78,21 @@ pub(super) fn refusal_name(binding: &Binding, incarnation: Incarnation) -> Strin
     }
     digest.update(incarnation.get().to_le_bytes());
     format!("{REFUSAL_PREFIX}{}", super::wc::hex(digest.finalize()))
+}
+
+pub(super) fn unconfirmed_name(binding: &Binding, incarnation: Incarnation) -> String {
+    let mut digest = Sha256::new();
+    digest.update(b"fresh-unconfirmed-v1");
+    for value in [&binding.instance, &binding.volume, &binding.attachment] {
+        digest.update(value.as_bytes());
+        digest.update([0]);
+    }
+    digest.update(incarnation.get().to_le_bytes());
+    format!("{UNCONFIRMED_PREFIX}{}", super::wc::hex(digest.finalize()))
+}
+
+fn hold_name(record: &LocalRecord) -> String {
+    unconfirmed_name(record.binding(), record.pair().key.incarnation())
 }
 
 /// Checks that the state directory is a 0700 directory of this process's
@@ -190,6 +208,101 @@ impl OwnerLock {
             return Err(AdmissionError::Binding);
         }
         Ok(true)
+    }
+
+    /// The hold stands while any entry carries its name, whatever the entry's type or bytes.
+    fn hold_stands(&self, record: &LocalRecord) -> Result<bool, crate::failover::restart::Local> {
+        self.check_authority_directory()
+            .map_err(|_| crate::failover::restart::Local::Unreadable)?;
+        let path = self.state_dir().join(hold_name(record));
+        let probed = super::record_step::step(super::record_step::RecordStep::Probe, || {
+            fs::symlink_metadata(&path)
+        });
+        let absent = match probed {
+            Ok(_) => return Ok(true),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                Mappings::sync_directory_of(&path)
+            }
+            Err(error) => Err(error),
+        };
+        absent
+            .map(|()| false)
+            .map_err(|_| crate::failover::restart::Local::Unreadable)
+    }
+
+    fn write_hold(&self, record: &LocalRecord) -> Result<(), AdmissionError> {
+        self.check_authority_directory()?;
+        self.write_record_file(&hold_name(record), record)
+    }
+
+    /// Removes the hold of `record` durably; an absent hold counts as removed once the directory syncs.
+    fn discard_hold(&self, record: &LocalRecord) -> Result<(), AdmissionError> {
+        use super::record_step::{RecordStep, step};
+        self.check_authority_directory()?;
+        let name = hold_name(record);
+        let path = self.state_dir().join(&name);
+        let probe = || step(RecordStep::Probe, || fs::symlink_metadata(&path));
+        let removed = match probe() {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                Mappings::sync_directory_of(&path)
+            }
+            Err(error) => Err(error),
+            Ok(_) => self.unlink_hold(&path).inspect_err(|_| {
+                let _ = match probe() {
+                    Ok(_) => Ok(()),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        self.write_record_file(&name, record)
+                    }
+                    Err(_) => self.create_hold(&path, record),
+                };
+            }),
+        };
+        removed.map_err(|_| AdmissionError::DurableWrite)
+    }
+
+    /// If `path` names an entry when `create_hold` attempts exclusive creation, `create_hold` preserves the entry
+    /// and returns `AdmissionError::DurableWrite`.
+    fn create_hold(&self, path: &Path, record: &LocalRecord) -> Result<(), AdmissionError> {
+        use super::record_step::{RecordStep, StepWriter, step};
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let bytes = record.encode().map_err(AdmissionError::RecordCodec)?;
+        let written = step(RecordStep::Create, || {
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(path)
+        })
+        .and_then(|file| {
+            StepWriter(&file).write_all(&bytes)?;
+            step(RecordStep::FileSync, || file.sync_all())
+        })
+        .and_then(|()| Mappings::sync_directory_of(path));
+        written.map_err(|_| AdmissionError::DurableWrite)
+    }
+
+    fn unlink_hold(&self, path: &Path) -> std::io::Result<()> {
+        use super::record_step::{RecordStep, step};
+        let directory = step(RecordStep::DirectoryOpen, || {
+            fs::File::open(self.state_dir())
+        })?;
+        step(RecordStep::Unlink, || fs::remove_file(path))?;
+        step(RecordStep::DirectorySync, || directory.sync_all())
+    }
+
+    fn stored_identity(&self, record: &LocalRecord) -> Result<(), AdmissionError> {
+        let owner = self.check_authority_directory()?;
+        let stored = self
+            .read_local(owner)?
+            .ok_or(AdmissionError::Record)?
+            .map_err(AdmissionError::RecordCodec)?;
+        if stored.binding() != record.binding()
+            || stored.pair().key.incarnation() != record.pair().key.incarnation()
+        {
+            return Err(AdmissionError::Binding);
+        }
+        Ok(())
     }
 
     pub(crate) fn check_authority_directory(&self) -> Result<u32, AdmissionError> {
@@ -435,6 +548,23 @@ impl crate::failover::restart::LocalSource for OwnerLock {
     }
 }
 
+impl crate::failover::single_reach::HoldSource for OwnerLock {
+    fn held(&self, record: &LocalRecord) -> Result<bool, crate::failover::restart::Local> {
+        use crate::failover::restart::Local;
+        self.stored_identity(record).map_err(|error| match error {
+            AdmissionError::Binding => Local::Binding,
+            AdmissionError::Record => Local::Absent,
+            _ => Local::Unreadable,
+        })?;
+        self.hold_stands(record)
+    }
+
+    fn release_held(&self, record: &LocalRecord) -> Result<(), AdmissionError> {
+        self.stored_identity(record)?;
+        self.discard_hold(record)
+    }
+}
+
 /// The owner lock spans the mapping check and local-record write. The records borrow the lock shared, so the fresh
 /// path's driver, which borrows the same lock for its life, connects while the records stay in use.
 pub struct FreshRecords<'a> {
@@ -447,6 +577,17 @@ pub struct FreshRecords<'a> {
     pub key: Key,
 }
 
+impl FreshRecords<'_> {
+    fn own_record(&self, record: &LocalRecord) -> Result<(), AdmissionError> {
+        if record.binding() != &self.binding
+            || record.pair().key.incarnation() != self.key.incarnation()
+        {
+            return Err(AdmissionError::Binding);
+        }
+        Ok(())
+    }
+}
+
 impl crate::failover::restart::LocalSource for FreshRecords<'_> {
     fn local(&self) -> Result<LocalRecord, crate::failover::restart::Local> {
         let record = self.lock.local()?;
@@ -456,6 +597,19 @@ impl crate::failover::restart::LocalSource for FreshRecords<'_> {
             return Err(crate::failover::restart::Local::Binding);
         }
         Ok(record)
+    }
+}
+
+impl crate::failover::single_reach::HoldSource for FreshRecords<'_> {
+    fn held(&self, record: &LocalRecord) -> Result<bool, crate::failover::restart::Local> {
+        self.own_record(record)
+            .map_err(|_| crate::failover::restart::Local::Binding)?;
+        crate::failover::single_reach::HoldSource::held(self.lock, record)
+    }
+
+    fn release_held(&self, record: &LocalRecord) -> Result<(), AdmissionError> {
+        self.own_record(record)?;
+        crate::failover::single_reach::HoldSource::release_held(self.lock, record)
     }
 }
 
@@ -561,5 +715,16 @@ impl crate::failover::fresh::LocalRecords for FreshRecords<'_> {
             }
             _ => Ok(()),
         }
+    }
+}
+
+impl crate::failover::single_reach::HoldRecords for FreshRecords<'_> {
+    fn hold(&mut self, record: &LocalRecord) -> Result<(), AdmissionError> {
+        self.own_record(record)?;
+        self.lock.write_hold(record)
+    }
+
+    fn release_hold(&mut self, record: &LocalRecord) -> Result<(), AdmissionError> {
+        crate::failover::single_reach::HoldSource::release_held(self, record)
     }
 }
