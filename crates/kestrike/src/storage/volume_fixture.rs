@@ -61,19 +61,24 @@ pub(crate) fn arena_with(read: u32, receive: u32) -> BufferArena<TestPlatform> {
     arena_sized(read, BUFFER, receive)
 }
 
-/// An arena of `read` read-response buffers of `read_len` bytes, `receive` receive-write buffers of [`BUFFER`] bytes and one maintenance buffer of [`unit`] bytes.
+/// An arena of `read` read-response buffers of `read_len` bytes, `receive` receive-write buffers of [`BUFFER`] bytes and one maintenance buffer of [`maintenance_len`] bytes.
 pub(crate) fn arena_sized(read: u32, read_len: u32, receive: u32) -> BufferArena<TestPlatform> {
     arena_sized_on(TestPlatform::heap(4096), read, read_len, receive)
 }
 
-/// [`arena_sized`] over `platform`, with a maintenance buffer of [`unit`] bytes.
+/// [`arena_sized`] uses the test heap; this variant uses the supplied `platform`.
 pub(crate) fn arena_sized_on<P: super::os::Platform>(
     platform: P,
     read: u32,
     read_len: u32,
     receive: u32,
 ) -> BufferArena<P> {
-    pools_on(platform, (read, read_len), (receive, BUFFER), unit())
+    pools_on(
+        platform,
+        (read, read_len),
+        (receive, BUFFER),
+        maintenance_len(),
+    )
 }
 
 /// An arena of four read-response and four receive-write buffers of
@@ -240,10 +245,16 @@ impl Drop for Unit {
     }
 }
 
-/// The calling thread's device unit in bytes: the atomic unit [`facts_for`] reports and the maintenance buffer
-/// length [`arena_sized_on`] gives. It is the held [`Unit`]'s, or 4096 while the thread holds none.
+/// The calling thread's device unit in bytes, which [`facts_for`] reports as the atomic unit: the held [`Unit`]'s,
+/// or 4096 while the thread holds none.
 pub(crate) fn unit() -> u32 {
     UNIT.get().unwrap_or(4096)
+}
+
+/// Returns [`unit`] rounded up to a power of two, the length of the maintenance buffers the fixture arenas hold. A
+/// buffer pool admits a power-of-two length, and a buffer of this length holds one block of the unit.
+pub(crate) fn maintenance_len() -> u32 {
+    unit().next_power_of_two()
 }
 
 /// Polls `volume`, over a driver whose commands progress on its own polls, until both RESET roots are persisted, formatting a volume whose root slots both decode invalid.

@@ -4,9 +4,11 @@ use super::super::device::sim::{Media, media};
 use super::super::device::{BlockWrite, RefusalReason, SubmitRefusal};
 use super::super::recovery::io_share::IGNORE;
 use super::super::recovery::{HostShare, Labeled, MetadataOutcome, ROOT_AREA, Slot};
-use super::super::volume_fixture::{MEDIA, OneBlock};
+use super::super::volume_fixture::{MEDIA, OneBlock, Unit, maintenance_len, unit};
 use super::RecoveryReport;
-use super::bootstrap_tests::{FORMAT, arena, attach_with, over, read_starts};
+use super::bootstrap_tests::{
+    FORMAT, arena, arena_maintaining, attach_with, over, read_starts, storage_at,
+};
 use super::sealed_older_root_tests::{ADMITTED, older_root, pieces};
 use super::sealed_sim_tests::{CANDIDATES, ROUNDS, constructed_as, planted, refusals, wide_root};
 use super::volume_tests::storage as plain;
@@ -49,19 +51,24 @@ fn polled_under(store: &Media, share: HostShare, label: Labeled) -> Polled {
     polled_with(store, share, label, None)
 }
 
-fn polled_refusing(store: &Media, share: HostShare, refuse_after: Option<usize>) -> Polled {
-    polled_with(store, share, Labeled::Shared, refuse_after)
+fn polled_refusing(
+    store: &Media,
+    share: HostShare,
+    label: Labeled,
+    refusal: (usize, RefusalReason),
+) -> Polled {
+    polled_with(store, share, label, Some(refusal))
 }
 
 fn polled_with(
     store: &Media,
     share: HostShare,
     label: Labeled,
-    refuse_after: Option<usize>,
+    refusal: Option<(usize, RefusalReason)>,
 ) -> Polled {
-    let mut storage = plain(2);
+    let mut storage = storage_at(unit());
     storage.recovery.io = share;
-    let buffers = arena();
+    let buffers = arena_maintaining(1, maintenance_len());
     let (disk, control) = over(store);
     let authority = crate::storage::ServingAuthority::fixture().labeled(label);
     let mut volume = attach_with(&storage, &buffers, disk, authority);
@@ -71,11 +78,8 @@ fn polled_with(
         if volume.metadata_outcome() != MetadataOutcome::Bootstrapping {
             break;
         }
-        if refuse_after.is_some_and(|count| count == reads.len() && !refusing) {
-            control.refuse_next(SubmitRefusal {
-                reason: RefusalReason::QueueFull,
-                code: None,
-            });
+        if let Some((_, reason)) = refusal.filter(|&(count, _)| count == reads.len() && !refusing) {
+            control.refuse_next(SubmitRefusal { reason, code: None });
             refusing = true;
         }
         control.tick(64);
@@ -250,6 +254,60 @@ fn a_labeled_atomic_cold_bootstrap_charges_each_read_past_its_two_slot_probes_to
     }
 }
 
+#[test]
+fn a_labeled_atomic_cold_bootstrap_at_a_12288_byte_unit_charges_its_third_block_s_whole_length() {
+    const BLOCK: u64 = 12_288;
+    let _unit = Unit::hold(BLOCK as u32);
+    for (label, outcome) in [
+        (Labeled::Unlabeled, MetadataOutcome::Unformatted),
+        (Labeled::Pending(FORMAT), MetadataOutcome::Unformatted),
+        (Labeled::Committed(FORMAT), MetadataOutcome::BlankDevice),
+    ] {
+        let labeled = polled_under(&media(MEDIA), AMPLE, label);
+        assert_eq!(
+            (labeled.outcome, labeled.starts()),
+            (outcome, vec![0, BLOCK, 2 * BLOCK]),
+            "{label:?}"
+        );
+        assert_eq!(
+            labeled.report.io_peak_bytes, BLOCK,
+            "{label:?}: the read at byte 24,576 charges its 12,288 bytes, of which 8,192 lie in the root area"
+        );
+    }
+}
+
+#[test]
+fn an_atomic_scan_read_the_device_refuses_at_its_submit_returns_its_charge_to_the_recovery_io_share()
+ {
+    let label = Labeled::Committed(FORMAT);
+    let store = valid_pair(BlockWrite::Atomic);
+    let full = polled_refusing(&store, AMPLE, label, (2, RefusalReason::QueueFull));
+    assert_eq!(
+        (full.outcome, full.starts(), full.refused),
+        (MetadataOutcome::Open, root_area_blocks(), 1),
+        "one queue-full refusal ahead of the first scan read's submit"
+    );
+    assert_eq!(
+        full.report.io_peak_bytes,
+        6 * PIECE,
+        "the refused submit's charge was returned: six scan reads, 24,576 bytes"
+    );
+    let gone = polled_refusing(&store, AMPLE, label, (2, RefusalReason::InvalidRange));
+    assert_eq!(
+        (gone.outcome, gone.starts(), gone.refused),
+        (
+            MetadataOutcome::SlotUnreadable { slot: Slot::B },
+            vec![0, PIECE],
+            1
+        ),
+        "a scan read refused for good at its submit ends the bootstrap"
+    );
+    assert_eq!(
+        gone.report.io_peak_bytes, 0,
+        "the refused submit's charge was returned"
+    );
+}
+
 /// The share drains one piece every five ticks. A labeled atomic cold bootstrap's two slot probes reach the device
 /// less than five ticks apart. Each read of the root area's other six blocks reaches it at least five ticks after
 /// the preceding read. Ignoring the share produces a gap shorter than five ticks between consecutive reads.
@@ -362,19 +420,32 @@ fn each_tick_of_a_labeled_atomic_cold_bootstrap_makes_zero_heap_allocations_and_
         Labeled::Pending(FORMAT),
         Labeled::Committed(FORMAT),
     ];
+    let copy = |label| {
+        let storage = plain(2);
+        let (disk, _control) = over(&media(MEDIA));
+        let authority = crate::storage::ServingAuthority::fixture().labeled(label);
+        let volume = attach_with(&storage, &buffers, disk, authority);
+        volume.metadata.root_area.as_ref().map(|copy| copy.len())
+    };
     let (disk, _control) = over(&media(MEDIA));
     let shared = charge(&disk, Labeled::Shared);
+    assert_eq!(copy(Labeled::Shared), None, "the shared label");
     for label in labels {
         assert_eq!(charge(&disk, label), shared + ROOT_AREA, "{label:?}");
+        assert_eq!(copy(label), Some(ROOT_AREA), "{label:?}");
     }
     let _facts = OneBlock::hold(BlockWrite::Sealed);
     let (sealed, _control) = over(&media(MEDIA));
-    let shared = charge(&sealed, Labeled::Shared);
-    for label in labels {
+    for label in [Labeled::Shared].into_iter().chain(labels) {
         assert_eq!(
             charge(&sealed, label),
             shared,
-            "{label:?}: a sealed area's labeled attach charges the shared label's amount"
+            "{label:?}: a sealed area's attach charges the 4,096-byte atomic area's shared amount"
+        );
+        assert_eq!(
+            copy(label),
+            None,
+            "{label:?}: a sealed area's attach holds no root-area copy"
         );
     }
 }
@@ -475,7 +546,12 @@ fn a_sealed_cold_bootstrap_above_the_recovery_io_share_defers_each_piece_of_a_wh
 fn a_candidate_read_the_device_refuses_at_its_submit_returns_its_charge_to_the_recovery_io_share() {
     let _facts = OneBlock::hold(BlockWrite::Sealed);
     let scan = [&[0, PIECE][..], &CANDIDATES[..]].concat();
-    let refused = polled_refusing(&valid_pair(BlockWrite::Sealed), AMPLE, Some(2));
+    let refused = polled_refusing(
+        &valid_pair(BlockWrite::Sealed),
+        AMPLE,
+        Labeled::Shared,
+        (2, RefusalReason::QueueFull),
+    );
     assert_eq!(
         (refused.outcome, refused.starts(), refused.refused),
         (MetadataOutcome::Open, scan, 1),

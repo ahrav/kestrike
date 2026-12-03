@@ -7,9 +7,10 @@ use super::super::super::record::Crc32c;
 use super::super::super::recovery::{
     FormatId, Labeled, Layout, MetadataOutcome, Root, Slot, encode,
 };
-use super::super::super::volume_fixture::{MEDIA, Unit, root_of_unit};
+use super::super::super::volume_fixture::{MEDIA, Unit, maintenance_len, root_of_unit};
 use super::super::bootstrap_tests::{
-    FORMAT, arena_maintaining, attach_with, over, read_starts, submitted, tick, writes,
+    FORMAT, arena_maintaining, attach_with, over, prefix_units_at, read_starts, storage_at,
+    submitted, tick, writes,
 };
 use super::super::metadata::{PLANT, Plant};
 use super::super::sealed_sim_tests::{another_version, place_sectored, planted};
@@ -59,38 +60,40 @@ fn refused(outcome: MetadataOutcome, reads: &[u64]) -> Opened {
     }
 }
 
-/// For 12,288-byte blocks, [`storage_of`] uses 18 × 4,096 bytes of metadata so the prefix spans exactly six blocks.
-fn prefix_units(unit: u32) -> u64 {
-    if unit == 12_288 { 18 } else { 16 }
-}
-
-fn storage_of(
-    unit: u32,
-) -> super::super::super::owner::Storage<super::super::super::test_platform::TestPlatform> {
-    if unit != 12_288 {
-        return plain(2);
-    }
-    let grown = prefix_units(unit) - 16;
-    super::super::volume_tests::storage_changed(2, |volume| {
-        volume.metadata_units += grown;
-        volume.raw_bytes += grown as usize * 4096;
-    })
-    .expect("valid")
-}
-
 /// `fault` names a read by its device start and the fault it takes.
 fn open(store: &Media, unit: u32, label: Labeled, fault: Option<(u64, Fault)>) -> Opened {
+    open_refusing(store, unit, label, fault, None)
+}
+
+fn open_refusing(
+    store: &Media,
+    unit: u32,
+    label: Labeled,
+    fault: Option<(u64, Fault)>,
+    refused: Option<u64>,
+) -> Opened {
+    use super::super::super::device::{RefusalReason, SubmitRefusal};
     let _unit = Unit::hold(unit);
-    let arena = arena_maintaining(1, unit.next_power_of_two());
-    let storage = storage_of(unit);
+    let arena = arena_maintaining(1, maintenance_len());
+    let storage = storage_at(unit);
     let (disk, control) = over(store);
     let session = crate::storage::session_at(1, 7);
     let authority = crate::storage::ServingAuthority::fixture_under(session).labeled(label);
     let mut volume = attach_with(&storage, &arena, disk, authority);
     let mut pending = fault;
+    let mut refusing = refused;
     for _ in 0..256 {
         if volume.metadata_outcome() != MetadataOutcome::Bootstrapping {
             break;
+        }
+        if let Some(behind) = refusing
+            && read_starts(&control).contains(&behind)
+        {
+            control.refuse_next(SubmitRefusal {
+                reason: RefusalReason::InvalidRange,
+                code: None,
+            });
+            refusing = None;
         }
         if let Some((at, planted)) = pending
             && let Some(&(token, _)) = submitted(&control, Operation::Read)
@@ -103,6 +106,7 @@ fn open(store: &Media, unit: u32, label: Labeled, fault: Option<(u64, Fault)>) -
         tick(&mut volume, &control);
     }
     assert!(pending.is_none(), "the planted fault met its read");
+    assert!(refusing.is_none(), "the refusal met its submit");
     let outcome = volume.metadata_outcome();
     for _ in 0..8 {
         tick(&mut volume, &control);
@@ -296,6 +300,53 @@ fn a_failed_or_short_read_of_another_position_ends_slot_unreadable_and_is_no_pas
             }
         }
     }
+    for label in [
+        Labeled::Unlabeled,
+        Labeled::Pending(FORMAT),
+        Labeled::Committed(FORMAT),
+    ] {
+        for store in [
+            media(MEDIA),
+            planted(16_384, &atomic_root(16_384, OTHER, Slot::B)),
+        ] {
+            assert_eq!(
+                unchanged(&store, || open_refusing(
+                    &store,
+                    4096,
+                    label,
+                    None,
+                    Some(4096)
+                )),
+                refused(
+                    MetadataOutcome::SlotUnreadable { slot: Slot::B },
+                    &[0, 4096]
+                ),
+                "{label:?}: the read at byte 8,192 refused for good at its submit"
+            );
+        }
+    }
+    let mut tailed = atomic_root(16_384, OTHER, Slot::B);
+    tailed[14_000] = 0xA5;
+    super::super::super::recovery::sealed_tests::reseal(&mut tailed);
+    let store = planted(16_384, &tailed);
+    let reads = [0, 12_288, 24_576];
+    for label in [
+        Labeled::Unlabeled,
+        Labeled::Pending(FORMAT),
+        Labeled::Committed(FORMAT),
+    ] {
+        assert_eq!(
+            unchanged(&store, || open(&store, 12_288, label, None)),
+            refused(MetadataOutcome::OtherDevice, &reads),
+            "{label:?}: premise: the root verifies once its last piece is read"
+        );
+        let cut = Some((24_576, Fault::Short { units: 1 }));
+        assert_eq!(
+            unchanged(&store, || open(&store, 12_288, label, cut)),
+            refused(MetadataOutcome::SlotUnreadable { slot: Slot::B }, &reads),
+            "{label:?}: the read at byte 24,576 moved its first unit alone"
+        );
+    }
 }
 
 /// `closed_during_the_read_at` attaches over a blank device under no label, on a sealed area when `sealed` is true and
@@ -385,8 +436,8 @@ fn a_position_without_its_magic_or_with_a_failed_checksum_is_no_root_and_the_dev
 fn formatted(store: &Media, unit: u32, label: Labeled) -> Opened {
     use super::super::bootstrap_tests::run;
     let _unit = Unit::hold(unit);
-    let arena = arena_maintaining(1, unit.next_power_of_two());
-    let storage = storage_of(unit);
+    let arena = arena_maintaining(1, maintenance_len());
+    let storage = storage_at(unit);
     let (disk, control) = over(store);
     let session = crate::storage::session_at(1, 7);
     let authority = crate::storage::ServingAuthority::fixture_under(session).labeled(label);
@@ -405,7 +456,7 @@ fn formatted(store: &Media, unit: u32, label: Labeled) -> Opened {
 fn own_roots(unit: u32) -> Media {
     let layout = Layout {
         unit,
-        metadata_units: prefix_units(unit),
+        metadata_units: prefix_units_at(unit),
     };
     let store = media(MEDIA);
     for slot in [Slot::A, Slot::B] {
