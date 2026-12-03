@@ -541,15 +541,16 @@ is `{"rows": [...]}`, and a row has one of three forms:
   lacks: in a text, a part of it; in a JSON list, an element equal to the mark; in a JSON object, a
   key), `count` (an object of a mark and the number of places, none overlapping, where it stands),
   `equals` (the region whole and unstripped, or a JSON value), `order` (two or more marks whose
-  first places rise), `starts`, `ends` and `"nonempty": true` (every cut is made and gives a text
-  that is not empty).
+  first places rise), `starts`, `ends` and `"nonempty": true` (every cut is made and the region it
+  leaves is a text that is not empty).
 - An entries row holds `case`, `document`, `each` (a member path to a list of objects), `region`
   (opening with a `member` cut from the element), `in` (a list of marks) and `ids`, and no other
   key: `ids` are the `id`s, in the list's order, of the elements whose region holds every mark of
-  `in`. An element whose region no cut can give holds no mark. An element whose region holds a text
-  with a lone surrogate, or is a number, a boolean or null where `in` asks a mark, fails the row and
-  names the element. Where the list holds elements and no element gives the region, the row fails
-  and names the region; an empty list holds `"ids": []`.
+  `in`. An element whose region no cut can give holds no mark. An element whose region a cut cannot
+  give because a text it reaches holds a lone surrogate, or whose region is a number, a boolean or
+  null where `in` asks a mark, fails the row and names the element. Where the list holds elements
+  and no element gives the region, the row fails and names the region; an empty list holds
+  `"ids": []`.
 - A hand row holds `case`, `hand` (a label) and `words`, any JSON value that a hand-written case
   reads through `hand`.
 
