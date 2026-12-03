@@ -1495,6 +1495,62 @@ fn negative_control_a_required_case_no_declared_case_witnesses_is_missing_eviden
     witness_all(&CASES[1..], &REQUIRED);
 }
 
+#[test]
+fn each_required_name_no_case_witnesses_fails_by_its_own_name() {
+    for missing in REQUIRED {
+        let rest: Vec<Case> = (REQUIRED.iter().filter(|name| **name != missing))
+            .map(|name| Case {
+                name,
+                bound: BOUND,
+                run: || (),
+            })
+            .collect();
+        let payload = std::panic::catch_unwind(|| witness_all(&rest, &REQUIRED))
+            .expect_err("a required name that lacks a case is unwitnessed");
+        assert_eq!(
+            payload.downcast_ref::<String>(),
+            Some(&format!("{missing} is required but no case witnessed it"))
+        );
+    }
+}
+
+#[test]
+fn the_declared_cases_carry_the_required_names_and_the_bound() {
+    assert!(CASES.iter().map(|case| case.name).eq(REQUIRED));
+    for case in &CASES {
+        assert_eq!(case.bound, Duration::from_secs(300), "{}", case.name);
+    }
+}
+
+#[test]
+fn a_case_that_returns_behind_ten_seconds_is_witnessed() {
+    witness(&Case {
+        name: "control/slow",
+        bound: BOUND,
+        run: || thread::sleep(Duration::from_millis(10_500)),
+    });
+}
+
+#[test]
+fn a_witnessed_name_s_later_invocation_fails_with_its_own_panic() {
+    let returns = Case {
+        name: "control/twice",
+        bound: BOUND,
+        run: || (),
+    };
+    let panics = Case {
+        run: || panic!("the second run refused"),
+        ..returns
+    };
+    witness(&returns);
+    let payload = std::panic::catch_unwind(|| witness(&panics))
+        .expect_err("the second invocation is judged by its own run");
+    assert_eq!(
+        payload.downcast_ref::<&str>(),
+        Some(&"the second run refused")
+    );
+}
+
 /// The cases' base is `/dev/shm` only where it is a tmpfs directory this process may write to and search: an absent
 /// path, a directory on another filesystem, a file on the tmpfs and, for a real user other than root, a directory
 /// on the tmpfs without its owner's write bit or search bit are refused, so a machine without that mount runs the
