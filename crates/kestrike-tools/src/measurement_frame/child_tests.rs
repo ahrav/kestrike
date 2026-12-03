@@ -823,7 +823,7 @@ fn a_look_that_fails_stops_and_reaps_the_child_beside_echild_which_leaves_it_run
         script(
             &program,
             &format!(
-                "#!/bin/sh\n{streams}echo $$ > '{}'\nexec /usr/bin/sleep 300\n",
+                "#!/bin/sh\n{streams}echo $$ > '{}'\nexec /usr/bin/sleep 60\n",
                 recorded.display()
             ),
         );
@@ -872,8 +872,8 @@ fn a_look_that_fails_stops_and_reaps_the_child_beside_echild_which_leaves_it_run
         } else {
             assert_eq!(left, None, "{row}: the child was reaped");
             assert!(
-                elapsed < Duration::from_secs(100),
-                "{row}: the kill ended the child ahead of its 300 seconds: {elapsed:?}"
+                elapsed < Duration::from_secs(30),
+                "{row}: the kill ended the child ahead of its 60 seconds: {elapsed:?}"
             );
         }
     }

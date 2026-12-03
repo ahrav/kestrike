@@ -811,7 +811,7 @@ fn a_listing_whose_git_does_not_exit_is_refused_at_the_limit_of_its_sources() {
     let scratch = repository("tracked-limit", &[("file", b"bytes\n")]);
     let bin = Scratch::new("tracked-limit-bin");
     let log = bin.0.join("git.log");
-    let held = git_stand_in(&bin.0, &log, "*\"ls-files\"*) exec /usr/bin/sleep 300;;");
+    let held = git_stand_in(&bin.0, &log, "*\"ls-files\"*) exec /usr/bin/sleep 30;;");
     for (limit, seconds) in [
         (Duration::from_millis(300), "0.3"),
         (Duration::from_millis(900), "0.9"),
@@ -1089,49 +1089,58 @@ fn the_listing_s_git_keeps_its_own_name_where_the_caller_s_search_selects_its_pa
 }
 
 /// The stand-in closes both streams, records its id and sleeps, so the wait loop looks at it. The
-/// hook waits for the recorded PID, then returns `EPERM` from the child-status check.
+/// hook waits for the recorded PID, then returns the row's error from the child-status check.
 #[test]
-fn a_listing_whose_look_fails_is_a_fault_with_its_git_killed_and_reaped() {
+fn a_listing_whose_look_fails_is_a_fault_with_its_git_killed_and_reaped_beside_echild() {
     use crate::measurement_frame::child::tests::{Looking, read_pid, reap, status_of};
     let scratch = repository("tracked-look", &[("file", b"bytes\n")]);
-    let bin = Scratch::new("tracked-look-bin");
-    let (log, recorded) = (bin.0.join("git.log"), bin.0.join("pid"));
-    let shown = recorded.to_str().expect("a scratch path is UTF-8");
-    assert!(!shown.contains('\''), "{shown} is quoted whole");
-    let answers = format!(
-        "*\"ls-files\"*) exec >/dev/null 2>/dev/null; echo $$ > '{shown}'; exec /usr/bin/sleep 300;;"
-    );
-    let environ = git_stand_in(&bin.0, &log, &answers);
-    let mut reader = Sources::new(scratch.0.clone(), scratch.0.clone(), environ);
-    let named = recorded.clone();
-    let looking = Looking::with(move || {
-        read_pid(&named);
-        Some(std::io::Error::from_raw_os_error(libc::EPERM))
-    });
-    let started = std::time::Instant::now();
-    let found = tracked(&mut reader);
-    let took = started.elapsed();
-    drop(looking);
-    let pid = read_pid(&recorded);
-    let left = status_of(pid);
-    if left.is_some() {
-        reap(pid);
-    }
-    assert_eq!(
-        refused(found),
-        (
-            Kind::Fault,
-            format!(
-                "`{}`: it cannot be waited for: Operation not permitted (os error 1)",
-                bin.0.join("git").display()
+    for (number, text) in [
+        (libc::EPERM, "Operation not permitted (os error 1)"),
+        (libc::ECHILD, "No child processes (os error 10)"),
+    ] {
+        let bin = Scratch::new("tracked-look-bin");
+        let (log, recorded) = (bin.0.join("git.log"), bin.0.join("pid"));
+        let shown = recorded.to_str().expect("a scratch path is UTF-8");
+        assert!(!shown.contains('\''), "{shown} is quoted whole");
+        let answers = format!(
+            "*\"ls-files\"*) exec >/dev/null 2>/dev/null; echo $$ > '{shown}'; exec /usr/bin/sleep 60;;"
+        );
+        let environ = git_stand_in(&bin.0, &log, &answers);
+        let mut reader = Sources::new(scratch.0.clone(), scratch.0.clone(), environ);
+        let named = recorded.clone();
+        let looking = Looking::with(move || {
+            read_pid(&named);
+            Some(std::io::Error::from_raw_os_error(number))
+        });
+        let started = std::time::Instant::now();
+        let found = tracked(&mut reader);
+        let took = started.elapsed();
+        drop(looking);
+        let pid = read_pid(&recorded);
+        let left = status_of(pid);
+        if left.is_some() {
+            reap(pid);
+        }
+        assert_eq!(
+            refused(found),
+            (
+                Kind::Fault,
+                format!(
+                    "`{}`: it cannot be waited for: {text}",
+                    bin.0.join("git").display()
+                )
             )
-        )
-    );
-    assert_eq!(left, None, "the listing's Git was reaped");
-    assert!(
-        took < Duration::from_secs(100),
-        "the kill ended Git ahead of its 300 seconds: {took:?}"
-    );
+        );
+        if number == libc::ECHILD {
+            assert_eq!(left, Some(false), "the listing's Git runs on, unsignaled");
+        } else {
+            assert_eq!(left, None, "the listing's Git was reaped");
+            assert!(
+                took < Duration::from_secs(30),
+                "the kill ended Git ahead of its 60 seconds: {took:?}"
+            );
+        }
+    }
 }
 
 #[test]
