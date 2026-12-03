@@ -2,13 +2,17 @@
 
 use std::ffi::OsStr;
 use std::fs;
+use std::io;
+use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
 
-use super::standins::stub_runner;
+use super::standins::{recorder, stub_runner};
 use super::support::{
     Call, Done, Fixture, HOOKLESS, MADE, MAKE_TEMP, Place, SPAWN, SPAWNED, assert_alive,
     assert_gone, at, keys, kill, pid_in, private_dir, read, root, state_of, text, wait_for, write,
 };
+use crate::process_support::{Pinned, Stat};
 
 pub fn stub_top(fx: &Fixture) -> PathBuf {
     let top = fx.root.join("top");
@@ -109,11 +113,17 @@ fn a_runner_left_by_a_killed_command_keeps_the_build_lock() {
     first.signal(libc::SIGKILL);
     let killed = first.finish();
     assert_eq!(killed.code, -libc::SIGKILL, "{}", killed.shown());
-    let runner = pid_in(&fx.state.join("base.pid"));
-    assert_alive(runner);
-    let _group = Orphan(runner);
+    let runner = Orphan(
+        fx.recorded_parent("base")
+            .expect("the build's stand-in still has the runner it recorded as its parent"),
+    );
+    assert_alive(runner.0.pid);
     let second = second_run_waits(&fx);
-    assert!(kill(runner, libc::SIGTERM));
+    assert_eq!(
+        runner.0.signal(libc::SIGTERM).ok(),
+        Some(true),
+        "the runner takes SIGTERM"
+    );
     let done = second.finish();
     assert_eq!(done.code, 0, "{}", done.shown());
     assert_eq!(done.stderr.matches("waiting for another run").count(), 1);
@@ -135,11 +145,24 @@ fn second_run_waits(fx: &Fixture) -> super::support::Running {
     second
 }
 
-struct Orphan(i32);
+/// A pidfd pins the process-group leader. `Orphan::drop` sends SIGKILL to the group when this test
+/// process is the leader's parent, the leader leads its own group and the pidfd then shows it
+/// unreaped. An unreaped process keeps its id, so the record read ahead of that probe was the
+/// leader's own; this test process is the one waiter of a child it adopted and waits for none, so the
+/// id names the leader's group at the send. `Orphan::drop` returns when either check fails.
+struct Orphan(Pinned);
 
 impl Drop for Orphan {
     fn drop(&mut self) {
-        kill(-self.0, libc::SIGKILL);
+        let own = libc::pid_t::try_from(std::process::id()).expect("a process id fits pid_t");
+        let leader = self.0.pid;
+        let adopted = matches!(
+            Stat::read(leader),
+            Ok(Some(stat)) if stat.parent == own && stat.group == leader
+        );
+        if adopted && matches!(self.0.signal(0), Ok(true)) {
+            kill(-leader, libc::SIGKILL);
+        }
     }
 }
 
@@ -151,8 +174,14 @@ fn a_build_left_by_a_killed_runner_keeps_the_build_lock() {
     fx.plan(r#"{"base": {"build_hang": true}}"#);
     let first = fx.spawn_tool(&Call::default());
     wait_for(&fx.state.join("grandchild.pid"));
-    let orphan = Orphan(pid_in(&fx.state.join("supervised.pid")));
-    assert!(kill(pid_in(&fx.state.join("base.pid")), libc::SIGKILL));
+    let orphan = Orphan(
+        fx.pinned(&fx.state.join("supervised.pid"))
+            .expect("the build's stand-in carries the fixture's state directory"),
+    );
+    drop(
+        fx.signal_recorded_parent("base", libc::SIGKILL)
+            .expect("the runner the build's stand-in recorded takes SIGKILL"),
+    );
     let done = first.finish();
     assert_eq!(done.code, 1, "{}", done.shown());
     assert!(
@@ -161,7 +190,7 @@ fn a_build_left_by_a_killed_runner_keeps_the_build_lock() {
         "{}",
         done.shown()
     );
-    assert_eq!(state_of(orphan.0), Some('S'));
+    assert_eq!(state_of(orphan.0.pid), Some('S'));
     let second = second_run_waits(&fx);
     drop(orphan);
     let done = second.finish();
@@ -558,4 +587,111 @@ fn a_signal_during_a_spawn_takes_effect_once_the_runner_is_registered() {
     });
     stopped(&fx, &done, libc::SIGTERM);
     assert_eq!(fx.build_legs(), ["base"]);
+}
+
+/// The script gets the recording stand-in's Python text as `$1` and `leg` as `$2`, and starts in the
+/// fixture's state directory.
+fn recording(fx: &Fixture, script: &str, leg: &str) -> Child {
+    Command::new("/bin/sh")
+        .args(["-c", script, "sh", &recorder(), leg])
+        .env_clear()
+        .envs(fx.env.iter().cloned())
+        .current_dir(&fx.state)
+        .stdin(Stdio::null())
+        .spawn()
+        .expect("the starting shell starts")
+}
+
+/// The bystander's id in the record models a stale parent record: the kernel can reassign the
+/// parent's id after the parent exits. If the starter exits before the stand-in records its parent,
+/// the test process adopts the stand-in. `Fixture::signal_recorded_parent` refuses to signal that
+/// adoptive parent.
+#[test]
+fn a_signal_by_a_stand_in_s_record_reaches_the_parent_the_kernel_names_and_no_other_process() {
+    let fx = Fixture::new();
+    let record = |leg: &str| {
+        wait_for(&fx.state.join(format!("{leg}.standin")));
+        fx.record(leg).expect("the stand-in's record reads")
+    };
+    let held = |standin: libc::pid_t| {
+        fx.pinned_id(standin)
+            .expect("the stand-in carries the fixture's state directory")
+    };
+    let under_a_shell = "python3 -c \"$1\" \"$2\" & wait";
+
+    let mut parent = recording(&fx, under_a_shell, "living");
+    let (standin, recorded) = record("living");
+    let _living = held(standin);
+    assert_eq!(u32::try_from(recorded).ok(), Some(parent.id()));
+    let sent = fx
+        .signal_recorded_parent("living", libc::SIGTERM)
+        .expect("the parent the kernel names takes the signal");
+    assert_eq!(sent.pid, recorded);
+    let status = parent.wait().expect("the living parent is reaped");
+    assert_eq!(
+        status.signal(),
+        Some(libc::SIGTERM),
+        "the living parent ended with {status}"
+    );
+    drop(sent);
+
+    let mut bystander = Command::new("sleep")
+        .arg("600")
+        .env_clear()
+        .envs(fx.env.iter().cloned())
+        .stdin(Stdio::null())
+        .spawn()
+        .expect("the bystander starts");
+    let mut starter = recording(&fx, under_a_shell, "other");
+    let (standin, _) = record("other");
+    let _other = held(standin);
+    write(
+        &fx.state.join("other.standin"),
+        format!("{standin} {}\n", bystander.id()),
+    );
+    let refused = fx
+        .signal_recorded_parent("other", libc::SIGTERM)
+        .expect_err("the record names a process that is not the stand-in's parent");
+    assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
+    assert!(
+        refused.to_string().contains("the kernel names"),
+        "{refused}"
+    );
+    bystander.kill().expect("the bystander is killed");
+    let status = bystander.wait().expect("the bystander is reaped");
+    assert_eq!(
+        status.signal(),
+        Some(libc::SIGKILL),
+        "the bystander ended with {status} before the case killed it"
+    );
+    starter.kill().expect("the starter is killed");
+    let status = starter.wait().expect("the starter is reaped");
+    assert_eq!(
+        status.signal(),
+        Some(libc::SIGKILL),
+        "the starter ended with {status} before the case killed it"
+    );
+
+    let late = "/bin/sh -c 'i=0; while [ ! -e go ]; do [ $i -lt 600 ] || exit 1; sleep 0.05; \
+                i=$((i + 1)); done; exec python3 -c \"$1\" \"$2\"' sh \"$1\" \"$2\" & exit 0";
+    let status = recording(&fx, late, "orphan")
+        .wait()
+        .expect("the starter is reaped");
+    assert!(status.success(), "the starter ended with {status}");
+    write(&fx.state.join("go"), "");
+    let (standin, recorded) = record("orphan");
+    let _orphan = held(standin);
+    assert_eq!(
+        u32::try_from(recorded).ok(),
+        Some(std::process::id()),
+        "this process had adopted the stand-in when it recorded its parent"
+    );
+    let refused = fx
+        .signal_recorded_parent("orphan", libc::SIGTERM)
+        .expect_err("the record names the process that adopted the stand-in");
+    assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
+    assert!(
+        refused.to_string().contains("which adopts orphans"),
+        "{refused}"
+    );
 }
