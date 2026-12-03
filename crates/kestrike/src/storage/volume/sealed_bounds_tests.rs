@@ -254,13 +254,12 @@ fn each_tick_of_a_labeled_atomic_cold_bootstrap_makes_zero_heap_allocations_and_
     }
     let storage = plain(2);
     let buffers = arena();
-    let (disk, _control) = over(&media(MEDIA));
     let clock = crate::storage::portable::scripted::ScriptedClock::trusted();
-    let charge = |label| {
+    let charge = |disk: &_, label| {
         super::attach::Volume::attach_charge(
             &storage,
             &buffers,
-            &disk,
+            disk,
             &*clock,
             &crate::storage::ServingAuthority::fixture().labeled(label),
             super::super::volume_fixture::DEPTH,
@@ -268,12 +267,24 @@ fn each_tick_of_a_labeled_atomic_cold_bootstrap_makes_zero_heap_allocations_and_
         )
         .expect("a charge")
     };
-    let shared = charge(Labeled::Shared);
-    for label in [
+    let labels = [
         Labeled::Unlabeled,
         Labeled::Pending(FORMAT),
         Labeled::Committed(FORMAT),
-    ] {
-        assert_eq!(charge(label), shared + ROOT_AREA, "{label:?}");
+    ];
+    let (disk, _control) = over(&media(MEDIA));
+    let shared = charge(&disk, Labeled::Shared);
+    for label in labels {
+        assert_eq!(charge(&disk, label), shared + ROOT_AREA, "{label:?}");
+    }
+    let _facts = OneBlock::hold(BlockWrite::Sealed);
+    let (sealed, _control) = over(&media(MEDIA));
+    let shared = charge(&sealed, Labeled::Shared);
+    for label in labels {
+        assert_eq!(
+            charge(&sealed, label),
+            shared,
+            "{label:?}: a sealed area's labeled attach charges the shared label's amount"
+        );
     }
 }

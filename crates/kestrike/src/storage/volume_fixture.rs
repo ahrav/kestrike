@@ -170,7 +170,7 @@ pub(crate) fn facts_for(capacity: u64, max_transfer: u32) -> AttachFacts {
         nawupf: 0,
         nabo: 0,
         nabspf: 0,
-        vendor: None,
+        vendor: (one_block.is_none() && !unit().is_power_of_two()).then_some((awupf, 2, 0)),
         limits: TransferLimits {
             namespace_max: max_transfer,
             boundary: 0,
@@ -219,13 +219,15 @@ thread_local! {
 pub(crate) struct Unit(std::marker::PhantomData<*const ()>);
 
 impl Unit {
-    /// Sets the calling thread's device unit to `bytes`, a power of two from 4096 to [`BUFFER`].
+    /// Sets the calling thread's device unit to `bytes`, a multiple of 4096 from 4096 to [`BUFFER`]. When
+    /// `ONE_BLOCK.get()` is `None` and `bytes` is not a power of two, [`facts_for`] sets `vendor` to
+    /// `Some((awupf, 2, 0))`.
     ///
     /// # Panics
     ///
     /// When `bytes` is outside that range, or when the thread already holds a guard, whatever its unit.
     pub(crate) fn hold(bytes: u32) -> Self {
-        assert!(bytes.is_power_of_two() && (4096..=BUFFER).contains(&bytes));
+        assert!(bytes.is_multiple_of(4096) && (4096..=BUFFER).contains(&bytes));
         assert_eq!(UNIT.get(), None, "the device unit is held once");
         UNIT.set(Some(bytes));
         Self(std::marker::PhantomData)

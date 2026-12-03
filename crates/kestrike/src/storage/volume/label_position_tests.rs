@@ -59,11 +59,30 @@ fn refused(outcome: MetadataOutcome, reads: &[u64]) -> Opened {
     }
 }
 
+/// For 12,288-byte blocks, [`storage_of`] uses 18 × 4,096 bytes of metadata so the prefix spans exactly six blocks.
+fn prefix_units(unit: u32) -> u64 {
+    if unit == 12_288 { 18 } else { 16 }
+}
+
+fn storage_of(
+    unit: u32,
+) -> super::super::super::owner::Storage<super::super::super::test_platform::TestPlatform> {
+    if unit != 12_288 {
+        return plain(2);
+    }
+    let grown = prefix_units(unit) - 16;
+    super::super::volume_tests::storage_changed(2, |volume| {
+        volume.metadata_units += grown;
+        volume.raw_bytes += grown as usize * 4096;
+    })
+    .expect("valid")
+}
+
 /// `fault` names a read by its device start and the fault it takes.
 fn open(store: &Media, unit: u32, label: Labeled, fault: Option<(u64, Fault)>) -> Opened {
     let _unit = Unit::hold(unit);
-    let arena = arena_maintaining(1, unit);
-    let storage = plain(2);
+    let arena = arena_maintaining(1, unit.next_power_of_two());
+    let storage = storage_of(unit);
     let (disk, control) = over(store);
     let session = crate::storage::session_at(1, 7);
     let authority = crate::storage::ServingAuthority::fixture_under(session).labeled(label);
@@ -173,6 +192,9 @@ fn a_root_of_a_shorter_or_a_longer_unit_ends_other_device_at_each_unit_the_disk_
         (4096, 12_288, every_block(4096)[..6].to_vec()),
         (8192, 12_288, [0, 8192, 16_384].to_vec()),
         (16_384, 12_288, [0, 16_384].to_vec()),
+        (12_288, 4096, [0, 12_288].to_vec()),
+        (12_288, 8192, [0, 12_288].to_vec()),
+        (12_288, 16_384, every_block(12_288)),
     ];
     for (unit, old, reads) in cases {
         for (format, ended) in [
@@ -204,7 +226,7 @@ fn a_root_of_a_shorter_or_a_longer_unit_ends_other_device_at_each_unit_the_disk_
 fn under_a_committed_label_another_position_s_root_ends_other_device_and_a_blank_area_blank_device()
 {
     let label = Labeled::Committed(FORMAT);
-    for unit in [4096, 8192, 16_384] {
+    for unit in [4096, 8192, 12_288, 16_384] {
         let blank = media(MEDIA);
         assert_eq!(
             unchanged(&blank, || open(&blank, unit, label, None)),
@@ -261,22 +283,32 @@ fn a_failed_or_short_read_of_another_position_ends_slot_unreadable_and_is_no_pas
                 media(MEDIA),
                 planted(16_384, &atomic_root(16_384, OTHER, Slot::B)),
             ] {
-                assert_eq!(
-                    unchanged(&store, || open(&store, 4096, label, Some((8192, fault)))),
-                    refused(
-                        MetadataOutcome::SlotUnreadable { slot: Slot::B },
-                        &[0, 4096, 8192]
-                    ),
-                    "{label:?}, {fault:?}"
-                );
+                for at in [8192, 20_480] {
+                    let reads: Vec<u64> = (every_block(4096).into_iter())
+                        .filter(|&start| start <= at)
+                        .collect();
+                    assert_eq!(
+                        unchanged(&store, || open(&store, 4096, label, Some((at, fault)))),
+                        refused(MetadataOutcome::SlotUnreadable { slot: Slot::B }, &reads),
+                        "{label:?}, {fault:?} at byte {at}"
+                    );
+                }
             }
         }
     }
 }
 
-#[test]
-fn a_close_during_the_read_of_another_position_ends_the_open_with_no_write() {
-    let _unit = Unit::hold(4096);
+/// `closed_during_the_read_at` attaches over a blank device under no label, on a sealed area when `sealed` is true and
+/// on a 4,096-byte atomic area otherwise. It holds the read that starts at device byte `at`, closes the volume, and
+/// returns the outcome, the device starts of the reads and the answer of `Volume::format`.
+fn closed_during_the_read_at(
+    at: u64,
+    sealed: bool,
+) -> (MetadataOutcome, Vec<u64>, Result<(), MetadataOutcome>) {
+    use super::super::super::device::BlockWrite;
+    use super::super::super::volume_fixture::OneBlock;
+    let _unit = (!sealed).then(|| Unit::hold(4096));
+    let _facts = sealed.then(|| OneBlock::hold(BlockWrite::Sealed));
     let arena = arena_maintaining(1, 4096);
     let storage = plain(2);
     let store = media(MEDIA);
@@ -288,22 +320,44 @@ fn a_close_during_the_read_of_another_position_ends_the_open_with_no_write() {
     let held = (0..64).find_map(|_| {
         tick(&mut volume, &control);
         let reads = submitted(&control, Operation::Read);
-        reads.iter().find(|(_, start)| *start == 8192).copied()
+        reads.iter().find(|(_, start)| *start == at).copied()
     });
-    let (token, _) = held.expect("the scan's first read");
+    let (token, _) = held.expect("the read the close meets");
     control.hold(token);
     control.set_quiesce(super::super::super::device::sim::QuiesceMode::Reset);
     for _ in 0..4 {
         let _ = volume.close();
         tick(&mut volume, &control);
     }
-    let unread = MetadataOutcome::SlotUnreadable { slot: Slot::B };
-    assert_eq!(volume.metadata_outcome(), unread);
     assert_eq!(volume.report().metadata_failed, 1);
-    assert_eq!(read_starts(&control), [0, 4096, 8192]);
-    assert!(storage.is_closed(), "a stopped scan closes admission");
-    assert_eq!(volume.format(), Err(unread));
+    assert!(storage.is_closed(), "a stopped bootstrap closes admission");
     assert!(writes(&control).is_empty());
+    (
+        volume.metadata_outcome(),
+        read_starts(&control),
+        volume.format(),
+    )
+}
+
+#[test]
+fn a_close_during_the_read_of_another_position_ends_the_open_with_no_write() {
+    let unread = MetadataOutcome::SlotUnreadable { slot: Slot::B };
+    assert_eq!(
+        closed_during_the_read_at(8192, false),
+        (unread, vec![0, 4096, 8192], Err(unread))
+    );
+}
+
+#[test]
+fn a_close_during_a_nominal_probe_or_a_sealed_area_s_scan_keeps_the_outcome_bootstrapping() {
+    for (at, sealed) in [(0, false), (4096, false), (8192, true)] {
+        let (outcome, reads, _) = closed_during_the_read_at(at, sealed);
+        assert_eq!(
+            (outcome, reads.last().copied()),
+            (MetadataOutcome::Bootstrapping, Some(at)),
+            "the read at byte {at}, sealed {sealed}"
+        );
+    }
 }
 
 #[test]
@@ -331,8 +385,8 @@ fn a_position_without_its_magic_or_with_a_failed_checksum_is_no_root_and_the_dev
 fn formatted(store: &Media, unit: u32, label: Labeled) -> Opened {
     use super::super::bootstrap_tests::run;
     let _unit = Unit::hold(unit);
-    let arena = arena_maintaining(1, unit);
-    let storage = plain(2);
+    let arena = arena_maintaining(1, unit.next_power_of_two());
+    let storage = storage_of(unit);
     let (disk, control) = over(store);
     let session = crate::storage::session_at(1, 7);
     let authority = crate::storage::ServingAuthority::fixture_under(session).labeled(label);
@@ -351,7 +405,7 @@ fn formatted(store: &Media, unit: u32, label: Labeled) -> Opened {
 fn own_roots(unit: u32) -> Media {
     let layout = Layout {
         unit,
-        metadata_units: 16,
+        metadata_units: prefix_units(unit),
     };
     let store = media(MEDIA);
     for slot in [Slot::A, Slot::B] {
@@ -365,7 +419,7 @@ fn own_roots(unit: u32) -> Media {
 
 #[test]
 fn the_device_s_own_roots_under_an_unchanged_layout_reset_and_a_blank_device_formats() {
-    for unit in [4096, 8192, 16_384] {
+    for unit in [4096, 8192, 12_288, 16_384] {
         let block = u64::from(unit);
         for label in [Labeled::Pending(FORMAT), Labeled::Committed(FORMAT)] {
             assert_eq!(
@@ -394,7 +448,7 @@ fn the_device_s_own_roots_under_an_unchanged_layout_reset_and_a_blank_device_for
 
 #[test]
 fn under_the_shared_label_the_open_issues_the_two_nominal_reads_and_formats_over_either_image() {
-    for unit in [4096, 8192, 16_384] {
+    for unit in [4096, 8192, 12_288, 16_384] {
         let block = u64::from(unit);
         for store in [media(MEDIA), ruling(true, OTHER), ruling(false, OTHER)] {
             if unit == 4096 && store.borrow()[4096..4104] != [0; 8] {

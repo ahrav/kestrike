@@ -2646,11 +2646,16 @@ fn an_atomic_warm_attach_under_a_committed_label_refuses_its_root_pair_before_an
         (MetadataOutcome::Open, blocks(8))
     );
     let clean = store.borrow().clone();
-    assert_eq!(
-        labeled_attach(&store, label, (named, layout), Some(12_288)).0,
-        MetadataOutcome::SlotUnreadable { slot: Slot::B },
-        "a failed read of another position beside a matching root is no pass"
-    );
+    for (at, read) in [(12_288, 4), (20_480, 6)] {
+        assert_eq!(
+            labeled_attach(&store, label, (named, layout), Some(at)),
+            (
+                MetadataOutcome::SlotUnreadable { slot: Slot::B },
+                blocks(read)
+            ),
+            "a failed read at byte {at} beside a matching root is no pass"
+        );
+    }
     for (at, slot, sealed) in [
         (0, Slot::A, false),
         (IO_UNIT as u64, Slot::B, false),
@@ -2798,11 +2803,16 @@ fn an_atomic_warm_attach_under_a_committed_label_refuses_its_root_pair_before_an
         );
         assert!(*store.borrow() == before, "{case}: the medium is unchanged");
         if case == "blank" {
-            assert_eq!(
-                labeled_attach(&store, label, (named, layout), Some(12_288)).0,
-                MetadataOutcome::SlotUnreadable { slot: Slot::B },
-                "a failed read of another position is no blank device"
-            );
+            for (at, read) in [(12_288, 4), (20_480, 6)] {
+                assert_eq!(
+                    labeled_attach(&store, label, (named, layout), Some(at)),
+                    (
+                        MetadataOutcome::SlotUnreadable { slot: Slot::B },
+                        blocks(read)
+                    ),
+                    "a failed read at byte {at} is no blank device"
+                );
+            }
         }
     }
     for under in [Labeled::Pending(own), Labeled::Unlabeled] {
@@ -2869,6 +2879,25 @@ fn an_atomic_warm_attach_under_a_committed_label_refuses_its_root_pair_before_an
             );
             assert!(*store.borrow() == before, "the medium is unchanged");
         }
+    }
+    let reset = super::super::super::recovery::Root::reset(
+        3,
+        crate::storage::TEST_CLOCK.encode(),
+        crate::storage::TEST_FEED.encode(),
+    );
+    for (format, ended) in [
+        (other, MetadataOutcome::OtherDevice),
+        (own, MetadataOutcome::FormatMismatch),
+    ] {
+        *store.borrow_mut() = clean.clone();
+        super::super::sealed_sim_tests::place_sectored(&store, format, &reset, Slot::B);
+        let before = store.borrow().clone();
+        assert_eq!(
+            labeled_attach(&store, label, (named, layout), None),
+            (ended, blocks(2)),
+            "a sealed root in slot B, read whole, beside the matching slot A"
+        );
+        assert!(*store.borrow() == before, "the medium is unchanged");
     }
 }
 

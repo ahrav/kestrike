@@ -176,7 +176,27 @@ fn a_position_reads_another_version_whole_and_every_other_damage_as_no_root() {
     let unit = |block: &mut [u8]| block[12..16].copy_from_slice(&8192u32.to_le_bytes());
     let foreign_wide = resealed(foreign.clone(), unit);
     let role_wide = resealed(role, unit);
+    let unmagic = resealed(root.clone(), |block| block[0] ^= 1);
+    let other_role = resealed(root.clone(), |block| block[10] = 2);
+    let no_format = resealed(root.clone(), |block| block[24..40].fill(0));
+    let no_generation = resealed(root.clone(), |block| block[40..48].fill(0));
     let invalid = [
+        (
+            "no magic, the crc resealed",
+            verified(crc, &unmagic, BlockWrite::Atomic, 1),
+        ),
+        (
+            "another role under this version, the crc resealed",
+            verified(crc, &other_role, BlockWrite::Atomic, 1),
+        ),
+        (
+            "a zero format ID, the crc resealed",
+            verified(crc, &no_format, BlockWrite::Atomic, 1),
+        ),
+        (
+            "generation zero, the crc resealed",
+            verified(crc, &no_generation, BlockWrite::Atomic, 1),
+        ),
         (
             "another version and another recorded unit, the root's role",
             verified(crc, &foreign_wide, BlockWrite::Atomic, 1),
@@ -265,6 +285,42 @@ fn a_slot_that_ends_at_or_before_the_covered_end_is_not_verified_again() {
     assert_eq!(
         elsewhere(crc, &area, (&read, READ), 24_576, [false; 2]),
         Some(Some(Ok(OTHER)))
+    );
+}
+
+/// `elsewhere` verifies a root only at the slot whose index the root records.
+#[test]
+fn a_root_that_records_the_other_slot_s_index_is_no_root_at_a_position() {
+    let crc = Crc32c::detect();
+    for unit in UNITS {
+        let area = atomic_area(unit);
+        for slot in [Slot::A, Slot::B] {
+            for (layout, root) in others(unit, OTHER, slot.other()) {
+                assert_eq!(
+                    elsewhere(crc, &area, (&image(&root, slot), READ), 0, [false; 2]),
+                    None,
+                    "unit {unit}, {layout}: slot {:?}'s root at slot {slot:?}",
+                    slot.other()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_verified_root_is_returned_ahead_of_an_unread_position_of_the_same_call() {
+    let crc = Crc32c::detect();
+    let area = atomic_area(4096);
+    let read = image(&atomic_root(8192, OTHER, Slot::B), Slot::B);
+    assert_eq!(
+        elsewhere(crc, &area, (&vec![0; ROOT_AREA], !1), 0, [false; 2]),
+        Some(None),
+        "premise: the unread piece 0 leaves a position open"
+    );
+    assert_eq!(
+        elsewhere(crc, &area, (&read, !1), 0, [false; 2]),
+        Some(Some(Ok(OTHER))),
+        "the 8,192-byte layout's slot B, read whole, verifies in the same call"
     );
 }
 

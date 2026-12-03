@@ -1154,9 +1154,18 @@ fn a_shared_record_s_sequences_hand_the_bring_up_no_label_and_no_enrollment() {
 }
 
 fn warm_run(label: Labeled) -> (Run, usize) {
+    let (run, residents, _) = warm_run_over(label, |_| {});
+    (run, residents)
+}
+
+/// `plant` receives the warm volume's device bytes before the bring-up. The third value is true when the device's
+/// bytes after the run equal its bytes after `plant`.
+fn warm_run_over(label: Labeled, plant: impl FnOnce(&mut [u8])) -> (Run, usize, bool) {
     let (store, device) = crate::host::serve::tests::warm_volume();
+    plant(&mut device.borrow_mut()[..]);
+    let before = device.borrow().clone();
     let world = World {
-        media: Some(device),
+        media: Some(Rc::clone(&device)),
         ..World::over(store)
     };
     let arena = arena_with(16, 9);
@@ -1185,7 +1194,45 @@ fn warm_run(label: Labeled) -> (Run, usize) {
     let mut owner =
         started.unwrap_or_else(|unbrought| panic!("the start ended {:?}", unbrought.exit));
     let run = inline(|| rise_to_end(&mut owner, &control, &gate, &mut renewal, (&world, 0)));
-    (run, crate::storage::owner_fixture::residents(&storage))
+    let kept = *device.borrow() == before;
+    (
+        run,
+        crate::storage::owner_fixture::residents(&storage),
+        kept,
+    )
+}
+
+#[test]
+fn a_warm_open_beside_a_root_at_another_layout_s_position_is_refused_with_nothing_loaded() {
+    use crate::storage::volume_fixture::root_of_unit;
+    let (shared, _) = warm_run(Labeled::Shared);
+    let own = shared.format.expect("the roots' format ID");
+    let (clean, restored) = warm_run(Labeled::Committed(own));
+    assert_eq!(
+        clean.rising,
+        Rising::Live,
+        "premise: the device's own roots open warm under their label"
+    );
+    assert!(restored > 0, "premise: the warm open restores entries");
+    for (format, ended) in [
+        (FormatId([0x5c; 16]), MetadataOutcome::OtherDevice),
+        (own, MetadataOutcome::FormatMismatch),
+    ] {
+        let (run, restored, kept) = warm_run_over(Labeled::Committed(own), |bytes| {
+            let root = root_of_unit(16_384, format, 3, crate::storage::Slot::B);
+            bytes[16_384..32_768].copy_from_slice(&root);
+        });
+        assert_eq!(run.outcome, ended, "{run:?}");
+        assert!(held_short(&run), "{ended:?}: {run:?}");
+        assert_eq!(
+            (run.writes, restored),
+            (0, 0),
+            "{ended:?}: no device write and nothing loaded"
+        );
+        assert!(kept, "{ended:?}: the device's bytes are unchanged");
+        assert_eq!(run.label, clean.label, "the label stays as it stood");
+        assert_eq!(run.write_requests, 0, "{ended:?}: no label write is issued");
+    }
 }
 
 #[test]
