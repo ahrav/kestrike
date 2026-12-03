@@ -16,8 +16,9 @@ use super::measure::{
 };
 use super::measure_steps_tests::{freed, made_host};
 use super::owner::{
-    Cut, KEEPING, KEPT, Opened, RETIRING, Refused, Shape, Storages, clean_stop, drawn_behind_zero,
-    identity, keep_store, open, recover_store, remove_store, settle_store, store_absent, zero,
+    Cut, KEEPING, KEPT, Opened, RETIRING, Refused, Shape, Storages, admit_store, clean_stop,
+    drawn_behind_zero, identity, keep_store, open, recover_store, remove_store, settle_store,
+    store_absent, zero,
 };
 use super::owner_tests::{Scratch, scripted, shape};
 use super::phases::{Bench, Plan, Runner, Stretch, five_phases};
@@ -1070,29 +1071,87 @@ fn a_removal_that_fails_between_two_record_steps_makes_one_draw() {
     }
 }
 
+/// `Opens` monitors opens and reads of watched directories and their immediate entries. Inotify can coalesce identical unread events.
+struct Opens(std::fs::File);
+
+impl Opens {
+    fn of(dirs: &[&Path]) -> Self {
+        use std::os::fd::FromRawFd;
+        use std::os::unix::ffi::OsStrExt;
+        // SAFETY: `inotify_init1` takes flags alone and returns a new descriptor or -1.
+        let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+        assert!(fd >= 0, "{}", std::io::Error::last_os_error());
+        // SAFETY: `fd` is an open descriptor that this function alone owns.
+        let watch = unsafe { std::fs::File::from_raw_fd(fd) };
+        for dir in dirs {
+            let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).unwrap();
+            let mask = libc::IN_OPEN | libc::IN_ACCESS;
+            // SAFETY: `path` owns its NUL-terminated string for the duration of the call.
+            let added = unsafe { libc::inotify_add_watch(fd, path.as_ptr(), mask) };
+            assert!(added >= 0, "{}", std::io::Error::last_os_error());
+        }
+        Self(watch)
+    }
+
+    /// `taken` drains the queue and returns the number of events it held.
+    fn taken(&mut self) -> usize {
+        use std::io::Read;
+        const HEADER: usize = 16;
+        let (mut events, mut buffer) = (0, [0_u8; 4096]);
+        loop {
+            let read = match self.0.read(&mut buffer) {
+                Ok(0) => return events,
+                Ok(read) => read,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return events,
+                Err(error) => panic!("{error}"),
+            };
+            let mut at = 0;
+            while at < read {
+                let name = buffer[at + HEADER - 4..at + HEADER].try_into().unwrap();
+                at += HEADER + u32::from_ne_bytes(name) as usize;
+                events += 1;
+            }
+        }
+    }
+}
+
 /// When every session accepts, `drawn_behind_zero` calls `draw` once, executes zero state-directory record steps, and preserves the directory entries and store identity.
 #[test]
 fn a_draw_that_every_session_accepts_is_made_once_and_reaches_no_file_of_the_state_directory() {
-    let scratch = BuildScratch::new();
-    let dir = scratch.path();
-    let (_lock, _) = stored(&scratch);
-    let standing = || {
-        let names = std::fs::read_dir(dir).unwrap();
-        let mut names: Vec<_> = names.map(|entry| entry.unwrap().file_name()).collect();
-        names.sort();
-        (names, identity_of(&dir.join("soak-store")))
-    };
-    let before = standing();
-    let mut calls = 0;
-    let draw = || {
-        calls += 1;
-        VecDeque::from([Ok::<_, Refused>(()), Ok(())])
-    };
-    let (drawn, reached) = scripted(Vec::new(), Box::new(|_| {}), || {
-        drawn_behind_zero(dir, draw)
-    });
-    assert_eq!(drawn.map(|drawn| drawn.len()), Ok(2));
-    assert_eq!((calls, reached, standing()), (1, Vec::new(), before));
+    for marked in [false, true] {
+        let scratch = BuildScratch::new();
+        let dir = scratch.path();
+        let (_lock, _) = stored(&scratch);
+        if marked {
+            state::publish(dir, RETIRING, b"an earlier retirement\n").unwrap();
+        }
+        let standing = || {
+            let names = std::fs::read_dir(dir).unwrap();
+            let mut names: Vec<_> = names.map(|entry| entry.unwrap().file_name()).collect();
+            names.sort();
+            (names, identity_of(&dir.join("soak-store")))
+        };
+        let before = standing();
+        let mut calls = 0;
+        let draw = || {
+            calls += 1;
+            VecDeque::from([Ok::<_, Refused>(()), Ok(())])
+        };
+        let mut opens = Opens::of(&[dir, &dir.join("soak-store")]);
+        let (drawn, reached) = scripted(Vec::new(), Box::new(|_| {}), || {
+            drawn_behind_zero(dir, draw)
+        });
+        let opened = opens.taken();
+        assert_eq!(drawn.map(|drawn| drawn.len()), Ok(2));
+        assert_eq!((calls, reached, opened), (1, Vec::new(), 0), "{marked}");
+        let (read, steps) = scripted(Vec::new(), Box::new(|_| {}), || match marked {
+            true => state::read(dir, RETIRING).is_ok_and(|marker| marker.is_some()),
+            false => admit_store(dir).is_ok(),
+        });
+        assert!(read && steps.is_empty(), "{marked}");
+        assert_ne!(opens.taken(), 0, "{marked}");
+        assert_eq!(standing(), before, "{marked}");
+    }
 }
 
 #[test]
