@@ -407,25 +407,35 @@ fn is_child(pid: u32) -> bool {
 /// `si_code` and `si_status` of its end.
 fn ended(pid: u32) -> (libc::c_int, libc::c_int) {
     let id = libc::id_t::from(pid);
-    // SAFETY: `info` is a zeroed `siginfo_t` that outlives the call, and
-    // `waitid` writes only to `info`.
-    let (waited, info) = unsafe {
-        let mut info: libc::siginfo_t = std::mem::zeroed();
-        (
-            libc::waitid(libc::P_PID, id, &raw mut info, libc::WEXITED),
-            info,
-        )
-    };
-    assert_eq!(
-        waited,
-        0,
-        "waitid {pid}: {}",
-        std::io::Error::last_os_error()
-    );
-    // SAFETY: a `waitid` for `WEXITED` that returned 0 filled the child
-    // fields of `info`.
-    let status = unsafe { info.si_status() };
-    (info.si_code, status)
+    let started = Instant::now();
+    loop {
+        // SAFETY: `info` is a zeroed `siginfo_t` that outlives the call, and
+        // `waitid` writes only to `info`.
+        let (waited, info) = unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            let waited = libc::waitid(
+                libc::P_PID,
+                id,
+                &raw mut info,
+                libc::WEXITED | libc::WNOHANG,
+            );
+            (waited, info)
+        };
+        assert_eq!(
+            waited,
+            0,
+            "waitid {pid}: {}",
+            std::io::Error::last_os_error()
+        );
+        // SAFETY: a `waitid` that returned 0 wrote the child fields of `info`
+        // or left them zeroed.
+        let (ended, status) = unsafe { (info.si_pid() != 0, info.si_status()) };
+        if ended {
+            return (info.si_code, status);
+        }
+        assert!(started.elapsed() < RELEASE, "{pid} still runs");
+        thread::sleep(Duration::from_millis(5));
+    }
 }
 
 fn await_state(pid: u32, name: Option<&str>, state: char) {
@@ -503,6 +513,13 @@ fn a_live_confirmed_tool_is_signalled_through_its_descriptor_alone_and_reaped() 
         CHILD_DEADLINE,
         || {
             let mut sibling = spawn_sh("exec cat");
+
+            let mut killed = Running::new(spawn_sh("kill -9 $$"));
+            let error = killed.run().expect_err("the run of a tool a signal killed");
+            assert_eq!(error.kind(), ErrorKind::Other, "{error}");
+            assert_eq!(error.to_string(), "");
+            drop(killed);
+            tool::acts();
 
             let held = spawn_sh("exec sleep 60");
             let pid = held.id();
@@ -636,10 +653,13 @@ fn a_tool_settled_before_its_stop_or_its_drop_gets_no_signal_and_no_further_wait
                 "the stop or the drop acted on a reaped tool"
             );
 
-            let mut running = Running::new(spawn_sh("exec cat"));
+            let finished = spawn_sh("exec cat");
+            let pid = finished.id();
+            let mut running = Running::new(finished);
             assert_eq!(tool::acts(), [OPENED, RUNNING], "new");
             running.feed("done\n");
             assert_eq!(running.run().expect("the run of cat"), "done\n");
+            assert!(!is_child(pid), "the run left {pid} unreaped");
             let ran = tool::acts();
             assert_eq!(
                 ran.last(),
@@ -950,19 +970,25 @@ fn a_tool_in_a_trace_stop_is_killed_through_its_descriptor_and_reaped() {
 
 #[test]
 fn a_run_begun_eight_seconds_after_new_ends_inside_the_deadline_and_the_cleanup_bound_from_new() {
-    let before = Instant::now();
-    let mut running = Running::new(spawn_sh("exec sleep 60"));
-    thread::sleep(Duration::from_secs(8));
-    let error = running.run().expect_err("the run past its deadline");
-    let elapsed = before.elapsed();
-    assert_eq!(error.kind(), ErrorKind::TimedOut, "{error}");
-    assert_eq!(
-        stop_record(&error).map(|stopped| (stopped.bound, stopped.reaped)),
-        Some((Bound::Deadline, true)),
-        "{error}"
-    );
-    assert!(
-        elapsed >= LIMITS.total && elapsed < LIMITS.total + LIMITS.cleanup,
-        "{elapsed:?}"
+    exact_child::run(
+        "bind::tool_tests::a_run_begun_eight_seconds_after_new_ends_inside_the_deadline_and_the_cleanup_bound_from_new",
+        CHILD_DEADLINE,
+        || {
+            let before = Instant::now();
+            let mut running = Running::new(spawn_sh("exec <&- >&- 2>&-; exec sleep 60"));
+            thread::sleep(Duration::from_secs(8));
+            let error = running.run().expect_err("the run past its deadline");
+            let elapsed = before.elapsed();
+            assert_eq!(error.kind(), ErrorKind::TimedOut, "{error}");
+            assert_eq!(
+                stop_record(&error).map(|stopped| (stopped.bound, stopped.reaped)),
+                Some((Bound::Deadline, true)),
+                "{error}"
+            );
+            assert!(
+                elapsed >= LIMITS.total && elapsed < LIMITS.total + LIMITS.cleanup,
+                "{elapsed:?}"
+            );
+        },
     );
 }

@@ -432,7 +432,7 @@ impl Tool {
             self.settle_if_exited();
             sent = match &self.process {
                 Process::Confirmed(_) => kill_by_pid(&mut self.child),
-                Process::Unwaited(error) => Err(again(error)),
+                Process::Unwaited(error) => return Err(again(error)),
                 _ => return Ok(()),
             };
         }
