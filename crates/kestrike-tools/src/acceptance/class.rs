@@ -33,7 +33,7 @@ pub const RETAINS: [&str; 2] = [RETAINED, "origin_demand"];
 /// stands for no entry. `sizing` is `None` where the run names no sizing inputs. A `sizing` that is
 /// `None` or not truthy, or an object without `scenarios`, gives each class an empty `sizing` list.
 /// A truthy non-object `sizing` or a present non-object `scenarios` value faults, and a class
-/// without a frame class gets an empty list once both read as objects.
+/// whose frame class is `null` gets an empty list once both read as objects.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Evidence {
     pub lanes: Vec<LaneEntry>,
@@ -347,9 +347,12 @@ fn verdict_of(judged: &Value) -> &Value {
 ///
 /// The caller runs the record's whole check, [`check`](fn@super::check), on `record` against the
 /// same `ctx` before the call and passes that record's entry of the class as `class`. `judge_class`
-/// reads each citation by its source's judge alone, so its object holds for a record that check
-/// passes; for a record that check refuses it gives an object or a fault, and neither stands as the
-/// record's verdict.
+/// reads each citation by its source's judge alone. For a record that check passes, each citation
+/// names a source and an item that its judge's reader takes. The call faults where `ids` holds no
+/// object under `packages` or `comparisons`, and returns each fault of [`lane_verdict`],
+/// [`package_verdict`], [`comparison_read`] and [`member_row`] over `evidence` and the catalog.
+/// When [`check`](fn@super::check) refuses a record, [`judge`](fn@super::judge) returns that
+/// refusal ahead of every class judgment.
 #[allow(clippy::too_many_arguments)]
 pub fn judge_class(
     name: &Text,
