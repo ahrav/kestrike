@@ -477,9 +477,22 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         )
     }
 
-    /// [`attach_restart`](Self::attach_restart) for a single-reach restart whose shard record holds `reach`. When
-    /// `identity_reach` classifies the mapped device entry as another reach, `attach_single_restart` returns
-    /// `AdmissionError::Binding` before the device lock and the native connect.
+    /// [`attach_restart`](Self::attach_restart) for a single-reach restart whose shard record holds `reach`.
+    ///
+    /// # Errors
+    ///
+    /// In this order: `SpdkAttachError::Authority(AdmissionError::Binding)` for a shared `reach`;
+    /// `SpdkAttachError::Config` for an invalid `config`; `SpdkAttachError::AlreadyAttached` when a driver of this
+    /// process holds the mapped address; the refusals of
+    /// [`OwnerLock::restart_authority`](crate::bind::OwnerLock::restart_authority) over `record`, in its order, as
+    /// `SpdkAttachError::Authority` or, for unreadable mappings, `SpdkAttachError::Mappings`;
+    /// `SpdkAttachError::Authority(AdmissionError::Binding)` when the mappings hold another entry than `built`, and
+    /// when `identity_reach` classifies `built` as another reach than `reach` or the build attaches no device of its
+    /// kind; `SpdkAttachError::Identity(IdentityPart::Namespace)` for a namespace ID of zero; then the connect's
+    /// checks that `attach_restart` shares (`Mappings`, `Stale`, `Identity(IdentityPart::Record)`,
+    /// `Authority(AdmissionError::Binding)` for a changed reread, `Identity` for the recorded identity,
+    /// `KernelBinding`), each ahead of the device lock; then the lock's, `Connect` for an address the transport
+    /// parse refuses, `AlreadyAttached`, and the native connect's.
     pub fn attach_single_restart(
         host: &Host,
         lock: &'l OwnerLock,

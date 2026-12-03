@@ -384,11 +384,14 @@ fn member(report: &Report) -> Verdict {
 /// the scenario judges that is still open. A scenario's credit passes, but for seven: the foreign registrant and
 /// the foreign attachment fail by the flip request with no volume lost, which their withdrawal makes, and the five
 /// scenarios whose store read returns a record regressed or under another namespace run under the store-kill
-/// profile, which earns none.
+/// profile, which earns none. A failed credit is the first failed verdict and reads none behind it, so the two
+/// foreign scenarios' credit counts only as their run's one failure: every failed verdict the credit reads
+/// ([`Report::failures`]) fails by the flip request. The verdicts such a run leaves open are not compared here.
 fn credited(report: &Report) -> bool {
     let credit = report.credit();
+    let flip = |failed: &Verdict| failed.rule() == Some(oracles::FLIP_REQUEST);
     match report.config.scenario {
-        Scenario::Foreign | Scenario::ForeignAttach => credit.rule() == Some(oracles::FLIP_REQUEST),
+        Scenario::Foreign | Scenario::ForeignAttach => flip(&credit) && report.failures().all(flip),
         Scenario::PageRegressed
         | Scenario::RecordRegressed
         | Scenario::RecordNamespace
@@ -421,6 +424,45 @@ fn a_scheduled_member_counts_only_with_the_credit_its_scenario_states() {
     let mut hostile = settle;
     hostile.config.profile = Profile::Arm(super::faults::Hostile::StoreKill);
     for (report, credit) in [(failed, flip), (hostile, Verdict::Unrun(super::HOSTILE))] {
+        assert_eq!(member(&report), Verdict::Pass, "{credit:?}");
+        assert_eq!(report.credit(), credit);
+        assert!(!credited(&report), "{credit:?}");
+    }
+}
+
+/// A failed credit names one verdict, so the verdicts of the two scenarios that state one are read here, each by
+/// its value. On root 1 the foreign attachment's run and the foreign registrant's fail the volume verdict by the
+/// flip request, at their one request, and no other: one owner, the retained set, the settle and the host share
+/// pass, no request reached an untouched shard, the census reads no reservation, and a one-zone run judges no
+/// fence. Controls on the foreign attachment's report, each of which keeps the outcome and witnesses [`member`]
+/// reads: with its settle verdict failed its credit is still the flip request's failure, and with its volume
+/// verdict passed no verdict fails and its credit is the open untouched-shard verdict; [`credited`] refuses both.
+#[test]
+fn a_foreign_scenario_s_flip_request_is_the_only_verdict_its_run_fails() {
+    let flip = Verdict::Fail(oracles::FLIP_REQUEST, "1 requests".into());
+    let stated = Verdicts {
+        one_owner: Verdict::Pass,
+        keeps_volume: flip.clone(),
+        retained: Verdict::Pass,
+        settles: Verdict::Pass,
+        within_share: Verdict::Pass,
+        untouched: Verdict::Unrun(oracles::NO_NEIGHBOUR),
+        census: Some(Verdict::Unrun(oracles::NO_RESERVATION)),
+        fenced: None,
+    };
+    let run = |config: Config| run_shared(&config).expect("a run that ends");
+    let attached = run(Config::foreign_attach(1));
+    for report in [&attached, &run(Config::foreign(1))] {
+        assert_eq!(report.verdicts, stated, "{}", report.summary());
+        assert_eq!(member(report), Verdict::Pass, "{}", report.summary());
+        assert!(credited(report), "{}", report.summary());
+    }
+    let mut unsettled = attached.clone();
+    unsettled.verdicts.settles = Verdict::Fail(oracles::UNSETTLED, "shard 1".into());
+    let mut kept = attached;
+    kept.verdicts.keeps_volume = Verdict::Pass;
+    let open = Verdict::Unrun(oracles::NO_NEIGHBOUR);
+    for (report, credit) in [(unsettled, flip), (kept, open)] {
         assert_eq!(member(&report), Verdict::Pass, "{credit:?}");
         assert_eq!(report.credit(), credit);
         assert!(!credited(&report), "{credit:?}");

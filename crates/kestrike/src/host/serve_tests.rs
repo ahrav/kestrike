@@ -2,7 +2,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use super::{
-    Attachment, Custody, Endpoint, Rising, Unbrought, bring_up, short_of_live, start_up,
+    Attachment, Custody, Endpoint, Handover, Rising, Unbrought, bring_up, short_of_live, start_up,
     start_up_with_nonce, turn_up,
 };
 use crate::failover::evidence::Pair;
@@ -156,6 +156,19 @@ pub(super) fn attachment(storage: &Storage<TestPlatform>) -> Attachment<'_, Test
     }
 }
 
+/// The hand-over of a bring-up whose case reads no final status: `link`'s cell, the holder, shard and run of the
+/// cases' restarting host, and a volume with no recovery attempt.
+pub(super) fn unread(link: &crate::host::link::Link) -> Handover<'_> {
+    Handover {
+        holder: crate::failover::takeover::tests::holder_of(crate::failover::restart::tests::host()),
+        shard: crate::storage::store_tests::shard(),
+        run: crate::host::link::tests::run(2),
+        status: &link.status,
+        recovery: crate::failover::report::RecoveryStatus::NO_ATTEMPT,
+        tries: 1,
+    }
+}
+
 /// A turn clock that ticks `control`'s device once per owner poll and fails the test past 4,000 polls.
 pub(super) fn turns(control: &SimControl) -> impl FnMut() -> u64 {
     let turn = Cell::new(0_u64);
@@ -229,6 +242,7 @@ fn a_restart_recovers_at_the_next_attempt_and_loads_warm_to_live_with_no_device_
             &mut budget,
             None,
             turns(&control),
+            unread(&crate::host::link::Link::default()),
         )
     })
     .unwrap_or_else(|unbrought| panic!("the bring-up ended {:?}", unbrought.exit));
@@ -288,6 +302,7 @@ fn a_fresh_acquisition_recovers_at_attempt_one_and_reaches_live_with_an_empty_in
             &mut budget,
             None,
             turns(&control),
+            unread(&crate::host::link::Link::default()),
         )
     })
     .unwrap_or_else(|unbrought| panic!("the bring-up ended {:?}", unbrought.exit));
@@ -443,16 +458,35 @@ fn the_start_draws_the_boot_nonce_from_the_os_and_the_nonce_entry_takes_its_call
 
 /// The warm restart's tenure over `media` on `registry`, recovered over `arena` on `clock`, and its driver's control.
 fn restarted<'a>(
-    (store, registry, media): (&Shared, &Control, &Media),
+    parts: (&Shared, &Control, &Media),
     arena: &'a BufferArena<TestPlatform>,
     clock: &'a Ticking,
 ) -> (Tenure<'a, TestPlatform, Reserving>, SimControl) {
+    let mut attempts = crate::failover::report::RecoveryStatus::NO_ATTEMPT;
+    restarted_at(parts, arena, clock, (&mut attempts, 0))
+}
+
+/// [`restarted`] as an incarnation that starts at the turn time of `marks` and marks its recovery status, the
+/// volume's.
+fn restarted_at<'a>(
+    (store, registry, media): (&Shared, &Control, &Media),
+    arena: &'a BufferArena<TestPlatform>,
+    clock: &'a Ticking,
+    marks: (&mut crate::failover::report::RecoveryStatus, u64),
+) -> (Tenure<'a, TestPlatform, Reserving>, SimControl) {
     let own = crate::host::recover_tests::role_pair(Role::Restart, store);
     let (disk, control) = host_over(registry, media, own);
-    (
-        tenure(recovered(Role::Restart, store, disk, arena, clock)),
-        control,
-    )
+    let serving = Box::new(crate::storage::gate_fixture::ZeroClock);
+    let recovery = crate::host::recover_tests::recovered_on(
+        Role::Restart,
+        store,
+        disk,
+        arena,
+        clock,
+        serving,
+        marks,
+    );
+    (tenure(recovery), control)
 }
 
 /// Ends `custody` the way its caller must: a driver directly, a volume through its quiesced release, and an owner
@@ -545,12 +579,13 @@ fn unbrought_reading(
             &mut budget,
             None,
             now_us,
+            unread(&crate::host::link::Link::default()),
         )
     });
     let Err(unbrought) = brought else {
         panic!("the bring-up reached Live");
     };
-    let Unbrought { exit, custody } = *unbrought;
+    let Unbrought { exit, custody, .. } = *unbrought;
     let (kind, outcome) = match &custody {
         Custody::Driver { .. } => ("driver", None),
         Custody::Volume { volume, .. } => ("volume", Some(volume.metadata_outcome())),
@@ -619,6 +654,7 @@ fn driven(
                 &mut budget,
                 None,
                 &mut now,
+                unread(&crate::host::link::Link::default()),
             );
             match brought {
                 Ok(owner) => (Rising::Live, owner),
@@ -1544,6 +1580,7 @@ fn a_cold_restart_after_an_unconfirmed_fresh_tenure_formats_and_reaches_live() {
                 &mut budget,
                 None,
                 turns(&control),
+                unread(&crate::host::link::Link::default()),
             )
         })
         .unwrap_or_else(|unbrought| panic!("the bring-up ended {:?}", unbrought.exit));
@@ -1628,6 +1665,7 @@ fn ebs_open_requests(restart: bool, handle: bool) -> Vec<(bool, crate::storage::
             &mut budget,
             handle.then_some(&mut renewal),
             turns(&control),
+            unread(&crate::host::link::Link::default()),
         )
     })
     .unwrap_or_else(|unbrought| panic!("{role:?}: the bring-up ended {:?}", unbrought.exit));
@@ -1679,8 +1717,12 @@ struct HeldLoad {
     exit: Exit,
     /// What the returned owner reports of its refused load.
     load: Option<crate::failover::report::RefusedLoad>,
-    /// The final status the incarnation handed over.
+    /// The status the bring-up left in the link's cell as it returned, ahead of the agent's take.
     last: Option<crate::host::link::Status>,
+    /// The final status the bring-up returned as not handed over.
+    unpublished: Option<crate::host::link::Status>,
+    /// What the volume's recovery status, as `recover` left it for the restart, reads at the bring-up's last turn.
+    recovery: crate::failover::report::Recovery,
     /// Each report the agent sealed after the hand-over: its time since the hand-over's turn, its entries of the
     /// shard and its producer-missing gauge.
     reports: Vec<(
@@ -1698,15 +1740,17 @@ const AGENT_US: u64 = 1_000;
 
 /// A same-host restart over [`warm_volume`] whose one certified suffix block is `block`, beside the production host
 /// agent. The incarnation publishes `Starting`, which the agent takes; its restart runs through `recover`, which
-/// bumps the record to the renewed tenure; `bring_up` loads the volume and ends short of `Live`; and the caller asks
-/// [`held_load_status`](crate::host::recover::held_load_status) for the final status and hands over the one it
-/// builds, before it tears the owner down. The agent then turns once a period for 40 periods, past the status
-/// staleness bound and at the restart grace, with one sync of the bumped record after its first turn.
-fn held_load(block: Block) -> HeldLoad {
+/// bumps the record to the renewed tenure and marks the volume's recovery status from turn time 0; and `bring_up`
+/// loads the volume, ends short of `Live` and hands over the final status
+/// [`held_load_status`](crate::host::recover::held_load_status) builds, before the caller tears the owner down.
+/// While `taken` is set the agent's caller holds the link's cell for a take throughout the bring-up, and lets go
+/// as the bring-up returns. The agent then turns once a period for 40 periods, past the status staleness bound and
+/// at the restart grace, with one sync of the bumped record after its first turn.
+fn held_load(block: Block, taken: bool) -> HeldLoad {
     use crate::failover::arbiter::{ArbiterBounds, Clock, Partition};
     use crate::failover::detect::DetectBounds;
     use crate::failover::detect::host::WatchBounds;
-    use crate::failover::report::{Phase, Reader, RecoveryKind, RecoveryStatus};
+    use crate::failover::report::{Phase, Reader, RecoveryStatus};
     use crate::failover::restart::tests::{host as a_host, volume_id};
     use crate::failover::sim::host;
     use crate::failover::takeover::tests::{c_host, holder_of};
@@ -1714,7 +1758,6 @@ fn held_load(block: Block) -> HeldLoad {
     use crate::host::agent::{Agent, Inputs, RESTART_GRACE_US, STALE_US, Synced};
     use crate::host::link::tests::run;
     use crate::host::link::{Link, Status};
-    use crate::host::recover::{hand_over, held_load_status};
     use crate::storage::device::DeviceStatus;
     use crate::storage::device::sim::{Captured, Fault};
     use crate::storage::store_tests::shard;
@@ -1788,7 +1831,9 @@ fn held_load(block: Block) -> HeldLoad {
     turn(&mut agent, H, false);
 
     let (arena, clock) = (arena_with(16, 9), Ticking::default());
-    let (acquired, control) = restarted((&store, &registry, &media), &arena, &clock);
+    let mut attempts = RecoveryStatus::NO_ATTEMPT;
+    let marks = (&mut attempts, 0);
+    let (acquired, control) = restarted_at((&store, &registry, &media), &arena, &clock, marks);
     let renewed = acquired.authority.session().target();
     let volume_storage = storage(1);
     let wire = Wire::new();
@@ -1817,6 +1862,15 @@ fn held_load(block: Block) -> HeldLoad {
         at.set(ticks());
         at.get()
     };
+    let held = Handover {
+        holder: holder_of(a_host()),
+        shard: shard(),
+        run: run(2),
+        status: &link.status,
+        recovery: attempts,
+        tries: 8,
+    };
+    let taking = taken.then(|| link.status.hold());
     let brought = inline(|| {
         bring_up(
             &HostGate::qualified(),
@@ -1826,27 +1880,21 @@ fn held_load(block: Block) -> HeldLoad {
             &mut budget,
             None,
             now_us,
+            held,
         )
     });
+    drop(taking);
     assert_eq!(faulted.get(), block == Block::Unreadable, "the fault");
     let Err(unbrought) = brought else {
         panic!("the bring-up reached Live");
     };
     let load = unbrought.refused_load();
-    let mut attempts = RecoveryStatus::NO_ATTEMPT;
-    attempts.start(RecoveryKind::Restart, 0);
-    attempts.complete();
-    let holder = holder_of(a_host());
-    let last = held_load_status(
-        (&holder, shard(), run(2)),
-        (&unbrought.exit, load),
-        attempts,
-        at.get(),
-    );
-    if let Some(status) = last {
-        assert!(hand_over(&link.status, status, 8).is_ok(), "the hand-over");
-    }
-    let Unbrought { exit, custody } = *unbrought;
+    let last = *link.status.hold();
+    let Unbrought {
+        exit,
+        custody,
+        unpublished,
+    } = *unbrought;
     drop(release(custody, &control));
 
     let handed = 2 * H;
@@ -1866,6 +1914,8 @@ fn held_load(block: Block) -> HeldLoad {
         exit,
         load,
         last,
+        unpublished: unpublished.map(|status| *status),
+        recovery: attempts.recovery(at.get()),
         reports,
         unhealthy_from,
     }
@@ -1890,7 +1940,7 @@ fn a_bring_up_held_on_a_refused_warm_load_reports_its_entry_at_the_renewed_tenur
         (Block::Damaged, LoadRefusal::StaleWrite, "stale-write", 0),
     ];
     for (block, refusal, label, unread) in rows {
-        let held = held_load(block);
+        let held = held_load(block, false);
         let renewed = held.renewed;
         assert_eq!(held.exit, Exit::Held { recovery: renewed }, "{block:?}");
         assert_eq!(renewed.attempts, 5, "{block:?}: the restart's own bump");
@@ -1950,10 +2000,93 @@ fn a_bring_up_held_on_a_refused_warm_load_reports_its_entry_at_the_renewed_tenur
     }
 }
 
+/// A bring-up held on a refused warm load hands over its final status itself, with the recovery part of the
+/// status `recover` marked for the restart that acquired the tenure (HELD-LOAD, STATUS-FOLLOWS-SEQUENCE). As the
+/// bring-up returns, the link's cell holds one status of the incarnation's run: phase `Held`, no status tenure, the
+/// held target, the exit label, and an entry with the load's refusal whose recovery part reads a completed
+/// restart, the first attempt of the writer's boot, aged from the incarnation's start to the bring-up's last
+/// turn. The bring-up returns no status as not handed over, and every report the agent seals
+/// afterwards holds that entry as the bring-up published it.
+#[test]
+fn a_bring_up_held_on_a_refused_warm_load_hands_over_its_final_status_with_its_restart_s_recovery()
+{
+    use crate::failover::report::{Ended, Phase, Recovery, RecoveryKind, RecoveryOutcome};
+    use crate::host::link::tests::run;
+    use crate::storage::LoadRefusal;
+    let rows = [
+        (Block::Unreadable, LoadRefusal::Unreadable),
+        (Block::Damaged, LoadRefusal::StaleWrite),
+    ];
+    for (block, refusal) in rows {
+        let held = held_load(block, false);
+        assert_eq!(held.unpublished, None, "{block:?}");
+        let last = held.last.expect("the status the bring-up handed over");
+        assert_eq!(
+            (last.run(), last.phase, last.tenure, last.target, last.ended),
+            (
+                run(2),
+                Phase::Held,
+                None,
+                Some(held.renewed),
+                Some(Ended::Held)
+            ),
+            "{block:?}"
+        );
+        let entry = last.entry.expect("the final status's entry");
+        assert!(entry.held_load(), "{block:?}");
+        assert_eq!(entry.load_refusal, Some(refusal), "{block:?}");
+        let age_us = held.recovery.age_us;
+        assert!(age_us.is_some_and(|age| age > 0), "{block:?}: {age_us:?}");
+        let marked = Recovery {
+            kind: Some(RecoveryKind::Restart),
+            outcome: Some(RecoveryOutcome::Completed),
+            attempts: Some(1),
+            age_us,
+            ..Recovery::UNAVAILABLE
+        };
+        assert_eq!(held.recovery, marked, "{block:?}: the restart's marks");
+        assert_eq!(entry.recovery, marked, "{block:?}");
+        assert!(!held.reports.is_empty(), "{block:?}");
+        for (since, entries, _) in &held.reports {
+            assert_eq!(entries[..], [entry], "{block:?}, {since} us after");
+        }
+    }
+}
+
+/// A hand-over that fails on every try comes back with the bring-up. The agent's caller holds the link's cell for a
+/// take while the bring-up runs, so each of its eight tries is refused: the bring-up returns the final status as
+/// not handed over, the cell holds nothing, and no report the agent seals afterwards holds an entry of the shard.
+#[test]
+fn a_held_bring_up_whose_hand_over_fails_returns_the_final_status_unpublished() {
+    use crate::failover::report::{Ended, Phase};
+    use crate::storage::LoadRefusal;
+    let held = held_load(Block::Damaged, true);
+    assert_eq!(
+        held.exit,
+        Exit::Held {
+            recovery: held.renewed
+        }
+    );
+    assert_eq!(held.last, None, "the cell holds nothing");
+    let kept = held.unpublished.expect("the status the bring-up kept");
+    assert_eq!(
+        (kept.phase, kept.tenure, kept.target, kept.ended),
+        (Phase::Held, None, Some(held.renewed), Some(Ended::Held))
+    );
+    let entry = kept.entry.expect("the final status's entry");
+    assert_eq!(entry.load_refusal, Some(LoadRefusal::StaleWrite));
+    assert_eq!(entry.recovery, held.recovery);
+    assert!(!held.reports.is_empty());
+    for (since, entries, _) in &held.reports {
+        assert!(entries.is_empty(), "{since} us after: {entries:?}");
+    }
+}
+
 /// The control on the other side of HELD-LOAD: a bring-up that holds with no refused load hands over no final
 /// status. C's recorded pair holds the reservation at the bring-up's first Report, so the authority withdraws with
-/// no flip and the bring-up ends `Exit::Held` with the owner returned; the owner reports no refused load, and
-/// `held_load_status` builds nothing for the hold.
+/// no flip and the bring-up ends `Exit::Held` with the owner returned; the owner reports no refused load,
+/// `held_load_status` builds nothing for the hold, and the bring-up leaves the link's cell empty and returns no
+/// status as not handed over.
 #[test]
 fn a_bring_up_held_with_no_refused_load_hands_over_no_final_status() {
     use crate::failover::report::{RecoveryKind, RecoveryStatus};
@@ -1973,6 +2106,7 @@ fn a_bring_up_held_with_no_refused_load_hands_over_no_final_status() {
     let wire = Wire::new();
     let receive = wire.pool();
     let mut budget = EngineBudget::new(1 << 26);
+    let link = crate::host::link::Link::default();
     let brought = inline(|| {
         bring_up(
             &HostGate::qualified(),
@@ -1982,6 +2116,7 @@ fn a_bring_up_held_with_no_refused_load_hands_over_no_final_status() {
             &mut budget,
             None,
             turns(&control),
+            unread(&link),
         )
     });
     let Err(unbrought) = brought else {
@@ -1990,6 +2125,8 @@ fn a_bring_up_held_with_no_refused_load_hands_over_no_final_status() {
     assert_eq!(unbrought.exit, Exit::Held { recovery: target });
     assert!(matches!(unbrought.custody, Custody::Owner(_)));
     assert_eq!(unbrought.refused_load(), None);
+    assert_eq!(link.status.take(), None, "nothing handed over");
+    assert_eq!(unbrought.unpublished, None);
     let mut attempts = RecoveryStatus::NO_ATTEMPT;
     attempts.start(RecoveryKind::Restart, 0);
     attempts.complete();

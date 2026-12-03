@@ -249,6 +249,8 @@ where
         plane,
         refusals,
     };
+    // The incarnation starts at the round's time on the host agents' clock, which dates its report entry.
+    let mut recovery = cell.marked(of.host);
     let (recovered, kept) = keeping(cell, || {
         host::recover(
             &gate,
@@ -260,8 +262,10 @@ where
             sources,
             fencer,
             Box::new(clock),
+            (&mut recovery, round * ROUND_US),
         )
     });
+    cell.mark(of.host, recovery);
     // The fencer reads its clock only inside `recover`.
     drop(released);
     let incarnation = match recovered {
@@ -432,6 +436,7 @@ where
     let read_at = witness.as_ref().map_or(round * ROUND_US, |(_, at)| *at);
     let status = host::link::StatusCell::default();
     let mut witness = witness.map(|(witness, _)| witness);
+    let mut recovery = cell.marked(of.host);
     let signals = host::Signals {
         stop: &stop,
         period,
@@ -441,6 +446,7 @@ where
         run: super::hosts::run(0, 0),
         // The fleet's detector window is one round.
         window_us: ROUND_US,
+        recovery: &mut recovery,
     };
     let standby = crate::failover::reconcile::StandbyGate::qualified();
     let (stood, kept) = keeping(cell, || {
@@ -455,6 +461,7 @@ where
             signals,
         )
     });
+    cell.mark(of.host, recovery);
     drop(released);
     // The status the wait published last: the host's agent turns it over through `Fleet::statuses`.
     let status = status.take();
