@@ -93,7 +93,9 @@ fn a_text_reads_each_line_ending_as_a_newline() {
 
 /// A comment, a nested block comment whole and one that never closes, are one space each, a string
 /// after its prefix is `""`, a char literal is `''`, and a lifetime stays; the normal form keeps one
-/// space only between two word characters of any script.
+/// space only between two word characters, a letter, a number or `_` that Unicode had assigned by
+/// version 13.0: the space beside U+16F4, a letter of Unicode 7.0, stays, and the space beside
+/// U+1E4D0, a letter of Unicode 15.0, closes.
 #[test]
 fn code_writes_each_literal_as_one_token() {
     let source = "fn   f ( a :  u8 ) -> u8 { a + 1 } // tail\n/* c /* nested */ */ let s = b\"str\"; \
@@ -110,11 +112,17 @@ fn code_writes_each_literal_as_one_token() {
         normalized("let \u{e9} = ( a ) ; let \u{b2} b = \u{e9} \u{b2};"),
         "let \u{e9}=(a);let \u{b2} b=\u{e9} \u{b2};"
     );
+    assert_eq!(
+        normalized("let a\u{16f4} b = a\u{1e4d0} b ;"),
+        "let a\u{16f4} b=a\u{1e4d0}b;"
+    );
 }
 
-/// A header counts where no word character or `.` precedes it and no word character of any script
-/// follows it; a `;` before the brace leaves no body, a block that never closes gives none, and a
-/// header inside an earlier body gives a body of its own.
+/// A header counts where no word character or `.` precedes it and no word character follows it, a word
+/// character being a letter, a number or `_` that Unicode had assigned by version 13.0: U+16F4 on
+/// either side hides a header, and U+1E4D0, a letter of Unicode 15.0, hides none. A `;` before the
+/// brace leaves no body, a block that never closes gives none, and a header inside an earlier body
+/// gives a body of its own.
 #[test]
 fn a_header_counts_only_at_its_word_edges() {
     let source = "fn f() { a } fn f;\n.fn f { b }\nxfn f { c }\nfn f\u{e9} { d }\nfn f\u{b2} { e }\n\
@@ -124,6 +132,9 @@ fn a_header_counts_only_at_its_word_edges() {
         bodies("fn f() { fn f() { x } }", "fn f"),
         ["{ fn f() { x } }", "{ x }"]
     );
+    let beside = |c: char| bodies(&format!("fn f{c} {{ a }}\n{c}fn f {{ b }}\n"), "fn f");
+    assert_eq!(beside('\u{16f4}'), Vec::<String>::new());
+    assert_eq!(beside('\u{1e4d0}'), ["{ a }", "{ b }"]);
 }
 
 /// `body_spans` returns the byte offsets of the bodies `bodies` returns: two items with one body text
