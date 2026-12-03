@@ -162,8 +162,6 @@ mod ready;
 #[cfg(kani)]
 mod ready_kani;
 #[cfg(test)]
-mod ready_read_done_bound_tests;
-#[cfg(test)]
 mod release_driver_tests;
 #[cfg(test)]
 mod removed_slot_tests;

@@ -1,6 +1,6 @@
 use super::super::config::{ConfigError, StorageConfig};
 use super::super::device::sim::{
-    Event, Fault, Mode, QuiesceMode, SimConfig, SimControl, SimDisk, StatusForm,
+    Event, Fault, Mode, Origin, QuiesceMode, SimConfig, SimControl, SimDisk, StatusForm,
 };
 use super::super::device::{
     BufferArena, BufferConfig, CommandToken, Completion, DeviceStatus, IO_UNIT, Operation,
@@ -489,6 +489,11 @@ pub(super) fn last_submitted(control: &SimControl) -> CommandToken {
 
 pub(super) fn submits(control: &SimControl) -> usize {
     control.accepted(Operation::Read) + control.accepted(Operation::Write)
+}
+
+/// The submits the device refused so far, by its model or by a scripted refusal; a test takes the difference around a call.
+pub(super) fn refused(control: &SimControl) -> usize {
+    control.refused(Origin::Model) + control.refused(Origin::Script)
 }
 
 /// The bytes of every command the device executed so far; a test takes the difference around a read.
@@ -2471,13 +2476,6 @@ fn a_full_device_queue_ends_the_ticks_submit_attempts() {
     for op in &ops {
         volume.grant_read(*op).expect("live");
     }
-    let refused = |control: &SimControl| {
-        control
-            .events()
-            .iter()
-            .filter(|event| matches!(event, Event::Refused { .. }))
-            .count()
-    };
     let mut out = Vec::with_capacity(8);
     let (mut before, mut report, mut armed) = (0, None, false);
     turn_until(|| {
