@@ -440,6 +440,7 @@ fn received(from: &OwnedFd, limit: Duration) -> io::Result<io::Result<OwnedFd>> 
 /// returns 0 and at least `within` has elapsed.
 fn reap(child: libc::pid_t, within: Duration) -> io::Result<bool> {
     let start = Instant::now();
+    let mut pause = Duration::from_micros(50);
     loop {
         // SAFETY: `waitpid` accepts a null status pointer to discard the status.
         let reaped = unsafe { libc::waitpid(child, std::ptr::null_mut(), libc::WNOHANG) };
@@ -454,7 +455,8 @@ fn reap(child: libc::pid_t, within: Duration) -> io::Result<bool> {
         } else if start.elapsed() >= within {
             return Ok(false);
         } else {
-            std::thread::sleep(Duration::from_millis(1));
+            std::thread::sleep(pause);
+            pause = (pause * 2).min(Duration::from_millis(10));
         }
     }
 }
