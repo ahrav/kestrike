@@ -2709,6 +2709,61 @@ fn an_atomic_warm_attach_under_a_committed_label_refuses_its_root_pair_before_an
         );
         assert!(*store.borrow() == before, "{case}: the medium is unchanged");
     }
+    for (fault, slot) in [(0, Slot::A), (IO_UNIT as u64, Slot::B)] {
+        let mut bytes = clean.clone();
+        let peer = match slot {
+            Slot::A => IO_UNIT..2 * IO_UNIT,
+            Slot::B => 0..IO_UNIT,
+        };
+        bytes[peer].fill(0);
+        *store.borrow_mut() = bytes;
+        let before = store.borrow().clone();
+        let ended = relaunched_under(
+            sourced(),
+            (&store, 1, false),
+            label,
+            naming(named, layout, Vec::new()),
+            |storage, volume, control| {
+                use super::super::super::device::DeviceStatus;
+                use super::super::super::device::sim::Fault;
+                let mut faulted = false;
+                for _ in 0..64 {
+                    let _ = volume.poll_storage(0, &mut Vec::with_capacity(16));
+                    let reads = submitted(control, Operation::Read);
+                    if let Some(&(token, _)) = reads.iter().find(|(_, start)| *start == fault) {
+                        control.fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
+                        faulted = true;
+                        break;
+                    }
+                    control.tick(64);
+                }
+                assert!(faulted, "slot {slot:?}: the nominal read was faulted");
+                load(volume, control);
+                (
+                    volume.metadata_outcome(),
+                    root_reads(control),
+                    prefix_reads(control),
+                    resident(storage),
+                    writes(control),
+                )
+            },
+        );
+        assert_eq!(
+            ended,
+            (
+                MetadataOutcome::SlotUnreadable { slot },
+                nominal.clone(),
+                Vec::new(),
+                0,
+                0
+            ),
+            "a failed nominal read at slot {slot:?} beside a zeroed peer"
+        );
+        assert!(
+            *store.borrow() == before,
+            "slot {slot:?}: the medium is unchanged"
+        );
+    }
 }
 
 /// A record whose suffix is recorded longer than the layout's delta region refuses `Unloadable(Unreadable)`, ahead of
