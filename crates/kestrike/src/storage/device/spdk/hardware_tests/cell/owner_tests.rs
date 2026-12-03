@@ -5833,6 +5833,70 @@ fn a_get_through_a_new_local_waits_for_the_record_an_earlier_local_left_undraine
     behind_an_ended_get(1, true);
 }
 
+/// Three gets end in error while the command ahead of each is held, so their read records fill the three read operations. Two further gets are kept. Once the first held command drains, the get that started first reads and ends first.
+#[test]
+fn kept_gets_start_in_the_order_they_were_asked_once_a_read_operation_frees() {
+    use crate::storage::device::sim::{Fault, Stage};
+    let text = r#"{"read_ops":3,"read_commands":6,"read_ahead":1,"buffer_bytes":16384,"table_depth":12,"metadata_commands":1}"#;
+    let tuned = Shape {
+        record: Some(super::shape::Record::parse(text.as_bytes()).unwrap()),
+        concurrency: 3,
+        ..shape()
+    };
+    let scratch = Scratch::new();
+    let arena = tuned.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::shaped(&arena, &tuned);
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, scratch.path(), &tuned, &storages, &mut || Ok(()));
+    let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+    for key in [1, 3, 5, 7, 9] {
+        let fill = [request(Op::Fill, key)];
+        let acked = together(&mut rig, scratch.path(), &mut tenure, (&tuned, &fill));
+        assert_eq!(acked, [Outcome::Acked]);
+    }
+    let control = rig.control().unwrap().clone();
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &tuned.classes).unwrap();
+    let (mut ended, mut held) = (Vec::new(), Vec::new());
+    for (id, key) in [(0, 1), (1, 3), (2, 5)] {
+        assert_eq!(ops.start(id, request(Op::Get, key)), None);
+        let commands = control.ready(Stage::Execute);
+        assert_eq!(commands.len(), 2, "the get's command and its command ahead");
+        control.fault(commands[0], Fault::CorruptSuccess);
+        control.hold(commands[1]);
+        held.push(commands[1]);
+        for _ in 0..65536 {
+            if !ended.is_empty() {
+                break;
+            }
+            ops.step(&mut ended);
+        }
+        assert_eq!(ended, [(id, Outcome::Error)]);
+        ended.clear();
+    }
+    assert_eq!(control.pending(), 3, "each command ahead is held");
+    let submitted = ops.report().reads_submitted;
+    assert_eq!(ops.start(3, request(Op::Get, 7)), None);
+    assert_eq!(ops.start(4, request(Op::Get, 9)), None);
+    for _ in 0..16 {
+        ops.step(&mut ended);
+    }
+    let kept = ops.report().reads_submitted == submitted;
+    assert_eq!((kept, ended.len(), ops.in_flight()), (true, 0, 2));
+    control.release(held[0]);
+    for _ in 0..65536 {
+        if !ended.is_empty() {
+            break;
+        }
+        ops.step(&mut ended);
+    }
+    assert_eq!(ended, [(3, Outcome::Hit)], "the get asked first");
+    control.release(held[1]);
+    control.release(held[2]);
+    assert_eq!(drained(&mut ops, || {}), [(4, Outcome::Hit)]);
+    drop(ops);
+    stop(&mut rig, tenure).unwrap();
+}
+
 /// `alone` returns the peak number of submitted but undelivered read commands of the get of key 2 after the gets of `others` end. All gets share `commands` read commands.
 fn alone(commands: u32, ahead: u8, others: &[u64]) -> usize {
     use crate::storage::device::sim::{Captured as Seen, Stage};
