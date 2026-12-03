@@ -76,8 +76,9 @@ impl<C: Case> Episode<'_, C> {
     /// A clock reading's system error. The signal an armed record raises at a call, at a sleep, or
     /// where a failure or a contamination is to be recorded, which then stays unrecorded; under a
     /// disarmed record a stored signal stays pending and the phase goes on. [`Failure::Refused`],
-    /// before any reading, where the effect timeout exceeds the largest representable float, and
-    /// for a call limit or a sleep past its range. [`Failure::Unreadable`] where the section's
+    /// before any reading, where the effect timeout exceeds the largest representable float.
+    /// [`Failure::Overflow`] for a call limit or a sleep past its range, and the failure of
+    /// [`Seam::command`] at a call. [`Failure::Unreadable`] where the section's
     /// `unconfirmed_experiments` is truthy and no list once another principal's experiment or a late
     /// start is to join it. An error returns with what the phase recorded before it.
     pub fn delete_template<S: Seam>(
@@ -161,8 +162,9 @@ impl<C: Case> Episode<'_, C> {
     /// # Errors
     ///
     /// `template_experiments` returns [`Failure::Refused`] before any change if `deadline` is NaN
-    /// or positive infinity. It also returns [`Failure::Refused`] if a call limit exceeds its
-    /// supported range or a sleep exceeds 2^63 - 1 nanoseconds. `template_experiments` propagates
+    /// or positive infinity. It returns [`Failure::Overflow`] if a call limit exceeds its
+    /// supported range or a sleep exceeds 2^63 - 1 nanoseconds, and the failure of
+    /// [`Seam::command`] at a page's call. `template_experiments` propagates
     /// system errors from clock readings and the signal an armed record raises at a call or a sleep.
     ///
     /// [`Deadlines::limit`]: super::deadline::Deadlines::limit
@@ -280,7 +282,8 @@ impl<C: Case> Episode<'_, C> {
     /// [`Failure::Unreadable`] for an entry of `experiments` of a shape the listing refuses, before
     /// any change. On the one match: [`Failure::Unreadable`] for a truthy `unconfirmed_experiments`
     /// that is no list, after the ID, the status, the stop with its `abort` and the fault's end are
-    /// recorded; [`Failure::Refused`] for the stop's call limit past its range; a clock reading's
+    /// recorded; [`Failure::Overflow`] for the stop's call limit past its range; the failure of
+    /// [`Seam::command`] at the stop; a clock reading's
     /// system error; and the signal an armed record raises at the stop.
     pub fn late_start<S: Seam>(
         &mut self,

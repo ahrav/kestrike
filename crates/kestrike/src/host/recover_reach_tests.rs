@@ -124,6 +124,20 @@ fn recovered_through<'a, C: super::fencer::Connect<SimDisk>>(
 ) -> Recovery<'a, TestPlatform, SimDisk> {
     let log = fresh_tests::Log::default();
     let mut local = local_for(role, store, &log);
+    recovered_over(store, (role, record), &mut local, connect, arena)
+}
+
+fn recovered_over<'a, C, R>(
+    store: &Shared,
+    (role, record): (Role, ShardRecord),
+    local: &mut R,
+    connect: C,
+    arena: &'a BufferArena<TestPlatform>,
+) -> Recovery<'a, TestPlatform, SimDisk>
+where
+    C: super::fencer::Connect<SimDisk>,
+    R: crate::failover::single_reach::HoldSource + crate::failover::single_reach::HoldRecords,
+{
     let gate = HostGate::qualified();
     let fencer = single_fencer(
         &gate,
@@ -138,12 +152,16 @@ fn recovered_through<'a, C: super::fencer::Connect<SimDisk>>(
         (&inputs(), &[]),
         Sources {
             client: &mut client(store),
-            local: &mut local,
+            local,
             plane: &mut fresh_tests::plane(),
             refusals: &mut Refusals::default(),
         },
         fencer,
         Box::new(ZeroClock),
+        (
+            &mut crate::failover::report::RecoveryStatus::NO_ATTEMPT.clone(),
+            0,
+        ),
     )
 }
 
@@ -253,6 +271,100 @@ fn fresh_owner_reaches_the_boundary(reach: crate::failover::records::Reach) {
     assert!(fenced_under(&stopped, restarted.authority.session()));
 }
 
+/// One host-local source serves both recoveries, so the hold the fresh recovery wrote reaches the restart
+/// recovery through `recover`'s dispatch.
+#[test]
+fn a_restart_recovery_behind_an_unconfirmed_fresh_recovery_refuses_a_raced_name_before_its_connect_until_the_hold_s_release()
+ {
+    for reach in reaches() {
+        restart_recovery_under_the_carried_hold(reach);
+    }
+}
+
+#[test]
+#[should_panic(expected = "the refusal precedes the connect")]
+fn negative_control_a_restart_recovery_that_ignores_the_carried_hold() {
+    use crate::failover::single_reach::tests::{Plant, with_plant};
+    with_plant(Plant::IgnoresHold, || {
+        restart_recovery_under_the_carried_hold(instance())
+    });
+}
+
+fn restart_recovery_under_the_carried_hold(reach: crate::failover::records::Reach) {
+    use crate::failover::single_reach::HoldSource;
+    use crate::failover::single_reach::tests::{Locals, named_checkpoint};
+    let arena = arena_with(16, 9);
+    let store = fresh_store(single(fresh_tests::shard_record(0), reach));
+    let device = media(MEDIA);
+    let holder: Holder = *inputs().holder();
+    let mut local = Locals::default();
+    let recover_over = |local: &mut Locals, stated: bool| {
+        let (role, _, record) = survey(&mut client(&store), shard(), &holder).unwrap();
+        let own = role_pair(role, &store);
+        let (disk, control) = disk_over(&device, stated.then_some(record.reach), own);
+        let connected = Rc::new(std::cell::Cell::new(false));
+        let reached = Rc::clone(&connected);
+        let connect = super::fencer::Admitted(move |_| {
+            reached.set(true);
+            Ok((disk, own, compared()))
+        });
+        let recovery = recovered_over(&store, (role, record), local, connect, &arena);
+        (role, recovery, control, connected)
+    };
+
+    let (role, stopped, ..) = recover_over(&mut local, false);
+    assert_eq!(role, Role::Fresh);
+    assert_eq!(ended(stopped), Exit::Rerun(Rerun::Unactivated));
+    assert_eq!(shard_now(&store).attempts, 1, "{reach:?}: the fresh bump");
+    assert!(
+        local.held.get(),
+        "{reach:?}: the fresh recovery's hold stands behind its stop"
+    );
+    let mut other = client(&store);
+    let read = other
+        .read::<ShardRecord>(crate::storage::store::Key::Shard(shard()))
+        .unwrap();
+    let named = ShardRecord {
+        checkpoint: Some(named_checkpoint()),
+        cut: 5,
+        ..*read.value()
+    };
+    other.replace(&read, named).unwrap();
+
+    let (role, refused, control, connected) = recover_over(&mut local, true);
+    assert_eq!(role, Role::Restart);
+    let Recovery::Ended(parked) = refused else {
+        panic!("{reach:?}: the restart under the hold took a tenure or waits");
+    };
+    assert!(
+        !connected.get() && matches!(parked.device, Release::Unconnected),
+        "{reach:?}: the refusal precedes the connect"
+    );
+    assert_eq!(
+        parked.exit,
+        Exit::Refused(super::Refusal::SingleReach(SingleReachCheck::Unconfirmed)),
+        "{reach:?}: the incarnation parks"
+    );
+    assert_eq!(shard_now(&store), named, "{reach:?}: no bump");
+    assert_eq!(medium(&control), 0, "{reach:?}");
+    assert!(local.held.get(), "{reach:?}: the hold stands");
+
+    local.release_held(&fresh_tests::local_record()).unwrap();
+    let (role, recovery, _, connected) = recover_over(&mut local, true);
+    assert_eq!(role, Role::Restart);
+    let restarted = tenure(recovery);
+    assert!(
+        connected.get(),
+        "{reach:?}: the restart connects once the hold is released"
+    );
+    assert_eq!(restarted.authority.session().target().attempts, 2);
+    assert_eq!(
+        shard_now(&store).checkpoint,
+        named.checkpoint,
+        "{reach:?}: the restart's bump keeps the name"
+    );
+}
+
 #[test]
 fn a_shared_record_over_a_single_reach_driver_runs_todays_restart_whose_ready_wait_refuses() {
     let record = crate::failover::restart::tests::shard_record(3);
@@ -278,6 +390,10 @@ fn a_shared_record_over_a_single_reach_driver_runs_todays_restart_whose_ready_wa
         },
         fencer,
         Box::new(ZeroClock),
+        (
+            &mut crate::failover::report::RecoveryStatus::NO_ATTEMPT.clone(),
+            0,
+        ),
     );
     let Recovery::Ended(ended) = recovery else {
         panic!("the restart refuses");
@@ -697,6 +813,10 @@ fn shared_dispatch_over(
         },
         fencer,
         Box::new(ZeroClock),
+        (
+            &mut crate::failover::report::RecoveryStatus::NO_ATTEMPT.clone(),
+            0,
+        ),
     );
     let Recovery::Ended(ended) = recovery else {
         panic!("{role:?}: the reservation sequence refuses");
@@ -806,7 +926,7 @@ fn a_fresh_sequence_dispatched_as_shared_over_a_record_of_single_reach_refuses_i
 }
 
 #[test]
-fn a_checkpoint_named_behind_the_fresh_bump_parks_where_a_restart_would_load_it_warm() {
+fn a_checkpoint_named_behind_the_fresh_bump_parks_at_e_one() {
     use crate::failover::single_reach::tests::{Locals, Script, fresh_for, named_checkpoint};
     use std::sync::atomic::{AtomicBool, Ordering};
     let store = fresh_store(single(fresh_tests::shard_record(0), instance()));
@@ -1690,6 +1810,10 @@ fn recover_refuses_a_single_reach_fencer_that_an_earlier_sequence_connected() {
         },
         fencer,
         Box::new(ZeroClock),
+        (
+            &mut crate::failover::report::RecoveryStatus::NO_ATTEMPT.clone(),
+            0,
+        ),
     );
     let Recovery::Ended(ended) = recovery else {
         panic!("recover takes no tenure over an earlier sequence's connection");
@@ -1742,6 +1866,10 @@ fn an_invalid_configuration_refused_by_the_fresh_admission_parks_with_no_bump() 
             },
             fencer,
             Box::new(ZeroClock),
+            (
+                &mut crate::failover::report::RecoveryStatus::NO_ATTEMPT.clone(),
+                0,
+            ),
         );
         assert_eq!(
             ended(recovery),
@@ -1867,6 +1995,9 @@ enum Withdraws {
     Log,
     Regression,
     Namespace,
+    /// The log refuses the raise of the confirming write itself, so the write's own error withdraws the client and
+    /// the reread behind it runs no request.
+    Confirm,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1881,6 +2012,7 @@ type Parked = (
     crate::storage::store::sim::MemLog,
     crate::storage::store::Client<LostShardWrite, crate::storage::store::sim::MemLog>,
     crate::failover::single_reach::Refused,
+    crate::failover::single_reach::tests::Locals,
 );
 
 fn stored_under_its_namespace(store: &Shared) -> ShardRecord {
@@ -1902,19 +2034,26 @@ fn reread_that_withdraws(class: Withdraws, raced: Unjudged) -> Parked {
     let store = fresh_store(single(fresh_tests::shard_record(0), instance()));
     let log = MemLog::default();
     let (fail, stale, flipped) = (Rc::clone(&log.fail), store.clone(), store.clone());
-    let (apply, after): (bool, Box<dyn FnOnce()>) = match class {
-        Withdraws::Log => (true, Box::new(move || fail.set(true))),
+    let refuses_the_confirm = (class == Withdraws::Confirm).then(|| Rc::clone(&log.fail));
+    let (apply, after): (bool, Option<Box<dyn FnOnce()>>) = match class {
+        Withdraws::Confirm => (true, None),
+        Withdraws::Log => (true, Some(Box::new(move || fail.set(true)))),
         Withdraws::Regression => (
             false,
-            Box::new(move || stale.schedule(Arm::StaleCurrentRead)),
+            Some(Box::new(move || stale.schedule(Arm::StaleCurrentRead))),
         ),
         Withdraws::Namespace => (
             true,
-            Box::new(move || flipped.0.borrow_mut().namespace = other_namespace()),
+            Some(Box::new(move || {
+                flipped.0.borrow_mut().namespace = other_namespace()
+            })),
         ),
     };
     let writer = store.clone();
     let mut script = Script::new(fresh_tests::own()).on("mint", move || {
+        if let Some(fail) = refuses_the_confirm {
+            fail.set(true);
+        }
         let mut other = client(&writer);
         let read = other.read::<ShardRecord>(Key::Shard(shard())).unwrap();
         let held = *read.value();
@@ -1950,14 +2089,21 @@ fn reread_that_withdraws(class: Withdraws, raced: Unjudged) -> Parked {
         store: store.clone(),
         left: 2,
         apply,
-        after: Some(after),
+        after,
     };
     let mut parked = Client::open(lost, log.clone()).unwrap();
+    let mut local = Locals::default();
     let refused = fresh_for(instance())
-        .run(&mut parked, &mut Locals::default(), &mut script)
+        .run(&mut parked, &mut local, &mut script)
         .map(drop)
         .unwrap_err();
-    (store, log, parked, refused)
+    (store, log, parked, refused, local)
+}
+
+#[test]
+fn a_confirming_write_whose_raise_of_the_watermark_is_refused_ends_its_park_with_a_rerun_request_in_the_first_period()
+ {
+    parks_until_its_first_role_read(Withdraws::Confirm);
 }
 
 #[test]
@@ -1980,10 +2126,19 @@ fn parks_until_its_first_role_read(class: Withdraws) {
     use crate::storage::store::StoreError;
     use std::sync::atomic::AtomicBool;
     {
-        let (store, _log, mut parked, refused) = reread_that_withdraws(class, Unjudged::Nothing);
+        let (store, _log, mut parked, refused, local) =
+            reread_that_withdraws(class, Unjudged::Nothing);
+        assert!(
+            local.held.get(),
+            "{class:?}: no confirming write was acknowledged, so the hold stands"
+        );
         let withdrew = matches!(
             (&refused.check, class),
             (SingleReachCheck::Reread(StoreError::Log), Withdraws::Log)
+                | (
+                    SingleReachCheck::Reread(StoreError::Withdrawn),
+                    Withdraws::Confirm
+                )
                 | (
                     SingleReachCheck::Reread(StoreError::Regression(_)),
                     Withdraws::Regression
@@ -2020,13 +2175,20 @@ fn parks_until_its_first_role_read(class: Withdraws) {
 }
 
 #[test]
-fn the_restart_behind_a_refused_raise_takes_the_unjudged_checkpoint_as_its_warm_source() {
+fn the_restart_behind_a_refused_raise_refuses_the_unjudged_checkpoint_unconfirmed_before_its_connect()
+ {
     restarts_over_the_unjudged_record(Unjudged::Checkpoint);
 }
 
 #[test]
 fn the_restart_behind_a_refused_raise_refuses_unjudged_ancestry_before_its_connect() {
     restarts_over_the_unjudged_record(Unjudged::Suffix);
+}
+
+#[test]
+fn the_restart_behind_a_refused_raise_opens_a_record_that_names_nothing_cold_and_releases_the_hold()
+{
+    restarts_over_the_unjudged_record(Unjudged::Nothing);
 }
 
 #[test]
@@ -2040,15 +2202,13 @@ fn a_role_read_that_still_reads_another_namespace_runs_no_sequence() {
 }
 
 fn restarts_over_the_unjudged_record(raced: Unjudged) {
-    use crate::failover::single_reach::tests::{Locals, Script, restart_for};
+    use crate::failover::single_reach::tests::{Script, restart_for};
     use crate::storage::store::Client;
     let holder = fresh_tests::holder();
-    let local = Locals {
-        record: Some(fresh_tests::local_record()),
-        ..Locals::default()
-    };
     {
-        let (store, log, parked, _) = reread_that_withdraws(Withdraws::Log, raced);
+        let (store, log, parked, _, local) = reread_that_withdraws(Withdraws::Log, raced);
+        assert_eq!(local.record, Some(fresh_tests::local_record()));
+        assert!(local.held.get(), "the fresh run's hold stands");
         drop(parked);
         log.fail.set(false);
         let mut next = Client::open(store.clone(), log.clone()).unwrap();
@@ -2058,23 +2218,31 @@ fn restarts_over_the_unjudged_record(raced: Unjudged) {
             "{raced:?}: the client opened from the durable watermark reads the restart role"
         );
         let mut script = Script::new(fresh_tests::own());
-        let run = restart_for(holder, instance()).run(&mut next, &local, &mut script);
-        match raced {
-            Unjudged::Checkpoint => {
-                let (restarted, _) = run.expect("the restart's predicate admits the checkpoint");
-                assert!(
-                    restarted.warm().is_some(),
-                    "the checkpoint the reread did not judge is the warm source"
-                );
-                assert_eq!(shard_now(&store).attempts, 2);
-            }
-            _ => {
-                let refused = run.map(drop).unwrap_err();
-                assert_eq!(refused.check, SingleReachCheck::SuffixOnly);
-                assert!(script.calls().is_empty(), "refused before the connect");
-                assert_eq!(shard_now(&store).attempts, 1, "no bump");
-            }
+        let restart = crate::failover::single_reach::Restart {
+            execution: crate::failover::single_reach::tests::rerun_execution(),
+            ..restart_for(holder, instance())
+        };
+        let run = restart.run(&mut next, &local, &mut script);
+        if raced == Unjudged::Nothing {
+            let (restarted, _) = run.expect("the restart runs at E = 1");
+            assert!(restarted.warm().is_none(), "a clean record opens cold");
+            assert!(script.calls().contains(&"mint"), "{:?}", script.calls());
+            assert_eq!(shard_now(&store).attempts, 2, "its own bump");
+            assert!(!local.held.get(), "released behind its own bump");
+            return;
         }
+        let refused = run.map(drop).unwrap_err();
+        let expected = match raced {
+            Unjudged::Checkpoint => SingleReachCheck::Unconfirmed,
+            _ => SingleReachCheck::SuffixOnly,
+        };
+        assert_eq!(
+            refused.check, expected,
+            "{raced:?}: the restart refuses what the reread did not judge"
+        );
+        assert!(script.calls().is_empty(), "refused before the connect");
+        assert_eq!(shard_now(&store).attempts, 1, "no bump");
+        assert!(local.held.get(), "the hold stands");
     }
 }
 
@@ -2083,7 +2251,7 @@ fn reads_no_role(class: Withdraws) {
     use crate::storage::store::{Client, StoreError};
     let holder = fresh_tests::holder();
     {
-        let (store, log, parked, _) = reread_that_withdraws(class, Unjudged::Nothing);
+        let (store, log, parked, _, _) = reread_that_withdraws(class, Unjudged::Nothing);
         drop(parked);
         let before = stored_under_its_namespace(&store);
         let mut next = Client::open(store.clone(), log.clone()).unwrap();
