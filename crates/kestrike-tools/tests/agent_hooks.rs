@@ -258,6 +258,63 @@ fn pre_commit_runs_repository_check() {
     assert_eq!(done.code, Some(1), "{done}");
 }
 
+/// The branch `other` stands on the commit before the first snapshot, so the switch to it adds no ref.
+/// A detached `HEAD` and the switch to `other` then each change the snapshot's part `status` alone,
+/// whose branch headers name the branch of `HEAD`. The control is a snapshot taken twice with no step
+/// between, which changes no part.
+#[test]
+fn a_detached_head_and_a_switch_of_branch_on_one_commit_change_the_status_alone() {
+    let repo = Repo::new("branch-snapshot");
+    let git = || {
+        let mut command = repo.command("git");
+        command.envs([
+            ("GIT_AUTHOR_NAME", "t"),
+            ("GIT_AUTHOR_EMAIL", "t@example.com"),
+            ("GIT_COMMITTER_NAME", "t"),
+            ("GIT_COMMITTER_EMAIL", "t@example.com"),
+        ]);
+        command
+    };
+    let passes = |args: &[&str]| {
+        let done = run(git().args(args));
+        assert_eq!(done.code, Some(0), "git {args:?}: {done}");
+    };
+    fs::write(repo.path.join("tracked.txt"), "tracked\n").expect("the file is written");
+    passes(&["add", "--", "tracked.txt"]);
+    passes(&["commit", "-q", "-m", "base"]);
+    passes(&["branch", "other"]);
+    let snapshot = || index_and_worktree(&repo.path, &git);
+    let on_first = snapshot();
+    assert_eq!(
+        changed(&on_first, &snapshot()),
+        Vec::<String>::new(),
+        "a second snapshot with no step between"
+    );
+    passes(&["checkout", "-q", "--detach"]);
+    let detached = snapshot();
+    assert_eq!(
+        changed(&on_first, &detached),
+        ["status"],
+        "{}",
+        shown(&on_first, &detached)
+    );
+    passes(&["checkout", "-q", "-B", "other"]);
+    let on_other = snapshot();
+    assert_eq!(
+        changed(&detached, &on_other),
+        ["status"],
+        "{}",
+        shown(&detached, &on_other)
+    );
+    assert_eq!(
+        changed(&on_first, &on_other),
+        ["status"],
+        "{}",
+        shown(&on_first, &on_other)
+    );
+    assert_eq!(on_first["HEAD"], on_other["HEAD"], "the commit stays");
+}
+
 fn planted(before: &State, row: &str) {
     assert!(!before["staged"].is_empty(), "{row}");
     assert!(!before["unstaged"].is_empty(), "{row}");
