@@ -152,8 +152,9 @@ pub fn check_config(evidence: &Path) -> Result<(), Error> {
 /// `path` as [`resolve`] resolves it, with a NUL byte refused where the walk looks a name up: in the
 /// first component that holds one, when the walk reads that far, and in the resolved path. A component
 /// behind a link whose target leads back to that link is kept as written and looked up only as part of
-/// the resolved path, so a NUL there counts unless a later `..` cancels its component. The walk and its
-/// lookups are those of `Path.resolve()` of Python 3.9.23 and of each later release of Python 3.9.
+/// the resolved path, so a NUL there counts unless a later `..` cancels its component. The walk's steps
+/// and its lookups are those of `Path.resolve()` of Python 3.9.23 and of each later release of Python
+/// 3.9, and the NUL is refused where that method's lookups raise for it.
 fn resolved(path: &Path) -> Result<PathBuf, Error> {
     let failed = |error: io::Error| {
         if error.kind() == io::ErrorKind::Other {

@@ -260,9 +260,10 @@ impl Judged {
 }
 
 /// The integer of a run of decimal digits. The run holds at most
-/// [`MAX_INTEGER_DIGITS`](crate::json::MAX_INTEGER_DIGITS) digits, the default of Python's limit for
-/// the conversion of a string to an integer; an interpreter started with `PYTHONINTMAXSTRDIGITS` set
-/// applies that limit in its place.
+/// [`MAX_INTEGER_DIGITS`](crate::json::MAX_INTEGER_DIGITS) digits, a fixed limit equal to the default
+/// of Python's limit for the conversion of a string to an integer. An interpreter applies its active
+/// limit, which `PYTHONINTMAXSTRDIGITS`, the option `-X int_max_str_digits` or the running program
+/// can set to another value.
 fn integer(digits: &str) -> Result<Integer, Error> {
     decimal(digits).map_err(Error::Value)
 }

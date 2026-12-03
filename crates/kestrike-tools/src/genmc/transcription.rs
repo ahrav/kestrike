@@ -27,7 +27,7 @@ use crate::json::{Integer, Text, Value};
 use crate::orderings::check::{STAND_IN_PLANES, normal_forms};
 use crate::orderings::sites::SourceRefusal;
 use crate::paths::{confined, joined};
-use crate::python::{WORD, equal, is_word, repr, same, str_of, truthy};
+use crate::python::{self, WORD, equal, repr, same, str_of, truthy};
 
 static ORDERING: LazyLock<Regex> =
     LazyLock::new(|| compiled(&format!(r"^(?:{w}+::)*Ordering::({w}+)$", w = *WORD)));
@@ -251,7 +251,7 @@ fn calls(scope: &str, call: &str) -> Vec<usize> {
     {
         let before = scope[..start].chars().next_back();
         let next = start + scope[start..].chars().next().map_or(1, char::len_utf8);
-        if before.is_some_and(|c| is_word(c) || c == '.' || c == '$') {
+        if before.is_some_and(|c| python::is_word(c) || c == '.' || c == '$') {
             at = next;
             continue;
         }

@@ -26,10 +26,12 @@ use std::path::{Path, PathBuf};
 /// the next.
 pub const DEPTH: usize = 993;
 
-/// `resolve` gives the path that `Path.resolve()` of Python 3.9.23 and of each later release of
-/// Python 3.9 gives: those releases walk the path with `os.path.realpath` and look the result up once.
-/// Up to Python 3.9.22 that method walks the path with a resolver of its own, which this function
-/// does not follow.
+/// `resolve` walks a path as `Path.resolve()` of Python 3.9.23 and of each later release of Python
+/// 3.9 walks it: with the steps of `os.path.realpath` and one lookup of the result. Up to Python
+/// 3.9.22 that method walks with another resolver, whose results can differ. The walk takes a
+/// component whose lookup fails as a plain name, one that holds a NUL included, where Python raises
+/// for the NUL; a caller that needs such a path refused refuses it itself. Links nest [`DEPTH`] deep
+/// here and as deep as the interpreter's recursion limit allows there.
 ///
 /// # Errors
 ///

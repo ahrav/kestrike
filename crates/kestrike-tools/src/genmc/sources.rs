@@ -23,7 +23,7 @@ use crate::classes::{SPACE, compiled};
 use crate::ownership::{ignored, status};
 use crate::paths::{Outside, resolve, within};
 use crate::production_text::closing;
-use crate::python::{WORD, is_word};
+use crate::python::{self, WORD};
 use crate::rust_text::{Lexeme, lexemes};
 use crate::text::{newlines, strip_str};
 
@@ -87,7 +87,9 @@ pub fn bodies(text: &str, header: &str) -> Vec<String> {
         let end = start + header.len();
         let before = text[..start].chars().next_back();
         let after = text[end..].chars().next();
-        if before.is_some_and(|c| is_word(c) || c == '.') || after.is_some_and(is_word) {
+        if before.is_some_and(|c| python::is_word(c) || c == '.')
+            || after.is_some_and(python::is_word)
+        {
             at = start + text[start..].chars().next().map_or(1, char::len_utf8);
             continue;
         }
