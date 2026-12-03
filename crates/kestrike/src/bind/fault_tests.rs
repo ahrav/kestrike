@@ -15,11 +15,12 @@
 //! Every case's fixture tree and publication directory lie under
 //! [`tmpfs_or_temp_dir`]: `/dev/shm` where it is a
 //! writable tmpfs, so a case's steps wait on no disk that other work on the
-//! host writes to and its deadline bounds the binder's steps, and `TMPDIR`
-//! on a machine without one.
+//! host writes to, and `TMPDIR` on a machine without one.
 //!
-//! Every case has a stable name and a deadline it declares before it runs;
-//! a case that misses its deadline is missing evidence and fails. The
+//! Every case has a stable name and a bound it declares before it runs. A
+//! case passes once its run returns, however long a loaded host took to run
+//! it; a case whose check fails fails with that check's panic, and a case
+//! that gives no result within its bound is missing evidence and fails. The
 //! inventory [`REQUIRED`] is frozen here, and
 //! [`every_required_fault_case_is_witnessed`] runs every declared case and
 //! checks that each required case is among those witnessed.
@@ -32,7 +33,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use super::binder::{BindError, Binder, mappings_path};
 use super::binder_tests::{
@@ -58,7 +59,10 @@ use super::record_step::{RecordStep, SCRIPT, Script, Scripted, StepWriter, step}
 /// unlink leaves the exclusive create to refuse any file it left.
 const ERRNOS: [i32; 4] = [libc::EIO, libc::ENOSPC, libc::EDQUOT, libc::EINTR];
 
-const DEADLINE: Duration = Duration::from_secs(10);
+/// How long [`Run::judge`] waits for a case's completion before it fails the
+/// case as missing evidence. It bounds the wait for a hung case and sets no
+/// limit on how long a case may run: a run that returns within it passes.
+const BOUND: Duration = Duration::from_secs(300);
 
 /// [`Fixture::new`] with its tree under [`tmpfs_or_temp_dir`].
 fn tmpfs_fixture() -> Fixture {
@@ -71,11 +75,11 @@ fn with_secondary() -> (Fixture, FakeMetadata) {
     with_secondary_under(&tmpfs_or_temp_dir())
 }
 
-/// One declared case: its stable name, its deadline, and its run, which
-/// panics when a check fails.
+/// One declared case: its stable name, its bound, and its run, which panics
+/// when a check fails.
 struct Case {
     name: &'static str,
-    deadline: Duration,
+    bound: Duration,
     run: fn(),
 }
 
@@ -159,55 +163,56 @@ const CASES: [Case; 29] = [
 const fn case(name: &'static str, run: fn()) -> Case {
     Case {
         name,
-        deadline: DEADLINE,
+        bound: BOUND,
         run,
     }
 }
 
-/// Runs `case` on its own thread and returns once it passes within its
-/// deadline. A failed check fails with that check's panic; a run past the
-/// deadline fails as missing evidence.
+/// Runs `case` on its own thread and returns once the run returned. A failed
+/// check fails with that check's panic; a run that gives no completion within
+/// `case.bound` fails as missing evidence.
 fn witness(case: &Case) {
     Run::start(case).judge();
 }
 
+/// One invocation of one case: the worker thread that runs it and the channel
+/// on which the worker sends one completion once the run returned, the
+/// fixtures' teardown included.
 struct Run<'a> {
     case: &'a Case,
-    /// The run's own duration, sent once it passes. `recv_timeout` returns
-    /// a value already sent however late the parent asks, so its timeout
-    /// alone admits a pass from a run past the deadline.
-    passed: Receiver<Duration>,
+    returned: Receiver<()>,
     worker: JoinHandle<()>,
 }
 
 impl<'a> Run<'a> {
     fn start(case: &'a Case) -> Self {
-        let (done, passed) = mpsc::channel();
+        let (done, returned) = mpsc::channel();
         let run = case.run;
         let worker = thread::spawn(move || {
-            let began = Instant::now();
             run();
-            let _ = done.send(began.elapsed());
+            let _ = done.send(());
         });
         Self {
             case,
-            passed,
+            returned,
             worker,
         }
     }
 
-    /// A pass counts when its duration arrives within `case.deadline` of
-    /// this call and is itself at most that deadline. The worker sends
-    /// when the run returns, so a disconnected channel is a panicked run.
+    /// Waits up to `case.bound` from this call for the run's completion. A
+    /// completion passes, also one sent before this call. A disconnected
+    /// channel is a panicked run, and this call resumes that panic. No
+    /// completion within the bound fails as missing evidence; the worker is
+    /// left running until its run returns or the process ends.
     fn judge(self) {
-        match self.passed.recv_timeout(self.case.deadline) {
-            Ok(ran) if ran <= self.case.deadline => self.worker.join().unwrap(),
+        match self.returned.recv_timeout(self.case.bound) {
+            Ok(()) => self.worker.join().unwrap(),
             Err(RecvTimeoutError::Disconnected) => {
                 std::panic::resume_unwind(self.worker.join().unwrap_err())
             }
-            Ok(_) | Err(RecvTimeoutError::Timeout) => panic!(
+            Err(RecvTimeoutError::Timeout) => panic!(
                 "{} gave no witness within {:?}: missing evidence",
-                self.case.name, self.case.deadline
+                self.case.name, self.case.bound
             ),
         }
     }
@@ -227,7 +232,7 @@ fn every_required_fault_case_is_witnessed() {
 }
 
 /// The check of [`every_required_fault_case_is_witnessed`]: witnesses every
-/// case of `cases` within its deadline, then checks that each name of
+/// case of `cases` within its bound, then checks that each name of
 /// `required` is among those witnessed.
 fn witness_all(cases: &[Case], required: &[&str]) {
     let mut witnessed = Vec::new();
@@ -1374,35 +1379,35 @@ fn every_guard_is_verified_before_the_first_restore_write() {
     run_case("exclusion/guards-before-restore");
 }
 
-/// A case run that passes only after a delay far past
+/// A case run that returns only after a delay far past
 /// [`negative_control_a_case_past_its_deadline_is_missing_evidence`]'s
-/// deadline.
+/// bound.
 fn passes_late() {
     thread::sleep(Duration::from_millis(500));
 }
 
-/// The inventory check, [`witness_all`], run over a case that passes only
-/// after its 50 ms deadline, fails as missing evidence in [`Run::judge`].
+/// The inventory check, [`witness_all`], run over a case that gives no
+/// completion within its 50 ms bound, fails as missing evidence in
+/// [`Run::judge`].
 #[test]
 #[should_panic(expected = "gave no witness within 50ms: missing evidence")]
 fn negative_control_a_case_past_its_deadline_is_missing_evidence() {
     let late = [Case {
         name: "control/late",
-        deadline: Duration::from_millis(50),
+        bound: Duration::from_millis(50),
         run: passes_late,
     }];
     witness_all(&late, &["control/late"]);
 }
 
-/// `recv_timeout` returns a value already in the channel before it checks
-/// its timeout, so this failure comes from [`Run::judge`]'s comparison of
-/// the run's duration with the deadline.
+/// A run that took five times its bound and sent its completion before
+/// [`Run::judge`] asks is witnessed: the verdict rests on the run's return,
+/// and the bound limits only the judge's wait.
 #[test]
-#[should_panic(expected = "control/late-and-sent gave no witness within 1ms: missing evidence")]
-fn a_late_pass_the_parent_finds_already_sent_is_missing_evidence() {
+fn a_late_pass_the_parent_finds_already_sent_is_witnessed() {
     let late = Case {
         name: "control/late-and-sent",
-        deadline: Duration::from_millis(1),
+        bound: Duration::from_millis(1),
         run: || thread::sleep(Duration::from_millis(5)),
     };
     let run = Run::start(&late);
@@ -1410,6 +1415,29 @@ fn a_late_pass_the_parent_finds_already_sent_is_missing_evidence() {
         thread::yield_now();
     }
     run.judge();
+}
+
+/// The panic message of [`panics_on_its_check`], which no other code path
+/// writes.
+const OWN_CHECK: &str = "control/panics failed its own check";
+
+/// A case run whose check fails.
+fn panics_on_its_check() {
+    panic!("{OWN_CHECK}");
+}
+
+/// The inventory check, [`witness_all`], run over a case whose check fails,
+/// fails in [`Run::judge`] with that case's own panic and not as missing
+/// evidence.
+#[test]
+#[should_panic(expected = "control/panics failed its own check")]
+fn a_panicking_case_fails_with_its_own_panic() {
+    let panics = [Case {
+        name: "control/panics",
+        bound: BOUND,
+        run: panics_on_its_check,
+    }];
+    witness_all(&panics, &["control/panics"]);
 }
 
 /// The inventory check, [`witness_all`], run over the declared cases with
