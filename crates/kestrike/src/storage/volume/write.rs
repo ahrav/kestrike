@@ -355,12 +355,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// Applies one write terminal. `written` counts only while the set's serving
     /// token admits fills at the owner's latest deadline sample; a write that
     /// completes after its incarnation ended fails the set.
-    pub(super) fn apply_write(&mut self, slot: u32, written: bool, units: u32) {
+    pub(super) fn apply_write(&mut self, slot: u32, device_written: bool, units: u32) {
         let Some((_, record)) = self.writes.slot_mut(slot) else {
             return;
         };
-        record.device_failed |= !written;
-        let written = written
+        let written = device_written
             && self
                 .authority
                 .admit_at_sample(crate::failover::serving::Operation::Fill, record.authority)
@@ -377,6 +376,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             self.report.writes_done += 1;
         } else {
             record.progress.failed = true;
+            record.device_failed |= !device_written;
             self.report.writes_failed += 1;
         }
         // `Relaxed`: the fill's end ran on this thread, so the load reads its departure or a later word.
