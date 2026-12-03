@@ -10,8 +10,8 @@ use super::ops::{Local, Op, Ops, Request};
 use super::owner::{
     CellRig, Cut, FORM, OpenRecord, Opened, OwnerFile, Shape, Tenure, clean_stop, stop,
 };
-use super::pattern::{DEFAULT_KEYS, Pattern};
-use super::rules::{Answer, Case, Event, Opening, Peer, admitted, follows, unjudged};
+use super::pattern::{Act, DEFAULT_KEYS, Pattern};
+use super::rules::{Answer, Case, Event, Opening, Peer, admitted};
 use super::state;
 
 pub(crate) const USAGE: &str = "\
@@ -178,11 +178,22 @@ pub(crate) fn serial_held(dir: &Path, base: &Base) -> Result<String, String> {
         return Err("the state directory is of another run, cycle, size or device".to_owned());
     }
     match super::binding::recorded_serial(dir)? {
+        None if !formed(serial) => {
+            return Err(
+                "the identity record's serial is empty or holds a byte outside A-Z a-z 0-9 -"
+                    .to_owned(),
+            );
+        }
         None => {}
         Some(recorded) if recorded == serial => {}
         Some(_) => return Err("the mappings record names another device".to_owned()),
     }
     Ok(serial.to_owned())
+}
+
+fn formed(serial: &str) -> bool {
+    let word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'-';
+    !serial.is_empty() && serial.bytes().all(word)
 }
 
 pub(crate) fn record_name(kind: &str, ordinal: u64) -> String {
@@ -522,6 +533,13 @@ pub(crate) fn serve<'a, R: CellRig<'a>>(
         }
     };
     drop(server);
+    let (drained, checkpoint) = match served {
+        Ok(served) => served,
+        Err(error) => {
+            let cut = Cut::new(format!("socket {:?}", error.kind()));
+            return Err(cut.behind(stop(rig, tenure)));
+        }
+    };
     if !drained {
         let cut = Cut::new("an operation stayed in flight");
         return Err(cut.behind(stop(rig, tenure)));
@@ -541,13 +559,6 @@ fn asked(pattern: &Pattern, op: Op, key: u64, version: u64) -> Request {
         class: pattern.class(key),
     }
 }
-    let (drained, checkpoint) = match served {
-        Ok(served) => served,
-        Err(error) => {
-            let cut = Cut::new(format!("socket {:?}", error.kind()));
-            return Err(cut.behind(stop(rig, tenure)));
-        }
-    };
 
 /// For an accepted open, `pinned` requires `reply.session` to match the session in the open record. For a refused open, `pinned` accepts any reply session.
 fn pinned(session: Option<u64>, reply: &Reply) -> Result<(), String> {
@@ -604,7 +615,15 @@ pub(crate) fn successor_pattern(
     };
     let base = ledger.lines.first().map_or(base, |line| line.version);
     let theirs = pattern.clone().starting_at(base)?;
-    let next = unjudged(&theirs, ledger).map(|key| theirs.issued(key));
+    let mut acts = theirs.steps().peekable();
+    for line in &ledger.lines {
+        let written =
+            |act: &Act| (act.op, act.key, act.version) == (line.op, line.key, line.version);
+        if acts.next_if(written).is_none() {
+            break;
+        }
+    }
+    let next = acts.next().map(|act| act.version);
     let highest = (ledger.lines.iter().map(|line| line.version))
         .chain(next)
         .max();
@@ -648,9 +667,6 @@ pub(crate) fn check(
     clock: &mut dyn FnMut() -> Option<u64>,
 ) -> Result<Value, String> {
     let (pattern, open) = (scene.pattern, scene.open);
-    if !follows(pattern, &ledger) {
-        return Err("the ledger's lines are not the pattern's".to_owned());
-    }
     let history = Case {
         pattern,
         ledger: &ledger,
@@ -686,11 +702,19 @@ pub(crate) fn check(
                     version,
                     bytes,
                     at_us,
-                } => Answer::hit(pattern, key, version, &bytes, at_us),
+                } => {
+                    let at_us = at_us.filter(|at| received.is_some_and(|received| *at <= received));
+                    Answer::hit(pattern, key, version, &bytes, at_us)
+                }
                 Replied::Miss => Answer::Miss,
                 Replied::Foreign => return Err("the owner is of another run or cycle".to_owned()),
                 Replied::Acked => return Err("the owner acknowledged a read".to_owned()),
-                Replied::Refused | Replied::Error => Answer::Other,
+                Replied::Refused | Replied::Error => {
+                    return Err(format!(
+                        "the owner answered {:?} to the read of key {key}",
+                        reply.replied
+                    ));
+                }
             };
             if let Some(at_us) = timed_hit(&answer, fills[key as usize]) {
                 first_us.get_or_insert(at_us);

@@ -984,7 +984,15 @@ fn the_host_time_namespace_is_known_by_its_fixed_inode() {
     std::fs::remove_file(ns.join("time")).unwrap();
     std::fs::write(ns.join("time"), "").unwrap();
     assert_eq!(kind(in_host_time(scratch.path())), Ok(false));
-    assert!(in_host_time(Path::new("/proc")).unwrap());
+    let host = match std::fs::read_link("/proc/self/ns/time") {
+        Ok(link) => link == Path::new("time:[4026531834]"),
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+    };
+    assert_eq!(
+        kind(in_host_time(Path::new("/proc"))),
+        Ok(host),
+        "this process's own time namespace"
+    );
 }
 #[test]
 fn serial_held_refuses_a_mappings_record_of_another_serial() {
@@ -1197,20 +1205,18 @@ fn a_filled_key_that_misses_behind_a_clean_stop_fails_rule_3() {
     let mut rig = rig(&arena);
     cycle.filled(&mut rig, End::Clean);
     let key = key_of(Fate::Once);
-    for planted in [Replied::Miss, Replied::Error] {
-        let (warm, result) = cycle.checked(&mut rig, Event::Cut, None, |call| {
-            Box::new(Planted {
-                inner: call,
-                plant: move |request: &Request, reply: &mut Reply| {
-                    if request.key == key {
-                        reply.replied = planted.clone();
-                    }
-                },
-            })
-        });
-        assert_eq!(warm.open, Opened::Warm);
-        assert_eq!(verdict(&result), (false, "check:3".to_owned()));
-    }
+    let (warm, result) = cycle.checked(&mut rig, Event::Cut, None, |call| {
+        Box::new(Planted {
+            inner: call,
+            plant: move |request: &Request, reply: &mut Reply| {
+                if request.key == key {
+                    reply.replied = Replied::Miss;
+                }
+            },
+        })
+    });
+    assert_eq!(warm.open, Opened::Warm);
+    assert_eq!(verdict(&result), (false, "check:3".to_owned()));
 }
 
 #[test]
@@ -1468,11 +1474,13 @@ fn a_refilled_key_that_misses_on_the_read_after_its_refill_leaves_refill_s_null(
 }
 
 #[test]
-fn a_read_the_owner_refuses_or_fails_is_no_miss_so_check_sends_no_refill_of_its_key() {
+fn a_read_the_owner_refuses_or_fails_ends_check_with_an_error_that_names_its_key_ahead_of_any_refill()
+ {
     for answer in [Replied::Refused, Replied::Error] {
         let (cycle, arena) = (Cycle::new(), arena());
         let mut rig = rig(&arena);
         dropped_then_admitted(&cycle, &mut rig);
+        let before = std::fs::read(cycle.dir().join(LEDGER)).unwrap();
         let key = key_of(Fate::Once);
         let refills = Rc::new(Cell::new(0u32));
         let (seen, planted) = (Rc::clone(&refills), answer.clone());
@@ -1480,20 +1488,17 @@ fn a_read_the_owner_refuses_or_fails_is_no_miss_so_check_sends_no_refill_of_its_
             Box::new(Planted {
                 inner: call,
                 plant: move |request: &Request, reply: &mut Reply| match request.op {
-                    Op::Fill if request.key == key => seen.set(seen.get() + 1),
+                    Op::Fill => seen.set(seen.get() + 1),
                     Op::Get if request.key == key => reply.replied = planted.clone(),
                     _ => {}
                 },
             })
         });
         assert_eq!((admitted.open, admitted.owner_file), (Opened::Cold, false));
-        assert_eq!(refills.get(), 0, "{answer:?}");
-        let value = result.unwrap();
-        assert_eq!(verdict(&Ok(value.clone())), (true, admitted.reason_code));
-        assert!(value["refill_s"].is_null(), "{value}");
-        let (ledger, _) = cycle.ledger();
-        let own = ledger.lines.iter().filter(|line| line.key == key);
-        assert_eq!(own.count(), 1, "{answer:?}: no refill line");
+        let named = format!("the owner answered {answer:?} to the read of key {key}");
+        assert_eq!(result, Err(named));
+        assert_eq!(refills.get(), 0, "{answer:?}: no refill of any key");
+        assert_eq!(std::fs::read(cycle.dir().join(LEDGER)).unwrap(), before);
     }
 }
 
@@ -2218,19 +2223,6 @@ fn a_drain_whose_last_turn_ends_past_its_deadline_is_held_to_the_checkpoint_s_de
 }
 
 #[test]
-fn a_socket_name_held_by_another_entry_or_another_directory_cuts_serve_behind_its_stop() {
-    let (scratch, arena) = (Scratch::new(), arena());
-    let mut rig = rig(&arena);
-    let (dir, shape) = (scratch.path(), shape());
-    let other = Scratch::new();
-    std::fs::write(dir.join(super::channel::SOCKET), "").unwrap();
-    rig.stop_refuses = true;
-    for (socket_dir, what) in [
-        (dir, "socket AlreadyExists; stop stop-driver"),
-        (
-            other.path(),
-            "the socket's directory is not the tenure's; stop stop-driver",
-#[test]
 fn a_fill_in_flight_under_an_unreadable_clock_or_a_deadline_past_the_clock_s_range_cuts_the_tenure()
 {
     let quarter = 60 * super::exercise::DRAIN_US_PER_LIMIT_S;
@@ -2316,6 +2308,19 @@ fn a_listener_error_cuts_serve_behind_its_stop() {
     assert_eq!(state::read(dir, state::OWNER).unwrap(), None);
 }
 
+#[test]
+fn a_socket_name_held_by_another_entry_or_another_directory_cuts_serve_behind_its_stop() {
+    let (scratch, arena) = (Scratch::new(), arena());
+    let mut rig = rig(&arena);
+    let (dir, shape) = (scratch.path(), shape());
+    let other = Scratch::new();
+    std::fs::write(dir.join(super::channel::SOCKET), "").unwrap();
+    rig.stop_refuses = true;
+    for (socket_dir, what) in [
+        (dir, "socket AlreadyExists; stop stop-driver"),
+        (
+            other.path(),
+            "the socket's directory is not the tenure's; stop stop-driver",
         ),
     ] {
         let storages = Storages::default();
@@ -2566,7 +2571,7 @@ fn a_read_past_the_requested_class_keeps_no_bytes() {
 }
 
 #[test]
-fn a_read_that_ends_on_a_failed_chunk_keeps_no_bytes_and_check_names_rule_3() {
+fn a_read_that_ends_on_a_failed_chunk_keeps_no_bytes_and_ends_check_with_an_error_for_its_key() {
     let (cycle, arena) = (Cycle::new(), arena());
     let mut rig = rig(&arena);
     cycle.filled(&mut rig, End::Clean);
@@ -2594,7 +2599,8 @@ fn a_read_that_ends_on_a_failed_chunk_keeps_no_bytes_and_check_names_rule_3() {
     clean_stop(&mut rig, tenure, &mut || Ok(())).unwrap();
     let (opened, result) = cycle.checked(&mut rig, Event::Plain, None, plain);
     assert_eq!(opened.open, Opened::Warm);
-    assert_eq!(verdict(&result), (false, "check:3".to_owned()));
+    let named = format!("the owner answered Error to the read of key {key}");
+    assert_eq!(result, Err(named));
 }
 
 #[test]
@@ -2710,6 +2716,18 @@ fn a_successor_filled_on_the_pattern_above_its_former_passes_rule_6s_version_cla
     assert!(
         based.acts().iter().all(|act| act.version > 2),
         "the successor stands above the lost second fill"
+    );
+    let fated = pattern();
+    let invalidated = (theirs.lines.iter())
+        .position(|line| line.op == Op::Invalidate && fated.fate(line.key) == Fate::Twice)
+        .unwrap();
+    let mut cut = theirs.clone();
+    cut.lines.truncate(invalidated);
+    assert!(cut.lines.iter().all(|line| line.version == 1));
+    assert_eq!(
+        successor_pattern(pattern(), &after, beside(&before, &cut)).unwrap(),
+        pattern().starting_at(2).unwrap(),
+        "the former's next act is an invalidation at version 1 of a key it would fill again"
     );
 }
 
@@ -2948,4 +2966,143 @@ fn two_checks_of_one_open_behind_a_cut_under_a_raised_generation_both_read_check
     );
     assert_eq!(verdict(&again), (false, "check:7".to_owned()));
     assert_eq!(std::fs::read(&path).unwrap(), between);
+}
+
+#[test]
+fn an_identity_serial_that_is_empty_or_holds_a_space_or_a_line_feed_is_refused() {
+    let cycle = Cycle::new();
+    let (dir, base) = (cycle.dir(), &cycle.base);
+    assert_eq!(
+        serial_held(dir, base).as_deref(),
+        Ok(super::sim::SERIAL),
+        "no mappings record stands"
+    );
+    for serial in ["", "vol 0", "vol0\n", "vol=0", "vol0\u{e9}"] {
+        let line = super::record::identity(base, serial, "nvme1n1");
+        state::publish(dir, super::record::IDENTITY, line.as_bytes()).unwrap();
+        let refused = serial_held(dir, base);
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|error| error.contains("the identity record's serial")),
+            "{serial:?}: {refused:?}"
+        );
+    }
+    let line = super::record::identity(base, "vol-0Ab", "nvme1n1");
+    state::publish(dir, super::record::IDENTITY, line.as_bytes()).unwrap();
+    assert_eq!(serial_held(dir, base).as_deref(), Ok("vol-0Ab"));
+}
+
+#[test]
+fn a_hit_s_reading_ahead_of_check_s_reading_at_its_receipt_gives_no_first_hit_time() {
+    for (ahead, timed) in [(CHECK_US, true), (CHECK_US + 1, false)] {
+        let (cycle, arena) = (Cycle::new(), arena());
+        let mut rig = rig(&arena);
+        cycle.filled(&mut rig, End::Clean);
+        let mut first = true;
+        let (warm, result) = cycle.checked(&mut rig, Event::Plain, None, move |call| {
+            Box::new(Planted {
+                inner: call,
+                plant: move |_: &Request, reply: &mut Reply| {
+                    if let (true, Replied::Hit { at_us, .. }) = (first, &mut reply.replied) {
+                        *at_us = at_us.map(|at| at + ahead);
+                        first = false;
+                    }
+                },
+            })
+        });
+        assert_eq!(warm.open, Opened::Warm);
+        let value = result.unwrap();
+        assert_eq!(verdict(&Ok(value.clone())), (true, warm.reason_code));
+        let first_hit_ms = &value["first_hit_ms"];
+        assert_eq!(first_hit_ms.is_u64(), timed, "{ahead} us ahead: {value}");
+    }
+}
+
+#[test]
+fn a_hit_of_other_bytes_or_of_a_stale_version_counts_for_no_span() {
+    let (cycle, arena) = (Cycle::new(), arena());
+    let mut rig = rig(&arena);
+    cycle.filled(&mut rig, End::Clean);
+    let pattern = pattern();
+    let hits: Vec<u64> = (0..KEYS)
+        .filter(|&key| pattern.fate(key) != Fate::Invalidated)
+        .collect();
+    let (last, ahead) = hits.split_last().unwrap();
+    let fates = |fate| {
+        ahead
+            .iter()
+            .filter(|&&key| pattern.fate(key) == fate)
+            .count()
+    };
+    assert!(fates(Fate::Once) > 0 && fates(Fate::Twice) > 0, "{hits:?}");
+    let (last, planted) = (*last, self::pattern());
+    let (warm, result) = cycle.checked(&mut rig, Event::Plain, None, move |call| {
+        Box::new(Planted {
+            inner: call,
+            plant: move |request: &Request, reply: &mut Reply| {
+                let Replied::Hit { version, bytes, .. } = &mut reply.replied else {
+                    return;
+                };
+                match planted.fate(request.key) {
+                    _ if request.key == last => {}
+                    Fate::Twice => (*version, *bytes) = (1, planted.content(request.key, 1)),
+                    _ => bytes[0] ^= 1,
+                }
+            },
+        })
+    });
+    assert_eq!(warm.open, Opened::Warm);
+    let value = result.unwrap();
+    assert_eq!(verdict(&Ok(value.clone())), (false, "check:1".to_owned()));
+    assert_eq!(
+        value["first_hit_ms"].as_u64(),
+        Some(hits.len() as u64),
+        "the first counted hit is the last key's: {value}"
+    );
+    assert!(value["refill_s"].is_null(), "{value}");
+}
+
+#[test]
+fn a_ledger_append_that_fails_behind_an_acknowledgment_ends_fill_and_check_with_no_row() {
+    let (cycle, arena) = (Cycle::new(), arena());
+    let mut rig = rig(&arena);
+    let acked = Rc::new(Cell::new(0u32));
+    let seen = Rc::clone(&acked);
+    let (_, filled) = cycle.tenure(&mut rig, End::Clean, |call| {
+        let mut counted = Planted {
+            inner: call.unwrap(),
+            plant: move |_: &Request, reply: &mut Reply| {
+                seen.set(seen.get() + u32::from(reply.replied == Replied::Acked));
+            },
+        };
+        let held = (&header(&cycle.base), cycle.session());
+        super::ledger::FAILED_SYNCS.set(1);
+        fill(&mut counted, cycle.dir(), held, &cycle.pattern)
+    });
+    assert_eq!(filled, Err("the ledger: InputOutputError".to_owned()));
+    assert_eq!(acked.get(), 1, "fill ends at the first failed append");
+    assert!(cycle.ledger().0.lines.is_empty());
+
+    let (cycle, arena) = (Cycle::beside(), self::arena());
+    let mut rig = self::rig(&arena);
+    dropped_then_admitted(&cycle, &mut rig);
+    let before = std::fs::read(cycle.dir().join(LEDGER)).unwrap();
+    let refills = Rc::new(Cell::new(0u32));
+    let seen = Rc::clone(&refills);
+    let (cold, result) = cycle.checked(&mut rig, Event::Plain, None, move |call| {
+        Box::new(Planted {
+            inner: call,
+            plant: move |request: &Request, _: &mut Reply| {
+                if request.op == Op::Fill {
+                    seen.set(seen.get() + 1);
+                    super::ledger::FAILED_SYNCS.set(u32::from(seen.get() == 1));
+                }
+            },
+        })
+    });
+    assert_eq!(cold.open, Opened::Cold);
+    assert_eq!(result, Err("the ledger: InputOutputError".to_owned()));
+    assert_eq!(refills.get(), 1, "check ends at the first failed append");
+    assert_eq!(std::fs::read(cycle.dir().join(LEDGER)).unwrap(), before);
 }
