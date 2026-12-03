@@ -176,7 +176,9 @@ pub fn partial(experiment: &Value) -> Option<bool> {
 ///
 /// # Errors
 ///
-/// `experiment` propagates errors from [`ask`] and [`Deadlines::nap`].
+/// `experiment` propagates the errors of [`call`] at each try and of [`Deadlines::nap`] at each
+/// sleep. A request that an argument cannot carry returns the signal `record.read()` raises and
+/// the failure of [`Seam::command`].
 pub fn experiment(
     seam: &mut impl Seam,
     deadlines: &Deadlines,

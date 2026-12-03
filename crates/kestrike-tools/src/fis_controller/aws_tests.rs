@@ -12,7 +12,7 @@ use super::{Aws, reply, stop};
 use crate::host_stop::{CallFailed, Delivered, Ended, Interrupted, Record, Signal};
 use crate::json::Value;
 use crate::paths::tests::Scratch;
-use crate::restart::{Start, runs_its_own_rows, started_again};
+use crate::restart::{rerun, runs_its_own_rows, started_again};
 use crate::shell;
 use crate::text::Text;
 
@@ -42,7 +42,18 @@ fn a_signal_stored_when_the_child_has_ended_takes_the_place_of_its_result() {
 
 const YES: &str = "/usr/bin/yes";
 
-/// `yes` with both output pipes held by the case: it writes until the pipe is full and then blocks.
+const CHILD: &str = "KESTRIKE_TOOLS_FIS_AWS_CHILD";
+
+/// `in_child` runs the case `name` again in a process of its own, started through `env` with the
+/// default action for SIGCHLD and waited for under [`rerun`]'s limit.
+fn in_child(name: &str) {
+    let mut command = Command::new("/usr/bin/env");
+    command
+        .arg("--default-signal=CHLD")
+        .arg(std::env::current_exe().expect("the test executable resolves"));
+    rerun(command, module_path!(), name, CHILD);
+}
+
 fn writer() -> Child {
     assert!(Path::new(YES).is_file(), "{YES} stands on this host");
     Command::new(YES)
@@ -53,157 +64,268 @@ fn writer() -> Child {
         .expect("the writer starts")
 }
 
-fn gone(pid: u32) -> bool {
-    !Path::new("/proc").join(pid.to_string()).exists()
+/// `childless` returns `true` when `waitid` over every child fails with `ECHILD`, and `false` when
+/// it succeeds. The call leaves each child waitable.
+fn childless() -> bool {
+    // SAFETY: all-zero bytes are a valid `siginfo_t`, which `waitid` writes into alone.
+    let found = unsafe {
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        let options = libc::WEXITED | libc::WNOWAIT | libc::WNOHANG;
+        libc::waitid(libc::P_ALL, 0, &mut info, options)
+    };
+    if found == 0 {
+        return false;
+    }
+    let error = io::Error::last_os_error();
+    assert_eq!(error.raw_os_error(), Some(libc::ECHILD), "{error}");
+    true
 }
 
-/// A child whose kill fails still ends and is reaped: the stop closes its pipes ahead of the wait,
-/// and the child ends at its next write. The case starts the child itself, so it holds the process
-/// ID of an unreaped child and ends it where the stop has not returned within the bound. Control
-/// arm: while the case holds the pipes open, the same child stays.
-const CHILD: &str = "KESTRIKE_TOOLS_FIS_AWS_CHILD";
+fn refused(_: &mut Child) -> io::Result<()> {
+    Err(io::Error::from_raw_os_error(libc::EPERM))
+}
 
-/// `in_child` runs the case `name` of this file again under `env --default-signal=CHLD`, so the
-/// case's children are waitable whatever SIGCHLD action the test process inherited.
-fn in_child(name: &str) {
-    let exe = std::env::current_exe().expect("the test executable resolves");
-    let mut command = Command::new("/usr/bin/env");
-    command
-        .arg("--default-signal=CHLD")
-        .arg(exe)
-        .args(["--exact", "--test-threads=1"])
-        .arg(format!("fis_controller::aws::tests::{name}"))
-        .stdin(Stdio::null());
-    let start = Start::of(&mut command, CHILD);
-    let output = command.output().expect("the child runs");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        output.status.success(),
-        "the child's case passes: {stdout}{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(
-        stdout.contains("test result: ok. 1 passed"),
-        "the child ran its one case: {stdout}"
-    );
-    start.expect_taken();
+fn within<T: Send + 'static>(what: &str, run: impl FnOnce() -> T + Send + 'static) -> T {
+    let (done, ended) = mpsc::channel();
+    let worker = thread::spawn(move || {
+        let _ = done.send(run());
+    });
+    let result = ended
+        .recv_timeout(Duration::from_secs(60))
+        .unwrap_or_else(|_| panic!("{what} returns within 60 s"));
+    worker.join().expect("the worker ends");
+    result
 }
 
 #[test]
 fn a_child_that_outlives_a_failed_kill_ends_on_its_closed_pipes_and_is_reaped() {
+    const NAME: &str = "a_child_that_outlives_a_failed_kill_ends_on_its_closed_pipes_and_is_reaped";
     if started_again(CHILD).is_none() {
-        return in_child(
-            "a_child_that_outlives_a_failed_kill_ends_on_its_closed_pipes_and_is_reaped",
-        );
+        return in_child(NAME);
     }
     let mut child = writer();
-    let pid = child.id();
     thread::sleep(Duration::from_millis(500));
     assert!(
         matches!(child.try_wait(), Ok(None)),
         "with its pipes held open the writer blocks and stays"
     );
-    let (done, ended) = mpsc::channel();
-    let stopper = thread::spawn(move || {
-        let refused = |_: &mut Child| Err(io::Error::from_raw_os_error(libc::EPERM));
-        let _ = done.send(stop(child, refused));
-    });
-    let stopped = ended.recv_timeout(Duration::from_secs(20));
-    if stopped.is_err() {
-        let pid = libc::pid_t::try_from(pid).expect("a process ID fits");
-        // SAFETY: `kill` takes both integers by value. The stop that has not returned holds the
-        // child unreaped, so the process ID still names it.
-        unsafe { libc::kill(pid, libc::SIGKILL) };
-    }
-    stopper.join().expect("the stop returns");
-    let stopped = stopped.expect("the stop returns within 20 s of the pipes closing");
-    assert_eq!(
-        stopped.map_err(|error| error.raw_os_error()),
-        Err(Some(libc::EPERM)),
-        "the kill's error is the stop's"
-    );
-    assert!(gone(pid), "the writer was reaped");
+    let stopped = within("the stop", move || stop(child, refused, Child::wait));
+    assert!(!stopped, "a kill that fails is no reply");
+    assert!(childless(), "the writer was reaped");
 
-    let killed = writer();
-    let pid = killed.id();
-    assert!(stop(killed, Child::kill).is_ok());
-    assert!(gone(pid), "a writer that the kill ended was reaped");
+    assert!(stop(writer(), Child::kill, Child::wait));
+    assert!(childless(), "a writer that the kill ended was reaped");
 }
 
-/// `Aws::started` returns `Ok(false)` after the child exits on its closed pipes and the parent
-/// reaps it. When the kill succeeds, `Aws::started` returns `Ok(true)` after reaping the child.
 #[test]
 fn a_start_whose_kill_fails_is_no_reply_once_its_child_is_reaped() {
+    const NAME: &str = "a_start_whose_kill_fails_is_no_reply_once_its_child_is_reaped";
     if started_again(CHILD).is_none() {
-        return in_child("a_start_whose_kill_fails_is_no_reply_once_its_child_is_reaped");
+        return in_child(NAME);
     }
     assert!(Path::new(YES).is_file(), "{YES} stands on this host");
-    let aws = Aws::new(&Text::from(YES)).expect("the command splits");
-    let (done, ended) = mpsc::channel();
-    let starter = thread::spawn(move || {
+    let (reply, called) = within("the start", || {
+        let aws = Aws::new(&Text::from(YES)).expect("the command splits");
         let delivered = Delivered::new();
         let mut record = Record::new(&delivered);
-        let mut started = None;
-        let refused = |child: &mut Child| {
-            started = Some(child.id());
-            Err(io::Error::from_raw_os_error(libc::EPERM))
-        };
-        let reply = aws.started(&mut record, &[], refused);
-        let _ = done.send((reply, started));
+        let mut called = false;
+        let reply = aws.started_by(
+            &mut record,
+            &[],
+            |child| {
+                called = true;
+                refused(child)
+            },
+            Child::wait,
+        );
+        (reply, called)
     });
-    let (reply, started) = ended
-        .recv_timeout(Duration::from_secs(60))
-        .expect("the start returns once its child ends on its closed pipes");
-    starter.join().expect("the starter ends");
     assert_eq!(
         reply,
         Ok(false),
         "a child the start could not kill is no reply"
     );
-    let pid = started.expect("the start reached its kill, so a child was started");
-    assert!(gone(pid), "the child was reaped");
+    assert!(called, "the start reached its kill, so a child was started");
+    assert!(childless(), "the child was reaped");
 
     let aws = Aws::new(&Text::from(YES)).expect("the command splits");
     let delivered = Delivered::new();
     let mut record = Record::new(&delivered);
-    let mut started = None;
+    let mut called = false;
     let killed = |child: &mut Child| {
-        started = Some(child.id());
+        called = true;
         child.kill()
     };
-    assert_eq!(aws.started(&mut record, &[], killed), Ok(true));
-    assert!(
-        gone(started.expect("a child was started")),
-        "the child was reaped"
+    assert_eq!(
+        aws.started_by(&mut record, &[], killed, Child::wait),
+        Ok(true)
     );
+    assert!(called && childless(), "the child was started and reaped");
 }
 
-const LISTING: &str = r#"/usr/bin/ls /proc/$$/fd > "$0.part" && /usr/bin/mv "$0.part" "$0"
+#[test]
+fn a_child_that_has_ended_gets_no_signal_and_counts_as_stopped() {
+    const NAME: &str = "a_child_that_has_ended_gets_no_signal_and_counts_as_stopped";
+    if started_again(CHILD).is_none() {
+        return in_child(NAME);
+    }
+    let child = Command::new("/usr/bin/true")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the child starts");
+    // SAFETY: all-zero bytes are a valid `siginfo_t`, which `waitid` writes into alone.
+    let exited = unsafe {
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        let options = libc::WEXITED | libc::WNOWAIT;
+        let found = libc::waitid(libc::P_PID, child.id(), &mut info, options);
+        found == 0 && info.si_code == libc::CLD_EXITED
+    };
+    assert!(exited, "the child has exited and stands unreaped");
+    let mut called = false;
+    let stopped = stop(
+        child,
+        |child| {
+            called = true;
+            refused(child)
+        },
+        Child::wait,
+    );
+    assert!(stopped, "a child that has ended counts as stopped");
+    assert!(!called, "a child that has ended gets no signal");
+    assert!(childless(), "the child was reaped");
+
+    let running = writer();
+    let mut called = false;
+    let stopped = within("the stop", move || {
+        let stopped = stop(
+            running,
+            |child| {
+                called = true;
+                refused(child)
+            },
+            Child::wait,
+        );
+        (stopped, called)
+    });
+    assert_eq!(stopped, (false, true), "a child that runs gets the kill");
+}
+
+#[test]
+fn a_failed_wait_or_kill_decides_by_its_error() {
+    const NAME: &str = "a_failed_wait_or_kill_decides_by_its_error";
+    if started_again(CHILD).is_none() {
+        return in_child(NAME);
+    }
+    let reaped_elsewhere = |child: &mut Child| {
+        child.kill()?;
+        let id = libc::pid_t::try_from(child.id()).expect("a process id fits");
+        // SAFETY: `waitpid` takes the id by value and a null status pointer, which it leaves
+        // unwritten.
+        let reaped = unsafe { libc::waitpid(id, std::ptr::null_mut(), 0) };
+        assert_eq!(reaped, id, "{}", io::Error::last_os_error());
+        Ok(())
+    };
+    assert!(
+        stop(writer(), reaped_elsewhere, Child::wait),
+        "a wait that fails with ECHILD behind a kill that succeeded finds the child gone"
+    );
+    assert!(childless());
+
+    let refused_wait = |child: &mut Child| {
+        child.wait()?;
+        Err(io::Error::from_raw_os_error(libc::EPERM))
+    };
+    assert!(
+        !stop(writer(), Child::kill, refused_wait),
+        "any other failed wait is no reply"
+    );
+    assert!(childless());
+
+    let gone = |child: &mut Child| {
+        child.kill()?;
+        Err(io::Error::from_raw_os_error(libc::ESRCH))
+    };
+    assert!(
+        stop(writer(), gone, Child::wait),
+        "a kill that fails with ESRCH finds the child gone"
+    );
+    assert!(childless());
+}
+
+#[test]
+fn a_stored_signal_under_an_armed_record_starts_no_child() {
+    const NAME: &str = "a_stored_signal_under_an_armed_record_starts_no_child";
+    if started_again(CHILD).is_none() {
+        return in_child(NAME);
+    }
+    for stored in [true, false] {
+        let aws = Aws::new(&Text::from(YES)).expect("the command splits");
+        let delivered = Delivered::new();
+        let mut record = Record::new(&delivered);
+        record.arm();
+        if stored {
+            delivered.deliver(Signal::Terminate);
+        }
+        let mut called = false;
+        let killed = |child: &mut Child| {
+            called = true;
+            child.kill()
+        };
+        let reply = aws.started_by(&mut record, &[], killed, Child::wait);
+        let expected = if stored {
+            Err(Interrupted(Signal::Terminate))
+        } else {
+            Ok(true)
+        };
+        assert_eq!(reply, expected, "stored {stored}");
+        assert_eq!(
+            called, !stored,
+            "the kill runs for a child that was started alone"
+        );
+        assert!(childless(), "stored {stored}");
+    }
+}
+
+const LISTING: &str = r#"/usr/bin/ls -l /proc/$$/fd > "$0.part" && /usr/bin/mv "$0.part" "$0"
 if [ "$1" = hang ]; then exec /usr/bin/sleep 30; fi
 printf '{}'"#;
 
-fn listed(path: &Path) -> Vec<String> {
+fn listed(path: &Path) -> Vec<(String, String)> {
     let begun = Instant::now();
-    loop {
+    let text = loop {
         if let Ok(text) = fs::read_to_string(path) {
-            return text.lines().map(str::to_owned).collect();
+            break text;
         }
         assert!(
             begun.elapsed() < Duration::from_secs(60),
             "the stand-in listed its descriptors"
         );
         thread::sleep(Duration::from_millis(5));
-    }
+    };
+    text.lines()
+        .filter_map(|line| line.split_once(" -> "))
+        .map(|(entry, target)| {
+            let number = entry
+                .rsplit(' ')
+                .next()
+                .expect("an entry ends in its number");
+            let target = if target.starts_with("pipe:") {
+                "pipe"
+            } else {
+                target
+            };
+            (number.to_owned(), target.to_owned())
+        })
+        .collect()
 }
 
-/// The child of [`Aws::started`] and the child of [`Aws::call`] list the same descriptors: 0, 1 and
-/// 2, and a descriptor the caller holds open across exec. The start's kill waits for the
-/// listing, so the child lives long enough to write it. The case runs in a child process of its
-/// own, so both launches inherit a descriptor table isolated from concurrent tests.
 #[test]
 fn the_start_s_child_holds_the_descriptors_a_call_s_child_holds() {
+    const NAME: &str = "the_start_s_child_holds_the_descriptors_a_call_s_child_holds";
     if started_again(CHILD).is_none() {
-        return in_child("the_start_s_child_holds_the_descriptors_a_call_s_child_holds");
+        return in_child(NAME);
     }
     for program in ["/bin/sh", "/usr/bin/ls", "/usr/bin/mv", "/usr/bin/sleep"] {
         assert!(
@@ -212,11 +334,20 @@ fn the_start_s_child_holds_the_descriptors_a_call_s_child_holds() {
         );
     }
     let scratch = Scratch::new("fis-aws-descriptors");
-    let inherited = File::open("/dev/null").expect("the null device opens");
-    // SAFETY: `fcntl` takes the descriptor and its two integers by value, and `inherited` holds
-    // the descriptor open across the call.
-    let cleared = unsafe { libc::fcntl(inherited.as_raw_fd(), libc::F_SETFD, 0) };
-    assert_eq!(cleared, 0, "{}", io::Error::last_os_error());
+    let made = |name: &str| {
+        let path = scratch.0.join(name);
+        fs::write(&path, "").expect("the file is written");
+        (File::open(&path).expect("the file opens"), path)
+    };
+    let (input, input_path) = made("input");
+    let (inherited, inherited_path) = made("inherited");
+    // SAFETY: `dup2` and `fcntl` take integer arguments by value. `input` and `inherited` keep
+    // their descriptors open across both calls.
+    let prepared = unsafe {
+        libc::dup2(input.as_raw_fd(), libc::STDIN_FILENO) == libc::STDIN_FILENO
+            && libc::fcntl(inherited.as_raw_fd(), libc::F_SETFD, 0) == 0
+    };
+    assert!(prepared, "{}", io::Error::last_os_error());
     let command = |listing: &Path| {
         let words = ["/bin/sh", "-c", LISTING].map(Text::from);
         let listing = Text::from_os(listing.as_os_str());
@@ -233,7 +364,7 @@ fn the_start_s_child_holds_the_descriptors_a_call_s_child_holds() {
     };
     let hang = [OsString::from("hang")];
     assert_eq!(
-        command(&of_start).started(&mut record, &hang, held),
+        command(&of_start).started_by(&mut record, &hang, held, Child::wait),
         Ok(true)
     );
     let of_call = scratch.0.join("call");
@@ -242,9 +373,15 @@ fn the_start_s_child_holds_the_descriptors_a_call_s_child_holds() {
 
     let (start, call) = (listed(&of_start), listed(&of_call));
     assert_eq!(start, call, "the start's child and the call's child");
-    let passed = inherited.as_raw_fd().to_string();
-    for fd in ["0", "1", "2", passed.as_str()] {
-        assert!(start.iter().any(|listed| listed == fd), "{fd}: {start:?}");
+    let shown = |path: &Path| path.display().to_string();
+    let expected = [
+        ("0".to_owned(), shown(&input_path)),
+        ("1".to_owned(), "pipe".to_owned()),
+        ("2".to_owned(), "pipe".to_owned()),
+        (inherited.as_raw_fd().to_string(), shown(&inherited_path)),
+    ];
+    for entry in &expected {
+        assert!(start.contains(entry), "{entry:?}: {start:?}");
     }
 }
 
@@ -253,8 +390,35 @@ fn a_child_case_runs_only_with_the_token_of_its_start() {
     for name in [
         "a_child_that_outlives_a_failed_kill_ends_on_its_closed_pipes_and_is_reaped",
         "a_start_whose_kill_fails_is_no_reply_once_its_child_is_reaped",
+        "a_child_that_has_ended_gets_no_signal_and_counts_as_stopped",
+        "a_failed_wait_or_kill_decides_by_its_error",
+        "a_stored_signal_under_an_armed_record_starts_no_child",
         "the_start_s_child_holds_the_descriptors_a_call_s_child_holds",
     ] {
         runs_its_own_rows(module_path!(), name, CHILD, &[], 1);
+    }
+}
+
+#[test]
+fn a_case_started_with_sigchld_ignored_fails_ahead_of_its_restart_and_names_sigchld() {
+    for (option, passes) in [
+        ("--ignore-signal=CHLD", false),
+        ("--default-signal=CHLD", true),
+    ] {
+        let mut command = Command::new("/usr/bin/env");
+        command
+            .arg(option)
+            .arg(std::env::current_exe().expect("the test executable resolves"))
+            .args(["--exact", "--test-threads=1"])
+            .arg("fis_controller::aws::tests::a_failed_wait_or_kill_decides_by_its_error")
+            .env_remove(CHILD);
+        let output = crate::restart::bounded(command, Duration::from_secs(300));
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(output.status.success(), passes, "{option}: {stdout}");
+        assert_eq!(
+            stdout.contains("is not started: SIGCHLD is ignored, so the kernel reaps the child"),
+            !passes,
+            "{option}: {stdout}"
+        );
     }
 }

@@ -243,11 +243,16 @@ impl<C: Case> Closing<'_, '_, C> {
     /// The step leaves a marker at least as strong as the one that stood. An overflow that leaves
     /// cleanup behind the arming has recorded the fault's end as unconfirmed, so the final marker is
     /// durable, as the arming marker was, and names the template while its deletion is unconfirmed.
-    /// A cleanup that ran to its end has recorded each doubt it could not resolve, and the final
-    /// marker names those.
+    /// Behind the arming, the final marker is written only where `fault_end_unconfirmed` is truthy,
+    /// and every other section keeps the durable arming marker as it stands.
     fn hold(&mut self, files: &impl Files, record: &mut Record<'_>, err: &mut dyn Write) {
         debug_assert!(!record.is_armed());
         if !self.doubt() {
+            return;
+        }
+        let section = &self.episode.section;
+        let fault = section.get("fault_end_unconfirmed").is_some_and(truthy);
+        if !fault && self.episode.progress().lost_creation.is_some() {
             return;
         }
         if let Err(failure) = self.mark(files, record) {

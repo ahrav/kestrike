@@ -454,19 +454,13 @@ fn a_limit_past_the_call_s_range_starts_the_child_and_reaps_it_ahead_of_the_over
             "a call of 3000000 s passes the range of the call's timeout"
         )))
     );
+    assert!(!has_child(), "the call returns with its child reaped");
     assert_eq!(
         child_ended(seen),
         killed,
         "the start's child ended by SIGKILL, where the stand-in sleeps 30 s and exits 0"
     );
-    assert!(!has_child(), "the stand-in was killed and reaped");
     assert_eq!((real.starts, real.calls), (1, 0));
-
-    let mut absent = Real::of(&stand_in.absent());
-    let reply = fis_controller::call(&mut absent, &wide, &mut record, &hang, None);
-    assert_eq!(reply, Ok(None), "a start that fails is no reply");
-    assert_eq!((absent.starts, absent.calls), (1, 0));
-    assert!(!has_child());
 
     let narrow = Deadlines::new(0.05, 30.0).expect("the seconds are admitted");
     let describe = call_words(&["ec2", "describe-volumes"]);
@@ -479,6 +473,12 @@ fn a_limit_past_the_call_s_range_starts_the_child_and_reaps_it_ahead_of_the_over
         (libc::CLD_EXITED, 0),
         "a call's child that replied"
     );
+
+    let mut absent = Real::of(&stand_in.absent());
+    let reply = fis_controller::call(&mut absent, &wide, &mut record, &hang, None);
+    assert_eq!(reply, Ok(None), "a start that fails is no reply");
+    assert_eq!((absent.starts, absent.calls), (1, 0));
+    assert!(!has_child());
 
     store.deliver(Signal::Terminate);
     record.arm();
@@ -814,7 +814,7 @@ fn the_stand_in_and_the_mappings_sentence_hold_under_a_temporary_directory_of_an
     std::fs::remove_dir(&apostrophe).expect("the directory is empty");
 }
 
-#[ignore = "a process case of the FIS controller: it starts the controller and its stand-ins as processes under time limits a loaded gate runner can pass, so the job fis-controller runs it on the schedule and on dispatch, with --ignored"]
+#[ignore = "a process case of the FIS controller: it starts the controller and its stand-ins as processes under time limits a loaded gate runner can exceed, so the job fis-controller runs it on the schedule and on dispatch, with --ignored"]
 #[test]
 fn a_start_makes_one_cli_attempt_whatever_the_parent_allows() {
     use crate::fis_support::process::{Fixture, Run, volume};

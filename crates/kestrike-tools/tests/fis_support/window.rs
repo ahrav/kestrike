@@ -2,11 +2,15 @@
 //! [`ROLE`] names the window's start directory.
 //! A window that claims its start runs the part of the case that the directory's name gives.
 
+use std::io::Read;
 use std::process::{Command, Output, Stdio};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
-use crate::restart::{Start, started_again, without_token, without_token_with};
+use crate::restart::{
+    Start, started_again, waitable, without_token, without_token_under, without_token_with,
+};
 
 pub(crate) const ROLE: &str = "KESTRIKE_FIS_WINDOW";
 
@@ -59,7 +63,7 @@ pub(crate) fn window_with_input(
         .envs(env.iter().copied())
         .stdin(stdin);
     let start = Start::named(&mut command, ROLE, role);
-    let output = command.output().expect("the window starts");
+    let output = waited(command, name, role);
     if role != WHOLE {
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(
@@ -70,6 +74,51 @@ pub(crate) fn window_with_input(
         );
     }
     output
+}
+
+const WINDOW: Duration = Duration::from_secs(300);
+
+fn waited(mut command: Command, name: &str, role: &str) -> Output {
+    let shown = format!("the window {role} of {name}");
+    if let Err(reason) = waitable() {
+        panic!("{shown} is not started: {reason}");
+    }
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the window starts");
+    let drain = |mut stream: Box<dyn Read + Send>| {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            stream.read_to_end(&mut bytes).map(|_| bytes)
+        })
+    };
+    let stdout = drain(Box::new(child.stdout.take().expect("piped")));
+    let stderr = drain(Box::new(child.stderr.take().expect("piped")));
+    let begun = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("the window is waited for") {
+            break status;
+        }
+        if begun.elapsed() > WINDOW {
+            let killed = child.kill();
+            let reaped = child.wait();
+            panic!("{shown} ran past {WINDOW:?}; kill {killed:?}, wait {reaped:?}");
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let read = |reader: std::thread::JoinHandle<std::io::Result<Vec<u8>>>| {
+        reader
+            .join()
+            .expect("the reader ends")
+            .expect("the window's stream reads")
+    };
+    Output {
+        status,
+        stdout: read(stdout),
+        stderr: read(stderr),
+    }
 }
 
 /// `passed` fails the case unless the window's run passed its one test.
@@ -168,13 +217,13 @@ pub(crate) fn children() -> usize {
 /// the `si_status` of the last child that ended. The caller starts one child at a time, so that
 /// child is the one counted.
 pub(crate) fn child_ended(seen: usize) -> (i32, i32) {
-    let begun = std::time::Instant::now();
+    let begun = Instant::now();
     while children() <= seen {
         assert!(
-            begun.elapsed() < std::time::Duration::from_secs(60),
+            begun.elapsed() < Duration::from_secs(60),
             "no child ended behind the {seen} seen before"
         );
-        std::thread::sleep(std::time::Duration::from_millis(1));
+        std::thread::sleep(Duration::from_millis(1));
     }
     (
         CHILD_CODE.load(Ordering::SeqCst),
@@ -247,5 +296,28 @@ fn the_window_variable_without_a_token_still_starts_each_window() {
         let stdout = ran.passed();
         assert_eq!(stdout.matches(PASSED).count(), 1, "{}", ran.shown);
         assert!(!stdout.contains(CLAIMED), "{}", ran.shown);
+    }
+}
+
+#[test]
+fn a_case_started_with_sigchld_ignored_fails_ahead_of_its_first_child_and_names_sigchld() {
+    let rows: [(&str, &[&str], &str); 2] = [
+        (
+            PARENTS[12],
+            &[ROLE],
+            "is not started: SIGCHLD is ignored, so the kernel reaps the child",
+        ),
+        (
+            "fis_controller::entry::the_stand_ins_named_to_aws_and_lane_split_back_to_their_whole_paths",
+            &[],
+            "is not written: SIGCHLD is ignored, so the kernel reaps the child",
+        ),
+    ];
+    for (case, variables, sentence) in rows {
+        let ran = without_token_under(case, variables, &["--ignore-signal=CHLD"]);
+        assert_eq!(ran.output.status.code(), Some(101), "{}", ran.shown);
+        assert!(ran.shown.contains(sentence), "{}", ran.shown);
+        let control = without_token_under(case, variables, &["--default-signal=CHLD"]);
+        control.succeeded();
     }
 }

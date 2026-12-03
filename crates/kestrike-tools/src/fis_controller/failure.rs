@@ -70,12 +70,13 @@ pub enum Failure {
     /// A system call failed.
     System(SystemError),
     /// A rule refuses what the step met: the lane's rules, the seconds
-    /// [`Deadlines::new`](super::Deadlines::new) takes, a step asked for out of its order, or an
-    /// `--aws` command that does not split into words; the text says which.
+    /// [`Deadlines::new`](super::Deadlines::new) takes, an out-of-order step request, an
+    /// `--aws` command that does not split into words, or an effect window or a terminal window
+    /// whose whole seconds pass the largest float; the text says which.
     Refused(Text),
     /// A length passes the range of the step that takes it: a sleep past the range of the clock's
-    /// sleep, a call's limit past the range of the call's timeout, or a wait whose whole seconds
-    /// pass the largest float; the text says which.
+    /// sleep, a call limit above 2,147,483,647 ms when `starts` returns `true`, or a wait for the
+    /// case whose whole seconds pass the largest float; the text says which.
     Overflow(Text),
     /// A reply, a file or a record the step reads has no shape the step takes; the text says which.
     Unreadable(Text),

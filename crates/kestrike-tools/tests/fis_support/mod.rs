@@ -258,11 +258,12 @@ impl Scratch {
 
     pub(crate) fn filled(&self, text: &str) -> String {
         let directory = self.0.display().to_string();
-        let quoted = regex::Regex::new("'<d>([^']*)'").expect("the pattern compiles");
-        let named = quoted.replace_all(text, |found: &regex::Captures<'_>| {
-            Text::from(format!("{directory}{}", &found[1]).as_str()).repr()
+        let placed = regex::Regex::new("'<d>([^']*)'|<d>").expect("the pattern compiles");
+        let filled = placed.replace_all(text, |found: &regex::Captures<'_>| match found.get(1) {
+            Some(rest) => Text::from(format!("{directory}{}", rest.as_str()).as_str()).repr(),
+            None => directory.clone(),
         });
-        named.replace("<d>", &directory)
+        filled.into_owned()
     }
 }
 

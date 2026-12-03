@@ -135,9 +135,11 @@ impl Seam for Tapped<'_> {
         answer
     }
 
-    fn starts(&mut self, _: &mut Record<'_>, _: &[OsString]) -> Result<bool, Failure> {
+    fn starts(&mut self, record: &mut Record<'_>, _: &[OsString]) -> Result<bool, Failure> {
         *self.counts.entry("call-start".to_owned()).or_insert(0) += 1;
         self.act("call-start", When::Before);
+        record.read()?;
+        self.act("call-start", When::After);
         Ok(true)
     }
 

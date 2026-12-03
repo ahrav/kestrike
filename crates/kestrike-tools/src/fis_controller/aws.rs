@@ -10,7 +10,7 @@
 
 use std::ffi::OsString;
 use std::io;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::Duration;
 
 use super::failure::Failure;
@@ -64,25 +64,32 @@ impl Aws {
         reply(record, ended)
     }
 
-    /// `starts` starts the child that [`Aws::call`] starts for `words`, kills it and reaps it. It
-    /// returns `true` once that child is killed and reaped, and `false` where [`Aws::call`] starts
-    /// none, the spawn fails, or the kill or the wait fails. [`call`](super::call) reads `false` as
-    /// no reply, as [`Aws::call`] reads a child it could not stop at its limit.
+    /// `starts` starts the child that [`Aws::call`] starts for `words` and stops it through
+    /// [`stop`], whose result it returns. It returns `false` where [`Aws::call`] starts none or the
+    /// spawn fails. [`call`](super::call) reads `false` as no reply, as [`Aws::call`] reads a child
+    /// it could not stop at its limit, so `false` leaves open whether the command ran.
+    ///
+    /// Killing by process ID requires the caller to remain the child's sole waiter from spawn to
+    /// return. Throughout that interval, the caller handles all child waits in the process, and
+    /// SIGCHLD must retain its default disposition or an installed handler, with `SA_NOCLDWAIT`
+    /// clear. `starts` checks the disposition once before the spawn. A child that survives a
+    /// failed kill and writes to neither pipe holds `starts` in its wait until that child ends.
     ///
     /// # Errors
     ///
     /// The signal an armed record raised before the start or after the wait.
     pub fn starts(&self, record: &mut Record<'_>, words: &[OsString]) -> Result<bool, Failure> {
-        self.started(record, words, Child::kill)
+        Ok(self.started_by(record, words, Child::kill, Child::wait)?)
     }
 
-    /// `started` implements [`Aws::starts`] using `kill` to stop the child.
-    fn started(
+    /// `started_by` implements [`Aws::starts`] using `kill` and `wait` to stop the child.
+    fn started_by(
         &self,
         record: &mut Record<'_>,
         words: &[OsString],
         kill: impl FnOnce(&mut Child) -> io::Result<()>,
-    ) -> Result<bool, Failure> {
+        wait: impl FnOnce(&mut Child) -> io::Result<ExitStatus>,
+    ) -> Result<bool, Interrupted> {
         record.read()?;
         let Some(mut command) = self.child(words) else {
             return Ok(false);
@@ -94,10 +101,9 @@ impl Aws {
         let Ok(child) = command.spawn() else {
             return Ok(false);
         };
-        drop(command);
-        let stopped = stop(child, kill);
+        let stopped = stop(child, kill, wait);
         record.read()?;
-        Ok(stopped.is_ok())
+        Ok(stopped)
     }
 
     fn child(&self, words: &[OsString]) -> Option<Command> {
@@ -116,18 +122,38 @@ impl Aws {
     }
 }
 
-/// Kills `child` with `kill`, closes this process's ends of its output pipes, then reaps it. The
-/// pipes close ahead of the wait, so a child that outlives a failed kill ends at its next write to
-/// them, where a pipe held open and unread would block it once full.
+/// `stop` returns `true` when it confirms that `child` has ended. A `true` result sends
+/// [`call`](super::call) on to the limit's overflow, and `false` reads there as no reply.
 ///
-/// # Errors
+/// `stop` looks once at the child's exit without blocking. A child seen exited gets no signal. A
+/// look that fails with `ECHILD` finds the child gone and sends no signal. Any other failed look
+/// sends no signal and gives `false`. A running child gets `kill`: a failure with `ESRCH` finds
+/// the child gone, and any other failure gives `false`.
 ///
-/// The kill's error, else the wait's.
-fn stop(mut child: Child, kill: impl FnOnce(&mut Child) -> io::Result<()>) -> io::Result<()> {
-    let killed = kill(&mut child);
+/// `stop` then closes the read ends of the child's two pipes and calls `wait`. If those were the
+/// last readers, the child's next write raises `SIGPIPE` or fails with `EPIPE`; the child can
+/// survive the write. A `wait` that fails with `ECHILD` finds the child gone, and any other
+/// failed `wait` gives `false`.
+fn stop(
+    mut child: Child,
+    kill: impl FnOnce(&mut Child) -> io::Result<()>,
+    wait: impl FnOnce(&mut Child) -> io::Result<ExitStatus>,
+) -> bool {
+    let gone = |error: &io::Error, errno: i32| error.raw_os_error() == Some(errno);
+    let ended = match child.try_wait() {
+        Ok(Some(_)) => true,
+        Ok(None) => match kill(&mut child) {
+            Ok(()) => true,
+            Err(error) => gone(&error, libc::ESRCH),
+        },
+        Err(error) => gone(&error, libc::ECHILD),
+    };
     drop((child.stdout.take(), child.stderr.take()));
-    let reaped = child.wait();
-    killed.and(reaped.map(drop))
+    let reaped = match wait(&mut child) {
+        Ok(_) => true,
+        Err(error) => gone(&error, libc::ECHILD),
+    };
+    ended && reaped
 }
 
 /// An interruption from `record.read()` takes precedence over any `ended` result.

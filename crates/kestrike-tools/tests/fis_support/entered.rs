@@ -114,3 +114,13 @@ pub(crate) fn table_expected(row: &Row, inputs: &Inputs) -> Result<String, Strin
     }
     Ok(format!("rejected input: Rejected: {}\n", row.sentence))
 }
+
+pub(crate) const UNREADABLE: &str = r#"{"profile": "fis-read", "role": "owner", "episode": "x"}"#;
+
+pub(crate) fn spelled(args: &mut [OsString], option: &str, given: OsString) {
+    let at = args
+        .iter()
+        .position(|arg| arg == option)
+        .expect("the words name the option");
+    args[at + 1] = given;
+}

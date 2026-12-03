@@ -20,11 +20,7 @@ fn base(fixture: &Fixture) -> Vec<OsString> {
 }
 
 fn replaced(mut args: Vec<OsString>, flag: &str, given: OsString) -> Vec<OsString> {
-    let at = args
-        .iter()
-        .position(|arg| arg == flag)
-        .expect("the words name the flag");
-    args[at + 1] = given;
+    super::entered::spelled(&mut args, flag, given);
     args
 }
 
@@ -207,14 +203,19 @@ pub(crate) fn root() -> bool {
     fs::metadata("/proc/self").is_ok_and(|status| status.uid() == 0)
 }
 
+pub(crate) fn skipped(root: bool) -> Option<&'static str> {
+    root.then_some(SKIPPED_FOR_ROOT)
+}
+
 pub(crate) fn rows() -> Vec<&'static EntryRow> {
-    rows_for(root())
+    let root = root();
+    if let Some(line) = skipped(root) {
+        println!("{line}");
+    }
+    rows_for(root)
 }
 
 pub(crate) fn rows_for(root: bool) -> Vec<&'static EntryRow> {
-    if root {
-        println!("{SKIPPED_FOR_ROOT}");
-    }
     ENTRY_REJECTIONS
         .iter()
         .filter(|row| !(root && row.case == "a custody directory of mode 0500"))

@@ -94,7 +94,7 @@ pub fn run<S: Seam>(
         Ok(code) => written(out.flush(), code, err),
         Err(Ended::Rejected(classed)) => {
             let line = text!("rejected input: ", classed);
-            let shown = out.write_all(&encoded(&line)).and_then(|()| out.flush());
+            let shown = written_line(out, &line).and_then(|()| out.flush());
             written(shown, 2, err)
         }
         Err(Ended::Output(error)) => {
@@ -106,6 +106,10 @@ pub fn run<S: Seam>(
             written(out.flush(), 1, err)
         }
     }
+}
+
+fn written_line(out: &mut dyn Write, line: &Text) -> io::Result<()> {
+    out.write_all(&encoded(line))
 }
 
 fn rejected(rejected: Rejected) -> Ended {
@@ -305,8 +309,7 @@ fn checked<S: Seam>(
             "another sweep or FIS controller holds this host through ",
             shown(lock.as_os_str())
         );
-        out.write_all(&encoded(&line))
-            .map_err(|error| Ended::Output(error.to_string()))?;
+        written_line(out, &line).map_err(|error| Ended::Output(error.to_string()))?;
         return Ok(HELD);
     };
     let held = held_custody(custody, Path::new("/proc"), Path::new(BOOT_ID))
@@ -320,8 +323,7 @@ fn checked<S: Seam>(
             shown(&command.custody),
             " before any FIS profile runs here"
         );
-        out.write_all(&encoded(&line))
-            .map_err(|error| Ended::Output(error.to_string()))?;
+        written_line(out, &line).map_err(|error| Ended::Output(error.to_string()))?;
         return Ok(HELD);
     }
     let admitted = Admitted {
@@ -519,8 +521,7 @@ impl Admitted<'_> {
                     _ => "this host is not provisioned for it",
                 };
                 let line = text!("- ", name, ": unrun; ", reason);
-                out.write_all(&encoded(&line))
-                    .map_err(|error| system(&error, &[]))?;
+                written_line(out, &line).map_err(|error| system(&error, &[]))?;
                 continue;
             }
             ran = true;
@@ -538,8 +539,12 @@ impl Admitted<'_> {
             }
             worst = worse(worst, code);
         }
-        let line = format!("- the matrix credits only with every profile HELD; {unrun} unrun");
-        writeln!(out, "{line}").map_err(|error| system(&error, &[]))?;
+        let line = text!(
+            "- the matrix credits only with every profile HELD; ",
+            unrun,
+            " unrun"
+        );
+        written_line(out, &line).map_err(|error| system(&error, &[]))?;
         Ok(worst)
     }
 }

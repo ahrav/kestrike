@@ -135,105 +135,170 @@ impl Ran {
 }
 
 pub(crate) struct Running {
-    child: Child,
-    stdout: JoinHandle<Vec<u8>>,
-    stderr: JoinHandle<Vec<u8>>,
+    child: Option<Child>,
+    id: u32,
+    stdout: Option<JoinHandle<Vec<u8>>>,
+    stderr: Option<JoinHandle<Vec<u8>>>,
     shown: String,
+}
+
+/// `report` calls `waitid` for `id` with `options | WNOHANG` and returns the report's code and
+/// status, or `None` while the child has nothing to report.
+fn report(id: u32, options: libc::c_int) -> std::io::Result<Option<(i32, i32)>> {
+    // SAFETY: all-zero bytes are a valid `siginfo_t`, which `waitid` writes into alone; with
+    // `WNOHANG` it leaves the process id 0 there while the child has nothing to report.
+    let (found, pid, code, status) = unsafe {
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        let found = libc::waitid(libc::P_PID, id, &mut info, options | libc::WNOHANG);
+        (found, info.si_pid(), info.si_code, info.si_status())
+    };
+    if found != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok((pid != 0).then_some((code, status)))
+}
+
+/// `terminal` returns `Some(ExitStatus)` for `CLD_EXITED`, `CLD_KILLED`, or `CLD_DUMPED`. A stop
+/// or a trap gives `None`.
+fn terminal(code: i32, status: i32) -> Option<ExitStatus> {
+    use std::os::unix::process::ExitStatusExt;
+    match code {
+        libc::CLD_EXITED => Some(ExitStatus::from_raw((status & 0xff) << 8)),
+        libc::CLD_KILLED => Some(ExitStatus::from_raw(status & 0x7f)),
+        libc::CLD_DUMPED => Some(ExitStatus::from_raw((status & 0x7f) | 0x80)),
+        _ => None,
+    }
 }
 
 impl Running {
     pub(crate) fn pid(&self) -> u32 {
-        self.child.id()
+        self.id
     }
 
+    /// `ended` leaves the child waitable and returns `false` for a trace stop.
+    ///
+    /// # Panics
+    ///
+    /// `ended` panics if `waitid` returns an error.
+    pub(crate) fn ended(&self) -> bool {
+        let seen = report(self.id, libc::WEXITED | libc::WNOWAIT)
+            .unwrap_or_else(|error| panic!("{}: the look at its end: {error}", self.shown));
+        seen.is_some_and(|(code, status)| terminal(code, status).is_some())
+    }
+
+    /// `kill` sends SIGKILL first to the group identified by `self.id`, then to the child by PID.
+    /// It returns the group signal's result followed by the child signal's result, or `None` if
+    /// `self.child` is `None` on entry.
+    fn kill(&mut self) -> Option<Killed> {
+        let child = self.child.as_mut()?;
+        let group = -libc::pid_t::try_from(self.id).expect("a process id fits");
+        // SAFETY: `kill` takes both integer arguments by value. While `child` is held unreaped, the
+        // child retains its PID, which `kill` uses as the process group ID.
+        let killed = unsafe { libc::kill(group, libc::SIGKILL) };
+        Some((killed, child.kill()))
+    }
+
+    /// `reaped_within` sleeps for 10 ms between polls. A poll can reap the child after `bound`.
+    /// If a poll yields no terminal status and elapsed time exceeds `bound`, `reaped_within`
+    /// returns `Ok(None)` and retains the child. A failed poll gives up the child and returns the
+    /// error.
     fn reaped_within(&mut self, bound: Duration) -> std::io::Result<Option<ExitStatus>> {
         let begun = Instant::now();
-        loop {
-            if let Some(status) = self.child.try_wait()? {
-                return Ok(Some(status));
+        while self.child.is_some() {
+            match report(self.id, libc::WEXITED) {
+                Err(error) => {
+                    self.child = None;
+                    return Err(error);
+                }
+                Ok(Some((code, status))) => {
+                    if let Some(ended) = terminal(code, status) {
+                        self.child = None;
+                        return Ok(Some(ended));
+                    }
+                }
+                Ok(None) => {}
             }
             if begun.elapsed() > bound {
                 return Ok(None);
             }
             thread::sleep(Duration::from_millis(10));
         }
+        Ok(None)
     }
 
-    /// `past` targets the unreaped child by PID with SIGKILL, then polls for exit using [`REAP`]
-    /// as the timeout threshold. `past` panics with the supplied `group` value (`None` if `wait`
-    /// attempted the group kill on an earlier iteration), the child kill result, and the reap
-    /// result. Targeting the PID covers a child that has left its process group.
-    fn past(&mut self, limit: Duration, group: Option<i32>) -> ! {
-        let own = self.child.kill();
+    /// `end` sends SIGKILL to the group and the child, then polls for exit with [`REAP`] as the
+    /// foreground timeout. If `reaped_within` returns `Ok(None)`, `end` moves the child to a
+    /// thread that waits for it. `end` returns both signal results and the poll result, or `None`
+    /// if `self.child` is `None` on entry.
+    fn end(&mut self) -> Option<(Killed, std::io::Result<Option<ExitStatus>>)> {
+        let killed = self.kill()?;
         let reaped = self.reaped_within(REAP);
-        panic!(
-            "{} ran past {limit:?}; group kill {group:?}, own kill {own:?}, wait {reaped:?}",
-            self.shown
-        );
+        if let Some(mut child) = self.child.take() {
+            thread::spawn(move || child.wait());
+        }
+        Some((killed, reaped))
     }
 
+    /// Waits for the child and for the end of both streams, and returns the status with the two
+    /// texts. Once the child exits, `wait` sends SIGKILL to its group so a group member that holds
+    /// a stream open ends too.
+    ///
+    /// # Panics
+    ///
+    /// If a poll starts after `limit` elapses, `wait` attempts to kill the group and the child,
+    /// and the panic names both kills and the reap.
     pub(crate) fn wait(mut self, limit: Duration) -> (ExitStatus, String, String) {
         let begun = Instant::now();
-        let group = -libc::pid_t::try_from(self.child.id()).expect("a process id fits");
+        let group = -libc::pid_t::try_from(self.id).expect("a process id fits");
         let mut stopped = false;
+        let finished = |reader: &Option<JoinHandle<Vec<u8>>>| {
+            reader.as_ref().is_none_or(JoinHandle::is_finished)
+        };
         loop {
-            let over = begun.elapsed() > limit;
-            if !stopped && (over || ended(self.child.id())) {
-                // SAFETY: `kill` takes both integer arguments by value.
-                let killed = unsafe { libc::kill(group, libc::SIGKILL) };
+            if begun.elapsed() > limit {
+                let (killed, reaped) = self.end().expect("the child is held until it is reaped");
+                panic!(
+                    "{} ran past {limit:?}; group and own kill {killed:?}, wait {reaped:?}",
+                    self.shown
+                );
+            }
+            if !stopped && self.ended() {
+                // SAFETY: `kill` takes both integer arguments by value. The ended child is held
+                // unreaped and retains its PID, which `kill` uses as the process group ID.
+                unsafe { libc::kill(group, libc::SIGKILL) };
                 stopped = true;
-                if over {
-                    self.past(limit, Some(killed));
-                }
             }
-            if stopped && self.stdout.is_finished() && self.stderr.is_finished() {
+            if stopped && finished(&self.stdout) && finished(&self.stderr) {
                 break;
-            }
-            if over {
-                self.past(limit, None);
             }
             thread::sleep(Duration::from_millis(10));
         }
-        let status = self.child.wait().expect("the child is reaped");
-        let text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).into_owned();
-        (
-            status,
-            text(
-                self.stdout
-                    .join()
-                    .expect("the reader of standard output ends"),
-            ),
-            text(
-                self.stderr
-                    .join()
-                    .expect("the reader of standard error ends"),
-            ),
-        )
+        let status = self
+            .reaped_within(REAP)
+            .expect("the child is waited for")
+            .expect("the child that ended is reaped");
+        let text = |reader: &mut Option<JoinHandle<Vec<u8>>>, stream: &str| {
+            let bytes = reader
+                .take()
+                .expect("the reader stands until the wait ends")
+                .join()
+                .unwrap_or_else(|_| panic!("the reader of {stream} ends"));
+            String::from_utf8_lossy(&bytes).into_owned()
+        };
+        let (stdout, stderr) = (
+            text(&mut self.stdout, "standard output"),
+            text(&mut self.stderr, "standard error"),
+        );
+        (status, stdout, stderr)
     }
 }
 
-/// Whether the child `id`, which the caller holds unreaped, has ended. The look leaves the child
-/// waitable, and a report that names the child with a code other than an exit, a kill or a dump
-/// fails the case.
-fn ended(id: u32) -> bool {
-    // SAFETY: all-zero bytes are a valid `siginfo_t`, which `waitid` writes into alone; with
-    // `WNOHANG` it leaves the process id 0 there while the child runs, and `WNOWAIT` leaves the
-    // child waitable for `Child::wait`.
-    let (found, pid, code) = unsafe {
-        let mut info: libc::siginfo_t = std::mem::zeroed();
-        let options = libc::WEXITED | libc::WNOWAIT | libc::WNOHANG;
-        let found = libc::waitid(libc::P_PID, id, &mut info, options);
-        (found, info.si_pid(), info.si_code)
-    };
-    assert_eq!(found, 0, "{}", std::io::Error::last_os_error());
-    if pid == 0 {
-        return false;
+type Killed = (i32, std::io::Result<()>);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.end();
     }
-    assert!(
-        [libc::CLD_EXITED, libc::CLD_KILLED, libc::CLD_DUMPED].contains(&code),
-        "the report of the child {id} holds the code {code}, which names no end"
-    );
-    true
 }
 
 pub(crate) fn spawn(mut command: Command) -> Running {
@@ -266,9 +331,10 @@ pub(crate) fn spawn(mut command: Command) -> Running {
     let stdout = drain(Box::new(child.stdout.take().expect("piped")));
     let stderr = drain(Box::new(child.stderr.take().expect("piped")));
     Running {
-        child,
-        stdout,
-        stderr,
+        id: child.id(),
+        child: Some(child),
+        stdout: Some(stdout),
+        stderr: Some(stderr),
         shown,
     }
 }
@@ -674,58 +740,166 @@ impl Drop for Fixture {
     }
 }
 
-/// On timeout, `wait` targets the child by PID after the group kill attempt. A child that joined
-/// the test process's group before exec survives the signal to its original group and receives
-/// SIGKILL in [`Running::past`]. Control arm: a child that stayed in its group ends at the
-/// signal to that group.
+/// `Decoy` keeps a sleeper in its own process group. On drop, `Decoy` calls `kill` and then
+/// `wait`.
+struct Decoy(Child);
+
+impl Decoy {
+    fn started() -> Self {
+        let child = Command::new("/usr/bin/sleep")
+            .arg("120")
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("the decoy starts");
+        Self(child)
+    }
+
+    fn group(&self) -> libc::pid_t {
+        libc::pid_t::try_from(self.0.id()).expect("a process id fits")
+    }
+}
+
+impl Drop for Decoy {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Returns the panic message from [`Running::wait`] with `Duration::ZERO`.
+fn past_its_limit(running: Running) -> String {
+    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        running.wait(Duration::ZERO)
+    }))
+    .expect_err("a child past its limit fails the case");
+    refused
+        .downcast_ref::<String>()
+        .expect("the panic carries a formatted message")
+        .clone()
+}
+
+fn killed_and_reaped() -> String {
+    use std::os::unix::process::ExitStatusExt;
+    format!("wait Ok(Some({:?}))", ExitStatus::from_raw(libc::SIGKILL))
+}
+
+/// When the child changes groups before exec, the signal to its original group fails with
+/// `ESRCH`, and the signal to the child's PID kills it. The control child stays in its group,
+/// which the group's signal reaches.
 #[test]
 fn a_child_that_left_its_group_is_killed_by_its_own_id_at_the_limit() {
-    use std::os::unix::process::ExitStatusExt;
-    let started = |leaves: bool| {
+    let decoy = Decoy::started();
+    let other = decoy.group();
+    for leaves in [true, false] {
         let mut command = Command::new("/usr/bin/sleep");
         command.arg("120");
         if leaves {
-            // SAFETY: between fork and exec the child calls `getppid`, `getpgid` and `setpgid`,
-            // each async-signal-safe, and `last_os_error()` reads `errno` alone.
+            // SAFETY: between fork and exec the child calls `setpgid` alone, which is
+            // async-signal-safe, and `last_os_error()` reads `errno` alone.
             unsafe {
-                command.pre_exec(|| {
-                    if libc::setpgid(0, libc::getpgid(libc::getppid())) != 0 {
+                command.pre_exec(move || {
+                    if libc::setpgid(0, other) != 0 {
                         return Err(std::io::Error::last_os_error());
                     }
                     Ok(())
                 });
             }
         }
-        spawn(command)
-    };
-    for leaves in [true, false] {
-        let mut running = started(leaves);
-        let own = libc::pid_t::try_from(running.pid()).expect("a process id fits");
-        // SAFETY: `kill` takes both integers by value. `running` holds the child unreaped, so its
-        // id names that child and the group it led at its start.
-        let group = unsafe { libc::kill(-own, libc::SIGKILL) };
-        assert_eq!(
-            group == 0,
-            !leaves,
-            "the group's kill reaches a child that stayed in its group alone"
-        );
-        if leaves {
-            assert!(
-                matches!(running.child.try_wait(), Ok(None)),
-                "the child that left its group outlives the group's kill"
-            );
-        }
-        let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            running.past(Duration::ZERO, Some(group))
-        }))
-        .expect_err("a child past its limit fails the case");
-        let message = refused
-            .downcast_ref::<String>()
-            .expect("the panic carries a formatted message");
-        let killed = ExitStatus::from_raw(libc::SIGKILL);
+        let running = spawn(command);
+        let message = past_its_limit(running);
+        let group = if leaves { -1 } else { 0 };
         assert!(
-            message.ends_with(&format!("wait Ok(Some({killed:?}))")),
-            "the child ended by SIGKILL and was reaped: {message}"
+            message.contains(&format!("group and own kill ({group}, Ok(()))")),
+            "leaves {leaves}: the group's kill reaches a child that stayed in its group alone: {message}"
+        );
+        assert!(
+            message.ends_with(&killed_and_reaped()),
+            "leaves {leaves}: the child ended by SIGKILL and was reaped: {message}"
         );
     }
+}
+
+/// A child the test process traces stops at its exec, and `waitid` reports that stop with the
+/// code `CLD_TRAPPED`. `Running::ended` returns `false` for that stop, and `Running::wait` kills
+/// and reaps the child at its limit.
+#[test]
+fn a_child_stopped_under_trace_is_no_end_and_is_killed_at_the_limit() {
+    let mut command = Command::new("/usr/bin/sleep");
+    command.arg("120");
+    // SAFETY: between fork and exec the child makes the `ptrace` system call alone, with null for
+    // both pointers, and `last_os_error()` reads `errno` alone.
+    unsafe {
+        command.pre_exec(|| {
+            let none = std::ptr::null_mut::<libc::c_void>();
+            if libc::ptrace(libc::PTRACE_TRACEME, 0, none, none) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let running = spawn(command);
+    let begun = Instant::now();
+    loop {
+        let seen = report(running.pid(), libc::WEXITED | libc::WNOWAIT).expect("the look reads");
+        if seen.is_some_and(|(code, _)| code == libc::CLD_TRAPPED) {
+            break;
+        }
+        assert!(
+            begun.elapsed() < Duration::from_secs(60),
+            "the traced child stops at its exec: {seen:?}"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!running.ended(), "a stop under trace is no end");
+    let message = past_its_limit(running);
+    assert!(
+        message.ends_with(&killed_and_reaped()),
+        "the traced child ended by SIGKILL and was reaped: {message}"
+    );
+}
+
+/// A failed assertion can drop `Running` before the test calls `wait`. The test checks reaping
+/// after `end()`. After `drop(running)`, the pipe reader observes EOF when the child's write end
+/// closes.
+#[test]
+fn a_running_child_dropped_ahead_of_its_wait_is_killed_and_reaped() {
+    use std::os::fd::AsRawFd;
+    let sleeper = |writer: std::io::PipeWriter| {
+        let held = writer.as_raw_fd();
+        let mut command = Command::new("/usr/bin/sleep");
+        command.arg("120");
+        // SAFETY: between fork and exec the child calls async-signal-safe `dup2` on the pipe's
+        // descriptor, which `writer` keeps open until the spawn returns.
+        unsafe {
+            command.pre_exec(move || {
+                if libc::dup2(held, 3) != 3 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let running = spawn(command);
+        drop(writer);
+        assert!(!running.ended(), "the child runs while the case holds it");
+        running
+    };
+    let (_, writer) = std::io::pipe().expect("the pipe opens");
+    let mut running = sleeper(writer);
+    let (killed, reaped) = running.end().expect("the child is held");
+    assert!(matches!(killed, (0, Ok(()))), "{killed:?}");
+    assert_eq!(format!("wait {reaped:?}"), killed_and_reaped());
+    assert!(running.child.is_none(), "the end reaped the child");
+    assert!(running.end().is_none(), "a reaped child gets no signal");
+
+    let (mut reader, writer) = std::io::pipe().expect("the pipe opens");
+    let running = sleeper(writer);
+    drop(running);
+    let mut rest = Vec::new();
+    reader
+        .read_to_end(&mut rest)
+        .expect("the pipe reads its end");
+    assert!(rest.is_empty());
 }

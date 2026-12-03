@@ -184,6 +184,9 @@ fn seconds_check(text: &Text) -> Result<(), String> {
         .map_err(|error| refused(error, "finite_seconds", text))
 }
 
+/// A help option ahead of the command's word gives [`HELP`]; one behind it gives that word's
+/// usage and option rows. `read` rejects both levels' leftover arguments together under the top
+/// usage.
 pub fn read(top: &Path, environ: &Environ, args: &[OsString]) -> Parsed<Command> {
     let head = Reader::new(TOOL, USAGE, HELP, Prefixes::Select, &[HELP_ROW]);
     let mut leftover = Vec::new();
@@ -289,3 +292,7 @@ fn command(top: &Path, environ: &Environ, word: Word, values: &Values) -> Comman
         },
     }
 }
+
+#[cfg(test)]
+#[path = "command_tests.rs"]
+mod tests;

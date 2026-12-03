@@ -8,23 +8,13 @@ use kestrike_tools::fis_controller::{HELP, positive_seconds, read};
 use kestrike_tools::json::Text;
 
 use crate::fis_support::Inputs;
-use crate::fis_support::entered::{enter, enter_bytes, table_args};
+use crate::fis_support::entered::{UNREADABLE, enter, enter_bytes, spelled, table_args};
 use crate::fis_support::process::{Fixture, volume};
 use crate::fis_support::window::{ignores, passed, role, window};
-
-fn spelled(args: &mut [OsString], option: &str, given: OsString) {
-    let at = args
-        .iter()
-        .position(|arg| arg == option)
-        .expect("the words name the option");
-    args[at + 1] = given;
-}
 
 fn quoted(path: &Path) -> Vec<u8> {
     Text::from_os(path.as_os_str()).repr().into_bytes()
 }
-
-const UNREADABLE: &str = r#"{"profile": "fis-read", "role": "owner", "episode": "x"}"#;
 
 /// The entry preserves the raw path byte `0xff` in three messages: the host reservation, the held
 /// custody markers, and the rejection. The list of held markers and the system error's quoted
@@ -214,6 +204,25 @@ fn a_duration_in_other_decimal_digits_or_with_underscores_reads_as_its_ascii_twi
             assert!(command(option, twin).is_ok(), "{option}={twin}");
         }
     }
+    for (option, given, field) in [
+        ("--poll", "\u{967}.\u{968}", "poll: 1.2,"),
+        ("--poll", "1_0.2_5e0_1", "poll: 102.5,"),
+        ("--aws-seconds", "1_0.2_5e0_1", "aws_seconds: 102.5,"),
+        ("--aws-seconds", "\u{666}_\u{660}", "aws_seconds: 60.0,"),
+        (
+            "--kill-grace-seconds",
+            "\u{967}.\u{968}",
+            "kill_grace_seconds: 1.2,",
+        ),
+        (
+            "--kill-grace-seconds",
+            "+\u{ff11}e\u{ff12}",
+            "kill_grace_seconds: 100.0,",
+        ),
+    ] {
+        let read = command(option, given).expect("the spelling is read");
+        assert!(read.contains(field), "{option}={given}: {read}");
+    }
     assert_ne!(command("--poll", "6_0"), command("--poll", "6"));
     assert_eq!(
         positive_seconds(&Text::from("\u{666}_\u{660}")).ok(),
@@ -321,7 +330,7 @@ fn a_controller_that_cannot_start_or_reap_a_child_starts_no_lane_and_reads_no_re
     fs::create_dir(&first).expect("the directory is made");
     crate::restart::executable(
         &first.join("git"),
-        "#!/bin/sh\nprintf 'started\\n' >> \"${0%/*}/../git.log\"\nexec /usr/bin/git \"$@\"\n",
+        "#!/bin/sh\nprintf 'started\\n' >> \"${0%/*}/../git.log\"\nprintf '%s\\n' 0123456789abcdef0123456789abcdef01234567\n",
     );
     let mut path = first.into_os_string();
     path.push(":");
@@ -375,9 +384,12 @@ fn a_controller_that_cannot_start_or_reap_a_child_starts_no_lane_and_reads_no_re
                     && entered.out.ends_with("), so no child is started\n"),
                 "{entered:?}"
             );
-            if role == "cloexec" {
-                assert!(entered.out.contains("(close-on-exec: 0)"), "{entered:?}");
-            }
+            let state = if role == "cloexec" {
+                "(close-on-exec: 0)"
+            } else {
+                "(closed: 0)"
+            };
+            assert!(entered.out.contains(state), "{role}: {entered:?}");
             assert!(!lane && !git, "no lane and no revision: {entered:?}");
             assert_eq!(fixture.calls(), ["ec2 describe-volumes"], "{entered:?}");
         }

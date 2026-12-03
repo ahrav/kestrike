@@ -353,6 +353,18 @@ fn a_panic_caught_in_cleanup_stops_the_campaign_behind_an_unconfirmed_end() {
     );
 }
 
+fn at_the_abandon_mark_alone() -> Run {
+    let lane = LanePlan::default();
+    Run {
+        closing: Some(Closing {
+            stays: true,
+            ..Closing::of(&lane)
+        }),
+        lane,
+        ..Run::default()
+    }
+}
+
 fn long_windows(label: &str, poll: f64) -> (Campaigned, String) {
     long_run(label, poll, Run::default(), Vec::new())
 }
@@ -392,7 +404,12 @@ fn long_run(label: &str, poll: f64, run: Run, taps: Vec<Tap>) -> (Campaigned, St
 
 #[test]
 fn a_sleep_past_the_clock_s_range_ends_the_campaign_behind_its_cleanup_with_no_receipt() {
-    let (ran, out) = long_windows("campaign-overflow", 1e300);
+    let (ran, out) = long_run(
+        "campaign-overflow",
+        1e300,
+        at_the_abandon_mark_alone(),
+        Vec::new(),
+    );
     assert_eq!(ran.code, 1, "{out}{}", ran.err);
     assert_eq!(out, "", "no verdict, unrun or matrix line");
     assert!(
@@ -431,7 +448,11 @@ fn a_sleep_past_the_clock_s_range_ends_the_campaign_behind_its_cleanup_with_no_r
         ],
         "cleanup ended the case: one effect timeout behind the abandon mark, then the lane's close"
     );
-    assert_eq!(ran.signals, Vec::<&str>::new());
+    assert_eq!(
+        ran.signals,
+        Vec::<&str>::new(),
+        "the case, which ends at the abandon mark alone, ended without a signal"
+    );
     assert_eq!(
         ran.calls
             .iter()
@@ -699,7 +720,8 @@ fn a_case_wait_past_the_largest_float_ends_the_entry_with_the_overflow_s_line_an
     let mut scene = Scene::new("episode-wait-overflow", LATENCY);
     scene.profile_set("case_seconds", &format!("1{}", "0".repeat(309)));
     let mut out = Vec::new();
-    let ran = scene.campaigned(Run::default(), Vec::new(), "e1", &EPISODE, &mut out);
+    let run = at_the_abandon_mark_alone();
+    let ran = scene.campaigned(run, Vec::new(), "e1", &EPISODE, &mut out);
     assert_eq!(
         (ran.code, String::from_utf8(out).expect("UTF-8"), ran.err),
         (
@@ -713,6 +735,11 @@ fn a_case_wait_past_the_largest_float_ends_the_entry_with_the_overflow_s_line_an
         ran.waits,
         [Some(Duration::from_secs(2)), Some(Duration::from_secs(100))],
         "cleanup ended the case"
+    );
+    assert_eq!(
+        ran.signals,
+        Vec::<&str>::new(),
+        "the case, which ends at the abandon mark alone, ended without a signal"
     );
     assert_eq!(
         ran.calls.last().map(String::as_str),

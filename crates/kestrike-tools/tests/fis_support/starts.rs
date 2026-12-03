@@ -255,6 +255,13 @@ pub(crate) fn unlaunchable(program: &[OsString]) -> Vec<Row> {
 
 pub(crate) type BaseRow = (&'static str, Vec<(OsString, OsString)>, bool);
 
+pub(crate) fn added() -> Vec<(OsString, OsString)> {
+    vec![(
+        OsString::from("KESTRIKE_FIS_STARTED"),
+        OsString::from("mark"),
+    )]
+}
+
 pub(crate) fn bases() -> Vec<BaseRow> {
     let pair = |name: &str, value: &str| (OsString::from(name), OsString::from(value));
     vec![

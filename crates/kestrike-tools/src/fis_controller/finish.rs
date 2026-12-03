@@ -71,8 +71,10 @@ impl<C: Case> Episode<'_, C> {
     ///
     /// [`Failure::Refused`] for a section that holds `case_exit`; the system error of a wait, a
     /// signal or a mark; [`Failure::Interrupted`] from a wait, the judge or a read of `record`;
-    /// [`Failure::Unreadable`] for a credited receipt without `manifest_sha256`; the error of the
-    /// observer log's read.
+    /// [`Failure::Unreadable`] for a credited receipt without `manifest_sha256` or for a
+    /// `case_seconds` that is not a number; [`Failure::Overflow`] for a `case_seconds` or an effect
+    /// timeout whose whole seconds pass the largest float, returned before the wait it bounds;
+    /// the error of the observer log's read.
     pub fn finish<S: Seam<Case = C>>(
         &mut self,
         seam: &mut S,

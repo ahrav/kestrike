@@ -51,10 +51,12 @@ pub trait Seam {
         Ok(())
     }
 
-    /// `starts` answers whether a call of `words` starts its child. [`call`](super::call) invokes
-    /// `starts` when the call's limit exceeds 2,147,483,647 ms: `true` returns the limit's overflow
-    /// from [`call`](super::call), and `false` reads there as no reply. [`Real`](super::Real)
-    /// answers through [`Aws::starts`](super::Aws::starts).
+    /// `starts` decides what [`call`](super::call) returns when the call's limit exceeds
+    /// 2,147,483,647 ms: `true` returns the limit's overflow, and `false` reads as no reply.
+    /// [`Real`](super::Real) answers through [`Aws::starts`](super::Aws::starts), which starts the
+    /// command with `words` and stops that child; its `false` also covers a child that started
+    /// and that the seam could not stop, so `false` leaves open whether the command ran. The
+    /// preconditions of [`Aws::starts`](super::Aws::starts) hold for a caller of [`Real`](super::Real).
     ///
     /// # Errors
     ///

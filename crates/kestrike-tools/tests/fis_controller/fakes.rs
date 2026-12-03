@@ -17,7 +17,7 @@ use crate::fis_support::case::Case;
 use crate::fis_support::clock::{Clock, nanoseconds};
 use crate::fis_support::delivered;
 use crate::fis_support::plane::Plane;
-use crate::fis_support::starts::{Gives, Started, bases, unlaunchable};
+use crate::fis_support::starts::{Gives, Started, added, bases, unlaunchable};
 
 /// A wait returns the case's end once the clock reaches it, else none after its whole bound; a case
 /// ended at once reads as ended with no time passing.
@@ -228,9 +228,8 @@ fn an_unlaunchable_start_takes_no_case() {
 #[test]
 fn a_base_the_real_start_refuses_takes_no_case_from_the_fake_start() {
     let log = File::open("/dev/null").expect("the log opens");
-    let pair = |name: &str, value: &str| (OsString::from(name), OsString::from(value));
     let words = [OsString::from("lane")];
-    let added = [pair("KESTRIKE_FIS_STARTED", "mark")];
+    let added = added();
     for (label, base, starts) in bases() {
         let clock = Clock::at(100.0);
         let mut plane = Plane::new(clock.clone(), Vec::new());

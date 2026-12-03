@@ -5,7 +5,9 @@ use kestrike_tools::fis_controller::read;
 use kestrike_tools::json::Text;
 
 use crate::fis_support::Inputs;
-use crate::fis_support::entered::{Entered, enter, table_args, table_expected};
+use crate::fis_support::entered::{
+    Entered, UNREADABLE, enter, spelled, table_args, table_expected,
+};
 use crate::fis_support::process::Fixture;
 use crate::fis_support::rejections::REJECTIONS;
 
@@ -180,14 +182,6 @@ fn a_custody_directory_whose_group_and_other_bits_are_set_is_accepted_and_the_ru
     );
     assert_eq!(fixture.calls(), Vec::<String>::new());
     drop(holder);
-}
-
-fn spelled(args: &mut [OsString], option: &str, path: OsString) {
-    let at = args
-        .iter()
-        .position(|arg| arg == option)
-        .expect("the words name the option");
-    args[at + 1] = path;
 }
 
 #[test]
@@ -605,6 +599,39 @@ fn an_input_file_that_is_no_utf_8_json_is_rejected_input_named_by_its_class() {
         assert_eq!(entered.err, "", "{option}");
         no_call(&fixture, option);
     }
+
+    let mut inputs = Inputs::base();
+    crate::fis_support::place(&mut inputs.operator, &["volumes"], Some("[]"));
+    let mut args = table_args(&fixture, &inputs);
+    let at = args
+        .iter()
+        .position(|arg| arg == "--manifest")
+        .expect("the words name the manifest");
+    let admitted = fs::read_to_string(&args[at + 1]).expect("the manifest reads");
+    let control = enter(&args, &environ);
+    assert_eq!(
+        (control.code, control.out.as_str()),
+        (Some(2), "fis-read-latency: INVALID: empty target list\n"),
+        "the manifest in UTF-8 is admitted and the episode ends with a receipt"
+    );
+    let receipt = fixture.at("artifacts/fis-fis-read-latency-e1.json");
+    assert!(receipt.exists(), "{control:?}");
+    fs::remove_file(&receipt).expect("the receipt is removed");
+    let mut wide = vec![0xff, 0xfe];
+    wide.extend(admitted.encode_utf16().flat_map(u16::to_le_bytes));
+    let path = fixture.at("wide.json");
+    fs::write(&path, wide).expect("the file is written");
+    spelled(&mut args, "--manifest", path.into_os_string());
+    fresh_lock(&fixture);
+    let entered = enter(&args, &environ);
+    assert_eq!(entered.code, Some(2), "{entered:?}");
+    assert!(
+        entered
+            .out
+            .starts_with("rejected input: UnicodeDecodeError: "),
+        "the same manifest in UTF-16 is rejected ahead of the reservation: {entered:?}"
+    );
+    assert!(!receipt.exists(), "no receipt: {entered:?}");
 }
 
 #[test]
@@ -1029,8 +1056,6 @@ fn other_boot() -> String {
     format!("{flipped}{}", &boot[1..])
 }
 
-const UNREADABLE: &str = r#"{"profile": "fis-read", "role": "owner", "episode": "x"}"#;
-
 const DURABLE: &str = r#"{"pgid": 7, "durable": true, "profile": "fis-read", "role": "owner", "episode": "x", "custody": "abandoned"}"#;
 
 fn removable() -> String {
@@ -1178,6 +1203,9 @@ fn a_runner_that_is_root_drops_the_row_of_mode_0500_alone() {
     assert!(all.contains(&mode));
     let kept: Vec<&str> = all.iter().copied().filter(|case| *case != mode).collect();
     assert_eq!(cases(true), kept);
+    use crate::fis_support::entry_rejections::{SKIPPED_FOR_ROOT, skipped};
+    assert_eq!(skipped(true), Some(SKIPPED_FOR_ROOT));
+    assert_eq!(skipped(false), None);
 }
 
 fn into_broken_err(args: &[OsString], environ: &[(OsString, OsString)]) -> (u8, String) {
@@ -1218,21 +1246,65 @@ fn a_line_standard_error_refuses_changes_the_exit_where_its_write_is_checked() {
         "the line of an uncaught error is written with its result unchecked"
     );
 
-    let mut inputs = Inputs::base();
-    crate::fis_support::place(&mut inputs.operator, &["volumes"], Some("[]"));
-    let args = table_args(&fixture, &inputs);
-    let verdict = "fis-read-latency: INVALID: empty target list\n";
+    let absent = fixture.at("no-such-aws");
+    let quoted = kestrike_tools::shell::join([&Text::from_os(absent.as_os_str())]);
+    let mut args = table_args(&fixture, &Inputs::base());
+    spelled(&mut args, "--aws", quoted.to_os().expect("a path"));
+    let verdict = "fis-read-latency: INCONCLUSIVE: the volumes could not be described\n";
+    let rejected = "rejected input: BrokenPipeError: [Errno 32] Broken pipe\n";
+    fresh_lock(&fixture);
     let whole = enter(&args, &environ);
-    assert_eq!((whole.code, whole.out.as_str()), (Some(2), verdict));
+    assert_eq!((whole.code, whole.out.as_str()), (Some(1), verdict));
     assert!(whole.err.starts_with("receipt: "), "{whole:?}");
     fresh_lock(&fixture);
     assert_eq!(
         into_broken_err(&args, &environ),
-        (
-            2,
-            format!("{verdict}rejected input: BrokenPipeError: [Errno 32] Broken pipe\n")
-        ),
-        "the receipt's line is a checked write"
+        (2, format!("{verdict}{rejected}")),
+        "the receipt's line is a checked write: its failure turns exit 1 into the rejection's 2"
+    );
+
+    let receipt = fixture.at("artifacts/fis-fis-read-latency-e1.json");
+    fs::remove_file(&receipt).expect("the receipt of the run before is removed");
+    fs::create_dir(&receipt).expect("a directory stands at the receipt's name");
+    fs::write(receipt.join("kept"), "").expect("the directory holds a file");
+    fresh_lock(&fixture);
+    let whole = enter(&args, &environ);
+    assert_eq!((whole.code, whole.out.as_str()), (Some(1), verdict));
+    assert!(whole.err.starts_with("receipt unwritten: "), "{whole:?}");
+    fresh_lock(&fixture);
+    assert_eq!(
+        into_broken_err(&args, &environ),
+        (2, rejected.to_owned()),
+        "the line of an unwritten receipt is a checked write"
+    );
+
+    let help = [OsString::from("--help")];
+    let mut named = Vec::new();
+    let code = kestrike_tools::fis_controller::entry(
+        &crate::fis_support::tree(),
+        &help,
+        &environ.clone(),
+        &mut Broken { on_write: true },
+        &mut named,
+        crate::fis_support::delivered(),
+    );
+    let named = String::from_utf8(named).expect("UTF-8");
+    assert_eq!(code, 120, "{named}");
+    assert!(
+        named.starts_with("fis-controller: standard output: "),
+        "{named}"
+    );
+    let code = kestrike_tools::fis_controller::entry(
+        &crate::fis_support::tree(),
+        &help,
+        &environ.clone(),
+        &mut Broken { on_write: true },
+        &mut Broken { on_write: true },
+        crate::fis_support::delivered(),
+    );
+    assert_eq!(
+        code, 120,
+        "the line that names a failed standard output is written with its result unchecked"
     );
 }
 
@@ -1274,5 +1346,34 @@ fn a_custody_marker_nested_past_the_reader_s_depth_reads_as_unreadable_and_holds
     assert!(
         crate::fis_support::absent(&custody.join("deep.json")),
         "the read removes the marker of another boot"
+    );
+}
+
+#[test]
+fn an_aws_command_that_does_not_split_fails_ahead_of_the_start_of_a_call_past_its_range() {
+    let fixture = Fixture::new("entry-wide-unsplit");
+    let environ = fixture.environ(&[]);
+    let mut args = wide_calls(&fixture);
+    spelled(&mut args, "--aws", "aws 'x".into());
+    let entered = enter(&args, &environ);
+    assert_eq!(entered.code, Some(1), "{entered:?}");
+    assert!(
+        entered.out.starts_with(
+            "fis-read-latency: INCONCLUSIVE: the controller failed: Stop: No closing quotation\n"
+        ),
+        "the command's check comes ahead of the start: {entered:?}"
+    );
+    assert_eq!(fixture.calls(), Vec::<String>::new());
+}
+
+#[test]
+fn a_quoted_path_is_filled_once_where_the_scratch_directory_s_name_holds_the_placeholder() {
+    let scratch = crate::fis_support::Scratch::new("a <d> 'q");
+    let directory = scratch.path().display().to_string();
+    assert!(directory.contains("<d>"), "{directory}");
+    let quoted = Text::from(format!("{directory}/m").as_str()).repr();
+    assert_eq!(
+        scratch.filled("x <d>/m '<d>/m' <d>"),
+        format!("x {directory}/m {quoted} {directory}")
     );
 }
