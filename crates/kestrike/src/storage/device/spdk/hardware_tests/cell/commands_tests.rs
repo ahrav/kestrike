@@ -335,16 +335,52 @@ fn an_owner_hands_back_only_while_its_start_is_the_last() {
     assert!(tenure.contains("returned(dir, ordinal, lock, held, |lock| {"));
     assert!(tenure.contains("released_under(serial, &binder(base), lock, limit)"));
     assert!(tenure.contains("binder(base).release_under(lock, serial, None)"));
-    let last = tenure.find("let last = still_last(dir, ordinal, &lock)");
-    let yielded = tenure.find("yielded(dir, custody, stopped, lock, freed)");
-    assert!(last.is_some() && last < yielded, "{tenure}");
     assert_eq!(tenure.matches("release(serial").count(), 0, "{tenure}");
+}
+
+/// If a later start supersedes the owner or `last_start` returns an error, `yielded` preserves the custody mark and
+/// the took record behind a proven stop, so `custody_exit` returns 1 while the mark stands.
+#[test]
+fn a_superseded_owner_keeps_its_custody_mark_and_took_record_behind_a_proven_stop() {
+    let _quiet = super::binding::spawn_quiet();
+    use super::measure::Stopped::{Clean, Unfinished};
+    let unfinished = || Unfinished("the arena stayed held".to_owned());
+    let later = |dir: &Path| started(dir, 2);
+    let unread = |dir: &Path| std::fs::write(dir.join("cell-start.x"), b"").unwrap();
+    let cases: [(bool, _, fn(&Path)); 4] = [
+        (true, Clean, later),
+        (false, Clean, later),
+        (true, unfinished(), later),
+        (true, Clean, unread),
+    ];
+    for (early, stopped, lost) in cases {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        started(dir, 1);
+        taken(dir, 1, BOOT, early).unwrap();
+        lost(dir);
+        let lock = OwnerLock::acquire(dir).unwrap();
+        let mut released = false;
+        let release = |_: OwnerLock| {
+            released = true;
+            Ok(())
+        };
+        let custody = (1, Some(BOOT.to_owned()), early);
+        assert!(!yielded(dir, custody, stopped, lock, release));
+        assert!(!released, "early {early}");
+        assert_eq!(custody_held(dir, BOOT), early, "the mark as it stood");
+        assert_eq!(custody_exit(0, dir, Some(BOOT), early), i32::from(early));
+        let took = state::read(dir, &record_name("took", 1)).unwrap();
+        assert_eq!(took, Some(super::commands::took_record(1, BOOT)));
+        assert!(OwnerLock::acquire(dir).is_ok(), "the lock is free");
+    }
 }
 
 #[test]
 fn a_superseded_owner_ends_with_its_refusal_and_hands_nothing_back() {
     let source = include_str!("commands.rs");
-    let arm = &source[source
+    let tenure = &source[source.find("\nfn tenure(").unwrap()..];
+    let arm = &tenure[tenure
         .find("    if let Err(refused) = still_last(dir, ordinal, &lock) {")
         .unwrap()..];
     let arm = &arm[..arm.find("\n    }\n").unwrap()];
@@ -488,6 +524,7 @@ fn a_proven_stop_on_a_host_with_an_iommu_removes_its_own_start_s_took_record() {
     let scratch = Scratch::new();
     let dir = scratch.path();
     let other = record_name("took", 7);
+    started(dir, 1);
     taken(dir, 1, BOOT, false).unwrap();
     std::fs::write(dir.join(&other), b"{}\n").unwrap();
     let lock = OwnerLock::acquire(dir).unwrap();
@@ -498,6 +535,7 @@ fn a_proven_stop_on_a_host_with_an_iommu_removes_its_own_start_s_took_record() {
     assert!(dir.join(&other).is_file(), "another ordinal's took record");
     let scratch = Scratch::new();
     let dir = scratch.path();
+    started(dir, 1);
     std::fs::create_dir(dir.join(&took)).unwrap();
     let lock = OwnerLock::acquire(dir).unwrap();
     let (clean, mut released) = (super::measure::Stopped::Clean, false);
@@ -2533,6 +2571,7 @@ fn a_proven_stop_clears_its_starts_mark_and_releases_and_reads_clean_only_with_e
     assert!(custody_held(dir, BOOT), "an unknown boot id");
     let scratch = Scratch::new();
     let dir = scratch.path();
+    started(dir, 1);
     let lock = OwnerLock::acquire(dir).unwrap();
     let mut released = None;
     let release = |held: OwnerLock| {

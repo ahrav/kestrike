@@ -461,6 +461,9 @@ pub(crate) fn custody_exit(exit: i32, dir: &Path, boot: Option<&str>, no_iommu: 
 }
 
 /// For `Stopped::Unproven(_)`, `yielded` retains `lock` until process exit because the driver may still reach the device.
+/// Behind a proven stop, `yielded` reads the start history under `lock` before it clears a record. If a later start
+/// supersedes `ordinal` or the history read fails, `yielded` preserves the custody mark, the took record and the
+/// binding and returns `false`.
 pub(crate) fn yielded(
     dir: &Path,
     (ordinal, boot, early): (u64, Option<String>, bool),
@@ -483,6 +486,13 @@ pub(crate) fn yielded(
             Ok((_, Stopped::Clean)) => {}
         }
         std::mem::forget(lock);
+        return false;
+    }
+    if let Err(refused) = still_last(dir, ordinal, &lock) {
+        eprintln!("cell: start {ordinal} hands nothing back: {}", refused.code);
+        if let Stopped::Unfinished(why) = stopped {
+            eprintln!("cell: {why}");
+        }
         return false;
     }
     let cleared = match early {
@@ -872,9 +882,7 @@ fn tenure(
             Err(unfinished) => Stopped::Unfinished(unfinished),
         },
     };
-    let last = still_last(dir, ordinal, &lock).map_err(|refused| refused.code);
     let freed = |lock: OwnerLock| {
-        last.map_err(|code| format!("start {ordinal} hands nothing back: {code}"))?;
         let freed = binder(base).release_under(lock, serial, None);
         freed.map(drop).map_err(|error| format!("release: {error}"))
     };
