@@ -148,9 +148,11 @@ without `controls.txt` or a control's log is also `unbound-input`. The workspace
 lane writes `unheld.txt`, the output of its run, outside the hold, of the one
 case that mounts, `MOUNT_CASE` in `scripts/rust-lane.sh`, whether its suite ran
 held or not. A completed workspace receipt binds that file as an input, and
-credit reads it again: its libtest outcome lines must be that case's `ok` and
-no other, or the lane is `missing-result`; a completed receipt without the file
-is also `unbound-input`, so no evidence credits by lacking it. The cargo lanes
+credit reads it again, from the bytes whose digest the receipt names: their
+libtest outcome lines must be that case's `ok` and no other, or the lane is
+`missing-result`, as it is beside a file of another digest; a completed receipt
+without the file is also `unbound-input`, so no evidence credits by lacking it.
+The cargo lanes
 complete as `completed`, `timeout`
 (exit 124, 130 or 143, or a cancel marker), `skipped` (no evidence) or `tool
 failure` (a `failure.txt` beside a credited report or no report, an unjudged
@@ -180,7 +182,18 @@ command alone), a receipt bound to the expected
 revision, to the requested job (and Loom module), and to unchanged inputs,
 tool provenance equal to the lane's pins, completion `completed` (a cargo lane
 also needs a credited selection report), a nonzero execution count, no raw
-`FAILED` outcome, and every positive test and control executed `ok`. An
+`FAILED` outcome, and every positive test and control executed `ok`. A
+completed workspace receipt also needs the passing line of the lane's
+protocol contract case, `test CONTRACT_CASE ... ok`, whole on a line of the
+`contract.txt` it binds, read again here as the lane's guard reads it and
+from the bytes whose digest the receipt names: a run whose filter selects no
+case exits 0 and prints no such line, and a file without the line, a file
+of another digest or no file is `missing-result`. It needs as well the
+library's test process within the lane's bound, `LIBRARY_PEAK_MIB`, in the
+`peak-rss.txt` it binds: the bytes whose digest the receipt names go to the
+check the lane's `peak_bound` runs, `verdict` of `scripts/peak-rss.py`. A
+record that check fails is `missing-result` under the check's line, and a
+file of another digest or no file is `missing-result` as well. An
 admission refusal refuses credit under its own code before the receipt is
 judged, and a receipt whose provenance is empty or differs from `pins.txt` is
 `missing-provenance`. Under Actions, `credit` appends its verdict to
@@ -199,7 +212,9 @@ for the Miri lane, `kani-run.json` and each declared batch's command, output and
 profile, as `scripts/judge-kani.py` names them, `fuzz.json`, `pins.txt`, `exit.txt`, each target's log and
 `campaign-control.txt` for the fuzz lanes, a qualified test lane a cargo
 lane judged under the `qualified` cfg for its own lane, and `list.txt`, `ignored.txt` and `exit.txt` as well for every
-lane whose report `select-tests.py` writes); a missing digest is
+lane whose report `select-tests.py` writes, and `contract.txt`, the output of its protocol contract step, and
+`peak-rss.txt`, the peak runner's record of its suite's test processes, as well
+for the workspace lane); a missing digest is
 `unbound-input`, and a receipt from another job or module is `unbound-lane`.
 A completed lane whose `report.json` `select-tests.py run` writes (the
 workspace, Loom, Miri, sweep, ASan and QEMU lanes and the qualified test
@@ -401,7 +416,7 @@ GUEST_RECORD = "guest.json"
 # The output of the workspace lane's run, outside the hold, of the one case that mounts, as rust-lane.sh's
 # `unheld_case` writes it in every run of the lane.
 UNHELD = "unheld.txt"
-INPUTS = ("list.txt", "ignored.txt", "run.txt", "report.json", "selection.json", "exit.txt", "fuzz.json", "pins.txt", "failure.txt", "replay.txt", "qualified.json", "controls.txt", GUEST_RECORD, UNHELD)
+INPUTS = ("list.txt", "ignored.txt", "run.txt", "report.json", "selection.json", "exit.txt", "fuzz.json", "pins.txt", "failure.txt", "replay.txt", "qualified.json", "controls.txt", GUEST_RECORD, UNHELD, "contract.txt", "peak-rss.txt")
 COMMITTED = (ROOT / "scripts/test-inventory.json", ROOT / "scripts/test-registry.json", CATALOG)
 # The inventory's qualified test lanes name a target; its fuzz lanes do not.
 LANES = json.loads(COMMITTED[0].read_text())["qualified"]
@@ -416,8 +431,16 @@ FUZZ_LOGS = {"frame": "run.txt", "campaign": "campaign.txt", "record": "record.t
 # The raw log of each worker target's seed pass, as rust-lane.sh's `target_seeds` writes it.
 FUZZ_SEEDED = {target: f"{target}-seeded.txt" for target in ("campaign", "record", "wire")}
 FUZZ_LOG_BYTES = 256 << 20
+# The workspace lane's protocol contract case, its bound in MiB on the peak resident memory of the library's test
+# process and the pattern of that process's file name, each read where scripts/rust-lane.sh declares it, as
+# `unheld_gap` reads `MOUNT_CASE` there, so the lane and credit judge by one value. The lane's contract step writes
+# the case's run to contract.txt, and its peak runner each test process's peak to peak-rss.txt.
+LANE_SCRIPT = (ROOT / "scripts/rust-lane.sh").read_text(encoding="utf-8")
+CONTRACT_CASE = re.search(r"^CONTRACT_CASE=(\S+)$", LANE_SCRIPT, re.M).group(1)
+LIBRARY_PEAK_MIB = int(re.search(r"^LIBRARY_PEAK_MIB=(\d+)$", LANE_SCRIPT, re.M).group(1))
+LIBRARY_PROCESS = re.search(r"""check "\$EVIDENCE/peak-rss\.txt" '([^']+)' "\$LIBRARY_PEAK_MIB"\)""", LANE_SCRIPT).group(1)
 LANE_EVIDENCE = {
-    "workspace": ("report.json", "pins.txt", UNHELD, *SELECTED), "loom": ("report.json", "pins.txt", *SELECTED),
+    "workspace": ("report.json", "pins.txt", UNHELD, "contract.txt", "peak-rss.txt", *SELECTED), "loom": ("report.json", "pins.txt", *SELECTED),
     **{lane: ("report.json", "pins.txt", *SELECTED) for lane in QUALIFIED},
     **{lane: ("fuzz.json", "pins.txt", "exit.txt", *FUZZ_LOGS.values(), *FUZZ_SEEDED.values(), "campaign-control.txt") for lane in FUZZ},
     "asan": ("report.json", "pins.txt", "qualified.json", *SELECTED),
@@ -2522,18 +2545,24 @@ def control_runs(evidence):
     return runs
 
 
-def unheld_gap(evidence):
-    """Why the workspace lane's `unheld.txt` does not show the case that mounts run and pass outside the hold, or None.
-    The case is the one `scripts/rust-lane.sh` names as `MOUNT_CASE`. The file must hold that case's libtest outcome
-    line with `ok` and no other outcome line: none, another case's, a second line of the case, or an outcome other
-    than `ok` is a gap, and so is a file that is missing or no UTF-8 text."""
+def unheld_gap(evidence, inputs):
+    """Why the bytes of the workspace lane's `unheld.txt` that the receipt's `inputs` bind do not show the case that
+    mounts run and pass outside the hold, or None. The case is the one `scripts/rust-lane.sh` names as `MOUNT_CASE`.
+    The bytes must hold that case's libtest outcome line with `ok` and no other outcome line: none, another case's, a
+    second line of the case, or an outcome other than `ok` is a gap, and so are bytes that are no UTF-8 text and a
+    file the receipt does not bind, for which `bound_bytes` yields none. A line ends at a newline alone, as the
+    lane's `grep -qxF` reads it, so an outcome ahead of a carriage return is not `ok`."""
     declared = re.search(r"^MOUNT_CASE=(\S+)$", (ROOT / "scripts/rust-lane.sh").read_text(encoding="utf-8"), re.M)
     if declared is None:
         return "scripts/rust-lane.sh names no MOUNT_CASE, the case unheld.txt holds the run of"
     case = declared.group(1)
+    data = bound_bytes(evidence, inputs, UNHELD)
+    if data is None:
+        return (f"{UNHELD} cannot be read for the run of {case} outside the hold: the evidence holds no bytes of a "
+                "digest the receipt names for it")
     try:
-        text = (Path(evidence) / UNHELD).read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as error:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as error:
         return f"{UNHELD} cannot be read for the run of {case} outside the hold: {error}"
     outcomes = re.findall(r"^test (\S+) \.\.\. (.*)$", text, re.M)
     if outcomes != [(case, "ok")]:
@@ -2697,7 +2726,9 @@ def blocked_lines(blocked):
 
 def credit(catalog, receipt, job, module, revision, evidence, inventory):
     """Judge the records of `job` (and `module`) against `receipt`; an enveloped domain's envelope and controls
-    are judged against `inventory`. Quint records requiring blocked cases are
+    are judged against `inventory`. A completed workspace receipt also needs the protocol contract case's passing
+    line in the bytes of `contract.txt` it binds, and the library's test process within the lane's bound in the bytes
+    of `peak-rss.txt` it binds. Quint records requiring blocked cases are
     withheld, with their external gates retained in the credit report."""
     refusals = []
 
@@ -2758,6 +2789,10 @@ def credit(catalog, receipt, job, module, revision, evidence, inventory):
     if not receipt.get("executions"):
         refuse("zero-executions", None, "the receipt counts no executions")
     executed = set(receipt.get("executed", []))
+    if job == "workspace" and completion == COMPLETED and not contract_passed(evidence, inputs):
+        refuse("missing-result", None, f"the protocol contract case {CONTRACT_CASE} has no passing line in the contract.txt the receipt binds")
+    if job == "workspace" and completion == COMPLETED and (reason := peak_gap(evidence, inputs)):
+        refuse("missing-result", None, reason)
     if job == "qemu":
         for reason in console_gaps(receipt, evidence):
             refuse("unqualified", None, f"guest console: {reason}")
@@ -2767,7 +2802,7 @@ def credit(catalog, receipt, job, module, revision, evidence, inventory):
     if job == "miri":
         for reason in control_gaps(receipt, inventory):
             refuse("missing-result", None, reason)
-    if job == "workspace" and completion == COMPLETED and (reason := unheld_gap(evidence)):
+    if job == "workspace" and completion == COMPLETED and (reason := unheld_gap(evidence, inputs)):
         refuse("missing-result", None, reason)
     for record in records:
         for test in record["tests"]:
@@ -2812,6 +2847,40 @@ def console_gaps(receipt, evidence):
     if not harness.passing_summary(ran := harness.console_summary(lines)):
         gaps.append(f"the guest's test summary {ran} is not one passing test")
     return gaps
+
+
+def bound_bytes(evidence, inputs, name):
+    """Return the bytes of the evidence file `name` that the receipt's `inputs` bind, or None. The file is read once,
+    and its SHA-256 must be the digest `inputs` names for it, so a caller judges the bytes the receipt holds and no
+    later ones. A file that is missing or unreadable, that `inputs` does not name, or that holds bytes of another
+    digest yields None."""
+    try:
+        data = (Path(evidence) / name).read_bytes()
+    except OSError:
+        return None
+    return data if hashlib.sha256(data).hexdigest() == inputs.get(name) else None
+
+
+def contract_passed(evidence, inputs):
+    """Whether the bytes of the workspace lane's `contract.txt` that the receipt's `inputs` bind hold the protocol
+    contract case's passing line as the lane's guard reads it: one whole line equal to `test CONTRACT_CASE ... ok`,
+    byte for byte. A run whose filter selects no case exits 0 and prints no such line, and `bound_bytes` yields none
+    for a file the receipt does not bind."""
+    output = bound_bytes(evidence, inputs, "contract.txt")
+    return output is not None and f"test {CONTRACT_CASE} ... ok".encode() in output.split(b"\n")
+
+
+def peak_gap(evidence, inputs):
+    """Why the bytes of the workspace lane's `peak-rss.txt` that the receipt's `inputs` bind do not hold the library's
+    test process within the lane's bound, or None where they do. The bytes go to the check the lane's `peak_bound`
+    runs, `verdict` of scripts/peak-rss.py, under LIBRARY_PROCESS and LIBRARY_PEAK_MIB: a record that check fails is a
+    gap under the check's own line, and so is a file the receipt does not bind, for which `bound_bytes` yields none."""
+    gap = f"the library's test process has no peak within its bound of {LIBRARY_PEAK_MIB} MiB in the peak-rss.txt the receipt binds"
+    record = bound_bytes(evidence, inputs, "peak-rss.txt")
+    if record is None:
+        return gap
+    code, line = load_script("peak_rss", ROOT / "scripts/peak-rss.py").verdict(record, "peak-rss.txt", LIBRARY_PROCESS, LIBRARY_PEAK_MIB)
+    return f"{gap}: {line}" if code else None
 
 
 def raw_gaps(receipt):
