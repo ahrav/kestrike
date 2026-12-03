@@ -185,7 +185,7 @@ fn each_row_gives_the_recorded_sentence_result_or_fault() {
         }
     }
     assert!(differing.is_empty(), "rows that differ: {differing:#?}");
-    assert_eq!(rows().len(), 379, "the count of recorded rows");
+    assert_eq!(rows().len(), 383, "the count of recorded rows");
 }
 
 /// Each tuple holds a refusal's number, the row where it fires alone, and the control row that
@@ -432,7 +432,7 @@ fn each_fault_fires_beside_a_control_that_passes() {
             name(row)
         );
     }
-    assert_eq!(faults, 88, "the count of single-call fault rows");
+    assert_eq!(faults, 90, "the count of single-call fault rows");
 }
 
 /// A frame class's `cold` that is no boolean faults, where a class `cold` of `0` beside it passes
