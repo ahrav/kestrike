@@ -30,8 +30,8 @@ The recovery helpers and the warm load's scoped workers are placed on the CPUs t
 the CPU it runs on at the input check, which the driver's environment pins the owner to; a scoped worker's
 placement is best effort. A thread that may use that CPU alone is refused with recovery-cpus at the input check,
 ahead of the state directory's creation, and RECORD states that CPU and the count of the others under cpus.
-The driver's environment starts on a CPU below 128, its lcore bound. A thread that runs on CPU 128 or above at the input
-check passes that check, and the environment's start is refused behind the bind: RECORD's cut reads environment.
+The driver's environment starts on a CPU below 128, its lcore bound: a thread that runs on CPU 128 or above at the input
+check is refused there with recovery-cpus, ahead of the state directory's creation.
 Run the ignored case as root in the host's PID namespace:
   <test executable> --ignored --exact storage::device::spdk::hardware_tests::cell::measure::measure --nocapture
 Required variables:

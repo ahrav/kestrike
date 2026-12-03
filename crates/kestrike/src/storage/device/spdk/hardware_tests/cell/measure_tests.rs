@@ -5,11 +5,10 @@ use std::path::Path;
 
 use sha2::{Digest, Sha256};
 
-use super::binding::{Check, Record};
-use super::device::{io_shape, started};
+use super::device::io_shape;
 use super::inputs::{Inputs, USAGE, Workload};
 use super::measure::{checked, finished, guarded, load_figures, published, sealed, sealed_by};
-use super::owner::{Cut, Opened, Shape, cpus_of};
+use super::owner::{Cut, Opened, Shape, cpus_of, startable};
 use super::owner_tests::Scratch;
 use super::phases::{Plan, Ran, five_phases};
 use super::phases_tests::{SAMPLES, TAPE, WARM_TAPE, plan, planned, ran};
@@ -1104,13 +1103,28 @@ fn the_input_check_gives_the_recovery_the_thread_s_cpus_less_the_owner_s_and_ref
     let read_at = body.find("let cpus = cpus()?;").unwrap();
     assert_eq!(body.matches("cpus()").count(), 1);
     assert!(body.find("sha256_through(&file)").unwrap() < read_at);
-    let tail: Vec<&str> = body[read_at..].lines().take(3).collect();
+    let tail: Vec<&str> = body[read_at..].lines().take(4).collect();
     let set = [
         "let cpus = cpus()?;",
+        "    startable(&cpus)?;",
         "    plan.shape.cpus = Some(cpus);",
         "    Ok(Checked {",
     ];
     assert_eq!(tail, set);
+}
+
+#[test]
+fn an_owner_cpu_at_or_past_the_lcore_bound_is_refused_and_one_below_it_is_admitted() {
+    let bound = spdk_sys::RTE_MAX_LCORE;
+    let others = CpuSet::from_cpus(&[0, 1]).unwrap();
+    let pair = |owner| cpus_of(Ok(others), Ok(owner)).unwrap();
+    for owner in [bound, bound + 1, u32::MAX] {
+        let refused = format!(
+            "recovery-cpus: the thread runs on CPU {owner}, at or past the driver's lcore bound {bound}"
+        );
+        assert_eq!(startable(&pair(owner)), Err(refused));
+    }
+    assert_eq!(startable(&pair(bound - 1)), Ok(()));
 }
 
 #[test]
@@ -1223,12 +1237,11 @@ ahead of the state directory's creation, and RECORD states that CPU and the coun
     assert_eq!(USAGE.matches(&sentence).count(), 1, "{sentence}");
     let lcores = spdk_sys::RTE_MAX_LCORE;
     let beyond = cpus_of(Ok(CpuSet::from_cpus(&[0]).unwrap()), Ok(lcores)).unwrap();
-    let (nvme, _) = Record::sample().standing(Check::Current).unwrap();
-    let refused = started(Some(beyond))(&nvme).map(drop).unwrap_err();
+    let past = startable(&beyond).unwrap_err();
+    assert_eq!(past.split(':').next(), Some(word));
     let bound = format!(
-        "\nThe driver's environment starts on a CPU below {lcores}, its lcore bound. A thread that runs on CPU {lcores} or above at the input
-check passes that check, and the environment's start is refused behind the bind: RECORD's cut reads {}.\n",
-        refused.code
+        "\nThe driver's environment starts on a CPU below {lcores}, its lcore bound: a thread that runs on CPU {lcores} or above at the input
+check is refused there with {word}, ahead of the state directory's creation.\n"
     );
     assert_eq!(USAGE.matches(&bound).count(), 1, "{bound}");
 }

@@ -177,6 +177,17 @@ pub(crate) fn cpus_of(
     Ok(Cpus { owner, recovery })
 }
 
+/// Driver environment startup requires `cpus.owner` to be below `spdk_sys::RTE_MAX_LCORE`.
+pub(crate) fn startable(cpus: &Cpus) -> Result<(), String> {
+    let (owner, bound) = (cpus.owner, spdk_sys::RTE_MAX_LCORE);
+    if owner >= bound {
+        return Err(format!(
+            "recovery-cpus: the thread runs on CPU {owner}, at or past the driver's lcore bound {bound}"
+        ));
+    }
+    Ok(())
+}
+
 impl Shape {
     fn largest(&self) -> Result<usize, String> {
         let sizes = (self.classes.iter()).map(|class| class.metadata.checked_add(class.body));

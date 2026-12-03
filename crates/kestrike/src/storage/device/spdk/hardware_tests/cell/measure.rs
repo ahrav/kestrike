@@ -14,7 +14,7 @@ use super::device::{
     Bound, Sessions, arena, bound, drawn, finish, no_iommu_allowed, reported, unbound,
 };
 use super::inputs::{Inputs, USAGE, Workload};
-use super::owner::{Cpus, Shape, cpus, recover_store};
+use super::owner::{Cpus, Shape, cpus, recover_store, startable};
 use super::phases::{Plan, Ran, five_phases};
 use super::record::{Binding, Ended, JUDGE_LATE, Provenance, Released, Unjudged, ended, identity};
 use super::samples::Samples;
@@ -1299,6 +1299,7 @@ pub(crate) fn checked(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Resul
         .and_then(|file| sha256_through(&file))
         .map_err(|error| format!("the test executable: {:?}", error.kind()))?;
     let cpus = cpus()?;
+    startable(&cpus)?;
     plan.shape.cpus = Some(cpus);
     Ok(Checked {
         inputs,
