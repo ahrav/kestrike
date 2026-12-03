@@ -34,7 +34,7 @@ pub fn open_receipt(path: &Path, state: &Path) -> Result<File, String> {
     let (file, created) = match entry.open(libc::O_WRONLY) {
         Ok(file) => (file, false),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            if entry.names_a_hold(state).map_err(|_| cannot())? {
+            if entry.names_a_record(state).map_err(|_| cannot())? {
                 return Err(format!(
                     "KESTRIKE_SOAK_RECEIPT names the {} record",
                     entry.name.to_string_lossy()
@@ -105,13 +105,12 @@ impl Entry {
         Ok(Self { directory, name })
     }
 
-    fn names_a_hold(&self, state: &Path) -> io::Result<bool> {
+    fn names_a_record(&self, state: &Path) -> io::Result<bool> {
+        if !reserved(self.name.to_bytes()) {
+            return Ok(false);
+        }
         let (own, state) = (self.directory.metadata()?, std::fs::metadata(state)?);
-        Ok((own.dev(), own.ino()) == (state.dev(), state.ino())
-            && self
-                .name
-                .to_bytes()
-                .starts_with(UNCONFIRMED_PREFIX.as_bytes()))
+        Ok((own.dev(), own.ino()) == (state.dev(), state.ino()))
     }
 
     fn open(&self, flags: libc::c_int) -> io::Result<File> {
@@ -168,8 +167,8 @@ fn alias(state: &Path, own: &Metadata) -> Result<(), String> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(format!("receipt: {}: {error}", path.display())),
     };
-    for name in ["mappings", "host.key", "assignment", "authority"] {
-        for staged in [name.to_owned(), format!("{name}.tmp")] {
+    for name in FIXED {
+        for staged in [name.to_owned(), format!("{name}{STAGED}")] {
             if same(&state.join(&staged))? {
                 return Err(format!("KESTRIKE_SOAK_RECEIPT names the {staged} record"));
             }
@@ -182,9 +181,7 @@ fn alias(state: &Path, own: &Metadata) -> Result<(), String> {
     for entry in records {
         let entry = entry.map_err(|error| format!("receipt: the state directory: {error}"))?;
         let name = entry.file_name();
-        let digested = [REFUSAL_PREFIX, UNCONFIRMED_PREFIX]
-            .iter()
-            .any(|prefix| name.as_bytes().starts_with(prefix.as_bytes()));
+        let digested = digested(&name.as_bytes().to_ascii_lowercase());
         if digested && same(&entry.path())? {
             return Err(format!(
                 "KESTRIKE_SOAK_RECEIPT names the {} record",
@@ -208,6 +205,24 @@ fn alias(state: &Path, own: &Metadata) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+const FIXED: [&str; 4] = ["mappings", "host.key", "assignment", "authority"];
+const STAGED: &str = ".tmp";
+const DIGESTED: [&str; 2] = [REFUSAL_PREFIX, UNCONFIRMED_PREFIX];
+
+fn digested(lowered: &[u8]) -> bool {
+    DIGESTED
+        .iter()
+        .any(|prefix| lowered.starts_with(prefix.as_bytes()))
+}
+
+/// A case-folding directory resolves every ASCII spelling of a record's name to that record, so the match ignores
+/// the case of ASCII letters.
+fn reserved(name: &[u8]) -> bool {
+    let lowered = name.to_ascii_lowercase();
+    let record = lowered.strip_suffix(STAGED.as_bytes()).unwrap_or(&lowered);
+    FIXED.iter().any(|fixed| record == fixed.as_bytes()) || digested(&lowered)
 }
 
 #[cfg(test)]

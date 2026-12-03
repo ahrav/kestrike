@@ -184,11 +184,20 @@ fn a_receipt_naming_or_linking_a_hold_file_or_its_staging_file_is_refused_and_th
     assert!(!written.is_empty(), "the writer gave the hold its bytes");
     let staging = hold.with_extension("tmp");
     fs::write(&staging, RECORD).unwrap();
+    let cased = setup.state.join(other_case(
+        hold.file_name().unwrap().to_str().unwrap(),
+        "Authority-UNCONFIRMED-",
+    ));
+    fs::write(&cased, RECORD).unwrap();
     let outside = setup.state.with_extension("receipts");
     fs::create_dir(&outside).unwrap();
     let receipt = outside.join("receipt");
     let mut results = Vec::new();
-    for (file, bytes) in [(&hold, written.as_slice()), (&staging, RECORD)] {
+    for (file, bytes) in [
+        (&hold, written.as_slice()),
+        (&staging, RECORD),
+        (&cased, RECORD),
+    ] {
         let name = file.file_name().unwrap().to_string_lossy().into_owned();
         results.push((name.clone(), "name", open_receipt(file, &setup.state).err()));
         fs::hard_link(file, &receipt).unwrap();
@@ -231,11 +240,16 @@ fn a_receipt_naming_an_absent_hold_path_is_refused_and_creates_no_file() {
     let link = outside.join("state");
     std::os::unix::fs::symlink(&setup.state, &link).unwrap();
     let removed = std::rc::Rc::new(std::cell::Cell::new(false));
+    let cased = other_case(&name, "Authority-UNCONFIRMED-");
+    let entries = fs::read_dir(&setup.state).unwrap().count();
     for path in [
         hold.clone(),
         hold.with_extension("tmp"),
         link.join(&name),
         link.join(&name).with_extension("tmp"),
+        setup.state.join(&cased),
+        setup.state.join(&cased).with_extension("tmp"),
+        link.join(&cased),
     ] {
         let created = std::rc::Rc::clone(&removed);
         BEFORE_REMOVAL.set(Some(Box::new(move || created.set(true))));
@@ -252,11 +266,73 @@ fn a_receipt_naming_an_absent_hold_path_is_refused_and_creates_no_file() {
             "{path:?}: the cleanup of a created entry ran, so the open created one"
         );
         assert_eq!(hold_files(&setup), 0, "the refused open created no entry");
+        assert_eq!(
+            fs::read_dir(&setup.state).unwrap().count(),
+            entries,
+            "{path:?}: the refused open created no entry"
+        );
     }
     let beside = open_receipt(&outside.join(&name), &setup.state);
+    let beside_cased = open_receipt(&outside.join(&cased), &setup.state);
     fs::remove_dir_all(&outside).unwrap();
     assert!(
         beside.is_ok(),
         "the same name in another directory opens: {beside:?}"
     );
+    assert!(
+        beside_cased.is_ok(),
+        "the name's other case in another directory opens: {beside_cased:?}"
+    );
+}
+
+fn other_case(name: &str, prefix: &str) -> String {
+    assert!(name[..prefix.len()].eq_ignore_ascii_case(prefix));
+    format!("{prefix}{}", &name[prefix.len()..])
+}
+
+/// `BEFORE_REMOVAL` detects cleanup of a newly created entry that the final directory count would miss.
+#[test]
+fn a_receipt_naming_an_absent_reserved_name_is_refused_and_creates_no_file() {
+    let state = state("receipt-reserved-absent");
+    let outside = state.with_extension("receipts");
+    fs::create_dir(&outside).unwrap();
+    let removed = std::rc::Rc::new(std::cell::Cell::new(false));
+    let mut names = Vec::new();
+    for record in ["mappings", "host.key", "assignment", "authority", REFUSAL] {
+        names.extend([record.to_owned(), format!("{record}.tmp")]);
+    }
+    names.extend([
+        "Authority".to_owned(),
+        "HOST.KEY.TMP".to_owned(),
+        other_case(REFUSAL, "AUTHORITY-Refused-"),
+        format!("{}.tmp", other_case(REFUSAL, "AUTHORITY-Refused-")),
+    ]);
+    let mut results = Vec::new();
+    for name in &names {
+        let created = std::rc::Rc::clone(&removed);
+        BEFORE_REMOVAL.set(Some(Box::new(move || created.set(true))));
+        let refusal = open_receipt(&state.join(name), &state);
+        BEFORE_REMOVAL.take();
+        let entries = fs::read_dir(&state).unwrap().count();
+        let beside = open_receipt(&outside.join(name), &state).err();
+        results.push((name, refusal.err(), removed.replace(false), entries, beside));
+    }
+    fs::remove_dir_all(&outside).unwrap();
+    remove(&state);
+    for (name, refusal, cleaned, entries, beside) in results {
+        assert_eq!(
+            refusal,
+            Some(format!("KESTRIKE_SOAK_RECEIPT names the {name} record")),
+            "a receipt at the absent name {name} is refused"
+        );
+        assert!(
+            !cleaned,
+            "{name}: the cleanup of a created entry ran, so the open created one"
+        );
+        assert_eq!(entries, 0, "{name}: the refused open created no entry");
+        assert_eq!(
+            beside, None,
+            "{name}: the same name in another directory opens"
+        );
+    }
 }
