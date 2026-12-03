@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use super::*;
 use crate::hit_gate::READ_LIMIT;
+use crate::hit_gate::test_support::sparse;
 use crate::hit_gate::test_support::top;
 use crate::measurement_frame::records_support::{
     Edit, build, committed, object as object_mut, recorded_result,
@@ -697,9 +698,10 @@ fn put(directory: &Path, name: &str, how: &str) {
         "directory" => fs::create_dir(path).expect("the directory is made"),
         "fifo" => fifo(path),
         "text" => fs::write(path, b"{\n").expect("the file is written"),
-        "large" => fs::File::create_new(path)
-            .and_then(|file| file.set_len(READ_LIMIT + 1))
-            .expect("the sparse file is made"),
+        "large" => sparse(
+            &fs::File::create_new(path).expect("the sparse file is made"),
+            READ_LIMIT + 1,
+        ),
         other => panic!("a state, not {other}"),
     }
 }
@@ -1030,9 +1032,10 @@ fn evidence_problem_gives_the_recorded_bytes_or_problem_of_each_reference() {
     fs::create_dir(evidence.join("dir")).expect("the directory is made");
     fifo(&evidence.join("pipe"));
     fs::write(evidence.join("it's"), b"evidence\n").expect("the file is written");
-    fs::File::create_new(evidence.join("large"))
-        .and_then(|file| file.set_len(READ_LIMIT + 1))
-        .expect("the sparse file is made");
+    sparse(
+        &fs::File::create_new(evidence.join("large")).expect("the sparse file is made"),
+        READ_LIMIT + 1,
+    );
     let what = Text::from("the evidence");
     let mut outcomes = [false; 2];
     let mut unencoded = 0;
