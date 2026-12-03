@@ -30,6 +30,7 @@ pub(super) struct Run {
     pub(super) last_read: Option<(u64, bool)>,
     pub(super) outage_end: u64,
     pub(super) start_held: bool,
+    pub(super) moved: Option<(usize, usize)>,
 }
 
 #[derive(Clone, Copy)]
@@ -37,12 +38,14 @@ struct Stepping {
     enroll: bool,
     write_latency: u64,
     outage: u64,
+    moved: bool,
 }
 
 const STEPPED: Stepping = Stepping {
     enroll: true,
     write_latency: 0,
     outage: 0,
+    moved: false,
 };
 
 fn label(state: LabelState, id: FormatId) -> Option<Label> {
@@ -124,11 +127,21 @@ fn bring_up_stepped(
                 last_read: None,
                 outage_end: 0,
                 start_held: true,
+                moved: None,
             };
         }
     };
     let outage = stepping.outage;
-    inline(|| rise_to_end(&mut owner, &control, &gate, &mut renewal, (&world, outage)))
+    let moved = stepping.moved;
+    inline(|| {
+        rise_moving(
+            &mut owner,
+            &control,
+            &gate,
+            &mut renewal,
+            (&world, outage, moved),
+        )
+    })
 }
 
 fn rise_to_end(
@@ -138,6 +151,16 @@ fn rise_to_end(
     renewal: &mut Renewal<'_>,
     (world, outage): (&World, u64),
 ) -> Run {
+    rise_moving(owner, control, gate, renewal, (world, outage, false))
+}
+
+fn rise_moving(
+    owner: &mut Serving<'_, '_, '_>,
+    control: &SimControl,
+    gate: &HostGate,
+    renewal: &mut Renewal<'_>,
+    (world, outage, moved): (&World, u64, bool),
+) -> Run {
     let committed = || {
         let label = shard_now(&world.store).1.label;
         label.is_some_and(|label| label.state == LabelState::Committed)
@@ -146,9 +169,18 @@ fn rise_to_end(
     let mut sent_at_commit = None;
     let mut from_commit = Vec::new();
     let (mut commits_at, mut reads_at, mut requests_at) = (None, 0, 0);
+    let pending = || {
+        let label = shard_now(&world.store).1.label;
+        label.is_some_and(|label| label.state == LabelState::Pending)
+    };
+    let mut moved_at = None;
     for _ in 0..4_000 {
         let (before, counted, requested) = (committed(), commits(), world.timed.writes.get());
         let rising = turn(owner, control, gate, Some(&mut *renewal), world);
+        if moved && moved_at.is_none() && pending() {
+            crate::failover::takeover::tests::rewrite(&world.store, |record| record);
+            moved_at = Some((commits(), world.timed.writes.get()));
+        }
         if !before && committed() {
             sent_at_commit = Some(renewal.sent_at());
             commits_at = Some(counted);
@@ -180,6 +212,7 @@ fn rise_to_end(
                 outage_end: world.timed.outage.get().1,
                 start_held: false,
                 from_commit,
+                moved: moved_at.map(|(at, sent)| (commits() - at, world.timed.writes.get() - sent)),
             };
         }
     }
@@ -1168,6 +1201,33 @@ fn a_recovered_tenure_s_label_writes_condition_on_its_sequence_s_read_and_on_the
 }
 
 #[test]
+fn a_shard_version_moved_between_the_pending_write_and_the_commit_holds_the_commit_short_of_live() {
+    let still = bring_up_stepped(&media(MEDIA), (None, 0), &[], STEPPED);
+    enrolled(&still);
+    assert_eq!(still.moved, None, "premise: the control moves no version");
+    let stepping = Stepping {
+        moved: true,
+        ..STEPPED
+    };
+    let run = bring_up_stepped(&media(MEDIA), (None, 0), &[], stepping);
+    let (commits, requests) = run
+        .moved
+        .expect("the version moved behind the pending write");
+    assert!(held_short(&run), "{run:?}");
+    assert_eq!(run.readiness, Readiness::Loaded, "{run:?}");
+    assert_eq!(
+        run.label.map(|label| (label.state, Some(label.id))),
+        Some((LabelState::Pending, run.format)),
+        "the store keeps the pending label over the roots' ID"
+    );
+    assert!(requests >= 1, "the commit is sent behind the move: {run:?}");
+    assert_eq!(
+        commits, 0,
+        "the commit conditions on the pending write's version and loses its condition: {run:?}"
+    );
+}
+
+#[test]
 fn a_version_advance_behind_the_sequence_s_read_holds_the_pending_write_with_no_device_write() {
     use crate::host::recover_reach_tests::{recovered, tenure};
     use crate::host::serve::tests::turns;
@@ -1882,45 +1942,132 @@ fn an_unanswered_label_write_is_rerun_on_the_same_store_as_its_cut_states() {
     }
 }
 
+/// `SOURCE_BOUND` limits the size of an accepted source file, in bytes.
+const SOURCE_BOUND: u64 = 1 << 20;
+
+/// `production_sources` selects regular `.rs` files under `dir`, skipping any whose path relative to `root` contains
+/// `test`.
 fn production_sources(
     root: &std::path::Path,
     dir: &std::path::Path,
     found: &mut Vec<(String, String)>,
-) {
-    for entry in std::fs::read_dir(dir).expect("a source directory") {
-        let path = entry.expect("an entry").path();
-        let name = (path.strip_prefix(root).expect("a path under the root"))
-            .to_string_lossy()
-            .into_owned();
-        if path.is_dir() {
+) -> Result<(), String> {
+    use std::io::Read as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let named = |path: &std::path::Path, error: &dyn std::fmt::Display| {
+        format!("{}: {error}", path.display())
+    };
+    for entry in std::fs::read_dir(dir).map_err(|error| named(dir, &error))? {
+        let entry = entry.map_err(|error| named(dir, &error))?;
+        let path = entry.path();
+        let kind = entry.file_type().map_err(|error| named(&path, &error))?;
+        let name = (path
+            .strip_prefix(root)
+            .map_err(|error| named(&path, &error))?)
+        .to_string_lossy()
+        .into_owned();
+        if kind.is_dir() {
             if !name.ends_with("tests") {
-                production_sources(root, &path, found);
+                production_sources(root, &path, found)?;
             }
-        } else if name.ends_with(".rs") && !name.contains("test") {
-            found.push((name, std::fs::read_to_string(&path).expect("a source file")));
+            continue;
         }
+        if !kind.is_file() {
+            return Err(named(&path, &"neither a regular file nor a directory"));
+        }
+        if !name.ends_with(".rs") || name.contains("test") {
+            continue;
+        }
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(&path)
+            .map_err(|error| named(&path, &error))?;
+        let opened = file.metadata().map_err(|error| named(&path, &error))?;
+        if !opened.is_file() {
+            return Err(named(&path, &"the opened entry is no regular file"));
+        }
+        let mut text = String::new();
+        file.take(SOURCE_BOUND + 1)
+            .read_to_string(&mut text)
+            .map_err(|error| named(&path, &error))?;
+        if text.len() as u64 > SOURCE_BOUND {
+            return Err(named(&path, &format!("longer than {SOURCE_BOUND} bytes")));
+        }
+        found.push((name, text));
     }
+    Ok(())
+}
+
+const PLANTED_WITNESS: &str = "    #[cfg(test)]\n    pub(crate) fn planted(read: Read<ShardRecord>) -> Self {\n        Self(read)\n    }";
+
+fn witness_minting(client: &str) -> Result<(), String> {
+    if !client.contains("pub struct Enrolled(Read<ShardRecord>);") {
+        return Err("the witness's read is private to the store client".to_owned());
+    }
+    let named = client.matches("Enrolled(").count() + client.matches("map(Enrolled)").count();
+    if named != 5 {
+        return Err(format!(
+            "{named} constructions of Enrolled by name, against 5"
+        ));
+    }
+    let blocks = client.matches("impl Enrolled {").count();
+    let traits = (client.lines())
+        .filter(|line| line.starts_with("impl") && line.contains(" for Enrolled"))
+        .count();
+    if (blocks, traits) != (1, 0) {
+        return Err(format!(
+            "{blocks} impl Enrolled blocks and {traits} trait implementations, against 1 and 0"
+        ));
+    }
+    let start = client
+        .find("impl Enrolled {")
+        .ok_or("no impl Enrolled block")?;
+    let end = (client[start..].find("\n}\n")).ok_or("an impl Enrolled block with no end")?;
+    let block = &client[start..start + end];
+    let selves = block.matches("Self(").count();
+    if selves != 1 {
+        return Err(format!(
+            "{selves} Self( constructions in impl Enrolled, against 1"
+        ));
+    }
+    if !block.contains(PLANTED_WITNESS) {
+        return Err("the store client's planted constructor is the test build's".to_owned());
+    }
+    Ok(())
 }
 
 #[test]
 fn only_an_acknowledged_write_mints_the_witness_and_an_enrollment_is_made_from_a_witness_alone() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut sources = Vec::new();
-    production_sources(&root, &root, &mut sources);
+    production_sources(&root, &root, &mut sources).unwrap_or_else(|error| panic!("{error}"));
     assert!(sources.len() > 100, "premise: the crate's sources are read");
     let source = |suffix: &str| {
         let found = sources.iter().find(|(name, _)| name.ends_with(suffix));
         &found.expect("the source file").1
     };
     let client = source("storage/store/client.rs");
-    assert!(
-        client.contains("pub struct Enrolled(Read<ShardRecord>);"),
-        "the witness's read is private to the store client"
+    witness_minting(client).unwrap_or_else(|error| panic!("{error}"));
+    let attribute = "    #[cfg(test)]\n    pub(crate) fn planted(read: Read<ShardRecord>) -> Self {\n        Self(read)";
+    let unattributed = client.replacen(attribute, &attribute["    #[cfg(test)]\n".len()..], 1);
+    assert_ne!(
+        &unattributed, client,
+        "premise: the control takes the attribute off"
     );
-    assert_eq!(
-        client.matches("Enrolled(").count() + client.matches("map(Enrolled)").count(),
-        5,
-        "the bump, the confirming write, the type and the two label writes"
+    assert!(
+        witness_minting(&unattributed).is_err(),
+        "control: the planted constructor without the test build's attribute fails the check"
+    );
+    let minted = client.replacen(
+        "impl Enrolled {\n",
+        "impl Enrolled {\n    pub(crate) fn mint(read: Read<ShardRecord>) -> Self {\n        Self(read)\n    }\n\n",
+        1,
+    );
+    assert_ne!(&minted, client, "premise: the control adds a constructor");
+    assert!(
+        witness_minting(&minted).is_err(),
+        "control: a second Self( construction fails the check"
     );
     let recover = source("host/recover.rs");
     assert!(
@@ -1975,6 +2122,15 @@ fn only_an_acknowledged_write_mints_the_witness_and_an_enrollment_is_made_from_a
         assert!(
             !text.contains("Enrollment::planted"),
             "{name}: the planted enrollment is the test build's"
+        );
+        let planted = ["host/recover.rs", "failover/single_reach.rs"]
+            .iter()
+            .filter(|file| name.ends_with(*file))
+            .count();
+        assert_eq!(
+            text.matches("Enrolled::planted").count(),
+            planted,
+            "{name}: the planted witness is reached from the planted enrollment and the planted bump alone"
         );
     }
 }
