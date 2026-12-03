@@ -90,8 +90,6 @@ pub(super) struct Metadata<'a> {
     /// `submit` raises this flag before the driver call of a checkpoint-unit command and lowers it after, so an
     /// unwound call leaves it raised.
     pub(super) unit_unwound: bool,
-    /// The last suffix block write's LSN and whether its `Written` terminal persisted it, until the next delta stage
-    /// gives it to the log under the capture mutex.
     pub(super) delta: Option<(u64, bool)>,
     /// The earliest time the delta writer tries a sealed block it could not stage for want of a maintenance buffer
     /// or of the serving table's admission, and the failed writes of the block at the head of the queue.
