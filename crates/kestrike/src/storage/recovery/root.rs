@@ -288,13 +288,14 @@ pub(crate) enum Elsewhere {
     Found(Slot, Result<FormatId, Undecodable>),
 }
 
-/// `elsewhere` checks alternate-layout root slots whose first piece fits entirely in `read` and whose exclusive end
-/// exceeds `from`. `read` covers the root-area prefix, and bit `n` of `pieces` is set when a read returned piece
-/// `n` of [`UNIT_BYTES`](super::layout::UNIT_BYTES) bytes. `elsewhere` skips a slot when [`block::excluded`] rules it
-/// out from its read first piece, when the slot ends past `read`, or when verification of the fully read slot returns
-/// `Err(Undecodable::Invalid)`. The result is [`Elsewhere::Found`] for the first verified slot, else
+/// `elsewhere` checks root slots whose first piece fits entirely in `read` and whose exclusive end exceeds `from`:
+/// each slot of every other layout, and nominal slot `n` of the area's own layout when `own_slots[n]` is set.
+/// `read` covers the root-area prefix, and bit `n` of `pieces` is set when a read returned piece
+/// `n` of [`UNIT_BYTES`](super::layout::UNIT_BYTES) bytes. `elsewhere` skips a slot of another layout when
+/// [`block::excluded`] rules it out from its read first piece, and any slot when verification of the fully read slot
+/// returns `Err(Undecodable::Invalid)`. `elsewhere` skips slots whose exclusive end exceeds `read.len()`.
+/// The result is [`Elsewhere::Found`] for the first verified slot, else
 /// [`Elsewhere::Unread`] when a plausible slot holds an unread piece, else [`Elsewhere::Clear`].
-/// The `Slot` returned with a result is the slot index that `block::verified` checked the root against.
 pub(crate) fn elsewhere(
     crc: Crc32c,
     area: &Area,

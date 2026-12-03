@@ -2431,7 +2431,7 @@ fn a_warm_sealed_attach_judges_a_root_of_a_longer_unit_on_the_bytes_its_one_read
 }
 
 /// Under `Labeled::Committed`, `Labeled::Pending` or `Labeled::Unlabeled`, a sealed warm attach whose two nominal slots
-/// are invalid reads slot A at its recorded unit and checks each longer layout's slot B candidate. When all
+/// are invalid reads slot A at its recorded unit. When all slot B
 /// candidates are blank, the attach returns `MetadataOutcome::BlankDevice` for `Labeled::Committed` and
 /// `MetadataOutcome::OtherDevice` for the other two. A whole 8192-byte root at either slot ends the attach with the
 /// cold attach's validation refusal, and a failed candidate read yields `MetadataOutcome::SlotUnreadable { slot:
@@ -2721,9 +2721,18 @@ fn a_sealed_warm_attach_under_a_label_reads_the_wider_roots_before_it_reads_two_
     };
     let loaded = traced(&store, Labeled::Shared);
     assert_eq!(
-        (loaded.0, loaded.1, &loaded.2[..2], over(&loaded.2)),
-        (MetadataOutcome::Open, 3, &nominal[..], Vec::new()),
-        "premise: the shared label loads the medium with the two nominal probes and reads no byte of the activation unit"
+        loaded,
+        (
+            MetadataOutcome::Open,
+            3,
+            starts(&[&probes, &[36_864, 40_960]])
+        ),
+        "the shared label loads the medium with the two nominal probes and the named slot's two units"
+    );
+    assert_eq!(
+        over(&loaded.2),
+        Vec::new(),
+        "the shared label's load reads no byte of the activation unit"
     );
     for (case, medium, ended, reads) in rows {
         for label in labels {
