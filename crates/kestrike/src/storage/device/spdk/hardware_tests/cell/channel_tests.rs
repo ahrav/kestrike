@@ -585,7 +585,7 @@ fn a_connect_dials_a_missing_or_stale_socket_again_until_its_limit() {
     let (clock, shift) = shifted();
     let peer = std::thread::spawn(move || {
         for _ in 0..3 {
-            read_again(&shift);
+            shift.add_and_read_again(0);
         }
         answering(&there, Vec::new(), |_| {}).join().unwrap()
     });
@@ -635,28 +635,45 @@ fn each_wait_of_a_remote_ends_at_its_limit() {
     drop(silent);
 }
 
-/// The clock adds `shift[0]` microseconds to `clock_us()`. Each reading advances that offset by `shift[1]` microseconds. `shift[2]` counts readings.
-fn shifted() -> (
-    impl FnMut() -> Option<u64> + Send + 'static,
-    Arc<[AtomicU64; 3]>,
-) {
-    let shift = Arc::new([AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)]);
-    let read = Arc::clone(&shift);
+fn shifted() -> (impl FnMut() -> Option<u64> + Send + 'static, Shift) {
+    let shift = Shift(Arc::new(std::sync::Mutex::new([0; 3])));
+    let read = shift.clone();
     let clock = move || {
-        let [offset, stride, readings] = &*read;
-        let stride = stride.load(Ordering::Relaxed);
-        readings.fetch_add(1, Ordering::Relaxed);
-        Some(clock_us()? + offset.fetch_add(stride, Ordering::Relaxed))
+        let mut held = read.0.lock().unwrap();
+        let [offset, stride, readings] = &mut *held;
+        *readings += 1;
+        let reading = clock_us()? + *offset;
+        *offset += *stride;
+        Some(reading)
     };
     (clock, shift)
 }
 
-fn read_again(shift: &[AtomicU64; 3]) {
-    let seen = shift[2].load(Ordering::Relaxed);
-    let end = std::time::Instant::now() + Duration::from_secs(30);
-    while shift[2].load(Ordering::Relaxed) == seen {
-        assert!(std::time::Instant::now() < end, "the client read no clock");
-        std::thread::yield_now();
+#[derive(Clone)]
+struct Shift(Arc<std::sync::Mutex<[u64; 3]>>);
+
+impl Shift {
+    fn stride(&self, us: u64) {
+        self.0.lock().unwrap()[1] = us;
+    }
+
+    fn add(&self, us: u64) -> u64 {
+        let mut held = self.0.lock().unwrap();
+        held[0] += us;
+        held[2]
+    }
+
+    fn read_past(&self, seen: u64) {
+        let end = std::time::Instant::now() + Duration::from_secs(30);
+        while self.0.lock().unwrap()[2] <= seen {
+            assert!(std::time::Instant::now() < end, "the client read no clock");
+            std::thread::yield_now();
+        }
+    }
+
+    fn add_and_read_again(&self, us: u64) {
+        let seen = self.add(us);
+        self.read_past(seen);
     }
 }
 
@@ -695,8 +712,7 @@ fn each_operation_of_a_remote_waits_its_own_span_from_its_start() {
     let step = u64::try_from(LIMIT.as_micros()).unwrap() / 10 * 9;
     let acked = format!("{}\n", told(0, 9, "acked")).into_bytes();
     let peer = answering(scratch.path(), vec![acked], move |_| {
-        shift[0].fetch_add(step, Ordering::Relaxed);
-        read_again(&shift);
+        shift.add_and_read_again(step);
     });
     let connected = Remote::connect(scratch.path(), ("run", 4, 9), 8, (clock, LIMIT));
     let called = connected.and_then(|mut remote| remote.call(asked(Op::Fill, 1, 1)));
@@ -713,8 +729,7 @@ fn a_step_past_its_limit_ends_the_remote_for_a_later_call_of_the_same_id() {
     let acked = format!("{}\n", told(0, 9, "acked")).into_bytes();
     let peer = answering(scratch.path(), vec![acked.clone(), acked], move |at| {
         if at == 1 {
-            shift[0].fetch_add(past, Ordering::Relaxed);
-            read_again(&shift);
+            shift.add_and_read_again(past);
         }
     });
     let mut remote = Remote::connect(scratch.path(), ("run", 4, 9), 8, (clock, LIMIT)).unwrap();
@@ -740,8 +755,7 @@ fn a_reply_of_its_own_id_past_the_limit_ends_the_remote() {
     let acked = format!("{}\n", told(0, 9, "acked")).into_bytes();
     let peer = answering(scratch.path(), vec![acked.clone(), acked], move |at| {
         if at == 1 {
-            shift[0].fetch_add(past, Ordering::Relaxed);
-            read_again(&shift);
+            shift.add_and_read_again(past);
         }
     });
     let mut remote = Remote::connect(scratch.path(), ("run", 4, 9), 8, (clock, LIMIT)).unwrap();
@@ -814,7 +828,7 @@ fn an_operation_on_a_silent_owner_ends_at_its_own_limit() {
         let peer = answering(&waited, Vec::new(), |_| {});
         let mut remote = Remote::connect(&waited, ("run", 4, 9), 8, (clock, LIMIT)).unwrap();
         let started = remote.start(0, asked(Op::Fill, 1, 1));
-        shift[0].fetch_add(2 * span, Ordering::Relaxed);
+        shift.add(2 * span);
         let mut ended = Vec::new();
         remote.step(&mut ended);
         let later = remote.start(1, asked(Op::Fill, 2, 1));
@@ -822,7 +836,7 @@ fn an_operation_on_a_silent_owner_ends_at_its_own_limit() {
         let (clock, shift) = shifted();
         let unsent = answering(&expired, Vec::new(), |_| {});
         let mut remote = Remote::connect(&expired, ("run", 4, 9), 8, (clock, LIMIT)).unwrap();
-        shift[1].store(2 * span, Ordering::Relaxed);
+        shift.stride(2 * span);
         let past = remote.start(0, asked(Op::Fill, 1, 1));
         drop(remote);
         let heard = (peer.join().unwrap(), unsent.join().unwrap());
@@ -1441,4 +1455,26 @@ fn a_connect_requires_a_socket_at_the_owner_s_name_and_dials_no_link_or_other_en
     assert!(connected.is_ok(), "{:?}", connected.err());
     drop(connected);
     assert_eq!(peer.join().unwrap().len(), 1);
+    let stale = scratch.path().join("stale");
+    std::fs::create_dir(&stale).unwrap();
+    drop(UnixListener::bind(stale.join(SOCKET)).unwrap());
+    for dir in [missing, stale] {
+        let (clock, shift) = shifted();
+        let (name, target) = (dir.join(SOCKET), socket.join(SOCKET));
+        let linker = std::thread::spawn(move || {
+            for _ in 0..3 {
+                shift.add_and_read_again(0);
+            }
+            let _ = std::fs::remove_file(&name);
+            std::os::unix::fs::symlink(target, name).unwrap();
+        });
+        let refused = Remote::connect(&dir, ("run", 4, 9), 8, (clock, LIMIT)).err();
+        linker.join().unwrap();
+        assert_eq!(
+            refused,
+            Some("the entry at the owner's socket name is no socket".to_owned()),
+            "a link installed behind a failed dial of {}",
+            dir.display()
+        );
+    }
 }

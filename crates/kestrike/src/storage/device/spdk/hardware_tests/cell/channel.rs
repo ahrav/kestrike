@@ -576,7 +576,7 @@ impl<C: FnMut() -> Option<u64>> Remote<C> {
         }
     }
 
-    /// Every reply follows its request, so input queued before a request is written is an unsolicited reply. `sent` fails ahead of its first byte on such input and at EOF.
+    /// Every reply follows its request, so input queued before a request is written is an unsolicited reply.
     fn sent(&mut self, line: &[u8]) -> Result<(), String> {
         match self.queued()? {
             None => {}
