@@ -278,6 +278,11 @@ fn a_refused_commit_holds_short_of_live() {
         "a refused commit holds the bring-up short of Live: {run:?}"
     );
     assert_eq!(
+        (run.writes, run.readiness),
+        (2, Readiness::Loaded),
+        "the two RESET roots, and the held owner loaded short of replay"
+    );
+    assert_eq!(
         run.label.map(|label| label.state),
         Some(LabelState::Pending)
     );
@@ -1458,6 +1463,7 @@ struct Enrolled {
     seen: Vec<Vec<u8>>,
     writes: usize,
     label: Option<Label>,
+    readiness: Option<Readiness>,
 }
 
 fn enroll_through(
@@ -1501,15 +1507,19 @@ fn enroll_through(
             turns(&control),
         )
     });
-    let live = match brought {
-        Ok(owner) => owner.readiness() == Readiness::Live,
+    let (live, readiness) = match brought {
+        Ok(owner) => (owner.readiness() == Readiness::Live, Some(owner.readiness())),
         Err(unbrought) => {
             assert!(
                 matches!(unbrought.exit, Exit::Held { .. }),
                 "{:?}",
                 unbrought.exit
             );
-            false
+            let readiness = match &unbrought.custody {
+                crate::host::serve::Custody::Owner(owner) => Some(owner.readiness()),
+                _ => None,
+            };
+            (false, readiness)
         }
     };
     Enrolled {
@@ -1517,6 +1527,7 @@ fn enroll_through(
         seen: seen.take(),
         writes: control.accepted(Operation::Write),
         label: shard_now(store).1.label,
+        readiness,
     }
 }
 
@@ -1610,6 +1621,11 @@ fn an_unanswered_label_write_is_rerun_on_the_same_store_as_its_cut_states() {
         let device = media(MEDIA);
         let cut = enroll_through(&store, &device, Some((2, Arm::Timeout { commit })));
         assert!(!cut.live, "{commit}: the bring-up holds short of Live");
+        assert_eq!(
+            (cut.writes, cut.readiness),
+            (2, Some(Readiness::Loaded)),
+            "{commit}: the two RESET roots, and the held owner loaded short of replay"
+        );
         let label = cut.label.expect("the pending label");
         let state = if commit {
             LabelState::Committed
