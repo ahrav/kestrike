@@ -897,9 +897,15 @@ fn a_running_child_dropped_ahead_of_its_wait_is_killed_and_reaped() {
     let (mut reader, writer) = std::io::pipe().expect("the pipe opens");
     let running = sleeper(writer);
     drop(running);
-    let mut rest = Vec::new();
-    reader
-        .read_to_end(&mut rest)
+    let (done, ended) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let mut rest = Vec::new();
+        let read = reader.read_to_end(&mut rest).map(|_| rest);
+        let _ = done.send(read);
+    });
+    let rest = ended
+        .recv_timeout(Duration::from_secs(60))
+        .expect("the sleeper of 120 s ends within 60 s of the drop")
         .expect("the pipe reads its end");
     assert!(rest.is_empty());
 }
