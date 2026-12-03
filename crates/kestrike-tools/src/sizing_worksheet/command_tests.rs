@@ -1225,7 +1225,7 @@ fn a_failed_write_of_either_stream_exits_120() {
 }
 
 #[test]
-fn the_shared_reader_s_differences_give_the_entry_s_own_usage_fault_or_refusal() {
+fn the_reader_s_differences_and_an_absent_worksheet_give_the_entry_s_own_usage_fault_or_refusal() {
     let tree = one_tree();
     let mut sources = tree.sources();
     for (name, script, line) in [

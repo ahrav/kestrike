@@ -47,7 +47,7 @@ const OPTIONS: [Opt; 8] = [
     value(&["--cargo"], given),
 ];
 
-fn read(args: &[&str]) -> Parsed {
+fn parsed(args: &[OsString]) -> Parsed {
     let reader = Reader::new(
         "tool",
         "usage: tool [options]",
@@ -55,8 +55,11 @@ fn read(args: &[&str]) -> Parsed {
         Prefixes::Refuse,
         &OPTIONS,
     );
-    let args: Vec<OsString> = args.iter().map(OsString::from).collect();
-    reader.parse(&args)
+    reader.parse(args)
+}
+
+fn read(args: &[&str]) -> Parsed {
+    parsed(&args.iter().map(OsString::from).collect::<Vec<_>>())
 }
 
 fn run(values: &[(usize, &'static str)]) -> Vec<Option<&'static OsStr>> {
@@ -153,9 +156,10 @@ fn long_options_without_prefixes_keep_the_last_value_and_check_each_occurrence()
 }
 
 /// Each row's last field tells whether `PARSER` on Python 3.9.25 takes the argument as the value of
-/// `--shard`, where it prints the argument, or exits 2 with `argument --shard: expected one argument`.
-/// The argument reaches the parser as the bytes of one command-line argument under `LC_ALL=C.UTF-8`:
-/// `python3 -I -B -c "$PARSER; print(p.parse_args())" --shard ARG`.
+/// `--shard`, where it prints the value, or exits 2 with `argument --shard: expected one argument`. The
+/// argument reaches the parser as the bytes of one command-line argument under `LC_ALL=C.UTF-8`:
+/// `python3 -I -B -c "$RECORD" --shard "$ARG"`, where `RECORD` is `import argparse`, a line feed,
+/// `PARSER` and `; print(ascii(p.parse_args().shard))`.
 #[test]
 fn a_negative_number_takes_the_decimal_digits_of_unicode_13() {
     use std::os::unix::ffi::OsStrExt;
@@ -165,6 +169,7 @@ fn a_negative_number_takes_the_decimal_digits_of_unicode_13() {
         ("digits around a point", "-\u{665}.\u{665}".as_bytes(), true),
         ("a point before a digit", "-.\u{665}".as_bytes(), true),
         ("a point after a digit", "-\u{665}.".as_bytes(), false),
+        ("two points", "-\u{665}.\u{665}.\u{665}".as_bytes(), false),
         ("ASCII, Arabic-Indic and Devanagari digits", "-1\u{665}\u{967}".as_bytes(), true),
         ("an ASCII digit after the point", "-\u{665}.5".as_bytes(), true),
         ("an ASCII digit before the point", "-1.\u{665}".as_bytes(), true),
@@ -172,6 +177,8 @@ fn a_negative_number_takes_the_decimal_digits_of_unicode_13() {
         ("a mathematical bold digit", "-\u{1d7ce}".as_bytes(), true),
         ("a digit assigned after Unicode 13.0", "-\u{16ac1}".as_bytes(), false),
         ("an ASCII digit and a digit assigned after Unicode 13.0", "-1\u{16ac1}".as_bytes(), false),
+        ("a digit assigned after Unicode 13.0 before the point", "-\u{16ac1}.5".as_bytes(), false),
+        ("a digit assigned after Unicode 13.0 after the point", "-5.\u{16ac1}".as_bytes(), false),
         ("a superscript two", "-\u{b2}".as_bytes(), false),
         ("a final newline", "-\u{665}\n".as_bytes(), true),
         ("a final newline after a fraction", "-.\u{665}\n".as_bytes(), true),
@@ -185,44 +192,42 @@ fn a_negative_number_takes_the_decimal_digits_of_unicode_13() {
         ("an ASCII digit", b"-5", true),
         ("two hyphens and an ASCII digit", b"--5", false),
     ];
-    let reader = Reader::new(
-        "tool",
-        "usage: tool [options]",
-        "help\n",
-        Prefixes::Refuse,
-        &OPTIONS,
-    );
-    for (name, arg, value) in rows {
-        let arg = OsStr::from_bytes(arg);
-        let found = reader.parse(&[OsString::from("--shard"), arg.to_owned()]);
+    for (name, bytes, value) in rows {
+        let arg = OsStr::from_bytes(bytes);
+        let found = parsed(&[OsString::from("--shard"), arg.to_owned()]);
         if *value {
             let Parsed::Run(values) = found else {
                 panic!("{name}: {PARSER}; --shard {arg:?} gives the value, not {found:?}");
             };
             assert_eq!(values.get("--shard"), Some(arg), "{name}");
         } else {
-            let refusal = refused("argument --shard: expected one argument");
-            assert_eq!(found, refusal, "{name}: {PARSER}; --shard {arg:?} exits 2");
+            let option = refused("argument --shard: expected one argument");
+            assert_eq!(found, option, "{name}: {PARSER}; --shard {arg:?} exits 2");
         }
     }
 }
 
 /// `PARSER` on Python 3.9.25 gives `p.parse_args(['--shard', '-' + chr(c)])` the value for 651 of the code
-/// points `c` from U+0000 to U+10FFFF, whose sum is 29,877,917: the 650 decimal digits of Unicode 13.0
-/// and the space, which makes any argument a value.
+/// points `c` from U+0000 to U+10FFFF: the space, which makes any argument a value, and the 650 decimal
+/// digits of Unicode 13.0, in 65 runs of ten. Each run's zero below is a `c` of those with
+/// `int(chr(c)) == 0`.
 #[test]
-fn a_hyphen_and_one_code_point_is_a_value_for_the_digits_of_unicode_13_and_the_space() {
+fn a_hyphen_and_one_code_point_is_a_value_for_the_space_and_the_digits_of_unicode_13() {
+    #[rustfmt::skip]
+    let zeros: [u32; 65] = [
+        0x30, 0x660, 0x6f0, 0x7c0, 0x966, 0x9e6, 0xa66, 0xae6, 0xb66, 0xbe6, 0xc66, 0xce6, 0xd66,
+        0xde6, 0xe50, 0xed0, 0xf20, 0x1040, 0x1090, 0x17e0, 0x1810, 0x1946, 0x19d0, 0x1a80, 0x1a90,
+        0x1b50, 0x1bb0, 0x1c40, 0x1c50, 0xa620, 0xa8d0, 0xa900, 0xa9d0, 0xa9f0, 0xaa50, 0xabf0,
+        0xff10, 0x104a0, 0x10d30, 0x11066, 0x110f0, 0x11136, 0x111d0, 0x112f0, 0x11450, 0x114d0,
+        0x11650, 0x116c0, 0x11730, 0x118e0, 0x11950, 0x11c50, 0x11d50, 0x11da0, 0x16a60, 0x16b50,
+        0x1d7ce, 0x1d7d8, 0x1d7e2, 0x1d7ec, 0x1d7f6, 0x1e140, 0x1e2f0, 0x1e950, 0x1fbf0,
+    ];
     let reader = Reader::new("tool", "usage", "help\n", Prefixes::Refuse, &[HELP]);
-    let values: Vec<u32> = (0..=u32::from(char::MAX))
-        .filter(|code| {
-            char::from_u32(*code)
-                .is_some_and(|c| reader.reads(OsStr::new(&format!("-{c}"))) == Ok(Reads::Value))
-        })
-        .collect();
-    assert_eq!(
-        (values.len(), values.iter().sum::<u32>()),
-        (651, 29_877_917)
-    );
+    let value = |c: &char| reader.reads(OsStr::new(&format!("-{c}"))) == Ok(Reads::Value);
+    let values: Vec<u32> = ('\0'..=char::MAX).filter(value).map(u32::from).collect();
+    let digits = zeros.iter().flat_map(|zero| *zero..zero + 10);
+    let expected: Vec<u32> = std::iter::once(0x20).chain(digits).collect();
+    assert_eq!(values, expected);
 }
 
 #[test]
