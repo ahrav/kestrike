@@ -70,26 +70,54 @@ pub(crate) fn warm_volume_holding(
     damaged: bool,
     records: impl FnOnce(SuffixRecord, &[CaptureEntry]) -> Vec<SuffixRecord>,
 ) -> (Shared, Media, u32) {
-    warm_volume_encoded((certified, end), records, |session, lsn, records| {
-        let mut block = suffix_block(session, lsn, records);
-        if damaged {
+    let encode: SuffixEncoder = if damaged {
+        |session, lsn, records| {
+            let mut block = suffix_block(session, lsn, records);
             block.iter_mut().for_each(|byte| *byte = !*byte);
+            block
         }
-        block
-    })
+    } else {
+        suffix_block
+    };
+    warm_volume_encoded((certified, end), records, &[encode])
 }
 
-pub(crate) fn warm_volume_from(
-    certified: u64,
-    encode: impl FnOnce(u64, u64, &[crate::storage::warm_sim::SuffixRecord]) -> Vec<u8>,
-) -> (Shared, Media, u32) {
-    warm_volume_encoded((certified, 1), |replace, _| vec![replace], encode)
+/// Encodes a suffix block from its session, its LSN and the records it stores.
+pub(crate) type SuffixEncoder = fn(u64, u64, &[SuffixRecord]) -> Vec<u8>;
+
+pub(crate) fn warm_volume_from(certified: u64, blocks: &[SuffixEncoder]) -> (Shared, Media, u32) {
+    let end = blocks.len() as u64;
+    assert!(
+        (1..=region()).contains(&end),
+        "the suffix holds one block or more, within one lap"
+    );
+    assert!(certified <= end, "the certified end lies within the suffix");
+    warm_volume_encoded((certified, end), |replace, _| vec![replace], blocks)
+}
+
+#[test]
+#[should_panic(expected = "the suffix holds one block or more, within one lap")]
+fn warm_volume_from_refuses_an_empty_suffix() {
+    warm_volume_from(0, &[]);
+}
+
+#[test]
+#[should_panic(expected = "the suffix holds one block or more, within one lap")]
+fn warm_volume_from_refuses_a_suffix_past_one_lap() {
+    let blocks = vec![suffix_block as SuffixEncoder; region() as usize + 1];
+    warm_volume_from(0, &blocks);
+}
+
+#[test]
+#[should_panic(expected = "blocks in a row differ in encoding")]
+fn warm_volume_from_refuses_two_blocks_in_a_row_of_one_encoding() {
+    warm_volume_from(0, &[suffix_block as SuffixEncoder; 2]);
 }
 
 fn warm_volume_encoded(
     (certified, end): (u64, u64),
     records: impl FnOnce(SuffixRecord, &[CaptureEntry]) -> Vec<SuffixRecord>,
-    encode: impl FnOnce(u64, u64, &[crate::storage::warm_sim::SuffixRecord]) -> Vec<u8>,
+    blocks: &[SuffixEncoder],
 ) -> (Shared, Media, u32) {
     let capturing = crate::storage::session_at(3, 0);
     let before = capturing.get();
@@ -106,9 +134,18 @@ fn warm_volume_encoded(
     }];
     let records = records(replace, &a.entries);
     let store = shard_store_with(a.named, false, 4, (lap, &recorded));
-    let block = encode(before, lap, &records);
-    let at = block_unit(lap) as usize * IO_UNIT;
-    a.media.borrow_mut()[at..at + IO_UNIT].copy_from_slice(&block);
+    let encoded: Vec<Vec<u8>> = (lap..)
+        .zip(blocks)
+        .map(|(lsn, encode)| encode(before, lsn, &records))
+        .collect();
+    assert!(
+        (encoded.windows(2)).all(|pair| pair[0][16..24] != pair[1][16..24]),
+        "blocks in a row differ in encoding, since each stores the same records"
+    );
+    for (lsn, block) in (lap..).zip(&encoded) {
+        let at = block_unit(lsn) as usize * IO_UNIT;
+        a.media.borrow_mut()[at..at + IO_UNIT].copy_from_slice(block);
+    }
     (store, a.media, new_unit)
 }
 
@@ -983,14 +1020,35 @@ fn a_cold_restart_over_a_damaged_root_version_holds_with_no_retirement_request()
 /// request, and an authority that stands parks `Retire` at the tenure.
 #[test]
 fn a_withdrawn_authority_holds_over_a_volume_another_build_formatted() {
+    for version in [0x8003, 0x8005] {
+        retirement_over(MetadataOutcome::ForeignFormat {
+            slot: crate::storage::Slot::A,
+            version,
+        });
+    }
+}
+
+/// `short_of_live` applies STORED-FORMAT-RETIRES to a `ForeignFormat` outcome at slot B as at slot A: it parks
+/// `Retire` at the tenure's `(g, owner, E)` under each standing state, and holds at that tenure under every withdrawal
+/// with no flip request and under a closed authority.
+#[test]
+fn a_standing_authority_requests_the_retirement_over_a_foreign_root_at_slot_b() {
+    for version in [0x8003, 0x8005] {
+        retirement_over(MetadataOutcome::ForeignFormat {
+            slot: crate::storage::Slot::B,
+            version,
+        });
+    }
+}
+
+fn retirement_over(foreign: MetadataOutcome) {
     use crate::failover::report::tests::authority;
     use crate::failover::serving::{Cause, Deposing, State};
     let (store, _) = warm_volume();
     let target = Target::of(&shard_now(&store));
-    let foreign = MetadataOutcome::ForeignFormat {
-        slot: crate::storage::Slot::A,
-        version: 0x8003,
-    };
+    let epoch = 2 * target.attempts;
+    let tenure = authority(State::Closed, epoch, None).tenure;
+    assert_eq!(tenure.0, target.generation, "premise: one generation");
     let held = Exit::Held { recovery: target };
     let causes = [
         Cause::Flipped,
@@ -1005,7 +1063,7 @@ fn a_withdrawn_authority_holds_over_a_volume_another_build_formatted() {
     ];
     for cause in causes {
         for state in [State::Withdrawn, State::Closed] {
-            let withdrawn = authority(state, 10, Some(cause));
+            let withdrawn = authority(state, epoch, Some(cause));
             assert_eq!(
                 short_of_live(&withdrawn, foreign, target),
                 held,
@@ -1014,7 +1072,7 @@ fn a_withdrawn_authority_holds_over_a_volume_another_build_formatted() {
         }
     }
     for state in [State::PreBoundary, State::Recovering, State::Serving] {
-        let standing = authority(state, 10, None);
+        let standing = authority(state, epoch, None);
         assert_eq!(
             short_of_live(&standing, foreign, target),
             Exit::Retire(target),
@@ -1024,7 +1082,7 @@ fn a_withdrawn_authority_holds_over_a_volume_another_build_formatted() {
     let unread = MetadataOutcome::SlotUnreadable {
         slot: crate::storage::Slot::B,
     };
-    let standing = authority(State::Recovering, 10, None);
+    let standing = authority(State::Recovering, epoch, None);
     assert_eq!(short_of_live(&standing, unread, target), held);
     let other = Target {
         attempts: target.attempts + 1,
@@ -1032,7 +1090,7 @@ fn a_withdrawn_authority_holds_over_a_volume_another_build_formatted() {
     };
     let requested = crate::storage::AuthorityReport {
         flip: Some(other),
-        ..authority(State::Withdrawn, 10, Some(Cause::ForceDetach))
+        ..authority(State::Withdrawn, epoch, Some(Cause::ForceDetach))
     };
     assert_eq!(
         short_of_live(&requested, foreign, target),
@@ -1043,8 +1101,24 @@ fn a_withdrawn_authority_holds_over_a_volume_another_build_formatted() {
         ..report
     };
     let fault = Exit::Fault(super::SINGLE_REACH_FOREIGN.to_owned());
+    let closed = |flip, ahead| crate::storage::AuthorityReport {
+        flip: Some(flip),
+        ..authority(State::Closed, epoch + ahead, Some(Cause::ForceDetach))
+    };
+    let closed = [
+        ("no flip", authority(State::Closed, epoch, None)),
+        ("one tenure", closed(target, 0)),
+        ("control: the flip names another tenure", closed(other, 0)),
+        ("control: the report is another tenure's", closed(target, 2)),
+    ];
+    for (row, report) in closed {
+        for report in [report, record(report)] {
+            let exit = short_of_live(&report, foreign, target);
+            assert_eq!(exit, held, "{row}: {report:?}");
+        }
+    }
     for state in [State::PreBoundary, State::Recovering, State::Serving] {
-        let standing = record(authority(state, 10, None));
+        let standing = record(authority(state, epoch, None));
         assert_eq!(
             short_of_live(&standing, foreign, target),
             fault,
@@ -1053,7 +1127,7 @@ fn a_withdrawn_authority_holds_over_a_volume_another_build_formatted() {
         assert_eq!(short_of_live(&standing, unread, target), held, "{state:?}");
     }
     for state in [State::Withdrawn, State::Closed] {
-        let withdrawn = record(authority(state, 10, Some(Cause::Flipped)));
+        let withdrawn = record(authority(state, epoch, Some(Cause::Flipped)));
         assert_eq!(
             short_of_live(&withdrawn, foreign, target),
             held,
