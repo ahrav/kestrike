@@ -496,6 +496,10 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         if expected.is_some_and(|expected| expected != authority.mapped()) {
             return Err(SpdkAttachError::Authority(AdmissionError::Binding));
         }
+        let mapped = authority.mapped();
+        if reservation_limits.is_none() && reserves(mapped.kind, mapped.pci) {
+            return Err(SpdkAttachError::ReservationLimits);
+        }
         Self::connect_admitted(
             host,
             lock,

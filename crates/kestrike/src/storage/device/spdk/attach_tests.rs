@@ -3013,6 +3013,55 @@ fn a_mapped_attach_handed_the_held_claim_of_its_entry_attaches_and_holds_the_loc
     assert!(!attached().contains(bdf));
 }
 
+#[test]
+fn a_mapped_attach_of_a_reserving_kind_with_no_limits_refuses_before_any_native_call() {
+    let bdf = "0000:ae:01.2";
+    let setup = recorded_attach(0, Live::Recorded, bdf);
+    let pair = crate::failover::assignment_tests::record().pair();
+    SCRIPT.with_borrow_mut(|script| script.feature_host_id = pair.exhid.bytes());
+    let session = setup.lock.mappings().unwrap().nvme.unwrap();
+    assert_eq!(session.kind, DeviceKind::Ebs, "premise: a reserving kind");
+    let host = setup.host().clone();
+    let locks = host.under_root(Path::new(DEVICE_LOCKS));
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let refused = SpdkDisk::<Scripted>::attach_mapped(
+        &host,
+        &setup.lock,
+        &crate::bind::authority_tests::Placement,
+        &mut registration,
+        CONFIG,
+        (None, &session, None),
+    );
+    assert_eq!(
+        (refused.err(), calls(), attached().contains(bdf)),
+        (Some(SpdkAttachError::ReservationLimits), vec![], false)
+    );
+    assert!(
+        DeviceLock::acquire(&locks, bdf).is_ok(),
+        "the refusal left the device lock free"
+    );
+    let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
+    let attach = SpdkDisk::<Scripted>::attach_mapped(
+        &host,
+        &setup.lock,
+        &crate::bind::authority_tests::Placement,
+        &mut registration,
+        CONFIG,
+        (Some(limits), &session, None),
+    );
+    let disk = match attach {
+        Ok(disk) => disk,
+        Err(refused) => panic!("control: the entry attaches with its limits: {refused:?}"),
+    };
+    assert_eq!(
+        calls(),
+        EBS_ATTACH,
+        "control: the native calls of a plain attach"
+    );
+    stop(disk, registration);
+}
+
 /// The test holds the mapped entry's device lock across `attach_mapped`, so an attempt to acquire that lock before
 /// claim validation returns `DeviceLock`.
 #[test]
