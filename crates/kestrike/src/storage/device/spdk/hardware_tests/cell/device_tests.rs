@@ -9,8 +9,8 @@ use super::binding::{
     controller_of, moved,
 };
 use super::device::{
-    Sessions, allows_no_iommu, arena, attachable, authorities, drawn, held_dir, taken_authorities,
-    unmarked,
+    Bound, Sessions, allows_no_iommu, arena, attachable, authorities, drawn, held_dir,
+    taken_authorities, unmarked,
 };
 use super::measure::{
     Advance, Device, Standing, Untenured, advanced, as_admitted, held_to, marked, retired,
@@ -695,7 +695,7 @@ fn a_run_over_another_directory_than_the_lock_s_is_cut_ahead_of_its_first_zeroin
     ];
     let mut bench = Stored::new(&arena, &plan, &mut lock, other.path(), (&now, &left));
     bench.sim.media.borrow_mut()[..bench.prefix].fill(MARKER);
-    for (dir, cut) in rows {
+    for (dir, cut) in rows.clone() {
         let ran = five_phases(&mut bench, dir, &plan, &tape, ticking(&now, &left));
         assert_eq!(ran.cut.as_ref(), Some(&cut), "{dir:?}");
         assert!(bench.stretches.is_empty() && bench.draws.is_empty() && ran.opens.is_empty());
@@ -706,11 +706,29 @@ fn a_run_over_another_directory_than_the_lock_s_is_cut_ahead_of_its_first_zeroin
     }
     assert_eq!(bench.admits(ours.path()).as_ref(), Ok(&held));
     assert_eq!(bench.admits(&through).as_ref(), Ok(&held));
-    let bound = "impl<'a> Bench<'a> for Bound<'a, '_> {";
-    let held = "    fn admits(&self, dir: &Path) -> Result<PathBuf, Cut> {\n        self.sessions.admits(dir)\n    }";
-    let source = include_str!("device.rs");
-    let (_, bench_of_the_bound_volume) = source.split_once(bound).unwrap();
-    assert!(bench_of_the_bound_volume.contains(held));
+    let env = crate::native::Environment::detached();
+    let mut device = Bound {
+        sessions: Sessions::new(&mut lock),
+        env: &env,
+        arena: &arena,
+        serial: String::new(),
+        bytes: plan.shape.bytes,
+        unstopped: false,
+        io: None,
+        started: Vec::new(),
+    };
+    for (dir, cut) in rows {
+        assert_eq!(admitted(&device, dir), Err(cut.clone()), "{dir:?}");
+        let ran = five_phases(&mut device, dir, &plan, &tape, ticking(&now, &left));
+        assert_eq!((ran.cut, ran.opens.len()), (Some(cut), 0), "{dir:?}");
+        assert_eq!((standing(&ours), standing(&other)), before, "{dir:?}");
+    }
+    assert_eq!(admitted(&device, ours.path()).as_ref(), Ok(&held));
+    assert_eq!(admitted(&device, &through).as_ref(), Ok(&held));
+}
+
+fn admitted<'a, B: Bench<'a>>(bench: &B, dir: &Path) -> Result<PathBuf, Cut> {
+    bench.admits(dir)
 }
 
 fn private() -> Cut {
