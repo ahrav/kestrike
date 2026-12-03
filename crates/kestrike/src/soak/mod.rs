@@ -294,6 +294,15 @@ pub enum SoakFailure {
     Label,
 }
 
+macro_rules! format_mismatch {
+    ($($tail:literal)?) => {
+        concat!(
+            "the volume's root slots record another metadata layout or format. Zeroing the root area, the volume's first 32768 bytes, where every layout of this build puts both root slots, discards its recovery state and every object its payload holds, so zero it only for a volume whose contents may go, while kestrike-bind --release has returned it to its kernel driver, and only under the soak store that last attached the volume: the next run formats it under that store's next session, which is above every session its leftover payload records carry. A volume this store did not last attach is replaced, and its replacement takes a new state directory"
+            $(, $tail)?
+        )
+    };
+}
+
 impl SoakFailure {
     /// Whether a volume that never reached `Serving` explains this failure: it admits no fill and no read, so a fill
     /// refused by the volume, a refused or incomplete read, or a lookup or invalidation that finds no published key
@@ -330,16 +339,20 @@ impl SoakFailure {
     }
 
     /// The operator step a failure needs before another run on the same volume can pass.
-    pub fn remedy(&self) -> Option<&'static str> {
+    pub fn remedy(&self, reach: crate::failover::records::Reach) -> Option<&'static str> {
+        let single = reach != crate::failover::records::Reach::Shared;
         match self {
             Self::Metadata {
                 outcome: MetadataOutcome::FormatMismatch,
-            } => Some(
-                "the volume's root slots record another metadata layout or format. Zeroing the root area, the volume's first 32768 bytes, where every layout of this build puts both root slots, discards its recovery state and every object its payload holds, so zero it only for a volume whose contents may go, while kestrike-bind --release has returned it to its kernel driver, and only under the soak store that last attached the volume: the next run formats it under that store's next session, which is above every session its leftover payload records carry. A volume this store did not last attach is replaced, and its replacement takes a new state directory. On a single-reach device whose soak store holds a committed label, the zeroed volume then ends BlankDevice, whose step follows that refusal",
-            ),
+            } if single => Some(format_mismatch!(
+                ". On a single-reach device whose soak store holds a committed label, the zeroed volume then ends BlankDevice, whose step follows that refusal"
+            )),
+            Self::Metadata {
+                outcome: MetadataOutcome::FormatMismatch,
+            } => Some(format_mismatch!()),
             Self::Metadata {
                 outcome: MetadataOutcome::BlankDevice,
-            } => Some(
+            } if single => Some(
                 "the volume's root slots are blank while the soak store in the state directory's soak-store directory holds a committed label of this volume, as a zeroing behind that label leaves it. The label stays with the store: restore the volume the store last attached, or replace the volume, and its replacement takes a new state directory; zeroing the root slots leaves its payload records under sessions a new store would issue again",
             ),
             Self::Metadata {

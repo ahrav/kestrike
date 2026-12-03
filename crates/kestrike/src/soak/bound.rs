@@ -469,7 +469,7 @@ pub fn soak_bound<W: Write>(
     config: SoakConfig,
     bound: BoundConfig,
     receipt: impl FnOnce(&Path) -> Result<W, String>,
-) -> Result<Option<SoakFailure>, String> {
+) -> Result<Option<(SoakFailure, Reach)>, String> {
     let reservations = super::policy::reservation_inputs(|name| {
         std::env::var(name).map_err(|_| OperatorInputError::Missing(name))
     })
@@ -544,7 +544,7 @@ pub fn soak_bound<W: Write>(
         receipt,
     )?;
     let finished = torn_down(watchdog, |watchdog| env.finish(watchdog), || release(arena));
-    conclude(outcome, finished)
+    conclude(outcome, finished).map(|failure| failure.map(|failure| (failure, reach)))
 }
 
 pub(super) fn composed<'c>(
