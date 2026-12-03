@@ -395,6 +395,117 @@ fn a_witness_of_another_scenario_reads_its_shards_history_by_id_and_fails_withou
     );
 }
 
+/// Each rule that reads a shard's history requires at least one version, and the stall rule requires a window
+/// that closes inside the history.
+#[test]
+fn an_empty_history_earns_no_witness_and_fails_each_rule_that_reads_it() {
+    let emptied = |report: &Report, shard: u32| {
+        let id = report.shards[shard as usize - 1].placement.shard;
+        let mut emptied = report.clone();
+        let mut rows = emptied.evidence.histories.iter_mut();
+        let row = rows.find(|(of, _)| *of == id);
+        row.expect("the shard's history").1.clear();
+        hosts::expected(&emptied)
+    };
+    let failed = |rule: &'static str, shard: u32| {
+        Verdict::Fail(rule, format!("shard {shard} holds no single history"))
+    };
+    let brief = run_shared(&Config::impaired_brief(1)).expect("a run that ends");
+    assert_eq!(hosts::expected(&brief), Verdict::Pass);
+    let stalled = brief.volumes.stalled[0];
+    assert_eq!(brief.volumes.stall_versions[0].0, stalled);
+    // An open-ended stall window starting at version 0 fits an empty history.
+    let mut fitted = brief.clone();
+    fitted.evidence.histories[stalled as usize - 1].1.clear();
+    fitted.volumes.stall_versions[0] = (stalled, 0, None);
+    assert_eq!(
+        hosts::expected(&fitted),
+        failed(hosts::MOVED_TWICE, stalled)
+    );
+    assert_eq!(
+        emptied(&brief, stalled),
+        failed(hosts::MOVED_TWICE, stalled)
+    );
+    let mut past = brief.clone();
+    let recorded = past.evidence.histories[stalled as usize - 1].1.len();
+    past.volumes.stall_versions[0].2 = Some(recorded + 1);
+    let outside = format!("shard {stalled} holds a stall window outside its history");
+    assert_eq!(
+        hosts::expected(&past),
+        Verdict::Fail(hosts::MOVED_TWICE, outside)
+    );
+    let healthy = (1..=brief.shards.len() as u32)
+        .find(|shard| !brief.volumes.stalled.contains(shard))
+        .expect("a shard whose volume is healthy");
+    assert_eq!(
+        emptied(&brief, healthy),
+        failed(hosts::HEALTHY_MOVED, healthy)
+    );
+    let zone = run_shared(&Config::zone_loss(1)).expect("a run that ends");
+    let returned = zone.zones.restarts[0].0;
+    assert_eq!(
+        emptied(&zone, returned),
+        failed(hosts::COLD_RETURN, returned)
+    );
+}
+
+/// `WAIT_EXIT` requires exactly one history row for the shard.
+#[test]
+fn a_doubled_history_whose_first_row_holds_the_transfer_scripts_no_wait_exit() {
+    const H0: u64 = 1001;
+    const H5: u64 = 1006;
+    const HANDED: usize = hosts::HANDED;
+    let planned = run_shared(&Config::planned_handoff(1)).expect("a run inside the limits");
+    assert_eq!(hosts::expected(&planned), Verdict::Pass);
+    let [wait] = &planned.shards[HANDED].wait_exits[..] else {
+        panic!("one ended period: {:?}", planned.shards[HANDED].wait_exits);
+    };
+    assert_eq!(wait.host, H5);
+    let place = format!(
+        "shard {} host {H5} round {} exit {:?}",
+        HANDED + 1,
+        wait.round,
+        wait.exit
+    );
+    let unscripted = Verdict::Fail(hosts::WAIT_EXIT, place);
+    let transferred = planned.evidence.histories[HANDED].clone();
+    let mut rewritten = planned.clone();
+    let (_, versions) = &mut rewritten.evidence.histories[HANDED];
+    let target = versions.iter_mut().filter(|v| v.owner.get() == H5);
+    target.for_each(|v| v.owner = crate::failover::sim::host(H0));
+    assert_eq!(hosts::expected(&rewritten), unscripted);
+    let mut doubled = rewritten.clone();
+    doubled.evidence.histories.insert(0, transferred);
+    assert_eq!(hosts::expected(&doubled), unscripted);
+}
+
+#[test]
+fn the_end_faults_name_a_cells_shard_by_its_row_under_reordered_histories() {
+    const BESIDE: u32 = 9;
+    const LOST: u32 = 10;
+    let config = super::degraded_tests::volume_cycles(3);
+    let report = run_shared(&config).expect("a run inside the limits");
+    assert_eq!(hosts::expected(&report), Verdict::Pass);
+    let standing = oracles::EndFaults {
+        impaired: BTreeSet::from([BESIDE]),
+        held: BTreeSet::new(),
+    };
+    assert_eq!(report.end_faults(), standing);
+    let (beside, lost) = (BESIDE as usize - 1, LOST as usize - 1);
+    let mut reordered = report.clone();
+    reordered.evidence.histories.swap(beside, lost);
+    assert_eq!(hosts::expected(&reordered), Verdict::Pass);
+    assert_eq!(reordered.end_faults(), standing);
+    let mut cut = report.clone();
+    cut.evidence.histories.remove(beside);
+    assert_eq!(cut.end_faults(), oracles::EndFaults::default());
+    let lapsed = format!("shard {BESIDE} VolumeImpaired");
+    assert_eq!(
+        oracles::unexcused(&cut),
+        Some(Verdict::Fail(oracles::UNEXCUSED, lapsed))
+    );
+}
+
 #[test]
 fn a_report_whose_lists_are_reordered_or_cut_credits_no_witness_from_another_shards_row() {
     let legal = run_shared(&Config::cold_fallback(1, true)).expect("a run that ends");

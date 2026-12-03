@@ -2010,16 +2010,16 @@ pub(crate) fn unscripted_wait(report: &super::Report) -> Option<super::Verdict> 
             )
         });
     let handed: Vec<_> = handoffs.chain(transfers).collect();
-    for shard in &report.shards {
+    for (at, shard) in report.shards.iter().enumerate() {
         let of = shard.placement.shard.get();
-        let history = (report.evidence.histories.iter()).find(|(named, _)| named.get() == of);
+        let history = history_at(report, at);
         let transferred = |from: u64, to: u64, committed: Option<u32>| {
             let moved = |pair: &[ShardRecord]| {
                 pair[0].owner.get() == from
                     && pair[1].owner.get() == to
                     && committed.is_none_or(|attempts| pair[1].attempts == attempts)
             };
-            from != to && history.is_some_and(|(_, versions)| versions.windows(2).any(moved))
+            from != to && history.is_some_and(|versions| versions.windows(2).any(moved))
         };
         let scripted = |wait: &super::owners::WaitExit| match wait.exit {
             Exit::Rerun(Rerun::Records) => false,
@@ -2287,16 +2287,18 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
     }
     let census_versions = report.evidence.censuses.len();
     let roles = |record: &ShardRecord| (record.owner, record.standby);
-    let changed = (report.evidence.histories.iter())
-        .filter(|(_, versions)| {
-            (versions.windows(2)).any(|pair| roles(&pair[0]) != roles(&pair[1]))
+    let changed = (0..report.shards.len())
+        .filter(|&at| {
+            history_at(report, at).is_none_or(|versions| {
+                (versions.windows(2)).any(|pair| roles(&pair[0]) != roles(&pair[1]))
+            })
         })
         .count();
     if config.scenario == Scenario::StandbySilent
         && (!recon.designations.is_empty() || census_versions > 1 || changed > 0)
     {
         let at = format!(
-            "{} designations, {census_versions} census versions, {changed} shard records with a changed owner or standby",
+            "{} designations, {census_versions} census versions, {changed} shards with a changed owner or standby or with no single history",
             recon.designations.len()
         );
         return Err(Verdict::Fail(SILENT_MOVED, at));
@@ -2343,6 +2345,9 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
     let in_stall = |stall: &(u32, usize, Option<usize>)| moved_in_stall(report, *stall);
     let moves = |shard: u32, moved: Option<usize>| match moved {
         Some(moved) => format!("shard {shard} moved {moved} times"),
+        None if history_at(report, shard as usize - 1).is_some() => {
+            format!("shard {shard} holds a stall window outside its history")
+        }
         None => format!("shard {shard} holds no single history"),
     };
     let moved_twice =
@@ -3100,13 +3105,16 @@ pub(super) fn emptied(named: &ShardRecord) -> ShardRecord {
     }
 }
 
-fn history_at(report: &super::Report, at: usize) -> Option<&[ShardRecord]> {
+/// `history_at` returns `Some(versions)` when row `at` exists, exactly one evidence history matches the row's shard
+/// ID, and that history holds at least one record, each with that ID.
+pub(super) fn history_at(report: &super::Report, at: usize) -> Option<&[ShardRecord]> {
     let id = report.shards.get(at)?.placement.shard;
     let mut histories = (report.evidence.histories.iter()).filter(|(of, _)| *of == id);
     let (Some((_, versions)), None) = (histories.next(), histories.next()) else {
         return None;
     };
-    (versions.iter().all(|record| record.shard == id)).then_some(versions)
+    let filed = !versions.is_empty() && versions.iter().all(|record| record.shard == id);
+    filed.then_some(versions)
 }
 
 fn stored_versions(
@@ -5539,12 +5547,18 @@ impl<'c> Fleet<'c> {
 /// committed once the stall began (`from`, the versions the record held then) and ends at the last version committed
 /// before the stall closed (`until`, the versions the record held then), or at the history's end for a stall still
 /// open. Changes of hands before or after the stall are the takeover rules' to judge.
+///
+/// `moved_in_stall` returns `None` when `shard` is zero, when `history_at` returns `None`, when `until` exceeds the
+/// history's length, and when `from` exceeds the window's end.
 pub(crate) fn moved_in_stall(
     report: &super::Report,
     (shard, from, until): (u32, usize, Option<usize>),
 ) -> Option<usize> {
-    let versions = history_at(report, shard as usize - 1)?;
-    let until = until.unwrap_or(versions.len()).min(versions.len());
+    let versions = history_at(report, (shard as usize).checked_sub(1)?)?;
+    let until = until.unwrap_or(versions.len());
+    if from > until || until > versions.len() {
+        return None;
+    }
     let pairs = versions[..until].windows(2).skip(from.saturating_sub(1));
     let changes = pairs
         .filter(|pair| pair[0].generation == pair[1].generation && pair[0].owner != pair[1].owner);
