@@ -344,7 +344,9 @@ fn earlier<'v>(first: &'v Value, second: &'v Value) -> &'v Value {
 /// through the end of observation. A shard's records, and every file under a `throughout` [`Policy`],
 /// start at the earliest of the window's start, the roles read and [`Facts::mark`] less the clock
 /// error. Any other file starts at the window's start, or at the stop less the clock error where that
-/// is earlier, under a `from_stop` policy and for a `Said::Witness` rule. A read short of that is a gap. A restoration at the
+/// is earlier, under a `from_stop` policy and for a `Said::Witness` rule. Those rules read
+/// [`Facts::stop`], so grading them requires a met reach. A read that falls short of the required
+/// coverage is a gap. A restoration at the
 /// observation end also counts as a gap when `rule.closes` is false, and so does each sentence of
 /// [`Facts::unread_reference`] for a rule that reads the records. Where a read's coverage ends early,
 /// the evaluator sees the evidence restored and ending at the earliest such end. Under a gap any result
