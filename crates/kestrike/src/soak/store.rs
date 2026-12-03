@@ -376,7 +376,9 @@ fn open_in(dir: PathBuf, owner: u32, volume: &VolumeId, reach: Reach) -> Result<
     let mut client =
         Client::open(store, log).map_err(|error| format!("soak watermark: {error}; {RESTORE}"))?;
     #[cfg(test)]
-    client.admit_single_reach_creates();
+    if reach != Reach::Shared {
+        client.admit_single_reach_creates();
+    }
     let failed = |error: StoreError| format!("soak store: {error:?}");
     let read = if first {
         client
