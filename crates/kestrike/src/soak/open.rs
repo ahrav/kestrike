@@ -2,14 +2,11 @@
 
 use super::SoakFailure;
 use crate::entropy::{nonce_from, os_entropy};
-use crate::failover::records::{Label, LabelState, ShardRecord};
+use crate::failover::records::{Label, LabelState};
 use crate::failover::report::StoreClass;
-use crate::failover::retire::Target;
 use crate::host::renewal::Renewal;
 use crate::storage::store::StoreError;
-use crate::storage::{
-    Basis, Disk, FormatId, MetadataOutcome, Platform, Readiness, Session, Volume,
-};
+use crate::storage::{Basis, Disk, FormatId, MetadataOutcome, Platform, Readiness, Volume};
 
 fn records(error: &StoreError) -> SoakFailure {
     SoakFailure::Records {
@@ -136,13 +133,6 @@ thread_local! {
     pub(crate) static AT_COMMIT: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Whether `record` names `session`: its shard, `(g, owner, E)` and active volume.
-fn names(record: &ShardRecord, session: &Session) -> bool {
-    record.shard == session.shard()
-        && Target::of(record) == session.target()
-        && record.active == session.active()
-}
-
 /// Whether the handle holds an enrolled read that names the volume's tenure and equals the shard record of the
 /// handle's own client. Off the record basis, a handle with no enrolled read answers `false`.
 ///
@@ -157,10 +147,10 @@ fn enrolled_for<P: Platform, D: Disk>(
 ) -> Result<bool, SoakFailure> {
     match records.enrolled() {
         None => return unlabeled(volume).map(|()| false),
-        Some(read) if names(read.value(), volume.tenure()) => {}
+        Some(read) if read.names_tenure(volume.tenure()) => {}
         Some(_) => return Err(SoakFailure::Label),
     }
-    match records.enrolled_own(|record| names(record, volume.tenure())) {
+    match records.enrolled_own(volume.tenure()) {
         Ok(true) => Ok(true),
         Ok(false) => Err(SoakFailure::Label),
         Err(error) => Err(self::records(&error)),
