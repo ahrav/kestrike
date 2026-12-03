@@ -23,6 +23,13 @@
 //!   leaves a count of zero and returns nothing by itself; the call after it returns the slot,
 //!   once, and nothing is outstanding.
 //!
+//! - `service_holds_a_retired_slot_under_its_one_lease`: one lease is outstanding at the
+//!   certification, the other dropped before the retirement, so the word counts the anchor and
+//!   one right. The call before the certification releases nothing; the first call after it
+//!   releases the anchor, which takes the count from two to one, and returns nothing; that call
+//!   and the next leave the slot `Retired` under its incarnation, out of the free-slot set and
+//!   with its extent allocated. The history ends with the lease held.
+//!
 //! - `service_returns_no_slot_its_owner_still_holds`: a `Completed` owner and a `Resident`
 //!   authority that is not retired share one storage. Two service calls after a certification
 //!   return neither. The history then abandons the one and retires the other, and service
@@ -207,17 +214,18 @@ struct Retired {
     /// The service calls, in order.
     calls: Vec<Call>,
     /// The slot and the free units between the last lease's drop and the next service call;
-    /// `None` in the history with no lease outstanding at the certification.
+    /// `None` in a history that drops no lease after the certification.
     after_last_drop: Option<(Slot, u64)>,
     /// `Outstanding::is_clear` after the last call.
     clear: bool,
 }
 
-/// A retired object with `leases` leases outstanding at the certification, zero or two. The
-/// history runs one service call before the certification and two after it, drops the first
-/// lease, certifies again and runs one, drops the second, reads the slot and runs three more; with
-/// no lease, one dropped before the retirement and one after it, it runs the first three calls
-/// alone.
+/// A retired object with `leases` leases outstanding at the certification: zero, one or two.
+/// The history runs one service call before the certification and two after it. With two
+/// leases it then drops the first, certifies again and runs one call, drops the second, reads
+/// the slot and runs three more. With one lease, the other dropped before the retirement, it
+/// ends after those three calls with the lease held. With no lease, one dropped before the
+/// retirement and one after it, it ends after those three calls too.
 fn retired(storage: &Storage<TestPlatform>, leases: usize) -> Result<(Object, Retired), String> {
     let free = free_units(storage)?;
     if free != FREE {
@@ -237,7 +245,7 @@ fn retired(storage: &Storage<TestPlatform>, leases: usize) -> Result<(Object, Re
         ));
     }
     let (mut lease, mut duplicate) = (Some(lease), Some(duplicate));
-    if leases == 0 {
+    if leases < 2 {
         drop(lease.take().map(ManuallyDrop::into_inner));
     }
     let outcome = ManuallyDrop::into_inner(resident).retire();
@@ -265,7 +273,7 @@ fn retired(storage: &Storage<TestPlatform>, leases: usize) -> Result<(Object, Re
         after_last_drop,
         clear: storage.outstanding().is_clear(),
     };
-    if leases == 0 {
+    if leases < 2 {
         return Ok((object, ended(calls, None)));
     }
     if lease.as_ref().map(|lease| lease.id()) != Some(id) {
@@ -362,6 +370,47 @@ fn service_holds_a_retired_slot_until_its_last_lease_ends() {
         "the last lease's drop releases its right and leaves the return to service"
     );
     assert!(seen.clear, "nothing is outstanding once the slot returned");
+}
+
+/// One lease is outstanding when the certification covers the retirement, so the anchor's
+/// release takes the word's count from two to one, the lowest count a release can leave above
+/// zero. The call before the certification holds the slot on its anchor and the lease. The
+/// first call after it releases the anchor and returns nothing, and that call and the next
+/// leave the slot `Retired` under its incarnation, out of the free-slot set and with its extent
+/// allocated. The lease is outstanding when the history ends.
+#[test]
+fn service_holds_a_retired_slot_under_its_one_lease() {
+    let storage = ManuallyDrop::new(storage(SLOTS, 1));
+    // The history let its lease go without its destructor, so a panic here unwinds to the
+    // result line.
+    let (object, seen) = match retired(&storage, 1) {
+        Ok(seen) => seen,
+        Err(fault) => panic!("{fault}"),
+    };
+    let held = |refs, anchored| Slot {
+        state: SlotState::Retired,
+        incarnation: Some(object.incarnation),
+        refs,
+        anchored,
+        slot_free: false,
+        extent_free: false,
+    };
+    assert_eq!(
+        seen,
+        Retired {
+            calls: vec![
+                idle(1, held(2, true), FREE - UNITS),
+                Call {
+                    released: 1,
+                    ..idle(1, held(1, false), FREE - UNITS)
+                },
+                idle(1, held(1, false), FREE - UNITS),
+            ],
+            after_last_drop: None,
+            clear: false,
+        },
+        "an anchor released beside one lease leaves the slot held on the lease's right"
+    );
 }
 
 /// The contrast: no lease is outstanding when the certification covers the retirement, so the
