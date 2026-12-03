@@ -561,7 +561,12 @@ fn an_absent_manifest_or_output_parent_gives_the_entry_s_own_refusal() {
         .expect("a path without NUL");
     // SAFETY: `pipe` is a NUL-terminated path that outlives the call, which reads it alone.
     assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
-    let piped = listing(&scratch.0);
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let root = scratch.0.clone();
+    std::thread::spawn(move || sender.send(listing(&root)));
+    let piped = receiver
+        .recv_timeout(Duration::from_secs(60))
+        .expect("the listing ends without opening the FIFO");
     assert_ne!(piped, rewritten);
     assert!(piped.contains(&(PathBuf::from("pipe"), "fifo", Vec::new())));
 }
