@@ -1,7 +1,7 @@
 use super::*;
 use crate::hit_gate::Kind;
 use crate::json;
-use crate::measurement_frame::edits_support::{name, string};
+use crate::measurement_frame::edits_support::{apply, name, string};
 use crate::measurement_frame::test_support::{items, members};
 use crate::readiness::STANDING;
 use crate::readiness::verdict_support::{
@@ -262,13 +262,13 @@ fn the_rows_hold_each_function_s_recorded_count() {
         *counts.entry(function(row)).or_insert(0) += 1;
     }
     let recorded = [
-        ("class_cells", 178),
+        ("class_cells", 207),
         ("date_of", 9),
         ("day_number", 70),
-        ("lift_contradictions", 129),
-        ("register", 142),
-        ("valid_until", 170),
-        ("verdict", 124),
+        ("lift_contradictions", 143),
+        ("register", 167),
+        ("valid_until", 175),
+        ("verdict", 125),
     ];
     assert_eq!(counts.into_iter().collect::<Vec<_>>(), recorded);
     assert_eq!(judgments().len(), 78);
@@ -330,6 +330,35 @@ fn states(row: &Value) -> Vec<Text> {
         .collect()
 }
 
+/// `replayed` returns the six arguments that `row` replays as one object: `record`, `items`, `ev`,
+/// `exceptions`, `revision` and `today`, where a judgment on no day holds null.
+fn replayed(row: &Value) -> Value {
+    let found = arguments(row);
+    let mut all = Object::new();
+    all.insert("record", Value::Object(found.record));
+    all.insert("items", Value::Object(found.items));
+    all.insert("ev", Value::Object(found.ev));
+    all.insert("exceptions", Value::Array(found.exceptions));
+    all.insert("revision", Value::String(found.revision));
+    all.insert("today", found.today.map_or(Value::Null, Value::String));
+    Value::Object(all)
+}
+
+/// `steps_from_control` requires the arguments that `row` replays to equal, as JSON text, the
+/// arguments its control replays with `steps` applied. Each step's path opens with the name of the
+/// argument it edits.
+fn steps_from_control(row: &Value, steps: &str) {
+    let mut wanted = replayed(control_of(row));
+    let steps = json::parse_unique(steps).unwrap_or_else(|why| panic!("{steps}: {why:?}"));
+    apply(&mut wanted, &steps);
+    assert_eq!(
+        json::text(&replayed(row)),
+        json::text(&wanted),
+        "{}",
+        name(row)
+    );
+}
+
 #[test]
 fn each_state_of_register_fires_alone_beside_its_control() {
     for (label, state) in [
@@ -343,6 +372,10 @@ fn each_state_of_register_fires_alone_beside_its_control() {
         ),
         (
             "an exception of an expiry off the calendar",
+            "rejected: its expiry is no YYYY-MM-DD",
+        ),
+        (
+            "an exception of an expiry off the calendar before the judging day",
             "rejected: its expiry is no YYYY-MM-DD",
         ),
         (
@@ -378,11 +411,79 @@ fn each_state_of_register_fires_alone_beside_its_control() {
             "rejected: its approver is the launch authority, who may not be the only accepter of the risk",
         ),
         ("an accepted exception", "accepted"),
+        (
+            "an exception of an item the items lack that expired the day before",
+            "rejected: it names no item",
+        ),
+        (
+            "an exception of a floor item that expired the day before",
+            "rejected: the item is a floor, which no exception covers",
+        ),
+        (
+            "an exception of a resolved item that expired the day before",
+            "rejected: the item is resolved",
+        ),
+        (
+            "an exception judged on no day of an approver other than the risk authority",
+            "rejected: the inputs name no date to check its expiry by",
+        ),
+        (
+            "an exception judged on no day whose approver owns the risk",
+            "rejected: the inputs name no date to check its expiry by",
+        ),
+        (
+            "an exception judged on no day whose approver is the launch authority",
+            "rejected: the inputs name no date to check its expiry by",
+        ),
     ] {
         let found = row_named(&format!("register: {label}"));
         assert_eq!(states(found), [Text::from(state)], "{label}");
         assert_ne!(states(control_of(found)), [Text::from(state)], "{label}");
     }
+    for (label, steps) in [
+        (
+            "an exception of an expiry off the calendar before the judging day",
+            r#"[["set",["exceptions",0,"expiry"],"2026-02-30"]]"#,
+        ),
+        (
+            "an exception of an item the items lack that expired the day before",
+            r#"[["set",["exceptions",0,"item"],"no-such-item"]]"#,
+        ),
+        (
+            "an exception of a floor item that expired the day before",
+            r#"[["set",["exceptions",0,"item"],"end-contract"],["set",["items","support-model","grade"],"VERIFIED"],["set",["items","end-contract","grade"],"FAILED"]]"#,
+        ),
+        (
+            "an exception of a resolved item that expired the day before",
+            r#"[["set",["exceptions",0,"item"],"recovery-budgets"]]"#,
+        ),
+        (
+            "an exception judged on no day of an approver other than the risk authority",
+            r#"[["set",["today"],null]]"#,
+        ),
+        (
+            "an exception judged on no day whose approver owns the risk",
+            r#"[["set",["today"],null]]"#,
+        ),
+        (
+            "an exception judged on no day whose approver is the launch authority",
+            r#"[["set",["today"],null]]"#,
+        ),
+    ] {
+        steps_from_control(row_named(&format!("register: {label}")), steps);
+    }
+    let expired = arguments(row_named(
+        "register: an exception that expired the day before",
+    ));
+    let today = expired.today.expect("the row is judged on a day");
+    for expiry in ["2026-02-30", "2026-11-20"].map(Text::from) {
+        assert!(expiry < today, "{expiry} sorts before {today}");
+    }
+    let entry = members(&expired.exceptions[0]);
+    assert_eq!(
+        entry.get("expiry"),
+        Some(&Value::String(Text::from("2026-11-20")))
+    );
 }
 
 fn reasons(row: &Value) -> (Value, Value) {
@@ -461,6 +562,11 @@ fn each_sentence_of_lift_contradictions_fires_alone_beside_its_control() {
             "gate real-path is lifted while its items ['hit-latency'] are unresolved",
         ),
         (
+            "the real-path gate lifted over another unresolved item of the source hit-gate",
+            "real-path",
+            "gate real-path is lifted while its items ['support-model'] are unresolved",
+        ),
+        (
             "the acceptance gate lifted with no acceptance evidence",
             "acceptance",
             "gate acceptance is lifted while no acceptance receipt bound to the revision is accepted",
@@ -474,9 +580,8 @@ fn each_sentence_of_lift_contradictions_fires_alone_beside_its_control() {
     }
 }
 
-fn cell_member(row: &Value, class: &str, kind: &str, key: &str) -> Option<Value> {
-    let cells = value(row);
-    let cell = members(members(&cells).get(class)?).get(kind)?;
+fn cell_member(cells: &Value, class: &str, kind: &str, key: &str) -> Option<Value> {
+    let cell = members(members(cells).get(class)?).get(kind)?;
     members(cell).get(key).cloned()
 }
 
@@ -597,16 +702,79 @@ fn each_form_of_a_cell_fires_beside_its_control() {
             "grade",
             text("UNVERIFIED"),
         ),
+        (
+            "a citation's first item failing",
+            "census-full",
+            "staging",
+            "grade",
+            text("FAILED"),
+        ),
+        (
+            "two graded citations, the first failing",
+            "census-full",
+            "staging",
+            "grade",
+            text("FAILED"),
+        ),
+        (
+            "a failing citation ahead of one that grades nothing",
+            "census-full",
+            "staging",
+            "ungraded",
+            list(&["gameday:GD-99"]),
+        ),
+        (
+            "a failing citation ahead of one whose item is marked unjudged",
+            "census-full",
+            "staging",
+            "unjudged",
+            list(&["support-model"]),
+        ),
+        (
+            "a citation's first item failing ahead of one marked unjudged",
+            "census-full",
+            "staging",
+            "unjudged",
+            list(&["census-full-staging"]),
+        ),
+        (
+            "a lone acceptance kind over a failing column",
+            "host-loss",
+            "model",
+            "grade",
+            text("FAILED"),
+        ),
+        (
+            "the acceptance record citing no column under a kind",
+            "host-loss",
+            "model",
+            "ungraded",
+            list(&["acceptance:host-loss"]),
+        ),
+        (
+            "a citation that holds acceptance: past its start",
+            "host-loss",
+            "model",
+            "ungraded",
+            list(&["x-acceptance:host-loss"]),
+        ),
+        (
+            "an item of a source longer than the citation",
+            "census-full",
+            "staging",
+            "ungraded",
+            list(&["gameday:GD-9"]),
+        ),
     ];
     for (label, class, kind, key, expected) in forms {
         let found = row_named(&format!("class_cells: {label}"));
+        let (mut cells, mut others) = (value(found), value(control_of(found)));
         let (held, control) = (
-            cell_member(found, class, kind, key),
-            cell_member(control_of(found), class, kind, key),
+            cell_member(&cells, class, kind, key),
+            cell_member(&others, class, kind, key),
         );
         assert_eq!(held, Some(expected), "{label}");
         assert_ne!(held, control, "{label}");
-        let (mut cells, mut others) = (value(found), value(control_of(found)));
         for cells in [&mut cells, &mut others] {
             let Value::Object(cells) = cells else {
                 panic!("{label}: the cells are an object");
@@ -623,18 +791,260 @@ fn each_form_of_a_cell_fires_beside_its_control() {
     }
 }
 
-#[test]
-fn a_cell_holds_ungraded_ahead_of_unjudged() {
-    let label = "a citation's item marked unjudged beside a citation that grades nothing";
+fn staging_cell(label: &str) -> String {
     let cells = value(row_named(&format!("class_cells: {label}")));
     let cell = members(&cells)
         .get("census-full")
         .and_then(|row| members(row).get("staging"))
         .expect("the cells hold the staging cell of census-full");
+    json::text(cell)
+}
+
+#[test]
+fn a_cell_holds_ungraded_ahead_of_unjudged() {
+    let label = "a citation's item marked unjudged beside a citation that grades nothing";
     assert_eq!(
-        json::text(cell),
+        staging_cell(label),
         r#"{"grade":"MISSING","citations":["gameday:GD-9","gameday:GD-99"],"ungraded":["gameday:GD-99"],"unjudged":["census-full-staging"]}"#
     );
+}
+
+/// A `FAILED` grade, the worst one, leaves the rest of a cell to be read. The cell records the
+/// `ungraded` and `unjudged` entries behind the failing grade, and a fault behind it is the
+/// call's outcome.
+#[test]
+fn a_failing_grade_keeps_the_marks_and_the_faults_behind_it() {
+    for (label, cell, steps) in [
+        (
+            "a failing citation ahead of one that grades nothing",
+            r#"{"grade":"FAILED","citations":["gameday:GD-9","gameday:GD-99"],"ungraded":["gameday:GD-99"]}"#,
+            r#"[["set",["record","classes","census-full","evidence","staging"],["gameday:GD-9","gameday:GD-99"]]]"#,
+        ),
+        (
+            "a failing citation ahead of one whose item is marked unjudged",
+            r#"{"grade":"FAILED","citations":["gameday:GD-9","gameday:GD-8"],"unjudged":["support-model"]}"#,
+            r#"[["set",["items","support-model","unjudged"],true]]"#,
+        ),
+        (
+            "a citation's first item failing ahead of one marked unjudged",
+            r#"{"grade":"FAILED","citations":["gameday:GD-9"],"unjudged":["census-full-staging"]}"#,
+            r#"[["set",["items","census-full-staging","unjudged"],true]]"#,
+        ),
+        (
+            "two graded citations, the first failing",
+            r#"{"grade":"FAILED","citations":["gameday:GD-9","gameday:GD-8"]}"#,
+            r#"[["set",["items","census-full-staging","grade"],"FAILED"]]"#,
+        ),
+    ] {
+        assert_eq!(staging_cell(label), cell, "{label}");
+        steps_from_control(row_named(&format!("class_cells: {label}")), steps);
+    }
+    for (failing, behind, steps, sentence) in [
+        (
+            "a citation's item failing",
+            "the fault of a failing citation ahead of an acceptance citation of a class the acceptance record lacks",
+            r#"[["set",["record","classes","census-full","evidence","staging"],["gameday:GD-9","acceptance:x"]]]"#,
+            Some("the acceptance record's classes holds no member 'census-full'"),
+        ),
+        (
+            "a lone acceptance kind over a failing column",
+            "the fault of a lone acceptance kind over a failing column ahead of one the receipt lacks",
+            r#"[["drop",["ev","acceptance","receipt","classes","host-loss","columns","retention"]]]"#,
+            None,
+        ),
+        (
+            "a citation's first item failing",
+            "the fault of a citation's first item failing ahead of one without grade",
+            r#"[["drop",["items","census-full-staging","grade"]]]"#,
+            Some("an item holds no member 'grade'"),
+        ),
+        (
+            "a citation's first item failing",
+            "the fault of a citation's first item failing ahead of one of a grade outside the order",
+            r#"[["set",["items","census-full-staging","grade"],"PASSED"]]"#,
+            Some("the grade 'PASSED' stands outside ORDER"),
+        ),
+        (
+            "two graded citations, the first failing",
+            "the fault of a failing citation ahead of one whose item's grade stands outside the order",
+            r#"[["set",["items","support-model","grade"],"PASSED"]]"#,
+            Some("the grade 'PASSED' stands outside ORDER"),
+        ),
+    ] {
+        let (failing, behind) = (
+            row_named(&format!("class_cells: {failing}")),
+            row_named(&format!("class_cells: {behind}")),
+        );
+        assert_eq!(name(control_of(behind)), name(failing));
+        steps_from_control(behind, steps);
+        assert!(outcome(failing).get("value").is_some(), "{}", name(failing));
+        let fault = outcome(behind).get("fault").cloned();
+        match sentence {
+            Some(sentence) => assert_eq!(
+                fault,
+                Some(Value::String(Text::from(sentence))),
+                "{}",
+                name(behind)
+            ),
+            None => assert!(fault.is_some(), "{}", name(behind)),
+        }
+    }
+}
+
+fn truth(value: Option<&Value>) -> bool {
+    matches!(value, Some(Value::Bool(true)))
+}
+
+#[test]
+fn the_real_path_gate_selects_the_exact_source_alone() {
+    let lifted = |label: &str| row_named(&format!("lift_contradictions: {label}"));
+    let exact = lifted("the real-path gate lifted over an unresolved hit-gate item");
+    assert_eq!(
+        json::text(&value(exact)),
+        r#"{"real-path":"gate real-path is lifted while its items ['hit-latency'] are unresolved"}"#
+    );
+    let record = Value::Object(arguments(exact).record);
+    let gate = members(
+        members(&record)
+            .get("gates")
+            .expect("the record holds gates"),
+    )
+    .get("real-path")
+    .expect("the gates hold real-path");
+    assert!(truth(members(gate).get("lifted")), "{gate:?}");
+    for (label, source) in [
+        ("under a longer source", "hit-gate-x"),
+        (
+            "under a source that holds hit-gate past its start",
+            "x-hit-gate",
+        ),
+        ("under the source in capitals", "HIT-GATE"),
+        ("under the source with a space behind it", "hit-gate "),
+    ] {
+        let row = lifted(&format!(
+            "the real-path gate lifted over the hit-gate item unresolved {label}"
+        ));
+        assert_eq!(name(control_of(row)), name(exact), "{label}");
+        steps_from_control(
+            row,
+            &format!(r#"[["set",["items","hit-latency","source"],"{source}"]]"#),
+        );
+        assert!(members(&value(row)).is_empty(), "{label}");
+    }
+    let other =
+        lifted("the real-path gate lifted over another unresolved item of the source hit-gate");
+    steps_from_control(
+        other,
+        r#"[["set",["items","support-model","source"],"hit-gate"]]"#,
+    );
+    assert_eq!(
+        json::text(&value(other)),
+        r#"{"real-path":"gate real-path is lifted while its items ['support-model'] are unresolved"}"#
+    );
+}
+
+#[test]
+fn the_least_accepted_expiry_stands_wherever_it_is_written() {
+    let (early, middle, late) = ("2026-12-01", "2026-12-15", "2027-01-01");
+    for (label, written, least) in [
+        (
+            "two accepted expiries, the earlier written last",
+            &[late, middle][..],
+            middle,
+        ),
+        (
+            "two accepted expiries, the earlier written first",
+            &[middle, late][..],
+            middle,
+        ),
+        (
+            "three accepted expiries, the earliest written between the others",
+            &[late, early, middle][..],
+            early,
+        ),
+        (
+            "three accepted expiries, the earliest written last",
+            &[late, middle, early][..],
+            early,
+        ),
+        (
+            "three accepted expiries, the earliest written first",
+            &[early, middle, late][..],
+            early,
+        ),
+    ] {
+        let row = row_named(&format!("valid_until: {label}"));
+        let replayed = arguments(row);
+        let read = |key: &str| -> Vec<Text> {
+            replayed
+                .exceptions
+                .iter()
+                .map(|entry| {
+                    string(members(entry).get(key).expect("an entry holds the key")).clone()
+                })
+                .collect()
+        };
+        let texts =
+            |found: &[&str]| -> Vec<Text> { found.iter().map(|one| Text::from(*one)).collect() };
+        assert_eq!(read("expiry"), texts(written), "{label}");
+        assert_eq!(
+            read("state"),
+            texts(&vec!["accepted"; written.len()]),
+            "{label}"
+        );
+        assert_eq!(
+            valid_until(&replayed.items, &[]).ok(),
+            Some(None),
+            "{label}"
+        );
+        assert_eq!(value(row), Value::String(Text::from(least)), "{label}");
+    }
+}
+
+/// When two items share an id, a `floor` value of `"activation"` on either item makes that id a
+/// floor in either order of the items. A record with empty `items` gives an empty set of floors.
+#[test]
+fn a_floor_is_an_id_that_any_record_item_holds_as_a_floor() {
+    let floor = "rejected: the item is a floor, which no exception covers";
+    let activation = Some(Value::String(Text::from("activation")));
+    for (label, floors, state) in [
+        (
+            "an exception of a floor item whose id a later record item of no floor repeats",
+            Some([activation.clone(), Some(Value::Null)]),
+            floor,
+        ),
+        (
+            "an exception of an item whose id a later floor item of the record repeats",
+            Some([Some(Value::Null), activation.clone()]),
+            floor,
+        ),
+        (
+            "an exception of an item whose id two record items of no floor hold",
+            Some([Some(Value::Null), Some(Value::Null)]),
+            "accepted",
+        ),
+        (
+            "an exception of an item whose floor the record clears",
+            None,
+            "accepted",
+        ),
+        ("record items of an empty object", None, "accepted"),
+        ("record items of an empty text", None, "accepted"),
+    ] {
+        let found = row_named(&format!("register: {label}"));
+        assert_eq!(states(found), [Text::from(state)], "{label}");
+        let Some(floors) = floors else {
+            continue;
+        };
+        let record = arguments(found).record;
+        let held: Vec<Option<Value>> = items(record.get("items").expect("the record holds items"))
+            .iter()
+            .map(members)
+            .filter(|item| item.get("id") == Some(&Value::String(Text::from("end-contract"))))
+            .map(|item| item.get("floor").cloned())
+            .collect();
+        assert_eq!(held, floors, "{label}");
+    }
 }
 
 #[test]
@@ -669,9 +1079,15 @@ fn fault_of(named: &str) -> Text {
     string(found.get("fault").expect("the row gives a fault")).clone()
 }
 
+fn faults_read(faults: &[(&str, &str)]) {
+    for (named, sentence) in faults {
+        assert_eq!(fault_of(named), Text::from(*sentence), "{named}");
+    }
+}
+
 #[test]
 fn a_fault_names_the_holder_that_lacks_the_member() {
-    let faults = [
+    faults_read(&[
         (
             "class_cells: the fault of a record without classes",
             "the record holds no member 'classes'",
@@ -685,13 +1101,117 @@ fn a_fault_names_the_holder_that_lacks_the_member() {
             "the acceptance receipt holds no member 'classes'",
         ),
         (
+            "class_cells: the fault of a failing citation ahead of an acceptance citation of a class the acceptance record lacks",
+            "the acceptance record's classes holds no member 'census-full'",
+        ),
+        (
+            "register: the fault of a record item without floor and no exception",
+            "a record item holds no member 'floor'",
+        ),
+        (
+            "register: the fault of an authority without risk and no exception",
+            "the record's authority holds no member 'risk'",
+        ),
+        (
+            "register: the fault of an authority without launch and no exception",
+            "the record's authority holds no member 'launch'",
+        ),
+        (
+            "register: the fault of a floor item of the record without id and no exception",
+            "a record item holds no member 'id'",
+        ),
+    ]);
+}
+
+#[test]
+fn a_fault_names_the_holder_that_is_no_object() {
+    faults_read(&[
+        (
             "lift_contradictions: the fault of an item of a number",
             "an item is no object, so its member 'source' is unread",
         ),
         (
-            "lift_contradictions: a record without gates ahead of an item of a number source",
-            "a true item source is no text",
+            "lift_contradictions: the fault of gates of a list",
+            "the record's gates is no object, so its member 'gamedays' is unread",
         ),
+        (
+            "lift_contradictions: the fault of a gate of a number",
+            "a gate is no object, so its member 'lifted' is unread",
+        ),
+        (
+            "lift_contradictions: the fault of an acceptance identity of a number",
+            "the acceptance evidence's identity is no object, so its member 'accepted' is unread",
+        ),
+        (
+            "register: the fault of a record item of a number and no exception",
+            "a record item is no object, so its member 'floor' is unread",
+        ),
+        (
+            "register: the fault of record items of an object",
+            "a record item is no object, so its member 'floor' is unread",
+        ),
+        (
+            "register: the fault of record items of a text",
+            "a record item is no object, so its member 'floor' is unread",
+        ),
+        (
+            "register: the fault of an exception of an item of a number",
+            "an item is no object, so its member 'grade' is unread",
+        ),
+        (
+            "verdict: the fault of an item of a number",
+            "an item is no object, so its member 'grade' is unread",
+        ),
+        (
+            "valid_until: the fault of an exception of a number",
+            "an exception is no object, so its member 'state' is unread",
+        ),
+        (
+            "class_cells: the fault of an item of a number",
+            "an item is no object, so its member 'source' is unread",
+        ),
+        (
+            "class_cells: the fault of a class row of a number",
+            "a class row is no object, so its member 'excluded' is unread",
+        ),
+        (
+            "class_cells: the fault of an excluded kind of a number",
+            "an exclusion is no object, so its member 'reason' is unread",
+        ),
+        (
+            "class_cells: the fault of an acceptance record of a number",
+            "the acceptance record is no object, so its member 'classes' is unread",
+        ),
+        (
+            "class_cells: the fault of an acceptance record's classes of a number",
+            "the acceptance record's classes is no object, so its member 'host-loss' is unread",
+        ),
+        (
+            "class_cells: the fault of an acceptance record's class of a number",
+            "an acceptance record's class is no object, so its member 'evidence' is unread",
+        ),
+        (
+            "class_cells: the fault of an acceptance record's evidence of a number",
+            "an acceptance record's evidence is no object, so its member 'model' is unread",
+        ),
+        (
+            "class_cells: the fault of a lone delegated class over a receipt of a number",
+            "the acceptance receipt is no object, so its member 'classes' is unread",
+        ),
+        (
+            "class_cells: the fault of a lone delegated class over a receipt's classes of a number",
+            "the acceptance receipt's classes is no object, so its member 'host-loss' is unread",
+        ),
+        (
+            "class_cells: the fault of a lone delegated class over a receipt's class of a number",
+            "an acceptance receipt's class is no object, so its member 'verdict' is unread",
+        ),
+    ]);
+}
+
+#[test]
+fn a_fault_names_the_values_that_are_not_iterated() {
+    faults_read(&[
         (
             "class_cells: the fault of a kind's citations of a number",
             "a class row's citations are a number, a boolean or null, so they are not iterated",
@@ -701,9 +1221,19 @@ fn a_fault_names_the_holder_that_lacks_the_member() {
             "an acceptance record's columns are a number, a boolean or null, so they are not iterated",
         ),
         (
+            "class_cells: the fault of acceptance columns of a number under a receipt of another revision",
+            "an acceptance record's columns are a number, a boolean or null, so they are not iterated",
+        ),
+        (
             "register: the fault of record items of a number",
             "the record's items are a number, a boolean or null, so they are not iterated",
         ),
+    ]);
+}
+
+#[test]
+fn a_fault_names_the_excluded_kinds_that_are_no_object() {
+    faults_read(&[
         (
             "class_cells: the fault of excluded kinds of a number",
             "a class row's excluded kinds are no container",
@@ -712,10 +1242,112 @@ fn a_fault_names_the_holder_that_lacks_the_member() {
             "class_cells: the fault of a kind excluded by a list that holds it",
             "the excluded kind 'staging' is read from a list or a text",
         ),
-    ];
-    for (named, sentence) in faults {
-        assert_eq!(fault_of(named), Text::from(sentence), "{named}");
+    ]);
+}
+
+#[test]
+fn a_fault_names_the_id_or_the_date_of_another_kind() {
+    faults_read(&[
+        (
+            "register: the fault of a record item of a list id on a floor and no exception",
+            "a floor item's id is a list or an object",
+        ),
+        (
+            "valid_until: the fault of an identity date off the calendar",
+            "an evidence date is no calendar date",
+        ),
+    ]);
+}
+
+fn recorded_fault(named: &str) -> Text {
+    let recorded = expected(row_named(named));
+    string(recorded.get("fault").expect("the row records a fault")).clone()
+}
+
+/// The script raises another class at the later read of each pair, so the class it records for
+/// the row that breaks both reads names the earlier one. The library's sentence names the same
+/// read.
+#[test]
+fn the_fault_of_an_earlier_read_stands_ahead_of_a_later_one() {
+    faults_read(&[
+        (
+            "lift_contradictions: a record without gates ahead of an item of a number source",
+            "a true item source is no text",
+        ),
+        (
+            "register: the fault of a record without items and of an authority of a list",
+            "the record holds no member 'items'",
+        ),
+        (
+            "register: the fault of a record item without floor in a record of an authority of a list",
+            "a record item holds no member 'floor'",
+        ),
+        (
+            "register: the fault of record items of a number in a record without authority",
+            "the record's items are a number, a boolean or null, so they are not iterated",
+        ),
+        (
+            "register: the fault of a record item of a number in a record without authority",
+            "a record item is no object, so its member 'floor' is unread",
+        ),
+        (
+            "valid_until: the fault of an identity date off the calendar under an age past the calendar",
+            "an evidence date is no calendar date",
+        ),
+        (
+            "valid_until: the fault of an identity date off the calendar under an age of a text",
+            "an evidence date is no calendar date",
+        ),
+    ]);
+    let listed = r#"["set",["record","authority"],["risk","launch"]]"#;
+    let off_calendar = r#"[["set",["items","one-item","identity","date"],"2026-02-30"]]"#;
+    for (both, steps, earlier, later_alone, later) in [
+        (
+            "register: the fault of a record without items and of an authority of a list",
+            format!(r#"[["drop",["record","items"]],{listed}]"#),
+            "KeyError",
+            "register: the fault of an authority of a list",
+            "TypeError",
+        ),
+        (
+            "register: the fault of a record item without floor in a record of an authority of a list",
+            format!(r#"[["drop",["record","items",0,"floor"]],{listed}]"#),
+            "KeyError",
+            "register: the fault of an authority of a list",
+            "TypeError",
+        ),
+        (
+            "register: the fault of record items of a number in a record without authority",
+            r#"[["set",["record","items"],5],["drop",["record","authority"]]]"#.to_owned(),
+            "TypeError",
+            "register: the fault of a record without authority",
+            "KeyError",
+        ),
+        (
+            "register: the fault of a record item of a number in a record without authority",
+            r#"[["set",["record","items",0],5],["drop",["record","authority"]]]"#.to_owned(),
+            "TypeError",
+            "register: the fault of a record without authority",
+            "KeyError",
+        ),
+        (
+            "valid_until: the fault of an identity date off the calendar under an age of a text",
+            off_calendar.to_owned(),
+            "ValueError",
+            "valid_until: the fault of an age of a text",
+            "TypeError",
+        ),
+    ] {
+        steps_from_control(row_named(both), &steps);
+        assert_eq!(recorded_fault(both), Text::from(earlier), "{both}");
+        assert_eq!(recorded_fault(later_alone), Text::from(later), "{both}");
     }
+    let past = "valid_until: the fault of an identity date off the calendar under an age past the calendar";
+    steps_from_control(row_named(past), off_calendar);
+    assert_eq!(
+        value(control_of(row_named(past))),
+        Value::String(Text::from("9999-12-31"))
+    );
 }
 
 #[test]
@@ -735,28 +1367,248 @@ fn a_recorded_outcome_of_another_shape_is_refused() {
         row.insert("expected", Value::Object(outcome));
         Value::Object(row)
     };
+    let one = |key: &str, value: Value| {
+        let mut outcome = Object::new();
+        outcome.insert(key, value);
+        outcome
+    };
+    let stepped = recorded_outcome(&shaped(vec![("steps", steps.clone())])).expect("steps alone");
+    assert_eq!(stepped.len(), 1);
+    assert_eq!(
+        cell_member(
+            stepped.get("value").expect("steps give a value"),
+            "census-full",
+            "staging",
+            "grade"
+        ),
+        Some(Value::String(Text::from("FAILED")))
+    );
+    for class in ["KeyError", "TypeError"] {
+        let fault = Value::String(Text::from(class));
+        assert_eq!(
+            recorded_outcome(&shaped(vec![("fault", fault.clone())])),
+            Ok(one("fault", fault))
+        );
+    }
+    for held in [Value::Null, Value::String(Text::from("2026-12-01"))] {
+        assert_eq!(
+            recorded_outcome(&shaped(vec![("value", held.clone())])),
+            Ok(one("value", held))
+        );
+    }
     let fault = Value::String(Text::from("KeyError"));
-    assert!(recorded_outcome(&shaped(vec![("steps", steps.clone())])).is_ok());
-    assert!(recorded_outcome(&shaped(vec![("fault", fault.clone())])).is_ok());
-    for refused in [
-        vec![("fault", Value::Null)],
-        vec![("fault", Value::String(Text::from("")))],
-        vec![("steps", steps.clone()), ("value", Value::Null)],
-        vec![("steps", steps.clone()), ("fault", fault.clone())],
-        vec![("steps", Value::Null)],
-        vec![],
+    let named = "class_cells: a citation's item failing: ";
+    for (refused, rule) in [
+        (
+            vec![("fault", Value::Null)],
+            "a recorded fault is a nonempty text, not ",
+        ),
+        (
+            vec![("fault", Value::String(Text::from("")))],
+            "a recorded fault is a nonempty text, not ",
+        ),
+        (
+            vec![("steps", steps.clone()), ("value", Value::Null)],
+            "the member steps of a recorded outcome stands alone, not in ",
+        ),
+        (
+            vec![("steps", steps.clone()), ("fault", fault.clone())],
+            "the member steps of a recorded outcome stands alone, not in ",
+        ),
+        (
+            vec![("fault", fault.clone()), ("value", Value::Null)],
+            "the member fault of a recorded outcome stands alone, not in ",
+        ),
+        (
+            vec![("value", Value::Null), ("other", Value::Null)],
+            "the member value of a recorded outcome stands alone, not in ",
+        ),
+        (
+            vec![("value", Value::Null), ("steps", steps.clone())],
+            "the member steps of a recorded outcome stands alone, not in ",
+        ),
+        (
+            vec![("value", Value::Null), ("fault", fault.clone())],
+            "the member fault of a recorded outcome stands alone, not in ",
+        ),
+        (
+            vec![("fault", fault.clone()), ("steps", Value::Null)],
+            "the member steps of a recorded outcome stands alone, not in ",
+        ),
+        (
+            vec![("steps", Value::Null)],
+            "recorded steps are an array, not ",
+        ),
+        (
+            vec![],
+            "the recorded outcome holds one of value, fault or steps, not ",
+        ),
+        (
+            vec![("other", Value::Null)],
+            "the recorded outcome holds one of value, fault or steps, not ",
+        ),
+        (
+            vec![("other", Value::Null), ("more", Value::Null)],
+            "the recorded outcome holds one of value, fault or steps, not ",
+        ),
     ] {
         let why = recorded_outcome(&shaped(refused)).expect_err("another shape");
-        assert!(
-            why.starts_with("class_cells: a citation's item failing:"),
-            "{why}"
-        );
+        assert!(why.starts_with(&format!("{named}{rule}")), "{why}");
     }
     let mut register = members(row_named("register: an accepted exception")).clone();
     let mut outcome = Object::new();
     outcome.insert("steps", steps);
     register.insert("expected", Value::Object(outcome));
-    assert!(recorded_outcome(&Value::Object(register)).is_err());
+    assert_eq!(
+        recorded_outcome(&Value::Object(register)),
+        Err(
+            "register: an accepted exception: recorded steps stand in a row of class_cells, not of register"
+                .to_owned()
+        )
+    );
+}
+
+#[test]
+fn a_row_without_a_recorded_outcome_is_refused_by_its_name() {
+    use crate::readiness::verdict_support::recorded_outcome;
+    let row = members(row_named("register: an accepted exception")).without("expected");
+    assert_eq!(
+        recorded_outcome(&Value::Object(row)),
+        Err(
+            "register: an accepted exception: the row records no outcome under expected".to_owned()
+        )
+    );
+}
+
+#[test]
+fn a_recorded_outcome_that_is_no_object_is_refused_by_its_name() {
+    use crate::readiness::verdict_support::recorded_outcome;
+    let base = members(row_named("register: an accepted exception"));
+    for (other, shown) in [
+        (Value::Null, "null"),
+        (Value::String(Text::from("accepted")), "\"accepted\""),
+        (Value::Array(vec![Value::Null]), "[null]"),
+    ] {
+        let mut row = base.clone();
+        row.insert("expected", other);
+        assert_eq!(
+            recorded_outcome(&Value::Object(row)),
+            Err(format!(
+                "register: an accepted exception: the recorded outcome is an object, not {shown}"
+            ))
+        );
+    }
+}
+
+/// A receipt of another revision gives its stop grade ahead of every read of the receipt: the
+/// class verdict, the receipt's classes, the receipt and the identity's `accepted` are absent in
+/// these rows, and the same arguments under the bound receipt fault.
+#[test]
+fn a_stopped_receipt_stands_ahead_of_the_reads_behind_it() {
+    let text = |found: &str| Some(Value::String(Text::from(found)));
+    let stale = r#"[["set",["revision"],"dddddddddddddddddddddddddddddddddddddddd"]]"#;
+    let reason = "the evidence names revision cccccccccccccccccccccccccccccccccccccccc, not dddddddddddddddddddddddddddddddddddddddd";
+    for label in [
+        "a receipt's class without verdict",
+        "a lone delegated class over an acceptance without its receipt",
+        "a lone delegated class over a receipt without classes",
+    ] {
+        let row = row_named(&format!(
+            "class_cells: {label} under a receipt of another revision"
+        ));
+        let control = control_of(row);
+        assert_eq!(name(control), format!("class_cells: the fault of {label}"));
+        steps_from_control(row, stale);
+        assert!(outcome(control).get("fault").is_some(), "{label}");
+        let cells = value(row);
+        let verdict = |key: &str| cell_member(&cells, "host-loss", "acceptance_verdict", key);
+        assert_eq!(verdict("grade"), text("STALE"), "{label}");
+        assert_eq!(verdict("reason"), text(reason), "{label}");
+    }
+    let lifted = row_named(
+        "lift_contradictions: an identity without accepted under a receipt of another revision",
+    );
+    steps_from_control(lifted, stale);
+    assert!(outcome(control_of(lifted)).get("fault").is_some());
+    assert_eq!(
+        json::text(&value(lifted)),
+        r#"{"acceptance":"gate acceptance is lifted while no acceptance receipt bound to the revision is accepted"}"#
+    );
+    let columns = row_named(
+        "class_cells: the fault of acceptance columns of a number under a receipt of another revision",
+    );
+    steps_from_control(
+        columns,
+        r#"[["set",["ev","acceptance_record","classes","host-loss","evidence","model"],5]]"#,
+    );
+    assert_eq!(
+        cell_member(&value(control_of(columns)), "host-loss", "model", "grade"),
+        text("STALE")
+    );
+    let excluded = "a kind's citations of a number under an excluded kind";
+    steps_from_control(
+        row_named(&format!("class_cells: {excluded}")),
+        r#"[["set",["record","classes","census-full","excluded","staging"],{"reason":"no staging run"}]]"#,
+    );
+    assert_eq!(
+        staging_cell(excluded),
+        r#"{"grade":"EXCLUDED","reason":"no staging run"}"#
+    );
+}
+
+#[test]
+fn each_selection_compares_its_whole_text() {
+    for (label, steps) in [
+        (
+            "the gamedays gate lifted over the game-day item unresolved under a source that holds gameday: past its start",
+            r#"[["set",["items","census-full-staging","source"],"x-gameday:GD-9"]]"#,
+        ),
+        (
+            "the runbooks gate lifted over an unresolved item of a source that holds runbook: past its start",
+            r#"[["set",["items","support-model","source"],"x-runbook:RB-hold-device"]]"#,
+        ),
+        (
+            "the monitors gate lifted over an unresolved item of a domain that starts with observability",
+            r#"[["set",["items","alarm-basis","domain"],"observability-x"]]"#,
+        ),
+        (
+            "the monitors gate lifted over an unresolved item of a floor that starts with safety-alarms",
+            r#"[["set",["items","safety-alarm-routing-staging","floor"],"safety-alarms-x"]]"#,
+        ),
+    ] {
+        let row = row_named(&format!("lift_contradictions: {label}"));
+        steps_from_control(row, steps);
+        assert!(members(&value(row)).is_empty(), "{label}");
+        assert_eq!(members(&value(control_of(row))).len(), 1, "{label}");
+    }
+    let renamed = row_named(
+        "lift_contradictions: the runbooks gate lifted over an unresolved item whose id starts with operator-procedures",
+    );
+    let (found, control) = (arguments(renamed), arguments(control_of(renamed)));
+    assert_eq!(found.record, control.record);
+    assert_eq!(found.items.len(), control.items.len());
+    assert_eq!(found.items.get("operator-procedures"), None);
+    assert_eq!(
+        found.items.get("operator-procedures-x"),
+        control.items.get("operator-procedures")
+    );
+    assert!(members(&value(renamed)).is_empty());
+    assert_eq!(
+        json::text(&value(control_of(renamed))),
+        r#"{"runbooks":"gate runbooks is lifted while its items ['operator-procedures'] are unresolved"}"#
+    );
+    for (label, steps) in [
+        (
+            "a citation that holds acceptance: past its start",
+            r#"[["set",["record","classes","host-loss","evidence","model"],["x-acceptance:host-loss"]]]"#,
+        ),
+        (
+            "an item of a source longer than the citation",
+            r#"[["set",["items","census-full-staging","source"],"gameday:GD-90"]]"#,
+        ),
+    ] {
+        steps_from_control(row_named(&format!("class_cells: {label}")), steps);
+    }
 }
 
 fn vocabulary_names(key: &str) -> Vec<Text> {
