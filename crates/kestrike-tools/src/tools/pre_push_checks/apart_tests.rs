@@ -4,7 +4,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::time::{Duration, Instant};
 
-use super::opened;
+use super::{OPENER, finish, opened};
 
 fn named(path: &std::path::Path) -> CString {
     CString::new(path.as_os_str().as_bytes()).expect("the path holds no NUL")
@@ -81,4 +81,66 @@ fn an_open_that_does_not_return_ends_the_wait_at_its_bound_and_its_child_is_reap
         missing.err().and_then(|error| error.raw_os_error()),
         Some(libc::ENOENT)
     );
+}
+
+/// The opener holds one descriptor, its end of the socket, whatever this process held open at the
+/// opener's fork and whatever directories its requests carried. The control is this process, which
+/// holds the directory the case opened.
+#[test]
+fn the_opener_holds_its_socket_alone() {
+    let scratch = crate::paths::tests::Scratch::new("opener-descriptors");
+    let top = std::fs::File::open(&scratch.0).expect("the directory opens");
+    std::fs::create_dir(scratch.0.join("below")).expect("the directory is made");
+    let long = Duration::from_secs(600);
+    let held = |pid: &str| -> Vec<std::path::PathBuf> {
+        std::fs::read_dir(format!("/proc/{pid}/fd"))
+            .expect("the descriptors list")
+            .filter_map(|entry| std::fs::read_link(entry.ok()?.path()).ok())
+            .collect()
+    };
+    let flags = libc::O_PATH | libc::O_CLOEXEC;
+    let below = opened(long, top.as_raw_fd(), c"below", flags);
+    below.expect("the directory opens in the opener");
+    let theirs = {
+        let running = OPENER
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        running
+            .as_ref()
+            .map(|opener| held(&opener.child.to_string()))
+    };
+    match theirs {
+        Some(theirs) => {
+            assert_eq!(theirs.len(), 1, "{theirs:?}");
+            assert!(
+                theirs[0].to_string_lossy().starts_with("socket:"),
+                "{theirs:?}"
+            );
+        }
+        None => eprintln!(
+            "skipped: another case of this process stopped the opener behind this case's open"
+        ),
+    }
+    assert!(
+        held("self").contains(&scratch.0),
+        "this process holds the directory"
+    );
+}
+
+/// `finish` stops the opener that runs, and the open behind it starts another and returns its
+/// descriptor.
+#[test]
+fn an_open_behind_the_opener_s_stop_starts_another_opener() {
+    let scratch = crate::paths::tests::Scratch::new("opener-finish");
+    let name = named(&scratch.0);
+    let long = Duration::from_secs(600);
+    let flags = libc::O_PATH | libc::O_CLOEXEC;
+    opened(long, libc::AT_FDCWD, &name, flags).expect("the directory opens in the opener");
+    finish().expect("the opener is stopped");
+    let again = opened(long, libc::AT_FDCWD, &name, flags).expect("a new opener opens it");
+    let found = std::fs::File::from(again)
+        .metadata()
+        .expect("the descriptor's status reads");
+    let expected = std::fs::metadata(&scratch.0).expect("the directory's status reads");
+    assert_eq!((found.dev(), found.ino()), (expected.dev(), expected.ino()));
 }

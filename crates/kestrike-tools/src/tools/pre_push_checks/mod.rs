@@ -75,7 +75,9 @@ const STREAM_FAILED: u8 = 120;
 /// The exit code of a push that ends, with everything it prints already written.
 type Exit = u8;
 
-/// `run` installs the signal record, then runs the push's checks and returns the exit code.
+/// `run` installs the signal record, then runs the push's checks and returns the exit code. On Linux
+/// it stops the opener of the scratch walk before it returns; a stop that fails prints its line and
+/// turns an exit code of 0 into 1.
 /// `run` installs the signal record only after [`catch_file_size_signal`] succeeds.
 ///
 /// `run` is meant to run once, in a process of its own, whether a caller names it or reaches it through
@@ -97,7 +99,16 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
             );
         }
     };
-    push(&top, destination).unwrap_or_else(|code| code)
+    let code = push(&top, destination).unwrap_or_else(|code| code);
+    #[cfg(target_os = "linux")]
+    if let Err(error) = apart::finish() {
+        let failed = fail(
+            &format!("{NAME}: the opener of the scratch walk: {error}"),
+            1,
+        );
+        return if code == 0 { failed } else { code };
+    }
+    code
 }
 
 /// `say` writes `line` and a line feed to standard error; a failed write is exit 120. It writes the line

@@ -1190,8 +1190,9 @@ impl Open {
     }
 }
 
-/// `opened_apart` is [`opened`] with the `openat` run in a child process, for which it waits at most
-/// [`OPEN_WAIT`]: the form of the walk's opens, which can wait in the kernel with no limit.
+/// `opened_apart` is [`opened`] with the `openat` run by the opener, a child process, whose answer it
+/// waits for at most [`OPEN_WAIT`]: the form of the walk's opens, which can wait in the kernel with
+/// no limit.
 #[cfg(target_os = "linux")]
 fn opened_apart(dir: Option<BorrowedFd<'_>>, name: &CStr, open: Open) -> io::Result<OwnedFd> {
     let dir = dir.map_or(libc::AT_FDCWD, |dir| dir.as_raw_fd());
@@ -1588,8 +1589,8 @@ impl Entries for Kernel {
     /// returns the mounted root. On `ENOTDIR` the second open returns the link or the file, and
     /// a directory from it is an error.
     ///
-    /// Each of the two opens runs in a child process, for which the walk waits at most
-    /// [`OPEN_WAIT`].
+    /// The opener, a child process, runs each of the two opens, and the walk waits for each answer
+    /// at most [`OPEN_WAIT`].
     fn open(&self, above: Option<&File>, name: &OsStr) -> io::Result<File> {
         let name = CString::new(name.as_bytes())?;
         let above = above.map(File::as_fd);
@@ -1613,8 +1614,8 @@ impl Entries for Kernel {
         Ok(PathBuf::from(OsString::from_vec(text)))
     }
 
-    /// The open asks for no directory, so it mounts nothing at an automount point. It runs in a
-    /// child process for at most [`OPEN_WAIT`], as the opens of [`Kernel::open`] do.
+    /// The open asks for no directory, so it mounts nothing at an automount point. The opener
+    /// runs it, as it runs the opens of [`Kernel::open`].
     fn mount_at(&self, path: &Path) -> io::Result<Option<u64>> {
         let name = CString::new(path.as_os_str().as_bytes())?;
         let entry = opened_apart(None, &name, Open::Probe)?;
