@@ -2869,6 +2869,70 @@ fn an_unproven_stop_whose_mark_is_unwritten_holds_the_owner_under_its_lock_until
     assert!(parted.contains("yielded(&self.base.state, custody, stopped, lock, freed, hold)"));
 }
 
+/// When `/dev/full` rejects the diagnostic for `Stopped::Unproven`, `yielded` still calls `hold(dir)`, so the stop
+/// mark stands when the owner's process ends.
+#[test]
+fn an_owner_whose_error_stream_is_a_full_device_reaches_its_hold_behind_an_unproven_stop() {
+    const STATE: &str = "KESTRIKE_CELL_CASE_UNPROVEN_STATE";
+    if let Some(dir) = std::env::var_os(STATE) {
+        let dir = Path::new(&dir);
+        let lock = OwnerLock::acquire(dir).unwrap();
+        let hold = |dir: &Path| super::measure::mark_written(dir, || Some(BOOT.to_owned()), || {});
+        let unproven = super::measure::Stopped::Unproven("a driver's stop is unproven".to_owned());
+        let custody = (1, None, false);
+        assert!(!yielded(dir, custody, unproven, lock, |_| Ok(()), hold));
+        return;
+    }
+    let _quiet = super::binding::spawn_quiet();
+    let scratch = Scratch::new();
+    let full = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::cell::commands_tests::",
+        "an_owner_whose_error_stream_is_a_full_device_reaches_its_hold_behind_an_unproven_stop",
+    );
+    let ended = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", case, "--nocapture", "--test-threads=1"])
+        .env(STATE, scratch.path())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(full)
+        .status()
+        .unwrap();
+    assert!(
+        custody_held(scratch.path(), BOOT),
+        "the mark stands behind the child's end: {ended}"
+    );
+    assert!(ended.success(), "{ended}");
+    let source = include_str!("commands.rs");
+    let body = |name: &str| {
+        let from = &source[source.find(name).unwrap()..];
+        &from[..from.find("\n}\n").unwrap()]
+    };
+    let arm = body("\npub(crate) fn yielded(");
+    let arm = &arm[arm
+        .find("    if matches!(stopped, Stopped::Unproven(_)) {")
+        .unwrap()..];
+    let arm = &arm[..arm.find("            hold(dir);\n").unwrap()];
+    assert_eq!(arm.matches("told(format_args!(").count(), 2, "{arm}");
+    let tenure = body("\nfn tenure(");
+    let tenure = &tenure[tenure.find("    let (record, tenure) = open(").unwrap()..];
+    let spans = [
+        arm,
+        tenure,
+        body("\npub(crate) fn announced("),
+        body("\npub(crate) fn open_published("),
+        body("\npub(crate) fn published("),
+    ];
+    for span in spans {
+        assert!(span.contains("told(format_args!("), "{span}");
+        let prints = span.matches("println!(").count() + span.matches("print!(").count();
+        assert_eq!(prints, 0, "{span}");
+    }
+}
+
 /// After a proven driver stop, `yielded` removes the took record and the mark, frees the owner lock and calls
 /// `release`. It returns true only when the teardown finished, the mark is cleared and `release` succeeded.
 #[test]

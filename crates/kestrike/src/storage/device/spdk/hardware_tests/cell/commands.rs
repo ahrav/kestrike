@@ -60,6 +60,13 @@ fn failed(why: &str) -> i32 {
     1
 }
 
+/// `told` lets its caller continue after a write or flush error of the error stream. Each diagnostic between an
+/// unproven driver stop and the owner's hold goes through `told`, so the owner reaches the hold.
+fn told(line: std::fmt::Arguments<'_>) {
+    let mut err = std::io::stderr().lock();
+    let _ = writeln!(err, "cell: {line}").and_then(|()| err.flush());
+}
+
 /// The deadline of one wait: `limit_s` seconds after the clock's reading at the call, so each wait has its own window.
 fn window(clock: &mut dyn FnMut() -> Option<u64>, limit_s: u64) -> Option<u64> {
     clock()?.checked_add(limit_s.checked_mul(1_000_000)?)
@@ -482,9 +489,9 @@ pub(crate) fn yielded(
         };
         match &kept {
             Ok((_, Stopped::Unproven(why) | Stopped::Unfinished(why))) => {
-                eprintln!("cell: {why}");
+                told(format_args!("{why}"));
             }
-            Err(refused) => eprintln!("cell: {}", refused.why()),
+            Err(refused) => told(format_args!("{}", refused.why())),
             Ok((_, Stopped::Clean)) => {}
         }
         if kept != marked {
@@ -780,7 +787,7 @@ pub(crate) fn published(
     if publish(dir, name, spare.as_bytes()).is_err()
         && let Err(kept) = state::remove(dir, name)
     {
-        eprintln!("cell: {name} stays: {:?}", kept.kind());
+        told(format_args!("{name} stays: {:?}", kept.kind()));
     }
     Err(error)
 }
@@ -797,7 +804,7 @@ pub(crate) fn open_published(
     match published(&base.state, &name, (&line, &spare), publish) {
         Ok(()) => true,
         Err(error) => {
-            eprintln!("cell: the open record: {:?}", error.kind());
+            told(format_args!("the open record: {:?}", error.kind()));
             false
         }
     }
@@ -920,7 +927,7 @@ fn tenure(
                 base.limit_s,
             ),
         )
-        .map_err(|cut| eprintln!("cell: {}", cut.what))
+        .map_err(|cut| told(format_args!("{}", cut.what)))
         .is_ok(),
         (Some(tenure), false) => {
             let _ = super::owner::stop(&mut rig, tenure);
@@ -1462,9 +1469,12 @@ pub(crate) fn announced(
     match readied(base, ordinal, workload_sha256) {
         Ok(()) => true,
         Err(error) => {
-            eprintln!("cell: the ready record: {:?}", error.kind());
+            told(format_args!("the ready record: {:?}", error.kind()));
             if let Err(kept) = state::remove(&base.state, &ready_name(ordinal)) {
-                eprintln!("cell: the ready record's removal: {:?}", kept.kind());
+                told(format_args!(
+                    "the ready record's removal: {:?}",
+                    kept.kind()
+                ));
             }
             false
         }
