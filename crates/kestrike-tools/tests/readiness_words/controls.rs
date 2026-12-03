@@ -7,6 +7,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, symlink};
 use std::path::{Component, Path, PathBuf};
 
 use kestrike_tools::json::{self, Value};
+use kestrike_tools::readiness;
 use kestrike_tools::temp_dir::make_temp_dir;
 use kestrike_tools::text::Text;
 
@@ -751,6 +752,31 @@ fn each_key_holds_on_its_marks_and_fails_with_the_table_the_row_the_document_and
 }
 
 #[test]
+fn a_case_writes_below_its_directory_alone_and_a_line_lead_reads_one_line() {
+    let tree = Tree::new();
+    let name = tree
+        .0
+        .file_name()
+        .expect("the directory has a name")
+        .to_string_lossy()
+        .into_owned();
+    let outside = tree.0.with_file_name(format!("{name}-outside"));
+    let escaping = format!("../{name}-outside/doc.md");
+    let written =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tree.write(&escaping, b"x")));
+    assert!(written.is_err());
+    assert!(!outside.exists());
+    tree.write("doc.md", b"| Bare | open\n| Outcome | held |\n");
+    failed(
+        tree.row(&words(
+            r#"[{"line": "| Bare | open\n| Outcome"}]"#,
+            r#", "in": ["| Bare"]"#,
+        )),
+        &["cut line \"| Bare | open\\n| Outcome\": no line opens with it"],
+    );
+}
+
+#[test]
 fn nonempty_holds_a_cut_text_that_is_not_empty_and_a_word_row_holds_a_key() {
     let tree = Tree::new();
     tree.write("doc.md", b"start | end");
@@ -1034,8 +1060,10 @@ fn the_tbd_case_reads_the_marks_a_row_asks_its_region_to_hold() {
     let approvals =
         "a_committed_package_whose_restoration_stops_actuation_names_the_restarts_approvals";
     let with = |keys: &str| {
+        let tbd = readiness::TBD;
+        let keys = keys.replace("TBD", tbd);
         let rows = format!(
-            r#"{{"rows": [{{"case": "{approvals}", "hand": "tbd", "words": "TBD - BLOCKS EXECUTION"}},
+            r#"{{"rows": [{{"case": "{approvals}", "hand": "tbd", "words": "{tbd}"}},
                 {{"case": "{approvals}", "document": "doc.md", "region": [], {keys}}}]}}"#
         );
         tbd_holds(
@@ -1043,15 +1071,13 @@ fn the_tbd_case_reads_the_marks_a_row_asks_its_region_to_hold() {
                 .unwrap_or_else(|refused| panic!("{}", refused.join("\n"))),
         )
     };
-    assert_eq!(with(r#""in": ["step 3: TBD - BLOCKS EXECUTION"]"#), Ok(()));
+    assert_eq!(with(r#""in": ["step 3: TBD"]"#), Ok(()));
+    assert_eq!(with(r#""equals": ["other", "step 3: TBD"]"#), Ok(()));
     assert_eq!(
-        with(r#""equals": ["other", "step 3: TBD - BLOCKS EXECUTION"]"#),
-        Ok(())
-    );
-    assert_eq!(
-        with(r#""out": ["step 3: TBD - BLOCKS EXECUTION"]"#),
+        with(r#""out": ["step 3: TBD"]"#),
         Err(format!(
-            "no mark of the case {approvals} ends in \": TBD - BLOCKS EXECUTION\""
+            "no mark of the case {approvals} ends in \": {}\"",
+            readiness::TBD
         ))
     );
 }
@@ -1293,7 +1319,7 @@ fn the_walk_fails_and_names_the_path_for_each_state_of_the_tables_directory() {
     alone(
         &lossy,
         Kind::Forms,
-        "tables/a\u{fffd}.json row 0 case c: the case stands in tables/a\u{fffd}.json too",
+        "tables/\"a\\xFF.json\" row 0 case c: the case stands in tables/\"a\\xFE.json\" too",
     );
     let ordered = Tree::new();
     for name in ["b", "a", "c"] {
