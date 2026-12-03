@@ -9,10 +9,10 @@ use kestrike_tools::json::Value;
 use kestrike_tools::readiness;
 use kestrike_tools::text::Text;
 
-use super::held::{held_in, read_file};
-use super::read::{Form, read_text};
-use super::{Row, Table, hand, hand_rows, table};
-use super::{TABLES, top};
+use super::held::{Documents, held_on};
+use super::read::{Form, Keys, read_table};
+use super::tables as tables_directory;
+use super::{Row, Table, hand, hand_rows, shown, table, top};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Kind {
@@ -24,13 +24,15 @@ pub(super) enum Kind {
 /// `tables` reads the entries of `directory` in file-name byte order and reports a case that stands
 /// in two tables at the later table's first row of it.
 pub(super) fn tables(directory: &Path) -> (Vec<Table>, Vec<String>) {
-    let shown = directory.display();
+    let shown_directory = directory.display();
     let listing = match fs::read_dir(directory) {
         Ok(listing) => listing,
         Err(error) => {
             return (
                 Vec::new(),
-                vec![format!("{shown}: the directory does not list: {error}")],
+                vec![format!(
+                    "{shown_directory}: the directory does not list: {error}"
+                )],
             );
         }
     };
@@ -38,12 +40,14 @@ pub(super) fn tables(directory: &Path) -> (Vec<Table>, Vec<String>) {
     for entry in listing {
         match entry {
             Ok(entry) => names.push(entry.file_name()),
-            Err(error) => failures.push(format!("{shown}: an entry does not list: {error}")),
+            Err(error) => failures.push(format!(
+                "{shown_directory}: an entry does not list: {error}"
+            )),
         }
     }
     names.sort_unstable_by(|a, b| a.as_encoded_bytes().cmp(b.as_encoded_bytes()));
     if names.is_empty() && failures.is_empty() {
-        failures.push(format!("{shown}: the directory is empty"));
+        failures.push(format!("{shown_directory}: the directory is empty"));
     }
     let mut read = Vec::new();
     for name in names {
@@ -53,26 +57,24 @@ pub(super) fn tables(directory: &Path) -> (Vec<Table>, Vec<String>) {
             failures.push(format!("{}: no regular *.json file", path.display()));
             continue;
         }
-        let shown = format!("tables/{}", name.to_string_lossy());
-        match read_file(&path) {
-            Ok(text) => match read_text(&shown, &text) {
-                Ok(table) => read.push(table),
-                Err(refused) => failures.extend(refused),
-            },
-            Err(error) => failures.push(format!("{}: {error}", path.display())),
+        let label = format!("tables/{}", shown(&name.to_string_lossy()));
+        match read_table(&path, &label) {
+            Ok(table) => read.push(table),
+            Err(refused) => failures.extend(refused),
         }
     }
-    let mut homes: HashMap<&str, &str> = HashMap::new();
-    for table in &read {
+    let mut homes: HashMap<&str, usize> = HashMap::new();
+    for (ordinal, table) in read.iter().enumerate() {
         let mut met = HashSet::new();
         for row in table.rows() {
-            let home = *homes.entry(row.case()).or_insert(&row.table);
-            if home != row.table && met.insert(row.case()) {
+            let home = *homes.entry(row.case()).or_insert(ordinal);
+            if home != ordinal && met.insert(row.case()) {
                 failures.push(format!(
-                    "{} row {} case {}: the case stands in {home} too",
+                    "{} row {} case {}: the case stands in {} too",
                     row.table,
                     row.index,
-                    row.case()
+                    shown(row.case()),
+                    read[home].rows()[0].table
                 ));
             }
         }
@@ -88,6 +90,7 @@ pub(super) fn walk(directory: &Path, root: &Path, kind: Kind) -> Vec<String> {
     if kind == Kind::Forms {
         return failures;
     }
+    let mut documents = Documents::new(root);
     let mut walked = 0;
     for row in tables.iter().flat_map(Table::rows) {
         let of_kind = match row.form {
@@ -97,7 +100,7 @@ pub(super) fn walk(directory: &Path, root: &Path, kind: Kind) -> Vec<String> {
         };
         if of_kind {
             walked += 1;
-            failures.extend(held_in(root, row));
+            failures.extend(held_on(&mut documents, row));
         }
     }
     if walked == 0 {
@@ -115,7 +118,7 @@ pub(super) fn walk(directory: &Path, root: &Path, kind: Kind) -> Vec<String> {
 }
 
 fn walked(kind: Kind) {
-    let failures = walk(&top().join(TABLES), &top(), kind);
+    let failures = walk(&tables_directory(), &top(), kind);
     assert!(
         failures.is_empty(),
         "{} failures:\n{}",
@@ -142,21 +145,34 @@ fn every_table_has_its_form() {
 const APPROVALS: &str =
     "a_committed_package_whose_restoration_stops_actuation_names_the_restarts_approvals";
 
+/// `marks` are the marks a row asks its region to hold: those of `in`, `order`, `count`, `starts`,
+/// `ends`, the texts of `equals`, and an entries row's `in`.
 pub(super) fn marks(row: &Row) -> Vec<&str> {
     let mut marks = Vec::new();
     match &row.form {
         Form::Words { keys, .. } => {
-            marks.extend(
-                keys.within
-                    .iter()
-                    .chain(&keys.out)
-                    .chain(&keys.order)
-                    .map(String::as_str),
-            );
-            marks.extend(keys.count.iter().map(|(mark, _)| mark.as_str()));
-            marks.extend(keys.starts.iter().chain(&keys.ends).map(String::as_str));
-            if let Some(Value::String(text)) = &keys.equals {
-                marks.extend(text.to_str());
+            let Keys {
+                within,
+                out: _,
+                count,
+                equals,
+                order,
+                starts,
+                ends,
+                nonempty: _,
+            } = keys;
+            marks.extend(within.iter().chain(order).map(String::as_str));
+            marks.extend(count.iter().map(|(mark, _)| mark.as_str()));
+            marks.extend(starts.iter().chain(ends).map(String::as_str));
+            match equals {
+                Some(Value::String(text)) => marks.extend(text.to_str()),
+                Some(Value::Array(items)) => {
+                    marks.extend(items.iter().filter_map(|item| match item {
+                        Value::String(text) => text.to_str(),
+                        _ => None,
+                    }))
+                }
+                _ => {}
             }
         }
         Form::Entries { marks: within, .. } => marks.extend(within.iter().map(String::as_str)),
@@ -165,25 +181,38 @@ pub(super) fn marks(row: &Row) -> Vec<&str> {
     marks
 }
 
-/// The hand row `tbd` holds the marker that ends a blocked prerequisite: a change of
-/// [`readiness::TBD`] requires a matching `tbd` value and at least one `APPROVALS` mark ending in
-/// `": "` followed by the new marker.
-#[test]
-fn the_hand_row_tbd_holds_the_readiness_marker() {
-    let gamedays = table("gamedays").unwrap_or_else(|refused| panic!("{}", refused.join("\n")));
-    assert_eq!(hand_rows(&gamedays), [(APPROVALS, "tbd")]);
-    let words = hand(&gamedays, APPROVALS, "tbd").unwrap_or_else(|refused| panic!("{refused}"));
-    assert_eq!(words, &Value::String(Text::from(readiness::TBD)));
+/// `tbd_holds` returns `Ok(())` when `tbd` of the case `APPROVALS` is the table's only hand row, its
+/// words equal [`readiness::TBD`], and one mark of [`marks`] of a row of the case ends in `": "` and
+/// that marker.
+pub(super) fn tbd_holds(table: &Table) -> Result<(), String> {
+    if hand_rows(table) != [(APPROVALS, "tbd")] {
+        return Err(format!("the hand rows are {:?}", hand_rows(table)));
+    }
+    let words = hand(table, APPROVALS, "tbd")?;
+    if words != &Value::String(Text::from(readiness::TBD)) {
+        return Err(format!("the hand row tbd holds {words:?}"));
+    }
     let ending = format!(": {}", readiness::TBD);
-    let ended = gamedays
+    let ended = table
         .rows()
         .iter()
         .filter(|row| row.case() == APPROVALS)
         .flat_map(marks)
-        .filter(|mark| mark.ends_with(&ending))
-        .count();
-    assert!(
-        ended > 0,
-        "no mark of the case {APPROVALS} ends in {ending:?}"
-    );
+        .any(|mark| mark.ends_with(&ending));
+    if ended {
+        Ok(())
+    } else {
+        Err(format!(
+            "no mark of the case {APPROVALS} ends in {ending:?}"
+        ))
+    }
+}
+
+/// The hand row `tbd` holds the marker that ends a blocked prerequisite: a change of
+/// [`readiness::TBD`] requires a matching `tbd` value and at least one `APPROVALS` mark the region
+/// must hold ending in `": "` followed by the new marker.
+#[test]
+fn the_hand_row_tbd_holds_the_readiness_marker() {
+    let gamedays = table("gamedays").unwrap_or_else(|refused| panic!("{}", refused.join("\n")));
+    assert_eq!(tbd_holds(&gamedays), Ok(()));
 }

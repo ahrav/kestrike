@@ -1,4 +1,5 @@
-//! Each test supplies its own input text.
+//! Control cases of `sentences`, `passages`, `links` and `table_lines`; each test supplies its own
+//! input text.
 
 use super::{links, passages, sentences, table_lines};
 
@@ -23,6 +24,22 @@ fn sentences_cut_behind_a_closing_mark_outside_code_spans_and_link_destinations(
             "`a.` b"
         ]
     );
+    assert_eq!(
+        sentences(
+            "\u{dc}n\u{eb} `\u{e4}. b` ok. [x](RB-\u{e9}.md#\u{e4}. b)! Zw\u{e9}i? Dr\u{eb}i"
+        ),
+        [
+            "\u{dc}n\u{eb} `\u{e4}. b` ok.",
+            "[x](RB-\u{e9}.md#\u{e4}. b)!",
+            "Zw\u{e9}i?",
+            "Dr\u{eb}i"
+        ]
+    );
+    assert_eq!(
+        sentences("\u{e9}\u{e9}. `\u{fc}?` \u{e4}! **\u{f6}.** end"),
+        ["\u{e9}\u{e9}.", "`\u{fc}?` \u{e4}!", "**\u{f6}.**", "end"]
+    );
+    assert_eq!(sentences("a](b. c](d! e"), ["a](b.", "c](d!", "e"]);
 }
 
 #[test]
@@ -47,6 +64,14 @@ fn passages_are_runs_of_lines_and_each_table_line_alone() {
     );
     assert_eq!(passages(""), [] as [&str; 0]);
     assert_eq!(passages("\n\n|\n"), ["|"]);
+    assert_eq!(
+        passages("prose\u{2028}| pipe\nmore\u{1c}|b\rtail"),
+        ["prose", "| pipe", "more", "|b", "tail"]
+    );
+    assert_eq!(
+        passages("a\r| b\u{85}c\u{2029}| d"),
+        ["a", "| b", "c", "| d"]
+    );
 }
 
 fn pairs(found: &[(&str, &str)]) -> Vec<(String, String)> {

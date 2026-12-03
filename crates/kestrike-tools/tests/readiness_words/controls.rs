@@ -1,9 +1,10 @@
 //! Control cases of the cuts, the keys and the walk over tables and documents that each case writes.
 
-use std::fs::{self, DirBuilder, OpenOptions};
+use std::fs::{DirBuilder, OpenOptions};
 use std::io::Write;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, symlink};
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 
 use kestrike_tools::json::{self, Value};
 use kestrike_tools::temp_dir::make_temp_dir;
@@ -11,9 +12,9 @@ use kestrike_tools::text::Text;
 
 use super::cuts::cut_all;
 use super::held::held_in;
-use super::read::{Form, read_text};
-use super::walking::{Kind, walk};
-use super::{Cut, Region, Step, Table, cut, document, held, table, top};
+use super::read::{Form, read_file, read_text};
+use super::walking::{Kind, tbd_holds, walk};
+use super::{Cut, Region, Step, cut, document, hand, held, table, top};
 use crate::scratch_support::scratch_root;
 
 /// A directory of mode 0700 that the case made under a fresh name in the scratch root; drop removes it.
@@ -28,6 +29,10 @@ impl Tree {
     }
 
     pub(super) fn write(&self, path: &str, bytes: &[u8]) -> PathBuf {
+        assert!(
+            below(path),
+            "{path:?} names no path below the case's directory"
+        );
         let at = self.0.join(path);
         let parent = at.parent().expect("a written path has a parent");
         DirBuilder::new()
@@ -58,7 +63,7 @@ impl Tree {
 
 impl Drop for Tree {
     fn drop(&mut self) {
-        let removed = fs::remove_dir_all(&self.0);
+        let removed = std::fs::remove_dir_all(&self.0);
         if !std::thread::panicking() {
             removed.expect("the case's directory is removed");
         }
@@ -195,6 +200,14 @@ fn a_section_runs_from_its_heading_line_to_the_next_line_that_opens_with_two_has
         )),
         "cut section \"## A\": 2 lines open with it"
     );
+    assert_eq!(
+        refused(cut_all("## A\nx\n## A", &[section("## A")])),
+        "cut section \"## A\": 2 lines open with it"
+    );
+    assert_eq!(
+        refused(cut_all("## A\nx\n", &[section("## A\nx")])),
+        "cut section \"## A\\nx\": no line opens with it"
+    );
 }
 
 #[test]
@@ -224,6 +237,14 @@ fn a_row_is_the_text_between_its_name_s_cell_and_the_closing_pipe() {
         refused(cut_all("| Empty |  |\n", &[row("Empty")])),
         "cut row \"Empty\": the cut leaves an empty text"
     );
+    assert_eq!(
+        text(cut_all("| Status | x\n| Status | y |\n", &[row("Status")])),
+        "y"
+    );
+    assert_eq!(
+        refused(cut_all("| R | |\n", &[row("R")])),
+        "cut row \"R\": its line has no closing \" |\""
+    );
 }
 
 #[test]
@@ -240,6 +261,11 @@ fn a_line_is_the_whole_line_that_opens_with_its_text() {
     assert_eq!(
         refused(cut_all(RUNBOOK, &[line("| Verification")])),
         "cut line \"| Verification\": 2 lines open with it"
+    );
+    assert_eq!(text(cut_all(RUNBOOK, &[line("| Bare |")])), "| Bare | open");
+    assert_eq!(
+        refused(cut_all(RUNBOOK, &[line("| Bare | open\n| Outcome")])),
+        "cut line \"| Bare | open\\n| Outcome\": no line opens with it"
     );
 }
 
@@ -284,6 +310,44 @@ fn a_decision_row_gives_one_of_its_five_stripped_cells() {
     );
 }
 
+const LEADS: &str = "text ### Step 7: inline
+### Step 7: Real # not a heading - **Action:** inline
+- **Action:** go # on - **x
+# Single
+after
+x | Row | mid |
+| Row | value |
+see | Line | here
+| Line | whole
+x ## S
+## S
+body ## T
+## T
+end
+| `six` | a | b | c | d | e |
+";
+
+#[test]
+fn each_cut_by_a_line_opens_at_a_line_s_start_and_a_step_ends_at_a_single_hash() {
+    let cuts = |form: &str| cut(LEADS, &json::parse(form).expect("the cuts read"));
+    for (form, cut_text) in [
+        (
+            r#"[{"step": "7"}]"#,
+            "### Step 7: Real # not a heading - **Action:** inline - **Action:** go # on - **x",
+        ),
+        (r#"[{"step": "7", "field": "Action"}]"#, "go # on - **x"),
+        (r#"[{"row": "Row"}]"#, "value"),
+        (r#"[{"line": "| Line |"}]"#, "| Line | whole"),
+        ("[{\"section\": \"## S\"}]", "## S body ## T"),
+    ] {
+        assert_eq!(text(cuts(form)), cut_text, "{form}");
+    }
+    assert_eq!(
+        refused(cuts(r#"[{"cell": 1, "cells": "six"}]"#)),
+        "cut cells \"six\" cell 1: its row holds 6 cells, and five are asked"
+    );
+}
+
 const RECORD: &str = r#"{"entries": [{"id": "A", "steps": "one", "list": ["p", "q"]},
     {"id": "B", "steps": ""}, {"id": "B", "steps": "x"}], "n": 1}"#;
 
@@ -325,39 +389,45 @@ fn a_member_path_walks_keys_indexes_ids_and_every_element() {
         walked(&[entries.clone(), Step::Every, key("id")]),
         Ok(Region::Value(texts(&["A", "B", "B"])))
     );
-    for (path, reason) in [
+    for (path, failure) in [
         (
             vec![entries.clone(), Step::Index(3)],
-            "the index 3 lies beyond a list of 3",
+            "cut member [\"entries\", 3]: the index 3 lies beyond a list of 3",
         ),
         (
             vec![entries.clone(), Step::Index(-4)],
-            "the index -4 lies beyond a list of 3",
+            "cut member [\"entries\", -4]: the index -4 lies beyond a list of 3",
         ),
         (
             vec![entries.clone(), id("B")],
-            "2 elements have the id \"B\"",
+            "cut member [\"entries\", {\"id\": \"B\"}]: 2 elements have the id \"B\"",
         ),
         (
             vec![entries.clone(), id("C")],
-            "0 elements have the id \"C\"",
+            "cut member [\"entries\", {\"id\": \"C\"}]: 0 elements have the id \"C\"",
         ),
-        (vec![key("missing")], "the key \"missing\" is absent"),
+        (
+            vec![entries.clone(), Step::Every, key("list")],
+            "cut member [\"entries\", \"*\", \"list\"]: the key \"list\" is absent",
+        ),
+        (
+            vec![key("missing")],
+            "cut member [\"missing\"]: the key \"missing\" is absent",
+        ),
         (
             vec![key("n"), key("x")],
-            "the step \"x\" names a key of no object",
+            "cut member [\"n\", \"x\"]: the step \"x\" names a key of no object",
         ),
         (
             vec![key("n"), Step::Index(0)],
-            "the step 0 names an element of no list",
+            "cut member [\"n\", 0]: the step 0 names an element of no list",
         ),
         (
             vec![entries.clone(), Step::Index(1), key("steps")],
-            "the cut leaves an empty text",
+            "cut member [\"entries\", 1, \"steps\"]: the cut leaves an empty text",
         ),
     ] {
-        let shown = member(&path).to_string();
-        assert_eq!(refused(walked(&path)), format!("{shown}: {reason}"));
+        assert_eq!(refused(walked(&path)), failure);
     }
     assert!(
         refused(cut_all("{\"a\": 1, \"a\": 2}", &[member(&[])]))
@@ -371,6 +441,29 @@ fn a_member_path_walks_keys_indexes_ids_and_every_element() {
         )),
         "cut after \"x\": the region is no text"
     );
+    assert_eq!(
+        text(walked(&[key("entries"), Step::Index(0), key("id")])),
+        "A"
+    );
+    assert_eq!(
+        refused(cut_all(
+            RECORD,
+            &[
+                member(&[key("entries"), Step::Index(0)]),
+                member(&[key("id")])
+            ]
+        )),
+        "cut member [\"id\"]: the region is no text"
+    );
+    let empty_key = json::parse(r#"[{"member": [""]}]"#).expect("the cuts read");
+    assert_eq!(text(cut(r#"{"": "held"}"#, &empty_key)), "held");
+    assert_eq!(
+        text(cut_all(
+            r#"{"e": [{"x": 1}, 2, {"id": "A", "t": "v"}]}"#,
+            &[member(&[key("e"), id("A"), key("t")])]
+        )),
+        "v"
+    );
 }
 
 #[test]
@@ -379,14 +472,29 @@ fn after_before_and_after_last_cut_at_the_first_or_last_place_of_their_mark() {
     assert_eq!(text(cuts(Cut::After("|".to_owned()))), "b|c");
     assert_eq!(text(cuts(Cut::Before("|".to_owned()))), "a");
     assert_eq!(text(cuts(Cut::AfterLast("|".to_owned()))), "c");
-    for each in [
-        Cut::After("#".to_owned()),
-        Cut::Before("#".to_owned()),
-        Cut::AfterLast("#".to_owned()),
+    for (each, failure) in [
+        (
+            Cut::After("#".to_owned()),
+            "cut after \"#\": the mark is absent",
+        ),
+        (
+            Cut::Before("#".to_owned()),
+            "cut before \"#\": the mark is absent",
+        ),
+        (
+            Cut::AfterLast("#".to_owned()),
+            "cut after_last \"#\": the mark is absent",
+        ),
     ] {
-        let shown = each.to_string();
-        assert_eq!(refused(cuts(each)), format!("{shown}: the mark is absent"));
+        assert_eq!(refused(cuts(each)), failure);
     }
+    assert_eq!(
+        text(cut_all(
+            "\u{e9}aaa\u{e9}",
+            &[Cut::AfterLast("aa".to_owned())]
+        )),
+        "\u{e9}"
+    );
     assert_eq!(
         refused(cuts(Cut::After("c".to_owned()))),
         "cut after \"c\": the cut leaves an empty text"
@@ -487,6 +595,30 @@ fn cut_reads_its_cuts_in_the_json_form_of_a_region() {
         assert!(read.is_ok(), "{form}: {read:?}");
         assert_eq!(read, cut_all(text_of, &[direct]), "{form}");
     }
+    for (form, cut_text) in [
+        (r#"{"cells": "handoff-due", "cell": 1}"#, "page"),
+        (r#"{"cell": 3, "cells": "handoff-due"}"#, "the report"),
+        (r#"{"line": "| Status"}"#, "| Status | VERIFIED |"),
+        (r#"{"row": "Verification log"}"#, "kept"),
+        (
+            r#"{"line": "| Verification log"}"#,
+            "| Verification log | kept |",
+        ),
+        (r#"{"step": "G1", "field": "Deviation"}"#, "the hold stays."),
+    ] {
+        assert_eq!(
+            text(cut(RUNBOOK, &cuts(&format!("[{form}]")))),
+            cut_text,
+            "{form}"
+        );
+    }
+    assert_eq!(
+        refused(cut(
+            RUNBOOK,
+            &cuts(r#"[{"cells": "handoff-due", "cell": 7}]"#)
+        )),
+        "cut cells \"handoff-due\" cell 7: cell 7 lies beyond the row's five cells"
+    );
 }
 
 #[test]
@@ -509,6 +641,18 @@ fn every_row_of_the_committed_table_holds_through_held() {
     assert_eq!(
         document("verification/../verification/readiness/gamedays.json"),
         Err("the path holds ..".to_owned())
+    );
+    let climbing = read_text(
+        "tables/t.json",
+        r#"{"rows": [{"case": "c", "hand": "h", "words": 1},
+            {"case": "c", "document": "../doc.md", "region": [], "in": ["x"]}]}"#,
+    )
+    .unwrap_or_else(|refused| panic!("{}", refused.join("\n")));
+    assert_eq!(
+        held(&climbing.rows()[1]),
+        Err(vec![
+            "tables/t.json row 1 case c: document ../doc.md: the path holds ..".to_owned()
+        ])
     );
 }
 
@@ -534,7 +678,7 @@ fn each_key_holds_on_its_marks_and_fails_with_the_table_the_row_the_document_and
         r#", "equals": "start alpha beta alpha end""#,
         r#", "order": ["start", "beta", "end"]"#,
         r#", "starts": "start", "ends": "end""#,
-        "",
+        r#", "nonempty": true"#,
     ] {
         assert_eq!(whole(keys), [] as [String; 0], "{keys}");
     }
@@ -543,7 +687,7 @@ fn each_key_holds_on_its_marks_and_fails_with_the_table_the_row_the_document_and
         &["key in \"delta\": absent from the region"],
     );
     failed(
-        whole(r#", "out": ["beta"]"#),
+        whole(r#", "out": ["delta", "beta"]"#),
         &["key out \"beta\": present in the region"],
     );
     failed(
@@ -589,11 +733,11 @@ fn each_key_holds_on_its_marks_and_fails_with_the_table_the_row_the_document_and
         ],
     );
     assert_eq!(
-        tree.row(&words(r#"[{"after": "alpha"}]"#, "")),
+        tree.row(&words(r#"[{"after": "alpha"}]"#, r#", "nonempty": true"#)),
         [] as [String; 0]
     );
     failed(
-        tree.row(&words(r#"[{"after": "end"}]"#, "")),
+        tree.row(&words(r#"[{"after": "end"}]"#, r#", "nonempty": true"#)),
         &["cut after \"end\": the cut leaves an empty text"],
     );
     failed(
@@ -604,9 +748,30 @@ fn each_key_holds_on_its_marks_and_fails_with_the_table_the_row_the_document_and
         tree.row(&words(r#"[{"after": "omega"}]"#, r#", "out": ["delta"]"#)),
         &["cut after \"omega\": the mark is absent"],
     );
+}
+
+#[test]
+fn nonempty_holds_a_cut_text_that_is_not_empty_and_a_word_row_holds_a_key() {
+    let tree = Tree::new();
+    tree.write("doc.md", b"start | end");
+    let row = |region: &str| tree.row(&words(region, r#", "nonempty": true"#));
+    assert_eq!(row(r#"[{"after": "| "}]"#), [] as [String; 0]);
+    failed(
+        row(r#"[{"after": "end"}]"#),
+        &["cut after \"end\": the cut leaves an empty text"],
+    );
     let empty = Tree::new();
     empty.write("doc.md", b"");
-    failed(empty.row(&words("[]", "")), &["the region is empty"]);
+    failed(
+        empty.row(&words("[]", r#", "nonempty": true"#)),
+        &["key nonempty: the region is empty"],
+    );
+    assert_eq!(
+        refusal(&words(r#"[{"after": "| "}]"#, "")),
+        [
+            "tables/t.json row 0 case c: the row has none of the three forms: a word row holds no key"
+        ]
+    );
 }
 
 #[test]
@@ -669,8 +834,8 @@ fn the_keys_on_a_json_region_read_elements_and_keys() {
         ],
     );
     failed(
-        at("list", ""),
-        &["a row with no key asks a text, and the region is no text"],
+        at("list", r#", "nonempty": true"#),
+        &["key nonempty: the region is no text"],
     );
 }
 
@@ -722,16 +887,52 @@ fn an_entries_row_holds_the_ids_of_the_elements_that_hold_every_mark_in_the_list
         row(r#"["absent"]"#, whole, "[]"),
         &["each cut member [\"absent\"]: the key \"absent\" is absent"],
     );
-    failed(
+    assert_eq!(
         tree.row(
             r#"{"case": "c", "document": "doc.md", "each": ["entries"], "region": [{"member": ["t"]}],
                 "in": ["x", "abort"], "ids": ["B"]}"#,
         ),
-        &[],
+        [] as [String; 0]
     );
     failed(
         row(r#"["entries"]"#, r#"[{"member": ["missing"]}]"#, "[]"),
         &["region [cut member [\"missing\"]]: no element of the list gives it"],
+    );
+    failed(
+        row(
+            r#"["entries"]"#,
+            r#"[{"member": ["t"]}, {"member": ["x"]}]"#,
+            "[]",
+        ),
+        &["region [cut member [\"t\"], cut member [\"x\"]]: no element of the list gives it"],
+    );
+    let odd = Tree::new();
+    odd.write(
+        "doc.md",
+        br#"{"entries": [{"id": "A", "t": "x"}, {"id": "N", "t": 1}],
+            "": [{"id": "A", "t": "x"}, {"id": "B", "t": "y"}],
+            "claims": [{"id": "S", "t": ["\ud800 a", "x"]}, {"id": "T", "t": ["x"]}]}"#,
+    );
+    let entries = |each: &str, region: &str, ids: &str| odd.row(&entries_row(each, region, ids));
+    failed(
+        entries(r#"["entries"]"#, whole, r#"["A"]"#),
+        &[
+            "each cut member [\"entries\"]: element 1: key in \"x\": the region is no text, list or object",
+        ],
+    );
+    assert_eq!(entries(r#"[""]"#, whole, r#"["A"]"#), [] as [String; 0]);
+    let surrogate = entries(
+        r#"["claims"]"#,
+        r#"[{"member": ["t"]}, {"flat": true}]"#,
+        r#"["T"]"#,
+    );
+    assert!(
+        surrogate.len() == 1
+            && surrogate[0].starts_with(&format!(
+                "{LINE}each cut member [\"claims\"]: element 0: cut flat: the text "
+            ))
+            && surrogate[0].ends_with("holds a lone surrogate"),
+        "{surrogate:?}"
     );
     assert_eq!(
         tree.row(&entries_row(r#"["entries"]"#, whole, "[]").replace("doc.md", "absent.md")),
@@ -759,21 +960,136 @@ fn flat_over_a_list_of_claims_holds_a_mark_that_runs_across_two_claims() {
         row("does not deliver"),
         &["key ids []: the elements that hold every mark of in [\"does not deliver\"] are [\"A\"]"],
     );
+    let doubled = Tree::new();
+    doubled.write(
+        "doc.md",
+        br#"{"entries": [{"id": "C", "c": ["x does not  deliver y"]}, {"id": "D", "c": ["z"]}]}"#,
+    );
+    failed(
+        doubled.row(
+            r#"{"case": "c", "document": "doc.md", "each": ["entries"],
+                "region": [{"member": ["c"]}, {"flat": true}], "in": ["does not deliver"], "ids": []}"#
+        ),
+        &["key ids []: the elements that hold every mark of in [\"does not deliver\"] are [\"C\"]"],
+    );
+}
+
+#[test]
+fn a_document_reads_each_carriage_return_as_a_line_feed() {
+    let tree = Tree::new();
+    tree.write("doc.md", b"a\r\nb\rc\r\n| R | v |\r\n");
+    assert_eq!(
+        tree.row(&words("[]", r#", "equals": "a\nb\nc\n| R | v |\n""#)),
+        [] as [String; 0]
+    );
+    assert_eq!(
+        tree.row(&words(r#"[{"row": "R"}]"#, r#", "equals": "v""#)),
+        [] as [String; 0]
+    );
+}
+
+#[test]
+fn count_counts_the_places_of_a_mark_that_do_not_overlap() {
+    let tree = Tree::new();
+    tree.write("doc.md", b"aaaa");
+    assert_eq!(
+        tree.row(&words("[]", r#", "count": {"aa": 2}"#)),
+        [] as [String; 0]
+    );
+    failed(
+        tree.row(&words("[]", r#", "count": {"aa": 3}"#)),
+        &["key count \"aa\": stands 2 times, and 3 are asked"],
+    );
+}
+
+#[test]
+fn hand_gives_the_words_of_the_one_hand_row_of_a_case_and_a_label() {
+    let table = read_text(
+        "tables/t.json",
+        r#"{"rows": [{"case": "a", "hand": "h", "words": 1}, {"case": "b", "hand": "h", "words": 2},
+            {"case": "a", "hand": "k", "words": 3}, {"case": "d", "hand": "h", "words": 4},
+            {"case": "d", "hand": "h", "words": 5}]}"#,
+    )
+    .unwrap_or_else(|refused| panic!("{}", refused.join("\n")));
+    let number = |n: &str| json::parse(n).expect("the number reads");
+    assert_eq!(hand(&table, "a", "h"), Ok(&number("1")));
+    assert_eq!(hand(&table, "b", "h"), Ok(&number("2")));
+    assert_eq!(hand(&table, "a", "k"), Ok(&number("3")));
+    assert_eq!(
+        hand(&table, "b", "k"),
+        Err("0 hand rows of case \"b\" have the label \"k\"".to_owned())
+    );
+    assert_eq!(
+        hand(&table, "d", "h"),
+        Err("2 hand rows of case \"d\" have the label \"h\"".to_owned())
+    );
+    assert_eq!(
+        super::hand_rows(&table),
+        [("a", "h"), ("b", "h"), ("a", "k"), ("d", "h"), ("d", "h")]
+    );
+}
+
+#[test]
+fn the_tbd_case_reads_the_marks_a_row_asks_its_region_to_hold() {
+    let approvals =
+        "a_committed_package_whose_restoration_stops_actuation_names_the_restarts_approvals";
+    let with = |keys: &str| {
+        let rows = format!(
+            r#"{{"rows": [{{"case": "{approvals}", "hand": "tbd", "words": "TBD - BLOCKS EXECUTION"}},
+                {{"case": "{approvals}", "document": "doc.md", "region": [], {keys}}}]}}"#
+        );
+        tbd_holds(
+            &read_text("tables/t.json", &rows)
+                .unwrap_or_else(|refused| panic!("{}", refused.join("\n"))),
+        )
+    };
+    assert_eq!(with(r#""in": ["step 3: TBD - BLOCKS EXECUTION"]"#), Ok(()));
+    assert_eq!(
+        with(r#""equals": ["other", "step 3: TBD - BLOCKS EXECUTION"]"#),
+        Ok(())
+    );
+    assert_eq!(
+        with(r#""out": ["step 3: TBD - BLOCKS EXECUTION"]"#),
+        Err(format!(
+            "no mark of the case {approvals} ends in \": TBD - BLOCKS EXECUTION\""
+        ))
+    );
+}
+
+#[test]
+fn a_failure_line_quotes_a_case_or_a_document_that_breaks_a_line() {
+    let tree = Tree::new();
+    let lines =
+        tree.row(r#"{"case": "c\nd", "document": "x\u2028y.md", "region": [], "in": ["x"]}"#);
+    assert_eq!(
+        lines,
+        [
+            "tables/t.json row 0 case \"c\\nd\": document \"x\\u{2028}y.md\": no regular file: No such file or directory (os error 2)"
+        ]
+    );
+    assert_eq!(
+        refusal(r#"{"case": "c\nd", "hand": "h"}"#),
+        [
+            "tables/t.json row 0 case \"c\\nd\": the row has none of the three forms: words is absent"
+        ]
+    );
 }
 
 const HAND_ROW: &str = r#"{"rows": [{"case": "c", "hand": "h", "words": 1}]}"#;
 
 const RECORD_PATH: &str = "verification/readiness/gamedays.json";
 
-/// `copied` holds the committed table and the documents its rows name, with `from` replaced by `to`
-/// in the game-day record.
-fn copied(from: &str, to: &str) -> Tree {
+fn below(path: &str) -> bool {
+    Path::new(path)
+        .components()
+        .all(|part| matches!(part, Component::Normal(_)))
+}
+
+/// `copied` holds the committed table and the raw bytes of each document its rows name.
+fn copied() -> Tree {
     let tree = Tree::new();
-    let read = |path: &str| fs::read_to_string(top().join(path)).expect("the committed file reads");
-    let record = read(RECORD_PATH);
-    assert!(record.contains(from), "the record holds {from:?}");
-    tree.write(RECORD_PATH, record.replace(from, to).as_bytes());
-    let table = read(&format!("{}/gamedays.json", super::TABLES));
+    let read =
+        |path: &Path| read_file(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
     let mut documents: Vec<String> = committed()
         .rows()
         .iter()
@@ -781,74 +1097,93 @@ fn copied(from: &str, to: &str) -> Tree {
             Form::Words { document, .. } | Form::Entries { document, .. } => Some(document.clone()),
             Form::Hand { .. } => None,
         })
-        .filter(|document| document != RECORD_PATH)
         .collect();
     documents.sort_unstable();
     documents.dedup();
+    assert!(documents.iter().any(|path| path == RECORD_PATH));
     for path in &documents {
-        tree.write(path, read(path).as_bytes());
+        assert!(below(path), "{path:?} names no path below the tree's top");
+        tree.write(path, read(&top().join(path)).as_bytes());
     }
+    let table = read(&super::tables().join("gamedays.json"));
     tree.write("tables/gamedays.json", table.as_bytes());
     tree
 }
 
-fn committed() -> Table {
+fn committed() -> super::Table {
     table("gamedays").unwrap_or_else(|refused| panic!("{}", refused.join("\n")))
 }
 
-fn index_of(case: &str, mark: &str) -> usize {
-    committed()
-        .rows()
-        .iter()
-        .find(|row| row.case() == case && super::walking::marks(row).contains(&mark))
-        .map(|row| row.index)
-        .expect("the committed table holds the row")
+const WALKED_RECORD: &str = r#"{"entries": [
+    {"id": "A", "steps": "On an abort it decides no command", "action": "set in batches", "c": ["kept"]},
+    {"id": "B", "steps": "On an abort it waits", "action": "set at once", "c": ["kept"]}]}"#;
+
+const WALKED_TABLE: &str = r#"{"rows": [
+  {"case": "h", "hand": "h", "words": 1},
+  {"case": "w", "document": "record.json", "region": [{"member": ["entries", {"id": "A"}, "steps"]}],
+   "in": ["decides no command"], "out": ["then abandons"]},
+  {"case": "e", "document": "record.json", "each": ["entries"], "region": [{"member": ["action"]}],
+   "in": ["in batches"], "ids": ["A"]},
+  {"case": "s", "document": "record.json", "each": ["entries"],
+   "region": [{"member": ["c"]}, {"flat": true}], "in": ["stale claim"], "ids": []}]}"#;
+
+/// `edited` holds `WALKED_TABLE` and `WALKED_RECORD` with the edit's first text replaced by its second.
+fn edited(edit: Option<(&str, &str)>) -> Tree {
+    let tree = Tree::new();
+    let record = match edit {
+        Some((from, to)) => {
+            assert!(WALKED_RECORD.contains(from), "the record holds {from:?}");
+            WALKED_RECORD.replace(from, to)
+        }
+        None => WALKED_RECORD.to_owned(),
+    };
+    tree.write("record.json", record.as_bytes());
+    tree.write("tables/t.json", WALKED_TABLE.as_bytes());
+    tree
 }
 
 #[test]
-fn the_walking_cases_fail_on_a_copy_of_the_record_that_loses_or_gains_a_word() {
-    let same = copied("", "");
+fn the_walking_cases_hold_a_copy_of_the_committed_tree_and_fail_on_a_record_that_changes_a_word() {
+    let same = copied();
     assert_eq!(same.walk(Kind::Words), [] as [String; 0]);
     assert_eq!(same.walk(Kind::Entries), [] as [String; 0]);
-    let lost = copied("decides no command", "decides a command").walk(Kind::Words);
-    assert_eq!(lost.len(), 3, "{lost:?}");
-    assert!(
-        lost.iter().all(|line| line.starts_with("tables/gamedays.json row ")
-            && line.contains(" case a_committed_abort_stops_the_controllers_dispatch_first_and_accounts_for_each_command_sent: document verification/readiness/gamedays.json: key in \"decides no command\": absent from the region")),
-        "{lost:?}"
-    );
-    let gained = copied(
-        "The batch names no handoff that already verified",
-        "The batch names no handoff that already verified then abandons",
-    )
-    .walk(Kind::Words);
-    assert_eq!(gained.len(), 1, "{gained:?}");
-    assert!(gained[0].ends_with("key out \"then abandons\": present in the region"));
-    let reach = "a_committed_reach_observes_the_operator_hold_and_the_batches_its_injection_sets";
-    let batches = copied("in batches", "in groups").walk(Kind::Entries);
-    assert_eq!(
-        batches,
-        [format!(
-            "tables/gamedays.json row {} case {reach}: document {RECORD_PATH}: key ids [\"GD-5\"]: the elements that hold every mark of in [\"in batches\"] are []",
-            index_of(reach, "in batches")
-        )]
-    );
-    let tabletop = "the_committed_unknown_write_tabletop_disclaims_no_fleet_run_the_fleet_judges";
-    let stale = "does not deliver the repeated nomination";
-    let disclaimed = copied(
-        "a live unknown write, which staging cannot produce on purpose",
-        &format!(
-            "a live unknown write, which staging cannot produce on purpose; the fleet {stale}"
+    let walked = edited(None);
+    assert_eq!(walked.walk(Kind::Words), [] as [String; 0]);
+    assert_eq!(walked.walk(Kind::Entries), [] as [String; 0]);
+    let head = "tables/t.json row";
+    for (edit, kind, line) in [
+        (
+            ("decides no command", "decides a command"),
+            Kind::Words,
+            "1 case w: document record.json: key in \"decides no command\": absent from the region",
         ),
-    )
-    .walk(Kind::Entries);
-    assert_eq!(
-        disclaimed,
-        [format!(
-            "tables/gamedays.json row {} case {tabletop}: document {RECORD_PATH}: key ids []: the elements that hold every mark of in [\"{stale}\"] are [\"GD-11\"]",
-            index_of(tabletop, stale)
-        )]
-    );
+        (
+            ("decides no command", "decides no command then abandons"),
+            Kind::Words,
+            "1 case w: document record.json: key out \"then abandons\": present in the region",
+        ),
+        (
+            ("set in batches", "set in groups"),
+            Kind::Entries,
+            "2 case e: document record.json: key ids [\"A\"]: the elements that hold every mark of in [\"in batches\"] are []",
+        ),
+        (
+            ("set at once", "set in batches"),
+            Kind::Entries,
+            "2 case e: document record.json: key ids [\"A\"]: the elements that hold every mark of in [\"in batches\"] are [\"A\", \"B\"]",
+        ),
+        (
+            ("[\"kept\"]}]}", "[\"kept\", \"a stale claim\"]}]}"),
+            Kind::Entries,
+            "3 case s: document record.json: key ids []: the elements that hold every mark of in [\"stale claim\"] are [\"B\"]",
+        ),
+    ] {
+        assert_eq!(
+            edited(Some(edit)).walk(kind),
+            [format!("{head} {line}")],
+            "{edit:?}"
+        );
+    }
 }
 
 fn alone(tree: &Tree, kind: Kind, reason: &str) {
@@ -939,11 +1274,32 @@ fn the_walk_fails_and_names_the_path_for_each_state_of_the_tables_directory() {
         Kind::Forms,
         "tables/u.json row 0 case c: the case stands in tables/t.json too",
     );
+    let lossy = Tree::new();
+    DirBuilder::new()
+        .mode(0o700)
+        .create(lossy.0.join("tables"))
+        .expect("the directory is made");
+    for byte in [0xfe, 0xff] {
+        let bytes = [b'a', byte, b'.', b'j', b's', b'o', b'n'];
+        let name = std::ffi::OsStr::from_bytes(&bytes);
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(lossy.0.join("tables").join(name))
+            .and_then(|mut file| file.write_all(HAND_ROW.as_bytes()))
+            .expect("the table is written");
+    }
+    alone(
+        &lossy,
+        Kind::Forms,
+        "tables/a\u{fffd}.json row 0 case c: the case stands in tables/a\u{fffd}.json too",
+    );
     let ordered = Tree::new();
     for name in ["b", "a", "c"] {
         ordered.write(
             &format!("tables/{name}.json"),
-            format!(r#"{{"rows": [{{"case": "{name}", "document": "absent.md", "region": []}}]}}"#)
+            format!(r#"{{"rows": [{{"case": "{name}", "document": "absent.md", "region": [], "nonempty": true}}]}}"#)
                 .as_bytes(),
         );
     }
@@ -1023,6 +1379,15 @@ fn the_reader_refuses_a_table_and_names_the_row_for_each_fault_of_a_row_alone() 
             " case c: an order holds one mark",
         ),
         (
+            &words("[]", r#", "nonempty": false"#),
+            " case c: nonempty is no true",
+        ),
+        (
+            &entries_row(r#"["entries"]"#, r#"[{"member": []}]"#, "[]")
+                .replace(r#""in""#, r#""out": ["y"], "in""#),
+            " case c: the key \"out\" is unknown",
+        ),
+        (
             &entries_row(r#"["entries"]"#, r#"[{"after": "x"}]"#, "[]"),
             " case c: an entries row's region opens with a member cut",
         ),
@@ -1041,10 +1406,24 @@ fn the_reader_refuses_a_table_and_names_the_row_for_each_fault_of_a_row_alone() 
             "{row}"
         );
     }
-    assert_eq!(refusal(&words("[]", "")), [] as [String; 0]);
+    assert_eq!(
+        refusal(&words("[]", r#", "nonempty": true"#)),
+        [] as [String; 0]
+    );
     assert_eq!(
         refusal(&entries_row(r#"["entries"]"#, r#"[{"member": []}]"#, "[]")),
         [] as [String; 0]
+    );
+    assert_eq!(
+        read_text(
+            "tables/t.json",
+            r#"{"rows": [1, {"case": "c", "hand": "h", "words": 1}, 2]}"#
+        )
+        .err(),
+        Some(vec![
+            "tables/t.json row 0: the row is no object".to_owned(),
+            "tables/t.json row 2: the row is no object".to_owned()
+        ])
     );
 }
 
@@ -1059,14 +1438,17 @@ fn a_row_fails_on_a_document_that_is_absolute_climbs_out_or_is_no_regular_utf_8_
         .expect("the directory is made");
     symlink(&written, tree.0.join("linked.md")).expect("the link is made");
     let at = |document: &str| {
+        let document = json::line(&Value::String(Text::from(document)));
         tree.row(&format!(
-            r#"{{"case": "c", "document": "{document}", "region": [], "in": ["text"]}}"#
+            r#"{{"case": "c", "document": {document}, "region": [], "in": ["text"]}}"#
         ))
     };
     assert_eq!(at("doc.md"), [] as [String; 0]);
     let shown = written.display().to_string();
+    let quoted = format!("{shown}\"q.md");
     for (document, reason) in [
         (shown.as_str(), "the path is absolute"),
+        (quoted.as_str(), "the path is absolute"),
         ("folder/../doc.md", "the path holds .."),
         (
             "absent.md",
