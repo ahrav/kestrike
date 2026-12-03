@@ -2835,7 +2835,7 @@ fn a_store_bumped_behind_a_handle_s_first_match_starts_no_format_and_no_replay()
             .map(|client| client.create_shard(naming.clone()).unwrap());
         let [first, second] = clients.each_mut();
         let [read, again] = reads;
-        let mut matched_then_bumped = |session: &crate::storage::Session, client, read, store| {
+        let matched_then_bumped = |session: &crate::storage::Session, client, read, store| {
             let mut handle = Renewal::new(client);
             handle.enroll(Some(crate::host::recover::Enrollment::planted(read)));
             assert_eq!(handle.enrolled_own(session), Ok(Own::Matched));
@@ -3455,6 +3455,29 @@ fn a_deferred_draw_of_a_serial_the_identity_row_refuses_ends_at_its_take_ahead_o
     assert!(before.is_some(), "premise: a store of one take");
     refused(&mut kept);
     assert_eq!(store_files(&kept.state), before, "the store's bytes");
+}
+
+#[test]
+fn a_deferred_draw_of_a_malformed_volume_id_ends_at_its_take_with_the_store_s_refusal() {
+    use super::bound_tests::store_files;
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    let setup = crate::bind::authority_tests::Setup::new();
+    remapped(&setup, SERIAL);
+    let mut mappings = setup.lock.mappings().unwrap();
+    mappings.nvme.as_mut().unwrap().volume = "vol-of-another-form".into();
+    mappings.write(&setup.state.join("mappings")).unwrap();
+    let mut setup = setup;
+    let nvme = setup.lock.mappings().unwrap().nvme.unwrap();
+    assert!(
+        crate::failover::records::VolumeId::new(&nvme.volume).is_none(),
+        "premise: the recorded volume is no volume ID"
+    );
+    let draw = super::draw(&mut setup.lock, own());
+    assert!(matches!(draw, super::Draw::Deferred { .. }));
+    let taken = draw.take(&setup.lock).map(drop);
+    let expected = "soak store: the mappings' volume ID";
+    assert_eq!(taken, Err(expected.to_owned()));
+    assert_eq!(store_files(&setup.state), None, "no soak store");
 }
 
 #[test]

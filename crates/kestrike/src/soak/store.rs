@@ -473,8 +473,6 @@ pub(crate) enum Draw {
     Deferred {
         state: PathBuf,
         nvme: Box<NvmeBinding>,
-        volume: VolumeId,
-        reach: Reach,
         own: crate::failover::evidence::Pair,
     },
 }
@@ -484,13 +482,7 @@ impl Draw {
     pub(crate) fn take(self, lock: &OwnerLock) -> Result<Tenancy, String> {
         let (opened, own) = match self {
             Self::Drawn(tenancy) => return Ok(*tenancy),
-            Self::Deferred {
-                state,
-                nvme,
-                volume,
-                reach,
-                own,
-            } => {
+            Self::Deferred { state, nvme, own } => {
                 if lock.state_dir() != state {
                     return Err(format!(
                         "soak store: a draw of {} taken under the lock of {}",
@@ -505,8 +497,10 @@ impl Draw {
                     return Err("soak store: the mappings changed since the draw".to_owned());
                 }
                 attachable(&nvme)?;
+                let volume =
+                    VolumeId::new(&nvme.volume).ok_or("soak store: the mappings' volume ID")?;
                 let (dir, owner) = store_dir(lock)?;
-                (open_in(dir, owner, &volume, reach)?, own)
+                (open_in(dir, owner, &volume, reach(&nvme))?, own)
             }
         };
         let Opened {
@@ -547,9 +541,7 @@ pub(crate) fn draw(lock: &mut OwnerLock, own: crate::failover::evidence::Pair) -
     }
     Draw::Deferred {
         state: lock.state_dir().to_owned(),
-        volume: VolumeId::new(&nvme.volume).expect("the mappings' volume ID"),
         nvme: Box::new(nvme),
-        reach,
         own,
     }
 }
