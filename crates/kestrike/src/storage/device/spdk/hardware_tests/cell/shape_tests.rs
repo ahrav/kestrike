@@ -301,6 +301,12 @@ fn the_dry_driver_refuses_each_submit_and_reads_as_stopped() {
         (wide.geometry().max_transfer, wide.geometry().queue_depth),
         (32768, 12)
     );
+    for dry in [&disk, &wide] {
+        let stated = dry
+            .attach_facts()
+            .map(|facts| facts.identify.transfer().command);
+        assert_eq!(stated, Some(dry.geometry().max_transfer));
+    }
 }
 
 fn shaped(scratch: &Scratch) -> (HashMap<String, String>, std::path::PathBuf) {
@@ -472,6 +478,54 @@ fn a_member_at_the_largest_value_of_its_type_reads_that_value_and_one_above_it_i
             refused.as_ref().is_some_and(|text| text.ends_with(&why)),
             "{name}: {refused:?}"
         );
+    }
+}
+
+#[test]
+fn a_record_without_one_of_its_six_members_is_refused_by_that_member_s_name() {
+    let names = [
+        "read_ops",
+        "read_commands",
+        "read_ahead",
+        "buffer_bytes",
+        "table_depth",
+        "metadata_commands",
+    ];
+    for name in names {
+        let mut object: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_str(DEFAULT).unwrap();
+        assert!(object.remove(name).is_some());
+        let text = serde_json::Value::Object(object).to_string();
+        let refused = Record::parse(text.as_bytes()).err().unwrap_or_default();
+        let why = format!("{name}: the key is missing");
+        assert!(
+            refused.starts_with(VARIABLE) && refused.ends_with(&why),
+            "{name}: {refused}"
+        );
+    }
+}
+
+/// The input check holds the workload's population against a tenure's payload before it reads the record, so a workload a tenure cannot hold is refused by its own name beside a record the attach refuses.
+#[test]
+fn a_workload_a_tenure_cannot_hold_is_named_ahead_of_a_record_the_attach_refuses() {
+    let scratch = Scratch::new();
+    let (whole, file) = shaped(&scratch);
+    std::fs::write(&file, member(DEFAULT, "table_depth", "7")).unwrap();
+    let shape = ("SHAPE", file.to_str().unwrap());
+    assert_eq!(
+        refusal(&whole, &[shape]),
+        Some(format!("{REFUSED}: BurstAboveDepth"))
+    );
+    let from = "\"population_objects\":8";
+    assert_eq!(super::measure_tests::WORKLOAD.matches(from).count(), 1);
+    let heavy = super::measure_tests::WORKLOAD.replacen(from, "\"population_objects\":2000", 1);
+    let workload = scratch.path().join("heavy.json");
+    std::fs::write(&workload, heavy).unwrap();
+    let workload = ("WORKLOAD", workload.to_str().unwrap());
+    let unheld = "KESTRIKE_CELL_WORKLOAD: sizes.population_objects: its 2000 objects";
+    for changes in [&[workload][..], &[workload, shape][..]] {
+        let refused = refusal(&whole, changes).unwrap_or_default();
+        assert!(refused.starts_with(unheld), "{refused}");
     }
 }
 
