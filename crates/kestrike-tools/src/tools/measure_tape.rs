@@ -69,20 +69,20 @@ job holds filename=DEVICE and description=workload_sha256=DIGEST shape_sha256=DI
 the workload file and of the shape file. The prefill writes each device's span
 in 1 MiB requests; its data is lost. The read rate reads at random at depth read_commands, the write
 rate in sequence at table_depth - read_commands, both in requests of buffer_bytes for
-durations.saturation_s uncapped. It exits 1 for a buffer_bytes that is 0, no multiple of 4,096,
-above 2,147,418,112 bytes or no divisor of the span, a read_commands of 0, a table_depth -
-read_commands below 1, and a workload whose raw_flush is true. fio runs it with no --filename: each
-job names its own device. The run overwrites every device the devices file names: the prefill
-writes each device's whole span and the write rate writes over it. Each name is a disposable device
-with nothing else using it. fio-shape-job and measure-judge fio-shape read the names alone, and fio
-opens a name that is no absolute path from the directory it starts in. Before fio runs, the operator
-verifies on its host each device's identity, that nothing else uses it and that no two share a
-block, and then runs
+durations.saturation_s uncapped. It exits 1 for a shape or devices file refused or unread, a
+buffer_bytes that is 0, no multiple of 4,096, above 2,147,418,112 bytes or no divisor of the span, a
+read_commands of 0, a table_depth - read_commands below 1, and a workload whose raw_flush is true.
+fio runs it with no --filename: each job names its own device. The run overwrites every device the
+devices file names: the prefill writes each device's whole span and the write rate writes over it.
+Each name is a disposable device with nothing else using it. fio-shape-job and measure-judge
+fio-shape read the names alone, and fio opens a name that is no absolute path from the directory it
+starts in. Before fio runs, the operator verifies on its host each device's identity, that nothing
+else uses it and that no two share a block, and then runs
   fio --size=BYTES --output-format=json --output='OUTPUT' './JOBFILE'
 These statuses hold for the faults the tool detects. A signal's default action ends the run with no
 exit status of the tool's, which a caller reads as a failure: a write past a file size limit raises
 SIGXFSZ, and an allocation the allocator refuses ends the process by a signal. The reservation of
-the workload file's buffer is the one allocation whose refusal the tool detects, as exit 1. The tool
+each input file's buffer is the one allocation whose refusal the tool detects, as exit 1. The tool
 streams its rows, so standard output may hold part of the tape when a signal ends the run.";
 
 #[derive(Debug, PartialEq, Eq)]

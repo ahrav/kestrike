@@ -602,8 +602,7 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
     assert!(run.stdout.is_empty());
     assert_eq!(run.status.code(), Some(2));
     assert!(stderr(&run).contains("measure-tape fio-job --workload FILE"));
-    let reserved =
-        "the workload file's buffer is the one allocation whose refusal the tool detects";
+    let reserved = "each input file's buffer is the one allocation whose refusal the tool detects";
     assert!(stderr(&run).contains(reserved), "{}", stderr(&run));
     let text = stderr(&judge(&[]));
     let flat = text.split_whitespace().collect::<Vec<&str>>().join(" ");
@@ -1412,6 +1411,7 @@ fn each_shape_word_s_usage_fault_exits_2_with_its_flags_and_fio_s_command() {
             }
         } else {
             for sentence in [
+                "It exits 1 for a shape or devices file refused or unread, a buffer_bytes that is 0",
                 "of at most 4,095 bytes",
                 "above 2,147,418,112 bytes or no divisor of the span",
             ] {
