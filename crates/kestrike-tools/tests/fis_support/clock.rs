@@ -81,22 +81,14 @@ impl Clock {
             .set(u64::try_from(step.as_nanos()).expect("a step fits"));
     }
 
-    /// `held` runs `body` with the clock's ceiling set to the lower of `until` and the ceiling that
-    /// stands, and a guard's drop restores the previous ceiling once `body` returns or panics.
-    /// While a ceiling stands, `capped` limits each move of the clock to the later of the
+    /// `held` runs `body` with the clock's ceiling set to `until` and then restores the previous
+    /// ceiling. While a ceiling stands, `capped` limits each move of the clock to the later of the
     /// ceiling and the current reading.
     pub(crate) fn held<T>(&self, until: u64, body: impl FnOnce() -> T) -> T {
-        struct Restored<'c>(&'c Cell<Option<u64>>, Option<u64>);
-        impl Drop for Restored<'_> {
-            fn drop(&mut self) {
-                self.0.set(self.1);
-            }
-        }
-        let outer = self.0.ceiling.get();
-        let _restored = Restored(&self.0.ceiling, outer);
-        let lower = outer.map_or(until, |outer| outer.min(until));
-        self.0.ceiling.set(Some(lower));
-        body()
+        let outer = self.0.ceiling.replace(Some(until));
+        let made = body();
+        self.0.ceiling.set(outer);
+        made
     }
 
     fn capped(&self, to: u64) -> u64 {
