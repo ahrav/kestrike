@@ -3228,6 +3228,76 @@ fn a_renewed_tenure_whose_warm_load_reports_a_damaged_suffix_halts_the_load() {
     assert!(gate.unreleased().any(|held| held.id == action.id));
 }
 
+/// A renewed tenure whose warm load ended refused holds and serves nothing, and its host's report carries the entry
+/// at the record's tenure with the load's refusal. The grade reads the refusal as load damage whatever the account
+/// holds: an account with one unread suffix block and no damage, and no account at all for a load refused before its
+/// stage. The gate halts on its next tick, ahead of the progress bound, with the action unreleased. The same entry
+/// with no refusal stays inconclusive, and a refusal the entry of the tenure before the restart reports halts
+/// nothing.
+#[test]
+fn a_renewed_tenure_whose_warm_load_ended_refused_halts_the_load() {
+    use crate::failover::report::{Ended, Metadata, Phase, VolumeEntry};
+    use crate::storage::LoadRefusal;
+    let mut world = solo();
+    let mut gate = gate();
+    let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    let action = first.admitted[0];
+    world.later(20);
+    world.entry(1).load_refusal = Some(LoadRefusal::Unreadable);
+    assert_eq!(
+        grade(&action, &world.observation(), &bounds()),
+        Grade::Inconclusive,
+        "a refusal of the tenure before the restart"
+    );
+    let before = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(before.state, State::Verifying);
+    world.complete(&action);
+    let serving = *world.entry(1);
+    let held = |refusal: Option<LoadRefusal>, account: Option<Retention>| VolumeEntry {
+        role: serving.role,
+        tenure: serving.tenure,
+        phase: Some(Phase::Held),
+        ended: Some(Ended::Held),
+        metadata: Some(Metadata::Unloadable),
+        load_refusal: refusal,
+        retention: account,
+        served: Some(0),
+        ..VolumeEntry::unobserved(serving.volume, serving.shard)
+    };
+    let mut unread = damaged().unwrap();
+    (unread.first_damage, unread.installed, unread.suffix_unread) = (None, 0, 1);
+    *world.entry(1) = held(None, Some(unread));
+    assert_eq!(
+        grade(&action, &world.observation(), &bounds()),
+        Grade::Inconclusive,
+        "a tenure that serves nothing and reports no refusal"
+    );
+    let rows = [
+        (
+            "an unread suffix block",
+            LoadRefusal::Unreadable,
+            Some(unread),
+        ),
+        ("a load refused before its stage", LoadRefusal::Limits, None),
+    ];
+    for (row, refusal, account) in rows {
+        *world.entry(1) = held(Some(refusal), account);
+        assert!(world.entry(1).held_load(), "{row}");
+        assert_eq!(
+            grade(&action, &world.observation(), &bounds()),
+            Grade::Unhealthy(Reason::LoadDamage),
+            "{row}"
+        );
+    }
+    let halted = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        (halted.state, halted.reason),
+        (State::Halted, Some(Reason::LoadDamage))
+    );
+    assert!(world.now_us < action.admitted_us + bounds().progress_us());
+    assert!(gate.unreleased().any(|held| held.id == action.id));
+}
+
 #[test]
 fn a_rebuild_refuses_rows_that_leave_more_unverified_actions_than_one_per_zone_host() {
     let world = World::new();

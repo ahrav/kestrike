@@ -59,7 +59,7 @@
 //!   that ALIVE veto while the last sync places the prober outside the suspect's partition and refuses it otherwise.
 //! - REPORT-PER-PERIOD: the agent seals a schema-3 report through its [`Writer`] at the first turn and at each turn
 //!   once the writer's period has passed, with one entry per fresh status that carries a report entry naming its
-//!   own volume, shard and tenure, and one entry per latched held restart (HELD-RESTART-LATCH), so a host whose
+//!   own volume, shard and tenure, and one entry per latched final held status (HELD-RESTART-LATCH), so a host whose
 //!   processes send no such entry seals an empty report. The
 //!   entries of the last sync's roles come first and a report holds [`MAX_ENTRIES`], so the entry of a role the
 //!   sync no longer lists takes a place only when every listed role's entry has one. A heartbeat holds one entry per
@@ -78,7 +78,9 @@
 //! - HELD-RESTART-LATCH: the final status of a restart held after a bump whose reply is unknown
 //!   ([`held_status`](super::recover::held_status)) latches for its volume, outside the freshness rule, and each
 //!   report seals its diagnostic entry while the latch stands; the entry seals from the latch alone and credits no
-//!   owned role in the producer-missing gauge, since its process has ended. The latch clears on a later status of
+//!   owned role in the producer-missing gauge, since its process has ended. The final status of a bring-up held on
+//!   a refused warm load ([`held_load_status`](super::recover::held_load_status)) latches by the same rule, and its
+//!   entry, at the tenure its incarnation activated, seals and counts the same way. The latch clears on a later status of
 //!   the volume that passes INCARNATION-ORDER and the replay checks, a new incarnation's `Starting` status included
 //!   (STARTING-ORDER in [`super`]); on a sync that lists no record of the shard, or lists one at or past the
 //!   status's target unless it names this host owner of the volume at the target or one attempt above it; and with
@@ -685,14 +687,15 @@ impl Agent {
             })
             .take(MAX_ENTRIES)
             .collect();
-        // A waiting process's entry and a held restart's diagnostic entry, whose process has ended, produce no owned
-        // role's entry.
+        // A waiting process's entry and a final held entry, a held restart's or a held load's, whose process has ended,
+        // produce no owned role's entry.
         let produced = (self.owned.as_ref()).map(|owned| {
             producer_missing(owned.iter().map(|&(shard, volume)| {
                 (entries.iter()).any(|entry| {
                     (entry.shard, entry.volume) == (shard, volume)
                         && entry.phase != Some(Phase::Standby)
                         && !entry.held_restart()
+                        && !entry.held_load()
                 })
             }))
         });
@@ -715,10 +718,11 @@ impl Agent {
     }
 
     /// A parked `status` with `tenure == None` can accept an entry with `Some` tenure when volume and shard match.
-    /// A `Held` status with no tenure accepts an entry with a tenure only as a held restart's diagnostic entry: the
-    /// status carries the exit label `held` and names a target, the entry's tenure is [`held_tenure`] of that
-    /// target, and the entry has the shape [`VolumeEntry::held_restart`] names. All other statuses require matching tenure as
-    /// well. A `Standby` status and its entry also hold no tenure, and the entry no serving state and the role
+    /// A `Held` status with no tenure accepts an entry with a tenure only as a final held entry: the status carries
+    /// the exit label `held` and names a target, the entry's tenure is [`held_tenure`] of that target, and the entry
+    /// has the shape [`VolumeEntry::held_restart`] names, a held restart's diagnostic entry, or the shape
+    /// [`VolumeEntry::held_load`] names, the entry of a bring-up held on a refused warm load. All other statuses
+    /// require matching tenure as well. A `Standby` status and its entry also hold no tenure, and the entry no serving state and the role
     /// `Standby` or `Unrecorded`, so a waiting process's entry never reads as an owner's.
     fn own_entry(status: &Status) -> Option<VolumeEntry> {
         let entry = status.entry?;
@@ -729,7 +733,7 @@ impl Agent {
                     && status
                         .target
                         .is_some_and(|target| entry.tenure == held_tenure(target))
-                    && entry.held_restart()
+                    && (entry.held_restart() || entry.held_load())
             }
             None => status.phase == Phase::Parked || entry.tenure.is_none(),
         };
@@ -746,8 +750,8 @@ impl Agent {
     }
 
     /// Whether `status` is a final status that [`hand_over`](super::recover::hand_over) gives the agent for a
-    /// restart held after a bump whose reply is unknown: phase `Held` with no tenure, the exit label `held` and the
-    /// diagnostic entry [`Agent::own_entry`] accepts.
+    /// restart held after a bump whose reply is unknown or for a bring-up held on a refused warm load: phase `Held`
+    /// with no tenure, the exit label `held` and an entry with a tenure that [`Agent::own_entry`] accepts.
     fn final_held(status: &Status) -> bool {
         status.phase == Phase::Held
             && status.tenure.is_none()

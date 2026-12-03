@@ -5403,7 +5403,8 @@ class Runbooks(unittest.TestCase):
 
     def test_a_committed_store_hold_says_which_held_restart_reaches_a_report(self):
         # A restart held on a store error other than `unknown` that ended `Exit::Held` hands over no final status:
-        # `held_status` builds one for the unknown bump alone, and the process has ended. The agent then seals no
+        # `held_status` builds one for the unknown bump alone, `held_load_status` builds one for a bring-up held on
+        # a refused warm load alone, and the process has ended. The agent then seals no
         # entry of the shard, so `hold-store`, which reads the entry's recovery part, has nothing to fire on, the
         # producer-missing gauge counts the volume and the shard reads silent. The section says so before step S1,
         # whose precondition reads that entry, and step S1 keeps the read of denied calls GD-6's deny phase rests on.
@@ -5413,9 +5414,11 @@ class Runbooks(unittest.TestCase):
         section = " ".join(found.group().split())
         for mark in ("A hold of this section whose incarnation ended `Exit::Held` leaves the host agent no entry of "
                      "the shard to seal",
-                     "the host code builds a held incarnation's final status only for a restart held after a bump "
+                     "the host code builds a held incarnation's final status for a restart held after a bump "
                      "whose reply is unknown (`held_status` in `host/recover.rs`; "
-                     "[RB-unknown-write](RB-unknown-write.md))",
+                     "[RB-unknown-write](RB-unknown-write.md)) and for a bring-up held on a refused warm load "
+                     "(`held_load_status` there; the row `load-refused` of "
+                     "[RB-route-recovery](RB-route-recovery.md)), a hold of this section is neither",
                      "and the process that held has ended",
                      "So `hold-store` fires on such a hold only where the owner binary, which does not ship on this "
                      "tree ([RB-activation](RB-activation.md)), publishes the refused attempt in a status of its own",
@@ -5435,6 +5438,7 @@ class Runbooks(unittest.TestCase):
                 self.assertIn(mark, check)
         host = ROOT / "crates/kestrike/src"
         for path, code in (("host/recover.rs", "entry.held_restart().then(|| Status {"),
+                           ("host/recover.rs", "entry.held_load().then(|| Status {"),
                            ("failover/report.rs", "Some(RecoveryNext::Hold),\n                Some(StoreClass::"
                             "Unknown),\n            )\n    }"),
                            ("host/exit.rs", "Self::Stopped | Self::Rerun(_) | Self::Held { .. } | Self::Deposed | "

@@ -288,7 +288,8 @@ pub enum Reason {
     Takeover,
     /// A host at the target digest reports a withdrawal other than the planned one.
     Withdrawal,
-    /// A renewed tenure's warm load reports slot damage, a suffix whose first hole is damage, or omitted entries.
+    /// A renewed tenure's warm load ended refused, or reports slot damage, a suffix whose first hole is damage, or
+    /// omitted entries.
     LoadDamage,
     /// The reconciler's store client raised a regression alarm.
     StoreRegression,
