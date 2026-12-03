@@ -6,8 +6,8 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
+use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
 use super::{
@@ -21,10 +21,10 @@ use crate::json::{self, Integer, Object, Value};
 use crate::measurement_frame::tracked_tree::{self, starts};
 use crate::measurement_frame::{Sources, repository_path};
 use crate::paths::tests::Scratch;
+use crate::readiness::README;
 use crate::readiness::documents_support;
 use crate::readiness::documents_support::text as text_value;
 use crate::readiness::reads::walked;
-use crate::readiness::{README, open_beneath};
 use crate::text::Text;
 
 const RECORDED: &str = include_str!("sources_recorded.json");
@@ -33,26 +33,46 @@ static VALUES: std::sync::LazyLock<Object> = std::sync::LazyLock::new(|| {
     documents_support::admitted(RECORDED).unwrap_or_else(|why| panic!("{why}"))
 });
 
+/// `side_file` creates the file `name` beside `path` with `bytes`. Where a file of that name stands
+/// there, `side_file` panics unless it holds `bytes`.
+fn side_file(path: &Path, name: &str, bytes: &[u8]) {
+    let at = path
+        .parent()
+        .expect("a stand-in has a directory")
+        .join(name);
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&at)
+    {
+        Ok(mut file) => file.write_all(bytes).expect("the side file is written"),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => assert_eq!(
+            fs::read(&at).expect("the side file reads"),
+            bytes,
+            "another stand-in keeps {}",
+            at.display()
+        ),
+        Err(error) => panic!("{}: {error}", at.display()),
+    }
+}
+
 /// `stand_in` writes a shell script at `path` that reads the log's path from `<name>.log` in its
 /// invocation path's directory, appends `name` as a line to that log, and runs `body`, in which
-/// `$here` is that directory. `stand_in` writes `<name>.log` beside `path` with the bytes of `log`.
-/// The script's text holds `name`, a word of ASCII letters, digits and hyphens, and `body`.
+/// `$here` is that directory. The script exits with status 97 ahead of `body` where it cannot read
+/// `<name>.log` or append to the log. [`side_file`] writes `<name>.log` beside `path` with the bytes
+/// of `log`, so two stand-ins of one name in one directory keep one log. The script's text holds
+/// `name`, a word of ASCII letters, digits and hyphens, and `body`.
 pub(crate) fn stand_in(path: &Path, name: &str, log: &Path, body: &str) {
     assert!(
         name.bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'),
         "the stand-in's name {name:?} is a word"
     );
-    let beside = path.parent().expect("a stand-in has a directory");
-    fs::write(
-        beside.join(format!("{name}.log")),
-        log.as_os_str().as_bytes(),
-    )
-    .expect("the log's path is written");
+    side_file(path, &format!("{name}.log"), log.as_os_str().as_bytes());
     script(
         path,
         &format!(
-            "#!/bin/sh\nhere=${{0%/*}}\nlog=$(/usr/bin/cat \"$here/{name}.log\"; echo .)\necho {name} >> \"${{log%.}}\"\n{body}"
+            "#!/bin/sh\nhere=${{0%/*}}\nlog=$(/usr/bin/cat \"$here/{name}.log\" && echo .) || exit 97\necho {name} >> \"${{log%.}}\" || exit 97\n{body}"
         ),
     );
 }
@@ -60,13 +80,15 @@ pub(crate) fn stand_in(path: &Path, name: &str, log: &Path, body: &str) {
 /// `python` writes at `path` a stand-in for the frame's Python command. It appends `python` to `log`
 /// as it starts, reads its standard input to the end, and prints `declared` and then each of
 /// `declared` on a line of its own, as the frame's child prints a source's declarations, then exits 0.
-/// Python stand-ins in the same directory share `python.reply`; each call to `python` replaces the
-/// shared reply.
+/// [`side_file`] writes the reply to `python.reply` beside `path`, so the Python stand-ins of one
+/// directory give one reply.
 pub(crate) fn python(path: &Path, log: &Path, declared: &[&str]) {
     let reply: String = declared.iter().map(|line| format!("{line}\n")).collect();
-    let beside = path.parent().expect("a stand-in has a directory");
-    fs::write(beside.join("python.reply"), format!("declared\n{reply}"))
-        .expect("the reply is written");
+    side_file(
+        path,
+        "python.reply",
+        format!("declared\n{reply}").as_bytes(),
+    );
     stand_in(
         path,
         "python",
@@ -86,7 +108,8 @@ pub(crate) struct ModuleStandIns {
 /// holds `lister`'s path as a JSON string. `lister` prints a `module` row for each line matching
 /// `^mod <name>;$`, `production` for the plain line and `gated` for the same line prefixed with
 /// `#[cfg(test)] `, where `<name>` holds lowercase ASCII letters, underscores and bytes outside
-/// ASCII, and a production `item` row for each line's head matching `^pub [a-z]* [A-Za-z]*`.
+/// ASCII, and a production `item` row for each line's head matching `^pub [a-z]* [A-Za-z]*`. It
+/// unsets `POSIXLY_CORRECT` so `sed` interprets `\x80-\xff` as the byte range 0x80 through 0xff.
 /// [`python`] creates the Python stand-in with `declared`.
 pub(crate) fn module_stand_ins(directory: &Path, declared: &[&str]) -> ModuleStandIns {
     let (cargo, lister, python_path) = (
@@ -119,7 +142,7 @@ pub(crate) fn module_stand_ins(directory: &Path, declared: &[&str]) -> ModuleSta
         &lister,
         "lister",
         &log,
-        "LC_ALL=C /usr/bin/sed -n -e 's/^#\\[cfg(test)\\] mod \\([a-z_\\x80-\\xff]*\\);$/gated\\tmodule\\tmod \\1/p' -e 's/^mod \\([a-z_\\x80-\\xff]*\\);$/production\\tmodule\\tmod \\1/p' -e 's/^\\(pub [a-z]* [A-Za-z]*\\).*/production\\titem\\t\\1/p'\n",
+        "unset POSIXLY_CORRECT\nLC_ALL=C /usr/bin/sed -n -e 's/^#\\[cfg(test)\\] mod \\([a-z_\\x80-\\xff]*\\);$/gated\\tmodule\\tmod \\1/p' -e 's/^mod \\([a-z_\\x80-\\xff]*\\);$/production\\tmodule\\tmod \\1/p' -e 's/^\\(pub [a-z]* [A-Za-z]*\\).*/production\\titem\\t\\1/p'\n",
     );
     python(&python_path, &log, declared);
     ModuleStandIns {
@@ -461,12 +484,15 @@ fn unquoted(text: &str) -> Option<(Text, &str)> {
             'n' => 10,
             'r' => 13,
             'x' | 'u' | 'U' => {
-                let width = [('x', 2), ('u', 4), ('U', 8)]
-                    .into_iter()
-                    .find_map(|(sign, width)| (sign == escape).then_some(width))?;
+                let width = match escape {
+                    'x' => 2,
+                    'u' => 4,
+                    _ => 8,
+                };
                 let digits: String = read.by_ref().take(width).map(|(_, digit)| digit).collect();
-                (digits.len() == width).then_some(())?;
-                u32::from_str_radix(&digits, 16).ok()?
+                let hex =
+                    digits.len() == width && digits.bytes().all(|digit| digit.is_ascii_hexdigit());
+                u32::from_str_radix(&digits, 16).ok().filter(|_| hex)?
             }
             _ => return None,
         };
@@ -475,17 +501,18 @@ fn unquoted(text: &str) -> Option<(Text, &str)> {
     None
 }
 
-/// `respelled` substitutes `to` for `from` in `text`. When `text.to_str()` succeeds and the first
-/// `PosixPath(` immediately precedes a literal that [`unquoted`] decodes to a path starting with
-/// `from`, and `)` immediately follows the literal, `respelled` rewrites that literal as
-/// [`Text::repr`] of that path with `to` for `from`.
+/// `respelled` substitutes `to` for `from` in `text`. When `text.to_str()` succeeds, the first
+/// `PosixPath(` immediately precedes a literal that is the [`Text::repr`] of the path [`unquoted`]
+/// decodes it to, and `)` immediately follows the literal, `respelled` rewrites that literal as
+/// the repr of that path with `to` for `from`.
 pub(crate) fn respelled(text: &Text, from: &Text, to: &Text) -> Text {
     let plain = |text: &Text| text.replace(from, to);
     let parts = text.to_str().and_then(|text| {
         let (head, rest) = text.split_once("PosixPath(")?;
         let (path, tail) = unquoted(rest)?;
+        let literal = &rest[..rest.len() - tail.len()];
         let tail = tail.strip_prefix(')')?;
-        path.starts_with(from).then_some((head, path, tail))
+        (literal == path.repr()).then_some((head, path, tail))
     });
     let Some((head, path, tail)) = parts else {
         return plain(text);
@@ -556,7 +583,14 @@ fn planted_in(row: &Row, scratch: Scratch) -> Planted {
     let files = tree_files(row);
     let root = scratch.0.join("tree");
     for (path, content) in files {
-        let path = root.join(path.to_os().expect("a tree's path has an encoding"));
+        let below = PathBuf::from(path.to_os().expect("a tree's path has an encoding"));
+        assert!(
+            below
+                .components()
+                .all(|part| matches!(part, std::path::Component::Normal(_))),
+            "the tree's path {path:?} holds names alone"
+        );
+        let path = root.join(below);
         fs::create_dir_all(path.parent().expect("a file has a directory"))
             .expect("the file's directory is made");
         match documents_support::text_of(Some(content)).and_then(|text| text.strip_prefix("<link:"))
@@ -691,7 +725,7 @@ impl Seam {
         let locate = |root: &Path, path: &Text| self.locate(root, path);
         call(&Steps {
             limit: self.limit,
-            walk: &open_beneath,
+            walk: super::STEPS.walk,
             read: &read,
             locate: &locate,
         })
@@ -732,21 +766,47 @@ impl Seam {
     }
 }
 
-/// `evaluated` calls the row's function over the tree at `root` and returns its value as the values
-/// file writes it, with the count of reads of the seam's source. For `anchored_source`,
-/// `check_action` and `check_sections`, a row with a seam calls the private form under the seam's
-/// steps.
+/// `evaluated` calls the row's function over the tree at `root` with a fresh `Seen` and returns its
+/// value as the values file writes it, with the count of reads of the seam's source. A row with a
+/// seam runs under the seam's steps.
 fn evaluated(row: &Row, root: &Path, sources: &mut Sources) -> (Result<Value, Refusal>, usize) {
     let seam = Seam::new(row.seam, root);
+    let seen = &mut Seen::default();
+    let result = evaluated_with(row, root, sources, seen, row.seam.map(|_| &seam));
+    (result, seam.reads.get())
+}
+
+/// `evaluated_with` calls the row's function over the tree at `root` with the caller's `seen` and
+/// returns its value as the values file writes it. Under a `seam`, `anchored_source`, `check_action`
+/// and `check_sections` rows dispatch directly to their private functions with the seam's steps.
+fn evaluated_with(
+    row: &Row,
+    root: &Path,
+    sources: &mut Sources,
+    seen: &mut Seen,
+    seam: Option<&Seam>,
+) -> Result<Value, Refusal> {
     let Value::Object(args) = rooted(&Value::Object(row.args.clone()), root) else {
         unreachable!("a rooted object is an object");
     };
-    let mut seen = Seen::default();
-    let result = seam.lend(|steps| match row.used {
+    match seam {
+        Some(seam) => seam.lend(|steps| called(row, &args, sources, seen, Some(steps))),
+        None => called(row, &args, sources, seen, None),
+    }
+}
+
+fn called(
+    row: &Row,
+    args: &Object,
+    sources: &mut Sources,
+    seen: &mut Seen,
+    steps: Option<&Steps<'_>>,
+) -> Result<Value, Refusal> {
+    match row.used {
         "anchored_source" => {
             let owner = Text::from(word(Some(member(row.args, "owner")), row.name));
             let kind = word(Some(member(row.args, "kind")), row.name);
-            items(&args, "anchors")
+            items(args, "anchors")
                 .iter()
                 .map(|pair| {
                     let Value::Array(pair) = pair else {
@@ -755,10 +815,9 @@ fn evaluated(row: &Row, root: &Path, sources: &mut Sources) -> (Result<Value, Re
                     let [path, symbol] = pair.as_slice() else {
                         panic!("an anchor is a pair, not {pair:?}");
                     };
-                    let data = if row.seam.is_some() {
-                        anchored(&owner, kind, path, symbol, &mut seen, sources, steps)
-                    } else {
-                        anchored_source(&owner, kind, path, symbol, &mut seen, sources)
+                    let data = match steps {
+                        Some(steps) => anchored(&owner, kind, path, symbol, seen, sources, steps),
+                        None => anchored_source(&owner, kind, path, symbol, seen, sources),
                     }?;
                     Ok(Value::String(Text::from(crate::python::hexdigest(&data))))
                 })
@@ -767,18 +826,17 @@ fn evaluated(row: &Row, root: &Path, sources: &mut Sources) -> (Result<Value, Re
         }
         "check_action" => {
             let name = Text::from(word(Some(member(row.args, "name")), row.name));
-            let verified = match member(&args, "verified") {
+            let verified = match member(args, "verified") {
                 Value::Bool(verified) => *verified,
                 other => panic!("{}: verified is a boolean, not {other:?}", row.name),
             };
-            items(&args, "actions")
+            items(args, "actions")
                 .iter()
                 .map(|action| {
                     let action = object(Some(action), "an action");
-                    let found = if row.seam.is_some() {
-                        action_with(&name, action, verified, &mut seen, sources, steps)
-                    } else {
-                        check_action(&name, action, verified, &mut seen, sources)
+                    let found = match steps {
+                        Some(steps) => action_with(&name, action, verified, seen, sources, steps),
+                        None => check_action(&name, action, verified, seen, sources),
                     }?;
                     Ok(found.map_or(Value::Null, Value::String))
                 })
@@ -786,11 +844,10 @@ fn evaluated(row: &Row, root: &Path, sources: &mut Sources) -> (Result<Value, Re
                 .map(Value::Array)
         }
         "check_sections" => {
-            let (sections, readme) = (member(&args, "sections"), readme_of(args.get("readme")));
-            if row.seam.is_some() {
-                sections_with(sections, readme, &mut seen, sources, steps)
-            } else {
-                check_sections(sections, readme, &mut seen, sources)
+            let (sections, readme) = (member(args, "sections"), readme_of(args.get("readme")));
+            match steps {
+                Some(steps) => sections_with(sections, readme, seen, sources, steps),
+                None => check_sections(sections, readme, seen, sources),
             }
             .map(|found| sections_value(&found))
         }
@@ -799,19 +856,16 @@ fn evaluated(row: &Row, root: &Path, sources: &mut Sources) -> (Result<Value, Re
             let found_readme = args
                 .get("found_readme")
                 .map_or(readme, |found| readme_of(Some(found)));
-            check_sections(member(&args, "sections"), found_readme, &mut seen, sources).map(
-                |found| {
-                    let cited: BTreeSet<String> = items(&args, "cited")
-                        .iter()
-                        .map(|anchor| word(Some(anchor), "a cited anchor").to_owned())
-                        .collect();
-                    bound_value(bound_sources(&cited, readme, &found))
-                },
-            )
+            check_sections(member(args, "sections"), found_readme, seen, sources).map(|found| {
+                let cited: BTreeSet<String> = items(args, "cited")
+                    .iter()
+                    .map(|anchor| word(Some(anchor), "a cited anchor").to_owned())
+                    .collect();
+                bound_value(bound_sources(&cited, readme, &found))
+            })
         }
         other => panic!("no tree row uses {other}"),
-    });
-    (result, seam.reads.get())
+    }
 }
 
 fn decoding(row: &Row) -> Value {
@@ -1426,7 +1480,7 @@ fn a_fault_of_the_read_passes_on_unchanged() {
     ] {
         let steps = Steps {
             limit: super::INPUT_LIMIT,
-            walk: &open_beneath,
+            walk: super::STEPS.walk,
             read,
             locate: &repository_path,
         };
@@ -1752,7 +1806,7 @@ fn the_anchor_holds_the_bytes_of_the_file_the_walk_opened() {
     };
     let steps = Steps {
         limit: super::INPUT_LIMIT,
-        walk: &open_beneath,
+        walk: super::STEPS.walk,
         read: &swapped,
         locate: &repository_path,
     };
@@ -1817,25 +1871,32 @@ fn one_seen_holds_a_source_across_actions_and_sections() {
     );
 }
 
-/// `returned` reads the calling thread's `rchar` from `/proc/thread-self/io`: the kernel's count of
-/// the bytes that read calls have returned to the thread. It returns that count with the length of
-/// the text it read, which the kernel adds to the count once this read returns.
+/// `returned` reads the calling thread's `rchar` from `/proc/thread-self/io`: the count that a Linux
+/// kernel built with task I/O accounting (`CONFIG_TASK_XACCT`) keeps of the bytes that read calls
+/// have returned to the thread. It returns that count with the length of the text it read, which
+/// the kernel adds to the count once this read returns.
 fn returned() -> (u64, u64) {
-    let account =
-        fs::read_to_string("/proc/thread-self/io").expect("the thread's I/O account reads");
+    const ACCOUNT: &str = "/proc/thread-self/io";
+    let account = fs::read_to_string(ACCOUNT).unwrap_or_else(|error| {
+        panic!("{ACCOUNT} reads on a Linux kernel with CONFIG_TASK_XACCT: {error}")
+    });
     let count = account
         .lines()
         .find_map(|line| line.strip_prefix("rchar: "))
         .and_then(|count| count.parse().ok())
-        .expect("the account holds rchar");
+        .unwrap_or_else(|| {
+            panic!("{ACCOUNT} holds rchar on a kernel with CONFIG_TASK_XACCT: {account:?}")
+        });
     let length = u64::try_from(account.len()).expect("a length fits a u64");
     (count, length)
 }
 
-/// The walk step uses the same walk as [`open_beneath`] and records each opened name, so `opened`
-/// holds every open that the anchor makes below the root. The walk step reads the thread's count of
-/// returned bytes once the walk ends, and the read step reads it again behind `read_limited`, so
-/// `read` holds the number of bytes its read calls returned.
+/// The walk step runs the walk of [`open_beneath`] and keeps each name that walk is about to open
+/// for the anchor's own path, so `opened` is that walk's trace. The walk step reads the thread's
+/// count of returned bytes ahead of the walk, and the read step reads it again behind
+/// `read_limited`, so `read` holds the bytes that read calls returned to the thread from the walk's
+/// start to the read's end. Each arm runs twice and holds the lower count, since the allocator reads
+/// one kernel setting once in a process, when a thread's heap first shrinks.
 #[test]
 fn a_refused_size_reads_no_byte_and_a_missed_look_opens_no_leaf() {
     let planted = base_planted();
@@ -1847,26 +1908,25 @@ fn a_refused_size_reads_no_byte_and_a_missed_look_opens_no_leaf() {
     let file = planted.root.join("crates/x/src/store.rs");
     let size = fs::metadata(&file).expect("the source has a status").len();
     let opened = std::cell::RefCell::new(Vec::new());
-    let walk_end = Cell::new(None);
+    let walk_start = Cell::new(None);
     let read = Cell::new(None);
     let counted = |root: &Path, path: &Text| {
         let keep = |name: &Path| opened.borrow_mut().push(name.to_path_buf());
-        let reached = walked(root, path, &keep, &fs::File::metadata);
-        walk_end.set(Some(returned()));
-        reached
+        walk_start.set(Some(returned()));
+        walked(root, path, &keep, &fs::File::metadata)
     };
     let observed = |opened: fs::File, at: &Path, what: &Text, limit| {
         let got = read_limited(opened, at, what, limit);
         let (count, _) = returned();
-        let (start, account) = walk_end.get().expect("the walk ends ahead of the read");
+        let (start, account) = walk_start.get().expect("the walk starts ahead of the read");
         read.set(Some(count - start - account));
         got
     };
-    let check = |limit, locate: super::Locate<'_>| {
+    let once = |limit, locate: super::Locate<'_>| {
         opened.borrow_mut().clear();
-        walk_end.set(None);
+        walk_start.set(None);
         read.set(None);
-        anchored(
+        let got = anchored(
             &owner,
             "action",
             &path,
@@ -1879,9 +1939,17 @@ fn a_refused_size_reads_no_byte_and_a_missed_look_opens_no_leaf() {
                 read: &observed,
                 locate,
             },
-        )
-        .map(|_| ())
-        .map_err(|refusal| refusal.sentence().to_string())
+        );
+        let got = got
+            .map(|_| ())
+            .map_err(|refusal| refusal.sentence().to_string());
+        (got, opened.borrow().clone(), read.get())
+    };
+    let check = |limit, locate: super::Locate<'_>| {
+        let (got, trace, count) = once(limit, locate);
+        let (again, same_trace, second) = once(limit, locate);
+        assert_eq!((&got, &trace), (&again, &same_trace));
+        (got, trace, count.min(second))
     };
     let names: Vec<PathBuf> = [planted.root.as_path()]
         .into_iter()
@@ -1889,14 +1957,14 @@ fn a_refused_size_reads_no_byte_and_a_missed_look_opens_no_leaf() {
         .map(Path::to_path_buf)
         .collect();
     for (limit, whole) in [(size, true), (size - 1, false)] {
-        let got = check(limit, &repository_path);
+        let (got, trace, count) = check(limit, &repository_path);
         let refused = format!(
             "runbook demo action source PosixPath({}) exceeds {limit} bytes",
             Text::from_os(file.as_os_str()).repr()
         );
         assert_eq!(got, if whole { Ok(()) } else { Err(refused) });
-        assert_eq!(read.get(), Some(if whole { size } else { 0 }));
-        assert_eq!(*opened.borrow(), names);
+        assert_eq!(count, Some(if whole { size } else { 0 }));
+        assert_eq!(trace, names);
     }
     let rows = rows();
     let unread = named(
@@ -1905,15 +1973,11 @@ fn a_refused_size_reads_no_byte_and_a_missed_look_opens_no_leaf() {
     );
     let missed =
         |_: &Path, named: &Text| Err(crate::text::text!("path ", named, " does not resolve"));
-    assert_eq!(
-        check(super::INPUT_LIMIT, &missed).err(),
-        sentence(unread),
-        "{}",
-        unread.name
-    );
-    assert_eq!((opened.borrow().len(), read.get()), (0, None));
-    assert_eq!(check(super::INPUT_LIMIT, &repository_path), Ok(()));
-    assert_eq!((&*opened.borrow(), read.get()), (&names, Some(size)));
+    let (got, trace, count) = check(super::INPUT_LIMIT, &missed);
+    assert_eq!(got.err(), sentence(unread), "{}", unread.name);
+    assert_eq!((trace.len(), count), (0, None));
+    let (got, trace, count) = check(super::INPUT_LIMIT, &repository_path);
+    assert_eq!((got, trace, count), (Ok(()), names, Some(size)));
 }
 
 /// Each arm starts from an environment that holds neither launcher variable. The frame faults
@@ -1969,9 +2033,11 @@ fn the_cleaned_sources_start_python_under_a_set_launcher_variable() {
     }
 }
 
-/// The action and the section name one file by different symbols, so the section's anchor finds no
+/// The action and each section name one file by different symbols, so the section's anchor finds no
 /// resolved anchor in `Seen` and takes the file's bytes from the read `Seen` holds for the path. The
-/// control gives the section a fresh `Seen`, so the section reads the file again.
+/// second section's symbol is absent from the file, so its refusal shows that the held bytes are
+/// judged for the section's own symbol. The control gives the section a fresh `Seen`, so the section
+/// reads the file again.
 #[test]
 fn one_seen_reads_a_file_once_for_an_action_and_a_section_of_another_symbol() {
     let rows = rows();
@@ -1983,82 +2049,62 @@ fn one_seen_reads_a_file_once_for_an_action_and_a_section_of_another_symbol() {
         &rows,
         "a section that anchors an action's source by another symbol reads it",
     );
-    assert_eq!(acted.tree, sectioned.tree);
-    assert!(same(
-        wrapped(acted.seam).as_ref(),
-        wrapped(sectioned.seam).as_ref()
-    ));
-    let name = Text::from(word(Some(member(acted.args, "name")), acted.name));
+    let unresolved = named(
+        &rows,
+        "a listed declaration that does not resolve is refused",
+    );
     let action = object(items(acted.args, "actions").first(), "an action");
-    let anchor = |key: &str| python_text(member(action, key));
-    let listed: Vec<(Text, Text)> = items(sectioned.args, "sections")
-        .iter()
-        .flat_map(|section| items(object(Some(section), "a section"), "sources"))
-        .map(|source| object(Some(source), "a source"))
-        .map(|source| {
-            (
-                python_text(member(source, "path")),
-                python_text(member(source, "symbol")),
-            )
-        })
-        .filter(|(path, _)| *path == anchor("path"))
-        .collect();
-    assert_eq!(listed.len(), 1, "{listed:?}");
-    assert_ne!(listed[0].1, anchor("symbol"));
+    let anchor = |key: &str| crate::python::str_of(member(action, key));
+    for row in [sectioned, unresolved] {
+        assert_eq!(row.tree, acted.tree, "{}", row.name);
+        assert!(row.files.is_none() && acted.files.is_none(), "{}", row.name);
+        let symbols: Vec<Text> = items(row.args, "sections")
+            .iter()
+            .flat_map(|section| items(object(Some(section), "a section"), "sources"))
+            .map(|source| object(Some(source), "a source"))
+            .filter(|source| crate::python::str_of(member(source, "path")) == anchor("path"))
+            .map(|source| crate::python::str_of(member(source, "symbol")))
+            .collect();
+        assert_eq!(symbols.len(), 1, "{}: {symbols:?}", row.name);
+        assert_ne!(symbols[0], anchor("symbol"), "{}", row.name);
+    }
     let planted = planted(acted);
-    for (shared, reads) in [(true, 1), (false, 2)] {
+    for (section, shared, reads) in [
+        (sectioned, true, 1),
+        (unresolved, true, 1),
+        (sectioned, false, 2),
+    ] {
         let seam = Seam::new(acted.seam, &planted.root);
         let mut sources = built(&planted.root, &planted.tools);
         let mut seen = Seen::default();
-        let checked =
-            seam.lend(|steps| action_with(&name, action, true, &mut seen, &mut sources, steps));
-        let checked =
-            checked.map(|found| Value::Array(vec![found.map_or(Value::Null, Value::String)]));
-        holds(acted, &planted.root, &checked);
+        let root = &planted.root;
+        let checked = evaluated_with(acted, root, &mut sources, &mut seen, Some(&seam));
+        holds(acted, root, &checked);
         assert_eq!(seam.reads.get(), 1);
         if !shared {
             seen = Seen::default();
         }
-        let found = seam.lend(|steps| {
-            sections_with(
-                member(sectioned.args, "sections"),
-                readme_of(sectioned.args.get("readme")),
-                &mut seen,
-                &mut sources,
-                steps,
-            )
-        });
-        holds(
-            sectioned,
-            &planted.root,
-            &found.map(|found| sections_value(&found)),
+        let found = evaluated_with(section, root, &mut sources, &mut seen, Some(&seam));
+        holds(section, root, &found);
+        assert_eq!(
+            seam.reads.get(),
+            reads,
+            "{}, one Seen: {shared}",
+            section.name
         );
-        assert_eq!(seam.reads.get(), reads, "one Seen: {shared}");
     }
 }
 
-fn python_text(value: &Value) -> Text {
-    crate::python::str_of(value)
-}
-
-/// [`bound_sources`] finds a source's lines by binary search, so each list of line numbers that
-/// [`check_sections`] returns for a recorded row is in ascending order.
+/// Each list of line numbers that a recorded row of `check_sections` gives is in ascending order,
+/// the order in which [`bound_sources`] searches a source's lines. The case that runs every row
+/// compares the library's lists with these place by place.
 #[test]
 fn check_sections_gives_each_source_its_lines_in_ascending_order() {
     let rows = rows();
-    let mut trees: BTreeMap<String, Planted> = BTreeMap::new();
     let (mut lists, mut longest) = (0, 0);
     for row in rows.iter().filter(|row| row.used == "check_sections") {
-        if expected(row, Path::new("/")).0 != "value" {
+        let ("value", Value::Object(found)) = expected(row, Path::new("/")) else {
             continue;
-        }
-        let planted = trees
-            .entry(format!("{} {:?}", row.tree, row.files))
-            .or_insert_with(|| planted(row));
-        let mut sources = built(&planted.root, &planted.tools);
-        let (got, _) = evaluated(row, &planted.root, &mut sources);
-        let Ok(Value::Object(found)) = got else {
-            panic!("{}: {got:?}", row.name);
         };
         for (path, source) in found.iter() {
             let Value::Array(parts) = source else {
@@ -2080,11 +2126,12 @@ fn check_sections_gives_each_source_its_lines_in_ascending_order() {
     assert!(lists > 0 && longest > 2, "{lists} lists, {longest} lines");
 }
 
-/// The first arm's name needs no escape. The other arms record a name that holds an apostrophe and
-/// a backslash as Python's `repr` writes it, between quotation marks and, where the name also holds
-/// a quotation mark, between apostrophes.
+/// Python's `repr` uses double quotes for a name containing an apostrophe and single quotes when the
+/// name contains both quote characters. `rooted` and `respelled` round-trip paths with `repr`
+/// escapes. `rooted` uses plain text replacement for `<root>` in noncanonical path literals.
 #[test]
 fn a_recorded_path_is_read_back_before_it_is_written_under_the_root() {
+    let placeholder = Text::from("<root>");
     for root in ["/scratch/plain", "/scratch/dev's \\ here"] {
         for (recorded, name) in [
             ("PosixPath('<root>/store.rs')", "store.rs"),
@@ -2093,24 +2140,49 @@ fn a_recorded_path_is_read_back_before_it_is_written_under_the_root() {
                 "PosixPath('<root>/it\\'s\\\\\"here\".rs')",
                 "it's\\\"here\".rs",
             ),
+            (
+                "PosixPath('<root>/a\\tb\\nc\\rd\\xa0e\\u2028f\\U000e0001.rs')",
+                "a\tb\nc\rd\u{a0}e\u{2028}f\u{e0001}.rs",
+            ),
         ] {
             let sentence = format!("a source {recorded} exceeds 5 bytes of <root>");
             let path = Text::from_os(Path::new(root).join(name).as_os_str());
+            let under = format!(
+                "a source PosixPath({}) exceeds 5 bytes of {root}",
+                path.repr()
+            );
             assert_eq!(
                 rooted(&text_value(&sentence), Path::new(root)),
-                text_value(&format!(
-                    "a source PosixPath({}) exceeds 5 bytes of {root}",
-                    path.repr()
-                )),
+                text_value(&under),
                 "{recorded} under {root}"
+            );
+            assert_eq!(
+                respelled(&Text::from(under.as_str()), &Text::from(root), &placeholder),
+                Text::from(sentence.as_str()),
+                "{recorded} back from {root}"
+            );
+        }
+        for kept in [
+            "PosixPath(\"<root>/store.rs\")",
+            "PosixPath('<root>/\\u+073tore.rs')",
+            "PosixPath('<root>/it\\\"s.rs')",
+            "PosixPath('<root>/store.rs'",
+        ] {
+            assert_eq!(
+                rooted(&text_value(kept), Path::new(root)),
+                text_value(&kept.replace("<root>", root)),
+                "{kept} under {root}"
             );
         }
     }
-    let kept = "a source PosixPath('elsewhere/store.rs') and PosixPath('<root>/store.rs'";
+    let spelled = |text: &str| unquoted(text).map(|(spelled, tail)| (spelled, tail.to_owned()));
     assert_eq!(
-        rooted(&text_value(kept), Path::new("/scratch")),
-        text_value(&kept.replace("<root>", "/scratch"))
+        spelled("'a\\\"b' tail"),
+        Some((Text::from("a\"b"), " tail".to_owned()))
     );
+    for cut in ["'\\u+073'", "'\\x4'", "'\\q'", "'open", "open'"] {
+        assert_eq!(spelled(cut), None, "{cut}");
+    }
 }
 
 #[test]
@@ -2123,10 +2195,7 @@ fn the_stand_ins_start_below_a_directory_whose_name_holds_quote_signs() {
     let scratch = Scratch::new("sources-named");
     for name in ["plain", "dev's \"scratch\" \\ here"] {
         let parent = scratch.0.join(name);
-        std::fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&parent)
-            .expect("the named directory is made");
+        fs::create_dir(&parent).expect("the named directory is made");
         let planted = planted_in(row, Scratch::under(&parent, "sources"));
         assert!(planted.root.starts_with(&parent));
         assert!(planted.tools.log.starts_with(&parent));
@@ -2141,4 +2210,54 @@ fn the_stand_ins_start_below_a_directory_whose_name_holds_quote_signs() {
             );
         }
     }
+}
+
+#[test]
+fn the_lister_stand_in_reads_a_name_outside_ascii_under_posixly_correct() {
+    let rows = rows();
+    let row = named(
+        &rows,
+        "a Rust source whose name is no ASCII and that a mod line declares resolves",
+    );
+    let planted = planted(row);
+    for value in [None, Some("1")] {
+        let mut environ = tracked_tree::environ();
+        remove(&mut environ, "POSIXLY_CORRECT");
+        if let Some(value) = value {
+            set(&mut environ, "POSIXLY_CORRECT", OsString::from(value));
+        }
+        let mut sources = cleaned(&planted.root, &planted.tools, environ);
+        let (got, _) = evaluated(row, &planted.root, &mut sources);
+        holds(row, &planted.root, &got);
+    }
+}
+
+/// A stand-in whose `<name>.log` is missing or whose log is a directory exits with status 97 before
+/// executing its body. For the same directory and name, `stand_in` accepts the original log path and
+/// panics on a different one.
+#[test]
+fn a_stand_in_that_cannot_log_its_start_runs_no_body() {
+    let scratch = Scratch::new("sources-stand-in");
+    let (tool, log) = (scratch.0.join("tool"), scratch.0.join("starts.log"));
+    let ran = |path: &Path| {
+        let output = std::process::Command::new(path)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("the stand-in starts");
+        let printed = String::from_utf8(output.stdout).expect("the stand-in prints UTF-8");
+        (output.status.code(), printed)
+    };
+    stand_in(&tool, "tool", &log, "echo ran\n");
+    assert_eq!(ran(&tool), (Some(0), "ran\n".to_owned()));
+    assert_eq!(starts(&log), ["tool"]);
+    stand_in(&tool, "tool", &log, "echo ran\n");
+    let other = scratch.0.join("other.log");
+    let second = std::panic::catch_unwind(|| stand_in(&tool, "tool", &other, "echo ran\n"));
+    assert!(second.is_err(), "one name keeps one log in a directory");
+    let blocked = scratch.0.join("blocked");
+    stand_in(&blocked, "blocked", &scratch.0, "echo ran\n");
+    assert_eq!(ran(&blocked), (Some(97), String::new()));
+    fs::remove_file(scratch.0.join("tool.log")).expect("the log's path is removed");
+    assert_eq!(ran(&tool), (Some(97), String::new()));
+    assert_eq!(starts(&log), ["tool"]);
 }

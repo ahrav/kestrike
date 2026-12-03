@@ -3,7 +3,8 @@
 //! spells it, so a file that two anchors name by two spellings is read once for each spelling.
 //! [`check_sections`] compares the index's list of README sections with the sources the README cites.
 //! The caller's [`Seen`] keeps, for one check, the bytes read for each spelling of a path and each
-//! resolved anchor.
+//! resolved anchor, where the anchor's path and symbol are texts; an anchor whose symbol is another
+//! value reads its path again.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::File;
@@ -134,8 +135,10 @@ fn looked_up(name: &str) -> bool {
 /// resolved in. [`anchored_source`] fills both where the path and the symbol are texts. Both maps key
 /// a path by its text as written, so a file named by two spellings, such as its characters and the
 /// escapes of their UTF-8 bytes, is read once for each spelling and resolved once for each pair of a
-/// spelling and a symbol. Every call that uses a given `Seen` must use the same `Sources`, since
-/// `Seen` keys its caches by path and by `(path, symbol)`.
+/// spelling and a symbol. `anchors` gains an anchor once it resolves and its source decodes, so a
+/// later call on an anchor that was refused resolves it again in the bytes `reads` holds, and an
+/// anchor whose path or symbol is non-text bypasses both maps. Every call that uses a given `Seen`
+/// must use the same `Sources`, since `Seen` keys its caches by path and by `(path, symbol)`.
 #[derive(Debug, Default)]
 pub struct Seen {
     reads: HashMap<Text, (Option<PathBuf>, Arc<[u8]>)>,
@@ -695,7 +698,8 @@ fn cited_in_full(citations: &super::Citations) -> Result<(), Refusal> {
 /// order. `readme` is the text [`check_sections`] read to build `sources_of`, since the lines and
 /// spans `sources_of` holds are that text's. `bound_sources` finds the lines of a source by binary
 /// search, so `sources_of` holds each source's line numbers in ascending order, as [`check_sections`]
-/// returns them. Every line counts as linked where `cited` holds the empty anchor or [`sectioned`]
+/// returns them; over a list in another order it can leave out a declaration whose span holds a
+/// cited line. Every line counts as linked where `cited` holds the empty anchor or [`sectioned`]
 /// rejects `readme`. With no anchor or no README, the list is empty.
 pub fn bound_sources(
     cited: &BTreeSet<String>,
