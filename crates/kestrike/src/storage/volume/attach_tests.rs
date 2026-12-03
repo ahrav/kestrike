@@ -1574,6 +1574,7 @@ const THREE_COMMANDS_HELD_CLOCK: Shape = Shape {
 /// The first command's `Chunk` event is handed off inside the window; the grant of the second command then arrives after the authority stopped admitting.
 /// FRESH-AT-EFFECT: the grant submits no read command, no tick of the sixteen after it submits one, and the read ends `Quiesced` with no further `Chunk` event, its one chunk being the start of the record's payload.
 /// In the control, whose authority keeps admitting, the same grant submits the second command and the read ends `Complete` with exactly the record's payload, over two commands and over three.
+/// Either way the sixteen ticks deliver one `Done`.
 /// The serving clock reads its sample from the attach on, for a read of two commands and of three, or only from the first handoff on, for a read of three.
 #[test]
 fn a_grant_after_the_first_handoff_submits_no_command_once_the_authority_refuses() {
@@ -1652,7 +1653,7 @@ fn grant_after_the_first_handoff(case: Stop, rewind: bool, shape: Shape) {
         1 + second as u64,
         "at {case:?}"
     );
-    // The chunks' bytes in order, their count and the read's outcome, over sixteen ticks after the grant.
+    // The chunks' bytes in order, their count and the read's outcome, over sixteen ticks after the grant; a second `Done` among them fails the run.
     let mut bytes = Vec::new();
     let (mut chunks, mut done) = (0, None);
     for ticks in 0..=16 {
@@ -1666,7 +1667,9 @@ fn grant_after_the_first_handoff(case: Stop, rewind: bool, shape: Shape) {
                         let _ = volume.grant_read(op);
                     }
                 }
-                ReadEvent::Done { status, .. } => done = Some(status),
+                ReadEvent::Done { status, .. } => {
+                    assert_eq!(done.replace(status), None, "one Done at {case:?}");
+                }
             }
         }
         if ticks == 16 {

@@ -4,9 +4,11 @@
 //! empty body, a body of one 16-byte slice (a GET DATA frame's digest from `KeyRing::mac_input`, and a
 //! 16-byte PUT DATA body) and the same 16 bytes split over two slices; an 80-byte body stands beside them.
 //!
-//! `KeyRing::tag` hashes one input alone, `tag_pair` and the groups of `tags` take the group path, `tags`
-//! hashes an odd last input alone, and `vector_pass` runs where the CPU has it. `authenticate`,
-//! `authenticate_pair` and `authenticate_group` must accept a frame sealed with the HMAC computed here.
+//! `KeyRing::tag` hashes one input alone, `tag_pair` and the groups of four, three and two of `tags` take the
+//! group path, `tags` hashes an input alone only when it is the one input left to hash, which below the vector
+//! pass's fifteen inputs is the one input of a batch of one, and `vector_pass` runs where the CPU has it.
+//! `authenticate`, `authenticate_pair` and `authenticate_group` must accept a frame sealed with the HMAC
+//! computed here.
 //!
 //! Each test collects the tags or verdicts that differ from the HMAC into a list, lets the ring go, checks
 //! its premises and asserts last that the list is empty, so a failed check ends in the test's own result line.
@@ -295,8 +297,8 @@ fn a_pair_gets_the_hmac_of_each_frame_in_both_positions() {
 }
 
 /// `KeyRing::tags` gives each of 1 to 9 inputs the HMAC of its frame: batches of one shape, and batches
-/// that walk the shapes from each start, so every shape hashes in a group of four, in the pair and last
-/// alone.
+/// that walk the shapes from each start, so every shape hashes in a group of four, of three and of two, and
+/// alone in a batch of one.
 #[test]
 fn batches_of_one_to_nine_get_the_hmac_of_each_frame() {
     let (ring, material, mut digest) = (ring(), Material::new(), [0; 16]);
@@ -305,6 +307,8 @@ fn batches_of_one_to_nine_get_the_hmac_of_each_frame() {
     let mut alone = [false; 5];
     for count in 1..=9 {
         let mixed = (0..5).map(|shift| {
+            // The batch of one input from `shift` is `inputs[shift]`, the one input `tags` hashes alone.
+            alone[shift] |= count == 1;
             (
                 format!("from {}", SHAPES[shift]),
                 batch(&inputs, count, shift),
@@ -326,17 +330,12 @@ fn batches_of_one_to_nine_get_the_hmac_of_each_frame() {
                 ));
             }
         }
-        if count % 2 == 1 {
-            for shift in 0..5 {
-                alone[(count - 1 + shift) % 5] = true;
-            }
-        }
     }
     drop(ring);
 
     assert_eq!(
         alone, [true; 5],
-        "premise: every shape is the odd last input of some batch"
+        "premise: every shape is the one input of a batch of one, which tags hashes alone"
     );
     assert_eq!(wrong, Vec::<String>::new());
 }

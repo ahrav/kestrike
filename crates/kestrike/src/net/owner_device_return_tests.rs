@@ -35,7 +35,8 @@ use super::owner_tests::{
     TestOwner, client, collect, drive, key, open, payload, pool, read_custody, start,
 };
 
-/// The object's length: six read commands of the fixture's chunk length, so two buffers hold less than it.
+/// The object's length: three read commands, one read buffer of the fixture each, so two buffers hold less
+/// than it.
 const OBJECT_LEN: usize = 45_000;
 
 /// The link end the owner receives at.

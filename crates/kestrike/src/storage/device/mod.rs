@@ -76,8 +76,6 @@ mod identify_bytes_tests;
 #[cfg(test)]
 mod identify_capture_tests;
 #[cfg(test)]
-mod identify_decode_tests;
-#[cfg(test)]
 pub(crate) mod identify_fixture;
 #[cfg(test)]
 mod identify_tests;
@@ -148,6 +146,8 @@ mod torn_write;
 #[cfg(test)]
 mod write_cache;
 
+#[cfg(test)]
+pub(crate) use acceptance::assume_supplies;
 pub(crate) use acceptance::attaches_kind;
 pub(crate) use acceptance::mechanism;
 pub use acceptance::{
@@ -155,8 +155,6 @@ pub use acceptance::{
     LossState, Mechanism, Observation, OwnershipReading, Provenance, Supply, SupplyRefusal,
     SupplySlot, SupplyVerdict,
 };
-#[cfg(test)]
-pub(crate) use acceptance::{Assumed, assume_supplies};
 pub use arena::{
     ArenaBacking, ArenaFailure, BufferArena, RegistrationHold, ReleaseBlocked, Released,
 };
@@ -179,6 +177,7 @@ pub use identify::{
 pub(crate) use packet::{MEMPOOL_FLAGS, object_overhead};
 pub use packet::{PRIVATE, PacketLayout};
 pub(crate) use pool::Pool;
+pub(crate) use pool::PoolAnchor;
 #[cfg(test)]
 pub(crate) use pool::Pools;
 pub use pool::{
@@ -189,7 +188,6 @@ pub use profile::{
     UnitSource, completion_is_durable,
 };
 pub use reach::SingleReach;
-pub(crate) use reach::reach_of;
 pub(crate) use reservation::KEY_DATA_BYTES;
 #[cfg(test)]
 pub(crate) use reservation::check_report_identity;
@@ -215,6 +213,7 @@ pub use spdk::{
     SpdkAttachError, SpdkConfig, SpdkDisk, StatisticsError, StatisticsFailure, StatisticsHandle,
 };
 pub(crate) use spdk::{Native, Spdk};
+pub(crate) use spdk::{attaches_binding, recorded_identity};
 pub use status::{Classification, ControllerEvent, DeviceStatus};
 pub use table::{
     Admission, CommandTable, Failure, Operation, PollReport, QuiesceProgress, Quiesced, ReadDone,

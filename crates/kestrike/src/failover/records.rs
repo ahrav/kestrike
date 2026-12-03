@@ -81,16 +81,15 @@
 //! - A shard record's spare is a volume other than its active volume, and its standby a host other than its owner. A
 //!   record whose reach is not [`Reach::Shared`] names no spare and no standby, and a replacement keeps the record's
 //!   reach, label and binding ([`SuccessorRule::Tenure`]).
-//! - CREATE-WITHIN-WRITES: [`ShardRecord::creatable_within`] holds for a record whose format lies in the client's
-//!   supplied shard write range. [`SHARD_CREATE_MAX`] is the highest shard version `FormatSet::current` declares
-//!   written. The store client's
+//! - CREATE-WITHIN-WRITES: [`ShardRecord::creatable`] holds for a record whose format is at most
+//!   [`SHARD_CREATE_MAX`], the highest shard version `FormatSet::current` declares written. The store client's
 //!   create refuses every other record before any request: [`CodecError::Version`] for one that has an encoding,
 //!   and its encoding's error otherwise.
 //! - A label's ID is the nonzero format ID of a volume, [`FormatId`]: the format-4 decoder returns `Flag` for a zero
 //!   ID under a pending or committed state.
 //! - The attempt counter `E` stays at or below [`ATTEMPTS_MAX`], so the activated epoch `2E` fits its type.
 //! - BOUNDED-MANIFEST: a shard record's cut is zero without a checkpoint and at most `LSN_LIMIT + 1`, one past
-//!   [`LSN_LIMIT`], the last LSN a journal issues. Its ancestry holds at most [`MAX_CHAIN`] suffixes, each of an
+//!   `LSN_LIMIT`, the last LSN a journal issues. Its ancestry holds at most [`MAX_CHAIN`] suffixes, each of an
 //!   activated session `(g, a)` with `2 <= a <= 2E`, a nonempty range `[start, end)` with `end` at most
 //!   `LSN_LIMIT + 1` and a certified end in `start..=end`, in increasing session order over disjoint ascending LSN
 //!   ranges, the first ending above the cut. A volume record holds at most [`MAX_REGISTRANTS`] distinct recorded
@@ -705,8 +704,6 @@ pub(crate) const SHARD_VERSION: u16 = 2;
 pub(crate) const STANDBY_VERSION: u16 = 3;
 pub(crate) const SINGLE_REACH_VERSION: u16 = 4;
 pub(crate) const SHARD_CREATE_MAX: u16 = STANDBY_VERSION;
-pub(crate) const SHARD_WRITES: std::ops::RangeInclusive<u16> = SHARD_VERSION..=SHARD_CREATE_MAX;
-pub(crate) const SHARD_READS: std::ops::RangeInclusive<u16> = SHARD_VERSION..=SINGLE_REACH_VERSION;
 pub(crate) const VOLUME_VERSION: u16 = 2;
 pub(crate) const ENTRY_VERSION: u16 = 3;
 /// The volume format of a record that names its shard: format 3's layout followed by the shard.
@@ -1086,8 +1083,8 @@ impl ShardRecord {
         }
     }
 
-    pub(crate) fn creatable_within(&self, writes: &std::ops::RangeInclusive<u16>) -> bool {
-        writes.contains(&self.format().0)
+    pub(crate) fn creatable(&self) -> bool {
+        self.format().0 <= SHARD_CREATE_MAX
     }
 }
 
@@ -1167,7 +1164,7 @@ impl Record for ShardRecord {
                 }
             }
         };
-        if standby == Some(owner) {
+        if standby == Some(owner) || (attempts == 0 && label.is_some()) {
             return Err(CodecError::Field);
         }
         Ok(Self {
@@ -1849,7 +1846,7 @@ impl VolumeRecord {
     /// [`Record::succeeds`] admits because the record holds each dropped pair's entry ended, and one the decoder
     /// reads. `session` is the serving owner's activated session `g·2^32 + a`: it decides only whether the
     /// constructor answers and is written nowhere. `None` when `pairs` is empty, names a pair that is not a
-    /// recorded pair of an ended entry ([`VolumeRecord::ended_pairs`]), or `session` is not an activated session.
+    /// recorded pair of an ended entry (`VolumeRecord::ended_pairs`), or `session` is not an activated session.
     /// The write raises no fence, so the successor check judges it by the ended entries and refuses the same
     /// record with a live attach's pair dropped as well. EndOrder: the caller first sees the pair pinned to its
     /// ended entry, and drops the pair once a Report that the owner submitted after that sighting, while serving

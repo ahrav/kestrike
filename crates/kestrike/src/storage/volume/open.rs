@@ -168,7 +168,7 @@ coded!(AtomicsRefusal:
     StripeNotPowerOfTwo { stripe }, NoQualifyingRange
 );
 coded!(DeriveRefusal: ; wraps Ineligible, Atomics);
-coded!(SupplyRefusal: NoMechanism; wraps Derive);
+coded!(SupplyRefusal: NoMechanism, SharedNamespace; wraps Derive);
 coded!(GateRefusal:
     Unsupported, CommandFailed(step), AuthorityLost, ReportUnreadable, ReservationType, ForeignHolder,
     ForeignRegistrant, DuplicateOwnRecord, NotHolder
@@ -182,7 +182,8 @@ coded!(MetadataOutcome:
 coded!(SingleReachCheck:
     Records(error), Deposed, Reach(reach), Fresh, Restart, Volume(trigger), AttachPending, Exhausted(refusal),
     SuffixOnly, Origin, Local(local), Persist(error), EnrollRefused(refusal), EnrollWrite(error), Driver(driver),
-    Ready(failed), Statement(statement), Mapped(reach), Bump(error), Mint, Confirm(error), Superseded, Named, Coverage(refused);
+    Ready(failed), Statement(statement), Mapped(reach), Bump(error), Mint, Confirm(error), Reread(error), Superseded, Named,
+    Coverage(refused), Unsupplied;
     wraps Attach
 );
 coded!(LoadRefusal:

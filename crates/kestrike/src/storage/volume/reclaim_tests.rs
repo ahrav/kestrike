@@ -202,8 +202,10 @@ fn a_report_submitted_before_the_owner_saw_the_end_drops_nothing() {
 }
 
 /// A Report copied before a clock fault, as a view's snapshot holds it, is no evidence for a poll judged after the
-/// fault, even once a Report submitted after the fault renewed the window: the poll judges it as `Unreadable` and the
-/// reclaim step issues no command over it. The poll over the later Report preempts the ended key as before.
+/// fault, even once a Report submitted after the fault renewed the window: the poll judges it as `Unreadable` and
+/// admits no pair it lists under an ended attach's key, and the reclaim step issues no command and records no sighting
+/// over it, under that poll's verdict and under a continuing verdict alike. The poll over the later Report preempts
+/// one ended key.
 #[test]
 fn a_report_copied_before_a_clock_fault_is_no_evidence_after_it() {
     copied_across_a_fault(false);
@@ -215,13 +217,23 @@ fn negative_control_a_report_copied_before_a_clock_fault_stays_evidence() {
     copied_across_a_fault(true);
 }
 
-/// The history of a Report copied before a clock fault and judged after it. `planted` sets the authority's planted
-/// defect before the history starts, under which a Report submitted before the fault stays evidence.
+/// The history of a Report copied before a clock fault and judged after it. The copy lists the recorded pair of one
+/// ended attach and, under the key of a second ended attach whose pair the record no longer holds, a pair the record
+/// does not hold. `planted` sets the authority's planted defect before the history starts, under which a Report
+/// submitted before the fault stays evidence.
 fn copied_across_a_fault(planted: bool) {
     super::authority::fault_plant::KEEP_EARLIER.set(planted);
     let (storage, arena) = (super::gate_fixture::storage(), arena());
-    let record = with_ended(&[1]);
-    let (mut dev, control, registry, time) = serving_owner(&storage, &arena, &[ended_pair(1)]);
+    let mut record = with_ended(&[1, 2]);
+    record
+        .pairs
+        .retain(|recorded| recorded.pair != ended_pair(2));
+    let late = Pair {
+        exhid: Exhid::new([0x77; 16]).unwrap(),
+        ..ended_pair(2)
+    };
+    let (mut dev, control, registry, time) =
+        serving_owner(&storage, &arena, &[ended_pair(1), late]);
     let copied = dev.poll_report().expect("a parsed Report");
     assert!(
         copied
@@ -229,6 +241,10 @@ fn copied_across_a_fault(planted: bool) {
             .entries
             .iter()
             .any(|entry| entry.pair == ended_pair(1))
+    );
+    assert!(
+        (copied.report().entries.iter()).any(|entry| entry.pair == late && !entry.holder),
+        "premise: the copy lists a pair the record does not hold under an ended attach's key"
     );
     time.set(900);
     ticks(&mut dev, &control, 1);
@@ -265,6 +281,7 @@ fn copied_across_a_fault(planted: bool) {
         &reads,
         dev.serving_sample(),
     );
+    let refreshed = (dev.authority.recorded.clone(), dev.authority.ended_admitted);
     let before = registry.borrow().log.len();
     let report = copied.report();
     let verdict = dev.owner_poll(
@@ -286,6 +303,32 @@ fn copied_across_a_fault(planted: bool) {
         (verdict, pairs, commands_since(&registry, before)),
         (unread, Vec::new(), Vec::new()),
         "the copy taken before the fault judges as no Report and moves no reservation"
+    );
+    assert_eq!(
+        refreshed,
+        (Some(Box::from([own(), ended_pair(1)])), 0),
+        "premise: the poll with no Report admitted the record's pairs alone"
+    );
+    assert_eq!(
+        (dev.authority.recorded.clone(), dev.authority.ended_admitted),
+        refreshed,
+        "the poll over the copy taken before the fault admits no pair the copy lists"
+    );
+    let continuing = dev.owner_reclaim(
+        &StandbyGate::qualified(),
+        &holder,
+        &Verdict::Continue,
+        Ok(&report),
+        &record,
+    );
+    assert_eq!(
+        (
+            continuing,
+            commands_since(&registry, before),
+            dev.authority.ended.as_slice(),
+        ),
+        (Vec::new(), Vec::new(), &[][..]),
+        "a continuing verdict over the copy taken before the fault moves no reservation and records no sighting"
     );
     assert_eq!(
         dev.polled_since_fault(Ok(copied.clone())),

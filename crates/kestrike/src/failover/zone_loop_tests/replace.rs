@@ -182,13 +182,13 @@ fn an_isolated_loss_flips_once_to_one_verified_replacement() {
 fn a_crash_at_every_replacement_effect_with_a_second_loop_flips_once() {
     let prepared = || {
         let (cell, lost) = lost_zone();
-        cell.faults.borrow_mut().effects = 0;
+        cell.faults.borrow_mut().sites.clear();
         (cell, lost)
     };
     let (mut baseline, lost) = prepared();
     baseline.run_until(60, |cell| flipped(cell, &lost));
     replaced_once(&baseline, &lost, false).unwrap();
-    let effects = baseline.faults.borrow().effects;
+    let effects = baseline.faults.borrow().effects();
     assert!(effects >= 8, "{effects} effects");
     let arms = [
         Arm::Pass,
@@ -239,6 +239,9 @@ fn a_crash_at_every_replacement_effect_with_a_second_loop_flips_once() {
             }
             if result.is_ok() && !(cell.breaks.is_empty() && cell.fixture.world.breaks.is_empty()) {
                 result = Err(format!("{:?} {:?}", cell.breaks, cell.fixture.world.breaks));
+            }
+            if result.is_ok() && !cell.fixture.early.borrow().is_empty() {
+                result = Err(format!("{:?}", cell.fixture.early.borrow()));
             }
             if let Err(why) = result {
                 failures.push(format!(
@@ -724,7 +727,7 @@ fn two_loops_replacing_one_shard_flip_it_once() {
         cell.tick();
     }
     replaced_once(&cell, &lost, false).unwrap();
-    assert!(cell.breaks.is_empty() && cell.fixture.world.breaks.is_empty());
+    cell.clean();
 }
 
 /// Every phase of the tick feeds the status's events, the enrollment and attach steps and the
@@ -1851,7 +1854,7 @@ fn fail_next_write_to(cell: &Cell, key: Key, after: Option<Key>) {
     let arm = move || {
         let mut faults = faults.borrow_mut();
         faults.survives = true;
-        faults.at = Some((faults.effects, Arm::Timeout { commit: false }));
+        faults.at = Some((faults.effects(), Arm::Timeout { commit: false }));
     };
     let armed: Option<(Key, Box<dyn FnOnce()>)> = Some((key, Box::new(arm)));
     *cell.hook.borrow_mut() = None;

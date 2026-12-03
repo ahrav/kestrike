@@ -104,7 +104,9 @@ fn a_shard_with_no_live_standby_needs_a_designation() {
 /// ENDED-GRANTS-NOTHING in the need: over the volume record of the active volume, an owner or a named standby whose
 /// entry is ended or gone counts as lost, so an ended standby asks for a standby and an ended owner beside an ended
 /// standby for a fresh host; with both entries live and the standby's pair enrolled, `need_of` answers as `need`. A
-/// named standby whose live attach holds no enrolled pair counts as lost once the owner does.
+/// named standby whose live attach holds no enrolled pair counts as lost once the owner does. Over the record of
+/// another volume `need_of` answers as `need`, a lost owner beside a named standby with no enrolled pair there
+/// included.
 #[test]
 fn an_ended_owner_or_standby_counts_as_lost() {
     use crate::failover::records::{EventKind, VolumeRecord};
@@ -201,7 +203,7 @@ fn an_ended_owner_or_standby_counts_as_lost() {
         volume: crate::failover::records::VolumeId::new("vol-0c").unwrap(),
         ..both_ended
     };
-    for dead in [&[][..], &[12][..]] {
+    for dead in [&[][..], &[11][..], &[12][..]] {
         assert_eq!(
             need_of(&record, &other, lost(dead)),
             need(&record, lost(dead)),

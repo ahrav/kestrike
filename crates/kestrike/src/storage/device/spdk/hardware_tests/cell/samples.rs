@@ -1,0 +1,221 @@
+//! The writer emits one header line, then an opening line, rows, and a closing line for each phase. The file limit counts line feeds; [`LINE_LIMIT`] applies to the bytes before each line feed.
+
+use std::fmt::Write as _;
+
+use serde_json::Value;
+
+use super::ops::{Op, Outcome};
+use super::owner::Cut;
+use super::tape::Header;
+use super::timed::Sample;
+
+const SAMPLES_FORM: u64 = 1;
+
+/// `FILE_LIMIT` counts all bytes in a samples file, including line feeds.
+pub(crate) const FILE_LIMIT: u64 = 8 << 30;
+
+/// `LINE_LIMIT` bounds the bytes of a line before its line feed.
+pub(crate) const LINE_LIMIT: usize = 4096;
+
+/// `ROW_MAX` allows 20 digits for each timestamp, key, and byte count, the longest `Op` and `Outcome` words, and 13 bytes for punctuation and the line feed.
+const ROW_MAX: usize = 5 * 20 + "invalidate".len() + "refused".len() + 13;
+const _: () = assert!(ROW_MAX <= LINE_LIMIT);
+
+const OPENING_MAX: usize =
+    "{\"phase\":\"saturation\",\"begin_us\":,\"command_us\":}\n".len() + 2 * 20;
+
+/// `Samples` bounds the output to `limit` bytes, including line feeds.
+pub(crate) struct Samples {
+    text: String,
+    open: Option<&'static str>,
+    staged: Vec<Sample>,
+    bytes: u64,
+    limit: u64,
+}
+
+fn listed(phase: Option<&str>, op: Op, outcome: Outcome) -> bool {
+    use Outcome::{Acked, Error, Hit, Miss, Refused};
+    match (phase, op, outcome) {
+        (None, ..) | (Some("load" | "refill"), Op::Get, _) => false,
+        (_, Op::Get, Hit | Miss | Refused | Error) => true,
+        (_, Op::Fill, Acked | Refused | Error) => true,
+        _ => false,
+    }
+}
+
+pub(crate) fn unwritten(cut: Cut, written: Result<(), Cut>) -> Cut {
+    match written {
+        Ok(()) => cut,
+        Err(rows) => Cut {
+            what: format!("{}; {}", cut.what, rows.what),
+            unproven: cut.unproven || rows.unproven,
+        },
+    }
+}
+
+fn digits(value: u64) -> u64 {
+    u64::from(value.checked_ilog10().unwrap_or(0)) + 1
+}
+
+/// `row_bytes` includes the terminating line feed.
+pub(crate) fn row_bytes(sample: &Sample) -> u64 {
+    let numbers = [
+        sample.intended_us,
+        sample.start_us,
+        sample.end_us,
+        sample.key,
+        sample.bytes,
+    ];
+    let words = sample.op.word().len() + sample.outcome.word().len();
+    numbers.into_iter().map(digits).sum::<u64>() + words as u64 + 13
+}
+
+impl Samples {
+    pub(crate) fn bounded(limit: u64) -> Self {
+        Self {
+            text: String::new(),
+            open: None,
+            staged: Vec::new(),
+            bytes: 0,
+            limit,
+        }
+    }
+
+    fn fits(&self, bytes: u64) -> Result<u64, Cut> {
+        match self.bytes.checked_add(bytes) {
+            Some(total) if total <= self.limit => Ok(total),
+            _ => Err(Cut::new(format!(
+                "samples: the file would pass {} bytes",
+                self.limit
+            ))),
+        }
+    }
+
+    fn line(&mut self, line: &str) -> Result<(), Cut> {
+        if line.len() > LINE_LIMIT {
+            return Err(Cut::new(format!(
+                "samples: a line above {LINE_LIMIT} bytes"
+            )));
+        }
+        let total = self.fits(line.len() as u64 + 1)?;
+        let short = |_| Cut::new("samples: no memory for a line");
+        self.text.try_reserve(line.len() + 1).map_err(short)?;
+        self.bytes = total;
+        self.text.push_str(line);
+        self.text.push('\n');
+        Ok(())
+    }
+
+    /// `header` writes line 1 and leaves the text empty on `Err`.
+    pub(crate) fn header(&mut self, header: &Header, run: &str) -> Result<(), Cut> {
+        debug_assert!(self.text.is_empty());
+        if self.limit > FILE_LIMIT {
+            return Err(Cut::new(format!(
+                "samples: a limit above {FILE_LIMIT} bytes"
+            )));
+        }
+        if run.len() > LINE_LIMIT {
+            return Err(Cut::new(format!(
+                "samples: a line above {LINE_LIMIT} bytes"
+            )));
+        }
+        self.line(&format!(
+            "{{\"form\":{SAMPLES_FORM},\"kind\":{},\"seed\":{},\"workload_sha256\":{},\"run\":{}}}",
+            Value::from(header.kind.as_str()),
+            header.seed,
+            Value::from(header.workload_sha256.as_str()),
+            Value::from(run)
+        ))
+    }
+
+    /// The caller must keep at most one phase open at a time.
+    pub(crate) fn begin(
+        &mut self,
+        phase: &'static str,
+        begin_us: u64,
+        command_us: Option<u64>,
+    ) -> Result<(), Cut> {
+        debug_assert!(self.open.is_none());
+        let mut line = format!("{{\"phase\":\"{phase}\",\"begin_us\":{begin_us}");
+        if let Some(command_us) = command_us {
+            let _ = write!(line, ",\"command_us\":{command_us}");
+        }
+        line.push('}');
+        self.line(&line)?;
+        self.open = Some(phase);
+        Ok(())
+    }
+
+    pub(crate) fn take(&mut self, sample: Sample) -> Result<(), Cut> {
+        let (op, outcome) = (sample.op, sample.outcome);
+        if !listed(self.open, op, outcome) {
+            let (op, outcome) = (op.word(), outcome.word());
+            let phase = self.open.unwrap_or("no phase");
+            return Err(Cut::new(format!(
+                "samples: a row of {op} {outcome} under {phase}"
+            )));
+        }
+        let total = self.fits(row_bytes(&sample))?;
+        let short = |_| Cut::new("samples: no memory for a row");
+        self.staged.try_reserve(1).map_err(short)?;
+        self.bytes = total;
+        self.staged.push(sample);
+        Ok(())
+    }
+
+    pub(crate) fn text_capacity(&self) -> usize {
+        self.text.capacity()
+    }
+
+    pub(crate) fn staged_bytes(&self) -> usize {
+        self.staged.capacity() * std::mem::size_of::<Sample>()
+    }
+
+    pub(crate) fn rows(&mut self) -> Result<(), Cut> {
+        self.rows_and(0)
+    }
+
+    fn rows_and(&mut self, closing: usize) -> Result<(), Cut> {
+        let owed = (self.bytes as usize).saturating_sub(self.text.len());
+        let short = |_| Cut::new("samples: no memory for the rows");
+        let reserved = owed.saturating_add(closing);
+        self.text.try_reserve(reserved).map_err(short)?;
+        for sample in std::mem::take(&mut self.staged) {
+            let _ = writeln!(
+                self.text,
+                "[{},{},{},\"{}\",{},{},\"{}\"]",
+                sample.intended_us,
+                sample.start_us,
+                sample.end_us,
+                sample.op.word(),
+                sample.key,
+                sample.bytes,
+                sample.outcome.word()
+            );
+        }
+        debug_assert_eq!(self.text.len() as u64, self.bytes);
+        Ok(())
+    }
+
+    pub(crate) fn end(&mut self, end_us: u64) -> Result<(), Cut> {
+        let Some(phase) = self.open else {
+            return self.rows();
+        };
+        let line = format!("{{\"phase\":\"{phase}\",\"end_us\":{end_us}}}");
+        if let Err(cut) = self.fits(line.len() as u64 + 1) {
+            return Err(unwritten(cut, self.rows()));
+        }
+        self.rows_and(line.len() + 1 + OPENING_MAX)?;
+        self.line(&line)?;
+        self.open = None;
+        Ok(())
+    }
+
+    pub(crate) fn whole(&self) -> bool {
+        self.open.is_none()
+    }
+
+    pub(crate) fn text(&self) -> &str {
+        &self.text
+    }
+}

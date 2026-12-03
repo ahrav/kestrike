@@ -35,6 +35,7 @@ use super::changes::{Changes, Pass};
 use super::host::{Host, MOUNT_TABLE_BYTES, device_number, is_cache_volume, serial_of};
 use super::kind::{DeviceKind, DeviceRequest, is_serial};
 use super::walk::Node;
+use crate::failover::records::Reach;
 
 /// The EBS controller's PCI vendor and device.
 const EBS_PCI: (u16, u16) = (0x1d0f, 0x8061);
@@ -70,6 +71,7 @@ pub(crate) struct IdentityRow {
     pub(crate) kind: DeviceKind,
     pub(crate) identity: ControllerIdentity,
     pub(crate) serial: SerialRule,
+    pub(crate) reach: Reach,
 }
 
 /// Resolution admits exactly the controller identities listed for each
@@ -83,6 +85,7 @@ pub(crate) const IDENTITIES: [IdentityRow; 4] = [
         kind: DeviceKind::Ebs,
         identity: ControllerIdentity::EBS,
         serial: SerialRule::VolumeId,
+        reach: Reach::Shared,
     },
     IdentityRow {
         kind: DeviceKind::Nvme,
@@ -91,11 +94,13 @@ pub(crate) const IDENTITIES: [IdentityRow; 4] = [
             pci: (0x1d0f, 0xcd01),
         },
         serial: SerialRule::Stated,
+        reach: Reach::Instance,
     },
     IdentityRow {
         kind: DeviceKind::Hdd,
         identity: ControllerIdentity::EBS,
         serial: SerialRule::VolumeId,
+        reach: Reach::Attached,
     },
     IdentityRow {
         kind: DeviceKind::Hdd,
@@ -104,8 +109,36 @@ pub(crate) const IDENTITIES: [IdentityRow; 4] = [
             pci: (0x1d0f, 0xcd02),
         },
         serial: SerialRule::Stated,
+        reach: Reach::Instance,
     },
 ];
+
+const _: () = {
+    let mut i = 0;
+    while i < IDENTITIES.len() {
+        let mut j = i + 1;
+        while j < IDENTITIES.len() {
+            let (a, b) = (&IDENTITIES[i], &IDENTITIES[j]);
+            assert!(
+                a.kind as u8 != b.kind as u8
+                    || a.identity.pci.0 != b.identity.pci.0
+                    || a.identity.pci.1 != b.identity.pci.1,
+                "two IDENTITIES rows hold one kind and PCI pair"
+            );
+            j += 1;
+        }
+        i += 1;
+    }
+};
+
+/// For a (`kind`, `pci`) pair outside [`IDENTITIES`], [`Reach::Shared`] treats the device as reachable from several
+/// hosts.
+pub(crate) fn identity_reach(kind: DeviceKind, pci: (u16, u16)) -> Reach {
+    IDENTITIES
+        .iter()
+        .find(|row| row.kind == kind && row.identity.pci == pci)
+        .map_or(Reach::Shared, |row| row.reach)
+}
 
 /// Bytes per sector of a block device's `size` attribute.
 const SECTOR: u64 = 512;
@@ -306,7 +339,7 @@ impl Host {
     /// `Attribute("device")`, `KindModel`, `KindPci`, `SerialStated`,
     /// `SerialMissing`, `Attribute("namespace")`, `Namespaces`, then
     /// `Attribute` for the namespace's geometry. An entry a mount
-    /// [covers](Self::shown) is unreadable.
+    /// covers (`Host::shown`) is unreadable.
     pub fn resolve(&self, device: &DeviceRequest<'_>) -> Result<Controller, IdentityError> {
         let volume_serial = serial_of(device.volume).ok_or(IdentityError::VolumeId)?;
         // A stated serial identifies the controller, so resolution validates
@@ -455,7 +488,7 @@ impl Host {
     ///
     /// `Unverifiable("mounts")` when the mount table, read first, is
     /// unreadable. Every entry under `proc` or `sys` named below is
-    /// unreadable where a mount of that table [covers](Self::shown) it,
+    /// unreadable where a mount of that table covers (`Host::shown`) it,
     /// and so are the host's last task ID and its uptime, which the walk
     /// reads, and its count of the tasks it has entered in the process
     /// table, which the walk and each ring reading read (`"processes"`).
@@ -496,22 +529,22 @@ impl Host {
     /// be read, or the kernel grants no inotify instance to watch the
     /// configfs listings with (`"configfs"`), or
     /// when a mount of another type, or any mount strictly below `sys`,
-    /// [covers](Self::shown) the Xen backend listing, the RNBD
+    /// covers (`Host::shown`) the Xen backend listing, the RNBD
     /// server's export listing or the block layout driver's use count under
     /// `sys` (`"xen-backends"`, `"rnbd"`, `"layouts"`), or a mount
-    /// [covers](Self::shown) the kernel's symbol table on a host
+    /// covers (`Host::shown`) the kernel's symbol table on a host
     /// without the module (`"layouts"`) or the kernel's release
     /// (`"processes"`), or
     /// when a mass-storage LUN's backing file path ends with ` (deleted)` or
     /// resolves to no node or to a node other than the namespace's or a
-    /// partition's, or a mount [covers](Self::shown) the legacy
+    /// partition's, or a mount covers (`Host::shown`) the legacy
     /// gadget listing or a legacy LUN's `file` (`"gadgets"`), when a mount
     /// covers the block device listing or a loop device's backing file
     /// path ends with ` (deleted)` or
     /// resolves to no node or to one that cannot back a loop device, or the
     /// host's uevent counter is unreadable, moves across every pass over
     /// the loop devices or differs between the two readings of them and no
-    /// device is in use, or a mount [covers](Self::shown) the
+    /// device is in use, or a mount covers (`Host::shown`) the
     /// backing file entry of a loop device that reports an absent backing
     /// file (`"loops"`), or when a file
     /// backstore's path or an enabled NVMe target namespace's device path
