@@ -179,6 +179,7 @@ pub(crate) struct Writes {
     pub(crate) marker_refused: bool,
     pub(crate) marker_refused_at: Option<usize>,
     pub(crate) unlstat: Option<PathBuf>,
+    pub(crate) unlstat_once: RefCell<Option<PathBuf>>,
     pub(crate) refused_paths: Vec<PathBuf>,
     pub(crate) refusals: Rc<Cell<usize>>,
     pub(crate) log: RefCell<Vec<String>>,
@@ -306,6 +307,10 @@ impl Files for Writes {
 
     fn lstat(&self, path: &Path) -> io::Result<fs::Metadata> {
         if self.unlstat.as_deref() == Some(path) {
+            return Err(io::Error::from_raw_os_error(libc::EACCES));
+        }
+        if self.unlstat_once.borrow().as_deref() == Some(path) {
+            self.unlstat_once.replace(None);
             return Err(io::Error::from_raw_os_error(libc::EACCES));
         }
         fs::symlink_metadata(path)
@@ -605,7 +610,7 @@ impl Scene {
         let (observer, artifacts, custody) = (
             shown(&self.path("observer")),
             shown(&self.path("artifacts")),
-            shown(&self.path("custody")),
+            shown(&self.custody()),
         );
         let mut args: Vec<std::ffi::OsString> = [
             words[0],
@@ -764,7 +769,7 @@ impl Scene {
         let (observer, artifacts, custody) = (
             self.path("observer").into_os_string(),
             self.path("artifacts").into_os_string(),
-            self.path("custody").into_os_string(),
+            self.custody().into_os_string(),
         );
         let hardware = self.hardware.clone().unwrap_or_else(hardware_manifest);
         let lane = Text::from(self.lane.as_str());

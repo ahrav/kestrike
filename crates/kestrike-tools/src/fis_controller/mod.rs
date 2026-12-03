@@ -25,8 +25,7 @@
 //! that the controller's process holds open across exec.
 //!
 //! Once [`entry`] holds the host's reservation, it opens the custody directory and rejects one
-//! that fails to open as a directory. [`episode`] rejects an entry that stands at its marker's
-//! name before its run, with the entry left in place.
+//! that fails to open as a directory.
 //!
 //! [`check_operator`] admits the contract as an [`Operator`] and [`check_manifest`] the profiles file
 //! as a [`Manifest`]; the checks and bounds after them take those. A bound is a sum of seconds and

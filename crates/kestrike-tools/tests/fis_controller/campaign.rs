@@ -761,3 +761,37 @@ fn a_case_wait_past_the_largest_float_ends_the_entry_with_the_overflow_s_line_an
     );
     assert!(ran.receipt.is_some() && ran.marker.is_none());
 }
+
+#[test]
+fn a_campaign_whose_first_receipt_stands_at_the_next_episode_s_marker_name_runs_both_episodes() {
+    let mut scene = Scene::new("campaign-shared-name", "a");
+    let Value::Object(file) = &mut scene.profiles else {
+        panic!("the profiles file is an object");
+    };
+    let Some(Value::Object(declared)) = file.get_mut("profiles") else {
+        panic!("the profiles file declares its profiles");
+    };
+    let mut renamed = kestrike_tools::json::Object::new();
+    for (name, profile) in declared.iter() {
+        let name = match name.to_str().expect("UTF-8") {
+            LATENCY => "a",
+            "fis-pause" => "a-a",
+            other => other,
+        };
+        renamed.insert(name, profile.clone());
+    }
+    *declared = renamed;
+    scene.custody_name = "artifacts";
+    let words = ["campaign", "--profiles", "a a-a", "--episode", "a"];
+    let mut out = Vec::new();
+    let ran = scene.campaigned(Run::default(), Vec::new(), "a-a", &words, &mut out);
+    let out = String::from_utf8(out).expect("UTF-8");
+    assert!(out.starts_with("a: HELD\n"), "{out}{}", ran.err);
+    assert!(
+        out.contains("\na-a: INCONCLUSIVE: the controller failed: FileNotFoundError: "),
+        "the next profile ran to its case's start, which the one queued case cannot serve: {out}{}",
+        ran.err
+    );
+    assert!(out.ends_with("; 5 unrun\n"), "{out}");
+    assert_eq!(ran.code, 1, "{out}{}", ran.err);
+}

@@ -2129,6 +2129,50 @@ fn an_overflow_with_nothing_in_doubt_leaves_a_marker_that_stands_as_it_was() {
 }
 
 #[test]
+fn an_overflow_ahead_of_the_arming_writes_its_final_marker_only_where_no_entry_stands() {
+    let absent = overflowed("close-guard-absent", true, |scene| scene.writes(None));
+    sleep_overflow(&absent);
+    assert_eq!(absent.marker_text(), KILLED);
+    assert!(absent.err.is_empty(), "{:?}", absent.err);
+
+    let present = overflowed("close-guard-present", true, |scene| {
+        let marker = scene.marker();
+        fs::create_dir_all(marker.parent().expect("the marker has a directory"))
+            .expect("the custody directory is made");
+        fs::write(&marker, "{}").expect("an entry stands before the episode");
+        scene.writes(None)
+    });
+    sleep_overflow(&present);
+    assert_eq!(
+        present.marker.as_deref(),
+        Some(&b"{}"[..]),
+        "the entry that stood keeps its bytes"
+    );
+    let shown = kestrike_tools::json::Text::from_os(present.marker_path.as_os_str());
+    assert_eq!(
+        present.err,
+        format!("quarantine marker unwritten: {shown}: an entry stands at the marker's name\n")
+    );
+
+    let unread = overflowed("close-guard-unread", true, |scene| Writes {
+        unlstat_once: std::cell::RefCell::new(Some(scene.marker())),
+        ..scene.writes(None)
+    });
+    sleep_overflow(&unread);
+    assert!(
+        unread.marker.is_none(),
+        "behind a look that failed no marker is written: {unread:?}"
+    );
+    let shown = kestrike_tools::json::Text::from_os(unread.marker_path.as_os_str());
+    let refused = std::io::Error::from_raw_os_error(libc::EACCES);
+    let error = kestrike_tools::fis_controller::SystemError::of(&refused, &[&unread.marker_path]);
+    assert_eq!(
+        unread.err,
+        format!("quarantine marker unwritten: {shown}: {error}\n")
+    );
+}
+
+#[test]
 fn a_final_marker_that_cannot_be_written_behind_an_overflow_is_named_on_standard_error() {
     let closed = overflowed("close-overflow-unwritten", true, |scene| Writes {
         marker_refused: true,
