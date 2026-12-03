@@ -874,7 +874,14 @@ pub(super) enum Exposure {
         mount: u64,
         maker: Option<u32>,
     },
+    /// A FUSE mount under a map of user ids that is read and is not the initial namespace's one line:
+    /// the listing gives the maker's id as the mount's user namespace shows it.
     Unplaced {
+        mount: u64,
+    },
+    /// A FUSE mount where [`MAP`] cannot be read or parsed, so the tool cannot tell whether the pusher's
+    /// ids are the host's, in the initial user namespace too.
+    Unmapped {
         mount: u64,
     },
 }
@@ -1414,9 +1421,10 @@ pub(super) fn remapped(
     match listed.next().flatten().filter(|_| listed.next().is_none()) {
         None => Some(Exposure::Unlisted),
         Some((options, ..)) if named(options, b"idmapped") => Some(Exposure::Mapped),
-        Some((_, kind, _)) if served(kind) && mapping != Mapping::Whole => {
-            Some(Exposure::Unplaced { mount: id })
-        }
+        Some((_, kind, _)) if served(kind) && mapping != Mapping::Whole => Some(match mapping {
+            Mapping::Unread | Mapping::Unverified => Exposure::Unmapped { mount: id },
+            _ => Exposure::Unplaced { mount: id },
+        }),
         Some((_, kind, own)) if served(kind) => {
             let maker = maker(own);
             (!maker.is_some_and(|maker| maker == user || maker == 0))
@@ -2096,7 +2104,8 @@ impl Unusable {
                     | Exposure::Mapped
                     | Exposure::Unlisted
                     | Exposure::Served { .. }
-                    | Exposure::Unplaced { .. } => {
+                    | Exposure::Unplaced { .. }
+                    | Exposure::Unmapped { .. } => {
                         let cause = match exposure {
                             Exposure::Served { mount, maker } => {
                                 let made = maker.map_or_else(
@@ -2114,6 +2123,13 @@ impl Unusable {
                                  listing gives the id of the mount's maker in the user \
                                  namespace of the mount, and outside the initial user namespace \
                                  the tool cannot tell which account that id names"
+                            ),
+                            Exposure::Unmapped { mount } => format!(
+                                "stands on the FUSE mount {mount} of /proc/self/mountinfo; the \
+                                 listing gives the id of the mount's maker in the user \
+                                 namespace of the mount, and the tool cannot read \
+                                 /proc/self/uid_map as a map of user ids, so it cannot tell which \
+                                 account that id names"
                             ),
                             Exposure::Owned(id) => format!(
                                 "reads as owned by the user id {id}, which is neither your id \
@@ -2175,6 +2191,17 @@ impl Unusable {
                         "push with a view of /proc whose mountinfo lists that mount".to_owned()
                     }
                     Exposure::Denied(_) => "push from a sandbox that allows statx".to_owned(),
+                    Exposure::Unmapped { .. } if at == Path::new("/") => {
+                        "every path passes through /, so push with a view of /proc that shows \
+                         /proc/self/uid_map, or from a host whose root directory stands on \
+                         another file system"
+                            .to_owned()
+                    }
+                    Exposure::Unmapped { .. } => {
+                        "set TMPDIR to a directory on another file system, or push with a view \
+                         of /proc that shows /proc/self/uid_map"
+                            .to_owned()
+                    }
                     Exposure::Served { .. } | Exposure::Unplaced { .. } if at == Path::new("/") => {
                         "every path passes through /, so push outside this container, or from a \
                          host whose root directory stands on another file system"

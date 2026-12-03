@@ -1027,6 +1027,7 @@ fn the_check_judges_the_path_by_the_mapping_of_the_two_files_its_reader_hands_it
         Ok(private.clone())
     };
     assert_eq!(check(None, None), blind);
+    assert_eq!(check(Some("none\n"), None), blind);
     if !listed.is_empty() {
         let unlisted = Err(Unusable::Exposed {
             parent: private.clone(),
@@ -1208,9 +1209,15 @@ fn under_an_unread_map_a_reported_0_is_root_s_only_beside_an_overflow_file_owned
         return;
     }
     let listed = listings(&[&scratch.0, target]);
+    let unmapped = [65_534, 65_533, 65_532]
+        .into_iter()
+        .find(|id| ![0, me].contains(id))
+        .expect("one of three ids is neither root's nor the user's");
     let check = |overflow: Option<u32>, map: Option<&str>| {
         let file = |name: &str, _: u64| match name {
-            "sys/kernel/overflowuid" => overflow.map(|owner| (b"65534\n".to_vec(), owner)),
+            "sys/kernel/overflowuid" => {
+                overflow.map(|owner| (format!("{unmapped}\n").into_bytes(), owner))
+            }
             "self/uid_map" => map.map(|map| (map.as_bytes().to_vec(), me)),
             "self/mountinfo" => Some((listed.clone().into_bytes(), me)),
             _ => None,

@@ -124,6 +124,18 @@ fn unshared(fx: &Fixture, own_tmp: bool) -> Option<std::process::Command> {
     let top = fx.top.to_str().expect("the fixture's path is UTF-8");
     let temp = fx.temp.to_str().expect("the fixture's path is UTF-8");
     let visible = ["sh", "-c", seen, "sh", super::push::BINARY, top, temp];
+    let layout = refused_inside(
+        fs::read("/proc/sys/kernel/overflowuid").ok().as_deref(),
+        fs::read("/proc/self/mountinfo").ok().as_deref(),
+        user,
+        &[Path::new("/tmp"), &fx.tmp],
+    );
+    if let Some(reason) = layout {
+        eprintln!(
+            "skipped: inside a user namespace the tool refuses this runner's layout: {reason}"
+        );
+        return None;
+    }
     match run(&["true"]) {
         Ok(ran) if ran.status.success() => {
             if !run(&visible).is_ok_and(|ran| ran.status.success()) {
@@ -153,26 +165,202 @@ fn unshared(fx: &Fixture, own_tmp: bool) -> Option<std::process::Command> {
     }
 }
 
+/// `refused_inside` is why the tool, started in a user namespace that maps the user `me` alone,
+/// refuses a scratch directory among `scratch` whatever its owners: `overflow`, the bytes of the
+/// overflow file, hold no id or hold 0 or `me`, or `mounts`, the bytes of the mount listing, cannot be
+/// read or name a FUSE mount at a directory on the way to one of `scratch`. It is `None` where neither
+/// holds. A mount point is compared by its listed bytes with the listing's octal escapes read.
+fn refused_inside(
+    overflow: Option<&[u8]>,
+    mounts: Option<&[u8]>,
+    me: u32,
+    scratch: &[&Path],
+) -> Option<String> {
+    use std::os::unix::ffi::OsStrExt;
+
+    let id = overflow
+        .filter(|bytes| bytes.len() <= 16)
+        .and_then(|bytes| std::str::from_utf8(bytes).ok())
+        .and_then(|text| text.strip_suffix('\n'))
+        .filter(|digits| !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()))
+        .filter(|digits| *digits == "0" || !digits.starts_with('0'))
+        .and_then(|digits| digits.parse::<u32>().ok())
+        .filter(|id| *id != u32::MAX);
+    match id {
+        None => return Some("/proc/sys/kernel/overflowuid reads as no id".to_owned()),
+        Some(id) if id == 0 || id == me => {
+            return Some(format!(
+                "kernel.overflowuid is {id}, which root or the user reads as"
+            ));
+        }
+        Some(_) => {}
+    }
+    let Some(mounts) = mounts else {
+        return Some("/proc/self/mountinfo cannot be read".to_owned());
+    };
+    let unescaped = |field: &[u8]| {
+        let mut bytes = Vec::new();
+        let mut rest = field;
+        while let Some((first, after)) = rest.split_first() {
+            let octal = after
+                .get(..3)
+                .filter(|_| *first == b'\\')
+                .and_then(|digits| std::str::from_utf8(digits).ok())
+                .and_then(|digits| u8::from_str_radix(digits, 8).ok());
+            match octal {
+                Some(byte) => {
+                    bytes.push(byte);
+                    rest = &after[3..];
+                }
+                None => {
+                    bytes.push(*first);
+                    rest = after;
+                }
+            }
+        }
+        bytes
+    };
+    let on_the_way = |point: &[u8]| {
+        scratch.iter().any(|path| {
+            let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+            [path.to_path_buf(), resolved]
+                .iter()
+                .flat_map(|path| path.ancestors())
+                .any(|at| at.as_os_str().as_bytes() == point)
+        })
+    };
+    for line in mounts.split(|byte| *byte == b'\n') {
+        let mut fields = line.split(|byte| *byte == b' ');
+        let Some(point) = fields.nth(4) else {
+            continue;
+        };
+        let kind = fields
+            .skip_while(|field| *field != b"-")
+            .nth(1)
+            .unwrap_or(b"");
+        let served = [&b"fuse"[..], b"fuseblk"].iter().any(|name| {
+            kind.strip_prefix(*name)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(b"."))
+        });
+        let point = unescaped(point);
+        if served && on_the_way(&point) {
+            return Some(format!(
+                "{} is a mount of the type {}",
+                String::from_utf8_lossy(&point),
+                String::from_utf8_lossy(kind)
+            ));
+        }
+    }
+    None
+}
+
+#[test]
+fn a_layout_the_tool_refuses_inside_a_user_namespace_is_named() {
+    let fx = Fixture::new();
+    let scratch = [Path::new("/tmp"), fx.tmp.as_path()];
+    let line = |point: &str, kind: &str| {
+        format!("31 1 0:58 / {point} rw,relatime shared:1 - {kind} source rw,user_id=0\n")
+    };
+    let read = |overflow: Option<&str>, mounts: Option<&str>, me: u32| {
+        let (overflow, mounts) = (overflow.map(str::as_bytes), mounts.map(str::as_bytes));
+        refused_inside(overflow, mounts, me, &scratch)
+    };
+    let plain = [line("/", "ext4"), line("/tmp", "tmpfs")].concat();
+    assert_eq!(read(Some("65534\n"), Some(&plain), 1000), None);
+    for overflow in [None, Some(""), Some("65534"), Some("x\n"), Some("065534\n")] {
+        assert_eq!(
+            read(overflow, Some(&plain), 1000).as_deref(),
+            Some("/proc/sys/kernel/overflowuid reads as no id"),
+            "{overflow:?}"
+        );
+    }
+    for (overflow, me) in [("0\n", 1000), ("1000\n", 1000)] {
+        let named = read(Some(overflow), Some(&plain), me);
+        assert!(
+            named
+                .as_deref()
+                .is_some_and(|reason| reason.starts_with("kernel.overflowuid is ")),
+            "{named:?}"
+        );
+    }
+    assert_eq!(
+        read(Some("65534\n"), None, 1000).as_deref(),
+        Some("/proc/self/mountinfo cannot be read")
+    );
+    let above = fx.temp.to_str().expect("the fixture's path is UTF-8");
+    for (point, kind) in [
+        ("/", "fuse.fuse-overlayfs"),
+        ("/", "fuse"),
+        ("/tmp", "fuseblk"),
+        (above, "fuse.sshfs"),
+    ] {
+        let listed = [plain.clone(), line(point, kind)].concat();
+        assert_eq!(
+            read(Some("65534\n"), Some(&listed), 1000),
+            Some(format!("{point} is a mount of the type {kind}")),
+            "{point} {kind}"
+        );
+    }
+    let spaced = [plain.clone(), line("/tm\\160", "fuse")].concat();
+    assert_eq!(
+        read(Some("65534\n"), Some(&spaced), 1000).as_deref(),
+        Some("/tmp is a mount of the type fuse")
+    );
+    for (point, kind) in [
+        ("/", "fusectl"),
+        ("/", "xfuse"),
+        ("/mnt/elsewhere", "fuse"),
+        ("/sys/fs/fuse/connections", "fusectl"),
+    ] {
+        let listed = [plain.clone(), line(point, kind)].concat();
+        assert_eq!(
+            read(Some("65534\n"), Some(&listed), 1000),
+            None,
+            "{point} {kind}"
+        );
+    }
+}
+
 fn left_in_tmp(fx: &Fixture) -> std::path::PathBuf {
     fx.temp.join("left-in-tmp")
 }
 
 fn host_tmp_takes_a_worktree() -> Result<(), String> {
-    use std::os::unix::fs::MetadataExt;
-
-    // SAFETY: `getuid` takes no argument and touches no memory.
-    let me = unsafe { libc::getuid() };
-    let trusted = |owner: u32| [0, me].contains(&owner);
     let initial = fs::read_to_string("/proc/self/uid_map")
         .is_ok_and(|map| map.split_whitespace().eq(["0", "0", "4294967295"]));
     if cfg!(target_os = "linux") && !initial {
         return Err("the test runs under another id map than the initial one".to_owned());
     }
-    let named = fs::symlink_metadata("/tmp").map_err(|error| format!("/tmp: {error}"))?;
+    takes_a_worktree(Path::new("/tmp"))
+}
+
+/// `takes_a_worktree` is `Ok` where the walk of the tool passes `tmp` for the test's user by the
+/// entries this helper reads: `tmp` itself, which may be a link, and the directories of its resolved
+/// path. A link is taken only where its own text is that resolved path, so no second link stands on
+/// the way; every other linked `tmp` is an `Err`, which the case prints as a skip.
+fn takes_a_worktree(tmp: &Path) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+
+    // SAFETY: `getuid` takes no argument and touches no memory.
+    let me = unsafe { libc::getuid() };
+    let trusted = |owner: u32| [0, me].contains(&owner);
+    let shown = tmp.display();
+    let named = fs::symlink_metadata(tmp).map_err(|error| format!("{shown}: {error}"))?;
     if named.is_symlink() && !trusted(named.uid()) {
-        return Err("the link /tmp is another user's".to_owned());
+        return Err(format!("the link {shown} is another user's"));
     }
-    let resolved = fs::canonicalize("/tmp").map_err(|error| format!("/tmp: {error}"))?;
+    let resolved = fs::canonicalize(tmp).map_err(|error| format!("{shown}: {error}"))?;
+    if named.is_symlink() {
+        let target = fs::read_link(tmp).map_err(|error| format!("{shown}: {error}"))?;
+        if target != resolved {
+            return Err(format!(
+                "the link {shown} names {}, which is not the path {} it resolves to, so a \
+                 further link or step stands on the way",
+                target.display(),
+                resolved.display()
+            ));
+        }
+    }
     let mut route: Vec<&Path> = resolved.ancestors().collect();
     route.reverse();
     for at in &route {
@@ -193,7 +381,42 @@ fn host_tmp_takes_a_worktree() -> Result<(), String> {
         .mode(0o700)
         .create(&probe)
         .and_then(|()| fs::remove_dir(&probe))
-        .map_err(|error| format!("the test's user makes no directory in /tmp: {error}"))
+        .map_err(|error| format!("the test's user makes no directory in {shown}: {error}"))
+}
+
+/// A link whose text is the directory's resolved path is judged by that directory. A link whose text
+/// reaches the directory through a second link, and one whose text is relative, are an `Err` that names
+/// the link's text: the helper reads no entry between the link and the resolved directories.
+#[test]
+fn a_linked_tmp_is_taken_only_where_the_link_names_the_resolved_path() {
+    let fx = Fixture::new();
+    let real = fs::canonicalize(&fx.tmp).expect("the scratch directory resolves");
+    let base = real.parent().expect("the scratch directory has a parent");
+    let name = real.file_name().expect("the scratch directory has a name");
+    let (direct, hop, chained, relative) = (
+        base.join("direct"),
+        base.join("hop"),
+        base.join("chained"),
+        base.join("relative"),
+    );
+    symlink(&real, &direct).expect("the link is made");
+    symlink(base, &hop).expect("the link is made");
+    symlink(hop.join(name), &chained).expect("the link is made");
+    symlink(name, &relative).expect("the link is made");
+    let further = |taken: Result<(), String>| {
+        taken.is_err_and(|reason| reason.ends_with("so a further link or step stands on the way"))
+    };
+    assert_eq!(takes_a_worktree(&real), takes_a_worktree(&direct));
+    assert!(!further(takes_a_worktree(&direct)));
+    for link in [&chained, &relative] {
+        assert_eq!(
+            fs::canonicalize(link).expect("the link resolves"),
+            real,
+            "{}",
+            link.display()
+        );
+        assert!(further(takes_a_worktree(link)), "{}", link.display());
+    }
 }
 
 #[test]
@@ -1040,6 +1263,9 @@ fn a_scratch_path_of_the_kernel_s_path_limit_or_more_is_refused_within_a_memory_
     };
     let bounded = |fx: &Fixture| {
         let mut tool = fx.tool();
+        if !cfg!(target_os = "linux") {
+            return tool;
+        }
         // SAFETY: The closure runs in the child before `execve`, so it relies on the target libc's
         // `setrlimit` implementation being async-signal-safe. The error path reads `errno` into a
         // value that needs no allocation.

@@ -1835,7 +1835,11 @@ the same line. Under any other reading of the map, one that covers every id
 in other lines included, since such a map can exchange two ids, the walk refuses
 every mount of such a type, with a sentence that says it cannot tell which
 account the id names, and the remedy is a `TMPDIR` on another file system
-or a push from the host's initial user namespace. A rootless container
+or a push from the host's initial user namespace. Where the map cannot be
+read or has another form, the pusher may stand in the initial user
+namespace under a sandbox that hides the file, so the sentence says that
+the tool cannot read `/proc/self/uid_map` as a map of user ids, and its
+second remedy is a view of `/proc` that shows that file. A rootless container
 whose root is such a mount, as fuse-overlayfs gives it, is refused so for
 every path. In the initial namespace one limit stays: a mount that another
 user namespace made and that was brought into the pusher's mount namespace
@@ -1955,8 +1959,9 @@ cannot be read, on Linux, a reported owner of 0 that is not the pusher's is
 root's only where the owner of the overflow file reads as 0, the rule the
 host stop row has; where that owner reads otherwise, an owner of 0 is
 another account's and is refused as one. Where neither file can be read,
-as in a tree with no procfs or under a sandbox that hides both, the tool
-refuses the scratch directory with exit 2 and
+as in a tree with no procfs or under a sandbox that hides both, and where
+the map cannot be read beside an overflow file that reads and holds no id,
+the tool refuses the scratch directory with exit 2 and
 `pre-push: the scratch directory PATH is refused: the tool can read neither /proc/self/uid_map nor /proc/sys/kernel/overflowuid, so it cannot tell whether a directory that reads as owned by 0 is root's; mount procfs at /proc, or push from a sandbox that lets the tool read one of the two files`.
 On a system that is not Linux, owners are compared by their reported ids,
 0 included. Where a range of the map covers the overflow
@@ -2247,9 +2252,25 @@ require:
   signal 0 for at most one second and takes the group as gone where the
   answer is `ESRCH`. It reads no listing of `/proc` for this. The tool keeps
   each `cargo` it started unreaped until this probe, also where a recorded
-  signal ended it: on a record the tool sends SIGKILL and waits for that
-  `cargo` to end without reaping it, so the worktree is removed behind its
-  end, though not behind the end of every member of its group. The group's
+  signal ended it: on a record the tool sends SIGKILL and polls for that
+  `cargo`'s end for at most ten seconds without reaping it, so the worktree
+  is removed behind its end, though not behind the end of every member of
+  its group. A `cargo` that has not ended at those ten seconds, as one held
+  in an uninterruptible kernel wait, leaves the row unstopped: the tool
+  prints
+  `pre-push-checks: cargo: the process PID has not ended 10 seconds after its SIGKILL`
+  and
+  `pre-push: TIP: the worktree PATH stays, since a process of the check may still run in it; once none does, remove it with git worktree remove --force --force PATH`,
+  leaves the worktree registered and its directory in place, closes the
+  lock's descriptor without an unlock, so the lock stays held while that
+  `cargo` or a process it started holds the descriptor, and exits
+  `128 + n`. The tool ends the same way, with the error's text in the first
+  line, where the SIGKILL or a poll behind it fails. Where the reap of a
+  `cargo` fails at the probe, that `cargo` may no longer be the tool's
+  child: the tool sends its group no probe, closes the lock's descriptor
+  without an unlock, prints
+  `pre-push-checks: the reap of the row's process PID failed: ERROR`
+  and exits 1, or `128 + n` on a record. The group's
   number names no other group before the
   probe: the probe reaps that `cargo` and asks at once. Once one group still
   answers, the tool reaps each later `cargo` and does not probe its group. From the reap on,
@@ -2691,19 +2712,26 @@ On a record the tool sends SIGKILL to the group of the running check or add
 while its leader is the tool's own child that it has not reaped, a leader that
 ended and waits for its reap included, then reaps the leader; a leader already
 reaped gets no signal. The `cargo` of a row that builds into `target/tools`
-is the one kind of leader the tool does not reap there: it waits for that `cargo` to end and leaves
-its reap to the probe of its group, behind the worktree's removal. On Apple's systems a `killpg` that fails with `EPERM`
+is the one kind of leader the tool does not reap there: it polls for that `cargo`'s end for at most
+ten seconds and leaves its reap to the probe of its group, behind the worktree's removal. On Apple's systems a `killpg` that fails with `EPERM`
 beside a leader that has ended reads as a group already ended, also where the
 group's only live members are processes the tool may not signal, which then
 run on; Linux reports success in both cases. It removes the worktree once, and the removal runs to
 its end, since a signal to the tool's process group does not reach it. It
 prints only a failed removal and a check whose SIGKILL or reap failed, and
-exits `128 + n`. The read of standard input, each Git read of a plan or of
+exits `128 + n`. Where a check's SIGKILL or the wait behind it failed, or the
+`cargo` of a row had not ended ten seconds after its SIGKILL, a process of
+the check may still run in the worktree: the tool then keeps the worktree,
+prints the check's line and the worktree's path with the command that
+removes it, and exits `128 + n`. The same holds, with exit 1, where a probe
+of a check fails with no signal recorded and the stop that follows fails
+too. The read of standard input, each Git read of a plan or of
 the guard, and the scan are not interrupted; the record is acted on when each
 returns, also when it failed, before its result is used or a skipped scan's
 note is printed, so a tool started by hand with a
 pipe or a terminal on standard input waits for that input to end. No check
-has a time limit. On Linux the group's SIGKILL also reaches a process that a
+has a time limit, and the reap behind the SIGKILL of a check other than a
+row's `cargo` blocks until that leader has ended. On Linux the group's SIGKILL also reaches a process that a
 member of the group forks while it is delivered; on other systems such a
 process can run on.
 A `git worktree add` that ends after registering a locked worktree whose

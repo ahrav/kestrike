@@ -1791,6 +1791,7 @@ fn each_name_below_the_root_is_opened_with_no_link_followed() {
         let opened = super::below(&top, name, None, |file: &std::fs::File| {
             // SAFETY: `F_GETFL` reads the status flags of a descriptor that is open for the borrow.
             let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+            assert!(flags >= 0, "{}", std::io::Error::last_os_error());
             let unread = std::fs::OpenOptions::new()
                 .write(true)
                 .custom_flags(libc::O_NONBLOCK)
@@ -1810,22 +1811,34 @@ fn each_name_below_the_root_is_opened_with_no_link_followed() {
         probed("sys/kernel/overflowuid", false),
         (false, vec![(true, true)])
     );
-    let calls = std::cell::Cell::new(0);
+    let links = std::cell::RefCell::new(Vec::new());
     let path_alone = |file: &std::fs::File| {
         use std::os::fd::AsRawFd;
 
-        calls.set(calls.get() + 1);
+        let link = file
+            .metadata()
+            .expect("the status of the opened entry reads")
+            .is_symlink();
+        links.borrow_mut().push(link);
         // SAFETY: `F_GETFL` reads the status flags of a descriptor that is open for the borrow.
         let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+        assert!(flags >= 0, "{}", std::io::Error::last_os_error());
         flags & libc::O_PATH != 0
     };
-    for (name, asked) in [("sys/kernel/overflowuid", 2), ("sys/kernel/linked", 1)] {
-        calls.set(0);
+    for (name, asked) in [
+        ("sys/kernel/overflowuid", vec![false, false]),
+        ("sys/kernel/linked", vec![true]),
+    ] {
+        links.borrow_mut().clear();
         assert!(
             super::below(&top, name, None, path_alone).is_none(),
             "{name}"
         );
-        assert_eq!(calls.get(), asked, "{name}");
+        assert_eq!(
+            *links.borrow(),
+            asked,
+            "{name}: each open's descriptor, and whether it names a link itself"
+        );
     }
 }
 
@@ -2261,10 +2274,15 @@ fn a_fuse_mount_is_taken_only_where_the_pusher_or_root_made_it() {
         Mapping::Unverified,
         Mapping::Covering,
     ] {
+        let hidden = matches!(mapping, Mapping::Unread | Mapping::Unverified);
         for id in [31, 32, 33, 34, 45] {
             assert_eq!(
                 remapped(Some(text.as_bytes()), id, 1000, mapping),
-                Some(Exposure::Unplaced { mount: id }),
+                Some(if hidden {
+                    Exposure::Unmapped { mount: id }
+                } else {
+                    Exposure::Unplaced { mount: id }
+                }),
                 "{id} {mapping:?}"
             );
         }
@@ -2340,6 +2358,39 @@ fn a_fuse_mount_is_taken_only_where_the_pusher_or_root_made_it() {
             ),
             2
         )
+    );
+    let unmapped = "stands on the FUSE mount 231 of /proc/self/mountinfo; the listing gives the id \
+                    of the mount's maker in the user namespace of the mount, and the tool cannot \
+                    read /proc/self/uid_map as a map of user ids, so it cannot tell which account \
+                    that id names";
+    let shown = "push with a view of /proc that shows /proc/self/uid_map";
+    assert_eq!(
+        line(Exposure::Unmapped { mount: 231 }),
+        (
+            format!(
+                "pre-push: the scratch directory /tmp/mnt/work is reached through /tmp/mnt, \
+                 which {unmapped}; set TMPDIR to a directory on another file system, or {shown}"
+            ),
+            2
+        )
+    );
+    let hidden = Unusable::Exposed {
+        parent: "/tmp/mnt/work".into(),
+        at: "/".into(),
+        exposure: Exposure::Unmapped { mount: 231 },
+    };
+    let (hidden, _) = hidden.line().expect("the refusal has a line");
+    assert_eq!(
+        hidden,
+        format!(
+            "pre-push: the scratch directory /tmp/mnt/work is reached through /, which \
+             {unmapped}; every path passes through /, so {shown}, or from a host whose root \
+             directory stands on another file system"
+        )
+    );
+    assert!(
+        !hidden.contains("initial user namespace"),
+        "a pusher whose map is unread may stand in the initial user namespace: {hidden}"
     );
     let top = "every path passes through /, so push outside this container, or from a host whose \
                root directory stands on another file system";
@@ -3432,7 +3483,15 @@ fn the_walk_takes_a_fuse_mount_by_its_maker_and_the_user_it_is_given() {
         return;
     };
     let me = crate::ownership::real_uid();
-    let other = me + 4242;
+    let mut others = [4242, 4243, 4244].into_iter().filter(|id| *id != me);
+    let (other, third) = (
+        others
+            .next()
+            .expect("two of three ids differ from the runner's"),
+        others
+            .next()
+            .expect("two of three ids differ from the runner's"),
+    );
     let walk = |user: u32, mapping: Mapping, maker: &str| {
         let listed = fuse_listing(&scratch.0, id, maker);
         foreign_entry(
@@ -3460,6 +3519,24 @@ fn the_walk_takes_a_fuse_mount_by_its_maker_and_the_user_it_is_given() {
         served(Some(me))
     };
     assert_eq!(walk(other, Mapping::Whole, &made(me)), rooted);
+    if me == 0 {
+        assert_eq!(
+            walk(other, Mapping::Whole, &made(other)),
+            Ok(reached(&private)),
+            "the walk takes the mount that the user it is given made"
+        );
+        assert_eq!(
+            walk(other, Mapping::Whole, &made(third)),
+            served(Some(third)),
+            "the walk compares the maker with the user it is given"
+        );
+    } else {
+        eprintln!(
+            "skipped: the arms for a user that differs from 0 and from the mount's maker beside \
+             directories of id 0 need a runner whose id is 0; for this runner the arms above \
+             show the comparison with the user"
+        );
+    }
     assert_eq!(
         walk(other, apart(me), &made(other)),
         Ok(Walk::Foreign(
@@ -3467,7 +3544,7 @@ fn the_walk_takes_a_fuse_mount_by_its_maker_and_the_user_it_is_given() {
             if apart(me) == Mapping::Whole {
                 Exposure::Owned(me)
             } else {
-                Exposure::Unplaced { mount: id }
+                Exposure::Unmapped { mount: id }
             }
         ))
     );
@@ -3485,6 +3562,61 @@ fn the_walk_takes_a_fuse_mount_by_its_maker_and_the_user_it_is_given() {
             "{mapping:?}"
         );
     }
+}
+
+/// The directory `above` stands between the trusted directory and the scratch directory, and the stub
+/// gives it a mount id of its own, which the listing names as a FUSE mount. A mount that another id
+/// made refuses the walk at `above`; the control is the same listing with the runner as the maker,
+/// under which the walk reaches the scratch directory.
+#[test]
+fn the_walk_refuses_a_fuse_mount_of_another_id_on_a_directory_above_the_scratch_directory() {
+    use std::os::unix::fs::DirBuilderExt;
+
+    let scratch = crate::paths::tests::Scratch::new("fuse-above");
+    let above = scratch.0.join("above");
+    let private = above.join("private");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .recursive(true)
+        .create(&private)
+        .expect("the directories are made");
+    if mount_of(&private).is_none() {
+        eprintln!("skipped: this kernel reports no mount id, so the listing is not consulted");
+        return;
+    }
+    let me = crate::ownership::real_uid();
+    let other = if me == 4242 { 4243 } else { 4242 };
+    let served: u64 = 4_000_000_001;
+    let stub = Stubbed {
+        mount: &|held| holds(held, &above).then_some(Ok(Some(served))),
+        probe: &|_| None,
+        owner: &|found| found.owner,
+    };
+    let walk = |maker: u32| {
+        let listed = format!(
+            "{}{served} 1 0:1 / / rw,relatime - fuse.liar liar rw,user_id={maker},allow_other\n",
+            listing(&scratch.0)
+        );
+        walked(
+            Some(&scratch.0),
+            &private,
+            me,
+            Mapping::Whole,
+            &stub,
+            || Some(listed.clone().into_bytes()),
+        )
+    };
+    assert_eq!(
+        walk(other),
+        Ok(Walk::Foreign(
+            above.clone(),
+            Exposure::Served {
+                mount: served,
+                maker: Some(other)
+            }
+        ))
+    );
+    assert_eq!(walk(me), Ok(reached(&private)));
 }
 
 #[cfg(target_os = "linux")]
