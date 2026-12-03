@@ -173,7 +173,8 @@ pub fn authority_gaps(
 /// cells lack; a cell key whose [`identity_values`] are empty or whose `class`, `field` or `stratum`
 /// is no [`text()`], or whose class is none of [`CLASSES`]; an entry that is no object or whose `verdict`
 /// is none of [`VERDICT_NAMES`]; and a key's `campaign` unequal to the receipt's, null where the
-/// receipt holds none.
+/// receipt holds none. [`parse()`] refuses a receipt nested past [`crate::json::MAX_DEPTH`] levels
+/// or holding an integer of more than 4,300 digits (`json::MAX_INTEGER_DIGITS`).
 ///
 /// # Errors
 ///

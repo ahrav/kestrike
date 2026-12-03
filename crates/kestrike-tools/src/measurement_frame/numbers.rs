@@ -98,9 +98,6 @@ fn refusal(sentence: &str) -> Refusal {
     Refusal::fault(Text::from(sentence))
 }
 
-/// `block_contrast` returns a fault where `block` holds no list `positions`, and where a position
-/// it reads is no object, holds no object `outcomes`, or holds a value that [`observation`] reads
-/// and names no arm `A` or `B`.
 pub fn block_contrast(
     block: &Value,
     member: &Text,
