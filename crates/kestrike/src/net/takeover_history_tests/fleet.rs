@@ -3122,7 +3122,7 @@ impl Cell {
             .into_iter()
             .partition(|entry| entry.2 == tenure);
         self.unsettled = kept;
-        let fence = (tenure.g << 32) | tenure.a;
+        let fence = degraded::fence_of(tenure);
         let pages = std::num::NonZeroU16::new(self.pages).expect("seeded coverage pages");
         for (n, page, _) in held {
             let Key::Page(_, index) = page else {
