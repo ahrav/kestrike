@@ -125,8 +125,9 @@ fn tags_of(state: &Path) -> Value {
 /// `signal_parent` reads the process id in the state's file `signal-target` and sends `signal` to
 /// the target once if the parent PID check matches, then waits until the parent PID changes or the
 /// fixture's limit passes. The file `signal-sent` records `sent` or `withheld`, and `signal_parent`
-/// writes `sent` before it calls `kill`, whose failure fails the role.
-fn signal_parent(state: &Path, signal: libc::c_int) {
+/// writes `sent` before it calls `kill`, whose failure fails the role. It returns `false` when it
+/// sent the signal and the parent PID then changed, and `true` otherwise.
+fn signal_parent(state: &Path, signal: libc::c_int) -> bool {
     let target: libc::pid_t = read(&state.join("signal-target"))
         .trim()
         .parse()
@@ -135,7 +136,7 @@ fn signal_parent(state: &Path, signal: libc::c_int) {
     let parent = || unsafe { libc::getppid() };
     if parent() != target {
         write(&state.join("signal-sent"), "withheld");
-        return;
+        return true;
     }
     write(&state.join("signal-sent"), "sent");
     // SAFETY: `kill` takes both integer arguments by value.
@@ -145,6 +146,7 @@ fn signal_parent(state: &Path, signal: libc::c_int) {
     while parent() == target && Instant::now() < held {
         sleep(0.02);
     }
+    parent() == target
 }
 
 pub(crate) fn aws(args: &[String], out: &mut dyn Write) -> i32 {
@@ -170,8 +172,10 @@ pub(crate) fn aws(args: &[String], out: &mut dyn Write) -> i32 {
     if let Some(seconds) = get(&plan, "hang").and_then(|hang| get(hang, verb)) {
         sleep(number(Some(seconds)));
     }
-    if let Some(signal) = get(&plan, "signal_parent").and_then(|signals| get(signals, verb)) {
-        signal_parent(&state, number(Some(signal)) as libc::c_int);
+    if let Some(signal) = get(&plan, "signal_parent").and_then(|signals| get(signals, verb))
+        && !signal_parent(&state, number(Some(signal)) as libc::c_int)
+    {
+        return 0;
     }
     if let Some(seconds) = get(&plan, "hang_after_start").and_then(|hang| get(hang, verb))
         && exists(&state.join("starts"))
