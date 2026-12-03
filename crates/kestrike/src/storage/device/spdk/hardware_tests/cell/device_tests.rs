@@ -256,7 +256,8 @@ fn a_tenure_whose_owner_cpu_the_environment_refuses_ends_under_environment() {
     let (instance, boot) = mappings.pair();
     let host = made_host(&scratch.path().join("now"), instance, boot);
     let (held, _) = mappings.standing(Check::Current).unwrap();
-    let pair = cpus_of(Ok(CpuSet::from_cpus(&[5]).unwrap()), Ok(128)).unwrap();
+    let beyond = spdk_sys::RTE_MAX_LCORE;
+    let pair = cpus_of(Ok(CpuSet::from_cpus(&[5]).unwrap()), Ok(beyond)).unwrap();
     let refused = unmarked(&host, (&state, boot), &held, marked, started(Some(pair))).map(drop);
     assert_eq!(refused, Err(Untenured::refused("environment".to_owned())));
     let free = freed(|| OwnerLock::acquire(&state).map_err(|_| "the owner lock".to_owned()));

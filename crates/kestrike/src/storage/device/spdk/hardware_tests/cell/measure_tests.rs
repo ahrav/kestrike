@@ -1051,12 +1051,14 @@ fn the_input_check_gives_the_recovery_the_thread_s_cpus_less_the_owner_s_and_ref
                     cpus: None,
                     ..read.plan.shape.clone()
                 };
-                let two = cpus_of(Ok(CpuSet::from_cpus(&[2, 3]).unwrap()), Ok(3)).unwrap();
+                let spare = recovery.cpus().next().unwrap();
+                let both = CpuSet::from_cpus(&[owner, spare]).unwrap();
+                let two = cpus_of(Ok(both), Ok(cpus.owner())).unwrap();
                 let of_two = Shape {
                     cpus: Some(two),
                     ..unset.clone()
                 };
-                for (shape, held) in [(&unset, [owner]), (&of_two, [2])] {
+                for (shape, held) in [(&unset, [owner]), (&of_two, [spare])] {
                     let held = CpuSet::from_cpus(&held).unwrap();
                     for warm in [false, true] {
                         let (_, config, _) = shape.plan(warm).unwrap();
@@ -1067,13 +1069,12 @@ fn the_input_check_gives_the_recovery_the_thread_s_cpus_less_the_owner_s_and_ref
                 let alone =
                     format!("recovery-cpus: the thread may use the owner's CPU {owner} alone");
                 assert_eq!(refused, alone);
-                let other = recovery.cpus().next().unwrap();
-                CpuSet::from_cpus(&[other])
+                CpuSet::from_cpus(&[spare])
                     .unwrap()
                     .apply_current()
                     .unwrap();
                 let moved =
-                    format!("recovery-cpus: the thread may use the owner's CPU {other} alone");
+                    format!("recovery-cpus: the thread may use the owner's CPU {spare} alone");
                 assert_eq!(super::owner::cpus().err(), Some(moved));
             })
             .join()
