@@ -441,25 +441,40 @@ fn a_shard_record_that_does_not_decode_ends_the_exercise_loop_with_the_store_s_r
 #[test]
 fn a_single_reach_rig_zeroes_behind_an_enrolled_tenure_and_the_next_open_enrolls_again() {
     let _assumed = crate::storage::device::assume_supplies(crate::bind::DeviceKind::Nvme);
+    use crate::failover::records::LabelState;
     let _gated = crate::storage::gated();
     let mut setup = crate::bind::authority_tests::Setup::new();
-    let scratch = Scratch::new();
     let arena = shape().arena(TestPlatform::heap(4096));
     let state = setup.state.clone();
-    let mut rig = single_reach(&mut setup, &arena, scratch.path(), false);
+    let store = state.join(crate::soak::STORE_DIR);
+    let mut rig = single_reach(&mut setup, &arena, &state, false);
+    let label = |rig: &mut Sim<'_>| {
+        let records = rig.records().expect("the tenure's store handle");
+        let label = records.enrolled().and_then(|read| read.value().label);
+        label.expect("the open enrolled a label")
+    };
     let storages = Storages::default();
-    let (first, tenure) = opened(&mut rig, scratch.path(), &storages);
+    let (first, tenure) = opened(&mut rig, &state, &storages);
     assert_eq!(first.open, Opened::Cold, "{first:?}");
+    let earlier = label(&mut rig);
     clean_stop(&mut rig, tenure).unwrap();
-    assert_eq!(zero(&mut rig, scratch.path(), &shape()), Ok(()));
-    std::fs::remove_dir_all(state.join(crate::soak::STORE_DIR)).unwrap();
+    let enrolled = identity_of(&store);
+    assert_eq!(zero(&mut rig, &state, &shape()), Ok(()));
+    assert!(!store.exists(), "the zeroing removed the rig's store");
     let storages = Storages::default();
-    let (second, tenure) = opened(&mut rig, scratch.path(), &storages);
+    let (second, tenure) = opened(&mut rig, &state, &storages);
     assert_eq!(
         (second.open, second.reason_code.as_str()),
         (Opened::Cold, "Open"),
         "{second:?}"
     );
+    let fresh = label(&mut rig);
+    assert_eq!(
+        (earlier.state, fresh.state),
+        (LabelState::Committed, LabelState::Committed)
+    );
+    assert_ne!(fresh.id, earlier.id);
+    assert_ne!(identity_of(&store), enrolled);
     clean_stop(&mut rig, tenure).unwrap();
 }
 
