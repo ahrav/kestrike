@@ -2603,6 +2603,10 @@ fn a_sealed_warm_attach_under_a_label_reads_the_wider_roots_before_it_reads_two_
     let slot_b = pieces(20_480, 40_960).collect::<Vec<u64>>();
     let (probes, scan) = ([0, 4096], [8192, 12_288, 16_384]);
     let mismatch = Some(MetadataOutcome::FormatMismatch);
+    let through_b = image(&[(0, ADMITTED, false, Slot::A)], None);
+    let (from, to) = (ADMITTED as usize, 2 * ADMITTED as usize);
+    through_b.borrow_mut()[from..to].copy_from_slice(&older_root(ADMITTED, true, Slot::B));
+    let slot_b_whole = pieces(262_144, 524_288).collect::<Vec<u64>>();
     let rows = [
         (
             "a slot A that records 36,864 bytes and verifies",
@@ -2641,6 +2645,30 @@ fn a_sealed_warm_attach_under_a_label_reads_the_wider_roots_before_it_reads_two_
             starts(&[&probes, &later(20_480), &[20_480]]),
         ),
         (
+            "a slot A that records 20,480 bytes and verifies, beside a header at byte 20,480 that records 24,576 bytes",
+            image(
+                &[
+                    (0, 20_480, false, Slot::A),
+                    (20_480, 24_576, false, Slot::B),
+                ],
+                None,
+            ),
+            mismatch,
+            starts(&[&probes, &later(20_480), &[20_480]]),
+        ),
+        (
+            "a slot A header that records 20,480 bytes over a failed crc32c, beside a header at byte 20,480 that records 24,576 bytes",
+            image(
+                &[
+                    (0, 20_480, false, Slot::A),
+                    (20_480, 24_576, false, Slot::B),
+                ],
+                Some(10_000),
+            ),
+            None,
+            starts(&[&probes, &later(20_480), &scan, &[20_480]]),
+        ),
+        (
             "a slot A that records 20,480 bytes and verifies, beside a header of that unit at byte 20,480",
             image(
                 &[
@@ -2669,6 +2697,12 @@ fn a_sealed_warm_attach_under_a_label_reads_the_wider_roots_before_it_reads_two_
             image(&[(0, ADMITTED, false, Slot::A)], None),
             None,
             starts(&[&probes, &later(262_144), &scan, &[262_144]]),
+        ),
+        (
+            "a slot A header that records 262,144 bytes over a failed crc32c, beside a whole slot B of another version at byte 262,144",
+            through_b,
+            Some(refusals(true, Slot::B)),
+            starts(&[&probes, &later(262_144), &scan, &slot_b_whole]),
         ),
         (
             "a slot A header that records 266,240 bytes",
@@ -3366,10 +3400,10 @@ fn a_widest_unit_s_plausible_root_at_byte_12288_holds_the_open_until_its_tail_is
 }
 
 #[test]
-fn a_whole_block_of_another_version_in_a_nominal_slot_beside_a_matching_root_ends_unsupported_at_each_wider_unit()
+fn a_whole_block_of_another_version_in_a_nominal_slot_beside_a_matching_root_ends_unsupported_at_each_unit()
  {
     use super::super::super::recovery::sealed_tests::reseal;
-    use super::super::super::recovery::{FormatId, Slot};
+    use super::super::super::recovery::{FormatId, Root, Slot, encode};
     use super::super::super::volume_fixture::root_of_unit;
     let refused = |outcome| Warmed {
         outcome,
@@ -3377,61 +3411,110 @@ fn a_whole_block_of_another_version_in_a_nominal_slot_beside_a_matching_root_end
         writes: 0,
         past: false,
     };
-    let unsupported = |slot| {
-        refused(MetadataOutcome::Unsupported {
-            slot,
-            version: 0x8003,
-        })
-    };
+    let unsupported = |slot, version| refused(MetadataOutcome::Unsupported { slot, version });
     let opened = || Warmed {
         outcome: MetadataOutcome::Open,
         restored: 3,
         writes: 0,
         past: true,
     };
-    fn versioned(block: &mut [u8]) {
-        block[8..10].copy_from_slice(&0x8003u16.to_le_bytes());
+    fn versioned(block: &mut [u8], version: u16) {
+        block[8..10].copy_from_slice(&version.to_le_bytes());
     }
-    for unit in [8192u32, 12_288, 16_384] {
+    let other = FormatId([0x5a; 16]);
+    for unit in [4096u32, 8192, 12_288, 16_384] {
         for slot in [Slot::A, Slot::B] {
             type Edit = fn(&mut [u8]);
-            let cases: [(&str, Edit, Warmed); 4] = [
+            let cases: [(&str, bool, Edit, Warmed); 8] = [
                 (
                     "a whole root of another version",
+                    false,
                     |block| {
-                        versioned(block);
+                        versioned(block, 0x8003);
                         reseal(block);
                     },
-                    unsupported(slot),
+                    unsupported(slot, 0x8003),
                 ),
                 (
                     "a whole block of another version under another role",
+                    false,
                     |block| {
-                        versioned(block);
+                        versioned(block, 0x8003);
                         block[10] = 2;
                         reseal(block);
                     },
-                    unsupported(slot),
+                    unsupported(slot, 0x8003),
+                ),
+                (
+                    "a whole root of another version that records another unit",
+                    false,
+                    |block| {
+                        versioned(block, 0x8003);
+                        let recorded: u32 = if block.len() == 4096 { 20_480 } else { 4096 };
+                        block[12..16].copy_from_slice(&recorded.to_le_bytes());
+                        reseal(block);
+                    },
+                    unsupported(slot, 0x8003),
+                ),
+                (
+                    "a whole block of the sealed layout's version that records the area's unit",
+                    false,
+                    |block| {
+                        versioned(block, 0x8005);
+                        reseal(block);
+                    },
+                    unsupported(slot, 0x8005),
+                ),
+                (
+                    "a whole block of the sealed layout's version that records another unit",
+                    false,
+                    |block| {
+                        versioned(block, 0x8005);
+                        let recorded: u32 = if block.len() == 4096 { 20_480 } else { 4096 };
+                        block[12..16].copy_from_slice(&recorded.to_le_bytes());
+                        reseal(block);
+                    },
+                    unsupported(slot, 0x8005),
                 ),
                 (
                     "another version over a failed crc32c",
+                    false,
                     |block| {
-                        versioned(block);
+                        versioned(block, 0x8003);
                         reseal(block);
                         block[300] ^= 1;
                     },
                     opened(),
                 ),
                 (
-                    "a root of this version under another format ID",
+                    "a root of this version under another recorded prefix and another format ID",
+                    false,
+                    |_| {},
+                    refused(MetadataOutcome::OtherDevice),
+                ),
+                (
+                    "a valid root of this version under the area's prefix and another format ID",
+                    true,
                     |_| {},
                     refused(MetadataOutcome::OtherDevice),
                 ),
             ];
-            for (case, edit, ended) in cases {
+            for (case, prefixed, edit, ended) in cases {
                 let plant = |bytes: &mut [u8]| {
                     let at = slot.block() as usize * unit as usize;
-                    let mut block = root_of_unit(unit, FormatId([0x5a; 16]), 3, slot);
+                    let mut block = root_of_unit(unit, other, 3, slot);
+                    if prefixed {
+                        let layout = super::super::super::recovery::Layout {
+                            unit,
+                            metadata_units: super::super::super::owner_fixture::PREFIX_UNITS,
+                        };
+                        let root = Root::reset(
+                            3,
+                            crate::storage::TEST_CLOCK.encode(),
+                            crate::storage::TEST_FEED.encode(),
+                        );
+                        encode(Crc32c::detect(), layout, other, &root, slot, &mut block);
+                    }
                     edit(&mut block);
                     bytes[at..at + unit as usize].copy_from_slice(&block);
                 };
@@ -3449,13 +3532,14 @@ fn a_whole_block_of_another_version_in_a_nominal_slot_beside_a_matching_root_end
 enum Cut {
     Fault(super::super::super::device::sim::Fault),
     Close,
+    RefuseNext,
 }
 
 #[test]
 fn a_warm_bootstrap_at_a_12288_byte_unit_reads_the_activation_unit_in_block_2_alone_and_writes_nothing()
  {
-    use super::super::super::device::DeviceStatus;
     use super::super::super::device::sim::{Fault, QuiesceMode};
+    use super::super::super::device::{DeviceStatus, RefusalReason, SubmitRefusal};
     use super::super::super::recovery::sealed_tests::reseal;
     use super::super::super::recovery::{FormatId, Labeled, Slot};
     use super::super::super::volume_fixture::root_of_unit;
@@ -3485,6 +3569,10 @@ fn a_warm_bootstrap_at_a_12288_byte_unit_reads_the_activation_unit_in_block_2_al
                     {
                         match how {
                             Cut::Fault(fault) => control.fault(token, fault),
+                            Cut::RefuseNext => control.refuse_next(SubmitRefusal {
+                                reason: RefusalReason::InvalidRange,
+                                code: None,
+                            }),
                             Cut::Close => {
                                 control.hold(token);
                                 control.set_quiesce(QuiesceMode::Reset);
@@ -3548,7 +3636,7 @@ fn a_warm_bootstrap_at_a_12288_byte_unit_reads_the_activation_unit_in_block_2_al
         MetadataOutcome,
         usize,
     );
-    let rows: [Row<'_>; 15] = [
+    let rows: [Row<'_>; 16] = [
         ("a load", committed, &none, None, MetadataOutcome::Open, 3),
         (
             "a load under the shared label",
@@ -3668,6 +3756,14 @@ fn a_warm_bootstrap_at_a_12288_byte_unit_reads_the_activation_unit_in_block_2_al
             unread,
             3,
         ),
+        (
+            "a read of block 2 that the device refuses for good at its submit, armed behind slot B's probe",
+            committed,
+            &none,
+            Some((slot_b, Cut::RefuseNext)),
+            unread,
+            2,
+        ),
     ];
     for (case, label, plant, cut, ended, rooting) in rows {
         let mut bytes = clean.clone();
@@ -3692,17 +3788,14 @@ fn a_warm_bootstrap_at_a_12288_byte_unit_reads_the_activation_unit_in_block_2_al
         assert!(*store.borrow() == before, "{case}: the medium is unchanged");
         let (probes, slots) = reads.split_at(rooting.min(reads.len()));
         assert_eq!(probes, &roots[..rooting], "{case}: the root area's reads");
+        let named: &[(u64, u32)] = if loads {
+            &[(activation.end as u64, 2 * IO_UNIT as u32)]
+        } else {
+            &[]
+        };
         assert_eq!(
-            slots.is_empty(),
-            !loads,
-            "{case}: the reads behind the root area's: {slots:?}"
-        );
-        let prefix = activation.end as u64..layout.units * IO_UNIT as u64;
-        assert!(
-            (slots.iter()).all(|&(start, len)| {
-                prefix.start <= start && start + u64::from(len) <= prefix.end
-            }),
-            "{case}: each later read lies in the slots and the delta region: {slots:?}"
+            slots, named,
+            "{case}: the reads behind the root area's: on a load, the named slot's two units in one read"
         );
         let over: Vec<(u64, u32)> = (reads.iter().copied())
             .filter(|&(start, len)| {

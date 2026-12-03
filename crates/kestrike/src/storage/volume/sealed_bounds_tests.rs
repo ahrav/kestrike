@@ -308,6 +308,31 @@ fn an_atomic_scan_read_the_device_refuses_at_its_submit_returns_its_charge_to_th
     );
 }
 
+#[test]
+fn an_atomic_scan_read_refused_queue_full_under_a_tight_share_reaches_the_device_at_the_next_poll()
+{
+    let label = Labeled::Committed(FORMAT);
+    let store = valid_pair(BlockWrite::Atomic);
+    let paced = polled_under(&store, TIGHT, label);
+    let refused = polled_refusing(&store, TIGHT, label, (2, RefusalReason::QueueFull));
+    assert_eq!(
+        (paced.outcome, refused.outcome, refused.refused),
+        (MetadataOutcome::Open, MetadataOutcome::Open, 1)
+    );
+    assert_eq!(refused.starts(), paced.starts());
+    let tick = |polled: &Polled, read: usize| polled.reads[read].0;
+    assert_eq!(
+        tick(&refused, 2),
+        tick(&paced, 2) + 1,
+        "the refused scan read reaches the device one poll behind its refusal, so the bucket holds no charge for it"
+    );
+    assert_eq!(
+        tick(&refused, 3) - tick(&refused, 2),
+        tick(&paced, 3) - tick(&paced, 2),
+        "the next scan read keeps its spacing behind the read the device accepted"
+    );
+}
+
 /// The share drains one piece every five ticks. A labeled atomic cold bootstrap's two slot probes reach the device
 /// less than five ticks apart. Each read of the root area's other six blocks reaches it at least five ticks after
 /// the preceding read. Ignoring the share produces a gap shorter than five ticks between consecutive reads.
