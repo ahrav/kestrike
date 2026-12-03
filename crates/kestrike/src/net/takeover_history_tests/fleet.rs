@@ -2637,6 +2637,10 @@ struct Cell {
     /// The coverage pages the seeded shard record declares.
     pages: u16,
     recoveries: Vec<Recovered>,
+    /// Each tenure of the shard that a crash of its host dropped while its bring-up ran, before its client session
+    /// opened (`Fleet::lose_host`): it entered no activation in the shard's history and reached no sweep, so the
+    /// retained-set check counts no sweep due from it ([`Retention::activations`]).
+    dropped_rising: Vec<Tenure>,
     /// Each entry pairs a sweep's tenure with an eligible object that the sweep's exact count excludes.
     unserved: Vec<(Tenure, u8)>,
     /// Each tenure that attached, a load that did not open included.
@@ -2882,6 +2886,7 @@ impl Cell {
             lost_at: None,
             pages: record.pages.get(),
             recoveries: Vec::new(),
+            dropped_rising: Vec::new(),
             unserved: Vec::new(),
             charges: Vec::new(),
             blockers: Vec::new(),
@@ -5443,7 +5448,7 @@ impl<'c> Fleet<'c> {
             .map(|(at, cell)| Retention {
                 shard: cell.placement.shard,
                 activations: (self.activations.iter())
-                    .filter(|(of, ..)| *of == at)
+                    .filter(|(of, tenure, _)| *of == at && !cell.dropped_rising.contains(tenure))
                     .count(),
                 sweeps: cell.recoveries.iter().map(|r| r.sweep).collect(),
                 // The World's history records each capture, the seeded one and each the serving duties published, and

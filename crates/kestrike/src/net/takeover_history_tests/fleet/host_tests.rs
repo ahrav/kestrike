@@ -5085,8 +5085,10 @@ fn a_takeover_over_a_replacement_with_no_named_checkpoint_attaches_cold_and_earn
 /// before the bring-up formatted the blank volume. H0 held that tenure when it stopped, so its return restarts s3:
 /// the restart reads the restart role at `E = 1`, bumps to `E = 2`, carries no warm source, formats the volume in
 /// its bring-up and serves an empty index. That tenure is the first that serves the replacement, so it counts the
-/// cold start, once. The scenario's outcome holds with every witness reached and every verdict but one passes: the
-/// dropped tenure activated and swept nothing, so the retained-set verdict reads unrun and the run earns no credit.
+/// cold start, once. The crash dropped the fresh activation's tenure before its client session opened, so that
+/// tenure owes no sweep: the retained-set check counts the boot tenure and the restart's, which both swept, every
+/// verdict passes and the lone loss earns its credit. Control: the report with the dropped tenure counted again
+/// reads the retained-set check, and so the credit, `Unrun`.
 #[test]
 fn a_crash_that_drops_a_fresh_activation_s_rising_tenure_leaves_its_cold_start_to_the_restart() {
     let script = lost_alone_then_h0_crashes(a_fresh_tenure_rises, Some(2));
@@ -5119,15 +5121,19 @@ fn a_crash_that_drops_a_fresh_activation_s_rising_tenure_leaves_its_cold_start_t
         "{}",
         report.summary()
     );
-    let unswept = Verdict::Unrun(oracles::UNSWEPT);
     for (name, verdict) in report.verdicts.named() {
-        let required = match name {
-            "retained set" => &unswept,
-            _ => &Verdict::Pass,
-        };
-        assert_eq!(verdict, required, "{name}");
+        assert_eq!(verdict, &Verdict::Pass, "{name}");
     }
-    assert_eq!(report.credit(), unswept, "{}", report.summary());
+    assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
+    let s3 = &report.evidence.retention[hosts::FAULTED];
+    let logged = report.shards[hosts::FAULTED].activated.len();
+    assert_eq!((logged, s3.activations, s3.sweeps.len()), (3, 2, 2));
+    let unswept = Verdict::Unrun(oracles::UNSWEPT);
+    let mut counted = report.clone();
+    counted.evidence.retention[hosts::FAULTED].activations += 1;
+    counted.verdicts = counted.judged();
+    assert_eq!(counted.verdicts.retained, unswept);
+    assert_eq!(counted.credit(), unswept);
 }
 
 /// The controls of the zone rule over a replaced shard. The report of the restart over a replacement
@@ -5331,10 +5337,13 @@ fn a_restart_whose_own_record_read_fails_reruns_through_its_production_exit_and_
     assert_eq!(report.verdicts.untouched, Verdict::Pass);
 }
 
-/// A crash that drops a bring-up in progress counts no withdrawal: on the host-loss scenario H3 crashes, and returns
-/// five rounds later, while its takeover loads of s0 and s1 are rising. Its dropped tenures had not served, so the
-/// settle verdict reads its host scenario's `Unrun` and not the withdrawn rule, and the run ends with s0, s1 and s2
-/// taken over.
+/// A crash that drops a bring-up in progress counts no withdrawal and leaves no sweep due: on the host-loss scenario
+/// H3 crashes, and returns five rounds later, while its takeover load of s0 is rising. Its dropped tenure had not
+/// served, so the settle verdict reads its host scenario's `Unrun` and not the withdrawn rule, and the run ends with
+/// s0, s1 and s2 taken over. The crash dropped that tenure before its client session opened, so it activated nothing
+/// in s0's history and owes no sweep: the retained-set check counts every other activation, each of which swept, and
+/// passes. The tenure H3 served s3 under dropped in the same crash and stays counted, as do the three H0's crash
+/// dropped. Control: the report with the dropped tenure counted again reads the check `Unrun`.
 #[test]
 fn a_crash_that_drops_a_rising_tenure_counts_no_withdrawal() {
     fn rising_on_h3(fleet: &Fleet<'_>) -> bool {
@@ -5366,6 +5375,69 @@ fn a_crash_that_drops_a_rising_tenure_counts_no_withdrawal() {
         Verdict::Unrun(oracles::NO_RECONCILER)
     );
     assert_eq!(taken(&report), [(1, H3), (2, H3), (3, H5)]);
+    assert_eq!(
+        report.verdicts.retained,
+        Verdict::Pass,
+        "{}",
+        report.summary()
+    );
+    // s0's tenures in activation order: its boot tenure, the takeover's that the crash dropped, and the takeover's
+    // that served after H3's return. The dropped one reached no recovery.
+    let dropped = Tenure { g: 3, a: 12 };
+    let s0 = &report.shards[0];
+    let activated: Vec<Tenure> = s0.activated.iter().map(|&(tenure, _)| tenure).collect();
+    assert_eq!(activated[1], dropped, "{activated:?}");
+    let recovered: Vec<Tenure> = s0.recoveries.iter().map(|r| r.tenure).collect();
+    assert_eq!(recovered, [activated[0], activated[2]]);
+    let retention = &report.evidence.retention;
+    let owed: Vec<usize> = retention.iter().map(|shard| shard.activations).collect();
+    let mut logged: Vec<usize> = (report.shards.iter())
+        .map(|shard| shard.activated.len())
+        .collect();
+    assert_eq!(logged, [3, 2, 2, 2, 1, 1]);
+    logged[0] -= 1;
+    assert_eq!(owed, logged);
+    let mut counted = report.clone();
+    counted.evidence.retention[0].activations += 1;
+    assert_eq!(counted.judged().retained, Verdict::Unrun(oracles::UNSWEPT));
+}
+
+/// The control of the dropped tenure's clause "before its client session opened". The host-loss script as above,
+/// with H3's crash held until a session of its takeover loads has opened and is not yet active: by then both loads,
+/// of s0 and of s1, opened theirs. Each of those tenures activated its load in its shard's history, which judges
+/// its retained set, so each stays a tenure that activated and did not sweep: the retained-set check counts every
+/// activation and reads `Unrun`, as it does for every such tenure.
+#[test]
+fn a_crash_that_drops_a_tenure_whose_session_opened_leaves_its_sweep_due() {
+    fn opened_on_h3(fleet: &Fleet<'_>) -> bool {
+        (fleet.rises.iter()).any(|rise| rise.opened && fleet.cells[rise.at].holder == 3)
+    }
+    let mut script = Scenario::HostLoss.episodes(false);
+    script.push(Episode {
+        trigger: Trigger::When(opened_on_h3),
+        scope: vec![3],
+        action: Action::Crash,
+        heal: Some(5),
+    });
+    let report = scripted(&Config::host_loss(1), script);
+    assert!(
+        report.hosts.fired.iter().all(Option::is_some),
+        "{:?}",
+        report.hosts.fired
+    );
+    let s0 = &report.shards[0];
+    let activated: Vec<Tenure> = s0.activated.iter().map(|&(tenure, _)| tenure).collect();
+    let recovered: Vec<Tenure> = s0.recoveries.iter().map(|r| r.tenure).collect();
+    assert_eq!(recovered, [activated[0], activated[2]], "{activated:?}");
+    let retention = &report.evidence.retention;
+    let owed: Vec<usize> = retention.iter().map(|shard| shard.activations).collect();
+    let logged: Vec<usize> = (report.shards.iter())
+        .map(|shard| shard.activated.len())
+        .collect();
+    assert_eq!(logged, [3, 3, 2, 2, 1, 1]);
+    assert_eq!(owed, logged);
+    let unswept = Verdict::Unrun("the retained-set sweep did not run");
+    assert_eq!(report.verdicts.retained, unswept, "{}", report.summary());
 }
 
 /// The flat-progress gray owner: under plant `FlatProgress` (code 56) every tenure of H0 publishes flat device and
