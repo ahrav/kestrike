@@ -5,7 +5,8 @@ use std::path::Path;
 
 use sha2::{Digest, Sha256};
 
-use super::device::io_shape;
+use super::binding::{Check, Record};
+use super::device::{io_shape, started};
 use super::inputs::{Inputs, USAGE, Workload};
 use super::measure::{checked, finished, guarded, load_figures, published, sealed, sealed_by};
 use super::owner::{Cut, Opened, Shape, cpus_of};
@@ -1220,6 +1221,16 @@ ahead of the state directory's creation, and RECORD states that CPU and the coun
         keys[0]
     );
     assert_eq!(USAGE.matches(&sentence).count(), 1, "{sentence}");
+    let lcores = spdk_sys::RTE_MAX_LCORE;
+    let beyond = cpus_of(Ok(CpuSet::from_cpus(&[0]).unwrap()), Ok(lcores)).unwrap();
+    let (nvme, _) = Record::sample().standing(Check::Current).unwrap();
+    let refused = started(Some(beyond))(&nvme).map(drop).unwrap_err();
+    let bound = format!(
+        "\nThe driver's environment starts on a CPU below {lcores}, its lcore bound. A thread that runs on CPU {lcores} or above at the input
+check passes that check, and the environment's start is refused behind the bind: RECORD's cut reads {}.\n",
+        refused.code
+    );
+    assert_eq!(USAGE.matches(&bound).count(), 1, "{bound}");
 }
 
 /// The fixture tape's header holds the digest of the fixture workload file, its kind and one of its seeds, and the file's plan is the one the warm five-phase test runs.
