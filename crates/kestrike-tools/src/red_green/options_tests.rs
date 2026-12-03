@@ -68,7 +68,7 @@ fn with(extra: &[&str]) -> Vec<OsString> {
 
 /// `read` treats `=--` as the literal value `--`. `--watchdog` uses `f64` syntax, so `1_0` and a digit
 /// outside ASCII are invalid floats. A word of `-` and a number, an integer or a fraction, that holds a
-/// decimal digit outside ASCII reads as an option, so it is a value only where `=` joins it to its option.
+/// decimal digit outside ASCII reads as a value, apart from its option and where `=` joins it to one.
 /// `-h=` is refused, and `-h=h` asks for help.
 #[test]
 fn read_takes_the_eleven_options_by_unique_prefix() {
@@ -145,23 +145,23 @@ fn read_takes_the_eleven_options_by_unique_prefix() {
         ("an unknown option", with(&["--carry", "a", "--bogus"]), Err("unrecognized arguments: --bogus")),
         ("-h=", with(&["--carry", "a", "-h="]), Err("argument -h/--help: ignored explicit argument ''")),
         ("--carry before a negative number in other digits", with(&["--carry", "-\u{661}"]),
-         Err("argument --carry: expected at least one argument")),
+         Ok(Options { carry: carry(&["-\u{661}"]), ..options() })),
         ("--carry a before a negative number in other digits", with(&["--carry", "a", "-\u{661}"]),
-         Err("unrecognized arguments: -\u{661}")),
+         Ok(Options { carry: carry(&["a", "-\u{661}"]), ..options() })),
         ("--head before a negative number in other digits", with(&["--carry", "a", "--head", "-\u{661}"]),
-         Err("argument --head: expected one argument")),
+         Ok(Options { head: Text::from("-\u{661}"), ..options() })),
         ("--watchdog before a negative number in other digits", with(&["--carry", "a", "--watchdog", "-\u{661}"]),
-         Err("argument --watchdog: expected one argument")),
+         Err("argument --watchdog: invalid float value: '-\u{661}'")),
         ("--carry= with a negative number in other digits", with(&["--carry=-\u{661}"]),
          Ok(Options { carry: carry(&["-\u{661}"]), ..options() })),
         ("--carry before a negative fraction in other digits", with(&["--carry", "-.\u{661}"]),
-         Err("argument --carry: expected at least one argument")),
+         Ok(Options { carry: carry(&["-.\u{661}"]), ..options() })),
         ("--carry a before a negative fraction in other digits", with(&["--carry", "a", "-.\u{661}"]),
-         Err("unrecognized arguments: -.\u{661}")),
+         Ok(Options { carry: carry(&["a", "-.\u{661}"]), ..options() })),
         ("--carry before a negative number with other digits after the point", with(&["--carry", "-1.\u{661}"]),
-         Err("argument --carry: expected at least one argument")),
+         Ok(Options { carry: carry(&["-1.\u{661}"]), ..options() })),
         ("--carry before a negative number with other digits before the point", with(&["--carry", "-\u{661}.5"]),
-         Err("argument --carry: expected at least one argument")),
+         Ok(Options { carry: carry(&["-\u{661}.5"]), ..options() })),
         ("--carry= with a negative fraction in other digits", with(&["--carry=-.\u{661}"]),
          Ok(Options { carry: carry(&["-.\u{661}"]), ..options() })),
         ("--watchdog padded with LF, VT, FF and CR", with(&["--carry", "a", "--watchdog", "\n\u{b}\u{c}\r5\r\u{c}\u{b}\n"]),
