@@ -153,7 +153,7 @@ impl Fed for Running {
     /// the tool's [`Stopped`](super::tool::Stopped) record when it passed
     /// its deadline or an output bound; that tool's effect on the host is
     /// unknown, and the caller reconciles it under the binder's safety
-    /// procedure; or a `pidfd_open`, `poll`, `fcntl` or wait error.
+    /// procedure; or a `pidfd_open`, `poll`, `fcntl`, wait or signal error.
     fn finish(mut self: Box<Self>) -> io::Result<String> {
         self.run()
     }
