@@ -736,6 +736,7 @@ fn a_failed_write_to_standard_error_exits_120_before_any_check() {
     let mut child = fx
         .tool()
         .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
         .stderr(unread)
         .spawn()
         .expect("the tool starts");
@@ -747,6 +748,7 @@ fn a_failed_write_to_standard_error_exits_120_before_any_check() {
         .expect("the ref lines are written");
     let status = finished(child.into());
     assert_eq!(status.code, Some(120));
+    assert_eq!(status.stdout, "");
     assert!(fx.ran().is_empty(), "{:?}", fx.ran());
     assert_eq!(fx.worktrees(), 1);
     assert!(fx.left().is_empty(), "{:?}", fx.left());

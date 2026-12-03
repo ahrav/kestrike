@@ -91,7 +91,7 @@ class ReviewWorkflow(unittest.TestCase):
 
     @classmethod
     def block_after(cls, header):
-        """Return the indented block scalar that follows a `key: |` line."""
+        """Return the indented block that follows a header line, each line stripped."""
         start = next(i for i, line in enumerate(cls.lines) if line.strip() == header)
         indent = len(cls.lines[start]) - len(cls.lines[start].lstrip())
         body = []
