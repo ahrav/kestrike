@@ -4519,8 +4519,9 @@ fn a_mount_placed_after_the_open_cannot_supply_the_held_entry_s_mount_id() {
 }
 
 /// At the read of the listing the walk holds each entry it opened, and after the read it opens only
-/// the path of each mount it recorded, by name. A walk that ends as a fault opens none of them. After
-/// the walk returns it holds no entry.
+/// the path of each mount it recorded, by name. The walk records the mount of each entry below the
+/// trusted directory, here the link and the directory it names. A walk that ends as a fault stops
+/// before it opens those paths. The walk releases every entry before it returns.
 #[test]
 fn the_listing_is_read_while_the_walk_holds_every_entry_it_opened() {
     use std::os::unix::fs::PermissionsExt;
@@ -4534,10 +4535,13 @@ fn the_listing_is_read_while_the_walk_holds_every_entry_it_opened() {
     let me = crate::ownership::real_uid();
     let mounts = listing(&scratch.0);
     let entries = scratch.0.components().count() + 2;
-    let mut above: Vec<u64> = private.ancestors().filter_map(mount_of).collect();
-    above.sort_unstable();
-    above.dedup();
-    let mounts_above = above.len();
+    let mut below: Vec<u64> = [&link, &private]
+        .into_iter()
+        .filter_map(|entry| mount_of(entry))
+        .collect();
+    below.sort_unstable();
+    below.dedup();
+    let mounts_below = below.len();
     for fail_status in [None, Some(status_of(&private))] {
         let counted = Counted {
             fail_status,
@@ -4568,7 +4572,7 @@ fn the_listing_is_read_while_the_walk_holds_every_entry_it_opened() {
         let recorded = if fail_status.is_some() {
             0
         } else {
-            mounts_above
+            mounts_below
         };
         assert_eq!(counted.named.get(), recorded, "the opens by name");
     }
