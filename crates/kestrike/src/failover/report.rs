@@ -84,8 +84,10 @@
 //!   deferral's withdrawal read `recorded-holder`, `unheld` and `unverified` with no flip request; the decoder refuses
 //!   `unverified` beside a flip request or a serving state other than `Withdrawn` or `Closed`. A hold after a deposing status keeps `conflict` or
 //!   `preempt-aborted` with no flip request, which a pending STATUS-REJUDGE and a status withdrawal followed by a
-//!   successor observation (`SupersededRequestsNoFlip`) also show; the entry's [`Hold`] label tells them apart. The
-//!   retained refusal need not explain the current withdrawal. The serving and load-refusal lists also form
+//!   successor observation (`SupersededRequestsNoFlip`) also show; the entry's [`Hold`] label tells them apart. An
+//!   entry carries a refusal only while the authority's read gate refused at the entry's reading: the authority's
+//!   last recorded cause, which need not explain the current withdrawal, or `admission` with none recorded. The
+//!   serving and load-refusal lists also form
 //!   exhaustive matches, so compilation fails when one omits a variant. An exhaustive match gives each exit status
 //!   its position, so a new status compiles only with a position, and a compile-time check holds each status the
 //!   exit table lists at its position. The volume-state and readiness tables come from the record and readiness
@@ -350,7 +352,8 @@ labels! {
 }
 
 labels! {
-    /// The authority's last refusal cause, as a label.
+    /// Why the authority's read gate refused when the producer built the entry, as a label: the authority's last
+    /// recorded cause, or `Admission` with none recorded. An entry whose read gate admitted a read carries none.
     Refusal, REFUSALS, [
         Admission, ReportMalformed, ReportTimeout, ForeignLower, ForeignEqual, ForeignHigher,
         Conflict, PreemptAborted, OwnHostId, Clock, Boundary,
