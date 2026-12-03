@@ -1028,6 +1028,7 @@ fn the_event_the_open_record_and_the_ledgers_lines_are_read_strictly() {
     for disagreeing in [
         fallen.replace("\"OwnerFile\"", "\"Open\""),
         fallen.replace("\"OwnerFile\"", "\"\""),
+        fallen.replace("\"OwnerFile\"", "\"Superseded\""),
         warm.replace("\"Open\"", "\"OwnerFile\""),
         line.replace("\"Open\"", "\"Superseded\""),
         refused.replace("\"Superseded\"", "\"Open\""),
@@ -1745,6 +1746,30 @@ fn rule_6_counts_the_formers_first_unwritten_act_in_the_version_floor() {
         "the former's next act is an invalidation at version 1"
     );
 
+    let sided = |written: usize, base: u64| {
+        let former = ledger_of(lines(&acts[..written], &vec![session(3, 2); written]));
+        let based = pattern.clone().starting_at(base).unwrap();
+        let theirs = ledger_of(lines(&based.acts()[..1], &[session(3, 6)]));
+        Case {
+            pattern: &pattern,
+            ledger: &former,
+            open: &peer,
+            clean: false,
+            answers: &answers,
+            event: Event::Successor,
+            peer: beside(&warm, &theirs),
+            boundary: Some(observed(&former)),
+        }
+        .successor()
+    };
+    assert_eq!(
+        sided(at, 2),
+        Ok(Err(Six::Version)),
+        "judged from the former's side, whose own next act is the fill at version 2"
+    );
+    assert_eq!(sided(at, 3), Ok(Ok(())));
+    assert_eq!(sided(at - 1, 2), Ok(Ok(())));
+
     let none = ledger_of(Vec::new());
     let started = |base: u64, own: u64, answers: &[Answer]| {
         let based = pattern.clone().starting_at(own).unwrap();
@@ -1996,6 +2021,11 @@ fn rule_6_refuses_a_former_line_under_a_session_above_the_successors() {
         judged(session(3, 4)),
         Ok(()),
         "the same line under a session between the two opens'"
+    );
+    assert_eq!(
+        judged(new),
+        Err(Six::Sessions),
+        "a former line at the successor's open session"
     );
 }
 
@@ -2586,6 +2616,32 @@ fn rule_6_holds_each_successor_line_above_the_formers_open_and_line_sessions() {
         "a successor line between the former's open session and its last line's"
     );
     assert_eq!(judged(session(3, 10)), (Ok(()), Ok(())));
+
+    let earlier = ledger_of(lines(&first[..1], &[session(2, 2)]));
+    let behind = |under: u64| {
+        let successors = ledger_of(lines(&later[..1], &[under]));
+        let successor = Scene {
+            pattern: &based,
+            ledger: &successors,
+            open: &new,
+            clean: false,
+            event: Event::Successor,
+            peer: beside(&old, &earlier),
+            boundary: Some(observed(&earlier)),
+        };
+        six(&successor, &misses())
+    };
+    assert_eq!(
+        behind(session(3, 2)),
+        Err(Six::Sessions),
+        "above the former's one line and below the former's open session"
+    );
+    assert_eq!(
+        behind(session(3, 4)),
+        Err(Six::Sessions),
+        "at the former's open session"
+    );
+    assert_eq!(behind(session(3, 6)), Ok(()));
 }
 
 #[test]

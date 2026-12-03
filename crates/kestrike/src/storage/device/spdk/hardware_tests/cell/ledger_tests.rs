@@ -343,8 +343,17 @@ fn a_books_room_for_a_row_is_read_with_the_ledgers_bytes_unchanged() {
     }
     assert_eq!(exact.append(Op::Fill, 3, 1, SESSION).unwrap(), line);
     assert_eq!(exact.room(Op::Fill, 3, 1, SESSION), Err(size.to_owned()));
-    assert!(exact.room(Op::Fill, 3, 1, SESSION - 2).is_err());
     assert_eq!(std::fs::read(&path).unwrap().len() as u64, row);
+
+    let mut roomy = Book::unlocked(file(), 12, row);
+    assert_eq!(roomy.append(Op::Fill, 4, 1, SESSION + 2).unwrap().seq, 0);
+    assert_eq!(roomy.room(Op::Fill, 5, 1, SESSION + 2), Ok(()));
+    let lower = roomy.room(Op::Fill, 5, 1, SESSION).unwrap_err();
+    assert!(
+        lower.contains("session below"),
+        "an activated session below the last row's, in a book with room: {lower}"
+    );
+    assert_eq!(roomy.append(Op::Fill, 5, 1, SESSION), Err(lower));
 }
 
 #[test]
