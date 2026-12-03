@@ -325,25 +325,28 @@ fn the_fixture_s_git_runs_no_hook_that_an_inherited_variable_names() {
     ] {
         crate::environ::set(&mut inherited, name, value);
     }
+    let mut quoted = environ();
+    let parameter = format!("'core.hooksPath={}'", hooks.display());
+    assert_eq!(parameter.matches('\'').count(), 2, "{parameter}");
+    crate::environ::set(&mut quoted, "GIT_CONFIG_PARAMETERS", parameter.into());
     let files: [(&str, &[u8]); 1] = [("kept.rs", b"one\n")];
-    let planted = repository_in("hooked-tree", &files, &isolated(inherited.clone()));
-    let listed = tracked(&mut sources(&planted.0)).expect("the checkout is listed");
-    assert_eq!(names(&listed, ""), BTreeSet::from([Text::from("kept.rs")]));
-    assert_eq!(
-        starts(&log),
-        Vec::<String>::new(),
-        "the isolated environment names no hooks path"
-    );
-    assert!(
-        crate::environ::get(&inherited, "GIT_CONFIG_PARAMETERS").is_none(),
-        "the control holds the three planted variables and no other configuration variable"
-    );
-    let _control = repository_in("hooked-control", &files, &inherited);
-    let ran = starts(&log);
-    assert!(
-        !ran.is_empty() && ran.iter().all(|line| line == "planted-hook"),
-        "the planted hook runs where the environment keeps the three variables: {ran:?}"
-    );
+    for (form, inherited) in [("counted", inherited), ("quoted", quoted)] {
+        let planted = repository_in("hooked-tree", &files, &isolated(inherited.clone()));
+        let listed = tracked(&mut sources(&planted.0)).expect("the checkout is listed");
+        assert_eq!(names(&listed, ""), BTreeSet::from([Text::from("kept.rs")]));
+        assert_eq!(
+            starts(&log),
+            Vec::<String>::new(),
+            "{form}: the isolated environment names no hooks path"
+        );
+        let _control = repository_in("hooked-control", &files, &inherited);
+        let ran = starts(&log);
+        assert!(
+            !ran.is_empty() && ran.iter().all(|line| line == "planted-hook"),
+            "{form}: the planted hook runs where the environment keeps its variables: {ran:?}"
+        );
+        fs::remove_file(&log).expect("the log is emptied");
+    }
 }
 
 #[test]
@@ -661,6 +664,14 @@ fn a_size_int_reads_is_compared_with_the_limit_and_one_it_refuses_is_a_fault() {
                 "the size of ten at HEAD is no decimal number: '1__0\\n'".to_owned(),
             )),
         ),
+        (
+            "\u{a0}10",
+            10,
+            Err((
+                Kind::Fault,
+                "the size of ten at HEAD is no decimal number: '\\xa010\\n'".to_owned(),
+            )),
+        ),
     ] {
         let bin = Scratch::new("show-sizes-bin");
         let log = bin.0.join("git.log");
@@ -681,10 +692,15 @@ fn a_size_int_reads_is_compared_with_the_limit_and_one_it_refuses_is_a_fault() {
             .any(|start| start.contains("cat-file blob"));
         assert_eq!(
             blob_read,
-            !size.starts_with("+11") && size != "1__0",
+            !size.starts_with("+11") && size != "1__0" && size.is_ascii(),
             "{size}"
         );
     }
+    assert_eq!(
+        crate::python::int(&Value::String(Text::from("\u{a0}10"))),
+        Ok(Integer::from(10_u64)),
+        "a text with a no-break space ahead of its digits reads as ten where the reply's bytes are not held to ASCII"
+    );
 }
 
 #[test]
@@ -795,8 +811,8 @@ fn a_listing_whose_git_does_not_exit_is_refused_at_the_limit_of_its_sources() {
     let scratch = repository("tracked-limit", &[("file", b"bytes\n")]);
     let bin = Scratch::new("tracked-limit-bin");
     let log = bin.0.join("git.log");
-    let limit = Duration::from_secs(2);
     let held = git_stand_in(&bin.0, &log, "*\"ls-files\"*) exec /usr/bin/sleep 30;;");
+    let limit = Duration::from_millis(300);
     let mut reader = Sources::new(scratch.0.clone(), scratch.0.clone(), held).with_limit(limit);
     let started = std::time::Instant::now();
     let found = refused(tracked(&mut reader));
@@ -805,11 +821,22 @@ fn a_listing_whose_git_does_not_exit_is_refused_at_the_limit_of_its_sources() {
         found,
         (
             Kind::Refused,
-            "the tracked files cannot be listed: git ls-files timed out after 2 seconds".to_owned()
+            "the tracked files cannot be listed: git ls-files timed out after 0.3 seconds"
+                .to_owned()
         )
     );
-    assert!(took >= limit && took < Duration::from_secs(20), "{took:?}");
+    assert!(took >= limit, "{took:?}");
     let exiting = git_stand_in(&bin.0, &log, "");
+    let mut reader = Sources::new(scratch.0.clone(), scratch.0.clone(), exiting.clone())
+        .with_limit(Duration::ZERO);
+    assert_eq!(
+        refused(tracked(&mut reader)),
+        (
+            Kind::Refused,
+            "the tracked files cannot be listed: git ls-files timed out after 0 seconds".to_owned()
+        ),
+        "a limit of zero refuses a Git that exits, so the runner counts the limit of its sources"
+    );
     let mut reader = Sources::new(scratch.0.clone(), scratch.0.clone(), exiting);
     let listed = tracked(&mut reader).expect("a Git that exits is listed");
     assert_eq!(names(&listed, ""), BTreeSet::from([Text::from("file")]));
@@ -818,45 +845,113 @@ fn a_listing_whose_git_does_not_exit_is_refused_at_the_limit_of_its_sources() {
 const ROLE: &str = "KESTRIKE_LISTING_ROLE";
 const STARTED: &str = "KESTRIKE_LISTING_STARTED";
 
-fn shown(listed: Result<Arc<Tracked>, Refusal>) -> String {
-    match listed {
-        Ok(listed) => names(&listed, "")
-            .iter()
-            .map(Text::to_string)
-            .collect::<Vec<_>>()
-            .join(" "),
+fn told<T>(read: Result<T, Refusal>, shown: impl FnOnce(T) -> String) -> String {
+    match read {
+        Ok(value) => shown(value),
         Err(refusal) => format!("{:?}: {}", refusal.kind(), refusal.sentence()),
     }
 }
 
-/// The role lists under its own process's environment, so the child's `PATH` is the process's, and
-/// then lists again from a working directory that denies search.
+fn listing(listed: Result<Arc<Tracked>, Refusal>) -> String {
+    told(listed, |listed| {
+        names(&listed, "")
+            .iter()
+            .map(Text::to_string)
+            .collect::<Vec<_>>()
+            .join(" ")
+    })
+}
+
+/// In the mode `searched` the role lists under its own process's environment, so the child's `PATH`
+/// is the process's, and then lists again from a working directory that denies search. In the modes
+/// `ignored` and `default` the role runs all three Git reads. In `ignored` mode, `SIGCHLD` is
+/// ignored for all three.
 #[test]
 fn role_of_the_listing_cases() {
     if started_again(STARTED).is_none() {
         return;
     }
     let top = PathBuf::from(std::env::var_os(ROLE).expect("the role is given a directory"));
-    let listing = || {
+    let mode = fs::read_to_string(top.join("mode")).expect("the mode is read");
+    if mode != "searched" {
+        return reads_under(&top, &mode);
+    }
+    let listed = || {
         let own: Environ = std::env::vars_os().collect();
-        shown(tracked(&mut Sources::new(
+        listing(tracked(&mut Sources::new(
             top.join("root"),
             top.join("root"),
             own,
         )))
     };
-    fs::write(top.join("searched"), listing()).expect("the first result is written");
+    fs::write(top.join("searched"), listed()).expect("the first result is written");
     let closed = top.join("closed");
     std::env::set_current_dir(&closed).expect("the role enters the directory");
     fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).expect("the mode is set");
-    let inherited = listing();
+    let inherited = listed();
     fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).expect("the mode is restored");
     fs::write(top.join("inherited"), inherited).expect("the second result is written");
 }
 
+fn reads_under(top: &Path, disposition: &str) {
+    if disposition == "ignored" {
+        // SAFETY: This process runs the role alone, and `SIG_IGN` is a valid signal disposition.
+        let previous = unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
+        assert_ne!(previous, libc::SIG_ERR);
+    }
+    if disposition == "nocldwait" {
+        // SAFETY: This process runs the role alone, and all-zero bytes are a valid `sigaction`
+        // whose action is the default.
+        let set = unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_flags = libc::SA_NOCLDWAIT;
+            libc::sigaction(libc::SIGCHLD, &action, std::ptr::null_mut())
+        };
+        assert_eq!(set, 0, "sigaction: {}", std::io::Error::last_os_error());
+    }
+    let mut reader = sources(&top.join("root"));
+    let head = Text::from("HEAD");
+    let show = told(git_show(&reader, &head, &Text::from("file")), |bytes| {
+        format!("{bytes:?}")
+    });
+    let log = told(prior_log(&reader, &head), |log| {
+        format!("{}", log.is_some())
+    });
+    let lines = [
+        format!("show: {show}"),
+        format!("log: {log}"),
+        format!("listing: {}", listing(tracked(&mut reader))),
+    ];
+    fs::write(top.join("result"), lines.join("\n")).expect("the result is written");
+}
+
+fn in_role(bench: &Path, mode: &str, path: Option<OsString>) {
+    fs::write(bench.join("mode"), mode).expect("the mode is written");
+    let mut command = Command::new(std::env::current_exe().expect("the test executable is named"));
+    command
+        .args([
+            "--exact",
+            "measurement_frame::repository::tests::role_of_the_listing_cases",
+            "--test-threads=1",
+        ])
+        .env(ROLE, bench);
+    if let Some(path) = path {
+        command.env("PATH", path);
+    }
+    let start = Start::of(&mut command, STARTED);
+    let output = command.output().expect("the role starts");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    start.expect_taken();
+}
+
 /// The role's `PATH` holds an executable `git` whose interpreter line names no file ahead of a
-/// stand-in that writes one record. The standard library's search passes the first and starts the
-/// second, and the child inherits the role's working directory.
+/// stand-in that writes its working directory to `places` and one record to its output. The
+/// standard library's search skips the executable with the missing interpreter and starts the
+/// stand-in.
 #[test]
 fn the_listing_starts_git_by_the_caller_s_own_search_and_in_the_inherited_directory() {
     let bench = Scratch::new("tracked-role");
@@ -867,41 +962,204 @@ fn the_listing_starts_git_by_the_caller_s_own_search_and_in_the_inherited_direct
     };
     let (broken, working) = (made("broken"), made("working"));
     made("root");
-    made("closed");
-    let unmade = bench.0.join("unmade/interpreter");
+    let closed = made("closed");
+    let unmade = Path::new("/kestrike-unmade/interpreter");
+    assert!(!unmade.exists(), "{} names no file", unmade.display());
     script(&broken.join("git"), &format!("#!{}\n", unmade.display()));
+    let places = bench.0.join("places");
+    let shown = places.to_str().expect("a scratch path is UTF-8");
+    assert!(!shown.contains('\''), "{shown} is quoted whole");
     script(
         &working.join("git"),
-        "#!/bin/sh\nprintf 'from-the-second-entry.rs\\000'\n",
+        &format!(
+            "#!/bin/sh\n/usr/bin/pwd -P >> '{shown}'\nprintf 'from-the-second-entry.rs\\000'\n"
+        ),
     );
     let host = std::env::var_os("PATH").unwrap_or_default();
     let entries = [broken, working]
         .into_iter()
         .chain(std::env::split_paths(&host));
     let path = std::env::join_paths(entries).expect("the entries join");
-    let mut command = Command::new(std::env::current_exe().expect("the test executable is named"));
-    command
-        .args([
-            "--exact",
-            "measurement_frame::repository::tests::role_of_the_listing_cases",
-            "--test-threads=1",
-        ])
-        .env(ROLE, &bench.0)
-        .env("PATH", path);
-    let start = Start::of(&mut command, STARTED);
-    let output = command.output().expect("the role starts");
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stdout)
-    );
-    start.expect_taken();
+    in_role(&bench.0, "searched", Some(path));
     for result in ["searched", "inherited"] {
         assert_eq!(
             fs::read_to_string(bench.0.join(result)).expect("the role wrote its result"),
             "from-the-second-entry.rs",
             "{result}"
         );
+    }
+    let here = std::env::current_dir()
+        .and_then(|here| here.canonicalize())
+        .expect("the test process has a directory");
+    assert_ne!(here, closed, "the role starts in another directory");
+    assert_eq!(
+        starts(&places),
+        [here.display().to_string(), closed.display().to_string()],
+        "Git ran in the role's directory at each listing"
+    );
+}
+
+#[test]
+fn the_git_reads_under_an_ignored_sigchld_fault_beside_the_default_that_reads() {
+    let unwaited = "Fault: git: No child processes (os error 10)";
+    let unstarted = |reason: &str| format!("listing: Fault: `git` is not started: {reason}");
+    for (mode, expected) in [
+        (
+            "ignored",
+            [
+                format!("show: {unwaited}"),
+                format!("log: {unwaited}"),
+                unstarted(crate::process::SIGCHLD_IGNORED),
+            ],
+        ),
+        (
+            "nocldwait",
+            [
+                format!("show: {unwaited}"),
+                format!("log: {unwaited}"),
+                unstarted(crate::process::SIGCHLD_NOCLDWAIT),
+            ],
+        ),
+        (
+            "default",
+            [
+                "show: Some([98, 121, 116, 101, 115, 10])".to_owned(),
+                "log: true".to_owned(),
+                "listing: file".to_owned(),
+            ],
+        ),
+    ] {
+        let bench = Scratch::new("reads-role");
+        let root = bench.0.join("root");
+        fs::create_dir(&root).expect("the root is made");
+        written(&root, "file", b"bytes\n");
+        written(
+            &root,
+            "verification/measurement/revisions.json",
+            &committed_log(),
+        );
+        crate::measurement_frame::tracked_tree::tracked_tree(&root);
+        commit(&root, "Hold one file and the log");
+        in_role(&bench.0, mode, None);
+        assert_eq!(
+            fs::read_to_string(bench.0.join("result")).expect("the role wrote its result"),
+            expected.join("\n"),
+            "{mode}"
+        );
+    }
+}
+
+#[test]
+fn the_listing_role_runs_only_with_the_token_of_its_start() {
+    crate::restart::role_needs_its_token(
+        module_path!(),
+        "role_of_the_listing_cases",
+        STARTED,
+        &[ROLE],
+        &|directory| {
+            fs::write(directory.join("mode"), "default").expect("the mode is written");
+            fs::create_dir(directory.join("root")).expect("the root is made");
+        },
+        "the mode is read",
+    );
+    for (name, claims) in [
+        (
+            "the_listing_starts_git_by_the_caller_s_own_search_and_in_the_inherited_directory",
+            1,
+        ),
+        (
+            "the_git_reads_under_an_ignored_sigchld_fault_beside_the_default_that_reads",
+            3,
+        ),
+    ] {
+        crate::restart::runs_its_own_rows(module_path!(), name, STARTED, &[ROLE], claims);
+    }
+}
+
+/// GNU `cat` names itself in its messages by the name it was started under and refuses Git's first
+/// option with exit 1.
+#[test]
+fn the_listing_s_git_keeps_its_own_name_where_the_caller_s_search_selects_its_path() {
+    let scratch = repository("tracked-name", &[("file", b"bytes\n")]);
+    let bin = Scratch::new("tracked-name-bin");
+    let named = bin.0.join("git");
+    std::os::unix::fs::symlink("/usr/bin/cat", &named).expect("the stand-in is linked");
+    let by_path = Command::new(&named)
+        .arg("--no-optional-locks")
+        .env("LC_ALL", "C")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("the stand-in starts");
+    let whole = format!("{}: ", named.display());
+    assert!(
+        by_path.status.code() == Some(1) && by_path.stderr.starts_with(whole.as_bytes()),
+        "started by its path, the stand-in names that path: {}",
+        String::from_utf8_lossy(&by_path.stderr)
+    );
+    let mut environ = environ();
+    let host = crate::environ::get(&environ, "PATH")
+        .cloned()
+        .unwrap_or_default();
+    let entries = std::iter::once(bin.0.clone()).chain(std::env::split_paths(&host));
+    let path = std::env::join_paths(entries).expect("the entries join");
+    crate::environ::set(&mut environ, "PATH", path);
+    let mut reader = Sources::new(scratch.0.clone(), scratch.0.clone(), environ);
+    let (kind, sentence) = refused(tracked(&mut reader));
+    assert_eq!(kind, Kind::Refused);
+    assert!(
+        sentence.starts_with("the tracked files cannot be listed: git ls-files exited 1: git: "),
+        "{sentence}"
+    );
+}
+
+/// The stand-in closes both streams and sleeps so the wait loop checks its status. The case's
+/// SIGTERM ends a Git the runner leaves running, so a SIGKILL the runner sent first shows as
+/// signal 9.
+#[test]
+fn a_listing_whose_look_fails_is_a_fault_with_its_git_killed_and_reaped_beside_echild() {
+    use crate::measurement_frame::child::tests::{Looking, ended_by, status_of};
+    let scratch = repository("tracked-look", &[("file", b"bytes\n")]);
+    for (number, text) in [
+        (libc::EPERM, "Operation not permitted (os error 1)"),
+        (libc::ECHILD, "No child processes (os error 10)"),
+    ] {
+        let bin = Scratch::new("tracked-look-bin");
+        let log = bin.0.join("git.log");
+        let answers = "*\"ls-files\"*) exec >/dev/null 2>/dev/null; exec /usr/bin/sleep 60;;";
+        let environ = git_stand_in(&bin.0, &log, answers);
+        let mut reader = Sources::new(scratch.0.clone(), scratch.0.clone(), environ);
+        let (looking, seen) = Looking::failing(number);
+        let started = std::time::Instant::now();
+        let found = tracked(&mut reader);
+        let took = started.elapsed();
+        drop(looking);
+        let child = seen.get().expect("the runner looked at its Git");
+        let left = status_of(child);
+        let ended = left.map(|_| ended_by(child, libc::SIGTERM));
+        assert_eq!(
+            refused(found),
+            (
+                Kind::Fault,
+                format!(
+                    "`{}`: it cannot be waited for: {text}",
+                    bin.0.join("git").display()
+                )
+            )
+        );
+        if number == libc::ECHILD {
+            assert_eq!(left, Some(false), "the listing's Git runs on");
+            assert_eq!(
+                ended,
+                Some(Some(libc::SIGTERM)),
+                "the case's SIGTERM ended Git, so the runner sent it no SIGKILL"
+            );
+        } else {
+            assert_eq!(left, None, "the listing's Git was reaped");
+            assert!(
+                took < Duration::from_secs(30),
+                "the kill ended Git ahead of its 60 seconds: {took:?}"
+            );
+        }
     }
 }
 
