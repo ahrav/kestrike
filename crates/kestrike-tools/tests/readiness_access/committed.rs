@@ -10,10 +10,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
-use std::fs::{self, OpenOptions};
+use std::fs::{self, OpenOptions, Permissions};
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use kestrike_tools::readiness as rd;
@@ -81,6 +81,8 @@ fn the_runbook_listing_takes_each_name_that_ends_in_md_whatever_its_bytes() {
         make_temp_dir("kestrike-tools-readiness-access-", &parent)
             .expect("the scratch directory is made"),
     );
+    fs::set_permissions(&scratch.0, Permissions::from_mode(0o700))
+        .expect("the scratch directory takes mode 0700");
     let command = b"`aws ec2 describe-volumes`\n";
     for name in [
         &b"README.md"[..],
@@ -98,7 +100,10 @@ fn the_runbook_listing_takes_each_name_that_ends_in_md_whatever_its_bytes() {
             .create_new(true)
             .mode(0o600)
             .open(&path)
-            .and_then(|mut file| file.write_all(command))
+            .and_then(|mut file| {
+                file.set_permissions(Permissions::from_mode(0o600))?;
+                file.write_all(command)
+            })
             .unwrap_or_else(|error| panic!("{path:?}: {error}"));
     }
     let found: Vec<(Vec<u8>, Vec<String>)> = markdown_files(&scratch.0)
