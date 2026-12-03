@@ -1124,7 +1124,10 @@ fn each_command_exits_2_ahead_of_any_unit_act_or_write_for_each_refused_caller_o
         std::fs::set_permissions(path, Permissions::from_mode(mode)).unwrap();
     };
     let state = root.join("state");
+    let shared = root.join("shared");
+    let stocked = [state.clone(), shared.join("state")];
     private(&state, 0o700);
+    private(&shared.join("state"), 0o700);
     let held = {
         let vars = vars(&state);
         super::inputs::Reader(&|name| vars.get(name).map(std::ffi::OsString::from))
@@ -1132,13 +1135,13 @@ fn each_command_exits_2_ahead_of_any_unit_act_or_write_for_each_refused_caller_o
             .unwrap()
     };
     let identity = super::record::identity(&held, "vol-held", "nvme1n1");
-    state::publish(&state, super::record::IDENTITY, identity.as_bytes()).unwrap();
     let start = start_record(&held, 1, BOOT, (1_000_000, None, None), true);
-    state::publish(&state, &record_name("start", 1), start.as_bytes()).unwrap();
     let open = open_record(&held, 1, &opened(Opened::Warm));
-    state::publish(&state, &record_name("open", 1), open.as_bytes()).unwrap();
-    let shared = root.join("shared");
-    private(&shared.join("state"), 0o700);
+    for dir in &stocked {
+        state::publish(dir, super::record::IDENTITY, identity.as_bytes()).unwrap();
+        state::publish(dir, &record_name("start", 1), start.as_bytes()).unwrap();
+        state::publish(dir, &record_name("open", 1), open.as_bytes()).unwrap();
+    }
     std::fs::set_permissions(&shared, Permissions::from_mode(0o777)).unwrap();
     std::os::unix::fs::symlink(&state, root.join("link")).unwrap();
     let set = |path: &Path| {
@@ -1155,8 +1158,10 @@ fn each_command_exits_2_ahead_of_any_unit_act_or_write_for_each_refused_caller_o
             .unwrap()
             .header()
     };
-    Book::create(&state, &header).unwrap();
-    drop(lifecycle(&state).unwrap());
+    for dir in &stocked {
+        drop(Book::create(dir, &header).unwrap());
+        drop(lifecycle(dir).unwrap());
+    }
     let refused = |state: &Path, caller, why: &str, rows: &str| {
         let before = tree(root);
         let base = super::exercise_tests::base(state);
