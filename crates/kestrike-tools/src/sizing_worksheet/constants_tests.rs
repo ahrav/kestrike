@@ -557,6 +557,49 @@ fn a_keyword_the_script_parses_ahead_of_an_operand_reads_none_where_the_script_e
     );
 }
 
+/// A name with U+30FB, U+FF65, U+200C or U+200D, with a decimal digit, a letter number or a letter
+/// that Unicode assigned after 13.0, alone, as a path's segment or as a cast's target, gives
+/// `None` while the other operand's file is over the read limit, so no operand is evaluated. A
+/// name with U+00B7, a decimal digit of Unicode 13.0, a combining mark or a connector returns that
+/// file's refusal: the other operand is evaluated.
+#[test]
+fn a_name_outside_the_identifiers_of_python_3_9_reads_none_with_no_operand_evaluated() {
+    let name = "a_name_outside_the_identifiers_of_python_3_9_reads_none_with_no_operand_evaluated";
+    assert_eq!(answers(name), 34);
+    let refused = tree(case(name), "refused");
+    let answered: Vec<(&str, bool)> = items(refused.get("asks").expect("a tree holds its asks"))
+        .iter()
+        .map(members)
+        .map(|ask| {
+            let [_, constant] = items(ask.get("constant").expect("an ask names a constant")) else {
+                panic!("an ask names a path and a name: {ask:?}");
+            };
+            (word(constant), *expected(ask) == Value::Null)
+        })
+        .collect();
+    let none: Vec<&str> = answered
+        .iter()
+        .filter_map(|(constant, none)| none.then_some(*constant))
+        .collect();
+    assert_eq!(
+        none,
+        [
+            "BESIDE_MIDDLE_DOT",
+            "BESIDE_HALFWIDTH_DOT",
+            "BESIDE_NON_JOINER",
+            "BESIDE_JOINER",
+            "BESIDE_DIGIT_17",
+            "BESIDE_DIGIT_15",
+            "SEGMENT_DIGIT_17",
+            "UNDER_DIGIT_17",
+            "BESIDE_LETTER_NUMBER",
+            "BESIDE_LETTER_NUMBER_16",
+            "BESIDE_LETTER_17",
+        ]
+    );
+    assert_eq!(answered.len(), 17);
+}
+
 fn paired(name: &str, labels: [&str; 2]) {
     let held: Vec<(&str, usize)> = items(case(name).get("trees").expect("a case holds its trees"))
         .iter()

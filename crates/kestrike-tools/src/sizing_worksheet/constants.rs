@@ -9,8 +9,9 @@
 //! the operator. Every value is a `u128`. A result outside `0..=u128::MAX` gives none. A text gives
 //! none as a whole where it holds a raw identifier, a Python 3.9 keyword used as a name (except an
 //! initial `True`, `False`, or `None`), a nonzero
-//! numeral with a leading zero, or a name containing a decimal digit that Unicode assigned in
-//! versions 14.0 to 16.0. An initial `True`, `False`, or `None` has no value.
+//! numeral with a leading zero, or a name with a code point for which
+//! [`continues_identifier`] returns `false`: one that Unicode assigned after 13.0, or U+200C,
+//! U+200D, U+30FB or U+FF65. An initial `True`, `False`, or `None` has no value.
 //!
 //! A constant's name in an `item` row and the word boundaries of the crate scan take the word
 //! class of Python 3.9 over the code points that Unicode 13.0 had assigned: the item pattern
@@ -32,7 +33,7 @@ use crate::hit_gate::{Form, Kind, Refusal, read_file};
 use crate::json::{Object, Value};
 use crate::measurement_frame::{Sources, resolve, rust_declarations};
 use crate::ownership::is_file;
-use crate::python::{WORD, is_later_digit, is_word};
+use crate::python::{WORD, continues_identifier, is_word};
 use crate::text::{Text, is_space, text};
 
 /// `MAX_OPEN` limits the number of simultaneously open parentheses across a declaration path,
@@ -560,13 +561,13 @@ impl Reader<'_> {
 
     /// `token` reads digits or one name. `first` holds for a name that no `::` precedes. `token`
     /// returns `None` for digits that hold a nonzero digit behind a leading zero and for a run
-    /// that holds a decimal digit that [`is_later_digit`] names.
+    /// that holds a code point for which [`continues_identifier`] returns `false`.
     fn token(&mut self, first: bool) -> Option<Token> {
         let named = |c: char| c.is_ascii_alphanumeric() || c == '_' || !c.is_ascii();
         let end = self.rest.find(|c| !named(c)).unwrap_or(self.rest.len());
         let (token, rest) = self.rest.split_at(end);
         self.rest = rest;
-        if token.chars().any(|c| is_later_digit(u32::from(c))) {
+        if !token.chars().all(continues_identifier) {
             return None;
         }
         if token.bytes().all(|byte| byte.is_ascii_digit()) {
@@ -746,7 +747,8 @@ fn value(
 /// above `u128::MAX`; a difference below zero; a zero divisor; a path whose first name is other
 /// than `crate`; and a name or a path with a name outside ASCII. Each of these texts is outside
 /// those forms: a text with a raw identifier; digits with a nonzero digit behind a leading zero; a
-/// name with a decimal digit that Unicode assigned in versions 14.0 to 16.0; and a name among the
+/// name with a code point for which [`continues_identifier`] returns `false`, one that Unicode
+/// assigned after 13.0, or U+200C, U+200D, U+30FB or U+FF65; and a name among the
 /// keywords of Python 3.9, except `True`, `False` or `None` as a first name, which has
 /// no value. `constant` looks up and evaluates a constant again at each reference to it.
 ///

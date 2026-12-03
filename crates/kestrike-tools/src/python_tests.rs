@@ -784,6 +784,61 @@ fn the_word_class_holds_the_word_characters_of_python_3_9() {
     );
 }
 
+/// [`python::continues_identifier`] returns `true` exactly when Python 3.9.25 evaluates
+/// `('a' + chr(c)).isidentifier()` to `True`: 134,415 code points in 737 ranges, and the SHA-256
+/// of the ranges (one lowercase hexadecimal `low-high` pair per line) matches Python 3.9.25's
+/// digest of the same ranges. U+00B7, U+0301 and U+203F are members. U+200C, U+200D, U+30FB and
+/// U+FF65, assigned by Unicode 13.0, and U+0870, assigned after it, are outside the class.
+#[test]
+fn the_identifier_class_holds_the_continuing_characters_of_python_3_9() {
+    let mut ranges: Vec<(u32, u32)> = Vec::new();
+    let mut members = 0;
+    for code in 0..=0x10_ffff_u32 {
+        let Some(c) = char::from_u32(code) else {
+            continue;
+        };
+        if !python::continues_identifier(c) {
+            continue;
+        }
+        members += 1;
+        match ranges.last_mut() {
+            Some((_, high)) if *high + 1 == code => *high = code,
+            _ => ranges.push((code, code)),
+        }
+    }
+    let lines: String = ranges
+        .iter()
+        .map(|(low, high)| format!("{low:x}-{high:x}\n"))
+        .collect();
+    assert_eq!((members, ranges.len()), (134_415, 737));
+    assert_eq!(
+        python::hexdigest(lines.as_bytes()),
+        "2fc0a8a380004c5bf76d50e3069304638a347ba2d0b68df6fffdb0685cb6e609"
+    );
+    for member in ['a', '7', '_', '\u{b7}', '\u{301}', '\u{203f}', '\u{663}'] {
+        assert!(
+            python::continues_identifier(member),
+            "U+{:X}",
+            u32::from(member)
+        );
+    }
+    for outside in [
+        '-',
+        '\u{200c}',
+        '\u{200d}',
+        '\u{30fb}',
+        '\u{ff65}',
+        '\u{870}',
+        '\u{11f50}',
+    ] {
+        assert!(
+            !python::continues_identifier(outside),
+            "U+{:X}",
+            u32::from(outside)
+        );
+    }
+}
+
 /// The class of an age holds the code points assigned in that version of Unicode or in one before it,
 /// so [`python::WORD`] holds a letter of Unicode 1.1, of 12.0 and of 13.0 and a digit and a number
 /// of 13.0 or before, and holds no letter of 14.0, of 15.0 or of 16.0, no number of 15.0 and no

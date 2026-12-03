@@ -1,13 +1,13 @@
 {
  "recorded": {
-  "commit": "8ee764d694e5923d60cffd5b0f2e629019f2350a",
+  "commit": "455a0c7050f9181a611c270458659a0d5cf18fbb",
   "python": "3.9.25",
   "unicode": "13.0.0",
   "machine": "aarch64",
   "libc": "glibc 2.34",
-  "recorder_sha256": "bee1250013ecd8c15b61b6be9205505299f7e7ba8a2c4e3a7b6fcbdfaad559d0",
+  "recorder_sha256": "62e45d533a4416e206086bdfa0c4710628466482a506d5111c02beb1e5c05daa",
   "commands": [
-   "python3 -I -B build.py <checkout> d0a39b9946d52dbad0eed60d62fc5f18e6636d4c cases.json",
+   "python3 -I -B build.py <checkout> 455a0c7050f9181a611c270458659a0d5cf18fbb cases.json",
    "python3 -I -B record.py <checkout> cases.json constants_recorded.json"
   ]
  },
@@ -2521,10 +2521,6 @@
         "crate/src/lib.rs",
         "BESIDE_LATER"
        ],
-       "library": {
-        "refused": "Rust source PosixPath('<root>/crate/src/huge/big.rs') exceeds 1073741824 bytes"
-       },
-       "differs": "a letter assigned after Unicode 13.0: the script's parse fails (329)",
        "script": null
       },
       {
@@ -2600,10 +2596,6 @@
         "crate/src/lib.rs",
         "BESIDE_LATER_MARK"
        ],
-       "library": {
-        "refused": "Rust source PosixPath('<root>/crate/src/huge/big.rs') exceeds 1073741824 bytes"
-       },
-       "differs": "a mark assigned after Unicode 13.0: the script's parse fails (329)",
        "script": null
       }
      ]
@@ -4754,6 +4746,304 @@
      ]
     }
    ]
+  },
+  {
+   "name": "a_name_outside_the_identifiers_of_python_3_9_reads_none_with_no_operand_evaluated",
+   "trees": [
+    {
+     "label": "refused",
+     "files": [
+      [
+       "crate/Cargo.toml",
+       ""
+      ],
+      [
+       "crate/src/lib.rs",
+       "mod layout;\npub const BESIDE_MIDDLE_DOT: usize = A・B + crate::layout::B;\npub const BESIDE_HALFWIDTH_DOT: usize = A･B + crate::layout::B;\npub const BESIDE_NON_JOINER: usize = A‌B + crate::layout::B;\npub const BESIDE_JOINER: usize = A‍B + crate::layout::B;\npub const BESIDE_DOT: usize = A·B + crate::layout::B;\npub const BESIDE_DIGIT_17: usize = N𑷠X + crate::layout::B;\npub const BESIDE_DIGIT_15: usize = N𑽐X + crate::layout::B;\npub const BESIDE_DIGIT_13: usize = N٣X + crate::layout::B;\npub const SEGMENT_DIGIT_17: usize = crate::m𑷠::B + crate::layout::B;\npub const SEGMENT_DIGIT_13: usize = crate::m٣::B + crate::layout::B;\npub const UNDER_DIGIT_17: usize = crate::layout::B as W𑷠;\npub const UNDER_DIGIT_13: usize = crate::layout::B as W٣;\npub const BESIDE_LETTER_NUMBER: usize = 𒑯 + crate::layout::B;\npub const BESIDE_LETTER_NUMBER_16: usize = 𖿴 + crate::layout::B;\npub const BESIDE_LETTER_17: usize = 𑶰 + crate::layout::B;\npub const BESIDE_MARK: usize = Ń + crate::layout::B;\npub const BESIDE_CONNECTOR: usize = N‿X + crate::layout::B;\n"
+      ],
+      [
+       "crate/src/layout.rs",
+       "pub const B: usize = 2;\n"
+      ]
+     ],
+     "oversized": [
+      "crate/src/huge/big.rs"
+     ],
+     "asks": [
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "BESIDE_MIDDLE_DOT"
+       ],
+       "script": null
+      },
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "BESIDE_HALFWIDTH_DOT"
+       ],
+       "script": null
+      },
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "BESIDE_NON_JOINER"
+       ],
+       "script": null
+      },
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "BESIDE_JOINER"
+       ],
+       "script": null
+      },
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "BESIDE_DOT"
+       ],
+       "script": {
+        "refused": "Rust source PosixPath('<root>/crate/src/huge/big.rs') exceeds 1073741824 bytes"
+       }
+      },
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "BESIDE_DIGIT_17"
+       ],
+       "script": null
+      },
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "BESIDE_DIGIT_15"
+       ],
+       "script": null
+      },
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "BESIDE_DIGIT_13"
+       ],
+       "script": {
+        "refused": "Rust source PosixPath('<root>/crate/src/huge/big.rs') exceeds 1073741824 bytes"
+       }
+      },
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "SEGMENT_DIGIT_17"
+       ],
+       "script": null
+      },
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "SEGMENT_DIGIT_13"
+       ],
+       "script": {
+        "refused": "Rust source PosixPath('<root>/crate/src/huge/big.rs') exceeds 1073741824 bytes"
+       }
+      },
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "UNDER_DIGIT_17"
+       ],
+       "script": null
+      },
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "UNDER_DIGIT_13"
+       ],
+       "script": {
+        "refused": "Rust source PosixPath('<root>/crate/src/huge/big.rs') exceeds 1073741824 bytes"
+       }
+      },
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "BESIDE_LETTER_NUMBER"
+       ],
+       "script": null
+      },
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "BESIDE_LETTER_NUMBER_16"
+       ],
+       "script": null
+      },
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "BESIDE_LETTER_17"
+       ],
+       "script": null
+      },
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "BESIDE_MARK"
+       ],
+       "script": {
+        "refused": "Rust source PosixPath('<root>/crate/src/huge/big.rs') exceeds 1073741824 bytes"
+       }
+      },
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "BESIDE_CONNECTOR"
+       ],
+       "script": {
+        "refused": "Rust source PosixPath('<root>/crate/src/huge/big.rs') exceeds 1073741824 bytes"
+       }
+      }
+     ]
+    },
+    {
+     "label": "read",
+     "files": [
+      [
+       "crate/Cargo.toml",
+       ""
+      ],
+      [
+       "crate/src/lib.rs",
+       "mod layout;\npub const BESIDE_MIDDLE_DOT: usize = A・B + crate::layout::B;\npub const BESIDE_HALFWIDTH_DOT: usize = A･B + crate::layout::B;\npub const BESIDE_NON_JOINER: usize = A‌B + crate::layout::B;\npub const BESIDE_JOINER: usize = A‍B + crate::layout::B;\npub const BESIDE_DOT: usize = A·B + crate::layout::B;\npub const BESIDE_DIGIT_17: usize = N𑷠X + crate::layout::B;\npub const BESIDE_DIGIT_15: usize = N𑽐X + crate::layout::B;\npub const BESIDE_DIGIT_13: usize = N٣X + crate::layout::B;\npub const SEGMENT_DIGIT_17: usize = crate::m𑷠::B + crate::layout::B;\npub const SEGMENT_DIGIT_13: usize = crate::m٣::B + crate::layout::B;\npub const UNDER_DIGIT_17: usize = crate::layout::B as W𑷠;\npub const UNDER_DIGIT_13: usize = crate::layout::B as W٣;\npub const BESIDE_LETTER_NUMBER: usize = 𒑯 + crate::layout::B;\npub const BESIDE_LETTER_NUMBER_16: usize = 𖿴 + crate::layout::B;\npub const BESIDE_LETTER_17: usize = 𑶰 + crate::layout::B;\npub const BESIDE_MARK: usize = Ń + crate::layout::B;\npub const BESIDE_CONNECTOR: usize = N‿X + crate::layout::B;\n"
+      ],
+      [
+       "crate/src/layout.rs",
+       "pub const B: usize = 2;\n"
+      ]
+     ],
+     "asks": [
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "BESIDE_MIDDLE_DOT"
+       ],
+       "script": null
+      },
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "BESIDE_HALFWIDTH_DOT"
+       ],
+       "script": null
+      },
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "BESIDE_NON_JOINER"
+       ],
+       "script": null
+      },
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "BESIDE_JOINER"
+       ],
+       "script": null
+      },
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "BESIDE_DOT"
+       ],
+       "script": null
+      },
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "BESIDE_DIGIT_17"
+       ],
+       "script": null
+      },
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "BESIDE_DIGIT_15"
+       ],
+       "script": null
+      },
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "BESIDE_DIGIT_13"
+       ],
+       "script": null
+      },
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "SEGMENT_DIGIT_17"
+       ],
+       "script": null
+      },
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "SEGMENT_DIGIT_13"
+       ],
+       "library": null,
+       "differs": "a name outside ASCII as a middle segment (317, 329)",
+       "script": 4
+      },
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "UNDER_DIGIT_17"
+       ],
+       "script": null
+      },
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "UNDER_DIGIT_13"
+       ],
+       "script": null
+      },
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "BESIDE_LETTER_NUMBER"
+       ],
+       "script": null
+      },
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "BESIDE_LETTER_NUMBER_16"
+       ],
+       "script": null
+      },
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "BESIDE_LETTER_17"
+       ],
+       "script": null
+      },
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "BESIDE_MARK"
+       ],
+       "script": null
+      },
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "BESIDE_CONNECTOR"
+       ],
+       "script": null
+      }
+     ]
+    }
+   ]
   }
  ],
  "rows": {
@@ -4813,6 +5103,7 @@
   "b60317476e350909bed7ad84e0199a87e899633e08d006fe1d220e7d201caf35": "production\titem\tconst SLOTS\nproduction\tvalue\tconst SLOTS = 2\nproduction\titem\tpub const HALF\nproduction\tvalue\tpub const HALF = (crate::layout::SLOTS / 2)\nproduction\titem\tpub const OWN\nproduction\tvalue\tpub const OWN = (SLOTS * 3)\n",
   "b8531ddd2a93da52f995eb9179afd81b00d5fbf8216d6cb6cc53738fd431d2cb": "production\titem\tpub const PRESENT\nproduction\tvalue\tpub const PRESENT = 1\nproduction\titem\tpub const TWICE\nproduction\tvalue\tpub const TWICE = 1\nproduction\titem\tpub const TWICE\nproduction\tvalue\tpub const TWICE = 2\nproduction\titem\tpub const ONCE\nproduction\tvalue\tpub const ONCE = 1\nproduction\titem\tpub const BLOCK\nproduction\titem\tpub const BARE\nproduction\tvalue\tpub const BARE = 1\nproduction\titem\tpub const MIXED\nproduction\tvalue\tpub const MIXED = 1\nproduction\titem\tconst MIXED\n",
   "bc37eab05896f683ef13001ff7f7232b735284657f0a7f397a4834c058341106": "production\tmodule\tmod x\nproduction\tmodule\tmod layout\nproduction\titem\tpub const A\nproduction\tvalue\tpub const A = crate::x::B\nproduction\titem\tpub const C\nproduction\tvalue\tpub const C = crate::layout::D\n",
+  "bd851e23516aec0835a2dcdd167bf60855a205c6c64187b4ae71ec583c4df08e": "production\tmodule\tmod layout\nproduction\titem\tpub const BESIDE_MIDDLE_DOT\nproduction\tvalue\tpub const BESIDE_MIDDLE_DOT = (A・B + crate::layout::B)\nproduction\titem\tpub const BESIDE_HALFWIDTH_DOT\nproduction\tvalue\tpub const BESIDE_HALFWIDTH_DOT = (A･B + crate::layout::B)\nproduction\titem\tpub const BESIDE_NON_JOINER\nproduction\tvalue\tpub const BESIDE_NON_JOINER = (A‌B + crate::layout::B)\nproduction\titem\tpub const BESIDE_JOINER\nproduction\tvalue\tpub const BESIDE_JOINER = (A‍B + crate::layout::B)\nproduction\titem\tpub const BESIDE_DOT\nproduction\tvalue\tpub const BESIDE_DOT = (A·B + crate::layout::B)\nproduction\titem\tpub const BESIDE_DIGIT_17\nproduction\tvalue\tpub const BESIDE_DIGIT_17 = (N𑷠X + crate::layout::B)\nproduction\titem\tpub const BESIDE_DIGIT_15\nproduction\tvalue\tpub const BESIDE_DIGIT_15 = (N𑽐X + crate::layout::B)\nproduction\titem\tpub const BESIDE_DIGIT_13\nproduction\tvalue\tpub const BESIDE_DIGIT_13 = (N٣X + crate::layout::B)\nproduction\titem\tpub const SEGMENT_DIGIT_17\nproduction\tvalue\tpub const SEGMENT_DIGIT_17 = (crate::m𑷠::B + crate::layout::B)\nproduction\titem\tpub const SEGMENT_DIGIT_13\nproduction\tvalue\tpub const SEGMENT_DIGIT_13 = (crate::m٣::B + crate::layout::B)\nproduction\titem\tpub const UNDER_DIGIT_17\nproduction\tvalue\tpub const UNDER_DIGIT_17 = W𑷠(crate::layout::B)\nproduction\titem\tpub const UNDER_DIGIT_13\nproduction\tvalue\tpub const UNDER_DIGIT_13 = W٣(crate::layout::B)\nproduction\titem\tpub const BESIDE_LETTER_NUMBER\nproduction\tvalue\tpub const BESIDE_LETTER_NUMBER = (𒑯 + crate::layout::B)\nproduction\titem\tpub const BESIDE_LETTER_NUMBER_16\nproduction\tvalue\tpub const BESIDE_LETTER_NUMBER_16 = (𖿴 + crate::layout::B)\nproduction\titem\tpub const BESIDE_LETTER_17\nproduction\tvalue\tpub const BESIDE_LETTER_17 = (𑶰 + crate::layout::B)\nproduction\titem\tpub const BESIDE_MARK\nproduction\tvalue\tpub const BESIDE_MARK = (Ń + crate::layout::B)\nproduction\titem\tpub const BESIDE_CONNECTOR\nproduction\tvalue\tpub const BESIDE_CONNECTOR = (N‿X + crate::layout::B)\n",
   "c288ff6edb0f484c75ca824a4bfb7cb1306f86454a5bc980efc8fbf0d478fd71": "production\tmodule\tmod layout\nproduction\titem\tpub const A\nproduction\tvalue\tpub const A = crate::layout::NAME\nproduction\titem\tpub const C\nproduction\tvalue\tpub const C = crate::layout::LOWER\nproduction\titem\tpub const D\nproduction\tvalue\tpub const D = crate::layout::OTHER\nproduction\titem\tpub const E\nproduction\tvalue\tpub const E = crate::layout::SPLIT\nproduction\titem\tpub const F\nproduction\tvalue\tpub const F = crate::layout::lower\n",
   "c30d208ecec4e7d17d3d12ab41044a3cab96edca619a6d85b7d4fd99fe2e1613": "production\titem\tpub const BOUND\nproduction\tvalue\tpub const BOUND = 5\n",
   "c43c7f7867b23a836021dbf207e75fb635700b997a06178489242bc77c304487": "production\titem\tpub const B\nproduction\tvalue\tpub const B = 2\n",
