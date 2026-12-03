@@ -234,9 +234,7 @@ pub enum IdentityError {
     /// The stated serial fails [`is_serial`].
     SerialGrammar,
     /// The lookup matches zero controllers. It uses the stated serial when
-    /// present and the volume ID's `vol` form otherwise. Resolution answers
-    /// `NotFound` only after it read every entry of the controller listing,
-    /// or when that listing is absent and no mount covers it.
+    /// present and the volume ID's `vol` form otherwise.
     NotFound,
     /// The lookup matches more than one controller.
     Duplicate,
@@ -273,9 +271,9 @@ pub enum IdentityError {
     /// the kernel, or its use count or the kernel's symbol table is
     /// unreadable, so the device's use or identity is unknown. Resolution
     /// answers `Unverifiable("controllers")` when a mount covers the
-    /// controller listing, the listing exists and cannot be opened, or an
-    /// entry of it cannot be read, so whether a controller holds the serial
-    /// is unknown.
+    /// controller listing, its open fails with an error other than not
+    /// found, or its read fails to yield an entry, so whether a controller
+    /// holds the serial is unknown.
     Unverifiable(&'static str),
     /// The descriptor the exclusive open returned is not the block device
     /// the namespace's sysfs entry names; the string names the namespace.
@@ -345,13 +343,10 @@ impl Host {
     ///
     /// In this order: `VolumeId`, `SerialGrammar`,
     /// `Unverifiable("mounts")` for an unreadable mount table, `NotFound`
-    /// for a controller listing that is absent with no mount over it,
-    /// `Unverifiable("controllers")` for a listing a mount covers or whose
-    /// open fails otherwise, then, entry by entry,
-    /// `Unverifiable("controllers")` for an entry that cannot be read and
-    /// `Attribute("serial")` for a controller whose serial is unreadable,
-    /// then `Duplicate`, or `NotFound` when every entry was read and none
-    /// holds the serial,
+    /// for a controller listing whose open finds it missing with no mount
+    /// over it, `Unverifiable("controllers")` for a listing a mount covers
+    /// or whose open fails otherwise, then the scan's refusals in the order
+    /// [`serial_match`](Self::serial_match) states them,
     /// `Attribute("device")`, `KindModel`, `KindPci`, `SerialStated`,
     /// `SerialMissing`, `Attribute("namespace")`, `Namespaces`, then
     /// `Attribute` for the namespace's geometry. An entry a mount
@@ -454,11 +449,16 @@ impl Host {
 
     /// The one controller of `listed`, the controller listing's entries in
     /// the order it yields them, whose `serial` attribute `identity` reads as
-    /// `serial`, answered only after every entry was read.
+    /// `serial`, answered only after every entry was read. A caller passes
+    /// every item the listing yields, a failed read included.
     ///
     /// # Errors
     ///
-    /// As [`resolve`](Self::resolve) states for the listing's entries.
+    /// Entry by entry, `Unverifiable("controllers")` for an item the
+    /// listing's read fails to yield, `Attribute("serial")` for a controller
+    /// whose serial is unreadable, and `Duplicate` at the second controller
+    /// that holds the serial; `NotFound` when every entry was read and none
+    /// holds it.
     pub(super) fn serial_match(
         listed: impl IntoIterator<Item = io::Result<PathBuf>>,
         serial: &str,
