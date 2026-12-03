@@ -374,7 +374,7 @@ impl OwnerLock {
             }
             Ok(az.to_owned())
         };
-        let reach = crate::storage::device::reach_of(nvme.kind, nvme.pci);
+        let reach = crate::bind::identity_reach(nvme.kind, nvme.pci);
         let binding = admission::admit(assignment, &instance, az, (&nvme.volume, reach))?;
         Ok((binding, nvme))
     }
