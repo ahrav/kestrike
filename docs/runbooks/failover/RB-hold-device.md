@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 15 |
+| Revision | 16 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -36,7 +36,8 @@ Alarm `hold-device`: a restart refused at a device check (`driver`, `ready`, `ho
 no flip, retains the volume and ends by one of these events: a rerun after the fault cleared, the named standby's
 takeover (the host's health bit reads false while the restart holds and the record names a standby on another
 host), the fresh-host attach to the retained volume, or a replacement on control-plane evidence of actual volume
-loss (`failover/restart.rs`, DEVICE-FAILURE-HOLD).
+loss (`failover/restart.rs`, DEVICE-FAILURE-HOLD). On a shard whose record states single reach, a `driver` hold that
+the device acceptance record refused ends by none of these events: step D1 routes it.
 
 ### Step D1: Read the hold
 
@@ -65,7 +66,9 @@ loss (`failover/restart.rs`, DEVICE-FAILURE-HOLD).
   `status.json` is the census slot's and names no owner.
 - **Action:** read the holding host's `entries.recovery.check`, `.attempts`, `.next` and its host part's `health`
   ([reading a host report](README.md#reading-a-host-report)). The check names the step: `driver` a held device
-  address or lock, or a binding other than the userspace driver (`restart::Driver`); `ready` the controller's
+  address or lock, or a binding other than the userspace driver (`restart::Driver`), and on a shard whose record
+  states single reach also an attach error the driver returned, the acceptance record's refusal among them (the
+  route below); `ready` the controller's
   ready wait; `host-id` the host ID set; `first-report` and `second-report` a Report that did not complete;
   `not-holding` and `not-sole` a Report that was no observation; `preempt` the self Preempt-and-Abort;
   `unobserved` a Report that counts more than `owner.registrant_max` registrants while the recorded pairs and the
@@ -85,7 +88,20 @@ loss (`failover/restart.rs`, DEVICE-FAILURE-HOLD).
   section: none of these routes applies to it. That Deviation's reads and its stop are that host's alone: where the
   owner's entry also reads `entries.phase` held, go on with the owner's entry by the routes below. For the owner's
   entry reached through the blocker: a check `recorded-holder` of kind `lineage` is the arm's refusal or a full
-  table; go to [step L1](#step-l1-read-the-arms-refusal). Any other check outside the
+  table; go to [step L1](#step-l1-read-the-arms-refusal). A check `driver` on a shard whose record states single
+  reach (`Reach::Instance` or `Reach::Attached`): the single-reach sequence reports each attach error the driver
+  returned as `driver` (`failover/report/recovery.rs`), among them `SpdkAttachError::Unsupplied`, the acceptance
+  record's refusal before the bootstrap, which the entry does not tell from a held address, lock or binding. Read
+  the record's slot lines, `S1` to `S4`, each starting with its verdict. The command that prints a held owner's
+  record reads `TBD - BLOCKS EXECUTION`: the soak's acceptance mode (`KESTRIKE_DEVICE_ACCEPTANCE=1` of
+  `kestrike-soak`) prints one, and no step names its target proof and lock order beside a held owner. A line
+  starting `S4 SupplyRefusal::NoMechanism`: the build has no label-at-open mechanism for the kind and PCI pair
+  outside the crate's test build, so every attach refuses alike. A line starting `S3 SupplyRefusal::SharedNamespace`,
+  with `shared_namespace=true`: the namespace's Identify data sets NMIC bit 0, sharing, which every single-reach
+  attach of the namespace refuses. For either, retain the volume, open no provider case by step D2 for it, and
+  escalate to `{escalation_owner}` with the entry and the slot line. A record with neither line keeps the routes
+  below; a record left unread leaves the cause unknown: escalate the entry to `{escalation_owner}` before step D2's
+  provider case. Any other check outside the
   nine above, such as `bump` with a store label or `coverage`, names no device step: the planner prints this blocker
   for every held entry but a recorded holder's, one of an `unheld` or `unverified` withdrawal, one whose recovery
   check reads `unheld` and the diagnostic entry of an unknown bump (`device_hold` in `failover/zone_loop/plan.rs`).
@@ -164,7 +180,8 @@ loss (`failover/restart.rs`, DEVICE-FAILURE-HOLD).
   Another check recurs on every rerun, or a
   hold with no check recurs with no check, and no standby takes over: suspect the device; read the
   volume's EC2 status as in [step V1](#step-v1-confirm-the-impairment-and-the-hold), and open a provider case
-  ([step V3](#step-v3-open-the-provider-case)).
+  ([step V3](#step-v3-open-the-provider-case)). A `driver` check that step D1 read as the acceptance record's
+  refusal is no entry of this deviation.
 - **Retry or reconcile:** none for the operator.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the record reads.
