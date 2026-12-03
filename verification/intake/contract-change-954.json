@@ -1,0 +1,12 @@
+{
+  "id": "contract-change-954",
+  "kind": "contract-change",
+  "pull_request": 954,
+  "changed": "The transition and invariant of the obligation record soak-receipt-preserves-first-failure gain the device kinds its tests run on and the lifecycle line's reason_code. Main's text stands, and two clauses are added behind it. The transition adds: 'the writer cases run Soak::step with no store handle over a simulated disk whose test gate assumes a pass on the Report basis and read no shard record, and the lifecycle line's reason_code with the Withdrawn and label outcomes is held over a simulated disk that states single reach, which a test build alone opens'. The invariant adds: 'the final line carries reason_code, the open's code as OpenReason prints it: opened fresh for a volume the run formatted, opened cold for one it reset, and the metadata outcome's code for an open that ended short of Live, OtherDevice and BlankDevice among them; a failure the run recorded first stands in the line beside the code'. The record's tests gain five soak::reach_tests cases that read the line on single reach. No clause of main's text, no rule text and no model changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "soak-receipt-preserves-first-failure",
+    "reason": "The soak's one composition now opens a single-reach device beside an ebs-like one, and its receipt's lifecycle line carries the open's code on every kind; the added clauses state that code and the kinds the record's tests run on, and the five added cases fail where the line drops reason_code or a first failure."
+  }
+}
