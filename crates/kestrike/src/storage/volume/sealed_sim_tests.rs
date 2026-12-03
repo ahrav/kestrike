@@ -58,7 +58,7 @@ const SLOTS: Slots = Slots {
     entries: UNIT_ENTRIES as u32,
 };
 
-const SLOT_ZERO_FIRST_UNIT: u64 = 9;
+const SLOT_ZERO_FIRST_UNIT: u64 = ROOT_UNITS + 1;
 
 fn sealed_area() -> Area {
     use super::super::device::identify_fixture::{NVME_CD01, facts as captured};
@@ -1790,9 +1790,15 @@ fn a_format_request_during_the_slot_b_scan_is_refused_and_changes_nothing() {
     );
     control.release(token);
     assert_eq!(run(&mut volume, &control), MetadataOutcome::Unformatted);
+    for _ in 0..8 {
+        tick(&mut volume, &control);
+    }
     assert_eq!(
-        read_starts(&control),
-        [&[0, 4096][..], &CANDIDATES[..]].concat()
+        (volume.metadata_outcome(), read_starts(&control)),
+        (
+            MetadataOutcome::Unformatted,
+            [&[0, 4096][..], &CANDIDATES[..]].concat()
+        )
     );
     assert!(super::bootstrap_tests::writes(&control).is_empty());
     assert!(*store.borrow() == before, "the media is unchanged");

@@ -399,12 +399,12 @@ fn a_failed_or_short_read_at_byte_unit_behind_a_verified_slot_a_refuses_at_slot_
     let _facts = OneBlock::hold(BlockWrite::Sealed);
     for unit in [32_768, ADMITTED] {
         let reads = [&pieces(unit, 0)[..], &[u64::from(unit)]].concat();
+        let nth = reads.len() - 1;
         for other_version in [true, false] {
             for fault in FAILS {
                 let case = format!("unit {unit}, another version {other_version}: {fault:?}");
                 let store = planted(0, &older_root(unit, other_version, Slot::A));
                 let before = store.borrow().clone();
-                let nth = reads.len() - 1;
                 assert_eq!(
                     cold_faulting(&store, Some((nth, fault))),
                     (

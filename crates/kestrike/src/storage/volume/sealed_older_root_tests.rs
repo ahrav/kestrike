@@ -231,11 +231,11 @@ fn a_failed_or_short_read_of_slot_b_or_a_candidate_behind_a_torn_older_root_refu
 {
     let _facts = OneBlock::hold(BlockWrite::Sealed);
     for unit in OLDER {
-        let reads = [&decided_on(&pieces(unit, 0))[..], &[u64::from(unit)]].concat();
+        let reads = decided_on(&pieces(unit, 0));
         for other_version in [true, false] {
             let mut root = older_root(unit, other_version, Slot::A);
             root[20_000] ^= 1;
-            for nth in pieces(unit, 0).len()..reads.len() - 1 {
+            for nth in pieces(unit, 0).len()..reads.len() {
                 for fault in FAILS {
                     let case = format!(
                         "unit {unit}, another version {other_version}: {fault:?} at byte {}",

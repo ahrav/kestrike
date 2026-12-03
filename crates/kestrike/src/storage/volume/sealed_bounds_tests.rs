@@ -293,18 +293,12 @@ fn a_sealed_cold_bootstrap_above_the_recovery_io_share_defers_each_piece_of_a_wh
             return Err(format!("{:?} after {:?}", paced.outcome, paced.reads));
         }
         let early: Vec<String> = (paced.reads[1..].windows(2))
-            .filter(|pair| pair[1].0 - pair[0].0 < DRAIN)
-            .map(|pair| {
-                let slot = if pair[1].1 < u64::from(UNIT) {
-                    'A'
-                } else {
-                    'B'
-                };
-                format!(
-                    "a slot {slot} piece at byte {} came {} ticks after the read before it",
-                    pair[1].1,
-                    pair[1].0 - pair[0].0
-                )
+            .filter_map(|pair| {
+                let (gap, start) = (pair[1].0 - pair[0].0, pair[1].1);
+                let slot = ["A", "B"][usize::from(pair[0].1 >= u64::from(UNIT))];
+                (gap < DRAIN).then(|| {
+                    format!("a slot {slot} piece at byte {start} came {gap} ticks after the read before it")
+                })
             })
             .collect();
         if !early.is_empty() {
@@ -403,7 +397,7 @@ fn a_continuation_piece_the_device_refuses_at_its_submit_returns_its_charge_to_t
     let reads = [pieces(UNIT, 0), pieces(UNIT, u64::from(UNIT))].concat();
     let nth = pieces(UNIT, 0).len() + 1;
     assert_eq!(reads[nth], 20_480);
-    for (name, share) in [("ample", AMPLE), ("tight", TIGHT)] {
+    for (name, share, paced) in [("ample", AMPLE, false), ("tight", TIGHT, true)] {
         let clean = polled(&store(), share);
         let refused = polled_refusing(&store(), share, Some(nth));
         assert_eq!(
@@ -416,13 +410,19 @@ fn a_continuation_piece_the_device_refuses_at_its_submit_returns_its_charge_to_t
             (clean.outcome, reads.clone(), 1),
             "{name}: one queue-full refusal of slot B's second piece"
         );
-        match name {
-            "ample" => assert_eq!(
+        if paced {
+            assert_eq!(paced_as(&refused, &clean, nth), Ok(()), "{name}");
+            assert!(
+                refused.report.io_peak_bytes <= 2 * PIECE,
+                "{name}: {:?}",
+                refused.report
+            );
+        } else {
+            assert_eq!(
                 (refused.report.io_peak_bytes, clean.report.io_peak_bytes),
                 (7 * PIECE, 7 * PIECE),
                 "slot A's three later pieces and slot B's four, each charged once"
-            ),
-            _ => assert_eq!(paced_as(&refused, &clean, nth), Ok(()), "{name}"),
+            );
         }
     }
 }
