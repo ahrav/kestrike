@@ -74,11 +74,9 @@ impl Drop for Scratch {
 /// in `.md` is listed and read.
 #[test]
 fn the_runbook_listing_takes_each_name_that_ends_in_md_whatever_its_bytes() {
-    let parent = std::env::temp_dir()
-        .canonicalize()
-        .expect("the temporary directory resolves");
+    let parent = crate::scratch_support::scratch_root();
     let scratch = Scratch(
-        make_temp_dir("kestrike-tools-readiness-access-", &parent)
+        make_temp_dir("kestrike-tools-readiness-access-", parent)
             .expect("the scratch directory is made"),
     );
     fs::set_permissions(&scratch.0, Permissions::from_mode(0o700))
