@@ -414,7 +414,7 @@ const ORDERS: [(u64, u64); 37] = [
 
 #[test]
 fn the_rows_hold_the_recorded_rows_and_each_row_holds_its_recorded_result() {
-    assert_eq!(rows().len(), 513);
+    assert_eq!(rows().len(), 514);
     for row in rows() {
         let _outcome = checked(row);
     }
@@ -500,7 +500,7 @@ fn a_row_beside_a_neighbour_differs_from_it_in_one_input_and_in_its_outcome() {
         .iter()
         .filter(|row| member(row, "beside").is_some())
         .collect();
-    assert_eq!(beside.len(), 68);
+    assert_eq!(beside.len(), 69);
     for row in beside {
         let neighbour = row_named(member(row, "beside").expect("the row names its neighbour"));
         assert!(one_input_apart(row, neighbour), "{}", name(row));
