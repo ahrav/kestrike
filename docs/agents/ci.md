@@ -1706,7 +1706,18 @@ answered `ENOTDIR`, as where the automount daemon ended the mount request
 with that error, is refused: the push ends with exit 1 and
 `pre-push-checks: ENTRY: the open that asks for a directory answered ENOTDIR for a directory, as a failed automount does`.
 The walk's directory-first open of an automount point waits on the
-automount daemon with no bound of the tool's own (Refs #557). A
+automount daemon, and an open on a network or FUSE filesystem on its
+server. The tool runs each open of the walk on a thread of its own and
+waits for it at most thirty seconds: a mount that a daemon brings up
+answers within a few seconds in ordinary use, and thirty seconds leave room
+for a slow server. At that bound the push ends with exit 1 and
+`pre-push-checks: ENTRY: the open has not returned within 30 seconds, as at an automount point whose daemon gives no answer or on a filesystem whose server gives none; push again once the entry is mounted, or set TMPDIR to a directory on another file system`.
+The mount request stays with the daemon, so a second push finds the mount
+in place once the daemon has finished. A signal recorded while an open
+waits ends the push once that open returns or reaches its bound. The walk
+reads an entry's mount id, and the listing where the mount is new to it,
+ahead of the entry's status, so a mount that the listing refuses is asked
+for no status. A
 name that the walk looks up a second time in one directory resolves to the
 entry it holds for that name. For a `..` the walk opens `..` in the
 directory it stands in and steps to the directory it holds above where the

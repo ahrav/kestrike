@@ -81,7 +81,11 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Stdio};
+#[cfg(target_os = "linux")]
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
+#[cfg(target_os = "linux")]
+use std::time::Duration;
 
 use crate::environ::Environ;
 use crate::git::{self, GitError};
@@ -118,6 +122,15 @@ const MAX_LINKS: usize = 40;
 
 #[cfg(target_os = "linux")]
 const LINK_TEXT_LIMIT: usize = 65_536;
+
+/// The longest the walk waits for one open of an entry: thirty seconds. An open of an automount
+/// point waits in the kernel until the automount daemon has mounted it, and a lookup on a network
+/// or FUSE filesystem until its server answers. A mount that a daemon brings up answers within a
+/// few seconds in ordinary use, and thirty seconds leave room for a slow server while a person at
+/// the prompt still learns which entry the push waits on. The mount request stays with the daemon
+/// past the bound, so a second push finds the mount in place once the daemon has finished.
+#[cfg(target_os = "linux")]
+const OPEN_WAIT: Duration = Duration::from_secs(30);
 
 /// The kernel refuses a path of `PATH_MAX` bytes or more with `ENAMETOOLONG`.
 const PATH_LIMIT: usize = libc::PATH_MAX.unsigned_abs() as usize;
@@ -1547,10 +1560,16 @@ impl Entries for Kernel {
     /// The first open asks for a directory, which mounts an automount point at `name` and
     /// returns the mounted root. On `ENOTDIR` the second open returns the link or the file, and
     /// a directory from it is an error.
+    ///
+    /// The opens run on a thread of their own for at most [`OPEN_WAIT`], with a duplicate of
+    /// `above`'s descriptor, which that thread closes when the opens return.
     fn open(&self, above: Option<&File>, name: &OsStr) -> io::Result<File> {
         let name = CString::new(name.as_bytes())?;
-        let above = above.map(File::as_fd);
-        directory_or_entry(|kind| opened(above, &name, kind).map(File::from))
+        let above = above.map(File::try_clone).transpose()?;
+        timed(OPEN_WAIT, move || {
+            let above = above.as_ref().map(File::as_fd);
+            directory_or_entry(|kind| opened(above, &name, kind).map(File::from))
+        })
     }
 
     fn status(&self, held: &File) -> io::Result<Status> {
@@ -1570,11 +1589,46 @@ impl Entries for Kernel {
         Ok(PathBuf::from(OsString::from_vec(text)))
     }
 
-    /// The open asks for no directory, so it mounts nothing at an automount point.
+    /// The open asks for no directory, so it mounts nothing at an automount point. It runs on a
+    /// thread of its own for at most [`OPEN_WAIT`], as the opens of [`Kernel::open`] do.
     fn mount_at(&self, path: &Path) -> io::Result<Option<u64>> {
         let name = CString::new(path.as_os_str().as_bytes())?;
-        let entry = opened(None, &name, Open::Probe)?;
+        let entry = timed(OPEN_WAIT, move || opened(None, &name, Open::Probe))?;
         mount_id(entry.as_fd())
+    }
+}
+
+/// `timed` runs `open` on a thread of its own and returns its result once the thread has sent it.
+/// Where `timed` returns ahead of `open`, the thread stays in its open until the kernel answers or
+/// the process ends, and it closes a descriptor it then gets.
+///
+/// # Errors
+///
+/// The error of `open`; one of the kind `TimedOut` where `open` has not returned within `limit`;
+/// the error of a thread that does not start.
+#[cfg(target_os = "linux")]
+fn timed<T: Send + 'static>(
+    limit: Duration,
+    open: impl FnOnce() -> io::Result<T> + Send + 'static,
+) -> io::Result<T> {
+    let (sent, received) = mpsc::channel();
+    thread::Builder::new().spawn(move || {
+        let _ = sent.send(open());
+    })?;
+    match received.recv_timeout(limit) {
+        Ok(opened) => opened,
+        Err(RecvTimeoutError::Disconnected) => Err(io::Error::other(
+            "the thread of the open ended with no result",
+        )),
+        Err(RecvTimeoutError::Timeout) => Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!(
+                "the open has not returned within {} seconds, as at an automount point whose \
+                 daemon gives no answer or on a filesystem whose server gives none; push again \
+                 once the entry is mounted, or set TMPDIR to a directory on another file system",
+                limit.as_secs()
+            ),
+        )),
     }
 }
 
@@ -1720,7 +1774,7 @@ fn finish_walk<E: Entries, T>(
         user,
         mapping,
         holds: Vec::new(),
-        failed_status: None,
+        ended_at: None,
         seen: HashMap::new(),
         mounts: Vec::new(),
         leaf_mount: None,
@@ -1779,8 +1833,8 @@ struct Walker<'a, E: Entries> {
     mapping: Mapping,
     /// Each entry the walk opened, in the order of the opens.
     holds: Vec<Hold<E::Held>>,
-    /// An entry whose status read ended the walk stays held through the listing read too.
-    failed_status: Option<E::Held>,
+    /// An entry whose mount or status read ended the walk stays held through the listing read too.
+    ended_at: Option<E::Held>,
     /// The index in `holds` of the entry opened for a name in the directory at an index.
     seen: HashMap<(usize, OsString), usize>,
     /// Each mount id read for an entry that `trusted` leaves to the walk's checks, beside the
@@ -1826,17 +1880,24 @@ impl<E: Entries> Walker<'_, E> {
             }
             Err(error) => return Err(fault(error)),
         };
+        let mount = match self.crossed(&held, mounted_at) {
+            Ok(mount) => mount,
+            Err(end) => {
+                self.ended_at = Some(held);
+                return Err(end);
+            }
+        };
         let found = match self.entries.status(&held) {
             Ok(found) => found,
             Err(error) => {
-                self.failed_status = Some(held);
+                self.ended_at = Some(held);
                 return Err(fault(error));
             }
         };
         self.holds.push(Hold {
             held,
             found,
-            mount: None,
+            mount,
             shared: found.mode & SHARED,
             writable: writable(found.mode),
         });
@@ -1844,7 +1905,6 @@ impl<E: Entries> Walker<'_, E> {
         if let Some(key) = key {
             self.seen.insert(key, entry);
         }
-        self.record_mount(entry, mounted_at)?;
         Ok((entry, true))
     }
 
@@ -1874,8 +1934,12 @@ impl<E: Entries> Walker<'_, E> {
         Ok(())
     }
 
-    fn record_mount(&mut self, entry: usize, at: &Path) -> Result<(), End> {
-        let id = match self.entries.mount(&self.holds[entry].held) {
+    /// `crossed` reads the id of the mount that the opened entry `held` stands on, ahead of the
+    /// entry's status, and records a mount the walk has not read yet beside `at`. It reads the
+    /// listing at that crossing and ends the walk where the listing refuses the mount or lacks it,
+    /// so the walk asks a refused mount's filesystem for no status and opens no entry below it.
+    fn crossed(&mut self, held: &E::Held, at: &Path) -> Result<Option<u64>, End> {
+        let id = match self.entries.mount(held) {
             Ok(id) => id,
             Err(error) => match error.raw_os_error() {
                 Some(code @ (libc::EPERM | libc::EACCES)) => {
@@ -1884,7 +1948,6 @@ impl<E: Entries> Walker<'_, E> {
                 _ => return Err(Err(Unusable::Fault(format!("{}: {error}", shown(at))))),
             },
         };
-        self.holds[entry].mount = id;
         if let Some(id) = id
             && !self.covered(at)
             && !self.mounts.iter().any(|(known, _)| *known == id)
@@ -1897,7 +1960,7 @@ impl<E: Entries> Walker<'_, E> {
                 return Err(Ok(Walk::Foreign(at.to_path_buf(), exposure)));
             }
         }
-        Ok(())
+        Ok(id)
     }
 
     /// `stepped` returns `Walk::Reached` for the directory that `path` resolves to, or the

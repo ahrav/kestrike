@@ -5,7 +5,6 @@
 //! with its code after the worktree is removed.
 
 use std::fs::{self, DirBuilder, File};
-use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
@@ -641,6 +640,8 @@ const UNREAD_WITHIN: std::time::Duration = std::time::Duration::from_secs(120);
 #[cfg(target_os = "linux")]
 #[test]
 fn a_failed_write_to_standard_error_exits_120_before_any_check() {
+    use std::io::Write;
+
     let fx = Fixture::new();
     let head = fx.commit(&[INVENTORY]);
     let unread = crate::model_links::runs::unread(

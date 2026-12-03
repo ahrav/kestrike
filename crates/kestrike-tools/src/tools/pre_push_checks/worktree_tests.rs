@@ -95,11 +95,13 @@ fn holds(held: &Held, path: &std::path::Path) -> bool {
 }
 
 /// `Counted` reads through [`Kernel`]. `held` is the number of entries it opened that the walk
-/// has not dropped, and `opened` the number of entries it opened.
+/// has not dropped, `opened` the number of entries it opened, and `statuses` the number of
+/// entries whose status the walk asked for.
 #[derive(Default)]
 pub(crate) struct Counted {
     pub(crate) held: std::cell::Cell<usize>,
     pub(crate) opened: std::cell::Cell<usize>,
+    pub(crate) statuses: std::cell::Cell<usize>,
     fail_status: Option<Status>,
     fail_open: Option<(Status, &'static str, i32)>,
     fail_mount: Option<Status>,
@@ -136,6 +138,7 @@ impl<'a> Entries for &'a Counted {
     }
 
     fn status(&self, held: &Count<'a>) -> std::io::Result<Status> {
+        self.statuses.set(self.statuses.get() + 1);
         let found = Kernel.status(&held.0)?;
         if Some(found) == self.fail_status {
             return Err(std::io::Error::from_raw_os_error(libc::EIO));
@@ -5106,6 +5109,67 @@ fn the_entry_open_uses_the_probe_only_after_enotdir() {
     }
 }
 
+/// The first arm's open waits until the case releases it, as an open does at an automount point
+/// whose daemon gives no answer: the wait ends at its bound with an error that names the bound, and
+/// the value the open returns once it is released is dropped, as a descriptor would be closed. The
+/// controls return at once: an open that succeeds gives its value and one that fails its error.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_open_that_does_not_return_ends_the_wait_at_its_bound() {
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    struct Opened(mpsc::Sender<()>);
+    impl Drop for Opened {
+        fn drop(&mut self) {
+            let _ = self.0.send(());
+        }
+    }
+    let (release, released) = mpsc::channel::<()>();
+    let (dropped, drops) = mpsc::channel();
+    let bound = Duration::from_millis(100);
+    let start = Instant::now();
+    let waited = super::timed(bound, move || {
+        let _ = released.recv();
+        Ok(Opened(dropped))
+    });
+    let took = start.elapsed();
+    let error = waited.err().expect("the wait ends with no value");
+    assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+    assert!(
+        error
+            .to_string()
+            .starts_with("the open has not returned within 0 seconds, as at an automount point"),
+        "{error}"
+    );
+    assert!(took >= bound, "{took:?}");
+    assert_eq!(
+        drops.try_recv(),
+        Err(mpsc::TryRecvError::Empty),
+        "the open has not returned"
+    );
+    release.send(()).expect("the open still waits");
+    assert_eq!(
+        drops.recv_timeout(Duration::from_secs(60)),
+        Ok(()),
+        "the value of the late open is dropped"
+    );
+    let long = Duration::from_secs(600);
+    assert_eq!(super::timed(long, || Ok(7)).ok(), Some(7));
+    let refused = super::timed(long, || {
+        Err::<u8, _>(std::io::Error::from_raw_os_error(libc::ELOOP))
+    });
+    assert_eq!(
+        refused.err().and_then(|error| error.raw_os_error()),
+        Some(libc::ELOOP)
+    );
+    let entry = super::timed(long, || Kernel.open(None, "/".as_ref()));
+    assert!(
+        entry.is_ok_and(|entry| Kernel.status(&entry).is_ok_and(|found| found.inode != 0)),
+        "an open through the kernel returns its descriptor across the thread"
+    );
+}
+
 /// `Untriggered` reads through [`Kernel`]. Its open of the name in the field answers the attempt
 /// that asks for a directory with `ENOTDIR`, as a lookup does at an automount point whose mount
 /// request ended with that error, and takes the kernel's answer for the fallback.
@@ -5459,7 +5523,8 @@ fn the_link_reader_keeps_full_targets_up_to_its_own_byte_bound() {
 /// `mnt`. Each arm gives the walk one listing at that crossing and one after its last open, and
 /// counts the opens: the walk has opened `leaf`, the one entry below the mount's first, only where
 /// the count passes the entries down to `mnt`. A crossing listing that marks the mount or lacks
-/// it ends the walk at `mnt` with no open below it. A mount whose line the final listing alone
+/// it ends the walk at `mnt` with no open below it and with the status of `mnt` unread, so the
+/// mount's filesystem is asked for nothing. A mount whose line the final listing alone
 /// refuses, as one whose line changed behind the crossing, is refused with `leaf` opened. With
 /// no listing at the crossing the mount is left to the final listing.
 #[test]
@@ -5476,6 +5541,7 @@ fn a_mount_the_crossing_listing_refuses_or_lacks_has_no_entry_opened_below_it() 
     let me = crate::ownership::real_uid();
     let ordinary = mount_line(7, "rw");
     let mapped = mount_line(7, "rw,idmapped");
+    let through_parent = scratch.0.components().count() + 1;
     let run = |at_crossing: Option<&str>, last: &str| {
         let counted = Counted {
             fixed_mount: Some(7),
@@ -5503,9 +5569,14 @@ fn a_mount_the_crossing_listing_refuses_or_lacks_has_no_entry_opened_below_it() 
         );
         assert_eq!(read.get(), Some(counted.opened.get()));
         assert_eq!(counted.held.get(), 0);
+        let unread = counted.opened.get() - counted.statuses.get();
+        assert_eq!(
+            unread,
+            usize::from(counted.opened.get() == through_parent),
+            "the walk reads the status of each entry it opened but the one it ended at"
+        );
         (answer, counted.opened.get(), crossings.into_inner())
     };
-    let through_parent = scratch.0.components().count() + 1;
     let at_parent = vec![through_parent];
     let refused = |exposure| Ok(Walk::Foreign(parent.clone(), exposure));
     for (at_crossing, last, exposure) in [
