@@ -188,8 +188,12 @@ impl Running {
 
     /// `kill` sends SIGKILL first to the group identified by `self.id`, then to the child by PID.
     /// It returns the group signal's result followed by the child signal's result, or `None` if
-    /// `self.child` is `None` on entry.
+    /// `self.child` is `None` on entry. Before any signal, `kill` looks at the child with
+    /// `WEXITED | WNOWAIT`; if that look fails, `kill` gives the child up and returns `None`.
     fn kill(&mut self) -> Option<Killed> {
+        if report(self.id, libc::WEXITED | libc::WNOWAIT).is_err() {
+            self.child = None;
+        }
         let child = self.child.as_mut()?;
         let group = -libc::pid_t::try_from(self.id).expect("a process id fits");
         // SAFETY: `kill` takes both integer arguments by value. While `child` is held unreaped, the
@@ -246,7 +250,8 @@ impl Running {
     /// # Panics
     ///
     /// If a poll starts after `limit` elapses, `wait` attempts to kill the group and the child,
-    /// and the panic names both kills and the reap.
+    /// and the panic names both kills and the reap. If the look ahead of those kills fails, the
+    /// panic states that no signal was sent.
     pub(crate) fn wait(mut self, limit: Duration) -> (ExitStatus, String, String) {
         let begun = Instant::now();
         let group = -libc::pid_t::try_from(self.id).expect("a process id fits");
@@ -256,7 +261,12 @@ impl Running {
         };
         loop {
             if begun.elapsed() > limit {
-                let (killed, reaped) = self.end().expect("the child is held until it is reaped");
+                let Some((killed, reaped)) = self.end() else {
+                    panic!(
+                        "{} ran past {limit:?}; the look at its child failed, so no signal was sent",
+                        self.shown
+                    );
+                };
                 panic!(
                     "{} ran past {limit:?}; group and own kill {killed:?}, wait {reaped:?}",
                     self.shown
@@ -861,6 +871,58 @@ fn a_traced_child_s_stop_is_reported_where_the_starter_blocks_sigtrap() {
     const CASE: &str =
         "fis_support::process::a_child_stopped_under_trace_is_no_end_and_is_killed_at_the_limit";
     crate::restart::without_token_under(CASE, &[], &["--block-signal=TRAP"]).succeeded();
+}
+
+/// The member joins the child's process group, which outlives the child's reaping. A SIGKILL sent
+/// to that group ends the member.
+#[test]
+fn a_child_reaped_outside_the_fixture_gets_no_signal_at_its_look_or_its_drop() {
+    let mut command = Command::new("/usr/bin/sleep");
+    command.arg("120");
+    let running = spawn(command);
+    let group = libc::pid_t::try_from(running.pid()).expect("a process id fits");
+    let mut member = Command::new("/usr/bin/sleep");
+    member
+        .arg("120")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    // SAFETY: between fork and exec the child calls `setpgid`, which is async-signal-safe, and
+    // `last_os_error()` reads `errno`.
+    unsafe {
+        member.pre_exec(move || {
+            if libc::setpgid(0, group) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut member = Decoy(member.spawn().expect("the member starts"));
+    // SAFETY: `group` is the id of this process's unreaped child, and `waitpid` takes a null
+    // status pointer, which it leaves unwritten.
+    let reaped = unsafe {
+        libc::kill(group, libc::SIGKILL);
+        libc::waitpid(group, std::ptr::null_mut(), 0)
+    };
+    assert_eq!(reaped, group, "{}", std::io::Error::last_os_error());
+    let looked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| running.ended()));
+    assert!(
+        looked.is_err(),
+        "the look at a child reaped elsewhere fails"
+    );
+    let message = past_its_limit(running);
+    assert!(
+        message.ends_with("the look at its child failed, so no signal was sent"),
+        "{message}"
+    );
+    let begun = Instant::now();
+    while begun.elapsed() < Duration::from_millis(300) {
+        assert!(
+            matches!(member.0.try_wait(), Ok(None)),
+            "the group's other member got no signal"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// A failed assertion can drop `Running` before the test calls `wait`. The test checks reaping

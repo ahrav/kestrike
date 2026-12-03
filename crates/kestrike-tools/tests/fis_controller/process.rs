@@ -1237,8 +1237,10 @@ fn a_stand_in_whose_parent_is_another_process_sends_no_signal() {
         describe_that_signals(libc::SIGTERM, Vec::new(), Some(other.id()));
     let sent = fs::read_to_string(fixture.at("signal-sent")).expect("the stand-in reports");
     let runs = matches!(other.try_wait(), Ok(None));
-    other.kill().expect("the other process is killed");
-    other.wait().expect("the other process is reaped");
+    if runs {
+        other.kill().expect("the other process is killed");
+        other.wait().expect("the other process is reaped");
+    }
     assert_eq!(sent, "withheld");
     assert!(runs, "the process the case named got no signal");
     assert_eq!(
