@@ -104,6 +104,7 @@ struct Seen {
     record_kept: bool,
     faulted: Option<u64>,
     forced_cold: MetadataOutcome,
+    forced_cold_kept: bool,
     written: Written,
     cold_root: bool,
 }
@@ -256,14 +257,15 @@ fn recovered_by(case: Case) -> Seen {
             }
             tick(&mut volume, &control);
         }
-        let warm = volume.metadata_outcome();
+        let ended = volume.metadata_outcome();
         let reason = volume.open_reason().to_string();
         let cold_root = volume.recovery_report().warm.cold_root;
-        let readiness = volume.readiness();
         let reads = root_reads(&control);
-        if warm != MetadataOutcome::Open {
+        if ended != MetadataOutcome::Open {
             (0..POLLS_BEHIND_REFUSAL).for_each(|_| tick(&mut volume, &control));
         }
+        let warm = volume.metadata_outcome();
+        let readiness = volume.readiness();
         let wrote = writes(&control);
         let live = warm == MetadataOutcome::Open
             && match volume.begin_replay(storage.feed_contract(), 0) {
@@ -299,6 +301,7 @@ fn recovered_by(case: Case) -> Seen {
     let (mut volume, control) =
         attach_under(&storage, &buffers, &a.media, next).expect("the cold attach admits");
     let forced_cold = run(&mut volume, &control);
+    let forced_cold_kept = writes(&control).is_empty() && *a.media.borrow() == media;
     Seen {
         warm,
         reason,
@@ -310,6 +313,7 @@ fn recovered_by(case: Case) -> Seen {
         record_kept,
         faulted,
         forced_cold,
+        forced_cold_kept,
         written,
         cold_root,
     }
@@ -474,6 +478,10 @@ fn a_warm_load_of_a_sealed_tenure_on_an_area_admitted_atomic_refuses_its_sealed_
             seen.forced_cold, foreign,
             "{case}: a later tenure's cold attach reads the sealed roots as the same foreign format"
         );
+        assert!(
+            seen.forced_cold_kept,
+            "{case}: the cold attach writes nothing and leaves the media as it was"
+        );
     }
 }
 
@@ -599,15 +607,19 @@ fn a_host_restart_over_a_suffix_block_of_the_other_encoding_holds_with_the_same_
     use crate::host::Exit;
     use crate::host::serve::tests::{Encode, restart_over, warm_volume_from};
     use crate::storage::warm_sim::{sealed_suffix_block, suffix_block};
-    let (atomic, sealed): (Encode, Encode) = (suffix_block, sealed_suffix_block);
-    let arms = [
-        (BlockWrite::Atomic, &[atomic, sealed][..]),
-        (BlockWrite::Atomic, &[sealed][..]),
-        (BlockWrite::Sealed, &[sealed, atomic][..]),
-        (BlockWrite::Sealed, &[atomic][..]),
-    ];
-    for (reader, blocks) in arms {
-        let case = format!("{reader:?}, {} suffix blocks", blocks.len());
+    let arms =
+        [BlockWrite::Atomic, BlockWrite::Sealed].map(|reader| [(reader, true), (reader, false)]);
+    for (reader, above) in arms.into_iter().flatten() {
+        let (own, other): (Encode, Encode) = match reader {
+            BlockWrite::Atomic => (suffix_block, sealed_suffix_block),
+            BlockWrite::Sealed => (sealed_suffix_block, suffix_block),
+        };
+        let (stacked, alone) = ([own, other], [other]);
+        let (blocks, place): (&[Encode], _) = match above {
+            true => (&stacked, "above"),
+            false => (&alone, "at"),
+        };
+        let case = format!("{reader:?}, the other encoding {place} the certified end");
         let _facts = (reader == BlockWrite::Sealed).then(|| OneBlock::hold(reader));
         let (store, media, _) = warm_volume_from(0, blocks);
         let roots = [0, IO_UNIT].map(|at| {

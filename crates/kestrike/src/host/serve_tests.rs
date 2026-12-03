@@ -87,6 +87,7 @@ pub(crate) type Encode = fn(u64, u64, &[SuffixRecord]) -> Vec<u8>;
 
 pub(crate) fn warm_volume_from(certified: u64, blocks: &[Encode]) -> (Shared, Media, u32) {
     let end = u64::try_from(blocks.len()).expect("a block count");
+    assert!(certified <= end, "the certified end lies within the suffix");
     warm_volume_encoded((certified, end), |replace, _| vec![replace], blocks)
 }
 
@@ -953,16 +954,41 @@ fn a_cold_restart_over_a_damaged_root_version_holds_with_no_retirement_request()
 /// request, and an authority that stands parks `Retire` at the tenure.
 #[test]
 fn a_withdrawn_authority_holds_over_a_volume_another_build_formatted() {
-    use crate::failover::report::tests::authority;
-    use crate::failover::serving::{Cause, State};
-    let (store, _) = warm_volume();
-    let target = Target::of(&shard_now(&store));
-    let foreign = MetadataOutcome::ForeignFormat {
+    retirement_over(MetadataOutcome::ForeignFormat {
         slot: crate::storage::Slot::A,
         version: 0x8003,
-    };
+    });
+}
+
+/// `short_of_live` applies STORED-FORMAT-RETIRES to a `ForeignFormat` outcome at slot B as at slot A: it parks
+/// `Retire` at the tenure's `(g, owner, E)` under each standing state, and holds at that tenure under every withdrawal
+/// with no flip request and under a closed authority.
+#[test]
+fn a_standing_authority_requests_the_retirement_over_a_foreign_root_at_slot_b() {
+    retirement_over(MetadataOutcome::ForeignFormat {
+        slot: crate::storage::Slot::B,
+        version: 0x8003,
+    });
+}
+
+fn retirement_over(foreign: MetadataOutcome) {
+    use crate::failover::report::tests::authority;
+    use crate::failover::serving::{Cause, Deposing, State};
+    let (store, _) = warm_volume();
+    let target = Target::of(&shard_now(&store));
     let held = Exit::Held { recovery: target };
-    for cause in withdrawals() {
+    let causes = [
+        Cause::Flipped,
+        Cause::LaterTenure,
+        Cause::NewerFence { page: 0, fence: 9 },
+        Cause::Status(Deposing::Conflict),
+        Cause::Status(Deposing::PreemptAborted),
+        Cause::RecordedHolder,
+        Cause::Unheld,
+        Cause::Unverified,
+        Cause::Planned,
+    ];
+    for cause in causes {
         for state in [State::Withdrawn, State::Closed] {
             let withdrawn = authority(state, 10, Some(cause));
             assert_eq!(
@@ -1024,54 +1050,6 @@ fn a_withdrawn_authority_holds_over_a_volume_another_build_formatted() {
         Exit::Retire(other),
         "a withdrawal's flip request parks ahead of the single-reach fault"
     );
-}
-
-fn withdrawals() -> [crate::failover::serving::Cause; 9] {
-    use crate::failover::serving::{Cause, Deposing};
-    [
-        Cause::Flipped,
-        Cause::LaterTenure,
-        Cause::NewerFence { page: 0, fence: 9 },
-        Cause::Status(Deposing::Conflict),
-        Cause::Status(Deposing::PreemptAborted),
-        Cause::RecordedHolder,
-        Cause::Unheld,
-        Cause::Unverified,
-        Cause::Planned,
-    ]
-}
-
-/// `short_of_live` applies STORED-FORMAT-RETIRES to a `ForeignFormat` outcome at slot B as at slot A: it parks
-/// `Retire` at the tenure's `(g, owner, E)` under each standing state, and holds at that tenure under every withdrawal
-/// with no flip request and under a closed authority.
-#[test]
-fn a_standing_authority_requests_the_retirement_over_a_foreign_root_at_slot_b() {
-    use crate::failover::report::tests::authority;
-    use crate::failover::serving::State;
-    let (store, _) = warm_volume();
-    let target = Target::of(&shard_now(&store));
-    let foreign = MetadataOutcome::ForeignFormat {
-        slot: crate::storage::Slot::B,
-        version: 0x8003,
-    };
-    for state in [State::PreBoundary, State::Recovering, State::Serving] {
-        let standing = authority(state, 10, None);
-        assert_eq!(
-            short_of_live(&standing, foreign, target),
-            Exit::Retire(target),
-            "{state:?}"
-        );
-    }
-    for cause in withdrawals() {
-        for state in [State::Withdrawn, State::Closed] {
-            let withdrawn = authority(state, 10, Some(cause));
-            assert_eq!(
-                short_of_live(&withdrawn, foreign, target),
-                Exit::Held { recovery: target },
-                "{cause:?} {state:?}"
-            );
-        }
-    }
 }
 
 /// A restart's bring-up over a volume an earlier build formatted, driven by `turn` under a serving clock that moves
