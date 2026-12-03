@@ -54,7 +54,13 @@ fn word<'v>(value: Option<&'v Value>, what: &str) -> &'v str {
 }
 
 fn rows() -> Vec<Row> {
-    let Some(Value::Array(rows)) = VALUES.get("rows") else {
+    read(&VALUES)
+}
+
+/// `read` panics on a row with a key outside [`KEYS`], on a `result` or a `differs` that
+/// [`outcome`] refuses, and on two rows of one name.
+fn read(values: &'static Object) -> Vec<Row> {
+    let Some(Value::Array(rows)) = values.get("rows") else {
         panic!("the values file holds an array rows");
     };
     let rows: Vec<Row> = rows
@@ -65,6 +71,12 @@ fn rows() -> Vec<Row> {
                 assert!(KEYS.iter().any(|name| key == name), "the key {key:?}");
             }
             let name = word(row.get("name"), "a row's name");
+            let result = row
+                .get("result")
+                .unwrap_or_else(|| panic!("{name} holds a result"));
+            for held in [Some(result), row.get("differs")].into_iter().flatten() {
+                outcome(held).unwrap_or_else(|why| panic!("{name}: {why}"));
+            }
             Row {
                 name,
                 used: word(row.get("use"), name),
@@ -72,9 +84,7 @@ fn rows() -> Vec<Row> {
                 files: row.get("files").map(|files| object(Some(files), name)),
                 args: object(row.get("args"), name),
                 pair: row.get("pair").map(|pair| word(Some(pair), name)),
-                result: row
-                    .get("result")
-                    .unwrap_or_else(|| panic!("{name} holds a result")),
+                result,
                 differs: row.get("differs"),
                 calls: row.get("calls").map(|calls| object(Some(calls), name)),
             }
@@ -247,7 +257,8 @@ fn linked_of(value: Option<&Value>) -> Option<BTreeMap<Text, Vec<Text>>> {
 
 /// Each entry of a row runs through [`check_entry`] in turn with one [`Seen`] and one `Sources`, as
 /// the runbook check reads an index, and `Ran` counts the README reads and sections checks the
-/// entries ask for in all.
+/// entries ask for in all. A row whose `readme` is a list of texts gives the README's reader one
+/// reply for each read in turn, and its sections check takes the reply of the latest read.
 struct Ran {
     got: Result<Value, Refusal>,
     readme: usize,
@@ -255,9 +266,32 @@ struct Ran {
 }
 
 fn entries_ran(row: &Row, root: &Path, sources: &mut Sources) -> Ran {
-    let (readme_calls, sections_calls) = (Cell::new(0), Cell::new(0));
-    let mode = |key: &str| text_of(row.args.get(key));
-    let (readme_mode, sections_faults) = (mode("readme"), mode("sections_call") == Some("fault"));
+    let (readme_calls, sections_calls) = (Cell::new(0_usize), Cell::new(0_usize));
+    let (readme_mode, replies) = match row.args.get("readme") {
+        None => (None, None),
+        Some(Value::Array(replies)) => {
+            let replies: Vec<&str> = replies
+                .iter()
+                .map(|reply| word(Some(reply), row.name))
+                .collect();
+            (None, Some(replies))
+        }
+        Some(mode) => match text_of(Some(mode)) {
+            Some(mode @ ("fault" | "second")) => (Some(mode), None),
+            _ => panic!("{}: the README's reader {mode:?}", row.name),
+        },
+    };
+    let reply = || {
+        let replies = replies.as_ref()?;
+        let read = readme_calls.get();
+        let reply = read.checked_sub(1).and_then(|at| replies.get(at));
+        Some(*reply.unwrap_or_else(|| panic!("{}: read {read} has no reply", row.name)))
+    };
+    let sections_faults = match row.args.get("sections_call") {
+        None => false,
+        Some(mode) if text_of(Some(mode)) == Some("fault") => true,
+        Some(mode) => panic!("{}: the sections check {mode:?}", row.name),
+    };
     let listed = row
         .args
         .get("sections")
@@ -273,6 +307,9 @@ fn entries_ran(row: &Row, root: &Path, sources: &mut Sources) -> Ran {
     for entry in entries {
         let readme = || {
             readme_calls.set(readme_calls.get() + 1);
+            if let Some(reply) = reply() {
+                return Ok(Some(reply.to_owned()));
+            }
             if readme_mode == Some("fault")
                 || readme_mode == Some("second") && readme_calls.get() == 2
             {
@@ -285,7 +322,10 @@ fn entries_ran(row: &Row, root: &Path, sources: &mut Sources) -> Ran {
             if sections_faults {
                 return Err(Refusal::fault(Text::from("the sections list faults")));
             }
-            let held = readme_text(root, INPUT_LIMIT)?;
+            let held = match reply() {
+                Some(reply) => Some(reply.to_owned()),
+                None => readme_text(root, INPUT_LIMIT)?,
+            };
             assert_eq!(
                 readme,
                 held.as_deref(),
@@ -357,7 +397,11 @@ fn ran(row: &Row, planted: Option<&Planted>) -> Ran {
                 .map(|anchor| word(Some(anchor), row.name).to_owned())
                 .collect();
             let entry = object(Some(member(row.args, "entry")), row.name);
-            alone(check_rehearsal(name, entry, &defined).map(|()| Value::Null))
+            let entry = match row.args.get("nested") {
+                None => entry.clone(),
+                Some(levels) => deepened(entry, object(Some(levels), row.name), row.name),
+            };
+            alone(check_rehearsal(name, &entry, &defined).map(|()| Value::Null))
         }
         "check_entry" => {
             let planted = planted.expect("a row of check_entry runs over a tree");
@@ -394,20 +438,50 @@ fn ran(row: &Row, planted: Option<&Planted>) -> Ran {
     }
 }
 
-/// `expected` uses `row.differs` when present, and the row's recorded `result` otherwise.
-fn expected(row: &Row) -> (&'static str, &'static Value) {
-    let outcome = object(Some(row.differs.unwrap_or(row.result)), row.name);
-    let mut members = outcome.iter();
+/// `outcome` returns the kind and the payload of `outcome`, an object of one member whose key is
+/// `value`, `refused` or `raised`, and an error for every other value.
+fn outcome(outcome: &Value) -> Result<(&'static str, &Value), String> {
+    let Value::Object(members) = outcome else {
+        return Err(format!("an outcome is an object, not {outcome:?}"));
+    };
+    let mut members = members.iter();
     let (Some((key, value)), None) = (members.next(), members.next()) else {
-        panic!("{}: an outcome holds one member", row.name);
+        return Err(format!("an outcome holds one member, not {outcome:?}"));
     };
     let key = match key.to_str() {
         Some("value") => "value",
         Some("refused") => "refused",
         Some("raised") => "raised",
-        other => panic!("{}: the outcome {other:?}", row.name),
+        other => {
+            return Err(format!(
+                "an outcome's kind is value, refused or raised, not {other:?}"
+            ));
+        }
     };
-    (key, value)
+    Ok((key, value))
+}
+
+/// `deepened` returns `entry` with each member that `levels` names set to a list nested as many
+/// levels as `levels` specifies, with an empty innermost list. The JSON reader parses each
+/// replacement in a single-member object, so each returned replacement fits the reader's nesting
+/// limit.
+fn deepened(entry: &Object, levels: &Object, name: &str) -> Object {
+    let mut entry = entry.clone();
+    for (key, levels) in levels.iter() {
+        let key = key.to_str().expect("a nested member's key is a text");
+        let levels = count(Some(levels));
+        let nested = format!("{{{key:?}: {}{}}}", "[".repeat(levels), "]".repeat(levels));
+        let Ok(Value::Object(mut read)) = crate::json::parse(&nested) else {
+            panic!("{name}: the reader takes {key} nested {levels} levels");
+        };
+        entry.insert(key, read.remove(key).expect("the member read"));
+    }
+    entry
+}
+
+/// `expected` uses `row.differs` when present, and the row's recorded `result` otherwise.
+fn expected(row: &Row) -> (&'static str, &'static Value) {
+    outcome(row.differs.unwrap_or(row.result)).unwrap_or_else(|why| panic!("{}: {why}", row.name))
 }
 
 fn count(value: Option<&Value>) -> usize {
@@ -465,18 +539,10 @@ fn holds(row: &Row, got: &Ran) {
         ("raised", Err(refusal)) => {
             assert_eq!(refusal.kind(), Kind::Fault, "{}: {refusal:?}", row.name);
             let raised = word(Some(value), row.name);
-            if let Some(sentence) = raised.strip_prefix("fault ") {
-                assert_eq!(refusal.sentence(), &Text::from(sentence), "{}", row.name);
-            } else {
-                let key = raised.strip_prefix("KeyError ").unwrap_or_else(|| {
-                    panic!("{}: {raised} names no fault's sentence or key", row.name)
-                });
-                assert!(
-                    refusal.sentence().contains(&Text::from(key)),
-                    "{}: {refusal:?} holds {key}",
-                    row.name
-                );
-            }
+            let sentence = raised.strip_prefix("fault ").unwrap_or_else(|| {
+                panic!("{}: {raised} names no fault's whole sentence", row.name)
+            });
+            assert_eq!(refusal.sentence(), &Text::from(sentence), "{}", row.name);
         }
         (key, got) => panic!("{}: {got:?} where the outcome is {key} {value:?}", row.name),
     }
@@ -583,138 +649,287 @@ fn the_values_are_recorded_by_the_release_at_the_documents_commit() {
         Some(documents_support::head("commit"))
     );
     let rows = rows();
-    assert_eq!(rows.len(), 725);
+    assert_eq!(rows.len(), 756);
     guarded(&overrides(&rows)).unwrap_or_else(|why| panic!("{why}"));
 }
 
-/// Each row that holds a `differs`, with the outcome kind of its recorded result and of its `differs`;
-/// an override missing here fails [`guarded`].
-const STATED: [(&str, &str, &str); 25] = [
-    ("bytes that are no JSON are refused", "refused", "refused"),
-    ("zero bytes are refused as no JSON", "refused", "refused"),
+/// A row that holds a `differs`: its name, the outcome kind of its recorded result, the outcome kind
+/// of its `differs`, and the text of its `differs`, or `None` where that is the value null.
+type Stated = (
+    &'static str,
+    &'static str,
+    &'static str,
+    Option<&'static str>,
+);
+
+/// Each row that holds a `differs`, with the library's whole outcome; an override that is missing
+/// here, or that differs here in its name, in either kind or in its text, fails [`guarded`].
+const STATED: [Stated; 39] = [
+    (
+        "bytes that are no JSON are refused",
+        "refused",
+        "refused",
+        Some("runbook index is not JSON: expected a value at byte 10"),
+    ),
+    (
+        "zero bytes are refused as no JSON",
+        "refused",
+        "refused",
+        Some("runbook index is not JSON: expected a value at byte 0"),
+    ),
     (
         "an index whose entry holds the UTF-8 bytes of a lone surrogate",
         "value",
         "refused",
+        Some("runbook index is not JSON: the bytes are not UTF-8 from byte 74"),
     ),
     (
         "an unknown alarm that holds an unassigned code point is refused with it",
         "refused",
         "refused",
+        Some("malformed runbook index: runbook RB-hold-device names unknown alarms ['a\u{378}']"),
     ),
-    ("a fault of the README read passes on", "raised", "raised"),
+    (
+        "a fault of the README read passes on",
+        "raised",
+        "raised",
+        Some("fault the README read faults"),
+    ),
     (
         "a fault of the second README read passes on where every anchor resolves",
         "raised",
         "raised",
+        Some("fault the README read faults"),
     ),
     (
         "a fault of the second README read passes on where an anchor is missing",
         "raised",
         "raised",
+        Some("fault the README read faults"),
     ),
-    ("a fault of the sections list passes on", "raised", "raised"),
+    (
+        "a fault of the sections list passes on",
+        "raised",
+        "raised",
+        Some("fault the sections list faults"),
+    ),
     (
         "a decimal reference of 4,301 digits is a fault of the decoding",
         "raised",
         "raised",
+        Some(
+            "fault a decimal character reference of 4301 digits passes the 4300 digits that an integer's text holds",
+        ),
     ),
     (
         "a runbook in a folder whose name holds an escaped byte",
         "value",
         "raised",
+        Some(
+            "fault the directory of runbook RB-hold-device's file 'docs/runbooks/failover/\\udcff/hold.md' holds a lone surrogate",
+        ),
     ),
-    ("paths of a number are a fault", "raised", "raised"),
+    (
+        "an entry without a status is a fault",
+        "raised",
+        "raised",
+        Some("fault the runbook index entry holds no status"),
+    ),
+    (
+        "an entry without a file is a fault",
+        "raised",
+        "raised",
+        Some("fault the runbook index entry holds no file"),
+    ),
+    (
+        "a status outside the three is a fault behind the paths",
+        "raised",
+        "raised",
+        Some("fault runbook RB-hold-device status 'DONE' is no verified status"),
+    ),
+    (
+        "paths of a number are a fault",
+        "raised",
+        "raised",
+        Some("fault runbook RB-hold-device paths are no iterable"),
+    ),
     (
         "paths of a number and a text are a fault as they sort",
         "raised",
         "raised",
+        Some("fault runbook RB-hold-device paths hold members that Python cannot order"),
     ),
-    ("a path that is a list is a fault", "raised", "raised"),
-    ("rungs of a number are a fault", "raised", "raised"),
+    (
+        "a path that is a list is a fault",
+        "raised",
+        "raised",
+        Some("fault runbook RB-hold-device paths hold a member that has no hash"),
+    ),
+    (
+        "rungs of a number are a fault",
+        "raised",
+        "raised",
+        Some("fault runbook RB-hold-device rungs are no container"),
+    ),
+    (
+        "an entry without rehearsal is a fault",
+        "raised",
+        "raised",
+        Some("fault the runbook index entry holds no rehearsal"),
+    ),
+    (
+        "an entry without paths is a fault",
+        "raised",
+        "raised",
+        Some("fault the runbook index entry holds no paths"),
+    ),
+    (
+        "an entry without limitations is a fault",
+        "raised",
+        "raised",
+        Some("fault the runbook index entry holds no limitations"),
+    ),
+    (
+        "an entry without rungs is a fault",
+        "raised",
+        "raised",
+        Some("fault the runbook index entry holds no rungs"),
+    ),
+    (
+        "an entry without verified_sha256 is a fault",
+        "raised",
+        "raised",
+        Some("fault the runbook index entry holds no verified_sha256"),
+    ),
+    (
+        "an entry without verified_revision is a fault",
+        "raised",
+        "raised",
+        Some("fault the runbook index entry holds no verified_revision"),
+    ),
     (
         "more than twenty unknown texts and numbers are a fault as they sort",
         "raised",
         "raised",
+        Some("fault runbook RB-hold-device paths hold members that Python cannot order"),
     ),
     (
         "a NaN beside other unknown numbers is refused with their list",
         "refused",
         "raised",
+        Some("fault runbook RB-hold-device paths hold a NaN beside another number"),
     ),
     (
         "more than twenty unknown texts and numbers mixed in each half are a fault",
         "raised",
         "raised",
+        Some("fault runbook RB-hold-device paths hold members that Python cannot order"),
     ),
     (
         "a null path beside an unknown number is a fault",
         "raised",
         "raised",
+        Some("fault runbook RB-hold-device paths hold members that Python cannot order"),
     ),
     (
         "a null path beside an unknown text is a fault",
         "raised",
         "raised",
+        Some("fault runbook RB-hold-device paths hold members that Python cannot order"),
     ),
     (
         "a NaN path beside one unknown number is a fault",
         "refused",
         "raised",
+        Some("fault runbook RB-hold-device paths hold a NaN beside another number"),
+    ),
+    (
+        "a DRAFT entry without a file is a fault",
+        "raised",
+        "raised",
+        Some("fault the runbook index entry holds no file"),
     ),
     (
         "paths of a number ahead of no file are a fault of the paths",
         "raised",
         "raised",
+        Some("fault runbook RB-hold-device paths are no iterable"),
     ),
     (
         "a percent-escaped decimal reference of 4,301 digits in a README fragment is a fault of the anchors",
         "raised",
         "raised",
+        Some(
+            "fault a decimal character reference of 4301 digits passes the 4300 digits that an integer's text holds",
+        ),
     ),
     (
         "a section label that holds a lone surrogate is a fault of the digest",
         "raised",
         "raised",
+        Some("fault the source part '\\udcff' holds a lone surrogate"),
     ),
     (
         "an untracked link whose destination escapes an unassigned code point is refused with it",
         "refused",
         "refused",
+        Some(
+            "malformed runbook index: runbook RB-hold-device links the source files ['scripts/hit\u{378}.py'], which git does not track: a local link to a `.rs` or `.py` file names a file of the revision by its path from the runbook's directory",
+        ),
     ),
     (
         "a runbook that is no UTF-8 is refused by its read",
         "refused",
         "refused",
+        Some(
+            "malformed runbook index: runbook RB-hold-device names docs/runbooks/failover/hold-device.md, which is no UTF-8 text: the bytes are not UTF-8 from byte 450",
+        ),
+    ),
+    (
+        "a DRAFT entry with no path whose file is a list nested 999 levels",
+        "raised",
+        "value",
+        None,
+    ),
+    (
+        "a NaN beside an unknown number and an unknown text is a fault as they sort",
+        "raised",
+        "raised",
+        Some("fault runbook RB-hold-device paths hold members that Python cannot order"),
+    ),
+    (
+        "a NaN beside null is a fault as they sort",
+        "raised",
+        "raised",
+        Some("fault runbook RB-hold-device paths hold members that Python cannot order"),
+    ),
+    (
+        "a file that is a list of an unassigned code point is written with it beside an unknown path",
+        "refused",
+        "refused",
+        Some(
+            "malformed runbook index: runbook RB-hold-device paths ['x'] are no anchors of ['\u{378}']",
+        ),
     ),
 ];
 
-fn outcome_key(name: &str, outcome: &Value) -> &'static str {
-    let outcome = object(Some(outcome), name);
-    match outcome.iter().next().and_then(|(key, _)| key.to_str()) {
-        Some("value") => "value",
-        Some("refused") => "refused",
-        Some("raised") => "raised",
-        other => panic!("{name}: the outcome {other:?}"),
-    }
-}
-
-fn overrides(rows: &[Row]) -> Vec<(&'static str, &'static str, &'static str)> {
+fn overrides(rows: &[Row]) -> Vec<Stated> {
     rows.iter()
         .filter_map(|row| {
-            let differs = row.differs?;
-            Some((
-                row.name,
-                outcome_key(row.name, row.result),
-                outcome_key(row.name, differs),
-            ))
+            let kinds = |held| outcome(held).unwrap_or_else(|why| panic!("{}: {why}", row.name));
+            let ((script, _), (library, given)) = (kinds(row.result), kinds(row.differs?));
+            let given = match given {
+                Value::Null => None,
+                given => Some(word(Some(given), row.name)),
+            };
+            Some((row.name, script, library, given))
         })
         .collect()
 }
 
 /// `guarded` returns an error naming the first override that [`STATED`] lacks, or the first entry of
 /// [`STATED`] that no override matches.
-fn guarded(overrides: &[(&str, &str, &str)]) -> Result<(), String> {
+fn guarded(overrides: &[Stated]) -> Result<(), String> {
     if let Some(outside) = overrides.iter().find(|held| !STATED.contains(held)) {
         return Err(format!("{outside:?} is no stated difference"));
     }
@@ -728,62 +943,207 @@ fn guarded(overrides: &[(&str, &str, &str)]) -> Result<(), String> {
 fn a_difference_outside_the_stated_ones_fails_the_guard() {
     let rows = rows();
     let held = overrides(&rows);
+    assert_eq!(held.len(), STATED.len());
     assert_eq!(guarded(&held), Ok(()));
-    let mut outside = held.clone();
-    outside.push((
-        "a DRAFT entry over its runbook reads no reason",
-        "value",
-        "refused",
-    ));
-    assert!(guarded(&outside).is_err());
-    let mut shifted = held.clone();
-    shifted[0].2 = "raised";
-    assert!(guarded(&shifted).is_err());
-    assert!(guarded(&held[1..]).is_err());
+    let unstated = "a DRAFT entry over its runbook reads no reason";
+    assert!(named(&rows, unstated).differs.is_none());
+    let outside = |changed: &[Stated], at: usize| {
+        let named = format!("{:?} is no stated difference", changed[at]);
+        assert_eq!(guarded(changed), Err(named));
+    };
+    let other = |kind: &str| {
+        if kind == "raised" {
+            "refused"
+        } else {
+            "raised"
+        }
+    };
+    let mut texts = 0;
+    for at in 0..held.len() {
+        let (name, script, library, given) = held[at];
+        let mut changes = vec![
+            (unstated, script, library, given),
+            (name, other(script), library, given),
+            (name, script, other(library), given),
+            (
+                name,
+                script,
+                library,
+                given.map_or(Some("a text"), |_| None),
+            ),
+        ];
+        if let Some(given) = given {
+            changes.push((name, script, library, Some(&given[1..])));
+            texts += 1;
+        }
+        for changed in changes {
+            assert_ne!(changed, held[at], "{name}");
+            let mut one = held.clone();
+            one[at] = changed;
+            outside(&one, at);
+        }
+        let mut dropped = held.clone();
+        dropped.remove(at);
+        let missing = format!("{:?} stands in no row", held[at]);
+        assert_eq!(guarded(&dropped), Err(missing));
+    }
+    assert_eq!(texts, held.len() - 1);
+    let mut added = held.clone();
+    added.push((unstated, "value", "refused", Some("a refusal")));
+    outside(&added, held.len());
+}
+
+fn panicked(payload: Box<dyn std::any::Any + Send>) -> String {
+    match payload.downcast::<String>() {
+        Ok(message) => *message,
+        Err(payload) => (*payload
+            .downcast::<&str>()
+            .expect("a panic's message is a text"))
+        .to_owned(),
+    }
 }
 
 #[test]
-fn the_sections_list_takes_the_text_of_the_second_readme_read() {
-    let rows = rows();
-    let row = named(
-        &rows,
-        "an entry that cites an anchor reads the README and the sections list",
+fn an_outcome_that_holds_no_one_member_of_a_known_kind_is_refused_by_the_reader() {
+    static FILES: std::sync::LazyLock<Vec<Object>> = std::sync::LazyLock::new(|| {
+        [
+            r#""result": {"raised": "OSError"}, "differs": {"raised": "fault x"}"#,
+            r#""result": {"raised": "OSError", "value": null}, "differs": {"raised": "fault x"}"#,
+            r#""result": {"raised": "OSError"}, "differs": {"raised": "fault x", "value": null}"#,
+            r#""result": {}, "differs": {"raised": "fault x"}"#,
+            r#""result": {"raised": "OSError"}, "differs": {"given": "fault x"}"#,
+            r#""result": {"raised": "OSError"}, "differs": ["raised", "fault x"]"#,
+        ]
+        .iter()
+        .map(|outcomes| {
+            let row =
+                format!(r#"{{"name": "a row", "use": "read_index", "args": {{}}, {outcomes}}}"#);
+            documents_support::object(&format!(r#"{{"rows": [{row}]}}"#))
+                .unwrap_or_else(|why| panic!("{why}"))
+        })
+        .collect()
+    });
+    let read_at =
+        |at: usize| std::panic::catch_unwind(|| overrides(&read(&FILES[at]))).map_err(panicked);
+    assert_eq!(
+        read_at(0),
+        Ok(vec![("a row", "raised", "raised", Some("fault x"))])
     );
-    let planted = planted();
+    for (at, words) in [
+        (1, "a row: an outcome holds one member, not "),
+        (2, "a row: an outcome holds one member, not "),
+        (3, "a row: an outcome holds one member, not "),
+        (
+            4,
+            "a row: an outcome's kind is value, refused or raised, not ",
+        ),
+        (5, "a row: an outcome is an object, not "),
+    ] {
+        let refusal = read_at(at).expect_err("the file is refused");
+        assert!(refusal.starts_with(words), "{at}: {refusal}");
+    }
+}
+
+const SECOND: [&str; 5] = [
+    "the bound sources are those of the second README read",
+    "a stale entry names the bound sources of the second README read",
+    "a missing anchor's reason names the form where the second README read is out of its form",
+    "a missing anchor's reason names the README where the second README read keeps its form",
+    "the sections list is checked over the second README read, which cites no source",
+];
+
+/// `replied` runs [`check_entry`] over the one entry of `row` with a README reader that returns
+/// `replies` in turn and a sections check over the row's sections list. It panics unless the
+/// sections check runs once, behind the second read, with the second reply.
+fn replied(row: &Row, planted: &Planted, replies: [&str; 2]) -> Result<Option<Text>, Refusal> {
     laid(&planted.root, row);
-    let first = readme_text(&planted.root, INPUT_LIMIT)
-        .expect("the README is read")
-        .expect("the row writes a README");
-    let replies = [
-        first.clone(),
-        format!("{first}\nA line the second read adds.\n"),
-    ];
-    let (reads, checks) = (Cell::new(0), Cell::new(0));
     let Value::Array(entries) = member(row.args, "entries") else {
-        panic!("the entries are a list");
+        panic!("{}: the entries are a list", row.name);
     };
+    let [entry] = entries.as_slice() else {
+        panic!("{}: the row holds one entry", row.name);
+    };
+    let listed = member(row.args, "sections");
+    let (reads, checks) = (Cell::new(0), Cell::new(0));
     let mut sources = built(&planted.root, &planted.tools);
     let mut seen = Seen::default();
-    check_entry(
-        &entries[0],
+    let got = check_entry(
+        entry,
         None,
         &planted.root,
         || {
             let at = reads.get();
             reads.set(at + 1);
-            Ok(Some(replies[at].clone()))
+            Ok(Some(replies[at].to_owned()))
         },
         |readme, seen, sources| {
             checks.set(checks.get() + 1);
-            assert_eq!(reads.get(), 2);
-            assert_eq!(readme, Some(replies[1].as_str()));
-            check_sections(&Value::Array(Vec::new()), readme, seen, sources)
+            assert_eq!(reads.get(), 2, "{}", row.name);
+            assert_eq!(readme, Some(replies[1]), "{}", row.name);
+            check_sections(listed, readme, seen, sources)
         },
         &mut seen,
         &mut sources,
-    )
-    .expect("the entry is checked");
-    assert_eq!((reads.get(), checks.get()), (2, 1));
+    );
+    assert_eq!((reads.get(), checks.get()), (2, 1), "{}", row.name);
+    got.map(|(why, _)| why)
+}
+
+/// The first reply cites no source in the linked section and the second cites one. The digest of
+/// the first row covers the section's bytes in the first reply and the source the second reply
+/// binds, so the entry reads no reason only where the section's bytes come from the first read and
+/// the sections check and the bound sources from the second. With the replies in the other order
+/// the sections check refuses the list.
+#[test]
+fn the_sections_list_takes_the_text_of_the_second_readme_read() {
+    let rows = rows();
+    let held = SECOND.map(|name| named(&rows, name));
+    let [bound, stale, formless, lacking, uncited] = held;
+    let replies = |row: &Row| {
+        let Some(Value::Array(replies)) = row.args.get("readme") else {
+            panic!("{}: the README's replies are a list", row.name);
+        };
+        let [first, second] = replies.as_slice() else {
+            panic!("{}: the README's reader gives two replies", row.name);
+        };
+        let replies = [first, second].map(|reply| word(Some(reply), row.name));
+        assert_ne!(replies[0], replies[1], "{}", row.name);
+        replies
+    };
+    let planted = planted();
+    let [first, second] = replies(bound);
+    assert_eq!(replies(stale), [first, second]);
+    assert_eq!(replies(uncited), [second, first]);
+    assert_eq!(replied(bound, &planted, [first, second]), Ok(None));
+    let reason = replied(stale, &planted, [first, second])
+        .expect("the entry is checked")
+        .expect("the entry reads stale");
+    let cited = " or a source those sections cite ['scripts/hit-gate.py'] changed after";
+    assert!(reason.contains(&Text::from(cited)), "{reason:?}");
+    let refusal = replied(bound, &planted, [second, first]).expect_err("the list is refused");
+    assert_eq!(refusal.kind(), Kind::Refused);
+    assert!(
+        refusal
+            .sentence()
+            .ends_with(&Text::from(", which cites no such source")),
+        "{refusal:?}"
+    );
+    let sentence = |row: &Row| match expected(row) {
+        ("value", Value::Array(whys)) => match whys.as_slice() {
+            [why] => word(Some(why), row.name),
+            _ => panic!("{}: the row holds one reason", row.name),
+        },
+        other => panic!("{}: {other:?}", row.name),
+    };
+    let [out_of_form, absent] = [
+        "which resolve only while the README keeps the form",
+        "which the README no longer holds",
+    ];
+    let [in_form, formed_out] = replies(formless);
+    assert_eq!(replies(lacking), [formed_out, in_form]);
+    assert!(sentence(formless).contains(out_of_form) && !sentence(formless).contains(absent));
+    assert!(sentence(lacking).contains(absent) && !sentence(lacking).contains(out_of_form));
+    checked(&held);
 }
 
 /// One parser reads both the row and its expectation, so the case asserts the signs directly as well.
@@ -820,7 +1180,7 @@ fn an_index_keeps_a_zero_s_sign_and_a_nan_in_its_lists() {
 fn each_row_of_no_carried_case_gives_the_script_s_result_or_its_stated_difference() {
     let rows = rows();
     let held: Vec<&Row> = rows.iter().filter(|row| row.case.is_none()).collect();
-    assert_eq!(held.len(), 183);
+    assert_eq!(held.len(), 214);
     checked(&held);
 }
 
@@ -891,7 +1251,7 @@ fn each_pair_differs_from_its_row_in_one_input_and_in_its_outcome() {
         );
         paired += 1;
     }
-    assert_eq!(paired, 115);
+    assert_eq!(paired, 135);
 }
 
 /// Each rule site's words, with the row that breaks that rule alone, in the order the checks run.
