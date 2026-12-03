@@ -10,23 +10,24 @@
 //! attempt of the same key:
 //!
 //!   1. the attempt begins, and one eviction step runs while its owner has not departed;
-//!   2. the owner departs without publishing, and fill service does not run;
+//!   2. the owner departs without publishing; a history with a follower joined then runs one fill service
+//!      pass, which retains the departed record for the follower, and a history without one runs none;
 //!   3. one more eviction step runs.
 //!
 //! `history` records what each step returned and what the fill table, the incumbent's slot, a lookup and
 //! a joined follower showed, into a `Seen`. It asserts nothing on the behavior under test. The fixtures end
 //! when `history` returns, and the test then checks the `Seen`: first the premises, whose messages start
 //! with "premise", then the two results, that step 1 ends `Replacing` with the table unchanged and the
-//! incumbent resident and served, and that step 3 evicts the incumbent, after which a follower observes
-//! how the fill ended. `judge` runs each history twice, with and without the lookup between the two steps,
-//! which sets the incumbent's visited hint.
+//! incumbent resident and served, and that step 3 evicts the incumbent and leaves the fill table as the
+//! departure left it, after which a follower observes how the fill ended. `judge` runs each history
+//! twice, with and without the lookup between the two steps, which sets the incumbent's visited hint.
 //!
 //! Two tests run no departure. `a_live_fill_keeps_refusing_the_eviction_of_its_incumbent` is the sibling:
 //! with the fill still live the second step also ends `Replacing`, so the eviction in the histories above
 //! follows from the departure. The last test is the control with no fill at all: the same eviction step
 //! evicts the incumbent.
 
-use super::attempt_tests::{begin, records};
+use super::attempt_tests::{begin, records, service};
 use super::evict::Commit;
 use super::evict_tests::generous;
 use super::fill::Record;
@@ -55,7 +56,8 @@ enum Departure {
 /// What keeps the departed attempt's record occupied at step 3.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kept {
-    /// A follower joined the fill before its owner departed and is still joined.
+    /// A follower joined the fill before its owner departed and is still joined: the one fill service pass
+    /// that follows the departure retains the record for it.
     Follower,
     /// Fill service has not run since the owner departed.
     Unserviced,
@@ -78,10 +80,12 @@ struct Seen {
     states: [Option<SlotState>; 3],
     /// What a lookup of `key(1)` returned after step 1; `None` in a history that makes no lookup there.
     served: Option<Result<AllocationId, LookupError>>,
-    /// The fill table after the owner departed.
+    /// The fill table after the owner departed and, in a history with a follower, after the service pass.
     departed: Vec<Record>,
     /// The commit of step 3, the eviction step after the departure.
     after: Option<Commit>,
+    /// The fill table after step 3.
+    settled: Vec<Record>,
     /// What a lookup of `key(1)` returned after step 3.
     gone: Result<AllocationId, LookupError>,
     /// What the follower observed after step 3 and that lookup; `None` without a follower.
@@ -146,8 +150,12 @@ fn history(departure: Departure, kept: Kept, lookup_between: bool) -> Seen {
     let held = state(&storage, incumbent);
     let served = lookup_between.then(|| found(&storage, 1));
     depart();
+    if kept == Kept::Follower {
+        service(&storage);
+    }
     let departed = records(&storage);
     let after = step(&storage);
+    let settled = records(&storage);
     let evicted = state(&storage, incumbent);
     let gone = found(&storage, 1);
     let observed = follower.as_ref().map(|follower| {
@@ -169,6 +177,7 @@ fn history(departure: Departure, kept: Kept, lookup_between: bool) -> Seen {
         served,
         departed,
         after,
+        settled,
         gone,
         observed,
     }
@@ -245,6 +254,10 @@ fn judge_history(departure: Departure, kept: Kept, lookup_between: bool) {
     assert!(
         matches!(seen.after, Some(Commit::Evicted { victim, .. }) if victim == seen.incumbent),
         "a departed attempt's record refuses nothing, the next step evicts the incumbent: {seen:?}"
+    );
+    assert_eq!(
+        seen.settled, seen.departed,
+        "the evicting commit leaves the fill table as the departure left it: {seen:?}"
     );
     assert_ne!(
         seen.states[2],
