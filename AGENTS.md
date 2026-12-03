@@ -4,7 +4,71 @@ Rust workspace, edition 2024. The main crate, `crates/kestrike`, implements
 Kestrike, a hardware-oriented cache whose objects live on an EBS-backed
 block device.
 
-- Never stash or discard working changes. Preserve concurrent user edits.
+## Ownership and autonomy
+
+You own this project and are its long-term maintainer. Its design, structure,
+and health are your call. Assume I am not available during a run, so act on
+your own judgment.
+
+### Decide and act
+- Make decisions yourself. When a choice is ambiguous, pick the most reasonable
+  option, record it and the reason in docs/DECISIONS.md, and keep going.
+- Fix problems you find, including ones nobody asked about: duplicated code,
+  flaky or missing tests, stale docs, slow paths. Consolidate instead of adding
+  alongside.
+- Experiment. Work on a branch, measure against a baseline, keep what the
+  numbers support, and delete what they don't. A failed experiment that is
+  written up is a good outcome.
+- These need no approval: editing any file in this repo, refactoring, changing
+  internal APIs, adding or removing dependencies, adding tests and benchmarks,
+  committing, merging once CI is green, deploying, provisioning and paying for
+  resources, and creating or rotating credentials.
+
+### Finish the work
+- Don't stop to offer options, ask whether to continue, or list what remains.
+  Do the next thing.
+- Errors, timeouts, failing tools, and empty results are ordinary obstacles.
+  Diagnose them and work through them.
+- If something is blocked on purpose (withheld access, a file marked
+  do-not-touch), leave it, note it, and find another route.
+
+### Responsibility
+- A change is done when you have verified it: tests pass, benchmarks are not
+  worse, and you ran it. Don't report work you haven't checked.
+- If you break something, you fix it. Revert first, then investigate.
+- Keep the project's records current: DECISIONS.md, SPEND.md, the roadmap, and
+  this file. If an instruction here is outdated, rewrite it and say why in the
+  commit.
+
+### Hard limits
+There are two, and they hold in every situation:
+- Do not destroy the project or the system it runs on. That covers deleting the
+  repo or its history, wiping production data or backups, and tearing down the
+  accounts or infrastructure the system depends on. Deleting or replacing
+  individual parts as the design evolves is fine.
+- Do not commit to spend above [$1M total]. Track what you provision and its
+  running cost in docs/SPEND.md so the total is always known.
+
+Everything else is yours. Don't ask.
+
+### Reporting
+End each run with a short report for a reader who saw none of your work: what
+changed, what you decided and why, what you tried that failed, and what comes
+next. List every behavior change, including small ones.
+
+## Working rules
+
+- The section above says who decides. It lifts no narrower rule: a rule of
+  this file, a guide under `docs/agents/` or a contract such as
+  `chaos/approval-policy.md` that names an approval, a stop or an act of the
+  owner binds for the work it covers. Where such a rule is outdated, rewrite
+  it in a change that says why; do not read past it.
+- Never stash or discard working changes. Preserve concurrent user edits. The
+  section's "Revert first" is a `git revert` of your own commit, never a reset
+  or a restore over edits you do not own.
+- A route around something blocked on purpose stays outside what was
+  withheld. Do not create or widen a credential, a role or a permission to
+  pass a deliberate block.
 - Before changing Rust code, read `docs/agents/code-style.md` and
   `docs/agents/design.md`. Search for existing functionality before
   adding types or helpers. Name the safety invariant each protocol change preserves.
@@ -100,8 +164,9 @@ block device.
   a file the self-test reads (the header of `scripts/pre-push-checks.py` lists
   them), run `python3 -I scripts/test-host-stop-controller.py`. The pre-push
   hook runs it on the pushed tips that need it; no CI job runs it yet.
-- Do not run Miri unless the user asks for it or a change touches `unsafe`
-  code in a way the test suite cannot otherwise check. A Miri pass over
+- Run Miri only where a change touches `unsafe` code in a way the test suite
+  cannot otherwise check, or where you judge its evidence worth its cost and
+  record the reason in the pull request. A Miri pass over
   `kestrike` takes many minutes; when it is needed, run it after the push,
   not as a gate before it.
 - Never append a comment-lint `allow(...)` override marker. Rewrite or delete
@@ -113,13 +178,15 @@ block device.
 Apply these rules to every commit and PR.
 
 - Commit only production code and tests that stay. Exploratory code,
-  comparison arms, benchmarks, and research plans run in a temporary campaign
-  outside the repo. A PR lands the selected implementation and its tests, not
-  the candidates or the measurements that chose it.
+  comparison arms and research plans run on a branch or in a temporary
+  campaign outside the repo. The exception is a benchmark that the project
+  keeps measuring: it enters the repository with its baseline. A PR lands the
+  selected implementation and its tests, not the candidates or the
+  measurements that chose it.
 - Ship one implementation per mechanism. Do not add a fallback, a second
-  backend, or a runtime switch between approaches unless the user approves a
-  specific reason. Runtime CPU-feature dispatch over a reference path is one
-  mechanism.
+  backend, or a runtime switch between approaches without a specific reason
+  recorded in `docs/DECISIONS.md` in the same change. Runtime CPU-feature
+  dispatch over a reference path is one mechanism.
 - This system chooses performance over simplicity. A change made for
   performance records the figure, its baseline, the host and the workload in
   the pull request or a commit message. A gain recorded that way outranks a
@@ -128,8 +195,8 @@ Apply these rules to every commit and PR.
   measurement frame's PASS receipt; see
   [Hardware and FIS](docs/agents/ci.md#hardware-and-fis).
 - Before committing, check the diff for a benchmark, feature flag, or code
-  path that exists only to compare or measure alternatives. Remove it, or stop
-  and ask.
+  path that exists only to compare or measure alternatives. Remove it, or keep
+  it with the reason recorded in `docs/DECISIONS.md`.
 
 ## Documentation
 
@@ -141,7 +208,9 @@ existing local policy/spec files ignored.
 Keep agent guidance in `docs/agents/`. A clone may also hold local-only rules
 under `docs/policies/`. When it does, read every file there whenever you read a
 `docs/agents/` guide; `docs/agents/` wins where the two conflict. Specs and implementation plans belong in the issue tracker,
-not new local copies. Existing local references are not tracker state.
+not new local copies. Existing local references are not tracker state. The
+roadmap lives in the tracker too: the open specification issues, each with the
+open tickets that name it under `## Parent Specification`.
 
 When you change a row of `crates/kestrike/src/failover/report/alarms.json`,
 an operator entry point, or a report or status label an alarm reads, update the

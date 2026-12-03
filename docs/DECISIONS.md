@@ -1,0 +1,199 @@
+# Decisions
+
+One entry a decision: its time (UTC), the decision and the reason, newest
+last. An agent that picks one of several reasonable options writes the entry in
+the change that carries the choice, as
+[the ownership section](../AGENTS.md#ownership-and-autonomy) of `AGENTS.md`
+asks. An entry states a ruling, which the tree may not hold yet; the code and
+its tests state what the tree does.
+
+The file holds decisions on the product's design and on the project's way of
+working. A decision about a host or an account stays out of it, and so does
+every figure of spend.
+
+- 2026-12-02 17:42. The fleet model follows the product where the two disagree
+  on the gates of a reclaim, the step `reclaimStep` of the tenure model
+  `quint/tenure.qnt`. Reason: the code's gates are gates of the volume's
+  authority, and two reads found no safety ground for the other direction.
+- 2026-12-02 21:50. A thread of a late review becomes work only as a defect:
+  product or tool code that does the wrong thing, or a test that passes a wrong
+  implementation of a stated obligation, shown by a run. Every other late row
+  gets a reply and a record. Reason: of 253 pull requests merged since
+  30 November, 205 were follow-ups to late rows, most of them test tidy-ups,
+  and each follow-up brought follow-ups of its own.
+- 2026-12-02 21:50. A claim that a test passes a wrong implementation is a
+  candidate until its run: the wrong implementation runs first, and a candidate
+  that a test on `main` already fails is recorded with that test's name.
+  Reason: several such claims were refuted by a run.
+- 2026-12-03 03:23. The review host's `workspace` lane and the jobs `rc11` and
+  `rust-gate` of `.github/workflows/agent-checks.yml` stand outside a head's
+  verdict. The landing's gate runs its own list on every joined tree. The
+  pass text of the gate that landed at 10:21:06 on 3 December holds 46
+  passing commands: `rustfmt --check` over the tracked Rust files,
+  `cargo check --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`,
+  `cargo test --workspace --no-fail-fast` and 42 script checks and
+  self-tests, among them `python3 scripts/test-rust-lane.py`,
+  `python3 scripts/verify-receipts.py admit`, `python3 scripts/scan-weakened-tests.py`,
+  `python3 scripts/judge-verus.py reconcile` and `python3 scripts/test-judge-rc11.py`.
+  No line of it runs `scripts/rust-lane.sh`. So the gate checks, lints and
+  tests the workspace on a joined tree and reconciles the Verus inventory,
+  and it judges there no contract case, receipt or peak figure of the
+  workspace lane, no litmus test of the `rc11` lane and no receipt
+  aggregation of `rust-gate`; those stay the review host's. The jobs
+  `campaigns` and `search` need `workspace`: they stay queued until it ends,
+  and a `workspace` run that does not succeed leaves both skipped, so their
+  lane judges are unrun at a landing either way. A
+  regression that only one of those catches is not held at a landing. It is
+  read behind the landing: every two hours the campaign that lands the pull
+  requests runs, whole and on a host of its own, on the tip of `main`, what
+  the jobs outside the verdict and the jobs `campaigns` and `search` judge,
+  and a red line there gets its fix first. Reason: three landing gates passed and landed nothing behind a
+  `workspace` run that its runner killed, and `rust-gate` needs `workspace`.
+  For `rc11` one run was read: on the head of pull request #2881 the job
+  ended at `bash scripts/rust-lane.sh herdtools`, its check of the runner's
+  herdtools7, ahead of the litmus judge.
+- 2026-12-03 04:44. `.gitignore` takes no line for `evidence/`. Reason: the
+  hardware lane refuses a tree that holds a stray untracked file, and its list
+  comes from `git status --porcelain --untracked-files=all` in
+  `scripts/reproduce-test.py`, which leaves ignored paths out, so the line
+  would hide a file the refusal exists to catch.
+- 2026-12-03 05:59. The failover status moves to schema 2 with the label
+  `foreign-volume`, and the deploy gate refuses a rollout or a rollback between
+  a build of status schema 1 and a build of schema 2. `SCHEMA` in
+  `crates/kestrike/src/failover/report/status/mod.rs` read 1 at this entry
+  and reads 2 since pull request #2881, whose merge commit is dated 07:36 and
+  which `main` took at 07:59. Reason: that
+  form is right whether or not a deployed reconciler has sealed a status; a
+  reader that accepts two schemas is a piece of its own when one is deployed.
+- 2026-12-03 06:10. In the rollout gate's grading, `unhealthy` in
+  `crates/kestrike/src/failover/rollout/grade.rs`, a renewed tenure whose
+  warm load ended refused halts `load-damage`; the halt on omitted entries
+  stays. Reason: the halt is the safe side while the rate of omitted entries
+  on an ordinary restart is unmeasured.
+- 2026-12-03 06:10. `AuthorityReport` in
+  `crates/kestrike/src/storage/volume/authority.rs` states a refusal while
+  the read gate refuses at the reading, and none while it admits. Reason: a
+  report that keeps a past refusal after a renewal reads as damage to the
+  rollout gate.
+- 2026-12-03 06:37. The default tenures of the fleet world,
+  `crates/kestrike/src/net/takeover_history_tests/fleet.rs`, hold a capture
+  policy and a roll cap, as every deployed owner does; a named checkpoint with
+  no entry owes an empty retained set. Reason: an owner with no capture policy
+  is a composition of tests.
+- 2026-12-03 06:39. A `contract-change` row of `verification/intake/` takes its
+  pull request's number in its file name when the pull request opens, in one
+  commit ahead of the ready mark. Reason: three pull requests took a hold and a
+  push behind their ready mark for the row's name alone.
+- 2026-12-03 07:20. `AGENTS.md` holds the owner's section "Ownership and
+  autonomy" directly after its opening paragraph, byte for byte, and the rules
+  that followed that paragraph take the heading "Working rules". Reason: an
+  agent that reads the file from the top meets the section before any rule,
+  and without a heading of their own those rules would read as part of the
+  section's last subsection.
+- 2026-12-03 08:20. `AGENTS.md` runs Miri where a change touches `unsafe` code
+  in a way the test suite cannot otherwise check, or where the agent judges
+  the evidence worth its cost and records the reason in the pull request.
+  Reason: the older sentence waited for the user to ask, and the ownership
+  section gives that judgment to the agent. The cost rule stands: a pass over
+  `kestrike` takes many minutes and runs after the push.
+- 2026-12-03 08:20. The exception to one implementation per mechanism, a
+  fallback, a second backend or a runtime switch, is a specific reason
+  recorded in this file in the same change. Reason: the older sentence waited
+  for the user's approval; a recorded reason keeps the rule and lets a reader
+  of the change judge the exception.
+- 2026-12-03 08:20. A benchmark, feature flag or code path that exists only to
+  compare or measure alternatives is removed before the commit, or kept with
+  the reason recorded in this file. Reason: the older sentence ended in "stop
+  and ask", against the section's "Don't stop to offer options, ask whether to
+  continue, or list what remains"; the check of the diff stands.
+- 2026-12-03 08:20. A tracker mutation is made from an exact preview that its
+  approver has approved by its digest, with the approval on record ahead of
+  the first write. The approver is a seat other than the agent that writes:
+  the campaign's lead, or, where the lead is the agent that writes, another
+  seat of its campaign; with no such seat no mutation is made. Reason: the
+  older sentence named its approver through the guide, the user, and the
+  section's "Don't ask" took the owner out of a run; the exact preview and
+  an approval by a second seat stay ahead of every mutation. The sentence of
+  `AGENTS.md` and the guide keep `main`'s words until one change rewrites
+  both. The ban on private source references in issues stands word for word.
+- 2026-12-03 08:20. Exploratory code, comparison arms and research plans run
+  on a branch or in a temporary campaign outside the repository; a benchmark
+  that the project keeps measuring enters the repository with its baseline.
+  Reason: the section counts adding benchmarks among the acts that need no
+  approval, and a figure that is measured again is read against its baseline.
+- 2026-12-03 08:20. The roadmap lives in the issue tracker: the open
+  specification issues, each with the open tickets that name it under
+  `## Parent Specification`. Reason: the section names the roadmap among the
+  records to keep current, and the tree holds no roadmap file. At this entry
+  227 of the tracker's 384 open issues name one of 55 specification issues,
+  each of them open, and the tracker has no label for an epic.
+- 2026-12-03 08:50. The ownership section lifts no narrower rule: a rule of
+  `AGENTS.md`, a guide under `docs/agents/` or a contract such as
+  `chaos/approval-policy.md` that names an approval, a stop or an act of the
+  owner binds for the work it covers, and an outdated one is rewritten in a
+  change that says why. Reason: two reviews showed that "Don't ask" beside an
+  unedited approval rule lets one session act and another wait, each by a rule
+  of the repository; the section itself says to rewrite an outdated
+  instruction and say why in the commit.
+- 2026-12-03 08:50. "Revert first" of the section is a `git revert` of the
+  agent's own commit, and a route around a deliberate block creates or widens
+  no credential, role or permission. Reason: read alone, the section's
+  sentences allow a reset over edits the agent does not own and a new
+  credential past a fence of `docs/agents/chaos.md`; the section keeps its
+  bytes, so the two limits stand under "Working rules".
+- 2026-12-03 09:08. The figure held against the spend limit is an upper
+  reading over all campaigns and not the bill to date alone: it counts what
+  is billed, what is provisioned and not billed yet, and what is committed
+  and cannot be stopped. The factory watch reads it, tells the owner as it
+  rises and has resources stopped before it reaches the limit. The figures
+  and the rules for asks stand in the campaign's own record, outside this
+  repository. Reason: `docs/SPEND.md` holds no figure, so the limit is
+  checked where the figures are, and a bill to date alone reads provisioned
+  resources as room.
+- 2026-12-03 10:15. Spend that a campaign commits on its own word is bounded
+  as one sum over all campaigns, and the check ahead of new spend covers
+  every new charge and not provisioning alone. The figures and the rules for
+  asks stand in the campaign's own record, outside this repository. Reason:
+  a cap for each campaign grows with the number of campaigns, and a check
+  that names resources alone lets any other purchase pass unread.
+- 2026-12-03 10:15, corrected 10:50 and 12:20. A job inside a head's verdict
+  that is queued, running or cancelled does not hold the head: the verdict
+  passes it over and carries a flag for the owner that counts it. A job that
+  ended failing holds the head. Reason: the owner's instruction to the campaign
+  that lands the pull requests, "do not let CI be the bottleneck", and the
+  landing's gate, which runs on the joined tree the list the entry of 03:23
+  states. The rule file of the verdict, which lies outside this repository,
+  carries the instruction as `wait` false under `ci` and names `workspace`,
+  `rc11` and `rust-gate` as outside. The ownership section of `AGENTS.md`
+  lists "merging once CI is green" among the acts that need no approval; a
+  landing under this rule can come while a job is in flight. Both are the
+  owner's words, and the landing follows the instruction. That list holds
+  every check command of `comment-policy`:
+  `bash scripts/forbid-comment-markers.sh`, the hook and review-workflow
+  tests, its thirty script self-checks, the measurement-frame
+  check among them with its base, and
+  `python3 scripts/verify-receipts.py admit` and
+  `python3 scripts/scan-weakened-tests.py`, each with its base. It holds the
+  `rustfmt --check` of `rust-format` and the `python3 scripts/test-rust-lane.py`
+  of `lane-script`. The cost is what the list lacks of the verdict's jobs:
+  `bash scripts/rust-lane.sh preflight` of `preflight`;
+  `bash scripts/rust-lane.sh fuzz-smoke` of `fuzz-smoke`;
+  `bash scripts/rust-lane.sh campaigns` and `bash scripts/rust-lane.sh search`
+  of `campaigns` and `search`, which stay queued until `workspace` ends and
+  so are passed over at an ordinary landing; each of those lanes' summary and
+  receipt credit; and the steps that install the pinned toolchain, where the
+  pass text's lines name no toolchain. The run on `main` every two hours
+  reads `campaigns` and `search` behind the landing, and neither `preflight`
+  nor `fuzz-smoke`. The first form of this entry said that nothing at a
+  landing runs the steps of `comment-policy`, `rust-format`, `preflight` and
+  `fuzz-smoke`. That was wrong against the gate's pass text.
+- 2026-12-03 12:40. This change is cut to what the owner asked for:
+  `docs/SPEND.md` is the form of the record alone, `docs/agents/ci.md`,
+  `docs/agents/issue-tracker.md` and the tracker sentence of `AGENTS.md` keep
+  the bytes of `main`, the two entries above on spend keep what was decided
+  and no rule for asks, and the entries on the landing rule and the
+  tracker's approver state rulings that no guide carries yet. Reason: the
+  owner asked for one section in `AGENTS.md`, which asks of `docs/SPEND.md`
+  what is provisioned and its running cost, and the rules on asks,
+  allowances, horizons and the watch were this change's own invention, in
+  which each review round found the next hole.
