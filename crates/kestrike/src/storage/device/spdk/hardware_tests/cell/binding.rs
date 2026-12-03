@@ -175,7 +175,7 @@ pub(crate) fn area(
 
 mod verdict_tests {
     use super::super::ops::{Op, Outcome};
-    use super::super::owner::{Opened, Storages, stop};
+    use super::super::owner::{CellRig, Opened, Storages, stop};
     use super::super::owner_tests::{
         KEYS, Scratch, all, clean_stop, drive, opened, private, put, shape, zero,
     };
@@ -183,6 +183,7 @@ mod verdict_tests {
     use super::super::state;
     use super::{area, seal};
     use crate::failover::records::ACTIVATION_UNIT;
+    use crate::storage::Disk;
     use crate::storage::PersistenceProfile;
     use crate::storage::device::BlockWrite;
     use crate::storage::owner_fixture::TestPlatform;
@@ -225,6 +226,10 @@ mod verdict_tests {
         let filled = drive(&mut rig, scratch.path(), &mut tenure, &all(Op::Fill));
         assert_eq!(filled, vec![Outcome::Acked; KEYS as usize]);
         clean_stop(&mut rig, tenure).unwrap();
+        let disk = rig.driver().unwrap();
+        let held = disk.attach_facts().map(|facts| facts.block_write);
+        rig.stop_driver(disk).unwrap();
+        assert_eq!(held, Some(BlockWrite::Sealed));
         assert!(state::read(scratch.path(), state::OWNER).unwrap().is_some());
         let store = scratch.path().join(crate::soak::STORE_DIR);
         private(&store);
