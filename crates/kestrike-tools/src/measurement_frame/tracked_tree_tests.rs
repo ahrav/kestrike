@@ -1,9 +1,52 @@
+use std::ffi::OsStr;
 use std::fs::{self, DirBuilder};
 use std::os::unix::fs::DirBuilderExt;
 
-use super::{environ, no_ignores, ran, repository_in};
+use super::{StandIns, environ, ran, repository_in, stand_ins, starts};
 use crate::environ::{get, remove, set};
+use crate::measurement_frame::{Sources, rust_declarations};
 use crate::paths::tests::Scratch;
+
+#[test]
+fn the_stand_ins_build_and_list_under_a_directory_whose_name_needs_quoting() {
+    let scratch = Scratch::new("stand-ins-path");
+    let directory = scratch.0.join("it's \"q\\u\u{2028}x");
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&directory)
+        .expect("the directory is made");
+    let StandIns {
+        cargo,
+        lister,
+        log,
+        places,
+        lister_environ,
+    } = stand_ins(&directory);
+    let mut sources =
+        Sources::new(directory.clone(), directory.clone(), environ()).with_cargo(cargo.into());
+    let listed = rust_declarations(&mut sources, "pub fn one() {}\n").expect("the source lists");
+    let rows: Vec<[String; 3]> = listed
+        .iter()
+        .map(|row| {
+            [
+                row.build().to_string(),
+                row.kind().to_string(),
+                row.text().to_string(),
+            ]
+        })
+        .collect();
+    assert_eq!(rows, [["production", "item", "pub fn one"]]);
+    assert_eq!(starts(&log), ["cargo", "lister"]);
+    let shown = directory.to_str().expect("the directory's name is UTF-8");
+    let placed = fs::read_to_string(&places).expect("the working directories are recorded");
+    assert_eq!(placed, format!("{shown}\n{shown}\n"));
+    assert!(lister.is_file(), "the lister stands under the directory");
+    let recorded = fs::read(&lister_environ).expect("the lister recorded its environment");
+    assert!(
+        !recorded.is_empty(),
+        "the lister's environment holds a variable"
+    );
+}
 
 /// Git reads `$XDG_CONFIG_HOME/git/ignore` where no configuration names an excludes file, and
 /// `git add --all` skips matching files. The fixture overrides Git's default with an empty excludes
@@ -20,13 +63,13 @@ fn a_planted_tree_tracks_each_file_that_the_default_ignore_file_names() {
     let mut private = environ();
     set(&mut private, "XDG_CONFIG_HOME", home.0.clone().into());
     assert_eq!(
-        get(&private, "GIT_CONFIG_VALUE_0").map(|file| fs::read(file).expect("the file reads")),
-        Some(Vec::new()),
-        "the environment names an empty excludes file"
+        get(&private, "GIT_CONFIG_VALUE_0").map(|file| file.as_os_str()),
+        Some(OsStr::new("/dev/null"))
     );
     assert_eq!(
-        get(&private, "GIT_CONFIG_VALUE_0").map(std::path::Path::new),
-        Some(no_ignores())
+        fs::read("/dev/null").expect("the excludes file reads"),
+        b"",
+        "the environment names an empty excludes file"
     );
     let files: [(&str, &[u8]); 3] = [
         ("kept.rs", b"one\n"),
