@@ -82,8 +82,6 @@ use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::thread;
-#[cfg(target_os = "linux")]
-use std::time::Duration;
 
 use crate::environ::Environ;
 use crate::git::{self, GitError};
@@ -91,8 +89,6 @@ use crate::hook::{Check, LAUNCHER, TOOLS_TARGET, argument, short};
 use crate::ownership::{self, Opened, SHARED, TOOLCHAIN_FILES, ignored, real_uid};
 use crate::text::{Text, strip_str};
 
-#[cfg(target_os = "linux")]
-use super::apart;
 use super::cancel::{self, Lingering, Unwaited};
 use super::lock::{self, Held, Unheld};
 use super::place::{self, Place};
@@ -122,16 +118,6 @@ const MAX_LINKS: usize = 40;
 
 #[cfg(target_os = "linux")]
 const LINK_TEXT_LIMIT: usize = 65_536;
-
-/// The longest the walk waits for one `openat` of an entry: thirty seconds. An open of an
-/// automount point waits in the kernel until the automount daemon has mounted it, and a lookup on a
-/// network or FUSE filesystem until its server answers. A mount that a daemon brings up answers
-/// within a few seconds in ordinary use, and thirty seconds leave room for a slow server while a
-/// person at the prompt still learns which entry the push waits on. The mount request stays with
-/// the daemon past the bound, so a second push finds the mount in place once the daemon has
-/// finished.
-#[cfg(target_os = "linux")]
-const OPEN_WAIT: Duration = Duration::from_secs(30);
 
 /// The kernel refuses a path of `PATH_MAX` bytes or more with `ENAMETOOLONG`.
 const PATH_LIMIT: usize = libc::PATH_MAX.unsigned_abs() as usize;
@@ -1190,15 +1176,6 @@ impl Open {
     }
 }
 
-/// `opened_apart` is [`opened`] with the `openat` run by the opener, a child process, whose answer it
-/// waits for at most [`OPEN_WAIT`]: the form of the walk's opens, which can wait in the kernel with
-/// no limit.
-#[cfg(target_os = "linux")]
-fn opened_apart(dir: Option<BorrowedFd<'_>>, name: &CStr, open: Open) -> io::Result<OwnedFd> {
-    let dir = dir.map_or(libc::AT_FDCWD, |dir| dir.as_raw_fd());
-    apart::opened(OPEN_WAIT, dir, name, open.flags())
-}
-
 /// `opened` resolves a relative `name` from `dir`, or from the working directory when `dir` is
 /// `None`. An absolute `name` starts at the filesystem root. `Open::Probe` returns a descriptor
 /// for a final symlink; `Open::Directory` and `Open::Read` reject it.
@@ -1588,13 +1565,10 @@ impl Entries for Kernel {
     /// The first open asks for a directory, which mounts an automount point at `name` and
     /// returns the mounted root. On `ENOTDIR` the second open returns the link or the file, and
     /// a directory from it is an error.
-    ///
-    /// The opener, a child process, runs each of the two opens, and the walk waits for each answer
-    /// at most [`OPEN_WAIT`].
     fn open(&self, above: Option<&File>, name: &OsStr) -> io::Result<File> {
         let name = CString::new(name.as_bytes())?;
         let above = above.map(File::as_fd);
-        directory_or_entry(|kind| opened_apart(above, &name, kind).map(File::from))
+        directory_or_entry(|kind| opened(above, &name, kind).map(File::from))
     }
 
     fn status(&self, held: &File) -> io::Result<Status> {
@@ -1614,11 +1588,10 @@ impl Entries for Kernel {
         Ok(PathBuf::from(OsString::from_vec(text)))
     }
 
-    /// The open asks for no directory, so it mounts nothing at an automount point. The opener
-    /// runs it, as it runs the opens of [`Kernel::open`].
+    /// The open asks for no directory, so it mounts nothing at an automount point.
     fn mount_at(&self, path: &Path) -> io::Result<Option<u64>> {
         let name = CString::new(path.as_os_str().as_bytes())?;
-        let entry = opened_apart(None, &name, Open::Probe)?;
+        let entry = opened(None, &name, Open::Probe)?;
         mount_id(entry.as_fd())
     }
 }

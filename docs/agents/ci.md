@@ -1707,25 +1707,7 @@ answered `ENOTDIR`, as where the automount daemon ended the mount request
 with that error, is refused: the push ends with exit 1 and
 `pre-push-checks: ENTRY: the open that asks for a directory answered ENOTDIR for a directory, as a failed automount does`.
 The walk's directory-first open of an automount point waits on the
-automount daemon, and an open on a network or FUSE filesystem on its
-server. The tool sends each `openat` of the walk to a child process, the
-opener, which it forks at the walk's first open. The opener closes every
-descriptor but its end of a socket, takes each open's directory with the
-request and hands the opened descriptor back over the socket. The tool
-waits for each answer at most thirty seconds: a mount that a daemon brings up answers within a few seconds in
-ordinary use, and thirty seconds leave room for a slow server. An open that
-does not return within 30 seconds ends the push with exit 1 and
-`pre-push-checks: ENTRY: the open has not returned within 30 seconds, as at an automount point whose daemon gives no answer or on a filesystem whose server gives none; push again once the entry is mounted, or set TMPDIR to a directory on another file system`.
-That was measured on a FUSE mount whose server gives no answer, inside a
-user namespace, and on no automount unit. The mount request stays with the
-daemon, so a second push finds the mount in place once the daemon has
-finished. At the bound the tool sends the opener SIGKILL and waits one more
-second for its end; the next open starts a new opener. An opener that the
-kernel holds against every signal, as for a FUSE request its server has
-read and not answered, stays in its open with its socket and that open's
-directory and no other descriptor of the tool's, and the tool ends without
-it. The tool stops the opener before it exits. A signal recorded while an open waits ends the push once that open
-returns or reaches its bound. The walk
+automount daemon with no bound of the tool's own (Refs #557). The walk
 reads an entry's mount id, and the listing where the mount is new to it,
 ahead of the entry's status, so a mount that the listing refuses is asked
 for no status. A
