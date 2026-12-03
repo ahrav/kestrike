@@ -8,9 +8,12 @@
 //!     kestrike-soak
 //! ```
 //!
-//! A run whose mappings record `nvme` or `hdd` may omit `KESTRIKE_N_RESV` and
-//! `KESTRIKE_T_PA`; a run whose mappings record `ebs`, or record no kind,
-//! exits 2 without them before it opens the receipt.
+//! One host has exclusive access to a single-reach device; that access
+//! establishes ownership. A run may omit `KESTRIKE_N_RESV`, `KESTRIKE_T_PA`
+//! or both when its mappings record a device kind and PCI identity with
+//! single-reach ownership. A run that omits either input over any other
+//! mappings exits 2 before it opens the receipt. An `ebs` mapping requires
+//! both inputs.
 //!
 //! The soak run exits 0 when the soak drained with no failure, 1 when it
 //! recorded a failure, a failed receipt write included, or ended

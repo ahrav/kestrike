@@ -1,4 +1,4 @@
-use super::{operator_inputs, recorded_exclusion};
+use super::{operator_inputs, recorded_exclusion, reservation_inputs};
 use crate::bind::authority_tests::Setup;
 use crate::bind::{DeviceKind, NvmeBinding};
 use crate::failover::records::Reach;
@@ -179,6 +179,71 @@ fn a_single_reach_run_keeps_both_baseline_rules_over_the_registrants_and_the_rep
     }
 }
 
+#[test]
+fn the_report_fills_one_hugepage_at_the_same_registrant_count_with_and_without_the_reservation_inputs()
+ {
+    let single = || Some(Exclusion::SingleReach(Reach::Instance));
+    for (registrants, fits) in [("32766", true), ("32767", false)] {
+        let all = |field| match field {
+            "KESTRIKE_N_REG" => Ok(registrants.to_owned()),
+            field => fixture(field),
+        };
+        let unpaired = |field| match field {
+            "KESTRIKE_T_PA" => Err(OperatorInputError::Missing(field)),
+            field => all(field),
+        };
+        let refused = || Err(OperatorInputError::Invalid("KESTRIKE_N_REG"));
+        let baseline = operator_inputs(all, || panic!("no mappings read"));
+        let lone = operator_inputs(unpaired, single);
+        match fits {
+            true => {
+                assert!(baseline.is_ok(), "{registrants} with KESTRIKE_T_PA");
+                assert_eq!(lone, Ok(None), "{registrants} without KESTRIKE_T_PA");
+            }
+            false => {
+                assert_eq!(baseline, refused(), "{registrants} with KESTRIKE_T_PA");
+                assert_eq!(lone, refused(), "{registrants} without KESTRIKE_T_PA");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_single_reach_file_behind_a_path_the_state_directory_rule_refuses_ends_with_the_baseline_s_refusal()
+ {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::PermissionsExt;
+    let setup = Setup::new();
+    mapped(&setup, DeviceKind::Nvme, (0x1d0f, 0xcd01));
+    let given = without(&["KESTRIKE_N_RESV"]);
+    let refused = Err(OperatorInputError::Missing("KESTRIKE_N_RESV"));
+    let path = setup.state.join("mappings");
+    assert_eq!(
+        reservation_inputs(&given, &path),
+        Ok(None),
+        "premise: the plain path reads single reach"
+    );
+    let held = std::fs::File::open(&setup.state).unwrap();
+    let through = std::path::PathBuf::from(format!("/proc/self/fd/{}/mappings", held.as_raw_fd()));
+    assert!(
+        crate::bind::Mappings::read_regular(&through).is_ok_and(|read| read.nvme.is_some()),
+        "premise: the link reaches the same file"
+    );
+    assert_eq!(
+        reservation_inputs(&given, &through),
+        refused,
+        "through a directory link under /proc"
+    );
+    let mode = |mode| {
+        std::fs::set_permissions(&setup.state, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    mode(0o755);
+    let open = reservation_inputs(&given, &path);
+    mode(0o700);
+    assert_eq!(open, refused, "in a 0755 state directory");
+    assert_eq!(reservation_inputs(&given, &path), Ok(None));
+}
+
 /// The first read of the mappings names a single-reach kind and the read under the lock names `ebs`: the run ends
 /// with the reach refusal ahead of the store's bump, and the unrewritten file opens the store on single reach.
 #[test]
@@ -204,7 +269,7 @@ fn mappings_rewritten_to_ebs_between_the_two_reads_end_with_the_reach_refusal_ah
     let store = setup.state.join(crate::soak::STORE_DIR);
     single.write(&path).unwrap();
     assert_eq!(
-        operator_inputs(given, || recorded_exclusion(&path)),
+        reservation_inputs(given, &path),
         Ok(None),
         "the first read names a single-reach kind"
     );
@@ -218,7 +283,7 @@ fn mappings_rewritten_to_ebs_between_the_two_reads_end_with_the_reach_refusal_ah
     );
     assert!(!store.exists(), "the refusal precedes the soak store");
     assert_eq!(
-        operator_inputs(given, || recorded_exclusion(&path)),
+        reservation_inputs(given, &path),
         Err(OperatorInputError::Missing("KESTRIKE_N_RESV")),
         "the same inputs over the ebs file end with the baseline's refusal"
     );
@@ -245,18 +310,18 @@ fn mappings_rewritten_to_ebs_between_the_two_reads_end_with_the_reach_refusal_ah
     });
     another.write(&path).unwrap();
     assert_eq!(
-        recorded_exclusion(&path),
+        recorded_exclusion(&crate::bind::Host::system(), &path),
         None,
         "premise: nvme on 1d0f:8061 names no ownership mechanism"
     );
     assert_eq!(
-        operator_inputs(given, || recorded_exclusion(&path)),
+        reservation_inputs(given, &path),
         Err(OperatorInputError::Missing("KESTRIKE_N_RESV")),
         "an identity with no ownership mechanism ends with the baseline's refusal"
     );
     std::fs::write(&path, b"no mappings file").unwrap();
     assert_eq!(
-        operator_inputs(given, || recorded_exclusion(&path)),
+        reservation_inputs(given, &path),
         Err(OperatorInputError::Missing("KESTRIKE_N_RESV")),
         "a file that records no kind ends with the baseline's refusal"
     );

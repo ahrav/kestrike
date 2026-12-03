@@ -1,11 +1,14 @@
-//! A recorded single-reach mapping can permit a bound soak run to proceed without reservation limits.
+//! A recorded single-reach mapping can exempt a bound soak run from reservation limits. The first read of the
+//! mappings runs before the owner lock and opens the file only in a state directory the owner lock admits;
+//! [`admitted`] checks the mapping again under the lock.
 
 use std::path::Path;
 
 use super::bound::{
-    COMMANDS, HUGEPAGE, OperatorInputError, Read, count, number, operator_reservations,
+    COMMANDS, OperatorInputError, Read, count, number, operator_reservations, reservation_limits,
+    state_directory,
 };
-use crate::bind::NvmeBinding;
+use crate::bind::{Host, NvmeBinding};
 use crate::failover::records::Reach;
 use crate::failover::single_reach::SingleReachCheck;
 use crate::storage::device::{Exclusion, exclusion};
@@ -48,7 +51,7 @@ pub(super) fn reservation_inputs(
     read: impl Fn(&'static str) -> Result<String, OperatorInputError>,
     mappings: &Path,
 ) -> Result<Option<ReservationLimits>, OperatorInputError> {
-    operator_inputs(read, || recorded_exclusion(mappings))
+    operator_inputs(read, || recorded_exclusion(&Host::system(), mappings))
 }
 
 /// `operator_inputs` calls `recorded` only when `operator_reservations` fails and either `commands_pass` or
@@ -77,23 +80,24 @@ fn deadline_passes(read: Read<'_>) -> bool {
 }
 
 fn single_reach_inputs(read: Read<'_>) -> Result<(), OperatorInputError> {
-    let registrants = count(read, "KESTRIKE_N_REG")?;
-    let report = number(read, "KESTRIKE_T_REPORT")?;
-    let limits = ReservationLimits::new(registrants, COMMANDS, report, 1).map_err(|error| {
-        OperatorInputError::Invalid(match error {
-            crate::storage::ReservationLimitsError::Registrants => "KESTRIKE_N_REG",
-            crate::storage::ReservationLimitsError::Commands => "KESTRIKE_N_RESV",
-            crate::storage::ReservationLimitsError::Deadline => "KESTRIKE_T_REPORT",
-        })
-    })?;
-    match limits.report_bytes() as usize > HUGEPAGE.bytes() {
-        true => Err(OperatorInputError::Invalid("KESTRIKE_N_REG")),
-        false => Ok(()),
-    }
+    reservation_limits(
+        count(read, "KESTRIKE_N_REG")?,
+        COMMANDS,
+        (number(read, "KESTRIKE_T_REPORT")?, 1),
+        "KESTRIKE_T_REPORT",
+    )
+    .map(drop)
 }
 
-pub(super) fn recorded_exclusion(mappings: &Path) -> Option<Exclusion> {
-    let nvme = crate::bind::Mappings::read_regular(mappings).ok()?.nvme?;
+/// Returns the ownership mechanism of the volume `mappings` records. The read runs before the owner lock, from the
+/// canonical state directory [`state_directory`] returns. The result is `None` when the state-directory rule
+/// rejects the path before the read opens the file, when parsing fails or the file records an empty volume slot,
+/// and when [`exclusion`] returns `None` for the recorded kind and PCI identity.
+pub(super) fn recorded_exclusion(host: &Host, mappings: &Path) -> Option<Exclusion> {
+    let state = state_directory(host, mappings).ok()?;
+    let nvme = crate::bind::Mappings::read_regular(&state.join("mappings"))
+        .ok()?
+        .nvme?;
     exclusion(nvme.kind.name(), nvme.pci)
 }
 
