@@ -15,7 +15,9 @@ pub enum Failure {
     Malformed(Text),
     /// A failed Git read; `Display` writes the read's own text.
     Git(GitError),
-    /// A tree entry or a raw diff record of a form that Git's manual does not give.
+    /// A tree entry or a raw diff record of a form that Git's manual does not give, or an answer of
+    /// `git merge-base`, a commit or no shared history, for a ref name that the plan's listing of
+    /// refs does not hold.
     Form(String),
     /// The plan's probe reported a recorded signal once a Git read returned; the field is the push's exit
     /// code, and `Display` writes `cancelled with exit <code>`.

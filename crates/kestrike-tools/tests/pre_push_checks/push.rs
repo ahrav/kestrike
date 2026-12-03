@@ -445,6 +445,7 @@ impl Fixture {
         env.retain(|(key, _)| key != "PATH" && key != "TMPDIR");
         for (key, value) in [
             ("GIT_CONFIG_NOSYSTEM", OsString::from("1")),
+            ("GIT_ATTR_NOSYSTEM", OsString::from("1")),
             ("GIT_CONFIG_GLOBAL", temp.join("global").into_os_string()),
             ("GIT_CEILING_DIRECTORIES", temp.clone().into_os_string()),
             ("XDG_CONFIG_HOME", temp.join("config").into_os_string()),
@@ -470,7 +471,7 @@ impl Fixture {
             base: String::new(),
             umask: 0o022,
         };
-        fixture.git(&["init", "-q", "-b", "main"]);
+        fixture.git(&["init", "-q", "-b", "main", "--template="]);
         fixture.base = fixture.commit(&[
             ("scripts/test-select-tests.py", STUB),
             ("scripts/verify-receipts.py", STUB),
