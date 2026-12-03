@@ -10,7 +10,9 @@
 //! `unresolved`, `digests`, `adapter` and `LANE` directly.
 //!
 //! `command_recorded.json` holds the script's exit status, stdout and stderr for each usage fault and
-//! refusal row, plus the usage and help texts.
+//! refusal row, plus the usage and help texts. A row's `changed` is whether the script's run changed
+//! the listing of the row's scratch tree, and `report` is the first line the verifier printed for the
+//! credit of an empty lane receipt, with the commit written as `{revision}`.
 
 use std::ffi::{CString, OsString};
 use std::fs::{self, Permissions};
@@ -352,8 +354,8 @@ fn listing(root: &Path) -> Vec<(PathBuf, &'static str, Vec<u8>)> {
 
 /// `held` runs the recorded `row` through [`command`] over a fresh layout, whose path stands for each
 /// `{dir}` of the row's arguments and is the call's working directory where `inside` is true. It lists
-/// the layout ahead of the call and behind it, and asserts that the two listings are equal and that the
-/// row's recorded `changed` is false. It returns the run and the layout's path.
+/// the layout before and after the call and asserts that the row's recorded `changed` indicates whether
+/// the two listings differ. It returns the run and the layout's path.
 fn held(twin: &Twin, sources: &mut Sources, row: &Object, inside: bool) -> (Ran, String) {
     let name = word(row.get("name").expect("a row holds its name"));
     let scratch = laid_out();
@@ -365,8 +367,8 @@ fn held(twin: &Twin, sources: &mut Sources, row: &Object, inside: bool) -> (Ran,
     } else {
         ran(twin.root(), &args, sources)
     };
-    assert_eq!(row.get("changed"), Some(&Value::Bool(false)), "{name}");
-    assert_eq!(listing(&scratch.0), before, "{name}");
+    let changed = listing(&scratch.0) != before;
+    assert_eq!(row.get("changed"), Some(&Value::Bool(changed)), "{name}");
     (found, at)
 }
 
@@ -396,6 +398,8 @@ fn each_recorded_row_gives_the_script_s_exit_and_streams() {
         compared += 1;
     }
     assert_eq!(compared, items(recorded("rows")).len() - 8);
+    let written = row("an output written beside the inputs file");
+    assert_eq!(written.get("changed"), Some(&Value::Bool(true)));
 }
 
 #[test]
@@ -525,7 +529,7 @@ fn an_absent_manifest_or_output_parent_gives_the_entry_s_own_refusal() {
         (
             "an output under an absent parent",
             "acceptance: refused: --output '{dir}/absent/out.json' is not written: the sibling's create: No such file or directory\n",
-            "acceptance: refused: [Errno 2] No such file or directory: '{dir}/absent/.out.json.",
+            "acceptance: refused: [Errno 2] No such file or directory: '{dir}/absent/.out.json.{sibling}'\n",
         ),
     ] {
         assert!(differs(name), "{name}");
@@ -534,11 +538,7 @@ fn an_absent_manifest_or_output_parent_gives_the_entry_s_own_refusal() {
         assert_eq!(found, expect(2, "", line.replace(TOKEN, &at)), "{name}");
         assert_eq!(recorded_exit(row), 2, "{name}");
         let recorded = word(row.get("stderr").expect("a row holds stderr"));
-        assert!(
-            recorded.starts_with(script) && recorded.ends_with("\n"),
-            "{name}: {recorded}"
-        );
-        assert_ne!(line, recorded, "{name}");
+        assert_eq!(recorded, script, "{name}");
     }
     let scratch = laid_out();
     let at = path_text(&scratch.0);
