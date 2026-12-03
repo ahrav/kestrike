@@ -4164,14 +4164,6 @@ fn arms(output: &str, errors: &str) -> Result<Vec<Result<&'static str, String>>,
     Ok(verdicts)
 }
 
-/// `notice` writes `line` to the standard error of the test process itself, which shows it in
-/// a run that passes.
-#[cfg(target_os = "linux")]
-fn notice(line: &str) {
-    std::io::Write::write_all(&mut std::io::stderr(), format!("{line}\n").as_bytes())
-        .expect("the notice writes");
-}
-
 #[cfg(target_os = "linux")]
 #[test]
 fn the_isolated_run_s_lines_give_each_arm_one_completion_or_one_skip() {
@@ -4293,12 +4285,12 @@ fn a_mount_placed_after_the_open_cannot_supply_the_held_entry_s_mount_id() {
                 "the namespace probe timed out"
             );
             let unrun: Vec<&str> = HELD_ARMS.iter().map(|arm| arm.name).collect();
-            notice(&format!(
+            eprintln!(
                 "skipped: a private mount namespace whose mounts stay in it is unavailable: {}; \
                  the arms of {} did not run",
                 String::from_utf8_lossy(&probe.stderr).trim(),
                 unrun.join(" and of ")
-            ));
+            );
             return;
         }
         let run = Command::new("timeout")
@@ -4320,7 +4312,7 @@ fn a_mount_placed_after_the_open_cannot_supply_the_held_entry_s_mount_id() {
         for verdict in verdicts {
             match verdict {
                 Ok(done) => println!("{done}"),
-                Err(skip) => notice(&skip),
+                Err(skip) => eprintln!("{skip}"),
             }
         }
         return;

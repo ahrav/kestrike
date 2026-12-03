@@ -128,7 +128,7 @@ pub(crate) fn records_with(overrides: &Object) -> Records {
 /// with the recorded replies in a scratch directory of their own.
 pub(crate) struct Planted {
     _tree: Scratch,
-    _stand_ins: Scratch,
+    stand_ins: Scratch,
     pub(crate) root: PathBuf,
     cargo: PathBuf,
     /// Each start of the replaying lister appends the digest of its input to this file.
@@ -172,7 +172,7 @@ pub(crate) fn planted() -> Planted {
     }
     Planted {
         _tree: tree,
-        _stand_ins: stand_ins,
+        stand_ins,
         root,
         cargo,
         log: replies.join("listed.log"),
@@ -187,7 +187,7 @@ impl Planted {
         (
             sources(&self.root)
                 .with_cargo(self.cargo.clone().into())
-                .with_python(self._stand_ins.0.join("absent-python").into()),
+                .with_python(self.stand_ins.0.join("absent-python").into()),
             Constants::new(),
         )
     }
