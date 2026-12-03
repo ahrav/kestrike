@@ -18,6 +18,11 @@ use crate::measurement_frame::tracked_tree::{repository, sources};
 use crate::measurement_frame::{Records, Sources, load};
 use crate::paths::tests::Scratch;
 
+/// The worksheet's judge digest covers the production files of its directory; a name ending in
+/// `_tests.rs`, `_support.rs` or `_recorded.json` marks a test file, as `command_support.rs` is.
+#[path = "command_support.rs"]
+pub(crate) mod command_support;
+
 /// `checked` returns the document where its first member `recorded` names a commit of 40
 /// hexadecimal digits, the interpreter's release and a non-empty list of commands.
 ///
