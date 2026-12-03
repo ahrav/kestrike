@@ -1389,8 +1389,17 @@ fn a_nested_member_is_a_list_of_the_levels_its_row_names() {
         [written(1), written(2), written(3)],
         ["[]", "[[]]", "[[[]]]"]
     );
+    // Dropping a list of depth `MAX_DEPTH - 1` can overflow the test thread's stack.
+    let counted = |levels| {
+        std::thread::Builder::new()
+            .stack_size(DEEP_STACK)
+            .spawn(move || levels_of(&listed_deep(levels)))
+            .expect("the thread starts")
+            .join()
+            .expect("the count returns")
+    };
     for levels in [1, 2, 3, MAX_DEPTH - 1] {
-        assert_eq!(levels_of(&listed_deep(levels)), Some(levels));
+        assert_eq!(counted(levels), Some(levels));
     }
     let read = |text: &str| crate::json::parse(text).expect("the text is JSON");
     for other in ["[[], []]", "[[1]]", "[{}]", "1", "{}"] {
