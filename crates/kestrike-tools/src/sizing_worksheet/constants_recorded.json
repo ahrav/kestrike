@@ -1,11 +1,11 @@
 {
  "recorded": {
-  "commit": "25f6254adb07329903a426951581c31892583dfa",
+  "commit": "1eb9b77e4251b0f629972cca7916aaddeeb07c07",
   "python": "3.9.25",
   "unicode": "13.0.0",
   "machine": "aarch64",
   "libc": "glibc 2.34",
-  "recorder_sha256": "db2e63bee98ce1918448a0374fa9e0f4d2c8925d99080e296825028be1ec3ac4",
+  "recorder_sha256": "5077752812704b3a0bf418534bb99e7b264a537b53ea7c9bfd3b1a65dc5a320b",
   "commands": [
    "python3 -I -B build.py <checkout> fb0aec906267b19c00e3646e64ecb78af92bd943 cases.json",
    "python3 -I -B record.py <checkout> cases.json constants_recorded.json"
@@ -4807,6 +4807,10 @@
       [
        "crate/src/layout.rs",
        "pub const B: usize = 2;\n"
+      ],
+      [
+       "crate/src/spare.rs",
+       "pub const S: usize = 1;\n"
       ]
      ],
      "asks": [
@@ -4844,6 +4848,10 @@
       [
        "crate/src/layout.rs",
        "pub const B: usize = 2;\n"
+      ],
+      [
+       "crate/src/spare.rs",
+       "pub const S: usize = 1;\n"
       ]
      ],
      "oversized": [
@@ -4947,6 +4955,43 @@
        "script": 9
       }
      ]
+    },
+    {
+     "label": "unlisted",
+     "files": [
+      [
+       "crate/Cargo.toml",
+       ""
+      ],
+      [
+       "crate/src/lib.rs",
+       "mod layout;\npub const A1: usize = A2;\npub const A2: usize = A3;\npub const A3: usize = A4;\npub const A4: usize = A5;\npub const A5: usize = A6;\npub const A6: usize = A7;\npub const A7: usize = A8;\npub const A8: usize = crate::layout::A9;\n"
+      ],
+      [
+       "crate/src/layout.rs",
+       "pub const A9 = ;\n"
+      ]
+     ],
+     "asks": [
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "A1"
+       ],
+       "script": {
+        "refused": "Rust source <root>/crate/src/layout.rs: source-anchors: the source does not parse as Rust: expected `:`"
+       }
+      },
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "A2"
+       ],
+       "script": {
+        "refused": "Rust source <root>/crate/src/layout.rs: source-anchors: the source does not parse as Rust: expected `:`"
+       }
+      }
+     ]
     }
    ]
   }
@@ -5036,6 +5081,7 @@
   "60bd0d1bf77cb072871c2577d998d535c631a45b6ed4af26e5b826df599d89be": "source-anchors: the source does not parse as Rust: expected `:`\n",
   "7c8a7741bb1fc44be894a37a91847da24ae4408dd3c6640240d1a4d66d714033": "source-anchors: the source does not parse as Rust: expected `:`\n",
   "84fed838e12b91a99c4c0d3f6bb17c1ae533d434197fa0d95c9420e7e36d505c": "source-anchors: the source does not parse as Rust: expected `!`\n",
+  "b779be0e2a9de25bf1051cbe651553e4ae80d55595b8e8e5b99336a8c623cba2": "source-anchors: the source does not parse as Rust: expected `:`\n",
   "b9737938f97d691ec782e15f07b6f2733fc2efd9da278180cbba1e6a9816b9ab": "source-anchors: the source does not parse as Rust: expected `!`\n",
   "cb4f43707755e385737c5112adcacdcf53b5079c6953ed54c458d87ecc73f8f0": "source-anchors: the source does not parse as Rust: expected `:`\n"
  }

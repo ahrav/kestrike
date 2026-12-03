@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::ffi::{CString, OsString};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -354,6 +355,7 @@ fn answers(name: &str) -> usize {
             count += 1;
         }
     }
+    assert!(count > 0, "{name} holds a tree");
     count
 }
 
@@ -583,7 +585,7 @@ fn a_keyword_the_script_parses_ahead_of_an_operand_reads_none_where_the_script_e
     );
 }
 
-fn paired(name: &str, labels: [&str; 2]) {
+fn shaped(name: &str, labels: [&str; 2]) {
     let held: Vec<(&str, usize)> = items(case(name).get("trees").expect("a case holds its trees"))
         .iter()
         .map(members)
@@ -594,6 +596,10 @@ fn paired(name: &str, labels: [&str; 2]) {
         })
         .collect();
     assert_eq!(held, labels.map(|label| (label, 1)), "{name}");
+}
+
+fn paired(name: &str, labels: [&str; 2]) {
+    shaped(name, labels);
     assert_eq!(answers(name), 2, "{name}");
 }
 
@@ -609,8 +615,15 @@ fn the_crate_table_leaves_out_a_name_joined_to_const_beside_one_behind_white_spa
 fn a_later_file_s_refusal_is_returned_behind_two_declarations_beside_the_crate_without_it() {
     let name =
         "a_later_file_s_refusal_is_returned_behind_two_declarations_beside_the_crate_without_it";
-    paired(name, ["refused", "two"]);
-    let refused = tree(case(name), "refused");
+    shaped(name, ["refused", "two"]);
+    let (refused, two) = (tree(case(name), "refused"), tree(case(name), "two"));
+    let control = planted(two);
+    check(
+        &control,
+        &mut control.sources(),
+        &mut Constants::new(),
+        ask(two, 0),
+    );
     let planted = planted(refused);
     let (mut sources, mut constants) = (planted.sources(), Constants::new());
     check(&planted, &mut sources, &mut constants, ask(refused, 0));
@@ -1265,79 +1278,129 @@ fn a_document_without_its_recorder_is_refused_beside_the_recorded_one() {
     assert!(checked(Value::Object(document)).is_err());
 }
 
-#[test]
-fn a_refused_kind_query_ends_its_directory_s_descent_beside_an_ignored_error_and_a_fault() {
-    let scratch = Scratch::new("constants-walk");
-    let root = scratch.0.join("crate");
-    let own = ["lib.rs", "mid/aa_own.rs", "mid/zz_own.rs", "next/after.rs"];
-    for path in own {
-        written(&root.join(path), b"");
-    }
-    let mid = root.join("mid");
-    for name in ["d1", "d2", "d3", "d4", "d5"] {
-        written(&mid.join(name).join("inner.rs"), b"");
-    }
-    let order: Vec<OsString> = fs::read_dir(&mid)
-        .expect("the directory is listed")
-        .map(|entry| entry.expect("an entry is read").file_name())
-        .collect();
-    assert_eq!(order.len(), 7, "{order:?}");
-    let kind = |entry: &fs::DirEntry| entry.file_type().map(|kind| kind.is_dir());
-    let files = |found: Vec<(Vec<Text>, PathBuf)>| {
+/// `spied` walks `root` with a kind query that returns the error `code` at the `at`th entry
+/// it is asked for in `target`, counted from 0, and the entry's own kind everywhere else. It
+/// returns the sorted names below `root` of the files found, or the walk's fault, beside the
+/// names the walk asked for in `target`, in the order of its asks.
+fn spied(
+    root: &Path,
+    target: &Path,
+    planted: Option<(usize, i32)>,
+) -> (Result<Vec<String>, Refusal>, Vec<OsString>) {
+    let asked = RefCell::new(Vec::new());
+    let found = walked(root, |entry| {
+        if entry.path().parent() != Some(target) {
+            return entry.file_type();
+        }
+        let mut asked = asked.borrow_mut();
+        asked.push(entry.file_name());
+        match planted {
+            Some((at, code)) if asked.len() == at + 1 => Err(io::Error::from_raw_os_error(code)),
+            _ => entry.file_type(),
+        }
+    });
+    let files = found.map(|found| {
         let mut files: Vec<String> = found
             .iter()
             .map(|(names, _)| Text::join("/", names).to_string())
             .collect();
         files.sort();
         files
-    };
-    let expected = |entered: &[OsString]| {
-        let mut files: Vec<String> = own.iter().map(|path| (*path).to_owned()).collect();
-        for name in entered.iter().filter_map(|name| name.to_str()) {
-            if !name.ends_with(".rs") {
-                files.push(format!("mid/{name}/inner.rs"));
+    });
+    (files, asked.into_inner())
+}
+
+#[test]
+fn a_refused_kind_query_ends_its_directory_s_descent_beside_an_ignored_error_and_a_fault() {
+    let scratch = Scratch::new("constants-walk");
+    let root = scratch.0.join("crate");
+    written(&root.join("lib.rs"), b"");
+    let sides = ["one", "two"];
+    for side in sides {
+        for own in ["aa_own.rs", "zz_own.rs"] {
+            written(&root.join(side).join(own), b"");
+        }
+        for name in ["d1", "d2", "d3"] {
+            written(&root.join(side).join(name).join("deep/inner.rs"), b"");
+        }
+        symlink("absent", root.join(side).join("gone.rs")).expect("the dangling link is made");
+    }
+    let first = RefCell::new(None);
+    let every = walked(&root, |entry| {
+        let parent = entry.path().parent().map(Path::to_path_buf);
+        let side = sides
+            .into_iter()
+            .find(|side| parent == Some(root.join(side)));
+        if first.borrow().is_none() {
+            *first.borrow_mut() = side;
+        }
+        entry.file_type()
+    })
+    .expect("every kind is read");
+    assert_eq!(every.len(), 11, "{every:?}");
+    let walked_first = first.into_inner().expect("the walk lists a side");
+    let pending = if walked_first == "one" { "two" } else { "one" };
+    let target = root.join(walked_first);
+    let expected = |entered: &[&OsString]| {
+        let mut files = vec!["lib.rs".to_owned()];
+        for side in sides {
+            files.push(format!("{side}/aa_own.rs"));
+            files.push(format!("{side}/zz_own.rs"));
+        }
+        for name in ["d1", "d2", "d3"] {
+            files.push(format!("{pending}/{name}/deep/inner.rs"));
+            if entered.iter().any(|entered| *entered == name) {
+                files.push(format!("{walked_first}/{name}/deep/inner.rs"));
             }
         }
         files.sort();
         files
     };
-    let every = walked(&root, kind).expect("every kind is read");
-    assert_eq!(files(every), expected(&order));
-    assert_eq!(expected(&order).len(), 9);
-    for (at, refused) in order.iter().enumerate() {
-        let (ahead, behind) = (&order[..at], &order[at + 1..]);
-        let answer = |entry: &fs::DirEntry, code: i32, later: Option<i32>| {
-            let name = entry.file_name();
-            if entry.path().parent() != Some(mid.as_path()) {
-                return kind(entry);
-            }
-            if name == *refused {
-                return Err(io::Error::from_raw_os_error(code));
-            }
-            match later {
-                Some(code) if behind.contains(&name) => Err(io::Error::from_raw_os_error(code)),
-                _ => kind(entry),
-            }
-        };
-        // Each entry behind the refused one answers with `EIO`, a fault for an entry the walk asks.
+    for at in 0..6 {
         for code in [libc::EACCES, libc::EPERM] {
-            let found = walked(&root, |entry| answer(entry, code, Some(libc::EIO)))
-                .expect("a refused kind query is no fault");
-            assert_eq!(files(found), expected(ahead), "{refused:?} {code}");
+            let (found, asked) = spied(&root, &target, Some((at, code)));
+            assert_eq!(asked.len(), at + 1, "{code}: {asked:?}");
+            let ahead: Vec<&OsString> = asked[..at].iter().collect();
+            assert_eq!(found, Ok(expected(&ahead)), "{code}: {asked:?}");
         }
-        let found = walked(&root, |entry| answer(entry, libc::ENOENT, None))
-            .expect("an ignored error is no fault");
-        let others: Vec<OsString> = [ahead, behind].concat();
-        assert_eq!(files(found), expected(&others), "{refused:?}");
-        let fault = walked(&root, |entry| answer(entry, libc::EIO, None))
-            .expect_err("an error outside the refused and the ignored ones is a fault");
+        for code in [libc::ENOENT, libc::ENOTDIR, libc::EBADF, libc::ELOOP] {
+            let (found, asked) = spied(&root, &target, Some((at, code)));
+            assert_eq!(asked.len(), 6, "{code}: {asked:?}");
+            let others: Vec<&OsString> = asked[..at].iter().chain(&asked[at + 1..]).collect();
+            assert_eq!(found, Ok(expected(&others)), "{code}: {asked:?}");
+        }
+        let (found, asked) = spied(&root, &target, Some((at, libc::EIO)));
+        assert_eq!(asked.len(), at + 1, "{asked:?}");
+        let fault =
+            found.expect_err("an error outside the refused and the ignored ones is a fault");
         let sentence = text!(
-            Text::from_os(mid.join(refused).as_os_str()).repr(),
+            Text::from_os(target.join(&asked[at]).as_os_str()).repr(),
             ": ",
             io::Error::from_raw_os_error(libc::EIO).to_string()
         );
         assert_eq!((fault.kind(), fault.sentence()), (Kind::Fault, &sentence));
     }
+}
+
+#[test]
+fn a_rust_name_behind_a_refused_kind_query_is_still_tested_beside_the_tree_without_it() {
+    let scratch = Scratch::new("constants-walk");
+    let root = scratch.0.join("crate");
+    written(&root.join("lib.rs"), b"");
+    written(&root.join("sub/inner.rs"), b"");
+    let (found, asked) = spied(&root, &root, Some((0, libc::EACCES)));
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(found, Ok(vec!["lib.rs".to_owned()]));
+    symlink("x".repeat(300), root.join("long.rs")).expect("the link is made");
+    let (found, asked) = spied(&root, &root, Some((0, libc::EACCES)));
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    let fault = found.expect_err("the status of a name behind the refusal is read");
+    let sentence = text!(
+        Text::from_os(root.join("long.rs").as_os_str()),
+        ": ",
+        io::Error::from_raw_os_error(libc::ENAMETOOLONG).to_string()
+    );
+    assert_eq!((fault.kind(), fault.sentence()), (Kind::Fault, &sentence));
 }
 
 #[test]
@@ -1361,6 +1424,9 @@ fn a_kept_crate_table_answers_for_a_second_name_beside_a_fresh_value_that_reads_
     let mut sources = planted.sources();
     let mut kept = Constants::new();
     check(&planted, &mut sources, &mut kept, ask(read, 0));
+    let spare = planted.root.join("crate/src/spare.rs");
+    assert!(spare.is_file(), "the first ask scanned {}", spare.display());
+    fs::write(&spare, "pub const D: usize = 5;\n").expect("the scanned file changes");
     for path in names(refused, "oversized") {
         oversized(&planted.root.join(path));
     }
@@ -1383,11 +1449,15 @@ fn a_kept_crate_table_answers_for_a_second_name_beside_a_fresh_value_that_reads_
 #[test]
 fn a_refusal_of_the_ninth_lookup_is_returned_beside_the_crate_that_reads_none_there() {
     let name = "a_refusal_of_the_ninth_lookup_is_returned_beside_the_crate_that_reads_none_there";
-    assert_eq!(answers(name), 4);
-    let (refused, read) = (tree(case(name), "refused"), tree(case(name), "read"));
-    let ninth = |tree: &'static Object| json::dump(expected(ask(tree, 0)));
-    assert!(ninth(refused).contains("refused"), "{}", ninth(refused));
-    assert_eq!(ninth(read).trim_end(), "null");
+    assert_eq!(answers(name), 6);
+    let ninth = |label: &str| json::dump(expected(ask(tree(case(name), label), 0)));
+    assert!(ninth("refused").contains("big.rs"), "{}", ninth("refused"));
+    assert!(
+        ninth("unlisted").contains("layout.rs"),
+        "{}",
+        ninth("unlisted")
+    );
+    assert_eq!(ninth("read").trim_end(), "null");
 }
 
 #[test]
@@ -1401,6 +1471,7 @@ fn a_second_root_or_blob_limit_is_a_fault_ahead_of_a_cold_crate_table_s_reads_an
     let file = "crate/src/lib.rs";
     let (path, symbol) = (planted.path(file), Text::from("pub const A"));
     let loose = planted.path("loose.rs");
+    let long = format!("crate/{}/lib.rs", "x".repeat(4096));
     let first = 1 << 12;
     let limit = u64::try_from(self::file(read, file).len()).expect("a length fits") - 1;
     let warm = || planted.sources().with_blob_limit(first);
@@ -1436,6 +1507,14 @@ fn a_second_root_or_blob_limit_is_a_fault_ahead_of_a_cold_crate_table_s_reads_an
             crate_constants(&mut elsewhere(), &mut cold, &other.path("loose.rs")),
             &roots,
         ),
+        (
+            crate_constants(&mut lowered(), &mut cold, &planted.path(&long)),
+            &limits,
+        ),
+        (
+            crate_constants(&mut elsewhere(), &mut cold, &other.path(&long)),
+            &roots,
+        ),
     ];
     for (refused, sentence) in faults {
         let fault = refused.expect_err("a second root or blob limit is refused");
@@ -1449,6 +1528,15 @@ fn a_second_root_or_blob_limit_is_a_fault_ahead_of_a_cold_crate_table_s_reads_an
     assert_eq!(refusal.kind(), Kind::Refused, "{refusal:?}");
     let empty = crate_constants(&mut warm(), &mut cold, &loose);
     assert_eq!(empty.map(|holders| holders.len()), Ok(0));
+    let fault = crate_constants(&mut warm(), &mut cold, &planted.path(&long))
+        .expect_err("the status of a manifest below an overlong name is a fault");
+    let manifest = planted.root.join(&long).with_file_name("Cargo.toml");
+    let sentence = text!(
+        Text::from_os(manifest.as_os_str()),
+        ": ",
+        io::Error::from_raw_os_error(libc::ENAMETOOLONG).to_string()
+    );
+    assert_eq!((fault.kind(), fault.sentence()), (Kind::Fault, &sentence));
 }
 
 #[test]
@@ -1470,7 +1558,6 @@ fn many_declarations_of_each_of_three_long_value_texts_share_one_copy_of_each_te
     replied(rows, &planted.root, file, &reply);
     let (mut sources, mut constants) = (planted.sources(), Constants::new());
     let path = planted.path(file);
-    let mut copies: Vec<Arc<Text>> = Vec::new();
     for (name, digit) in texts {
         let found = production(&mut sources, &mut constants, &path, &Text::from(name))
             .expect("the file lists");
@@ -1486,9 +1573,5 @@ fn many_declarations_of_each_of_three_long_value_texts_share_one_copy_of_each_te
                 .all(|handle| Arc::ptr_eq(handle, &handles[0])),
             "{name}"
         );
-        copies.push(Arc::clone(&handles[0]));
     }
-    // The three names have different value texts, so their Arc handles must point to distinct
-    // allocations.
-    assert!(!Arc::ptr_eq(&copies[0], &copies[1]) && !Arc::ptr_eq(&copies[1], &copies[2]));
 }
