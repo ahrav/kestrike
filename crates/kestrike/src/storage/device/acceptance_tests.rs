@@ -911,10 +911,6 @@ fn a_sealed_verdict_holds_a_derived_unit_of_whole_512_byte_sectors_below_4096_by
     }
 }
 
-/// `patterns` treats the first top-level comma in `matches!(...)` and every subsequent token before the
-/// closing `)` as pattern context, including any guard expression. In a match arm, pattern context runs from
-/// the arm's start to its guard's `if`, or to its `=>` when it has no guard. `patterns` marks every token inside
-/// `coded!(...)` as pattern context because the listed variants supply match-arm patterns.
 fn patterns(tokens: &[&str]) -> Vec<bool> {
     let mut marked = vec![false; tokens.len()];
     for open in (2..tokens.len()).filter(|&at| tokens[at - 1..=at] == ["!", "("]) {
