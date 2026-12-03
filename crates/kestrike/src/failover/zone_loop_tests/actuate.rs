@@ -1629,6 +1629,10 @@ fn each_store_error_maps_to_its_verdict() {
             ReconcileError::Retry,
             Verdict::Alarm(Reason::Step(ReconcileError::Retry)),
         ),
+        (
+            ReconcileError::ForeignVolume,
+            Verdict::Alarm(Reason::Step(ReconcileError::ForeignVolume)),
+        ),
     ];
     for (error, verdict) in rows {
         assert_eq!(verdict_of(error), verdict, "{error:?}");

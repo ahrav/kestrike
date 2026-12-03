@@ -96,7 +96,18 @@ labels! {
 labels! {
     /// A reconciler step's error, one label per variant of [`ReconcileError`](crate::failover::reconcile::ReconcileError).
     StepError, pub STEP_ERRORS, [
-        Store, Conflict, Stale, Retry, Named, Unclean, Layout, Population, Held, Exhausted, Create,
+        Store,
+        Conflict,
+        Stale,
+        Retry,
+        Named,
+        Unclean,
+        Layout,
+        Population,
+        Held,
+        Exhausted,
+        Create,
+        ForeignVolume,
     ]
 }
 

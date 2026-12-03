@@ -5134,6 +5134,16 @@ const I9_DELIVERED_WITNESSES: &[&str] = &[
 
 const I9: &[Obligation] = &[Obligation::Resources];
 
+/// The upload holds a grant above zero: the owner answered its PREPARE with
+/// READY.
+fn put_granted(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
+    world
+        .history
+        .put
+        .and_then(|id| world.scene.clients[0].put_receipt(id))
+        .is_some_and(|(_, _, grant)| grant > 0)
+}
+
 /// I10: the owner's turn after a turn that unwound in the device submit of
 /// an upload's write returns with every ready upload's held count equal to
 /// its lane ring's entries, the upload ends `Unknown` with nothing published,
@@ -5155,16 +5165,6 @@ const I9: &[Obligation] = &[Obligation::Resources];
 /// has a control in `INCIDENTS` that replaces one step with a planted
 /// defect.
 ///
-/// `i10_granted` holds once the upload has its grant: the owner answered the
-/// PREPARE with READY.
-fn i10_granted(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
-    world
-        .history
-        .put
-        .and_then(|id| world.scene.clients[0].put_receipt(id))
-        .is_some_and(|(_, _, grant)| grant > 0)
-}
-
 /// One owner turn at `now` with the world's poll bookkeeping, and the
 /// payload of its unwind, if any.
 fn i10_turn(world: &mut Mixed<'_, '_, '_>, now: u64) -> std::thread::Result<()> {
@@ -5506,7 +5506,7 @@ fn i10_close_proven_submitted(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 const I10_UNWOUND: [Step; 6] = [
     step("put-begin", i9_refresh_ended, put_begin),
     step("put-prepare", active_put, put_prepare),
-    step("take-unwound", i10_granted, i10_take_unwound),
+    step("take-unwound", put_granted, i10_take_unwound),
     step("put-result", put_decided, i10_unpublished),
     step("close", always, i10_close),
     JUDGE,
@@ -5516,7 +5516,7 @@ const I10_SUBMITTED: [Step; 6] = replaced(
     replaced(
         I10_UNWOUND,
         "take-unwound",
-        step("take-submitted", i10_granted, i10_take_submitted),
+        step("take-submitted", put_granted, i10_take_submitted),
     ),
     "put-result",
     step("put-result", put_decided, put_published),
@@ -5525,19 +5525,19 @@ const I10_SUBMITTED: [Step; 6] = replaced(
 const I10_UNDECLARED: [Step; 6] = replaced(
     I10_SUBMITTED,
     "take-submitted",
-    step("take-undeclared-unwind", i10_granted, i10_take_undeclared),
+    step("take-undeclared-unwind", put_granted, i10_take_undeclared),
 );
 
 const I10_NEXT_UNWOUND: [Step; 6] = replaced(
     I10_UNWOUND,
     "take-unwound",
-    step("take-next-unwound", i10_granted, i10_take_next_unwound),
+    step("take-next-unwound", put_granted, i10_take_next_unwound),
 );
 
 const I10_LANES_DIFFER: [Step; 6] = replaced(
     I10_UNWOUND,
     "take-unwound",
-    step("take-lanes-differ", i10_granted, i10_take_lanes_differ),
+    step("take-lanes-differ", put_granted, i10_take_lanes_differ),
 );
 
 const I10_NO_EFFECT: [Step; 6] = replaced(
@@ -6111,7 +6111,9 @@ const I13: &[Obligation] = &[Obligation::History];
 /// attempt's RESULT. Both histories upload one object under key 1 with no
 /// GET beside it. A link rule holds the first PUT PREPARE toward the owner
 /// for [`I33_SLOW_TURNS`] link turns, so a step reads the PREPARE's header
-/// from the link. The upload is then supplied, and a step reads its outcome
+/// from the link. The delayed PREPARE is answered only after the link's
+/// turns pass, so the supply waits on `put_granted`. The upload is then
+/// supplied, and a step reads its outcome
 /// without retiring it. Once no frame is in flight in either direction, a
 /// step injects one authenticated PUT PREPARE toward the owner, with the
 /// session, request id, key and serial of the upload's own PREPARE and a
@@ -6131,7 +6133,10 @@ const I13: &[Obligation] = &[Obligation::History];
 /// PREPARE, unchanged but for its sequence, and the owner answers it with
 /// the RESULT again: a PUT RESULT under the PREPARE's request id, key and
 /// serial that names the PREPARE's manifest. A PUT RESULT that differs from
-/// the PREPARE in one of them is another answer. A premise that does not
+/// the PREPARE in one of them is another answer. Once that answer reached
+/// the client and no frame is in flight, the history's last step is
+/// `put_published`: the upload still reads `Published` and is retired.
+/// A premise that does not
 /// form ends the run unsuccessful
 /// under its name: the step read a PUT PREPARE of key 1 from the link, the
 /// upload's outcome read `Published`, and the answer's header was read from
@@ -6225,17 +6230,6 @@ fn i33_learn(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     mark(world, I33_LEARNED)
 }
 
-/// The client holds the owner's READY: a grant above zero, so the supply is
-/// taken at once. The delayed PREPARE is answered only after the link's
-/// turns pass, so the supply waits on this guard.
-fn i33_granted(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
-    world
-        .history
-        .put
-        .and_then(|id| world.scene.clients[CLIENT].put_receipt(id))
-        .is_some_and(|(_, _, grant)| grant > 0)
-}
-
 /// Reads the decided upload's outcome and leaves the upload unretired. The
 /// rule is about a retry of an accepted attempt, so an outcome other than
 /// `Published` forms no premise.
@@ -6310,10 +6304,6 @@ fn i33_longer(prepare: super::super::super::frame::Header) -> super::super::supe
     }
 }
 
-fn i33_same(prepare: super::super::super::frame::Header) -> super::super::super::frame::Header {
-    prepare
-}
-
 /// The changed retry: the upload's PREPARE again, naming another body
 /// length.
 fn i33_inject_changed(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
@@ -6323,7 +6313,7 @@ fn i33_inject_changed(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 
 /// The unchanged retry: the upload's PREPARE again, as the client sent it.
 fn i33_inject_unchanged(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
-    i33_resend(world, i33_same, now);
+    i33_resend(world, std::convert::identity, now);
     mark(world, I33_UNCHANGED)
 }
 
@@ -6404,16 +6394,11 @@ fn i33_replayed(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     mark(world, I33_AGAIN)
 }
 
-/// Once the answer reached the client, the upload still reads `Published`
-/// and is retired.
-fn i33_retire(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
-    put_published(world, now)
-}
-
 /// The changed retry's check over every frame the link carried toward the
 /// client since the injection, the answer and any frame behind it: a
 /// RESULT, READY or ACK among them replays the accepted attempt and is the
-/// rule. With none, the upload is retired as [`i33_retire`] retires it.
+/// rule. With none, the step ends as [`put_published`]: the upload still
+/// reads `Published` and is retired.
 fn i33_retire_unreplayed(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     let replayed = i33_carried(world)
         .iter()
@@ -6425,7 +6410,7 @@ fn i33_retire_unreplayed(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
             "a changed retry replayed the attempt",
         );
     }
-    i33_retire(world, now)
+    put_published(world, now)
 }
 
 const I33_CHANGED_RETRY: [Step; 10] = [
@@ -6433,7 +6418,7 @@ const I33_CHANGED_RETRY: [Step; 10] = [
     step("put-begin", active_put, put_begin),
     step("put-prepare", always, put_prepare),
     step("learn", i33_prepare_sent, i33_learn),
-    step("put-supply", i33_granted, put_supply),
+    step("put-supply", put_granted, put_supply),
     step("first-reading", put_decided, i33_read_published),
     step("changed-prepare", i33_quiet, i33_inject_changed),
     step("answered", i33_answered, i33_refused),
@@ -6446,11 +6431,11 @@ const I33_UNCHANGED_RETRY: [Step; 10] = [
     step("put-begin", active_put, put_begin),
     step("put-prepare", always, put_prepare),
     step("learn", i33_prepare_sent, i33_learn),
-    step("put-supply", i33_granted, put_supply),
+    step("put-supply", put_granted, put_supply),
     step("first-reading", put_decided, i33_read_published),
     step("unchanged-prepare", i33_quiet, i33_inject_unchanged),
     step("answered", i33_answered, i33_replayed),
-    step("put-result", i33_quiet, i33_retire),
+    step("put-result", i33_quiet, put_published),
     JUDGE,
 ];
 
@@ -7058,7 +7043,7 @@ fn i10_close_as_premise(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 const I10_READING_UNWOUND: [Step; 6] = [
     step("put-begin", i9_refresh_ended, put_begin),
     step("put-prepare", active_put, put_prepare),
-    step("take-unwound", i10_granted, i10_take_reading_unwound),
+    step("take-unwound", put_granted, i10_take_reading_unwound),
     step("put-result", put_decided, i10_collect_unpublished),
     step("close", always, i10_close_as_premise),
     JUDGE,
@@ -7068,7 +7053,7 @@ const I10_READING_SUBMITTED: [Step; 6] = replaced(
     replaced(
         I10_READING_UNWOUND,
         "take-unwound",
-        step("take-submitted", i10_granted, i10_take_reading_submitted),
+        step("take-submitted", put_granted, i10_take_reading_submitted),
     ),
     "put-result",
     step("put-result", put_decided, i10_collect_published),
@@ -7079,7 +7064,7 @@ const I10_READING_DIFFERS_BETWEEN: [Step; 6] = replaced(
     "take-unwound",
     step(
         "take-read-between-differs",
-        i10_granted,
+        put_granted,
         i10_take_reading_differs_between,
     ),
 );
@@ -7089,7 +7074,7 @@ const I10_READING_DIFFERS_AFTER: [Step; 6] = replaced(
     "take-unwound",
     step(
         "take-read-after-differs",
-        i10_granted,
+        put_granted,
         i10_take_reading_differs_after,
     ),
 );
@@ -11020,7 +11005,7 @@ mod tests {
     use super::super::Expect;
     use super::{
         ACKS_AFTER_A_LATER_ONE, ACKS_WITHIN_THE_MANIFEST, CONSUMED_FRAGMENTS_RESENT,
-        DEADLINE_HELD_SOURCES, INCIDENTS, PROVEN_STOP_CLOSES, RESENT_FRAGMENTS,
+        DEADLINE_HELD_SOURCES, INCIDENTS, PROVEN_STOP_CLOSES, RESENT_FRAGMENTS, RETRIED_PREPARES,
         SOURCES_PAST_A_LOST_SEND, SWEEPS_BELOW_A_DEADLINE,
     };
     use crate::net::observe::Failure;
@@ -11521,44 +11506,6 @@ mod tests {
         for root in roots {
             violates_at("i16-publish-judged-unsampled", root, &rule);
         }
-    }
-
-    /// Each control of the I33 histories declares the rule's violation
-    /// with its premise and ends in it, and the family holds no other
-    /// history that expects a failure.
-    #[test]
-    fn every_retried_prepare_control_fails_through_its_named_check() {
-        let rule = "a changed retry replayed the attempt";
-        let killed = [
-            "i33-put-unchanged-judged-changed",
-            "i33-put-unchanged-retired-as-changed",
-        ];
-        for name in killed {
-            let declared = super::RETRIED_PREPARES
-                .iter()
-                .find(|h| h.name == name)
-                .expect(name);
-            assert_eq!(
-                declared.expect,
-                Expect::Violation(Obligation::History, rule),
-                "{name}"
-            );
-            assert!(!declared.premise.is_empty(), "{name} declares its premise");
-            let (outcome, violation, _) = ran(name);
-            assert_eq!(
-                (outcome, violation),
-                (
-                    Outcome::Violation,
-                    Some(failure_code(&Failure::Violation(Obligation::History, rule)))
-                ),
-                "{name}"
-            );
-        }
-        let controls = super::RETRIED_PREPARES
-            .iter()
-            .filter(|h| h.expect != Expect::Pass)
-            .count();
-        assert_eq!(controls, killed.len());
     }
 
     /// A PUT PREPARE that names another manifest than its published upload
@@ -12111,6 +12058,7 @@ mod tests {
             .chain(SOURCES_PAST_A_LOST_SEND.iter())
             .chain(SWEEPS_BELOW_A_DEADLINE.iter())
             .chain(ACKS_WITHIN_THE_MANIFEST.iter())
+            .chain(RETRIED_PREPARES.iter())
     }
 
     /// The passing histories of those arrays.
@@ -12702,6 +12650,16 @@ mod tests {
                 "i32-put-ack-grant-judged-by-a-smaller-count",
                 History,
                 "an owner row beyond the attempt's manifest",
+            ),
+            (
+                "i33-put-unchanged-judged-changed",
+                History,
+                "a changed retry replayed the attempt",
+            ),
+            (
+                "i33-put-unchanged-retired-as-changed",
+                History,
+                "a changed retry replayed the attempt",
             ),
         ];
         for (name, obligation, rule) in killed {

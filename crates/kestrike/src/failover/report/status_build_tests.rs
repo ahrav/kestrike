@@ -1435,6 +1435,7 @@ fn every_step_variant_counts_under_the_label_of_its_name() {
         ReconcileError::Held,
         ReconcileError::Exhausted,
         ReconcileError::Create(CreateError::Failed),
+        ReconcileError::ForeignVolume,
     ] {
         let events = fed(&|e| e.failed(error));
         assert_eq!(counted(STEP_ERRORS, &events.errors), variant(&error));
