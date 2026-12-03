@@ -343,8 +343,17 @@ fn a_books_room_for_a_row_is_read_with_the_ledgers_bytes_unchanged() {
     }
     assert_eq!(exact.append(Op::Fill, 3, 1, SESSION).unwrap(), line);
     assert_eq!(exact.room(Op::Fill, 3, 1, SESSION), Err(size.to_owned()));
-    assert!(exact.room(Op::Fill, 3, 1, SESSION - 2).is_err());
     assert_eq!(std::fs::read(&path).unwrap().len() as u64, row);
+
+    let mut roomy = Book::unlocked(file(), 12, row);
+    assert_eq!(roomy.append(Op::Fill, 4, 1, SESSION + 2).unwrap().seq, 0);
+    assert_eq!(roomy.room(Op::Fill, 5, 1, SESSION + 2), Ok(()));
+    let lower = roomy.room(Op::Fill, 5, 1, SESSION).unwrap_err();
+    assert!(
+        lower.contains("session below"),
+        "an activated session below the last row's, in a book with room: {lower}"
+    );
+    assert_eq!(roomy.append(Op::Fill, 5, 1, SESSION), Err(lower));
 }
 
 #[test]
@@ -450,22 +459,63 @@ fn an_append_under_a_session_below_the_last_rows_is_refused_ahead_of_any_write()
         1,
         "the refusal leaves the book whole, and an equal session lands"
     );
+    assert_eq!(book.append(Op::Fill, 2, 1, last).unwrap().seq, 2);
     drop(book);
 
     let standing = std::fs::read(&path).unwrap();
     let (ledger, mut book) = Book::open(dir, &header()).unwrap().unwrap();
-    assert_eq!(ledger.lines.len(), 2);
+    assert_eq!(ledger.lines.len(), 3);
+    let refused = book.append(Op::Fill, 3, 1, later).unwrap_err();
     assert!(
-        book.append(Op::Fill, 2, 1, SESSION).is_err(),
-        "a reopened book holds the last row's session"
+        refused.contains("session below"),
+        "a reopened book holds its last row's session, above its first row's: {refused}"
     );
     assert_eq!(std::fs::read(&path).unwrap(), standing);
-    assert_eq!(book.append(Op::Fill, 2, 1, last).unwrap().seq, 2);
-    assert!(book.append(Op::Fill, 3, 1, later).is_err());
+    assert_eq!(book.append(Op::Fill, 3, 1, last).unwrap().seq, 3);
     drop(book);
     let (ledger, _) = Book::open(dir, &header()).unwrap().unwrap();
     let sessions: Vec<u64> = ledger.lines.iter().map(|line| line.session).collect();
-    assert_eq!(sessions, [later, later, last]);
+    assert_eq!(sessions, [later, later, last, last]);
+}
+
+#[test]
+fn a_reopen_refuses_whole_rows_whose_sessions_fall_and_leaves_the_torn_tail() {
+    let _quiet = spawn_quiet();
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let path = dir.join(LEDGER);
+    let row = |seq: u64, session: u64| {
+        let line = super::ledger::Line {
+            seq,
+            op: Op::Fill,
+            key: seq,
+            version: 1,
+            session,
+        };
+        format!("{}\n", serde_json::to_string(&line).unwrap())
+    };
+    let head = format!("{}\n", serde_json::to_string(&header()).unwrap());
+    let fallen = format!(
+        "{head}{}{}{{\"seq\":2",
+        row(0, SESSION + 4),
+        row(1, SESSION)
+    );
+    std::fs::write(&path, &fallen).unwrap();
+    let refused = Book::open(dir, &header()).map(drop).unwrap_err();
+    assert!(refused.contains("the ledger's line 1"), "{refused}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), fallen);
+    assert!(Ledger::parse(&fallen, None).is_err());
+
+    let level = format!("{head}{}{}{{\"seq\":2", row(0, SESSION), row(1, SESSION));
+    std::fs::write(&path, &level).unwrap();
+    let (ledger, book) = Book::open(dir, &header()).unwrap().unwrap();
+    drop(book);
+    assert_eq!(ledger.lines.len(), 2, "equal sessions parse");
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        level[..level.len() - 8],
+        "the torn tail is cut behind an admitted reopen"
+    );
 }
 
 fn planted(path: &std::path::Path) -> std::time::SystemTime {

@@ -12,8 +12,8 @@
 //! emptied ones, a call delivers the next `room` of them in slot order, so the calls are the chunks of that
 //! list and their number is `ceil(M / room)`; an attached read ends `Quiesced` with the buffer it was
 //! submitted with, a cancelled one ends `Abandoned` with no status; a `quiesce` answers `Delivering` with what
-//! is left or `Quiesced(DeviceStopped)` at the end, and a `poll` reports the terminals it delivered. Calls
-//! after the drain deliver nothing.
+//! is left or `Quiesced(DeviceStopped)` at the end, and a `poll` reports the terminals it delivered with a stale
+//! count of zero: a stopped table delivers from its own records alone. Calls after the drain deliver nothing.
 //!
 //! - The first test has empty slots ahead of outstanding commands: at the table's start, between commands, and
 //!   both, with room 1, 2 and 3.
@@ -31,8 +31,8 @@ use super::super::test_platform::TestPlatform;
 use super::sim::{Mode, QuiesceMode, SCRIPT, SimConfig, StatusForm, sim};
 use super::table::slot_of;
 use super::{
-    BufferArena, BufferConfig, CommandTable, DeviceRange, Operation, PoolKind, PoolSpec,
-    QuiesceProgress, Quiesced, Terminal,
+    BufferArena, BufferConfig, CommandTable, DeviceRange, Operation, PollReport, PoolKind,
+    PoolSpec, QuiesceProgress, Quiesced, Terminal,
 };
 
 /// Bytes of one read and of each buffer of the two data pools.
@@ -106,8 +106,8 @@ enum Ending {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Answer {
     Quiesce(QuiesceProgress),
-    /// The count of terminals a `poll` reported delivered.
-    Poll(usize),
+    /// What a `poll` reported: the terminals it delivered and the stale completions it counted.
+    Poll(PollReport),
 }
 
 /// What one run saw.
@@ -122,9 +122,9 @@ struct Seen {
     answers: Vec<Answer>,
     /// Whether the table's report counted no outstanding command within `CALL_LIMIT` calls.
     drained: bool,
-    /// After the drain: the terminals one more `poll` reported, the terminals that poll and one more
-    /// `quiesce` left in the output, and that quiesce's answer.
-    after: Option<(usize, usize, QuiesceProgress)>,
+    /// After the drain: what one more `poll` reported, the terminals that poll and one more `quiesce` left in
+    /// the output, and that quiesce's answer.
+    after: Option<(PollReport, usize, QuiesceProgress)>,
     /// Whether the arena released after the table was dropped.
     released: bool,
 }
@@ -215,7 +215,7 @@ fn run(case: Case) -> Result<Seen, String> {
                 return Err(format!("premise: the output's spare room is {}", case.room));
             }
             answers.push(if case.is_poll(index) {
-                Answer::Poll(table.poll(&mut out).delivered)
+                Answer::Poll(table.poll(&mut out))
             } else {
                 Answer::Quiesce(table.quiesce(&mut out))
             });
@@ -249,7 +249,7 @@ fn run(case: Case) -> Result<Seen, String> {
 
         let after = drained.then(|| {
             let mut out = Vec::with_capacity(case.room);
-            let polled = table.poll(&mut out).delivered;
+            let polled = table.poll(&mut out);
             let answer = table.quiesce(&mut out);
             (polled, out.len(), answer)
         });
@@ -312,7 +312,10 @@ fn expected(case: Case) -> (Vec<Vec<(u16, Ending)>>, Vec<Answer>) {
         .map(|(index, call)| {
             remaining -= call.len();
             if case.is_poll(index) {
-                Answer::Poll(call.len())
+                Answer::Poll(PollReport {
+                    delivered: call.len(),
+                    stale: 0,
+                })
             } else if remaining == 0 {
                 Answer::Quiesce(QuiesceProgress::Quiesced(Quiesced::DeviceStopped))
             } else {
@@ -359,12 +362,19 @@ fn check(cases: &[Case]) {
         );
         assert_eq!(
             seen.answers, answers,
-            "{name}: each call's answer counts what it delivered and what is left: {seen:?}"
+            "{name}: each call's answer counts what it delivered and what is left, and a poll's stale count is zero: {seen:?}"
         );
         assert_eq!(
             seen.after,
-            Some((0, 0, QuiesceProgress::Quiesced(Quiesced::DeviceStopped))),
-            "{name}: a poll and a quiesce after the drain deliver nothing: {seen:?}"
+            Some((
+                PollReport {
+                    delivered: 0,
+                    stale: 0,
+                },
+                0,
+                QuiesceProgress::Quiesced(Quiesced::DeviceStopped)
+            )),
+            "{name}: a poll and a quiesce after the drain deliver nothing, and the poll's stale count is zero: {seen:?}"
         );
         assert!(
             seen.released,

@@ -99,7 +99,7 @@ impl Ledger {
     ///
     /// # Errors
     ///
-    /// `parse` requires a whole header row whose form is `FORM`, whose run passes `named`, and which equals `expected` when supplied. Each later whole row is a `Line` whose `seq` equals its index and for which `admissible(&line, header.keys)` holds.
+    /// `parse` reads newline-terminated rows. The header must satisfy `header.form == FORM` and `named(&header.run)` and match `expected` when supplied. Each `Line` must satisfy `admissible(&line, header.keys)`. The `seq` values count from zero, and `session` values are nondecreasing across lines.
     pub(crate) fn parse(text: &str, expected: Option<&Header>) -> Result<Self, String> {
         let whole = text.rfind('\n').map_or(0, |at| at + 1);
         let mut rows = text[..whole].lines();
@@ -112,11 +112,12 @@ impl Ledger {
         if !named(&header.run) {
             return Err(RUN.to_owned());
         }
-        let mut lines = Vec::new();
+        let mut lines: Vec<Line> = Vec::new();
         for (at, row) in rows.enumerate() {
             let line: Line =
                 object(row).map_err(|error| format!("the ledger's line {at}: {error}"))?;
-            if line.seq != at as u64 || !admissible(&line, header.keys) {
+            let fallen = (lines.last()).is_some_and(|last| line.session < last.session);
+            if line.seq != at as u64 || !admissible(&line, header.keys) || fallen {
                 return Err(format!(
                     "the ledger's line {at}: its seq, key, version or session"
                 ));
