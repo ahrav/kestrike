@@ -513,3 +513,39 @@ fn seal_under_encodes_a_payload_of_its_room_and_panics_one_byte_past_it() {
         assert!(over.is_err(), "{write:?}: a payload one byte past the room");
     }
 }
+
+#[test]
+fn the_sealed_opener_reads_a_slice_of_another_length_than_one_unit_as_unread() {
+    use crate::storage::device::BlockWrite;
+    let crc = Crc32c::detect();
+    let mut unit = Box::new([0; UNIT_LEN]);
+    seal_under(crc, BlockWrite::Sealed, block(9), &[], &mut unit);
+    let read = |bytes: &mut [u8]| {
+        open(
+            crc,
+            BlockWrite::Sealed,
+            block(9),
+            SESSION,
+            bytes,
+            Vec::new(),
+        )
+        .map(|_| ())
+    };
+    let mut longer = unit.to_vec();
+    longer.push(0);
+    assert_eq!(
+        read(&mut longer),
+        Err(BlockHole::Unread),
+        "a unit and one byte"
+    );
+    assert_eq!(
+        read(&mut unit[..UNIT_LEN - 1]),
+        Err(BlockHole::Unread),
+        "a unit less one byte"
+    );
+    assert_eq!(
+        read(&mut unit[..]),
+        Err(BlockHole::Content),
+        "a whole unit that holds no part"
+    );
+}

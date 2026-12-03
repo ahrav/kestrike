@@ -2815,6 +2815,25 @@ fn a_unit_with_a_nonzero_byte_after_its_rows_adds_no_row() {
     assert_adds_no_row(&units, "the high bit of the last byte of the payload");
 }
 
+#[test]
+fn a_unit_with_a_malformed_row_behind_a_full_unit_in_one_window_adds_no_row() {
+    let window = |units: &[Box<[u8; UNIT_LEN]>]| {
+        let mut fed = Fed::new(units.len(), 4);
+        fed.land_window(0, units);
+        fed.finish()
+    };
+    let intact = whole(window(&resealed(|_| ())));
+    assert_eq!(loaded(intact), canonical(two_full_units()));
+    let units = resealed(|payload| payload[8 + (ROWS - 1) * ROW_LEN + 74] = 1);
+    assert_adds_no_row(&units, "each unit in a window of its own");
+    let (damage, load) = damaged(window(&units));
+    let unit = DAMAGED as u32;
+    assert_eq!(damage.first, UnitDamage::Content { unit });
+    assert_eq!(damage.failed, [unit]);
+    let kept = outside(&two_full_units(), DAMAGED);
+    assert_eq!(load, super::GuardedLoad::Warm(kept));
+}
+
 /// Members with every field varied and one to five extents, then one member of `large` extents.
 fn varied(seed: u64, count: usize, large: usize) -> Vec<CaptureEntry> {
     let mut random = crate::storage::seeded::SplitMix64::new(seed);

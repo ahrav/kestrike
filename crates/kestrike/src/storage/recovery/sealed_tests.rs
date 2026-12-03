@@ -727,3 +727,32 @@ fn a_fold_begins_over_no_first_piece_shorter_than_a_head_and_a_trailer() {
     }
     assert_eq!(first(152).map(|fold| fold.unit()), Some(304));
 }
+
+#[test]
+fn a_fold_begins_over_no_first_piece_of_another_length_than_the_layout_unit() {
+    let crc = Crc32c::detect();
+    let first = recording(8192);
+    let begin = |first: &[u8]| Fold::begin(crc, LAYOUT, first, Role::Root, None);
+    assert_eq!(begin(&first).map(|fold| fold.unit()), Some(8192));
+    let mut longer = first.clone();
+    longer.push(0);
+    let mut double = first.clone();
+    double.resize(8192, 0);
+    for other in [&first[..4095], &longer[..], &double[..]] {
+        let fold = begin(other);
+        assert!(fold.is_none(), "{} bytes: {fold:?}", other.len());
+    }
+}
+
+#[test]
+fn a_warm_probe_decodes_slot_a_on_the_bytes_held_where_a_cold_probe_starts_the_wider_read() {
+    let (crc, sealed) = (Crc32c::detect(), area(BlockWrite::Sealed));
+    let first = recording(8192);
+    let cold = super::root::probe(crc, &sealed, &first, Slot::A, true);
+    assert!(matches!(cold, Probe::Read(_)), "{cold:?}");
+    let warm = super::root::probe(crc, &sealed, &first, Slot::A, false);
+    assert!(
+        matches!(warm, Probe::Decoded(Err(Undecodable::Invalid))),
+        "{warm:?}"
+    );
+}
