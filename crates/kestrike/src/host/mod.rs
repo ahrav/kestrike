@@ -62,8 +62,8 @@ pub use inputs::Inputs;
 pub use lane::{Done, Job, Lane};
 pub use link::{Inbound, Incarnation, Link, Status};
 pub use recover::{
-    Acquired, Ended, Reached, Recovery, Role, Signals, Sources, Tenure, hand_over, held_status,
-    recover, role, stand_by, survey,
+    Acquired, Ended, Reached, Recovery, Role, Signals, Sources, Tenure, hand_over,
+    held_load_status, held_status, recover, role, stand_by, survey,
 };
 pub use renewal::Renewal;
 pub use serve::{

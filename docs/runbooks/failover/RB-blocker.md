@@ -254,8 +254,10 @@ refused `log` or `regression`, which the client returns only after the commit (`
 `failover/restart.rs`; NoEpochReuse).
 
 A hold of this section whose incarnation ended `Exit::Held` leaves the host agent no entry of the shard to seal:
-the host code builds a held incarnation's final status only for a restart held after a bump whose reply is
-unknown (`held_status` in `host/recover.rs`; [RB-unknown-write](RB-unknown-write.md)), and the process that held
+the host code builds a held incarnation's final status for a restart held after a bump whose reply is
+unknown (`held_status` in `host/recover.rs`; [RB-unknown-write](RB-unknown-write.md)) and for a bring-up held on
+a refused warm load (`held_load_status` there; the row `load-refused` of
+[RB-route-recovery](RB-route-recovery.md)), a hold of this section is neither, and the process that held
 has ended. So `hold-store` fires on such a hold only where the owner binary, which does not ship on this tree
 ([RB-activation](RB-activation.md)), publishes the refused attempt in a status of its own. Until it does, the
 host's reports hold no entry of the shard, as for an owner process that stopped publishing: the host part's
