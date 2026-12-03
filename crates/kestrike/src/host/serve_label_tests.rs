@@ -29,6 +29,7 @@ pub(super) struct Run {
     pub(super) requests_after: usize,
     pub(super) last_read: Option<(u64, bool)>,
     pub(super) outage_end: u64,
+    pub(super) start_held: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -122,6 +123,7 @@ fn bring_up_stepped(
                 requests_after: 0,
                 last_read: None,
                 outage_end: 0,
+                start_held: true,
             };
         }
     };
@@ -176,6 +178,7 @@ fn rise_to_end(
                 requests_after: commits_at.map_or(0, |_| world.timed.writes.get() - requests_at),
                 last_read: world.timed.reads.borrow().last().copied(),
                 outage_end: world.timed.outage.get().1,
+                start_held: false,
                 from_commit,
             };
         }
@@ -337,6 +340,7 @@ fn a_stepped_bring_up_with_no_enrolled_read_holds_before_any_device_write() {
         bring_up_stepped(&device, (None, 0), &[], stepping)
     });
     assert!(held_short(&run), "{run:?}");
+    assert!(run.start_held, "the start itself holds the tenure");
     assert_eq!(run.label, None, "no label write reaches the store");
     assert_eq!(
         run.outcome,
@@ -582,6 +586,11 @@ fn a_labeled_start_handed_no_store_handle_holds_before_any_device_write() {
         tenure.authority = tenure
             .authority
             .labeled(crate::host::recover::labeled(&named));
+        tenure.enrolled = Some(crate::host::recover::Enrollment::planted(
+            crate::storage::store_tests::client(&world.store)
+                .read::<ShardRecord>(key())
+                .expect("the tenure's record"),
+        ));
         let commits = world.store.0.borrow().commit_count(&super::key());
         let mut client = world.client();
         let mut renewal = Renewal::new(&mut client);
@@ -695,24 +704,50 @@ fn a_turn_handed_a_fresh_handle_under_a_label_holds_before_any_device_write() {
                 }
             }
         });
-        assert!(
-            matches!(rising, Rising::Short(Exit::Held { .. })),
-            "{state:?}: {rising:?}"
-        );
-        assert_eq!(
-            control.accepted(Operation::Write),
-            0,
-            "{state:?}: no device write"
-        );
-        assert!(
-            *device.borrow() == before,
-            "{state:?}: the device is unchanged"
-        );
-        assert_eq!(
-            world.store.0.borrow().commit_count(&super::key()),
-            commits,
-            "{state:?}: no label write reaches the store"
-        );
+        let unwritten = |case: &str, rising: &Rising| {
+            assert!(
+                matches!(rising, Rising::Short(Exit::Held { .. })),
+                "{state:?}, {case}: {rising:?}"
+            );
+            assert_eq!(
+                control.accepted(Operation::Write),
+                0,
+                "{state:?}, {case}: no device write"
+            );
+            assert!(
+                *device.borrow() == before,
+                "{state:?}, {case}: the device is unchanged"
+            );
+            assert_eq!(
+                world.store.0.borrow().commit_count(&super::key()),
+                commits,
+                "{state:?}, {case}: no label write reaches the store"
+            );
+        };
+        unwritten("a fresh handle", &rising);
+        let named = shard_now(&world.store).1;
+        let later = ShardRecord {
+            attempts: named.attempts + 1,
+            ..named
+        };
+        let planted = crate::storage::store_tests::planted(&later);
+        let mut third = world.client();
+        let mut elsewhere = Renewal::new(&mut third);
+        elsewhere.enroll(Some(crate::host::recover::Enrollment::planted(
+            crate::storage::store_tests::client(&planted)
+                .read::<ShardRecord>(crate::storage::store::Key::Shard(later.shard))
+                .expect("the later tenure's read"),
+        )));
+        let mut rising = Rising::Initializing;
+        inline(|| {
+            for _ in 0..4_000 {
+                rising = turn(&mut owner, &control, &gate, Some(&mut elsewhere), &world);
+                if rising != Rising::Initializing {
+                    break;
+                }
+            }
+        });
+        unwritten("a handle whose enrolled read names a later tenure", &rising);
         let run = inline(|| rise_to_end(&mut owner, &control, &gate, &mut renewal, (&world, 0)));
         assert_eq!(
             (run.rising, run.label.map(|label| label.state)),
@@ -1921,7 +1956,7 @@ fn only_an_acknowledged_write_mints_the_witness_and_an_enrollment_is_made_from_a
         let expected = [
             ("host/renewal.rs", 2),
             ("storage/store/client.rs", 4),
-            ("failover/flip.rs", 7),
+            ("failover/flip.rs", 8),
             ("failover/flip_kani.rs", 2),
         ]
         .iter()
