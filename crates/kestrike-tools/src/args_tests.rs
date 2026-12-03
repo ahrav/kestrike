@@ -978,3 +978,40 @@ fn a_positional_name_that_opens_with_a_dash_is_refused() {
         },
     ]);
 }
+
+#[test]
+#[should_panic(expected = "opens with no dash")]
+fn an_empty_positional_name_is_refused() {
+    table(&[
+        HELP,
+        Opt {
+            names: &[""],
+            kind: Kind::Positional,
+        },
+    ]);
+}
+
+#[test]
+#[should_panic(expected = "a positional row lists one name")]
+fn a_positional_row_of_two_names_is_refused() {
+    table(&[
+        HELP,
+        Opt {
+            names: &["runbook", "path"],
+            kind: Kind::Positional,
+        },
+    ]);
+}
+
+#[test]
+#[should_panic(expected = "the table holds at most one positional row")]
+fn a_second_positional_row_is_refused() {
+    table(&[
+        HELP,
+        POSITIONAL,
+        Opt {
+            names: &["path"],
+            kind: Kind::Positional,
+        },
+    ]);
+}

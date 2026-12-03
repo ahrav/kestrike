@@ -44,7 +44,7 @@ pub const HIT_GATE: &str = "hit-gate";
 /// The keys of the receipt's owning judges, each the name of a judge whose digest a receipt of
 /// `judge` states.
 #[derive(Clone, Copy, Debug)]
-pub struct Owning {
+pub struct OwningKeys {
     /// Each pair holds a receipt key and the name of the module of [`crate::judges::NAMES`] that the
     /// key stands for, in that order.
     pub judges: [(&'static str, &'static str); 7],
@@ -55,7 +55,7 @@ pub struct Owning {
 }
 
 /// The owning judges of a receipt of `judge`.
-pub const OWNING: Owning = Owning {
+pub const OWNING: OwningKeys = OwningKeys {
     judges: [
         (ACCEPTANCE, "acceptance"),
         ("hardware-lane", "hardware_lane"),
@@ -299,15 +299,12 @@ fn checked(given: &Path, root: &Path, sources: &mut Sources) -> Result<String, R
         hit_gate::check,
     )?;
     let report = check(&record, &committed, sources, &DEFERRED, &GAMEDAY_JUDGES)?;
-    let Some(Value::String(verdict)) = report.get("verdict") else {
-        return Err(Refusal::fault(text!("the report holds no text verdict")));
+    let verdict = match report.get("verdict") {
+        Some(Value::String(verdict)) => verdict.to_string(),
+        _ => return Err(Refusal::fault(text!("the report holds no text verdict"))),
     };
-    let verdict = verdict.to_string();
-    let mut text = json::indented_in_order_by(&Value::Object(report), 1);
-    for line in ["\n", &verdict, "\n"] {
-        text.push_str(line);
-    }
-    Ok(text)
+    let report = json::indented_in_order_by(&Value::Object(report), 1);
+    Ok(format!("{report}\n{verdict}\n"))
 }
 
 /// `pin` reads the record at the path that `given` resolves to, then the pinned files under `root`,

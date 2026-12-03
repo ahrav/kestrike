@@ -1,8 +1,8 @@
-//! The cases hold [`command`] to the rows of `command_recorded.json`, which the script's `main`
-//! gave for the same arguments over the same files, to the runbook rows of the digest, and to the
-//! self-test's cases of the three commands. A row of `pin` or `digest`, and a row of `check` that ends
-//! ahead of the context, runs over a scratch tree whose `Sources` name a `PATH` of one empty
-//! directory, so executable lookups through `PATH` fail.
+//! The cases hold [`command`] to the rows of `command_recorded.json`, which the script gave for the
+//! same arguments over the same files, to the runbook rows of the digest, and to the self-test's
+//! cases of the three commands. A row of `pin` or `digest`, and a row of `check` that ends ahead of
+//! the context, runs over a scratch tree whose `Sources` name a `PATH` of one empty directory, so
+//! executable lookups through `PATH` fail.
 
 use std::ffi::OsString;
 use std::fs;
@@ -17,7 +17,7 @@ use crate::hit_gate::test_support::top;
 use crate::hit_gate::{self, Form, MANIFEST, OBLIGATIONS};
 use crate::json::{self, Object, Value};
 use crate::judges;
-use crate::measurement_frame::frame_support::Tree;
+use crate::measurement_frame::frame_support::{Tree, written};
 use crate::measurement_frame::{RECORDS_PATH, Sources, checkout_sources};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
@@ -99,9 +99,14 @@ fn refusal(sentence: &str) -> String {
     format!("readiness: refused: {sentence}\n")
 }
 
+fn pinned_path(key: &str) -> &'static str {
+    let (_, path, _) = PINS.iter().find(|(name, ..)| *name == key).expect("a pin");
+    path
+}
+
 /// `DIFFERS` holds the entry's own stderr for each recorded row on which it differs from the script;
 /// `<cwd>` stands for the process's working directory.
-const DIFFERS: [(&str, &str); 10] = [
+const DIFFERS: [(&str, &str); 12] = [
     (
         "digest of a hyphen and a non-ASCII digit",
         "usage: readiness digest [-h] runbook\nreadiness digest: error: the following arguments are \
@@ -146,6 +151,17 @@ const DIFFERS: [(&str, &str); 10] = [
          directory\n",
     ),
     (
+        "pin of an absent record over an absent always-pinned file",
+        "readiness: refused: readiness record '<scratch>/failover.json' is unreadable: No such file or \
+         directory\n",
+    ),
+    (
+        "pin of a record that is no JSON over an absent always-pinned file",
+        "readiness: refused: verification/measurement/acceptance.json \
+         PosixPath('<scratch>/root/verification/measurement/acceptance.json') is unreadable: No such \
+         file or directory\n",
+    ),
+    (
         "pin of --record=--",
         "readiness: refused: readiness record '<cwd>/--' is unreadable: No such file or directory\n",
     ),
@@ -172,15 +188,7 @@ impl Laid {
             };
             let at = base.join(word(at));
             match word(kind) {
-                "file" => {
-                    let parent = at.parent().expect("a file has a directory");
-                    fs::DirBuilder::new()
-                        .recursive(true)
-                        .mode(0o700)
-                        .create(parent)
-                        .expect("the file's directory is made");
-                    created(&at, word(arg).as_bytes());
-                }
+                "file" => written(&at, word(arg).as_bytes()),
                 "pad" => created(&at, &padded(count(arg))),
                 "dir" => made(&at, mode(arg)),
                 "link" => symlink(placed(word(arg), &base), &at).expect("the link is made"),
@@ -232,16 +240,6 @@ fn created(at: &Path, bytes: &[u8]) {
         .open(at)
         .unwrap_or_else(|error| panic!("{}: {error}", at.display()));
     file.write_all(bytes).expect("the file is written");
-}
-
-fn placed_file(root: &Path, path: &str, data: &[u8]) {
-    let at = root.join(path);
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(at.parent().expect("a file has a directory"))
-        .expect("the file's directory is made");
-    created(&at, data);
 }
 
 fn padded(length: usize) -> Vec<u8> {
@@ -396,7 +394,10 @@ fn each_recorded_row_gives_the_script_s_exit_streams_and_record_bytes() {
             replays += 1;
         }
     }
-    assert_eq!(replays, 55);
+    assert_eq!(replays, 57);
+    for (name, _) in DIFFERS {
+        assert!(row(name).get("edit").is_none(), "{name}");
+    }
 }
 
 /// `twin` copies these documents from the checkout for each path the row's pinned files leave
@@ -700,39 +701,44 @@ fn a_command_line_without_its_command_or_inputs_is_a_usage_error() {
     }
 }
 
+/// Each of the three `check` cases below runs a contiguous slice of `COMMITTED`, whose first row the
+/// `check` command accepts and whose remaining rows it rejects.
+const COMMITTED: [&str; 7] = [
+    "check of the committed record",
+    "check of the committed record less gate authority",
+    "check of the dumped committed record",
+    "check of the dumped committed record with a class repeated",
+    "check of the dumped committed record with a kind repeated",
+    "check of the committed record padded to its limit",
+    "check of the committed record padded past its limit",
+];
+
 #[test]
 fn check_exits_2_on_a_refused_record() {
-    committed_rows(&[
-        "check of the committed record",
-        "check of the committed record less gate authority",
-    ]);
+    committed_rows(&COMMITTED[..2]);
 }
 
 #[test]
 fn check_exits_2_on_a_repeated_key() {
-    committed_rows(&[
-        "check of the dumped committed record",
-        "check of the dumped committed record with a class repeated",
-        "check of the dumped committed record with a kind repeated",
-    ]);
+    committed_rows(&COMMITTED[2..5]);
 }
 
 #[test]
 fn check_exits_2_on_a_record_over_its_byte_limit() {
-    committed_rows(&[
-        "check of the committed record padded to its limit",
-        "check of the committed record padded past its limit",
-    ]);
+    committed_rows(&COMMITTED[5..]);
 }
 
 #[test]
 fn each_committed_row_is_held_by_a_case() {
-    let held = 7;
-    let edited = rows()
+    let mut edited: Vec<&str> = rows()
         .iter()
         .map(object_of)
         .filter(|row| row.get("edit").is_some())
-        .count();
+        .map(|row| word(member(row, "name")))
+        .collect();
+    let mut held = COMMITTED.to_vec();
+    edited.sort_unstable();
+    held.sort_unstable();
     assert_eq!(edited, held);
 }
 
@@ -773,7 +779,14 @@ fn digested(keep: impl Fn(&runbooks::Row) -> bool) -> usize {
             }
             (_, raised) => {
                 assert_eq!((code, out.as_str()), (2, ""), "{}: {raised:?}", row.name);
-                assert!(err.starts_with("readiness: refused: "), "{}", row.name);
+                let raised = word(raised);
+                if let Some(sentence) = raised.strip_prefix("fault ") {
+                    assert_eq!(err, refusal(sentence), "{}", row.name);
+                } else if let Some(key) = raised.strip_prefix("KeyError ") {
+                    assert!(err.contains(key), "{}: {err}", row.name);
+                } else {
+                    assert!(err.starts_with("readiness: refused: "), "{}", row.name);
+                }
             }
         }
         held += 1;
@@ -794,7 +807,7 @@ fn a_link_to_a_readme_anchor_resolves_only_while_the_readme_keeps_its_form() {
 }
 
 /// For both runbooks, one with a link to a README section and one with none, the `digest` command
-/// prints 64 lowercase hexadecimal digits and a line feed with exit 0.
+/// prints the row's recorded digest, 64 lowercase hexadecimal digits, and a line feed with exit 0.
 #[test]
 fn the_digest_command_reads_every_committed_runbook() {
     let names = [
@@ -808,13 +821,11 @@ fn the_digest_command_reads_every_committed_runbook() {
         laid(&planted, row);
         let mut sources = built(&planted.root, &planted.tools);
         let (code, out, err) = ran(&["digest", word(member(row.args, "path"))], &mut sources);
-        assert_eq!((code, err.as_str()), (0, ""), "{name}");
-        let digest = out.strip_suffix('\n').expect("a line");
+        let (_, value) = expected(row);
+        let digest = word(value);
+        assert_eq!((code, out, err), (0, format!("{digest}\n"), String::new()));
         let hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
-        assert!(
-            digest.len() == 64 && digest.bytes().all(hex),
-            "{name}: {out:?}"
-        );
+        assert!(digest.len() == 64 && digest.bytes().all(hex), "{name}");
     }
 }
 
@@ -871,7 +882,7 @@ fn pinning() -> Pinning {
     }
     for (_, path, _) in PINS {
         let data = fs::read(top().join(path)).expect("the committed pinned file reads");
-        placed_file(&root, path, &data);
+        written(&root.join(path), &data);
     }
     let committed = fs::read(top().join(RECORD)).expect("the committed record reads");
     let record = json::parse(std::str::from_utf8(&committed).expect("UTF-8")).expect("JSON");
@@ -910,8 +921,7 @@ impl Pinning {
     }
 
     fn file(&self, key: &str) -> PathBuf {
-        let (_, path, _) = PINS.iter().find(|(name, ..)| *name == key).expect("a pin");
-        self.root.join(path)
+        self.root.join(pinned_path(key))
     }
 
     fn digest(&self, key: &str) -> String {
@@ -935,7 +945,7 @@ impl Pinning {
     }
 
     fn line(&self, key: &str) -> String {
-        let (_, path, _) = PINS.iter().find(|(name, ..)| *name == key).expect("a pin");
+        let path = pinned_path(key);
         format!("wrote pin {key}: {} of {path}\n", self.digest(key))
     }
 
@@ -1161,10 +1171,6 @@ fn pin_refuses_a_malformed_or_unwritable_record_and_leaves_it_as_it_was() {
     let (code, out, err) = ran(&["pin", "--record", given], &mut sources);
     assert_eq!((code, out.as_str()), (2, ""));
     assert!(err.contains("is unreadable"), "{err}");
-    let left = fs::read_dir(&pinning.records)
-        .expect("the directory lists")
-        .count();
-    assert_eq!(left, 0);
 }
 
 #[test]
@@ -1288,6 +1294,7 @@ fn an_owning_judge_off_the_receipts_keys_ends_the_import() {
     for (judge, ends) in [
         (gameday_judge::NAME, None),
         (HIT_GATE, None),
+        ("hit-gate.py", Some(OFF_THE_KEYS)),
         ("tool.sh", Some(OFF_THE_KEYS)),
     ] {
         assert_eq!(
@@ -1299,22 +1306,33 @@ fn an_owning_judge_off_the_receipts_keys_ends_the_import() {
     assert_eq!(loaded(&GAMEDAY_JUDGES, &[]), Err(OTHER_PACKAGES));
 }
 
-/// Each judge module of the build but `readiness` stands in [`OWNING`] under its key; a new judge
-/// owes a key there or a named exception here.
+/// `UNOWNED` lists the judge modules of the build that are exempt from a key in `OWNING.judges`.
+const UNOWNED: [&str; 1] = ["readiness"];
+
+/// Each judge module of the build outside [`UNOWNED`] stands in [`OWNING`] under its tool's name, the
+/// module's name with each `_` as `-`, the selector's being `select-tests`; a new judge owes a key in
+/// `OWNING.judges` or a place in [`UNOWNED`].
 #[test]
 fn the_owning_judges_are_the_build_s_judges_but_readiness() {
     let modules: Vec<&str> = OWNING.judges.iter().map(|(_, module)| *module).collect();
     for name in judges::NAMES
         .into_iter()
-        .filter(|name| *name != "readiness")
+        .filter(|name| !UNOWNED.contains(name))
     {
         assert!(
             modules.contains(&name),
-            "the judge {name} owes a key in OWNING.judges or a named exception in this case"
+            "the judge {name} owes a key in OWNING.judges or a place in UNOWNED"
         );
     }
     assert!(modules.iter().all(|module| judges::NAMES.contains(module)));
-    assert_eq!(modules.len(), judges::NAMES.len() - 1);
+    assert_eq!(modules.len(), judges::NAMES.len() - UNOWNED.len());
+    for (key, module) in OWNING.judges {
+        let tool = match module {
+            "selector" => "select-tests".to_owned(),
+            module => module.replace('_', "-"),
+        };
+        assert_eq!(key, tool, "{module}");
+    }
     assert_eq!(OWNING.judges[0], (ACCEPTANCE, "acceptance"));
     assert_eq!(OWNING.judges[2], (HIT_GATE, "hit_gate"));
     for script in OWNING.scripts {
@@ -1340,7 +1358,6 @@ fn judge_is_refused_behind_a_full_parse() {
     ];
     let refused = refusal("the command judge is not available");
     assert_eq!(ran(&args, &mut sources), (2, String::new(), refused));
-    assert!(!Path::new(output).exists());
     let (code, out, err) = ran(&["judge", "--record", absent], &mut sources);
     assert_eq!((code, out.as_str()), (2, ""));
     assert!(

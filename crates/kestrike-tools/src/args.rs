@@ -207,8 +207,8 @@ impl<'t> Reader<'t> {
     /// `new` panics on any violation of these requirements: each row lists at least one name; each option
     /// name starts with `-`, spans at least two bytes, differs from `--`, and occurs exactly once in the
     /// table; a `Kind::Positional` row lists one name, which is not empty, opens with no dash and occurs
-    /// once in the table; the table holds exactly one `Kind::Help` row; `-h`, permitted on the help row
-    /// alone, is the only short name.
+    /// once in the table, and the table holds at most one such row; the table holds exactly one
+    /// `Kind::Help` row; `-h`, permitted on the help row alone, is the only short name.
     pub fn new(
         tool: &'t str,
         usage: &'t str,
@@ -233,14 +233,24 @@ impl<'t> Reader<'t> {
                     !name.is_empty() && !name.starts_with('-'),
                     "the positional name {name:?} opens with no dash"
                 );
+                continue;
+            }
+            for name in option.names {
+                assert!(
+                    name.starts_with('-') && name.len() >= 2 && *name != "--",
+                    "the option name {name} starts with a dash and differs from --"
+                );
             }
         }
+        let positionals = options
+            .iter()
+            .filter(|option| matches!(option.kind, Kind::Positional))
+            .count();
+        assert!(
+            positionals <= 1,
+            "the table holds at most one positional row"
+        );
         for (at, name) in names.iter().enumerate() {
-            assert!(
-                is_positional(options, name)
-                    || (name.starts_with('-') && name.len() >= 2 && *name != "--"),
-                "the option name {name} starts with a dash and differs from --"
-            );
             assert!(
                 !names[..at].contains(name),
                 "the option name {name} appears once"
@@ -297,10 +307,10 @@ impl<'t> Reader<'t> {
     }
 
     /// `parse_known` reads `args` as [`Reader::parse`] does and returns the leftover arguments, in
-    /// command-line order, beside the values. Each `Kind::Positional` row, in the table's order, takes
-    /// the first leftover that reads as a value, and the `--` that ends the options leaves the leftovers
-    /// where it stands directly before or behind that value; an empty positional row joins the refusal
-    /// of the required options at its place in the table.
+    /// command-line order, beside the values. The `Kind::Positional` row takes the first leftover that
+    /// reads as a value, and the `--` that ends the options leaves the leftovers where it stands
+    /// directly before or behind that value; an empty positional row joins the refusal of the required
+    /// options at its place in the table.
     pub fn parse_known(&self, args: &[OsString]) -> Parsed<(Values, Vec<OsString>)> {
         let args: Vec<&[u8]> = args.iter().map(|arg| arg.as_bytes()).collect();
         let mut kinds = Vec::with_capacity(args.len());
@@ -418,11 +428,10 @@ impl<'t> Reader<'t> {
             };
             let taken = extras.remove(place);
             values[row].push(OsStr::from_bytes(args[taken]).to_owned());
-            if let Some(beside) = extras
-                .iter()
-                .position(|&at| Some(at) == ended && (at + 1 == taken || taken + 1 == at))
+            if let Some(end) = ended
+                && (end + 1 == taken || taken + 1 == end)
             {
-                extras.remove(beside);
+                extras.retain(|&at| at != end);
             }
         }
         let missing: Vec<String> = self
@@ -651,12 +660,6 @@ impl<'a> Commands<'a> {
             Parsed::Refused { code, text } => Parsed::Refused { code, text },
         }
     }
-}
-
-fn is_positional(options: &[Opt], name: &str) -> bool {
-    options
-        .iter()
-        .any(|option| matches!(option.kind, Kind::Positional) && option.names == [name])
 }
 
 /// `ignored` returns the part of the text attached to the help name `string` that `parse` refuses, `None`

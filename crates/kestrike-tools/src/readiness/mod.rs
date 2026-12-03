@@ -47,7 +47,7 @@ pub use citations::{
 pub use classes::{
     acceptance_cited, check_citation, check_class, check_classes, gameday_kind, one_home,
 };
-pub use command::{ACCEPTANCE, HIT_GATE, OWNING, Owning, RECORD, run};
+pub use command::{ACCEPTANCE, HIT_GATE, OWNING, OwningKeys, RECORD, run};
 pub use committed::{Committed, context};
 pub use constants::{INPUT_LIMIT, README, RUNBOOKS};
 pub use decode::{decoded, unescape, unquote, unseen};
