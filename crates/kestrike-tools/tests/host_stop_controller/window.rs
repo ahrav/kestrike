@@ -5,7 +5,7 @@
 
 use kestrike_tools::host_stop::Signal;
 
-use super::plane::{CALLER, STATUS};
+use super::plane::{ALARMS, CALLER, STATUS};
 use super::steps::{Step, links, syncs};
 use super::{COPY, Case, listing};
 use crate::host_stop_support::free_lock;
@@ -37,6 +37,7 @@ fn a_deadline_that_passes_while_injection_is_made_aborts_once_the_roles_mark_sta
         let mut case = Case::new("deadline-mkdir");
         if !passes {
             assert_eq!(case.run(), 0, "{}", case.output());
+            assert_eq!(case.ops()[..3], [CALLER, STATUS, ALARMS]);
             continue;
         }
         let mut moved = false;
