@@ -7379,24 +7379,40 @@ fn fail_directory_reads() {
         len: filter.len() as u16,
         filter: filter.as_mut_ptr(),
     };
-    // SAFETY: `PR_SET_NO_NEW_PRIVS` takes no memory argument, and the kernel copies the filter `program` points at
-    // during the call.
-    let installed = unsafe {
-        libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0
-            && libc::syscall(
-                libc::SYS_seccomp,
-                libc::SECCOMP_SET_MODE_FILTER,
-                0,
-                &raw const program,
-            ) == 0
-    };
-    assert!(installed, "premise: this thread installs a seccomp filter");
+    let (set, unused): (libc::c_ulong, libc::c_ulong) = (1, 0);
+    let (mode, flags): (libc::c_long, libc::c_long) = (libc::SECCOMP_SET_MODE_FILTER.into(), 0);
+    let address = (&raw const program) as usize as libc::c_long;
+    // SAFETY: `PR_SET_NO_NEW_PRIVS` takes only scalar arguments.
+    let unprivileged =
+        unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, set, unused, unused, unused) };
+    assert_eq!(
+        unprivileged,
+        0,
+        "premise: this thread sets no_new_privs: {}",
+        io::Error::last_os_error()
+    );
+    // SAFETY: the kernel copies the filter `program` points at during the call.
+    let installed = unsafe { libc::syscall(libc::SYS_seccomp, mode, flags, address) };
+    assert_eq!(
+        installed,
+        0,
+        "premise: this thread installs a seccomp filter: {}",
+        io::Error::last_os_error()
+    );
 }
 
 /// `resolve` returns `Err(IdentityError::Unverifiable("controllers"))` when the controller listing opens and its
-/// first read fails.
+/// first read fails. A fresh child runs this case alone, so a host that refuses the filter ends that child.
 #[test]
 fn a_controller_listing_that_opens_and_whose_read_fails_is_unverifiable() {
+    exact_child::run(
+        "bind::identity_tests::a_controller_listing_that_opens_and_whose_read_fails_is_unverifiable",
+        CHILD_DEADLINE,
+        a_listing_read_under_the_filter_is_unverifiable,
+    );
+}
+
+fn a_listing_read_under_the_filter_is_unverifiable() {
     let fixture = Fixture::new(4096);
     let request = DeviceRequest::ebs(VOLUME);
     assert!(

@@ -2212,7 +2212,17 @@ fn a_fresh_admission_refuses_an_invalid_configuration_ahead_of_a_shared_reach() 
     use crate::bind::authority_tests::Placement;
     use crate::failover::admission::AdmissionError;
     use crate::failover::records::Reach;
-    let setup = recorded_attach(3, Live::Recorded, "0000:5e:13.4");
+    let setup = Setup::new();
+    let mapped = setup.lock.mappings().unwrap().nvme.unwrap();
+    assert_eq!(
+        crate::bind::identity_reach(mapped.kind, mapped.pci),
+        Reach::Shared,
+        "premise: the mapping is of shared reach, so the reach comparison passes a shared reach"
+    );
+    assert!(
+        (setup.lock.prepare_authority(setup.host(), &Placement)).is_ok(),
+        "premise: the admission passes, so the shared guard alone refuses a valid configuration"
+    );
     let invalid = crate::storage::SpdkConfig {
         queue_depth: 0,
         ..CONFIG
