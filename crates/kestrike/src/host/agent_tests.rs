@@ -5037,6 +5037,7 @@ pub(crate) fn held_load_final(record: &ShardRecord, run: Run) -> Status {
     };
     let load = RefusedLoad {
         refusal: crate::storage::LoadRefusal::Unreadable,
+        cause: None,
         retention: None,
         served: 0,
     };
@@ -5197,6 +5198,7 @@ fn held_load_status_builds_only_the_held_load_s_final_status() {
     let held = Exit::Held { recovery: target };
     let load = RefusedLoad {
         refusal: LoadRefusal::StaleWrite,
+        cause: None,
         retention: None,
         served: 0,
     };
@@ -5229,6 +5231,24 @@ fn held_load_status_builds_only_the_held_load_s_final_status() {
         entry.tenure,
         crate::failover::report::held_tenure(target),
         "the tenure the restart's bump wrote"
+    );
+    let clocked = RefusedLoad {
+        refusal: LoadRefusal::Unrestorable,
+        cause: Some(crate::storage::LoadCause::Clock),
+        ..load
+    };
+    let clocked = built(&held, Some(clocked), completed)
+        .unwrap()
+        .entry
+        .unwrap();
+    assert!(clocked.held_load());
+    assert_eq!(
+        (clocked.load_refusal, clocked.load_cause),
+        (
+            Some(LoadRefusal::Unrestorable),
+            Some(crate::storage::LoadCause::Clock)
+        ),
+        "the held entry carries the load's cause"
     );
     assert_eq!(built(&Exit::Stopped, Some(load), completed), None);
     assert_eq!(built(&Exit::Retire(target), Some(load), completed), None);

@@ -24,6 +24,24 @@ use crate::storage::{
     EngineBudget, FormatId, Labeled, LoadRefusal, MetadataOutcome, Operation, Readiness,
 };
 
+fn decided_fall_back<'a, P, D, T, S, L>(
+    gate: &HostGate,
+    owner: &mut crate::net::Owner<'_, 'a, '_, P, D, T>,
+    exit: &Exit,
+    client: &mut crate::storage::store::Client<S, L>,
+) -> Fallback
+where
+    P: crate::storage::Platform,
+    D: crate::storage::Disk,
+    T: crate::net::Datagrams<'a>,
+    S: crate::storage::store::Store,
+    L: crate::storage::store::WatermarkLog,
+{
+    let verdict = fallback::decided(owner, exit);
+    let recovery = &mut { crate::failover::report::RecoveryStatus::NO_ATTEMPT };
+    fall_back_owner(gate, owner, exit, verdict, (client, recovery))
+}
+
 fn commits(store: &Shared) -> usize {
     store.0.borrow().commit_count(&key())
 }
@@ -154,7 +172,7 @@ fn a_single_reach_restart_over_a_damaged_suffix_drops_once_and_the_next_incarnat
             owner.volume_metadata_outcome(),
             MetadataOutcome::Unloadable(LoadRefusal::StaleWrite)
         );
-        fall_back_owner(&gate, owner, exit, &mut client(&world.store))
+        decided_fall_back(&gate, owner, exit, &mut client(&world.store))
     });
     assert_eq!(held, Fallback::Held(fallback::Held::Identity));
     assert_eq!(
@@ -184,14 +202,14 @@ fn a_single_reach_restart_over_a_damaged_suffix_drops_once_and_the_next_incarnat
         );
         assert_eq!(writes, 0, "the refused load wrote nothing");
         let at = commits(&world.store);
-        let fallen = fall_back_owner(&gate, owner, exit, &mut client(&world.store));
+        let fallen = decided_fall_back(&gate, owner, exit, &mut client(&world.store));
         assert_eq!(commits(&world.store), at + 1, "the drop is one write");
         let Fallback::Dropped(dropped) = fallen else {
             panic!("the fallback ended {fallen:?}");
         };
         assert_eq!(dropped.version(), version.next().unwrap());
         let at = requests(&world.store);
-        let again = fall_back_owner(&gate, owner, exit, &mut client(&world.store));
+        let again = decided_fall_back(&gate, owner, exit, &mut client(&world.store));
         assert_eq!((again, requests(&world.store)), (Fallback::Kept, at));
         (bumped, *dropped.value())
     })
@@ -256,7 +274,7 @@ fn each_limit_class_on_single_reach_drops_once_and_the_next_incarnation_opens_co
         let fallen = incarnation((&world, &media), |owner, exit, _, _| {
             assert_eq!(owner.open_reason().to_string(), reason);
             let at = commits(&world.store);
-            let fallen = fall_back_owner(&gate, owner, exit, &mut client(&world.store));
+            let fallen = decided_fall_back(&gate, owner, exit, &mut client(&world.store));
             assert_eq!(commits(&world.store), at + 1, "{reason}");
             (fallen, shard_now(&world.store).1.binding)
         });
@@ -351,7 +369,9 @@ fn a_single_reach_restart_hands_its_committed_read_to_the_bring_up_and_the_fallb
             0,
             "the refused load wrote nothing"
         );
-        let fallen = fall_back(&gate, &mut unbrought, &mut client(&world.store));
+        let fallen = fall_back(&gate, &mut unbrought, &mut client(&world.store), &mut {
+            crate::failover::report::RecoveryStatus::NO_ATTEMPT
+        });
         let Fallback::Dropped(cleared) = fallen else {
             panic!("the fallback ended {fallen:?}");
         };
@@ -388,13 +408,13 @@ fn a_record_moved_behind_a_single_reach_restart_refuses_the_stepped_drop_and_kee
             "the moved record keeps the tenure and the checkpoint at a later version"
         );
         let at = commits(&world.store);
-        let fallen = fall_back_owner(&gate, owner, exit, &mut client(&world.store));
+        let fallen = decided_fall_back(&gate, owner, exit, &mut client(&world.store));
         assert_eq!(
             (commits(&world.store), shard_now(&world.store)),
             (at, (version, moved))
         );
         let at = requests(&world.store);
-        let again = fall_back_owner(&gate, owner, exit, &mut client(&world.store));
+        let again = decided_fall_back(&gate, owner, exit, &mut client(&world.store));
         assert_eq!((again, requests(&world.store)), (Fallback::Kept, at));
         fallen
     });
@@ -455,7 +475,7 @@ fn a_stepped_shared_restart_issues_one_drop_on_its_own_read_whatever_the_end_of_
         if row == "unanswered" {
             store.schedule(crate::storage::store::sim::Arm::Timeout { commit: false });
         }
-        let fallen = fall_back_owner(&gate, &mut owner, &exit, &mut client(&store));
+        let fallen = decided_fall_back(&gate, &mut owner, &exit, &mut client(&store));
         match designated {
             Some(designated) => {
                 assert_eq!(
@@ -485,7 +505,7 @@ fn a_stepped_shared_restart_issues_one_drop_on_its_own_read_whatever_the_end_of_
             }
         }
         let at = requests(&store);
-        let again = fall_back_owner(&gate, &mut owner, &exit, &mut client(&store));
+        let again = decided_fall_back(&gate, &mut owner, &exit, &mut client(&store));
         assert_eq!((again, requests(&store)), (Fallback::Kept, at));
         drop(release(Custody::Owner(Box::new(owner)), &control));
     }
@@ -557,8 +577,12 @@ fn crossed(detached: bool) -> (Fallback, Fallback, bool) {
         saved.name(left);
         clocked.name(right);
     }
-    let over_saved = fall_back(&gate, &mut clocked, &mut client(&intact));
-    let over_clocked = fall_back(&gate, &mut saved, &mut client(&intact));
+    let over_saved = fall_back(&gate, &mut clocked, &mut client(&intact), &mut {
+        crate::failover::report::RecoveryStatus::NO_ATTEMPT
+    });
+    let over_clocked = fall_back(&gate, &mut saved, &mut client(&intact), &mut {
+        crate::failover::report::RecoveryStatus::NO_ATTEMPT
+    });
     assert_eq!(shard_now(&damaged), before[0]);
     let kept = shard_now(&intact) == before[1];
     drop(release(saved.custody, &clocked_control));
@@ -569,17 +593,20 @@ fn crossed(detached: bool) -> (Fallback, Fallback, bool) {
 #[test]
 fn a_custody_crossed_between_two_held_bring_ups_takes_its_read_along_and_clears_nothing_of_the_other()
  {
-    let condition = Fallback::Refused(StoreError::Refused(Refusal::Condition));
-    let held = Fallback::Held(fallback::Held::Cause);
-    assert_eq!(crossed(false), (condition, held, true));
+    assert_eq!(crossed(false), (Fallback::Kept, Fallback::Kept, true));
 }
 
 #[test]
 fn negative_control_a_read_left_behind_by_a_crossed_custody_clears_the_record_of_a_load_held_for_the_clock()
  {
-    let (over_saved, over_clocked, kept) = crossed(true);
-    assert!(matches!(over_saved, Fallback::Dropped(_)), "{over_saved:?}");
+    let condition = Fallback::Refused(StoreError::Refused(Refusal::Condition));
     let held = Fallback::Held(fallback::Held::Cause);
+    assert_eq!(crossed(true), (held.clone(), condition, true));
+    let plant = |plant| fallback::PLANT.with(|planted| planted.set(plant));
+    plant(Some(fallback::Plant::DecidesAgain));
+    let (over_saved, over_clocked, kept) = crossed(true);
+    plant(None);
+    assert!(matches!(over_saved, Fallback::Dropped(_)), "{over_saved:?}");
     assert_eq!((over_clocked, kept), (held, false));
 }
 
@@ -722,7 +749,9 @@ fn a_start_whose_coverage_install_is_refused_returns_an_owner_that_holds_no_read
     unbrought.exit = Exit::Held {
         recovery: owner.tenure().target(),
     };
-    let fallen = fall_back(&gate, &mut unbrought, &mut client(&store));
+    let fallen = fall_back(&gate, &mut unbrought, &mut client(&store), &mut {
+        crate::failover::report::RecoveryStatus::NO_ATTEMPT
+    });
     assert_eq!((fallen, requests(&store)), (Fallback::Kept, at));
     drop(release(unbrought.custody, &control));
 }
@@ -792,7 +821,7 @@ fn on_a_sealed_area_a_single_reach_restart_drops_under_the_roots_label_and_holds
             assert_eq!(warm.cold_root, !wide, "a longer root {wide}");
             assert_eq!((warm.unread_units, warm.suffix_missed), (0, 0));
             assert_eq!(writes, 0, "the refused load wrote nothing");
-            fall_back_owner(&gate, owner, exit, &mut client(&world.store))
+            decided_fall_back(&gate, owner, exit, &mut client(&world.store))
         });
         let now = shard_now(&world.store).1;
         let bumped = ShardRecord {

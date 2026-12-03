@@ -76,7 +76,9 @@ fn a_third_incarnation_loads_warm_exactly_the_cold_tenures_publication_beside_un
         let Err(unbrought) = brought else {
             panic!("the load reached Live");
         };
-        fall_back(&gate, unbrought, &mut client(&store))
+        fall_back(&gate, unbrought, &mut client(&store), &mut {
+            crate::failover::report::RecoveryStatus::NO_ATTEMPT
+        })
     });
     assert!(matches!(fallen, Fallback::Dropped(_)), "{fallen:?}");
     let cleared = shard_record(&store);

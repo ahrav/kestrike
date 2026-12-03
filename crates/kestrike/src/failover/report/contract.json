@@ -26,7 +26,7 @@
       "zero": "a byte that is 0",
       "volume": "a length byte n, then the n ASCII bytes of the volume identifier, then zero bytes to the field's width",
       "label": "one byte of the label table the row names, coded as label_codes states",
-      "flags": "one byte whose bit i, counting from the least significant bit, carries the i-th field of bits; the other bits are 0",
+      "flags": "one byte whose bit i, counting from the least significant bit, carries the i-th field of bits; where the row names a label, the two bits above the bits carry that label's code of the table the row names, coded as label_codes states; the other bits are 0",
       "known_flags": "one byte whose bit i carries the value of the i-th field of bits and whose bit i + 4 marks that field known, as unavailable.known_flags states",
       "presence": "one byte: 1 when the group the row names is present and 0 when it is null",
       "flagged_u32": "a flag byte then a u32, as unavailable.flagged states",
@@ -203,7 +203,11 @@
           "entries.withheld",
           "entries.quarantine",
           "entries.flip"
-        ]
+        ],
+        "label": {
+          "field": "entries.load_cause",
+          "table": "load_cause"
+        }
       },
       {
         "field": "entries.withdrawal",
@@ -588,6 +592,7 @@
     "readiness": 1,
     "metadata": 1,
     "load_refusal": 1,
+    "load_cause": 1,
     "recovery.kind": 1,
     "recovery.outcome": 1,
     "recovery.check": 1,
@@ -626,6 +631,7 @@
     "entries.ended",
     "entries.exit",
     "entries.hold",
+    "entries.load_cause",
     "entries.load_refusal",
     "entries.metadata",
     "entries.named",
@@ -813,6 +819,11 @@
       "unrestorable",
       "other-encoding"
     ],
+    "load_cause": [
+      "saved",
+      "limit",
+      "clock"
+    ],
     "recovery.kind": [
       "restart",
       "takeover",
@@ -965,6 +976,7 @@
     "entries.invalidations",
     "entries.invalidations.limit",
     "entries.invalidations.used",
+    "entries.load_cause",
     "entries.load_refusal",
     "entries.metadata",
     "entries.named",
@@ -1139,7 +1151,8 @@
     "entries.hold": "label: the serving machine's hold on the last evaluated Report: clear no hold, held a recorded holder of another attachment or no holder holds the tenure with no flip request, pending a deposing status awaits its rejudge, superseded a successor observation, before any flip request, superseded a status withdrawal or a rejudge a deposing status awaits, whatever the withdrawal cause",
     "entries.readiness": "label: the volume's readiness word when the producer built the entry",
     "entries.metadata": "label: the attach's metadata outcome",
-    "entries.load_refusal": "label: the warm load's refusal",
+    "entries.load_refusal": "label: the warm load's refusal; on an entry whose attach opened cold after the cold fallback dropped the checkpoint of a refused load, that load's refusal",
+    "entries.load_cause": "label: the class of the check that refused the warm load whose refusal the entry names, present only beside that refusal; bits 3 and 4 of the flags byte",
     "entries.recovery.kind": "label: the sequence the last recovery attempt ran; lineage is a restart that ran the lineage arm against a recorded holder of another host: the restart completed through the arm, or the arm refused it at its full-table check, its Register, its preempt, its Report #2 command or a Report #2 it refused as unreadable, so the kind alone does not say that the arm preempted the predecessor; the entry's outcome and check say how far the arm got: a completed attempt reached its fencing boundary through the arm, after its preempt, and a refused one reads check recorded-holder and stopped inside the arm before that boundary; any other refusal inside the arm, a Report #2 refused on what it shows included, keeps kind restart",
     "entries.recovery.outcome": "label: where the last recovery attempt stands",
     "entries.recovery.check": "label: the check that refused the last recovery attempt, one label per top-level check of the restart, takeover and fresh sequences, a check name they share reading as one label",
@@ -1290,6 +1303,7 @@
               "used": 5
             },
             "load_refusal": null,
+            "load_cause": null,
             "metadata": "open",
             "named": false,
             "own_records": 1,
@@ -1471,6 +1485,7 @@
             "hold": null,
             "invalidations": "unavailable",
             "load_refusal": null,
+            "load_cause": null,
             "metadata": null,
             "named": false,
             "own_records": null,
@@ -1588,6 +1603,7 @@
             "hold": null,
             "invalidations": "unavailable",
             "load_refusal": null,
+            "load_cause": null,
             "metadata": null,
             "named": false,
             "own_records": null,
