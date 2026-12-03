@@ -46,6 +46,7 @@ CASES = {case.name: case for case in CHECK.cases()}
 CREATION_FIXTURES = CHECK.creation_fixtures
 STANDBYS_FIXTURES = CHECK.standbys_fixtures
 LOSS_FIXTURES = CHECK.loss_fixtures
+TENURE_FIXTURES = CHECK.tenure_fixtures
 # `JudgeQuint.result` reuses each case name's first computed input texts across calls in the same process.
 INPUTS = {}
 WITNESS_FIXTURES = CHECK.detect_witness_fixtures
@@ -57,6 +58,7 @@ CORE_REPLAYS = {
     "creation-replay": "failover::reconcile_tests::creation_replay::generated_creation_traces_replay",
     "standbys-replay": "failover::reconcile_tests::standbys_replay::generated_standbys_traces_replay",
     "loss-replay": "failover::reconcile_tests::loss_replay::generated_loss_traces_replay",
+    "tenure-replay": "failover::tenure_replay_tests::generated_tenure_traces_replay",
 }
 QUINT = "/opt/quint/npm/node_modules/.bin/quint"
 OBLIGATIONS = json.loads((ROOT / "verification/obligations.json").read_text())
@@ -232,6 +234,8 @@ class JudgeQuint(unittest.TestCase):
                   for root, seeds in LOSS_FIXTURES.SEEDED.items() for _ in seeds]
         directed = [len(recipe) for recipe in LOSS_FIXTURES.directed().values()]
         self.assertEqual(sorted(CHECK.replay_steps(CASES["loss-replay"])), sorted([*directed, *seeded]))
+        self.assertEqual(sorted(CHECK.replay_steps(CASES["tenure-replay"])),
+                         sorted(len(recipe) for _, recipe in TENURE_FIXTURES.RECIPES.values()))
         self.assertEqual(sorted(CHECK.replay_steps(CASES["detect-witness-replay"])),
                          sorted(map(len, WITNESS_FIXTURES.witness_recipes().values())))
         self.assertIsNone(CHECK.replay_steps(CASES["connect-replay"]))
@@ -240,6 +244,7 @@ class JudgeQuint(unittest.TestCase):
         for name, module, trace in (("creation-replay", CREATION_FIXTURES, "racing_attaches"),
                                     ("standbys-replay", STANDBYS_FIXTURES, "run_enrollOne"),
                                     ("loss-replay", LOSS_FIXTURES, "run_retirement"),
+                                    ("tenure-replay", TENURE_FIXTURES, "takeover_reaches_fb"),
                                     ("detect-witness-replay", WITNESS_FIXTURES, "ExhaustedThenSilent")):
             declared = module.fixtures()
             model, metadata = declared[trace]
@@ -415,6 +420,13 @@ class JudgeQuint(unittest.TestCase):
                                    ('settings', {}), ('limits', {'cap': 1, 'attach': 9})))
         self.assert_fixtures_bind(directory, 'standbys', declared, 'step_5b20',
                                   (('model_sha256', '0' * 64), ('seed', '0x5b21'), ('steps', 0)))
+
+    def test_tenure_fixtures_bind_model_roots_recipes_seeds_and_lengths(self):
+        declared = TENURE_FIXTURES.fixtures()
+        recipe = declared['takeover_reaches_fb'][1]['recipe']
+        self.assert_fixtures_bind(ROOT / TENURE_FIXTURES.FIXTURES, 'tenure', declared, 'takeover_reaches_fb',
+                                  (('model_sha256', '0' * 64), ('recipe', recipe[::-1]), ('steps', len(recipe) - 1),
+                                   ('root', 'fresh'), ('seed', '0x0')))
 
     def test_loss_fixtures_bind_model_recipes_roots_seeds_and_lengths(self):
         declared = LOSS_FIXTURES.fixtures()

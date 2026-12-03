@@ -1,7 +1,7 @@
 """Tenure model cases: typecheck, each safety invariant, reachability witnesses, the directed runs, the negative
 recipes, the mutated runs that must pass, the prefixed takeover search with its reach companion and the planted
-mutations, with the restart and takeover schedules for the invariants that check there, and the reclaim and handoff
-schedules' prefix roots, runs and mutants.
+mutations, with the restart and takeover schedules for the invariants that check there, the reclaim and handoff
+schedules' prefix roots, runs and mutants, and the Rust replay of the traces `tenure_fixtures.py` regenerates.
 
 A run is a recipe of model actions that restricts the scheduler to one schedule; it passes only when TLC checks
 `safety` over the whole recipe, one state per action after `init`, and its last state holds the end its `RUNS` entry
@@ -29,6 +29,9 @@ standbys_checks = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(standbys_checks)
 items = standbys_checks.items
 
+# The ignored replay test, which regenerates the traces of `tenure_fixtures.py`, requires them to equal the committed
+# ones and replays them against `ServingAuthority::admit`.
+REPLAY_TEST = "failover::tenure_replay_tests::generated_tenure_traces_replay"
 CONSTANTS = {"BOUND": "9"}
 INVARIANTS = ("OneActiveVolumePerShard", "NoEpochReuse", "NoBumpAfterFlip", "OneFlipPerGeneration",
               "ReplacedSpareNeverActive", "AttachOutsideDesiredStateRetires", "RecordedAttachRetiresNothing", "FreshIsEmpty",
@@ -2217,6 +2220,7 @@ def cases(Case):
                    **schedule(name))
     yield from reclaim_cases(Case)
     yield from handoff_cases(Case)
+    yield Case("tenure-replay", command="replay", family="tenure")
 
 
 # The items a case's instance drops when nothing the case checks names them. Constants, types and variables stay.
@@ -2277,12 +2281,12 @@ def mutated(text, mutations, case_name):
 
 
 def inputs(case, source):
-    """The case's instance files. A case other than the typecheck has its model pruned to what the case reaches
+    """The case's instance files. A case other than the typecheck and the replay has its model pruned to what the case reaches
     (`prune`), and each of its mutations must change that instance by itself: a mutation whose omission leaves the
     same instance, or leaves a later mutation's target absent or repeated, raises ValueError."""
     original = (source / "tenure.qnt").read_text()
     text = mutated(original, case.mutations, case.name)
-    if case.command != "typecheck":
+    if case.command not in ("typecheck", "replay"):
         keep = entries(case)
         text = prune(text, keep, case.name)
         for at in range(len(case.mutations)):
@@ -2305,6 +2309,8 @@ def inputs(case, source):
 
 
 def command(case, quint, directory, port):
+    if case.command == "replay":
+        return ["cargo", "test", "-p", "kestrike", "--lib", "--", "--ignored", "--exact", REPLAY_TEST, "--nocapture"]
     if case.command == "typecheck":
         return [quint, "typecheck", "tenure.qnt"]
     if case.recipe:

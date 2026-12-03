@@ -473,6 +473,11 @@ when the step's test selection or the nightly pin changes.
   a shared 16-vCPU Graviton4 host under Quint 0.33.0 and that host's aarch64
   build of Node.js v24.22.3, after the build, 36.81 to 36.88 seconds in the
   same three runs as the case with cargo's start,
+  the `tenure-replay` case, whose test regenerated its 22 traces eight Quint
+  runs at a time and replayed them in 21.1 to 21.7 seconds in three runs on an
+  8-vCPU aarch64 host under Quint 0.33.0 and that host's aarch64 build of
+  Node.js v24.22.3, after the build, 21.2 to 21.8 seconds in two of those
+  runs as the case with cargo's start,
   the 19 declared-hold detect cases, which took 87 seconds at eight workers
   on a 96-vCPU Graviton4 (Neoverse V2) host under Quint 0.33.0 and Apalache
   0.62.1 with that host's aarch64 builds of Node.js v24.22.0 and Temurin

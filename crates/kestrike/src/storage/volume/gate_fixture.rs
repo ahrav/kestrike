@@ -12,6 +12,7 @@ use super::super::device::{
 };
 use crate::failover::evidence::{Pair, RESERVATION_CONFLICT, Registrant};
 use crate::failover::identity::{Epoch, Exhid, Incarnation, Key};
+use crate::failover::serving::{Event, Outcome, State, Token};
 
 /// A serving clock that advances one microsecond at every read, so a step that never completes reaches its
 /// deadline after as many polls as the deadline holds microseconds. A read past [`TICKS`] panics, so a wait that
@@ -85,6 +86,31 @@ pub(crate) fn bounds_with(
         clock_error,
     )
     .expect("a window above the Report period, the deadline and the clock error")
+}
+
+/// Crosses `authority`'s serving machine into `Recovering` on `fenced`, or with `None` on the fencing-boundary value
+/// the authority carries, the call the attach gate's pass makes, and returns the token the machine then holds.
+/// `None` when there is no value to cross on or the machine refuses the crossing.
+pub(crate) fn cross(
+    authority: &mut super::ServingAuthority,
+    fenced: Option<super::Fenced>,
+) -> Option<Token> {
+    let fenced = fenced.or_else(|| authority.pending_fence.take())?;
+    let crossed = authority.machine.cross_boundary(&fenced);
+    matches!(
+        crossed,
+        Outcome::Moved {
+            to: State::Recovering,
+            ..
+        }
+    )
+    .then(|| authority.machine.token())
+    .flatten()
+}
+
+/// Steps `authority`'s serving machine with `event`, as a volume's turn delivers it.
+pub(crate) fn deliver(authority: &mut super::ServingAuthority, event: Event) -> Outcome {
+    authority.machine.step(event)
 }
 
 pub(crate) struct ZeroClock;

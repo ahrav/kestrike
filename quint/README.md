@@ -1628,8 +1628,11 @@ reply is `unknown-transfer-resumes`; a wrong recovery cut is
 blotter pull request 2019 adds.
 
 A pass shows these properties over one shard, three hosts and the roots'
-bounds and nothing beyond them, and nothing about Rust, since no tenure trace
-is replayed (#136). No tenure invariant requires the drain before the
+bounds and nothing beyond them. Of the Rust, the replay below shows the
+serving authority's admission on its committed traces and nothing else: the
+fencer's sequences, the serving Report's judgment and the owner's poll have
+no tenure trace replayed against them (#136). No tenure invariant requires
+the drain before the
 withdrawal: a planned restart or a transfer issued from the serving phase
 with no `planDrain`, and a command action of a draining attempt, each pass
 every handoff root they can fire in, so the order of the drain and the
@@ -1656,6 +1659,105 @@ of the host's own earlier attach, and for a resolvable holder at Report #2.
 instance with only what its case reaches, as the arm root's paragraph above
 states, so the handoff schedule's actions reach the instances of the handoff
 cases alone.
+
+### Replay against the serving authority
+
+`crates/kestrike/src/failover/tenure_replay_tests.rs` replays committed
+traces of [tenure.qnt](tenure.qnt) against `ServingAuthority::admit`. Hosts
+`h1`, `h2` and `h3` are the test fixtures' hosts A, C and B. Each model
+process is one attempt with a store client of its own over the simulated
+store. It reads the shard record where the process reads it (`start`,
+`restartRecords`, `takeoverStart`), and at `decide` the client issues the
+write the request stands for, `Client::bump` or `Client::take_over`, under
+that write's own exact-version condition. `reply` activates the attempt's
+session from an acknowledged commit (`Session::activate`), and `timeout`
+drops the client's answer, so that attempt never holds a session. At the step
+that puts the process in `fb` (`freshReport`, `restartReport2`),
+`Fenced::fresh` or `Fenced::restarted` judges a Report that shows the
+registrants and the holder of the model's state, the authority is built from
+the session, its gate crosses on that value, and an own-holder Report
+submitted at the turn's reading opens its window; behind the crossing and
+behind each readiness event the authority must refuse a device read, a fill
+and a reply under the crossing's token. `observe`
+delivers the withdrawal of the cause the step records. A trace from
+`reclaimInit` starts with `h1` serving at `E = 1`, built by the same steps.
+
+After every step, the initial state included, the stored shard record's
+owner, `E` and standby equal `rec`, and `admit`, for a device read, a fill
+and a reply on a serving-clock reading that is the trace's `turn`, answers
+`Ok` for exactly the processes that are `active` and in `fb`, the guard of
+the model's `command`; `command` and `freshWrite` require the `Ok` at their
+step. On a trace from `init` the comparison of the record leaves out the
+standby: the model names `h2` standby from `E = 0`, and the code's record
+names one only after the owner's fresh Report.
+
+[tenure_fixtures.py](tenure_fixtures.py) declares the 22 traces committed
+under `crates/kestrike/src/failover/tenure_replay_fixtures`, 226 steps in
+all, each the recipe of one of its `RECIPES` from the root the entry names:
+three from `init` (the first acquisition, its bump's reply lost after the
+commit and before it) and nineteen from `reclaimInit` (a takeover to its
+FB, by an unnamed host, over a moved designation, a chain of two after the
+first successor stopped, a paused successor behind a later holder; a
+takeover whose reply was lost or whose successor stopped, and the same
+host's restart through the lineage arm, to its FB and with its Register or
+its preempt failing; a restart to its FB, with its ready wait, its Report #1,
+its preempt or its Report #2 failing, with its bump's reply lost after the
+commit and before it, and racing a takeover that loses and one that wins).
+A recipe names only actions of the generator's `ACTIONS`, 24 names. The
+replay requires each step's event to be one that the recipe's action for the
+step records: `decideAny` and `decideOf` both record `decide`,
+`restartDeviceFail` records `restartLineagePreemptFailed` where it fails the
+lineage preempt, and every other action records its own name. It also
+requires the entry's arguments to be the state's: a process number is the
+event's process, the host of `start`, `restartRecords` and `takeoverStart`
+is the host of the process the step starts, the host of `nameStandby` is the
+record's standby, the cause of `observe` is the observation the step
+records, and the flag of `restartPreempt` is what the registrants show where
+the preempt's own key was registered and holding before the step. The committed
+recipes name each of the 24 actions, and the traces reach each of the 24
+events. A trace records
+the model's SHA-256, its root, its seed and its recipe under `#meta.tenure`,
+and the replay refuses a trace whose digest differs from the model's. The
+`tenure-replay` case of the Quint lane regenerates the traces, requires them
+to equal the committed ones and replays them.
+
+The evidence is sampled: it covers the committed schedules alone. The link
+leaves out:
+
+- the fencer's steps between an attempt's write and its boundary
+  (`restartReady` to `restartDeviceFail`, `takeoverReport1`,
+  `takeoverPreempt`, `takeoverCrash`), which run no code here, so nothing in
+  it shows `RecordsBeforeDevice`, `TakeoverCasBeforeDevice` or
+  `OwnBumpBeforePreempt` of the Rust (#136);
+- the withdrawals the serving Report's judgment and the owner's poll produce
+  (`reportPoll`, `statusDeposition`, `poll`, `pollEntries`), the reclaim and
+  the handoff, and `midTenure`, `land` and `landQueued`: no recipe may name
+  them;
+- time: the model has no clock, so a window opens at the turn of its
+  boundary and never ends. A replay step shows that `admit` judges on a
+  reading taken for the effect only where that reading and the authority's
+  stored sample lie on two sides of the window's start;
+  `storage::volume::effect_clock_tests` covers a stale sample inside a window
+  that a fresh reading has left;
+- a volume's bootstrap between the boundary and the first effect, whose
+  events the replay delivers at the boundary's step;
+- the activation write of a first acquisition: the replay mints the boundary
+  value at `freshReport`, the model's FB, one step before `Fresh::run`
+  returns it. `Fresh::run` writes the activation record through its `Device`
+  under that value and returns behind the write, so the `Ok` the replay
+  requires at `freshWrite` stands for no production `admit` call;
+- the Report the boundary value judges, which shows the model's table and
+  not one the code's commands built;
+- record versions, which are the store's where the model conditions on
+  fields.
+
+The controls plant one defect each and name the step that fails: a trace
+with its `decide` or its Report #2 step dropped, each compared part of a
+trace altered alone, the action and each kind of argument a recipe names for
+a step and the recipe's length among them, an observation that withdraws nothing, and an own-holder
+Report delivered ahead of the last check that the authority is closed, which
+fails at the boundary's step. One more control calls that check on answers
+the machine does not give, an `Ok` for one operation of the three.
 
 ## Prefix model
 
