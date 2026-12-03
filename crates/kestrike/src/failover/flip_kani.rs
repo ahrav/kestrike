@@ -499,7 +499,8 @@ mod verification {
             | Writer::Bound { .. }
             | Writer::Takeover { .. }
             | Writer::Designation { .. }
-            | Writer::Transfer { .. } => (false, None, false),
+            | Writer::Transfer { .. }
+            | Writer::Dropped { .. } => (false, None, false),
         };
         let eligible = labelled && tenure;
         let held_pending = |same: bool| {
