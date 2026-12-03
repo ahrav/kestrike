@@ -1,9 +1,8 @@
 //! Record rules use these patterns to match names, tickets, commit IDs, and source text.
 //!
 //! Each [`Pattern`] matches a whole text. A word character is a code point of
-//! [`python::WORD`](crate::python::WORD), which includes letters, numbers and `_`; decimal digits
-//! qualify only if Unicode assigned them by version 13.0. [`PATHED`] uses ASCII rules for byte word
-//! boundaries and whitespace.
+//! [`python::WORD`](crate::python::WORD): a letter, a number or `_` that Unicode had assigned by
+//! version 13.0. [`PATHED`] uses ASCII rules for byte word boundaries and whitespace.
 
 use std::sync::LazyLock;
 
