@@ -815,7 +815,7 @@ struct NativePool {
 }
 
 /// Initializes the EAL with no PCI, no hugepages, 64 MiB and no shared memory, which gives the calling thread an lcore without a device, a hugepage or root.
-fn initialize_eal() {
+pub(super) fn initialize_eal() {
     let mut opts = sys::spdk_env_opts {
         opts_size: size_of::<sys::spdk_env_opts>(),
         // SAFETY: the options are plain data that `spdk_env_opts_init` fills.

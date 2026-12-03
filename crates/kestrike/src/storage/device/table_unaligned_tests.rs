@@ -76,9 +76,9 @@ fn pool_of(op: Operation) -> PoolKind {
 #[derive(Debug, PartialEq, Eq)]
 enum Outcome {
     /// The table refused: the refusal, whether the rejection carries the
-    /// buffer the caller submitted (its offset, and its pool, index and
-    /// incarnation), and that buffer's pool while the caller holds the
-    /// rejection.
+    /// buffer the caller submitted (its offset from the arena's base, which
+    /// fixes its pool and index, and its incarnation), and that buffer's
+    /// pool while the caller holds the rejection.
     Refused {
         refusal: Refusal,
         own_buffer: bool,
@@ -94,9 +94,10 @@ enum Outcome {
 #[derive(Debug, PartialEq, Eq)]
 enum Ending {
     /// The command's own terminal: whether it names the command's token,
-    /// returns the buffer the caller submitted (its offset, and its pool,
-    /// index and incarnation), and moved the bytes (the device's bytes into
-    /// a read's buffer, a write's bytes onto the device).
+    /// returns the buffer the caller submitted (its offset from the arena's
+    /// base, which fixes its pool and index, and its incarnation), and moved
+    /// the bytes (the device's bytes into a read's buffer, a write's bytes
+    /// onto the device).
     Own {
         op: Operation,
         own_token: bool,
@@ -167,6 +168,7 @@ fn run(block_size: u32, op: Operation, len: u32) -> Seen {
     let mut table = CommandTable::new(disk, &arena, DEPTH, &mut EngineBudget::new(usize::MAX))
         .map_err(|(error, _)| error)
         .unwrap();
+    let block_size = table.geometry().block_size();
     let on_device = pattern(len, 0x00);
     let written = pattern(len, 0x5A);
     control.write_device(START as usize, &on_device);
@@ -224,7 +226,6 @@ fn run(block_size: u32, op: Operation, len: u32) -> Seen {
             released: false,
         };
     }
-    let block_size = table.geometry().block_size();
 
     let mut out = Vec::with_capacity(usize::from(DEPTH));
     let mut endings = Vec::new();
@@ -292,12 +293,10 @@ fn run(block_size: u32, op: Operation, len: u32) -> Seen {
 /// The premises every run shares: the table reports the run's block size,
 /// and before the submit it holds nothing while the caller holds the buffer.
 fn premises(seen: &Seen, block_size: u32) {
-    if !matches!(seen.outcome, Outcome::Unwound(_)) {
-        assert_eq!(
-            seen.block_size, block_size,
-            "premise: the table's geometry reports the block size the run set: {seen:?}"
-        );
-    }
+    assert_eq!(
+        seen.block_size, block_size,
+        "premise: the table's geometry reports the block size the run set: {seen:?}"
+    );
     let (table, pool, _) = seen.before;
     assert_eq!(
         (table.pending, table.abandoned, table.free_slots),
@@ -375,8 +374,9 @@ fn accepted_whole(block_size: u32, op: Operation, len: u32) {
         "the accepted command took one driver call: {seen:?}"
     );
     assert_eq!(
-        seen.driver.0, 1,
-        "the driver accepted the command: {seen:?}"
+        seen.driver,
+        (1, 1),
+        "the driver accepted the command and holds it: {seen:?}"
     );
     assert_eq!(
         seen.endings,

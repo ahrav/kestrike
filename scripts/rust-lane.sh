@@ -72,7 +72,13 @@ drain_group() {
 
 # Background children inherit ignored SIGINT, so shutdown sends SIGTERM. The
 # exit record marks the lane interrupted, whatever a judged run wrote before.
+# The copier of a judged suite's output is no member of the suite's group and
+# reads until the last holder of the suite's pipe closes it, which a process
+# outside that group may never do, so the stop kills the copier: run.txt then
+# holds what was copied until the stop. Bash unsets COPY_PID when it reaps the
+# copier, so the kill goes to no process ID this shell has reaped.
 on_signal() {
+  local copier
   trap '' TERM INT
   printf '143\n' > "$EVIDENCE/exit.txt"
   [ -z "$TIMER" ] || kill "$TIMER" 2>/dev/null || true
@@ -83,6 +89,11 @@ on_signal() {
     kill -KILL -- "-$CHILD" 2>/dev/null || true
   elif [ -n "$CHILD" ]; then
     stop_group "$CHILD"
+  fi
+  copier=${COPY_PID-}
+  if [ -n "$copier" ]; then
+    kill -KILL "$copier" 2>/dev/null || true
+    wait "$copier" 2>/dev/null || true
   fi
   exit 143
 }
@@ -313,12 +324,38 @@ listings() {
     --ignored "$EVIDENCE/ignored.txt" > "$EVIDENCE/selection.json"
 }
 
+# Runs RUN, the lane's suite, under its watchdog, records its exit status and judges what it printed. The suite's
+# standard output and error are a pipe, and a copier of the lane's own, outside the suite's process group, writes
+# what arrives into run.txt. No process of the suite holds a descriptor of that file, so through the streams it
+# inherits a process of the suite adds to run.txt by printing and neither truncates the file nor writes over a line
+# that stands in it. The file opened by its name is the hold's to refuse, in a lane that has one. The pipe is this
+# shell's standard output while the suite runs, and the shell prints nothing there: run.txt holds what the suite
+# printed and no line of the lane's, and the watchdog's line goes to the lane's standard error. The copier ends
+# when the last holder of the pipe has closed it, and the lane waits for that end ahead of the judge, so run.txt
+# holds the tail of a suite its watchdog stopped. The copier holds one end of a second pipe on its descriptor 3
+# until it ends, and the lane reads the other: a process that outlives the suite with the suite's pipe open holds
+# the lane 30 seconds, after which the lane kills the copier, says so on standard error and judges what the suite
+# had printed by then. A copier that ended at anything but the pipe's end, on a signal or a failed write, fails the
+# lane: run.txt may lack lines the suite printed.
 judge() {
-  local watchdog=$1 code
+  local watchdog=$1 code copier out ended waited
   shift
-  code=0
-  deadline "$watchdog" "${RUN[@]}" > "$EVIDENCE/run.txt" 2>&1 || code=$?
+  code=0 waited=0
+  coproc COPY { exec cat 3>&1 > "$EVIDENCE/run.txt"; }
+  copier=$COPY_PID
+  exec {out}>&"${COPY[1]-}"- {ended}<&"${COPY[0]-}"-
+  deadline "$watchdog" bash -c 'exec "$@" 2>&1' bash "${RUN[@]}" >&"$out" || code=$?
   printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
+  exec {out}>&-
+  read -r -t 30 -u "$ended" || waited=$?
+  exec {ended}<&-
+  if [ "$waited" -gt 128 ]; then
+    echo "judge: a process holds the suite's output open 30 seconds after the suite ended; run.txt holds what the suite printed until now" >&2
+    kill -KILL "$copier" 2>/dev/null || true
+    wait "$copier" 2>/dev/null || true
+  else
+    wait "$copier" || fail "the copy of the suite's output ended $? ahead of the output's end; run.txt may lack lines the suite printed"
+  fi
   python3 scripts/select-tests.py run "$@" --list "$EVIDENCE/list.txt" \
     --ignored "$EVIDENCE/ignored.txt" --output "$EVIDENCE/run.txt" --exit "$code" \
     > "$EVIDENCE/report.json"
@@ -337,9 +374,9 @@ runner_variable() {
 
 # Sets HELD to the variable that has the peak runner start each test binary in a Landlock domain where no file under
 # EVIDENCE opens for a change and no name there changes, and says so in the summary, where this host's kernel offers
-# such a domain. A test process then changes no file under EVIDENCE but the one it holds open from its start: run.txt
-# is the standard output and error each test binary inherits, and a held process writes and truncates it through
-# those streams. The checkout's other files stay the suite's to write, the scripts this lane runs after it among
+# such a domain. A test process then opens no file under EVIDENCE for a change, and the standard output and error it
+# starts with are no file there: they are the pipe `judge` copies into run.txt, so a test process changes no line that
+# stands in that file. The checkout's other files stay the suite's to write, the scripts this lane runs after it among
 # them. A process of the domain mounts nothing, which `unheld_case` answers for the one case that mounts. A held
 # process makes no entry directly in a directory above EVIDENCE, the home directory among them where the checkout is
 # below it, and the bind, SPDK connect and soak tests make their state below `~/.tmp` on first use, so the lane
@@ -352,9 +389,9 @@ suite_hold() {
     HELD=(PEAK_RSS_HOLD="$EVIDENCE")
     [ -z "${HOME:-}" ] || mkdir -p -m 700 "$HOME/.tmp"
     summary "- each test binary of the suite starts in a Landlock domain where it opens no file under $EVIDENCE"\
-" to change it, changes no name there and mounts nothing. It still writes and truncates run.txt there, the standard"\
-" output and error it inherits, and it writes the files outside $EVIDENCE that its user may write, this lane's"\
-" scripts among them"
+" to change it, changes no name there and mounts nothing. Its standard output and error are a pipe this lane"\
+" copies into run.txt, so it holds no descriptor of that file. It writes the files outside $EVIDENCE that its user"\
+" may write, this lane's scripts among them"
   fi
 }
 
