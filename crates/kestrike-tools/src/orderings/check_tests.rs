@@ -201,16 +201,29 @@ fn refused(plants: Plants<'_>, name: &str, holds: &str) -> Value {
     refused_at(&top(), plants, name, holds)
 }
 
-/// Asserts that the check over `plants` refuses `name` with exactly `message`.
-fn sentence(plants: Plants<'_>, name: &str, message: &str) {
-    let report = checked(plants).0;
+/// Asserts that the check over `plants` exits 1, credits nothing and refuses `name` with exactly
+/// `message`, compared by code points, and returns its report.
+fn sentence(plants: Plants<'_>, name: &str, message: &str) -> Value {
+    let report = refused(plants, name, message);
     assert!(
-        messages_of(&report, name)
-            .iter()
-            .any(|found| found == message),
+        refusals_of(&report, name).contains(&&string(message)),
         "{name}: {message:?} in {:?}",
         member(&report, "refusals")
     );
+    report
+}
+
+/// Asserts that the check over `plants` exits 1, credits nothing and lists exactly the refusals
+/// `expected`, each a name and a message, in that order, and returns its report.
+fn refused_exactly(plants: Plants<'_>, expected: &[(&str, &str)], label: &str) -> Value {
+    let (report, code) = checked(plants);
+    assert_eq!(
+        (code, member(&report, "credited")),
+        (1, &Value::Bool(false)),
+        "{label}: {report:?}"
+    );
+    assert_eq!(refusal_pairs(&report), pairs(expected), "{label}");
+    report
 }
 
 fn with_catalog(change: impl FnOnce(&mut Value)) -> Plants<'static> {
@@ -2790,7 +2803,8 @@ fn a_loom_failure_in_no_string_literal_is_refused() {
     let run = format!("{FILL_MODEL}two_owners_on_one_key_and_a_servicer_observing_the_run");
     let one = [run.as_str()];
     let two = [run.as_str(), scan];
-    let plants: [(&str, &str, &str, &[&str]); 6] = [
+    let reversed = [scan, run.as_str()];
+    let plants: [(&str, &str, &str, &[&str]); 7] = [
         ("absent", "unrun", "a record departed twice", &one),
         ("a kill row", "kill", "a record departed twice", &one),
         ("code text, not a literal", "unrun", "fill::depart", &one),
@@ -2799,6 +2813,12 @@ fn a_loom_failure_in_no_string_literal_is_refused() {
             "unrun",
             "a departed record whose owner had not ended",
             &two,
+        ),
+        (
+            "in one model file of two, the other file's test first",
+            "unrun",
+            "a departed record whose owner had not ended",
+            &reversed,
         ),
         ("a substring of a literal", "unrun", "a", &one),
         (
@@ -2880,11 +2900,6 @@ fn a_loom_failure_two_message_literals_hold_is_refused() {
         .filter(|content| *content == "protection violated: anchor released twice")
         .count();
     assert_eq!(held, 2);
-    refused(
-        grace_unpin(grace_entry("anchor released twice")),
-        "reference",
-        "grace-unpin: the failure 'anchor released twice' lies in more than one message literal",
-    );
     sentence(
         grace_unpin(grace_entry("anchor released twice")),
         "reference",
@@ -3315,8 +3330,9 @@ fn a_survives_row_with_an_empty_reason_is_refused() {
         "disposition",
         "fill-depart-held: its survives disposition lacks a field",
     );
-    sentence(
+    let report = sentence(
         with_catalog(|catalog| {
+            survived(catalog);
             decided(
                 catalog,
                 "fill-depart-held",
@@ -3327,6 +3343,8 @@ fn a_survives_row_with_an_empty_reason_is_refused() {
         "disposition",
         "fill-depart-held: its survives disposition lacks a field, holds an empty one or has the wrong shape",
     );
+    assert_eq!(*member(&report, "unrun"), Value::Array(Vec::new()));
+    assert_eq!(items(member(&report, "refusals")).len(), 1, "{report:?}");
 }
 
 #[test]
@@ -3385,18 +3403,6 @@ fn a_disposition_that_names_no_run_is_refused_outside_the_unmodeled_rows() {
         .collect();
     expected.sort();
     assert_eq!(refused_ids, expected);
-    refused(
-        with_catalog(|catalog| {
-            decided(
-                catalog,
-                "grace-visit",
-                "survives",
-                value(r#"{"reason": "planted", "passed": []}"#),
-            );
-        }),
-        "disposition",
-        "grace-visit: its survives disposition names no run",
-    );
     sentence(
         with_catalog(|catalog| {
             decided(
@@ -3456,12 +3462,7 @@ fn a_row_with_two_dispositions_or_none_is_refused() {
     let changes: [(Change<'_>, usize, &str); 2] =
         [(&two, 2, "['survives', 'unrun']"), (&none, 0, "[]")];
     for (change, count, held) in changes {
-        let report = refused(
-            with_catalog(change),
-            "disposition",
-            &format!("grace-visit: it holds {count} dispositions"),
-        );
-        sentence(
+        let report = sentence(
             with_catalog(change),
             "disposition",
             &format!("grace-visit: it holds {count} dispositions {held}"),
@@ -4520,7 +4521,10 @@ fn with_extra(function: &str, planted: Vec<Value>) -> Plants<'static> {
 /// that blank is refused as covering test-only text, with exit 1 and no credit. With the same code
 /// points written as spaces in the source, the same find and replace are accepted, as is a find that
 /// stands beside the blank and covers none of it. A find that covers the blank's last or first code
-/// point alone, and one that holds no site, draw the same refusal.
+/// point alone, and one that holds no site, draw the same refusal. The checker accepts a find on the
+/// line below the blank after a two-byte character that the production text keeps, where byte offsets
+/// exceed code-point offsets, and rejects a find in that source that covers the blank's last code
+/// point and deletes the fence.
 #[test]
 fn a_find_across_a_blanked_test_only_statement_is_refused() {
     let call = "std::sync::atomic::fence(Ordering::SeqCst);";
@@ -4551,10 +4555,31 @@ fn a_find_across_a_blanked_test_only_statement_is_refused() {
     let function = format!("fn extra() {{\n    #[cfg(test)]\n    {statement}\n    {call}\n}}");
     let adjacent =
         format!("fn extra() {{\n    #[cfg(test)] {statement}{call}#[cfg(test)] {statement}\n}}");
-    for function in [function.clone(), adjacent] {
+    let kept = format!(
+        "fn extra() {{\n    let kept = \"\u{e9}\";\n    #[cfg(test)]\n    {statement}\n    {call}\n}}"
+    );
+    for function in [function.clone(), adjacent, kept.clone()] {
         accepted(with_extra(&function, vec![planted_row(&beside)]));
     }
     let covers = format!("planted: its find covers test-only text of {FILL}");
+    let last = [
+        ("find", string(&format!(" \n    {call}"))),
+        ("replace", string(" \n    ")),
+    ];
+    refused_exactly(
+        with_extra(&kept, vec![planted_row(&last)]),
+        &[
+            ("find", covers.as_str()),
+            (
+                "unrowed site",
+                &format!(
+                    "{FILL}:{}: {call} lies in no row's find",
+                    committed_line(FILL, ANCHOR) + 4
+                ),
+            ),
+        ],
+        "the blank's last code point behind a kept two-byte character",
+    );
     let unsited = format!("fn extra() {{\n    {blank}");
     let first = "fn extra() {\n     ".to_owned();
     for find in [format!(" \n    {call}"), first, unsited] {
@@ -5590,6 +5615,8 @@ fn a_production_file_a_source_named_dot_rs_includes_and_files_lacks_is_refused()
 /// A path holder that `read` refuses holds no path attribute: with the fill module moved by a path
 /// attribute, the holder's own attribute for `fill.rs` gives the refusal of a file declared elsewhere
 /// while it reads, and the refusal of a file no module file declares while it is refused.
+/// The checker takes the holder's declarations from `read` even when the holder declares `fill.rs`
+/// through a `#[path]` attribute on disk.
 #[test]
 fn an_unreadable_path_holder_drops_its_declarations() {
     let holder = "crates/kestrike/src/failover/reconcile_tests.rs";
@@ -5602,31 +5629,67 @@ fn an_unreadable_path_holder_drops_its_declarations() {
         "{}\n#[path = \"../storage/fill.rs\"]\nmod decoy;\n",
         committed(holder)
     );
-    for (plant, head) in [
+    let scratch = planted_package(&[], Some(""));
+    let tree = root_of(&scratch);
+    let planted = "crates/kestrike/src/planted_holder.rs";
+    let attribute = "#[path = \"storage/fill.rs\"]\nmod decoy;\n";
+    fs::create_dir_all(tree.join("crates/kestrike/src")).expect("the directory is made");
+    create(&tree.join(planted), attribute);
+    let elsewhere = format!("{FILL} is declared only by a path attribute outside its module files");
+    let undeclared = format!("the kernel package includes {FILL} and no module file declares it");
+    for (tree, holder, plant, head) in [
+        (top(), holder, text(decoy), &elsewhere),
+        (top(), holder, Plant::Refused, &undeclared),
         (
-            text(decoy),
-            format!("{FILL} is declared only by a path attribute outside its module files"),
+            tree.clone(),
+            planted,
+            text(attribute.to_owned()),
+            &elsewhere,
         ),
-        (
-            Plant::Refused,
-            format!("the kernel package includes {FILL} and no module file declares it"),
-        ),
+        (tree.clone(), planted, Plant::Refused, &undeclared),
     ] {
-        let (report, code) = checked(vec![(STORAGE, text(moved.clone())), (holder, plant)]);
+        let read = reader(vec![(STORAGE, text(moved.clone())), (holder, plant)]);
+        let (report, code) = check(&read, &tree, &tree, EXTERNAL, &package_sources);
         assert_eq!(code, 1, "{report:?}");
         let messages = messages_of(&report, "scope file");
         assert_eq!(
-            (messages.len(), messages[0].starts_with(&head)),
+            (messages.len(), messages[0].starts_with(head.as_str())),
             (2, true),
-            "{messages:?}"
+            "{holder}: {messages:?}"
         );
     }
+    let others = reader(vec![(STORAGE, text(moved))]);
+    let requests = std::cell::Cell::new(0);
+    let once = |path: &str| {
+        if path != planted {
+            return others(path);
+        }
+        requests.set(requests.get() + 1);
+        if requests.get() == 1 {
+            Ok(attribute.to_owned())
+        } else {
+            Err(io::Error::from(io::ErrorKind::PermissionDenied))
+        }
+    };
+    let (report, code) = check(&once, &tree, &tree, EXTERNAL, &package_sources);
+    assert_eq!(code, 1, "{report:?}");
+    let messages = messages_of(&report, "scope file");
+    assert_eq!(
+        (
+            requests.get(),
+            messages.len(),
+            messages[0].starts_with(undeclared.as_str())
+        ),
+        (2, 2, true),
+        "{messages:?}"
+    );
 }
 
 /// A lone surrogate inside a comment of a scope header or of a binding call normalizes away, and one in
 /// the last segment of a loom test name stays out of the model source lookup: each is accepted. A lone
-/// surrogate outside a comment matches no body and no find, and one in a module segment finds no model
-/// source.
+/// surrogate outside a comment causes an enclosing-item refusal in a scope header or a reference
+/// refusal in a binding call. Model source lookup fails for a lone surrogate appended to the segment
+/// that names the file module `fill_model`.
 #[test]
 fn a_lone_surrogate_counts_only_where_the_check_reads_it() {
     let scope = |planted: &'static str| {
@@ -5723,7 +5786,9 @@ fn a_find_and_a_call_of_one_lone_surrogate_draw_the_find_refusal_alone() {
 /// A GenMC kill entry whose cases come from two families is held to one `check!` message of each
 /// family's kernel file: the join family's message alone is accepted for `join-production`, and the
 /// same entry with `credit-seq-empty` beside it is refused, which leaves the decided catalog
-/// uncredited.
+/// uncredited. The checker rejects the entry in either order of its two cases. With the message
+/// planted once in the credit family's kernel file, the checker accepts the entry in either order and
+/// credits the catalog.
 #[test]
 fn a_genmc_failure_is_held_to_each_family_kernel() {
     let killed = |cases: &[&str]| {
@@ -5735,24 +5800,52 @@ fn a_genmc_failure_is_held_to_each_family_kernel() {
     };
     let report = accepted(killed(&["join-production"]));
     assert_eq!(*member(&report, "credited"), Value::Bool(true));
-    let (report, code) = checked(killed(&["join-production", "credit-seq-empty"]));
-    assert_eq!(
-        (code, member(&report, "credited"), messages_of(&report, "reference")),
-        (
-            1,
-            &Value::Bool(false),
-            vec![
-                "row-observers: the failure \"a follower's record was freed or reissued under it\" is no one check! message of its cases' kernel file"
-                    .to_owned()
-            ]
-        )
-    );
+    let message = "a follower's record was freed or reissued under it";
+    let scratch = planted_package(&[], Some(""));
+    let kernel = package_of(&scratch).join("src/credit_kernel.rs");
+    let held = fs::read_to_string(&kernel).expect("the kernel file reads");
+    assert!(!held.contains(message));
+    let planted = format!("{held}\nfn planted() {{\n    check!(false, c\"{message}\");\n}}\n");
+    fs::write(&kernel, planted).expect("the kernel file is written");
+    for cases in [
+        ["join-production", "credit-seq-empty"],
+        ["credit-seq-empty", "join-production"],
+    ] {
+        let (report, code) = checked(killed(&cases));
+        assert_eq!(
+            (
+                code,
+                member(&report, "credited"),
+                messages_of(&report, "reference")
+            ),
+            (
+                1,
+                &Value::Bool(false),
+                vec![format!(
+                    "row-observers: the failure \"{message}\" is no one check! message of its \
+                     cases' kernel file"
+                )]
+            ),
+            "{cases:?}"
+        );
+        let (report, code) = checked_at(&root_of(&scratch), killed(&cases), EXTERNAL);
+        assert_eq!(
+            (
+                code,
+                member(&report, "refusals"),
+                member(&report, "credited")
+            ),
+            (0, &Value::Array(Vec::new()), &Value::Bool(true)),
+            "{cases:?}"
+        );
+    }
 }
 
 /// The report holds its six members in order and its rows in catalog order, and a plant that draws a
 /// refusal in each of six passes gives them in the order of the passes: a listed file that cannot be
 /// read, a hidden spelling, a row's disposition and its binding, a row that is no object, and an
 /// unrowed site.
+/// The checker ignores a hidden spelling quoted in a first-line comment.
 #[test]
 fn the_report_keeps_the_order_of_its_members_rows_and_refusals() {
     let report = accepted(vec![]);
@@ -5774,17 +5867,15 @@ fn the_report_keeps_the_order_of_its_members_rows_and_refusals() {
     assert_eq!(ids_of(&report), catalog_ids);
     let peek =
         "pub(crate) fn peek(state: &AtomicU64) -> u64 {\n    state.load(Ordering::Acquire)\n}\n\n";
-    let fill = source(
-        FILL,
-        ANCHOR,
-        &format!("use std::sync::atomic::Ordering::*;\n{peek}{ANCHOR}"),
+    let import = "use std::sync::atomic::Ordering::*;";
+    let fill = format!(
+        "// {import}\n{}",
+        source(FILL, ANCHOR, &format!("{import}\n{peek}{ANCHOR}"))
     );
-    let line = fill[..fill
-        .find("use std::sync::atomic::Ordering::*;")
-        .expect("the plant stands")]
+    assert_eq!(fill.matches(peek).count(), 1);
+    let line = fill[..fill.find(peek).expect("the plant stands")]
         .matches('\n')
-        .count()
-        + 1;
+        .count();
     let planted = catalog_with(|catalog| {
         rows(catalog).push(string("it is no object"));
         let visit = row(catalog, "grace-visit");
@@ -5798,16 +5889,7 @@ fn the_report_keeps_the_order_of_its_members_rows_and_refusals() {
         (GRACE, Plant::Refused),
         (CATALOG, text(planted)),
     ]);
-    let refusals: Vec<(String, String)> = items(member(&report, "refusals"))
-        .iter()
-        .map(|entry| {
-            let field = |key: &str| match get(entry, key) {
-                Value::String(field) => field.to_string(),
-                field => panic!("{key} is a string: {field:?}"),
-            };
-            (field("refusal"), field("message"))
-        })
-        .collect();
+    let refusals = refusal_pairs(&report);
     let expected = [
         ("scope file", format!("{GRACE} cannot be read")),
         (
@@ -5834,7 +5916,7 @@ fn the_report_keeps_the_order_of_its_members_rows_and_refusals() {
             ),
         ),
     ]
-    .map(|(name, message)| (name.to_owned(), message));
+    .map(|(name, message)| (Text::from(name), Text::from(message.as_str())));
     assert_eq!((code, refusals), (1, expected.to_vec()));
 }
 
@@ -6178,13 +6260,8 @@ const LONE: &str = "a carriage return with no line feed behind it";
 
 #[test]
 fn a_rust_source_with_a_lone_carriage_return_is_refused_once_beside_its_crlf_control() {
-    let line_of = |path: &str, marker: &str| {
-        let before = committed(path);
-        let before = before.split(marker).next().expect("the marker stands");
-        before.matches('\n').count() + 1
-    };
     let declaration = "\nmod fill;\n";
-    let at = line_of(FILL, ANCHOR);
+    let at = committed_line(FILL, ANCHOR);
     let before = |planted: &str| source(FILL, ANCHOR, &format!("{planted}{ANCHOR}"));
     let rows: [(&str, &str, String, usize); 5] = [
         (
@@ -6215,7 +6292,7 @@ fn a_rust_source_with_a_lone_carriage_return_is_refused_once_beside_its_crlf_con
             "a module file below the root",
             STORAGE,
             source(STORAGE, declaration, &format!("\n// a\rb{declaration}")),
-            line_of(STORAGE, declaration) + 1,
+            committed_line(STORAGE, declaration) + 1,
         ),
     ];
     for (label, path, planted, line) in rows {
@@ -6385,5 +6462,841 @@ fn a_file_with_crlf_line_ends_and_a_record_with_any_line_ends_read_as_the_commit
     );
     for end in ["\r\n", "\r"] {
         assert_eq!(broken(end), (report.clone(), code), "{end:?}");
+    }
+}
+
+/// `refusal_pairs` returns `(name, message)` pairs in the order listed in `report["refusals"]`. Each
+/// refusal object must contain exactly two string members, `refusal` and then `message`.
+fn refusal_pairs(report: &Value) -> Vec<(Text, Text)> {
+    items(member(report, "refusals"))
+        .iter()
+        .map(|entry| {
+            let Value::Object(entry) = entry else {
+                panic!("a refusal is an object: {entry:?}");
+            };
+            let fields: Vec<(String, &Text)> = entry
+                .iter()
+                .map(|(key, field)| match field {
+                    Value::String(field) => (key.to_string(), field),
+                    field => panic!("{key} is a string: {field:?}"),
+                })
+                .collect();
+            let [(name_key, name), (message_key, message)] = &fields[..] else {
+                panic!("a refusal holds two members: {fields:?}");
+            };
+            assert_eq!(
+                (name_key.as_str(), message_key.as_str()),
+                ("refusal", "message")
+            );
+            ((*name).clone(), (*message).clone())
+        })
+        .collect()
+}
+
+fn pairs(expected: &[(&str, &str)]) -> Vec<(Text, Text)> {
+    expected
+        .iter()
+        .map(|(name, message)| (Text::from(*name), Text::from(*message)))
+        .collect()
+}
+
+fn committed_line(path: &str, marker: &str) -> usize {
+    let text = committed(path);
+    assert_eq!(text.matches(marker).count(), 1, "{marker:?} in {path}");
+    let before = text.split(marker).next().expect("the marker stands");
+    before.matches('\n').count() + 1
+}
+
+const ROW: &str = "crates/kestrike/src/storage/row.rs";
+const DETACH: &str = "self.observers.fetch_sub(1, Ordering::Release)";
+
+/// `detach_plants` parses `call` as JSON and stores the result in the `row-detach` binding's production
+/// `call` field. A supplied `scope` overrides the binding's scope. The function prefixes both `find`
+/// and `replace` with `lead`, placing `lead` immediately after each JSON string's opening quote.
+/// If `comment` is `Some`, the function inserts `/* {comment} */` immediately before `DETACH` in `ROW`.
+fn detach_plants(
+    call: &str,
+    scope: Option<&str>,
+    lead: &str,
+    comment: Option<&str>,
+) -> Plants<'static> {
+    let declared = detach_production(|entry| match entry.get_mut("production") {
+        Some(Value::Object(production)) => {
+            production.insert("call", value(call));
+            if let Some(scope) = scope {
+                production.insert("scope", value(scope));
+            }
+        }
+        _ => panic!("the binding has a production entry"),
+    });
+    let mut plants = with_catalog(|catalog| {
+        for key in ["find", "replace"] {
+            let held = field(catalog, "row-detach", key);
+            row(catalog, "row-detach").insert(key, value(&format!("\"{lead}{held}\"")));
+        }
+    });
+    plants.push((super::GENMC, text(declared)));
+    if let Some(comment) = comment {
+        let planted = source(ROW, DETACH, &format!("/* {comment} */ {DETACH}"));
+        plants.push((ROW, text(planted)));
+    }
+    plants
+}
+
+/// `detach_led` plants the call under the committed scope and source, with `lead` before the row's
+/// `find` and `replace`.
+fn detach_led(call: &str, lead: &str) -> Plants<'static> {
+    detach_plants(call, None, lead, None)
+}
+
+/// `detach_commented` plants the call under the scope `[]`, with `stand` in a block comment before the
+/// row's site and the row's `find` and `replace` starting at `stand` inside that comment.
+fn detach_commented(call: &str, stand: &str) -> Plants<'static> {
+    detach_plants(call, Some("[]"), &format!("{stand} */ "), Some(stand))
+}
+
+/// A binding call of one lone surrogate stands in a find only as that surrogate. A find that holds
+/// U+F0000 and U+100000, in either order or one alone, lacks the call `\ud800`, and a find that holds
+/// U+F0000, U+F0001, U+100000 and U+100001 lacks the call `\ud800\ud801`: the check exits 1 with that
+/// one `reference` refusal and credits nothing. When the file lacks the find and the find lacks the
+/// call, the check reports the `find`, the `reference` and the `unrowed site` refusals in that order.
+/// A call of U+F0000 itself stands in a find that holds U+F0000, so the check accepts the call.
+/// A find that holds another lone surrogate lacks the call, and the committed find lacks a call that
+/// starts with the lone surrogate U+D873 in place of its first letter `s`, U+0073.
+/// A find that holds the call's surrogates behind U+F0000 holds the call, where a match of the
+/// plane 15 forms alone starts one code point earlier: the check lists the `find` and the
+/// `unrowed site` refusals and no `reference` refusal.
+#[test]
+fn a_call_of_a_lone_surrogate_stands_in_no_private_use_text_of_its_find() {
+    let lacks = |call: &str| {
+        format!("row-detach: binding 'join-detach-release' binds '{call}', which its find lacks")
+    };
+    let lone = r#""\ud800""#;
+    let lacking = lacks(r"\ud800");
+    let reference = [("reference", lacking.as_str())];
+    refused_exactly(detach_led(lone, ""), &reference, "the committed find");
+    for stand in [
+        "\u{f0000}\u{100000}",
+        "\u{100000}\u{f0000}",
+        "\u{f0000}",
+        "\u{100000}",
+    ] {
+        refused_exactly(detach_commented(lone, stand), &reference, stand);
+    }
+    let absent = format!("row-detach: its find occurs 0 times in {ROW}");
+    let unrowed = format!(
+        "{ROW}:{}: Ordering::Release lies in no row's find",
+        committed_line(ROW, DETACH)
+    );
+    let unmatched = [
+        ("find", absent.as_str()),
+        ("reference", lacking.as_str()),
+        ("unrowed site", unrowed.as_str()),
+    ];
+    for (lead, label) in [
+        ("\u{f0000}\u{100000} ", "a find the file lacks"),
+        (r"\ud801 ", "a find behind another lone surrogate"),
+    ] {
+        refused_exactly(detach_led(lone, lead), &unmatched, label);
+    }
+    let held = [
+        ("find", absent.as_str()),
+        ("unrowed site", unrowed.as_str()),
+    ];
+    for (call, lead, label) in [
+        (lone, "\u{f0000}\\ud800 ", "the surrogate behind U+F0000"),
+        (
+            r#""\ud800\ud800""#,
+            "\u{f0000}\\ud800\\ud800 ",
+            "two surrogates behind U+F0000",
+        ),
+    ] {
+        refused_exactly(detach_led(call, lead), &held, label);
+    }
+    let spelled = r"\ud873elf.observers.fetch_sub";
+    refused_exactly(
+        detach_led(&format!("\"{spelled}\""), ""),
+        &[("reference", lacks(spelled).as_str())],
+        "a lone surrogate whose low bits are the code of the find's first letter",
+    );
+    let two = "\u{f0000}\u{f0001}\u{100000}\u{100001}";
+    refused_exactly(
+        detach_commented(r#""\ud800\ud801""#, two),
+        &[("reference", lacks(r"\ud800\ud801").as_str())],
+        "two lone surrogates",
+    );
+    let real = "\u{f0000}";
+    accepted(detach_commented(&format!("\"{real}\""), real));
+}
+
+/// The lookup enters the inline module `authority_model` and seeks the next segment among its items.
+/// The lookup exhausts the module's items and falls back to the enclosing file, where the planted
+/// panic message stands. This holds for a segment with a lone surrogate, which the lookup seeks as
+/// `?`, for two such segments, and where the module declares `mod café {}`. The lookup uses only the
+/// module segments of the test path. The checker rejects a failure message absent from that file. A
+/// lone surrogate in the crate's first segment, in a file module's segment, or in place of the inline
+/// module's name causes a lookup failure, as does a segment `ü` below the module that declares
+/// `mod café {}`. The checker reports that single refusal, awards zero credit, and exits with
+/// status 1. The lookup treats a single `:` as part of its segment: the checker accepts a test name
+/// that ends in one and rejects a file module's segment that holds one, with or without a letter
+/// behind the colon.
+#[test]
+fn a_lone_surrogate_below_an_inline_module_stays_out_of_the_lookup() {
+    const READINESS: &str = "crates/kestrike/src/storage/readiness.rs";
+    let open = "mod authority_model {\n";
+    let panic = "    fn planted() { panic!(\"planted unique diagnostic\"); }\n";
+    let model = source(READINESS, open, &format!("{open}{panic}"));
+    let declaring = source(
+        READINESS,
+        open,
+        &format!("{open}    mod caf\u{e9} {{}}\n{panic}"),
+    );
+    let planted = |model: &str, test: &str, failure: &str| {
+        let name = value(&format!("\"{test}\""));
+        let mut records = value(&committed(super::OBLIGATIONS));
+        let listed = match object(&mut records).get_mut("records") {
+            Some(Value::Array(listed)) => listed,
+            _ => panic!("the obligation records list records"),
+        };
+        let record = listed
+            .iter_mut()
+            .map(object)
+            .find(|record| record.get("module") == Some(&string("authority_model")))
+            .expect("a record names the module");
+        match record.get_mut("tests") {
+            Some(Value::Array(tests)) => tests.push(name.clone()),
+            _ => panic!("the record lists tests"),
+        }
+        let mut need = Object::new();
+        need.insert("lane", string("loom"));
+        need.insert("tests", list(&[name]));
+        need.insert("failure", string(failure));
+        let mut plants = with_catalog(|catalog| {
+            needing(catalog, "word-install", list(&[Value::Object(need)]));
+        });
+        plants.push((super::OBLIGATIONS, text(json::dump(&records))));
+        plants.push((READINESS, text(model.to_owned())));
+        plants
+    };
+    let below = r"storage::readiness::authority_model::\ud800::probe";
+    for test in [
+        "storage::readiness::authority_model::inner::probe",
+        below,
+        r"storage::readiness::authority_model::\ud800::\udfff::probe",
+        r"storage::readiness::authority_model::\ud800",
+        "storage::readiness::authority_model::probe:",
+    ] {
+        accepted(planted(&model, test, "planted unique diagnostic"));
+    }
+    accepted(planted(&declaring, below, "planted unique diagnostic"));
+    refused_exactly(
+        planted(&model, below, "absent text"),
+        &[(
+            "reference",
+            "word-install: the failure 'absent text' is no message literal of a model source of \
+             its tests",
+        )],
+        "a failure the source lacks",
+    );
+    for (model, test) in [
+        (&model, r"\ud800::readiness::authority_model::probe"),
+        (&model, r"storage::\ud800::authority_model::probe"),
+        (&model, r"storage::readiness::\ud800::probe"),
+        (&model, "storage:Xreadiness::authority_model::probe"),
+        (&model, "storage:readiness::authority_model::probe"),
+        (
+            &declaring,
+            "storage::readiness::authority_model::\u{fc}::probe",
+        ),
+    ] {
+        let (report, code) = checked(planted(model, test, "planted unique diagnostic"));
+        assert_eq!(
+            (code, member(&report, "credited")),
+            (1, &Value::Bool(false)),
+            "{test}"
+        );
+        let sentence = format!("\"word-install: no model source of {test} can be read\"");
+        assert_eq!(
+            (
+                items(member(&report, "refusals")).len(),
+                refusals_of(&report, "reference")
+            ),
+            (1, vec![&value(&sentence)]),
+            "{test}"
+        );
+    }
+}
+
+/// The checker judges a site at its byte offset in the normalized production text. The checker accepts
+/// a site in the enclosing body after a nested item. The `find` text contains a one-, two-, or
+/// four-byte letter before `x.load`, and a string literal earlier in the body has the find's
+/// normalized form. The checker rejects a site inside the nested item as nested for all three letter
+/// widths. Four letters ahead of the nested item add four code points and twelve bytes, so subsequent
+/// byte offsets exceed code-point offsets by eight. The checker accepts the site immediately after `q`
+/// and rejects the site at the start of `q`'s body.
+#[test]
+fn a_site_behind_a_wider_letter_is_judged_at_its_own_place() {
+    let nested = [(
+        "enclosing item",
+        "planted: its site lies in an item nested in fn extra",
+    )];
+    let load = |find: &str| {
+        planted_row(&[
+            ("op", string("load")),
+            ("find", string(find)),
+            ("replace", string(&find.replace("SeqCst", "Acquire"))),
+        ])
+    };
+    let function = |body: &str| format!("fn extra(x: &AtomicU64) {{\n{body}}}");
+    for letter in ["e", "\u{e9}", "\u{20000}"] {
+        let find = format!("\", {letter}, x.load(Ordering::SeqCst), \"");
+        let call = format!("f(\"a\", {letter}, x.load(Ordering::SeqCst), \"b\")");
+        for statements in [";", "; ;"] {
+            let body = format!("    let a = \"\";\n    fn q() {{ {statements} }}\n    {call}\n");
+            accepted(with_extra(&function(&body), vec![load(&find)]));
+        }
+        let body = format!("    fn q(x: &AtomicU64) {{ {call} }}\n");
+        refused_exactly(
+            with_extra(&function(&body), vec![load(&find)]),
+            &nested,
+            letter,
+        );
+    }
+    let find = "x.load(Ordering::SeqCst)";
+    let wide = "    let \u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d} = 0;\n";
+    let behind = format!("{wide}    fn q() {{ ; }}\n    {find}\n");
+    accepted(with_extra(&function(&behind), vec![load(find)]));
+    let inside = format!("{wide}    fn q(x: &AtomicU64) {{ {find} }}\n");
+    refused_exactly(
+        with_extra(&function(&inside), vec![load(find)]),
+        &nested,
+        "four wide letters",
+    );
+}
+
+/// The functions `extra` and `other` have one normalized body text. The checker accepts each row under
+/// the scope that names its own function, also where `other` stands in `impl Planted` behind an
+/// `impl Decoy` that holds another `fn other`, and where each load stands in a nested `fn q`. The
+/// checker rejects a row whose scope names one function while its site stands in the other, in either
+/// direction and under a scope of one header or of two: exit 1, zero credit, and the single refusal
+/// that the named scope's body lacks the find. A function whose signature holds a braced block with
+/// the body's text has that block as its body under the header `fn extra`, and its real body under a
+/// header that runs through the signature.
+#[test]
+fn a_site_in_another_item_with_the_same_body_text_is_refused() {
+    let (first, second) = ("x.load(Ordering::SeqCst)", "x.load( Ordering::SeqCst)");
+    let rows = |scopes: [&str; 2]| {
+        [("first", first), ("second", second)]
+            .iter()
+            .zip(scopes)
+            .map(|((name, find), scope)| {
+                planted_row(&[
+                    ("id", string(&format!("planted-{name}"))),
+                    ("op", string("load")),
+                    ("scope", value(scope)),
+                    ("find", string(find)),
+                    ("replace", string(&find.replace("SeqCst", "Acquire"))),
+                ])
+            })
+            .collect::<Vec<Value>>()
+    };
+    let item =
+        |name: &str, body: &str| format!("fn {name}(x: &AtomicU64) -> u64 {{\n    {body}\n}}");
+    let plain = format!("{}\n\n{}", item("extra", first), item("other", second));
+    let wrapped = format!(
+        "{}\n\nimpl Decoy {{\n    fn other(&self) {{}}\n}}\n\nimpl Planted {{\n{}\n}}",
+        item("extra", first),
+        item("other", second)
+    );
+    let inner = |find: &str| format!("fn q(x: &AtomicU64) -> u64 {{ {find} }}\n    q(x)");
+    let nested = format!(
+        "{}\n\n{}",
+        item("extra", &inner(first)),
+        item("other", &inner(second))
+    );
+    let signed = format!("fn extra(x: &AtomicU64) -> Ret<{{ {first} }}> {{\n    {second}\n}}");
+    let extra = r#"["fn extra"]"#;
+    let other = r#"["fn other"]"#;
+    let method = r#"["impl Planted", "fn other"]"#;
+    let extra_q = r#"["fn extra", "fn q"]"#;
+    let through = r#"["fn extra(x: &AtomicU64) -> Ret<{ x.load(Ordering::SeqCst) }>"]"#;
+    let report = accepted(with_extra(&plain, rows([extra, other])));
+    assert_eq!(*member(&report, "sites"), value("31"));
+    accepted(with_extra(&wrapped, rows([extra, method])));
+    accepted(with_extra(
+        &nested,
+        rows([extra_q, r#"["fn other", "fn q"]"#]),
+    ));
+    accepted(with_extra(&signed, rows([extra, through])));
+    for (function, scopes, row, header) in [
+        (&plain, [extra, extra], "planted-second", "fn extra"),
+        (&plain, [other, other], "planted-first", "fn other"),
+        (&wrapped, [extra, extra], "planted-second", "fn extra"),
+        (
+            &wrapped,
+            [method, method],
+            "planted-first",
+            "impl Planted > fn other",
+        ),
+        (&nested, [extra_q, extra], "planted-second", "fn extra"),
+        (
+            &nested,
+            [extra_q, extra_q],
+            "planted-second",
+            "fn extra > fn q",
+        ),
+        (&signed, [extra, extra], "planted-second", "fn extra"),
+    ] {
+        let lacking = format!("{row}: {header} resolves to 1 bodies, or its body lacks the find");
+        let report = sentence(
+            with_extra(function, rows(scopes)),
+            "enclosing item",
+            &lacking,
+        );
+        assert_eq!(
+            refusal_pairs(&report),
+            pairs(&[("enclosing item", lacking.as_str())]),
+            "{row}: {header}"
+        );
+    }
+}
+
+/// The span of a scoped body ends just past its closing brace. A fence directly behind the body of
+/// `fn inner`, whose text holds the same call, lies outside that span: the checker rejects its row
+/// under the scope `fn inner` and accepts it under `fn extra`, and accepts the row of the fence
+/// inside `fn inner`.
+#[test]
+fn a_site_directly_behind_its_scoped_body_is_refused() {
+    let inside = "std::sync::atomic::fence( Ordering::SeqCst);";
+    let behind = "std::sync::atomic::fence(Ordering::SeqCst);";
+    let function =
+        format!("fn extra() {{\n    fn inner() {{\n        {inside}\n    }}\n    {behind}\n}}");
+    let rows = |scope: &str| {
+        [
+            ("inside", inside, r#"["fn inner"]"#),
+            ("behind", behind, scope),
+        ]
+        .map(|(name, find, scope)| {
+            planted_row(&[
+                ("id", string(&format!("planted-{name}"))),
+                ("scope", value(scope)),
+                ("find", string(find)),
+                ("replace", string("")),
+            ])
+        })
+        .to_vec()
+    };
+    accepted(with_extra(&function, rows(r#"["fn extra"]"#)));
+    let lacking = "planted-behind: fn inner resolves to 1 bodies, or its body lacks the find";
+    let report = sentence(
+        with_extra(&function, rows(r#"["fn inner"]"#)),
+        "enclosing item",
+        lacking,
+    );
+    assert_eq!(
+        refusal_pairs(&report),
+        pairs(&[("enclosing item", lacking)])
+    );
+}
+
+/// The checker reports the final `Ordering::Acquire` as an `unrowed site` even though the row's `find`
+/// includes it: the planted constant has no use, so the row draws the `step` refusal of an unread op.
+#[test]
+fn a_find_holds_a_site_that_ends_at_the_last_byte_of_its_file() {
+    let find = "const PLANTED: Ordering = Ordering::Acquire";
+    let held = committed(FILL);
+    let line = held.matches('\n').count() + 1;
+    let mut plants = with_catalog(|catalog| {
+        rows(catalog).push(planted_row(&[
+            ("op", string("load")),
+            ("find", string(find)),
+            ("replace", string(&find.replace("Acquire", "Relaxed"))),
+        ]));
+    });
+    assert!(held.ends_with('\n'));
+    plants.push((FILL, text(format!("{held}{find}"))));
+    let unrowed = format!("{FILL}:{line}: Ordering::Acquire lies in no row's find");
+    refused_exactly(
+        plants,
+        &[
+            ("step", "planted: the matcher reads no op for its site"),
+            ("unrowed site", unrowed.as_str()),
+        ],
+        "a site at the last byte",
+    );
+}
+
+/// `Matched::new` writes one space for a blanked code point of three bytes and keeps a two-byte code
+/// point, so each offset behind them maps to its byte offset in the matched text, the end offset
+/// included.
+#[test]
+fn the_matched_text_holds_one_space_for_a_blanked_code_point() {
+    let source = "\u{e9}\u{4e2d}b";
+    let matched = super::Matched::new(source, "\u{e9}   b");
+    assert_eq!(matched.text, "\u{e9} b");
+    assert_eq!(matched.spaces, [2]);
+    assert_eq!(matched.offsets.len(), source.len() + 1);
+    let at = |offset: usize| matched.offsets[offset];
+    assert_eq!((at(0), at(2), at(5), at(6)), (0, 2, 3, 4));
+}
+
+/// A loom failure must stand in exactly one message literal of each model source of its entry. With
+/// the failure planted once in the scan model, an entry of a fill test and a scan test is accepted in
+/// either order. With a second literal that holds the failure planted there, the checker rejects the
+/// entry as ambiguous in either order: exit 1, zero credit, that single refusal.
+#[test]
+fn a_loom_failure_two_literals_of_one_of_two_model_sources_hold_is_refused() {
+    const SCAN_MODEL: &str = "crates/kestrike/src/index/scan_model.rs";
+    let failure = "a departed record whose owner had not ended";
+    let scan = "index::scan_model::readers_never_copy_a_pending_pair_across_its_cancel";
+    let run = format!("{FILL_MODEL}two_owners_on_one_key_and_a_servicer_observing_the_run");
+    let planted = |literals: &[&str], tests: [&str; 2]| {
+        let probe: String = literals
+            .iter()
+            .map(|literal| format!("    panic!(\"{literal}\");\n"))
+            .collect();
+        let model = format!(
+            "{}\nfn planted_probe() {{\n{probe}}}\n",
+            committed(SCAN_MODEL)
+        );
+        let mut entry = Object::new();
+        entry.insert("lane", string("loom"));
+        entry.insert("tests", names(&tests));
+        entry.insert("failure", string(failure));
+        let mut plants = with_catalog(|catalog| {
+            needing(catalog, "fill-run-fence", list(&[Value::Object(entry)]));
+        });
+        plants.push((SCAN_MODEL, text(model)));
+        plants
+    };
+    let again = format!("again: {failure}");
+    let ambiguous = format!(
+        "fill-run-fence: the failure '{failure}' lies in more than one message literal of a model \
+         source of its tests, so a panic holding it names no one assertion"
+    );
+    for tests in [[run.as_str(), scan], [scan, run.as_str()]] {
+        accepted(planted(&[failure], tests));
+        refused_exactly(
+            planted(&[failure, again.as_str()], tests),
+            &[("reference", ambiguous.as_str())],
+            tests[0],
+        );
+    }
+}
+
+/// The refusals of eight checks over a store planted in the fill file with `c` beside a place the check
+/// reads as a word edge. Rows one and two give the row's scope `fn extra` a second header of that
+/// spelling, with `c` directly behind it and with `c` directly ahead of it in a macro's tokens. Rows
+/// three and four plant the store under `impl Tr<c> for Extra` and name that scope without the spaces
+/// beside `c` and with them. Rows five and six pass `v<c> as u64` to the store and bind a call that
+/// spells the argument without the space behind `c` and with it. Row seven plants `fn extra<c>` alone
+/// under the scope `fn extra`. Row eight names the scope of rows three and four up to `c`, `impl Tr<c>`.
+fn word_edge_refusals(c: char) -> [Vec<(String, String)>; 8] {
+    let store = "state.store(1, Ordering::Release);";
+    let function = format!("fn extra(state: &AtomicU64) {{\n    {store}\n}}");
+    let implemented = format!(
+        "impl Tr{c} for Extra {{\n    fn run(state: &AtomicU64) {{\n        {store}\n    }}\n}}"
+    );
+    let stored = |find: &str, fields: &[(&str, Value)]| {
+        let mut held = vec![
+            ("op", string("store")),
+            ("find", string(find)),
+            ("replace", string(&find.replace("Release", "Relaxed"))),
+        ];
+        held.extend(fields.iter().cloned());
+        planted_row(&held)
+    };
+    let scoped = |headers: &[&str]| stored(store, &[("scope", names(headers))]);
+    let bound = |call: String| {
+        let find = format!("state.store(v{c} as u64, Ordering::Release);");
+        let function = format!("fn extra(state: &AtomicU64, v{c}: u8) {{\n    {find}\n}}");
+        let mut planted = stored(&find, &[("binding", string("planted-binding"))]);
+        object(&mut planted).remove("scope");
+        let mut plants = with_extra(&function, vec![planted]);
+        plants.extend(declaration_with(|declared| {
+            let binding = value(&format!(
+                r#"{{"id": "planted-binding", "kind": "store", "operands": ["v{c} as u64"],
+                    "orderings": ["Release"],
+                    "production": {{"file": "{FILL}", "scope": ["fn extra"], "call": "{call}"}}}}"#
+            ));
+            match declared.get_mut("bindings") {
+                Some(Value::Array(bindings)) => bindings.push(binding),
+                _ => panic!("the declaration lists bindings"),
+            }
+        }));
+        plants
+    };
+    [
+        with_extra(
+            &format!("fn extra{c}(state: &AtomicU64) {{}}\n\n{function}"),
+            vec![scoped(&["fn extra"])],
+        ),
+        with_extra(
+            &format!("probe! {{ a{c}fn extra() {{}} }}\n\n{function}"),
+            vec![scoped(&["fn extra"])],
+        ),
+        with_extra(
+            &implemented,
+            vec![scoped(&[&format!("impl Tr{c}for Extra"), "fn run"])],
+        ),
+        with_extra(
+            &implemented,
+            vec![scoped(&[&format!("impl Tr{c} for Extra"), "fn run"])],
+        ),
+        bound(format!("state.store(v{c}as u64")),
+        bound(format!("state.store(v{c} as u64")),
+        with_extra(
+            &format!("fn extra{c}(state: &AtomicU64) {{\n    {store}\n}}"),
+            vec![scoped(&["fn extra"])],
+        ),
+        with_extra(
+            &implemented,
+            vec![scoped(&[&format!("impl Tr{c}"), "fn run"])],
+        ),
+    ]
+    .map(|plants| {
+        let (report, code) = checked(plants);
+        let refusals: Vec<(String, String)> = items(member(&report, "refusals"))
+            .iter()
+            .map(
+                |entry| match (get(entry, "refusal"), get(entry, "message")) {
+                    (Value::String(refusal), Value::String(message)) => {
+                        (refusal.to_string(), message.to_string())
+                    }
+                    _ => panic!("a refusal names its class and its message: {entry:?}"),
+                },
+            )
+            .collect();
+        assert_eq!(code, u8::from(!refusals.is_empty()), "{report:?}");
+        refusals
+    })
+}
+
+/// A code point that Unicode assigned after 13.0 is no word character where the check normalizes a
+/// production file, a scope header, a find or a binding's call, or looks for a header: a second
+/// header with one directly behind it or ahead of it gives the scope two bodies, and the spaces beside
+/// one close, so a scope or a call spelled without them is held. A word character of Unicode 13.0 in
+/// the same place hides the second header and keeps its spaces. A whole header and a call spelled as
+/// the source spells them are held with either. A header with one directly behind it is a header, so
+/// `fn extra<c>` alone gives the scope `fn extra` its one body; and a scope named up to one, with a
+/// space and a word behind it in the source, is a header no longer, since that space closes. With a
+/// word character of Unicode 13.0 the first has no body and the second has its one. U+11F50 is a
+/// later decimal digit and U+1E4D0 a later letter; U+0663 is a digit and U+16F4 a letter of Unicode
+/// 13.0.
+#[test]
+fn a_code_point_assigned_after_unicode_13_is_no_word_character_of_a_scope_or_a_binding_s_call() {
+    let two = (
+        "enclosing item".to_owned(),
+        "planted: fn extra resolves to 2 bodies, or its body lacks the find".to_owned(),
+    );
+    for later in ['\u{11f50}', '\u{1e4d0}'] {
+        assert_eq!(
+            word_edge_refusals(later),
+            [
+                vec![two.clone()],
+                vec![two.clone()],
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                vec![(
+                    "enclosing item".to_owned(),
+                    format!(
+                        "planted: impl Tr{later} > fn run resolves to 0 bodies, or its body lacks the \
+                         find"
+                    ),
+                )],
+            ],
+            "U+{:X}",
+            u32::from(later)
+        );
+    }
+    for earlier in ['\u{663}', '\u{16f4}'] {
+        assert_eq!(
+            word_edge_refusals(earlier),
+            [
+                Vec::new(),
+                Vec::new(),
+                vec![(
+                    "enclosing item".to_owned(),
+                    format!(
+                        "planted: impl Tr{earlier}for Extra > fn run resolves to 0 bodies, or its body \
+                         lacks the find"
+                    ),
+                )],
+                Vec::new(),
+                vec![(
+                    "reference".to_owned(),
+                    format!(
+                        "planted: binding 'planted-binding' binds 'state.store(v{earlier}as u64', which \
+                         its find lacks"
+                    ),
+                )],
+                Vec::new(),
+                vec![(
+                    "enclosing item".to_owned(),
+                    "planted: fn extra resolves to 0 bodies, or its body lacks the find".to_owned(),
+                )],
+                Vec::new(),
+            ],
+            "U+{:X}",
+            u32::from(earlier)
+        );
+    }
+}
+
+/// A row whose site lies in a nested `fn` is refused as nested where the outer body holds a statement
+/// that differs from its find by the space behind `c` alone, whether or not the normalization closes
+/// that space: the check judges the row at its site's place. U+11F50 and U+1E4D0 are no word
+/// characters, so the two statements normalize to one text; U+0663 and U+16F4 are, so they normalize
+/// to two.
+#[test]
+fn a_site_nested_beside_a_statement_that_differs_by_a_space_is_refused_with_either_class_of_code_point()
+ {
+    for c in ['\u{11f50}', '\u{1e4d0}', '\u{663}', '\u{16f4}'] {
+        let outer = format!("state.store(v{c} as u64, Ordering::Release);");
+        let inner = format!("state.store(v{c}as u64, Ordering::Release);");
+        assert_eq!(
+            crate::genmc::normalized(&outer) == crate::genmc::normalized(&inner),
+            matches!(c, '\u{11f50}' | '\u{1e4d0}'),
+            "U+{:X}",
+            u32::from(c)
+        );
+        let function = format!(
+            "fn extra(state: &AtomicU64) {{\n    {outer}\n    fn inner(state: &AtomicU64) {{\n        \
+             {inner}\n    }}\n}}"
+        );
+        let rows = [("outer", &outer), ("inner", &inner)]
+            .map(|(name, find)| {
+                planted_row(&[
+                    ("id", string(&format!("planted-{name}"))),
+                    ("op", string("store")),
+                    ("find", string(find)),
+                    ("replace", string(&find.replace("Release", "Relaxed"))),
+                ])
+            })
+            .to_vec();
+        let (report, code) = checked(with_extra(&function, rows));
+        assert_eq!(code, 1, "U+{:X}: {report:?}", u32::from(c));
+        assert_eq!(
+            messages_of(&report, "enclosing item"),
+            ["planted-inner: its site lies in an item nested in fn extra"],
+            "U+{:X}",
+            u32::from(c)
+        );
+        assert_eq!(items(member(&report, "refusals")).len(), 1, "{report:?}");
+    }
+}
+
+/// A nested `fn` or `impl` is read as an item where the normalization joins its keyword to a code
+/// point that Unicode assigned after 13.0, and a keyword is read wherever no word character of
+/// Unicode 13.0 stands beside it. A row whose site lies in `fn <c>inner` or in `impl <c>Spare` is
+/// refused as nested for U+1E4D0 as for U+16F4, a letter of Unicode 7.0; a digit starts no name, so
+/// with U+11F50 or U+0663 the file does not lex and is refused as a scope file. Behind `a<c>` and a
+/// space, the `fn` of a macro's tokens is an item for all four. Directly behind `a<c>`, and directly
+/// ahead of `<c>flag` in the name of a condition, `fn` and `impl` are read as keywords for the two
+/// later code points, whose rows are refused as nested, and as parts of one name for the two earlier
+/// ones, whose rows are accepted.
+#[test]
+fn a_nested_item_beside_a_code_point_assigned_after_unicode_13_is_still_an_item() {
+    let store = "state.store(1, Ordering::Release);";
+    let refusals_in = |function: String| {
+        let row = planted_row(&[
+            ("op", string("store")),
+            ("find", string(store)),
+            ("replace", string(&store.replace("Release", "Relaxed"))),
+        ]);
+        let (report, code) = checked(with_extra(&function, vec![row]));
+        let refusals: Vec<(String, String)> = items(member(&report, "refusals"))
+            .iter()
+            .map(
+                |entry| match (get(entry, "refusal"), get(entry, "message")) {
+                    (Value::String(refusal), Value::String(message)) => {
+                        (refusal.to_string(), message.to_string())
+                    }
+                    _ => panic!("a refusal names its class and its message: {entry:?}"),
+                },
+            )
+            .collect();
+        assert_eq!(code, u8::from(!refusals.is_empty()), "{report:?}");
+        refusals
+    };
+    let within =
+        |body: String| refusals_in(format!("fn extra(state: &AtomicU64) {{\n    {body}\n}}"));
+    let nested = [(
+        "enclosing item".to_owned(),
+        "planted: its site lies in an item nested in fn extra".to_owned(),
+    )];
+    let named = |c: char| {
+        within(format!(
+            "fn {c}inner(state: &AtomicU64) {{\n        {store}\n    }}"
+        ))
+    };
+    let implemented = |c: char| {
+        within(format!(
+            "impl {c}Spare {{\n        const _: () = {store}\n    }}"
+        ))
+    };
+    let spaced = |c: char| within(format!("probe! {{ a{c} fn inner() {{ {store} }} }}"));
+    let behind = |c: char| within(format!("probe! {{ a{c}fn inner() {{ {store} }} }}"));
+    let ahead = |keyword: &str, c: char| {
+        refusals_in(format!(
+            "fn extra(state: &AtomicU64, {keyword}{c}flag: bool) {{\n    if {keyword}{c}flag {{\n        \
+             {store}\n    }}\n}}"
+        ))
+    };
+    for letter in ['\u{1e4d0}', '\u{16f4}'] {
+        assert_eq!(named(letter), nested, "fn U+{:X}", u32::from(letter));
+        assert_eq!(
+            implemented(letter),
+            nested,
+            "impl U+{:X}",
+            u32::from(letter)
+        );
+    }
+    for digit in ['\u{11f50}', '\u{663}'] {
+        for found in [named(digit), implemented(digit)] {
+            let [(class, message)] = &found[..] else {
+                panic!("one refusal for U+{:X}: {found:?}", u32::from(digit));
+            };
+            assert_eq!(class, "scope file");
+            assert!(message.contains("a token does not lex"), "{message}");
+        }
+    }
+    for c in ['\u{11f50}', '\u{1e4d0}', '\u{663}', '\u{16f4}'] {
+        assert_eq!(spaced(c), nested, "U+{:X}", u32::from(c));
+    }
+    for later in ['\u{11f50}', '\u{1e4d0}'] {
+        assert_eq!(behind(later), nested, "U+{:X}", u32::from(later));
+        assert_eq!(ahead("fn", later), nested, "U+{:X}", u32::from(later));
+        assert_eq!(ahead("impl", later), nested, "U+{:X}", u32::from(later));
+    }
+    for earlier in ['\u{663}', '\u{16f4}'] {
+        assert_eq!(behind(earlier), [], "U+{:X}", u32::from(earlier));
+        assert_eq!(ahead("fn", earlier), [], "U+{:X}", u32::from(earlier));
+        assert_eq!(ahead("impl", earlier), [], "U+{:X}", u32::from(earlier));
+    }
+}
+
+/// The place of a site in a normalized text is the length of the normalized text ahead of it, read
+/// with the class the whole text was normalized with. Ahead of the store below, the space behind
+/// U+1E4D0 closes and the space behind U+1E2C0, a letter of Unicode 12.0 of the same length in UTF-8,
+/// stays, so the store stands one byte further on with the earlier letter.
+#[test]
+fn a_site_s_place_counts_the_spaces_the_normalization_keeps() {
+    let store = "state.store(1, Ordering::Release);";
+    for (c, place) in [('\u{1e4d0}', 14), ('\u{1e2c0}', 15)] {
+        let production = format!("fn f() {{ a{c} b; {store} }}");
+        let normal = crate::genmc::normalized(&production);
+        let start = production
+            .find(store)
+            .expect("the store stands in the text");
+        assert_eq!(
+            super::place_of(&normal, &production, start),
+            place,
+            "{normal}"
+        );
+        assert_eq!(&normal[place..place + 11], "state.store", "{normal}");
     }
 }

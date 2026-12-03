@@ -201,7 +201,9 @@ pub(crate) fn keeps_volume(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Retention {
     pub(crate) shard: Shard,
-    /// The tenures of the shard that activated.
+    /// The tenures of the shard that activated and owe a sweep: each one that activated, less each one a crash of
+    /// its host dropped while its bring-up ran, before its client session opened. Such a tenure entered no
+    /// activation in the shard's history and reached no sweep.
     pub(crate) activations: usize,
     /// Each tenure that reached its sweep has one entry, `None` for a skipped sweep. A sweep result counts
     /// requested objects and exact-byte matches.
@@ -221,8 +223,10 @@ pub(crate) enum Judged {
 }
 
 /// In order: `Fail` on the first shard with a sweep that ran short, a violated history rule, or an unserved entry on
-/// a shard whose tenures all swept; `Unrun` when there is no shard, when a shard holds no sweep, or when an
-/// activated tenure did not sweep; `Inconclusive` when a history is undecided; `Pass`.
+/// a shard whose tenures all swept; `Unrun` when there is no shard, when a shard holds no sweep, or when a tenure
+/// that owes a sweep ([`Retention::activations`]) did not sweep; `Inconclusive` when a history is undecided; `Pass`.
+/// A tenure its host's crash dropped before its client session opened owes none, so a shard whose every other
+/// tenure swept passes with it.
 pub(crate) fn retained(shards: &[Retention]) -> Verdict {
     let skipped = |shard: &Retention| {
         shard.sweeps.is_empty()
@@ -846,7 +850,7 @@ pub(crate) type PageFences = (Shard, Vec<Vec<u64>>);
 /// unknown reply and its confirming write both carry the session, and the first one is taken; the fleet's zone
 /// scenarios arm no store fault, so each page holds one fence write per tenure.
 pub(crate) fn fence_commits(pages: &[Vec<u64>], tenure: Tenure) -> Vec<Option<usize>> {
-    let session = (tenure.g << 32) | tenure.a;
+    let session = super::degraded::fence_of(tenure);
     let commit = |versions: &Vec<u64>| {
         let first = versions.iter().position(|&fence| fence == session);
         first.map(|at| at + 1)

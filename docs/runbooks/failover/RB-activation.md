@@ -3,10 +3,10 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 8 |
+| Revision | 10 |
 | Status | DRAFT |
 | Outcome | Every condition of activation that no code enforces is confirmed and recorded before the change that opens the production gate, or that gives an ungated pairing write a caller outside the zone loop's actuation (step 8), ships; or the gate stays closed and no such caller ships. |
-| Applies to / excludes | The change that gives `HostGate`, `StandbyGate` and `OperatorRelease` a production constructor, ships an owner process and its supervisor, and lets the reconciler service actuate; and a change that gives an ungated pairing write a caller outside the zone loop's actuation, an operator's retire command among them. The ungated pairing writes are the four that take no gate and pair a volume with a shard on their caller's word: `Reconciler::retire`, `Reconciler::retire_spare`, `Reconciler::add_spare` and `Reconciler::create_shard` (step 8). Excludes the readiness gates of `verification/readiness/failover.json`, which `scripts/readiness.py` judges. |
+| Applies to / excludes | The change that gives `HostGate`, `StandbyGate` and `OperatorRelease` a production constructor, ships an owner process and its supervisor, and lets the reconciler service actuate; and a change that gives an ungated pairing write a caller outside the zone loop's actuation, an operator's retire command among them. The ungated pairing writes are the four that take no gate and take a volume and a shard from their caller as separate inputs: `Reconciler::retire`, `Reconciler::retire_spare`, `Reconciler::add_spare` and `Reconciler::create_shard` (step 8). Excludes the readiness gates of `verification/readiness/failover.json`, which `scripts/readiness.py` judges. |
 | Entry conditions | A change that opens one of the gates, or that gives an ungated pairing write a caller outside the zone loop's actuation, is proposed. |
 | Global abort | Any step below fails or reads `TBD - BLOCKS EXECUTION`: the gate stays closed, and no caller of an ungated pairing write outside the zone loop's actuation ships. |
 | Required access | The proposed change, the fleet's deployment configuration, `{config}` and `{directory_file}` of each zone. |
@@ -246,27 +246,39 @@ and approvals.
 - **Effect:** READ-ONLY
 - **Precondition:** the change gives `Reconciler::retire`, `Reconciler::retire_spare`, `Reconciler::add_spare` or
   `Reconciler::create_shard` a production caller. None of the four takes a gate (`failover/reconcile.rs`), and
-  each pairs a volume with a shard on its caller's word, so two changes do: the one that opens the standby gate,
-  under which the zone loop's actuation calls the first three, and one that gives any of the four a caller
+  each takes its volume and its shard from its caller as separate inputs, so two changes do: the one that opens
+  the standby gate, under which the zone loop's actuation calls the first three, and one that gives any of the
+  four a caller
   outside that actuation, whether or not it opens a gate. An operator's retire command is such a caller, and so
   is a path of the service or a command that creates a shard. On this tree, outside the tests, the actuation is
   the one caller of the first three, and `create_shard` has none.
 - **Target proof:** `retire` and `retire_spare` and the tests of their refusals in the change's tree, with
   `Reconciler::add_spare` and the flip (`Reconciler::flip`, `flip_to` and `flip_for`), and each caller of
   `create_shard` that the change adds.
-- **Action:** confirm that the proof of the pairing that #2588 asks for has landed: `retire` and `retire_spare`
-  refuse, before their first write, a volume that the store's records do not show to be the given shard's. On
-  this tree neither does: `TBD - BLOCKS EXECUTION`. Each step of `Reconciler` takes the shard and the volume it
-  acts on as separate inputs, and the caller supplies a volume the shard owns, since the volume record names no
-  shard (the doc of `Reconciler`). `retire` reads the volume record and the record of the shard it is given, and
-  no other shard's. For a volume short of retired it refuses `Named` where that record names the volume active
-  or spare, and writes the volume's retired state where that record names it in no role. `retire_spare` writes
-  the same state in that case (its third case). So a call that carries a shard whose record does not name the
-  volume retires it, also where another shard's record names it active: the test
-  `retire_judges_only_the_shard_it_is_given` holds `retire` to that outcome. A retired record stays retired
-  (RETIRED-IS-FINAL). `Reconciler::add_spare` takes its volume on the same word of its caller, and the flip
-  activates the spare that `add_spare` named, so the proof covers those two as well: they name and activate no
-  volume that the records show under another shard. `Reconciler::create_shard` takes the active volume of the
+- **Action:** confirm that the proof of the pairing that #2588 asks for has landed for each of the four steps
+  the Target proof names: each refuses, before its first write, a volume that the store's records do not show to
+  be the given shard's. On this tree `retire` and `retire_spare` do, and `add_spare` and the flip do not:
+  `TBD - BLOCKS EXECUTION`. Each step of `Reconciler` takes the shard and the volume it
+  acts on as separate inputs and judges the volume against that shard's record, so the caller supplies a volume
+  the shard owns (the doc of `Reconciler`). A volume record names its shard where a replacement's create or a
+  flip wrote it (SHARD-FROM-RECORDS), and the retirement steps read that name (RETIRE-UNDER-NAMED-SHARD in
+  `failover/reconcile.rs`). `retire` reads the volume record and the record of the shard it is given, and no
+  other shard's. It refuses `Named` where that shard record names the volume active, or spare before the volume
+  reads retired, and then refuses `ForeignVolume`, before any write, unless the volume record names that shard,
+  for a volume already retired too. A record that names no shard is refused as one that names another shard is.
+  `retire_spare` makes the same check for a volume that its shard record names in no role (its third case, and
+  its first case for such a volume), and removes a spare that its shard record names on that record's word,
+  whatever the volume record names. So a call that carries a shard whose record does not name the volume writes
+  nothing unless the volume's own record names that shard: the tests
+  `retire_refuses_a_volume_whose_record_names_another_shard` and
+  `retire_refuses_a_volume_whose_record_names_no_shard`, and their `retire_spare` siblings, hold the refusals. A
+  retired record stays retired (RETIRED-IS-FINAL). `Reconciler::add_spare` takes its volume on the word of its
+  caller, under any shard, and the flip activates the spare that `add_spare` named; the flip stops at a volume
+  whose record names another shard only by the store client's successor rule, for the displaced volume after the
+  spare's record is written. So the proof that has not landed covers those two: they name and activate no
+  volume that the records show under another shard, and the removal of a named spare then rests on a naming
+  that the records bear out.
+  `Reconciler::create_shard` takes the active volume of the
   shard record it creates on its caller's word as well, and reads no volume record: its caller runs it under the
   shard-provisioning principal, which cannot read one, so no proof from the records can stand inside it, and it
   relies on its caller to name a newly provisioned volume (ONE-TENURE-PER-VOLUME). Where the change gives it a
@@ -288,9 +300,8 @@ and approvals.
   caller of an ungated pairing write outside the zone loop's actuation ships.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the commit of the proof, the names of the tests that hold the refusals, what became of
-  `retire_judges_only_the_shard_it_is_given`, and for a caller of `create_shard` the lines that provision the
-  volume it names.
+- **Evidence:** the commits of the proof, the names of the tests that hold the four refusals, and for a caller
+  of `create_shard` the lines that provision the volume it names.
 
 ### Step 9: Serving duties hold a capture policy, a roll cap and the request intake
 

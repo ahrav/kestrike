@@ -2116,12 +2116,12 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
         let row = report.shards.get(shard.get() as usize - 1);
         let activated = row.map_or(&[][..], |row| &row.activated[..]);
         let published = |record: &ShardRecord| {
-            let session = |tenure: &Tenure| (tenure.g << 32) | tenure.a;
             let own = (record.generation.get() << 32) | (u64::from(record.attempts) * 2);
             report.config.scenario.plans()
                 && record.checkpoint.is_some_and(|named| {
                     named.session <= own
-                        && (activated.iter()).any(|(tenure, _)| session(tenure) == named.session)
+                        && (activated.iter())
+                            .any(|(tenure, _)| super::degraded::fence_of(*tenure) == named.session)
                 })
         };
         let changed = versions.first().is_some_and(|seed| {
@@ -4074,6 +4074,13 @@ impl<'c> Fleet<'c> {
         let mut lost = Vec::new();
         // A tenure whose bring-up is in progress has not served, so its close counts no withdrawal.
         let rising: Vec<usize> = self.rises.iter().map(|rise| rise.at).collect();
+        // A tenure the crash drops before its client session opened entered no activation in its shard's history
+        // and can reach no sweep, so it owes none (`Cell::dropped_rising`). One whose session opened holds an
+        // activation the history judges, and stays a tenure that activated and did not sweep.
+        let unopened: Vec<usize> = (self.rises.iter())
+            .filter(|rise| !rise.opened)
+            .map(|rise| rise.at)
+            .collect();
         for (at, (cell, serving)) in self.cells.iter_mut().zip(live.iter_mut()).enumerate() {
             if cell.holder != member {
                 continue;
@@ -4082,6 +4089,9 @@ impl<'c> Fleet<'c> {
                 && let Some(serving) = serving.take()
             {
                 cell.close(&serving, !rising.contains(&at));
+                if unopened.contains(&at) {
+                    cell.dropped_rising.push(serving.tenure);
+                }
             }
             cell.lost_at = Some(self.round);
             lost.push(at);
