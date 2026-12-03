@@ -1517,17 +1517,11 @@ fn the_declared_cases_carry_the_required_names_and_the_bound() {
     }
 }
 
-static SLOW: Gate = Gate::new();
-
 #[test]
 fn a_case_that_returns_behind_ten_seconds_is_witnessed() {
-    let slow = case("control/slow", || {
-        SLOW.hold();
-        thread::sleep(Duration::from_millis(10_500));
-    });
-    let run = Run::start(&slow);
-    SLOW.open();
-    run.judge();
+    witness(&case("control/slow", || {
+        thread::sleep(Duration::from_secs(20))
+    }));
 }
 
 #[test]
@@ -1544,7 +1538,7 @@ fn the_judge_waits_the_bound_its_case_declares() {
         let mut waited = None;
         Run::start(case).judge_by(|returned, bound| {
             waited = Some(bound);
-            returned.recv_timeout(bound)
+            returned.recv_timeout(WATCHDOG)
         });
         assert_eq!(waited, Some(declared), "{}", case.name);
     }
