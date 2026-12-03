@@ -259,11 +259,14 @@ impl Top {
                 break status;
             }
             if Instant::now() >= deadline {
-                let _ = Command::new("kill")
+                let killed = Command::new("/usr/bin/kill")
                     .args(["-KILL", "--", &format!("-{}", child.id())])
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
                     .status();
+                if !killed.is_ok_and(|status| status.success()) {
+                    let _ = child.kill();
+                }
                 let reaped = Instant::now() + REAP;
                 while matches!(child.try_wait(), Ok(None)) && Instant::now() < reaped {
                     std::thread::sleep(Duration::from_millis(10));
@@ -727,11 +730,21 @@ fn a_failed_write_of_either_stream_exits_120() {
     let fsize = format!("--fsize={LIMIT}:");
     let gone = top.path("gone");
     let at_limit = sunk(Kind::AtLimit, Kind::File);
-    let under = ["/usr/bin/prlimit", fsize.as_str()];
+    let under = [
+        "/usr/bin/env",
+        "--default-signal=XFSZ",
+        "/usr/bin/prlimit",
+        fsize.as_str(),
+    ];
     let limited = top.admit_with("limited-out", &under, &gone, &stated, SEAL, at_limit);
     let line = "readiness-admission: standard output: File too large (os error 27)\n";
     assert_eq!((limited.code, limited.err.as_str()), (Some(120), line));
     assert_eq!(limited.out, "");
+    let missing = top.path("missing.json");
+    let err_at_limit = sunk(Kind::File, Kind::AtLimit);
+    let limited = top.admit_with("limited-err", &under, &gone, &missing, SEAL, err_at_limit);
+    assert_eq!((limited.code, limited.out.as_str()), (Some(120), ""));
+    assert_eq!(limited.err, "");
     let absent = top.path("absent.json");
     for (run, kind) in [("full-err", Kind::Full), ("read-only-err", Kind::ReadOnly)] {
         let err = top.admit_with(run, &[], &evidence, &absent, SEAL, sunk(Kind::File, kind));
