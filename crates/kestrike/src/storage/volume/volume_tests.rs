@@ -24,7 +24,7 @@ use super::super::record::{
 };
 use super::super::seeded::SplitMix64;
 use super::super::test_platform::TestPlatform;
-use super::super::volume_fixture::{attached, bootstrap, drive, drive_from};
+use super::super::volume_fixture::{attached, bootstrap, drive, drive_from, nothing_follows};
 use super::ready::{SlotSet, WaitingSet};
 use super::write_guard::{self, Guarded};
 use super::{
@@ -1002,7 +1002,9 @@ fn failed_and_short_reads_expose_nothing() {
         control.fault(last_submitted(&control), fault);
         let delivered = drive(&mut volume, &control, op);
         assert_eq!(delivered.status, expected, "{fault:?}");
+        assert_eq!(delivered.info, None, "{fault:?}: no header verified");
         assert!(delivered.bytes.is_empty(), "{fault:?}");
+        nothing_follows(&mut volume, &control);
         let report = volume.report();
         assert_eq!(report.reads_failed, 1);
         assert_eq!(report.short, u64::from(expected == ReadStatus::Short));
