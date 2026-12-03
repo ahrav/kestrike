@@ -338,7 +338,7 @@ fn crate_constants(
     }
     let named = Text::from("Rust source");
     let mut holders = Holders::new();
-    for (names, file) in walked(&directory, fs::DirEntry::file_type)? {
+    for (names, file) in walked(&directory, listed, fs::DirEntry::file_type)? {
         let data = read_file(&file, Form::Path, &named, Some(sources.blob_limit()))?;
         let mut held = shown.clone();
         for name in &names {
@@ -410,6 +410,11 @@ fn regular(path: &Path) -> Result<bool, Refusal> {
     is_file(path).map_err(|error| Refusal::fault(Text::from(error.to_string())))
 }
 
+/// `listed` returns the entries of `folder` in the order the system lists them.
+fn listed(folder: &Path) -> io::Result<Vec<fs::DirEntry>> {
+    fs::read_dir(folder)?.collect()
+}
+
 /// `walked` returns each regular file, links followed, whose name ends in `.rs` in `directory`
 /// and in the directories below it, with its names below `directory`, sorted by those names.
 /// `kind` reports a symlink as a symlink. The walk enters each entry whose reported kind is
@@ -426,6 +431,7 @@ fn regular(path: &Path) -> Result<bool, Refusal> {
 /// an error from `is_file` on a `.rs` entry.
 fn walked(
     directory: &Path,
+    list: impl Fn(&Path) -> io::Result<Vec<fs::DirEntry>>,
     kind: impl Fn(&fs::DirEntry) -> io::Result<fs::FileType>,
 ) -> Result<Vec<(Vec<Text>, PathBuf)>, Refusal> {
     let fault = |error: io::Error, path: &Path| {
@@ -438,8 +444,7 @@ fn walked(
     let mut pending = vec![(directory.to_path_buf(), Vec::new())];
     let mut found = Vec::new();
     while let Some((folder, names)) = pending.pop() {
-        let entries = match fs::read_dir(&folder).and_then(Iterator::collect::<io::Result<Vec<_>>>)
-        {
+        let entries = match list(&folder) {
             Ok(entries) => entries,
             Err(error) if error.kind() == io::ErrorKind::PermissionDenied => continue,
             Err(error) => return Err(fault(error, &folder)),

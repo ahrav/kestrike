@@ -1278,7 +1278,14 @@ fn a_document_without_its_recorder_is_refused_beside_the_recorded_one() {
     assert!(checked(Value::Object(document)).is_err());
 }
 
-/// `spied` walks `root` with a kind query that returns the error `code` at the `at`th entry
+fn sorted(folder: &Path) -> io::Result<Vec<fs::DirEntry>> {
+    let mut entries = fs::read_dir(folder)?.collect::<io::Result<Vec<_>>>()?;
+    entries.sort_by_key(fs::DirEntry::file_name);
+    Ok(entries)
+}
+
+/// `spied` walks `root`, each directory's entries sorted by name, with a kind query that returns
+/// the error `code` at the `at`th entry
 /// it is asked for in `target`, counted from 0, and the entry's own kind everywhere else. It
 /// returns the sorted names below `root` of the files found, or the walk's fault, beside the
 /// names the walk asked for in `target`, in the order of its asks.
@@ -1288,7 +1295,7 @@ fn spied(
     planted: Option<(usize, i32)>,
 ) -> (Result<Vec<String>, Refusal>, Vec<OsString>) {
     let asked = RefCell::new(Vec::new());
-    let found = walked(root, |entry| {
+    let found = walked(root, sorted, |entry| {
         if entry.path().parent() != Some(target) {
             return entry.file_type();
         }
@@ -1326,7 +1333,7 @@ fn a_refused_kind_query_ends_its_directory_s_descent_beside_an_ignored_error_and
         symlink("absent", root.join(side).join("gone.rs")).expect("the dangling link is made");
     }
     let first = RefCell::new(None);
-    let every = walked(&root, |entry| {
+    let every = walked(&root, sorted, |entry| {
         let parent = entry.path().parent().map(Path::to_path_buf);
         let side = sides
             .into_iter()
@@ -1356,21 +1363,22 @@ fn a_refused_kind_query_ends_its_directory_s_descent_beside_an_ignored_error_and
         files.sort();
         files
     };
-    for at in 0..6 {
+    let order = ["aa_own.rs", "d1", "d2", "d3", "gone.rs", "zz_own.rs"];
+    for at in 0..order.len() {
         for code in [libc::EACCES, libc::EPERM] {
             let (found, asked) = spied(&root, &target, Some((at, code)));
-            assert_eq!(asked.len(), at + 1, "{code}: {asked:?}");
+            assert_eq!(asked, order[..=at], "{code}");
             let ahead: Vec<&OsString> = asked[..at].iter().collect();
             assert_eq!(found, Ok(expected(&ahead)), "{code}: {asked:?}");
         }
         for code in [libc::ENOENT, libc::ENOTDIR, libc::EBADF, libc::ELOOP] {
             let (found, asked) = spied(&root, &target, Some((at, code)));
-            assert_eq!(asked.len(), 6, "{code}: {asked:?}");
+            assert_eq!(asked, order, "{code}");
             let others: Vec<&OsString> = asked[..at].iter().chain(&asked[at + 1..]).collect();
             assert_eq!(found, Ok(expected(&others)), "{code}: {asked:?}");
         }
         let (found, asked) = spied(&root, &target, Some((at, libc::EIO)));
-        assert_eq!(asked.len(), at + 1, "{asked:?}");
+        assert_eq!(asked, order[..=at]);
         let fault =
             found.expect_err("an error outside the refused and the ignored ones is a fault");
         let sentence = text!(
@@ -1387,13 +1395,13 @@ fn a_rust_name_behind_a_refused_kind_query_is_still_tested_beside_the_tree_witho
     let scratch = Scratch::new("constants-walk");
     let root = scratch.0.join("crate");
     written(&root.join("lib.rs"), b"");
-    written(&root.join("sub/inner.rs"), b"");
+    written(&root.join("a_dir/inner.rs"), b"");
     let (found, asked) = spied(&root, &root, Some((0, libc::EACCES)));
-    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(asked, ["a_dir"]);
     assert_eq!(found, Ok(vec!["lib.rs".to_owned()]));
     symlink("x".repeat(300), root.join("long.rs")).expect("the link is made");
     let (found, asked) = spied(&root, &root, Some((0, libc::EACCES)));
-    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(asked, ["a_dir"]);
     let fault = found.expect_err("the status of a name behind the refusal is read");
     let sentence = text!(
         Text::from_os(root.join("long.rs").as_os_str()),
