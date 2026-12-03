@@ -2822,6 +2822,29 @@ fn an_accepted_open_under_a_session_below_the_ledgers_last_line_reads_its_events
     ] {
         assert_eq!(judged(event), (Ok(()), Ok(rule)), "{event:?}");
     }
+    let refused =
+        "an open under a session below the ledger's last line's, at a check with no event";
+    assert_eq!(
+        judged(Event::Plain),
+        (Err(refused.to_owned()), Err(refused.to_owned())),
+        "a check with no event has no rule for a session that fell"
+    );
+    let level = opening(Opened::Cold, session(5, 2));
+    let even = Case {
+        pattern: &pattern,
+        ledger: &ledger,
+        open: &level,
+        clean: false,
+        answers: &answers,
+        event: Event::Plain,
+        peer: None,
+        boundary: None,
+    };
+    assert_eq!(
+        (even.history(), even.verdict()),
+        (Ok(()), Ok(None)),
+        "the open's session equals the last line's"
+    );
 }
 
 #[test]

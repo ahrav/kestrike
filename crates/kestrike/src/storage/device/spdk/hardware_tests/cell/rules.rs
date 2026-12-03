@@ -421,6 +421,14 @@ impl Case<'_> {
         if !activated(self.ledger) {
             return Err("a ledger line names a session no tenure activated".to_owned());
         }
+        let fallen = (self.open.session.zip(self.ledger.lines.last()))
+            .is_some_and(|(open, last)| open < last.session);
+        if self.event == Event::Plain && self.open.open != Opened::Refused && fallen {
+            return Err(
+                "an open under a session below the ledger's last line's, at a check with no event"
+                    .to_owned(),
+            );
+        }
         let mut unwritten = None;
         if let Some(Peer {
             open: peer,
