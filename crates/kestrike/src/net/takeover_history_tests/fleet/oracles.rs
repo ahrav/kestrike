@@ -1857,9 +1857,10 @@ fn unscripted_plane(report: &super::Report) -> Option<Verdict> {
 }
 
 /// The failure of a run whose store windows are not its script's: each names an episode of the run's script
-/// ([`windowed`]) and holds that episode's action and reach, an outage, latency or unknown-reply window that healed
-/// did so its episode's rounds after it fired, a drawn-cycles window that never healed names an episode with no
-/// heal, and no two name one episode, or else it fails [`UNSCRIPTED`]; and each fired in the round the driver
+/// ([`windowed`]) that keeps a window, a store arm or a store window on the store's clock (`Action::counted`), and
+/// holds that episode's action and reach, an outage, latency or unknown-reply window that healed did so its
+/// episode's rounds after it fired, a drawn-cycles window that never healed names an episode with no heal, and
+/// no two name one episode, or else it fails [`UNSCRIPTED`]; and each fired in the round the driver
 /// logged its episode's trigger holding, and fired and healed inside its run and, under the drawn cycles, inside
 /// the span of its drawn round ([`window_fired_by_trigger`]), or else it fails [`UNFIRED`]. The serving judgment
 /// reads its own window against its scenario first (`owner_verdict`). Each store window the drawn rounds define
@@ -1870,7 +1871,10 @@ fn unscripted_plane(report: &super::Report) -> Option<Verdict> {
 /// rounds after the last firing or heal of its script, which is longer than that window, so the fleet closes the
 /// window in every drawn run, and a window held without it gives the heal bound no span to read
 /// (`window_verdict`). A drawn-cycles report whose log lacks a drawn round reads no failure here ([`windowed`]),
-/// and one that holds no window for a store-window episode its drawn rounds define fails.
+/// and one that holds no window for a store-window episode its drawn rounds define fails. A run opens a window for
+/// a counted action alone (`Faults::windows`), so a window under another episode, such as a crash or a
+/// control-plane outage, is a row no run writes: read as its episode's, it would stand for the fault's heal and
+/// first recovery window in the witnesses of a report that holds no control-plane row (`plane_witnesses`).
 fn unscripted_window(report: &super::Report) -> Option<Verdict> {
     let script = windowed(report)?;
     let triggers = triggers(report);
@@ -1886,7 +1890,8 @@ fn unscripted_window(report: &super::Report) -> Option<Verdict> {
             _ => true,
         };
         let scripted = episode.is_some_and(|(action, reach, heal)| {
-            *action == window.action && *reach == window.reach && timed(heal)
+            let own = *action == window.action && *reach == window.reach;
+            action.counted() && own && timed(heal)
         });
         let at = format!("{:?} fired {}", window.action, window.fired);
         if !scripted || !fired.insert(window.episode) {

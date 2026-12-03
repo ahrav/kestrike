@@ -348,7 +348,7 @@ fn own_spare_of(cell: &Cell) -> VolumeId {
     let spare = VolumeId::new("vol-0f").unwrap();
     let mut reconciler = Reconciler::new(reconciler_client(cell.store()));
     let layout = crate::failover::sim::layout();
-    reconciler.provision(spare, layout).unwrap();
+    reconciler.provision_for(shard(1), spare, layout).unwrap();
     let host = crate::failover::sim::host(3);
     let attached = reconciler.record_attach(spare, host, crate::failover::records::ERA);
     let target = crate::failover::retire::Target::of(&cell.shard(1));
