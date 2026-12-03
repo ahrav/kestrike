@@ -139,13 +139,6 @@ pub(crate) fn start(value: Option<&str>, takes: f64) -> Reply {
     }
 }
 
-/// The entry a scene plants at the marker's name when the seam gets its first call.
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum Standing {
-    File(&'static str),
-    Directory,
-}
-
 /// One episode's inputs and plane.
 pub(crate) struct Scene {
     pub(crate) scratch: Scratch,
@@ -170,7 +163,6 @@ pub(crate) struct Scene {
     pub(crate) reserves: bool,
     pub(crate) profiles_bytes: Option<Vec<u8>>,
     pub(crate) unnamed: bool,
-    pub(crate) standing: Option<Standing>,
 }
 
 /// What a run recorded: the receipt's section, the error it stopped with, and the episode's state.
@@ -276,7 +268,6 @@ impl Scene {
             reserves: false,
             profiles_bytes: None,
             unnamed: false,
-            standing: None,
         }
     }
 

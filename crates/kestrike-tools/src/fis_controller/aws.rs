@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use super::failure::Failure;
 use super::operator::Operator;
-use crate::host_stop::{Ended, Interrupted, Record, output};
+use crate::host_stop::{Ended, Interrupted, Record, SLICE, output};
 use crate::json::{self, Value};
 use crate::process::refuse_ignored_sigchld;
 use crate::shell;
@@ -70,17 +70,20 @@ impl Aws {
     /// it could not stop at its limit, so `false` leaves open whether the command ran.
     ///
     /// When [`stop`]'s look reports a child status, including a traced stop, which indicates that
-    /// the child is suspended, `starts` returns `true` if the wait succeeds or reports `ECHILD`.
+    /// the child is suspended, `starts` proceeds directly to the wait and returns `true` if the
+    /// wait succeeds or reports `ECHILD`; after a traced stop, the child remains unreaped.
     ///
     /// Killing by process ID requires the caller to remain the child's sole waiter from spawn to
     /// return. Throughout that interval, the caller handles all child waits in the process, and
     /// SIGCHLD must retain its default disposition or an installed handler, with `SA_NOCLDWAIT`
     /// clear. `starts` checks the disposition once before the spawn. A child that survives a
-    /// failed kill and writes to neither pipe holds `starts` in its wait until that child ends.
+    /// failed kill and writes to neither pipe holds `starts` until that child ends or the armed
+    /// record raises a signal.
     ///
     /// # Errors
     ///
-    /// The signal an armed record raised before the start or after the wait.
+    /// The signal an armed record raised before the start, after a kill that failed with an
+    /// error other than `ESRCH`, or after the wait.
     pub fn starts(&self, record: &mut Record<'_>, words: &[OsString]) -> Result<bool, Interrupted> {
         self.started_by(record, words, Child::kill, Child::wait)
     }
@@ -104,7 +107,7 @@ impl Aws {
         let Ok(child) = command.spawn() else {
             return Ok(false);
         };
-        let stopped = stop(child, Child::try_wait, kill, wait);
+        let stopped = stop(record, child, Child::try_wait, kill, wait)?;
         record.read()?;
         Ok(stopped)
     }
@@ -130,8 +133,9 @@ impl Aws {
 /// A `true` result sends [`call`](super::call) on to the limit's overflow, and `false` reads there
 /// as no reply.
 ///
-/// `stop` calls `look` once, which reads the child's status without blocking. If `look` returns a
-/// status, `stop` sends no signal; the status of a child stopped under trace is such a status. If
+/// `stop` calls `look` first, which reads the child's status without blocking. If `look` returns a
+/// status, including a traced stop, `stop` skips `kill`. The child remains unreaped after a
+/// traced stop. If
 /// `look` fails with `ECHILD`, the child is gone and `stop` sends no signal. If `look` returns
 /// `Ok(None)` or an error other than `ECHILD`, `stop` calls `kill`: a failure with `ESRCH` finds
 /// the child gone, and any other failure gives `false`.
@@ -140,12 +144,22 @@ impl Aws {
 /// last readers, the child's next write raises `SIGPIPE` or fails with `EPIPE`; the child can
 /// survive the write. A `wait` that fails with `ECHILD` finds the child gone, and any other
 /// failed `wait` gives `false`.
+///
+/// After a `kill` that failed with another error than `ESRCH`, the child can run on. Ahead of
+/// `wait`, `stop` then reads `record` and calls `look` once a [`SLICE`] until `look` returns a
+/// status or an error.
+///
+/// # Errors
+///
+/// After `kill` fails with an error other than `ESRCH`, `stop` propagates any interruption from
+/// `record.read()` before calling `wait` or checking the child's status again.
 fn stop(
+    record: &mut Record<'_>,
     mut child: Child,
-    look: impl FnOnce(&mut Child) -> io::Result<Option<ExitStatus>>,
+    mut look: impl FnMut(&mut Child) -> io::Result<Option<ExitStatus>>,
     kill: impl FnOnce(&mut Child) -> io::Result<()>,
     wait: impl FnOnce(&mut Child) -> io::Result<ExitStatus>,
-) -> bool {
+) -> Result<bool, Interrupted> {
     let gone = |error: &io::Error, errno: i32| error.raw_os_error() == Some(errno);
     let runs = match look(&mut child) {
         Ok(status) => status.is_none(),
@@ -157,11 +171,20 @@ fn stop(
             Err(error) => gone(&error, libc::ESRCH),
         };
     drop((child.stdout.take(), child.stderr.take()));
+    if !ended {
+        loop {
+            record.read()?;
+            if !matches!(look(&mut child), Ok(None)) {
+                break;
+            }
+            std::thread::sleep(SLICE);
+        }
+    }
     let reaped = match wait(&mut child) {
         Ok(_) => true,
         Err(error) => gone(&error, libc::ECHILD),
     };
-    ended && reaped
+    Ok(ended && reaped)
 }
 
 /// An interruption from `record.read()` takes precedence over any `ended` result.

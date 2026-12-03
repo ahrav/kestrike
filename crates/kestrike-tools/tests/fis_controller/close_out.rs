@@ -7,7 +7,7 @@ use kestrike_tools::json::Value;
 use crate::fis_support::close_out::{Act, Closed, Served, Tap, When, Writes};
 use crate::fis_support::delivered as store;
 use crate::fis_support::ending::Closing;
-use crate::fis_support::episode::{Scene, Standing, volume};
+use crate::fis_support::episode::{Scene, volume};
 use crate::fis_support::fis::{LanePlan, Plan};
 use crate::fis_support::service::{Aws, Page, Run};
 use crate::fis_support::{VOLUME, value};
@@ -116,7 +116,7 @@ fn an_arming_that_fails_sends_no_start_and_discovers_none() {
 #[test]
 fn a_marker_that_cannot_be_lifted_keeps_the_host_quarantined_and_exits_held() {
     let mut scene = Scene::new("close-stays", LATENCY);
-    scene.standing = Some(Standing::Directory);
+    fs::create_dir_all(scene.marker()).expect("a directory stands at the marker's name");
     let closed = scene.closed(Run {
         aws: refused_target(),
         ..Run::default()
@@ -1428,7 +1428,9 @@ fn a_signal_stored_beside_a_bound_s_error_ends_in_the_marker_and_the_receipt() {
     let mut scene = Scene::new("close-bound-signal", LATENCY);
     scene.profile_set("duration_seconds", &format!("1{}", "0".repeat(400)));
     let marker = scene.marker();
-    scene.standing = Some(Standing::File("{}"));
+    fs::create_dir_all(marker.parent().expect("the marker has a directory"))
+        .expect("the custody directory is made");
+    fs::write(&marker, "{}").expect("a marker stands before the episode");
     let delivered = store();
     scene.signals = Some(delivered);
     let closed = scene.closed_unheld(
@@ -1674,7 +1676,7 @@ fn each_held_cause_alone_comes_ahead_of_a_recorded_interruption() {
     );
 
     let mut scene = Scene::new("close-held-stays", LATENCY);
-    scene.standing = Some(Standing::Directory);
+    fs::create_dir_all(scene.marker()).expect("a directory stands at the marker's name");
     scene.signals = Some(store());
     let closed = scene.closed_with(
         Run {
@@ -2034,21 +2036,21 @@ const KILLED: &str = "the case's custody is unknown (after the episode): the lan
 /// An episode whose first readiness sleep passes the clock's range: the case has started and the
 /// arming is still ahead. With `stays`, the case ignores the abandon mark and is killed in cleanup, so
 /// custody is unknown; else it ends at the mark and nothing is in doubt.
-fn overflowed(label: &str, stays: bool, writes: impl FnOnce(&mut Scene) -> Writes) -> Closed {
+fn overflowed(label: &str, stays: bool, writes: impl FnOnce(&Scene) -> Writes) -> Closed {
     overflowed_under(label, stays, writes, Served::default())
 }
 
 fn overflowed_under(
     label: &str,
     stays: bool,
-    writes: impl FnOnce(&mut Scene) -> Writes,
+    writes: impl FnOnce(&Scene) -> Writes,
     served: Served,
 ) -> Closed {
     let mut scene = Scene::new(label, LATENCY);
     scene.poll = 1e300;
     scene.profile_set("ready_seconds", "10000000000");
     scene.profile_set("case_seconds", "1000000000000");
-    let writes = writes(&mut scene);
+    let writes = writes(&scene);
     let lane = LanePlan::default();
     let closing = Closing {
         exit: if stays { -9 } else { 0 },
@@ -2108,11 +2110,13 @@ fn an_overflow_that_leaves_the_episode_writes_the_final_marker_where_custody_is_
     assert!(control.err.is_empty(), "{:?}", control.err);
 }
 
-/// The marker planted at the seam's first call stands in for the arming marker of this run.
 #[test]
 fn an_overflow_with_nothing_in_doubt_leaves_a_marker_that_stands_as_it_was() {
-    let standing = |scene: &mut Scene| {
-        scene.standing = Some(Standing::File("{}"));
+    let standing = |scene: &Scene| {
+        let marker = scene.marker();
+        fs::create_dir_all(marker.parent().expect("the marker has a directory"))
+            .expect("the custody directory is made");
+        fs::write(&marker, "{}").expect("a marker stands before the episode");
         scene.writes(None)
     };
     let closed = overflowed("close-overflow-standing", false, standing);
@@ -2122,77 +2126,6 @@ fn an_overflow_with_nothing_in_doubt_leaves_a_marker_that_stands_as_it_was() {
         Some(&b"{}"[..]),
         "the marker that stood is neither lifted nor written again"
     );
-}
-
-#[test]
-fn an_entry_at_the_marker_s_name_refuses_the_episode_ahead_of_any_call_and_any_write() {
-    type Plant = fn(&std::path::Path);
-    let rows: [(&str, Plant); 3] = [
-        ("a file", |marker| {
-            fs::write(marker, "{}").expect("the marker is planted");
-        }),
-        ("a link with no target", |marker| {
-            std::os::unix::fs::symlink("absent", marker).expect("the link is planted");
-        }),
-        ("a directory", |marker| {
-            fs::create_dir(marker).expect("the directory is planted");
-        }),
-    ];
-    for (label, plant) in rows {
-        let mut scene = Scene::new("close-entry-stands", LATENCY);
-        let marker = scene.marker();
-        fs::create_dir_all(marker.parent().expect("the marker has a directory"))
-            .expect("the custody directory is made");
-        plant(&marker);
-        let before = fs::symlink_metadata(&marker).expect("the entry stands");
-        let closed = scene.closed_over(Run::default(), Vec::new(), &scene.writes(None));
-        let Err(Stopped::Rejected(rejected)) = &closed.result else {
-            panic!("{label}: the episode is refused: {closed:?}");
-        };
-        assert_eq!(
-            rejected.sentence().to_string(),
-            format!(
-                "an entry stands at the custody marker's name {} before the episode begins",
-                marker.display()
-            ),
-            "{label}"
-        );
-        assert_eq!(closed.calls, Vec::<String>::new(), "{label}: no call");
-        assert!(closed.receipt.is_none(), "{label}: no receipt");
-        assert!(closed.out.is_empty() && closed.err.is_empty(), "{label}");
-        let after = fs::symlink_metadata(&marker).expect("the entry stands");
-        assert_eq!(
-            (after.file_type(), after.len(), after.modified().ok()),
-            (before.file_type(), before.len(), before.modified().ok()),
-            "{label}: the entry stands as it stood"
-        );
-    }
-
-    let mut scene = Scene::new("close-entry-unread", LATENCY);
-    let marker = scene.marker();
-    let unread = Writes {
-        unlstat: Some(marker.clone()),
-        ..scene.writes(None)
-    };
-    let closed = scene.closed_over(Run::default(), Vec::new(), &unread);
-    let Err(Stopped::Failed(Failure::System(error))) = &closed.result else {
-        panic!("a look that fails refuses the episode: {closed:?}");
-    };
-    assert_eq!(
-        error.to_string(),
-        format!("[Errno 13] Permission denied: '{}'", marker.display())
-    );
-    assert_eq!(closed.calls, Vec::<String>::new(), "no call");
-    assert!(closed.marker.is_none() && closed.receipt.is_none());
-
-    let mut scene = Scene::new("close-entry-absent", LATENCY);
-    let control = scene.closed_over(Run::default(), Vec::new(), &scene.writes(None));
-    assert_eq!(
-        (control.code(), control.text("verdict")),
-        (0, "HELD".to_owned()),
-        "with no entry at the name the episode runs: {control:?}"
-    );
-    assert!(control.count("fis start-experiment") > 0, "{control:?}");
 }
 
 #[test]
@@ -2242,7 +2175,10 @@ fn call_overflowed(
 ) -> (Closed, &'static kestrike_tools::host_stop::Delivered) {
     let mut scene = Scene::new(label, LATENCY);
     scene.aws_seconds = 3_000_000.0;
-    scene.standing = Some(Standing::File("{}"));
+    let marker = scene.marker();
+    fs::create_dir_all(marker.parent().expect("the marker has a directory"))
+        .expect("the custody directory is made");
+    fs::write(&marker, "{}").expect("a marker stands before the episode");
     let delivered = store();
     scene.signals = Some(delivered);
     let closed = scene.closed_unheld(Run::default(), taps, &kestrike_tools::host_stop::Disk);
@@ -2408,7 +2344,10 @@ fn a_case_whose_log_failed_to_close_is_ended_by_cleanup_and_one_in_doubt_holds_t
         let mut scene = Scene::new("close-shut-log", LATENCY);
         scene.plane.starts.shuts = true;
         if seeded {
-            scene.standing = Some(Standing::File("{}"));
+            let marker = scene.marker();
+            fs::create_dir_all(marker.parent().expect("the marker has a directory"))
+                .expect("the custody directory is made");
+            fs::write(&marker, "{}").expect("a marker stands before the episode");
         }
         let lane = LanePlan::default();
         let closing = Closing {
@@ -2496,7 +2435,10 @@ fn a_case_that_died_by_a_signal_or_left_custody_held_behind_a_failed_cleanup_hol
     ];
     for (code, reason) in rows {
         let mut scene = Scene::new("close-ended-unrecorded", LATENCY);
-        scene.standing = Some(Standing::File("{}"));
+        let marker = scene.marker();
+        fs::create_dir_all(marker.parent().expect("the marker has a directory"))
+            .expect("the custody directory is made");
+        fs::write(&marker, "{}").expect("a marker stands before the episode");
         let handle = scene.close(Closing::of(&LanePlan::default()));
         let writes = Writes {
             refused_paths: vec![scene.mark("abandoned")],

@@ -58,9 +58,9 @@ pub trait Seam {
     /// and that the seam could not stop, so `false` leaves open whether the command ran. The
     /// preconditions of [`Aws::starts`](super::Aws::starts) hold for a caller of [`Real`](super::Real).
     ///
-    /// When the single status check in [`Aws::starts`](super::Aws::starts) reports a child status,
-    /// including a traced stop, `Aws::starts` returns `true` if its wait succeeds or reports
-    /// `ECHILD`.
+    /// When the first status check in [`Aws::starts`](super::Aws::starts) reports a child status,
+    /// including a traced stop, `Aws::starts` skips its kill and returns `true` if its wait
+    /// succeeds or reports `ECHILD`; after a traced stop, the child remains unreaped.
     ///
     /// # Errors
     ///
