@@ -85,8 +85,9 @@ const OPTIONAL_BY_KIND: [(&str, &[&str]); 3] = [
 ///
 /// The structural check calls [`anchored`] and [`constant`] with `sources` and `constants`. The
 /// root of `sources` is the checkout's absolute, resolved path, and `constants` is fresh or bound to
-/// that root. That check can start Git, Cargo to build the lister, the lister, and the Python
-/// command for a path that ends in `.py`. Git's listing of the tracked files, Cargo, the lister and
+/// that root and to the blob limit of `sources`. That check can start Git, Cargo to build the
+/// lister, the lister, and the Python command where a path resolves to a file whose name ends in
+/// `.py`. Git's listing of the tracked files, Cargo, the lister and
 /// the Python command each run under the limit of `sources`.
 /// [`tracked`](crate::measurement_frame::tracked) refuses a listing when its runner stops at that
 /// limit. While the call

@@ -2,13 +2,15 @@
 //! in the file that names it, or among the files of that file's crate for a path that starts with
 //! `crate::`.
 //!
-//! [`constant`] accepts the initializer syntax the lister emits: decimal digits, names joined by
+//! [`constant`] reads these forms of the initializer text the lister emits: decimal digits, names
+//! joined by
 //! `::`, a cast as its target type applied to its parenthesized operand, and each binary operation
 //! of `+`, `-`, `*`, `/`, `<<` and `>>` inside its own parentheses with one space on each side of
-//! the operator. Every value is a `u128`. A result outside `0..=u128::MAX` gives none, and so does
-//! input outside that syntax, including a raw identifier, a keyword of Python 3.9
-//! as a name, a nonzero numeral with a leading zero, or a name containing
-//! a decimal digit that Unicode assigned after version 13.0.
+//! the operator. Every value is a `u128`. A result outside `0..=u128::MAX` gives none. A text gives
+//! none as a whole where it holds a raw identifier, a Python 3.9 keyword used as a name (except an
+//! initial `True`, `False`, or `None`), a nonzero
+//! numeral with a leading zero, or a name containing a decimal digit that Unicode assigned in
+//! versions 14.0 to 16.0. An initial `True`, `False`, or `None` has no value.
 
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
@@ -83,11 +85,15 @@ type Found = Vec<(Text, Option<Arc<Text>>)>;
 /// `Constants` instance's lifetime: `files` holds the first `Items` successfully produced for each
 /// path, and `anchors` holds each `(path, symbol)` pair's first successful `resolve` result: the
 /// producer anchor's problem, or `None` for a production declaration. `crates` holds the first table
-/// read for each crate's directory. A lookup propagates refusals and faults from reads, listings,
-/// and walks. Only successful answers enter the cache. The first call binds the root and blob limit
+/// read for each crate's directory. A lookup of a file's constants or of a crate's files propagates
+/// refusals and faults from reads, listings, and walks. A lookup of an anchor keeps the problem
+/// `resolve` returns, the sentence of a refused read among them, and propagates the faults of
+/// `resolve`. The first call binds the root and blob limit
 /// of its `Sources`. A call with a different root or blob limit returns a fault. Every `Sources`
-/// with the bound root and limit shares the cached answers, and each crate-wide lookup finds the
-/// crate's directory again before it reads the table.
+/// with the bound root and blob limit shares the cached answers, and each crate-wide lookup finds
+/// the crate's directory again before it reads the table. A cache hit reuses the stored answer
+/// without starting a child, regardless of the Cargo command, Python command, or child limit
+/// of the asking `Sources`.
 #[derive(Debug, Default)]
 pub struct Constants {
     bound: Option<(PathBuf, u64)>,
@@ -160,6 +166,7 @@ pub(super) fn anchored(
 
 /// # Errors
 ///
+/// `rust_constants` returns a fault for a root or a blob limit other than the one `constants` holds.
 /// A refusal of the read or of the lister becomes `Rust source <path>: <sentence>`, with `path` as
 /// given. A production `value` row without ` = ` returns a fault, and the faults of the read and
 /// the lister pass through.
@@ -168,6 +175,7 @@ fn rust_constants(
     constants: &mut Constants,
     path: &Text,
 ) -> Result<Arc<Items>, Refusal> {
+    constants.bound(sources)?;
     if let Some(items) = constants.files.get(path) {
         return Ok(Arc::clone(items));
     }
@@ -260,8 +268,8 @@ fn production(
 /// whose prefix before ` = ` equals the declaration's row text, so declarations with the same row
 /// text carry the same value text, and a declaration without such a row carries `None`. A production
 /// declaration is a `const` item of a
-/// build without `test` for which [`resolve`] returns no problem; an item with a problem is left
-/// out. `path` is an absolute, resolved path below the root of `sources`, as
+/// build without `test` for which [`resolve`] returns no problem.
+/// `path` is an absolute, resolved path below the root of `sources`, as
 /// [`repository_path`](crate::measurement_frame::repository_path) returns it. A relative or
 /// unresolved `path` reaches the file reader as given, and the reader uses the process's working
 /// directory for a relative path, while [`resolve`] checks `path` under the root of `sources`. The
@@ -285,7 +293,6 @@ pub fn declared(
     path: &Text,
     name: &Text,
 ) -> Result<Vec<(Text, Option<Text>)>, Refusal> {
-    constants.bound(sources)?;
     let found = production(sources, constants, path, name)?;
     Ok(found
         .into_iter()
@@ -302,12 +309,14 @@ pub fn declared(
 ///
 /// # Errors
 ///
-/// `crate_constants` propagates file-read refusals and walk faults unchanged.
+/// `crate_constants` returns a fault for a root or a blob limit other than the one `constants`
+/// holds, and propagates file-read refusals and walk faults unchanged.
 fn crate_constants(
     sources: &mut Sources,
     constants: &mut Constants,
     path: &Text,
 ) -> Result<Arc<Holders>, Refusal> {
+    constants.bound(sources)?;
     let Some((directory, shown)) = crate_directory(sources.root(), path)? else {
         return Ok(Arc::default());
     };
@@ -433,19 +442,24 @@ fn rust_files(directory: &Path) -> Result<Vec<(Vec<Text>, PathBuf)>, Refusal> {
 fn constant_names(content: &str) -> BTreeSet<Text> {
     let word = |c: char| is_word(c) && !is_later_digit(u32::from(c));
     let named = |c: char| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_';
-    content
-        .match_indices("const")
-        .filter(|(at, _)| !content[..*at].chars().next_back().is_some_and(word))
-        .filter_map(|(at, keyword)| {
-            let behind = &content[at + keyword.len()..];
-            let name = behind.trim_start_matches(|c: char| is_space(u32::from(c)));
-            if name.len() == behind.len() || !name.starts_with(|c: char| c.is_ascii_uppercase()) {
-                return None;
-            }
-            let (name, rest) = name.split_at(name.find(|c: char| !named(c)).unwrap_or(name.len()));
-            (!rest.starts_with(word)).then(|| Text::from(name))
-        })
-        .collect()
+    let mut found = BTreeSet::new();
+    found.extend(
+        content
+            .match_indices("const")
+            .filter(|(at, _)| !content[..*at].chars().next_back().is_some_and(word))
+            .filter_map(|(at, keyword)| {
+                let behind = &content[at + keyword.len()..];
+                let name = behind.trim_start_matches(|c: char| is_space(u32::from(c)));
+                if name.len() == behind.len() || !name.starts_with(|c: char| c.is_ascii_uppercase())
+                {
+                    return None;
+                }
+                let end = name.find(|c: char| !named(c)).unwrap_or(name.len());
+                let (name, rest) = name.split_at(end);
+                (!rest.starts_with(word)).then(|| Text::from(name))
+            }),
+    );
+    found
 }
 
 #[derive(Clone, Copy)]
@@ -713,14 +727,16 @@ fn value(
 /// parentheses open at once, and each value text holds at most
 /// [`MAX_EXPRESSION`](super::MAX_EXPRESSION) code points. `constant` returns `None` for a name
 /// with no such declaration or with several, for
-/// a declaration without a value text, past those bounds, and for a text outside the lister's syntax.
+/// a declaration without a value text, past those bounds, and for a text outside the forms it reads.
+/// `constant` looks up each declaration before checking those bounds,
+/// so `constant` propagates any refusal or fault from the ninth lookup.
 /// Inside a text, each of these has no value: a cast whose target is outside `u8` to `u128`, `i8`
 /// to `i128`, `usize` and `isize`, or whose operand is above the target's largest value, with
 /// `usize` and `isize` at 64 bits; decimal digits, a sum, a product or a left shift
 /// above `u128::MAX`; a difference below zero; a zero divisor; a path whose first name is other
 /// than `crate`; and a name or a path with a name outside ASCII. Each of these texts is outside
-/// the syntax: a text with a raw identifier; digits with a nonzero digit behind a leading zero; a
-/// name with a decimal digit that Unicode assigned after version 13.0; and a name among the
+/// those forms: a text with a raw identifier; digits with a nonzero digit behind a leading zero; a
+/// name with a decimal digit that Unicode assigned in versions 14.0 to 16.0; and a name among the
 /// keywords of Python 3.9, except `True`, `False` or `None` as a first name, which has
 /// no value. `constant` looks up and evaluates a constant again at each reference to it.
 ///
@@ -733,7 +749,8 @@ fn value(
 /// # Errors
 ///
 /// `constant` returns a fault for a root or a blob limit other than the one `constants` holds, for
-/// a production `value` row without ` = `, and where the status of a `Cargo.toml` above `path`
+/// a production `value` row without ` = `, and where the status of a `Cargo.toml` above `path` or
+/// above a file that declares a constant on the path of declarations
 /// fails with an error other than `ENOENT`, `ENOTDIR`, `EBADF` or `ELOOP`. A refusal of a Rust
 /// file's read or listing becomes `Rust source <path>: <sentence>`, with `path` as given, and the
 /// refusal of a read of a crate's file passes through unchanged. The faults of the reads, the walk
@@ -744,7 +761,6 @@ pub fn constant(
     path: &Text,
     name: &Text,
 ) -> Result<Option<u128>, Refusal> {
-    constants.bound(sources)?;
     evaluated(sources, constants, path, name, DEPTH, Scope::File, 0)
 }
 
