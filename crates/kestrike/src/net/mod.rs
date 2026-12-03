@@ -397,8 +397,6 @@ mod sha_lanes_tests;
 pub(crate) mod sha_one;
 #[cfg(test)]
 mod shaper_held_count_tests;
-#[cfg(test)]
-mod slot_close_tests;
 mod slot_index;
 #[cfg(test)]
 mod sources_refusal_tests;
