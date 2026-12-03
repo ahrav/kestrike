@@ -144,7 +144,7 @@ pub(crate) fn ceased(
                 "the unit {unit} was not seen ended inside the limit"
             ));
         }
-        if !live.iter().any(|live| live.unit == unit) {
+        if !live.iter().any(|live| live.may_be(&unit)) {
             return Ok(());
         }
         std::thread::sleep(POLL);
@@ -186,23 +186,27 @@ pub(crate) fn admitted_start(
     owner: u32,
     probe: impl FnOnce(&OwnerLock) -> Result<super::measure::Device, String>,
 ) -> Result<(super::measure::Device, OwnerLock, u64), (i32, String)> {
-    let mut next = Err("the start history".to_owned());
+    let mut next = None;
     let admitted = admit(base, owner, |lock| {
-        next = history(base);
-        match &next {
+        let read = history(base);
+        let probed = match &read {
             Ok(_) => probe(lock),
             Err(broken) => Err(broken.clone()),
-        }
+        };
+        next = Some(read);
+        probed
     });
-    if let Err(broken) = &next {
+    if let Some(Err(broken)) = &next {
         return Err((2, format!("{}: {broken}", Reader::name("STATE"))));
     }
     let Admitted { device, lock, left } = admitted.map_err(|why| (2, why))?;
     if let Some(left) = left {
         return Err((1, format!("{IDENTITY_UNSYNCED}: {left}")));
     }
-    let next = next.map_err(|broken| (2, broken))?;
-    Ok((device, lock, next))
+    match next {
+        Some(Ok(next)) => Ok((device, lock, next)),
+        _ => Err((2, "the start history was not read".to_owned())),
+    }
 }
 
 fn history(base: &Base) -> Result<u64, String> {
@@ -371,7 +375,10 @@ pub(crate) fn settled_by(
 ) -> (String, Result<(), String>) {
     let refused = match step {
         Settle::Release => match release() {
-            Ok(label) => return (label, Ok(())),
+            Ok(label) if inside(clock(), limit_us) => return (label, Ok(())),
+            Ok(_) => {
+                Err("the release's read of the block node returned at or past the limit".to_owned())
+            }
             Err(why) => Err(why),
         },
         Settle::Read => Ok(()),
@@ -990,7 +997,7 @@ pub(crate) fn unwound(
                     "the units were listed at or past the limit".to_owned(),
                 ));
             }
-            if live.iter().any(|live| live.unit == unit) {
+            if live.iter().any(|live| live.may_be(&unit)) {
                 return Err(kept(format!(
                     "an active unit {unit} is not shown as this start's"
                 )));
@@ -1305,7 +1312,8 @@ pub(crate) fn alone(
             return Err(format!("another command held {LIFECYCLE} past the limit"));
         }
         match lifecycle(&base.state) {
-            Ok(cycle) => return Ok((cycle, ended_now)),
+            Ok(cycle) if clock().is_some_and(|now| now < limit) => return Ok((cycle, ended_now)),
+            Ok(_) => return Err(format!("another command held {LIFECYCLE} past the limit")),
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
             Err(error) => return Err(format!("{LIFECYCLE}: {:?}", error.kind())),
         }
@@ -1745,6 +1753,7 @@ pub(crate) fn checked<C: Call>(
         peer: peer.as_ref().map(beside),
         start_us,
     };
+    let refused_clean = opening.open == Opened::Refused && matches!(ended, Ok(Some(0)));
     let ended = match ended {
         Err(error) => return failed(&error),
         Ok(None) => Ok(()),
@@ -1752,6 +1761,9 @@ pub(crate) fn checked<C: Call>(
             "the owner of start {last} has ended with status {status}"
         )),
     };
+    if refused_clean {
+        return failed("a clean end record stands beside a refused open");
+    }
     let mut call = match opening.open {
         Opened::Refused => match listening(&exercise.base.state) {
             Ok(false) => None,

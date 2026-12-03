@@ -17,8 +17,9 @@ use super::tools::Watched;
 use super::units::{
     LISTING_BYTES, Listing, Live, OWNER_CASE, Ran, Stopped, Systemd, TOOL_PATH, Units, Unlaunched,
     Waited, awaited, census, closed, ended, jobs_words, launched, list_words, live_units, named,
-    none_above, own_unit, queued_units, ran, ready_record, reaped, run_words, show_words,
-    stop_exit, stop_status, stop_timeout_ms, stop_words, system_tool, unit_name, waited,
+    none_above, over_budget, own_unit, queued_units, ran, ready_record, reaped, run_words,
+    show_words, stop_exit, stop_status, stop_timeout_ms, stop_words, system_tool, unit_name,
+    waited,
 };
 
 #[derive(Default)]
@@ -29,6 +30,7 @@ struct Fake {
     absent: bool,
     refused: Option<String>,
     published: Option<(PathBuf, String)>,
+    unnamed: Vec<String>,
 }
 
 impl Units for Fake {
@@ -41,8 +43,15 @@ impl Units for Fake {
         let live = |unit: &String| Live {
             unit: unit.clone(),
             state: Some("active".to_owned()),
+            named: true,
         };
-        Ok(self.live.iter().map(live).collect())
+        let unnamed = |row: &String| Live {
+            unit: row.clone(),
+            state: None,
+            named: false,
+        };
+        let rows = self.unnamed.iter().map(unnamed);
+        Ok(rows.chain(self.live.iter().map(live)).collect())
     }
 
     fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, String> {
@@ -202,6 +211,26 @@ fn a_unit_is_a_start_s_own_only_with_its_state_directory_and_ordinal_in_its_envi
     assert!(!own_unit(environment, Path::new("/var/lib/cell/2"), 3));
     assert!(!own_unit("KESTRIKE_CELL_ORDINAL=3\n", state, 3), "no state");
     assert!(!own_unit("", state, 3), "a unit with no environment");
+    let quoted = "KESTRIKE_CELL_STATE=/var/lib/other \
+                  \"KESTRIKE_CELL_WORKLOAD=/w/a KESTRIKE_CELL_STATE=/var/lib/cell KESTRIKE_CELL_ORDINAL=3 b\" \
+                  KESTRIKE_CELL_ORDINAL=4\n";
+    assert!(
+        !own_unit(quoted, state, 3),
+        "assignments inside a quoted value"
+    );
+    assert!(own_unit(quoted, Path::new("/var/lib/other"), 4));
+    let twice = format!("KESTRIKE_CELL_STATE=/var/lib/other {environment}");
+    assert!(!own_unit(&twice, state, 3), "two state entries");
+    let twice = format!("{} KESTRIKE_CELL_ORDINAL=3", environment.trim_end());
+    assert!(!own_unit(&twice, state, 3), "two ordinal entries");
+    let escaped = "\"KESTRIKE_CELL_STATE=/var/lib/cell\" \"KESTRIKE_CELL_X=a \\\" KESTRIKE_CELL_ORDINAL=9\" \
+                   KESTRIKE_CELL_ORDINAL=3\n";
+    assert!(
+        own_unit(escaped, state, 3),
+        "an escaped quote stays in its entry"
+    );
+    let open = "KESTRIKE_CELL_STATE=/var/lib/cell \"KESTRIKE_CELL_ORDINAL=3\n";
+    assert!(!own_unit(open, state, 3), "a quote that never closes");
 }
 
 #[test]
@@ -532,6 +561,7 @@ other-4-1.service loaded active running other
     let live = |unit: &str, state: Option<&str>| Live {
         unit: unit.to_owned(),
         state: state.map(str::to_owned),
+        named: true,
     };
     assert_eq!(
         live_units(listing, "made-run-1-4-"),
@@ -695,9 +725,13 @@ made-run-1-4-9 loaded inactive dead
 made-run-1-4-10.servic loaded inactive dead
 loaded inactive dead
 ";
-    let units: Vec<String> = (live_units(unparsed, prefix).into_iter())
-        .map(|live| live.unit)
-        .collect();
+    let unparsed = live_units(unparsed, prefix);
+    assert!(
+        unparsed
+            .iter()
+            .all(|live| !live.named && live.state.is_none())
+    );
+    let units: Vec<String> = unparsed.into_iter().map(|live| live.unit).collect();
     let rows = [
         "\u{25cf} made-run-1-4-8.service loaded inactive dead eight",
         "made-run-1-4-9 loaded inactive dead",
@@ -708,7 +742,8 @@ loaded inactive dead
     let scratch = Scratch::new();
     let base = base(scratch.path());
     let mut units = Fake {
-        live: vec![rows[3].to_owned(), "made-run-1-4-1".to_owned()],
+        live: vec!["made-run-1-4-1".to_owned()],
+        unnamed: vec![rows[3].to_owned()],
         ..Fake::default()
     };
     let unnamed = ended(&base, &mut units, (&mut clock(), u64::MAX)).unwrap_err();
@@ -723,6 +758,61 @@ loaded inactive dead
     assert_eq!(queued.len(), 1, "{queued:?}");
     assert_eq!(queued[0].unit, "made-run-1-4-3");
     assert_eq!(queued[0].state.as_deref(), Some("start waiting job"));
+
+    let bare = live_units("made-run-1-4-1\n", prefix);
+    assert_eq!(bare.len(), 1, "{bare:?}");
+    assert_eq!(
+        (bare[0].unit.as_str(), bare[0].named),
+        ("made-run-1-4-1", false)
+    );
+    let mut units = Fake {
+        unnamed: vec!["made-run-1-4-1".to_owned()],
+        ..Fake::default()
+    };
+    let unnamed = ended(&base, &mut units, (&mut clock(), u64::MAX)).unwrap_err();
+    assert!(unnamed.contains("names no unit"), "{unnamed}");
+    assert!(
+        units.stopped.is_empty(),
+        "a row of one word is no stop target"
+    );
+    let dir = scratch.path();
+    let waited = awaited((dir, &base, 2), &mut units, (&mut clock(), 3));
+    assert!(waited.unwrap_err().contains("limit"), "an unknown census");
+    let waited = awaited((dir, &base, 2), &mut Fake::default(), (&mut clock(), 3));
+    assert_eq!(waited, Ok(None), "a census with no row");
+
+    let jobs = "392338 start waiting\n \n392340 other-4-1.service start running\nstart\n";
+    let queued = queued_units(jobs, prefix);
+    let texts: Vec<_> = (queued.iter())
+        .map(|live| (live.unit.as_str(), live.named))
+        .collect();
+    assert_eq!(texts, [("392338 start waiting", false), ("start", false)]);
+    let mut listed = |name: &str, _: &[String]| {
+        Ok::<_, String>(match name {
+            "systemctl list-jobs" => "392338 start waiting\n".to_owned(),
+            _ => String::new(),
+        })
+    };
+    let merged = census(prefix, &mut listed).unwrap();
+    assert_eq!(
+        merged,
+        queued[..1],
+        "a job row that names no unit stays in the census"
+    );
+}
+
+#[test]
+fn a_listing_past_its_budget_keeps_what_its_child_s_ending_left_unknown() {
+    let name = "systemctl list-units";
+    let budget = format!("{name}: past {LISTING_BYTES} bytes of output");
+    let left = "no kill reached it (PermissionDenied): it still runs";
+    let unknown = Ran::Unknown(format!("{name}: FileTooLarge; {left}"));
+    assert_eq!(
+        over_budget(name, unknown),
+        Ran::Unknown(format!("{budget}; {left}"))
+    );
+    let ended = Ran::Unknown(format!("{name}: FileTooLarge"));
+    assert_eq!(over_budget(name, ended), Ran::Unknown(budget));
 }
 
 #[test]
@@ -1175,6 +1265,7 @@ impl Units for Appearing {
         let live = |unit: &String| Live {
             unit: unit.clone(),
             state: Some("active".to_owned()),
+            named: true,
         };
         Ok(self.live.iter().map(live).collect())
     }
@@ -1227,6 +1318,7 @@ impl Units for Unlisted {
         let live = |unit: &String| Live {
             unit: unit.clone(),
             state: Some("active".to_owned()),
+            named: true,
         };
         Ok(self.live.iter().map(live).collect())
     }

@@ -47,6 +47,7 @@ impl Units for Fake {
             .map(|unit| Live {
                 unit: unit.clone(),
                 state: Some("active".to_owned()),
+                named: true,
             })
             .collect();
         match self.lingering.checked_sub(1) {
@@ -754,6 +755,7 @@ impl Units for Gone {
         let live = Live {
             unit: UNIT.to_owned(),
             state: Some("active".to_owned()),
+            named: true,
         };
         Ok(Vec::from_iter((self.0 == 1).then_some(live)))
     }
@@ -784,7 +786,7 @@ fn stop_behind_a_refused_identity_record_ends_the_cycle_s_units_and_releases_not
                 stopped: Vec::new(),
                 lingering,
             };
-            let step = if lingering == u32::MAX { 30_000_000 } else { 1 };
+            let step = if lingering == u32::MAX { 20_000_000 } else { 1 };
             let mut released = false;
             let release = |_: &str, _| {
                 released = true;
@@ -871,6 +873,7 @@ impl Units for Starting {
         let live = Live {
             unit: UNIT.to_owned(),
             state: Some("active".to_owned()),
+            named: true,
         };
         let shown = self.census >= self.appears && self.stopped.is_empty();
         Ok(Vec::from_iter(shown.then_some(live)))
@@ -1037,6 +1040,24 @@ fn stop_takes_no_lifecycle_lock_that_comes_free_at_or_past_its_window_s_end() {
     let exit = stop_run(&base, &mut units, &mut clock, release);
     assert!(lifecycle(dir).is_ok(), "the start freed its lock");
     assert_eq!((exit, released), (1, false));
+
+    let mut calls = 0_u64;
+    let mut clock = || {
+        calls += 1;
+        Some(if calls <= 2 { calls } else { u64::MAX / 2 })
+    };
+    let mut released = false;
+    let release = |_: &str, _| {
+        released = true;
+        true
+    };
+    let exit = stop_run(&base, &mut units, &mut clock, release);
+    assert_eq!(
+        (exit, released, calls),
+        (1, false, 3),
+        "a lock taken behind the window's last reading"
+    );
+    assert!(lifecycle(dir).is_ok(), "stop freed the lock it took late");
 }
 
 #[test]
@@ -1186,6 +1207,7 @@ impl Units for Stuck {
         Ok(vec![Live {
             unit: UNIT.to_owned(),
             state: Some("active".to_owned()),
+            named: true,
         }])
     }
 
@@ -1270,7 +1292,33 @@ fn a_failed_start_releases_only_behind_a_unit_shown_ended_or_never_started() {
         gone.stopped.is_empty(),
         "a launched unit that left the listing"
     );
+    let unnamed = Live {
+        unit: UNIT.to_owned(),
+        state: None,
+        named: false,
+    };
+    let mut unknown = Listed(vec![unnamed], Vec::new());
+    kept(run(Ok(Unit::Past), &mut unknown, 1_000), "an active unit");
+    assert!(unknown.1.is_empty(), "a row that names no unit");
+    kept(
+        run(Ok(Unit::Own), &mut unknown, 30_000_000),
+        "inside the limit",
+    );
+    assert_eq!(unknown.1, [UNIT], "the stop goes to the start's own unit");
     assert_eq!(tree(dir), before, "no record removed or written");
+}
+
+struct Listed(Vec<Live>, Vec<String>);
+
+impl Units for Listed {
+    fn active(&mut self, _: &str, _: u64) -> Result<Vec<Live>, String> {
+        Ok(self.0.clone())
+    }
+
+    fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, String> {
+        self.1.push(unit.to_owned());
+        Ok(Stopped::Ended)
+    }
 }
 
 #[test]
@@ -1760,6 +1808,13 @@ fn starts_admission_refuses_a_broken_history_before_its_claim_and_keeps_measures
     assert_eq!(exit, 2, "a torn start record");
     assert!(refused.starts_with("KESTRIKE_CELL_STATE: "), "{refused}");
     assert!(!dir.join("cell-identity").exists(), "no identity claimed");
+    let held = OwnerLock::acquire(dir).unwrap();
+    let (exit, refused) = admitted_start(&base, euid(), |_| Ok(bindable(&base)))
+        .map(drop)
+        .unwrap_err();
+    drop(held);
+    assert_eq!(exit, 2, "a held owner lock");
+    assert!(refused.contains("the owner lock"), "{refused}");
     started(dir, 1);
     for name in ["cell-record", "cell-samples"] {
         std::fs::write(dir.join(name), b"an earlier measure's file\n").unwrap();
@@ -2064,6 +2119,23 @@ fn a_node_read_that_returns_at_or_past_the_limit_is_dropped() {
         Some("ok".to_owned())
     };
     let (label, kept) = settled_by(Settle::Read, unasked, timely, (&mut clock, 10));
+    assert_eq!((label.as_str(), kept), ("ok", Ok(())));
+
+    let unread = || -> Option<String> { panic!("a late release reads no node again") };
+    now.set(0);
+    let late = || {
+        now.set(10);
+        Ok("ok".to_owned())
+    };
+    let (label, kept) = settled_by(Settle::Release, late, unread, (&mut clock, 10));
+    assert_eq!(label, "Unopened");
+    assert!(kept.is_err_and(|why| why.contains("at or past the limit")));
+    now.set(0);
+    let timely = || {
+        now.set(9);
+        Ok("ok".to_owned())
+    };
+    let (label, kept) = settled_by(Settle::Release, timely, unread, (&mut clock, 10));
     assert_eq!((label.as_str(), kept), ("ok", Ok(())));
 }
 
@@ -2912,6 +2984,17 @@ fn check_behind_a_refused_open_exits_1_over_an_end_record_it_cannot_read() {
     let result = tagged(&out, "RESULT").unwrap();
     assert_eq!(result["open"], "refused");
     assert_eq!(result["reason_code"], superseded().as_str());
+    let clean = end_record(&cell.exercise.base, 1, Ended::Clean);
+    std::fs::write(cell.dir().join(&end), clean).unwrap();
+    let mut out = Vec::new();
+    let exit = checked(
+        &cell.exercise,
+        &seen("b1", true),
+        (listening, connect),
+        &mut || Some(3_000_000),
+        &mut out,
+    );
+    assert_eq!((exit, out.len()), (1, 0), "a clean end record");
 }
 
 #[test]
