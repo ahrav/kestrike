@@ -291,6 +291,45 @@ impl Book {
         version: u64,
         session: u64,
     ) -> Result<Line, String> {
+        let (line, row, len) = self.row(op, key, version, session)?;
+        let written =
+            (self.file.write_all_at(row.as_bytes(), self.len)).and_then(|()| synced(&self.file));
+        if let Err(error) = written {
+            self.failed = true;
+            #[cfg(test)]
+            if faulted(Fault::End) {
+                std::panic::resume_unwind(Box::new("the appender ends at its failed sync"));
+            }
+            let cut = cut(&self.file, self.len).and_then(|()| self.file.sync_all());
+            return Err(match cut {
+                Ok(()) => format!("the ledger: {:?}", error.kind()),
+                Err(uncut) => format!(
+                    "the ledger: {:?}; the cut back failed ({:?}), so the unsynced line may stand",
+                    error.kind(),
+                    uncut.kind()
+                ),
+            });
+        }
+        self.next += 1;
+        self.last = Some(session);
+        self.len = len;
+        Ok(line)
+    }
+
+    /// # Errors
+    ///
+    /// `room` preserves the ledger and returns the same pre-write error as `append` for the same row.
+    pub(crate) fn room(&self, op: Op, key: u64, version: u64, session: u64) -> Result<(), String> {
+        self.row(op, key, version, session).map(drop)
+    }
+
+    fn row(
+        &self,
+        op: Op,
+        key: u64,
+        version: u64,
+        session: u64,
+    ) -> Result<(Line, String, u64), String> {
         if self.failed {
             return Err("the ledger's earlier write or sync failed".to_owned());
         }
@@ -316,28 +355,7 @@ impl Book {
         let len = (self.len.checked_add(row.len() as u64))
             .filter(|len| *len <= MAX_LEDGER)
             .ok_or("the line would take the ledger past its size")?;
-        let written =
-            (self.file.write_all_at(row.as_bytes(), self.len)).and_then(|()| synced(&self.file));
-        if let Err(error) = written {
-            self.failed = true;
-            #[cfg(test)]
-            if faulted(Fault::End) {
-                std::panic::resume_unwind(Box::new("the appender ends at its failed sync"));
-            }
-            let cut = cut(&self.file, self.len).and_then(|()| self.file.sync_all());
-            return Err(match cut {
-                Ok(()) => format!("the ledger: {:?}", error.kind()),
-                Err(uncut) => format!(
-                    "the ledger: {:?}; the cut back failed ({:?}), so the unsynced line may stand",
-                    error.kind(),
-                    uncut.kind()
-                ),
-            });
-        }
-        self.next += 1;
-        self.last = Some(session);
-        self.len = len;
-        Ok(line)
+        Ok((line, row, len))
     }
 }
 
