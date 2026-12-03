@@ -1066,6 +1066,192 @@ fn flip_marks_a_provisioning_active_volume() {
     );
 }
 
+/// The stored volume record of `id`, its format and its commit count.
+fn volume_at(store: &Shared, id: VolumeId) -> (VolumeRecord, u16, usize) {
+    let count = commits(store, Key::Volume(id));
+    (stored_volume(store, id), stored_format(store, id), count)
+}
+
+/// A flip of a shard's tenure over a client that counts its requests; true for a flip that committed.
+type FlipStep = fn(
+    Client<crate::storage::store::sim::Counting<Shared>, MemLog>,
+    crate::net::ownership::Shard,
+    Target,
+) -> bool;
+
+/// Runs `flip` for two shards in turn and requires that each names its shard on the spare it activates and on the
+/// active volume it displaces: neither record names a shard before the flip, and after it both stored records name
+/// the flip's shard and are format 4, the spare otherwise as it was and the displaced volume marked active, each by
+/// one write among the flip's four reads and three writes.
+fn assert_a_flip_names_its_shard(flip: FlipStep) {
+    let store = world();
+    let other = extra_shard(&store, 1);
+    let flips = [
+        (sid(), record().active, vol("vol-0b")),
+        (other, vol("vol-0d1"), vol("vol-0f")),
+    ];
+    for (shard, active, spare) in flips {
+        let mut reconciler = reconciler(&store);
+        let attached = attach(&mut reconciler, spare, SPARE);
+        let read = client(&store).read::<ShardRecord>(Key::Shard(shard));
+        let target = Target::of(read.unwrap().value());
+        reconciler.add_spare(shard, target, &attached).unwrap();
+        let (spare_before, spare_format, spare_commits) = volume_at(&store, spare);
+        let (active_before, active_format, active_commits) = volume_at(&store, active);
+        assert_eq!(
+            [
+                (spare_before.shard, spare_format),
+                (active_before.shard, active_format)
+            ],
+            [(None, 2); 2],
+            "{shard:?}: neither record names a shard before the flip"
+        );
+        let (counted, requests) = counting(&store);
+        assert!(flip(counted, shard, target), "{shard:?}");
+        assert_eq!(requests.seen(), (4, 3), "{shard:?}");
+        let activated = VolumeRecord {
+            shard: Some(shard),
+            ..spare_before
+        };
+        assert_eq!(
+            volume_at(&store, spare),
+            (activated, 4, spare_commits + 1),
+            "the spare {shard:?} activates"
+        );
+        let displaced = VolumeRecord {
+            shard: Some(shard),
+            state: VolumeState::Active,
+            ..active_before
+        };
+        assert_eq!(
+            volume_at(&store, active),
+            (displaced, 4, active_commits + 1),
+            "the volume {shard:?} displaces"
+        );
+    }
+}
+
+/// A flip names its shard on the spare it activates and on the active volume it displaces, the two volumes its own
+/// shard read names, and two shards' flips name each its own shard.
+#[test]
+fn a_flip_names_its_shard_on_the_spare_it_activates_and_the_volume_it_displaces() {
+    assert_a_flip_names_its_shard(|counted, shard, target| {
+        let flipped = Reconciler::new(counted).flip(&StandbyGate::qualified(), shard, target);
+        matches!(flipped, Ok(Flip::Flipped(_)))
+    });
+}
+
+/// Negative control for the flip's naming: a planted flip that makes the step's four reads and three writes, the
+/// spare's record rewritten unchanged and the displaced volume's marked active, and names no shard.
+#[test]
+#[should_panic(expected = "the spare Shard(7) activates")]
+fn negative_control_a_flip_that_names_no_shard_fails_the_naming_check() {
+    assert_a_flip_names_its_shard(|mut writer, shard, _| {
+        let read = writer.read::<ShardRecord>(Key::Shard(shard)).unwrap();
+        let after = crate::failover::flip::flipped(read.value()).unwrap();
+        let spare = writer.read::<VolumeRecord>(Key::Volume(after.active));
+        let spare = spare.unwrap();
+        writer.replace(&spare, spare.value().clone()).unwrap();
+        let active = writer.read::<VolumeRecord>(Key::Volume(read.value().active));
+        let active = active.unwrap();
+        let marked = VolumeRecord {
+            state: VolumeState::Active,
+            ..active.value().clone()
+        };
+        writer.replace(&active, marked).unwrap();
+        let receipt = writer.read::<Receipt>(Key::Replacement(shard));
+        assert_eq!(receipt.map(drop), Err(StoreError::Absent));
+        writer.flip(&read).is_ok()
+    });
+}
+
+/// The flip's write of the displaced volume's record marks it active and names the flip's shard, whichever of the
+/// two the record lacks, and a record that already holds both takes no write: the record a flip left whose flip
+/// write did not commit.
+#[test]
+fn a_flip_writes_the_displaced_record_for_an_earlier_state_or_a_missing_shard_and_not_otherwise() {
+    let active = record().active;
+    type Edit = fn(&VolumeRecord) -> VolumeRecord;
+    let marked: Edit = |held| VolumeRecord {
+        state: VolumeState::Active,
+        ..held.clone()
+    };
+    let named: Edit = |held| VolumeRecord {
+        shard: Some(sid()),
+        ..held.clone()
+    };
+    let both: Edit = |held| VolumeRecord {
+        state: VolumeState::Active,
+        shard: Some(sid()),
+        ..held.clone()
+    };
+    let cases = [
+        ("active, naming no shard", marked, 1),
+        ("fresh, naming the shard", named, 1),
+        ("active, naming the shard", both, 0),
+    ];
+    for (what, edit, writes) in cases {
+        let (store, _) = spared();
+        edit_volume(&store, active, edit);
+        let before = commits(&store, Key::Volume(active));
+        let flipped =
+            reconciler(&store).flip(&StandbyGate::qualified(), sid(), Target::of(&empty()));
+        assert!(matches!(flipped, Ok(Flip::Flipped(_))), "{what}");
+        let held = stored_volume(&store, active);
+        assert_eq!(
+            (held.shard, held.state),
+            (Some(sid()), VolumeState::Active),
+            "{what}"
+        );
+        assert_eq!(
+            commits(&store, Key::Volume(active)),
+            before + writes,
+            "{what}"
+        );
+    }
+}
+
+/// A flip changes no shard a volume record already names: the store client refuses the successor
+/// (SUCCESSOR-RULES). A spare whose record names another shard stops the flip at the spare's write, before any
+/// write, and a displaced volume whose record names another shard stops it at that record's write, after the
+/// spare's. Either way the shard record is not flipped and the record that names the other shard stays as it was.
+#[test]
+fn a_flip_stops_at_a_volume_record_that_names_another_shard() {
+    use crate::failover::records::SuccessorRule;
+    let (active, spare) = (record().active, vol("vol-0b"));
+    let other = crate::net::ownership::Shard::new(sid().get() + 1);
+    for (what, foreign, spare_writes) in
+        [("the spare", spare, 0), ("the displaced volume", active, 1)]
+    {
+        let (store, _) = spared();
+        edit_volume(&store, foreign, |held| VolumeRecord {
+            shard: other,
+            ..held.clone()
+        });
+        let keys = [Key::Shard(sid()), Key::Volume(spare), Key::Volume(active)];
+        let before = keys.map(|key| commits(&store, key));
+        let (held, shard) = (stored_volume(&store, foreign), stored(&store).1);
+        let (counted, requests) = counting(&store);
+        let flipped =
+            Reconciler::new(counted).flip(&StandbyGate::qualified(), sid(), Target::of(&empty()));
+        assert_eq!(
+            flipped,
+            Err(ReconcileError::Store(StoreError::Successor(
+                SuccessorRule::Shard
+            ))),
+            "{what}"
+        );
+        assert_eq!(requests.seen(), (2 + spare_writes, spare_writes), "{what}");
+        assert_eq!(
+            keys.map(|key| commits(&store, key)),
+            [before[0], before[1] + spare_writes, before[2]],
+            "{what}"
+        );
+        assert_eq!(stored_volume(&store, foreign), held, "{what}");
+        assert_eq!(stored(&store).1, shard, "{what}");
+    }
+}
+
 /// A flip refuses a spare whose volume record is retired, modified, holds another event, has a compacted history,
 /// holds a recorded pair or a raised fence, before any write.
 #[test]
@@ -6479,6 +6665,280 @@ fn a_duplicate_of_a_finished_create_returns_the_recorded_volume() {
     );
     let held = stored_receipt(&conflicted);
     assert_eq!((held.phase, held.held), (Phase::Issued, true));
+}
+
+/// A create of `shard`'s issued or open replacement over `store`, whose provider is the last argument.
+type CreateStep = fn(&Shared, crate::net::ownership::Shard, &mut Provisioner) -> Read<VolumeRecord>;
+
+/// Runs `create` for two shards' replacement receipts under one provider and requires that each names its receipt's
+/// shard on the volume record it creates: the record the step returns and the stored record name it, the stored
+/// record is format 4 after its one create, and the attach record that follows keeps the shard.
+fn assert_a_create_names_its_receipt_s_shard(create: CreateStep) {
+    let gate = StandbyGate::qualified();
+    let store = world();
+    bump(&store);
+    let other = extra_shard(&store, 1);
+    receipt_after(&store, 0);
+    let lost = (vol("vol-0d1"), Health::Lost);
+    let receipt = reconciler(&store).replacement(&gate, other, lost, 0, layout());
+    assert!(matches!(receipt, Ok(Some(_))), "{receipt:?}");
+    let mut provider = Provisioner::default();
+    for shard in [sid(), other] {
+        let created = create(&store, shard, &mut provider);
+        let made = created.value().volume;
+        assert_eq!(created.value().shard, Some(shard), "the returned record");
+        let held = stored_volume(&store, made);
+        assert_eq!(
+            (held.shard, held.state, stored_format(&store, made)),
+            (Some(shard), VolumeState::Provisioning, 4),
+            "the stored record of {shard:?}"
+        );
+        assert_eq!(&held, created.value());
+        assert_eq!(commits(&store, Key::Volume(made)), 1, "the one create");
+        reconciler(&store)
+            .record_attach(made, host(SPARE), ERA)
+            .unwrap();
+        let attached = stored_volume(&store, made);
+        assert_eq!(
+            (attached.shard, attached.state, stored_format(&store, made)),
+            (Some(shard), VolumeState::Fresh, 4),
+            "the attach record of {shard:?}"
+        );
+    }
+    assert_eq!(
+        provider
+            .created
+            .iter()
+            .map(|made| made.1)
+            .collect::<Vec<_>>(),
+        [vol("vol-0c0"), vol("vol-0c1")]
+    );
+}
+
+/// A create under a shard's replacement receipt names the receipt's shard on the volume record it creates, and two
+/// shards' creates name each its own shard. `provision`, which takes no shard, names none and stores format 2.
+#[test]
+fn a_create_under_a_receipt_names_the_receipt_s_shard_on_its_volume() {
+    assert_a_create_names_its_receipt_s_shard(|store, shard, provider| {
+        reconciler(store)
+            .create_replacement(&StandbyGate::qualified(), shard, 0, provider)
+            .unwrap()
+    });
+    let store = world();
+    let first = vol("vol-0e");
+    let provisioned = reconciler(&store).provision(first, layout()).unwrap();
+    assert_eq!(provisioned.value().shard, None);
+    assert_eq!(
+        (
+            stored_volume(&store, first).shard,
+            stored_format(&store, first)
+        ),
+        (None, 2),
+        "a volume provisioned under no receipt"
+    );
+}
+
+/// Negative control for the create's naming: a planted create that makes the step's three writes, the issue, the
+/// volume record and the receipt's volume, and creates the record `provision` creates, which names no shard.
+#[test]
+#[should_panic(expected = "the returned record")]
+fn negative_control_a_create_that_names_no_shard_fails_the_naming_check() {
+    assert_a_create_names_its_receipt_s_shard(|store, shard, provider| {
+        let mut writer = client(store);
+        let open = writer.read::<Receipt>(Key::Replacement(shard)).unwrap();
+        let issue = Receipt {
+            phase: Phase::Issued,
+            ..open.value().clone()
+        };
+        let issued = writer.replace(&open, issue).unwrap();
+        let (token, layout) = (issued.value().token(), issued.value().layout);
+        let volume = provider.create(&token, layout).unwrap();
+        let record = reconciler(store).provision(volume, layout).unwrap();
+        let created = Receipt {
+            phase: Phase::Created(volume),
+            ..issued.value().clone()
+        };
+        writer.replace(&issued, created).unwrap();
+        record
+    });
+}
+
+/// The volume the provider names first, under which each case of the create's retry rule stores a record ahead of
+/// the retry.
+fn first_created() -> VolumeId {
+    vol("vol-0c0")
+}
+
+/// A store whose replacement receipt reads issued after a create that lost the provider's answer, with the provider
+/// that holds the created volume, [`first_created`].
+fn issued_world() -> (Shared, Provisioner) {
+    let store = world();
+    bump(&store);
+    receipt_after(&store, 0);
+    let mut lossy = Provisioner {
+        lose: 1,
+        ..Provisioner::default()
+    };
+    assert_eq!(
+        create(&store, &mut lossy),
+        Err(ReconcileError::Create(CreateError::Unknown))
+    );
+    assert_eq!(stored_receipt(&store).phase, Phase::Issued);
+    (store, lossy)
+}
+
+/// The create's retry takes as its own a stored record that differs from the one it creates by the shard alone: the
+/// record another reconciler's create made with no shard, before it stopped short of the receipt's volume write.
+/// The retry names the receipt's shard on it by an exact-version write, stores format 4 and records the volume in
+/// the receipt.
+#[test]
+fn a_create_s_retry_names_the_shard_on_the_record_another_create_left_without_one() {
+    let (store, mut provider) = issued_world();
+    let made = first_created();
+    let unnamed = reconciler(&store).provision(made, layout()).unwrap();
+    assert_eq!(
+        (unnamed.value().shard, stored_format(&store, made)),
+        (None, 2),
+        "the record of a create that names no shard"
+    );
+    let retried = create(&store, &mut provider).map(|read| read.value().clone());
+    let named = VolumeRecord {
+        shard: Some(sid()),
+        ..unnamed.value().clone()
+    };
+    assert_eq!(retried, Ok(named.clone()));
+    assert_eq!(stored_volume(&store, made), named);
+    assert_eq!(stored_format(&store, made), 4);
+    assert_eq!(
+        commits(&store, Key::Volume(made)),
+        2,
+        "the other create and the naming write"
+    );
+    assert_eq!(stored_receipt(&store).phase, Phase::Created(made));
+    assert_eq!(provider.created.len(), 1);
+}
+
+/// The retry takes no other record. A stored record under the returned name that names another shard, or that
+/// differs from the create's record in its layout, its state and events or its next sequence number, refuses
+/// `Conflict` on every repeat and stays as it was, with the receipt still issued.
+#[test]
+fn a_create_s_retry_refuses_a_record_that_differs_by_more_than_a_missing_shard() {
+    let made = first_created();
+    let other = crate::net::ownership::Shard::new(sid().get() + 1);
+    let created = creation_replay::provisioning;
+    let attached = {
+        let mut next = VolumeRecord {
+            state: VolumeState::Fresh,
+            ..created(made, layout())
+        };
+        next.push(EventKind::Attach, host(SPARE), ERA);
+        next
+    };
+    let wider = Layout {
+        units: layout().units + 1,
+        ..layout()
+    };
+    let cases = [
+        (
+            "another shard",
+            VolumeRecord {
+                shard: other,
+                ..created(made, layout())
+            },
+        ),
+        ("another layout", created(made, wider)),
+        ("an attach event", attached),
+        (
+            "a later sequence number",
+            VolumeRecord {
+                next: 1,
+                ..created(made, layout())
+            },
+        ),
+    ];
+    for (what, held) in cases {
+        let (store, mut provider) = issued_world();
+        let wrote = client(&store).create(Key::Volume(made), held.clone());
+        assert_eq!(wrote.map(drop), Ok(()), "{what}");
+        for repeat in 0..2 {
+            assert_eq!(
+                create(&store, &mut provider).map(drop),
+                Err(ReconcileError::Conflict),
+                "{what}, repeat {repeat}"
+            );
+            assert_eq!(stored_receipt(&store).phase, Phase::Issued, "{what}");
+        }
+        assert_eq!(stored_volume(&store, made), held, "{what}");
+        assert_eq!(commits(&store, Key::Volume(made)), 1, "{what}");
+    }
+}
+
+/// A create that names no shard refuses the record a create under a receipt named. The record stands as that
+/// create stored it, naming the receipt's shard, while the receipt still reads issued: the create stopped short of
+/// the receipt's volume write. `provision`, the volume write of a create that names none, refuses `Conflict` on
+/// every repeat and changes neither record. The create under the receipt then takes the record as its own with no
+/// further volume write and records the volume in the receipt.
+#[test]
+fn a_create_that_names_no_shard_refuses_the_record_a_create_under_a_receipt_named() {
+    let (store, mut provider) = issued_world();
+    let made = first_created();
+    let named = VolumeRecord {
+        shard: Some(sid()),
+        ..creation_replay::provisioning(made, layout())
+    };
+    let wrote = client(&store).create(Key::Volume(made), named.clone());
+    assert_eq!(wrote.map(drop), Ok(()));
+    assert_eq!(stored_format(&store, made), 4);
+    for repeat in 0..2 {
+        assert_eq!(
+            reconciler(&store).provision(made, layout()).map(drop),
+            Err(ReconcileError::Conflict),
+            "a create that names no shard, repeat {repeat}"
+        );
+        assert_eq!(stored_receipt(&store).phase, Phase::Issued);
+        assert_eq!(stored_volume(&store, made), named);
+    }
+    let retried = create(&store, &mut provider).map(|read| read.value().clone());
+    assert_eq!(retried, Ok(named.clone()));
+    assert_eq!(stored_volume(&store, made), named);
+    assert_eq!(
+        commits(&store, Key::Volume(made)),
+        1,
+        "the one create of the record"
+    );
+    assert_eq!(stored_receipt(&store).phase, Phase::Created(made));
+    assert_eq!(provider.created.len(), 1);
+}
+
+/// A create over a receipt that already records its volume returns that volume's record as stored and names no
+/// shard on it. The record is the one a create that names no shard left, and that create also wrote the receipt's
+/// volume. The step makes no volume write and no provider call, so the record stays in format 2 with no shard.
+#[test]
+fn a_create_over_a_receipt_that_records_its_volume_names_no_shard_on_the_stored_record() {
+    let (store, mut provider) = issued_world();
+    let made = first_created();
+    let unnamed = reconciler(&store).provision(made, layout()).unwrap();
+    let mut writer = client(&store);
+    let issued = writer.read::<Receipt>(Key::Replacement(sid())).unwrap();
+    let created = Receipt {
+        phase: Phase::Created(made),
+        ..issued.value().clone()
+    };
+    writer.replace(&issued, created).unwrap();
+    let returned = create(&store, &mut provider).map(|read| read.value().clone());
+    assert_eq!(returned.as_ref().map(|record| record.shard), Ok(None));
+    assert_eq!(returned.as_ref(), Ok(unnamed.value()));
+    assert_eq!(&stored_volume(&store, made), unnamed.value());
+    assert_eq!(
+        (
+            commits(&store, Key::Volume(made)),
+            stored_format(&store, made)
+        ),
+        (1, 2),
+        "the one create, which names no shard"
+    );
+    assert_eq!(stored_receipt(&store).phase, Phase::Created(made));
+    assert_eq!(provider.created.len(), 1);
 }
 
 /// A decision for a later generation over an earlier generation's held receipt starts that generation's receipt from
