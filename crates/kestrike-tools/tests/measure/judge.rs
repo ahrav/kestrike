@@ -1088,10 +1088,14 @@ fn both_shape_words_refuse_each_malformed_shape_and_devices_file_and_each_unfit_
             "leaves a write depth below 1",
         ),
     ];
-    let mut cases: Vec<(String, String, String, &str)> = Vec::new();
+    let mut cases: Vec<(String, String, String, &str, String)> = Vec::new();
     for (name, text, reason) in shapes {
         let file = scratch.file(&format!("{name}.json"), text.as_bytes());
-        cases.push((workload.clone(), file, devices.clone(), reason));
+        let named = match name {
+            "buffer" | "depth" => format!("{workload:?} with {file:?}: shape: "),
+            _ => format!("{file:?}: "),
+        };
+        cases.push((workload.clone(), file, devices.clone(), reason, named));
     }
     let many: String = (0..65).map(|at| format!("/dev/d{at}\n")).collect();
     let listed: [(&str, &[u8], &str); 5] = [
@@ -1115,18 +1119,24 @@ fn both_shape_words_refuse_each_malformed_shape_and_devices_file_and_each_unfit_
     ];
     for (name, bytes, reason) in listed {
         let file = scratch.file(&format!("{name}.txt"), bytes);
-        cases.push((workload.clone(), path("shape.json"), file, reason));
+        let named = format!("{file:?}: ");
+        cases.push((workload.clone(), path("shape.json"), file, reason, named));
     }
+    let named = format!("{flushed:?} with {:?}: rates: ", path("shape.json"));
     cases.push((
         flushed,
         path("shape.json"),
         devices.clone(),
         "raw_flush is true",
+        named,
     ));
-    for (workload, shape, devices, reason) in &cases {
+    for (workload, shape, devices, reason, named) in &cases {
         let printed = shape_job(workload, shape, devices);
         let judged = shape_lines(workload, shape, devices, &output);
-        for (word, run) in [("fio-shape-job", printed), ("fio-shape", judged)] {
+        for (tool, word, run) in [
+            ("measure-tape", "fio-shape-job", printed),
+            ("measure-judge", "fio-shape", judged),
+        ] {
             assert_eq!(
                 run.status.code(),
                 Some(1),
@@ -1134,13 +1144,94 @@ fn both_shape_words_refuse_each_malformed_shape_and_devices_file_and_each_unfit_
                 stderr(&run)
             );
             assert!(run.stdout.is_empty(), "{word} {reason}");
-            assert!(
-                stderr(&run).contains(reason),
-                "{word} {reason}: {}",
-                stderr(&run)
-            );
+            let text = stderr(&run);
+            assert!(text.contains(reason), "{word} {reason}: {text}");
+            let refused = format!("{tool}: {named}");
+            assert!(text.starts_with(&refused), "{word} {refused}: {text}");
+            assert_eq!(text.lines().count(), 1, "{word} {reason}: {text}");
         }
     }
+}
+
+#[test]
+fn a_word_that_only_begins_as_a_shape_word_is_a_usage_fault() {
+    let (workload, shape, devices) = (
+        path("workload.json"),
+        path("shape.json"),
+        path("devices.txt"),
+    );
+    let output = path("fio-shape.json");
+    let files = [
+        "--workload",
+        &workload,
+        "--shape",
+        &shape,
+        "--devices",
+        &devices,
+    ];
+    for word in ["fio-shape", "fio-shape-jobs", "fio-shape-job "] {
+        let run = tool(&[&[word], &files[..]].concat());
+        assert_eq!(run.status.code(), Some(2), "{word}: {}", stderr(&run));
+        assert!(run.stdout.is_empty(), "{word}");
+        let text = stderr(&run);
+        let first = text.lines().next().unwrap_or_default();
+        let fault = format!("measure-tape: unknown word {word:?}");
+        assert_eq!(first, fault, "{text}");
+    }
+    for word in ["fio-shape-job", "fio-shapes", "fio-shap"] {
+        let run = judge(&[&[word], &files[..], &["--output", &output]].concat());
+        assert_eq!(run.status.code(), Some(2), "{word}: {}", stderr(&run));
+        assert!(run.stdout.is_empty(), "{word}");
+        let text = stderr(&run);
+        let first = text.lines().next().unwrap_or_default();
+        let fault = format!("measure-judge: unknown word {word:?}");
+        assert_eq!(first, fault, "{text}");
+    }
+}
+
+#[test]
+fn each_shape_word_exits_3_where_its_standard_output_takes_no_write() {
+    let scratch = Scratch::new();
+    let kept = scratch.file("kept", b"kept");
+    let unwritable = || {
+        let file = std::fs::File::open(&kept).expect("the file opens for reading");
+        std::process::Stdio::from(file)
+    };
+    let (workload, shape, devices) = (
+        path("workload.json"),
+        path("shape.json"),
+        path("devices.txt"),
+    );
+    let files = [
+        "--workload",
+        &workload,
+        "--shape",
+        &shape,
+        "--devices",
+        &devices,
+    ];
+    let printed = super::command(&[&["fio-shape-job"], &files[..]].concat())
+        .stdout(unwritable())
+        .output()
+        .expect("the binary starts");
+    assert_eq!(printed.status.code(), Some(3), "{}", stderr(&printed));
+    let text = stderr(&printed);
+    let failure = "measure-tape: the job file is not written whole: ";
+    assert!(text.starts_with(failure), "{text}");
+    assert_eq!(text.lines().count(), 1, "{text}");
+    let output = path("fio-shape.json");
+    let judged = judge_command(&[&["fio-shape"], &files[..], &["--output", &output]].concat())
+        .stdout(unwritable())
+        .output()
+        .expect("the binary starts");
+    assert_eq!(judged.status.code(), Some(3), "{}", stderr(&judged));
+    let text = stderr(&judged);
+    let notes = String::from_utf8(read(&golden("raw-shape-notes.txt"))).expect("UTF-8");
+    let failure = text.strip_prefix(notes.as_str()).unwrap_or_default();
+    let expected = "measure-judge: the lines are not written whole: ";
+    assert!(failure.starts_with(expected), "{text}");
+    assert_eq!(failure.lines().count(), 1, "{text}");
+    assert_eq!(read(Path::new(&kept)), b"kept");
 }
 
 #[test]

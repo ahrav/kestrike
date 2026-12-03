@@ -1,6 +1,6 @@
 use super::{
     DEVICES_MAX, Devices, Refusal, byte_rate, fit, job_file, jobs, judge, rounded, shape_fit,
-    shape_job_file, shape_judge, split,
+    shape_job_file, shape_jobs, shape_judge, split,
 };
 use crate::measure::reader::{FaultKind, Value, parse};
 use crate::measure::workload::{Shape, Workload};
@@ -3251,8 +3251,9 @@ fn a_devices_file_reads_its_names_in_order_and_refuses_every_other_form() {
     assert_eq!(read.names().len(), DEVICES_MAX);
     assert_eq!(read.names()[63], "/dev/d63");
     let past = format!("{most}/dev/d64\n");
-    let cases: [(&[u8], &str); 14] = [
+    let cases: [(&[u8], &str); 15] = [
         (b"", "holds no name"),
+        (b"/dev/a\r\n", "line 1: \"/dev/a\\r\" names no one device"),
         (b"/dev/a${N}\n", "line 1: \"/dev/a${N}\" holds a $"),
         (b"/dev/a$b\n", "line 1: \"/dev/a$b\" holds a $"),
         (
@@ -3294,6 +3295,14 @@ fn a_devices_file_reads_its_names_in_order_and_refuses_every_other_form() {
         let refusal = Devices::read(text.as_bytes()).expect_err("4096 bytes are refused");
         assert_eq!(refusal.to_string(), "line 1: is above 4095 bytes", "{more}");
     }
+    let marked = Devices::read("\u{feff}/dev/a\n".as_bytes()).expect("the name reads");
+    assert_eq!(marked.names(), ["\u{feff}/dev/a"]);
+    let kept = [
+        "/dev/a", "/dev/A", "./a", "a/../b", "/dev/a/", "//dev//a", "a b", "a.", "~a",
+    ];
+    let listed: String = kept.iter().map(|name| format!("{name}\n")).collect();
+    let read = Devices::read(listed.as_bytes()).expect("each name reads");
+    assert_eq!(read.names(), kept);
 }
 
 #[test]
@@ -3344,6 +3353,16 @@ fn both_words_refuse_a_shape_or_workload_the_raw_mode_at_a_shape_cannot_run() {
             made(),
             shape_of("\"read_commands\": 3", "\"read_commands\": 6"),
             "table_depth of 5 less 6 read_commands leaves a write depth below 1",
+        ),
+        (
+            made(),
+            shape_of("\"read_commands\": 3", "\"read_commands\": 65539"),
+            "table_depth of 5 less 65539 read_commands leaves a write depth below 1",
+        ),
+        (
+            made(),
+            shape_of("\"read_commands\": 3", "\"read_commands\": 4294967295"),
+            "table_depth of 5 less 4294967295 read_commands leaves a write depth below 1",
         ),
         (flushed, shape(), "raw_flush is true"),
     ];
@@ -3478,34 +3497,58 @@ fn each_job_at_a_shape_holds_its_section_s_block_and_depth_its_device_and_both_d
         assert_eq!(found, generators, "{gib}");
         assert_eq!(text.matches("\nbs=1073741824\n").count(), 4, "{gib}");
     }
-    let nine = workload_with(&[("\"saturation_s\": 1", "\"saturation_s\": 9")]);
-    let deep = SHAPE.replacen("\"read_commands\": 3", "\"read_commands\": 4", 1);
-    let deep = deep.replacen("\"table_depth\": 5", "\"table_depth\": 11", 1);
-    let deep = Shape::read(deep.as_bytes()).expect("the deeper shape reads");
-    let text = shape_job_file(&nine, &deep, &devices()).expect("derives");
-    assert_eq!(sections(&text).len(), 6);
-    for (at, (name, options)) in sections(&text).iter().enumerate() {
-        let value = |key: &str| {
-            options
-                .iter()
-                .find(|(name, _)| name == key)
-                .map(|o| &o.1[..])
-        };
-        let (depth, seconds, window) = match at / 2 {
-            0 => (None, None, None),
-            1 => (Some("4"), Some("9"), Some("900")),
-            _ => (Some("7"), Some("9"), Some("900")),
-        };
-        assert_eq!(value("iodepth"), depth, "{name}");
-        assert_eq!(value("runtime"), seconds, "{name}");
-        assert_eq!(value("bwavgtime"), window, "{name}");
-        let block = if at < 2 { "1048576" } else { "8192" };
-        assert_eq!(value("bs"), Some(block), "{name}");
+    for (reads, table, writes, seconds, window) in [
+        ("4", "11", "7", "9", "900"),
+        ("300", "65535", "65235", "86400", "8640000"),
+        ("65534", "65535", "1", "300", "30000"),
+    ] {
+        let saturation = format!("\"saturation_s\": {seconds}");
+        let lasting = workload_with(&[("\"saturation_s\": 1", &saturation)]);
+        let commands = format!("\"read_commands\": {reads}");
+        let deep = SHAPE.replacen("\"read_commands\": 3", &commands, 1);
+        let depth = format!("\"table_depth\": {table}");
+        let deep = deep.replacen("\"table_depth\": 5", &depth, 1);
+        let deep = Shape::read(deep.as_bytes()).expect("the deeper shape reads");
+        let text = shape_job_file(&lasting, &deep, &devices()).expect("derives");
+        assert_eq!(sections(&text).len(), 6);
+        for (at, (name, options)) in sections(&text).iter().enumerate() {
+            let value = |key: &str| {
+                options
+                    .iter()
+                    .find(|(name, _)| name == key)
+                    .map(|o| &o.1[..])
+            };
+            let (depth, seconds, window) = match at / 2 {
+                0 => (None, None, None),
+                1 => (Some(reads), Some(seconds), Some(window)),
+                _ => (Some(writes), Some(seconds), Some(window)),
+            };
+            assert_eq!(value("iodepth"), depth, "{name}");
+            assert_eq!(value("runtime"), seconds, "{name}");
+            assert_eq!(value("bwavgtime"), window, "{name}");
+            let block = if at < 2 { "1048576" } else { "8192" };
+            assert_eq!(value("bs"), Some(block), "{name}");
+        }
     }
     let one = Devices::read(b"/dev/one\n").expect("one name reads");
     let one = sections(&shape_job_file(&made(), &shape(), &one).expect("derives"));
     assert_eq!(one.len(), 3);
     assert!(one.iter().all(|(_, options)| options[0].0 == "stonewall"));
+    for count in [3, DEVICES_MAX] {
+        let listed: String = (0..count).map(|at| format!("/dev/d{at}\n")).collect();
+        let many = Devices::read(listed.as_bytes()).expect("the names read");
+        let jobs = sections(&shape_job_file(&made(), &shape(), &many).expect("derives"));
+        assert_eq!(jobs.len(), 3 * count);
+        for (at, (name, options)) in jobs.iter().enumerate() {
+            let section = ["prefill", "read-rate", "write-rate"][at / count];
+            let device = at % count;
+            assert_eq!(*name, format!("{section}-{device}"));
+            let walls = options.iter().filter(|option| option.0 == "stonewall");
+            assert_eq!(walls.count(), usize::from(device == 0), "{name}");
+            let filename = ("filename".to_owned(), format!("/dev/d{device}"));
+            assert_eq!(options.last(), Some(&filename), "{name}");
+        }
+    }
 }
 
 fn picked(output: &str, kept: &[usize]) -> String {
@@ -3527,6 +3570,16 @@ fn picked(output: &str, kept: &[usize]) -> String {
         jobs.join(",\n"),
         &output[end..]
     )
+}
+
+/// The search for `from` starts at the job's `jobname` member and runs to the end of the output,
+/// so `from` must stand in that job's own object.
+fn within(output: &str, job: &str, from: &str, to: &str) -> String {
+    let at = output
+        .find(&format!("\"jobname\" : \"{job}\""))
+        .expect("the job stands");
+    let found = at + output[at..].find(from).expect("the text stands in the job");
+    format!("{}{to}{}", &output[..found], &output[found + from.len()..])
 }
 
 /// `field` reads a whole number of one job's side in a parsed fio output.
@@ -3638,6 +3691,44 @@ fn each_summed_line_is_the_sum_of_its_devices_rates_and_each_note_names_its_devi
         "job write-rate-0 on \"stand-in-0\": 18020763 bytes a second",
     ];
     assert_eq!(judged.notes(), notes);
+    let three = Devices::read(b"stand-in-0\nstand-in\\:1\nthird\n").expect("three names read");
+    let mut tripled = picked(SHAPED, &[0, 1, 1, 2, 3, 3, 4, 5, 5]);
+    for section in ["prefill", "read-rate", "write-rate"] {
+        let second = format!("\"jobname\" : \"{section}-1\"");
+        let third = format!("\"jobname\" : \"{section}-2\"");
+        tripled = nth(&tripled, &second, 1, &third);
+        let named = "\"filename\" : \"stand-in\\\\:1\"";
+        let renamed = "\"filename\" : \"third\"";
+        tripled = within(&tripled, &format!("{section}-2"), named, renamed);
+    }
+    let judged = shape_judge(&made(), &shape(), &three, tripled.as_bytes()).expect("judged");
+    let mut notes = Vec::new();
+    for (line, (section, side)) in judged
+        .lines()
+        .iter()
+        .zip([("read-rate", "read"), ("write-rate", "write")])
+    {
+        let (mut value, mut low, mut high) = (0, 0, 0);
+        for (at, device) in three.names().iter().enumerate() {
+            let recorded = format!("{section}-{}", at.min(1));
+            let figure = |key| field(&root, &recorded, side, key);
+            let rate = figure("io_bytes") * 1000 / figure("runtime");
+            value += rate;
+            low += figure("bw_min") * 1024;
+            high += figure("bw_max") * 1024;
+            notes.push(format!(
+                "job {section}-{at} on {device:?}: {rate} bytes a second"
+            ));
+        }
+        assert_eq!(
+            (line.value(), line.low(), line.high()),
+            (value, low.min(value), high.max(value)),
+            "{section}"
+        );
+    }
+    assert_eq!(judged.notes(), notes);
+    assert_eq!(notes.len(), 6);
+    assert_eq!(judged.lines()[0].value(), 42408535 + 2 * 42441270);
 }
 
 #[test]
@@ -3834,4 +3925,308 @@ fn an_output_of_another_workload_shape_or_devices_file_fails_at_a_job_s_options(
     assert_eq!(refusal, Err(Refusal::Short("read-rate-0".to_owned())));
     let refusal = shape_judge(&made(), &shape(), &devices(), longer.as_bytes());
     assert_eq!(refusal, options("prefill-0"));
+}
+
+fn near(text: &str) -> Vec<String> {
+    let others = [
+        format!("{text}0"),
+        format!("{text} "),
+        format!(" {text}"),
+        text.to_uppercase(),
+    ];
+    others.into_iter().filter(|other| other != text).collect()
+}
+
+#[test]
+fn an_output_of_another_release_other_global_options_or_more_jobs_is_refused_at_a_shape() {
+    let size = "\"global options\" : {\n    \"size\" : \"1073741824\"\n  }";
+    assert_eq!(SHAPED.matches(size).count(), 1);
+    let global = |members: &str| {
+        let options = format!("\"global options\" : {{{members}\n  }}");
+        SHAPED.replacen(size, &options, 1)
+    };
+    let release = |text: &str| {
+        let version = format!("\"fio version\" : \"{text}\"");
+        SHAPED.replacen("\"fio version\" : \"fio-3.32\"", &version, 1)
+    };
+    let cases = [
+        (release("fio-3.33"), Refusal::Release("fio-3.33".to_owned())),
+        (
+            release("fio-3.32-1"),
+            Refusal::Release("fio-3.32-1".to_owned()),
+        ),
+        (global(""), Refusal::Size),
+        (global("\n    \"size\" : \"1073741825\""), Refusal::Size),
+        (global("\n    \"size\" : 1073741824"), Refusal::Size),
+        (global("\n    \"size\" : \"01073741824\""), Refusal::Size),
+        (global("\n    \"size\" : \"+1073741824\""), Refusal::Size),
+        (global("\n    \"size\" : \"1g\""), Refusal::Size),
+        (
+            global("\n    \"size\" : \"1073741824\",\n    \"direct\" : \"1\""),
+            Refusal::Global("direct".to_owned()),
+        ),
+        (
+            global("\n    \"bs\" : \"8192\",\n    \"size\" : \"1073741824\""),
+            Refusal::Global("bs".to_owned()),
+        ),
+        (picked(SHAPED, &[0, 1, 2, 3, 4, 5, 5]), Refusal::Jobs(7, 6)),
+        (picked(SHAPED, &[0, 1, 2, 3, 4, 5, 0]), Refusal::Jobs(7, 6)),
+    ];
+    for (at, (output, refusal)) in cases.into_iter().enumerate() {
+        assert_ne!(output, SHAPED, "case {at}");
+        assert_eq!(shape_refused(&output), refusal, "case {at}");
+    }
+    for other in near("fio-3.32") {
+        assert_eq!(shape_refused(&release(&other)), Refusal::Release(other));
+    }
+    for other in near("1073741824") {
+        let output = global(&format!("\n    \"size\" : \"{other}\""));
+        assert_eq!(shape_refused(&output), Refusal::Size, "{other:?}");
+    }
+}
+
+const SHAPED_JOBS: [&str; 6] = [
+    "prefill-0",
+    "prefill-1",
+    "read-rate-0",
+    "read-rate-1",
+    "write-rate-0",
+    "write-rate-1",
+];
+
+#[test]
+fn every_job_of_the_recorded_output_is_held_to_each_option_of_the_derivation() {
+    let expected = shape_jobs(&made(), &shape(), &devices());
+    let names: Vec<&str> = expected.iter().map(|job| job.name()).collect();
+    assert_eq!(names, SHAPED_JOBS);
+    let mut held = 0;
+    for job in &expected {
+        let name = job.name();
+        let refused = |output: String, what: &str| {
+            assert_ne!(output, SHAPED, "{name}: {what}");
+            let refusal = shape_refused(&output);
+            assert_eq!(refusal, Refusal::Options(name.to_owned()), "{name}: {what}");
+        };
+        let escaped = |value: &str| value.replace('\\', "\\\\");
+        let lines: Vec<String> = job
+            .options()
+            .iter()
+            .map(|(key, value)| format!("\"{key}\" : \"{}\"", escaped(value)))
+            .collect();
+        for (at, (line, (key, value))) in lines.iter().zip(job.options()).enumerate() {
+            let value = escaped(value);
+            for other in near(&value) {
+                let other = format!("\"{key}\" : \"{other}\"");
+                refused(within(SHAPED, name, line, &other), &other);
+            }
+            for other in near(key) {
+                let renamed = format!("\"{other}\" : \"{value}\"");
+                refused(within(SHAPED, name, line, &renamed), &renamed);
+            }
+            let Some(next) = lines.get(at + 1) else {
+                let absent = format!(",\n        {line}");
+                refused(within(SHAPED, name, &absent, ""), "the last option absent");
+                let more = format!("{line},\n        \"thread\" : \"1\"");
+                refused(
+                    within(SHAPED, name, line, &more),
+                    "an option behind the last",
+                );
+                held += 1;
+                continue;
+            };
+            let absent = format!("{line},\n        ");
+            refused(within(SHAPED, name, &absent, ""), &format!("{key} absent"));
+            let pair = format!("{line},\n        {next}");
+            let swapped = format!("{next},\n        {line}");
+            refused(
+                within(SHAPED, name, &pair, &swapped),
+                &format!("{key} behind the next"),
+            );
+            held += 1;
+        }
+    }
+    assert_eq!(held, 12 + 11 + 17 + 16 + 16 + 15);
+}
+
+#[test]
+fn every_job_of_the_recorded_output_is_held_to_its_name_error_group_sides_and_bytes() {
+    let root = parse(SHAPED.as_bytes()).expect("the output parses");
+    for (at, job) in SHAPED_JOBS.into_iter().enumerate() {
+        let name = || job.to_owned();
+        let driven = if job.starts_with("read") {
+            "read"
+        } else {
+            "write"
+        };
+        let refused = |output: String| {
+            assert_ne!(output, SHAPED, "{job}");
+            shape_refused(&output)
+        };
+        let named = format!("\"jobname\" : \"{job}\"");
+        for other in near(job) {
+            let renamed = format!("\"jobname\" : \"{other}\"");
+            assert_eq!(refused(nth(SHAPED, &named, 0, &renamed)), Refusal::Name(at));
+        }
+        let group = at / 2;
+        let requests = field(&root, job, driven, "total_ios");
+        let bytes = field(&root, job, driven, "io_bytes");
+        for more in [1, 1 << 8, 1 << 16, 1 << 32] {
+            let failed = nth(SHAPED, "\"error\" : 0", at, &format!("\"error\" : {more}"));
+            assert_eq!(refused(failed), Refusal::Error(name()), "{more}");
+            let other = group as u128 + more;
+            assert_eq!(
+                refused(whole(SHAPED, job, "groupid", other)),
+                Refusal::Group(name(), other, group)
+            );
+            for side in ["read", "write", "trim"] {
+                for key in ["short_ios", "drop_ios"] {
+                    assert_eq!(
+                        refused(member(SHAPED, job, side, key, more)),
+                        Refusal::Partial(name(), side, key)
+                    );
+                }
+                if side == driven {
+                    let counted = latency(SHAPED, job, side, "N", requests + more);
+                    assert_eq!(refused(counted), Refusal::Samples(name()), "{more}");
+                    continue;
+                }
+                for output in [
+                    member(SHAPED, job, side, "total_ios", more),
+                    member(SHAPED, job, side, "io_bytes", more),
+                    latency(SHAPED, job, side, "N", more),
+                ] {
+                    assert_eq!(refused(output), Refusal::Idle(name()), "{job} {side}");
+                }
+            }
+            for output in [
+                member(SHAPED, job, "sync", "total_ios", more),
+                latency(SHAPED, job, "sync", "N", more),
+            ] {
+                assert_eq!(refused(output), Refusal::Idle(name()), "{job} sync");
+            }
+        }
+        if at >= 2 {
+            for more in [4096, 1 << 32] {
+                let output = member(SHAPED, job, driven, "io_bytes", bytes + more);
+                assert_eq!(
+                    refused(output),
+                    Refusal::Counts(name(), bytes + more, requests)
+                );
+            }
+            continue;
+        }
+        assert_eq!((requests, bytes), (1024, 1024 * MIB), "{job}");
+        for wrote in [1023, 1025, 1024 + (1 << 12), 1024 + (1 << 22)] {
+            let output = moved(SHAPED, job, "write", wrote, wrote * MIB);
+            assert_eq!(refused(output), Refusal::Prefill(name(), wrote * MIB));
+        }
+        let fewer = moved(SHAPED, job, "write", 1023, bytes);
+        assert_eq!(refused(fewer), Refusal::Counts(name(), bytes, 1023));
+    }
+    let one = Devices::read(b"stand-in-0\n").expect("one name reads");
+    let alone = picked(SHAPED, &[0, 2, 4]);
+    for (group, job) in ["prefill-0", "read-rate-0", "write-rate-0"]
+        .into_iter()
+        .enumerate()
+    {
+        let other = group as u128 + 1;
+        let regrouped = whole(&alone, job, "groupid", other);
+        assert_eq!(
+            shape_judge(&made(), &shape(), &one, regrouped.as_bytes()),
+            Err(Refusal::Group(job.to_owned(), other, group))
+        );
+    }
+}
+
+#[test]
+fn a_missing_or_mistyped_member_that_the_shape_judge_reads_is_refused_with_its_path() {
+    let mut cases = Vec::new();
+    for (at, job) in SHAPED_JOBS.into_iter().enumerate() {
+        let path = format!("output.jobs[{at}]");
+        for key in ["error", "groupid"] {
+            let marked = whole(SHAPED, job, key, MARK);
+            cases.push((marked, format!("{path}.{key}"), key));
+        }
+        for side in ["read", "write", "trim"] {
+            for key in ["short_ios", "drop_ios", "total_ios", "io_bytes"] {
+                let marked = member(SHAPED, job, side, key, MARK);
+                cases.push((marked, format!("{path}.{side}.{key}"), key));
+            }
+            let marked = latency(SHAPED, job, side, "N", MARK);
+            cases.push((marked, format!("{path}.{side}.lat_ns.N"), "N"));
+        }
+        let marked = member(SHAPED, job, "sync", "total_ios", MARK);
+        cases.push((marked, format!("{path}.sync.total_ios"), "total_ios"));
+        let marked = latency(SHAPED, job, "sync", "N", MARK);
+        cases.push((marked, format!("{path}.sync.lat_ns.N"), "N"));
+        if at < 2 {
+            continue;
+        }
+        let side = if job.starts_with("read") {
+            "read"
+        } else {
+            "write"
+        };
+        let marked = whole(SHAPED, job, "job_runtime", MARK);
+        cases.push((marked, format!("{path}.job_runtime"), "job_runtime"));
+        for key in ["runtime", "bw_min", "bw_max", "bw_samples"] {
+            let marked = member(SHAPED, job, side, key, MARK);
+            cases.push((marked, format!("{path}.{side}.{key}"), key));
+        }
+        for key in ["max", "min", "mean"] {
+            let marked = latency(SHAPED, job, side, key, MARK);
+            cases.push((marked, format!("{path}.{side}.lat_ns.{key}"), key));
+        }
+    }
+    assert_eq!(cases.len(), 6 * 19 + 4 * 8);
+    for (marked, path, key) in cases {
+        for output in unshaped(&marked, key) {
+            assert_eq!(
+                shape_judge(&made(), &shape(), &devices(), output.as_bytes()),
+                Err(Refusal::Shape(path.clone())),
+                "{path}"
+            );
+        }
+    }
+}
+
+#[test]
+fn every_timed_job_of_the_recorded_output_is_held_to_the_run_time_bounds_and_its_windows() {
+    let root = parse(SHAPED.as_bytes()).expect("the output parses");
+    for job in &SHAPED_JOBS[2..] {
+        let name = || (*job).to_owned();
+        let driven = if job.starts_with("read") {
+            "read"
+        } else {
+            "write"
+        };
+        let refused = |output: String| {
+            assert_ne!(output, SHAPED, "{job}");
+            shape_refused(&output)
+        };
+        let stopped = member(SHAPED, job, driven, "runtime", 0);
+        assert_eq!(refused(stopped), Refusal::Runtime(name()));
+        let short = whole(SHAPED, job, "job_runtime", 998);
+        assert_eq!(refused(short), Refusal::Short(name()));
+        let level = whole(SHAPED, job, "job_runtime", 1000);
+        let above = member(&level, job, driven, "runtime", 1002);
+        assert_eq!(refused(above), Refusal::Overrun(name()));
+        let below = member(&level, job, driven, "runtime", 989);
+        assert_eq!(refused(below), Refusal::Behind(name()));
+        let late = whole(SHAPED, job, "job_runtime", 2000);
+        let late = member(&late, job, driven, "runtime", 2000);
+        assert_eq!(refused(late), Refusal::Overtime(name()));
+        let none = moved(SHAPED, job, driven, 0, 0);
+        assert_eq!(refused(none), Refusal::NoBytes(name()));
+        let unsampled = member(SHAPED, job, driven, "bw_samples", 0);
+        assert_eq!(refused(unsampled), Refusal::Windows(name()));
+        let most = field(&root, job, driven, "bw_max");
+        let reversed = member(SHAPED, job, driven, "bw_min", most + 1);
+        assert_eq!(refused(reversed), Refusal::Bandwidth(name()));
+        let refusal = refused(latency(SHAPED, job, driven, "max", 1_000_000_000));
+        assert!(
+            matches!(&refusal, Refusal::Longest(found, side, ..) if found == job && *side == driven),
+            "{refusal:?}"
+        );
+    }
 }
