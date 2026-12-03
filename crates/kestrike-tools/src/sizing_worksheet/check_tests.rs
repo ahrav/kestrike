@@ -100,7 +100,8 @@ fn paired(row: &Object) -> Result<&Value, String> {
     let Some(library) = row.get("library") else {
         return match (raised, row.get("raises")) {
             (None, None) => Ok(script),
-            _ => Err("a row whose script raises states the library's fault".to_owned()),
+            (None, Some(_)) => Err("a row names an exception its script did not raise".to_owned()),
+            (Some(_), _) => Err("a row whose script raises states the library's fault".to_owned()),
         };
     };
     let Some(Value::String(differs)) = row.get("differs").filter(|named| is_filled(named)) else {
@@ -706,7 +707,10 @@ fn a_fault_pairs_with_the_exception_the_script_raised_in_both_directions() {
     assert!(alone.get("library").is_none());
     assert_eq!(paired(alone).map(|_| ()), Ok(()));
     assert!(changed(alone, &[("script", Some(raises("TypeError")))]).is_err());
-    assert!(changed(alone, &[("raises", Some(text("TypeError")))]).is_err());
+    assert_eq!(
+        changed(alone, &[("raises", Some(text("TypeError")))]),
+        Err("a row names an exception its script did not raise".to_owned())
+    );
     let faulted = one("fault", text("a sentence"));
     assert!(changed(alone, &[("script", Some(faulted))]).is_err());
     assert!(changed(alone, &[("script", Some(text("a sentence")))]).is_err());

@@ -142,34 +142,46 @@ fn plain(path: &str) -> bool {
             .all(|part| matches!(part, Component::Normal(name) if name != ".git"))
 }
 
-/// `placed` asserts that each path the tree plants is [`plain`] and stands below no link of the
-/// tree, and so inside the scratch repository. A link's target stands as recorded.
-fn placed(tree: &Object) {
+/// `placed` returns an error unless each path the tree plants is [`plain`], stands once among the
+/// tree's paths and stands below no link of the tree. `planted` calls it ahead of its first write,
+/// so each write lands inside the scratch repository. `planted` replaces each `<root>` in a link
+/// target with the scratch repository path.
+fn placed(tree: &Object) -> Result<(), String> {
     let firsts = |key: &str| pairs(tree, key).into_iter().map(|(path, _)| path);
     let links: Vec<&str> = firsts("links").collect();
-    let paths = firsts("files")
+    let paths: Vec<&str> = firsts("files")
         .chain(firsts("untracked"))
         .chain(names(tree, "directories"))
         .chain(links.iter().copied())
         .chain(names(tree, "fifos"))
         .chain(names(tree, "oversized"))
-        .chain(firsts("replies"));
-    for path in paths {
-        assert!(
-            plain(path),
-            "a planted path is relative and of plain names, not {path:?}"
-        );
-        assert!(
-            !links
-                .iter()
-                .any(|link| Path::new(path).starts_with(link) && path != *link),
-            "a planted path stands below no planted link, not {path:?}"
-        );
+        .collect();
+    for (at, path) in paths.iter().enumerate() {
+        if !plain(path) {
+            return Err(format!(
+                "a planted path is relative and of plain names, not {path:?}"
+            ));
+        }
+        if paths[..at].contains(path) {
+            return Err(format!("a planted path stands once, not {path:?}"));
+        }
+        if links
+            .iter()
+            .any(|link| Path::new(path).starts_with(link) && path != link)
+        {
+            return Err(format!(
+                "a planted path stands below no planted link, not {path:?}"
+            ));
+        }
+    }
+    match firsts("replies").find(|path| !firsts("files").any(|file| file == *path)) {
+        Some(path) => Err(format!("a reply answers a planted file, not {path:?}")),
+        None => Ok(()),
     }
 }
 
 fn planted(tree: &Object) -> Planted {
-    placed(tree);
+    placed(tree).unwrap_or_else(|problem| panic!("{problem}"));
     let files: Vec<(&str, &[u8])> = pairs(tree, "files")
         .into_iter()
         .map(|(path, text)| (path, text.as_bytes()))
@@ -405,6 +417,40 @@ fn a_planted_path_is_relative_and_of_plain_names() {
         "crate/.git/hooks/pre-commit",
     ] {
         assert!(!plain(path), "{path}");
+    }
+}
+
+#[test]
+fn a_tree_with_a_path_outside_the_scratch_repository_is_refused_before_a_write() {
+    let tree = |members: &str| match json::parse(members).expect("the tree is JSON") {
+        Value::Object(tree) => tree,
+        other => panic!("a tree is an object, not {other:?}"),
+    };
+    let recorded = items(DOCUMENT.get("cases").expect("the document holds its cases"))
+        .iter()
+        .flat_map(|case| items(members(case).get("trees").expect("a case holds its trees")));
+    for recorded in recorded {
+        assert_eq!(placed(members(recorded)), Ok(()));
+    }
+    assert_eq!(
+        placed(&tree(
+            r#"{"files": [["a.rs", ""]], "links": [["l", "/t"]], "replies": [["a.rs", ""]]}"#
+        )),
+        Ok(())
+    );
+    for refused in [
+        r#"{"files": [["../a.rs", ""]]}"#,
+        r#"{"files": [["/a.rs", ""]]}"#,
+        r#"{"files": [["a.rs", ""]], "untracked": [[".git/config", ""]]}"#,
+        r#"{"files": [["a.rs", ""]], "directories": ["d/../.."]}"#,
+        r#"{"files": [["a.rs", ""]], "fifos": [""]}"#,
+        r#"{"files": [["a.rs", ""]], "links": [["../l", "a.rs"]]}"#,
+        r#"{"files": [["a.rs", ""]], "links": [["l", "/t"]], "oversized": ["l/big.rs"]}"#,
+        r#"{"files": [["a.rs", ""]], "links": [["l", "/t"]], "oversized": ["l"]}"#,
+        r#"{"files": [["a.rs", ""], ["a.rs", ""]]}"#,
+        r#"{"files": [["a.rs", ""]], "replies": [["../a.rs", ""]]}"#,
+    ] {
+        assert!(placed(&tree(refused)).is_err(), "{refused}");
     }
 }
 

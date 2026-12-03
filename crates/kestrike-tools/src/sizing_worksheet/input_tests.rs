@@ -151,11 +151,13 @@ fn planted() -> Planted {
                 other => panic!("a file is a path and a text, not {other:?}"),
             })
             .collect();
-    for path in files
+    let links = links();
+    let paths: Vec<&str> = files
         .iter()
         .map(|(path, _)| *path)
-        .chain(links().into_iter().map(|(link, _)| link))
-    {
+        .chain(links.iter().map(|(link, _)| *link))
+        .collect();
+    for (at, path) in paths.iter().enumerate() {
         assert!(
             !path.is_empty()
                 && Path::new(path)
@@ -163,10 +165,20 @@ fn planted() -> Planted {
                     .all(|part| matches!(part, Component::Normal(name) if name != ".git")),
             "a planted path is relative and of plain names, not {path:?}"
         );
+        assert!(
+            !paths[..at].contains(path),
+            "a planted path stands once, not {path:?}"
+        );
+        assert!(
+            !links
+                .iter()
+                .any(|(link, _)| Path::new(path).starts_with(link) && path != link),
+            "a planted path stands below no planted link, not {path:?}"
+        );
     }
     let tree = repository("input", &files);
     let root = tree.0.clone();
-    for (link, target) in links() {
+    for (link, target) in links {
         symlink(target, root.join(link)).expect("the link is made");
     }
     git(&root, &["add", "--all"]);
@@ -215,6 +227,8 @@ impl Planted {
 
     fn relink_to(&self, link: &str, target: &str) {
         let path = self.root.join(link);
+        let held = fs::symlink_metadata(&path).expect("the link stands");
+        assert!(held.is_symlink(), "{link} is a link");
         fs::remove_file(&path).expect("the link is removed");
         symlink(target, &path).expect("the link is made");
     }
