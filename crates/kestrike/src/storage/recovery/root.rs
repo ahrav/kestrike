@@ -313,6 +313,7 @@ pub(crate) fn elsewhere(
         .flat_map(|(len, write)| [Slot::A, Slot::B].map(|slot| (slot, len, write)))
         .filter(|&(slot, len, write)| (len, write) != own || own_slots[slot.block() as usize])
         .find_map(|(slot, len, write)| {
+            let nominal = (len, write) == own;
             let at = slot.block() as usize * len;
             if at + len <= from || at + unit > read.len() {
                 return None;
@@ -321,7 +322,7 @@ pub(crate) fn elsewhere(
                 unread = true;
                 return None;
             }
-            if block::excluded(&read[at..at + unit], len, write) {
+            if !nominal && block::excluded(&read[at..at + unit], len, write) {
                 return None;
             }
             let block = read.get(at..at + len)?;
@@ -329,7 +330,11 @@ pub(crate) fn elsewhere(
                 unread = true;
                 return None;
             }
-            match block::verified(crc, block, write, slot.block()) {
+            let found = match nominal {
+                true => block::judged(crc, block, write, slot.block()),
+                false => block::verified(crc, block, write, slot.block()),
+            };
+            match found {
                 Err(Undecodable::Invalid) => None,
                 found => Some((slot, found)),
             }

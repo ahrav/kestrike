@@ -263,12 +263,27 @@ pub(crate) fn verified(
     write: BlockWrite,
     index: u64,
 ) -> Result<FormatId, Undecodable> {
-    let sealed = write == BlockWrite::Sealed;
-    if block.len() < HEAD || excluded(block, block.len(), write) {
+    if excluded(block, block.len(), write) {
         return Err(Undecodable::Invalid);
     }
+    judged(crc, block, write, index)
+}
+
+pub(crate) fn judged(
+    crc: Crc32c,
+    block: &[u8],
+    write: BlockWrite,
+    index: u64,
+) -> Result<FormatId, Undecodable> {
+    if block.len() < HEAD || block[..VERSION_AT] != MAGIC {
+        return Err(Undecodable::Invalid);
+    }
+    let (sealed, own) = match write {
+        BlockWrite::Sealed => (true, SECTORED),
+        BlockWrite::Atomic => (false, VERSION),
+    };
     let version = u16::from_le_bytes(field(block, VERSION_AT));
-    if version != VERSION && version != SECTORED {
+    if version != own {
         return Err(
             match (checks(crc, block), block[ROLE_AT] == Role::Root as u8) {
                 (false, _) => Undecodable::Invalid,

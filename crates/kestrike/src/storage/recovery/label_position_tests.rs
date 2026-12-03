@@ -440,9 +440,20 @@ fn a_head_too_short_to_judge_rules_no_position_out_and_a_slot_shorter_than_a_hea
             excluded(&root[..16], len, BlockWrite::Sealed),
             "unit {unit}: the atomic layout's version at a sealed position"
         );
-        for held in [0, 16, 143] {
+        for held in [0usize, 16, 143] {
+            let mut short = root[..held].to_vec();
+            if held >= 16 {
+                short[12..16].copy_from_slice(&(held as u32).to_le_bytes());
+            }
+            if held >= 68 {
+                super::super::sealed_tests::reseal(&mut short);
+            }
+            assert!(
+                !excluded(&short, held, BlockWrite::Atomic),
+                "unit {unit}: a slot of {held} bytes that records its own length is not ruled out by its head"
+            );
             assert_eq!(
-                verified(crc, &root[..held], BlockWrite::Atomic, Slot::B.block()),
+                verified(crc, &short, BlockWrite::Atomic, Slot::B.block()),
                 Err(Undecodable::Invalid),
                 "unit {unit}: a slot of {held} bytes"
             );
