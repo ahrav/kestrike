@@ -1155,6 +1155,18 @@ fn the_reach_register_lists_judged_as_the_one_site_that_constructs_no_mechanism(
             vec!["::b"],
         ),
         (
+            "fn b() { matches!(if c { v } else { w }, V::Refused(R::NoMechanism)) }",
+            vec![],
+        ),
+        (
+            "fn b() { matches!(v, V::<{ if W { 1 } else { 2 } }>::Refused(R::NoMechanism)) }",
+            vec![],
+        ),
+        (
+            "fn b() { matches!(v, V::X if c) || matches!(w, V::Refused(R::NoMechanism)) }",
+            vec![],
+        ),
+        (
             "impl A { fn b(&self) -> u8 { match self.v() { v if matches!(v, V::Refused(r) if r == R::NoMechanism) => 1, _ => 0 } } }",
             vec!["A::b"],
         ),
