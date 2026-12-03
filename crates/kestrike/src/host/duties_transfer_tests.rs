@@ -4304,6 +4304,7 @@ fn a_parked_transfer_write_leaves_one_serving_host_on_either_side_of_the_owner_s
             (releasing, crate::host::recover_tests::reached_over(&store)),
             (disk, &arena, &clock),
             Box::new(crate::storage::gate_fixture::ZeroClock),
+            &mut crate::failover::report::RecoveryStatus::NO_ATTEMPT.clone(),
         );
         let issued = crate::host::fencer_tests::commands(&left.registry)[commands..].to_vec();
         let restart_of = |identity: Identity| {
