@@ -208,10 +208,12 @@ module coveragePreserve {
   /// built by fencing every page.
   val ExclusionCovered = P::ev == "recover" implies
     P::st.acked.forall(w => C::covered(C::cov.get(P::st.ten), P::m(w).key + 1, 1))
-  /// The drop follows the dropping tenure's fence of every coverage page.
-  val DropBehindFences = P::ev == "fallback" implies C::fenced.get(P::st.ten) == C::PAGES
+  /// At the drop, the dropping tenure's coverage covers every invalidation preservation acknowledged: the coverage
+  /// it built by fencing every page stands, and the drop writes no page.
+  val DropCovered = P::ev == "fallback" implies
+    P::st.acked.forall(w => C::covered(C::cov.get(P::st.ten), P::m(w).key + 1, 1))
   val safety = C::safety and P::safety and AcksAgree and InvalidationNotReinstated and ExclusionCovered
-    and DropBehindFences
+    and DropCovered
 
   /// A recovery loads a nonempty set and excludes an entry of its cut whose INVALIDATE was acknowledged.
   val witnessAckedExcludedRetained = act == "recover" and P::st.recovered != Set()

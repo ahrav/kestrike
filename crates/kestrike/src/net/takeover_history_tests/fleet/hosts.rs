@@ -2343,9 +2343,14 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
         Some(changes.count())
     };
     let in_stall = |stall: &(u32, usize, Option<usize>)| moved_in_stall(report, *stall);
+    let filed = |shard: u32| {
+        (shard as usize)
+            .checked_sub(1)
+            .and_then(|at| history_at(report, at))
+    };
     let moves = |shard: u32, moved: Option<usize>| match moved {
         Some(moved) => format!("shard {shard} moved {moved} times"),
-        None if history_at(report, shard as usize - 1).is_some() => {
+        None if filed(shard).is_some() => {
             format!("shard {shard} holds a stall window outside its history")
         }
         None => format!("shard {shard} holds no single history"),

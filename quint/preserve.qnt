@@ -368,4 +368,8 @@ module preserve {
   val witnessFallback = ev == "fallback" and st.dropped != Set()
   /// A takeover behind a fallback: the next incarnation's tenure over a record that names no checkpoint.
   val witnessColdTakeover = ev == "takeover" and st.named < 0 and st.dropped != Set()
+  /// A recovery behind a fallback, and a tenure behind one that holds a live entry and a named cut of its own.
+  val witnessColdRecovered = ev == "recover" and st.dropped != Set() and st.recovered == Set()
+  val witnessColdTenurePublished = st.dropped != Set() and st.named >= 0 and not(st.restored)
+    and KEYS.exists(k => st.live.get(k) != 0)
 }

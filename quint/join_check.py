@@ -51,7 +51,7 @@ PROJECTIONS = {
                  'P::drop(r.k - 1, "invalidate") },',
                  'all { host(r.t), acked, joint("ack"), C::replyId(i), keepP },')]),
             # The successor drops the named checkpoint before its fences adopt the pages.
-            "fallback-before-page-fence": ("DropBehindFences", "witnessFallbackKeepsAcked", [(
+            "fallback-before-page-fence": ("DropCovered", "witnessFallbackKeepsAcked", [(
                 "action fallback = all { C::fenced.get(P::st.ten) == C::PAGES, joint(", "action fallback = all { joint(")]),
         },
     },

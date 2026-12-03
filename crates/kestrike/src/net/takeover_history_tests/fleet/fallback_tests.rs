@@ -434,6 +434,9 @@ fn an_empty_history_earns_no_witness_and_fails_each_rule_that_reads_it() {
         hosts::expected(&past),
         Verdict::Fail(hosts::MOVED_TWICE, outside)
     );
+    let mut unnumbered = brief.clone();
+    unnumbered.volumes.stall_versions[0].0 = 0;
+    assert_eq!(hosts::expected(&unnumbered), failed(hosts::MOVED_TWICE, 0));
     let healthy = (1..=brief.shards.len() as u32)
         .find(|shard| !brief.volumes.stalled.contains(shard))
         .expect("a shard whose volume is healthy");

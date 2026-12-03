@@ -2,7 +2,7 @@
 
 CONSTANTS = {"BOUND": "9"}
 INVARIANTS = ("NoAdoptionBelowMark", "RefusalWithdraws", "WithdrawnIsSilent", "MarkIsDurable", "NoAdoptionBelowFloor",
-              "ClearIsAdmitted", "DropKeepsValue")
+              "ClearIsAdmitted", "ClearFollowsPresence", "DropKeepsValue")
 WITNESSES = ("witnessRead", "witnessStaleAdmitted", "witnessStaleRegression", "witnessUnavailable", "witnessBumped",
              "witnessRefused", "witnessLostAcknowledged", "witnessLostRegression", "witnessLostThenRead",
              "witnessDoubleWinRegression", "witnessDoubleWinCommitted", "witnessUnknownCommitted",
@@ -10,14 +10,17 @@ WITNESSES = ("witnessRead", "witnessStaleAdmitted", "witnessStaleRegression", "w
              "witnessReusedVersion", "witnessLowerVersion", "witnessLowerValue", "witnessLog",
              "witnessWithdrawn", "witnessRestartKeepsMark", "witnessRestartAboveStore", "witnessLogBreak",
              "witnessLogMend", "witnessDropped", "witnessDropRefused", "witnessDropUnknownCommitted",
-             "witnessClearAdmitted", "witnessOlderRefused", "witnessEarlyClearRefused", "witnessOtherPublishes",
+             "witnessClearAdmitted", "witnessEarlyClearRefused", "witnessOtherPublishes",
              "witnessOtherDrops", "witnessOtherClearsEarly", "witnessOtherRenames")
-# Six versions: two published checkpoints, a later tenure's value, the clear and a checkpoint named behind it.
+# Six versions: two published checkpoints, the client's bump and drop, and a checkpoint named behind the clear.
 SIX_VERSIONS = ("pure val VERSIONS = 4", "pure val VERSIONS = 6")
-# The client adopts the second checkpoint under a later tenure's value, another tenure's drop clears it and the client
-# admits the clear, and a version behind the clear names a checkpoint again.
-NAMED_BEHIND_CLEAR = ["otherPublishes", "otherPublishes", "other", "readPass", "otherDrops", "readPass", "otherRenames",
-                      "readPass"]
+# Two checkpoints are published, the client reads the second, adopts it by its bump and drops it.
+DROPPED_SECOND = ["otherPublishes", "otherPublishes", "readPass", "bumpPass", "dropPass"]
+# Another writer names again the checkpoint that version 2 named, the first, or that version 3 named, the second.
+RENAMES_FIRST = 'otherNames("otherRenames", cks[1])'
+RENAMES_SECOND = 'otherNames("otherRenames", cks[2])'
+# The client reads a published checkpoint and adopts it by its bump.
+ADOPTED = ["otherPublishes", "readPass", "bumpPass"]
 RUNS = {
     # A restarted process enforces the mark its predecessor recorded: a read that misses the last commit regresses.
     "watermark-run-restart-keeps-the-mark": (["readPass", "bumpPass", "restart", "readStale", "readPass"],
@@ -46,28 +49,35 @@ RUNS = {
                                           'and not(witnessUnknownCommitted)'),
     # The client's own drop clears the checkpoint it adopted and keeps the record's value; the next process admits
     # the cleared record from the log and keeps the dropped checkpoint as its floor.
-    "watermark-run-drop-admitted-after-restart": (["otherPublishes", "other", "readPass", "dropPass", "restart",
-                                                   "readPass"],
+    "watermark-run-drop-admitted-after-restart": (ADOPTED + ["dropPass", "restart", "readPass"],
                                                   'ev.res == "Ok" and floor == {at: 0, n: 1} and mark == {ver: 4, e: 1} '
                                                   'and cks[3].n == 0 and hist[3] == 1 and seen.ck.n == 0'),
     # A drop whose reply is lost after its commit leaves the client's mark below the record; the next process reads
     # the cleared record and admits it.
-    "watermark-run-drop-unknown-then-read": (["otherPublishes", "other", "readPass", "dropTimeoutCommit", "restart",
-                                              "readPass"],
+    "watermark-run-drop-unknown-then-read": (ADOPTED + ["dropTimeoutCommit", "restart", "readPass"],
                                              'ev.res == "Ok" and floor == {at: 0, n: 1} and mark == {ver: 4, e: 1} '
                                              'and cks[3].n == 0'),
-    # A record that loses the checkpoint its own value's session captured is beneath the floor.
+    # A process that read a named record refuses the record that loses that checkpoint at the capturing session's
+    # own value. It adopted nothing: the refusal rests on the checkpoint it observed.
     "watermark-run-early-clear-refused": (["otherPublishes", "readPass", "otherClearsEarly", "readPass"],
-                                          'ev.res == "Checkpoint" and withdrawn and floor == {at: 0, n: 1} '
-                                          'and mark == {ver: 2, e: 0}'),
-    # Behind an admitted clear the floor still refuses the older checkpoint, and the dropped checkpoint named again
-    # at a higher version passes it: the version mark alone covers that record.
-    "watermark-run-named-behind-the-clear": (NAMED_BEHIND_CLEAR,
-                                             '(seen.ck.n == 1 implies (ev.res == "Checkpoint" and withdrawn)) '
-                                             'and (seen.ck.n == 2 implies ev.res == "Ok") and floor == {at: 0, n: 2}'),
+                                          'ev.res == "Checkpoint" and withdrawn and floor == UNNAMED '
+                                          'and pres == {at: 0, n: 1} and mark == {ver: 2, e: 0}'),
+    # The observed checkpoint is the process's memory: the next process, which adopted nothing, admits that record.
+    "watermark-run-restarted-reader-holds-no-presence": (["otherPublishes", "readPass", "restart", "otherClearsEarly",
+                                                          "readPass"],
+                                                         'ev.res == "Ok" and floor == UNNAMED and mark == {ver: 3, e: 0}'),
+    # Behind its own drop the client's floor still refuses the older checkpoint.
+    "watermark-run-older-behind-the-clear": (DROPPED_SECOND + [RENAMES_FIRST, "readPass"],
+                                             'ev.res == "Checkpoint" and withdrawn and seen.ck == {at: 0, n: 1} '
+                                             'and floor == {at: 0, n: 2}'),
+    # The dropped checkpoint named again at a higher version passes the floor: the version mark alone covers that
+    # record.
+    "watermark-run-dropped-named-again": (DROPPED_SECOND + [RENAMES_SECOND, "readPass"],
+                                          'ev.res == "Ok" and seen.ck == {at: 0, n: 2} and floor == {at: 0, n: 2}'),
 }
 # The mutations of the model's text a run's instance takes beside its recipe.
-RUN_MUTATIONS = {"watermark-run-named-behind-the-clear": [SIX_VERSIONS]}
+RUN_MUTATIONS = {"watermark-run-older-behind-the-clear": [SIX_VERSIONS],
+                 "watermark-run-dropped-named-again": [SIX_VERSIONS]}
 # Each mutation, the invariant it breaks, and the one replacement of the model's text.
 MUTANTS = {
     "observe-accepts-any-result": ("NoAdoptionBelowMark", ("val regresses = below(r, mark)", "val regresses = false")),
@@ -76,8 +86,8 @@ MUTANTS = {
     "observe-ignores-reuse": ("NoAdoptionBelowMark", ("val reused = r.ver == m.ver and r.e != m.e", "val reused = false")),
     "refusal-keeps-serving": ("RefusalWithdraws", ("val withdraws = refused", "val withdraws = false")),
     "withdrawn-issues-request": ("WithdrawnIsSilent",
-                                 ('if (withdrawn) refuseWithdrawn("readPass") else all { take("readPass", current), unchangedStore }',
-                                  'all { take("readPass", current), unchangedStore }')),
+                                 ('if (withdrawn) refuseWithdrawn("readPass") else all { take("readPass", current, false), unchangedStore }',
+                                  'all { take("readPass", current, false), unchangedStore }')),
     "raise-without-record": ("MarkIsDurable", ("logMark' = if (raised and logged) r else logMark,", "logMark' = logMark,")),
     "restart-from-empty-mark": ("MarkIsDurable", ("mark' = logMark, withdrawn' = false, held' = UNHELD,",
                                                   "mark' = NONE, withdrawn' = false, held' = UNHELD,")),
@@ -87,16 +97,19 @@ MUTANTS = {
 }
 # Each recipe mutation of the floor: the invariant it breaks, its recipe and its replacements of the model's text.
 FLOOR_MUTANTS = {
-    # The rule admits every record without a checkpoint: a clear at the capturing session's own value is adopted.
-    "floor-admits-any-clear": ("NoAdoptionBelowFloor", RUNS["watermark-run-early-clear-refused"][0],
-                               [("val early = got.ck.n == 0 and got.e <= f.at", "val early = false")]),
-    # The adopted checkpoint is erased on the clear's admission: the older checkpoint named behind it then passes.
-    "clear-erases-floor": ("NoAdoptionBelowFloor", NAMED_BEHIND_CLEAR,
-                           [SIX_VERSIONS, ("    if (keeps) f else got.ck\n", "    got.ck\n")]),
-    # The rule refuses every record without a checkpoint at the floor's generation, as before the fallback: the
-    # client that adopted the dropped checkpoint withdraws on the cleared record.
+    # The rule admits every record without a checkpoint as a clear: a process admits the record that loses the
+    # checkpoint it observed at the capturing session's own value.
+    "floor-admits-any-clear": ("ClearFollowsPresence", RUNS["watermark-run-early-clear-refused"][0],
+                               [("pure def clears(c: Ck, e: int): bool = e > c.at",
+                                 "pure def clears(c: Ck, e: int): bool = true")]),
+    # The adopted checkpoint is erased by the client's own drop: the older checkpoint named behind it then passes.
+    "clear-erases-floor": ("NoAdoptionBelowFloor", RUNS["watermark-run-older-behind-the-clear"][0],
+                           [SIX_VERSIONS, ("if (got.ck.n > 0) got.ck else f", "got.ck")]),
+    # No record without a checkpoint is a clear, as before the fallback: a process that observed the dropped
+    # checkpoint withdraws on the record another tenure cleared.
     "floor-refuses-the-clear": ("ClearIsAdmitted", ["otherPublishes", "other", "readPass", "otherDrops", "readPass"],
-                                [("val early = got.ck.n == 0 and got.e <= f.at", "val early = got.ck.n == 0")]),
+                                [("pure def clears(c: Ck, e: int): bool = e > c.at",
+                                  "pure def clears(c: Ck, e: int): bool = false")]),
 }
 
 

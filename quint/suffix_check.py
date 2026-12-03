@@ -322,6 +322,26 @@ HANDOFF_MUTANTS = {
                                   [("recovered' = loaded.map(p => p._2), damage' = damaged,",
                                     "recovered' = loaded.map(p => p._2), damage' = false,")]),
 }
+# The fallback's search root: X and Y durable and certified, Y's block damaged and the host lost; then the free
+# scheduler for its turns, which reach the drop, the cold open, the cold tenure's insert and the recovery after its
+# host loss.
+FALLBACK_ROOT = COLD[:9]
+FALLBACK_TURNS = 7
+
+
+def fallback_cases(Case):
+    """The fallback's rooted search: `safety` over every continuation of the root for its turns, which must reach
+    its last turn, and the witness of a nonempty recovery behind a fallback, which must hold past the root."""
+    bound = len(FALLBACK_ROOT) + FALLBACK_TURNS
+    settings = {"BOUND": str(bound)}
+    extra = prefixed(FALLBACK_ROOT, "step")
+    yield Case("suffix-fallback-safety", invariant="safety", family="suffix", step="prefixed", settings=settings,
+               extra=extra, depth=bound + 1)
+    yield Case("suffix-fallback-reach-witnessWarmBehindDrop", invariant="unreached", expected="violation",
+               family="suffix", step="prefixed", settings=settings, after=len(FALLBACK_ROOT) + 1,
+               extra=extra + "  val unreached = not(witnessWarmBehindDrop)\n")
+
+
 # The planned exit's search root: X durable and certified, then the drain scheduler for its turns.
 DRAIN_ROOT = [FILL_X, "seal", COMPLETE, "certify"]
 DRAIN_TURNS = 10
@@ -373,6 +393,7 @@ def cases(Case):
                    settings={"BOUND": str(len(recipe)), **RUN_SETTINGS.get(run, {})}, mutations=mutations,
                    trace=len(recipe) + 1)
     yield from handoff_cases(Case)
+    yield from fallback_cases(Case)
 
 
 def inputs(case, source):

@@ -2022,7 +2022,7 @@ stopped. It is not a registered case, and the native
 
 ### Cases and bounds
 
-[preserve_check.py](preserve_check.py) declares 90 cases. `preserve-safety`
+[preserve_check.py](preserve_check.py) declares 95 cases. `preserve-safety`
 checks `safety` under the free scheduler at `BOUND = 9` steps: 2,566,049
 distinct states, 5,318,276 generated, depth 10, 46 seconds at eight workers.
 `preserve-safety-damage` steps under `damageStep`, which adds `corrupt` to the
@@ -2047,6 +2047,17 @@ landing on a quarantined unit writes the bytes of that unit's last owner),
 `witnessFencedCrash`, `witnessFallback` (a fallback that drops a nonempty
 cut) and `witnessColdTakeover` (the next incarnation's takeover over a record
 that names no checkpoint).
+
+The free scheduler at `BOUND = 9` reaches a fallback at its seventh step and
+no recovery behind one, so `DroppedStaysOut` holds there over states in which
+no entry is live and the record names no cut. `preserve-fallback-safety`
+therefore searches `safety` from a root, the published cut S = {1, 2}, the
+host loss and the successor's takeover and fence (8 steps), for seven turns
+of the free scheduler, and must reach its last turn. Its two witnesses, each
+past the root, reach a cold recovery behind a fallback and a cold tenure
+that holds a live entry and a named cut of its own. The run
+`run-coldThenWarm` holds the third incarnation's warm load, which lies past
+that bound.
 
 At `BOUND = 9` the free scheduler reaches warm recovery, landings on
 quarantined units, a barrier that frees units, each refusal, an exclusion at
@@ -2105,7 +2116,8 @@ per recipe step.
 | `run-damageRepairedByCapture` | 15 | After recovery a capture reuses the corrupted row unit and ends its damage. |
 | `run-coldFallback` | 12 | The successor refuses the warm load of S = {1, 2} and drops the named slot at step 9, at its own tenure and one version on; the next incarnation recovers cold at tenure 3 with nothing loaded and every unit free. |
 | `run-coldThenWarm` | 20 | The cold tenure fills and publishes, and a third incarnation loads warm exactly that entry, from the slot the dropped cut held. |
-| `run-fallbackEndsStalePublish` | 11 | A Publish of the lost tenure that is in flight at the drop loses the version race: no later record names an older checkpoint. |
+| `run-fallbackEndsStalePublish` | 11 | A Publish of the lost tenure that is in flight at the drop stays lost behind it, as it was behind the takeover: no later record names an older checkpoint. |
+| `run-coldFallbackFreesJournal` | 14 | The dropped cut's journal holds a completed tombstone: the cold cut stands at the journal head, so the cold recovery holds no block of it and frees every unit. |
 | `run-fallbackKeepsAcked` | 13 | An invalidation acknowledged before the fallback stays acknowledged across the drop and the cold recovery. |
 | `run-takeoverBeforePreempt` | 15 | B is lost before its fence; after C's fence and a reuse of A's unit, A's attempt has ended. |
 | `run-warmTakeover-no-end`, `run-chainABC-no-end`, `run-fencedCrash-no-end` | 9, 10, 12 | With `END = false`: `Retained`, `LossIsFaultLocal`, `NoResurrection`, `RecoveredInstalled` and the outcome hold. |
@@ -2134,6 +2146,7 @@ per recipe step.
 | `mutant-tomb-keeps-head` | 6 | A tombstone that leaves the journal head in place: `Support`. |
 | `mutant-cold-keeps-named` | 9 | A fallback that leaves the record naming the refused checkpoint: `DroppedStaysOut`, at the drop. |
 | `mutant-cold-keeps-named-loads-warm` | 12 | The same fallback through the next incarnation, whose recovery loads the refused set: the case's `coldLoadsNothing`, a recovery behind the fallback that loads nothing. |
+| `mutant-fallback-keeps-cold-cut` | 14 | A fallback that leaves the cold cut at LSN 0, so the cold recovery keeps the dropped cut's tombstone block: the case's `coldFreesEveryUnit`. |
 | `mutant-preempt-last-owner-only` | 15 | A fence that spares A leaves A's attempt alive: `Retained`. |
 | `mutant-fence-keeps-previous` | 22 | A fence that spares tenure `ten - 1` leaves B's fill attempt alive, and it overwrites C's reused unit: `Retained`. |
 | `mutant-fixed-generation-gap` | 19 | A reopen at the snapshot's tenure plus one lets the takeover at step 19 reissue tenure 3: `TenureUnique`. |
@@ -2412,8 +2425,16 @@ the fault-local load the accepted contract states and the refusal the Rust
 load takes today are in its scheduler. The fallback empties the durable
 evidence `Retained` reads, so a cold open is held to `DroppedNeverReturns`
 and loses the whole set by design. The refusal's other causes, the drop's
-conditions and the record's version are outside this model; the tenure
-model and the Rust tests of the drop carry them.
+conditions and the record's version are outside this model; the Rust tests
+of the drop carry them.
+
+The free scheduler reaches a cold open at its ninth step and, at
+`BOUND = 12`, no recovery behind a fallback that loads an entry.
+`suffix-fallback-safety` therefore searches `safety` from a root, X and Y
+durable and certified, Y's block damaged and the host lost (9 steps), for
+seven turns of the free scheduler, and must reach its last turn; its witness
+`witnessWarmBehindDrop`, past the root, reaches a recovery behind a fallback
+that loads a nonempty set.
 
 Capacity follows barrier-gated reuse (see the Preservation model): a tenure's
 LSNs lie below `min(floor, start) + J`, where `floor` is the settled cut, so LSN
@@ -2452,7 +2473,7 @@ blocks it read whole.
 | `TransferAtCertifiedHead` | The planned transfer follows a certify through the head, the durable end of the sealed suffix, with no record in the open block (#255 FP-HAND-06). `transfer-at-durable-head`, whose transfer needs only the durable end at the head, breaks it at the transfer while X's durable REMOVE is uncertified, a state whose recovery still replays the REMOVE, and `transfer-with-open-block` breaks it at the transfer with X's REMOVE in the open block. |
 | `TransferFollowsPublish` | At the planned transfer the exit has published its checkpoint after fills stopped (the ghost `drainPublished`), and every block on the medium from the cut on holds REMOVE records alone: the drain's checkpoint holds every entry the recovery loads, and the suffix past it only removes (#255 FP-HAND-06). `transfer-before-publish`, whose mutations stop before the drain's publish, and `fill-after-stop`, whose fill is admitted after that publish, each leave X's INSERT above the cut and break it at the transfer. `transfer-on-earlier-publish`, whose mutations stop before the drain's publish under a checkpoint published before fills stopped, leaves X's REMOVE alone above that cut and breaks it at the transfer. |
 
-[suffix_check.py](suffix_check.py) declares 109 cases. `UNCERTIFIED` is 4,
+[suffix_check.py](suffix_check.py) declares 111 cases. `UNCERTIFIED` is 4,
 which never binds inside one tenure of `J = 4` blocks, except in
 `UncertifiedBounded`, the `uncertifiedCap` run and the `cap-skipped` mutant,
 where it is 2. `suffix-safety` checks
@@ -2742,7 +2763,7 @@ reductions, prefix, bound, witnesses and mutants, and `projection_cases` in
 | 2. Page CAS monotonicity, fencing, carry-forward and refusal of covered FILLs | `coverage-safety`, `coverage-run-ackBeforeSuccessorFence`, `coverage-run-successorFenceBeforeCover`, `coverage-run-carryAfterConfirm`, `coverage-run-successorRefusesAckedFill` | coverage alone; not rechecked |
 | 2. Recovery excludes an acknowledged invalidation it reads from the ghost set `acked` | `preserve-safety` (`NoResurrection`, `eligibleIn`) | preservation alone, atomic invalidation |
 | 2. Every invalidation exclusion recovery applies is covered by the successor's fenced coverage and no acknowledged INVALIDATE is reinstated, across CAS commit, failed condition, lost reply and timeout; recovery loads key 1's entry, which no INVALIDATE targets, and key 0's entry when its INVALIDATE failed its condition or committed without an acknowledgment | `join-coverage-preserve-safety` (`ExclusionCovered`, `InvalidationNotReinstated`, preservation's `LossIsFaultLocal` and `Retained`); reach `witnessAckedExcludedRetained`, `witnessSuccessorRefusesAcked`, `witnessFailedCasRetained`, `witnessLostReplyRetained`; mutants `recover-before-page-fence`, `exclusion-at-submission` | new: coverage with preservation |
-| 2. A successor's drop of the refused checkpoint follows its fence of every coverage page and writes none, and an invalidation acknowledged before the drop stands in that tenure's coverage (G3 of issue #686) | `join-coverage-preserve-safety` (`DropBehindFences`, `AcksAgree`); reach `witnessFallbackKeepsAcked`; mutant `fallback-before-page-fence` | new: coverage with preservation's fallback; the cold incarnation's own fences and fills need a third coverage tenure and are outside this instance |
+| 2. At a successor's drop of the refused checkpoint, which follows its fence of every coverage page and writes none, that tenure's coverage covers every acknowledged invalidation (G3 of issue #686) | `join-coverage-preserve-safety` (`DropCovered`, `AcksAgree`); reach `witnessFallbackKeepsAcked`; mutant `fallback-before-page-fence` | new: coverage with preservation's fallback; the cold incarnation's own fences and fills need a third coverage tenure and are outside this instance |
 | 3. The possibly named set under exact-version Publishes and Confirms, unknown outcomes, shrink and slot quarantine | `prefix-safety`, `prefix-run-cxA2f`, `prefix-run-confirmExact`, `prefix-mutant-shrink-ignores-later`, `prefix-mutant-timeout-frees-slot` | prefix alone |
 | 3. Payload, row and tombstone-block quarantine, barrier-gated reuse, release of rows and of tombstone blocks below the new cut only at a settling acknowledgment, and one owner per unit | `preserve-safety` (`Partition`, `FreeUnexposed`, `CutsOwned`), `preserve-run-releaseReuse`, `preserve-run-journalWrap`, `preserve-mutant-release-named-rows`, `preserve-mutant-shrink-drops-named`, `preserve-mutant-reuse-after-grace` | preservation, Publish-only shrink: cited, discharged at that abstraction |
 | 3. One owner per recovered unit and key in a replay | `suffix-OneOwner`, `suffix-mutant-blind-skip` | suffix alone: cited |
@@ -2839,7 +2860,7 @@ steps are from a run of that text:
 | Projection | Witnesses (steps) | Mutants (property, steps) |
 |---|---|---|
 | capture-suffix | `witnessSavedExcluded` (18), `witnessSavedKept` (16), `witnessReuseAfterDurable` (24), `witnessLostMidPass` (11), `witnessAbandonedRecovered` (15), `witnessRefusedInPass` (12) | `release-ignores-hold` (`AllocatorHonorsHold`, 10), `pass-published-at-completion` (`CutIsCapture`, 15) |
-| coverage-preserve | `witnessAckedExcludedRetained` (18), `witnessSuccessorRefusesAcked` (19), `witnessFailedCasRetained` (18), `witnessLostReplyRetained` (18), `witnessFallbackKeepsAcked` (19) | `recover-before-page-fence` (`ExclusionCovered`, 12), `exclusion-at-submission` (`ExclusionCovered`, 16), `fallback-before-page-fence` (`DropBehindFences`, 10) |
+| coverage-preserve | `witnessAckedExcludedRetained` (18), `witnessSuccessorRefusesAcked` (19), `witnessFailedCasRetained` (18), `witnessLostReplyRetained` (18), `witnessFallbackKeepsAcked` (19) | `recover-before-page-fence` (`ExclusionCovered`, 12), `exclusion-at-submission` (`ExclusionCovered`, 16), `fallback-before-page-fence` (`DropCovered`, 14) |
 | prefix-saturation | `witnessReuseAfterSettle` (8), `witnessConfirmSettles` (8), `witnessPendingKeepsFloor` (4), `witnessUnknownNamedRecovered` (5) | `floor-on-unknown-outcome` (`ReachableHistoryIntact`, 7), `floor-at-capture` (`ReachableHistoryIntact`, 6) |
 
 The 23 TLC join cases and `join-typecheck` took 544 seconds at eight
@@ -4964,12 +4985,18 @@ two module docs state and the client refuses by: a result below the
 watermark is a regression that withdraws the client, a failed record of a
 raised watermark withdraws it, a withdrawn client issues no further request,
 and while the client is not withdrawn the watermark it checks against is the
-one its log holds. It also restates the floor of the adopted checkpoint with
-the clear the fallback's drop writes (catalog G4 of issue #686): a client
-that adopted a named checkpoint admits the record that names none at a value
-above the capturing session's, keeps the adopted checkpoint as its floor, and
-still refuses an older checkpoint. It claims nothing stronger. Its purpose is
-a model whose traces replay against the client.
+one its log holds. It also restates the checkpoint checks with the clear the
+fallback's drop writes (catalog G4 of issue #686). The client adopts the
+checkpoint its own acknowledged write names, as `Client::adopt` does, and
+its log holds that floor: at the floor's generation it refuses an older
+checkpoint and a record that names none unless that record is a clear, one
+whose value is above the capturing session's, and it keeps the floor behind
+a clear. The process also keeps in memory the checkpoint the last admitted
+result named, as `Presence` does, and refuses a record above the mark that
+names none and is no clear of it; the next process starts with none. The
+checkpoint checks run ahead of the mark's, as `observe` runs them. It claims
+nothing stronger. Its purpose is a model whose traces replay against the
+client.
 
 The finite instance has one shard record with at most four versions, one
 client process at a time, one other writer and one host log. A record value
@@ -5006,16 +5033,22 @@ Abstractions:
 
 - One record stands for every shard record and coverage page; volume
   records have no watermark entry and are outside the model. Of
-  `Regression::Checkpoint` the model holds the floor: an older checkpoint
-  and a record with no checkpoint at a value at or below the capturing
-  session's. A checkpoint is its capturing value and capture number, so the
-  adopted checkpoint under another slot or unit count, a cleared record's
-  cut and suffix, and the presence the client last observed at the marked
-  version are outside the model. The drop's own conditions on the tenure and
-  the refused checkpoint are the writer's, outside the model.
+  `Regression::Checkpoint` the model holds the adopted floor (an older
+  checkpoint, and a record with no checkpoint that is no clear) and, of the
+  observed presence, a record with no checkpoint behind an observed named
+  one: at the marked version and value, or above the mark as no clear. A
+  checkpoint is its capturing value and capture number, so the adopted
+  checkpoint under another slot or unit count, a cleared record's cut and
+  suffix, and a named record at the marked version behind an observed
+  unnamed one are outside the model. The drop's own conditions on the tenure
+  and the refused checkpoint are the writer's, outside the model.
+- A process that only reads adopts nothing, as in the client: the run
+  `watermark-run-early-clear-refused` rests on the observed checkpoint, and
+  `watermark-run-restarted-reader-holds-no-presence` holds that the next
+  process admits the same record.
 - The dropped checkpoint named again at a higher version passes the floor,
   as G4 states: the version mark alone covers it, and the run
-  `watermark-run-named-behind-the-clear` holds that outcome.
+  `watermark-run-dropped-named-again` holds that outcome.
 - The client bumps the value its last acknowledged read or bump returned, so
   the value it holds is never older than its mark. The client's refusal of
   an acknowledged commit at or below the mark is therefore reached only
@@ -5023,9 +5056,10 @@ Abstractions:
 - An absent record, a create, the namespace check and the successor rule are
   outside the model. A restart needs a log that records, as `Client::open`
   does.
-- `adopted`, `late`, `seen` and `ev` are history the invariants and
+- `adopted`, `late`, `seen`, `was` and `ev` are history the invariants and
   witnesses read. `late` counts the calls that reach the store while the
-  client is withdrawn, and `seen` is the result the last call judged.
+  client is withdrawn, `seen` is the result the last call judged, and `was`
+  the checkpoint the process had observed before that call.
 
 | Property | Guarantee |
 |---|---|
@@ -5033,43 +5067,50 @@ Abstractions:
 | `RefusalWithdraws` | A regression, a result beneath the floor and a failed record of the raised mark or floor each leave the client withdrawn. |
 | `WithdrawnIsSilent` | No call reaches the store while the client is withdrawn. |
 | `MarkIsDurable` | While the client is not withdrawn, the mark and the floor it checks results against equal the ones its log holds. |
-| `NoAdoptionBelowFloor` | No call returns a value beneath a checkpoint that a call of an earlier version returned at that generation: an older checkpoint, or no checkpoint at a value at or below the capturing session's. It reads the history of adopted values, so a floor the client erased does not excuse a later adoption. |
-| `ClearIsAdmitted` | No result that names no checkpoint at a value above the floor's capturing session is refused for its checkpoint. |
+| `NoAdoptionBelowFloor` | No call returns a value beneath a checkpoint that the client's own write of an earlier version named at that generation: an older checkpoint, or no checkpoint at a value at or below the capturing session's. It reads the history of adopted values across restarts, so a floor the client erased does not excuse a later adoption. |
+| `ClearIsAdmitted` | No result is refused for its checkpoint that names none, is a clear of the floor at its generation, and stands above the mark as a clear of the checkpoint the process last observed. |
+| `ClearFollowsPresence` | Within one process, an admitted record that names no checkpoint behind an observed record that named one at its generation holds a value above the capturing session's. |
 | `DropKeepsValue` | The drop's acknowledged result names no checkpoint at the value of the mark the client held before the call. |
 
-[watermark_check.py](watermark_check.py) declares 82 cases. It checks
-`safety`, the conjunction of the seven, and each invariant alone, with the
-free scheduler at `BOUND = 9` steps. Thirty-five reachability witnesses, each
+[watermark_check.py](watermark_check.py) declares 86 cases. It checks
+`safety`, the conjunction of the eight, and each invariant alone, with the
+free scheduler at `BOUND = 9` steps. Thirty-four reachability witnesses, each
 checked as the inverted invariant `not(witness)`, reach every step choice and
-every outcome of the unmutated model: an acknowledged drop that keeps its
-floor, a refused drop, a drop that commits behind a lost reply, a cleared
-record admitted by a client that adopted its checkpoint, an older checkpoint
-and an early clear each refused, each other writer's checkpoint write,
-a read admitted, a stale read admitted above the mark and
+every outcome of the unmutated model but one: an acknowledged drop that keeps
+its floor, a refused drop, a drop that commits behind a lost reply, a record
+that names no checkpoint admitted by a client that adopted one, an early
+clear refused against the observed checkpoint, each other writer's checkpoint
+write, a read admitted, a stale read admitted above the mark and
 refused below it, each unknown outcome, a refused condition, a lost write
 acknowledged and then found by the next read, a double win that commits and
 one that regresses, a regression on the version alone, on the value alone
 and on a reused version, a failed record, a call of a withdrawn client, and
 a restart that keeps its mark, also above the store. The committed unknown
 outcome is witnessed at the second step, where the record is at the held
-version and the bump's append is the second version. Eleven directed runs are
+version and the bump's append is the second version. An older checkpoint
+refused beneath the floor needs two published checkpoints, the client's
+adoption and a later naming, more than four versions hold, so a directed run
+at six versions reaches it. Thirteen directed runs are
 checked with `BOUND` set to the recipe's length, each with its reachability
 case; `watermark-run-timeout-after-other`, a bump whose reply is lost behind
 another writer's commit, appends nothing and does not meet that witness.
-Four runs hold the fallback: `watermark-run-drop-admitted-after-restart`,
-whose next process admits the cleared record from the log and keeps the
-dropped checkpoint as its floor; `watermark-run-drop-unknown-then-read`, the
-same behind a drop whose reply is lost after its commit;
-`watermark-run-early-clear-refused`; and
-`watermark-run-named-behind-the-clear`, at six versions, in which the floor
-refuses the older checkpoint named behind an admitted clear and passes the
-dropped one named again. Three recipe mutations break the floor's
-invariants, each first at the last step of its recipe:
-`floor-admits-any-clear`, a rule that admits every record without a
-checkpoint, and `clear-erases-floor`, an admission that erases the adopted
-checkpoint, so that the older one named behind the clear passes, break
-`NoAdoptionBelowFloor`; `floor-refuses-the-clear`, the rule as it stood
-before the fallback, breaks `ClearIsAdmitted`.
+Six runs hold the fallback: `watermark-run-drop-admitted-after-restart`,
+in which the client adopts a checkpoint by its bump and drops it, and the
+next process admits the cleared record from the log and keeps the dropped
+checkpoint as its floor; `watermark-run-drop-unknown-then-read`, the same
+behind a drop whose reply is lost after its commit;
+`watermark-run-early-clear-refused` and
+`watermark-run-restarted-reader-holds-no-presence`, a reading process and
+its successor; and, at six versions, `watermark-run-older-behind-the-clear`,
+in which the floor refuses the older checkpoint named behind the client's
+own drop, and `watermark-run-dropped-named-again`, in which the dropped one
+named again passes. Three recipe mutations break the checkpoint invariants,
+each first at the last step of its recipe: `floor-admits-any-clear`, a rule
+that takes every record without a checkpoint as a clear, breaks
+`ClearFollowsPresence`; `clear-erases-floor`, a drop that erases the adopted
+checkpoint, so that the older one named behind it passes, breaks
+`NoAdoptionBelowFloor`; `floor-refuses-the-clear`, a rule that takes no
+record as a clear, as before the fallback, breaks `ClearIsAdmitted`.
 Ten free-scheduler mutations each break the invariant the table names for
 them: `raise-floor-without-record` breaks `MarkIsDurable`, and
 `drop-bumps-value`, a drop that writes the next attempt, breaks

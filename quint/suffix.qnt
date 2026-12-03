@@ -483,9 +483,11 @@ module suffix {
   val witnessDamage = ev == "recover" and damage
   val witnessRefused = ev == "refusedRange"
   val witnessWrapped = ev == "land" and replaced >= 0
-  /// A successor drops a nonempty checkpoint, and the next incarnation opens cold.
+  /// A successor falls back behind a lost tenure whose live set was nonempty, and the next incarnation opens cold.
   val witnessFallBack = ev == "fallBack" and prior._1 != Set()
   val witnessColdOpen = ev == "coldOpen" and recovered == Set() and dropFloor > 1
+  /// A recovery behind a fallback loads a nonempty set, entries of the cold tenure alone.
+  val witnessWarmBehindDrop = ev == "recover" and dropFloor > 0 and recovered.size() >= 1
   /// A recovery after a planned transfer loads a nonempty membership, and one reports damage.
   val witnessHandoffRecovered = ev == "handoffRecover" and recovered.size() >= 1
   val witnessHandoffDamage = ev == "handoffRecover" and damage

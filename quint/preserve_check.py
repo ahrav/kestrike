@@ -10,6 +10,17 @@ initial one. Write ids come from one counter: a fill or a tombstone takes one id
 r + 1 and Publish id r + 2; a refusal takes none.
 """
 
+import importlib.util
+from pathlib import Path
+
+# The fallback root's instance text comes from the tenure cases' `prefixed`, as the suffix root's does.
+_spec = importlib.util.spec_from_file_location("tenure_checks", Path(__file__).resolve().parent / "tenure_check.py")
+if _spec is None or _spec.loader is None:
+    raise RuntimeError("cannot load tenure_check.py")
+tenure_checks = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(tenure_checks)
+prefixed = tenure_checks.prefixed
+
 CONSTANTS = {"BOUND": "9"}
 # The bound of the free-scheduler cases that schedule `damageStep`.
 DAMAGE_BOUND = "8"
@@ -117,13 +128,17 @@ RUNS = {
     # A third incarnation loads warm exactly what the cold tenure published, on the slot the dropped cut held.
     "coldThenWarm": (PUBLISHED + FALLBACK + ["fill(0)", "capture", "applyId(9)", "ackId(9)"] + TAKEOVER,
                      "st.recovered == Set(6) and st.named == 0 and st.ten == 4 and st.dropped == Set(1, 2)", {}),
-    # A capture of the lost tenure whose Publish is in flight, with row ids 6 and 7 and Publish id 8, loses the
-    # version race behind the drop: no later record names an older checkpoint.
+    # A capture of the lost tenure whose Publish is in flight, with row ids 6 and 7 and Publish id 8, stays lost
+    # behind the drop, as it was behind the takeover: no later record names an older checkpoint.
     "fallbackEndsStalePublish": (PUBLISHED + ["capture", "lose", "takeover", "fence", "fallback", "applyId(8)"],
                                  'ev == "apply" and st.named == -1 and not(st.committed.contains(8)) and st.ver == 3', {}),
     # An invalidation acknowledged before the fallback stays acknowledged across the drop and the cold recovery.
     "fallbackKeepsAcked": (PUBLISHED + ['drop(0, "invalidate")'] + FALLBACK,
                            "st.recovered == Set() and st.acked == Set(1) and st.named == -1", {}),
+    # The dropped cut's journal holds a completed tombstone, id 6: the cold cut stands at the journal head, so the
+    # cold recovery holds no block of it and frees every unit.
+    "coldFallbackFreesJournal": (EVICTED + ["tombDone(6)"] + FALLBACK,
+                                 "st.recovered == Set() and st.free == UNITS and st.tombs == Set(6) and st.named == -1", {}),
     "damageRepairedByCapture": (PUBLISHED + ["corrupt(4)"] + TAKEOVER + ["capture", "applyId(8)", "ackId(8)", "barrier",
                                                                        "capture"],
                                 "st.corrupted == Set() and st.img.get(4) == 10", {}),
@@ -204,9 +219,18 @@ MUTANTS = {
     "cold-keeps-named-loads-warm": ("coldLoadsNothing", PUBLISHED + FALLBACK,
                                     [("named: -1, ver: st.ver + 1, known: st.ver + 1,",
                                       "named: st.named, ver: st.ver + 1, known: st.ver + 1,")]),
+    # The fallback leaves the cold cut at LSN 0: the cold recovery keeps the dropped cut's tombstone block.
+    "fallback-keeps-cold-cut": ("coldFreesEveryUnit", RUNS["coldFallbackFreesJournal"][0],
+                                [("cuts: st.cuts.set(-1, { lsn: st.lsn, ws: Set() }), ", "")]),
 }
 # The properties a mutant case checks that the model does not declare.
-MUTANT_EXTRA = {"cold-keeps-named-loads-warm": '  val coldLoadsNothing = ev == "recover" implies st.recovered == Set()\n'}
+MUTANT_EXTRA = {"cold-keeps-named-loads-warm": '  val coldLoadsNothing = ev == "recover" implies st.recovered == Set()\n',
+                "fallback-keeps-cold-cut": '  val coldFreesEveryUnit = ev == "recover" implies st.free == UNITS\n'}
+# The fallback's search root: the published cut, the host loss and the successor's takeover and fence; then the free
+# scheduler for its turns, which reach the drop, the cold recovery and the cold tenure's fill and capture.
+FALLBACK_ROOT = PUBLISHED + ["lose", "takeover", "fence"]
+FALLBACK_TURNS = 7
+FALLBACK_WITNESSES = ("witnessColdRecovered", "witnessColdTenurePublished")
 # The landing guard of the free scheduler; the stale-landing witness offers every landing.
 LAND_GUARD = [("all { st.img.get(a.unit) != a.id, land(a) }", "land(a)")]
 # The issued-id guard of `landId`; without it a Publish id reports an ended attempt.
@@ -246,6 +270,14 @@ def cases(Case):
     yield Case("preserve-mutant-land-unissued-id", invariant="noEndedLanding", expected="violation", family="preserve",
                recipe=PUBLISHED + ["landId(5)"], settings={"BOUND": str(len(PUBLISHED) + 1)}, mutations=LAND_ID_GUARD,
                trace=len(PUBLISHED) + 2, extra='  val noEndedLanding = ev != "landEnded"\n')
+    bound = len(FALLBACK_ROOT) + FALLBACK_TURNS
+    rooted = prefixed(FALLBACK_ROOT, "step")
+    yield Case("preserve-fallback-safety", invariant="safety", family="preserve", step="prefixed",
+               settings={"BOUND": str(bound)}, extra=rooted, depth=bound + 1)
+    for witness in FALLBACK_WITNESSES:
+        yield Case(f"preserve-fallback-reach-{witness}", invariant="unreached", expected="violation", family="preserve",
+                   step="prefixed", settings={"BOUND": str(bound)}, after=len(FALLBACK_ROOT) + 1,
+                   extra=rooted + f"  val unreached = not({witness})\n")
     for name, (prop, recipe, mutations) in MUTANTS.items():
         yield Case(f"preserve-mutant-{name}", invariant=prop, expected="violation", family="preserve", recipe=recipe,
                    settings={"BOUND": str(len(recipe))}, mutations=mutations, trace=len(recipe) + 1,
