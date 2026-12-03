@@ -25,8 +25,8 @@ pattern and the ledger; stop ends the unit, releases the device and prints RELEA
 holds each answer to the seven rules and prints RESULT and CLOCK. Behind a cold open that rule 3 admits,
 check refills each key that missed and whose last ledger line is a fill, appends each acknowledged refill to
 the ledger and reads those keys again, so a later check reads the ledger an earlier one extended. An owner
-whose session is below the ledger's last row's gets no refill: replace then judges the ledger as read and
-reads check:4, and cut exits 1.
+whose session is below the ledger's last row's gets no refill, and a check with no event, of a cut or of a
+replace then exits 1.
 Required variables:
   KESTRIKE_CELL_RUN          the run's name: 1 to 64 of A-Z a-z 0-9 . _ -
   KESTRIKE_CELL_CYCLE        the cycle, a whole number
@@ -72,10 +72,10 @@ unreadable; behind a refused open, the socket's probe fails or an owner listens 
 answers within the limit, the channel ends or a wait reaches the limit; the owner answers another run or cycle,
 answers an accepted open under another session than its open record's, refuses or fails the read of a key,
 acknowledges a read or answers a refill with anything but an acknowledgment; the ledger's lines are not the
-pattern's; a check with no event or of a cut finds its open under a session below the ledger's last line's; a
-check of a cut or of a replace finds a pattern line under its open's session; a ledger append fails; or standard
-output refuses RESULT or CLOCK. A ledger whose rows the reader refuses is a refused input; a row under a session
-below the session of the row before it, or under a session no tenure activated, is such a row.
+pattern's; a check with no event, of a cut or of a replace finds its open under a session below the ledger's last
+line's; a check of a cut or of a replace finds a pattern line under its open's session; a ledger append fails; or
+standard output refuses RESULT or CLOCK. A ledger whose rows the reader refuses is a refused input; a row under
+a session below the session of the row before it, or under a session no tenure activated, is such a row.
 first_hit_ms runs from the start's reading to the owner's reading of the first counted hit. refill_s, behind a
 cold open that rule 3 admits, runs from the start's reading to check's own reading at the last counted hit. A
 hit counts where its bytes are the pattern's at the version of its key's last ledger fill, and a refill counts

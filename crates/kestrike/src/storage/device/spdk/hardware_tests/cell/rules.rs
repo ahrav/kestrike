@@ -433,7 +433,11 @@ impl Case<'_> {
                     "a line under a session above the judged open's, at a check of a cut"
                         .to_owned(),
                 ),
-                Event::Replace | Event::Return | Event::Successor => {}
+                Event::Replace => return Err(
+                    "a line under a session above the judged open's, at a check of a replace"
+                        .to_owned(),
+                ),
+                Event::Return | Event::Successor => {}
             }
         }
         let resumed = (self.ledger.lines[..written].iter())
