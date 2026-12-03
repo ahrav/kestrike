@@ -120,16 +120,20 @@ sum over the devices of a job's io_bytes * 1000 / runtime on its driven side, wi
 sums of each job's bw_min * 1024 and bw_max * 1024, widened to hold the value: sums of each job's
 least and greatest window, no measured bound of the sum. Standard error holds one note for each
 device of each rate section with its word and rate. The output is the file fio writes under
---output, with no --filename: each job names its own device, in
+--output, with no --filename: each job names its own device. That run overwrites every device the
+devices file names: the prefill writes each device's whole span and the write rate writes over it.
+Each name is a disposable device with nothing else using it, and a word whose device fio-shape
+leaves unchecked; fio opens a name that is no absolute path from the directory it starts in. Before
+fio runs, the operator verifies on its host each device's identity, that nothing else uses it and
+that no two share a block, and then runs
   fio --size=BYTES --output-format=json --output='FILE' './JOBFILE'
 fio-shape refuses another release than fio-3.32, global options other than size alone at the span, a
 filename among them, jobs other than the job file's in count, order or name, a job whose error is
 not 0, whose options differ from the job file's in count, order, key or value or whose groupid is
 not its section's, a short or dropped transfer, an undriven side that moved, a driven side whose
 lat_ns.N is not its total_ios, a prefill whose bytes are not the span and a timed job outside the
-run-time bounds of measure-judge fio. Each name is a word, its device unchecked: before fio runs,
-the operator verifies on its host each device's identity, that nothing else uses it and that no two
-share a block. It takes no --targets, exits as measure-judge fio does, reads the shape and devices
+run-time bounds of measure-judge fio.
+It takes no --targets, exits as measure-judge fio does, reads the shape and devices
 files up to 1 MiB, and exits 1 for what measure-tape fio-shape-job refuses, a table_depth -
 read_commands below 1, and a workload whose raw_flush is true among them.
 A samples file is read up to 8 GiB, each of its lines up to 4,096 bytes, an fio output up to 16 MiB

@@ -1314,10 +1314,55 @@ fn each_shape_word_s_usage_fault_exits_2_with_its_flags_and_fio_s_command() {
                 "no measured bound of the sum",
                 "It takes no --targets",
                 "global options other than size alone at the span, a filename among them",
+                "whose groupid is not its section's",
+                "a driven side whose lat_ns.N is not its total_ios",
+            ] {
+                assert!(flat.contains(sentence), "{sentence}: {text}");
+            }
+        } else {
+            for sentence in [
+                "of at most 4,095 bytes",
+                "above 2,147,418,112 bytes or no divisor of the span",
             ] {
                 assert!(flat.contains(sentence), "{sentence}: {text}");
             }
         }
+    }
+}
+
+#[test]
+fn each_shape_usage_says_ahead_of_fio_s_command_that_the_run_overwrites_every_named_device() {
+    let overwrite = "run overwrites every device the devices file names: the prefill writes each \
+        device's whole span and the write rate writes over it. Each name is a disposable device \
+        with nothing else using it";
+    let verify = "fio opens a name that is no absolute path from the directory it starts in. \
+        Before fio runs, the operator verifies on its host each device's identity, that nothing \
+        else uses it and that no two share a block, and then runs fio --size=BYTES ";
+    let texts = [
+        (
+            tool(&["fio-shape-job"]),
+            "The ",
+            ". fio-shape-job and measure-judge fio-shape read",
+        ),
+        (
+            judge(&["fio-shape"]),
+            "That ",
+            ", and a word whose device fio-shape leaves",
+        ),
+    ];
+    for (run, opening, next) in texts {
+        assert_eq!(run.status.code(), Some(2), "{}", stderr(&run));
+        let text = stderr(&run);
+        let flat = text.split_whitespace().collect::<Vec<&str>>().join(" ");
+        let sentence = format!("each job names its own device. {opening}{overwrite}{next}");
+        assert_eq!(flat.matches(&sentence).count(), 1, "{sentence}: {text}");
+        assert_eq!(flat.matches(overwrite).count(), 1, "{overwrite}: {text}");
+        assert_eq!(flat.matches(verify).count(), 1, "{verify}: {text}");
+        let (warned, verified) = (flat.find(overwrite), flat.find(verify));
+        assert!(
+            warned < verified,
+            "the warning stands ahead of the check: {text}"
+        );
     }
 }
 
