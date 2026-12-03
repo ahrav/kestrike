@@ -596,17 +596,84 @@ pub(crate) fn returned(
     last.is_ok()
 }
 
-fn released_under(serial: &str, binder: &Binder, lock: OwnerLock, limit_us: u64) -> Released {
-    let host = binder.host();
-    released_then(
-        || binder.release_under(lock, serial, None),
-        || limit_us,
-        |admitted| {
-            returned_node(host, serial, admitted).and_then(|_| unrecorded_read(host, serial))
-        },
-        &mut clock_us,
-        || std::thread::sleep(NODE_POLL),
-    )
+pub(crate) struct Hand<'a> {
+    pub(crate) base: &'a Base,
+    pub(crate) ordinal: u64,
+    pub(crate) serial: &'a str,
+    pub(crate) binder: &'a Binder,
+    pub(crate) early: bool,
+    pub(crate) clock: &'a dyn Fn() -> Option<u64>,
+}
+
+impl Hand<'_> {
+    /// `whole` carries the admission record when the owner has one.
+    pub(crate) fn back(&self, lock: OwnerLock, whole: Option<&Recorded>, took: bool) {
+        let (dir, host) = (self.base.state.as_path(), self.binder.host());
+        let held = || {
+            if took {
+                let boot = || host.instance_and_boot().map(|(_, boot)| boot);
+                untaken(dir, self.ordinal, self.early.then(boot));
+            }
+        };
+        returned(dir, self.ordinal, lock, held, |lock| {
+            let mut now = || (self.clock)();
+            let limit = window(&mut now, self.base.limit_s).unwrap_or(0);
+            let released = released_then(
+                || self.binder.release_under(lock, self.serial, whole),
+                || limit,
+                |admitted| {
+                    returned_node(host, self.serial, admitted)
+                        .and_then(|_| unrecorded_read(host, self.serial))
+                },
+                &mut now,
+                || std::thread::sleep(NODE_POLL),
+            );
+            if let Err(error) = released {
+                eprintln!("cell: {error}");
+            }
+        });
+    }
+
+    /// `attached` publishes attachment failures as open refusal records.
+    pub(crate) fn attached<E>(
+        &self,
+        bound: Result<(OwnerLock, E), Untenured>,
+        binding: &Recorded,
+    ) -> Option<(OwnerLock, E)> {
+        let noted = |code: &str| {
+            open_published(self.base, self.ordinal, &refusal(code), &mut state::publish)
+        };
+        let untenured = match bound {
+            Ok(bound) => return Some(bound),
+            Err(untenured) => untenured,
+        };
+        if untenured.is_marked() {
+            eprintln!("cell: {}", untenured.why());
+            noted("custody");
+            return None;
+        }
+        let code = untenured.why();
+        noted(code);
+        if let (false, Ok(lock)) = (code == "lock", OwnerLock::acquire(&self.base.state)) {
+            self.back(lock, Some(binding), false);
+        }
+        None
+    }
+
+    pub(crate) fn parted(
+        &self,
+        boot: String,
+        binding: &Recorded,
+        stopped: Stopped,
+        lock: OwnerLock,
+    ) -> bool {
+        let freed = |lock: OwnerLock| {
+            let freed = (self.binder).release_under(lock, self.serial, Some(binding));
+            freed.map(drop).map_err(|error| format!("release: {error}"))
+        };
+        let custody = (self.ordinal, Some(boot), self.early);
+        yielded(&self.base.state, custody, stopped, lock, freed)
+    }
 }
 
 /// `entered` admits one owner of start `ordinal` under the owner lock, where `ordinal` names the last start, and
@@ -755,20 +822,16 @@ fn tenure(
 ) -> bool {
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let noted = |record: &OpenRecord| open_published(base, ordinal, record, &mut state::publish);
-    let handed = |lock: OwnerLock, marked: bool| {
-        let held = || {
-            if marked {
-                untaken(dir, ordinal, no_iommu_allowed().then(boot_id));
-            }
-        };
-        returned(dir, ordinal, lock, held, |lock| {
-            let limit = window(&mut clock_us, base.limit_s).unwrap_or(0);
-            if let Err(error) = released_under(serial, &binder(base), lock, limit) {
-                eprintln!("cell: {error}");
-            }
-        });
+    let binder = binder(base);
+    let hand = Hand {
+        base,
+        ordinal,
+        serial,
+        binder: &binder,
+        early: no_iommu_allowed(),
+        clock: &clock_us,
     };
-    let binding = (Host::system().instance_and_boot())
+    let binding = (binder.host().instance_and_boot())
         .ok_or_else(|| Refused::new("host"))
         .and_then(|(instance, boot)| {
             let admitted = super::binding::admitted_volume(&lock, (&instance, &boot), serial, None);
@@ -778,26 +841,13 @@ fn tenure(
         Ok(binding) => binding,
         Err(refused) => {
             noted(&refusal(&refused.code));
-            handed(lock, false);
+            hand.back(lock, None, false);
             return false;
         }
     };
     drop(lock);
-    let (mut lock, env) = match bound(dir, &binding, &boot) {
-        Ok(bound) => bound,
-        Err(untenured) if untenured.is_marked() => {
-            eprintln!("cell: {}", untenured.why());
-            noted(&refusal("custody"));
-            return false;
-        }
-        Err(untenured) => {
-            let code = untenured.why();
-            noted(&refusal(code));
-            if let (false, Ok(lock)) = (code == "lock", OwnerLock::acquire(dir)) {
-                handed(lock, false);
-            }
-            return false;
-        }
+    let Some((mut lock, env)) = hand.attached(bound(dir, &binding, &boot), &binding) else {
+        return false;
     };
     if let Err(refused) = still_last(dir, ordinal, &lock) {
         noted(&refusal(&refused.code));
@@ -807,12 +857,11 @@ fn tenure(
         drop(lock);
         return false;
     }
-    let early = no_iommu_allowed();
-    if let Err(refused) = taken(dir, ordinal, &boot, early) {
+    if let Err(refused) = taken(dir, ordinal, &boot, hand.early) {
         eprintln!("cell: {}", refused.why());
         noted(&refusal("custody"));
-        match relinquished(dir, (ordinal, &boot, early), &refused, unbound(env)) {
-            true => handed(lock, false),
+        match relinquished(dir, (ordinal, &boot, hand.early), &refused, unbound(env)) {
+            true => hand.back(lock, Some(&binding), false),
             false => drop(lock),
         }
         return false;
@@ -825,7 +874,7 @@ fn tenure(
             if let Err(unfinished) = unbound(env) {
                 eprintln!("cell: {unfinished}");
             }
-            handed(lock, true);
+            hand.back(lock, Some(&binding), true);
             return false;
         }
     };
@@ -882,12 +931,7 @@ fn tenure(
             Err(unfinished) => Stopped::Unfinished(unfinished),
         },
     };
-    let freed = |lock: OwnerLock| {
-        let freed = binder(base).release_under(lock, serial, None);
-        freed.map(drop).map_err(|error| format!("release: {error}"))
-    };
-    let custody = (ordinal, Some(boot), no_iommu_allowed());
-    yielded(dir, custody, stopped, lock, freed) && served
+    hand.parted(boot, &binding, stopped, lock) && served
 }
 
 fn owner_command(var: Var<'_>) -> i32 {

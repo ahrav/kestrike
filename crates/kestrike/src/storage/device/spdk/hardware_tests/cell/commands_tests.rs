@@ -7,13 +7,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::Value;
 
-use super::binding::{Check, OwnerLock, Record};
+use super::binding::{Check, OwnerLock, Record, Recorded};
+use super::binding_tests::{
+    Bound, EBS, RESTORED, SERIAL, THIRD_SERIAL, UNRESTORED, locked, on_driver, planted, stated,
+};
 use super::channel::{Call, Desk, Replied, Reply, SOCKET, Server};
 use super::commands::{
-    LIFECYCLE, Seen, Settle, Unit, Untaken, admitted_start, announced, answering, blank, ceased,
-    ceasing, check_as, checked, custody_exit, custody_held, end_published, end_published_by,
-    entered, fill_as, filled, last_open, lifecycle, mark_cleared, open_published, opened_by,
-    outside_state, owned, owner_as, patterned, peer, peer_rows, prelaunch, readied,
+    Hand, LIFECYCLE, Seen, Settle, Unit, Untaken, admitted_start, announced, answering, blank,
+    ceased, ceasing, check_as, checked, custody_exit, custody_held, end_published,
+    end_published_by, entered, fill_as, filled, last_open, lifecycle, mark_cleared, open_published,
+    opened_by, outside_state, owned, owner_as, patterned, peer, peer_rows, prelaunch, readied,
     refused_cleared, released_by, relinquished, remote, returned, ruled, ruled_by, settle_of,
     settle_step, settled_by, start_as, state_held, still_last, stop_as, stop_run, stopped, taken,
     unit_env, untaken, unwound, within, within_state, yielded,
@@ -25,7 +28,7 @@ use super::exercise_tests::base;
 use super::ledger::{Book, Header, LEDGER};
 use super::measure::{Device, Standing};
 use super::ops::{Op, Ops, Outcome, Request};
-use super::owner::{OpenRecord, Opened};
+use super::owner::{OpenRecord, Opened, Refused};
 use super::owner_tests::Scratch;
 use super::pattern::Pattern;
 use super::record::{Binding, Released};
@@ -332,10 +335,15 @@ fn an_owner_hands_back_only_while_its_start_is_the_last() {
     let source = include_str!("commands.rs");
     let tenure = &source[source.find("\nfn tenure(").unwrap()..];
     let tenure = &tenure[..tenure.find("\n}\n").unwrap()];
-    assert!(tenure.contains("returned(dir, ordinal, lock, held, |lock| {"));
-    assert!(tenure.contains("released_under(serial, &binder(base), lock, limit)"));
-    assert!(tenure.contains("binder(base).release_under(lock, serial, None)"));
-    assert_eq!(tenure.matches("release(serial").count(), 0, "{tenure}");
+    let (ahead, behind) = tenure.split_at(tenure.find("    drop(lock);\n").unwrap());
+    assert_eq!(ahead.matches("hand.back(lock, ").count(), 1, "{ahead}");
+    assert!(ahead.contains("hand.back(lock, None, false)"), "{ahead}");
+    let admitted = behind.matches("hand.back(lock, Some(&binding), ").count();
+    assert_eq!(admitted, 2, "{behind}");
+    assert_eq!(behind.matches("hand.back(lock, ").count(), 2, "{behind}");
+    assert!(behind.contains("hand.attached(bound(dir, &binding, &boot), &binding)"));
+    assert!(behind.contains("hand.parted(boot, &binding, stopped, lock)"));
+    assert_eq!(tenure.matches("release").count(), 0, "{tenure}");
 }
 
 /// If a later start supersedes the owner or `last_start` returns an error, `yielded` preserves the custody mark and
@@ -374,6 +382,124 @@ fn a_superseded_owner_keeps_its_custody_mark_and_took_record_behind_a_proven_sto
         assert_eq!(took, Some(super::commands::took_record(1, BOOT)));
         assert!(OwnerLock::acquire(dir).is_ok(), "the lock is free");
     }
+}
+
+fn admitted_on(bound: &Bound) -> (super::inputs::Base, Recorded) {
+    started(&bound.state, 1);
+    let lock = locked(&bound.state);
+    let admitted = super::binding::admitted_volume(&lock, bound.mappings.pair(), SERIAL, None);
+    let mut base = base(&bound.state);
+    base.limit_s = 2;
+    (base, admitted.unwrap())
+}
+
+fn stepped(now: &std::cell::Cell<u64>) -> Option<u64> {
+    now.set(now.get() + 1_000_000);
+    Some(now.get())
+}
+
+#[test]
+fn a_mapping_changed_behind_the_admission_is_released_by_no_hand_back_of_the_admitted_record() {
+    use super::device::unmarked;
+    use super::measure::{Stopped::Clean, marked};
+    const ELSEWHERE: &str = "0000:00:1d.0";
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum By {
+        Serial,
+        Record,
+        Attach,
+        Start,
+        Teardown,
+    }
+    let _quiet = super::binding::spawn_quiet();
+    for by in [By::Serial, By::Record, By::Attach, By::Start, By::Teardown] {
+        let bound = Bound::on("nvme");
+        let (base, binding) = admitted_on(&bound);
+        let (binder, state) = (bound.binder(), bound.state.as_path());
+        let (_, boot) = bound.mappings.pair();
+        let now = std::cell::Cell::new(0);
+        let hand = Hand {
+            base: &base,
+            ordinal: 1,
+            serial: SERIAL,
+            binder: &binder,
+            early: false,
+            clock: &|| stepped(&now),
+        };
+        let host = binder.host();
+        let moved = std::cell::RefCell::new(None);
+        let change = || {
+            planted(host, "nvme3", ELSEWHERE, SERIAL, EBS);
+            moved.replace(Some(on_driver(host, ELSEWHERE, "nvme")));
+            stated(host, "nvme1", THIRD_SERIAL);
+            bound.mappings.swapped(SERIAL, ELSEWHERE).write(state);
+            bound.record().unwrap()
+        };
+        let unstarted = |_: &Recorded| -> Result<(), Refused> { panic!("the environment started") };
+        let (changed, code) = match by {
+            By::Serial | By::Record => {
+                let changed = change();
+                hand.back(locked(state), (by == By::Record).then_some(&binding), false);
+                (changed, None)
+            }
+            By::Attach => {
+                let changed = change();
+                let refused = unmarked(host, (state, boot), &binding, marked, unstarted);
+                assert!(hand.attached(refused, &binding).is_none());
+                (changed, Some("mappings-volume"))
+            }
+            By::Start => {
+                let changed = std::cell::RefCell::new(None);
+                let failed = unmarked(host, (state, boot), &binding, marked, |_| {
+                    changed.replace(Some(change()));
+                    Err::<(), _>(Refused::new("environment"))
+                });
+                assert!(hand.attached(failed, &binding).is_none());
+                (changed.take().unwrap(), Some("environment"))
+            }
+            By::Teardown => {
+                let changed = change();
+                taken(state, 1, boot, false).unwrap();
+                let lock = locked(state);
+                assert!(!hand.parted(boot.to_owned(), &binding, Clean, lock));
+                (changed, None)
+            }
+        };
+        let unrestored = (UNRESTORED.to_owned(), UNRESTORED.to_owned());
+        assert_eq!(bound.overrides(), unrestored, "{by:?}");
+        let moved = std::fs::read_to_string(moved.take().unwrap()).unwrap();
+        if by == By::Serial {
+            assert_eq!(bound.record(), None, "released by the serial alone");
+            assert_eq!(moved, RESTORED, "released by the serial alone");
+            continue;
+        }
+        assert_eq!(bound.record(), Some(changed), "{by:?}");
+        assert_eq!(moved, UNRESTORED, "{by:?}");
+        drop(locked(state));
+        let published = super::exercise::opening(state, 1, &base).unwrap();
+        let published = published.map(|(opening, _)| (opening.open, opening.reason_code));
+        let refused = code.map(|code| (Opened::Refused, code.to_owned()));
+        assert_eq!(published, refused, "{by:?}");
+    }
+
+    let bound = Bound::on("nvme");
+    let (base, binding) = admitted_on(&bound);
+    let (binder, state) = (bound.binder(), bound.state.as_path());
+    let (_, boot) = bound.mappings.pair();
+    let now = std::cell::Cell::new(0);
+    let hand = Hand {
+        base: &base,
+        ordinal: 1,
+        serial: SERIAL,
+        binder: &binder,
+        early: false,
+        clock: &|| stepped(&now),
+    };
+    taken(state, 1, boot, false).unwrap();
+    assert!(hand.parted(boot.to_owned(), &binding, Clean, locked(state)));
+    assert_eq!(bound.record(), None, "the admitted record as it stood");
+    let restored = (RESTORED.to_owned(), UNRESTORED.to_owned());
+    assert_eq!(bound.overrides(), restored);
 }
 
 #[test]
