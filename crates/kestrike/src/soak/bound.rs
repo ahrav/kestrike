@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use super::store::Opened;
 use super::{Closed, Ended, Soak, SoakConfig, SoakFailure};
 use crate::bind::{
-    Host, NvmeBinding, OwnerLock, authority_directory, private_canonical_outside_proc,
+    Host, Mappings, NvmeBinding, OwnerLock, authority_directory, private_canonical_outside_proc,
 };
 use crate::failover::bounds::{Bounds, BoundsError, Parameter};
 use crate::failover::records::Reach;
@@ -563,21 +563,26 @@ pub(super) fn composed<'c>(
 
 pub(super) type StoreOpened = (NvmeBinding, Reach, Opened, Option<DeviceClaim>);
 
-/// `receipted` reads the mappings under the lock once. A mapping [`admitted`](super::policy::admitted) refuses
-/// ends the run before `receipt` is called. A failed mappings read returns its error after `receipt` returned
-/// `Ok`.
+/// `receipted` reads the mappings under the lock once. When [`admitted`](super::policy::admitted) refuses the
+/// recorded volume, `receipted` returns the refusal before calling `receipt`, for any recorded instance and boot.
+/// After `receipt` returns `Ok`, `receipted` propagates any mappings read error or [`current`] error.
 pub(super) fn receipted<W>(
     host: &Host,
     lock: &mut OwnerLock,
     receipt: impl FnOnce(&Path) -> Result<W, String>,
 ) -> Result<(W, StoreOpened), String> {
-    let read = recorded(host, lock);
-    if let Ok(Recorded { nvme, .. }) = &read {
+    let read = lock
+        .mappings()
+        .map_err(|error| format!("mappings: {error:?}"));
+    if let Ok(Mappings {
+        nvme: Some(nvme), ..
+    }) = &read
+    {
         super::policy::admitted(nvme, super::store::reach(nvme))
             .map_err(|refused| refused.to_string())?;
     }
     let receipt = receipt(lock.state_dir())?;
-    let Recorded { nvme, .. } = read?;
+    let Recorded { nvme, .. } = current(host, read?)?;
     Ok((receipt, store_opened(host, lock, nvme)?))
 }
 
@@ -704,6 +709,17 @@ pub(super) fn recorded(host: &Host, lock: &OwnerLock) -> Result<Recorded, String
     let recorded = lock
         .mappings()
         .map_err(|error| format!("mappings: {error:?}"))?;
+    current(host, recorded)
+}
+
+/// `current` returns a `Recorded` containing the NVMe binding only when the recorded instance and boot match the
+/// host's identifiers.
+///
+/// # Errors
+///
+/// The host cannot supply both identifiers, the instance or boot differs from the recorded value, or the mappings
+/// lack an NVMe binding.
+fn current(host: &Host, recorded: Mappings) -> Result<Recorded, String> {
     let (instance, boot) = host.instance_and_boot().ok_or("instance and boot")?;
     recorded
         .check_current(&instance, &boot)

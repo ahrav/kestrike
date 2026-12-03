@@ -1165,6 +1165,70 @@ fn a_single_reach_mapping_ends_by_its_reach_code_ahead_of_the_receipt_s_callback
 }
 
 #[test]
+fn a_single_reach_mapping_of_another_boot_or_instance_ends_by_its_reach_code_with_no_receipt() {
+    use super::bound::receipted;
+    use super::policy::Refused;
+    use super::policy::tests::mapped;
+    use crate::bind::authority_tests::Setup;
+    use crate::failover::records::Reach;
+    use crate::failover::single_reach::SingleReachCheck;
+    use crate::storage::OpenReason;
+    let rows = [
+        (DeviceKind::Nvme, 0xcd01, Reach::Instance),
+        (DeviceKind::Hdd, 0xcd02, Reach::Instance),
+        (DeviceKind::Hdd, 0x8061, Reach::Attached),
+    ];
+    let moved = |setup: &Setup, boot: bool| {
+        let mut mappings = setup.lock.mappings().unwrap();
+        match boot {
+            true => mappings.boot = "an-earlier-boot".to_owned(),
+            false => mappings.instance = "i-0000000000000another".to_owned(),
+        }
+        mappings.write(&setup.state.join("mappings")).unwrap();
+    };
+    for boot in [true, false] {
+        for (kind, device, reach) in rows {
+            let mut setup = Setup::new();
+            let host = setup.host().clone();
+            mapped(&setup, kind, (0x1d0f, device));
+            moved(&setup, boot);
+            let called = Cell::new(false);
+            let ended = receipted(&host, &mut setup.lock, |_| {
+                called.set(true);
+                Ok(())
+            });
+            let expected = Refused {
+                kind: kind.name(),
+                code: OpenReason::SingleReach(SingleReachCheck::Reach(reach)),
+            };
+            assert_eq!(
+                ended.map(drop),
+                Err(expected.to_string()),
+                "{kind}, boot={boot}"
+            );
+            assert!(!called.get(), "{kind}, boot={boot}: no receipt is opened");
+            assert_eq!(store_files(&setup.state), None, "{kind}: no soak store");
+        }
+        let mut setup = Setup::new();
+        let host = setup.host().clone();
+        mapped(&setup, DeviceKind::Ebs, (0x1d0f, 0x8061));
+        moved(&setup, boot);
+        let called = Cell::new(false);
+        let ended = receipted(&host, &mut setup.lock, |_| {
+            called.set(true);
+            Ok(())
+        });
+        let refusal = if boot { "Boot" } else { "Instance" };
+        assert_eq!(ended.map(drop), Err(format!("mappings: {refusal}")));
+        assert!(
+            called.get(),
+            "control: an ebs mapping reaches the receipt first"
+        );
+        assert_eq!(store_files(&setup.state), None, "control: no soak store");
+    }
+}
+
+#[test]
 fn a_shared_mapping_reaches_the_receipt_s_callback_ahead_of_its_store_and_of_a_mappings_error() {
     use super::bound::receipted;
     use super::policy::tests::mapped;
