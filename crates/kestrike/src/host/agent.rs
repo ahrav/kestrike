@@ -82,9 +82,11 @@
 //!   the volume that passes INCARNATION-ORDER and the replay checks, a new incarnation's `Starting` status included
 //!   (STARTING-ORDER in [`super`]); on a sync that lists no record of the shard, or lists one at or past the
 //!   status's target unless it names this host owner of the volume at the target or one attempt above it; and with
-//!   the agent, which keeps it in memory only. The agent judges a final status against its last sync alone. A final status that arrives
-//!   while the last sync is such a sync sets no latch, so that sync and the final status leave no latch in either
-//!   order. A final status that arrives after a lagging sync of a record older than its target latches, also where
+//!   the agent, which keeps it in memory only. The agent judges a final status against its last sync alone, and a
+//!   turn applies its sync ahead of its statuses (SYNC-BEFORE-STATUS), so the last sync of a status that arrives in
+//!   a turn with an accepted sync is that turn's: a final status handed over with the first sync that lists its
+//!   record latches in that turn. A final status that arrives while the last sync is such a sync sets no latch, so
+//!   that sync and the final status leave no latch in either order. A final status that arrives after a lagging sync of a record older than its target latches, also where
 //!   an earlier sync listed the record past the target, and that latch clears on the events above. The agent keeps
 //!   a latched volume's status for as long as the latch stands.
 //!   A final status of the volume's newest incarnation latches, or of a later one whose `Starting` status the cell
@@ -450,16 +452,19 @@ impl Agent {
     /// `turn` receives `now` and all other inputs as values and returns every heartbeat and message in its outputs.
     /// `now` is microseconds on the host's suspend-aware elapsed clock (`CLOCK_BOOTTIME`), the clock its owner
     /// processes read, and never decreases across turns.
-    /// A due tick runs before the turn's heartbeats are admitted, as the detector's caller contract asks.
+    /// A due tick runs before the turn's heartbeats are admitted, as the detector's caller contract asks. The turn
+    /// applies `inputs.sync` ahead of `inputs.statuses` (SYNC-BEFORE-STATUS); a sync the detector refuses changes no
+    /// state, and the statuses are then judged against the sync the agent kept.
     pub fn turn(&mut self, now: u64, inputs: Inputs<'_>) -> Outputs {
         let mut out = Outputs::default();
-        self.receive(inputs.statuses, now);
-        self.turned_at = now;
+        // SYNC-BEFORE-STATUS: the latch rule judges each of the turn's statuses against the turn's own sync.
         if let Some(sync) = inputs.sync
             && let Err(refusal) = self.sync(sync, now)
         {
             out.refused.push(refusal);
         }
+        self.receive(inputs.statuses, now);
+        self.turned_at = now;
         let kept_for = self.watch.reach().saturating_add(self.h);
         (self.outstanding).retain(|(sent, _, _)| sent.issued.saturating_add(kept_for) >= now);
         let asked: Vec<(Host, [u8; 16], ProbeRequest)> = (inputs.probes.iter())

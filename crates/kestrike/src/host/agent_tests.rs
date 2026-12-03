@@ -4071,6 +4071,57 @@ fn the_held_restart_latch_clears_on_each_of_its_four_events_and_takes_no_late_fi
     // reaches it.
 }
 
+/// A turn applies its sync ahead of its statuses, so a final held status is judged against the sync of its own turn.
+/// One that arrives with the first sync that lists its record, after a sync of another shard alone, latches and
+/// seals its entry in that turn's report. One that arrives with a sync that does not support it sets no latch,
+/// though the sync before that turn supported it.
+#[test]
+fn a_final_held_status_is_judged_against_the_sync_of_its_own_turn() {
+    let records = [record(1, OWN, None), record(2, OWN, None)];
+    let held = held_final(&records[0], run(7));
+    let latched = |agent: &mut Agent, statuses: &[Status], sync: &[ShardRecord]| {
+        let entries = sealed_entries(agent, REPORT_US, statuses, Some(sync));
+        entries.iter().any(VolumeEntry::held_restart)
+    };
+    let mut agent = synced(&records[1..], &[]);
+    assert!(
+        latched(&mut agent, &[held], &records),
+        "the status and the first sync that lists its record, in one turn"
+    );
+    let generation = records[0].generation.get() + 1;
+    let later_generation = ShardRecord {
+        generation: ShardGeneration::new(generation).unwrap(),
+        ..records[0]
+    };
+    let mut agent = synced(&records[..1], &[]);
+    assert!(
+        !latched(&mut agent, &[held], &[later_generation]),
+        "the status and a sync that does not support it, in one turn"
+    );
+    // A sync the detector refuses, here for a named standby its placement lacks, leaves the kept sync to judge the
+    // status.
+    let mut agent = synced(&records[..1], &[]);
+    let unplaced = [ShardRecord {
+        standby: Some(host(11)),
+        ..later_generation
+    }];
+    let refused = Synced {
+        records: &unplaced,
+        placement: &[],
+    };
+    let out = agent.turn(
+        REPORT_US,
+        Inputs {
+            statuses: &[held],
+            sync: Some(refused),
+            clock: clock(REPORT_US),
+            ..Inputs::NONE
+        },
+    );
+    assert_eq!(out.refused.len(), 1, "{:?}", out.refused);
+    assert_eq!(agent.latched.len(), 1, "the kept sync supports the status");
+}
+
 /// A final held status is judged against the last sync alone. After a sync whose record moved two attempts past the
 /// restart's read and then a lagging sync of a record older than the read, the restart's final held status latches,
 /// since a record older than the read supports a latch. The latch stands on a turn with no sync and clears on the
