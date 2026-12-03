@@ -918,19 +918,21 @@ fn a_sealed_verdict_holds_a_derived_unit_of_whole_512_byte_sectors_below_4096_by
 fn patterns(tokens: &[&str]) -> Vec<bool> {
     let mut marked = vec![false; tokens.len()];
     for open in (2..tokens.len()).filter(|&at| tokens[at - 1..=at] == ["!", "("]) {
-        let (mut depth, mut pattern) = match tokens[open - 2] {
-            "matches" => (1, false),
-            "coded" => (1, true),
+        let (mut depth, mut pattern, guards) = match tokens[open - 2] {
+            "matches" => (1, false, true),
+            "coded" => (1, true, false),
             _ => continue,
         };
+        let mut guard = false;
         for at in open + 1..tokens.len() {
             depth += i32::from(matches!(tokens[at], "(" | "[" | "{"));
             depth -= i32::from(matches!(tokens[at], ")" | "]" | "}"));
             if depth == 0 {
                 break;
             }
+            guard |= guards && pattern && depth == 1 && tokens[at] == "if";
             pattern |= depth == 1 && tokens[at] == ",";
-            marked[at] |= pattern;
+            marked[at] |= pattern && !guard;
         }
     }
     for arrow in (1..tokens.len()).filter(|&at| tokens[at - 1..=at] == ["=", ">"]) {
@@ -1136,6 +1138,14 @@ fn the_reach_register_lists_judged_as_the_one_site_that_constructs_no_mechanism(
         ),
         (
             "impl A { fn b(&self) -> bool { matches!(self.v(), V::Refused(R::NoMechanism)) } }",
+            vec![],
+        ),
+        (
+            "impl A { fn b(&self) -> bool { matches!(self.v(), V::Refused(r) if r == R::NoMechanism) } }",
+            vec!["A::b"],
+        ),
+        (
+            "impl A { fn b(&self) -> bool { matches!(self.v(), V::Refused(R::NoMechanism) if self.ok()) } }",
             vec![],
         ),
         ("pub enum SupplyRefusal { NoMechanism, Derive(D) }", vec![]),
