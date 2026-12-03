@@ -5,14 +5,17 @@ use std::fs;
 use std::io;
 use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
 
 use super::standins::{recorder, stub_runner};
 use super::support::{
     Call, Done, Fixture, HOOKLESS, MADE, MAKE_TEMP, Place, SPAWN, SPAWNED, assert_alive,
-    assert_gone, at, keys, kill, pid_in, private_dir, read, root, state_of, text, wait_for, write,
+    assert_gone, at, keys, pid_in, private_dir, read, root, state_of, text, wait_for, write,
 };
 use crate::process_support::{Pinned, Stat};
+
+const ENDS: Duration = Duration::from_secs(30);
 
 pub fn stub_top(fx: &Fixture) -> PathBuf {
     let top = fx.root.join("top");
@@ -113,14 +116,13 @@ fn a_runner_left_by_a_killed_command_keeps_the_build_lock() {
     first.signal(libc::SIGKILL);
     let killed = first.finish();
     assert_eq!(killed.code, -libc::SIGKILL, "{}", killed.shown());
-    let runner = Orphan(
-        fx.recorded_parent("base")
-            .expect("the build's stand-in still has the runner it recorded as its parent"),
-    );
-    assert_alive(runner.0.pid);
+    let runner = fx
+        .recorded_parent("base")
+        .expect("the build's stand-in still has the runner it recorded as its parent");
+    assert_alive(runner.pid);
     let second = second_run_waits(&fx);
     assert_eq!(
-        runner.0.signal(libc::SIGTERM).ok(),
+        runner.signal(libc::SIGTERM).ok(),
         Some(true),
         "the runner takes SIGTERM"
     );
@@ -145,27 +147,6 @@ fn second_run_waits(fx: &Fixture) -> super::support::Running {
     second
 }
 
-/// A pidfd pins the process-group leader. `Orphan::drop` sends SIGKILL to the group when this test
-/// process is the leader's parent, the leader leads its own group and the pidfd then shows it
-/// unreaped. An unreaped process keeps its id, so the record read ahead of that probe was the
-/// leader's own; this test process is the one waiter of a child it adopted and waits for none, so the
-/// id names the leader's group at the send. `Orphan::drop` returns when either check fails.
-struct Orphan(Pinned);
-
-impl Drop for Orphan {
-    fn drop(&mut self) {
-        let own = libc::pid_t::try_from(std::process::id()).expect("a process id fits pid_t");
-        let leader = self.0.pid;
-        let adopted = matches!(
-            Stat::read(leader),
-            Ok(Some(stat)) if stat.parent == own && stat.group == leader
-        );
-        if adopted && matches!(self.0.signal(0), Ok(true)) {
-            kill(-leader, libc::SIGKILL);
-        }
-    }
-}
-
 /// A build keeps the build lock after SIGKILL terminates its runner. The first run reports the base
 /// leg as incomplete, and a second run waits for the build lock.
 #[test]
@@ -174,13 +155,18 @@ fn a_build_left_by_a_killed_runner_keeps_the_build_lock() {
     fx.plan(r#"{"base": {"build_hang": true}}"#);
     let first = fx.spawn_tool(&Call::default());
     wait_for(&fx.state.join("grandchild.pid"));
-    let orphan = Orphan(
-        fx.pinned(&fx.state.join("supervised.pid"))
-            .expect("the build's stand-in carries the fixture's state directory"),
-    );
-    drop(
-        fx.signal_recorded_parent("base", libc::SIGKILL)
-            .expect("the runner the build's stand-in recorded takes SIGKILL"),
+    let pinned = |name: &str| {
+        fx.pinned(&fx.state.join(name))
+            .expect("the build's process carries the fixture's state directory")
+    };
+    let (build, worker) = (pinned("supervised.pid"), pinned("grandchild.pid"));
+    let runner = fx
+        .recorded_parent("base")
+        .expect("the build's stand-in has the runner it recorded as its parent");
+    assert_eq!(
+        runner.signal(libc::SIGKILL).ok(),
+        Some(true),
+        "the runner takes SIGKILL"
     );
     let done = first.finish();
     assert_eq!(done.code, 1, "{}", done.shown());
@@ -190,9 +176,9 @@ fn a_build_left_by_a_killed_runner_keeps_the_build_lock() {
         "{}",
         done.shown()
     );
-    assert_eq!(state_of(orphan.0.pid), Some('S'));
+    assert_alive(build.pid);
     let second = second_run_waits(&fx);
-    drop(orphan);
+    drop((build, worker));
     let done = second.finish();
     assert_eq!(done.code, 0, "{}", done.shown());
 }
@@ -589,26 +575,72 @@ fn a_signal_during_a_spawn_takes_effect_once_the_runner_is_registered() {
     assert_eq!(fx.build_legs(), ["base"]);
 }
 
-/// The script gets the recording stand-in's Python text as `$1` and `leg` as `$2`, and starts in the
-/// fixture's state directory.
-fn recording(fx: &Fixture, script: &str, leg: &str) -> Child {
-    Command::new("/bin/sh")
-        .args(["-c", script, "sh", &recorder(), leg])
-        .env_clear()
-        .envs(fx.env.iter().cloned())
-        .current_dir(&fx.state)
-        .stdin(Stdio::null())
-        .spawn()
-        .expect("the starting shell starts")
+/// `Shell::start` launches the shell with SIGTERM's default action, piped stdin and the fixture's
+/// environment, in the fixture's state directory. The guard sends it SIGKILL through a pidfd when
+/// the case ends or unwinds.
+struct Shell {
+    child: Child,
+    _guard: Pinned,
 }
 
+impl Shell {
+    fn start(fx: &Fixture, script: &str, args: &[&str]) -> Self {
+        let child = Command::new("/usr/bin/env")
+            .args(["--default-signal=TERM", "/bin/sh", "-c", script, "sh"])
+            .args(args)
+            .env_clear()
+            .envs(fx.env.iter().cloned())
+            .current_dir(&fx.state)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .expect("the shell starts");
+        let guard = Pinned::child(&child);
+        Self {
+            child,
+            _guard: guard,
+        }
+    }
+
+    fn id(&self) -> libc::pid_t {
+        libc::pid_t::try_from(self.child.id()).expect("a process id fits pid_t")
+    }
+
+    fn ended(&mut self, what: &str) -> ExitStatus {
+        let start = Instant::now();
+        loop {
+            if let Some(status) = self.child.try_wait().expect("the shell is polled") {
+                return status;
+            }
+            assert!(start.elapsed() < ENDS, "{what} ended within {ENDS:?}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// `let_go` closes the shell's standard input, which ends a `read` the shell waits in, and
+    /// returns the shell's exit status. It panics if a poll finds the shell still running and
+    /// elapsed time has reached [`ENDS`].
+    fn let_go(&mut self, what: &str) -> ExitStatus {
+        drop(self.child.stdin.take());
+        self.ended(what)
+    }
+}
+
+/// A shell runs the recording stand-in `$1` for the leg `$2` as its child and waits for it, then for
+/// a line or EOF on stdin, and exits 0. A shell that a signal ends shows that signal in its status
+/// in place of the exit 0.
+const RECORDING: &str = "python3 -c \"$1\" \"$2\" & wait; read line; exit 0";
+
 /// The bystander's id in the record models a stale parent record: the kernel can reassign the
-/// parent's id after the parent exits. If the starter exits before the stand-in records its parent,
-/// the test process adopts the stand-in. `Fixture::signal_recorded_parent` refuses to signal that
-/// adoptive parent.
+/// parent's id after the parent exits. The bystander and the `reaped` starter wait in `read` and exit
+/// 0 once the case lets them go, so a signal that reached one shows in its status. In the row
+/// `reaped` the stand-in ends between the pin and the second check. If the starter exits before the
+/// stand-in records its parent, the test process adopts the stand-in, and `recorded_parent` refuses
+/// that adoptive parent.
 #[test]
 fn a_signal_by_a_stand_in_s_record_reaches_the_parent_the_kernel_names_and_no_other_process() {
     let fx = Fixture::new();
+    let text = recorder();
     let record = |leg: &str| {
         wait_for(&fx.state.join(format!("{leg}.standin")));
         fx.record(leg).expect("the stand-in's record reads")
@@ -617,66 +649,66 @@ fn a_signal_by_a_stand_in_s_record_reaches_the_parent_the_kernel_names_and_no_ot
         fx.pinned_id(standin)
             .expect("the stand-in carries the fixture's state directory")
     };
-    let under_a_shell = "python3 -c \"$1\" \"$2\" & wait";
+    let refusal = |refused: io::Error, text: &str| {
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
+        assert!(refused.to_string().contains(text), "{refused}");
+    };
 
-    let mut parent = recording(&fx, under_a_shell, "living");
+    let mut parent = Shell::start(&fx, RECORDING, &[&text, "living"]);
     let (standin, recorded) = record("living");
     let _living = held(standin);
-    assert_eq!(u32::try_from(recorded).ok(), Some(parent.id()));
-    let sent = fx
-        .signal_recorded_parent("living", libc::SIGTERM)
-        .expect("the parent the kernel names takes the signal");
-    assert_eq!(sent.pid, recorded);
-    let status = parent.wait().expect("the living parent is reaped");
+    assert_eq!(recorded, parent.id());
+    let pin = fx
+        .recorded_parent("living")
+        .expect("the kernel names the recorded parent");
+    assert_eq!(pin.pid, recorded);
+    assert_eq!(pin.signal(libc::SIGTERM).ok(), Some(true));
+    let status = parent.ended("the living parent");
     assert_eq!(
         status.signal(),
         Some(libc::SIGTERM),
         "the living parent ended with {status}"
     );
-    drop(sent);
+    drop(pin);
 
-    let mut bystander = Command::new("sleep")
-        .arg("600")
-        .env_clear()
-        .envs(fx.env.iter().cloned())
-        .stdin(Stdio::null())
-        .spawn()
-        .expect("the bystander starts");
-    let mut starter = recording(&fx, under_a_shell, "other");
+    let mut bystander = Shell::start(&fx, "read line; exit 0", &[]);
+    let mut starter = Shell::start(&fx, RECORDING, &[&text, "other"]);
     let (standin, _) = record("other");
-    let _other = held(standin);
+    let other = held(standin);
     write(
         &fx.state.join("other.standin"),
         format!("{standin} {}\n", bystander.id()),
     );
     let refused = fx
-        .signal_recorded_parent("other", libc::SIGTERM)
+        .recorded_parent("other")
         .expect_err("the record names a process that is not the stand-in's parent");
-    assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
-    assert!(
-        refused.to_string().contains("the kernel names"),
-        "{refused}"
-    );
-    bystander.kill().expect("the bystander is killed");
-    let status = bystander.wait().expect("the bystander is reaped");
-    assert_eq!(
-        status.signal(),
-        Some(libc::SIGKILL),
-        "the bystander ended with {status} before the case killed it"
-    );
-    starter.kill().expect("the starter is killed");
-    let status = starter.wait().expect("the starter is reaped");
-    assert_eq!(
-        status.signal(),
-        Some(libc::SIGKILL),
-        "the starter ended with {status} before the case killed it"
-    );
+    refusal(refused, "at the first check");
+    let status = bystander.let_go("the bystander");
+    assert!(status.success(), "the bystander ended with {status}");
+    assert_eq!(other.signal(libc::SIGKILL).ok(), Some(true));
+    let status = starter.let_go("the bystander's starter");
+    assert!(status.success(), "the starter ended with {status}");
+
+    let mut starter = Shell::start(&fx, RECORDING, &[&text, "reaped"]);
+    let (standin, _) = record("reaped");
+    let ending = held(standin);
+    let refused = fx
+        .recorded_parent_with("reaped", || {
+            assert_eq!(ending.signal(libc::SIGKILL).ok(), Some(true));
+            let start = Instant::now();
+            while !matches!(Stat::read(standin), Ok(None)) {
+                assert!(start.elapsed() < ENDS, "the starter reaps its stand-in");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        })
+        .expect_err("the stand-in ended behind the pin");
+    refusal(refused, "at the second check");
+    let status = starter.let_go("the refused parent");
+    assert!(status.success(), "the refused parent ended with {status}");
 
     let late = "/bin/sh -c 'i=0; while [ ! -e go ]; do [ $i -lt 600 ] || exit 1; sleep 0.05; \
                 i=$((i + 1)); done; exec python3 -c \"$1\" \"$2\"' sh \"$1\" \"$2\" & exit 0";
-    let status = recording(&fx, late, "orphan")
-        .wait()
-        .expect("the starter is reaped");
+    let status = Shell::start(&fx, late, &[&text, "orphan"]).ended("the late starter");
     assert!(status.success(), "the starter ended with {status}");
     write(&fx.state.join("go"), "");
     let (standin, recorded) = record("orphan");
@@ -687,11 +719,42 @@ fn a_signal_by_a_stand_in_s_record_reaches_the_parent_the_kernel_names_and_no_ot
         "this process had adopted the stand-in when it recorded its parent"
     );
     let refused = fx
-        .signal_recorded_parent("orphan", libc::SIGTERM)
+        .recorded_parent("orphan")
         .expect_err("the record names the process that adopted the stand-in");
-    assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
-    assert!(
-        refused.to_string().contains("which adopts orphans"),
-        "{refused}"
-    );
+    refusal(refused, "which adopts orphans");
+}
+
+#[test]
+fn a_marker_that_is_no_regular_file_or_holds_no_canonical_ids_is_refused() {
+    let fx = Fixture::new();
+    let at = |name: &str| fx.state.join(name);
+    write(&at("whole.standin"), "12 34\n");
+    assert_eq!(fx.record("whole").ok(), Some((12, 34)));
+    std::os::unix::fs::symlink(at("whole.standin"), at("link.standin")).expect("the link is made");
+    let fifo = std::ffi::CString::new(at("fifo.standin").into_os_string().into_encoded_bytes())
+        .expect("a path holds no NUL");
+    // SAFETY: `mkfifo` reads the NUL-terminated `fifo`, which outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+    for (leg, text) in [
+        ("short", "12 34"),
+        ("signed", "12 +34\n"),
+        ("padded", "012 34\n"),
+        ("spaced", "12  34\n"),
+        ("zero", "0 34\n"),
+        ("one", "12\n"),
+    ] {
+        write(&at(&format!("{leg}.standin")), text);
+    }
+    let start = Instant::now();
+    for leg in [
+        "link", "fifo", "short", "signed", "padded", "spaced", "zero", "one",
+    ] {
+        assert!(fx.record(leg).is_err(), "{leg}");
+    }
+    for text in ["007", "+7", "7\n", "1", "0", "-7", ""] {
+        write(&at("holder.pid"), text);
+        let refused = fx.pinned(&at("holder.pid")).expect_err("the id is refused");
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{text:?}");
+    }
+    assert!(start.elapsed() < ENDS, "each refusal returns at once");
 }

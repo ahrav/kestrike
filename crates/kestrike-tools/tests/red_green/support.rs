@@ -22,7 +22,7 @@ use kestrike_tools::temp_dir::{TempDirError, make_temp_dir};
 pub use crate::pre_push_checks::push::executable;
 
 use super::standins;
-use crate::process_support::{Pinned, Stat};
+use crate::process_support::{Pinned, Stat, marker};
 use crate::restart::{role_needs_its_token, shell_token, started_by_shell};
 
 pub const TEST: &str = "storage::device::table_tests::a_poll_reports_each_completion_once";
@@ -500,9 +500,17 @@ impl Fixture {
     ///
     /// # Errors
     ///
-    /// `pinned` propagates the errors of [`Pinned::carrying`].
+    /// `pinned` propagates the errors of [`marker`] and of [`Pinned::carrying`]. It returns
+    /// `InvalidData` unless the entire file is one canonical decimal id above 1.
     pub fn pinned(&self, file: &Path) -> io::Result<Pinned> {
-        self.pinned_id(pid_in(file))
+        let text = marker(file)?;
+        match std::str::from_utf8(&text).ok().and_then(canonical) {
+            Some(id) if id > 1 => self.pinned_id(id),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("{} holds no process id above 1", file.display()),
+            )),
+        }
     }
 
     pub fn pinned_id(&self, pid: libc::pid_t) -> io::Result<Pinned> {
@@ -514,16 +522,18 @@ impl Fixture {
     ///
     /// # Errors
     ///
-    /// `record` propagates read errors. It returns `InvalidData` unless the entire file matches
-    /// `"<own> <parent>\n"` and both ids parse as `libc::pid_t`.
+    /// `record` propagates the errors of [`marker`]. It returns `InvalidData` unless the entire file
+    /// matches `"<own> <parent>\n"` and both ids are canonical positive decimals.
     pub fn record(&self, leg: &str) -> io::Result<(libc::pid_t, libc::pid_t)> {
         let path = self.state.join(format!("{leg}.standin"));
-        let text = fs::read_to_string(&path)?;
-        text.strip_suffix('\n')
+        let text = marker(&path)?;
+        std::str::from_utf8(&text)
+            .ok()
+            .and_then(|text| text.strip_suffix('\n'))
             .and_then(|line| line.split_once(' '))
-            .and_then(|(own, parent)| Some((own.parse().ok()?, parent.parse().ok()?)))
+            .and_then(|(own, parent)| Some((canonical(own)?, canonical(parent)?)))
             .ok_or_else(|| {
-                let what = format!("{} holds no line of two ids: {text:?}", path.display());
+                let what = format!("{} holds no line of two ids", path.display());
                 io::Error::new(io::ErrorKind::InvalidData, what)
             })
     }
@@ -543,9 +553,16 @@ impl Fixture {
     ///
     /// `recorded_parent` propagates record, stat, and pin errors. It returns `InvalidData` for a
     /// rejected parent id or if the stand-in is missing or its parent id differs at either check. A
-    /// failed first check returns before pinning. A failure at the second check drops the pin and
-    /// targets the pinned process with SIGKILL.
+    /// failed first check returns before pinning. A failure at the second check releases the pin
+    /// through [`Pinned::released`].
     pub fn recorded_parent(&self, leg: &str) -> io::Result<Pinned> {
+        self.recorded_parent_with(leg, || ())
+    }
+
+    /// `recorded_parent_with` follows [`Fixture::recorded_parent`] but calls `pinned` after pinning
+    /// the parent and before the second check, so a case can change the stand-in's parent between
+    /// the two.
+    pub fn recorded_parent_with(&self, leg: &str, pinned: impl FnOnce()) -> io::Result<Pinned> {
         let (standin, parent) = self.record(leg)?;
         let refused = |what: String| io::Error::new(io::ErrorKind::InvalidData, what);
         let own = libc::pid_t::try_from(std::process::id()).expect("a process id fits pid_t");
@@ -554,37 +571,24 @@ impl Fixture {
                 "the stand-in {standin} of {leg} recorded the parent {parent}, which adopts orphans"
             )));
         }
-        let named = || match Stat::read(standin)? {
+        let named = |check: &str| match Stat::read(standin)? {
             Some(stat) if stat.parent == parent => Ok(()),
             other => Err(refused(format!(
-                "the kernel names {:?} as the parent of the stand-in {standin} of {leg}, and its \
-                 record names {parent}",
+                "at the {check} check the kernel names {:?} as the parent of the stand-in \
+                 {standin} of {leg}, and its record names {parent}",
                 other.map(|stat| stat.parent)
             ))),
         };
-        named()?;
-        let pinned = self.pinned_id(parent)?;
-        named()?;
-        Ok(pinned)
-    }
-
-    /// `signal_recorded_parent` sends `signal` through the handle of [`Fixture::recorded_parent`] and
-    /// returns the handle, whose drop sends the parent SIGKILL.
-    ///
-    /// # Errors
-    ///
-    /// `signal_recorded_parent` propagates the errors of [`Fixture::recorded_parent`] and of the
-    /// send. It returns `InvalidData` if the parent was reaped before the send.
-    pub fn signal_recorded_parent(&self, leg: &str, signal: i32) -> io::Result<Pinned> {
-        let pinned = self.recorded_parent(leg)?;
-        if pinned.signal(signal)? {
-            return Ok(pinned);
+        named("first")?;
+        let held = self.pinned_id(parent)?;
+        pinned();
+        match named("second") {
+            Ok(()) => Ok(held),
+            Err(error) => {
+                held.released();
+                Err(error)
+            }
         }
-        let what = format!(
-            "the parent {} of {leg} was reaped before the signal",
-            pinned.pid
-        );
-        Err(io::Error::new(io::ErrorKind::InvalidData, what))
     }
 
     /// `command` is the tool's argument list for `call`.
@@ -907,6 +911,13 @@ pub fn assert_gone(pid: i32) {
         std::thread::sleep(Duration::from_millis(100));
     }
     panic!("process {pid} outlived the command");
+}
+
+/// `canonical` is the positive process id that `text` writes in decimal with no sign, space or
+/// leading zero.
+fn canonical(text: &str) -> Option<libc::pid_t> {
+    let id: libc::pid_t = text.parse().ok()?;
+    (id > 0 && id.to_string() == text).then_some(id)
 }
 
 pub fn pid_in(path: &Path) -> i32 {
