@@ -76,6 +76,10 @@ fn driven(rig: &mut Sim<'_>) -> (u32, u32) {
     use super::owner::CellRig;
     let disk = rig.driver().unwrap();
     let geometry = disk.geometry();
+    let stated = disk
+        .attach_facts()
+        .map(|facts| facts.identify.transfer().command);
+    assert_eq!(stated, Some(geometry.max_transfer));
     rig.stop_driver(disk).unwrap();
     (geometry.queue_depth, geometry.max_transfer)
 }
