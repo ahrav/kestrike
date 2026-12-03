@@ -100,6 +100,32 @@ fn an_ebs_mapping_opens_a_store_of_shared_reach_outside_the_test_entry() {
     );
 }
 
+#[test]
+fn an_ebs_open_takes_its_store_while_another_holder_keeps_the_device_lock() {
+    use crate::storage::device::DeviceClaim;
+    let mut setup = Setup::new();
+    let host = setup.host().clone();
+    let nvme = mapped(&setup, DeviceKind::Ebs, (0x1d0f, 0x8061));
+    let holder = DeviceClaim::acquire(&host, &nvme).unwrap();
+    let (_, reach, opened, claim) = store_opened(&host, &mut setup.lock).unwrap();
+    assert_eq!(reach, Reach::Shared);
+    assert!(claim.is_none(), "the shared open hands the attach no claim");
+    assert_eq!(opened.read.read().value().attempts, 1);
+    assert!(
+        store_files(&setup.state).is_some(),
+        "the open left its store"
+    );
+    assert!(
+        DeviceClaim::acquire(&host, &nvme).is_err(),
+        "the other holder still keeps the lock"
+    );
+    drop(holder);
+    assert!(
+        DeviceClaim::acquire(&host, &nvme).is_ok(),
+        "the open left the lock free"
+    );
+}
+
 /// Across device kinds, `reservation_inputs` matches `operator_reservations` on valid inputs and returns the same
 /// error for a missing or refused `KESTRIKE_N_RESV` or `KESTRIKE_T_PA`.
 #[test]
