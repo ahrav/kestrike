@@ -1069,8 +1069,8 @@ On a shard whose record states single reach (`Reach::Instance` or `Reach::Attach
 the format ID of the device's roots, recorded pending ahead of the device's first format and committed behind its
 two RESET roots and ahead of `Live`. Every open compares the label with both root slots after the root
 validation of the sections above and ahead of any device write (`decide_under` and `warm_gate_under` in
-`storage/recovery/root.rs`). On an atomic metadata area, an open that would format or reset, and a warm open over
-two invalid slots, first reads the rest of the root area (the device's first 32,768 bytes) and verifies the root
+`storage/recovery/root.rs`). On an atomic metadata area, an open that would format or reset, a warm open over
+two invalid slots, and a warm open whose nominal pair the label admits, first reads the rest of the root area (the device's first 32,768 bytes) and verifies the root
 slots of every other layout and unit: the sealed layout's at bytes 0 and 4,096, and an atomic layout's at bytes 0
 and `u` for each unit `u` of 4,096, 8,192, 12,288 and 16,384 bytes (`elsewhere` in `storage/recovery/root.rs`).
 Two outcomes end such an open, each with no write to the device and no retirement

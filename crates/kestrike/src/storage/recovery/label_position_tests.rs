@@ -170,7 +170,7 @@ fn a_position_reads_another_version_whole_and_every_other_damage_as_no_root() {
     let sealed = sealed_root(OTHER, Slot::B);
     let unit = |block: &mut [u8]| block[12..16].copy_from_slice(&8192u32.to_le_bytes());
     let foreign_wide = resealed(foreign.clone(), unit);
-    let role_wide = resealed(role.clone(), unit);
+    let role_wide = resealed(role, unit);
     let invalid = [
         (
             "another version and another recorded unit, the root's role",

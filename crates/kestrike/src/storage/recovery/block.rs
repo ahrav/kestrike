@@ -233,7 +233,7 @@ pub(crate) fn open(
 }
 
 /// Returns the format ID of a root of another layout. The caller reads slot `index` at that layout's offset and block
-/// length: the sealed layout when `sealed`, otherwise the atomic layout of `block.len()` bytes. Any recorded prefix
+/// length: the sealed layout when `write` is `BlockWrite::Sealed`, otherwise the atomic layout of `block.len()` bytes. Any recorded prefix
 /// passes.
 ///
 /// # Errors
