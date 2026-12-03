@@ -2501,7 +2501,10 @@ fn a_sealed_warm_attach_under_a_label_reads_the_wider_roots_before_it_reads_two_
         );
         assert_eq!(
             refused_attach(&zeroed, label, (named, layout), 8192),
-            MetadataOutcome::SlotUnreadable { slot: Slot::B },
+            (
+                MetadataOutcome::SlotUnreadable { slot: Slot::B },
+                scanned[..3].to_vec()
+            ),
             "{label:?}: a candidate read the device refuses for good at submit"
         );
     }
@@ -2526,6 +2529,24 @@ fn a_sealed_warm_attach_under_a_label_reads_the_wider_roots_before_it_reads_two_
             }
             assert!(*medium.borrow() == before, "the medium is unchanged");
         }
+        for label in labels {
+            assert_eq!(
+                refused_attach(&at_a, label, (named, layout), 4096),
+                (
+                    MetadataOutcome::SlotUnreadable { slot: Slot::A },
+                    nominal.clone()
+                ),
+                "{label:?}: the wider slot A piece refused for good at submit stops the probes, another version {other_version}"
+            );
+            assert_eq!(
+                refused_attach(&at_b, label, (named, layout), 8192),
+                (
+                    MetadataOutcome::SlotUnreadable { slot: Slot::B },
+                    scanned[..3].to_vec()
+                ),
+                "{label:?}: the continuation candidate refused for good at submit stops the probes, another version {other_version}"
+            );
+        }
         assert_eq!(
             attach(&at_b, Labeled::Shared, None),
             (MetadataOutcome::Open, nominal.clone()),
@@ -2534,14 +2555,12 @@ fn a_sealed_warm_attach_under_a_label_reads_the_wider_roots_before_it_reads_two_
     }
 }
 
-/// A sealed warm attach under `label` whose device refuses for good the submit that follows the root read at byte
-/// `after`, with the same reach and write checks as [`labeled_attach`].
 fn refused_attach(
     store: &Media,
     label: super::super::super::recovery::Labeled,
     (named, layout): (NamedCheckpoint, Layout),
     after: u64,
-) -> MetadataOutcome {
+) -> (MetadataOutcome, Vec<(u64, u32)>) {
     use super::super::super::device::{RefusalReason, SubmitRefusal};
     relaunched_under(
         sourced(),
@@ -2570,7 +2589,7 @@ fn refused_attach(
             );
             assert_eq!(resident(storage), 0, "{label:?}: nothing restored");
             assert_eq!(writes(control), 0, "{label:?}: no write");
-            volume.metadata_outcome()
+            (volume.metadata_outcome(), root_reads(control))
         },
     )
 }
@@ -2689,6 +2708,61 @@ fn an_atomic_warm_attach_under_a_committed_label_refuses_its_root_pair_before_an
             "{case}"
         );
         assert!(*store.borrow() == before, "{case}: the medium is unchanged");
+    }
+    for (fault, slot) in [(0, Slot::A), (IO_UNIT as u64, Slot::B)] {
+        let mut bytes = clean.clone();
+        let peer = match slot {
+            Slot::A => IO_UNIT..2 * IO_UNIT,
+            Slot::B => 0..IO_UNIT,
+        };
+        bytes[peer].fill(0);
+        *store.borrow_mut() = bytes;
+        let before = store.borrow().clone();
+        let ended = relaunched_under(
+            sourced(),
+            (&store, 1, false),
+            label,
+            naming(named, layout, Vec::new()),
+            |storage, volume, control| {
+                use super::super::super::device::DeviceStatus;
+                use super::super::super::device::sim::Fault;
+                let mut faulted = false;
+                for _ in 0..64 {
+                    let _ = volume.poll_storage(0, &mut Vec::with_capacity(16));
+                    let reads = submitted(control, Operation::Read);
+                    if let Some(&(token, _)) = reads.iter().find(|(_, start)| *start == fault) {
+                        control.fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
+                        faulted = true;
+                        break;
+                    }
+                    control.tick(64);
+                }
+                assert!(faulted, "slot {slot:?}: the nominal read was faulted");
+                load(volume, control);
+                (
+                    volume.metadata_outcome(),
+                    root_reads(control),
+                    prefix_reads(control),
+                    resident(storage),
+                    writes(control),
+                )
+            },
+        );
+        assert_eq!(
+            ended,
+            (
+                MetadataOutcome::SlotUnreadable { slot },
+                nominal.clone(),
+                Vec::new(),
+                0,
+                0
+            ),
+            "a failed nominal read at slot {slot:?} beside a zeroed peer"
+        );
+        assert!(
+            *store.borrow() == before,
+            "slot {slot:?}: the medium is unchanged"
+        );
     }
 }
 
