@@ -507,8 +507,13 @@ fn reads() -> Vec<Read> {
             Err((Check::Poll, Stop::NoNumber)),
         ),
         (
-            "a poll of 1_0",
+            "a poll of 1_0, which reads as 10",
             &[(Poll, &[], Some("\"1_0\""))],
+            Ok(()),
+        ),
+        (
+            "a poll of 1__0",
+            &[(Poll, &[], Some("\"1__0\""))],
             Err((Check::Poll, Stop::NoNumber)),
         ),
     ]

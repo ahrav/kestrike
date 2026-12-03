@@ -31,8 +31,8 @@ const LAUNCHES: [(&str, &str); 4] = [
 const STARTS: [(&str, &str, &str); 9] = [
     ("src/fis_controller/aws.rs", "call", "child"),
     ("src/fis_controller/aws.rs", "call", "output"),
-    ("src/fis_controller/aws.rs", "starts", "child"),
-    ("src/fis_controller/aws.rs", "starts", "spawn"),
+    ("src/fis_controller/aws.rs", "started_by", "child"),
+    ("src/fis_controller/aws.rs", "started_by", "spawn"),
     ("src/fis_controller/judge.rs", "judge", "output"),
     ("src/fis_controller/lane_case.rs", "start", "spawn"),
     ("src/fis_controller/lane_case.rs", "start", "spawn_holding"),
@@ -612,11 +612,12 @@ fn starts(sources: &[Source]) -> Vec<Start> {
     found
 }
 
-const SENDERS: [(&str, bool, usize); 4] = [
+const SENDERS: [(&str, bool, usize); 5] = [
     ("ask", false, 3),
     ("call", false, 3),
     ("call", true, 1),
     ("starts", true, 1),
+    ("started_by", true, 1),
 ];
 
 /// `builds` requires at least one definition of `callee`. Each body must end in `words(..)`,
@@ -1111,7 +1112,7 @@ fn the_controller_s_source_sends_only_describes_and_fis_calls() {
         (
             "a start of the call's command elsewhere",
             "src/fis_controller/aws.rs",
-            "        Ok(true)\n    }\n",
+            "        Ok(stopped)\n    }\n",
             "\n    fn again(&self, words: &[OsString]) {\n        let _ = self.child(words);\n    }\n",
             Change {
                 start: Some(("src/fis_controller/aws.rs", "again", "child")),
@@ -1119,9 +1120,19 @@ fn the_controller_s_source_sends_only_describes_and_fis_calls() {
             },
         ),
         (
+            "a start of words of its own",
+            "src/fis_controller/aws.rs",
+            "        Ok(stopped)\n    }\n",
+            "\n    fn own(&self, record: &mut Record<'_>) {\n        let _ = self.started_by(record, &[OsString::from(\"ec2\"), OsString::from(\"detach-volume\")], Child::kill, Child::wait);\n    }\n",
+            Change {
+                send: &[("src/fis_controller/aws.rs", "own")],
+                ..Change::default()
+            },
+        ),
+        (
             "a renamed import",
             "src/fis_controller/aws.rs",
-            "use std::process::{Child, Command, Stdio};\n",
+            "use std::process::{Child, Command, ExitStatus, Stdio};\n",
             "use std::process::Command as Started;\n",
             Change {
                 escape: Some("src/fis_controller/aws.rs: a use item renames"),
