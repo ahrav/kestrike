@@ -470,17 +470,16 @@ pub fn soak_bound<W: Write>(
     bound: BoundConfig,
     receipt: impl FnOnce(&Path) -> Result<W, String>,
 ) -> Result<Option<SoakFailure>, String> {
-    let reservations = super::policy::reservation_inputs(
-        |name| std::env::var(name).map_err(|_| OperatorInputError::Missing(name)),
-        mappings,
-    )
+    let reservations = super::policy::reservation_inputs(|name| {
+        std::env::var(name).map_err(|_| OperatorInputError::Missing(name))
+    })
     .map_err(|error| format!("reservation inputs: {error}"))?;
     let serving =
         operator_serving(|name| std::env::var(name).map_err(|_| OperatorInputError::Missing(name)))
             .map_err(|error| format!("serving inputs: {error}"))?;
     let mut lock = owner_lock(mappings)?;
     let receipt = receipt(lock.state_dir())?;
-    let (nvme, reach, opened, claim) = store_opened(&Host::system(), &mut lock, reservations)?;
+    let (nvme, reach, opened, claim) = store_opened(&Host::system(), &mut lock)?;
     let Opened {
         session,
         mut client,
@@ -566,11 +565,10 @@ pub(super) fn composed<'c>(
 pub(super) fn store_opened(
     host: &Host,
     lock: &mut OwnerLock,
-    reservations: Option<ReservationLimits>,
 ) -> Result<(NvmeBinding, Reach, Opened, Option<DeviceClaim>), String> {
     let Recorded { nvme, .. } = recorded(host, lock)?;
     let reach = super::store::reach(&nvme);
-    super::policy::admitted(&nvme, reach, reservations).map_err(|refused| refused.to_string())?;
+    super::policy::admitted(&nvme, reach).map_err(|refused| refused.to_string())?;
     let claim = (reach != Reach::Shared)
         .then(|| DeviceClaim::acquire(host, &nvme))
         .transpose()

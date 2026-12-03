@@ -7,7 +7,7 @@ use crate::failover::records::Reach;
 use crate::failover::single_reach::SingleReachCheck;
 use crate::soak::bound::{OperatorInputError, operator_reservations, store_opened};
 use crate::soak::bound_tests::store_files;
-use crate::storage::{OpenReason, ReservationLimits};
+use crate::storage::OpenReason;
 
 thread_local! {
     pub(super) static SIMULATED: Cell<bool> = const { Cell::new(false) };
@@ -24,10 +24,6 @@ pub(crate) fn simulated<T>(setup: &mut Setup, run: impl FnOnce(&mut Setup) -> T)
     SIMULATED.set(true);
     let _restore = Restore;
     run(setup)
-}
-
-fn limits() -> ReservationLimits {
-    ReservationLimits::new(2, 2, 10, 10).unwrap()
 }
 
 pub(in crate::soak) fn mapped(setup: &Setup, kind: DeviceKind, pci: (u16, u16)) -> NvmeBinding {
@@ -61,16 +57,13 @@ fn a_single_reach_mapping_ends_by_its_reach_code_ahead_of_the_store_and_the_test
             kind: kind.name(),
             code: OpenReason::SingleReach(SingleReachCheck::Reach(Reach::Instance)),
         };
-        assert_eq!(
-            admitted(&nvme, Reach::Instance, Some(limits())),
-            Err(expected.clone())
-        );
-        let refused = store_opened(&host, &mut setup.lock, Some(limits())).map(drop);
+        assert_eq!(admitted(&nvme, Reach::Instance), Err(expected.clone()));
+        let refused = store_opened(&host, &mut setup.lock).map(drop);
         assert_eq!(refused, Err(expected.to_string()), "{kind}");
         assert_eq!(store_files(&setup.state), None, "{kind}: no soak store");
         let _assumed = crate::storage::device::assume_supplies(kind);
         let opened = simulated(&mut setup, |setup| {
-            store_opened(&host, &mut setup.lock, Some(limits())).map(|(_, reach, opened, _)| {
+            store_opened(&host, &mut setup.lock).map(|(_, reach, opened, _)| {
                 (
                     reach,
                     opened.read.read().value().reach,
@@ -84,7 +77,7 @@ fn a_single_reach_mapping_ends_by_its_reach_code_ahead_of_the_store_and_the_test
             before.is_some(),
             "{kind}: premise: the entry's open left a store"
         );
-        let again = store_opened(&host, &mut setup.lock, Some(limits())).map(drop);
+        let again = store_opened(&host, &mut setup.lock).map(drop);
         assert_eq!(again, Err(expected.to_string()), "{kind}");
         assert_eq!(
             store_files(&setup.state),
@@ -99,8 +92,8 @@ fn an_ebs_mapping_opens_a_store_of_shared_reach_outside_the_test_entry() {
     let mut setup = Setup::new();
     let host = setup.host().clone();
     let nvme = mapped(&setup, DeviceKind::Ebs, (0x1d0f, 0x8061));
-    assert_eq!(admitted(&nvme, Reach::Shared, Some(limits())), Ok(()));
-    let (_, reach, opened, _) = store_opened(&host, &mut setup.lock, Some(limits())).unwrap();
+    assert_eq!(admitted(&nvme, Reach::Shared), Ok(()));
+    let (_, reach, opened, _) = store_opened(&host, &mut setup.lock).unwrap();
     assert_eq!(
         (reach, opened.read.read().value().reach),
         (Reach::Shared, Reach::Shared)
@@ -112,7 +105,6 @@ fn an_ebs_mapping_opens_a_store_of_shared_reach_outside_the_test_entry() {
 #[test]
 fn the_reservation_inputs_stay_mandatory_whatever_the_mappings_record() {
     let setup = Setup::new();
-    let path = setup.state.join("mappings");
     let full = |name: &'static str| -> Result<String, OperatorInputError> {
         Ok(match name {
             "KESTRIKE_N_REG" => "3",
@@ -130,7 +122,7 @@ fn the_reservation_inputs_stay_mandatory_whatever_the_mappings_record() {
     ] {
         mapped(&setup, kind, (0x1d0f, device));
         assert_eq!(
-            reservation_inputs(full, &path),
+            reservation_inputs(full),
             Ok(Some(operator_reservations(full).unwrap())),
             "{kind}"
         );
@@ -140,7 +132,7 @@ fn the_reservation_inputs_stay_mandatory_whatever_the_mappings_record() {
                 false => full(name),
             };
             assert_eq!(
-                reservation_inputs(without, &path),
+                reservation_inputs(without),
                 Err(OperatorInputError::Missing(absent)),
                 "{kind} without {absent}"
             );
@@ -150,7 +142,7 @@ fn the_reservation_inputs_stay_mandatory_whatever_the_mappings_record() {
             name => full(name),
         };
         assert_eq!(
-            reservation_inputs(three, &path),
+            reservation_inputs(three),
             Err(OperatorInputError::Invalid("KESTRIKE_N_RESV")),
             "{kind}"
         );

@@ -1038,10 +1038,8 @@ fn a_binding_of_a_kind_the_driver_does_not_attach_refuses_before_the_soak_store(
     ];
     let mut setup = Setup::new();
     let host = setup.host().clone();
-    let limits = ReservationLimits::new(2, 2, 10, 10).unwrap();
     let mut open = |setup: &mut Setup| {
-        store_opened(&host, &mut setup.lock, Some(limits))
-            .map(|(_, _, opened, _)| opened.session.epoch().get())
+        store_opened(&host, &mut setup.lock).map(|(_, _, opened, _)| opened.session.epoch().get())
     };
     assert_eq!(store_files(&setup.state), None, "premise: no soak store");
     let mut wrong = Vec::new();
@@ -1087,14 +1085,13 @@ fn a_second_single_reach_soak_of_one_mapping_ends_at_the_device_lock_ahead_of_it
     let host = first.host().clone();
     let nvme = mapped(&first, DeviceKind::Nvme, (0x1d0f, 0xcd01));
     assert_eq!(mapped(&second, DeviceKind::Nvme, (0x1d0f, 0xcd01)), nvme);
-    let limits = ReservationLimits::new(2, 2, 10, 10).unwrap();
     let held = format!(
         "attach: {}",
         SpdkAttachError::DeviceLock(std::io::ErrorKind::WouldBlock)
     );
     let open = |setup: &mut Setup| {
         simulated(setup, |setup| {
-            store_opened(&host, &mut setup.lock, Some(limits))
+            store_opened(&host, &mut setup.lock)
                 .map(|(_, _, opened, claim)| (opened.read.read().value().attempts, claim))
         })
     };
