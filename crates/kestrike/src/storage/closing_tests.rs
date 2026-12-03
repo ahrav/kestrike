@@ -13,14 +13,10 @@ use super::lookup_tests::hit_key;
 use super::lookup_tests::{body, key, lookup, publish, ready, reserved, ticks};
 use super::owner::Storage;
 use super::probe;
-use super::publish_tests::{PAGE, RETRIES, index_config, storage, storage_with};
+use super::publish_tests::{PAGE, RESERVED_BIT, RETRIES, index_config, storage, storage_with};
 use super::release::{PARKED_PROBE, RETIRED_PROBE, SERVICE_CONTROLS, SERVICE_PER_SLOT};
 use super::test_platform::{Op, TestPlatform, blocked, finalize};
-use crate::index::{BucketView, CONTROL_MASK, PAIRS, ShardIndex, is_occupied};
-
-/// A control bit outside every lane, which no store ever sets.
-const RESERVED_BIT: u64 = 1 << 60;
-const _: () = assert!(RESERVED_BIT & CONTROL_MASK == 0);
+use crate::index::{BucketView, PAIRS, ShardIndex, is_occupied};
 
 /// A deadline 100 seconds into the engine's nanosecond timeline.
 const DEADLINE: u64 = 100 * 1_000_000_000;

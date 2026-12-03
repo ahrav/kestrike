@@ -55,8 +55,11 @@ fn arena() -> (BufferArena<TestPlatform>, Log) {
     .unwrap();
     let mut budget = EngineBudget::new(usize::MAX);
     let arena = BufferArena::initialize(&validated, platform, &mut budget).unwrap();
-    // A 16-byte record and a 4-byte free-stack entry per buffer, charged with the backing.
-    assert_eq!(budget.used(), TWO_MIB + 7 * 20);
+    // The budget includes the backing, `Pools`, two 8-byte reference counts, and 20 bytes per buffer (16-byte record plus 4-byte free-stack entry).
+    assert_eq!(
+        budget.used(),
+        TWO_MIB + size_of::<super::Pools>() + 16 + 7 * 20
+    );
     (arena, log)
 }
 

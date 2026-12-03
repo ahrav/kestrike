@@ -652,7 +652,7 @@ fn control_a_mended_tear_fails_safety_by_the_exposure_rule_at_the_second_recover
 }
 
 #[test]
-fn a_mend_lands_the_plants_own_tear_alone_and_a_tape_tear_stays_failed_at_every_later_recovery() {
+fn a_mended_tear_stays_unapplied_behind_a_tape_tear() {
     let report = run(&Config {
         torn: true,
         plant: Some((Plant::MendedTear, 2)),

@@ -1,15 +1,17 @@
 //! Owner starts refused at or after the boot nonce draw.
 //!
-//! An owner start that is refused returns its bundle and its transport and leaves the engine budget as it was. The
-//! refusals here are the ones at or after the boot nonce draw: a nonce of all zeros and a failed draw (`Entropy`),
-//! a key of the wrong length (`Keys`), a PUT grant that names an unconfigured principal (`Permits`), and a budget
-//! one byte short of the owner's whole charge (`Budget`).
+//! An owner start that is refused returns its bundle and its transport and leaves the engine budget as it was, and
+//! the transport it returns has taken no reclaim and no receive call. The refusals here are the ones at or after
+//! the boot nonce draw: a nonce of all zeros and a failed draw (`Entropy`), a key of the wrong length (`Keys`), a
+//! PUT grant that names an unconfigured principal (`Permits`), and a budget one byte short of the owner's whole
+//! charge (`Budget`).
 //!
 //! The first scenario runs the five refusals in turn over one stack. Each start gets a budget that already carries
 //! a charge, the configuration that passes every check before the draw, a nonce closure that counts its calls, and
 //! the bundle and transport the refusal before it returned. After the last refusal the returned bundle and
-//! transport start an owner under a budget with room for exactly one owner. The second scenario starts an owner
-//! over a fresh stack with the same inputs and no refusal before it.
+//! transport start an owner under a budget with room for exactly one owner: the owner carries the supplied
+//! nonce, and the budget ends full with its limit unchanged. The second scenario runs a first start twice, each
+//! over a fresh stack with the same inputs and no refusal before it, and compares the bytes the two charge.
 //!
 //! Each scenario decides its verdict into a value, returns its fixtures and then asserts, so a failure ends in a
 //! result line.
@@ -250,6 +252,12 @@ fn refusals_then_a_start(charge: usize) -> Verdict {
                 before.limit()
             ));
         }
+        if (refused.transport.reclaims, refused.transport.receives) != (0, 0) {
+            departures.push(format!(
+                "the transport returned by the start refused for {name} has taken {} reclaims and {} receives",
+                refused.transport.reclaims, refused.transport.receives
+            ));
+        }
         parts = (refused.bundle, refused.transport);
     }
     let mut budget = charged(PRIOR + charge)?;
@@ -271,15 +279,22 @@ fn refusals_then_a_start(charge: usize) -> Verdict {
         },
     );
     match started {
-        Ok(owner) if owner.boot_nonce() != NONCE => departures.push(format!(
-            "the owner started from the returned bundle and transport carries the nonce {:?}",
-            owner.boot_nonce()
-        )),
-        Ok(_) if budget.used() != PRIOR + charge => departures.push(format!(
-            "the owner started from the returned bundle and transport charges {}, not the {charge} a first start charges",
-            budget.used() - PRIOR
-        )),
-        Ok(_) => {}
+        Ok(owner) => {
+            if owner.boot_nonce() != NONCE {
+                departures.push(format!(
+                    "the owner started from the returned bundle and transport carries the nonce {:?}",
+                    owner.boot_nonce()
+                ));
+            }
+            let whole = PRIOR + charge;
+            if (budget.used(), budget.limit()) != (whole, whole) {
+                departures.push(format!(
+                    "the owner started from the returned bundle and transport leaves the budget at {} used of {}, not at {whole} of {whole}: the prior {PRIOR} and the {charge} a first start charges",
+                    budget.used(),
+                    budget.limit()
+                ));
+            }
+        }
         Err(refused) => departures.push(format!(
             "the returned bundle and transport start no owner under a budget with room for one: {:?}",
             refused.error
@@ -289,7 +304,8 @@ fn refusals_then_a_start(charge: usize) -> Verdict {
 }
 
 /// A start refused at the nonce draw, at the key set, at the PUT grant or at the budget returns a bundle and a
-/// transport that start an owner afterwards, and leaves a budget that already carried a charge exactly as it was.
+/// transport that start an owner afterwards, makes no reclaim or receive call on that transport, and leaves a
+/// budget that already carried a charge exactly as it was.
 #[test]
 fn a_start_refused_at_or_after_the_nonce_draw_returns_its_parts_and_leaves_the_budget() {
     let verdict = first_charge().and_then(refusals_then_a_start);

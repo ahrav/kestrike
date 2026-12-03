@@ -5,7 +5,6 @@ use super::exit::Exit;
 use super::gate::HostGate;
 use super::serve::{Custody, Unbrought, take_named};
 use crate::failover::records::{Label, LabelState, Reach, ShardRecord};
-use crate::failover::retire::Target;
 use crate::failover::serving::State;
 use crate::net::{Datagrams, Owner};
 use crate::storage::store::{Client, Read, Store, StoreError, WatermarkLog};
@@ -133,9 +132,8 @@ where
         return Fallback::Kept;
     };
     let record = read.value();
-    let own = record.shard == session.shard() && record.active == session.active();
     let named = match record.checkpoint {
-        Some(named) if own && Target::of(record) == target => named,
+        Some(named) if read.names_tenure(session) => named,
         _ => return Fallback::Kept,
     };
     let warm = owner.recovery_report().warm;

@@ -12,6 +12,8 @@
 //!
 //! The gate's Report is the serving machine's pending Report, so the Report deadline, the window renewal of an own-holder Report and the withdrawal on retirement evidence apply to it; the gate's verdict applies before the machine's event. On an open, unlost volume, a serving machine that withdraws, closes or reaches its window's end while the gate runs ends the attach `Unfenced(AuthorityLost)`, also after the owner's withdrawal close effects stopped metadata, and so does the gate's Report when it completes under such a machine. A close or the volume's loss during the gate keeps the outcome `Bootstrapping`. After a readiness withdrawal by [`Storage::withdraw`](super::super::Storage::withdraw) under a serving machine that still holds authority, an outstanding gate command still takes its verdict: a refused or failed command ends the attach `Unfenced`, and a passing Report sets the gate while the readiness word stays `Withheld`, so no medium command follows.
 //!
+//! GATE-COMMAND-DEADLINE: the gate reads the serving clock before it submits a Register or an Acquire, and an accepted submit makes that reading the owner's latest sample. Each tick applies its terminals before its metadata step checks the deadline. If the command is still pending and the owner's latest deadline sample exceeds that reading by more than `limits.preempt_timeout()`, the attach ends `Unfenced(CommandFailed)` for that step. The overdue command is the gate's last command. The medium gate stays shut when the command completes later (GATE-BEFORE-MEDIUM).
+//!
 //! The Register, Acquire and Report gate judges the registrant set one Report shows. It drains no earlier incarnation's commands, and it admits an earlier incarnation registered under the same host ID and key as this attach. A Register or Acquire that a registration of another key refuses ends `CommandFailed`; another pair in a successful Report ends `ForeignHolder` or `ForeignRegistrant`.
 
 use super::super::device::{
@@ -213,6 +215,7 @@ pub enum GateRefusal {
     /// pending [`Basis::Report`] value belongs to the driver's pair and the driver states single reach only.
     Unsupported,
     /// The table refused the Register, the Acquire or the Report for a reason other than a full queue or the device's loss, or the command completed without success; a Report whose status deposes the serving machine ends `AuthorityLost` instead.
+    /// `CommandFailed` also covers a Register or an Acquire that stays pending past `preempt_timeout`.
     CommandFailed(GateStep),
     /// The serving machine withdrew, closed or reached its window's end while the gate ran, or rejected the boundary crossing of a passing gate.
     AuthorityLost,
@@ -331,10 +334,10 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         };
         let submitted = match step {
             GateStep::Register => {
-                self.submit_ordered(|_| ReservationCommand::Register { new: token.key })
+                self.submit_timed(ReservationCommand::Register { new: token.key })
             }
             GateStep::Acquire => {
-                self.submit_ordered(|_| ReservationCommand::Acquire { current: token.key })
+                self.submit_timed(ReservationCommand::Acquire { current: token.key })
             }
             GateStep::Report => self.submit_report(),
         };
@@ -356,6 +359,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             step,
             pending: Some(submitted),
         };
+        self.metadata.gate_since = self.authority.now;
         1
     }
 
@@ -387,6 +391,30 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         let own = fenced.own();
         self.serving_token()
             .is_some_and(|token| (token.exhid, token.key) != (own.exhid, own.key))
+    }
+
+    /// Successful submission records the pre-submit clock reading in `authority.now`, which `gate_step` copies to `gate_since`; a submission error skips that update.
+    fn submit_timed(&mut self, command: ReservationCommand) -> Result<CommandToken, Unsent> {
+        let now = self.authority.reading().ok_or(Unsent::Deferred)?;
+        let token = self.submit_ordered(|_| command)?;
+        self.authority.now = now;
+        Ok(token)
+    }
+
+    /// The refusal that ends the gate at this tick: `AuthorityLost` when the serving machine lost authority while the gate runs, else `CommandFailed` for a pending `Register` or `Acquire` whose submit sample the owner's latest deadline sample exceeds by more than `limits.preempt_timeout()`.
+    pub(super) fn gate_refusal(&self) -> Option<GateRefusal> {
+        let Phase::Gate { step, pending } = self.metadata.phase else {
+            return None;
+        };
+        if self.gate_authority_lost() {
+            return Some(GateRefusal::AuthorityLost);
+        }
+        if pending.is_none() || step == GateStep::Report {
+            return None;
+        }
+        let limits = self.table.reservation_limits()?;
+        (self.authority.now.saturating_sub(self.metadata.gate_since) > limits.preempt_timeout())
+            .then_some(GateRefusal::CommandFailed(step))
     }
 
     /// Whether a gate step runs at this tick; `metadata_ready` and `metadata_step` both read this predicate. Before the fencing boundary, a step runs under a pending value or a serving token and decides the gate. With neither value, a step runs for a driver that states both reservation limits and single reach, or states neither, and ends that driver's gate `Unfenced(Unsupported)`; a driver that states exactly one of the two waits. In a test build with the ungated pass set, its default, the step for a driver that states neither leaves the gate waiting while the authority holds neither value.

@@ -376,6 +376,15 @@ pub enum BlockWrite {
     Sealed,
 }
 
+impl BlockWrite {
+    pub(crate) fn other(self) -> Self {
+        match self {
+            Self::Atomic => Self::Sealed,
+            Self::Sealed => Self::Atomic,
+        }
+    }
+}
+
 /// The Identify data a driver captured at attach, with its decoding and the
 /// driver's transfer limits. `decoded` is [`IdentifyFacts::decode`] of `raw`.
 #[derive(Debug, Clone, PartialEq, Eq)]

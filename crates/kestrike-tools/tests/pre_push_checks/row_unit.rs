@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 
-use super::chaos_checks::{HOST_STOP_CASES, HOST_STOP_RUN};
+use super::chaos_checks::{GAMEDAY_RUN, HOST_STOP_CASES, HOST_STOP_RUN};
 use super::push::{
     Fixture, ROW_LOCK, Tool, alive, directory, finished, group_ended, process_id, signal, waited,
 };
@@ -826,6 +826,95 @@ fn a_tool_that_ends_unlocks_once_the_row_s_group_has_ended_and_not_before() {
         locked(&probe),
         "the lock of a row whose cargo left no process is free at once"
     );
+}
+
+/// One push runs the host stop row and the game-day row, so the tool holds two `cargo` leaders. The
+/// stand-in of the row `left` leaves a process in its group and the other leaves none. The notice names
+/// the group of the row that left the process, in either order, so the tool probes the group of each
+/// leader it started. The tool reaped both leaders: a leader it left unreaped passes to the test
+/// process, which is a subreaper, and a wait for its id there would find it. The case's probe of
+/// each id takes no status and accepts `ECHILD` alone. The member the stand-in left is the test
+/// process's unreaped child until the case reaps it, so its group's id names no other group, and
+/// the case sends that group no signal.
+#[test]
+fn a_push_of_both_cargo_rows_probes_and_reaps_the_leader_of_each() {
+    for left in [1, 2] {
+        let mut fx = Fixture::new();
+        let held = fx.commit(&[
+            (HOST_STOP_CASES, ""),
+            ("crates/kestrike-tools/tests/gameday_judge.rs", ""),
+        ]);
+        let head = fx.commit(&[
+            (INPUT, "{}\n"),
+            ("verification/readiness/gamedays.json", "{}\n"),
+        ]);
+        fx.set("STUB_LEAVE", "group");
+        fx.set("STUB_LEAVE_AT", left.to_string());
+        let run = fx.push(&[(&head, &held)]);
+        assert_eq!(run.code, Some(0), "{left}: {}", run.stderr);
+        assert_eq!(fx.ran(), [GAMEDAY_RUN, HOST_STOP_RUN], "{left}");
+        let leaders: Vec<libc::pid_t> = fs::read_to_string(fx.logged(".leaders"))
+            .expect("each stand-in cargo logs its process id")
+            .lines()
+            .map(|line| line.parse().expect("a line holds a process id"))
+            .collect();
+        assert_eq!(leaders.len(), 2, "{left}: {leaders:?}");
+        assert_ne!(leaders[0], leaders[1], "{left}");
+        let inside = process_id(&fx.logged(".left"));
+        // SAFETY: `getpgid` takes one integer and touches no memory of the caller.
+        let group = unsafe { libc::getpgid(inside) };
+        assert_eq!(
+            group,
+            leaders[left - 1],
+            "{left}: the row's cargo leads the group"
+        );
+        let probe = opened(&fx);
+        let taken = locked(&probe);
+        let unreaped: Vec<(libc::pid_t, Option<i32>)> = leaders
+            .iter()
+            .filter_map(|leader| {
+                let id = libc::id_t::try_from(*leader).expect("a process id is positive");
+                // SAFETY: `info` is a zeroed `siginfo_t` that outlives the call. `WNOWAIT` leaves
+                // a child of that id waitable, so the probe takes no status from another case.
+                let probed = unsafe {
+                    let mut info: libc::siginfo_t = std::mem::zeroed();
+                    let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+                    libc::waitid(libc::P_PID, id, &mut info, options)
+                };
+                let error = std::io::Error::last_os_error().raw_os_error();
+                let absent = probed == -1 && error == Some(libc::ECHILD);
+                (!absent).then_some((*leader, (probed == -1).then_some(error).flatten()))
+            })
+            .collect();
+        fs::write(fx.logged(".release"), "").expect("the process in the group is released");
+        let ended = waited(|| !super::push::group_alive(group));
+        assert!(
+            run.stderr.ends_with(&notice(&fx, &head, group)),
+            "{left}: {}",
+            run.stderr
+        );
+        assert_eq!(
+            run.stderr.matches("may still run").count(),
+            1,
+            "{left}: {}",
+            run.stderr
+        );
+        assert!(
+            !taken,
+            "{left}: the lock stays held while a process of a row's group runs"
+        );
+        assert_eq!(
+            unreaped,
+            Vec::new(),
+            "{left}: the tool reaped each leader, so the probe of each id answers ECHILD alone"
+        );
+        assert!(ended, "{left}: the process in the group ends");
+        assert!(
+            waited(|| locked(&probe)),
+            "{left}: the lock is free once the row's group has ended"
+        );
+        drop(released(probe));
+    }
 }
 
 #[test]

@@ -201,7 +201,9 @@ pub(crate) fn keeps_volume(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Retention {
     pub(crate) shard: Shard,
-    /// The tenures of the shard that activated.
+    /// The tenures of the shard that activated and owe a sweep: each one that activated, less each one a crash of
+    /// its host dropped while its bring-up ran, before its client session opened. Such a tenure entered no
+    /// activation in the shard's history and reached no sweep.
     pub(crate) activations: usize,
     /// Each tenure that reached its sweep has one entry, `None` for a skipped sweep. A sweep result counts
     /// requested objects and exact-byte matches.
@@ -221,8 +223,10 @@ pub(crate) enum Judged {
 }
 
 /// In order: `Fail` on the first shard with a sweep that ran short, a violated history rule, or an unserved entry on
-/// a shard whose tenures all swept; `Unrun` when there is no shard, when a shard holds no sweep, or when an
-/// activated tenure did not sweep; `Inconclusive` when a history is undecided; `Pass`.
+/// a shard whose tenures all swept; `Unrun` when there is no shard, when a shard holds no sweep, or when a tenure
+/// that owes a sweep ([`Retention::activations`]) did not sweep; `Inconclusive` when a history is undecided; `Pass`.
+/// A tenure its host's crash dropped before its client session opened owes none, so a shard whose every other
+/// tenure swept passes with it.
 pub(crate) fn retained(shards: &[Retention]) -> Verdict {
     let skipped = |shard: &Retention| {
         shard.sweeps.is_empty()
@@ -850,7 +854,7 @@ pub(crate) type PageFences = (Shard, Vec<Vec<u64>>);
 /// unknown reply and its confirming write both carry the session, and the first one is taken; the fleet's zone
 /// scenarios arm no store fault, so each page holds one fence write per tenure.
 pub(crate) fn fence_commits(pages: &[Vec<u64>], tenure: Tenure) -> Vec<Option<usize>> {
-    let session = (tenure.g << 32) | tenure.a;
+    let session = super::degraded::fence_of(tenure);
     let commit = |versions: &Vec<u64>| {
         let first = versions.iter().position(|&fence| fence == session);
         first.map(|at| at + 1)
@@ -1857,9 +1861,10 @@ fn unscripted_plane(report: &super::Report) -> Option<Verdict> {
 }
 
 /// The failure of a run whose store windows are not its script's: each names an episode of the run's script
-/// ([`windowed`]) and holds that episode's action and reach, an outage, latency or unknown-reply window that healed
-/// did so its episode's rounds after it fired, a drawn-cycles window that never healed names an episode with no
-/// heal, and no two name one episode, or else it fails [`UNSCRIPTED`]; and each fired in the round the driver
+/// ([`windowed`]) that keeps a window, a store arm or a store window on the store's clock (`Action::counted`), and
+/// holds that episode's action and reach, an outage, latency or unknown-reply window that healed did so its
+/// episode's rounds after it fired, a drawn-cycles window that never healed names an episode with no heal, and
+/// no two name one episode, or else it fails [`UNSCRIPTED`]; and each fired in the round the driver
 /// logged its episode's trigger holding, and fired and healed inside its run and, under the drawn cycles, inside
 /// the span of its drawn round ([`window_fired_by_trigger`]), or else it fails [`UNFIRED`]. The serving judgment
 /// reads its own window against its scenario first (`owner_verdict`). Each store window the drawn rounds define
@@ -1870,7 +1875,10 @@ fn unscripted_plane(report: &super::Report) -> Option<Verdict> {
 /// rounds after the last firing or heal of its script, which is longer than that window, so the fleet closes the
 /// window in every drawn run, and a window held without it gives the heal bound no span to read
 /// (`window_verdict`). A drawn-cycles report whose log lacks a drawn round reads no failure here ([`windowed`]),
-/// and one that holds no window for a store-window episode its drawn rounds define fails.
+/// and one that holds no window for a store-window episode its drawn rounds define fails. A run opens a window for
+/// a counted action alone (`Faults::windows`), so a window under another episode, such as a crash or a
+/// control-plane outage, is a row no run writes: read as its episode's, it would stand for the fault's heal and
+/// first recovery window in the witnesses of a report that holds no control-plane row (`plane_witnesses`).
 fn unscripted_window(report: &super::Report) -> Option<Verdict> {
     let script = windowed(report)?;
     let triggers = triggers(report);
@@ -1886,7 +1894,8 @@ fn unscripted_window(report: &super::Report) -> Option<Verdict> {
             _ => true,
         };
         let scripted = episode.is_some_and(|(action, reach, heal)| {
-            *action == window.action && *reach == window.reach && timed(heal)
+            let own = *action == window.action && *reach == window.reach;
+            action.counted() && own && timed(heal)
         });
         let at = format!("{:?} fired {}", window.action, window.fired);
         if !scripted || !fired.insert(window.episode) {

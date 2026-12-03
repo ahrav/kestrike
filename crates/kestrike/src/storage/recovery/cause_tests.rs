@@ -1,24 +1,30 @@
 //! The decoder assigns `Saved` to refusals caused by malformed or inconsistent saved state, and `Limit` to refusals
-//! of saved state outside `LoadLimits`.
+//! of saved state outside `LoadLimits`. The decoder assigns `Limit` when each failed unit verifies under the other
+//! block-write encoding.
 
 use super::LoadCause::{Limit, Saved};
-use super::checkpoint::{UNIT_LEN, encode};
+use super::checkpoint::{Counted, SlotLoad, UNIT_LEN, encode, encode_counted};
 use super::checkpoint_tests::{Fed, checkpoint, entries, limits};
 use super::delta::Record;
 use super::delta_tests::wide;
 use super::{CaptureEntry, LoadCause, LoadLimits, LoadRefusal};
 use crate::storage::IO_UNIT;
+use crate::storage::device::BlockWrite;
 use crate::storage::extent::ExtentLocator;
 use crate::storage::geometry::DIRECT_UNITS;
 use crate::storage::record::Crc32c;
 
 type Verdict = (Result<(), LoadRefusal>, Option<LoadCause>);
 
-fn fed(mut fed: Fed, units: &[Box<[u8; UNIT_LEN]>]) -> Verdict {
+fn loaded(mut fed: Fed, units: &[Box<[u8; UNIT_LEN]>]) -> SlotLoad {
     for (at, unit) in units.iter().enumerate() {
         fed.land(at, &unit[..]);
     }
-    let load = fed.finish();
+    fed.finish()
+}
+
+fn fed(fed: Fed, units: &[Box<[u8; UNIT_LEN]>]) -> Verdict {
+    let load = loaded(fed, units);
     (load.verdict, load.cause)
 }
 
@@ -224,6 +230,59 @@ fn an_inconsistent_slot_is_saved_unless_the_limits_fail_their_own_check() {
     );
     assert_eq!(landed(&ours, invalid), (Err(LoadRefusal::Limits), None));
     assert_eq!(landed(&ours, limits()), (Ok(()), None));
+}
+
+#[test]
+fn failed_units_that_leave_no_entry_read_limit_only_when_each_verifies_under_the_other_encoding() {
+    let crc = Crc32c::detect();
+    let entries = entries(60);
+    let slot = |write: BlockWrite, capture: u32| {
+        let members = (&entries[..], Counted::of(&entries));
+        let seal = (crc, write);
+        encode_counted(
+            seal,
+            checkpoint(capture),
+            members,
+            u32::MAX,
+            &mut Vec::new(),
+        )
+        .unwrap()
+    };
+    let read = |by: BlockWrite, units: &[Box<[u8; UNIT_LEN]>]| {
+        let reader = match by {
+            BlockWrite::Atomic => Fed::new(units.len(), 4),
+            BlockWrite::Sealed => Fed::of_sectored(units.len(), 5),
+        };
+        let load = loaded(reader, units);
+        assert_eq!((load.verdict, load.cause), (Ok(()), None), "{by:?}");
+        let damage = load
+            .damage
+            .map(|damage| (damage.failed.clone(), damage.cause()));
+        (load.slot_found, damage)
+    };
+    for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        let units = slot(write, 5);
+        assert!(units.len() > 2, "premise: {write:?} fills two data units");
+        let all: Vec<u32> = (0..units.len() as u32).collect();
+        let mut flipped = units.clone();
+        flipped[2][UNIT_LEN - 1] ^= 0x01;
+        assert_eq!(read(write, &units), (60, None), "{write:?}: its own reader");
+        assert_eq!(
+            read(write.other(), &units),
+            (0, Some((all.clone(), Limit))),
+            "{write:?}: whole units under the other reader"
+        );
+        assert_eq!(
+            read(write.other(), &flipped),
+            (0, Some((all.clone(), Saved))),
+            "{write:?}: one unit fails its chunk crc under both encodings"
+        );
+        assert_eq!(
+            read(write.other(), &slot(write, 6)),
+            (0, Some((all, Saved))),
+            "{write:?}: units of another capture"
+        );
+    }
 }
 
 #[test]

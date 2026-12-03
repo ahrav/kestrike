@@ -12,9 +12,9 @@ use super::measure::{
     Admitted, Advance, Device, Standing, Stopped, Unclaimed, Untenured, admit, admit_by, admitted,
     admitted_by, advanced, attribute_within, awaited, begun, checked, claim_kind, claimed, cleared,
     closed, collides, concluded, custody_begun, custody_ended, device as probed, finished,
-    handed_back, load_of, mark, marked, node_entry, node_serial, outside_run, persisted,
-    persisted_by, pinned, placed, published, read_label, released_then, retired, runnable, sealed,
-    sealed_by, settled, shed, shown_attribute, staged, stale_step, stopped,
+    handed_back, load_of, mark, mark_written, marked, node_entry, node_serial, outside_run,
+    persisted, persisted_by, pinned, placed, published, read_label, released_then, retired,
+    runnable, sealed, sealed_by, settled, shed, shown_attribute, staged, stale_step, stopped,
 };
 use super::measure_tests::{clock, inputs, provenance, released, sh, stand_in, whole};
 use super::owner::{Refused, redrawn};
@@ -1157,6 +1157,83 @@ fn the_tenures_run_under_the_boot_marker_where_a_kill_proves_no_stop() {
         let refused: Result<(u8, Stopped), Untenured> = Err(refusal.clone());
         assert_eq!(custody_ended(dir, "b1", true, refused), Err(refusal));
     }
+}
+
+#[test]
+fn the_stop_mark_is_written_again_until_a_write_succeeds_under_a_boot_id() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let marker = dir.join("cell-unstopped");
+    std::fs::create_dir(&marker).unwrap();
+    let pauses = Cell::new(0);
+    let pause = || {
+        pauses.set(pauses.get() + 1);
+        if pauses.get() == 3 {
+            std::fs::remove_dir(&marker).unwrap();
+        }
+    };
+    mark_written(dir, || Some("b1".to_owned()), pause);
+    assert_eq!(pauses.get(), 3, "a pause behind each failed write");
+    assert_eq!(std::fs::read(&marker).unwrap(), b"b1");
+    assert!(marked(dir, "b1").unwrap_err().contains("reboot the host"));
+
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let (reads, pauses) = (Cell::new(0), Cell::new(0));
+    let boot = || {
+        reads.set(reads.get() + 1);
+        (reads.get() > 2).then(|| "b1".to_owned())
+    };
+    mark_written(dir, boot, || {
+        assert!(!dir.join("cell-unstopped").exists(), "no boot id, no mark");
+        pauses.set(pauses.get() + 1);
+    });
+    assert_eq!((reads.get(), pauses.get()), (3, 2));
+    assert_eq!(std::fs::read(dir.join("cell-unstopped")).unwrap(), b"b1");
+}
+
+#[test]
+fn the_command_holds_behind_its_own_unproven_stop_alone_and_ahead_of_its_parting() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let marker = dir.join("cell-unstopped");
+    std::fs::write(&marker, b"no boot's id").unwrap();
+    let refused = custody_begun(dir, "b1", false).unwrap_err();
+    assert!(refused.is_marked(), "{refused:?}");
+    let end = concluded(Err(refused), || panic!("a release ran under a stop mark"));
+    assert_eq!((end.unstopped, end.unproven), (true, false));
+    assert_eq!(std::fs::read(&marker).unwrap(), b"no boot's id");
+    let unproven = Stopped::Unproven("a driver's stop is unproven".to_owned());
+    let end = concluded(Ok((whole(&scratch), unproven)), || {
+        panic!("a release ran behind an unproven driver stop")
+    });
+    assert_eq!((end.unstopped, end.unproven), (true, true));
+    let unfinished = Stopped::Unfinished("the arena stayed held".to_owned());
+    let end = concluded(Ok((whole(&scratch), unfinished)), released);
+    assert_eq!((end.unstopped, end.unproven), (false, false));
+
+    let source = include_str!("measure.rs");
+    let command = &source[source.find("fn command(").unwrap()..];
+    let command = &command[..command.find("\n}\n").unwrap()];
+    let tail = concat!(
+        "    let exit = finished(&inputs, ended, locked, &mut std::io::stdout().lock());\n",
+        "    if unproven {\n",
+        "        let boot = || Some(device.boot.clone());\n",
+        "        mark_written(&inputs.state, boot, || std::thread::sleep(MARK_PAUSE));\n",
+        "    }\n",
+        "    parted(sealing, unstopped);\n",
+    );
+    assert!(command.contains(tail), "{command}");
+    assert_eq!(command.matches("mark_written(").count(), 1);
+    assert_eq!(
+        command.matches("unproven").count(),
+        3,
+        "the field, its binding and the hold"
+    );
+    let stated = "Where the stop mark cannot be written behind an unproven stop, the command does not end: \
+                  it keeps the owner lock and writes the mark again each second, and ending it there is a \
+                  killed owner.";
+    assert!(USAGE.replace('\n', " ").contains(stated));
 }
 
 #[test]

@@ -14,10 +14,11 @@ use std::sync::atomic::AtomicBool;
 
 use super::boundary_tests::free_runs;
 use super::readiness::{Event, State, Word};
+use super::reservation_cutoff_tests::tables;
 use super::reserve::INTERPOSE_AFTER_OPEN_READ;
 use super::reserve_tests::PAUSED;
 use super::test_platform::TestPlatform;
-use super::{ReserveError, SlotIndex, Storage, WorkBudget};
+use super::{ReserveError, Storage, WorkBudget};
 use crate::failover::serving::State as Authority;
 
 /// Body bytes of the one reservation every case makes.
@@ -60,32 +61,6 @@ const TO_LIVE: [Event; 3] = [
         rows: 0,
     },
 ];
-
-/// The ledger, every slot's state and incarnation, which slots the free-slot set holds, and the free
-/// runs of the extent bitmap.
-fn tables(storage: &Storage<TestPlatform>) -> impl PartialEq + std::fmt::Debug {
-    let report = storage.pool_report().expect("premise: the pool reports");
-    let count = report.descriptor.slot_count;
-    let slots: Vec<_> = (0..count)
-        .map(|slot| storage.slot_state(SlotIndex(slot)))
-        .collect();
-    let free_slots: Vec<bool> = {
-        let mut access = storage
-            .live_pool()
-            .expect("premise: a live pool")
-            .lock()
-            .expect("premise: the pool gate is free");
-        let mut tables = access.tables();
-        let free = tables.free_slots();
-        (0..count).map(|slot| free.contains(slot)).collect()
-    };
-    (
-        report.ledger.expect("premise: the gate is not poisoned"),
-        slots,
-        free_slots,
-        free_runs(storage),
-    )
-}
 
 /// How many slots the free-slot set holds.
 fn free_slot_count(storage: &Storage<TestPlatform>) -> usize {

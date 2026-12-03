@@ -259,7 +259,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         let storage = tenure.volume().storage();
         let fits = |class: &Class| {
             let decision = storage.decide_admission(Some(class.metadata), Some(class.body));
-            !matches!(decision, Decision::Ineligible(_))
+            class.staged() > 0 && !matches!(decision, Decision::Ineligible(_))
         };
         classes.iter().all(fits).then_some(())?;
         let reader = storage.register().ok()?;

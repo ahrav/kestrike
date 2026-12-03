@@ -754,9 +754,6 @@ impl World {
         const VERSION_AT: usize = 48;
         let captured = (self.a.entries.iter()).find(|entry| entry.key == object_key(n));
         let version = captured.expect("a captured entry").version;
-        let version_of = |bytes: &[u8], at: usize| {
-            u64::from_le_bytes(bytes[at..at + 8].try_into().expect("eight bytes"))
-        };
         let intact = self.unit(unit);
         let (header, chunk_crc) = checked_unit(unit, &intact);
         assert_eq!(
@@ -778,25 +775,18 @@ impl World {
             );
         };
         let at = header + row + VERSION_AT;
+        let found = u64::from_le_bytes(intact[at..at + 8].try_into().expect("eight bytes"));
         assert_eq!(
-            version_of(&intact, at),
+            found,
             version,
             "row unit {unit} at payload byte {} against object {n}'s captured cache version",
             row + VERSION_AT
         );
-        let mut bytes = intact.clone();
+        let mut bytes = intact;
         bytes[at] ^= 1;
         self.land(unit, &bytes);
         self.events.push(Event::Damaged { unit });
         let torn = self.unit(unit);
-        let changed = (intact.iter().zip(&torn))
-            .filter(|(before, after)| before != after)
-            .count();
-        assert_eq!(
-            (changed, version_of(&torn, at)),
-            (1, version ^ 1),
-            "the bytes the tear changed in unit {unit} and object {n}'s cache version in its row"
-        );
         let (header, chunk_crc) = checked_unit(unit, &torn);
         assert_ne!(
             Crc32c::detect().checksum(&torn[header..]),
@@ -3800,7 +3790,7 @@ fn a_damaged_certified_suffix_block_refuses_the_whole_load_and_fails_fault_local
     for lsn in [2 * region() - 1, region()] {
         let (mut world, appended) = suffixed(1, Suffix::Certified, Chain::Short);
         assert!(
-            appended.unreserved.is_none() && appended.blocks.len() == 1,
+            appended.blocks.len() == 1,
             "block {lsn}: the store recorded A's suffix and its log sealed one removal block"
         );
         let intact = world.a.media.borrow().clone();

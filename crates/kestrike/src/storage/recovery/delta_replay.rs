@@ -590,13 +590,9 @@ fn records(
                     Err(hole @ BlockHole::Header(HeaderMismatch::Key))
                         if !below || first.is_none() =>
                     {
-                        let other = match write {
-                            BlockWrite::Atomic => BlockWrite::Sealed,
-                            BlockWrite::Sealed => BlockWrite::Atomic,
-                        };
                         #[cfg(test)]
                         PROBES.with(|probes| probes.set(probes.get() + 1));
-                        crossed = verifies(crc, other, block, reader, &unit[..]);
+                        crossed = verifies(crc, write.other(), block, reader, &unit[..]);
                         Err(hole)
                     }
                     opened => opened,
