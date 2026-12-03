@@ -1,4 +1,8 @@
 //! The rules that assemble warm-recovery acceptance by failure class and evidence kind.
+//!
+//! [`check_source`], [`check_citation`] and [`check_class`] write values into their sentences by
+//! recursion, once for each level of a value's nesting, so each needs every value it reads, of the
+//! record, the context and `owner`, within [`json::MAX_DEPTH`](crate::json::MAX_DEPTH) levels.
 
 mod check;
 mod class;

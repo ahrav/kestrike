@@ -107,9 +107,10 @@ impl LaneAdapter {
     /// `limit` counts on [`std::time::Instant`] from the return of the spawn over the end of both
     /// output streams and the child's exit, so a descendant that holds a stream holds the call to the
     /// limit; the call has no deadline where adding `limit` to the first reading overflows `Instant`.
-    /// At the deadline, `lane` sends SIGKILL only to the child's PID and waits for the child without a
-    /// timeout. The caller therefore keeps SIGCHLD at its default disposition, or at a handler without
-    /// `SA_NOCLDWAIT`, and is the child's one waiter from its spawn until `lane` returns.
+    /// At the deadline, `lane` sends SIGKILL only to the PID of a child that still runs and waits for
+    /// the child without a timeout. The caller therefore keeps SIGCHLD at its default disposition, or
+    /// at a handler without `SA_NOCLDWAIT`, and is the child's one waiter from its spawn until `lane`
+    /// returns.
     ///
     /// # Errors
     ///

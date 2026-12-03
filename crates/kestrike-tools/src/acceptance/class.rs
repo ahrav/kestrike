@@ -33,7 +33,7 @@ pub const RETAINS: [&str; 2] = [RETAINED, "origin_demand"];
 /// stands for no entry. `sizing` is `None` where the run names no sizing inputs. A `sizing` that is
 /// `None` or not truthy, or an object without `scenarios`, gives each class an empty `sizing` list.
 /// A truthy non-object `sizing` or a present non-object `scenarios` value faults, and a class
-/// without a frame class gets an empty list once both read as objects.
+/// whose frame class is `null` gets an empty list once both read as objects.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Evidence {
     pub lanes: Vec<LaneEntry>,

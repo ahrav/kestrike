@@ -336,7 +336,8 @@ fn checked<'v>(inputs: &'v Value, record: &'v Object) -> Result<Checked<'v>, Ref
 /// orders the allowed comparison names only after `packages` passes. It returns a fault of kind
 /// [`Kind::Fault`](crate::hit_gate::Kind::Fault) where `classes` is absent or no object, a class is
 /// no object or lacks `package` or `frame`, a package is an array or an object, or two allowed
-/// names do not order.
+/// names do not order. It reads every class as an object before any class's `package`, so a later
+/// class that is no object faults ahead of an earlier package that is an array or an object.
 pub fn check_inputs(inputs: &Value, record: &Object) -> Result<(), Refusal> {
     checked(inputs, record).map(|_| ())
 }
@@ -376,9 +377,15 @@ fn missing(entry: &Object) -> Option<&Value> {
 /// gives its receipt's `campaign_sha256` and the receipt's digest. `sizing` is `null` when the
 /// evidence holds none, the sizing value itself when falsy, and otherwise its truthy `missing`
 /// reason or its digest. Of two lanes with one job and module, the key keeps the first lane's
-/// place and holds the last lane's identity. Each entry nests within
-/// [`json::MAX_DEPTH`](crate::json::MAX_DEPTH) levels: `identities` copies and digests an entry by
-/// recursion, once per level.
+/// place and holds the last lane's identity. Two pairs of job and module that write one JSON line,
+/// as a job spelled with two surrogate code points beside the same job as one scalar, share that
+/// key at the first pair's place. The pair that first appears later supplies the identity from its
+/// own last lane. `identities` copies five members of a lane entry, a `campaign_sha256` and each
+/// truthy `missing` value, and digests a package entry, a comparison receipt and a sizing value
+/// whole, each by recursion, once per level, so each entry nests within
+/// [`json::MAX_DEPTH`](crate::json::MAX_DEPTH) levels. The result holds a copied value one to three
+/// levels below its top, so a copied value nested to that bound gives a result that
+/// [`json::parse`] refuses.
 ///
 /// # Errors
 ///

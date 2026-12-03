@@ -504,6 +504,11 @@ fn obligation(
     model_families(name, s, entries, &cases)
 }
 
+/// `model_families` reads each record's `tests`, its `controls` and each control's `test` before it
+/// tests any of them with [`hashable`], and finishes one record before the next. It then applies
+/// the requirement that `families` be a nonempty list of distinct texts, checks that `cases`
+/// contains each named case, and checks each family in the source's order. A family walks every
+/// Quint case, so a case that is no text faults whatever the cases before it gave.
 fn model_families(
     name: &Text,
     s: &Object,
@@ -816,8 +821,8 @@ fn measured(
 }
 
 /// `check_class` requires `class` to hold the keys of [`CLASS_KEYS`] and a text `meaning`. It then
-/// checks the frame class and `cold`, the package, the kinds cited or unrun, each citation through
-/// [`check_citation`] with the kinds, their columns and each column's citations in document order,
+/// checks the frame class and `cold`, the package, the kinds cited or unrun, each citation by the
+/// rules of [`check_citation`] with the kinds, their columns and each column's citations in document order,
 /// and the retention rows its hardware comparison citations name. Its `cold` passes only as the
 /// boolean the frame class's `cold` holds, and as `false` where `frame` is null. After the
 /// citations it reads the frame's comparison cells and each retention term's evidence for every
