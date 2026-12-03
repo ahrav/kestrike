@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 12 |
+| Revision | 13 |
 | Status | DRAFT |
 | Outcome | Each orphan that carries a token tag and each retired volume is found and proven by its tag and by the store's records, and is deleted under two-person control once the delete step names its command; until then the procedure ends with the proof recorded. A tagged volume left `Provisioning` is found and proven the same way, and joins the retired volumes once its record reads retired: by step 4 under two-person control, which names no command yet, or by [RB-volume-unnamed](RB-volume-unnamed.md) for one that lists impaired or lost. |
 | Applies to / excludes | A cache volume that no volume record or receipt records (an orphan), a tagged volume whose record still reads `Provisioning` as its create wrote it, which no shard record names and no pending receipt records (a volume left `Provisioning`), and a volume whose record reads retired. Excludes a displaced volume still recorded active ([RB-volume-unnamed](RB-volume-unnamed.md)); the retirement of a volume left `Provisioning` that lists impaired or lost, which the same runbook holds, so that such a volume enters here once its record reads retired; and an untagged volume that no volume record holds: neither its tag nor a record ties it to this cache, so step 1 records it and escalates. |
@@ -116,8 +116,9 @@
   part of the table and mark nothing. An output that carries `NextToken` or `LastEvaluatedKey` was cut short and is
   no list. The shard rows of `status.json` are no such list either: the document holds the shards of the current
   directory alone, and the store keeps the record and the receipt of a shard the directory omits
-  ([RB-volume-unnamed](RB-volume-unnamed.md) step 1). A volume record holds no shard, and a tag that is stale or
-  copied names the wrong one, so only every record of the table shows that no other shard names the volume.
+  ([RB-volume-unnamed](RB-volume-unnamed.md) step 1). A volume record names a shard only where a replacement's
+  create or a flip wrote it, and no retirement step reads that name; a tag that is stale or copied names the wrong
+  shard. So only every record of the table shows that no other shard names the volume.
 - **Expected invariant:** the candidate is one of three, each shown by the records of this step:
   - An orphan: no volume record; no shard record of the table (active, spare) and no receipt of the table (created
     volume) names it; and the receipt of the token's shard has moved past the candidate's token: its generation is
@@ -214,9 +215,10 @@
 - **Target proof:** the volume id and the shard its token names; the volume's own record, which reads
   `Provisioning` as `Reconciler::provision` wrote it; and step 2's scan repeated right before the act: no shard
   record of the table names the volume active or spare, and no pending receipt records it. The record shows that
-  the reconciler made the volume: the create step (`create_at`) alone calls `provision`, with the volume id of
-  the provider's reply to its own create call. It does not show under which token: `provision` writes no shard
-  and no token, and a tag can be stale or copied. With a wrong tag, step 2 read the receipt of another shard,
+  the reconciler made the volume: the create step (`create_at`) alone writes that record, with the volume id of
+  the provider's reply to its own create call. It does not show under which token: the record holds no token and
+  names its receipt's shard only where a build that names one created it, and a tag can be stale or copied. With
+  a wrong tag, step 2 read the receipt of another shard,
   and a receipt that reads `Issued` under the volume's real token still gets this volume from its retry, which
   then refuses `Conflict` over a retired record. So the proof also ties the volume to its tag's token, by one of
   two: the receipt of the token's shard records this volume, as a superseded receipt does; or the provider's
