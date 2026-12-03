@@ -1,9 +1,9 @@
 //! The receipt verifier runs as a child under a time limit, and its report counts only if the
 //! receipt, both pinned files and the verifier contain the same bytes after the child as before it.
 //!
-//! [`LaneAdapter::lane`] trusts the evidence directory, the interpreter, the verifier and the two
-//! pinned files its caller names, and acts on them with the caller's authority. `judge_sha256` is the
-//! digest of the verifier's bytes alone.
+//! [`LaneAdapter::lane`] trusts the evidence directory, the interpreter, the verifier, the two
+//! pinned files, the child's directory `top` and the variables `environ` its caller names, and acts
+//! on them with the caller's authority. `judge_sha256` is the digest of the verifier's bytes alone.
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;

@@ -9,7 +9,7 @@
 use super::{judge_class, member_row, quantitative_gaps};
 use crate::acceptance::class_support::{WIDE_ROWS, lifted, recorded, world};
 use crate::acceptance::context_support::names_context;
-use crate::acceptance::{check_class, check_source};
+use crate::acceptance::{check, check_class};
 use crate::hit_gate::{Kind, Refusal};
 use crate::json::{Object, Value};
 use crate::measurement_frame::RecordKind;
@@ -289,15 +289,8 @@ fn the_document_names_its_recording_and_the_context_it_lifted() {
 #[test]
 fn the_lifted_pair_checks_under_the_wide_rows_and_not_under_the_record_rows() {
     let (record, ctx) = lifted();
-    let sources = object(record.get("sources").expect("the record holds its sources"));
-    let mut owner = Object::new();
-    for (name, source) in sources.iter() {
-        check_source(name, source, &record, &ctx, &mut owner).expect("each lifted source checks");
-    }
+    check(&Value::Object(record.clone()), &ctx).expect("the lifted record checks");
     let classes = object(record.get("classes").expect("the record holds its classes"));
-    for (name, class) in classes.iter() {
-        check_class(name, class, &record, &ctx).expect("each lifted class checks");
-    }
     let mut narrow = ctx.clone();
     narrow.rows = crate::acceptance::ROWS;
     let host_loss = classes
