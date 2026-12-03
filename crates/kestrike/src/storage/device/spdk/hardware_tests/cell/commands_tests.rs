@@ -2616,6 +2616,60 @@ fn the_owner_exits_with_its_end_records_status_and_1_where_the_record_does_not_p
     );
 }
 
+const FORMER: u64 = (2 << 32) + 2;
+
+/// `preceded` sets up the peer as a former owner with session `FORMER`.
+fn preceded(cell: &mut Cell) -> u64 {
+    let header = Header::new("peer-run", 9, SEED, KEYS);
+    succeeding(cell, &header, &[]);
+    let (open, ledger) = cell.exercise.peer.clone().unwrap();
+    let mut former = cell.exercise.base.clone();
+    (former.run, former.cycle) = ("peer-run".to_owned(), 9);
+    let record = OpenRecord {
+        generation: Some(FORMER >> 32),
+        session: Some(FORMER),
+        ..opened(Opened::Warm)
+    };
+    let line = open_record(&former, 1, &record);
+    state::publish(open.parent().unwrap(), "open", line.as_bytes()).unwrap();
+    let (_, mut book) = Book::open(ledger.parent().unwrap(), &header)
+        .unwrap()
+        .unwrap();
+    let (pattern, _) = cell.exercise.loaded().unwrap();
+    for act in pattern.steps() {
+        book.append(act.op, act.key, act.version, FORMER).unwrap();
+    }
+    pattern.steps().map(|act| act.version).max().unwrap()
+}
+
+#[test]
+fn fill_and_check_as_the_successor_of_a_former_peer_write_and_read_above_its_versions() {
+    let mut cell = Cell::new(Opened::Warm);
+    let highest = preceded(&mut cell);
+    let (own, _) = cell.exercise.loaded().unwrap();
+    let based = own.starting_at(highest + 1).unwrap();
+    let mut mem = Mem::new();
+    assert_eq!(cell.fill(&mut mem), 0);
+    let (ledger, book) = Book::open(cell.dir(), &cell.exercise.header())
+        .unwrap()
+        .unwrap();
+    drop(book);
+    let written: Vec<_> = (ledger.lines.iter())
+        .map(|line| (line.op, line.key, line.version))
+        .collect();
+    let acts: Vec<_> = (based.steps())
+        .map(|act| (act.op, act.key, act.version))
+        .collect();
+    assert_eq!(written, acts, "the pattern based above the former's");
+    assert!(written.iter().all(|&(_, _, version)| version > highest));
+    let asked = mem.asked;
+    let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+    assert_eq!(exit, 0, "{out}");
+    let keys = usize::try_from(KEYS).unwrap();
+    assert_eq!(mem.asked - asked, keys, "check reads each key");
+    assert_eq!(tagged(&out, "RESULT").unwrap()["reason_code"], "check:6");
+}
+
 /// All five command entry points share `run`'s startup contract: `command` runs only after `limits_as_errors` and
 /// `children_awaited` both return `Ok(())`.
 #[test]
