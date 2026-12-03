@@ -1007,8 +1007,12 @@ pub(crate) fn unwound(
         }
     }
     let limit = window(clock, base.limit_s).ok_or_else(|| kept("the clock".to_owned()))?;
-    release(limit);
-    Ok(())
+    match release(limit) {
+        true => Ok(()),
+        false => Err(format!(
+            "the release failed: start did not hand the device of the unit {unit} back"
+        )),
+    }
 }
 
 pub(crate) const LIFECYCLE: &str = "cell-lifecycle.lock";

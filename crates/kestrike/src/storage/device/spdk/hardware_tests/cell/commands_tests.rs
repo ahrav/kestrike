@@ -1019,12 +1019,19 @@ fn fill_beside_a_changing_workload_file_records_the_digest_of_the_workload_it_pa
     assert_ne!(patterns.0, patterns.1);
     let digest = |text: &str| super::tools::sha256_of(text.as_bytes());
     let digests = (digest(&first), digest(&second));
-    let done = Arc::new(AtomicBool::new(false));
+    let (begun, done) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
     let swapper = {
-        let (done, held) = (done.clone(), root.join("swap.json"));
+        let (begun, done, held) = (begun.clone(), done.clone(), root.join("swap.json"));
         std::thread::spawn(move || {
-            let mut turn = false;
+            let mut turn = true;
             while !done.load(Ordering::Relaxed) {
+                if !begun.load(Ordering::Relaxed) {
+                    std::thread::yield_now();
+                    continue;
+                }
                 turn = !turn;
                 std::fs::write(&held, if turn { &first } else { &second }).unwrap();
                 std::fs::rename(&held, &path).unwrap();
@@ -1058,11 +1065,17 @@ fn fill_beside_a_changing_workload_file_records_the_digest_of_the_workload_it_pa
             mismatched += u32::from(value["workload_sha256"] != parsed.as_str());
         }
         refused += u32::from((exit, parsed, record) == (2, None, None));
+        if !begun.swap(true, Ordering::Relaxed) {
+            assert_eq!(
+                (compared, refused),
+                (1, 0),
+                "the fill ahead of the first swap"
+            );
+        }
     }
     done.store(true, Ordering::Relaxed);
     swapper.join().unwrap();
     assert_eq!((compared + refused, mismatched), (300, 0));
-    assert!(compared > 0, "no fill read the workload the owner loaded");
 }
 
 #[test]
@@ -1301,6 +1314,22 @@ fn a_failed_start_releases_only_behind_a_unit_shown_ended_or_never_started() {
     let mut unstarted = live(u32::MAX);
     assert_eq!(run(Ok(Unit::Unstarted), &mut unstarted, 1_000), (Ok(()), 1));
     assert!(unstarted.stopped.is_empty(), "a launch that never ran");
+    let mut asked = 0;
+    let refused = unwound(
+        Ok(Unit::Unstarted),
+        (&mut unstarted, &base, 1),
+        &mut stepping(1_000),
+        |_| {
+            asked += 1;
+            false
+        },
+    );
+    let why = refused.expect_err("a release that fails");
+    assert!(
+        why.contains(UNIT) && why.contains("the release failed"),
+        "{why}"
+    );
+    assert_eq!(asked, 1);
 
     let mut outliving = live(u32::MAX);
     kept(
