@@ -325,8 +325,7 @@ fn the_fixture_s_git_runs_no_hook_that_an_inherited_variable_names() {
         crate::environ::set(&mut inherited, name, value);
     }
     let mut quoted = environ();
-    let parameter = format!("'core.hooksPath={}'", hooks.display());
-    assert_eq!(parameter.matches('\'').count(), 2, "{parameter}");
+    let parameter = shell_word(format!("core.hooksPath={}", hooks.display()));
     crate::environ::set(&mut quoted, "GIT_CONFIG_PARAMETERS", parameter.into());
     let files: [(&str, &[u8]); 1] = [("kept.rs", b"one\n")];
     for (form, inherited) in [("counted", inherited), ("quoted", quoted)] {
