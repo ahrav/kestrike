@@ -5,10 +5,10 @@
 //! exclusively and sets the scratch and `build` directories to mode 0700 after creating each. Once the
 //! scratch directory exists, [`rerun`] attempts to remove it before every return, and a failed removal
 //! replaces the result with a fault. A signal that ends this process during the wait on the child
-//! leaves the scratch directory in place. After the removal attempt, [`end_by_recorded`] ends the
-//! process by a signal that [`crate::process::INTERRUPT`] has recorded, so a caller that installs
-//! the handlers of [`crate::process::install_handlers`] ends by such a signal. The child's two
-//! output streams go to anonymous files, so the
+//! leaves the scratch directory in place. [`end_by_recorded`] ends the process by a signal that
+//! [`crate::process::INTERRUPT`] has recorded. Only a caller that installs the handlers of
+//! [`crate::process::install_handlers`] records such a signal. The child's two output streams go to
+//! anonymous files, so the
 //! scratch directory holds `build`, `catalog.json`, `profiles.json` and what the child writes there.
 //! [`ended`] reads the results of a child that has already ended.
 
@@ -309,6 +309,7 @@ fn reran(request: &Request<'_>, reading: Result<(), String>) -> Result<Value, Re
     })?;
     fs::create_dir_all(&target)
         .map_err(|error| failed("the directory ", &target, " cannot be made: ", &error))?;
+    end_by_recorded();
     let scratch = make_temp_dir(SCRATCH_PREFIX, &target).map_err(|error| match error {
         TempDirError::Create(error) => failed(
             "the directory ",
@@ -325,10 +326,11 @@ fn reran(request: &Request<'_>, reading: Result<(), String>) -> Result<Value, Re
         )),
     })?;
     let result = guarded(&scratch, || inside(request, program, words, &scratch));
-    let removal = removed(&scratch);
-    end_by_recorded();
-    match removal {
-        Ok(()) => result,
+    match removed(&scratch) {
+        Ok(()) => {
+            end_by_recorded();
+            result
+        }
         Err(error) => Err(failed(
             "the directory ",
             &scratch,

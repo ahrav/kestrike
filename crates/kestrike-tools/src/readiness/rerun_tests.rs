@@ -637,6 +637,9 @@ fn the_rerun_reads_its_own_record_past_the_default_read_limit() {
     let scratch = Scratch::new("readiness-rerun");
     let path = scratch.0.join("record.json");
     let record = record_text("a seal");
+    let length = usize::try_from(crate::hit_gate::READ_LIMIT).expect("a length") + record.len();
+    crate::fixtures::fits(length)
+        .expect("the soft file size limit takes the record and its blanks");
     let mut file = File::create_new(&path).expect("the record is made");
     file.write_all(record.as_bytes())
         .expect("the record is written");
