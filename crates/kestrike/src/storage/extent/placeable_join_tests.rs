@@ -448,7 +448,7 @@ fn returns_in_ascending_address_order_join_only_the_free_run_below() {
 }
 
 /// Every extent returned in descending address order, so each return after the first joins the free run
-/// above it, which grows past one charge at the fourth return. The count follows the one growing run and
+/// above it, which grows past one charge at the third return. The count follows the one growing run and
 /// ends at the whole volume.
 #[test]
 fn returns_in_descending_address_order_join_the_free_run_above() {
