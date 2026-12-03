@@ -560,11 +560,16 @@ fn a_keyword_the_script_parses_ahead_of_an_operand_reads_none_where_the_script_e
 }
 
 fn paired(name: &str, labels: [&str; 2]) {
-    let held: Vec<&str> = items(case(name).get("trees").expect("a case holds its trees"))
+    let held: Vec<(&str, usize)> = items(case(name).get("trees").expect("a case holds its trees"))
         .iter()
-        .map(|tree| word(members(tree).get("label").expect("a tree is labelled")))
+        .map(members)
+        .map(|tree| {
+            let label = word(tree.get("label").expect("a tree is labelled"));
+            let asks = items(tree.get("asks").expect("a tree holds its asks"));
+            (label, asks.len())
+        })
         .collect();
-    assert_eq!(held, labels, "{name}");
+    assert_eq!(held, labels.map(|label| (label, 1)), "{name}");
     assert_eq!(answers(name), 2, "{name}");
 }
 
