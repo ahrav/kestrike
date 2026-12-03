@@ -66,10 +66,15 @@ Every command exits 2 for this text, a refused input or a state directory of ano
 start exits 0 for a warm or cold open, 1 for a refused open or a unit that ended with no open record, 2 for
 a unit of the cycle still active or a start or stop of the state directory still running. start exits 1
 too where the units' listing, the identity record's sync, the start record, the bind, the custody check, the
-launch or the wait for the open record fails. start refuses a state directory that does not exist with exit 2
+launch or the wait for the open record fails. Behind a failed launch or wait, start releases the device only
+where its unit never started or is shown ended; else it releases nothing, names the unit and exits 1, and
+stop ends the unit and releases. start refuses a state directory that does not exist with exit 2
 and creates none. fill exits 0 at the pattern's end, 2 where the ledger already holds an
 act (a cycle's pattern is written once, and a cut fill leaves its cycle to check), and 1 where the owner
-refuses or the channel ends. stop exits 0 in three cases, each with the device released before the limit:
+refuses or the channel ends. fill and check exit 2 where a record of the cycle that they read is refused: an
+open, end, tenure, took or ready record above the last start; the last start's start, open or ready record,
+and a warm or cold open with no ready record; and, where the last open names no owner file, a record of an
+earlier start. stop exits 0 in three cases, each with the device released before the limit:
 stop ended the unit now and the last start's end record reads status 0; it found no unit and that end record
 reads status 0; or no start of the cycle left an open record and stop ended no unit now. stop exits 1
 while a custody mark of this boot stands, and while any mark stands where the boot id is unreadable: the
