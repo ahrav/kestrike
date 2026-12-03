@@ -6604,9 +6604,11 @@ class Runbooks(unittest.TestCase):
                      "pub fn retire_spare( &mut self, shard: Shard, request: &Retirement, ) -> "
                      "Result<Retired, ReconcileError> {",
                      "if record.value().active == volume || (!retired && named(record.value(), volume)) { return "
-                     "Err(ReconcileError::Named); } belongs(read.value(), shard)?; if !retired { "
+                     "Err(ReconcileError::Named); } belongs(read.value(), shard)?; "
+                     "self.unissued(shard, read.value())?; if !retired { "
                      "self.write_retired(&read)?; } self.settle_on(&record, volume) }",
-                     "(false, _) => { belongs(read.value(), shard)?; record } }; if !retired { "
+                     "(false, _) => { belongs(read.value(), shard)?; self.unissued(shard, read.value())?; "
+                     "record } }; if !retired { "
                      "self.write_retired(&read)?; } self.settle_on(&record, volume) }",
                      "fn belongs(held: &VolumeRecord, shard: Shard) -> Result<(), ReconcileError> { match "
                      "held.shard { Some(named) if named == shard => Ok(()), Some(_) | None => "
@@ -6662,6 +6664,70 @@ class Runbooks(unittest.TestCase):
                 self.assertEqual(pinned.count(code), 1)
         with self.subTest("no test holds a retirement under another shard as its expected outcome"):
             self.assertNotIn("fn retire_judges_only_the_shard_it_is_given() {", pinned)
+
+    def test_a_committed_retire_act_refuses_the_volume_of_a_create_still_issued(self):
+        # `Reconciler::retire` reads the receipt of the shard a volume record names before it retires a volume
+        # short of active, and refuses `Conflict` while that receipt reads `Issued`: the create's retry takes only
+        # the record the create stored. The two runbook acts that retire a volume short of active state the read,
+        # the refusal and what the operator does with it, and neither says that the act reads no receipt. Both
+        # are held to the code they are written from.
+        strand = " ".join((ROOT / rd.RUNBOOKS / "RB-volume-unnamed.md").read_text(encoding="utf-8").split())
+        code = strand.partition("## What the code does")[2].partition("### Step 1")[0]
+        for mark in ("Over a retired record that retry would refuse `Conflict` on every repeat, the receipt would "
+                     "stay `Issued`",
+                     "for a volume record short of active, `Reconciler::retire` reads the receipt of the shard the "
+                     "record names, after its check of that name, and refuses `Conflict` before any write while "
+                     "that receipt reads `Issued` (RETIRE-AFTER-ISSUED-CREATE in `failover/reconcile.rs`)",
+                     "An `Issued` receipt names no volume, so the act cannot tell the volume of that create from "
+                     "another one",
+                     "A record at or past active, as a flip leaves the volume it displaces, meets no receipt read",
+                     "Step 2's read of the receipt stays the procedure's own check ahead of the act"):
+            with self.subTest("the stranded volume's code section", mark=mark):
+                self.assertIn(mark, code)
+        for gone in ("and no receipt, so it retires such a volume when asked", "is the one guard against that"):
+            with self.subTest("the act is not said to read no receipt", gone=gone):
+                self.assertNotIn(gone, strand)
+        act = self.step("RB-volume-unnamed.md", 3)
+        for mark in ("for a volume record short of active it then reads that shard's receipt and refuses `Conflict` "
+                     "while the receipt reads `Issued`",
+                     "`Conflict`: the receipt of the shard the volume record names reads `Issued`, and the volume "
+                     "record reads short of active; nothing was written",
+                     "the act refuses every such volume until the receipt records the volume that create made",
+                     "the release of a pending receipt that reads `held` is "
+                     "[RB-correlated-hold](RB-correlated-hold.md)'s and does not wait for this volume"):
+            with self.subTest("the stranded volume's act", mark=mark):
+                self.assertIn(mark, act)
+        orphan = self.step("RB-orphan-cleanup.md", 4)
+        for mark in ("The act refuses while the receipt of the shard the volume record names reads `Issued` "
+                     "(RETIRE-AFTER-ISSUED-CREATE in `failover/reconcile.rs`), by its own read at the time of the "
+                     "act",
+                     "then reads that shard's receipt, since the volume record reads short of active, and refuses "
+                     "`Conflict` while the receipt reads `Issued`",
+                     "`Conflict`: the receipt of the shard the volume record names reads `Issued`; nothing was "
+                     "written"):
+            with self.subTest("the act on a volume left provisioning", mark=mark):
+                self.assertIn(mark, orphan)
+        with self.subTest("the act on a volume left provisioning is not said to retire a create in flight"):
+            self.assertNotIn("which then refuses `Conflict` over a retired record", orphan)
+        reconcile = " ".join(committed("crates/kestrike/src/failover/reconcile.rs").replace("///", " ").split())
+        for code in ("- RETIRE-AFTER-ISSUED-CREATE: a retirement step writes the retired state of a volume that its "
+                     "shard read names //! in no role, and whose record reads short of active, only after a read "
+                     "of the shard's replacement receipt //! that does not read issued.",
+                     "fn unissued(&mut self, shard: Shard, held: &VolumeRecord) -> Result<(), ReconcileError> { if "
+                     "held.state >= VolumeState::Active { return Ok(()); } match self.receipt(shard)? { "
+                     "Some(receipt) if receipt.value().phase == Phase::Issued => { Err(ReconcileError::Conflict) } "
+                     "Some(_) | None => Ok(()), } }",
+                     "belongs(read.value(), shard)?; self.unissued(shard, read.value())?; if !retired {",
+                     "belongs(read.value(), shard)?; self.unissued(shard, read.value())?; record }"):
+            with self.subTest("the reconciler's code the acts are written from", code=code):
+                self.assertEqual(reconcile.count(code), 1)
+        pinned = " ".join(committed("crates/kestrike/src/failover/reconcile_tests.rs").split())
+        for code in ("fn retire_refuses_the_volume_of_an_issued_create() {",
+                     "fn retire_passes_a_receipt_that_does_not_read_issued() {",
+                     "fn retire_at_or_past_active_reads_no_receipt() {",
+                     "fn retire_refuses_an_issued_create_s_volume_that_names_no_shard() {"):
+            with self.subTest("the tests that hold the act's refusal", code=code):
+                self.assertEqual(pinned.count(code), 1)
 
     def decide(self):
         """The number of RB-activation's last step, the decision, with the runbook's text."""
