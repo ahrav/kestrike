@@ -65,8 +65,10 @@ Set by start for the owner alone:
 Every command exits 2 for this text, a refused input or a state directory of another identity.
 start exits 0 for a warm or cold open, 1 for a refused open or a unit that ended with no open record, 2 for
 a unit of the cycle still active or a start or stop of the state directory still running. start exits 1
-too where the units' listing, the identity record's sync, the start record, the bind, the custody check, the
-launch or the wait for the open record fails. Behind a failed launch or wait, start releases the device only
+too where the units' listing, the start record, the bind, the custody check, the launch or the wait for the
+open record fails, and where an identity record that start wrote stays behind a failed sync of the state
+directory; a failed sync behind a standing identity record is a refused state directory, exit 2.
+Behind a failed launch or wait, start releases the device only
 where its unit never started or is shown ended; else it releases nothing, names the unit and exits 1, and
 stop ends the unit and releases. start refuses a state directory that does not exist with exit 2
 and creates none. fill exits 0 at the pattern's end, 2 where the ledger already holds an
@@ -74,14 +76,15 @@ act (a cycle's pattern is written once, and a cut fill leaves its cycle to check
 refuses or the channel ends. fill and check exit 2 where a record of the cycle that they read is refused: an
 open, end, tenure, took or ready record above the last start; the last start's start, open or ready record,
 and a warm or cold open with no ready record; and, where the last open names no owner file, a record of an
-earlier start. stop exits 0 in three cases, each with the device released before the limit:
+earlier start. check exits 2 too for a ledger whose sessions fall as its sequence rises or whose line names a
+session no tenure activated. stop exits 0 in three cases, each with the device released before the limit:
 stop ended the unit now and the last start's end record reads status 0; it found no unit and that end record
 reads status 0; or no start of the cycle left an open record and stop ended no unit now. stop exits 1
 while a custody mark of this boot stands, and while any mark stands where the boot id is unreadable: the
 owner writes it ahead of its attach on a host with no IOMMU and
 behind an unproven driver stop on every host, and a proven stop removes it. A record that stop reads and
-refuses ends stop with 1 behind the unit's end and the release: stop reads the names of the start, open, end
-and tenure records, each tenure record, and the last start's start, open and end records. Over a state directory of another
+refuses ends stop with 1 behind the unit's end and the release: stop reads the names of the start, open, end,
+tenure, took and ready records, each tenure record, and the last start's start, open and end records. Over a state directory of another
 identity stop ends the cycle's units and releases nothing: it exits 1 where it ended a unit now or a unit's
 end failed, and 2 where it ended none and no custody mark holds it at 1. While a start of the state directory
 runs, stop ends the cycle's units
@@ -91,13 +94,14 @@ quarter of the limit and admits each step of its checkpoint ahead of three eight
 the admission of a step, and a step admitted ahead of it may complete behind it.
 check exits 0 where it printed both RESULT and CLOCK, whether RESULT's ok reads true or false: a rule that
 fails stands in RESULT's reason_code and leaves the exit at 0. Behind inputs it took, check exits 1, with no RESULT
-unless standard output took RESULT and refused CLOCK: the last start's owner has ended or its end record is
-unreadable; behind a refused open, the socket's probe fails or an owner listens and the connect fails; no owner
+unless standard output took RESULT and refused CLOCK: the last start's end record is unreadable; behind a warm
+or cold open, the last start's owner has ended; behind a refused open, a clean end record stands, the socket's
+probe fails or an owner listens and the connect fails; no owner
 answers within the limit, the channel ends or a wait reaches the limit; the owner answers another run or cycle,
 answers an accepted open under another session than its open record's, refuses or fails the read of a key,
 acknowledges a read or answers a refill with anything but an acknowledgment; the ledger fails a check of its
-history that an empty ledger passes (its lines are not the pattern's, its sessions fall as its sequence rises,
-or a line names a session no tenure activated); a check with no event finds its open under a session below the
+history that an empty ledger passes (its lines are not the pattern's); a check with no event finds its open
+under a session below the
 ledger's last line's; a ledger append fails; or standard output refuses RESULT or CLOCK.
 first_hit_ms runs from the start's reading to the owner's reading of the first counted hit. refill_s, behind a
 cold open that rule 3 admits, runs from the start's reading to check's own reading at the last counted hit. A

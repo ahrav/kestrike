@@ -727,7 +727,6 @@ fn unread(error: std::io::Error) -> String {
     format!("the state directory: {:?}", error.kind())
 }
 
-/// `none_above` rejects open or end records with ordinals greater than `last`.
 pub(crate) fn none_above(dir: &Path, last: u64) -> Result<(), String> {
     for kind in ["open", "end", "tenure", "took", "ready"] {
         let found = ordinals(dir, kind).map_err(unread)?;

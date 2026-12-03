@@ -13,7 +13,7 @@ use super::commands::{
     LIFECYCLE, Seen, Settle, Unit, Untaken, admitted_start, announced, answering, blank, ceased,
     ceasing, check_as, checked, custody_exit, custody_held, end_published, end_published_by,
     entered, fill_as, filled, lifecycle, mark_cleared, open_published, opened_by, outside_state,
-    owned, owner_as, patterned, peer, prelaunch, readied, refused_cleared, released_by,
+    owned, owner_as, patterned, peer, peer_rows, prelaunch, readied, refused_cleared, released_by,
     relinquished, remote, returned, ruled, ruled_by, settle_of, settle_step, settled_by, start_as,
     state_held, still_last, stop_as, stop_run, stopped, taken, unit_env, untaken, unwound, within,
     within_state, yielded,
@@ -2858,29 +2858,24 @@ fn fill_and_check_refuse_a_workload_at_the_pattern_records_staging_name() {
     std::os::unix::fs::symlink(&staged, &alias).unwrap();
     let outside = cell.exercise.workload.clone();
     for path in [staged.clone(), alias] {
-        let peer = (path.clone(), outside.with_file_name("absent-ledger"));
-        let peer_ledger = (outside.with_file_name("absent-open"), path.clone());
-        let rows = [
-            (path.clone(), Event::Plain, None),
-            (outside.clone(), Event::Successor, Some(peer)),
-            (outside.clone(), Event::Successor, Some(peer_ledger)),
-        ];
-        for (workload_at, event, peer) in rows {
-            let named = peer.is_some();
-            cell.exercise.workload = workload_at;
-            (cell.exercise.event, cell.exercise.peer) = (event, peer);
-            let mut mem = Mem::new();
-            assert_eq!(cell.fill(&mut mem), 2, "a peer input {named}");
-            let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
-            assert_eq!((exit, out.as_str(), mem.asked), (2, "", 0));
-            assert_eq!(std::fs::read_to_string(&staged).unwrap(), workload);
-            assert!(!cell.dir().join("cell-pattern").exists());
-        }
+        cell.exercise.workload = path;
+        let mut mem = Mem::new();
+        assert_eq!((cell.fill(&mut mem), mem.asked), (2, 0));
+        let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+        assert_eq!((exit, out.as_str(), mem.asked), (2, "", 0));
+        assert_eq!(std::fs::read_to_string(&staged).unwrap(), workload);
+        assert!(!cell.dir().join("cell-pattern").exists());
     }
+    cell.exercise.workload = outside;
+    assert_eq!(
+        cell.fill(&mut Mem::new()),
+        0,
+        "the same workload outside the state directory"
+    );
 }
 
 #[test]
-fn fill_refuses_a_peer_open_record_at_the_pattern_records_staging_name() {
+fn fill_and_check_refuse_a_peer_input_at_the_pattern_records_staging_name() {
     let mut cell = Cell::new(Opened::Warm);
     succeeding(
         &mut cell,
@@ -2889,19 +2884,30 @@ fn fill_refuses_a_peer_open_record_at_the_pattern_records_staging_name() {
     );
     let (open, ledger) = cell.exercise.peer.clone().unwrap();
     let staged = cell.dir().join("cell-pattern.tmp");
-    std::fs::copy(&open, &staged).unwrap();
-    let record = std::fs::read(&staged).unwrap();
-    cell.exercise.peer = Some((staged.clone(), ledger));
+    for at in [0, 1] {
+        std::fs::copy([&open, &ledger][at], &staged).unwrap();
+        let record = std::fs::read(&staged).unwrap();
+        let mut pair = [open.clone(), ledger.clone()];
+        pair[at].clone_from(&staged);
+        let [peer_open, peer_ledger] = pair;
+        cell.exercise.peer = Some((peer_open, peer_ledger));
+        let mut mem = Mem::new();
+        assert_eq!((cell.fill(&mut mem), mem.asked), (2, 0), "input {at}");
+        let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+        assert_eq!((exit, out.as_str(), mem.asked), (2, "", 0), "input {at}");
+        assert_eq!(std::fs::read(&staged).unwrap(), record);
+        assert!(!cell.dir().join("cell-pattern").exists());
+        std::fs::remove_file(&staged).unwrap();
+    }
+    cell.exercise.peer = Some((open, ledger));
     let mut mem = Mem::new();
-    assert_eq!((cell.fill(&mut mem), mem.asked), (2, 0));
-    assert_eq!(std::fs::read(&staged).unwrap(), record);
-    assert!(!cell.dir().join("cell-pattern").exists());
-    cell.exercise.peer = Some((open, cell.exercise.peer.clone().unwrap().1));
     assert_eq!(
         cell.fill(&mut mem),
         0,
         "the same pair outside the state directory"
     );
+    let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+    assert_eq!(exit, 0, "{out}");
 }
 
 #[test]
@@ -3295,6 +3301,41 @@ fn the_peer_reader_refuses_a_foreign_header_ahead_of_the_rows_behind_it() {
     std::fs::write(&ledger, vec![b'x'; state::TEXT_LIMIT + 2]).unwrap();
     let refused = peer(&cell.exercise).unwrap_err();
     assert!(refused.contains("past a row's bound"), "{refused}");
+
+    let read = std::rc::Rc::new(std::cell::Cell::new(0));
+    let counted = |bytes: Vec<u8>| {
+        read.set(0);
+        let rows = Metered(std::io::Cursor::new(bytes), read.clone());
+        std::io::BufReader::with_capacity(64, rows)
+    };
+    let foreign = format!(
+        "{}\n",
+        serde_json::json!(Header::new("other-run", 9, SEED, KEYS))
+    );
+    let mut long = foreign.clone().into_bytes();
+    long.resize(long.len() + (1 << 20), b'x');
+    let refused = peer_rows(counted(long), &own).unwrap_err();
+    assert!(refused.contains("its header must name"), "{refused}");
+    assert!(
+        read.get() <= foreign.len() + 64,
+        "{} bytes read",
+        read.get()
+    );
+    let unended = vec![b'x'; 4 * state::TEXT_LIMIT];
+    let refused = peer_rows(counted(unended), &own).unwrap_err();
+    assert!(refused.contains("past a row's bound"), "{refused}");
+    let most = state::TEXT_LIMIT + 1 + 64;
+    assert!(read.get() <= most, "{} bytes read", read.get());
+}
+
+struct Metered<R>(R, std::rc::Rc<std::cell::Cell<usize>>);
+
+impl<R: std::io::Read> std::io::Read for Metered<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let read = self.0.read(buffer)?;
+        self.1.set(self.1.get() + read);
+        Ok(read)
+    }
 }
 
 const PEER: u64 = (5 << 32) + 2;
@@ -3360,6 +3401,21 @@ fn check_over_a_local_ledger_line_off_the_pattern_exits_1_with_no_request_and_no
     let asked = mem.asked;
     let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
     assert_eq!((exit, out.as_str(), mem.asked), (1, "", asked));
+
+    let ledger = cell.dir().join(LEDGER);
+    let whole = std::fs::read_to_string(&ledger).unwrap();
+    let (rows, last) = whole.trim_end().rsplit_once('\n').unwrap();
+    let own = format!("\"session\":{OWN}");
+    assert!(last.contains(&own), "{last}");
+    for (session, what) in [
+        (FORMER, "a falling session"),
+        (4 << 32, "no tenure's session"),
+    ] {
+        let turned = last.replace(&own, &format!("\"session\":{session}"));
+        std::fs::write(&ledger, format!("{rows}\n{turned}\n")).unwrap();
+        let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+        assert_eq!((exit, out.as_str(), mem.asked), (2, "", asked), "{what}");
+    }
 }
 
 /// `peer` validates the ledger against the open record's run and cycle. It reads through the final line feed even when the ledger exceeds `state::TEXT_LIMIT`, and names `KESTRIKE_CELL_PEER_OPEN` for an absent open record.

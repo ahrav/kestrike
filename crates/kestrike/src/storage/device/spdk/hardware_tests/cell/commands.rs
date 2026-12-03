@@ -1605,13 +1605,7 @@ pub(crate) fn peer(exercise: &Exercise) -> Result<Option<(Opening, Ledger)>, Str
         .ok_or_else(|| format!("{}: the peer's open record", Reader::name("PEER_OPEN")))?;
     let own = exercise.header();
     let expected = Header::new(&opening.run, opening.cycle, own.seed, own.keys);
-    let named = |error: String| {
-        let name = Reader::name("PEER_LEDGER");
-        format!(
-            "{name}: {error}; its header must name the peer open record's run and cycle and this seed and key count"
-        )
-    };
-    let (mut rows, identity) = identified(ledger).map_err(|_| unread("PEER_LEDGER"))?;
+    let (rows, identity) = identified(ledger).map_err(|_| unread("PEER_LEDGER"))?;
     let local = std::fs::symlink_metadata(exercise.base.state.join(LEDGER));
     if local.is_ok_and(|local| (local.dev(), local.ino()) == identity) {
         let name = Reader::name("PEER_LEDGER");
@@ -1619,13 +1613,24 @@ pub(crate) fn peer(exercise: &Exercise) -> Result<Option<(Opening, Ledger)>, Str
             "{name}: the peer's ledger is this cycle's own ledger"
         ));
     }
+    Ok(Some((opening, peer_rows(rows, &expected)?)))
+}
+
+pub(crate) fn peer_rows(mut rows: impl BufRead, expected: &Header) -> Result<Ledger, String> {
+    let unread = || format!("{} is unreadable", Reader::name("PEER_LEDGER"));
+    let named = |error: String| {
+        let name = Reader::name("PEER_LEDGER");
+        format!(
+            "{name}: {error}; its header must name the peer open record's run and cycle and this seed and key count"
+        )
+    };
     let mut held = Vec::new();
     let mut head = (&mut rows).take(state::TEXT_LIMIT as u64 + 1);
     let first = head.read_until(b'\n', &mut held);
-    first.map_err(|_| unread("PEER_LEDGER"))?;
+    first.map_err(|_| unread())?;
     if held.ends_with(b"\n") {
-        let header = std::str::from_utf8(&held).map_err(|_| unread("PEER_LEDGER"))?;
-        Ledger::parse(header, Some(&expected)).map_err(named)?;
+        let header = std::str::from_utf8(&held).map_err(|_| unread())?;
+        Ledger::parse(header, Some(expected)).map_err(named)?;
     } else if held.len() > state::TEXT_LIMIT {
         return Err(named(
             "the ledger's header row is past a row's bound".to_owned(),
@@ -1635,14 +1640,13 @@ pub(crate) fn peer(exercise: &Exercise) -> Result<Option<(Opening, Ledger)>, Str
         .saturating_sub(held.len() as u64)
         .saturating_add(1);
     let read = rows.take(rest).read_to_end(&mut held);
-    read.map_err(|_| unread("PEER_LEDGER"))?;
+    read.map_err(|_| unread())?;
     if held.len() as u64 > MAX_LEDGER {
-        return Err(unread("PEER_LEDGER"));
+        return Err(unread());
     }
     let whole = (held.iter().rposition(|&byte| byte == b'\n')).map_or(0, |at| at + 1);
-    let text = std::str::from_utf8(&held[..whole]).map_err(|_| unread("PEER_LEDGER"))?;
-    let ledger = Ledger::parse(text, Some(&expected)).map_err(named)?;
-    Ok(Some((opening, ledger)))
+    let text = std::str::from_utf8(&held[..whole]).map_err(|_| unread())?;
+    Ledger::parse(text, Some(expected)).map_err(named)
 }
 
 /// `Seen` holds check's boot id and whether check reads the host's `CLOCK_MONOTONIC`.
