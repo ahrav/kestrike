@@ -60,6 +60,7 @@ fn a_control_child() {
             exact_child::report(&format!("lock descriptors {held} refused {refused}"));
         }
         Ok("released") => signals_behind_a_failed_wait(),
+        Ok("filtered") => signals_under_filters(),
         Ok("lead") => lead(),
         other => panic!("unknown scenario {other:?}"),
     }
@@ -313,11 +314,199 @@ fn stalling(scenario: &str, until: Instant) -> ExactChild {
     child
 }
 
+/// `BY_PROCESS_ID` groups the signal calls that take a process or thread ID
+/// with `pidfd_open`, which turns a process ID into a descriptor.
+const BY_PROCESS_ID: [libc::c_long; 6] = [
+    libc::SYS_kill,
+    libc::SYS_tkill,
+    libc::SYS_tgkill,
+    libc::SYS_rt_sigqueueinfo,
+    libc::SYS_rt_tgsigqueueinfo,
+    libc::SYS_pidfd_open,
+];
+
+/// The seccomp verdict uses the low 16 bits of `errno.unsigned_abs()` as its
+/// error number.
+fn failing(errno: libc::c_int) -> u32 {
+    libc::SECCOMP_RET_ERRNO | (errno.unsigned_abs() & libc::SECCOMP_RET_DATA)
+}
+
+/// `answered` installs a seccomp filter on the calling thread. The filter
+/// returns `verdict` for each system call in `calls` and allows every other
+/// system call.
+fn answered(calls: &[libc::c_long], verdict: u32) {
+    let statement = |code: u32, k: u32| libc::sock_filter {
+        code: u16::try_from(code).unwrap(),
+        jt: 0,
+        jf: 0,
+        k,
+    };
+    // `seccomp_data` holds the system call's number at offset 0. Each
+    // comparison jumps to the last statement, which returns `verdict`, when
+    // the number equals its call.
+    let mut filter = vec![statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0)];
+    for (to_verdict, call) in (1..=calls.len()).rev().zip(calls) {
+        filter.push(libc::sock_filter {
+            jt: u8::try_from(to_verdict).unwrap(),
+            k: u32::try_from(*call).unwrap(),
+            ..statement(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, 0)
+        });
+    }
+    filter.push(statement(libc::BPF_RET, libc::SECCOMP_RET_ALLOW));
+    filter.push(statement(libc::BPF_RET, verdict));
+    let program = libc::sock_fprog {
+        len: u16::try_from(filter.len()).unwrap(),
+        filter: filter.as_mut_ptr(),
+    };
+    let (set, unused): (libc::c_ulong, libc::c_ulong) = (1, 0);
+    let (mode, flags): (libc::c_long, libc::c_long) = (libc::SECCOMP_SET_MODE_FILTER.into(), 0);
+    // SAFETY: `PR_SET_NO_NEW_PRIVS` takes no memory argument. `program`
+    // points at `filter`, and both live through the `seccomp` call, during
+    // which the kernel copies the statements.
+    let (unprivileged, installed) = unsafe {
+        (
+            libc::prctl(libc::PR_SET_NO_NEW_PRIVS, set, unused, unused, unused),
+            libc::syscall(libc::SYS_seccomp, mode, flags, &raw const program),
+        )
+    };
+    assert_eq!(unprivileged, 0, "premise: this thread sets no_new_privs");
+    assert_eq!(
+        installed, 0,
+        "premise: this thread installs a seccomp filter"
+    );
+}
+
+fn failed_spawn() -> (std::io::ErrorKind, String, u64) {
+    let (spawned, signals) = attempts(|| ExactChild::spawn(CONTROL, &[(SCENARIO, "pass")]));
+    let Some(error) = spawned.expect("a spawn returns").err() else {
+        panic!("a spawn whose open or first wait fails returns a supervisor");
+    };
+    (error.kind(), error.to_string(), signals)
+}
+
+/// The state field of a process's `/proc` stat follows the command name's
+/// closing parenthesis and reads `Z` from the process's end until its
+/// parent collects its exit status.
+fn zombie(pid: u32) -> bool {
+    fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+        stat.rsplit_once(") ")
+            .is_some_and(|(_, state)| state.starts_with('Z'))
+    })
+}
+
+fn signals_under_filters() {
+    // The worker thread isolates the spawn-failure filters from the signal
+    // legs.
+    let (first_wait, open) = std::thread::spawn(|| {
+        answered(&[libc::SYS_wait4, libc::SYS_waitid], failing(libc::ECHILD));
+        let first_wait = failed_spawn();
+        answered(&[libc::SYS_pidfd_open], failing(libc::ESRCH));
+        (first_wait, failed_spawn())
+    })
+    .join()
+    .expect("both spawns fail");
+    let echild = std::io::Error::from_raw_os_error(libc::ECHILD);
+    let esrch = std::io::Error::from_raw_os_error(libc::ESRCH);
+    let eperm = std::io::Error::from_raw_os_error(libc::EPERM);
+    assert!(
+        first_wait.0 == echild.kind()
+            && first_wait.1.starts_with("make the first wait for child ")
+            && first_wait.1.ends_with(&format!(": {echild}")),
+        "{first_wait:?}"
+    );
+    assert!(
+        open.0 == esrch.kind()
+            && open.1.starts_with("open a process descriptor for child ")
+            && open.1.ends_with(&format!(": {esrch}")),
+        "{open:?}"
+    );
+
+    let until = Instant::now() + DEADLINE;
+    let [killed, stalled, dropped] = [(); 3].map(|()| stalling("stall", until));
+    let [eperm_drop, eperm_kill, esrch_drop, esrch_kill] = [(); 4].map(|()| control("pass"));
+    let running = [killed.id(), stalled.id(), dropped.id()];
+    let refused = [eperm_drop.id(), eperm_kill.id()];
+    let kept = [esrch_drop.id(), esrch_kill.id()];
+
+    answered(&BY_PROCESS_ID, libc::SECCOMP_RET_KILL_PROCESS);
+    let (killed, kill) = attempts(|| killed.kill());
+    let (stalled, deadline) = attempts(|| stalled.finish(Instant::now() + STALL));
+    let (_, drop_running) = attempts(|| drop(dropped));
+    assert!(
+        matches!(
+            killed,
+            Ok(Outcome::Crashed {
+                signal: libc::SIGKILL,
+                ..
+            })
+        ),
+        "{killed:?}"
+    );
+    assert!(
+        matches!(stalled, Ok(Outcome::Stalled { .. })),
+        "{stalled:?}"
+    );
+    assert_eq!(
+        running.map(reaped),
+        [true; 3],
+        "a signal through the descriptor ends each running child, and its wait reaps it"
+    );
+
+    answered(&[libc::SYS_pidfd_send_signal], failing(libc::EPERM));
+    let (_, eperm_dropped) = attempts(|| drop(eperm_drop));
+    let (eperm_killed, eperm_kills) = attempts(|| eperm_kill.kill());
+    let eperm_killed = eperm_killed.expect_err("a kill refused with EPERM fails");
+    assert_eq!(
+        panic_text(&*eperm_killed),
+        format!("kill child {}: {eperm}", refused[1])
+    );
+    assert_eq!(
+        refused.map(reaped),
+        [true; 2],
+        "a wait follows a signal refused with EPERM"
+    );
+
+    answered(&[libc::SYS_pidfd_send_signal], failing(libc::ESRCH));
+    assert!(
+        within(until, || kept.iter().all(|pid| zombie(*pid))),
+        "premise: children {kept:?} end by {DEADLINE:?}"
+    );
+    let (_, esrch_dropped) = attempts(|| drop(esrch_drop));
+    let (esrch_killed, esrch_kills) = attempts(|| esrch_kill.kill());
+    let esrch_killed = esrch_killed.expect_err("a kill refused with ESRCH fails");
+    assert_eq!(
+        panic_text(&*esrch_killed),
+        format!("kill child {}: {esrch}", kept[1])
+    );
+    assert_eq!(
+        kept.map(zombie),
+        [true; 2],
+        "an ended child stays unwaited behind a signal refused with ESRCH"
+    );
+
+    exact_child::report(&format!(
+        "signals behind a spawn failed at its first wait and at its open {} {}",
+        first_wait.2, open.2
+    ));
+    exact_child::report(&format!(
+        "signals of a kill, a deadline and a drop through the descriptor {kill} {deadline} {drop_running}"
+    ));
+    exact_child::report(&format!(
+        "signals of a drop and a kill refused with EPERM {eperm_dropped} {eperm_kills}"
+    ));
+    exact_child::report(&format!(
+        "signals of a drop and a kill refused with ESRCH {esrch_dropped} {esrch_kills}"
+    ));
+}
+
 /// With the default `SIGCHLD` disposition each wait returns the child's
 /// status. A child that ends by itself draws no signal. `kill`, the
 /// deadline's reap and the drop of a running child each count one signal,
 /// sent before the wait, so a count of one after a failed wait of `kill` is
 /// that same signal.
+///
+/// The `filtered` control child checks that a kill, a deadline, and a drop
+/// each send one signal through the descriptor.
 #[test]
 fn each_kill_counts_one_signal_and_a_returned_status_ends_them() {
     let until = Instant::now() + DEADLINE;
@@ -345,6 +534,21 @@ fn each_kill_counts_one_signal_and_a_returned_status_ends_them() {
         (own_end, kill, deadline, dropped),
         (0, 1, 1, 1),
         "the supervisor's signals to a child whose waits return its status"
+    );
+    let filtered = control("filtered").finish(until);
+    let Outcome::Completed { reports } = &filtered else {
+        panic!("{filtered:?}");
+    };
+    assert_eq!(
+        *reports,
+        [
+            entered(CONTROL),
+            "signals behind a spawn failed at its first wait and at its open 0 0".into(),
+            "signals of a kill, a deadline and a drop through the descriptor 1 1 1".into(),
+            "signals of a drop and a kill refused with EPERM 1 2".into(),
+            "signals of a drop and a kill refused with ESRCH 1 1".into(),
+        ],
+        "{filtered:?}"
     );
 }
 
