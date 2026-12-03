@@ -16,7 +16,7 @@
 //!
 //! A matched row without a binding names its enclosing item in `scope`; a bound row's enclosing item is
 //! its binding's production scope. Either must resolve to one body that holds the `find`, with the site,
-//! at its own place in the normalized production text, inside an occurrence of that body's text and
+//! at its offset in the normalized production text, within the resolved body's span and
 //! outside every `fn` or `impl` nested in it. A header that normalizes to empty text resolves to no
 //! body. A bound row whose binding's production scope is an empty
 //! list passes the enclosing-item check. Every accepted row, matched or not, holds exactly one
@@ -74,6 +74,7 @@ use super::sources::{
     mod_keywords, module_file, path_attributes, references, scope_files, stem,
 };
 use crate::classes::{bounded_iter, compiled};
+use crate::genmc::transcription::normalized_text;
 use crate::genmc::{self, INCLUDED, no_nul, normalized};
 use crate::json::{Integer, Object, Text, UniqueError, Value, parse_unique};
 use crate::ownership::status;
@@ -821,9 +822,10 @@ fn check_references(
         let (call, scope) = (field("call"), field("scope"));
         let bound = matches!(field("file"), Some(Value::String(file)) if file == row.path);
         let headers = all_strings(scope);
-        let forms = match call {
-            Some(Value::String(call)) => Some((call, normal_forms(call)))
-                .filter(|(_, forms)| forms.iter().all(|form| !form.is_empty())),
+        let called = match call {
+            Some(Value::String(call)) => {
+                Some((call, normalized_text(call))).filter(|(_, normal)| !normal.is_empty())
+            }
             _ => None,
         };
         if !bound {
@@ -837,11 +839,12 @@ fn check_references(
                     row.path
                 ),
             );
-        } else if let Some((call, forms)) = forms.filter(|_| headers) {
-            let held = normal_forms(row.find)
-                .iter()
-                .zip(forms)
-                .all(|(find, call)| find.contains(&call));
+        } else if let Some((call, normal)) = called.filter(|_| headers) {
+            let find = normalized_text(row.find);
+            let held = match (find.to_str(), normal.to_str()) {
+                (Some(find), Some(call)) => find.contains(call),
+                _ => find.contains(&normal),
+            };
             if !held {
                 refusals.refuse(
                     "reference",
@@ -1010,10 +1013,10 @@ fn place_of(normal: &str, production: &str, start: usize) -> usize {
 }
 
 /// Refuses `row` unless `scope`, its enclosing item's headers, resolves in `normal`, its file's
-/// [`normalized`] production text, to one body that holds its `find`, with its site, at `place` of
-/// `normal`, inside an occurrence of that body's text and outside every `fn` or `impl` nested in the
-/// body there. A header that normalizes to empty text resolves to no body. Two occurrences of one brace
-/// block cannot overlap, so at most one holds `place`.
+/// [`normalized`] production text, to one body whose text holds its `find`, with its site, at `place`
+/// of `normal`, within the resolved body's span and outside every `fn` or `impl` nested in it. A header
+/// that normalizes to empty text resolves to no body. A site in another item whose body has the same
+/// text stands outside the resolved body's span.
 fn check_enclosing(
     row: &Row<'_>,
     refusals: &mut Refusals,
@@ -1042,16 +1045,20 @@ fn check_enclosing(
     else {
         return Err(Malformed("a header of its binding's scope is no string"));
     };
-    let mut bodies = vec![normal.to_owned()];
+    let mut spans = vec![(0, normal.len())];
     for header in &headers {
-        if bodies.is_empty() {
+        if spans.is_empty() {
             break;
         }
         let [header, other] = normal_forms(header);
-        bodies = if header == other && !header.is_empty() {
-            bodies
+        spans = if header == other && !header.is_empty() {
+            spans
                 .iter()
-                .flat_map(|text| genmc::bodies(text, &header))
+                .flat_map(|&(start, end)| {
+                    genmc::body_spans(&normal[start..end], &header)
+                        .into_iter()
+                        .map(move |(open, close)| (start + open, start + close))
+                })
                 .collect()
         } else {
             Vec::new()
@@ -1072,19 +1079,16 @@ fn check_enclosing(
             ),
         );
     };
-    let [body] = &bodies[..] else {
-        lacks(refusals, bodies.len());
+    let [(start, end)] = spans[..] else {
+        lacks(refusals, spans.len());
         return Ok(());
     };
-    let occurrence = normal
-        .match_indices(body.as_str())
-        .map(|(at, _)| at)
-        .find(|&at| at < place && place < at + body.len());
-    let Some(at) = occurrence.filter(|_| body.contains(&find)) else {
+    let body = &normal[start..end];
+    if !(start < place && place < end && body.contains(&find)) {
         lacks(refusals, 1);
         return Ok(());
-    };
-    if nested(body, place - at) {
+    }
+    if nested(body, place - start) {
         refusals.refuse(
             "enclosing item",
             text!(name, ": its site lies in an item nested in ", joined),
@@ -1161,6 +1165,11 @@ pub(crate) fn normal_forms(text: &Text) -> [String; 2] {
 /// The two private use planes whose code points stand for lone surrogates in [`normal_forms`].
 pub(crate) const STAND_IN_PLANES: [u32; 2] = [15, 16];
 
+/// The text [`lookup_name`] writes for a module of a test's path that holds a lone surrogate. `?`
+/// falls outside Rust's identifier grammar, so it forces a module-name mismatch, and as ASCII text it
+/// takes the lookup's exact comparison of names.
+const UNNAMED: &str = "?";
+
 /// The name that finds loom test `test`'s model source: its modules, each `::` they end in, and an empty
 /// test name, read up to the last `::` of a left-to-right split, or the empty name when it holds none.
 pub(crate) fn lookup_name(test: &Text) -> Option<String> {
@@ -1174,7 +1183,7 @@ pub(crate) fn lookup_name(test: &Text) -> Option<String> {
                 .iter()
                 .map(|&code| char::from_u32(code))
                 .collect();
-            name.push_str(spelled.as_deref().unwrap_or("\u{fffd}"));
+            name.push_str(spelled.as_deref().unwrap_or(UNNAMED));
             name.push_str("::");
             at += 2;
             start = at;

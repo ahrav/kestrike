@@ -87,11 +87,13 @@ type Found = Vec<(Text, Option<Arc<Text>>)>;
 
 /// `Constants` caches the answers for one root and one blob limit: an anchor's problem by its path
 /// text and symbol, a file's production constants by its path text, and a crate's files by constant
-/// name under the crate's directory. Each table retains its first successful answer per key for the
+/// name under the text of the crate's directory, so two spellings of one directory hold two tables.
+/// Each table retains its first successful answer per key for the
 /// `Constants` instance's lifetime: `files` holds the first `Items` successfully produced for each
 /// path, and `anchors` holds each `(path, symbol)` pair's first successful `resolve` result: the
 /// producer anchor's problem, or `None` for a production declaration. `crates` holds the first table
-/// read for each crate's directory. A lookup of a file's constants or of a crate's files propagates
+/// read under each text of a crate's directory. A lookup of a file's constants or of a crate's files
+/// propagates
 /// refusals and faults from reads, listings, and walks. A lookup of an anchor keeps the problem
 /// `resolve` returns, the sentence of a refused read among them, and propagates the faults of
 /// `resolve`. The first call binds the root and blob limit
@@ -105,7 +107,7 @@ pub struct Constants {
     bound: Option<(PathBuf, u64)>,
     anchors: HashMap<(Text, Text), Option<Text>>,
     files: HashMap<Text, Arc<Items>>,
-    crates: HashMap<PathBuf, Arc<Holders>>,
+    crates: HashMap<Text, Arc<Holders>>,
 }
 
 impl Constants {
@@ -275,8 +277,10 @@ fn production(
 /// text carry the same value text, and a declaration without such a row carries `None`. A production
 /// declaration is a `const` item of a
 /// build without `test` for which [`resolve`] returns no problem.
-/// `path` is an absolute, resolved path below the root of `sources`, as
-/// [`repository_path`](crate::measurement_frame::repository_path) returns it. A relative or
+/// `path` is the text of an absolute, resolved path below the root of `sources`, as
+/// `spelled_path` of the measurement frame gives it: a component of the input's anchor that
+/// survives the resolution keeps the anchor's spelling, and a link gives its target's decoded text.
+/// [`resolve`] places the file by that text. A relative or
 /// unresolved `path` reaches the file reader as given, and the reader uses the process's working
 /// directory for a relative path, while [`resolve`] checks `path` under the root of `sources`. The
 /// read of the file stands under the blob limit of `sources`.
@@ -326,7 +330,7 @@ fn crate_constants(
     let Some((directory, shown)) = crate_directory(sources.root(), path)? else {
         return Ok(Arc::default());
     };
-    if let Some(holders) = constants.crates.get(&directory) {
+    if let Some(holders) = constants.crates.get(&shown) {
         return Ok(Arc::clone(holders));
     }
     let named = Text::from("Rust source");
@@ -343,7 +347,7 @@ fn crate_constants(
         }
     }
     let holders = Arc::new(holders);
-    constants.crates.insert(directory, Arc::clone(&holders));
+    constants.crates.insert(shown, Arc::clone(&holders));
     Ok(holders)
 }
 
@@ -719,9 +723,9 @@ fn value(
 }
 
 /// `constant` returns the value of the Rust constant `name` as the file at `path` names it, from
-/// the single production declaration that [`declared`] finds in that file. `path` is an absolute,
-/// resolved path below the root of `sources`, as
-/// [`repository_path`](crate::measurement_frame::repository_path) returns it. A relative or
+/// the single production declaration that [`declared`] finds in that file. `path` is the text of an
+/// absolute, resolved path below the root of `sources`, as `spelled_path` of the measurement frame
+/// gives it for the input's anchor. A relative or
 /// unresolved `path` reaches the file reader as given, and the reader uses the process's working
 /// directory for a relative path, while [`resolve`] checks `path` under the root of `sources`. Each
 /// read of a Rust file stands under the blob limit of `sources`. A bare name in a value
