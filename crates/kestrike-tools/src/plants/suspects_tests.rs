@@ -5,8 +5,9 @@
 use std::fs;
 use std::path::Path;
 
-use super::test_source_panic;
+use super::{CATCH_CLASSES, PANIC, REPLAY_DIFFERS, test_source_panic};
 use crate::json::{self, Value};
+use crate::rust_tokens::{self, Bracket, Kind, LiteralKind, Tokens};
 use crate::text::Text;
 
 const ROWS: &[(&str, &str, bool)] = &[
@@ -240,4 +241,713 @@ fn no_stored_catch_is_a_panic_in_a_test_source() {
         ),
     );
     assert_eq!(caught_in_a_test_source(&planted), [Text::from("fixture")]);
+}
+
+const SEEDS: &str = "crates/campaign-supervisor/src/campaign/seeds.rs";
+const SUSPECTS: &str = "crates/kestrike-tools/src/plants/suspects.rs";
+const ROW: &str = "the row of crates/kestrike-tools/src/plants/suspects.rs under \"Rules held twice\" \
+                   in docs/agents/tools.md names both files";
+const PANICKED: &str = "Some(Run::Panicked(_))";
+const VIOLATION: &str = "Outcome::Violation";
+const REPLAYED: [(&str, &str); 2] = [
+    ("Some(replayed)", "replayed"),
+    ("None", "Block { code: Some(code), ..Block::default() }"),
+];
+
+fn spelled(text: &str) -> Vec<&str> {
+    let tokens = rust_tokens::read(text).expect("the text lexes");
+    let source = Source { text, tokens };
+    source.words(&source.inside(None))
+}
+
+/// Each range of `tokens` indexes `text`.
+struct Source<'a> {
+    text: &'a str,
+    tokens: Tokens,
+}
+
+impl<'a> Source<'a> {
+    /// A group's word runs from its open bracket to its close bracket.
+    fn word(&self, at: usize) -> &'a str {
+        &self.text[self.tokens.entries()[at].range()]
+    }
+
+    fn braced(&self, at: usize) -> bool {
+        let brace = Bracket::Brace;
+        matches!(self.tokens.entries()[at].kind(), Kind::Group { bracket, .. } if *bracket == brace)
+    }
+
+    fn inside(&self, group: Option<usize>) -> Vec<usize> {
+        let direct = self.tokens.direct_entries(group).into_iter().flatten();
+        direct.map(|(at, _)| at).collect()
+    }
+
+    fn listed(&self, group: usize) -> Vec<usize> {
+        let mut parts = self.inside(Some(group));
+        if parts.last().is_some_and(|&last| self.word(last) == ",") {
+            parts.pop();
+        }
+        parts
+    }
+
+    /// `words` emits each group's opening bracket, contents, and closing bracket in order, with each
+    /// bracket as a separate word.
+    fn words(&self, entries: &[usize]) -> Vec<&'a str> {
+        let table = self.tokens.entries();
+        let mut words = Vec::new();
+        let mut closing = Vec::new();
+        for &top in entries {
+            let end = table[top].range().end;
+            for at in (top..table.len()).take_while(|&at| table[at].range().start < end) {
+                let start = table[at].range().start;
+                while let Some(close) = closing.pop_if(|close| *close < start) {
+                    words.push(&self.text[close..close + 1]);
+                }
+                match table[at].kind() {
+                    Kind::Group { open, close, .. } => {
+                        words.push(&self.text[*open..*open + 1]);
+                        closing.push(*close);
+                    }
+                    _ => words.push(self.word(at)),
+                }
+            }
+            while let Some(close) = closing.pop() {
+                words.push(&self.text[close..close + 1]);
+            }
+        }
+        words
+    }
+
+    fn literal(&self, entries: &[usize]) -> Option<&'a str> {
+        let [at] = entries else { return None };
+        match self.tokens.entries()[*at].kind() {
+            Kind::Literal {
+                kind: LiteralKind::Str | LiteralKind::RawStr,
+                content: Some(content),
+            } => Some(&self.text[content.clone()]),
+            _ => None,
+        }
+    }
+
+    fn body(&self, function: &str) -> Result<usize, String> {
+        let entries = self.tokens.entries();
+        let mut bodies = Vec::new();
+        let named = |name: &usize| self.word(name - 1) == "fn" && self.word(*name) == function;
+        for name in (1..entries.len()).filter(named) {
+            let siblings = self.inside(entries[name].group());
+            let after = siblings.iter().skip_while(|&&at| at <= name);
+            let closed = after
+                .copied()
+                .find(|&at| self.braced(at) || self.word(at) == ";");
+            bodies.extend(closed.filter(|&at| self.braced(at)));
+        }
+        let [body] = bodies[..] else {
+            return Err(format!(
+                "{SEEDS} holds {} bodies of fn {function} where {SUSPECTS} reads the class words of \
+                 one; {ROW}",
+                bodies.len()
+            ));
+        };
+        Ok(body)
+    }
+
+    fn written(&self, function: &str, word: &str) -> Result<usize, String> {
+        let entries = self.tokens.entries();
+        let body = self.body(function)?;
+        let end = entries[body].range().end;
+        let inside = (body + 1..entries.len()).take_while(|&at| entries[at].range().start < end);
+        Ok(inside
+            .filter(|&at| self.literal(&[at]) == Some(word))
+            .count())
+    }
+
+    /// `plain` permits only `\n`, `\r`, `\t`, `\0`, `\\`, `\'`, and `\"` as escapes in `function`'s
+    /// cooked string literals. A `\x` or `\u` escape can encode a class-word character; a line
+    /// continuation can split the word in source.
+    fn plain(&self, function: &str) -> Result<(), String> {
+        let entries = self.tokens.entries();
+        let body = self.body(function)?;
+        let end = entries[body].range().end;
+        for at in (body + 1..entries.len()).take_while(|&at| entries[at].range().start < end) {
+            let Kind::Literal {
+                kind: LiteralKind::Str,
+                content: Some(content),
+            } = entries[at].kind()
+            else {
+                continue;
+            };
+            let mut chars = self.text[content.clone()].chars();
+            while let Some(char) = chars.next() {
+                if char != '\\' {
+                    continue;
+                }
+                if !matches!(
+                    chars.next(),
+                    Some('n' | 'r' | 't' | '0' | '\\' | '\'' | '"')
+                ) {
+                    return Err(format!(
+                        "line {} of {SEEDS}: a string literal of fn {function} holds an escape \
+                         other than \\n, \\r, \\t, \\0, \\\\, \\' or \\\", another form than the text \
+                         in which {SUSPECTS} reads and counts its class words; {ROW}",
+                        entries[at].line()
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// `returned` requires exactly one body for `function` and exactly one arm matching `pattern`
+    /// within that body. It returns the line of `=>` and the arm's result token indices. The result
+    /// holds the tokens inside an initial block that ends the arm, or the sibling tokens up to the
+    /// first comma or group end. A `.` or `?` behind an initial block continues the arm's
+    /// expression, so the result includes the block and all following sibling tokens up to the
+    /// first comma or group end. `returned` strips a leading `return` and a block's trailing `;`.
+    fn returned(&self, function: &str, pattern: &str) -> Result<(usize, Vec<usize>), String> {
+        let entries = self.tokens.entries();
+        let body = self.body(function)?;
+        let shape = spelled(pattern);
+        let end = entries[body].range().end;
+        let mut arms = Vec::new();
+        for arrow in (body + 1..entries.len()).take_while(|&at| entries[at].range().start < end) {
+            if self.word(arrow) != "=>" {
+                continue;
+            }
+            let siblings = self.inside(entries[arrow].group());
+            let place = siblings.partition_point(|&at| at < arrow);
+            let ahead = &siblings[..place];
+            let start = ahead
+                .iter()
+                .rposition(|&at| self.braced(at) || self.word(at) == ",")
+                .map_or(0, |closed| closed + 1);
+            if self.words(&ahead[start..]) == shape {
+                arms.push((arrow, siblings[place + 1..].to_vec()));
+            }
+        }
+        let [(arrow, behind)] = &arms[..] else {
+            return Err(format!(
+                "{SEEDS} holds the arm {pattern} in fn {function} {} times where {SUSPECTS} reads \
+                 the class word of one; {ROW}",
+                arms.len()
+            ));
+        };
+        let continued = behind
+            .get(1)
+            .is_some_and(|&next| matches!(self.word(next), "." | "?"));
+        let mut result = match behind.first() {
+            Some(&block) if self.braced(block) && !continued => {
+                let mut braced = self.inside(Some(block));
+                if braced.last().is_some_and(|&last| self.word(last) == ";") {
+                    braced.pop();
+                }
+                braced
+            }
+            _ => {
+                let comma = behind.iter().position(|&at| self.word(at) == ",");
+                behind[..comma.unwrap_or(behind.len())].to_vec()
+            }
+        };
+        let line = entries[*arrow].line();
+        if result
+            .first()
+            .is_some_and(|&first| self.word(first) == "return")
+        {
+            result.remove(0);
+        } else if !self.closes(body, *arrow) {
+            return Err(format!(
+                "line {line} of {SEEDS}: the arm {pattern} of fn {function} stands in a match whose \
+                 value is not the function's, another form than the one in which {SUSPECTS} reads \
+                 its class word; {ROW}"
+            ));
+        }
+        Ok((line, result))
+    }
+
+    /// `closes` accepts a tail path from the group containing `arrow` to `body`. Each intervening
+    /// group must be a bare, `match`, or labeled brace group and must end its parent or immediately
+    /// precede an arm-separating comma.
+    fn closes(&self, body: usize, arrow: usize) -> bool {
+        let entries = self.tokens.entries();
+        let mut block = entries[arrow].group();
+        while let Some(at) = block {
+            if at == body {
+                return true;
+            }
+            let siblings = self.inside(entries[at].group());
+            let place = siblings.partition_point(|&other| other < at);
+            let ahead = &siblings[..place];
+            let ends =
+                |&other: &usize| self.braced(other) || matches!(self.word(other), ";" | "," | "=>");
+            let cut = ahead.iter().rposition(ends);
+            let lead = ahead.get(cut.map_or(0, |cut| cut + 1));
+            let led = lead.is_none_or(|&first| {
+                let word = self.word(first);
+                word == "match" || word.starts_with('\'')
+            });
+            let arm = cut.is_some_and(|cut| self.word(ahead[cut]) == "=>");
+            let last = match siblings.get(place + 1) {
+                Some(&next) => arm && self.word(next) == ",",
+                None => true,
+            };
+            if !(self.braced(at) && led && last) {
+                return false;
+            }
+            block = entries[at].group();
+        }
+        false
+    }
+
+    fn suspect(&self, pattern: &str) -> Result<&'a str, String> {
+        let (line, result) = self.returned("ending", pattern)?;
+        let class = match &result[..] {
+            [path @ .., call] if self.words(path) == ["Ending", "::", "Suspect"] => {
+                match &self.inside(Some(*call))[..] {
+                    [head, into @ ..] if self.words(into) == [".", "into", "(", ")"] => {
+                        self.literal(&[*head])
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        class.ok_or_else(|| {
+            format!(
+                "line {line} of {SEEDS}: the arm {pattern} of fn ending returns another form than \
+                 Ending::Suspect(\"..\".into()), the form in which {SUSPECTS} reads its class \
+                 word; {ROW}"
+            )
+        })
+    }
+
+    fn replay(&self, pattern: &str, payload: &str) -> Result<&'a str, String> {
+        let (line, result) = self.returned("compared", pattern)?;
+        let class = match &result[..] {
+            [some, call] if self.word(*some) == "Some" && self.word(*call).starts_with('(') => {
+                match &self.listed(*call)[..] {
+                    [tuple] if self.word(*tuple).starts_with('(') => match &self.listed(*tuple)[..]
+                    {
+                        [head, comma, inner, held]
+                            if self.words(&[*comma, *inner]) == [",", "Some"]
+                                && self.word(*held).starts_with('(')
+                                && self.words(&self.listed(*held)) == spelled(payload) =>
+                        {
+                            self.literal(&[*head])
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        class.ok_or_else(|| {
+            format!(
+                "line {line} of {SEEDS}: the arm {pattern} of fn compared returns another form \
+                 than Some((\"..\", Some({payload}))), the form in which {SUSPECTS} reads its class \
+                 word; {ROW}"
+            )
+        })
+    }
+}
+
+/// `class_words` checks the caller's class words against literals in the supervisor source. The arm
+/// `Some(Run::Panicked(_))` of `fn ending` makes `panic`, that arm and `Outcome::Violation` make the
+/// two words of `catch` in either order, and `Some(replayed)` and `None` of `fn compared` make
+/// `replay`.
+fn class_words(seeds: &str, catch: [&str; 2], panic: &str, replay: &str) -> Result<(), String> {
+    let tokens = rust_tokens::read(seeds)
+        .map_err(|refusal| format!("{SEEDS} does not lex at line {}; {ROW}", refusal.line()))?;
+    let source = Source {
+        text: seeds,
+        tokens,
+    };
+    source.plain("ending")?;
+    source.plain("compared")?;
+    let made = [
+        (source.suspect(PANICKED)?, PANICKED),
+        (source.suspect(VIOLATION)?, VIOLATION),
+    ];
+    let differs = |class: &str, arm: &str, function: &str, held: String| {
+        format!(
+            "{SEEDS} makes the class {class:?} at the arm {arm} of fn {function} where {SUSPECTS} \
+             holds {held}; {ROW}"
+        )
+    };
+    if made[0].0 != panic {
+        let held = format!("{panic:?} as PANIC");
+        return Err(differs(made[0].0, PANICKED, "ending", held));
+    }
+    for class in catch {
+        if made.iter().all(|(word, _)| *word != class) {
+            return Err(format!(
+                "{class:?} stands in CATCH_CLASSES of {SUSPECTS} and {SEEDS} makes it at neither \
+                 arm, {PANICKED} or {VIOLATION}, of fn ending; {ROW}"
+            ));
+        }
+    }
+    for (class, arm) in made {
+        if !catch.contains(&class) {
+            let held = format!("{catch:?} as CATCH_CLASSES");
+            return Err(differs(class, arm, "ending", held));
+        }
+    }
+    for (arm, payload) in REPLAYED {
+        let class = source.replay(arm, payload)?;
+        if class != replay {
+            let held = format!("{replay:?} as REPLAY_DIFFERS");
+            return Err(differs(class, arm, "compared", held));
+        }
+    }
+    for (word, function, arms) in [
+        (made[0].0, "ending", 1),
+        (made[1].0, "ending", 1),
+        (replay, "ending", 0),
+        (made[0].0, "compared", 0),
+        (made[1].0, "compared", 0),
+        (replay, "compared", 2),
+    ] {
+        let written = source.written(function, word)?;
+        if written != arms {
+            let times = match written {
+                1 => "1 time".to_owned(),
+                written => format!("{written} times"),
+            };
+            let read = match arms {
+                0 => "no arm of that function".to_owned(),
+                arms => format!("{arms} of that function's arms"),
+            };
+            return Err(format!(
+                "{SEEDS} writes the literal {word:?} {times} in fn {function} where {SUSPECTS} \
+                 reads it at {read}; {ROW}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn seeds() -> String {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    fs::read_to_string(top.join(SEEDS))
+        .unwrap_or_else(|error| panic!("{SEEDS} does not read: {error}; {ROW}"))
+}
+
+#[test]
+fn each_class_word_stands_as_the_literal_by_which_the_supervisor_makes_its_class() {
+    let held = class_words(&seeds(), CATCH_CLASSES, PANIC, REPLAY_DIFFERS);
+    assert_eq!(held, Ok(()));
+}
+
+#[test]
+fn a_word_or_a_form_changed_at_one_producing_arm_fails_the_class_word_reading() {
+    const PANIC_ARM: &str = "Some(Run::Panicked(_)) => return Ending::Suspect(\"panic\".into()),";
+    const VIOLATION_ARM: &str = "Outcome::Violation => Ending::Suspect(\"violation\".into()),";
+    const SOME_ARM: &str = "Some(replayed) => Some((\"replay differs\", Some(replayed))),";
+    const NONE_HEAD: &str = "\"replay differs\",\n";
+    const ELSEWHERE: &str = "fn elsewhere(run: Option<Run>) -> Ending {
+        match run {
+            Some(Run::Panicked(_)) => return Ending::Suspect(\"panic\".into()),
+            Some((class, Some(block))) => Ending::Suspect(\"violation\".into()),
+            Some(replayed) => Some((\"replay differs\", Some(replayed))),
+            None => Some((\"replay differs\", Some(Block::default()))),
+        }
+    }";
+    let live = seeds();
+    let planted = |plants: &[(&str, &str)]| {
+        let mut text = live.clone();
+        for (from, to) in plants {
+            assert_eq!(text.matches(from).count(), 1, "{from:?} in {SEEDS}");
+            text = text.replacen(from, to, 1);
+        }
+        text
+    };
+    let held = |text: &str| class_words(text, CATCH_CLASSES, PANIC, REPLAY_DIFFERS);
+    let lookalike = format!("\n{ELSEWHERE}\nfn compared(");
+    let lookalike = ("\nfn compared(", lookalike.as_str());
+    let deep = format!(
+        "Some(replayed) => Some((\"replay differs\", Some({}replayed{}))),",
+        "(".repeat(20_000),
+        ")".repeat(20_000)
+    );
+    let passing: [&[(&str, &str)]; 7] = [
+        &[(
+            PANICKED,
+            "Some(/* a run */ Run::Panicked(_ /* its text */))",
+        )],
+        &[(
+            PANIC_ARM,
+            "Some(Run::Panicked(_)) => { return Ending::Suspect(\"panic\".into()); }",
+        )],
+        &[(
+            VIOLATION_ARM,
+            "Outcome::Pass if late => { Ending::Pass }
+             Outcome::Violation => { Ending::Suspect(r\"violation\".into()) }",
+        )],
+        &[(
+            SOME_ARM,
+            "Some(replayed) => Some((r#\"replay differs\"#, Some(replayed),),),",
+        )],
+        &[(NONE_HEAD, "r\"replay differs\",\n")],
+        &[(
+            SOME_ARM,
+            "Some(replayed) => Some((\"replay differs\", Some(replayed,))),",
+        )],
+        &[lookalike],
+    ];
+    for plants in passing {
+        assert_eq!(held(&planted(plants)), Ok(()), "{plants:?}");
+    }
+    let swapped = [
+        (
+            PANIC_ARM,
+            "Some(Run::Panicked(_)) => return Ending::Suspect(\"violation\".into()),",
+        ),
+        (
+            VIOLATION_ARM,
+            "Outcome::Violation => Ending::Suspect(\"panic\".into()),",
+        ),
+    ];
+    let refused: [(&[(&str, &str)], &str); 31] = [
+        (
+            &[("Suspect(\"panic\".into())", "Suspect(\"panicked\".into())")],
+            "makes the class \"panicked\" at the arm Some(Run::Panicked(_)) of fn ending",
+        ),
+        (
+            &[(
+                "Suspect(\"violation\".into())",
+                "Suspect(\"no terminal\".into())",
+            )],
+            "\"violation\" stands in CATCH_CLASSES",
+        ),
+        (
+            &swapped,
+            "makes the class \"violation\" at the arm Some(Run::Panicked(_)) of fn ending",
+        ),
+        (
+            &[
+                ("Suspect(\"panic\".into())", "Suspect(\"panicked\".into())"),
+                lookalike,
+            ],
+            "makes the class \"panicked\" at the arm Some(Run::Panicked(_)) of fn ending",
+        ),
+        (
+            &[(PANICKED, "Some(Run::Panicked(..))")],
+            "holds the arm Some(Run::Panicked(_)) in fn ending 0 times",
+        ),
+        (
+            &[(
+                VIOLATION_ARM,
+                "Outcome::Violation if late => Ending::Suspect(\"violation\".into()),",
+            )],
+            "holds the arm Outcome::Violation in fn ending 0 times",
+        ),
+        (
+            &[("Suspect(\"violation\".into())", "Suspect(VIOLATION.into())")],
+            "the arm Outcome::Violation of fn ending returns another form",
+        ),
+        (
+            &[(
+                "Suspect(\"panic\".into())",
+                "Suspect(\"panic\".into()).keyed()",
+            )],
+            "the arm Some(Run::Panicked(_)) of fn ending returns another form",
+        ),
+        (
+            &[(
+                VIOLATION_ARM,
+                "Outcome::Violation => { Ending::Suspect(\"violation\".into()) }.keyed(),",
+            )],
+            "the arm Outcome::Violation of fn ending returns another form",
+        ),
+        (
+            &[("fn ending(", "fn ended(")],
+            "holds 0 bodies of fn ending",
+        ),
+        (
+            &[(
+                SOME_ARM,
+                "Some(replayed) => Some((r\"replay differed\", Some(replayed))),",
+            )],
+            "makes the class \"replay differed\" at the arm Some(replayed) of fn compared",
+        ),
+        (
+            &[(NONE_HEAD, "\"replay differed\",\n")],
+            "makes the class \"replay differed\" at the arm None of fn compared",
+        ),
+        (
+            &[
+                (
+                    SOME_ARM,
+                    "Some(replayed) => Some((DIFFERS, Some(replayed))),",
+                ),
+                lookalike,
+            ],
+            "the arm Some(replayed) of fn compared returns another form",
+        ),
+        (
+            &[(
+                SOME_ARM,
+                "Some(replayed) => Some((\"replay differs\", Some(replayed))).map(keyed),",
+            )],
+            "the arm Some(replayed) of fn compared returns another form",
+        ),
+        (
+            &[(
+                SOME_ARM,
+                "Some(replayed) => { Some((\"replay differs\", Some(replayed))) }.filter(kept),",
+            )],
+            "the arm Some(replayed) of fn compared returns another form",
+        ),
+        (
+            &[(
+                SOME_ARM,
+                "Some(replayed) => { Some((\"replay differs\", Some(replayed))) }?,",
+            )],
+            "the arm Some(replayed) of fn compared returns another form",
+        ),
+        (
+            &[(
+                SOME_ARM,
+                "Some(replayed) => Some((\"replay differs\", None)),",
+            )],
+            "the arm Some(replayed) of fn compared returns another form",
+        ),
+        (
+            &[(
+                SOME_ARM,
+                "Some(replayed) => None,\n Some(replayed) => None,",
+            )],
+            "holds the arm Some(replayed) in fn compared 2 times",
+        ),
+        (
+            &[("\nfn compared(", "\nfn contrasted(")],
+            "holds 0 bodies of fn compared",
+        ),
+        (
+            &[(
+                "Suspect(\"no terminal\".into())",
+                "Suspect(\"panic\".into())",
+            )],
+            "writes the literal \"panic\" 2 times in fn ending",
+        ),
+        (
+            &[("(\"left a process\", None)", "(\"replay differs\", None)")],
+            "writes the literal \"replay differs\" 3 times in fn compared",
+        ),
+        (
+            &[(
+                "Suspect(\"malformed summary\".into())",
+                "Suspect(\"replay differs\".into())",
+            )],
+            "writes the literal \"replay differs\" 1 time in fn ending where \
+             crates/kestrike-tools/src/plants/suspects.rs reads it at no arm of that function",
+        ),
+        (
+            &[("(\"left a process\", None)", "(\"panic\", None)")],
+            "writes the literal \"panic\" 1 time in fn compared where \
+             crates/kestrike-tools/src/plants/suspects.rs reads it at no arm of that function",
+        ),
+        (
+            &[(
+                SOME_ARM,
+                "Some(replayed) => Some((\"replay differs\", Some({ if left { return None; } \
+                 replayed }))),",
+            )],
+            "the arm Some(replayed) of fn compared returns another form",
+        ),
+        (
+            &[("code: Some(code),", "code: Some((!left).then_some(code)?),")],
+            "the arm None of fn compared returns another form",
+        ),
+        (
+            &[
+                (
+                    "match self::block(&mut rest, seed, listing) {",
+                    "'out: { match self::block(&mut rest, seed, listing) {",
+                ),
+                (
+                    SOME_ARM,
+                    "Some(replayed) => Some((\"replay differs\", Some({ if left { break 'out None; } \
+                     replayed }))),",
+                ),
+                (
+                    "..Block::default()\n            }),\n        )),\n    }",
+                    "..Block::default()\n            }),\n        )),\n    } }",
+                ),
+            ],
+            "the arm Some(replayed) of fn compared returns another form",
+        ),
+        (
+            &[("(\"left a process\", None)", "(\"violation\", None)")],
+            "writes the literal \"violation\" 1 time in fn compared",
+        ),
+        (
+            &[(
+                "..Block::default()\n            }),\n        )),\n    }",
+                "..Block::default()\n            }),\n        )),\n    }\n    .map(|(_, block)| \
+                 (\"other class\", block))",
+            )],
+            "the arm Some(replayed) of fn compared stands in a match whose value is not the \
+             function's",
+        ),
+        (
+            &[("\"malformed summary\"", "\"pan\\x69c\"")],
+            "a string literal of fn ending holds an escape other than",
+        ),
+        (
+            &[(
+                "(\"left a process\", None)",
+                "(\"left a \\x70rocess\", None)",
+            )],
+            "a string literal of fn compared holds an escape other than",
+        ),
+        (
+            &[(SOME_ARM, deep.as_str())],
+            "the arm Some(replayed) of fn compared returns another form",
+        ),
+    ];
+    for (plants, reason) in refused {
+        let refusal = held(&planted(plants)).expect_err(reason);
+        assert!(refusal.contains(reason), "{plants:?}: {refusal}");
+        assert!(
+            refusal.contains(SEEDS) && refusal.ends_with(ROW),
+            "{refusal}"
+        );
+    }
+    let words = |catch, panic, replay| class_words(&live, catch, panic, replay);
+    assert_eq!(words([PANIC, "violation"], PANIC, REPLAY_DIFFERS), Ok(()));
+    for (catch, panic, replay, reason) in [
+        (
+            ["no terminal", PANIC],
+            PANIC,
+            REPLAY_DIFFERS,
+            "\"no terminal\" stands in CATCH_CLASSES",
+        ),
+        (
+            [PANIC, PANIC],
+            PANIC,
+            REPLAY_DIFFERS,
+            "makes the class \"violation\" at the arm Outcome::Violation",
+        ),
+        (
+            ["violation", "panicked"],
+            "panicked",
+            REPLAY_DIFFERS,
+            "holds \"panicked\" as PANIC",
+        ),
+        (
+            ["violation", PANIC],
+            "violation",
+            REPLAY_DIFFERS,
+            "holds \"violation\" as PANIC",
+        ),
+        (
+            CATCH_CLASSES,
+            PANIC,
+            "replay differed",
+            "holds \"replay differed\" as REPLAY_DIFFERS",
+        ),
+    ] {
+        let refusal = words(catch, panic, replay).expect_err(reason);
+        assert!(refusal.contains(reason), "{refusal}");
+    }
 }
