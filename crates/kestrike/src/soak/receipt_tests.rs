@@ -17,7 +17,8 @@ fn a_refused_receipt_removes_the_file_it_created_after_its_directory_link_moves(
     fs::write(state.join("authority"), b"the authority record").unwrap();
     let outside = state.with_extension("receipts");
     let created = outside.join("created");
-    fs::create_dir_all(&created).unwrap();
+    fs::create_dir(&outside).unwrap();
+    fs::create_dir(&created).unwrap();
     let link = outside.join("link");
     std::os::unix::fs::symlink(&created, &link).unwrap();
     let moved = (link.clone(), state.clone());
@@ -62,6 +63,47 @@ fn a_refused_receipt_keeps_a_file_that_replaced_the_one_it_created() {
     assert!(refused.contains("the soak-store directory"), "{refused}");
     assert!(refused.contains("links another file"), "{refused}");
     assert_eq!(kept, b"another writer's file");
+}
+
+#[test]
+fn a_receipt_whose_guard_cannot_look_up_the_state_or_store_directory_is_refused_and_creates_no_file()
+ {
+    let state = state("receipt-guard-lookup");
+    let looped = state.join(STORE_DIR);
+    std::os::unix::fs::symlink(&looped, &looped).unwrap();
+    let outside = state.with_extension("receipts");
+    fs::create_dir(&outside).unwrap();
+    let missing = outside.join("state");
+    let mut results = Vec::new();
+    for (case, receipt, state) in [
+        (
+            "a store path that resolves in a loop",
+            outside.join("receipt"),
+            &state,
+        ),
+        (
+            "an absent state directory",
+            outside.join("authority"),
+            &missing,
+        ),
+    ] {
+        BEFORE_REMOVAL.set(Some(Box::new(|| {})));
+        let refusal = open_receipt(&receipt, state).err();
+        let unset = BEFORE_REMOVAL.take().is_some();
+        let expected = format!("{} cannot be created", receipt.to_string_lossy());
+        results.push((case, refusal, expected, unset, receipt.exists()));
+    }
+    fs::remove_dir_all(&outside).unwrap();
+    fs::remove_file(&looped).unwrap();
+    remove(&state);
+    for (case, refusal, expected, unset, exists) in results {
+        assert_eq!(refusal, Some(expected), "{case}");
+        assert!(
+            unset,
+            "{case}: the cleanup of a created entry ran, so the open created one"
+        );
+        assert!(!exists, "{case}: the refused open created no entry");
+    }
 }
 
 #[test]
