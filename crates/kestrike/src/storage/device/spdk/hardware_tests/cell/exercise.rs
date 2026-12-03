@@ -68,7 +68,8 @@ end failed, and 2 where it ended none and no custody mark holds it at 1. While a
 runs, stop ends the cycle's units
 and waits one limit for that start's end; where the start still runs then, stop exits 1 and releases
 nothing. stop exits 1 otherwise.
-check exits 0 where it printed RESULT. Behind inputs it took, check exits 1 where it printed no RESULT: the
+check exits 0 where it printed RESULT, whether its ok reads true or false: a rule that fails stands in RESULT's
+reason_code and leaves the exit at 0. Behind inputs it took, check exits 1 where it printed no RESULT: the
 last start's owner has ended or its end record is unreadable; behind a refused open, the socket's probe fails
 or an owner listens and the connect fails; no owner answers within the limit, the channel ends or a wait
 reaches the limit; the owner answers another run or cycle, answers an accepted open under another session than

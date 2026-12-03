@@ -1,4 +1,4 @@
-use std::io::Write;
+use std::io::{BufRead, Read, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::time::Duration;
@@ -242,7 +242,7 @@ pub(crate) fn settle_of(dir: &Path, serial: &str, pair: Option<(String, String)>
 /// `state`.
 pub(crate) fn within_state(state: &Path, path: &Path) -> bool {
     let Ok(state) = std::fs::canonicalize(state) else {
-        return false;
+        return true;
     };
     let entry = (path
         .parent()
@@ -1433,8 +1433,9 @@ pub(crate) fn filled<C: Call>(
     }
 }
 
-fn identified(path: &Path, limit: usize) -> std::io::Result<(Vec<u8>, (u64, u64))> {
-    use std::io::Read;
+type Rows = std::io::BufReader<std::fs::File>;
+
+fn identified(path: &Path) -> std::io::Result<(Rows, (u64, u64))> {
     use std::os::unix::fs::OpenOptionsExt;
     let file = std::fs::OpenOptions::new()
         .read(true)
@@ -1444,13 +1445,10 @@ fn identified(path: &Path, limit: usize) -> std::io::Result<(Vec<u8>, (u64, u64)
     if !meta.file_type().is_file() {
         return Err(std::io::ErrorKind::InvalidData.into());
     }
-    let mut bytes = Vec::new();
-    file.take((limit as u64).saturating_add(1))
-        .read_to_end(&mut bytes)?;
-    if bytes.len() > limit {
+    if meta.len() > MAX_LEDGER {
         return Err(std::io::ErrorKind::FileTooLarge.into());
     }
-    Ok((bytes, (meta.dev(), meta.ino())))
+    Ok((std::io::BufReader::new(file), (meta.dev(), meta.ino())))
 }
 
 pub(crate) fn peer(exercise: &Exercise) -> Result<Option<(Opening, Ledger)>, String> {
@@ -1473,8 +1471,13 @@ pub(crate) fn peer(exercise: &Exercise) -> Result<Option<(Opening, Ledger)>, Str
         .ok_or_else(|| format!("{}: the peer's open record", Reader::name("PEER_OPEN")))?;
     let own = exercise.header();
     let expected = Header::new(&opening.run, opening.cycle, own.seed, own.keys);
-    let limit = usize::try_from(MAX_LEDGER).unwrap_or(usize::MAX);
-    let (held, identity) = identified(ledger, limit).map_err(|_| unread("PEER_LEDGER"))?;
+    let named = |error: String| {
+        let name = Reader::name("PEER_LEDGER");
+        format!(
+            "{name}: {error}; its header must name the peer open record's run and cycle and this seed and key count"
+        )
+    };
+    let (mut rows, identity) = identified(ledger).map_err(|_| unread("PEER_LEDGER"))?;
     let local = std::fs::symlink_metadata(exercise.base.state.join(LEDGER));
     if local.is_ok_and(|local| (local.dev(), local.ino()) == identity) {
         let name = Reader::name("PEER_LEDGER");
@@ -1482,12 +1485,25 @@ pub(crate) fn peer(exercise: &Exercise) -> Result<Option<(Opening, Ledger)>, Str
             "{name}: the peer's ledger is this cycle's own ledger"
         ));
     }
+    let mut held = Vec::new();
+    let mut head = (&mut rows).take(state::TEXT_LIMIT as u64 + 1);
+    let first = head.read_until(b'\n', &mut held);
+    first.map_err(|_| unread("PEER_LEDGER"))?;
+    if held.ends_with(b"\n") {
+        let header = std::str::from_utf8(&held).map_err(|_| unread("PEER_LEDGER"))?;
+        Ledger::parse(header, Some(&expected)).map_err(named)?;
+    }
+    let rest = MAX_LEDGER
+        .saturating_sub(held.len() as u64)
+        .saturating_add(1);
+    let read = rows.take(rest).read_to_end(&mut held);
+    read.map_err(|_| unread("PEER_LEDGER"))?;
+    if held.len() as u64 > MAX_LEDGER {
+        return Err(unread("PEER_LEDGER"));
+    }
     let whole = (held.iter().rposition(|&byte| byte == b'\n')).map_or(0, |at| at + 1);
     let text = std::str::from_utf8(&held[..whole]).map_err(|_| unread("PEER_LEDGER"))?;
-    let ledger = Ledger::parse(text, Some(&expected)).map_err(|error| {
-        let name = Reader::name("PEER_LEDGER");
-        format!("{name}: {error}; its header must name the peer open record's run and cycle and this seed and key count")
-    })?;
+    let ledger = Ledger::parse(text, Some(&expected)).map_err(named)?;
     Ok(Some((opening, ledger)))
 }
 
@@ -1570,15 +1586,24 @@ pub(crate) fn checked<C: Call>(
             Some(held) => held,
             None => (empty, Book::create(dir, &header)?),
         };
-        let ended = unended(base, last);
+        let ended = end_status(dir, last, base);
         Ok((
-            pattern, opening, start, clean, ledger, book, strayed, peer, ended,
+            pattern,
+            opening,
+            start,
+            clean,
+            ledger,
+            book,
+            strayed,
+            peer,
+            (last, ended),
         ))
     });
-    let (pattern, opening, start, clean, ledger, mut book, strayed, peer, ended) = match read {
-        Ok(read) => read,
-        Err(reason) => return usage(&reason),
-    };
+    let (pattern, opening, start, clean, ledger, mut book, strayed, peer, (last, ended)) =
+        match read {
+            Ok(read) => read,
+            Err(reason) => return usage(&reason),
+        };
     if let Some(why) = strayed {
         return failed(&why);
     }
@@ -1590,6 +1615,13 @@ pub(crate) fn checked<C: Call>(
         event: exercise.event,
         peer: peer.as_ref().map(beside),
         start_us,
+    };
+    let ended = match ended {
+        Err(error) => return failed(&error),
+        Ok(None) => Ok(()),
+        Ok(Some(status)) => Err(format!(
+            "the owner of start {last} has ended with status {status}"
+        )),
     };
     let mut call = match opening.open {
         Opened::Refused => match listening(&exercise.base.state) {
@@ -1635,13 +1667,13 @@ fn run(command: fn(Var<'_>) -> i32) -> ! {
 }
 
 #[test]
-#[ignore = "needs a cell: root, a bound EBS volume and the KESTRIKE_CELL_* variables of the usage text; start runs it as a unit"]
+#[ignore = "needs a cell: root, a disposable EBS volume that start bound and the KESTRIKE_CELL_* variables of the usage text; start runs it as a unit"]
 pub(super) fn owner() {
     run(owner_command);
 }
 
 #[test]
-#[ignore = "needs a cell: root, a bound or bindable EBS volume and the KESTRIKE_CELL_* variables of the usage text"]
+#[ignore = "needs a cell: root, a disposable EBS volume that is bound or bindable and the KESTRIKE_CELL_* variables of the usage text"]
 fn start() {
     run(start_command);
 }

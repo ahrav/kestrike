@@ -29,6 +29,19 @@ const LOADS: [&str; 7] = [
     "merged",
     "stub",
 ];
+const KINDS: [&str; 11] = [
+    "service",
+    "socket",
+    "target",
+    "device",
+    "mount",
+    "automount",
+    "swap",
+    "timer",
+    "path",
+    "slice",
+    "scope",
+];
 const CHILD_POLL: Duration = Duration::from_millis(5);
 pub(crate) const LISTING_BYTES: usize = 1 << 20;
 /// `systemctl stop` returns 5 when systemd reports the unit as not loaded.
@@ -92,7 +105,16 @@ fn cycle_unit<'n>(name: &'n str, prefix: &str) -> Option<&'n str> {
 pub(crate) fn live_units(listing: &str, prefix: &str) -> Vec<Live> {
     let live = |line: &str| {
         let columns: Vec<&str> = line.split_whitespace().collect();
-        let unit = cycle_unit(columns.first()?, prefix)?;
+        let first = columns.first()?;
+        let named = first.rsplit_once('.');
+        if !named.is_some_and(|(name, kind)| !name.is_empty() && KINDS.contains(&kind)) {
+            let unit = columns.iter().find_map(|column| cycle_unit(column, prefix));
+            return Some(Live {
+                unit: unit.unwrap_or(first).to_owned(),
+                state: None,
+            });
+        }
+        let unit = cycle_unit(first, prefix)?;
         let (load, state, sub) = (columns.get(1), columns.get(2), columns.get(3));
         let ended = load.is_some_and(|load| LOADS.contains(load))
             && (state.zip(sub)).is_some_and(|(state, sub)| ENDED.contains(&(*state, *sub)));

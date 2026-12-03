@@ -1799,8 +1799,8 @@ fn a_workload_or_manifest_inside_the_state_directory_is_refused() {
     std::fs::create_dir(&outside).unwrap();
     std::fs::write(outside.join("workload.json"), b"{}").unwrap();
     assert!(
-        !within_state(&state, &outside.join("workload.json")),
-        "no state directory"
+        within_state(&state, &outside.join("workload.json")),
+        "a state directory that does not resolve refuses every input"
     );
     std::fs::create_dir(&state).unwrap();
     assert!(!within_state(&state, &outside.join("workload.json")));
@@ -2496,6 +2496,54 @@ fn a_second_fill_leaves_the_pattern_record_of_the_fill_that_holds_the_ledger() {
         let standing = patterned(&first.exercise, &snapshot).map(|(_, standing)| standing);
         assert_eq!(standing, Ok(true), "granted {granted}");
     }
+}
+
+#[test]
+fn check_behind_a_refused_open_exits_1_over_an_end_record_it_cannot_read() {
+    let cell = Cell::new(Opened::Refused);
+    let listening = |_: &Path| -> Result<bool, String> { panic!("check probed the socket") };
+    let connect = |_: &Exercise, _: &Pattern, _: &Opening| -> Result<&mut Mem, String> {
+        panic!("check connected behind an unreadable end record")
+    };
+    let end = record_name("end", 1);
+    for torn in [&b"{"[..], b"{\"form\":1,\"ordinal\":1,\"status\":7}\n"] {
+        std::fs::write(cell.dir().join(&end), torn).unwrap();
+        let mut out = Vec::new();
+        let exit = checked(
+            &cell.exercise,
+            &seen("b1", true),
+            (listening, connect),
+            &mut || Some(3_000_000),
+            &mut out,
+        );
+        assert_eq!((exit, out.len()), (1, 0));
+    }
+    let failed = end_record(&cell.exercise.base, 1, Ended::Failed);
+    std::fs::write(cell.dir().join(&end), failed).unwrap();
+    let (exit, out) = cell.check(&seen("b1", true), None);
+    assert_eq!(exit, 0, "{out}");
+    assert_eq!(tagged(&out, "RESULT").unwrap()["open"], "refused");
+}
+
+#[test]
+fn the_peer_reader_refuses_a_foreign_header_ahead_of_the_rows_behind_it() {
+    let mut cell = Cell::new(Opened::Warm);
+    succeeding(&mut cell, &Header::new("other-run", 9, SEED, KEYS), &[]);
+    let (_, ledger) = cell.exercise.peer.clone().unwrap();
+    let mut bytes = std::fs::read(&ledger).unwrap();
+    bytes.extend_from_slice(&[0xff, 0xfe, b'\n']);
+    std::fs::write(&ledger, &bytes).unwrap();
+    let refused = peer(&cell.exercise).unwrap_err();
+    assert!(refused.contains("its header must name"), "{refused}");
+    let own = Header::new("peer-run", 9, SEED, KEYS);
+    let header = format!("{}\n", serde_json::json!(own));
+    let mut bytes = header.into_bytes();
+    bytes.extend_from_slice(&[0xff, 0xfe, b'\n']);
+    std::fs::write(&ledger, &bytes).unwrap();
+    assert_eq!(
+        peer(&cell.exercise).unwrap_err(),
+        "KESTRIKE_CELL_PEER_LEDGER is unreadable"
+    );
 }
 
 const PEER: u64 = (5 << 32) + 2;

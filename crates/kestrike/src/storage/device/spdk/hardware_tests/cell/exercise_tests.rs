@@ -1158,7 +1158,7 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "A kernel with no time namespaces counts as the host's",
         "its path with /owner.sock fits a Unix socket address, 107 bytes at most",
         "for its sizes and weights: a regular file of 1 MiB at most",
-        "check exits 0 where it printed RESULT. Behind inputs it took, check exits 1 where it printed no RESULT",
+        "check exits 0 where it printed RESULT, whether its ok reads true or false: a rule that fails stands in RESULT's reason_code and leaves the exit at 0. Behind inputs it took, check exits 1 where it printed no RESULT",
         "the last start's owner has ended or its end record is unreadable",
         "behind a refused open, the socket's probe fails or an owner listens and the connect fails",
         "no owner answers within the limit, the channel ends or a wait reaches the limit",

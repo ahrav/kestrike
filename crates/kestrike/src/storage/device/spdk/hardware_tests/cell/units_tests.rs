@@ -314,6 +314,13 @@ fn stop_credits_a_clean_end_only_behind_the_cycles_own_start_and_open() {
         &start_record(&base, 1, "boot", (5, None, None), true),
     );
     assert_eq!(stop_exit(dir, &base, false), Ok(0));
+    publish(dir, "end", 1, &end_record(&other, 1, Ended::Clean));
+    let foreign = stop_exit(dir, &base, false).unwrap_err();
+    assert!(
+        foreign.contains("end"),
+        "a clean end of another run: {foreign}"
+    );
+    publish(dir, "end", 1, &end_record(&base, 1, Ended::Clean));
     for kind in ["open", "end"] {
         let line = match kind {
             "open" => open_record(&base, 2, &record(Opened::Cold)),
@@ -663,6 +670,22 @@ made-run-1-4-7.service loaded failed failed seven
         .collect();
     let expected: Vec<String> = (1..=5).map(|n| format!("{prefix}{n}")).collect();
     assert_eq!(units, expected);
+    let unparsed = "\
+\u{25cf} made-run-1-4-8.service loaded inactive dead eight
+made-run-1-4-9 loaded inactive dead
+made-run-1-4-10.servic loaded inactive dead
+loaded inactive dead
+";
+    let units: Vec<String> = (live_units(unparsed, prefix).into_iter())
+        .map(|live| live.unit)
+        .collect();
+    let named = [
+        "made-run-1-4-8",
+        "made-run-1-4-9",
+        "made-run-1-4-10.servic",
+        "loaded",
+    ];
+    assert_eq!(units, named, "a row that names no unit counts as live");
     let jobs = "made-run-1-4-3.service start waiting\n";
     let queued = queued_units(jobs, prefix);
     assert_eq!(queued.len(), 1, "{queued:?}");
