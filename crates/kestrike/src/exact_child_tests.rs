@@ -535,7 +535,7 @@ fn each_kill_counts_one_signal_and_a_returned_status_ends_them() {
         (0, 1, 1, 1),
         "the supervisor's signals to a child whose waits return its status"
     );
-    let filtered = control("filtered").finish(until);
+    let filtered = control("filtered").finish(Instant::now() + OUTER);
     let Outcome::Completed { reports } = &filtered else {
         panic!("{filtered:?}");
     };
