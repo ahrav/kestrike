@@ -655,6 +655,8 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             self.act()
         };
         self.poll_with(records);
+        self.witnesses.served |=
+            self.volume.authority_state() == crate::failover::serving::State::Serving;
         self.stepped += u32::from(!paused);
         if outcome.is_err() {
             self.refused += 1;
@@ -1183,10 +1185,6 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             self.pause();
         }
         self.check_metadata(records);
-        if self.volume.window_basis() == Some(crate::storage::Basis::Record) {
-            self.witnesses.served |=
-                self.volume.authority_state() == crate::failover::serving::State::Serving;
-        }
         self.live |= self.volume.readiness() == crate::storage::Readiness::Live;
         // Terminals retire obligations before the same boundary sweeps deadlines.
         self.overdue(now);
