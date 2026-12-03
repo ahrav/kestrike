@@ -538,11 +538,6 @@ fn a_bring_up_enrolls_no_read_of_another_tenure_and_holds_before_any_device_writ
     );
 }
 
-/// The stepped interface holds a labeled tenure that its start was handed no store handle for, under a pending
-/// and under a committed label over the tenure's own roots: the start returns `Exit::Held` with the owner unpolled.
-/// A start that returned the owner would let a later turn with a fresh handle open the window and run the bootstrap,
-/// which writes both RESET roots under the pending label before the commit; that turn, given its fresh handle, holds
-/// as well, so neither path writes the device or the store.
 #[test]
 fn a_labeled_start_handed_no_store_handle_holds_before_any_device_write() {
     let (own_roots, id) = formatted();
@@ -615,10 +610,6 @@ fn a_labeled_start_handed_no_store_handle_holds_before_any_device_write() {
     }
 }
 
-/// A turn of the stepped interface holds a labeled tenure whose handle holds no enrolled read naming it: a start
-/// that enrolled its read on one handle, followed by a turn handed a fresh handle, returns `Exit::Held` from that
-/// turn before its poll, so the bootstrap writes no RESET root and the store takes no label write. The start's own
-/// handle is the control, whose turns reach the commit.
 #[test]
 fn a_turn_handed_a_fresh_handle_under_a_label_holds_before_any_device_write() {
     let (own_roots, id) = formatted();
@@ -707,10 +698,6 @@ fn a_turn_handed_a_fresh_handle_under_a_label_holds_before_any_device_write() {
     }
 }
 
-/// `commit_label` holds a pending label on its own when the handle it is given holds no enrolled read, or when it is
-/// given no handle, so a loaded volume under that label commits nothing; the handle the start enrolled is the
-/// control, whose commit lands. The stepped interface holds such a tenure before the bootstrap, so the case polls
-/// the owner to `Loaded` directly and calls `commit_label` itself.
 #[test]
 fn commit_label_holds_a_pending_label_on_a_handle_with_no_enrolled_read() {
     let (own_roots, id) = formatted();
@@ -1667,11 +1654,6 @@ fn production_sources(
     }
 }
 
-/// Only an acknowledged write mints the label writers' witness: `Enrolled`'s field is private to the store client,
-/// whose bump, confirming write and label writes alone build one. An enrollment is made from a witness alone
-/// (`Enrollment::of`, beside the test build's planted read), the handle enrolls an enrollment alone, and every token
-/// of the two writers' names stands where it stood: their definitions and the pure writes they call, and the two
-/// calls of the handle.
 #[test]
 fn only_an_acknowledged_write_mints_the_witness_and_an_enrollment_is_made_from_a_witness_alone() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -1725,7 +1707,7 @@ fn only_an_acknowledged_write_mints_the_witness_and_an_enrollment_is_made_from_a
         let named = tokens(text, "label_pending") + tokens(text, "label_commit");
         let expected = [
             ("host/renewal.rs", 2),
-            ("storage/store/client.rs", 8),
+            ("storage/store/client.rs", 4),
             ("failover/flip.rs", 7),
             ("failover/flip_kani.rs", 2),
         ]

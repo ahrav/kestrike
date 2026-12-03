@@ -265,12 +265,10 @@ pub struct Tenure<'a, P: Platform, D> {
     pub(super) enrolled: Option<Enrollment>,
 }
 
-/// `Enrollment` carries the acknowledged shard write returned by a successful single-reach fresh or restart sequence.
 #[derive(Debug, Clone)]
 pub(crate) struct Enrollment(Enrolled);
 
 impl Enrollment {
-    /// The enrollment of a witness the store minted from an acknowledged write of the shard record.
     pub(crate) fn of(enrolled: Enrolled) -> Self {
         Self(enrolled)
     }

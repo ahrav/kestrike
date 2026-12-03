@@ -2534,8 +2534,6 @@ fn a_sealed_warm_attach_under_a_label_reads_the_wider_roots_before_it_reads_two_
     }
 }
 
-/// A sealed warm attach under `label` whose device refuses for good the submit that follows the root read at byte
-/// `after`, with the same reach and write checks as [`labeled_attach`].
 fn refused_attach(
     store: &Media,
     label: super::super::super::recovery::Labeled,
