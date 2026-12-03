@@ -486,14 +486,15 @@ pub fn seal_into(crc: Crc32c, block: Block, payload: &[u8], unit: &mut [u8; UNIT
     let (identity, first) = (block.identity(), ExtentPosition::FIRST);
     encode_header(crc, &layout, &identity, first, &mut unit[..]).expect("a unit holds its block");
 }
+
 /// Encodes `block` and `payload` into `unit`. Under `Atomic`, [`seal_into`] encodes them. Under `Sealed`, `seal_under`
-/// spreads the payload across sectors, stamps each sector with `block.write()`, and encodes the header with
-/// `block.sectored()` as its identity.
+/// spreads the payload across sectors, stamps each sector after the first with `block.write()`, and encodes the header
+/// with `block.sectored()` as its identity.
 ///
 /// # Panics
 ///
-/// Under `Sealed`, `seal_under` panics if `payload.len() > SECTORED_ROOM`. Under `Atomic`, the panic conditions of
-/// [`seal_into`] apply.
+/// `seal_under` panics if `payload.len()` exceeds [`room`] under `Atomic` or [`room_under`]`(BlockWrite::Sealed)` under
+/// `Sealed`.
 pub fn seal_under(
     crc: Crc32c,
     write: BlockWrite,
@@ -591,16 +592,18 @@ pub fn decode<'a>(
     }
     parts_of(payload, parts)
 }
+
 /// Decodes `bytes` as block `expected` for a reader of session `reader`. Under `Atomic`, `open` delegates to
-/// [`decode`]. Under `Sealed` it checks the header under [`sectored_key`], the chunk crc and each sector's write
-/// identity, gathers the payload in place, and then decodes its parts, so `bytes` no longer holds the bytes read from
-/// the device.
+/// [`decode`]. Under `Sealed` it checks the header under [`sectored_key`], the chunk crc and the write identity of each
+/// sector after the first. Once those checks pass it gathers the payload in place, so `bytes` no longer holds the bytes
+/// read from the device, and decodes the parts of the gathered payload.
 ///
 /// # Errors
 ///
 /// Under `Atomic`, `open` propagates errors from [`decode`]. Under `Sealed`, it returns `Unread` when
-/// `bytes.len() != UNIT_LEN`, `Header` for a failed header identity check, and `Chunk` for a failed chunk crc or a
-/// sector whose write identity differs from `expected.write()`.
+/// `bytes.len() != UNIT_LEN`, `Header` for a failed record header, and `Chunk` for a failed chunk crc or a sector
+/// whose write identity differs from `expected.write()`. When decoding the gathered payload, `open` returns `Content`
+/// under the same conditions as [`decode`].
 pub fn open<'a>(
     crc: Crc32c,
     write: BlockWrite,

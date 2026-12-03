@@ -213,7 +213,7 @@ pub(crate) struct Wide {
     fold: Option<Fold>,
     /// The area block the next read takes.
     next: u64,
-    /// For slot A's longer read, `None` permits any root unit accepted by [`Fold::begin`]. For slot B, `Some` requires the first block's recorded unit to equal the candidate's byte offset.
+    /// For slot A's longer read, `expect` is `None` because [`probe`] began the fold using the unit recorded in the first block. For slot B, `expect` holds the candidate's [`Offset`].
     expect: Option<Offset>,
 }
 
@@ -250,19 +250,15 @@ impl Wide {
 
     /// Takes the block read at [`block`](Self::block) and returns the next read or the decode: the refusal of a whole root whose crc32c matches, and `Invalid` for a failed crc32c and for a candidate whose first block is no root of its unit.
     pub(crate) fn feed(self, crc: Crc32c, area: &Area, bytes: &[u8]) -> Probe {
-        let folded = match self.fold {
-            Some(fold) => fold.piece(bytes),
-            None => {
-                let unit = match self.expect {
-                    None => None,
-                    Some(Offset::Unit(unit)) => Some(unit),
-                    Some(Offset::Beyond) => return Probe::Decoded(Err(Undecodable::Invalid)),
-                };
-                match Fold::begin(crc, area.layout(), bytes, Role::Root, unit) {
-                    Some(fold) => Folded::More(fold),
-                    None => Folded::Whole(Undecodable::Invalid),
-                }
-            }
+        let begin = |unit| match Fold::begin(crc, area.layout(), bytes, Role::Root, unit) {
+            Some(fold) => Folded::More(fold),
+            None => Folded::Whole(Undecodable::Invalid),
+        };
+        let folded = match (self.fold, self.expect) {
+            (Some(fold), _) => fold.piece(bytes),
+            (None, None) => begin(None),
+            (None, Some(Offset::Unit(unit))) => begin(Some(unit)),
+            (None, Some(Offset::Beyond)) => Folded::Whole(Undecodable::Invalid),
         };
         match folded {
             Folded::More(fold) => Probe::Read(Self {

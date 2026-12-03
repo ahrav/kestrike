@@ -1154,11 +1154,12 @@ fn a_slice_shorter_than_the_head_reads_invalid_through_the_sealed_opener_at_ever
 }
 
 /// With the root magic and version 1, `open_sectored` returns `Invalid` at 144 to 151 bytes, where the 8-byte trailer
-/// overlaps the 144-byte head. At 152 bytes it returns `Unsupported` or `Foreign`.
+/// overlaps the 144-byte head. For a 152-byte block with a zero crc field, `open_sectored` returns
+/// `Unsupported { version: 1 }`.
 #[test]
 fn a_block_of_144_to_151_bytes_with_the_root_magic_and_another_version_reads_invalid_through_the_sealed_opener()
  {
-    use super::block::{HEAD, MAGIC, Role, open_sectored};
+    use super::block::{HEAD, MAGIC, Role, TRAILER, open_sectored};
     let crc = Crc32c::detect();
     let read = |len: usize| {
         let mut block = vec![0; len];
@@ -1171,16 +1172,13 @@ fn a_block_of_144_to_151_bytes_with_the_root_magic_and_another_version_reads_inv
         };
         open_sectored(crc, layout, &block, Role::Root, 0)
     };
-    for len in HEAD..HEAD + 8 {
+    for len in HEAD..HEAD + TRAILER {
         assert_eq!(read(len), Err(Undecodable::Invalid), "a {len}-byte block");
     }
-    let versioned = read(HEAD + 8);
-    assert!(
-        matches!(
-            versioned,
-            Err(Undecodable::Unsupported { version: 1 } | Undecodable::Foreign { version: 1 })
-        ),
-        "a 152-byte block: {versioned:?}"
+    assert_eq!(
+        read(HEAD + TRAILER),
+        Err(Undecodable::Unsupported { version: 1 }),
+        "a 152-byte block"
     );
 }
 
