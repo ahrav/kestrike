@@ -776,7 +776,7 @@ fn released_reads_a_running_child_as_held_and_any_other_entry_or_none_as_release
 fn the_parent_is_read_behind_the_last_parenthesis_of_the_command_name() {
     assert_eq!(parent_in(b"7 (a) b\xff c) S 42 7 7 0"), Some(42));
     assert_eq!(parent_in(b"7 (a) S"), None);
-    assert_eq!(parent_in(b"7 a S 42"), None);
+    assert_eq!(parent_in(b"7 42 S 42"), None);
 }
 
 #[test]
