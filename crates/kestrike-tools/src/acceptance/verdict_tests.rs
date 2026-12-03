@@ -195,6 +195,18 @@ fn row_named(wanted: &str) -> &'static Value {
         .unwrap_or_else(|| panic!("no row is named {wanted}"))
 }
 
+/// `nested` checks each object for `key` before searching its children. It searches children depth
+/// first in iteration order and returns the first match.
+fn nested<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
+    match value {
+        Value::Object(object) => object
+            .get(key)
+            .or_else(|| object.iter().find_map(|(_, member)| nested(member, key))),
+        Value::Array(items) => items.iter().find_map(|item| nested(item, key)),
+        _ => None,
+    }
+}
+
 /// The count of places where `left` and `right` differ: a leaf that is not [`identical`], a
 /// member that one object holds and the other lacks, or a changed order of the members both objects
 /// hold. When each object has exactly one unshared member, `differences` counts the pair once if
@@ -544,27 +556,37 @@ fn the_rows_hold_each_listed_case_and_each_kept_behavior() {
         list(&list(blocked)[1]),
         [Value::String(Text::from("withheld at [1, 2.5]"))]
     );
-    let mut kept: Vec<&str> = rows()
+    let kept: Vec<&Value> = rows()
         .iter()
         .filter(|row| object(row).get("kept").is_some())
-        .map(name)
         .collect();
-    kept.sort_unstable();
-    assert_eq!(
-        kept,
-        [
-            "lane_verdict/blocked-array",
-            "lane_verdict/blocked-text",
-            "lane_verdict/obligations-object",
-            "lane_verdict/obligations-text",
-            "lane_verdict/refusals-empty-object",
-            "lane_verdict/refusals-empty-text",
-            "lane_verdict/refused-number-record",
-            "package_verdict/credited-text",
-            "package_verdict/open-object",
-            "package_verdict/open-text",
-        ]
-    );
+    // Each listed key identifies the argument value that exercises the kept row's behavior.
+    let inputs = [
+        ("lane_verdict/obligations-object", "obligations", r#"{"r1": 1}"#),
+        ("lane_verdict/obligations-text", "obligations", r#""xr1y""#),
+        ("lane_verdict/refused-number-record", "record", "1"),
+        ("lane_verdict/refusals-empty-object", "refusals", "{}"),
+        ("lane_verdict/refusals-empty-text", "refusals", r#""""#),
+        ("lane_verdict/blocked-array", "blocked", r#"["r9"]"#),
+        ("lane_verdict/blocked-text", "blocked", r#""xr9""#),
+        ("package_verdict/credited-text", "credited", r#""no""#),
+        ("package_verdict/open-text", "open", r#""ba""#),
+        ("package_verdict/open-object", "open", r#"{"k2": 1, "k1": 2}"#),
+        ("package_verdict/uncredited-reasons-text", "reasons", r#""yx""#),
+        ("comparison_read/no-columns-text-reasons", "reasons", r#""yx""#),
+        ("comparison_read/reasons-object", "reasons", r#"{"k2": 1, "k1": 2}"#),
+        ("comparison_read/withheld-as-text", "withheld", r#""ba""#),
+        ("comparison_read/withheld-as-object", "withheld", r#"{"k2": 1, "k1": 2}"#),
+        ("comparison_read/reasons-as-text", "reasons", r#""yx""#),
+        ("lane_verdict/blocked-array-of-three", "blocked", r#"["r9", "r0", "r8"]"#),
+        ("lane_verdict/blocked-array-unsorted", "blocked", r#"["r9", "r8", "r7", "r0"]"#),
+    ];
+    assert_eq!(kept.len(), inputs.len());
+    for (row, (wanted, key, input)) in kept.iter().zip(inputs) {
+        assert_eq!(name(row), wanted);
+        let input = json::parse_unique(input).expect("JSON");
+        assert_eq!(nested(field(row, "arguments"), key), Some(&input), "{wanted}");
+    }
     for row in [
         "lane_verdict/absent-id",
         "lane_verdict/absent-job",
