@@ -346,14 +346,21 @@ fn a_committed_runbook_cites_a_source_by_its_symbol_and_never_by_a_line_number()
     let directory = string(at(&row, "directory"));
     let word = classes::WORD.trim_start_matches('[').trim_end_matches(']');
     let pattern = classes::compiled(&string(at(&row, "pattern")).replace(r"\w", word));
-    let written = "see crates/\u{e9}/src/a.rs:12-14 and b.rs:3 or c.rs: none, d.rs:\u{663}";
+    let written = "see crates/\u{e9}/src/a.rs:12-14 and b.rs:3 or c.rs: none, d.rs:\u{663}, \
+                   x\u{301}.rs:1 \u{b2}.rs:2 a\u{203f}b.rs:3";
     let found: Vec<&str> = pattern
         .find_iter(written)
         .map(|found| found.as_str())
         .collect();
     assert_eq!(
         found,
-        ["crates/\u{e9}/src/a.rs:12-14", "b.rs:3", "d.rs:\u{663}"]
+        [
+            "crates/\u{e9}/src/a.rs:12-14",
+            "b.rs:3",
+            "d.rs:\u{663}",
+            "\u{b2}.rs:2",
+            "b.rs:3"
+        ]
     );
     let mut cited = BTreeMap::new();
     for name in listed(directory) {
@@ -451,10 +458,17 @@ fn is_text(value: &Value, wanted: &str) -> bool {
     matches!(value, Value::String(text) if *text == wanted)
 }
 
+fn hashed(value: &Value) -> &Value {
+    match value {
+        Value::Array(_) | Value::Object(_) => panic!("{} is unhashable", json::line(value)),
+        _ => value,
+    }
+}
+
 fn anchors_action(entry: &Value, path: &str, symbol: &str) -> bool {
     let actions: Vec<(&Value, &Value)> = items(at(entry, "actions"))
         .iter()
-        .map(|action| (at(action, "path"), at(action, "symbol")))
+        .map(|action| (hashed(at(action, "path")), hashed(at(action, "symbol"))))
         .collect();
     actions
         .iter()
@@ -493,11 +507,13 @@ fn a_committed_rollback_proves_the_authorization_past_the_actuation_clock_of_the
     let row = words("RB-rollback", CLOCK, "anchored");
     let id = string(at(&row, "id"));
     let (path, symbol) = (string(at(&row, "path")), string(at(&row, "symbol")));
+    let anchored: Vec<bool> = entries(string(at(&row, "index")))
+        .iter()
+        .filter(|entry| is_text(at(entry, "id"), id))
+        .map(|entry| anchors_action(entry, path, symbol))
+        .collect();
     assert!(
-        entries(string(at(&row, "index")))
-            .iter()
-            .filter(|entry| is_text(at(entry, "id"), id))
-            .any(|entry| anchors_action(entry, path, symbol)),
+        anchored.contains(&true),
         "no action of {id} is ({path}, {symbol})"
     );
 }
@@ -560,7 +576,11 @@ fn a_committed_store_hold_names_a_source_outside_the_report_for_a_denied_write_a
 }
 
 fn uses_of(code: &str, name: &str) -> usize {
-    classes::bounded_iter(&classes::compiled(&regex::escape(name)), code).count()
+    assert!(
+        !name.is_empty() && name.chars().all(classes::is_word),
+        "the name {name:?} holds a character outside a word"
+    );
+    classes::bounded_iter(&classes::compiled(name), code).count()
 }
 
 fn key(text: &Text) -> &str {
