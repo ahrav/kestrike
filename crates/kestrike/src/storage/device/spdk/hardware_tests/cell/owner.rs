@@ -720,7 +720,7 @@ pub(super) fn placed(shape: &Shape, layout: Layout, file: &OwnerFile) -> Result<
     Ok(())
 }
 
-fn sourced(
+pub(super) fn sourced(
     layout: Layout,
     file: &OwnerFile,
     authority: &ServingAuthority,

@@ -7,13 +7,14 @@ use super::inputs::{USAGE, Workload};
 use super::inputs_tests::{admitted as variables_of, refusal};
 use super::measure::checked;
 use super::measure_tests::{GOLDEN_WORKLOAD, WARM_WORKLOAD, inputs, provenance, released};
-use super::owner::{Opened, Shape};
+use super::owner::{ENGINE_BUDGET, Opened, Shape};
 use super::owner_tests::Scratch;
 use super::phases::{Plan, five_phases};
 use super::phases_tests::{TAPE, WARM_TAPE, plan};
 use super::record::{Provenance, Unjudged, ended};
 use super::shape::{
     DRY_BACKING, Dry, REFUSED, Record, TABLE_DEPTH, VARIABLE, Values, charged, dry_checked, held,
+    warm_at,
 };
 use super::sim::Sim;
 use super::tape::Tape;
@@ -646,4 +647,56 @@ fn the_dry_charge_of_a_shape_with_a_warm_guard_holds_the_warm_plan_s_recovery_li
     assert!(warm > cold, "{warm} {cold}");
     assert_eq!(held(&big, warm), Ok(()));
     assert_eq!(held(&big, cold), Err(format!("{REFUSED}: Envelope")));
+}
+
+fn charge_of(shape: &Shape, units: Option<u32>) -> usize {
+    use crate::storage::portable::scripted::ScriptedClock;
+    use crate::storage::{ServingAuthority, Volume};
+    let (values, limits) = (shape.values(), super::device::limits().unwrap());
+    let arena = shape.arena(TestPlatform::heap(4096));
+    let mut authority = ServingAuthority::fixture_limits(limits);
+    if let Some(units) = units {
+        authority = warm_at(shape.admitted().unwrap(), units, authority).unwrap();
+    }
+    let charge = Volume::attach_charge(
+        &shape.storage(true).unwrap(),
+        &arena,
+        &Dry::new(shape.bytes, &values, limits),
+        &*ScriptedClock::trusted(),
+        &authority,
+        values.table_depth,
+        super::super::TICK,
+    );
+    charge.unwrap()
+}
+
+/// For a shape with a warm guard, the dry charge equals the one-unit warm attach charge, the minimum over `1..=slot_units`. The input check refuses the record with `Envelope` if the bare charge fits `ENGINE_BUDGET` but the one-unit charge exceeds it.
+#[test]
+fn the_dry_charge_of_a_shape_with_a_warm_guard_holds_a_warm_source_of_one_unit() {
+    let default = with(&plan().shape, DEFAULT);
+    let wide = Shape {
+        bytes: 1 << 30,
+        keys: 4096,
+        ..with(&plan().shape, WIDE)
+    };
+    let record = |ops: usize| member(DEFAULT, "read_ops", &ops.to_string());
+    let bare = |ops: usize| charge_of(&with(&plan().shape, &record(ops)), None);
+    let envelope = charge_of(&default, Some(1)) - charge_of(&default, None);
+    let each = (bare(2000) - bare(1000)) / 1000;
+    let ops = 1000 + (ENGINE_BUDGET - envelope / 2 - bare(1000)) / each;
+    assert!(bare(ops) <= ENGINE_BUDGET && bare(ops) + envelope > ENGINE_BUDGET);
+    let scratch = Scratch::new();
+    let refused = refused_as(&scratch, &record(ops));
+    assert_eq!(refused, Some(format!("{REFUSED}: Envelope")));
+    assert!(!scratch.path().join("state").exists());
+    for shape in [&default, &wide] {
+        assert!(shape.guard().unwrap().is_some());
+        let slot = shape.admitted().unwrap().slot_units;
+        let charges: Vec<usize> = (1..=slot)
+            .map(|units| charge_of(shape, Some(units)))
+            .collect();
+        assert!(slot > 1 && charges.is_sorted(), "{charges:?}");
+        assert_eq!(charged(shape), Ok(charges[0]));
+        assert!(charge_of(shape, None) < charges[0]);
+    }
 }

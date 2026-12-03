@@ -9,11 +9,13 @@ use serde_json::{Value, json};
 use super::super::TICK;
 use super::device::{limits, requested};
 use super::json::{self, Field};
-use super::owner::{BUFFER_BYTES, ENGINE_BUDGET, Shape, variant};
+use super::owner::{BUFFER_BYTES, ENGINE_BUDGET, OwnerFile, Shape, sourced, variant};
 use super::tools::sha256_of;
+use crate::failover::records::{Layout, NamedCheckpoint};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::volume_fixture::facts_for;
+use crate::storage::warm_cycle::{Captured, warmed};
 use crate::storage::{
     AttachError, AttachFacts, CommandToken, CompletionSink, DeviceGeometry, DeviceRange, Disk,
     DmaRange, EngineBudget, QuiesceStatus, RefusalReason, ReservationCommand, ReservationLimits,
@@ -213,9 +215,32 @@ unsafe impl Disk for Dry {
     }
 }
 
+/// `warm_at` returns `authority` carrying a warm source over a checkpoint of `units` units.
+///
+/// # Errors
+///
+/// `warm_at` propagates errors from `sourced` unchanged.
+pub(crate) fn warm_at(
+    layout: Layout,
+    units: u32,
+    authority: ServingAuthority,
+) -> Result<ServingAuthority, String> {
+    let named = NamedCheckpoint {
+        units,
+        ..NamedCheckpoint::default()
+    };
+    let file = OwnerFile {
+        serial: String::new(),
+        session: 0,
+        captured: Captured { named, entries: 0 },
+    };
+    let source = sourced(layout, &file, &authority)?;
+    Ok(warmed(authority, source))
+}
+
 /// `charged` returns the bytes one attach of `shape` charges its budget. It calls `Volume::attach_charge` with
 /// a storage of the shape's plan, a heap arena of its pools and a [`Dry`] driver. A warm guard selects the warm
-/// plan's recovery limits for the charge.
+/// plan's recovery limits and an authority carrying a warm source over a checkpoint of one unit.
 ///
 /// # Errors
 ///
@@ -223,7 +248,7 @@ unsafe impl Disk for Dry {
 /// attach error variant. `held` prefixes these errors with `REFUSED` and `: `.
 pub(crate) fn charged(shape: &Shape) -> Result<usize, String> {
     let values = shape.values();
-    shape.admitted()?;
+    let layout = shape.admitted()?;
     let [backing, bookkeeping] = shape.pools()?.charges();
     if bookkeeping > ENGINE_BUDGET {
         return Err(format!(
@@ -235,11 +260,15 @@ pub(crate) fn charged(shape: &Shape) -> Result<usize, String> {
             "the buffer pools take {backing} bytes, above the input check's {DRY_BACKING}"
         ));
     }
-    let storage = shape.storage(shape.guard()?.is_some())?;
+    let warm = shape.guard()?.is_some();
+    let storage = shape.storage(warm)?;
     let arena = shape.try_arena(TestPlatform::heap(PAGE))?;
     let limits = limits().map_err(|limits| limits.code)?;
     let disk = Dry::new(shape.bytes, &values, limits);
-    let authority = ServingAuthority::fixture_limits(limits);
+    let mut authority = ServingAuthority::fixture_limits(limits);
+    if warm {
+        authority = warm_at(layout, 1, authority)?;
+    }
     let charged = Volume::attach_charge(
         &storage,
         &arena,
