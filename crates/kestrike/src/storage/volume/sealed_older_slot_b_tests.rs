@@ -393,3 +393,29 @@ fn only_a_slot_a_header_with_the_magic_and_a_qualifying_unit_directs_a_read_to_t
         }
     }
 }
+
+#[test]
+fn a_failed_or_short_read_at_byte_unit_behind_a_verified_slot_a_refuses_at_slot_b_with_no_write() {
+    let _facts = OneBlock::hold(BlockWrite::Sealed);
+    for unit in [32_768, ADMITTED] {
+        let reads = [&pieces(unit, 0)[..], &[u64::from(unit)]].concat();
+        for other_version in [true, false] {
+            for fault in FAILS {
+                let case = format!("unit {unit}, another version {other_version}: {fault:?}");
+                let store = planted(0, &older_root(unit, other_version, Slot::A));
+                let before = store.borrow().clone();
+                let nth = reads.len() - 1;
+                assert_eq!(
+                    cold_faulting(&store, Some((nth, fault))),
+                    (
+                        MetadataOutcome::SlotUnreadable { slot: Slot::B },
+                        0,
+                        reads.clone()
+                    ),
+                    "{case}: slot A's pieces, then the faulted read at byte {unit}"
+                );
+                assert!(*store.borrow() == before, "{case}: the media is unchanged");
+            }
+        }
+    }
+}

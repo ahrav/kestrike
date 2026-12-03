@@ -69,8 +69,8 @@ fn polled_refusing(store: &Media, share: HostShare, refuse_after: Option<usize>)
         let _ = volume.poll_storage(now, &mut out);
         allocations = allocations.max(crate::instrument::allocations() - before);
         out.clear();
-        let starts = read_starts(&control);
-        reads.extend(starts[reads.len()..].iter().map(|&start| (now, start)));
+        reads.extend(read_starts(&control).into_iter().map(|start| (now, start)));
+        control.clear_capture();
     }
     Polled {
         outcome: volume.metadata_outcome(),
@@ -292,15 +292,23 @@ fn a_sealed_cold_bootstrap_above_the_recovery_io_share_defers_each_piece_of_a_wh
         if (paced.outcome, paced.starts()) != (MetadataOutcome::FormatMismatch, reads) {
             return Err(format!("{:?} after {:?}", paced.outcome, paced.reads));
         }
-        let ticks: Vec<u64> = paced.reads.iter().map(|&(tick, _)| tick).collect();
-        for (nth, pair) in ticks[1..].windows(2).enumerate() {
-            if pair[1] - pair[0] < DRAIN {
-                return Err(format!(
-                    "charged read {} came {} ticks after the read before it: {ticks:?}",
-                    nth + 1,
-                    pair[1] - pair[0]
-                ));
-            }
+        let early: Vec<String> = (paced.reads[1..].windows(2))
+            .filter(|pair| pair[1].0 - pair[0].0 < DRAIN)
+            .map(|pair| {
+                let slot = if pair[1].1 < u64::from(UNIT) {
+                    'A'
+                } else {
+                    'B'
+                };
+                format!(
+                    "a slot {slot} piece at byte {} came {} ticks after the read before it",
+                    pair[1].1,
+                    pair[1].0 - pair[0].0
+                )
+            })
+            .collect();
+        if !early.is_empty() {
+            return Err(format!("{}: {:?}", early.join("; "), paced.reads));
         }
         if paced.report.io_peak_bytes > 2 * PIECE || paced.report.io_saturated_windows == 0 {
             return Err(format!("{:?}", paced.report));
@@ -314,8 +322,8 @@ fn a_sealed_cold_bootstrap_above_the_recovery_io_share_defers_each_piece_of_a_wh
     assert!(
         ignored
             .as_ref()
-            .is_err_and(|error| error.contains("ticks after the read before it")),
-        "control: an ignored share issues a piece before the bucket drained: {ignored:?}"
+            .is_err_and(|error| error.contains("a slot B piece")),
+        "control: an ignored share issues a slot B piece before the bucket drained: {ignored:?}"
     );
 }
 
@@ -334,4 +342,87 @@ fn a_candidate_read_the_device_refuses_at_its_submit_returns_its_charge_to_the_r
         CANDIDATES.len() as u64 * PIECE,
         "the refused submit's charge was returned: three candidate reads, 12,288 bytes"
     );
+}
+
+/// Under `TIGHT`, one piece of pacing charge drains in five ticks.
+const TIGHT: HostShare = HostShare {
+    bytes: 2 * PIECE,
+    interval: 10,
+    owners: 1,
+};
+
+/// In `refused`, the device refuses the first submission of read `nth`. The retry reaches the device one poll after
+/// `clean`'s read `nth`, and each later read keeps `clean`'s gap to the read before it.
+fn paced_as(refused: &Polled, clean: &Polled, nth: usize) -> Result<(), String> {
+    let gaps = |run: &Polled| -> Vec<u64> {
+        (run.reads[nth..].windows(2))
+            .map(|pair| pair[1].0 - pair[0].0)
+            .collect()
+    };
+    if refused.reads[nth].0 != clean.reads[nth].0 + 1 || gaps(refused) != gaps(clean) {
+        return Err(format!("{:?} against {:?}", refused.reads, clean.reads));
+    }
+    Ok(())
+}
+
+/// A refused candidate's charge returns to the pacing bucket: its retry reaches the device at the next poll.
+#[test]
+fn a_candidate_read_the_device_refuses_at_its_submit_returns_its_charge_to_the_pacing_bucket() {
+    let _facts = OneBlock::hold(BlockWrite::Sealed);
+    let scan = [&[0, PIECE][..], &CANDIDATES[..]].concat();
+    let clean = polled(&valid_pair(BlockWrite::Sealed), TIGHT);
+    let refused = polled_refusing(&valid_pair(BlockWrite::Sealed), TIGHT, Some(2));
+    assert_eq!(
+        (clean.outcome, clean.starts(), clean.refused),
+        (MetadataOutcome::Open, scan.clone(), 0)
+    );
+    assert_eq!(
+        (refused.outcome, refused.starts(), refused.refused),
+        (MetadataOutcome::Open, scan, 1),
+        "one queue-full refusal ahead of the first candidate's submit"
+    );
+    assert!(
+        refused.report.io_peak_bytes <= 2 * PIECE,
+        "{:?}",
+        refused.report
+    );
+    assert_eq!(paced_as(&refused, &clean, 2), Ok(()));
+}
+
+/// A refused second piece of slot B, at byte 20,480, returns its charge to the report and to the pacing bucket.
+#[test]
+fn a_continuation_piece_the_device_refuses_at_its_submit_returns_its_charge_to_the_recovery_io_share()
+ {
+    const UNIT: u32 = 16_384;
+    let _facts = OneBlock::hold(BlockWrite::Sealed);
+    let store = || {
+        let store = planted(0, &wide_root(UNIT, false, Slot::A));
+        lay(&store, u64::from(UNIT), &wide_root(UNIT, false, Slot::B));
+        store
+    };
+    let reads = [pieces(UNIT, 0), pieces(UNIT, u64::from(UNIT))].concat();
+    let nth = pieces(UNIT, 0).len() + 1;
+    assert_eq!(reads[nth], 20_480);
+    for (name, share) in [("ample", AMPLE), ("tight", TIGHT)] {
+        let clean = polled(&store(), share);
+        let refused = polled_refusing(&store(), share, Some(nth));
+        assert_eq!(
+            (clean.outcome, clean.starts(), clean.refused),
+            (MetadataOutcome::FormatMismatch, reads.clone(), 0),
+            "{name}"
+        );
+        assert_eq!(
+            (refused.outcome, refused.starts(), refused.refused),
+            (clean.outcome, reads.clone(), 1),
+            "{name}: one queue-full refusal of slot B's second piece"
+        );
+        match name {
+            "ample" => assert_eq!(
+                (refused.report.io_peak_bytes, clean.report.io_peak_bytes),
+                (7 * PIECE, 7 * PIECE),
+                "slot A's three later pieces and slot B's four, each charged once"
+            ),
+            _ => assert_eq!(paced_as(&refused, &clean, nth), Ok(()), "{name}"),
+        }
+    }
 }
