@@ -400,19 +400,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             .map(Some)
     }
 
-    /// The suffix's delta writer, under one try of the capture mutex once [`delta_wake`](Self::delta_wake) holds:
-    /// gives the log the last block write's result, publishing its durable prefix to the journal words' prefix word
-    /// with release once a write persisted, seals the open block once its flush interval passed, then, while the
-    /// serving table admits the checkpoint-unit kind, charges the next sealed block to the recovery I/O share,
-    /// encodes it into a maintenance buffer and stages it in the empty journal cell at its prefix unit, and publishes
-    /// the log's next due time. A block it cannot stage for want of a buffer, of admission or of room in the share
-    /// waits one flush interval before the next try. A failed clock sample reads as the wake's sample, an earlier
-    /// time; with neither sample the stage seals and stages nothing and the retry time stands. A block whose
-    /// write failed more than `metadata_retries` times, or whose unit the area cannot hold, ends the metadata
-    /// `MetadataFailed`, which closes admission; until then appends stay bounded by the queue and the stall bound.
-    /// A pending block packed under a block-write verdict that differs from the area's ends the metadata
-    /// `MetadataFailed`.
-    /// A pending log whose shard or session differs from the volume's authority ends the metadata `MetadataFailed`.
     pub(super) fn stage_delta(&mut self) {
         let Some(woken_at) = self.delta_woken() else {
             return;

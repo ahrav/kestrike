@@ -1911,81 +1911,98 @@ fn a_delta_terminal_parked_behind_a_held_capture_mutex_is_applied_once_the_mutex
 
 #[test]
 fn a_delta_terminal_that_lands_under_a_later_tenure_fails_the_metadata_and_moves_no_prefix() {
-    let storage = storage(1);
-    let buffers = arena_with(4, 9);
-    let mut dev = tenure(&storage, &buffers, 16);
-    drop(publish(&storage, &mut dev, &key(1), &[1; 40]).unwrap());
-    let lsn = storage.with_suffix(|log| log.head()).unwrap();
-    storage.with_suffix(SuffixLog::seal_cut).unwrap();
-    let staged = |dev: &Device<'_, '_>| {
-        (dev.volume.metadata.commands[JOURNAL].as_ref()).map(|command| command.target)
-    };
-    for _ in 0..8 {
-        if staged(&dev) == Some(Target::Delta(lsn)) {
-            break;
+    for written in [true, false] {
+        let storage = storage(1);
+        let buffers = arena_with(4, 9);
+        let mut dev = tenure(&storage, &buffers, 16);
+        drop(publish(&storage, &mut dev, &key(1), &[1; 40]).unwrap());
+        let lsn = storage.with_suffix(|log| log.head()).unwrap();
+        storage.with_suffix(SuffixLog::seal_cut).unwrap();
+        let staged = |dev: &Device<'_, '_>| {
+            (dev.volume.metadata.commands[JOURNAL].as_ref()).map(|command| command.target)
+        };
+        for _ in 0..8 {
+            if staged(&dev) == Some(Target::Delta(lsn)) {
+                break;
+            }
+            tick(&mut dev.volume, &dev.control);
         }
+        assert_eq!(
+            staged(&dev),
+            Some(Target::Delta(lsn)),
+            "premise: the block is in the journal cell"
+        );
+        assert_eq!(
+            dev.volume.metadata.delta, None,
+            "premise: no terminal is parked"
+        );
+        if !written {
+            let (token, _) = *submitted(&dev.control, Operation::Write).last().unwrap();
+            dev.control
+                .fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
+        }
+        let kept = || {
+            storage
+                .with_suffix(|log| (log.pending(), log.queued(), log.durable()))
+                .unwrap()
+        };
+        let prefix =
+            || (dev.volume.journal_words.prefix).load(std::sync::atomic::Ordering::Acquire);
+        let before = (kept(), prefix());
+        assert_eq!(
+            before,
+            ((false, (1, 0), lsn), lsn),
+            "premise: the one sealed block is outstanding below the durable prefix"
+        );
+        let writes = submitted(&dev.control, Operation::Write).len();
+        dev.volume.metadata.delta_retry = (u64::MAX - 1, 1);
+        let pair = |dev: &Device<'_, '_>| (dev.volume.tenure().shard(), dev.volume.tenure().get());
+        let earlier = pair(&dev);
+        dev.volume
+            .serve_tenure(super::super::super::recovery::session_at(3, 4));
+        let later = pair(&dev);
+        assert_eq!(
+            (later.0, later.1 > earlier.1),
+            (earlier.0, true),
+            "premise: a successor session of the same shard serves"
+        );
+        let samples = storage.platform.samples_taken();
         tick(&mut dev.volume, &dev.control);
+        assert_eq!(
+            (kept(), prefix()),
+            before,
+            "written {written}: the outstanding block, the durable prefix and the prefix word stay"
+        );
+        assert_eq!(
+            dev.volume.metadata.delta_retry,
+            (u64::MAX - 1, 1),
+            "written {written}: the retry time and count stay"
+        );
+        assert!(
+            dev.volume.metadata.commands[JOURNAL].is_none(),
+            "written {written}: nothing is staged"
+        );
+        assert_eq!(
+            dev.volume.metadata.delta,
+            Some((lsn, written)),
+            "the terminal landed and stays parked"
+        );
+        assert_eq!(
+            dev.volume.metadata_outcome(),
+            MetadataOutcome::MetadataFailed
+        );
+        assert!(storage.is_closed(), "written {written}: admission closes");
+        assert_eq!(
+            storage.platform.samples_taken(),
+            samples,
+            "written {written}: no clock is sampled"
+        );
+        assert_eq!(
+            submitted(&dev.control, Operation::Write).len(),
+            writes,
+            "written {written}: no further write"
+        );
     }
-    assert_eq!(
-        staged(&dev),
-        Some(Target::Delta(lsn)),
-        "premise: the block is in the journal cell"
-    );
-    assert_eq!(
-        dev.volume.metadata.delta, None,
-        "premise: no terminal is parked"
-    );
-    let kept = || {
-        storage
-            .with_suffix(|log| (log.pending(), log.queued(), log.durable()))
-            .unwrap()
-    };
-    let prefix = || (dev.volume.journal_words.prefix).load(std::sync::atomic::Ordering::Acquire);
-    let before = (kept(), prefix());
-    assert_eq!(
-        before,
-        ((false, (1, 0), lsn), lsn),
-        "premise: the one sealed block is outstanding below the durable prefix"
-    );
-    let writes = submitted(&dev.control, Operation::Write).len();
-    dev.volume.metadata.delta_retry = (u64::MAX - 1, 1);
-    dev.volume.serve_later_tenure();
-    let samples = storage.platform.samples_taken();
-    tick(&mut dev.volume, &dev.control);
-    assert_eq!(
-        (kept(), prefix()),
-        before,
-        "the outstanding block, the durable prefix and the prefix word stay"
-    );
-    assert_eq!(
-        dev.volume.metadata.delta_retry,
-        (u64::MAX - 1, 1),
-        "the retry time and count stay"
-    );
-    assert!(
-        dev.volume.metadata.commands[JOURNAL].is_none(),
-        "nothing is staged"
-    );
-    assert_eq!(
-        dev.volume.metadata.delta,
-        Some((lsn, true)),
-        "the terminal landed and stays parked"
-    );
-    assert_eq!(
-        dev.volume.metadata_outcome(),
-        MetadataOutcome::MetadataFailed
-    );
-    assert!(storage.is_closed(), "admission closes");
-    assert_eq!(
-        storage.platform.samples_taken(),
-        samples,
-        "no clock is sampled"
-    );
-    assert_eq!(
-        submitted(&dev.control, Operation::Write).len(),
-        writes,
-        "no further write"
-    );
 }
 
 /// A delta write the device refuses for good while it stays live parks a failed result: the metadata stays open, the
@@ -2270,7 +2287,13 @@ fn an_opening_over_a_log_of_another_shard_session_or_generation_leaves_the_log_a
     };
     let slots = layout().entries as usize + 1;
     let record = super::super::super::store::Key::Shard(shard());
-    let logs = [(other, session), (shard(), session + 2), generation, tenure];
+    let logs = [
+        (other, session),
+        (shard(), session + 2),
+        (shard(), session - 2),
+        generation,
+        tenure,
+    ];
     for (write, logged) in [BlockWrite::Atomic, BlockWrite::Sealed]
         .into_iter()
         .flat_map(|write| logs.map(|logged| (write, logged)))
@@ -2313,6 +2336,75 @@ fn an_opening_over_a_log_of_another_shard_session_or_generation_leaves_the_log_a
             inherited(),
             logged != tenure,
             "{arm}: the flag stays for a log of another pair, and the control clears it"
+        );
+    }
+}
+
+#[test]
+fn a_held_store_step_over_an_unsettled_set_clears_the_flag_and_keeps_the_capacity() {
+    use super::super::super::checkpoint::settled_floor;
+    use super::super::super::device::BlockWrite;
+    let session = predecessor_session().get();
+    let mine = Suffix {
+        session,
+        start: 4,
+        certified: 4,
+        end: 9,
+    };
+    let slots = layout().entries as usize + 1;
+    let bounds = SuffixBounds {
+        limits: SUFFIX_LIMITS,
+        step: 2,
+        margin: 1,
+    };
+    for (write, settled) in [BlockWrite::Atomic, BlockWrite::Sealed]
+        .into_iter()
+        .flat_map(|write| [(write, false), (write, true)])
+    {
+        let arm = format!("{write:?}, settled {settled}");
+        let (storage, records) =
+            open_below_the_cut(write, mine, ((shard(), session), (shard(), session)));
+        let mut possible = PossiblyNamed::new((shard(), session), layout(), Some(named()));
+        if !settled {
+            let _ = possible.submit(Some(named().slot + 1));
+        }
+        let mut host = client(&records);
+        let shard_key = super::super::super::store::Key::Shard(shard());
+        let read = host.read::<ShardRecord>(shard_key).unwrap();
+        let own = Own::of(read.value());
+        assert_eq!(
+            settled_floor(&possible, read.value()).is_some(),
+            settled,
+            "{arm}: premise"
+        );
+        let state = || {
+            storage
+                .with_suffix(|log| (log.past_entry_cap(0, slots), log.capacity()))
+                .unwrap()
+        };
+        let requests = || records.0.borrow().requests(&shard_key);
+        let (before, sent) = (state(), requests());
+        assert!(before.0, "{arm}: premise: the inherited flag");
+        let (stepped, due) = suffix_step(
+            &mut host,
+            &mut possible,
+            (read.clone(), own),
+            &storage,
+            bounds,
+        );
+        let stepped = stepped.unwrap_or_else(|refused| panic!("{arm}: {refused:?}"));
+        assert_eq!(
+            (stepped.version(), *stepped.value()),
+            (read.version(), *read.value()),
+            "{arm}: the step returns its read"
+        );
+        assert_eq!(due, Some(SuffixDue::default()), "{arm}: the clear signal");
+        assert_eq!(requests(), sent, "{arm}: no store request");
+        let raised = if settled { before.1 + 4 } else { before.1 };
+        assert_eq!(
+            state(),
+            (false, raised),
+            "{arm}: the flag clears, and the capacity rises only over a settled set"
         );
     }
 }
@@ -2520,6 +2612,8 @@ fn a_store_step_over_a_storage_or_a_log_of_another_pair_returns_its_read_with_no
         ((other, session), (other, session)),
         (tenure, later),
         (later, tenure),
+        (tenure, (shard(), session - 2)),
+        ((shard(), session - 2), tenure),
         (tenure, generation),
         (generation, tenure),
         (tenure, tenure),
@@ -2639,11 +2733,14 @@ fn a_store_step_over_a_log_that_never_opened_samples_it_only_on_a_storage_of_the
     let record = super::super::super::store::Key::Shard(shard());
     let (atomic, sealed) = (Some(BlockWrite::Atomic), Some(BlockWrite::Sealed));
     let (tenure, later) = ((shard(), session), (shard(), session + 2));
+    let earlier = (shard(), session - 2);
     let arms = [
         (atomic, Some((other, session))),
         (sealed, Some((other, session))),
         (atomic, Some(later)),
         (sealed, Some(later)),
+        (atomic, Some(earlier)),
+        (sealed, Some(earlier)),
         (atomic, None),
         (sealed, None),
         (None, Some(tenure)),
@@ -2651,7 +2748,6 @@ fn a_store_step_over_a_log_that_never_opened_samples_it_only_on_a_storage_of_the
         (atomic, Some(tenure)),
         (sealed, Some(tenure)),
     ];
-    let mut signals = Vec::new();
     for (verdict, pair) in arms {
         let arm = format!("the verdict {verdict:?}, the pair of {pair:?}");
         let storage = storage(1);
@@ -2735,17 +2831,12 @@ fn a_store_step_over_a_log_that_never_opened_samples_it_only_on_a_storage_of_the
         record_changes(&storage, session, &layout());
         let inherited = storage.with_suffix(|log| log.past_entry_cap(0, slots));
         let inherited = inherited.unwrap();
-        signals.push((verdict, pair, due, inherited));
+        assert_eq!(
+            (due, inherited),
+            (matching.then(SuffixDue::default), !matching),
+            "{arm}: the signals and whether the log stays inherited"
+        );
     }
-    let expected = arms.map(|(verdict, pair)| {
-        let matching = verdict.is_some() && pair == Some(tenure);
-        let sampled = matching.then(SuffixDue::default);
-        (verdict, pair, sampled, !matching)
-    });
-    assert_eq!(
-        signals, expected,
-        "each arm's signals and whether its log stays inherited"
-    );
 }
 
 /// A store step that finds the capture mutex held samples nothing: it returns its read with no store write and no

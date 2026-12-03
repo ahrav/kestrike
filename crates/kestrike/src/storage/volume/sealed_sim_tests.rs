@@ -1573,7 +1573,11 @@ fn a_pending_log_of_another_session_or_shard_fails_the_metadata_and_writes_no_bl
         "premise: the epochs agree"
     );
     for area in [BlockWrite::Sealed, BlockWrite::Atomic] {
-        for (log_shard, log_session) in [later, (other, own.1), generation, own] {
+        let arms = [later, (other, own.1), generation, own];
+        for ((log_shard, log_session), sealed) in arms
+            .into_iter()
+            .flat_map(|pair| [(pair, false), (pair, true)])
+        {
             let _facts = (area == BlockWrite::Sealed).then(|| OneBlock::hold(area));
             let storage = suffix_storage(1);
             let buffers = arena_with(4, 9);
@@ -1595,13 +1599,24 @@ fn a_pending_log_of_another_session_or_shard_fails_the_metadata_and_writes_no_bl
             let mut dev = Device { volume, control };
             let unspent = dev.volume.recovery_io_peak();
             drop(publish(&storage, &mut dev, &key(1), &[1; 40]).expect("the fill publishes"));
+            if sealed {
+                storage.with_suffix(|log| log.seal_cut()).unwrap();
+                assert_eq!(
+                    storage.with_suffix(|log| log.pending()),
+                    Ok(true),
+                    "premise: a block is pending before the first drain"
+                );
+            }
             for _ in 0..16 {
                 tick(&mut dev.volume, &dev.control);
             }
             let pair = (log_shard, log_session);
             let peak = dev.volume.recovery_io_peak();
             if pair == own {
-                assert!(peak.0 > unspent.0, "{area:?}: the control takes its block");
+                assert!(
+                    peak.0 > unspent.0,
+                    "{area:?} {sealed}: the control takes its block"
+                );
             } else {
                 assert_eq!(peak, unspent, "{area:?} {pair:?}: no block is taken");
             }
@@ -1618,11 +1633,19 @@ fn a_pending_log_of_another_session_or_shard_fails_the_metadata_and_writes_no_bl
                 assert!(blocks.is_empty(), "{area:?} {pair:?}: no block is written");
                 let kept =
                     storage.with_suffix(|log| (log.pending(), log.queued().0, log.queued().1 > 0));
-                assert_eq!(
-                    kept,
-                    Ok((false, 1, true)),
-                    "{area:?} {pair:?}: the record stays in the log's open block, unsealed"
-                );
+                if sealed {
+                    assert_eq!(
+                        kept.map(|kept| (kept.0, kept.1)),
+                        Ok((true, 1)),
+                        "{area:?} {pair:?}: the sealed block stays pending"
+                    );
+                } else {
+                    assert_eq!(
+                        kept,
+                        Ok((false, 1, true)),
+                        "{area:?} {pair:?}: the record stays in the log's open block, unsealed"
+                    );
+                }
                 assert!(storage.is_closed(), "{area:?} {pair:?}: admission closes");
             }
         }

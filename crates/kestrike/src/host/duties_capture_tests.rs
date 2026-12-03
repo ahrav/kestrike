@@ -2730,7 +2730,7 @@ fn a_stage_under_the_other_encoding_ends_the_pass_abandoned_with_its_slot_free_a
         sealed
     });
     assert_eq!(refused.writes, 0, "no unit write reaches the device");
-    assert_eq!(refused.step, refused.finished, "the pass ends");
+    assert!(refused.finishing, "the pass ends");
     assert_eq!(refused.abandoned, 1, "the pass ends abandoned");
     assert!(
         refused.free,
@@ -2747,7 +2747,7 @@ mod fallback_tests;
 
 struct UnitWritten {
     step: (u8, Option<Unit>),
-    finished: (u8, Option<Unit>),
+    finishing: bool,
     abandoned: u64,
     free: bool,
     quarantined: Vec<u32>,
@@ -2782,7 +2782,6 @@ fn unit_write_of(
 ) -> UnitWritten {
     use crate::storage::device::{BlockWrite, Operation};
     let mut rebuild = Some(rebuild);
-    let mut result = None;
     staged_over(warm_volume_certified(0), |mut stage| {
         let mut duties = capture_duties(&stage);
         duties.step_at = u64::MAX;
@@ -2836,7 +2835,7 @@ fn unit_write_of(
                 let capture = duties.capture.as_ref().unwrap();
                 written = Some(UnitWritten {
                     step: step_of(&pass),
-                    finished: step_of(&Pass::Finishing { counter }),
+                    finishing: matches!(pass, Pass::Finishing { counter: at, .. } if at == counter),
                     abandoned: capture.abandoned - before.1,
                     free: duties.here().free_slot() == Some(named.slot),
                     quarantined: duties.here().quarantined().to_vec(),
@@ -2850,12 +2849,11 @@ fn unit_write_of(
         assert_eq!(served.exit, Exit::Stopped);
         let written = written.expect("a pass reached its first unit write");
         let (before, _) = ended.get().unwrap();
-        result = Some(UnitWritten {
+        UnitWritten {
             writes: writes.get() - before,
             ..written
-        });
-    });
-    result.expect("the stage ran")
+        }
+    })
 }
 
 fn unit_write_under(session: impl FnOnce(u64) -> u64) -> UnitWritten {
@@ -2879,11 +2877,7 @@ fn unit_write_under(session: impl FnOnce(u64) -> u64) -> UnitWritten {
 #[test]
 fn a_stage_of_another_session_ends_the_pass_abandoned_with_no_unit_write() {
     let refused = unit_write_under(|own| own + 2);
-    assert_eq!(refused.step.0, 7, "the pass ends");
-    assert_eq!(
-        refused.step, refused.finished,
-        "the pass ends as it finishes"
-    );
+    assert!(refused.finishing, "the pass ends as it finishes");
     assert_eq!(refused.abandoned, 1, "the pass ends abandoned");
     assert_eq!(refused.writes, 0, "no unit write reaches the device");
     let control = unit_write_under(|own| own);
@@ -2905,7 +2899,6 @@ fn a_stage_of_another_session_ends_the_pass_abandoned_with_no_unit_write() {
 /// When `foreign` is true, `storage` publishes session `owner.tenure().get() + 2` before the first turn.
 /// The fourth tuple element records one `Opened` result per open the lane ran.
 fn open_under(foreign: bool) -> (Open, bool, Vec<(Open, usize)>, Vec<Opened>) {
-    let mut result = None;
     staged_over(warm_volume_certified(0), |mut stage| {
         let mut duties = capture_duties(&stage);
         let (store, storage) = (stage.store.clone(), stage.storage);
@@ -2937,9 +2930,8 @@ fn open_under(foreign: bool) -> (Open, bool, Vec<(Open, usize)>, Vec<Opened>) {
         );
         assert_eq!(served.exit, Exit::Stopped);
         let opens = duties.lane.inline_mut().opens().to_vec();
-        result = Some((duties.open, log_open(storage), settled, opens));
-    });
-    result.expect("the stage ran")
+        (duties.open, log_open(storage), settled, opens)
+    })
 }
 
 #[test]

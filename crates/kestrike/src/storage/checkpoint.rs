@@ -571,10 +571,6 @@ impl StagedCheckpoint {
 
     /// A stage of `units` for `checkpoint` holding a reservation of `slot`, set directly so a test can stage any slot
     /// and capture.
-    ///
-    /// # Panics
-    ///
-    /// `reserved_at` panics when a unit's key prefix differs from unit 0's.
     #[cfg(test)]
     pub(crate) fn reserved_at(
         possible: &mut PossiblyNamed,
@@ -943,34 +939,6 @@ pub struct SuffixBounds {
     pub margin: u64,
 }
 
-/// Opens the tenure's mutation suffix once its warm load committed: certifies each predecessor suffix to its end in
-/// `ends`, the ends the load established ([`Volume::certified`](super::Volume::certified)), places `storage`'s
-/// unopened log at [`suffix_start`], records the tenure's own suffix of `bounds.step` blocks from there, at most
-/// through `LSN_LIMIT`, then opens the log over the suffix the store
-/// committed from its settled floor, so every membership change after the open is recorded or refused and no block
-/// is written before the store records its range. The open tells the log whether the committed record names a checkpoint or
-/// a suffix of another tenure (`SuffixLog::inherits`). The storage requires the log at the warm install and at each proof
-/// [`cut_intact`](super::Storage::cut_intact) returns, so every change between those and the open refuses `History`;
-/// a tenure whose record names no checkpoint calls this after its first Publish. A record already holding a suffix of the
-/// tenure's session keeps it: the call reserves nothing more and opens over that suffix. Returns the last committed
-/// read and whether this call opened the log, false for a log already open or used: it stays closed while the record names no checkpoint, since restart and takeover
-/// refuse a suffix beside none, and while the floor is unsettled, the capture mutex is busy or `bounds.limits` are
-/// invalid, and a later call opens it over the same reservation.
-/// The log also stays closed, and the call returns the read with `false`, while `storage` returns `None` for its
-/// block-write verdict.
-///
-/// # Errors
-///
-/// The call returns the first [`WriteRefused`]; earlier writes remain committed and the log remains closed.
-///
-/// For a `read` that names a checkpoint and a `storage` that holds a verdict, the call returns `Tenure` when the
-/// set's shard and session differ from `storage.attached_pair()` or `possible` does not hold `read` under `own`.
-///
-/// The store refuses the reservation with `Chain` while the record's chain is at its cap.
-/// `open_suffix` tries the capture mutex once to place the log.
-/// A placed log seals the next capture pass's cut at [`suffix_start`], so [`publish`] of that pass drops the
-/// predecessor suffixes and a later `open_suffix` call reserves from the published cut.
-/// A busy capture mutex leaves the log at its position; a later `open_suffix` call retries placement.
 pub fn open_suffix<S: Store, L: WatermarkLog, P: super::Platform>(
     client: &mut Client<S, L>,
     possible: &mut PossiblyNamed,
@@ -1105,8 +1073,9 @@ pub fn suffix_step<S: Store, L: WatermarkLog, P: super::Platform>(
     else {
         return (Ok(read), None);
     };
+    let signals = held.then_some(due);
     if suffix.session == 0 {
-        return (Ok(read), held.then_some(due));
+        return (Ok(read), signals);
     }
     let step = || -> Result<Read<ShardRecord>, WriteRefused> {
         let mut read = read;
@@ -1142,7 +1111,7 @@ pub fn suffix_step<S: Store, L: WatermarkLog, P: super::Platform>(
         }
         Ok(read)
     };
-    (step(), held.then_some(due))
+    (step(), signals)
 }
 
 /// Writes `read`'s value, which must be of `possible`'s tenure and show `own`, with the ancestry `edit` produces, settling
