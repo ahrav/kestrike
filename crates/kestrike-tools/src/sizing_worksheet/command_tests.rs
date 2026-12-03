@@ -15,7 +15,7 @@ use crate::hit_gate::{Form, ObligationIds, read_document};
 use crate::json::{self, Object, Value};
 use crate::judges;
 use crate::measurement_frame::frame_support::{edited, written as added};
-use crate::measurement_frame::test_support::{items, members};
+use crate::measurement_frame::test_support::{items, members, shell_word};
 use crate::measurement_frame::tracked_tree::{
     environ, sources as tree_sources, starts as log_lines,
 };
@@ -332,19 +332,12 @@ fn watched(tree: &OneTree) -> (Sources, Starts) {
         .expect("git stands on the PATH");
     let wrapper = |name: &str, target: &Path| {
         let at = bin.join(name);
-        for quoted in [log.as_path(), at.as_path(), target] {
-            assert!(
-                !quoted.to_string_lossy().contains('\''),
-                "{} needs no quote",
-                quoted.display()
-            );
-        }
         script(
             &at,
             &format!(
-                "#!/bin/sh\necho {name} >> '{}'\nexec '{}' \"$@\"\n",
-                log.display(),
-                target.display()
+                "#!/bin/sh\necho {name} >> {}\nexec {} \"$@\"\n",
+                shell_word(&log),
+                shell_word(target)
             ),
         );
         at
