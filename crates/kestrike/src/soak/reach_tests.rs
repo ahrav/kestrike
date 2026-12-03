@@ -3214,8 +3214,14 @@ fn a_report_basis_close_drops_an_open_fill_whose_write_fails_with_no_failure() {
 }
 
 #[test]
-fn a_report_basis_run_that_reaches_live_in_the_close_s_polls_ends_never_serving() {
-    let run = |turns: Option<usize>| {
+fn a_report_basis_run_whose_last_reset_terminal_the_close_s_first_poll_collects_ends_never_serving()
+{
+    enum End {
+        Turns,
+        Twin,
+        Close,
+    }
+    let run = |turns: Option<usize>, end: End| {
         let (storage, arena) = fixture();
         let (disk, control) = sim_attached(config_for(7), media(MEDIA), facts(BUFFER));
         let volume = Volume::attach(
@@ -3232,34 +3238,61 @@ fn a_report_basis_run_that_reaches_live_in_the_close_s_polls_ends_never_serving(
         .expect("attach");
         let reader = storage.register().unwrap();
         let mut soak = Soak::new(&storage, volume, reader, CONFIG, Vec::new());
-        soak.device = Some(control);
+        soak.device = Some(control.clone());
+        let live = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Live;
         let mut taken = 0;
-        while soak.volume.readiness() != Readiness::Live && turns.is_none_or(|turns| taken < turns)
-        {
+        while !live(&soak) && turns.is_none_or(|turns| taken + 1 < turns) {
             assert!(taken < 400, "premise: the run reaches Live");
             let _ = soak.step();
             taken += 1;
         }
-        let live = soak.volume.readiness() == Readiness::Live;
-        let served = soak.witnesses().served;
-        let basis = soak.volume.window_basis();
-        assert_ne!(basis, Some(crate::storage::Basis::Record));
+        if matches!(end, End::Turns) {
+            drop(soak.close());
+            return (taken, 0, 0, None, String::new());
+        }
+        let last = *write_tokens(&control).last().expect("a RESET write");
+        control.hold(last);
+        let _ = soak.step();
+        assert!(
+            !live(&soak) && !soak.witnesses().served,
+            "premise: the last timed turn ends short of Live"
+        );
+        assert!(soak.reads.is_empty() && soak.filling.is_none());
+        assert_ne!(
+            soak.volume.window_basis(),
+            Some(crate::storage::Basis::Record)
+        );
+        control.release(last);
+        let before = control.driver_calls();
+        if matches!(end, End::Twin) {
+            soak.poll();
+            let polled = control.driver_calls() - before;
+            assert!(live(&soak), "premise: one poll reaches Live");
+            let quiesced = matches!(
+                soak.volume.close(),
+                crate::storage::QuiesceProgress::Quiesced(_)
+            );
+            assert!(quiesced, "premise: the first close quiesces");
+            let closed = control.driver_calls() - before - polled;
+            drop(soak.close());
+            return (taken, polled, closed, None, String::new());
+        }
         let ended = soak.close();
-        (
-            taken,
-            live,
-            served,
-            ended.failure,
-            lifecycle(&ended.receipt),
-        )
+        let calls = control.driver_calls() - before;
+        (taken, calls, 0, ended.failure, lifecycle(&ended.receipt))
     };
-    let (turns, live, ..) = run(None);
-    assert!(live && turns > 1, "premise: turn {turns} reaches Live");
-    let (_, live, served, failure, line) = run(Some(turns - 1));
-    assert!(!live && !served, "premise: one turn short of Live: {line}");
+    let (turns, ..) = run(None, End::Turns);
+    assert!(turns > 1, "premise: turn {turns} reaches Live");
+    let (_, polled, closed, ..) = run(Some(turns), End::Twin);
+    let (_, calls, _, failure, line) = run(Some(turns), End::Close);
+    assert_eq!(
+        calls,
+        polled + closed,
+        "the close made one poll and one quiesce: {line}"
+    );
     assert!(
         line.contains("\"reason_code\": \"opened fresh\""),
-        "premise: the close's polls reached Live: {line}"
+        "premise: the close's poll reached Live: {line}"
     );
     assert_eq!(failure, Some(SoakFailure::NeverServing), "{line}");
     assert!(line.contains("served: false"), "{line}");
