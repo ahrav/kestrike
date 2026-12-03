@@ -3,6 +3,8 @@
 //! [`check_source`], [`check_citation`] and [`check_class`] write values into their sentences by
 //! recursion, once for each level of a value's nesting, so each needs every value it reads, of the
 //! record, the context and `owner`, within [`json::MAX_DEPTH`](crate::json::MAX_DEPTH) levels.
+//! [`lane_verdict`], [`package_verdict`] and [`comparison_read`] write values into their reasons the
+//! same way, so callers must keep each input within that depth bound.
 
 mod check;
 mod class;
