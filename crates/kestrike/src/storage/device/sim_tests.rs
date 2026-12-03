@@ -2301,6 +2301,60 @@ fn a_substitute_copies_into_the_medium_every_attached_device_reads() {
 }
 
 #[test]
+fn a_substitute_refuses_a_device_holding_a_write_it_has_not_executed() {
+    use super::sim::{media, sim_over, substitute};
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let arena = arena();
+    let config = config(
+        5,
+        Mode::Modeled {
+            backing_len: TWO_MIB,
+        },
+    );
+    let held = media(config.capacity);
+    let (mut disk, control) = sim_over(config, Rc::clone(&held));
+    let write = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    control.write_host(write.offset(), &[0x22; LEN as usize]);
+    submit(&mut disk, Operation::Write, 1, block(0), &write).unwrap();
+    assert!(
+        control
+            .device(0, LEN as usize)
+            .iter()
+            .all(|&byte| byte == 0),
+        "premise: the accepted write has not executed"
+    );
+    let with = media(config.capacity);
+    with.borrow_mut().fill(0x5a);
+    let refused = catch_unwind(AssertUnwindSafe(|| {
+        substitute(&held, &with, &[&control]);
+    }));
+    assert!(
+        refused.is_err(),
+        "a device with an unexecuted write refuses the substitute"
+    );
+    assert!(
+        held.borrow()[..LEN as usize].iter().all(|&byte| byte == 0),
+        "a refused substitute leaves the medium as it stood"
+    );
+    control.tick(1);
+    let _ = pick(&mut disk, 1);
+    assert_eq!(
+        control.device(0, LEN as usize),
+        vec![0x22; LEN as usize],
+        "premise: the write lands on its own medium"
+    );
+    substitute(&held, &with, &[&control]);
+    assert_eq!(
+        control.device(0, LEN as usize),
+        vec![0x5a; LEN as usize],
+        "control: once the write executed, the substitute takes the replacement"
+    );
+    stop(&mut disk, &control);
+    drop(write);
+    assert!(arena.release().is_ok());
+}
+
+#[test]
 #[should_panic(expected = "every device over the substituted medium is named")]
 fn a_substitute_refuses_a_medium_with_a_device_it_does_not_name() {
     use super::sim::{media, sim_over, substitute};

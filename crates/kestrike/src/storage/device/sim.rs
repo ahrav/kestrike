@@ -835,6 +835,12 @@ pub(crate) fn substitute(media: &Media, with: &Media, devices: &[&SimControl]) {
         1 + devices.len(),
         "every device over the substituted medium is named"
     );
+    assert!(
+        devices.iter().all(|device| {
+            (device.0.borrow().pending.iter()).all(|command| command.progress != Progress::Waiting)
+        }),
+        "every named device has executed each command it accepted"
+    );
     media.borrow_mut().copy_from_slice(&with.borrow());
     for device in devices {
         if let Some(cache) = device.0.borrow_mut().cache.as_mut() {
