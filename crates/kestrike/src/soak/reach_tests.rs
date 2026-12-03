@@ -1144,6 +1144,19 @@ fn shard_mode(lock: &OwnerLock, mode: u32) {
     std::fs::set_permissions(shard, std::fs::Permissions::from_mode(mode)).unwrap();
 }
 
+fn refuse_the_next_label_write(lock: &OwnerLock) {
+    use std::os::unix::fs::PermissionsExt;
+    let shard = lock.state_dir().join(super::STORE_DIR).join("shard-1");
+    let refuse = move || {
+        std::fs::set_permissions(&shard, std::fs::Permissions::from_mode(0o644)).unwrap();
+    };
+    super::open::AT_LABEL_WRITE.with_borrow_mut(|hook| *hook = Some(Box::new(refuse)));
+}
+
+fn the_label_write_was_reached() -> bool {
+    super::open::AT_LABEL_WRITE.with_borrow(Option::is_none)
+}
+
 fn paused_for_fifty_turns(
     scene: &mut Scene<'_, '_, '_, '_>,
     close: impl FnOnce(&mut Scene<'_, '_, '_, '_>),
@@ -1435,13 +1448,14 @@ fn a_store_that_refuses_the_pending_label_ends_records_with_no_device_write() {
             0,
             "premise: no write yet"
         );
-        shard_mode(lock, 0o644);
+        refuse_the_next_label_write(lock);
         for _ in 0..400 {
             scene.step();
             if scene.soak.failure().is_some() {
                 break;
             }
         }
+        assert!(the_label_write_was_reached(), "premise: a label write");
         shard_mode(lock, 0o600);
     })
     .unwrap();
@@ -1477,7 +1491,7 @@ fn a_store_that_refuses_the_label_commit_ends_records_short_of_live() {
             }
         }
         let held = held.expect("slot B's RESET write");
-        shard_mode(lock, 0o644);
+        refuse_the_next_label_write(lock);
         control.release(held);
         for _ in 0..50 {
             scene.step();
@@ -1485,6 +1499,7 @@ fn a_store_that_refuses_the_label_commit_ends_records_short_of_live() {
                 break;
             }
         }
+        assert!(the_label_write_was_reached(), "premise: a label write");
         assert_ne!(scene.soak.volume.readiness(), Readiness::Live);
         shard_mode(lock, 0o600);
     })
@@ -2787,6 +2802,83 @@ fn a_handle_whose_store_names_a_later_attempt_starts_no_format_and_no_replay() {
             2,
             "the run's own RESET"
         );
+    })
+    .unwrap();
+    drop(run);
+    drop(lock);
+    remove(&state);
+}
+
+#[test]
+fn a_store_bumped_behind_a_handle_s_first_match_starts_no_format_and_no_replay() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    use crate::host::renewal::Own;
+    use crate::storage::store::Key;
+    let (state, mut lock) = scratch("reach-bumped-behind-a-match");
+    let device = media(MEDIA);
+    let run = run_over(&mut lock, &device, WIDE, |scene, _| {
+        unformatted_under_an_open_window(scene);
+        let session = scene.soak.volume.tenure();
+        let (shard, target) = (session.shard(), session.target());
+        let naming = ShardRecord {
+            shard,
+            generation: target.generation,
+            owner: target.owner,
+            attempts: target.attempts,
+            active: session.active(),
+            ..crate::storage::store_tests::record()
+        };
+        let stores = [(); 2].map(|()| crate::storage::store::sim::Shared::new());
+        let mut clients = stores.each_ref().map(crate::storage::store_tests::client);
+        let reads = clients
+            .each_mut()
+            .map(|client| client.create_shard(naming.clone()).unwrap());
+        let [first, second] = clients.each_mut();
+        let [read, again] = reads;
+        let mut matched_then_bumped = |session: &crate::storage::Session, client, read, store| {
+            let mut handle = Renewal::new(client);
+            handle.enroll(Some(crate::host::recover::Enrollment::planted(read)));
+            assert_eq!(handle.enrolled_own(session), Ok(Own::Matched));
+            let mut writer = crate::storage::store_tests::client(store);
+            let current = writer.read(Key::Shard(shard)).unwrap();
+            writer.bump(&current).unwrap();
+            let later = writer.read::<ShardRecord>(Key::Shard(shard)).unwrap();
+            assert_eq!(later.value().attempts, target.attempts + 1);
+            assert_eq!(
+                handle.enrolled_own(session),
+                Ok(Own::Matched),
+                "premise: the handle keeps its first match"
+            );
+            (handle, writer, later)
+        };
+        let unformatted =
+            |soak: &SimSoak<'_, '_>| soak.volume.metadata_outcome() == MetadataOutcome::Unformatted;
+        let (mut handle, mut writer, later) =
+            matched_then_bumped(scene.soak.volume.tenure(), first, read, &stores[0]);
+        let formatted = super::open::format(&mut scene.soak.volume, Some(&mut handle));
+        assert_eq!(formatted, Ok(()), "the format reads the record itself");
+        assert!(unformatted(&scene.soak), "the volume starts no RESET");
+        assert_eq!(
+            writer.read::<ShardRecord>(Key::Shard(shard)).unwrap(),
+            later,
+            "the handle's store takes no label"
+        );
+
+        let loaded = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Loaded;
+        scene.step();
+        for _ in 0..400 {
+            if loaded(&scene.soak) {
+                break;
+            }
+            let _ = scene.soak.step_with(None);
+        }
+        assert!(loaded(&scene.soak), "premise: loaded");
+        assert!(scene.soak.volume.record_window_open(), "premise: open");
+        let (mut handle, ..) =
+            matched_then_bumped(scene.soak.volume.tenure(), second, again, &stores[1]);
+        let replayed = super::open::begin_replay(&mut scene.soak.volume, Some(&mut handle));
+        assert_eq!(replayed, Ok(None), "the replay reads the record itself");
+        assert!(loaded(&scene.soak), "the volume starts no replay");
     })
     .unwrap();
     drop(run);

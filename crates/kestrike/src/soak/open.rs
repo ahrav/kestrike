@@ -32,7 +32,7 @@ pub(crate) fn format<P: Platform, D: Disk>(
     volume: &mut Volume<'_, '_, P, D>,
     records: Option<&mut Renewal<'_>>,
 ) -> Result<(), SoakFailure> {
-    let records = match labeled(volume, records)? {
+    let records = match labeled(volume, records, true)? {
         None => return volume.format_from(os_entropy).map_err(metadata),
         Some((Own::Matched, records)) => records,
         Some(_) => return Ok(()),
@@ -50,6 +50,8 @@ pub(crate) fn format<P: Platform, D: Disk>(
     if !window_open(volume) {
         return Ok(());
     }
+    #[cfg(test)]
+    AT_LABEL_WRITE.with_borrow_mut(|hook| hook.take().map(|mut hook| hook()));
     records
         .write_label(volume.tenure(), id, LabelState::Pending)
         .map_err(|error| self::records(&error))?;
@@ -84,7 +86,7 @@ pub(crate) fn read_step<P: Platform, D: Disk>(
     volume: &mut Volume<'_, '_, P, D>,
     records: &mut Renewal<'_>,
 ) -> Result<Step, SoakFailure> {
-    enrolled_for(volume, records)?;
+    enrolled_for(volume, records, false)?;
     if !records.due(volume, 0) {
         return Ok(Step::Idle);
     }
@@ -124,7 +126,7 @@ pub(crate) fn begin_replay<P: Platform, D: Disk>(
     if !window_open(volume) {
         return Ok(None);
     }
-    match labeled(volume, records)? {
+    match labeled(volume, records, true)? {
         None => {}
         Some((Own::Matched, records)) => {
             match commit(volume, records)? {
@@ -147,10 +149,12 @@ pub(crate) fn begin_replay<P: Platform, D: Disk>(
 thread_local! {
     /// A one-shot test step that runs behind a successful label commit, ahead of the replay's second window sample.
     pub(crate) static AT_COMMIT: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
+    /// The hook runs once after `window_open(volume)` returns true and before the next `write_label` call.
+    pub(crate) static AT_LABEL_WRITE: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
 }
 
-/// [`Renewal::enrolled_own`]'s answer for a handle whose enrolled read names the volume's tenure: [`Own::Matched`]
-/// or [`Own::Superseded`]. Off the record basis, a handle with no enrolled read answers `None`.
+/// When the handle's enrolled read names the volume's tenure, a successful answer is [`Own::Matched`] or
+/// [`Own::Superseded`]. Off the record basis, a handle with no enrolled read answers `None`.
 ///
 /// # Errors
 ///
@@ -160,13 +164,18 @@ thread_local! {
 fn enrolled_for<P: Platform, D: Disk>(
     volume: &Volume<'_, '_, P, D>,
     records: &mut Renewal<'_>,
+    fresh: bool,
 ) -> Result<Option<Own>, SoakFailure> {
     match records.enrolled() {
         None => return unlabeled(volume).map(|()| None),
         Some(read) if read.names_tenure(volume.tenure()) => {}
         Some(_) => return Err(SoakFailure::Label),
     }
-    match records.enrolled_own(volume.tenure()) {
+    let own = match fresh {
+        true => records.enrolled_read(volume.tenure()),
+        false => records.enrolled_own(volume.tenure()),
+    };
+    match own {
         Ok(Own::Foreign) => Err(SoakFailure::Label),
         Ok(own) => Ok(Some(own)),
         Err(error) => Err(self::records(&error)),
@@ -178,9 +187,10 @@ fn enrolled_for<P: Platform, D: Disk>(
 fn labeled<'h, 'c, P: Platform, D: Disk>(
     volume: &Volume<'_, '_, P, D>,
     records: Option<&'h mut Renewal<'c>>,
+    fresh: bool,
 ) -> Result<Option<(Own, &'h mut Renewal<'c>)>, SoakFailure> {
     match records {
-        Some(records) => Ok(enrolled_for(volume, records)?.map(|own| (own, records))),
+        Some(records) => Ok(enrolled_for(volume, records, fresh)?.map(|own| (own, records))),
         None => unlabeled(volume).map(|()| None),
     }
 }
@@ -212,6 +222,8 @@ fn commit<P: Platform, D: Disk>(
     if !window_open(volume) {
         return Ok(None);
     }
+    #[cfg(test)]
+    AT_LABEL_WRITE.with_borrow_mut(|hook| hook.take().map(|mut hook| hook()));
     records
         .write_label(volume.tenure(), id, LabelState::Committed)
         .map(|()| Some(true))

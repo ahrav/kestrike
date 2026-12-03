@@ -182,6 +182,11 @@ impl<'c> Renewal<'c> {
         })
     }
 
+    pub(crate) fn enrolled_read(&mut self, session: &Session) -> Result<Own, StoreError> {
+        self.own = false;
+        self.enrolled_own(session)
+    }
+
     pub(crate) fn write_label(
         &mut self,
         session: &Session,
