@@ -1006,6 +1006,7 @@ fn a_single_reach_shard_past_its_first_attempt_reads_protected_and_runs_no_clock
     let first = seen.iter().position(|(_, read)| unreserved(read.state));
     assert!(first.is_some_and(|at| { seen[at..].iter().all(|(_, read)| unreserved(read.state)) }));
     assert!(first.is_some_and(|at| seen[at].0 < target), "{first:?}");
+    assert!(first.is_some_and(|at| at > 0), "{first:?}");
     cell.clean();
     let mut wrong = Vec::new();
     for reach in [Reach::Instance, Reach::Attached] {
