@@ -21,19 +21,28 @@ Pull requests and pushes to `main` run, in dependency order:
    process's peak resident memory, and the simulation worker's
    protocol contract case under `--cfg protocol_contract`, in its own target
    directory, which feeds each worker output form the supervisor's parser
-   reads through that parser. Cargo starts each test binary of the suite
+   reads through that parser. The lane writes the case's run to
+   `contract.txt` in the evidence and fails without the case's passing
+   line there; the workspace receipt binds that file, and credit reads
+   the line from it again, so a completed receipt whose `contract.txt`
+   lacks the line is refused. Cargo starts each test binary of the suite
    through `scripts/peak-rss.py`, which records the binary's peak resident
-   memory in `peak-rss.txt` in the evidence; the lane fails when the
+   memory in `peak-rss.txt` in the evidence. The workspace receipt binds
+   that file as well, and credit holds the library's test process to the
+   lane's bound again in the bytes it binds, so a completed receipt whose
+   record does not show that process within the bound is refused. The
+   lane fails when the
    library's test process, `kestrike-<hash>`, peaked above
    `LIBRARY_PEAK_MIB` in `scripts/rust-lane.sh` (4096 MiB on four test
    threads), and the message names the figure. Where
    `scripts/peak-rss.py holds "$EVIDENCE"` exits 0 inside 30 seconds,
    the lane has the runner start each test binary in a Landlock domain
    in which no process opens a file under `EVIDENCE` to change it or
-   changes a name there or on its path, and the summary says so. One
-   file there stays the test processes' to change: `run.txt` is the
-   standard output and error each test binary inherits, and a held
-   process writes and truncates it through those streams. The files
+   changes a name there or on its path, and the summary says so. No
+   test process holds `run.txt` open: the suite's standard output and
+   error are a pipe, and the lane copies what arrives into `run.txt`,
+   so a test process adds to that file by printing and changes no line
+   that stands there. The files
    outside `EVIDENCE` stay the suite's to write, among them the scripts
    the lane runs after it, `scripts/peak-rss.py` and
    `scripts/select-tests.py`. A held process mounts nothing, not in a

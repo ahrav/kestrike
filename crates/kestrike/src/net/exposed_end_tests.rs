@@ -8,23 +8,11 @@
 //! returned a fragment); the last two are the controls that run the same steps without it. Each run's
 //! observations are read into a value, the fixtures are dropped, and only then are they checked.
 
-use super::datagram::{HEADER_LEN, PeerId};
 use super::fetch::{FetchConfig, Outcome, Releases};
-use super::fetch_tests::{Fetcher, lease_of};
-use super::frame::{Header, Kind, Status, encode, parse};
+use super::fetch_tests::{Fetcher, SESSION, datagram, last_sent, lease_of, start_for};
+use super::frame::{Header, Kind, Status, parse};
 use super::requests::RequestTable;
-use super::session::{Admitted, Caps};
 use crate::storage::{Crc32c, EngineBudget};
-
-/// The session every frame of the tests is admitted under.
-const SESSION: Admitted = Admitted {
-    peer: PeerId(0),
-    epoch: 3,
-    caps: Caps {
-        slots: 8,
-        window: 8,
-    },
-};
 
 /// Microseconds before the first retry.
 const RETRY_US: u64 = 3_000;
@@ -37,6 +25,9 @@ const LONG_WAIT_US: u64 = 1_000_000;
 
 /// The time the retry loop gives up at, well before `LONG_WAIT_US`.
 const RETRY_LOOP_END_US: u64 = 200_000;
+
+// A request the retry loop ends has not reached its deadline.
+const _: () = assert!(RETRY_LOOP_END_US < LONG_WAIT_US);
 
 /// The object's fragment payload length and its total: two fragments, so the request stays owed after fragment 0.
 const FRAGMENT: usize = 8192;
@@ -83,6 +74,8 @@ enum Exposure {
 /// What one run observed, read after its fixtures are gone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Seen {
+    /// The kind of the first frame the request sent.
+    first: Kind,
     /// Whether the client routed DATA 0 to the request; `None` when none was delivered.
     wanted: Option<bool>,
     /// The index of the fragment `take` returned; `None` when the application took nothing.
@@ -91,24 +84,8 @@ struct Seen {
     before: Option<Outcome>,
     /// The request's outcome after its cause.
     after: Option<Outcome>,
-    /// The time of the turn that ended the request.
-    ended_us: u64,
-}
-
-/// A datagram of `header` and `body` as the owner's session would send it.
-fn datagram(crc: Crc32c, mut header: Header, body: &[u8]) -> Vec<u8> {
-    header.principal = 1;
-    header.key_epoch = 1;
-    header.owner_nonce = [0x0A; 16];
-    header.client_nonce = [0x0C; 16];
-    header.epoch = SESSION.epoch;
-    header.sequence = 1;
-    header.datagram_len = body.len() as u32;
-    let mut out = [0u8; HEADER_LEN];
-    encode(crc, &header, [body, &[]], &mut out).expect("the frames are canonical");
-    let mut bytes = out.to_vec();
-    bytes.extend_from_slice(body);
-    bytes
+    /// The GET retries and the ACK retries the core counted over the run.
+    retries: (u64, u64),
 }
 
 /// One GET brought to `exposure` and ended by `cause`.
@@ -134,32 +111,12 @@ fn end(cause: Cause, exposure: Exposure) -> Seen {
     let id = client
         .fetch(SESSION, [7; 32], 0, 1 << 20, 0, wait_us)
         .expect("an admitted GET");
-    let mut sent = None;
-    client.poll(0, 4, |ask| {
-        sent = Some(ask.header);
-        true
-    });
-    let get = sent.expect("the GET was sent");
-    assert_eq!(
-        get.kind,
-        Kind::Get,
-        "the first frame of a request is its GET"
-    );
+    let get = last_sent(&mut client, 0);
 
     let mut wanted = None;
     let mut held = None;
     if exposure != Exposure::Silent {
-        let start = Header {
-            kind: Kind::Start,
-            allocation: 9,
-            total: TOTAL,
-            body_len: TOTAL as u32,
-            metadata_len: 0,
-            count: 2,
-            grant: 0,
-            remaining_ms: 0,
-            ..get
-        };
+        let start = start_for(&get, TOTAL);
         client.start(SESSION, &start, 0);
         let body = vec![0xD0u8; FRAGMENT];
         let data = Header {
@@ -168,7 +125,7 @@ fn end(cause: Cause, exposure: Exposure) -> Seen {
             offset: 0,
             ..start
         };
-        let bytes = datagram(crc, data, &body);
+        let bytes = datagram(crc, data, SESSION.epoch, 1, [&body, &[]]);
         let header = parse(crc, &bytes, false)
             .expect("the DATA frame parses")
             .header();
@@ -187,7 +144,6 @@ fn end(cause: Cause, exposure: Exposure) -> Seen {
     }
 
     let before = client.outcome(id);
-    let mut ended_us = 0;
     match cause {
         Cause::Error(status) => {
             let error = Header {
@@ -198,28 +154,29 @@ fn end(cause: Cause, exposure: Exposure) -> Seen {
             client.error(SESSION, &error);
         }
         Cause::Cancel => client.cancel(id),
-        Cause::Deadline => {
-            ended_us = SHORT_WAIT_US;
-            client.tick(ended_us);
-        }
+        Cause::Deadline => client.tick(SHORT_WAIT_US),
         Cause::Retries => {
             // Whole client turns, a tick then a poll that sends what is due, until the request ends.
-            while client.outcome(id).is_none() && ended_us < RETRY_LOOP_END_US {
-                ended_us += 500;
-                client.tick(ended_us);
-                client.poll(ended_us, 4, |_| true);
+            let mut now_us = 0;
+            while client.outcome(id).is_none() && now_us < RETRY_LOOP_END_US {
+                now_us += 500;
+                client.tick(now_us);
+                client.poll(now_us, 4, |_| true);
             }
         }
     }
     let after = client.outcome(id);
+    let report = client.report();
+    let retries = (report.get_retries, report.ack_retries);
     drop(held);
     drop(client);
     Seen {
+        first: get.kind,
         wanted,
         taken,
         before,
         after,
-        ended_us,
+        retries,
     }
 }
 
@@ -253,17 +210,28 @@ const CAUSES: [(Cause, Outcome); 10] = [
     (Cause::Retries, Outcome::Failed(Status::OwnerUnavailable)),
 ];
 
-/// The premises every run shares: the request was live before its cause, and a run that exhausts its retries
-/// ended before its deadline could have.
+/// The premises every run shares: the request's first frame was its GET and the request was live before its
+/// cause. A run that exhausts its retries ended inside the retry loop after the one retry its budget holds:
+/// of the GET when the owner was silent, and of the ACK once a START had arrived.
 fn premises(cause: Cause, exposure: Exposure, seen: &Seen) {
+    assert_eq!(
+        seen.first,
+        Kind::Get,
+        "premise, {cause:?} {exposure:?}: the first frame of a request is its GET"
+    );
     assert_eq!(
         seen.before, None,
         "premise, {cause:?} {exposure:?}: the request is live before its cause"
     );
     if cause == Cause::Retries {
+        let one_retry = if exposure == Exposure::Silent {
+            (1, 0)
+        } else {
+            (0, 1)
+        };
         assert!(
-            seen.ended_us < LONG_WAIT_US && seen.after.is_some(),
-            "premise, {exposure:?}: the retries ran out before the deadline: {seen:?}"
+            seen.after.is_some() && seen.retries == one_retry,
+            "premise, {exposure:?}: the request ended in the retry loop after its one retry: {seen:?}"
         );
     }
 }
