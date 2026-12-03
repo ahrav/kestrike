@@ -2367,16 +2367,7 @@ fn an_overflow_that_leaves_cleanup_behind_the_arming_leaves_a_durable_final_mark
 
 #[test]
 fn a_case_whose_log_failed_to_close_is_ended_by_cleanup_and_one_in_doubt_holds_the_host() {
-    use crate::fis_support::window::{passed, role, window};
     const FAILED: &str = "the controller failed: OSError: [Errno 9] Bad file descriptor";
-    let name = crate::case_id(
-        module_path!(),
-        "a_case_whose_log_failed_to_close_is_ended_by_cleanup_and_one_in_doubt_holds_the_host",
-    );
-    if role().is_none() {
-        passed("shut", &window(&name, "shut", &[], &[]));
-        return;
-    }
     let rows = [
         (false, false, true),
         (true, false, true),
@@ -2386,7 +2377,7 @@ fn a_case_whose_log_failed_to_close_is_ended_by_cleanup_and_one_in_doubt_holds_t
     for (ignores, stays, seeded) in rows {
         let row = format!("ignores {ignores}, stays {stays}, seeded {seeded}");
         let mut scene = Scene::new("close-shut-log", LATENCY);
-        scene.plane.starts.shuts = true;
+        scene.plane.starts.close_fails = Some(libc::EBADF);
         if seeded {
             let marker = scene.marker();
             fs::create_dir_all(marker.parent().expect("the marker has a directory"))
@@ -2405,6 +2396,10 @@ fn a_case_whose_log_failed_to_close_is_ended_by_cleanup_and_one_in_doubt_holds_t
             ..Run::default()
         });
         let handle = scene.handle.clone().expect("the scene held the case");
+        assert_eq!(
+            scene.plane.starts.closed, 1,
+            "{row}: the run closes the case's log once through the plane"
+        );
         assert_eq!(closed.written_text("first_failure"), FAILED, "{row}");
         assert_eq!(closed.written_text("verdict"), "INCONCLUSIVE", "{row}");
         assert_eq!(closed.written_text("status"), "CONTROLLER_LOST", "{row}");

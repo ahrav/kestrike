@@ -4,6 +4,7 @@
 //! a part of its own, one field here and one method of the seam's impl.
 
 use std::ffi::OsString;
+use std::fs::File;
 use std::io;
 use std::time::Duration;
 
@@ -58,12 +59,16 @@ impl Seam for Plane {
         &mut self.clock
     }
 
-    /// The start of [`Starts::start`], which then moves the clock by [`Starts::takes`] and calls [`Starts::shut`].
+    /// The start of [`Starts::start`], which then moves the clock by [`Starts::takes`].
     fn start(&mut self, launch: &Launch<'_>) -> io::Result<Case> {
         let case = self.starts.start(launch)?;
         self.clock.advance(self.starts.takes);
-        self.starts.shut(launch);
         Ok(case)
+    }
+
+    /// The close of [`Starts::close`], which takes no time on the clock.
+    fn close_log(&mut self, log: File) -> io::Result<()> {
+        self.starts.close(log)
     }
 
     fn judge(

@@ -48,9 +48,9 @@
 //! and records nothing, neither the failure nor the signal.
 //!
 //! The run stops nothing: each end leaves the case, the tag, the template and the reading in the
-//! episode's state for the phases after it. Where the close of the case's log
-//! fails behind a start that succeeded, the run returns the close's error and the episode holds the
-//! case. A start a signal interrupted returns the interruption, whatever the close gives. A token's 16 bytes come from `/dev/urandom`, with the bits of a version 4 UUID set.
+//! episode's state for the phases after it. The run closes the case's log through the seam. Where
+//! that close fails behind a start that succeeded, the run returns the close's error and the
+//! episode holds the case. A start a signal interrupted returns the interruption, whatever the close gives. A token's 16 bytes come from `/dev/urandom`, with the bits of a version 4 UUID set.
 
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
@@ -253,7 +253,7 @@ impl<C: Case> Episode<'_, C> {
             reservation: invocation.reservation,
         };
         let started = start(seam, record, &launch);
-        behind_close(&mut self.case, started, close(log))?;
+        behind_close(&mut self.case, started, seam.close_log(log))?;
         let reading = now(seam.clocks())?;
         let run = bound(run_bound(profile, self.operator, invocation.aws_seconds))?;
         self.deadlines.set_run(Some(reading + run));

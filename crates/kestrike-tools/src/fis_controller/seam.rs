@@ -1,7 +1,7 @@
-//! The seam a phase takes: the call, the clocks with their sleep, and the lane's case. A phase reaches
-//! the system through one [`Seam`] value and its [`Case`], so a test passes its own plane, clock and
-//! case. Each effect is one method of [`Seam`] with its own types, so an effect is added as a method
-//! beside the others.
+//! The seam a phase takes: the call, the clocks with their sleep, the lane's case and the close of
+//! its log. A phase reaches the system through one [`Seam`] value and its [`Case`], so a test passes
+//! its own plane, clock and case. Each effect is one method of [`Seam`] with its own types, so an
+//! effect is added as a method beside the others.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -11,11 +11,12 @@ use std::time::Duration;
 
 use super::failure::Failure;
 use super::judge::{Judged, Judgment};
+use crate::fixtures::close;
 use crate::hardware_host::{Clocks, Reservation};
 use crate::host_stop::{Interrupted, Record};
 use crate::json::Value;
 
-/// The call, the clocks and the case's start.
+/// The call, the clocks, the case's start and the close of its log.
 pub trait Seam {
     type Clocks: Clocks;
     type Case: Case;
@@ -84,6 +85,17 @@ pub trait Seam {
     ///
     /// The error of the start.
     fn start(&mut self, launch: &Launch<'_>) -> io::Result<Self::Case>;
+
+    /// Closes `log`, the open log a [`Launch`] lent the start, and returns what the close reports.
+    /// The seam takes the file by value and releases its descriptor once, on an error too. The
+    /// default implementation calls `close(2)` on the descriptor and returns its error.
+    ///
+    /// # Errors
+    ///
+    /// The error of the close.
+    fn close_log(&mut self, log: File) -> io::Result<()> {
+        close(log)
+    }
 
     fn judge(
         &mut self,

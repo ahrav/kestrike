@@ -2595,22 +2595,20 @@ fn a_hung_call_that_takes_exactly_its_limit_is_cut() {
     }
 }
 
+/// A start that hands out its case and a close of the case's log that fails leave the episode
+/// holding the case, with the close's error as the run's, and cleanup then ends that case. The row
+/// whose close succeeds is the control: the same run returns no error and holds its case.
 #[test]
 fn cleanup_abandons_a_case_whose_log_failed_to_close_behind_its_start() {
     use kestrike_tools::fis_controller::Stopped;
 
-    use crate::fis_support::window::{passed, role, window};
-    let name = crate::case_id(
-        module_path!(),
-        "cleanup_abandons_a_case_whose_log_failed_to_close_behind_its_start",
-    );
-    if role().is_none() {
-        passed("shut", &window(&name, "shut", &[], &[]));
-        return;
-    }
-    for ignores in [false, true] {
+    for (fails, ignores) in [
+        (Some(libc::EBADF), false),
+        (Some(libc::EBADF), true),
+        (None, false),
+    ] {
         let mut scene = Scene::new("clean-shut-log", LATENCY);
-        scene.plane.starts.shuts = true;
+        scene.plane.starts.close_fails = fails;
         let lane = LanePlan::default();
         let closing = Closing {
             ignore_abandon: ignores,
@@ -2625,11 +2623,23 @@ fn cleanup_abandons_a_case_whose_log_failed_to_close_behind_its_start() {
             },
             |episode, _| held = episode.case().is_some(),
         );
+        assert_eq!(
+            scene.plane.starts.closed, 1,
+            "the run closes the case's log once through the plane"
+        );
+        assert!(held, "the episode holds the started case behind the run");
+        if fails.is_none() {
+            assert!(
+                cleaned.ran.is_none(),
+                "a close that succeeds gives the run no error: {:?}",
+                cleaned.ran
+            );
+            continue;
+        }
         let Some(Stopped::Failed(Failure::System(error))) = &cleaned.ran else {
             panic!("the close's error is the run's: {:?}", cleaned.ran);
         };
-        assert_eq!(error.errno(), Some(libc::EBADF), "ignores {ignores}");
-        assert!(held, "the episode holds the started case behind the run");
+        assert_eq!(error.errno(), fails, "ignores {ignores}");
         settled(&cleaned);
         assert_eq!(
             cleaned.waits,

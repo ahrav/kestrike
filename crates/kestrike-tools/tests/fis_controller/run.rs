@@ -2,17 +2,23 @@
 //! the start's acknowledgement, on the plane of [`crate::fis_support::episode`]. Each asserts what the
 //! run recorded and the call log to the run's end.
 
+use std::ffi::OsString;
 use std::fs;
+use std::io;
+use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::symlink;
+use std::time::Duration;
 
-use kestrike_tools::fis_controller::{Failure, Stopped};
-use kestrike_tools::host_stop::{Disk, Interrupted, Signal};
-use kestrike_tools::json::Value;
+use kestrike_tools::fis_controller::{Failure, Judged, Judgment, Launch, Real, Seam, Stopped};
+use kestrike_tools::host_stop::{Disk, Interrupted, Record, Signal};
+use kestrike_tools::json::{Text, Value};
 
-use crate::fis_support::clock::{Post, nanoseconds};
+use crate::fis_support::case::Case;
+use crate::fis_support::clock::{Clock, Post, nanoseconds};
 use crate::fis_support::episode::{
     CREATED, STARTED, Scene, T0, create, describe, describes, start, volume,
 };
+use crate::fis_support::plane::Plane;
 use crate::fis_support::rows::{rows, text};
 use crate::fis_support::steps::Steps;
 
@@ -2011,6 +2017,113 @@ fn a_new_case_log_takes_mode_0644() {
         .permissions()
         .mode();
     assert_eq!(mode & 0o7777, 0o644);
+}
+
+/// The error number `fcntl` with `F_GETFD` gives for the descriptor `number`, or none where it reads
+/// the descriptor's flags.
+fn unread_flags(number: RawFd) -> Option<i32> {
+    // SAFETY: `fcntl` with `F_GETFD` takes a descriptor number by value and reads or writes no
+    // memory of the process.
+    let flags = unsafe { libc::fcntl(number, libc::F_GETFD) };
+    (flags < 0).then(|| {
+        io::Error::last_os_error()
+            .raw_os_error()
+            .expect("fcntl fails with an error number")
+    })
+}
+
+/// The plane with the seam's own close of a launch's log: each other effect is the plane's. The
+/// start notes the number of the log it is lent and what [`unread_flags`] gives for it, and the
+/// first clock the run takes behind that start notes what [`unread_flags`] gives then.
+struct OwnClose<'p> {
+    plane: &'p mut Plane,
+    lent: Option<(RawFd, Option<i32>)>,
+    behind: Option<Option<i32>>,
+}
+
+impl Seam for OwnClose<'_> {
+    type Clocks = Clock;
+    type Case = Case;
+
+    fn call(
+        &mut self,
+        record: &mut Record<'_>,
+        words: &[OsString],
+        limit: Duration,
+    ) -> Result<Option<Value>, Interrupted> {
+        self.plane.call(record, words, limit)
+    }
+
+    fn clocks(&mut self) -> &mut Clock {
+        if let (Some((number, _)), None) = (self.lent, self.behind) {
+            self.behind = Some(unread_flags(number));
+        }
+        self.plane.clocks()
+    }
+
+    fn start(&mut self, launch: &Launch<'_>) -> io::Result<Case> {
+        let number = launch.log.as_raw_fd();
+        self.lent = Some((number, unread_flags(number)));
+        self.plane.start(launch)
+    }
+
+    fn judge(
+        &mut self,
+        record: &mut Record<'_>,
+        judgment: &Judgment<'_>,
+    ) -> Result<Judged, Interrupted> {
+        self.plane.judge(record, judgment)
+    }
+}
+
+/// A seam that keeps the trait's own close releases the log's descriptor: the number the start
+/// was lent reads its flags at the start and is vacant at the run's next clock reading, behind the
+/// close, and the run holds the started case. The real seam's close of a file it is given leaves
+/// that file's number vacant too. The case runs in a window, whose one test thread opens no
+/// descriptor between a close and the read of its number.
+#[test]
+fn the_seam_s_own_close_leaves_the_number_of_the_case_s_log_vacant() {
+    use crate::fis_support::window::{passed, role, window};
+    let name = crate::case_id(
+        module_path!(),
+        "the_seam_s_own_close_leaves_the_number_of_the_case_s_log_vacant",
+    );
+    if role().is_none() {
+        passed("close", &window(&name, "close", &[], &[]));
+        return;
+    }
+    let mut scene = Scene::new("log-closed", "fis-read-latency");
+    scene.replies(vec![describes(&volume(&[]))]);
+    scene.case();
+    let (lent, behind, held) = scene.with_episode(|episode, plane, record| {
+        let episode = episode.expect("the episode is built");
+        let mut seam = OwnClose {
+            plane,
+            lent: None,
+            behind: None,
+        };
+        let _ = episode.run(&mut seam, &Disk, record);
+        (seam.lent, seam.behind, episode.case().is_some())
+    });
+    let (_, at_start) = lent.expect("the run starts its case");
+    assert_eq!(at_start, None, "the log stands open at the start");
+    assert_eq!(
+        behind,
+        Some(Some(libc::EBADF)),
+        "the close released the log's number"
+    );
+    assert!(held, "the run holds the started case");
+    assert_eq!(
+        scene.plane.starts.closed, 0,
+        "the plane's own close took no log"
+    );
+
+    let mut real = Real::new(&Text::from("aws"));
+    let file = fs::File::open(scene.scratch.file("given", b"")).expect("the file opens");
+    let number = file.as_raw_fd();
+    assert_eq!(unread_flags(number), None, "the file stands open");
+    real.close_log(file).expect("the close succeeds");
+    assert_eq!(unread_flags(number), Some(libc::EBADF));
 }
 
 /// A signal the run's last clock reading delivers, just ahead of a failure the run would record,

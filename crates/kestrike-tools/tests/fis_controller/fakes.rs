@@ -1348,50 +1348,82 @@ fn a_lost_fake_case_stays_lost_through_a_later_exit() {
     }
 }
 
-#[test]
-fn a_start_that_shuts_its_log_outside_a_window_takes_no_case_and_leaves_the_log_open() {
-    use std::mem::ManuallyDrop;
-    use std::os::unix::fs::MetadataExt;
+/// Whether the pipe of `reader` has no writing end left, waiting up to `within` for that state:
+/// `poll` reports `POLLHUP` for the reading end of a pipe once every writing end is closed. A child
+/// that another test thread starts holds a copy of a writing end until its `execve`, which the wait
+/// outlasts.
+fn writerless(reader: &io::PipeReader, within: Duration) -> bool {
+    use std::os::fd::AsRawFd;
 
-    let scratch = crate::fis_support::Scratch::new("shut-guard");
-    let path = scratch.file("log", b"");
-    let events = scratch.file("events", b"");
-    let clock = Clock::at(100.0);
-    let mut plane = Plane::new(clock.clone(), Vec::new());
-    plane.hold(
-        Case::new(clock).0,
-        Started::of(&["lane", "run"], &[], false),
-    );
-    plane.starts.shuts = true;
-    plane.starts.appends = Some((events.clone(), b"event\n".to_vec()));
-    let log = ManuallyDrop::new(
-        fs::OpenOptions::new()
-            .append(true)
-            .open(&path)
-            .expect("the log opens"),
-    );
-    let words: Vec<OsString> = ["lane", "run"].iter().map(OsString::from).collect();
-    let launch = Launch {
-        words: &words,
-        base: &[],
-        environment: &[],
-        log: &log,
-        reservation: None,
-    };
-    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        plane.start(&launch).map(|_| ())
-    }));
-    let stopped = panicked(refused.map(|_| ()));
-    assert!(stopped.contains("only in a window"), "{stopped}");
-    assert_eq!(plane.starts.left(), 1, "the case stays held");
-    assert!(plane.starts.log.is_empty(), "no start is logged");
-    assert_eq!(fs::read(&events).expect("the events read"), b"");
-    let opened = log.metadata().expect("the log's descriptor is open");
-    let named = fs::metadata(&path).expect("the log stands");
-    assert_eq!(
-        (opened.dev(), opened.ino()),
-        (named.dev(), named.ino()),
-        "the descriptor names the log"
-    );
-    drop(ManuallyDrop::into_inner(log));
+    let begun = std::time::Instant::now();
+    loop {
+        let left = within.saturating_sub(begun.elapsed());
+        let timeout = libc::c_int::try_from(left.as_millis()).unwrap_or(libc::c_int::MAX);
+        let mut state = libc::pollfd {
+            fd: reader.as_raw_fd(),
+            events: 0,
+            revents: 0,
+        };
+        // SAFETY: `state` is one initialized `pollfd` that outlives the call, and the count is 1.
+        let polled = unsafe { libc::poll(&mut state, 1, timeout) };
+        if polled < 0 {
+            let error = io::Error::last_os_error();
+            assert_eq!(
+                error.kind(),
+                io::ErrorKind::Interrupted,
+                "the pipe is polled: {error}"
+            );
+        } else if state.revents & libc::POLLHUP != 0 {
+            return true;
+        }
+        if left.is_zero() {
+            return false;
+        }
+    }
+}
+
+/// The plane's close behind a start that handed out its case returns the error number the case
+/// set and releases the log it is given: the log is a pipe's writing end, which stands open until
+/// the close and is gone behind it. The row that sets no number is the control, whose close
+/// succeeds.
+#[test]
+fn the_plane_s_close_releases_the_log_it_is_given_and_returns_the_error_a_case_set() {
+    for fails in [Some(libc::EBADF), Some(libc::EIO), None] {
+        let clock = Clock::at(100.0);
+        let mut plane = Plane::new(clock.clone(), Vec::new());
+        plane.hold(
+            Case::new(clock).0,
+            Started::of(&["lane", "run"], &[], false),
+        );
+        plane.starts.close_fails = fails;
+        let (reader, writer) = io::pipe().expect("the pipe opens");
+        let log = File::from(std::os::fd::OwnedFd::from(writer));
+        let words: Vec<OsString> = ["lane", "run"].iter().map(OsString::from).collect();
+        let launch = Launch {
+            words: &words,
+            base: &[],
+            environment: &[],
+            log: &log,
+            reservation: None,
+        };
+        let started = plane.start(&launch);
+        assert!(started.is_ok(), "{fails:?}: the start hands out its case");
+        assert_eq!(plane.starts.left(), 0, "{fails:?}: the case is taken");
+        drop(started);
+        assert!(
+            !writerless(&reader, Duration::ZERO),
+            "{fails:?}: the log stands open until the close"
+        );
+        let closed = plane.close_log(log);
+        assert_eq!(
+            closed.map_err(|error| error.raw_os_error()),
+            fails.map_or(Ok(()), |number| Err(Some(number))),
+            "the close returns what the case set"
+        );
+        assert_eq!(plane.starts.closed, 1, "{fails:?}: one log is taken");
+        assert!(
+            writerless(&reader, Duration::from_secs(60)),
+            "{fails:?}: the close released the log"
+        );
+    }
 }

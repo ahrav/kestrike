@@ -157,6 +157,10 @@ impl Seam for Tapped<'_> {
         case
     }
 
+    fn close_log(&mut self, log: File) -> io::Result<()> {
+        self.stage.close_log(log)
+    }
+
     fn judge(
         &mut self,
         record: &mut Record<'_>,

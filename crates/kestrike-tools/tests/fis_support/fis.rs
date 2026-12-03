@@ -783,6 +783,10 @@ impl Seam for Stage<'_> {
         Seam::start(&mut *self.plane, launch)
     }
 
+    fn close_log(&mut self, log: std::fs::File) -> io::Result<()> {
+        self.plane.close_log(log)
+    }
+
     fn judge(
         &mut self,
         record: &mut Record<'_>,
