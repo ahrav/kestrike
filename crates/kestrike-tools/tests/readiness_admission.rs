@@ -13,7 +13,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use kestrike_tools::gameday::{CATALOG, PROFILES};
-use kestrike_tools::json::{Value, parse_unique};
+use kestrike_tools::json::{Object, Text, Value, line, parse_unique};
 use kestrike_tools::temp_dir::make_temp_dir;
 
 use crate::scratch_support::scratch_root;
@@ -39,14 +39,25 @@ fn record(verdict: &str, seal: &str) -> String {
 }
 
 /// `printed` is the tool's line for a refusal `(grade, reason)`, a doubt and an image, each null
-/// where absent. Each text holds no `"` and no backslash, so it stands in the line unescaped.
+/// where absent, written by `json::line`.
 fn printed(refused: Option<(&str, &str)>, doubt: Option<&str>, image: Option<&str>) -> String {
-    let quoted = |text: Option<&str>| text.map_or("null".to_owned(), |text| format!("\"{text}\""));
-    let refused = refused.map_or("null".to_owned(), |(grade, reason)| {
-        format!(r#"{{"grade": "{grade}", "reason": "{reason}", "identity": null}}"#)
+    let text = |words: Option<&str>| words.map_or(Value::Null, |words| Value::String(words.into()));
+    let refused = refused.map_or(Value::Null, |(grade, reason)| {
+        let mut members = Object::new();
+        members.insert("grade", text(Some(grade)));
+        members.insert("reason", text(Some(reason)));
+        members.insert("identity", Value::Null);
+        Value::Object(members)
     });
-    let (doubt, image) = (quoted(doubt), quoted(image));
-    format!("{{\"refused\": {refused}, \"doubt\": {doubt}, \"image\": {image}}}\n")
+    let mut members = Object::new();
+    members.insert("refused", refused);
+    members.insert("doubt", text(doubt));
+    members.insert("image", text(image));
+    line(&Value::Object(members)) + "\n"
+}
+
+fn repr(path: &Path) -> String {
+    Text::from_os(path.as_os_str()).repr()
 }
 
 fn folder(path: &Path) {
@@ -233,7 +244,8 @@ fn a_record_the_rerun_reproduces_under_the_pinned_seal_prints_the_image_and_no_r
     let stated = top.stated("stated.json", &written);
     let ran = top.admit("held", &stated, SEAL);
     assert_eq!((ran.code, ran.err.as_str()), (Some(0), ""));
-    assert_eq!(ran.out, printed(None, None, Some(IMAGE)));
+    let held = format!("{{\"refused\": null, \"doubt\": null, \"image\": \"{IMAGE}\"}}\n");
+    assert_eq!(ran.out, held);
     let log = top.log().expect("the stand-in ran");
     let [
         fresh,
@@ -292,8 +304,8 @@ fn an_absent_evidence_directory_prints_the_doubt_that_names_it_and_starts_no_rer
     let ran = top.admit("absent", &stated, SEAL);
     assert_eq!((ran.code, ran.err.as_str()), (Some(0), ""));
     let doubt = format!(
-        "the evidence directory '{}' is absent, so no rerun of the game-day judge confirms the record",
-        evidence.display()
+        "the evidence directory {} is absent, so no rerun of the game-day judge confirms the record",
+        repr(&evidence)
     );
     assert_eq!(ran.out, printed(None, Some(&doubt), None));
     assert_eq!(top.log(), None);
@@ -314,8 +326,8 @@ fn a_judge_that_refuses_the_directory_gives_the_doubt_beside_its_image() {
     let ran = top.admit("refusing", &stated, SEAL);
     assert_eq!((ran.code, ran.err.as_str()), (Some(0), ""));
     let doubt = format!(
-        "the game-day judge refuses the evidence directory '{}': the stand-in refuses the directory",
-        top.path("evidence").display()
+        "the game-day judge refuses the evidence directory {}: the stand-in refuses the directory",
+        repr(&top.path("evidence"))
     );
     assert_eq!(ran.out, printed(None, Some(&doubt), Some(IMAGE)));
 }
@@ -382,11 +394,11 @@ fn restored(top: &Top, documents: &[&str]) {
 }
 
 fn unreadable(top: &Top, what: &str, rel: &str) -> String {
-    let path = top.path(rel).display().to_string();
+    let path = repr(&top.path(rel));
     let named = if what == "the stated record" {
-        format!("'{path}'")
+        path
     } else {
-        format!("PosixPath('{path}')")
+        format!("PosixPath({path})")
     };
     format!("readiness-admission: {what} {named} is unreadable: No such file or directory\n")
 }
@@ -398,7 +410,7 @@ struct Refused {
     reran: bool,
 }
 
-const REFUSED: [Refused; 9] = [
+const REFUSED: [Refused; 10] = [
     Refused {
         plant: |top| top.path("absent.json"),
         restore: |_| {},
@@ -467,9 +479,22 @@ const REFUSED: [Refused; 9] = [
         },
         restore: |top| fs::remove_file(top.path("target")).expect("the file is removed"),
         line: |top| {
-            let target = top.path("target").display().to_string();
-            format!("readiness-admission: the directory '{target}' cannot be made: File exists\n")
+            let target = repr(&top.path("target"));
+            format!("readiness-admission: the directory {target} cannot be made: File exists\n")
         },
+        reran: false,
+    },
+    Refused {
+        plant: |top| {
+            removed(top, &[CATALOG]);
+            put(&top.path(CATALOG), br#"{"entries": [], "entries": []}"#);
+            top.path("stated.json")
+        },
+        restore: |top| {
+            removed(top, &[CATALOG]);
+            restored(top, &[CATALOG]);
+        },
+        line: |_| "readiness-admission: the game-day catalog repeats an object key\n".into(),
         reran: false,
     },
     Refused {
@@ -502,6 +527,7 @@ fn each_refused_read_rerun_or_confirmation_exits_1_with_one_line_in_the_order_of
             (Some(0), ""),
             "row {at}"
         );
+        assert_eq!(control.out, printed(None, None, Some(IMAGE)), "row {at}");
         assert!(
             top.log().is_some(),
             "row {at}: the stand-in starts on the control"
@@ -522,6 +548,14 @@ fn a_failed_write_of_either_stream_exits_120() {
     assert_eq!((err.code, err.out.as_str()), (Some(120), ""));
     let control = top.admit("control", &absent, SEAL);
     assert_eq!(control.code, Some(1), "{}", control.err);
+    let help = top.ran("full-help", &[OsStr::new("-h")], Full::Out);
+    assert_eq!(help.code, Some(120), "{}", help.err);
+    let usage = top.ran(
+        "full-usage",
+        &[OsStr::new("--seal"), OsStr::new(SEAL)],
+        Full::Err,
+    );
+    assert_eq!((usage.code, usage.out.as_str()), (Some(120), ""));
 }
 
 #[test]
