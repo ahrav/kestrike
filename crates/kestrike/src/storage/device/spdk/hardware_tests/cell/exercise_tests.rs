@@ -428,6 +428,50 @@ fn a_hit_with_no_owner_reading_is_judged_by_its_bytes_and_leaves_the_times_null(
     assert_eq!(verdict(&result), (false, "check:1".to_owned()));
 }
 
+#[test]
+fn check_judges_a_read_by_its_bytes_whether_the_owner_judged_it_a_hit_or_an_error() {
+    let key = key_of(Fate::Once);
+    for (owner_error, flipped, ok) in [
+        (true, false, true),
+        (true, true, false),
+        (false, true, false),
+    ] {
+        let (cycle, arena) = (Cycle::new(), arena());
+        let mut rig = rig(&arena);
+        cycle.filled(&mut rig, End::Clean);
+        let (open, result) = cycle.checked(&mut rig, Event::Plain, None, move |call| {
+            Box::new(Planted {
+                inner: call,
+                plant: move |request: &Request, reply: &mut Reply| {
+                    if let Replied::Hit {
+                        bytes,
+                        judged_error,
+                        ..
+                    } = &mut reply.replied
+                    {
+                        *judged_error = owner_error;
+                        if flipped && request.key == key {
+                            bytes[0] ^= 1;
+                        }
+                    }
+                },
+            })
+        });
+        assert_eq!(open.open, Opened::Warm);
+        let value = result.unwrap();
+        let reason = match ok {
+            true => open.reason_code,
+            false => "check:1".to_owned(),
+        };
+        assert_eq!(
+            verdict(&Ok(value.clone())),
+            (ok, reason),
+            "{owner_error} {flipped}"
+        );
+        assert!(value["first_hit_ms"].is_u64(), "{value}");
+    }
+}
+
 struct Hitting {
     reads: u64,
     others: u64,
