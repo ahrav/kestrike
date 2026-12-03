@@ -596,10 +596,12 @@ fn a_sealed_warm_load_stores_the_cold_root_answer_over_every_read_of_the_cold_bo
     assert_eq!(opened.warm, MetadataOutcome::Open, "{opened:?}");
     assert_eq!(opened.forced_cold, beside_valid(false), "{opened:?}");
     assert!(!opened.cold_root, "{opened:?}");
+    assert!(opened.wrote.is_empty() && opened.record_kept, "{opened:?}");
     let atomic = recovered_by(Case {
         wide: Some((CANDIDATES[0], false)),
         ..Case::of(BlockWrite::Atomic, Tail::Other)
     });
+    held_with_nothing_written(&atomic, LoadRefusal::OtherEncoding, "an atomic area");
     assert_eq!(atomic.root_reads, root_reads_of(BlockWrite::Atomic));
     assert!(atomic.cold_root, "{atomic:?}");
 }
