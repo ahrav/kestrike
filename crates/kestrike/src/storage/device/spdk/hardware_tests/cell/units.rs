@@ -211,7 +211,8 @@ pub(crate) fn census(
     let units = listed("systemctl list-units", &list_words(prefix))?;
     let mut live = live_units(&units, prefix);
     for job in queued_units(&jobs, prefix) {
-        if !live.contains(&job) && !(job.named && live.iter().any(|unit| unit.unit == job.unit)) {
+        let merged = job.named && live.iter().any(|unit| unit.named && unit.unit == job.unit);
+        if !live.contains(&job) && !merged {
             live.push(job);
         }
     }
@@ -703,15 +704,15 @@ pub(crate) fn ended(
         }
         let mut refused = None;
         for live in live {
-            if asked.contains(&live.unit) {
-                continue;
-            }
             if !live.named {
                 let unnamed = format!(
                     "the units' listing holds a row that names no unit of the cycle: {}",
                     live.unit
                 );
                 let _ = refused.get_or_insert(unnamed);
+                continue;
+            }
+            if asked.contains(&live.unit) {
                 continue;
             }
             match units.stop(&live.unit, limit_us) {

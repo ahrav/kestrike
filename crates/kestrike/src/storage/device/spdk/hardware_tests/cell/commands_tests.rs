@@ -33,7 +33,7 @@ use super::rules::{Event, Opening, superseded};
 use super::rules_tests::{KEYS, SEED, pattern};
 use super::state;
 use super::units::{Live, Stopped, Units, Unlaunched, own_unit, ready_digest, ready_record};
-use super::units_tests::Unlisted;
+use super::units_tests::{Listed, Unlisted};
 
 struct Fake {
     live: Vec<String>,
@@ -1387,7 +1387,7 @@ fn a_failed_start_releases_only_behind_a_unit_shown_ended_or_never_started() {
         "a launched unit that left the listing"
     );
     let unnamed = Live {
-        unit: UNIT.to_owned(),
+        unit: "loaded inactive dead".to_owned(),
         state: None,
         named: false,
     };
@@ -1400,19 +1400,6 @@ fn a_failed_start_releases_only_behind_a_unit_shown_ended_or_never_started() {
     );
     assert_eq!(unknown.1, [UNIT], "the stop goes to the start's own unit");
     assert_eq!(tree(dir), before, "no record removed or written");
-}
-
-struct Listed(Vec<Live>, Vec<String>);
-
-impl Units for Listed {
-    fn active(&mut self, _: &str, _: u64) -> Result<Vec<Live>, String> {
-        Ok(self.0.clone())
-    }
-
-    fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, String> {
-        self.1.push(unit.to_owned());
-        Ok(Stopped::Ended)
-    }
 }
 
 #[test]

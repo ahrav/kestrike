@@ -807,6 +807,58 @@ loaded inactive dead
     );
 }
 
+pub(crate) struct Listed(pub(crate) Vec<Live>, pub(crate) Vec<String>);
+
+impl Units for Listed {
+    fn active(&mut self, _: &str, _: u64) -> Result<Vec<Live>, String> {
+        Ok(self.0.clone())
+    }
+
+    fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, String> {
+        self.1.push(unit.to_owned());
+        Ok(Stopped::Ended)
+    }
+}
+
+/// `ended` stops the named unit before it reports the unnamed row with the same text, and `census` keeps a
+/// unit's job beside that row.
+#[test]
+fn a_row_that_names_no_unit_is_reported_beside_a_unit_or_a_job_of_its_own_text() {
+    let scratch = Scratch::new();
+    let base = base(scratch.path());
+    let (prefix, unit) = ("made-run-1-4-", "made-run-1-4-1");
+    let named = Live {
+        unit: unit.to_owned(),
+        state: Some("active".to_owned()),
+        named: true,
+    };
+    let unnamed = Live {
+        unit: unit.to_owned(),
+        state: None,
+        named: false,
+    };
+    let mut units = Listed(vec![named, unnamed], Vec::new());
+    let refused = ended(&base, &mut units, (&mut clock(), 20)).unwrap_err();
+    assert!(refused.contains("names no unit"), "{refused}");
+    assert_eq!(units.1, [unit], "the named unit alone is a stop's target");
+
+    let mut listed = |name: &str, _: &[String]| {
+        Ok::<_, String>(match name {
+            "systemctl list-jobs" => format!("7 {unit}.service start waiting\n"),
+            _ => format!("{unit}\n"),
+        })
+    };
+    let live = census(prefix, &mut listed).unwrap();
+    let rows: Vec<_> = (live.iter())
+        .map(|live| (live.unit.as_str(), live.named))
+        .collect();
+    assert_eq!(
+        rows,
+        [(unit, false), (unit, true)],
+        "the job of a unit stays beside a row of its text"
+    );
+}
+
 #[test]
 fn a_listing_past_its_budget_keeps_what_its_child_s_ending_left_unknown() {
     let name = "systemctl list-units";
