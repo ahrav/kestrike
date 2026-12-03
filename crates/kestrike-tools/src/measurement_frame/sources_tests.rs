@@ -618,6 +618,39 @@ fn a_target_equal_to_the_root_is_a_fault() {
 }
 
 #[test]
+fn a_given_target_under_two_leading_slashes_is_a_fault() {
+    let (planted, mut sources) = given();
+    let content: &[u8] = b"pub fn real() {}\n";
+    let source = anchor("src/lib.rs", "pub fn real");
+    let inside = spelled(&planted.root.join("src/lib.rs"));
+    let doubled = text!("/", &inside);
+    assert!(doubled.as_bytes().starts_with(b"//") && !doubled.as_bytes().starts_with(b"///"));
+    for producer in [false, true] {
+        let fault = resolve(
+            &mut sources,
+            &source,
+            producer,
+            Some(content),
+            Some(&doubled),
+        )
+        .expect_err("a target under two leading slashes faults");
+        assert_eq!(fault.kind(), Kind::Fault);
+        assert_eq!(
+            fault.sentence().to_string(),
+            format!("the source {} is not below the root", doubled.repr())
+        );
+        let found = resolve(
+            &mut sources,
+            &source,
+            producer,
+            Some(content),
+            Some(&inside),
+        );
+        assert_eq!(found.expect("a target under one slash resolves"), None);
+    }
+}
+
+#[test]
 fn a_row_whose_name_starts_with_a_digit_is_the_child_s_fault_in_resolve() {
     let (planted, sources) = given();
     let source = anchor("tool.py", "def 9lives");

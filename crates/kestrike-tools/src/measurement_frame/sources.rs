@@ -15,6 +15,7 @@ use super::values::{text, texts};
 use super::vocabulary::{HANDOFF, LABELS, SOURCES};
 use crate::hit_gate::{Form, Kind, Refusal, read_file};
 use crate::json::{Object, Value};
+use crate::paths;
 use crate::text::{Text, text};
 
 /// `resolve` checks the `path` and `symbol` strings in `source`. It returns `Ok(Some(problem))` for
@@ -48,8 +49,9 @@ use crate::text::{Text, text};
 /// `resolve` returns [`Refusal::fault`] if `source` is not an object. Once the path, the symbol and
 /// the suffix pass, it returns a fault where the text of `target` names the root, lies outside the
 /// root's text or holds a `..` component below it. A given `target` is the text of an absolute,
-/// resolved path, since the root check compares the components of the two texts. `resolve` also
-/// propagates faults of the read, the lister, the Python child and `spelled_gates`.
+/// resolved path, since the root check compares the leading slashes and the components of the two
+/// texts. `resolve` also propagates faults of the read, the lister, the Python child and
+/// `spelled_gates`.
 pub fn resolve(
     sources: &mut Sources,
     source: &Value,
@@ -105,7 +107,7 @@ pub fn resolve(
     };
     let root = Text::from_os(sources.root().as_os_str());
     let above: Vec<Text> = components(&root).collect();
-    let rooted = |text: &Text| text.as_bytes().starts_with(b"/");
+    let rooted = |text: &Text| paths::root(text.as_bytes());
     let parts = (rooted(&spelled) == rooted(&root) && names.starts_with(&above))
         .then(|| &names[above.len()..])
         .filter(|parts| !parts.is_empty() && parts.iter().all(|part| *part != ".."))
