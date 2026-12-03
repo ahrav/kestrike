@@ -567,34 +567,35 @@ fn unquoted(text: &str) -> Option<(Text, &str)> {
     None
 }
 
-/// `rooted` substitutes `root` for `<root>` in the string values of `value`. When `text.to_str()`
-/// succeeds and the first `PosixPath(` immediately precedes a literal that [`unquoted`] decodes to a
-/// path starting with `<root>`, and `)` immediately follows the literal, `rooted` rewrites that
-/// literal as [`Text::repr`] of that path with `root` for `<root>`.
+/// `respelled` substitutes `to` for `from` in `text`. When `text.to_str()` succeeds and the first
+/// `PosixPath(` immediately precedes a literal that [`unquoted`] decodes to a path starting with
+/// `from`, and `)` immediately follows the literal, `respelled` rewrites that literal as
+/// [`Text::repr`] of that path with `to` for `from`.
+pub(crate) fn respelled(text: &Text, from: &Text, to: &Text) -> Text {
+    let plain = |text: &Text| text.replace(from, to);
+    let parts = text.to_str().and_then(|text| {
+        let (head, rest) = text.split_once("PosixPath(")?;
+        let (path, tail) = unquoted(rest)?;
+        let tail = tail.strip_prefix(')')?;
+        path.starts_with(from).then_some((head, path, tail))
+    });
+    let Some((head, path, tail)) = parts else {
+        return plain(text);
+    };
+    crate::text::text!(
+        plain(&Text::from(head)),
+        "PosixPath(",
+        plain(&path).repr(),
+        ")",
+        plain(&Text::from(tail))
+    )
+}
+
+/// `rooted` gives each string value of `value` as [`respelled`] writes it with `root` for `<root>`.
 fn rooted(value: &Value, root: &Path) -> Value {
-    fn text_in(text: &Text, root: &Text) -> Text {
-        let plain = |text: &Text| text.replace(&Text::from("<root>"), root);
-        let parts = text.to_str().and_then(|text| {
-            let (head, rest) = text.split_once("PosixPath(")?;
-            let (path, tail) = unquoted(rest)?;
-            let tail = tail.strip_prefix(')')?;
-            path.starts_with(&Text::from("<root>"))
-                .then_some((head, path, tail))
-        });
-        let Some((head, path, tail)) = parts else {
-            return plain(text);
-        };
-        crate::text::text!(
-            plain(&Text::from(head)),
-            "PosixPath(",
-            plain(&path).repr(),
-            ")",
-            plain(&Text::from(tail))
-        )
-    }
     fn rooted_in(value: &Value, root: &Text) -> Value {
         match value {
-            Value::String(text) => Value::String(text_in(text, root)),
+            Value::String(text) => Value::String(respelled(text, &Text::from("<root>"), root)),
             Value::Array(items) => {
                 Value::Array(items.iter().map(|item| rooted_in(item, root)).collect())
             }

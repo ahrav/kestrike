@@ -15,7 +15,9 @@ use crate::measurement_frame::Sources;
 use crate::measurement_frame::tracked_tree::{self, starts};
 use crate::paths::tests::Scratch;
 use crate::readiness::documents_support::{self, text_of};
-use crate::readiness::sources::tests::{ModuleStandIns, built, module_stand_ins, python};
+use crate::readiness::sources::tests::{
+    ModuleStandIns, built, module_stand_ins, python, respelled,
+};
 use crate::readiness::{
     Cited, Context, INPUT_LIMIT, Seen, check_pins, check_sections, cited_anchors, readme_text,
     record_support,
@@ -352,13 +354,15 @@ pub(crate) fn checked_index(
 /// `check_alarms` uses this sentinel root when it reads its inputs from `ctx.files`.
 const NO_ROOT: &str = "/nonexistent/runbooks-root";
 
-/// `rooted` replaces each occurrence of `root` in a refusal's sentence with `<root>`, the form the rows
-/// record a scratch path in.
+/// `rooted` substitutes `<root>` for `root` in a refusal's sentence, the form the rows record a
+/// scratch path in. [`respelled`] writes a path's repr anew under `<root>`.
 fn rooted(got: Result<Value, Refusal>, root: &Path) -> Result<Value, Refusal> {
     got.map_err(|refusal| {
-        let sentence = refusal
-            .sentence()
-            .replace(&Text::from_os(root.as_os_str()), &Text::from("<root>"));
+        let sentence = respelled(
+            refusal.sentence(),
+            &Text::from_os(root.as_os_str()),
+            &Text::from("<root>"),
+        );
         match refusal.kind() {
             Kind::Refused => Refusal::refused(sentence),
             Kind::Fault => Refusal::fault(sentence),
