@@ -40,7 +40,7 @@ use super::admin::AdminRequest;
 use super::certify::{self, disable_proven};
 use super::checks::{
     IdentityPart, disconnect_outcome, identity_matches, namespace_listed, recorded_identity,
-    refusal_for,
+    recorded_namespace, refusal_for,
 };
 use super::connect::Inspected;
 use super::limits::{Limits, LimitsError, NamespaceFacts};
@@ -741,10 +741,7 @@ pub(super) fn single_entry(
     if !single {
         return Err(SpdkAttachError::Authority(AdmissionError::Binding));
     }
-    if mapped.nsid == 0 {
-        return Err(SpdkAttachError::Identity(IdentityPart::Namespace));
-    }
-    Ok(())
+    recorded_namespace(mapped).map_err(SpdkAttachError::Identity)
 }
 
 #[cfg(test)]

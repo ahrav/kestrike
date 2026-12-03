@@ -2526,10 +2526,14 @@ fn a_failed_standby_persist_refuses_and_its_retry_rewrites_the_landed_record() {
 }
 
 fn mapped_as(kind: super::DeviceKind, pci: (u16, u16)) -> Setup {
+    mapped_at(kind, pci, 1)
+}
+
+fn mapped_at(kind: super::DeviceKind, pci: (u16, u16), nsid: u32) -> Setup {
     let setup = Setup::new();
     let mut written = mappings_tests::sample(None);
     let nvme = written.nvme.as_mut().unwrap();
-    (nvme.kind, nvme.pci) = (kind, pci);
+    (nvme.kind, nvme.pci, nvme.nsid) = (kind, pci, nsid);
     written.write(&setup.state.join("mappings")).unwrap();
     setup
 }
@@ -2700,5 +2704,67 @@ fn each_writer_refuses_a_mapped_serial_of_another_volume_before_its_write_and_bu
         (result, order),
         (Ok(()), vec!["record", "cas"]),
         "the mapping's own serial"
+    );
+}
+
+#[test]
+fn each_writer_refuses_a_single_reach_mapping_of_namespace_zero_before_its_write_and_bump() {
+    use crate::failover::fresh::LocalRecords;
+    use crate::failover::fresh::tests::holder;
+    for (kind, pci) in ATTACHED {
+        let _assumed = crate::storage::device::assume_supplies(kind);
+        let mut wrong = Vec::new();
+        let mut fresh = mapped_at(kind, pci, 0);
+        let before = snapshot(&fresh);
+        let (result, order, steps) = fresh.fresh(0);
+        if result != Err(FreshError::Admission(AdmissionError::Unattached))
+            || (order.clone(), steps.clone()) != (vec![], vec![])
+            || snapshot(&fresh) != before
+        {
+            wrong.push(format!("fresh: {result:?} {order:?} {steps:?}"));
+        }
+        let standby = mapped_at(kind, pci, 0);
+        let before = snapshot(&standby);
+        let mut persisted = None;
+        let steps = reached(|| {
+            persisted = Some((standby.lock).persist_standby(
+                &standby.host.host,
+                &Placement,
+                record().pair().key,
+            ));
+        });
+        if persisted != Some(Err(AdmissionError::Unattached))
+            || !steps.is_empty()
+            || snapshot(&standby) != before
+        {
+            wrong.push(format!("standby: {persisted:?} {steps:?}"));
+        }
+        let records = mapped_at(kind, pci, 0);
+        let before = snapshot(&records);
+        let mut persisted = None;
+        let steps = reached(|| {
+            persisted = Some(fresh_records(&records).persist(&holder(), 0, record().pair().key));
+        });
+        if persisted != Some(Err(AdmissionError::Unattached))
+            || !steps.is_empty()
+            || snapshot(&records) != before
+        {
+            wrong.push(format!("fresh records: {persisted:?} {steps:?}"));
+        }
+        assert_eq!(wrong, Vec::<String>::new(), "{kind} on {pci:04x?}");
+        let mut control = mapped_at(kind, pci, 1);
+        let (result, order, _) = control.fresh(0);
+        assert_eq!(
+            (result, order),
+            (Ok(()), vec!["record", "cas"]),
+            "{kind} on {pci:04x?}: the same row at namespace ID 1 writes"
+        );
+    }
+    let mut shared = mapped_at(super::DeviceKind::Ebs, (0x1d0f, 0x8061), 0);
+    let (result, order, _) = shared.fresh(0);
+    assert_eq!(
+        (result, order),
+        (Ok(()), vec!["record", "cas"]),
+        "the refusal is the single-reach rows' alone: ebs at namespace ID 0 writes"
     );
 }
