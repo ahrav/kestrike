@@ -679,13 +679,26 @@ loaded inactive dead
     let units: Vec<String> = (live_units(unparsed, prefix).into_iter())
         .map(|live| live.unit)
         .collect();
-    let named = [
-        "made-run-1-4-8",
-        "made-run-1-4-9",
-        "made-run-1-4-10.servic",
-        "loaded",
+    let rows = [
+        "\u{25cf} made-run-1-4-8.service loaded inactive dead eight",
+        "made-run-1-4-9 loaded inactive dead",
+        "made-run-1-4-10.servic loaded inactive dead",
+        "loaded inactive dead",
     ];
-    assert_eq!(units, named, "a row that names no unit counts as live");
+    assert_eq!(units, rows, "a row that names no unit counts as live");
+    let scratch = Scratch::new();
+    let base = base(scratch.path());
+    let mut units = Fake {
+        live: vec![rows[3].to_owned(), "made-run-1-4-1".to_owned()],
+        ..Fake::default()
+    };
+    let unnamed = ended(&base, &mut units, (&mut clock(), u64::MAX)).unwrap_err();
+    assert!(unnamed.contains(rows[3]), "{unnamed}");
+    assert_eq!(
+        units.stopped,
+        ["made-run-1-4-1"],
+        "the row's text is no unit to stop"
+    );
     let jobs = "made-run-1-4-3.service start waiting\n";
     let queued = queued_units(jobs, prefix);
     assert_eq!(queued.len(), 1, "{queued:?}");

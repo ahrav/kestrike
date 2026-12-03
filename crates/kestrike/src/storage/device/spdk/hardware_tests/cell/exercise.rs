@@ -37,7 +37,8 @@ Required variables:
                              and at least 4096 below the device's size
   KESTRIKE_CELL_STATE        the state directory: mode 0700 under root-only ancestors, outside /run and
                              /var/run as spelled and as resolved;
-                             its path spelled as its components, with no parent step and no final link;
+                             its path spelled as its components, with no parent step, no final link
+                             and no white space;
                              its path with /owner.sock fits a Unix socket address, 107 bytes at most
   KESTRIKE_CELL_LIMIT_S      seconds of CLOCK_MONOTONIC each wait of a command may take, 1 to 604800
   KESTRIKE_CELL_WC_MANIFEST  the write-combining manifest a bind checks

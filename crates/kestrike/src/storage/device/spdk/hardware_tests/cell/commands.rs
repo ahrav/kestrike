@@ -81,6 +81,12 @@ pub(crate) fn ruled_by(base: &Base, owner: u32) -> Result<(), String> {
     {
         return Err(stated("a path with no parent step".to_owned()));
     }
+    let spaced = |text: &str| text.chars().any(char::is_whitespace);
+    if base.state.to_str().is_none_or(spaced) {
+        return Err(stated(
+            "a path of UTF-8 text with no white space".to_owned(),
+        ));
+    }
     state_rule(&base.state, owner).map_err(stated)?;
     if !placed(&base.state) {
         return Err(stated("a directory outside /run".to_owned()));
@@ -558,14 +564,6 @@ fn unentered(dir: &Path, ordinal: u64) -> Result<(), String> {
 
 /// `entered` admits one owner of start `ordinal` under the owner lock, where `ordinal` names the last start, and
 /// records its entry ahead of the owner's first device step so that every later owner of `ordinal` is refused.
-pub(crate) fn still_last(dir: &Path, ordinal: u64, _lock: &OwnerLock) -> Result<(), Refused> {
-    let last = last_start(dir).map_err(|_| Refused::new("history"))?;
-    match last == ordinal {
-        true => Ok(()),
-        false => Err(Refused::new("superseded")),
-    }
-}
-
 pub(crate) fn entered(base: &Base, ordinal: u64, lock: &OwnerLock) -> Result<(), Refused> {
     let dir = base.state.as_path();
     still_last(dir, ordinal, lock)?;
@@ -573,6 +571,14 @@ pub(crate) fn entered(base: &Base, ordinal: u64, lock: &OwnerLock) -> Result<(),
     let line = tenure_record(base, ordinal);
     state::publish(dir, &record_name("tenure", ordinal), line.as_bytes())
         .map_err(|_| Refused::new("entry"))
+}
+
+pub(crate) fn still_last(dir: &Path, ordinal: u64, _lock: &OwnerLock) -> Result<(), Refused> {
+    let last = last_start(dir).map_err(|_| Refused::new("history"))?;
+    match last == ordinal {
+        true => Ok(()),
+        false => Err(Refused::new("superseded")),
+    }
 }
 
 /// `taken` can return a took publication error after `custody_begun` succeeds.
@@ -749,7 +755,7 @@ fn tenure(
         if let Err(unfinished) = unbound(env) {
             eprintln!("cell: {unfinished}");
         }
-        handed(lock, false);
+        drop(lock);
         return false;
     }
     let early = no_iommu_allowed();
@@ -1363,6 +1369,15 @@ pub(crate) fn fill_as<C: Call>(
     commanded(var, (owner, caller), |exercise| filled(&exercise, connect))
 }
 
+fn inputs(exercise: &Exercise) -> Vec<(&'static str, &Path)> {
+    let mut inputs = vec![("WORKLOAD", exercise.workload.as_path())];
+    if let Some((open, ledger)) = &exercise.peer {
+        inputs.push(("PEER_OPEN", open.as_path()));
+        inputs.push(("PEER_LEDGER", ledger.as_path()));
+    }
+    inputs
+}
+
 fn beside((open, ledger): &(Opening, Ledger)) -> Peer<'_> {
     Peer {
         open,
@@ -1395,8 +1410,7 @@ pub(crate) fn filled<C: Call>(
     exercise: &Exercise,
     connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
 ) -> i32 {
-    let input = [("WORKLOAD", exercise.workload.as_path())];
-    let read = outside_state(&exercise.base.state, &input).and_then(|()| {
+    let read = outside_state(&exercise.base.state, &inputs(exercise)).and_then(|()| {
         let workload = exercise.snapshot()?;
         let (pattern, _) = exercise.shaped(&workload)?;
         let (last, opening) = last_open(exercise)?;
@@ -1563,8 +1577,7 @@ pub(crate) fn checked<C: Call>(
     clock: &mut dyn FnMut() -> Option<u64>,
     out: &mut impl Write,
 ) -> i32 {
-    let input = [("WORKLOAD", exercise.workload.as_path())];
-    let read = outside_state(&exercise.base.state, &input).and_then(|()| {
+    let read = outside_state(&exercise.base.state, &inputs(exercise)).and_then(|()| {
         let workload = exercise.snapshot()?;
         let (pattern, _) = exercise.shaped(&workload)?;
         let (base, dir) = (&exercise.base, exercise.base.state.as_path());

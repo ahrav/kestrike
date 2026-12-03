@@ -108,9 +108,8 @@ pub(crate) fn live_units(listing: &str, prefix: &str) -> Vec<Live> {
         let first = columns.first()?;
         let named = first.rsplit_once('.');
         if !named.is_some_and(|(name, kind)| !name.is_empty() && KINDS.contains(&kind)) {
-            let unit = columns.iter().find_map(|column| cycle_unit(column, prefix));
             return Some(Live {
-                unit: unit.unwrap_or(first).to_owned(),
+                unit: columns.join(" "),
                 state: None,
             });
         }
@@ -600,6 +599,14 @@ pub(crate) fn ended(
         let mut refused = None;
         for live in live {
             if asked.contains(&live.unit) {
+                continue;
+            }
+            if cycle_unit(&format!("{}.service", live.unit), &prefix(base)).is_none() {
+                let unnamed = format!(
+                    "the units' listing holds a row that names no unit of the cycle: {}",
+                    live.unit
+                );
+                let _ = refused.get_or_insert(unnamed);
                 continue;
             }
             match units.stop(&live.unit, limit_us) {

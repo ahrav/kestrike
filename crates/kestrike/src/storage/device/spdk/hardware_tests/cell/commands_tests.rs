@@ -288,6 +288,21 @@ fn an_owner_whose_start_is_no_longer_the_last_is_refused_under_its_lock() {
 }
 
 #[test]
+fn a_superseded_owner_ends_with_its_refusal_and_hands_nothing_back() {
+    let source = include_str!("commands.rs");
+    let arm = &source[source
+        .find("    if let Err(refused) = still_last(dir, ordinal, &lock) {")
+        .unwrap()..];
+    let arm = &arm[..arm.find("\n    }\n").unwrap()];
+    assert!(arm.contains("noted(&refusal(&refused.code));"), "{arm}");
+    assert!(arm.contains("drop(lock);"), "{arm}");
+    assert!(!arm.contains("handed("), "{arm}");
+    for cleared in ["refused_cleared", "mark_cleared", "untaken", "release("] {
+        assert!(!arm.contains(cleared), "{cleared}: {arm}");
+    }
+}
+
+#[test]
 fn stops_exit_is_one_wherever_the_release_refuses() {
     let scratch = Scratch::new();
     let base = base(scratch.path());
@@ -2181,6 +2196,12 @@ fn ruled_admits_a_private_state_directory_and_refuses_each_broken_rule_with_noth
     };
     let why = refused(link.clone());
     assert!(why.contains("mode 0700"), "a final link: {why}");
+    let spaced = scratch.path().join("a state");
+    std::fs::create_dir(&spaced).unwrap();
+    std::fs::set_permissions(&spaced, Permissions::from_mode(0o700)).unwrap();
+    let why = refused(spaced.clone());
+    assert!(why.contains("no white space"), "{why}");
+    std::fs::remove_dir(&spaced).unwrap();
     for spelled in ["state/", "link/", "state/.", "./state"] {
         let why = refused(scratch.path().join(spelled));
         assert!(
@@ -2535,14 +2556,26 @@ fn fill_and_check_refuse_a_workload_at_the_pattern_records_staging_name() {
     std::fs::write(&staged, workload).unwrap();
     let alias = cell.exercise.workload.with_file_name("alias.json");
     std::os::unix::fs::symlink(&staged, &alias).unwrap();
+    let outside = cell.exercise.workload.clone();
     for path in [staged.clone(), alias] {
-        cell.exercise.workload = path;
-        let mut mem = Mem::new();
-        assert_eq!(cell.fill(&mut mem), 2);
-        let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
-        assert_eq!((exit, out.as_str(), mem.asked), (2, "", 0));
-        assert_eq!(std::fs::read_to_string(&staged).unwrap(), workload);
-        assert!(!cell.dir().join("cell-pattern").exists());
+        let peer = (path.clone(), outside.with_file_name("absent-ledger"));
+        let peer_ledger = (outside.with_file_name("absent-open"), path.clone());
+        let rows = [
+            (path.clone(), Event::Plain, None),
+            (outside.clone(), Event::Successor, Some(peer)),
+            (outside.clone(), Event::Successor, Some(peer_ledger)),
+        ];
+        for (workload_at, event, peer) in rows {
+            let named = peer.is_some();
+            cell.exercise.workload = workload_at;
+            (cell.exercise.event, cell.exercise.peer) = (event, peer);
+            let mut mem = Mem::new();
+            assert_eq!(cell.fill(&mut mem), 2, "a peer input {named}");
+            let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+            assert_eq!((exit, out.as_str(), mem.asked), (2, "", 0));
+            assert_eq!(std::fs::read_to_string(&staged).unwrap(), workload);
+            assert!(!cell.dir().join("cell-pattern").exists());
+        }
     }
 }
 
@@ -2560,8 +2593,10 @@ fn fill_and_check_refuse_a_peer_ledger_that_is_the_local_ledger() {
             std::fs::hard_link(&ledger, &alias).unwrap();
         }
         let named = if linked { alias } else { ledger.clone() };
+        let open = cell.exercise.workload.with_file_name("peer-open");
+        std::fs::copy(cell.dir().join(record_name("open", 1)), &open).unwrap();
         cell.exercise.event = Event::Successor;
-        cell.exercise.peer = Some((cell.dir().join(record_name("open", 1)), named));
+        cell.exercise.peer = Some((open, named));
         let refused = peer(&cell.exercise).unwrap_err();
         assert!(refused.contains("this cycle's own ledger"), "{refused}");
         let mut mem = Mem::new();
