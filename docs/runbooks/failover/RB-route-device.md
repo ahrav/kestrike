@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 10 |
+| Revision | 11 |
 | Status | DRAFT |
 | Outcome | The operator knows whether the volume is lost or its reads fail checks, and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `device` and whose `runbook` is this guide. `hold-device` and `hold-recorded-holder` name [RB-hold-device](RB-hold-device.md) directly. |
@@ -50,7 +50,8 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   once the decoder reads the shard records, the active volume of each record, the device of a record of
   `Instance` reach among them only where the listing shows it. Read each status with a joined listing taken
   behind it. Read rows 1 to 4 first, in order: a row that holds is acted on, and under row 3 the rows behind it
-  still apply. Then judge each volume of S by rows 5 to 11, and take row 12 only where it holds. In the table,
+  still apply. Then apply row 11, so that a record's completed replacement is judged in the old volume's place,
+  then row 10, then rows 5 to 8 for each volume of S and row 9, and take row 12 only where it holds. In the table,
   "lone loss" means: keep the page open and take the volume, with its shard row where one is known, to
   [a volume lost alone](RB-correlated-hold.md#a-volume-lost-alone), whose escalation applies. "Two further
   reads" means `loss_ticks` (2) further reads in a row that show the same.
@@ -66,12 +67,18 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   | 7 | A volume of S in state `creating`, `deleting` or `deleted` with a status of `ok`, `warning` or `impaired`, or in state `in-use` or `available` with a status of `warning` or `impaired` | List again. After two further reads, lone loss; a shard row that reads `VolumeImpaired` also opens [an impaired volume](RB-hold-device.md#an-impaired-volume). |
   | 8 | A volume of S that the joined listing does not show, which row 11 does not cover | Record the volume as unlisted and unmatched; lone loss. |
   | 9 | The decoder is blocked, so the page cannot match each volume of S to the record that names it active, and the joined listing shows no volume in state `error` | Record that the counted volume was not seen; lone loss. |
-  | 10 | A volume in state `error` with a status value that no record names active; or, while the decoder is blocked, a volume that two joined listings show in state `error` with a status value, with a status issued between the two listings whose count reads 0 and whose rows read no `VolumeImpaired` and no `Unobserved` | The volume leaves S: it is no cause of this page. |
+  | 10 | Once the decoder reads the shard records, a volume in state `error` with a status value that no record names active | The volume leaves S: it is no cause of this page. |
   | 11 | The record of a volume of S names a completed replacement as its active volume | The replacement takes that volume's place in S. |
   | 12 | None of rows 1, 2, 4 and 9 holds, and every volume of S is listed in state `in-use` or `available` with a status of `ok`, or has left S by row 10 or 11 | Record the condition as ended. |
 
-  Row 12 is this page's one end. While the decoder is blocked, row 9 sends almost every page for a shard of
-  single reach to the escalation. Under row 3, a volume the listing shows in state `error` beside a row that
+  Row 12 is this page's one end. While the decoder is blocked, no page reaches row 12: a volume in state
+  `error` goes by row 5 and a listing with none goes by row 9, each to the escalation. Where six reads of this
+  step in all have passed since the page opened without row 12 or an escalation, take the page to
+  [a volume lost alone](RB-correlated-hold.md#a-volume-lost-alone), whose escalation applies, with what each
+  read showed; the count does not start again when the reading changes. Row 12 speaks of the volumes the
+  listings show: the device of a record of `Instance` reach that no listing shows is not judged by this page,
+  and where the decoder reads such a record on a `volume-lost` page the operator notes it as unjudged beside
+  row 12's record. Under row 3, a volume the listing shows in state `error` beside a row that
   reads `RetirementRequested` can be the row's active volume, and the two reads together do not show that it is,
   since the row prints no volume and matching a shard record's volume id waits for the decoder. So go to step G2
   with that row and record the match as unread: step 3 of the row's procedure, RB-retirement, applies its rule
@@ -94,8 +101,7 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   `Zone::protected` in the same file). An impaired volume reads `VolumeImpaired`, and a volume with no health
   reads as a healthy one does. Only `status.sealed` holds the count: `status.json` prints no count of volumes by
   health, the alarm record carries none, and the read of the sealed status is `TBD - BLOCKS EXECUTION`
-  ([reading the reconciler status](README.md#reading-the-reconciler-status)), so the second form of row 10 waits
-  for that read.
+  ([reading the reconciler status](README.md#reading-the-reconciler-status)).
   `read-defect` fires on a rise of its count: a count that stands still shows no new defect, and the defects it
   counted stand; go to step G2.
 - **Retry or reconcile:** read the next report.

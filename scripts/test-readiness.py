@@ -5538,10 +5538,11 @@ class Runbooks(unittest.TestCase):
                      "can admit under a host hold the restart of a `Protected` shard whose record names a standby, "
                      "where the candidate's other checks pass (`standby_ready` in `failover/rollout/gate.rs`), and "
                      "then halts on the tick after",
-                     "A host that owns a shard of `Instance` or `Attached` reach is refused `no-standby` on every "
-                     "tick, and no input of the wave clears that refusal: the wave restarts no such host and can "
-                     "stand `Held` on it (step 4). Record the host and the shard row and escalate to "
-                     "`{escalation_owner}` before the start."):
+                     "Whenever the gate evaluates the candidate of a host that owns a shard of `Instance` or "
+                     "`Attached` reach, it refuses it with `no-standby`, and no input of the wave clears that "
+                     "refusal; a gate that is rebuilding holds the wave first, ahead of any candidate. The wave "
+                     "restarts no such host and can stand `Held` on it (step 4). Record the host and the shard row "
+                     "and escalate to `{escalation_owner}` before the start."):
             with self.subTest("step 1 Deviation", mark=mark):
                 self.assertIn(mark, deviation)
         with self.subTest("step 1 Deviation promises no admission"):
@@ -5601,7 +5602,9 @@ class Runbooks(unittest.TestCase):
                      "directory holds for the owner's host: `aws ec2 describe-instances --profile "
                      "{ec2_read_profile} --region {region} --instance-ids <instance id> --query "
                      "'Reservations[].Instances[].{id:InstanceId,state:State.Name,launch:LaunchTime}'`, and compare "
-                     "its id and its launch time with the read of `{zone_baseline}`",
+                     "its id and its launch time with the ones `{zone_baseline}` holds for that host",
+                     "Where `{zone_baseline}` holds the shard records alone, with no instance id and launch time for "
+                     "the owner's host, the comparison cannot be made, which counts as a failed read.",
                      "Where the listing holds no row for the device of such a record, this step reads no state of "
                      "the device itself ahead of the batch; the owner's entry shows it only behind the batch (step "
                      "4), and step 5's precondition reads it again.",
@@ -5654,7 +5657,12 @@ class Runbooks(unittest.TestCase):
                      "A record of `Instance` reach whose owner's instance reads `stopping`, `stopped`, "
                      "`shutting-down` or `terminated`, shows a launch time later than the read of `{zone_baseline}` "
                      "or another id than the directory held at that read, or whose instance read fails, stops the "
-                     "return for that shard ahead of its batch",
+                     "return for that shard ahead of its batch; a reply that leaves the instance out, or one of the "
+                     "three fields, and a baseline with no instance reading for the owner's host each count as a "
+                     "failed read.",
+                     "For a record of `Shared` reach behind such a row, whose volume the listing leaves out or shows "
+                     "with no status value, escalate to `{escalation_owner}` with the row, the record and the "
+                     "listing: that section's escalation speaks of single reach.",
                      "Start no batch that holds that owner, and take the shard to "
                      "[a volume lost alone](RB-correlated-hold.md#a-volume-lost-alone) with the row and the record, "
                      "whose escalation applies.",
@@ -5714,6 +5722,14 @@ class Runbooks(unittest.TestCase):
                           "check of `ok`, is step 2's deviation, whatever its shard's row reads, and so is a record "
                           "of `Instance` reach whose owner's instance was stopped, started again or replaced since "
                           "the read of `{zone_baseline}`.", header_row(text, "Verification"))
+        with self.subTest("the baseline holds the owner's instance, and its producer is marked as blocking"):
+            self.assertIn("For a zone that holds a record of `Instance` reach, the snapshot of `{zone_baseline}` also "
+                          "holds, for the owner's host of each such record, the instance id and the launch time the "
+                          f"provider listed at that read; the producer of that part: `{rd.TBD}` (no job of this tree "
+                          "writes it).", header_row(text, "Entry conditions"))
+            self.assertIn("For a record of `Instance` reach, also the instance id and the launch time of its "
+                          "owner's host as `{zone_baseline}` holds them (Entry conditions; the producer of that part "
+                          f"reads `{rd.TBD}`).", compare.partition("**Target proof:**")[2].partition("- **Action:**")[0])
         with self.subTest("what the code does, the instance storage a stop does not keep"):
             self.assertIn("The instance storage of a record of `Instance` reach is lost when its owner's instance "
                           "stops, hibernates or terminates, by the provider's documented behavior, and step 2 stops "
@@ -7774,7 +7790,7 @@ def decision_cells(text, alarm):
 
 LONE_LOSS = "[a volume lost alone](RB-correlated-hold.md#a-volume-lost-alone), whose escalation applies."
 PAGE_END = re.compile(r"\bended\b|\bcondition ends\b|\brecord it\b|\brecord the condition\b|\bclose the page\b|"
-                      r"\bresolv\w*|\bdone\b|\bstop here\b", re.I)
+                      r"\bresolv\w*|\bdone\b|\bstop here\b|\bover\b|\bfinished\b|\bclosed\b", re.I)
 TABLE_ROW = re.compile(r"^  \| (\d+) \| (.*?) \| (.*?) \|$", re.M)
 
 
@@ -8400,12 +8416,23 @@ class RouteGuides(unittest.TestCase):
                      "among them only where the listing shows it.",
                      "Read rows 1 to 4 first, in order: a row that holds is acted on, and under row 3 the rows "
                      "behind it still apply.",
-                     "Then judge each volume of S by rows 5 to 11, and take row 12 only where it holds.",
+                     "Then apply row 11, so that a record's completed replacement is judged in the old volume's "
+                     "place, then row 10, then rows 5 to 8 for each volume of S and row 9, and take row 12 only "
+                     "where it holds.",
                      "Row 12 is this page's one end.",
-                     "While the decoder is blocked, row 9 sends almost every page for a shard of single reach to the "
-                     "escalation."):
+                     "While the decoder is blocked, no page reaches row 12: a volume in state `error` goes by row 5 "
+                     "and a listing with none goes by row 9, each to the escalation.",
+                     "Row 12 speaks of the volumes the listings show: the device of a record of `Instance` reach "
+                     "that no listing shows is not judged by this page, and where the decoder reads such a record "
+                     "on a `volume-lost` page the operator notes it as unjudged beside row 12's record."):
             with self.subTest("the field around the table", mark=mark):
                 self.assertIn(mark, outside)
+        bound = ("Where six reads of this step in all have passed since the page opened without row 12 or an "
+                 f"escalation, take the page to {LONE_LOSS[:-1]}, with what each read showed; the count does not "
+                 "start again when the reading changes.")
+        with self.subTest("one bound for the whole page, under the table and behind the blocked decoder's sentence"):
+            under = outside.partition("Row 12 is this page's one end.")[2]
+            self.assertTrue(0 <= under.find("no page reaches row 12") < under.find(bound))
         with self.subTest("the field opens with the table and gives no rule ahead of it"):
             self.assertTrue(outside.startswith("the field no longer reads it. For `volume-lost`, the table below"))
         with self.subTest("Read first names the table"):
@@ -8435,11 +8462,9 @@ class RouteGuides(unittest.TestCase):
             ("no match and no volume in error", 9,
              ("The decoder is blocked, so the page cannot match each volume of S to the record that names it active",
               "the joined listing shows no volume in state `error`")),
-            ("a volume no record names active", 10, ("with a status value that no record names active",)),
-            ("a volume a count of 0 rules out while the decoder is blocked", 10,
-             ("while the decoder is blocked", "two joined listings show in state `error` with a status value",
-              "a status issued between the two listings", "whose count reads 0",
-              "whose rows read no `VolumeImpaired` and no `Unobserved`")),
+            ("a volume no record names active, once the records are read", 10,
+             ("Once the decoder reads the shard records, a volume in state `error` with a status value that no "
+              "record names active",)),
             ("a record that names a completed replacement", 11,
              ("names a completed replacement as its active volume",)),
             ("the end", 12, ("None of rows 1, 2, 4 and 9 holds", "or has left S by row 10 or 11")),
@@ -8448,6 +8473,10 @@ class RouteGuides(unittest.TestCase):
             for mark in marks:
                 with self.subTest("the class lands in its row and in no other", name=name, mark=mark):
                     self.assertEqual([number for number, shown in rows.items() if mark in shown], [row])
+        with self.subTest("row 10 holds its one form, on a read of the records, and no count"):
+            self.assertEqual(rows[10], "Once the decoder reads the shard records, a volume in state `error` with a "
+                                       "status value that no record names active")
+            self.assertEqual([number for number, shown in rows.items() if re.search(r"\bcount\b", shown)], [])
         states = ("error", "creating", "deleting", "deleted", "in-use", "available")
         statuses = ("ok", "warning", "impaired", "insufficient-data", "missing")
 
@@ -8517,8 +8546,7 @@ class RouteGuides(unittest.TestCase):
         outside = g1_outside_table(text)
         for mark in ("Only `status.sealed` holds the count: `status.json` prints no count of volumes by health, the "
                      f"alarm record carries none, and the read of the sealed status is `{rd.TBD}` "
-                     "([reading the reconciler status](README.md#reading-the-reconciler-status)), so the second "
-                     "form of row 10 waits for that read.",
+                     "([reading the reconciler status](README.md#reading-the-reconciler-status)).",
                      "(`Builder::shard` in `failover/report/status/build.rs`): only a lost volume raises it, and it "
                      "leaves out a replaced volume and the volume of a shard whose row reads `Unobserved` (`plan` in "
                      "`failover/zone_loop/plan.rs`).",
@@ -8546,7 +8574,8 @@ class RouteGuides(unittest.TestCase):
         proof = step_field(text, "A1", "Target proof")
         for mark in ("are read as a set, and the set does not say which volume each shard lost.",
                      "One such row beside one such volume is a pair only where the row's shard record names that "
-                     "volume active or spare; the row can belong to another shard.",
+                     "volume active; the row can belong to another shard, and a volume the record names its spare is "
+                     "recorded as that record's spare and goes by the table as unmatched.",
                      f"While that match is unread, say so in the record and take the volume by the table of {device}: "
                      "the row's procedure first (its row 3), the volume by its rows 5 to 11."):
             with self.subTest("step A1 Target proof", mark=mark):
@@ -8569,6 +8598,11 @@ class RouteGuides(unittest.TestCase):
             self.assertIn("do not count it, and read a later tick before any further step. Where `loss_ticks` (2) "
                           "further reads in a row still show the volume with no value, take it to "
                           "[a volume lost alone](#a-volume-lost-alone), whose escalation applies.",
+                          step_field(text, "1", "Deviation"))
+        with self.subTest("step 1 Deviation bounds the reads of a count that reads null"):
+            self.assertIn("`unnamed_volumes` reads null: the tick's count is incomplete; read a later tick before "
+                          "any further step, and where `loss_ticks` (2) further reads in a row still read null, "
+                          "escalate to `{escalation_owner}` with `complete` as each read showed it.",
                           step_field(text, "1", "Deviation"))
         with self.subTest("the Outcome row carries the retained end of a shard of single reach"):
             self.assertIn("For a shard of single reach the loss is retained and no replacement comes: its row reads "

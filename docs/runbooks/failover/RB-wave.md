@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 17 |
+| Revision | 18 |
 | Status | DRAFT |
 | Outcome | The wave restarts its zone and color's hosts that own a shard in place under the deploy gate and reads `Done`, or it stands halted or held with no further admission, where an admitted action is released only on its evidence or by an approved `Abandon` (step 7) and an action with neither stands unreleased. |
 | Applies to / excludes | One wave: the shards whose owners are hosts of one zone and one deployment color. Excludes a rollback ([RB-rollback](RB-rollback.md)) and a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
@@ -109,8 +109,9 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   (`standby_of` in `failover/rollout/grade.rs`), can admit under a host hold the restart of a `Protected` shard
   whose record names a standby, where the candidate's other checks pass (`standby_ready` in
   `failover/rollout/gate.rs`), and then halts on the tick after, and does nothing for a shard another host owns.
-  A host that owns a shard of `Instance` or `Attached` reach is refused `no-standby` on every tick, and no input
-  of the wave clears that refusal: the wave restarts no such host and can stand `Held` on it (step 4). Record
+  Whenever the gate evaluates the candidate of a host that owns a shard of `Instance` or `Attached` reach, it
+  refuses it with `no-standby`, and no input of the wave clears that refusal; a gate that is rebuilding holds
+  the wave first, ahead of any candidate. The wave restarts no such host and can stand `Held` on it (step 4). Record
   the host and the shard row and escalate to `{escalation_owner}` before the start.
   `holds.operator` and `complete.reports` are no input of the gate; a host with no report at all holds it
   `rebuilding` through another input. Where the gate does not stop a start, this step is the only stop.
