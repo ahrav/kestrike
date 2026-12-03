@@ -1,3 +1,6 @@
+//! The planted cases run each routing scan over guide texts, rows and index entries they write, and
+//! compare every finding with the one recorded for that text.
+
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -12,11 +15,11 @@ use super::scans::{
 };
 use crate::readiness_words::{sentences, table_lines};
 
-fn text(word: &str) -> Value {
+pub(super) fn text(word: &str) -> Value {
     Value::String(Text::from(word))
 }
 
-fn object(members: Vec<(&str, Value)>) -> Value {
+pub(super) fn object(members: Vec<(&str, Value)>) -> Value {
     let mut object = Object::new();
     for (key, value) in members {
         object.insert(key, value);
@@ -24,7 +27,7 @@ fn object(members: Vec<(&str, Value)>) -> Value {
     Value::Object(object)
 }
 
-fn entry(id: &str, file: &str, kind: &str) -> Value {
+pub(super) fn entry(id: &str, file: &str, kind: &str) -> Value {
     object(vec![
         ("id", text(id)),
         ("file", text(file)),
@@ -32,7 +35,7 @@ fn entry(id: &str, file: &str, kind: &str) -> Value {
     ])
 }
 
-fn found(pairs: &[(&str, &str)]) -> Found {
+pub(super) fn found(pairs: &[(&str, &str)]) -> Found {
     pairs
         .iter()
         .map(|(alarm, why)| ((*alarm).to_owned(), (*why).to_owned()))
@@ -361,10 +364,10 @@ fn a_guide_that_drops_a_row_or_links_no_procedure_is_reported() {
         pages.insert(guide.clone(), table.to_owned());
         pages
     };
-    let tables = RefCell::new(Vec::new());
-    let scan =
+    let mut tables = Vec::new();
+    let mut scan =
         |rows: &[Value], entries: &[Value], pages: &HashMap<String, String>, holder: &str| {
-            tables.borrow_mut().push(pages[holder].clone());
+            tables.push(pages[holder].clone());
             scanned(unrouted(rows, entries, &paged(pages)))
         };
     assert_eq!(
@@ -579,6 +582,16 @@ fn a_guide_that_drops_a_row_or_links_no_procedure_is_reported() {
         ("../notes.md", "# Notes\n"),
         ("notes.md", "# Notes\n"),
     ];
+    let asked = |table: &str| {
+        let pages = reader(table, &outside);
+        let asked = RefCell::new(Vec::new());
+        let logged = |path: &str| {
+            asked.borrow_mut().push(path.to_owned());
+            paged(&pages)(path)
+        };
+        scanned(unrouted(&rows[..2], &entries, &logged));
+        asked.into_inner()
+    };
     for link in ["/tmp/notes.md", "../../../../notes.md"] {
         let table = routed.replace(cell, &format!("| y [x]({link}) | [RB-store-degraded]"));
         assert_eq!(
@@ -588,12 +601,20 @@ fn a_guide_that_drops_a_row_or_links_no_procedure_is_reported() {
                 &format!("{guide} links {link}, which is no file")
             )])
         );
+        let asked = asked(&table);
+        assert!(
+            !asked
+                .iter()
+                .any(|path| outside[..2].iter().any(|(page, _)| page == path)),
+            "{link}: {asked:?}"
+        );
     }
     let inside = routed.replace(cell, "| y [x](../../../notes.md) | [RB-store-degraded]");
     assert_eq!(
         scan(&rows[..2], &entries, &reader(&inside, &outside), &guide),
         Found::new()
     );
+    assert!(asked(&inside).iter().any(|path| path == "notes.md"));
     let opened = "[RB-store-degraded](";
     for elsewhere in [
         routed.replace(cell, &format!("| `{TBD}` | [RB-store-degraded]")),
@@ -673,7 +694,6 @@ fn a_guide_that_drops_a_row_or_links_no_procedure_is_reported() {
         )])
     );
     let cells: Vec<Value> = tables
-        .borrow()
         .iter()
         .map(|table| {
             Value::Array(
@@ -692,11 +712,8 @@ fn a_guide_that_drops_a_row_or_links_no_procedure_is_reported() {
         panic!("the recorded cells are no list");
     };
     assert_eq!(cells.len(), recorded.len());
-    for (at, (table, (cells, recorded))) in tables
-        .borrow()
-        .iter()
-        .zip(cells.iter().zip(&recorded))
-        .enumerate()
+    for (at, (table, (cells, recorded))) in
+        tables.iter().zip(cells.iter().zip(&recorded)).enumerate()
     {
         assert_eq!(cells, recorded, "{at}: {table}");
     }

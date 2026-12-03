@@ -4,7 +4,9 @@
 //! does and marks a first read of a sealed field blocked.
 //!
 //! The cases over the tree read their expected words from the word table `routing` of the reader in
-//! `crate::readiness_words`; the planted cases write their own texts.
+//! `crate::readiness_words`; the planted cases write their own texts. The six log-step rows of the
+//! store runbook case are word rows of `routing`, and the reader's walking cases under
+//! `readiness_words::` check those six rows.
 
 #![cfg(target_os = "linux")]
 

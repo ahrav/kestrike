@@ -1,18 +1,24 @@
+//! Each control introduces one change to the committed catalog, index or route guides through the
+//! case's reader, and checks that the case or its scan gives the expected result for that change.
+
 use std::collections::{BTreeSet, HashMap};
+use std::ffi::OsString;
+use std::os::unix::ffi::OsStringExt;
 
 use kestrike_tools::json::{self, Value};
 use kestrike_tools::readiness::RUNBOOKS;
 use kestrike_tools::text::Text;
 
+use super::planted::{entry, text};
 use super::scans::{
     JOURNAL_LINE, WARM_UP_FLAG, equals, guides, journal_unread, member, still_counts, unheld,
     unrouted, word,
 };
 use super::tree::{
-    ALARMS, JOURNAL, OVER_THE_INDEX, SEALED, STORE_RUNBOOK, ids, index_path, inputs,
-    journal_judged, list, routing, sealed_judged, shared,
+    ALARMS, OVER_THE_INDEX, SEALED, STORE_RUNBOOK, ids, index_path, inputs, journal_judged, lists,
+    paging_procedures, route_guides, routed_rows, routing, sealed_judged, shared,
 };
-use crate::readiness_words::{document, hand};
+use crate::readiness_words::{document, hand, table_lines};
 
 fn guide(path: &str) -> bool {
     path.starts_with(&format!("{RUNBOOKS}RB-route-"))
@@ -20,9 +26,7 @@ fn guide(path: &str) -> bool {
 
 fn tree() -> (Vec<Value>, Vec<Value>) {
     let (catalog, index) = inputs(&document).unwrap_or_else(|failure| panic!("{failure}"));
-    let rows = list(&catalog, "rows", ALARMS).unwrap_or_else(|failure| panic!("{failure}"));
-    let entries =
-        list(&index, "entries", &index_path()).unwrap_or_else(|failure| panic!("{failure}"));
+    let (rows, entries) = lists(&catalog, &index).unwrap_or_else(|failure| panic!("{failure}"));
     (rows.to_vec(), entries.to_vec())
 }
 
@@ -34,6 +38,16 @@ fn planted<'a>(from: &'a str, to: &'a str) -> impl Fn(&str) -> Result<String, St
         } else {
             text
         })
+    }
+}
+
+fn replaced<'a>(planted: &'a str, text: &'a str) -> impl Fn(&str) -> Result<String, String> + 'a {
+    move |path| {
+        if path == planted {
+            Ok(text.to_owned())
+        } else {
+            document(path)
+        }
     }
 }
 
@@ -53,6 +67,19 @@ fn routed(rows: &[Value], entries: &[Value], holds: impl Fn(&Value) -> bool) -> 
                 .to_owned()
         })
         .collect()
+}
+
+fn edited(path: &str, edit: impl FnOnce(&mut Vec<Value>), key: &str) -> String {
+    let mut value = json::parse_unique(&document(path).unwrap_or_else(|reason| panic!("{reason}")))
+        .unwrap_or_else(|error| panic!("{error}"));
+    let Value::Object(object) = &mut value else {
+        panic!("{path} holds no object");
+    };
+    let Some(Value::Array(items)) = object.get_mut(key) else {
+        panic!("{path} holds no list {key:?}");
+    };
+    edit(items);
+    json::line(&value)
 }
 
 #[test]
@@ -86,6 +113,7 @@ fn each_scan_finds_rows_of_the_tree_once_the_guides_lose_the_words_its_rule_read
     );
     let withdrew = planted(JOURNAL_LINE, "`ClientWithdrew`");
     let judged = journal_judged(&rows, &entries).unwrap_or_else(|refusal| panic!("{refusal}"));
+    assert!(!judged.is_empty(), "journal_unread judges no row");
     assert_eq!(
         alarms(
             journal_unread(&rows, &entries, &withdrew)
@@ -94,11 +122,6 @@ fn each_scan_finds_rows_of_the_tree_once_the_guides_lose_the_words_its_rule_read
         judged,
         "journal_unread"
     );
-    let routing = routing().unwrap_or_else(|refused| panic!("{refused}"));
-    let asked =
-        ids(hand(&routing, JOURNAL, "judged").unwrap_or_else(|refused| panic!("{refused}")))
-            .unwrap_or_else(|refused| panic!("{refused}"));
-    assert!(asked.is_subset(&judged));
     let still = planted("quiet", "still");
     assert_eq!(
         alarms(unheld(&rows, &entries, &still).unwrap_or_else(|refusal| panic!("{refusal}"))),
@@ -114,6 +137,7 @@ fn each_scan_finds_rows_of_the_tree_once_the_guides_lose_the_words_its_rule_read
     let gated = planted("`zones.gate.", "`zones.gated.");
     let judged =
         sealed_judged(&rows, &entries, &gated).unwrap_or_else(|refusal| panic!("{refusal}"));
+    let routing = routing().unwrap_or_else(|refused| panic!("{refused}"));
     let unasked =
         ids(hand(&routing, SEALED, "unjudged").unwrap_or_else(|refused| panic!("{refused}")))
             .unwrap_or_else(|refused| panic!("{refused}"));
@@ -125,28 +149,60 @@ fn each_scan_finds_rows_of_the_tree_once_the_guides_lose_the_words_its_rule_read
 
 #[test]
 fn an_entry_of_another_kind_that_names_a_guide_s_file_is_shared() {
-    let (_, mut entries) = tree();
+    let (_, entries) = tree();
     let guides: HashMap<String, String> = guides(&entries)
         .unwrap_or_else(|refusal| panic!("{refusal}"))
         .into_iter()
         .map(|(id, file)| (id.to_owned(), file.to_owned()))
         .collect();
     assert_eq!(shared(&entries, &guides), Ok(Vec::new()));
+    assert_eq!(routed_rows(&document), Ok(()));
     let file = guides
         .values()
         .next()
         .expect("the index names a guide")
         .clone();
-    let mut planted = json::Object::new();
-    for (key, value) in [
-        ("id", "RB-planted"),
-        ("file", file.as_str()),
-        ("kind", "procedure"),
-    ] {
-        planted.insert(key, Value::String(Text::from(value)));
-    }
-    entries.push(Value::Object(planted));
-    assert_eq!(shared(&entries, &guides), Ok(vec!["RB-planted"]));
+    let index = index_path();
+    let aliased = edited(
+        &index,
+        |entries| entries.push(entry("RB-planted", &file, "procedure")),
+        "entries",
+    );
+    assert_eq!(
+        routed_rows(&replaced(&index, &aliased)),
+        Err(format!(
+            "{index}: the entries [\"RB-planted\"] of another kind name a guide's file"
+        ))
+    );
+}
+
+#[test]
+fn a_hand_row_of_ids_holds_at_least_one_id() {
+    assert!(ids(&Value::Array(Vec::new())).is_err());
+    assert_eq!(
+        ids(&Value::Array(vec![text("wave-halted")])),
+        Ok(BTreeSet::from(["wave-halted".to_owned()]))
+    );
+}
+
+#[test]
+fn the_store_runbook_case_reads_each_route_guide_a_listing_names_in_sorted_order() {
+    let names = [
+        OsString::from_vec(b"\xffnotes.md".to_vec()),
+        OsString::from("RB-route-b.md"),
+        OsString::from("README.md"),
+        OsString::from("RB-route-a.md"),
+        OsString::from("RB-route-a.txt"),
+    ];
+    assert_eq!(
+        route_guides(names.to_vec()),
+        Ok(vec!["RB-route-a.md".to_owned(), "RB-route-b.md".to_owned()])
+    );
+    let unnamed = OsString::from_vec(b"RB-route-\xff.md".to_vec());
+    assert_eq!(
+        route_guides(vec![unnamed]),
+        Err(format!("{RUNBOOKS}RB-route-\u{fffd}.md: no UTF-8 name"))
+    );
 }
 
 #[test]
@@ -199,45 +255,58 @@ fn a_case_over_the_tree_fails_and_names_the_path_it_cannot_read() {
     }
 }
 
+fn with_row(row: &Value, edit: impl FnOnce(&mut json::Object)) -> String {
+    let mut moved = row.clone();
+    if let Value::Object(object) = &mut moved {
+        edit(object);
+    }
+    edited(
+        ALARMS,
+        |all| {
+            for each in all.iter_mut() {
+                if each == row {
+                    *each = moved.clone();
+                }
+            }
+        },
+        "rows",
+    )
+}
+
 #[test]
 fn the_paging_case_fails_and_names_a_row_whose_slug_guide_line_or_cells_it_cannot_read() {
     let (rows, entries) = tree();
-    let (_, paging) = OVER_THE_INDEX[5];
     let guides = guides(&entries).unwrap_or_else(|refusal| panic!("{refusal}"));
+    let routed_to = |row: &&Value, severity: &str| {
+        equals(row, "severity", "page") == Ok(severity == "page")
+            && word(row, "runbook").is_ok_and(|slug| guides.contains_key(slug))
+    };
     let row = rows
         .iter()
-        .find(|row| {
-            equals(row, "severity", "page") == Ok(true)
-                && word(row, "runbook").is_ok_and(|slug| guides.contains_key(slug))
-        })
+        .find(|row| routed_to(row, "page"))
         .expect("a paging row names a guide");
+    let ticket = rows
+        .iter()
+        .find(|row| routed_to(row, "ticket"))
+        .expect("a row of another severity names a guide");
     let id = word(row, "id").unwrap_or_else(|refusal| panic!("{refusal}"));
     let file = guides[word(row, "runbook").unwrap_or_else(|refusal| panic!("{refusal}"))];
-    let mut moved = row.clone();
-    if let Value::Object(object) = &mut moved {
-        object.insert("runbook", Value::String(Text::from("RB-missing")));
+    for moved in [row, ticket] {
+        let catalog = with_row(moved, |object| {
+            object.insert("runbook", Value::String(Text::from("RB-missing")));
+        });
+        let moved = word(moved, "id").unwrap_or_else(|refusal| panic!("{refusal}"));
+        assert_eq!(
+            paging_procedures(&replaced(ALARMS, &catalog)),
+            Err(format!(
+                "row {moved}: runbook RB-missing has no index entry"
+            ))
+        );
     }
-    let mut catalog =
-        json::parse_unique(&document(ALARMS).unwrap_or_else(|reason| panic!("{reason}")))
-            .unwrap_or_else(|error| panic!("{error}"));
-    if let Value::Object(object) = &mut catalog
-        && let Some(Value::Array(all)) = object.get_mut("rows")
-    {
-        all.retain(|each| each != row);
-        all.push(moved);
-    }
-    let catalog = json::line(&catalog);
-    let slugless = |path: &str| {
-        if path == ALARMS {
-            Ok(catalog.clone())
-        } else {
-            document(path)
-        }
-    };
-    assert_eq!(
-        paging(&slugless),
-        Err(format!("row {id}: runbook RB-missing has no index entry"))
-    );
+    let unnamed = with_row(ticket, |object| {
+        object.remove("id");
+    });
+    assert_eq!(paging_procedures(&replaced(ALARMS, &unnamed)), Ok(()));
     let lead = format!("| `{id}` |");
     let text = document(file).unwrap_or_else(|reason| panic!("{reason}"));
     let lines: Vec<&str> = text.split('\n').collect();
@@ -263,13 +332,21 @@ fn the_paging_case_fails_and_names_a_row_whose_slug_guide_line_or_cells_it_canno
         ),
         (short.join("\n"), format!("row {id}: {file} holds 2 cells")),
     ] {
-        let read = |path: &str| {
-            if path == file {
-                Ok(planted.clone())
-            } else {
-                document(path)
-            }
-        };
-        assert_eq!(paging(&read), Err(failure));
+        assert_eq!(paging_procedures(&replaced(file, &planted)), Err(failure));
     }
+    let second = format!("{text}\n{lead} page |\n");
+    assert_eq!(
+        table_lines(&second)
+            .iter()
+            .filter(|(alarm, _)| alarm == id)
+            .count(),
+        2
+    );
+    assert_eq!(paging_procedures(&replaced(file, &second)), Ok(()));
+    let refused = format!("{text}\n&#{};\n", "1".repeat(5000));
+    let failure = paging_procedures(&replaced(file, &refused)).expect_err("routed refuses");
+    assert!(
+        failure.starts_with(&format!("row {id}: routed refuses {file}: ")),
+        "{failure}"
+    );
 }

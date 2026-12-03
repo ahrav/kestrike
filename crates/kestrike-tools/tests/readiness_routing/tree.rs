@@ -2,15 +2,18 @@
 //! catalog or index contains invalid JSON or a repeated key.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::ffi::OsString;
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 
 use kestrike_tools::json::{self, Integer, Object, Value};
 use kestrike_tools::readiness::{self, RUNBOOKS};
 use kestrike_tools::text::Text;
 
 use super::scans::{
-    Found, Read, SEALED_WORDS, STORE_ALARM, WARM_UP_FLAG, cells_of, equals, guides, journal_unread,
-    linked_files, member, sealed_unmarked, still_counts, unheld, unrouted, word,
+    Found, Read, SEALED_WORDS, STORE_ALARM, WARM_UP_FLAG, cells_of, equals, guide_of, guides,
+    journal_unread, linked_files, member, read_or_refuse, sealed_unmarked, still_counts, unheld,
+    unrouted, warm_up_guarded, word,
 };
 use crate::readiness_words::{
     Region, Table, cut, document, hand, hand_rows, links, table, table_lines, top,
@@ -48,12 +51,20 @@ pub(super) fn index_path() -> String {
 }
 
 fn read_json(read: &Read, path: &str) -> Result<Value, String> {
-    let text = read(path).map_err(|reason| format!("{path}: {reason}"))?;
+    let text = read_or_refuse(read, path)?;
     json::parse_unique(&text).map_err(|error| format!("{path}: no JSON: {error}"))
 }
 
 pub(super) fn inputs(read: &Read) -> Result<(Value, Value), String> {
     Ok((read_json(read, ALARMS)?, read_json(read, &index_path())?))
+}
+
+pub(super) fn lists<'a>(
+    catalog: &'a Value,
+    index: &'a Value,
+) -> Result<(&'a [Value], &'a [Value]), String> {
+    let entries = list(index, "entries", &index_path())?;
+    Ok((list(catalog, "rows", ALARMS)?, entries))
 }
 
 pub(super) fn list<'a>(value: &'a Value, key: &str, path: &str) -> Result<&'a [Value], String> {
@@ -83,17 +94,13 @@ pub(super) fn ids(words: &Value) -> Result<BTreeSet<String>, String> {
             json::line(words)
         ));
     };
+    if items.is_empty() {
+        return Err("the hand row's words are an empty list".to_owned());
+    }
     items
         .iter()
         .map(|item| text_of(item).map(str::to_owned))
         .collect()
-}
-
-fn routed_to_a_guide(row: &Value, guides: &HashMap<&str, &str>) -> Result<bool, String> {
-    Ok(match member(row, "runbook")? {
-        Value::String(slug) => slug.to_str().is_some_and(|slug| guides.contains_key(slug)),
-        _ => false,
-    })
 }
 
 fn none_found(scan: &str, found: Found) {
@@ -116,10 +123,9 @@ pub(super) fn shared<'a>(
     Ok(shared)
 }
 
-fn routed_rows(read: &Read) -> Result<(), String> {
+pub(super) fn routed_rows(read: &Read) -> Result<(), String> {
     let (catalog, index) = inputs(read)?;
-    let rows = list(&catalog, "rows", ALARMS)?;
-    let entries = list(&index, "entries", &index_path())?;
+    let (rows, entries) = lists(&catalog, &index)?;
     none_found("unrouted", unrouted(rows, entries, read)?);
     let mut routes = HashMap::new();
     for route in list(&catalog, "routes", ALARMS)? {
@@ -134,14 +140,20 @@ fn routed_rows(read: &Read) -> Result<(), String> {
         .map(|(id, file)| (id.to_owned(), file.to_owned()))
         .collect();
     assert_eq!(indexed, routes);
-    assert_eq!(shared(entries, &routes)?, Vec::<&str>::new());
+    let shared = shared(entries, &routes)?;
+    if !shared.is_empty() {
+        return Err(format!(
+            "{}: the entries {shared:?} of another kind name a guide's file",
+            index_path()
+        ));
+    }
     let by_route: HashMap<&str, &str> = routes
         .iter()
         .map(|(id, file)| (id.as_str(), file.as_str()))
         .collect();
     let mut paged = false;
     for row in rows {
-        if equals(row, "severity", "page")? && routed_to_a_guide(row, &by_route)? {
+        if equals(row, "severity", "page")? && guide_of(&by_route, row)?.is_some() {
             paged = true;
             break;
         }
@@ -152,13 +164,12 @@ fn routed_rows(read: &Read) -> Result<(), String> {
 
 fn counter_rows(read: &Read) -> Result<(), String> {
     let (catalog, index) = inputs(read)?;
-    let rows = list(&catalog, "rows", ALARMS)?;
-    let entries = list(&index, "entries", &index_path())?;
+    let (rows, entries) = lists(&catalog, &index)?;
     none_found("still_counts", still_counts(rows, entries, read)?);
     let guides = guides(entries)?;
     let mut counted = false;
     for row in rows {
-        if equals(member(row, "condition")?, "op", "delta")? && routed_to_a_guide(row, &guides)? {
+        if equals(member(row, "condition")?, "op", "delta")? && guide_of(&guides, row)?.is_some() {
             counted = true;
             break;
         }
@@ -174,7 +185,7 @@ pub(super) fn journal_judged(
     let guides = guides(entries)?;
     let mut judged = BTreeSet::new();
     for row in rows {
-        if equals(row, "signal", STORE_ALARM)? && routed_to_a_guide(row, &guides)? {
+        if equals(row, "signal", STORE_ALARM)? && guide_of(&guides, row)?.is_some() {
             judged.insert(word(row, "id")?.to_owned());
         }
     }
@@ -183,8 +194,7 @@ pub(super) fn journal_judged(
 
 fn journal_first(read: &Read) -> Result<(), String> {
     let (catalog, index) = inputs(read)?;
-    let rows = list(&catalog, "rows", ALARMS)?;
-    let entries = list(&index, "entries", &index_path())?;
+    let (rows, entries) = lists(&catalog, &index)?;
     none_found("journal_unread", journal_unread(rows, entries, read)?);
     let judged = journal_judged(rows, entries)?;
     let routing = routing()?;
@@ -198,23 +208,14 @@ fn journal_first(read: &Read) -> Result<(), String> {
 
 fn warm_up_hold(read: &Read) -> Result<(), String> {
     let (catalog, index) = inputs(read)?;
-    let rows = list(&catalog, "rows", ALARMS)?;
-    let entries = list(&index, "entries", &index_path())?;
+    let (rows, entries) = lists(&catalog, &index)?;
     none_found("unheld", unheld(rows, entries, read)?);
     let guides = guides(entries)?;
     let mut guarded = false;
-    'rows: for row in rows {
-        if !routed_to_a_guide(row, &guides)? {
-            continue;
-        }
-        let Value::Array(guards) = member(row, "guard")? else {
-            return Err(format!("the guard of {} is no list", json::line(row)));
-        };
-        for guard in guards {
-            if equals(guard, "field", WARM_UP_FLAG)? {
-                guarded = true;
-                break 'rows;
-            }
+    for row in rows {
+        if guide_of(&guides, row)?.is_some() && warm_up_guarded(row)? {
+            guarded = true;
+            break;
         }
     }
     assert!(guarded, "no row of a guide guards on {WARM_UP_FLAG}");
@@ -235,8 +236,7 @@ pub(super) fn sealed_judged(
 
 fn sealed_reads(read: &Read) -> Result<(), String> {
     let (catalog, index) = inputs(read)?;
-    let rows = list(&catalog, "rows", ALARMS)?;
-    let entries = list(&index, "entries", &index_path())?;
+    let (rows, entries) = lists(&catalog, &index)?;
     none_found("sealed_unmarked", sealed_unmarked(rows, entries, read)?);
     let judged = sealed_judged(rows, entries, read)?;
     let routing = routing()?;
@@ -245,12 +245,19 @@ fn sealed_reads(read: &Read) -> Result<(), String> {
         asked.is_subset(&judged),
         "{asked:?} lies outside {judged:?}"
     );
-    let unasked = ids(hand(&routing, SEALED, "unjudged")?)?;
+    let unjudged = hand(&routing, SEALED, "unjudged")?;
+    if !matches!(unjudged, Value::Array(items) if items.len() == 1) {
+        return Err(format!(
+            "the hand row unjudged holds {}, which is no list of one id",
+            json::line(unjudged)
+        ));
+    }
+    let unasked = ids(unjudged)?;
     assert!(unasked.is_disjoint(&judged), "{unasked:?} meets {judged:?}");
     Ok(())
 }
 
-fn paging_procedures(read: &Read) -> Result<(), String> {
+pub(super) fn paging_procedures(read: &Read) -> Result<(), String> {
     let (catalog, index) = inputs(read)?;
     let entries = list(&index, "entries", &index_path())?;
     let mut by_id = HashMap::new();
@@ -264,15 +271,18 @@ fn paging_procedures(read: &Read) -> Result<(), String> {
     let named: Vec<Text> = files.iter().map(|file| Text::from(file.as_str())).collect();
     let mut pairs = BTreeSet::new();
     for row in list(&catalog, "rows", ALARMS)? {
-        let (id, slug) = (word(row, "id")?, word(row, "runbook")?);
-        let guide = by_id
-            .get(slug)
-            .ok_or_else(|| format!("row {id}: runbook {slug} has no index entry"))?;
+        let slug = word(row, "runbook")?;
+        let Some(guide) = by_id.get(slug) else {
+            return Err(format!(
+                "row {}: runbook {slug} has no index entry",
+                word(row, "id")?
+            ));
+        };
         if !equals(row, "severity", "page")? || !equals(guide, "kind", "investigation")? {
             continue;
         }
-        let file = word(guide, "file")?;
-        let text = read(file).map_err(|reason| format!("{file}: {reason}"))?;
+        let (id, file) = (word(row, "id")?, word(guide, "file")?);
+        let text = read_or_refuse(read, file)?;
         let line = table_lines(&text)
             .into_iter()
             .find(|(alarm, _)| alarm == id)
@@ -286,16 +296,13 @@ fn paging_procedures(read: &Read) -> Result<(), String> {
             .intersection(&files)
             .cloned()
             .collect();
-        let mut routed = BTreeSet::new();
-        for found in readiness::routed(&text, &Text::from(id), &named)
-            .map_err(|refusal| format!("row {id}: routed refuses {file}: {refusal:?}"))?
-        {
-            let found = found
-                .to_str()
-                .ok_or_else(|| format!("row {id}: routed gives {}", found.repr()))?;
-            routed.insert(found.to_owned());
-        }
-        assert_eq!(routed, linked, "{id}");
+        let routed = readiness::routed(&text, &Text::from(id), &named)
+            .map_err(|refusal| format!("row {id}: routed refuses {file}: {refusal:?}"))?;
+        let expected: BTreeSet<Text> = linked
+            .iter()
+            .map(|file| Text::from(file.as_str()))
+            .collect();
+        assert_eq!(routed, expected, "{id}");
         pairs.extend(linked.into_iter().map(|file| (id.to_owned(), file)));
     }
     let routing = routing()?;
@@ -311,29 +318,40 @@ fn paging_procedures(read: &Read) -> Result<(), String> {
     Ok(())
 }
 
+pub(super) fn route_guides(names: Vec<OsString>) -> Result<Vec<String>, String> {
+    let mut guides = Vec::new();
+    for name in names {
+        let bytes = name.as_bytes();
+        if bytes.starts_with(b"RB-route-") && bytes.ends_with(b".md") {
+            guides.push(
+                name.into_string()
+                    .map_err(|name| format!("{RUNBOOKS}{}: no UTF-8 name", name.display()))?,
+            );
+        }
+    }
+    guides.sort_unstable();
+    Ok(guides)
+}
+
 fn store_runbook(read: &Read) -> Result<(), String> {
     let routing = routing()?;
     let words = hand(&routing, SENT, "sent")?;
     let runbook = word(words, "runbook")?;
     let directory = top().join(RUNBOOKS);
-    let listing = fs::read_dir(&directory)
-        .map_err(|error| format!("{RUNBOOKS}: the directory does not list: {error}"))?;
-    let mut guides = Vec::new();
-    for entry in listing {
-        let name = entry
-            .map_err(|error| format!("{RUNBOOKS}: an entry does not list: {error}"))?
-            .file_name()
-            .into_string()
-            .map_err(|name| format!("{RUNBOOKS}{}: no UTF-8 name", name.display()))?;
-        if name.starts_with("RB-route-") && name.ends_with(".md") {
-            guides.push(name);
-        }
+    let mut names = Vec::new();
+    for entry in fs::read_dir(&directory)
+        .map_err(|error| format!("{RUNBOOKS}: the directory does not list: {error}"))?
+    {
+        names.push(
+            entry
+                .map_err(|error| format!("{RUNBOOKS}: an entry does not list: {error}"))?
+                .file_name(),
+        );
     }
-    guides.sort_unstable();
     let mut sent = BTreeSet::new();
-    for guide in &guides {
+    for guide in &route_guides(names)? {
         let path = format!("{RUNBOOKS}{guide}");
-        let text = read(&path).map_err(|reason| format!("{path}: {reason}"))?;
+        let text = read_or_refuse(read, &path)?;
         for (alarm, line) in table_lines(&text) {
             let piece = line
                 .split('|')
@@ -347,7 +365,7 @@ fn store_runbook(read: &Read) -> Result<(), String> {
     let asked = ids(member(words, "ids")?)?;
     assert!(asked.is_subset(&sent), "{asked:?} lies outside {sent:?}");
     let path = format!("{RUNBOOKS}{runbook}");
-    let text = read(&path).map_err(|reason| format!("{path}: {reason}"))?;
+    let text = read_or_refuse(read, &path)?;
     let mut row = Object::new();
     row.insert("row", member(words, "row")?.clone());
     let points = match cut(&text, &Value::Array(vec![Value::Object(row)])) {

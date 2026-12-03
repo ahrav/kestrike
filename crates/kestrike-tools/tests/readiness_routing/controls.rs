@@ -1,25 +1,17 @@
-use kestrike_tools::json::{Object, Value};
-use kestrike_tools::readiness::RUNBOOKS;
-use kestrike_tools::text::Text;
+//! The control cases compare `cells_of`, `linked_path`, `decision_cells` and the scans' states of a
+//! row's members and guards with the result recorded for each input.
 
+use kestrike_tools::json::{Integer, Value};
+use kestrike_tools::readiness::RUNBOOKS;
+
+use super::planted::{entry, found, object, text};
 use super::scans::{
-    Found, STORE_ALARM, cells_of, journal_unread, linked_path, sealed_unmarked, still_counts,
-    unrouted,
+    Found, STORE_ALARM, cells_of, decision_cells, journal_unread, linked_path, sealed_unmarked,
+    still_counts, unheld, unrouted,
 };
 
-fn object(members: &[(&str, &str)]) -> Value {
-    let mut object = Object::new();
-    for (key, value) in members {
-        object.insert(*key, Value::String(Text::from(*value)));
-    }
-    Value::Object(object)
-}
-
-fn pairs(found: &[(&str, &str)]) -> Found {
-    found
-        .iter()
-        .map(|(alarm, why)| ((*alarm).to_owned(), (*why).to_owned()))
-        .collect()
+fn refused(path: &str) -> Result<String, String> {
+    Err(format!("no page {path}"))
 }
 
 #[test]
@@ -52,6 +44,32 @@ fn cells_of_cuts_at_each_pipe_that_no_backslash_stands_before() {
 }
 
 #[test]
+fn decision_cells_cuts_at_every_pipe_where_cells_of_keeps_an_escaped_one() {
+    let recorded: [(&str, &[&str], &[&str]); 3] = [
+        (
+            "| `a` | page | x \\| y | first | z |\n",
+            &["`a`", "page", "x \\", "y", "first", "z"],
+            &["`a`", "page", "x \\| y", "first", "z"],
+        ),
+        (
+            "| `a` | page | x | first | z | w |\n",
+            &["`a`", "page", "x", "first", "z", "w"],
+            &["`a`", "page", "x", "first", "z", "w"],
+        ),
+        (
+            "| `a` | page | x | first |\n",
+            &["`a`", "page", "x", "first"],
+            &["`a`", "page", "x", "first"],
+        ),
+    ];
+    for (line, plain, escaped) in recorded {
+        let owned = |cells: &[&str]| cells.iter().map(|cell| (*cell).to_owned()).collect();
+        assert_eq!(decision_cells(line, "a"), Some(owned(plain)), "{line:?}");
+        assert_eq!(cells_of(line), escaped, "{line:?}");
+    }
+}
+
+#[test]
 fn linked_path_resolves_a_name_from_the_directory_of_its_holder() {
     let guide = "docs/runbooks/failover/RB-route-store.md";
     let recorded = [
@@ -67,6 +85,7 @@ fn linked_path_resolves_a_name_from_the_directory_of_its_holder() {
         (guide, "a//b.md", "docs/runbooks/failover/a/b.md"),
         (guide, "../../../notes.md", "notes.md"),
         (guide, "../../../../notes.md", "../notes.md"),
+        (guide, "../../../../../notes.md", "../../notes.md"),
         (guide, "/tmp/notes.md", "/tmp/notes.md"),
         (guide, "//x.md", "//x.md"),
         (guide, "///x.md", "/x.md"),
@@ -75,6 +94,12 @@ fn linked_path_resolves_a_name_from_the_directory_of_its_holder() {
         (guide, "", "docs/runbooks/failover"),
         ("RB.md", "../x.md", "../x.md"),
         ("RB.md", "x.md", "x.md"),
+        ("RB.md", ".", "."),
+        ("a/RB.md", "..", "."),
+        ("a/RB.md", "../../../x.md", "../../x.md"),
+        ("/RB.md", "x.md", "/x.md"),
+        ("//RB.md", "x.md", "//x.md"),
+        ("///RB.md", "x.md", "/x.md"),
         ("/abs/RB.md", "../../../x.md", "/x.md"),
         ("a//b/RB.md", "./x.md", "a/b/x.md"),
         ("//a/b.md", "../../x.md", "//x.md"),
@@ -92,17 +117,12 @@ fn linked_path_resolves_a_name_from_the_directory_of_its_holder() {
 #[test]
 fn still_counts_reports_a_guide_whose_step_g1_or_its_deviation_stands_twice() {
     let guide = format!("{RUNBOOKS}RB-route-telemetry.md");
-    let entries = [object(&[
-        ("id", "RB-route-telemetry"),
-        ("file", &guide),
-        ("kind", "investigation"),
+    let entries = [entry("RB-route-telemetry", &guide, "investigation")];
+    let rows = [object(vec![
+        ("id", text("report-forged")),
+        ("runbook", text("RB-route-telemetry")),
+        ("condition", object(vec![("op", text("delta"))])),
     ])];
-    let mut row = Object::new();
-    for (key, value) in [("id", "report-forged"), ("runbook", "RB-route-telemetry")] {
-        row.insert(key, Value::String(Text::from(value)));
-    }
-    row.insert("condition", object(&[("op", "delta")]));
-    let rows = [Value::Object(row)];
     let step = |deviation: &str| format!("### Step G1: Read\n\n- **Deviation:** {deviation}\n\n");
     for text in [
         format!("{}{}", step("`report-forged`"), step("none")),
@@ -111,7 +131,7 @@ fn still_counts_reports_a_guide_whose_step_g1_or_its_deviation_stands_twice() {
         let read = |_: &str| Ok(text.clone());
         assert_eq!(
             still_counts(&rows, &entries, &read),
-            Ok(pairs(&[("report-forged", &guide)])),
+            Ok(found(&[("report-forged", &guide)])),
             "{text}"
         );
     }
@@ -120,15 +140,11 @@ fn still_counts_reports_a_guide_whose_step_g1_or_its_deviation_stands_twice() {
 #[test]
 fn a_row_with_two_decision_lines_reads_an_empty_first_read_cell() {
     let guide = format!("{RUNBOOKS}RB-route-store.md");
-    let entries = [object(&[
-        ("id", "RB-route-store"),
-        ("file", &guide),
-        ("kind", "investigation"),
-    ])];
-    let journal = [object(&[
-        ("id", "store-instance-change-reconciler"),
-        ("runbook", "RB-route-store"),
-        ("signal", STORE_ALARM),
+    let entries = [entry("RB-route-store", &guide, "investigation")];
+    let journal = [object(vec![
+        ("id", text("store-instance-change-reconciler")),
+        ("runbook", text("RB-route-store")),
+        ("signal", text(STORE_ALARM)),
     ])];
     let line = "| `store-instance-change-reconciler` | page | x | the journal's last `ClientWithdrawn` \
                 line | y |\n";
@@ -139,17 +155,17 @@ fn a_row_with_two_decision_lines_reads_an_empty_first_read_cell() {
     );
     assert_eq!(
         journal_unread(&journal, &entries, &|_| Ok(twice.clone())),
-        Ok(pairs(&[("store-instance-change-reconciler", &guide)]))
+        Ok(found(&[("store-instance-change-reconciler", &guide)]))
     );
-    let sealed = [object(&[
-        ("id", "budget-attempts"),
-        ("runbook", "RB-route-store"),
+    let sealed = [object(vec![
+        ("id", text("budget-attempts")),
+        ("runbook", text("RB-route-store")),
     ])];
     let line = "| `budget-attempts` | ticket | x | `zones.budgets.attempts` | y |\n";
     let twice = format!("{line}{line}");
     assert_eq!(
         sealed_unmarked(&sealed, &entries, &|_| Ok(line.to_owned())),
-        Ok(pairs(&[("budget-attempts", &guide)]))
+        Ok(found(&[("budget-attempts", &guide)]))
     );
     assert_eq!(
         sealed_unmarked(&sealed, &entries, &|_| Ok(twice.clone())),
@@ -157,27 +173,30 @@ fn a_row_with_two_decision_lines_reads_an_empty_first_read_cell() {
     );
 }
 
+fn store_entries(guide: &str) -> [Value; 2] {
+    [
+        entry("RB-route-store", guide, "investigation"),
+        entry(
+            "RB-store-degraded",
+            &format!("{RUNBOOKS}RB-store-degraded.md"),
+            "procedure",
+        ),
+    ]
+}
+
+fn paging_row() -> Value {
+    object(vec![
+        ("id", text("store-regression")),
+        ("severity", text("page")),
+        ("runbook", text("RB-route-store")),
+    ])
+}
+
 #[test]
 fn unrouted_reads_a_linked_file_whose_read_fails_as_no_file() {
     let guide = format!("{RUNBOOKS}RB-route-store.md");
-    let degraded = format!("{RUNBOOKS}RB-store-degraded.md");
-    let entries = [
-        object(&[
-            ("id", "RB-route-store"),
-            ("file", &guide),
-            ("kind", "investigation"),
-        ]),
-        object(&[
-            ("id", "RB-store-degraded"),
-            ("file", &degraded),
-            ("kind", "procedure"),
-        ]),
-    ];
-    let rows = [object(&[
-        ("id", "store-regression"),
-        ("severity", "page"),
-        ("runbook", "RB-route-store"),
-    ])];
+    let entries = store_entries(&guide);
+    let rows = [paging_row()];
     let table =
         "| `store-regression` | page | x | y | [RB-store-degraded](RB-store-degraded.md) |\n";
     let read = |path: &str| {
@@ -189,9 +208,125 @@ fn unrouted_reads_a_linked_file_whose_read_fails_as_no_file() {
     };
     assert_eq!(
         unrouted(&rows, &entries, &read),
-        Ok(pairs(&[(
+        Ok(found(&[(
             "store-regression",
             &format!("{guide} links RB-store-degraded.md, which is no file")
         )]))
     );
+}
+
+#[test]
+fn unrouted_reports_an_empty_procedure_cell_and_a_line_of_four_or_six_cells() {
+    let guide = format!("{RUNBOOKS}RB-route-store.md");
+    let entries = store_entries(&guide);
+    let rows = [paging_row()];
+    let unlinked = format!("{guide} links no procedure entry for it");
+    let severity = format!("{guide} reads no severity page in a five-cell line");
+    for (table, why) in [
+        ("| `store-regression` | page | x | y | |\n", &unlinked),
+        ("| `store-regression` | page | x | y |\n", &severity),
+        ("| `store-regression` | page | x | y | z | w |\n", &severity),
+    ] {
+        assert_eq!(
+            unrouted(&rows, &entries, &|_| Ok(table.to_owned())),
+            Ok(found(&[("store-regression", why)])),
+            "{table}"
+        );
+    }
+}
+
+#[test]
+fn unheld_iterates_a_guard_as_its_json_value() {
+    let guide = format!("{RUNBOOKS}RB-route-store.md");
+    let entries = store_entries(&guide);
+    let row = |guard: Value| {
+        [object(vec![
+            ("id", text("store-regression")),
+            ("runbook", text("RB-route-store")),
+            ("guard", guard),
+        ])]
+    };
+    for guard in [object(Vec::new()), text(""), Value::Array(Vec::new())] {
+        assert_eq!(
+            unheld(&row(guard.clone()), &entries, &refused),
+            Ok(Found::new()),
+            "{guard:?}"
+        );
+    }
+    for guard in [
+        Value::Array(vec![text("x")]),
+        text("x"),
+        object(vec![("field", Value::Null)]),
+        Value::Null,
+        Value::Bool(true),
+    ] {
+        let refusal = unheld(&row(guard.clone()), &entries, &refused).expect_err("a refusal");
+        assert!(
+            refusal.contains("\"guard\"") || refusal.contains("\"field\""),
+            "{refusal}"
+        );
+    }
+}
+
+#[test]
+fn a_scan_passes_a_scalar_runbook_by_and_refuses_a_list_or_an_object() {
+    let guide = format!("{RUNBOOKS}RB-route-store.md");
+    let entries = store_entries(&guide);
+    let row = |runbook: Value| {
+        [object(vec![
+            ("id", text("store-regression")),
+            ("runbook", runbook),
+            ("condition", object(vec![("op", text("delta"))])),
+            ("signal", text(STORE_ALARM)),
+            ("guard", Value::Array(Vec::new())),
+        ])]
+    };
+    let scans = [still_counts, journal_unread, sealed_unmarked, unheld];
+    for runbook in [
+        Value::Integer(Integer::from(5_usize)),
+        Value::Null,
+        Value::Bool(true),
+    ] {
+        for scan in scans {
+            assert_eq!(
+                scan(&row(runbook.clone()), &entries, &refused),
+                Ok(Found::new())
+            );
+        }
+        let refusal = unrouted(&row(runbook.clone()), &entries, &refused).expect_err("a refusal");
+        assert!(refusal.contains("\"runbook\""), "{refusal}");
+    }
+    for runbook in [Value::Array(Vec::new()), object(Vec::new())] {
+        for scan in scans {
+            let refusal = scan(&row(runbook.clone()), &entries, &refused).expect_err("a refusal");
+            assert!(refusal.contains("\"runbook\""), "{refusal}");
+        }
+    }
+    let compared = [object(vec![
+        ("id", text("store-regression")),
+        ("runbook", text("RB-route-store")),
+        ("condition", object(vec![("op", Value::Null)])),
+        ("signal", Value::Null),
+    ])];
+    assert_eq!(
+        still_counts(&compared, &entries, &refused),
+        Ok(Found::new())
+    );
+    assert_eq!(
+        journal_unread(&compared, &entries, &refused),
+        Ok(Found::new())
+    );
+    let mut kinds = entries.to_vec();
+    kinds.push(object(vec![
+        ("id", text("RB-x")),
+        ("file", text("x.md")),
+        ("kind", Value::Null),
+    ]));
+    assert_eq!(
+        journal_unread(&compared, &kinds, &refused),
+        Ok(Found::new())
+    );
+    let unnamed = [object(vec![("runbook", text("RB-missing"))])];
+    let refusal = unrouted(&unnamed, &entries, &refused).expect_err("a refusal");
+    assert!(refusal.contains("\"id\""), "{refusal}");
 }

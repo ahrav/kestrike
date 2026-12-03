@@ -4,15 +4,19 @@
 //!
 //! A scan reads each member of a row or an entry at the step its rule needs it, so a test row needs
 //! only the members its scan reads. A member that a scan compares with a word reads as unequal where
-//! it is no text. A missing member, or a non-string member that the scan uses as a key, a path or a
-//! text of a finding, refuses the scan with the member's name. [`unrouted`] reads a link whose `read`
-//! gives an error as no file; every other read that gives an error refuses the scan with the path.
+//! it is no text. A missing member refuses the scan with the member's name, and so does a non-string
+//! member that the scan uses as a key, a path or a text of a finding, with one exception: outside
+//! [`unrouted`], a `runbook` that is a number, a boolean or null names no guide, and a `runbook` that
+//! is a list or an object refuses the scan. [`unrouted`] reads a link whose `read` gives an error as
+//! no file; every other read that gives an error refuses the scan with the path.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::LazyLock;
 
 use kestrike_tools::classes::compiled;
 use kestrike_tools::json::{self, Value};
+use kestrike_tools::python;
 use kestrike_tools::readiness::{self, TBD};
 use kestrike_tools::text::{self, Text};
 use regex::Regex;
@@ -37,6 +41,9 @@ static DEVIATION: LazyLock<Value> = LazyLock::new(|| {
         .unwrap_or_else(|error| panic!("the cut of step G1's Deviation reads as JSON: {error}"))
 });
 
+/// `cells_of` strips `line`, trims its leading and trailing `|` characters, cuts the rest at each `|`
+/// whose byte before is no backslash and trims white space from each cell, so `\|` stays inside its
+/// cell, inside a code span too.
 pub(super) fn cells_of(line: &str) -> Vec<String> {
     let inner = text::strip_str(line).trim_matches('|');
     let bytes = inner.as_bytes();
@@ -140,15 +147,44 @@ pub(super) fn equals(value: &Value, key: &str, word: &str) -> Result<bool, Strin
     Ok(matches!(member(value, key)?, Value::String(text) if *text == word))
 }
 
-fn guide_of<'a>(guides: &HashMap<&str, &'a str>, row: &Value) -> Result<Option<&'a str>, String> {
+/// `guide_of` gives the file of the guide whose id is the row's `runbook`: `Ok(None)` for a number, a
+/// boolean or null, and `Err` for a list or an object.
+pub(super) fn guide_of<'a>(
+    guides: &HashMap<&str, &'a str>,
+    row: &Value,
+) -> Result<Option<&'a str>, String> {
     Ok(match member(row, "runbook")? {
         Value::String(slug) => slug.to_str().and_then(|slug| guides.get(slug).copied()),
+        Value::Array(_) | Value::Object(_) => {
+            return Err(format!(
+                "the member \"runbook\" of {} is a list or an object",
+                json::line(row)
+            ));
+        }
         _ => None,
     })
 }
 
-fn read_or_refuse(read: &Read, path: &str) -> Result<String, String> {
+pub(super) fn read_or_refuse(read: &Read, path: &str) -> Result<String, String> {
     read(path).map_err(|reason| format!("{path}: {reason}"))
+}
+
+/// `warm_up_guarded` iterates the row's `guard` as a JSON value: an array's elements, an object's
+/// keys or a string's characters, so an empty object or string holds no guard. A guard that is no
+/// object, or holds no `field`, refuses, and so does a `guard` that is a number, a boolean or null.
+pub(super) fn warm_up_guarded(row: &Value) -> Result<bool, String> {
+    let guards = python::iterated(member(row, "guard")?).ok_or_else(|| {
+        format!(
+            "the member \"guard\" of {} is no list, object or text",
+            json::line(row)
+        )
+    })?;
+    for guard in guards.iter() {
+        if equals(guard, "field", WARM_UP_FLAG)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Where two entries of kind `investigation` share an id, the later entry's file stands.
@@ -195,6 +231,12 @@ fn named_ids(text: &str) -> Vec<&str> {
         .collect()
 }
 
+/// `unrouted` finds a row whose `runbook` has no index entry. For a row whose entry is a guide, it
+/// requires exactly one decision line for the row's id, with five cells and the row's severity in the
+/// second, and finds each link of that line to a file `read` cannot give or to an anchor the target
+/// lacks. For a paging row it finds a procedure cell whose case-folded text, behind its leading
+/// characters outside `[A-Za-z]`, starts with `observation`, a sentence of the cell that links no file
+/// of a procedure entry, and a cell that holds [`TBD`].
 pub(super) fn unrouted(rows: &[Value], entries: &[Value], read: &Read) -> Result<Found, String> {
     let mut by_id = HashMap::new();
     for entry in entries {
@@ -206,13 +248,13 @@ pub(super) fn unrouted(rows: &[Value], entries: &[Value], read: &Read) -> Result
             procedure_files.insert(word(entry, "file")?.to_owned());
         }
     }
-    let mut texts: HashMap<String, String> = HashMap::new();
-    let mut text = |path: &str| -> Result<String, String> {
+    let mut texts: HashMap<String, Rc<str>> = HashMap::new();
+    let mut text = |path: &str| -> Result<Rc<str>, String> {
         if let Some(text) = texts.get(path) {
-            return Ok(text.clone());
+            return Ok(Rc::clone(text));
         }
-        let text = read(path)?;
-        texts.insert(path.to_owned(), text.clone());
+        let text: Rc<str> = read(path)?.into();
+        texts.insert(path.to_owned(), Rc::clone(&text));
         Ok(text)
     };
     let mut found = Vec::new();
@@ -304,6 +346,9 @@ pub(super) fn unrouted(rows: &[Value], entries: &[Value], read: &Read) -> Result
     Ok(found)
 }
 
+/// `still_counts` finds a row on a rise of a count (`condition.op` is `delta`) whose guide's step G1
+/// Deviation field names no code span of the row's id; a step or a field that is absent or stands
+/// twice is a finding.
 pub(super) fn still_counts(
     rows: &[Value],
     entries: &[Value],
@@ -353,6 +398,8 @@ pub(super) fn sealed_unmarked(
     Ok(found)
 }
 
+/// `journal_unread` finds a row on [`STORE_ALARM`] whose first-read cell opens its first code span
+/// with anything but [`JOURNAL_LINE`], an absent cell included.
 pub(super) fn journal_unread(
     rows: &[Value],
     entries: &[Value],
@@ -375,6 +422,9 @@ pub(super) fn journal_unread(
     Ok(found)
 }
 
+/// `unheld` finds a row guarded on [`WARM_UP_FLAG`] whose guide holds no passage naming the row's id
+/// beside `this tree`, or holds one such passage with no sentence that says both `warm-up` and
+/// `quiet`.
 pub(super) fn unheld(rows: &[Value], entries: &[Value], read: &Read) -> Result<Found, String> {
     let guides = guides(entries)?;
     let mut found = Vec::new();
@@ -382,20 +432,7 @@ pub(super) fn unheld(rows: &[Value], entries: &[Value], read: &Read) -> Result<F
         let Some(path) = guide_of(&guides, row)? else {
             continue;
         };
-        let Value::Array(guards) = member(row, "guard")? else {
-            return Err(format!(
-                "the member \"guard\" of {} is no list",
-                json::line(row)
-            ));
-        };
-        let mut held = false;
-        for guard in guards {
-            if equals(guard, "field", WARM_UP_FLAG)? {
-                held = true;
-                break;
-            }
-        }
-        if !held {
+        if !warm_up_guarded(row)? {
             continue;
         }
         let id = word(row, "id")?;
