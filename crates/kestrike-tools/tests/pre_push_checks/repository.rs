@@ -64,8 +64,7 @@ impl Repository {
 
     /// `made` is [`Repository::new`] with `options` added to `git init`.
     fn made(name: &str, options: &[&str]) -> Self {
-        let root = Path::new(env!("CARGO_TARGET_TMPDIR"));
-        super::push::directory(root, 0o755);
+        let root = crate::scratch_support::scratch_root();
         let temp = (0..1000)
             .map(|at| {
                 root.join(format!(

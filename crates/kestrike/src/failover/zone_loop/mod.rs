@@ -174,6 +174,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let clock = Clock {
             now_us,
             fresh_us: self.bounds.fresh_us(),
+            stuck_us: self.bounds.config().attach_stuck_us,
         };
         let view = survey.observation.zone.as_ref().ok();
         let reports = &self.reports;

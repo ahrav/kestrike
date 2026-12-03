@@ -1268,6 +1268,25 @@ class SelectTests(unittest.TestCase):
             [f"{name} is diagnostic-replay; an ignored PUT or upload test is flaky-quarantine so the nightly job repeats it"],
         )
 
+    def test_the_cell_commands_rows_take_the_class_cell_privileged(self):
+        measure = "storage::device::spdk::hardware_tests::cell::measure::measure"
+
+        def held(rows):
+            cell = [row for row in rows if "::hardware_tests::cell::" in row["id"]]
+            listed = {(row["cfg"], row["target"], row["id"]) for row in cell}
+            both = {("miri", "kestrike", measure), ("ordinary", "kestrike", measure)}
+            return both <= listed and {row["class"] for row in cell} == {"cell-privileged"}
+
+        rows = REGISTRY["rows"]
+        second = [dict(row, id=row["id"].replace("measure::measure", "exercise::stop")) for row in rows if row["id"] == measure]
+        self.assertEqual(len(second), 2)
+        self.assertTrue(held(rows))
+        self.assertTrue(held(rows + second))
+        self.assertFalse(held([row for row in rows if (row["cfg"], row["id"]) != ("ordinary", measure)]))
+        self.assertFalse(held([row for row in rows if (row["cfg"], row["id"]) != ("miri", measure)]))
+        self.assertFalse(held(rows + [dict(second[0], **{"class": "hardware-privileged"})]))
+        self.assertEqual(self.with_registry(self.registry(lambda rows: None))[0], 0)
+
     def test_a_row_with_two_classes_or_an_unknown_class_fails(self):
         def second_class(rows):
             row = next(row for row in rows if row["cfg"] == "ordinary" and row["id"] == "storage::churn_tests::churn_replay")
@@ -1290,8 +1309,10 @@ class SelectTests(unittest.TestCase):
         code, report = self.with_registry(self.registry(relabel))
         self.assertEqual(code, 1, report)
         self.assertIn("states no flakiness", report["reason"])
-        code, report = self.with_registry(self.registry(lambda rows: rows[0].update(**{"class": "flaky"})))
-        self.assertEqual(code, 1, report)
+        for word in ("flaky", "cell"):
+            code, report = self.with_registry(self.registry(lambda rows, word=word: rows[0].update(**{"class": word})))
+            self.assertEqual(code, 1, report)
+            self.assertIn("not one of", report["reason"])
 
     def test_flaky_rows_without_ticket_expiry_or_recipe_are_policy_gaps(self):
         def quarantine(**fields):
