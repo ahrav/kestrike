@@ -812,27 +812,32 @@ fn a_listing_whose_git_does_not_exit_is_refused_at_the_limit_of_its_sources() {
     let bin = Scratch::new("tracked-limit-bin");
     let log = bin.0.join("git.log");
     let held = git_stand_in(&bin.0, &log, "*\"ls-files\"*) exec /usr/bin/sleep 30;;");
-    for (limit, seconds) in [
-        (Duration::from_millis(300), "0.3"),
-        (Duration::from_millis(900), "0.9"),
-    ] {
-        let mut reader =
-            Sources::new(scratch.0.clone(), scratch.0.clone(), held.clone()).with_limit(limit);
-        let started = std::time::Instant::now();
-        let found = refused(tracked(&mut reader));
-        let took = started.elapsed();
-        assert_eq!(
-            found,
-            (
-                Kind::Refused,
-                format!(
-                    "the tracked files cannot be listed: git ls-files timed out after {seconds} seconds"
-                )
-            )
-        );
-        assert!(took >= limit, "{seconds}: {took:?}");
-    }
+    let limit = Duration::from_millis(300);
+    let mut reader =
+        Sources::new(scratch.0.clone(), scratch.0.clone(), held.clone()).with_limit(limit);
+    let started = std::time::Instant::now();
+    let found = refused(tracked(&mut reader));
+    let took = started.elapsed();
+    assert_eq!(
+        found,
+        (
+            Kind::Refused,
+            "the tracked files cannot be listed: git ls-files timed out after 0.3 seconds"
+                .to_owned()
+        )
+    );
+    assert!(took >= limit, "{took:?}");
     let exiting = git_stand_in(&bin.0, &log, "");
+    let mut reader = Sources::new(scratch.0.clone(), scratch.0.clone(), exiting.clone())
+        .with_limit(Duration::ZERO);
+    assert_eq!(
+        refused(tracked(&mut reader)),
+        (
+            Kind::Refused,
+            "the tracked files cannot be listed: git ls-files timed out after 0 seconds".to_owned()
+        ),
+        "a limit of zero refuses a Git that exits, so the runner counts the limit of its sources"
+    );
     let mut reader = Sources::new(scratch.0.clone(), scratch.0.clone(), exiting);
     let listed = tracked(&mut reader).expect("a Git that exits is listed");
     assert_eq!(names(&listed, ""), BTreeSet::from([Text::from("file")]));
