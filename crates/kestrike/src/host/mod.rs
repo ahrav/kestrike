@@ -75,7 +75,7 @@ mod agent_composed_tests;
 #[cfg(test)]
 mod exit_tests;
 #[cfg(test)]
-mod fencer_tests;
+pub(crate) mod fencer_tests;
 #[cfg(test)]
 mod inputs_tests;
 #[cfg(test)]

@@ -30,7 +30,7 @@ _spec.loader.exec_module(standbys_checks)
 items = standbys_checks.items
 
 # The ignored replay test, which regenerates the traces of `tenure_fixtures.py`, requires them to equal the committed
-# ones and replays them against `ServingAuthority::admit`.
+# ones and replays them against the fencer's sequences and the serving authority.
 REPLAY_TEST = "failover::tenure_replay_tests::generated_tenure_traces_replay"
 CONSTANTS = {"BOUND": "9"}
 INVARIANTS = ("OneActiveVolumePerShard", "NoEpochReuse", "NoBumpAfterFlip", "OneFlipPerGeneration",

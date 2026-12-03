@@ -1,4 +1,4 @@
-"""Tenure model traces for the replay against `ServingAuthority::admit`: directed recipes.
+"""Tenure model traces for the replay against `ServingAuthority` and the `Fencer` sequences: directed recipes.
 
 Each trace is one `quint run --mbt` of `tenure.qnt` that follows one `RECIPES` entry of this file from the root the
 entry names: `init`, the model's initial state, from which the first acquisition runs, or `reclaimInit`, whose owner

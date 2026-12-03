@@ -12,8 +12,8 @@ route replay
 regenerate their committed traces, require them to equal the fixtures and
 replay them against the Rust cores; the key-operation replay does the same
 against `Storage` and the history oracle, the binder replay against two
-binder processes, the creation, standbys and loss replays against `Reconciler`, the tenure replay against
-`ServingAuthority::admit`, and the detect
+binder processes, the creation, standbys and loss replays against `Reconciler`, the tenure replay against the
+fencer's sequences and `ServingAuthority`, and the detect
 witness replay against the detector and arbiter cores; Connect replay uses
 Sessions. Detector
 cases add temporal checking of nomination progress.
