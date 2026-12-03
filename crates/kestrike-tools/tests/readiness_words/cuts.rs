@@ -162,19 +162,24 @@ fn cut_text(text: &str, each: &Cut) -> Result<Region, String> {
             joined(&text[start..next_line(text, start + heading.len(), "## ")])
         }
         Cut::Row(row) => {
-            let mark = format!("| {row} | ");
-            let opened = lines_opening(text, &mark);
-            let closed: Vec<&str> = opened
-                .iter()
-                .map(|&start| line_at(text, start))
-                .filter(|line| line.len() >= mark.len() + 2 && line.ends_with(" |"))
-                .collect();
-            match closed[..] {
-                [line] => line[mark.len()..line.len() - 2].to_owned(),
-                [] if opened.is_empty() => return Err("no line opens with it".to_owned()),
-                [] => return Err("its line has no closing \" |\"".to_owned()),
-                _ => return Err(format!("{} lines open with it", closed.len())),
+            let lead = format!("| {row} |");
+            let opened = lines_opening(text, &lead);
+            let [start] = opened[..] else {
+                return Err(if opened.is_empty() {
+                    "no line opens with it".to_owned()
+                } else {
+                    format!("{} lines open with it", opened.len())
+                });
+            };
+            let line = line_at(text, start);
+            let mark = format!("{lead} ");
+            if !line.starts_with(&mark) {
+                return Err("its line has no blank behind the name's cell".to_owned());
             }
+            if line.len() < mark.len() + 2 || !line.ends_with(" |") {
+                return Err("its line has no closing \" |\"".to_owned());
+            }
+            line[mark.len()..line.len() - 2].to_owned()
         }
         Cut::Line(mark) => line_at(text, opening(text, mark)?).to_owned(),
         Cut::Cells { id, cell } => {

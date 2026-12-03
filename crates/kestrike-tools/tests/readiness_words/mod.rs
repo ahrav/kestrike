@@ -24,7 +24,8 @@ mod walking;
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
-use kestrike_tools::json::Value;
+use kestrike_tools::json::{self, Value};
+use kestrike_tools::text::Text;
 
 pub(crate) use cuts::{Cut, Region, Step};
 pub(crate) use held::{document, held};
@@ -50,14 +51,14 @@ fn tables() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/readiness_words/tables")
 }
 
-/// `shown` keeps each failure line on one line: it returns `text` unchanged, or quoted with Rust's
-/// escapes where `text` holds a control character, U+2028 or U+2029.
+/// `shown` keeps failure messages on one line. It returns `text` as a JSON string if it contains a
+/// control character, U+2028 or U+2029; otherwise it returns `text` unchanged.
 fn shown(text: &str) -> Cow<'_, str> {
     if text
         .chars()
         .any(|each| each.is_control() || matches!(each, '\u{2028}' | '\u{2029}'))
     {
-        Cow::Owned(format!("{text:?}"))
+        Cow::Owned(json::line(&Value::String(Text::from(text))))
     } else {
         Cow::Borrowed(text)
     }
