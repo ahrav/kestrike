@@ -16,7 +16,8 @@ pub enum Grade {
     /// Basic evidence holds; `full` when full evidence holds too.
     Healthy { full: bool },
     /// A takeover by a transfer's target, a refused restart, a hold, a withdrawal other than the planned one, or a
-    /// warm load with slot damage, a damaged suffix or omitted entries; `grade` tests these before basic evidence.
+    /// warm load that ended refused or reports slot damage, a damaged suffix or omitted entries; `grade` tests these
+    /// before basic evidence.
     Unhealthy(Reason),
     /// Evidence is missing, stale or short of basic evidence.
     Inconclusive,
@@ -222,9 +223,10 @@ fn unhealthy(entry: &VolumeEntry, renewed: bool) -> Option<Reason> {
         .withdrawal
         .is_some_and(|cause| cause != Withdrawal::Planned);
     let damaged = renewed
-        && (entry.retention).is_some_and(|kept| {
-            kept.first_damage.is_some() || kept.suffix_damage > 0 || kept.omitted > 0
-        });
+        && (entry.load_refusal.is_some()
+            || (entry.retention).is_some_and(|kept| {
+                kept.first_damage.is_some() || kept.suffix_damage > 0 || kept.omitted > 0
+            }));
     match (refused, withdrawn, damaged) {
         (true, _, _) => Some(Reason::RestartRefused),
         (_, true, _) => Some(Reason::Withdrawal),

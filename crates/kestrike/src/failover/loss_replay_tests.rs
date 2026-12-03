@@ -9,8 +9,9 @@
 //! reconciler" of the section "Volume loss model" of `quint/README.md` lists the requests that fall on another
 //! step: the caller's `record_attach`, `create_replacement`'s second shard read after it records the volume,
 //! `retire`'s read of the shard's receipt for a volume short of active, `retire`'s settling write and `flip`'s read
-//! of the displaced volume. A flip whose attach the record refuses ends at its `begin`, and the model's shard read
-//! and then its volume read of that flip pass with no request.
+//! of the displaced volume, which follows its read of an unused spare's record on that read's step. A flip whose
+//! attach the record refuses ends at its `begin`, and the model's shard read and then its volume read of that flip
+//! pass with no request.
 //!
 //! Request and call steps record the process's `pc` at the start of the step. A step that leaves its operation
 //! running carries the result `""` or `ok` at a request, and the kind of the provider's kept outcome at a call.
@@ -1020,7 +1021,9 @@ impl Replay {
         }
         self.serve(run, key, arm)?;
         match (run.name.as_str(), pc, res) {
-            ("flip", "recheck", _) => self.serve(run, Key::Replacement(shard_of(s)?), None)?,
+            ("flip", "unused", res) if res != "conflict" => {
+                self.serve(run, Key::Volume(volume_of(s)?), None)?;
+            }
             ("create", "shard", "created") => {
                 let created = num(&proc["rc"]["vol"], "receipt volume")?;
                 self.serve(run, Key::Volume(volume_of(created)?), None)?;
@@ -1178,8 +1181,7 @@ fn expected(run: &Running, proc: &Value, pc: &str) -> Result<(bool, Key), String
         ("flip", "spare" | "flip") => (true, shard),
         ("replacement" | "create" | "release", "receipt") => (false, receipt),
         ("create", "reread") | ("abandon", "observe" | "current") => (false, receipt),
-        ("flip", "receipt") => (false, receipt),
-        ("flip", "recheck") => (false, Key::Volume(volume_of(s)?)),
+        ("flip", "receipt" | "recheck") => (false, receipt),
         ("replacement", "start" | "latch") | ("create", "hold" | "issue" | "record" | "raise") => {
             (true, receipt)
         }
@@ -1463,7 +1465,7 @@ fn each_loss_request_falls_on_its_model_step_and_the_unmodeled_requests_on_their
         .unwrap()
         .requests
         .into_iter()
-        .filter(|&(at, ..)| [12, 16, 17, 18, 35, 36, 42, 43, 44].contains(&at))
+        .filter(|&(at, ..)| [12, 16, 17, 18, 35, 36, 41, 42, 43, 44].contains(&at))
         .collect();
     assert_eq!(
         requests,
@@ -1479,8 +1481,9 @@ fn each_loss_request_falls_on_its_model_step_and_the_unmodeled_requests_on_their
             (18, "write", shard),
             (35, "read", volume(4)),
             (36, "read", shard),
+            (41, "read", volume(4)),
+            (41, "read", volume(1)),
             (42, "write", volume(4)),
-            (43, "read", volume(1)),
             (43, "read", receipt),
             (44, "write", shard),
         ]
