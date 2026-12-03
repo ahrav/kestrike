@@ -1,8 +1,9 @@
 //! A promise succeeds only when the free units less the
 //! escrow cover the charge plus the clean reserve.
 //!
-//! Each test reads the free units F, the clean reserve R and the escrow U
-//! under the pool gate, fills the volume until a two-extent object charges
+//! Each test reads the free units F and the escrow U under the pool gate
+//! and takes the clean reserve R from `RESERVE`, which the storage is
+//! configured with. It fills the volume until a two-extent object charges
 //! exactly F - R - U + 1 units, and requires both promise paths
 //! (Storage::promise and FillAttempt::reserve_storage of the same lengths)
 //! to refuse CleanReserve with nothing changed. One unit then returns, the
@@ -122,12 +123,15 @@ fn counts(storage: &Storage<TestPlatform>) -> (u64, u64, u64) {
 }
 
 /// What a promise could change, read under the gate: the slot ledger's
-/// free and filling counts, the free set, the arena's free bytes, the
-/// escrow and every slot's word.
+/// free and filling counts, the claim cursor, which slots the free-slot set
+/// holds, the free set, the arena's free bytes, the escrow and every slot's
+/// word.
 #[derive(Debug, PartialEq, Clone)]
 struct Snapshot {
     free_slots: usize,
     filling_slots: usize,
+    cursor_claim: usize,
+    slot_set: Vec<bool>,
     free_set: Vec<(u64, u64)>,
     arena_free: u64,
     escrow: u64,
@@ -139,6 +143,11 @@ fn snapshot(storage: &Storage<TestPlatform>) -> Snapshot {
     let mut access = live.lock().unwrap();
     let mut tables = access.tables();
     let ledger = tables.state.ledger;
+    let cursor_claim = tables.state.cursor_claim;
+    let slot_set = {
+        let free = tables.free_slots();
+        (0..SLOTS).map(|slot| free.contains(slot)).collect()
+    };
     let free_set = tables.extents().free_set();
     let arena_free = tables.blocks().free_bytes();
     let escrow = live.telemetry().escrow();
@@ -146,6 +155,8 @@ fn snapshot(storage: &Storage<TestPlatform>) -> Snapshot {
     Snapshot {
         free_slots: ledger.free,
         filling_slots: ledger.filling,
+        cursor_claim,
+        slot_set,
         free_set,
         arena_free,
         escrow,
@@ -170,7 +181,6 @@ fn a_promise_one_unit_past_the_free_units_less_the_reserve_refuses_and_the_exact
     assert_eq!(escrow, 0, "premise: no builder is live");
     assert_eq!(free, charge + reserve - 1, "premise: F = C + R - 1");
     assert_eq!(charge, free - reserve - escrow + 1, "premise: C = F-R-U+1");
-    assert_eq!(claimable, charge - 1, "premise: one unit short");
 
     let before = snapshot(&storage);
     let direct_refusal = promise(&storage).err();
@@ -180,7 +190,6 @@ fn a_promise_one_unit_past_the_free_units_less_the_reserve_refuses_and_the_exact
 
     returned.cancel().unwrap();
     let exact = counts(&storage);
-    let exact_before = snapshot(&storage);
     let builder = promise(&storage);
     let promised = builder.as_ref().map(|builder| builder.remaining()).ok();
     let after = counts(&storage);
@@ -198,6 +207,7 @@ fn a_promise_one_unit_past_the_free_units_less_the_reserve_refuses_and_the_exact
         "the fill path's promise of F - R - U + 1 units must refuse CleanReserve"
     );
     assert_eq!(after_fill, before, "the refused fill changed the pool");
+    assert_eq!(claimable, charge - 1, "the claimable units are F - R - U");
     assert_eq!(exact, (0, charge + reserve, charge), "C = F - R - U");
     assert_eq!(
         promised,
@@ -209,7 +219,6 @@ fn a_promise_one_unit_past_the_free_units_less_the_reserve_refuses_and_the_exact
         (charge, charge + reserve, 0),
         "the escrow rises by the charge and the free units stay"
     );
-    assert_eq!(exact_before.escrow, 0);
     drop((builder, pin));
 }
 
@@ -235,7 +244,6 @@ fn a_promise_beside_a_live_builder_counts_the_escrow_in_the_bound() {
     );
     assert_eq!(free, 2 * charge + reserve - 1, "premise: F = 2C + R - 1");
     assert_eq!(charge, free - reserve - escrow + 1, "premise: C = F-R-U+1");
-    assert_eq!(claimable, charge - 1, "premise: one unit short");
 
     let before = snapshot(&storage);
     let direct_refusal = promise(&storage).err();
@@ -262,6 +270,7 @@ fn a_promise_beside_a_live_builder_counts_the_escrow_in_the_bound() {
         "beside U escrowed units the fill path's promise must refuse CleanReserve"
     );
     assert_eq!(after_fill, before, "the refused fill changed the pool");
+    assert_eq!(claimable, charge - 1, "the claimable units are F - R - U");
     assert_eq!(
         exact,
         (charge, 2 * charge + reserve, charge),
@@ -291,10 +300,11 @@ fn the_fill_path_passes_at_exactly_the_free_units_less_the_reserve() {
     let units = charge as usize + reserve as usize + 1;
     let storage = storage(units);
     let pin = direct(&storage, 1);
+    let (escrow, free, claimable) = counts(&storage);
     assert_eq!(
-        counts(&storage),
-        (0, charge + reserve, charge),
-        "premise: C = F - R - U"
+        (escrow, free),
+        (0, charge + reserve),
+        "premise: C = F - R - U with U = 0"
     );
 
     let admitted = match storage.decide_admission(Some(METADATA), Some(TWO)) {
@@ -311,6 +321,7 @@ fn the_fill_path_passes_at_exactly_the_free_units_less_the_reserve() {
     }
 
     assert_eq!(outcome, Ok(()), "a fill of exactly F - R - U units passes");
+    assert_eq!(claimable, charge, "the claimable units are F - R - U");
     assert_eq!(
         placed,
         (0, reserve, 0),
