@@ -65,6 +65,12 @@ impl Class {
     }
 }
 
+/// Each record counts the bytes one fill stages. `overstaged` returns the largest count if `slots` fills of that size in flight would exceed `STAGED_LIMIT`.
+pub(crate) fn overstaged(slots: usize, records: impl Iterator<Item = usize>) -> Option<usize> {
+    let largest = records.max().unwrap_or(0);
+    (slots.saturating_mul(largest) > STAGED_LIMIT).then_some(largest)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Request {
     pub(crate) op: Op,

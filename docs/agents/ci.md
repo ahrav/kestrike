@@ -30,10 +30,11 @@ Pull requests and pushes to `main` run, in dependency order:
    `scripts/peak-rss.py holds "$EVIDENCE"` exits 0 inside 30 seconds,
    the lane has the runner start each test binary in a Landlock domain
    in which no process opens a file under `EVIDENCE` to change it or
-   changes a name there or on its path, and the summary says so. One
-   file there stays the test processes' to change: `run.txt` is the
-   standard output and error each test binary inherits, and a held
-   process writes and truncates it through those streams. The files
+   changes a name there or on its path, and the summary says so. No
+   test process holds `run.txt` open: the suite's standard output and
+   error are a pipe, and the lane copies what arrives into `run.txt`,
+   so a test process adds to that file by printing and changes no line
+   that stands there. The files
    outside `EVIDENCE` stay the suite's to write, among them the scripts
    the lane runs after it, `scripts/peak-rss.py` and
    `scripts/select-tests.py`. A held process mounts nothing, not in a
@@ -3043,11 +3044,13 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
   none of the pull request's. The pre-push tool names the base, the pushed
   tip's merge base with `origin/main`, as
   [the pre-push checks](#pre-push-checks) state. A call that names no base
-  compares no earlier text and says so. The
-  `Obligation catalog admission` step of CI is such a call, so a reviewer
-  still reports a changed `invariant` without its row. `admit` compares no
-  rule text, model or cited item with a base: a reviewer reports one of those
-  changed without its row.
+  compares no earlier text and says so. The `Obligation catalog admission`
+  step of CI names the base the `Weakened-test scan` step names: on a pull
+  request `HEAD^1`, the first parent of the test merge, so the step refuses
+  what the pull request changes and nothing `main` changed; on a push the
+  commit the push started from; on the schedule and a manual run
+  `origin/main`. `admit` compares no rule text, model or cited item with a
+  base: a reviewer reports one of those changed without its row.
 
 ## Mutation runs on kestrike changes
 
