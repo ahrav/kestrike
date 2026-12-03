@@ -1,6 +1,6 @@
 //! One client holds a session with an owner that serves one object of several fragments, over a
 //! link without faults. The client polls once per turn at `turn * 100` and admits each GET at a time that no
-//! poll and no other admission has, so the poll or admission a decision time names is unambiguous. Three GETs
+//! poll and no other admission has, so the poll or admission a decision time names is unambiguous. Four GETs
 //! of that client run in turn, and `Client::terminal` is read for each:
 //!
 //! - The first GET completes. Its COMPLETE arrives in a later poll than the poll that received its START, and
@@ -10,6 +10,8 @@
 //!   `Decider::Cancel`, and the later poll leaves the terminal as it was.
 //! - The third GET waits past its deadline, which falls between two polls. Its terminal carries the time of
 //!   the first poll at or after the deadline with `Decider::Wait`.
+//! - The fourth GET names a key the owner holds no object under. Its terminal carries the time passed to the
+//!   poll that received the owner's ERROR, with `Decider::Owner` and `Outcome::Missing`.
 //!
 //! The world (storage, owner, link and client) is dropped before any assertion runs.
 
@@ -79,12 +81,22 @@ struct Waited {
     terminal: Option<Terminal>,
 }
 
-/// The three GETs' observations, or the premise that failed to form.
-type Observed = Result<(Completed, Cancelled, Waited), String>;
+/// What the GET of a key the owner holds no object under showed.
+struct Refused {
+    id: RequestId,
+    intended_us: u64,
+    admitted_us: u64,
+    /// The time of the first poll after which the outcome was decided.
+    decided_poll_us: Option<u64>,
+    terminal: Option<Terminal>,
+}
 
-/// Runs the three GETs over one client and one owner and returns what `Client::terminal` reported; the world
+/// The four GETs' observations, or the premise that failed to form.
+type Observed = Result<(Completed, Cancelled, Waited, Refused), String>;
+
+/// Runs the four GETs over one client and one owner and returns what `Client::terminal` reported; the world
 /// is dropped before the return.
-fn three_gets() -> Observed {
+fn four_gets() -> Observed {
     let object = payload(TOTAL, 23);
     let storage = storage(8);
     let buffers = arena(8);
@@ -223,6 +235,38 @@ fn three_gets() -> Observed {
         terminal: client.terminal(id),
     };
 
+    // The GET the owner refuses: no object is published under its key, so the owner answers with an ERROR.
+    let admitted_us = poll_us(turn - 1) + ADMIT_AFTER_POLL_US;
+    let intended_us = admitted_us - LAG_US;
+    let id = client
+        .get_intended(key(9), 0, TOTAL as u32, intended_us, admitted_us, 5_000_000)
+        .map_err(|refused| format!("premise: the session admits the fourth GET: {refused:?}"))?;
+    let mut refused = Refused {
+        id,
+        intended_us,
+        admitted_us,
+        decided_poll_us: None,
+        terminal: None,
+    };
+    let mut polled = turn;
+    let turn = drive(
+        &mut [&mut client],
+        &mut owner,
+        &control,
+        &nets,
+        turn,
+        5_000,
+        |clients| {
+            let now_us = poll_us(polled);
+            polled += 1;
+            if clients[0].outcome(id).is_some() {
+                refused.decided_poll_us = Some(now_us);
+            }
+            refused.decided_poll_us.is_some()
+        },
+    );
+    refused.terminal = client.terminal(id);
+
     // The owner takes the two CANCELs and returns its reads before the world is dropped.
     drive(
         &mut [&mut client],
@@ -233,17 +277,18 @@ fn three_gets() -> Observed {
         2_000,
         |_| false,
     );
-    Ok((completed, cancelled, waited))
+    Ok((completed, cancelled, waited, refused))
 }
 
 /// a GET's terminal observation carries the time of the client's latest turn or admission when its
 /// outcome was decided. A COMPLETE decides at the time of the poll that received it, a passed wait at the time
-/// of the first poll at or after the deadline, and a cancel between two polls at the time of the earlier poll;
-/// each terminal keeps the request's own id as its attempt and the caller's intended arrival.
+/// of the first poll at or after the deadline, a cancel between two polls at the time of the earlier poll, and
+/// an owner's ERROR at the time of the poll that received it; each terminal keeps the request's own id as its
+/// attempt and the caller's intended arrival.
 #[test]
 fn each_terminal_carries_the_time_of_the_poll_that_decided_it() {
-    let observed = three_gets();
-    let (completed, cancelled, waited) = match observed {
+    let observed = four_gets();
+    let (completed, cancelled, waited, refused) = match observed {
         Ok(observed) => observed,
         Err(premise) => panic!("{premise}"),
     };
@@ -329,5 +374,27 @@ fn each_terminal_carries_the_time_of_the_poll_that_decided_it() {
         "the GET whose wait passed carries the time of the first poll at or after its deadline \
          ({}), decided by the wait",
         waited.deadline_poll_us
+    );
+
+    let Some(decided_poll_us) = refused.decided_poll_us else {
+        panic!("premise: the fourth GET is decided within its turns");
+    };
+    assert!(
+        refused.admitted_us < decided_poll_us,
+        "premise: the ERROR arrives in a poll after the admission: admitted at {}, decided by the poll at \
+         {decided_poll_us}",
+        refused.admitted_us
+    );
+    assert_eq!(
+        refused.terminal,
+        Some(Terminal {
+            attempt: refused.id,
+            intended_us: refused.intended_us,
+            decided_us: decided_poll_us,
+            decided_by: Decider::Owner,
+            outcome: Outcome::Missing,
+        }),
+        "the GET of a key the owner holds no object under carries the time of the poll that received the \
+         owner's ERROR ({decided_poll_us}), decided by the owner"
     );
 }

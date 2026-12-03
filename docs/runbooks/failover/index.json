@@ -1625,6 +1625,11 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/failover/reconcile.rs",
+     "symbol": "fn create_at",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/failover/rollout/gate.rs",
      "symbol": "pub enum Command",
      "sha256": null
