@@ -38,7 +38,7 @@ use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::{ControlPlane, InstanceId, Peer};
 use crate::failover::detect::host::Revalidated;
 use crate::failover::flip::{VolumeMismatch, volume_state};
-use crate::failover::fresh::{self, LocalRecords, Refusals};
+use crate::failover::fresh::{self, Refusals};
 use crate::failover::identity::Key as ReservationKey;
 use crate::failover::poll::Holder;
 use crate::failover::reconcile::{StandbyGate, enroll_standby, records_admit_standby};
@@ -351,7 +351,7 @@ where
     C: Connect<D>,
     S: Store,
     L: WatermarkLog,
-    R: LocalSource + LocalRecords,
+    R: single_reach::HoldSource + single_reach::HoldRecords,
     K: ControlPlane,
 {
     let Sources {

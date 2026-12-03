@@ -132,21 +132,6 @@ pub trait LocalRecords {
     /// removed when the exclusion can be neither kept nor recorded again; when that removal also fails, it returns
     /// with the exclusion gone and the local record in place.
     fn release_refusal(&mut self, record: &LocalRecord) -> Result<(), AdmissionError>;
-
-    /// Durably records the single-reach hold of `record`'s attachment: the mark that no tenure of that attachment has
-    /// yet confirmed a shard record that names no checkpoint and no ancestry. `record` is the one `persist` returned.
-    /// The single-reach fresh sequence calls `hold` after `persist` succeeds and before it bumps `E`. A failed hold
-    /// write leaves the local record in place.
-    fn hold(&mut self, record: &LocalRecord) -> Result<(), AdmissionError> {
-        let _ = record;
-        Ok(())
-    }
-
-    /// Durably removes the hold that [`LocalRecords::hold`] recorded for `record`; an absent hold counts as removed.
-    fn release_hold(&mut self, record: &LocalRecord) -> Result<(), AdmissionError> {
-        let _ = record;
-        Ok(())
-    }
 }
 
 /// The first failed protocol check, including store, binding, device and post-boundary validation failures.

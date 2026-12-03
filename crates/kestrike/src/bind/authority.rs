@@ -535,7 +535,9 @@ impl crate::failover::restart::LocalSource for OwnerLock {
             Err(_) => Err(Local::Unreadable),
         }
     }
+}
 
+impl crate::failover::single_reach::HoldSource for OwnerLock {
     fn held(&self, record: &LocalRecord) -> Result<bool, crate::failover::restart::Local> {
         use crate::failover::restart::Local;
         self.stored_identity(record).map_err(|error| match error {
@@ -585,16 +587,18 @@ impl crate::failover::restart::LocalSource for FreshRecords<'_> {
         }
         Ok(record)
     }
+}
 
+impl crate::failover::single_reach::HoldSource for FreshRecords<'_> {
     fn held(&self, record: &LocalRecord) -> Result<bool, crate::failover::restart::Local> {
         self.own_record(record)
             .map_err(|_| crate::failover::restart::Local::Binding)?;
-        crate::failover::restart::LocalSource::held(self.lock, record)
+        crate::failover::single_reach::HoldSource::held(self.lock, record)
     }
 
     fn release_held(&self, record: &LocalRecord) -> Result<(), AdmissionError> {
         self.own_record(record)?;
-        crate::failover::restart::LocalSource::release_held(self.lock, record)
+        crate::failover::single_reach::HoldSource::release_held(self.lock, record)
     }
 }
 
@@ -673,16 +677,6 @@ impl crate::failover::fresh::LocalRecords for FreshRecords<'_> {
         retained
     }
 
-    fn hold(&mut self, record: &LocalRecord) -> Result<(), AdmissionError> {
-        self.own_record(record)?;
-        self.lock.write_hold(record)
-    }
-
-    fn release_hold(&mut self, record: &LocalRecord) -> Result<(), AdmissionError> {
-        self.own_record(record)?;
-        crate::failover::restart::LocalSource::release_held(self.lock, record)
-    }
-
     fn release_refusal(&mut self, record: &LocalRecord) -> Result<(), AdmissionError> {
         if record.binding() != &self.binding
             || record.pair().key.incarnation() != self.key.incarnation()
@@ -708,5 +702,17 @@ impl crate::failover::fresh::LocalRecords for FreshRecords<'_> {
             }
             _ => Ok(()),
         }
+    }
+}
+
+impl crate::failover::single_reach::HoldRecords for FreshRecords<'_> {
+    fn hold(&mut self, record: &LocalRecord) -> Result<(), AdmissionError> {
+        self.own_record(record)?;
+        self.lock.write_hold(record)
+    }
+
+    fn release_hold(&mut self, record: &LocalRecord) -> Result<(), AdmissionError> {
+        self.own_record(record)?;
+        crate::failover::single_reach::HoldSource::release_held(self.lock, record)
     }
 }

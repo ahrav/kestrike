@@ -188,7 +188,9 @@ impl LocalSource for Locals {
     fn local(&self) -> Result<LocalRecord, Local> {
         self.record.clone().ok_or(Local::Absent)
     }
+}
 
+impl HoldSource for Locals {
     fn held(&self, _: &LocalRecord) -> Result<bool, Local> {
         if self.fail_held {
             return Err(Local::Unreadable);
@@ -228,7 +230,9 @@ impl LocalRecords for Locals {
         self.markers += 1;
         Ok(())
     }
+}
 
+impl HoldRecords for Locals {
     fn hold(&mut self, _: &LocalRecord) -> Result<(), AdmissionError> {
         if self.fail_hold {
             return Err(AdmissionError::DurableWrite);
@@ -239,6 +243,36 @@ impl LocalRecords for Locals {
 
     fn release_hold(&mut self, _: &LocalRecord) -> Result<(), AdmissionError> {
         self.release()
+    }
+}
+
+impl HoldSource for restart_fixture::Stored {
+    fn held(&self, _: &LocalRecord) -> Result<bool, Local> {
+        Ok(false)
+    }
+
+    fn release_held(&self, _: &LocalRecord) -> Result<(), AdmissionError> {
+        Ok(())
+    }
+}
+
+impl HoldSource for fresh_fixture::Records {
+    fn held(&self, _: &LocalRecord) -> Result<bool, Local> {
+        Ok(false)
+    }
+
+    fn release_held(&self, _: &LocalRecord) -> Result<(), AdmissionError> {
+        Ok(())
+    }
+}
+
+impl HoldRecords for fresh_fixture::Records {
+    fn hold(&mut self, _: &LocalRecord) -> Result<(), AdmissionError> {
+        Ok(())
+    }
+
+    fn release_hold(&mut self, _: &LocalRecord) -> Result<(), AdmissionError> {
+        Ok(())
     }
 }
 
@@ -466,7 +500,7 @@ fn assert_partial_fence(store: &Shared, refused: &Refused, seeded: u64) {
 }
 
 /// Whether the hold of `local`'s own record stands.
-fn hold_of(local: &impl LocalSource) -> Result<bool, Local> {
+fn hold_of(local: &impl HoldSource) -> Result<bool, Local> {
     local.held(&local.local()?)
 }
 
@@ -736,6 +770,37 @@ fn single_reach_check_unconfirmed_on_a_raced_name_under_the_hold() {
         );
         assert_eq!(shard_now(&store).attempts, attempts + 1);
     }
+}
+
+#[test]
+fn a_restart_under_the_hold_whose_bump_committed_a_named_record_refuses_unconfirmed_and_mints_nothing()
+ {
+    use crate::host::{Exit, Refusal as HostRefusal, Role};
+    let store = restart_store(naming(1, 2));
+    let fenced = fences(&store);
+    let local = Locals::holding(restart_fixture::sample().0.unwrap(), true);
+    let mut script = restart_script();
+    let refused = with_plant(Plant::IgnoresHold, || {
+        restart_for(restart_holder(), instance())
+            .run(&mut client(&store), &local, &mut script)
+            .map(drop)
+    })
+    .expect_err("a bump of a named record under the hold returns no tenure");
+    assert_eq!(refused.check, SingleReachCheck::Unconfirmed);
+    assert_eq!(shard_now(&store).attempts, 2, "the bump committed");
+    assert_eq!(
+        refused.recovery,
+        Some(Target::of(&shard_now(&store))),
+        "the refusal names the bumped tenure"
+    );
+    assert_eq!(script.calls(), ["start", "ready"], "no mint");
+    assert_eq!(fences(&store), fenced, "every page keeps its fence");
+    assert!(local.held.get(), "the hold stands");
+    assert_eq!(
+        crate::host::recover::single_exit(&refused, Role::Restart).0,
+        Exit::Refused(HostRefusal::SingleReach(SingleReachCheck::Unconfirmed)),
+        "the incarnation parks"
+    );
 }
 
 /// A hold whose presence cannot be read is no absent hold: the restart over a named record ends `Local(Unreadable)`
@@ -1072,7 +1137,7 @@ const FRESH_ROWS: [FreshCrash; 16] = [
 ];
 
 /// The second return value is true when `refused.check` matches the check expected for `row`.
-fn fresh_stop<L: LocalRecords>(
+fn fresh_stop<L: HoldRecords>(
     store: &Shared,
     reach: Reach,
     row: FreshCrash,
@@ -1178,7 +1243,7 @@ fn fresh_stop<L: LocalRecords>(
     (refused, matches)
 }
 
-fn fresh_next_start<L: LocalRecords + LocalSource>(
+fn fresh_next_start<L: HoldRecords + HoldSource>(
     store: &Shared,
     reach: Reach,
     row: FreshCrash,
@@ -1302,7 +1367,7 @@ fn fresh_next_start_over_a_name(
     store: &Shared,
     reach: Reach,
     row: FreshCrash,
-    local: &impl LocalSource,
+    local: &impl HoldSource,
 ) {
     let (before, version) = (shard_now(store), shard_version(store));
     let held = hold_of(local);
@@ -1402,7 +1467,7 @@ fn negative_control_a_fresh_sequence_that_skips_the_hold_s_write() {
 }
 
 #[test]
-#[should_panic(expected = "a name no tenure judged is refused")]
+#[should_panic(expected = "the refusal precedes the connect")]
 fn negative_control_a_restart_that_ignores_the_hold() {
     with_plant(Plant::IgnoresHold, fresh_crash_table);
 }
@@ -1553,7 +1618,7 @@ fn each_pair_of_reach_and_statement_ends_with_the_sequences_code() {
     }
 }
 
-fn restart_refuses(store: &Shared, local: &impl LocalSource) -> (Refused, Vec<&'static str>) {
+fn restart_refuses(store: &Shared, local: &impl HoldSource) -> (Refused, Vec<&'static str>) {
     let mut script = restart_script();
     let refused = restart_for(restart_holder(), instance())
         .run(&mut client(store), local, &mut script)
@@ -3530,7 +3595,7 @@ fn coverage_refusal_then_boundary(
     store: &Shared,
     holder: Holder,
     reach: Reach,
-    local: &impl LocalSource,
+    local: &impl HoldSource,
     script: fn() -> Script,
 ) {
     let n = shard_now(store).attempts;

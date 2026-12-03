@@ -8,6 +8,7 @@ use crate::failover::assignment::{Assignment, AuthenticatedAssignment};
 use crate::failover::assignment_tests::{HOST_KEY, other_record, record, sample, verified};
 use crate::failover::record::{LocalRecord, RecordError};
 use crate::failover::restart::Local;
+use crate::failover::single_reach::{HoldRecords, HoldSource};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -2580,7 +2581,6 @@ const HOLD_NAME: &str =
 /// sources read and release the same file. The local record and the marker's reads stay as they were.
 #[test]
 fn the_hold_file_stands_whatever_its_bytes_until_a_release_removes_it() {
-    use crate::failover::fresh::LocalRecords;
     use crate::failover::restart::LocalSource;
     let setup = owner_setup();
     let own = crate::failover::fresh::tests::local_record();
@@ -2670,8 +2670,6 @@ fn the_hold_file_stands_whatever_its_bytes_until_a_release_removes_it() {
 /// original file bytes.
 #[test]
 fn a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_step_left_it() {
-    use crate::failover::fresh::LocalRecords;
-    use crate::failover::restart::LocalSource;
     let setup = owner_setup();
     let own = crate::failover::fresh::tests::local_record();
     let authority = fs::read(setup.state.join("authority")).unwrap();
@@ -2886,8 +2884,6 @@ fn a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_st
 
 #[test]
 fn a_release_whose_probe_behind_the_failed_removal_errors_writes_no_standing_hold_over() {
-    use crate::failover::fresh::LocalRecords;
-    use crate::failover::restart::LocalSource;
     let setup = owner_setup();
     let own = crate::failover::fresh::tests::local_record();
     let path = hold_path(&setup, &own);
@@ -2960,8 +2956,6 @@ fn a_release_whose_probe_behind_the_failed_removal_errors_writes_no_standing_hol
 #[test]
 fn a_write_back_whose_exclusive_create_fails_behind_its_create_leaves_an_entry_that_counts_as_the_hold()
  {
-    use crate::failover::fresh::LocalRecords;
-    use crate::failover::restart::LocalSource;
     let setup = owner_setup();
     let own = crate::failover::fresh::tests::local_record();
     let path = hold_path(&setup, &own);
@@ -3053,8 +3047,6 @@ fn a_write_back_whose_exclusive_create_fails_behind_its_create_leaves_an_entry_t
 /// The directory's open precedes the unlink, so `ENOENT` at the open or at the unlink leaves the entry as it stood.
 #[test]
 fn a_release_that_fails_with_an_absent_entry_behind_its_unlink_writes_the_hold_back() {
-    use crate::failover::fresh::LocalRecords;
-    use crate::failover::restart::LocalSource;
     let setup = owner_setup();
     let own = crate::failover::fresh::tests::local_record();
     let path = hold_path(&setup, &own);
@@ -3098,8 +3090,6 @@ fn a_release_that_fails_with_an_absent_entry_behind_its_unlink_writes_the_hold_b
 /// answers by the exact name, and a release removes its own file alone.
 #[test]
 fn a_hold_of_another_attachment_is_neither_read_nor_removed() {
-    use crate::failover::fresh::LocalRecords;
-    use crate::failover::restart::LocalSource;
     let setup = owner_setup();
     let own = crate::failover::fresh::tests::local_record();
     let other = hold_path(&setup, &other_record());
@@ -3115,7 +3105,7 @@ fn a_hold_of_another_attachment_is_neither_read_nor_removed() {
     local.hold(&own).unwrap();
     assert_eq!(setup.lock.release_held(&own), Ok(()));
     local.hold(&own).unwrap();
-    assert_eq!(LocalSource::release_held(&local, &own), Ok(()));
+    assert_eq!(HoldSource::release_held(&local, &own), Ok(()));
     assert_eq!(
         fs::read(&other).unwrap(),
         other_record().encode().unwrap(),
@@ -3128,8 +3118,6 @@ fn a_hold_of_another_attachment_is_neither_read_nor_removed() {
 /// alone: a record of another attachment refuses `Binding` at the read and at the release, and the hold stays.
 #[test]
 fn the_fresh_records_refuse_a_hold_read_or_release_for_a_record_of_another_binding() {
-    use crate::failover::fresh::LocalRecords;
-    use crate::failover::restart::LocalSource;
     let setup = owner_setup();
     let own = crate::failover::fresh::tests::local_record();
     let mut local = owner_records(&setup);
@@ -3167,7 +3155,7 @@ fn the_fresh_records_refuse_a_hold_read_or_release_for_a_record_of_another_bindi
         );
         assert_eq!(local.held(&foreign), Err(Local::Binding), "{case}");
         assert_eq!(
-            LocalSource::release_held(&local, &foreign),
+            HoldSource::release_held(&local, &foreign),
             Err(AdmissionError::Binding),
             "{case}: the restart's release"
         );
@@ -3270,7 +3258,6 @@ fn a_restart_over_the_owner_lock_refuses_unreadable_where_the_hold_s_read_cannot
 /// and without such a name the next restart bumps again and removes the hold.
 #[test]
 fn a_restart_whose_release_fails_behind_its_unlink_ends_release_with_the_hold_standing() {
-    use crate::failover::fresh::LocalRecords;
     use crate::failover::records::{NamedCheckpoint, ShardRecord};
     use crate::failover::single_reach::SingleReachCheck;
     use crate::failover::single_reach::tests::{
@@ -3385,7 +3372,6 @@ fn a_restart_whose_release_fails_behind_its_unlink_ends_release_with_the_hold_st
 /// record changes to B refuses `Binding` at the read and at the release, and B's hold keeps its bytes.
 #[test]
 fn the_owner_lock_gates_the_hold_s_read_and_release_by_the_stored_local_record() {
-    use crate::failover::fresh::LocalRecords;
     use crate::failover::records::{NamedCheckpoint, ShardRecord};
     use crate::failover::restart::LocalSource;
     use crate::failover::single_reach::SingleReachCheck;
@@ -3400,6 +3386,8 @@ fn the_owner_lock_gates_the_hold_s_read_and_release_by_the_stored_local_record()
             self.2.set(self.2.get() + 1);
             Ok(self.1.clone())
         }
+    }
+    impl HoldSource for Admitted<'_> {
         fn held(&self, record: &LocalRecord) -> Result<bool, Local> {
             self.0.held(record)
         }
@@ -3508,7 +3496,7 @@ fn the_owner_lock_gates_the_hold_s_read_and_release_by_the_stored_local_record()
         let mut fresh = owner_records(&setup);
         assert_eq!(fresh.held(&own), Err(Local::Binding));
         assert_eq!(
-            LocalSource::release_held(&fresh, &own),
+            HoldSource::release_held(&fresh, &own),
             Err(AdmissionError::Binding),
             "the fresh records are A's and the stored record is B's"
         );
@@ -3525,8 +3513,6 @@ fn the_owner_lock_gates_the_hold_s_read_and_release_by_the_stored_local_record()
 /// Each answer of the owner lock's gate, by the stored local record it reads.
 #[test]
 fn the_owner_lock_s_gate_answers_by_the_stored_local_record_s_state() {
-    use crate::failover::fresh::LocalRecords;
-    use crate::failover::restart::LocalSource;
     let setup = owner_setup();
     let own = crate::failover::fresh::tests::local_record();
     owner_records(&setup).hold(&own).unwrap();
@@ -3568,8 +3554,6 @@ fn the_owner_lock_s_gate_answers_by_the_stored_local_record_s_state() {
 /// state and returns `AdmissionError::DurableWrite`.
 #[test]
 fn a_hold_probe_that_fails_refuses_the_read_and_the_release_and_leaves_the_entry() {
-    use crate::failover::fresh::LocalRecords;
-    use crate::failover::restart::LocalSource;
     let setup = owner_setup();
     let own = crate::failover::fresh::tests::local_record();
     let mut local = owner_records(&setup);
@@ -3623,8 +3607,6 @@ fn a_hold_probe_that_fails_refuses_the_read_and_the_release_and_leaves_the_entry
 /// restart over it ends `Local(Unreadable)` before any device call.
 #[test]
 fn an_unreadable_state_directory_refuses_the_hold_s_read_as_unreadable() {
-    use crate::failover::fresh::LocalRecords;
-    use crate::failover::restart::LocalSource;
     use crate::failover::single_reach::SingleReachCheck;
     use crate::failover::single_reach::tests::{
         Script, fresh_store, instance, restart_for, single,

@@ -227,20 +227,6 @@ pub trait Device {
 /// The host-local record the sequence reads at step 2.
 pub trait LocalSource {
     fn local(&self) -> Result<LocalRecord, Local>;
-
-    /// Returns `true` while the single-reach hold of the local record's attachment stands.
-    fn held(&self, record: &LocalRecord) -> Result<bool, Local> {
-        let _ = record;
-        Ok(false)
-    }
-
-    fn release_held(
-        &self,
-        record: &LocalRecord,
-    ) -> Result<(), crate::failover::admission::AdmissionError> {
-        let _ = record;
-        Ok(())
-    }
 }
 
 /// A device step that ended without success: the device's status, or `None` when the device gave no status for the
@@ -1175,11 +1161,22 @@ pub(crate) fn bound(
     source: &impl LocalSource,
     volume: &VolumeRecord,
 ) -> Result<Pair, Local> {
+    bound_record(holder, source, volume).map(|(_, own)| own)
+}
+
+/// Both checks use the same `source` read: `holder` must bind the record, and its pair must already be enrolled in
+/// `volume`.
+pub(crate) fn bound_record(
+    holder: &Holder,
+    source: &impl LocalSource,
+    volume: &VolumeRecord,
+) -> Result<(LocalRecord, Pair), Local> {
     let record = source.local()?;
     if !holder.binds(record.binding()) {
         return Err(Local::Binding);
     }
-    enrolled(holder, volume, record.pair())
+    let own = enrolled(holder, volume, record.pair())?;
+    Ok((record, own))
 }
 
 /// The pair `volume` enrolls for the holder's live attach when it is `pair`. INSTANCE-BOUND: an entry for that attach

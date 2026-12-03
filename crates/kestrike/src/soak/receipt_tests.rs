@@ -273,7 +273,7 @@ fn a_receipt_beside_a_retained_refusal_record_opens_and_the_record_survives() {
 #[test]
 fn a_receipt_naming_or_linking_a_hold_file_or_its_staging_file_is_refused_and_the_file_survives() {
     use crate::bind::authority_tests::{hold_path, owner_records, owner_setup};
-    use crate::failover::fresh::LocalRecords;
+    use crate::failover::single_reach::HoldRecords;
     let setup = owner_setup();
     let own = crate::failover::fresh::tests::local_record();
     owner_records(&setup).hold(&own).unwrap();
