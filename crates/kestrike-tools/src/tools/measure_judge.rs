@@ -128,10 +128,10 @@ not 0, whose options differ from the job file's in count, order, key or value or
 not its section's, a short or dropped transfer, an undriven side that moved, a driven side whose
 lat_ns.N is not its total_ios, a prefill whose bytes are not the span and a timed job outside the
 run-time bounds of measure-judge fio. Each name is a word, its device unchecked: before fio runs,
-the operator verifies each device's identity and that nothing else uses it. It takes no --targets,
-exits as measure-judge fio does, reads the shape and devices files up to 1 MiB, and exits 1 for what
-measure-tape fio-shape-job refuses, a table_depth - read_commands below 1, and a workload whose
-raw_flush is true among them.
+the operator verifies on its host each device's identity, that nothing else uses it and that no two
+share a block. It takes no --targets, exits as measure-judge fio does, reads the shape and devices
+files up to 1 MiB, and exits 1 for what measure-tape fio-shape-job refuses, a table_depth -
+read_commands below 1, and a workload whose raw_flush is true among them.
 A samples file is read up to 8 GiB, each of its lines up to 4,096 bytes, an fio output up to 16 MiB
 and a workload or targets file up to 1 MiB; a larger file or line is refused with exit 1. So is a
 file that yields more bytes than the length it reported, whether it grew or its file system reports

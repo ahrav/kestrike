@@ -62,17 +62,17 @@ file is one JSON object of exactly read_ops, read_commands, read_ahead, buffer_b
 and metadata_commands, each an integer inside its type (u32, u32, u8, u32, u16, u32). The devices
 file holds 1 to 64 names, one a line, each ended by a line feed, each once, of at most 4,095 bytes
 and a word the rules of DEVICE admit with no '$', which fio expands in a job file. Both words read
-names alone: before fio runs, the operator verifies each device's identity and that nothing else
-uses it, so the names are distinct disposable targets that share no block. The job file holds the
-prefill, the read rate and the write rate, each one job a device, named by its section and the
-device's index; the first job of a section alone holds stonewall=1, so fio runs a section's jobs at
-once and the sections in turn; each job holds filename=DEVICE and both digests in its description.
-The prefill writes each device's span in 1 MiB requests; its data is lost. The read rate reads at
-random at depth read_commands, the write rate in sequence at table_depth - read_commands, both in
-requests of buffer_bytes for durations.saturation_s uncapped. It exits 1 for a buffer_bytes that is
-0, no multiple of 4,096, above 2,147,418,112 bytes or no divisor of the span, a read_commands of 0,
-a table_depth - read_commands below 1, and a workload whose raw_flush is true. fio runs it with no
---filename: each job names its own device, as
+names alone: before fio runs, the operator verifies on its host each device's identity, that nothing
+else uses it and that no two share a block. The job file holds the prefill, the read rate and the
+write rate, each one job a device, named by its section and the device's index; the first job of a
+section alone holds stonewall=1, so fio runs a section's jobs at once and the sections in turn; each
+job holds filename=DEVICE and both digests in its description. The prefill writes each device's span
+in 1 MiB requests; its data is lost. The read rate reads at random at depth read_commands, the write
+rate in sequence at table_depth - read_commands, both in requests of buffer_bytes for
+durations.saturation_s uncapped. It exits 1 for a buffer_bytes that is 0, no multiple of 4,096,
+above 2,147,418,112 bytes or no divisor of the span, a read_commands of 0, a table_depth -
+read_commands below 1, and a workload whose raw_flush is true. fio runs it with no --filename: each
+job names its own device, as
   fio --size=BYTES --output-format=json --output='OUTPUT' './JOBFILE'
 These statuses hold for the faults the tool detects. A signal's default action ends the run with no
 exit status of the tool's, which a caller reads as a failure: a write past a file size limit raises
