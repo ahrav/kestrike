@@ -5,6 +5,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use super::super::attempt_tests::service;
 use super::super::device::{IO_UNIT, Operation, PoolKind};
 use super::super::grace_tests::refs;
+use super::super::owner::Pool;
 use super::super::owner_fixture::write_tokens;
 use super::super::publish_tests::key;
 use super::super::volume_fixture::{DEPTH, Device, ample_io, settle, step};
@@ -24,8 +25,19 @@ fn first_submit_panics_on(plant: impl Fn(u64) -> u64) {
 }
 
 /// Begins a set of `units` units with nothing outstanding, replaces its slot's word with `plant` of it, and
-/// checks that the set's first submit panics before the driver call with nothing changed.
+/// checks that the set's first submit panics before the driver call with nothing changed. A check that fails
+/// unwinds with the planted reserved bits cleared, so it fails by its own panic.
 fn first_submit_panics_over(units: u32, plant: &impl Fn(u64) -> u64) {
+    /// Clears the reserved bits of a slot's word when dropped.
+    struct ClearReserved<'p>(&'p Pool, usize);
+
+    impl Drop for ClearReserved<'_> {
+        fn drop(&mut self) {
+            self.0
+                .edit_word(self.1, |current| current & !word::RESERVED);
+        }
+    }
+
     let storage = storage(1);
     let arena = arena();
     let (mut volume, control) = attach(&storage, &arena, TICK);
@@ -39,6 +51,9 @@ fn first_submit_panics_over(units: u32, plant: &impl Fn(u64) -> u64) {
     assert_eq!(volume.write_outstanding(set), Some(0));
 
     pool.edit_word(slot, plant);
+    // Declared after the reservation, so an unwind drops it first: the reservation's drop reads the slot's
+    // state, which panics on a reserved bit, and a panic during an unwind aborts the run.
+    let _reserved = ClearReserved(pool, slot);
     let planted = pool.word(slot);
     assert_ne!(planted, clean, "the plant changes the word");
 
@@ -64,8 +79,6 @@ fn first_submit_panics_over(units: u32, plant: &impl Fn(u64) -> u64) {
     let payload = match outcome {
         Err(payload) => payload,
         Ok(returned) => {
-            // A reserved bit left in the word would panic again in the fixture's drop and abort the run.
-            pool.edit_word(slot, |current| current & !word::RESERVED);
             panic!(
                 "the first submit returned {returned:?} on a slot word {planted:#x} that refuses the install; \
                  the device accepted {} write(s)",
