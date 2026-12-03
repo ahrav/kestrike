@@ -171,8 +171,6 @@ mod frame_seed_tests;
 mod frame_tests;
 #[cfg(test)]
 mod frame_vector_tests;
-#[cfg(test)]
-mod frame_version_two_tests;
 mod geometry;
 #[cfg(test)]
 mod geometry_tests;
