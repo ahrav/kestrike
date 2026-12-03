@@ -266,7 +266,7 @@ fn the_rows_hold_each_function_s_recorded_count() {
         ("date_of", 9),
         ("day_number", 70),
         ("lift_contradictions", 143),
-        ("register", 165),
+        ("register", 167),
         ("valid_until", 175),
         ("verdict", 125),
     ];
@@ -1283,6 +1283,14 @@ fn the_fault_of_an_earlier_read_stands_ahead_of_a_later_one() {
             "a record item holds no member 'floor'",
         ),
         (
+            "register: the fault of record items of a number in a record without authority",
+            "the record's items are a number, a boolean or null, so they are not iterated",
+        ),
+        (
+            "register: the fault of a record item of a number in a record without authority",
+            "a record item is no object, so its member 'floor' is unread",
+        ),
+        (
             "valid_until: the fault of an identity date off the calendar under an age past the calendar",
             "an evidence date is no calendar date",
         ),
@@ -1307,6 +1315,20 @@ fn the_fault_of_an_earlier_read_stands_ahead_of_a_later_one() {
             "KeyError",
             "register: the fault of an authority of a list",
             "TypeError",
+        ),
+        (
+            "register: the fault of record items of a number in a record without authority",
+            r#"[["set",["record","items"],5],["drop",["record","authority"]]]"#.to_owned(),
+            "TypeError",
+            "register: the fault of a record without authority",
+            "KeyError",
+        ),
+        (
+            "register: the fault of a record item of a number in a record without authority",
+            r#"[["set",["record","items",0],5],["drop",["record","authority"]]]"#.to_owned(),
+            "TypeError",
+            "register: the fault of a record without authority",
+            "KeyError",
         ),
         (
             "valid_until: the fault of an identity date off the calendar under an age of a text",
