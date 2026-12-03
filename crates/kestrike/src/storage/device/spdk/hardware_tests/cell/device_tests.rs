@@ -241,7 +241,8 @@ fn a_tenure_of_a_shape_with_no_cpu_pair_is_refused_ahead_of_the_environment() {
     let (held, _) = mappings.standing(Check::Current).unwrap();
     let refused = unmarked(&host, (&state, boot), &held, marked, started(None)).map(drop);
     assert_eq!(refused, Err(Untenured::refused("recovery-cpus".to_owned())));
-    assert!(OwnerLock::acquire(&state).is_ok());
+    let free = freed(|| OwnerLock::acquire(&state).map_err(|_| "the owner lock".to_owned()));
+    assert!(free.is_ok());
 }
 
 #[test]
