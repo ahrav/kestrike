@@ -129,7 +129,13 @@ including its work-item marker, parent link, blocker edge, and execution order.
 Check every line of a preview against the public-content rule under
 [Backend](#backend), and then apply exactly that mutation set. A checked
 preview does not replace an approval that a narrower contract requires for the
-mutation.
+mutation. Before the first create command, read the highest number the
+repository holds, issues and pull requests together, and keep it in the run's
+journal. It is the higher of the two numbers these print:
+
+`gh issue list -R ahrav/kestrike --state all --limit 1 --json number`
+
+`gh pr list -R ahrav/kestrike --state all --limit 1 --json number`
 
 A reference to an item in the same set does not exist before publication.
 Show it as `<ref: <marker>>`, where `<marker>` is the referenced item's
