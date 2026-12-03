@@ -1108,3 +1108,83 @@ fn stop_asks_systemd_to_stop_a_unit_that_appears_in_a_later_census() {
     assert_eq!(units.stopped, ["made-run-1-4-1", "made-run-1-4-2"]);
     assert!(units.live.is_empty());
 }
+
+const UNLISTED: &str = "systemctl list-units: exit status: 1";
+
+pub(crate) struct Unlisted {
+    pub(crate) listings: u32,
+    pub(crate) live: Vec<String>,
+    pub(crate) stopped: Vec<String>,
+}
+
+impl Unlisted {
+    pub(crate) fn behind(listings: u32, live: &[String]) -> Self {
+        Self {
+            listings,
+            live: live.to_vec(),
+            stopped: Vec::new(),
+        }
+    }
+}
+
+impl Units for Unlisted {
+    fn active(&mut self, _: &str, _: u64) -> Result<Vec<Live>, String> {
+        let Some(left) = self.listings.checked_sub(1) else {
+            return Err(UNLISTED.to_owned());
+        };
+        self.listings = left;
+        let live = |unit: &String| Live {
+            unit: unit.clone(),
+            state: Some("active".to_owned()),
+        };
+        Ok(self.live.iter().map(live).collect())
+    }
+
+    fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, String> {
+        self.stopped.push(unit.to_owned());
+        Ok(Stopped::Ended)
+    }
+}
+
+#[test]
+fn the_wait_for_the_open_record_ends_with_the_error_of_a_failed_listing() {
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    let unit = [unit_name(&base, 1)];
+    for listings in [0, 1] {
+        let mut units = Unlisted::behind(listings, &unit);
+        let waited = awaited((dir, &base, 1), &mut units, (&mut clock(), u64::MAX));
+        assert_eq!(waited, Err(UNLISTED.to_owned()), "listings {listings}");
+    }
+    let line = open_record(&base, 1, &record(Opened::Refused));
+    publish(dir, "open", 1, &line);
+    let mut units = Unlisted::behind(0, &[]);
+    let waited = awaited((dir, &base, 1), &mut units, (&mut clock(), u64::MAX));
+    assert_eq!(waited, Err(UNLISTED.to_owned()), "an open record unready");
+}
+
+#[test]
+fn the_wait_for_the_units_end_ends_with_the_error_of_a_failed_listing() {
+    let scratch = Scratch::new();
+    let base = base(scratch.path());
+    let unit = [unit_name(&base, 1)];
+    for listings in [0, 1] {
+        let mut units = Unlisted::behind(listings, &unit);
+        let waited = ended(&base, &mut units, (&mut clock(), u64::MAX));
+        assert_eq!(waited, Err(UNLISTED.to_owned()), "listings {listings}");
+        assert_eq!(units.stopped.len(), listings as usize);
+    }
+}
+
+#[test]
+fn a_failed_start_s_cleanup_ends_with_the_error_of_a_failed_listing() {
+    let scratch = Scratch::new();
+    let base = base(scratch.path());
+    let unit = [unit_name(&base, 1)];
+    for listings in [0, 1] {
+        let mut units = Unlisted::behind(listings, &unit);
+        let waited = super::commands::ceased(&mut units, &base, 1, &mut clock());
+        assert_eq!(waited, Err(UNLISTED.to_owned()), "listings {listings}");
+        assert_eq!(units.stopped, unit);
+    }
+}
