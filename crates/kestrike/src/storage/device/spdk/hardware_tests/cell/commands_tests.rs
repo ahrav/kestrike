@@ -2580,6 +2580,31 @@ fn fill_and_check_refuse_a_workload_at_the_pattern_records_staging_name() {
 }
 
 #[test]
+fn fill_refuses_a_peer_open_record_at_the_pattern_records_staging_name() {
+    let mut cell = Cell::new(Opened::Warm);
+    succeeding(
+        &mut cell,
+        &Header::new("peer-run", 9, SEED, KEYS),
+        &[(0, 1)],
+    );
+    let (open, ledger) = cell.exercise.peer.clone().unwrap();
+    let staged = cell.dir().join("cell-pattern.tmp");
+    std::fs::copy(&open, &staged).unwrap();
+    let record = std::fs::read(&staged).unwrap();
+    cell.exercise.peer = Some((staged.clone(), ledger));
+    let mut mem = Mem::new();
+    assert_eq!((cell.fill(&mut mem), mem.asked), (2, 0));
+    assert_eq!(std::fs::read(&staged).unwrap(), record);
+    assert!(!cell.dir().join("cell-pattern").exists());
+    cell.exercise.peer = Some((open, cell.exercise.peer.clone().unwrap().1));
+    assert_eq!(
+        cell.fill(&mut mem),
+        0,
+        "the same pair outside the state directory"
+    );
+}
+
+#[test]
 fn fill_and_check_refuse_a_peer_ledger_that_is_the_local_ledger() {
     for linked in [false, true] {
         let mut cell = Cell::new(Opened::Warm);
