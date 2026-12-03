@@ -201,9 +201,9 @@ fn last_closer(text: &str) -> Option<usize> {
     text.rfind("-->")
 }
 
-/// `untagged` preserves every line feed and removes the [`TAG`] matches that [`matched`] finds within
+/// `untagged` preserves every line feed and removes the `TAG` matches that `matched` finds within
 /// each line.
-fn untagged(text: &str) -> String {
+pub fn untagged(text: &str) -> String {
     let mut kept = String::with_capacity(text.len());
     for (at, part) in text.split('\n').enumerate() {
         if at > 0 {
