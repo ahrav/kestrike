@@ -1,7 +1,7 @@
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::MetadataExt as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use super::store::Opened;
@@ -87,21 +87,39 @@ pub(super) fn operator_reservations(
     read: impl Fn(&'static str) -> Result<String, OperatorInputError>,
 ) -> Result<ReservationLimits, OperatorInputError> {
     let read: Read<'_> = &read;
-    let limits = ReservationLimits::new(
+    reservation_limits(
         count(read, "KESTRIKE_N_REG")?,
         count(read, "KESTRIKE_N_RESV")?,
-        number(read, "KESTRIKE_T_REPORT")?,
-        number(read, "KESTRIKE_T_PA")?,
+        (
+            number(read, "KESTRIKE_T_REPORT")?,
+            number(read, "KESTRIKE_T_PA")?,
+        ),
+        "KESTRIKE_T_REPORT or KESTRIKE_T_PA",
     )
-    .map_err(|error| {
-        OperatorInputError::Invalid(match error {
-            crate::storage::ReservationLimitsError::Registrants => "KESTRIKE_N_REG",
-            crate::storage::ReservationLimitsError::Commands => "KESTRIKE_N_RESV",
-            crate::storage::ReservationLimitsError::Deadline => {
-                "KESTRIKE_T_REPORT or KESTRIKE_T_PA"
-            }
-        })
-    })?;
+}
+
+/// The reservation limits of a bound run. `registrants` is positive, `commands` equals [`COMMANDS`], the Report
+/// deadline and the preempt deadline in `deadlines` are positive, and the Extended Report for `registrants` fits
+/// one [`HUGEPAGE`]. `deadline` is the input name reported for a zero deadline.
+///
+/// # Errors
+///
+/// The first failed check returns `Invalid` with the input name.
+pub(super) fn reservation_limits(
+    registrants: u32,
+    commands: u32,
+    deadlines: (u64, u64),
+    deadline: &'static str,
+) -> Result<ReservationLimits, OperatorInputError> {
+    let limits = ReservationLimits::new(registrants, commands, deadlines.0, deadlines.1).map_err(
+        |error| {
+            OperatorInputError::Invalid(match error {
+                crate::storage::ReservationLimitsError::Registrants => "KESTRIKE_N_REG",
+                crate::storage::ReservationLimitsError::Commands => "KESTRIKE_N_RESV",
+                crate::storage::ReservationLimitsError::Deadline => deadline,
+            })
+        },
+    )?;
     if limits.commands() != COMMANDS {
         return Err(OperatorInputError::Invalid("KESTRIKE_N_RESV"));
     }
@@ -470,16 +488,17 @@ pub fn soak_bound<W: Write>(
     bound: BoundConfig,
     receipt: impl FnOnce(&Path) -> Result<W, String>,
 ) -> Result<Option<SoakFailure>, String> {
-    let reservations = super::policy::reservation_inputs(|name| {
-        std::env::var(name).map_err(|_| OperatorInputError::Missing(name))
-    })
+    let reservations = super::policy::reservation_inputs(
+        |name| std::env::var(name).map_err(|_| OperatorInputError::Missing(name)),
+        mappings,
+    )
     .map_err(|error| format!("reservation inputs: {error}"))?;
     let serving =
         operator_serving(|name| std::env::var(name).map_err(|_| OperatorInputError::Missing(name)))
             .map_err(|error| format!("serving inputs: {error}"))?;
     let mut lock = owner_lock(mappings)?;
     let receipt = receipt(lock.state_dir())?;
-    let (nvme, reach, opened, claim) = store_opened(&Host::system(), &mut lock)?;
+    let (nvme, reach, opened, claim) = store_opened(&Host::system(), &mut lock, reservations)?;
     let Opened {
         session,
         mut client,
@@ -565,10 +584,11 @@ pub(super) fn composed<'c>(
 pub(super) fn store_opened(
     host: &Host,
     lock: &mut OwnerLock,
+    reservations: Option<ReservationLimits>,
 ) -> Result<(NvmeBinding, Reach, Opened, Option<DeviceClaim>), String> {
     let Recorded { nvme, .. } = recorded(host, lock)?;
     let reach = super::store::reach(&nvme);
-    super::policy::admitted(&nvme, reach).map_err(|refused| refused.to_string())?;
+    super::policy::admitted(&nvme, reach, reservations).map_err(|refused| refused.to_string())?;
     let claim = (reach != Reach::Shared)
         .then(|| DeviceClaim::acquire(host, &nvme))
         .transpose()
@@ -620,6 +640,28 @@ pub(super) fn owner_lock(mappings: &Path) -> Result<OwnerLock, String> {
 }
 
 pub(super) fn owner_lock_on(host: &Host, mappings: &Path) -> Result<OwnerLock, String> {
+    let state = state_directory(host, mappings)?;
+    let lock = OwnerLock::acquire(&state).map_err(|error| format!("owner lock: {error}"))?;
+    lock.check_authority_directory()
+        .map_err(|error| rule_refused(&error))?;
+    Ok(lock)
+}
+
+fn rule_refused(error: &dyn std::fmt::Debug) -> String {
+    format!(
+        "state directory: a 0700 directory of this user under ancestors only root or this user can write, outside /run and /var/run: {error:?}"
+    )
+}
+
+/// Returns the canonical parent directory of `mappings`. The parent satisfies the state-directory rule of
+/// [`owner_lock`], and the parent's path stays outside every proc file system. The check reads only entry
+/// metadata, link targets and the host's mount table.
+///
+/// # Errors
+///
+/// The function returns an error if the final path component differs from the literal name `"mappings"`, the
+/// path has no parent, the function cannot read the host's mount table, or the parent fails the directory check.
+pub(super) fn state_directory(host: &Host, mappings: &Path) -> Result<PathBuf, String> {
     if !names_mappings(mappings) {
         return Err(format!(
             "a mappings path whose last component is `mappings`: {}",
@@ -630,13 +672,8 @@ pub(super) fn owner_lock_on(host: &Host, mappings: &Path) -> Result<OwnerLock, S
         current if current.as_os_str().is_empty() => Path::new("."),
         state => state,
     };
-    let refused = |error: &dyn std::fmt::Debug| {
-        format!(
-            "state directory: a 0700 directory of this user under ancestors only root or this user can write, outside /run and /var/run: {error:?}"
-        )
-    };
     let owner = std::fs::metadata("/proc/self")
-        .map_err(|error| refused(&error.kind()))?
+        .map_err(|error| rule_refused(&error.kind()))?
         .uid();
     let proc_mounts = host
         .proc_mounts()
@@ -657,14 +694,11 @@ pub(super) fn owner_lock_on(host: &Host, mappings: &Path) -> Result<OwnerLock, S
         }
         match std::fs::canonicalize(state) {
             Err(error) => format!("owner lock: {error}"),
-            Ok(_) => refused(&component),
+            Ok(_) => rule_refused(&component),
         }
     })?;
-    authority_directory(&state).map_err(|error| refused(&error))?;
-    let lock = OwnerLock::acquire(&state).map_err(|error| format!("owner lock: {error}"))?;
-    lock.check_authority_directory()
-        .map_err(|error| refused(&error))?;
-    Ok(lock)
+    authority_directory(&state).map_err(|error| rule_refused(&error))?;
+    Ok(state)
 }
 
 /// All three fields come from a single `lock.mappings()` read, whose instance and boot [`recorded`] matched against
