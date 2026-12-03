@@ -644,24 +644,19 @@ fn a_prefill_that_wrote_less_than_the_span_is_refused() {
     let texts = [
         (
             Refusal::Prefill("prefill".to_owned(), 536870912),
-            "job prefill: 536870912 bytes",
+            "job prefill: 536870912 bytes written, not the span",
         ),
         (
             Refusal::Prefill("prefill-1".to_owned(), 1),
-            "job prefill-1: 1 bytes",
+            "job prefill-1: 1 bytes written, not the span",
         ),
         (
-            Refusal::Group("read-rate-1".to_owned()),
-            "job read-rate-1: groupid is not",
+            Refusal::Group("read-rate-1".to_owned(), 2, 1),
+            "job read-rate-1: groupid is 2 and its section's index is 1",
         ),
     ];
-    let ends = [
-        " written, not the span",
-        " written, not the span",
-        " its section's index",
-    ];
-    for ((refusal, text), end) in texts.into_iter().zip(ends) {
-        assert_eq!(refusal.to_string(), format!("{text}{end}"));
+    for (refusal, text) in texts {
+        assert_eq!(refusal.to_string(), text);
     }
 }
 
@@ -3290,6 +3285,15 @@ fn a_devices_file_reads_its_names_in_order_and_refuses_every_other_form() {
         let refusal = Devices::read(text.as_bytes()).expect_err("4096 bytes are refused");
         assert_eq!(refusal.to_string(), "line 2: is above 4095 bytes");
     }
+    let wide = format!("/{}", "\u{e9}".repeat(2047));
+    let read = Devices::read(format!("{wide}\n").as_bytes()).expect("4095 bytes read");
+    assert_eq!(read.names()[0].len(), 4095);
+    assert_eq!(read.names()[0].chars().count(), 2048);
+    for more in ["a", "$"] {
+        let text = format!("{wide}{more}\n");
+        let refusal = Devices::read(text.as_bytes()).expect_err("4096 bytes are refused");
+        assert_eq!(refusal.to_string(), "line 1: is above 4095 bytes", "{more}");
+    }
 }
 
 #[test]
@@ -3759,12 +3763,12 @@ fn the_recorded_output_is_refused_with_each_one_replacement() {
         ),
         (
             whole(SHAPED, "read-rate-1", "groupid", 2),
-            Refusal::Group("read-rate-1".to_owned()),
+            Refusal::Group("read-rate-1".to_owned(), 2, 1),
         ),
-        (merged, Refusal::Group("read-rate-0".to_owned())),
+        (merged, Refusal::Group("read-rate-0".to_owned(), 0, 1)),
         (
             whole(SHAPED, "prefill-1", "groupid", 1),
-            Refusal::Group("prefill-1".to_owned()),
+            Refusal::Group("prefill-1".to_owned(), 1, 0),
         ),
         (
             latency(SHAPED, "read-rate-0", "read", "N", 10000),
@@ -3821,4 +3825,13 @@ fn an_output_of_another_workload_shape_or_devices_file_fails_at_a_job_s_options(
     let three = Devices::read(b"stand-in-0\nstand-in\\:1\n/dev/c\n").expect("the names read");
     assert_eq!(judged(&made(), &shape(), &three), Err(Refusal::Jobs(6, 9)));
     assert!(judged(&made(), &shape(), &devices()).is_ok());
+    let nine = workload_with(&[("\"saturation_s\": 1", "\"saturation_s\": 9")]);
+    let longer = SHAPED
+        .replace(made().sha256(), nine.sha256())
+        .replace("\"runtime\" : \"1\"", "\"runtime\" : \"9\"")
+        .replace("\"bwavgtime\" : \"100\"", "\"bwavgtime\" : \"900\"");
+    let refusal = shape_judge(&nine, &shape(), &devices(), longer.as_bytes());
+    assert_eq!(refusal, Err(Refusal::Short("read-rate-0".to_owned())));
+    let refusal = shape_judge(&made(), &shape(), &devices(), longer.as_bytes());
+    assert_eq!(refusal, options("prefill-0"));
 }

@@ -991,17 +991,17 @@ fn fio_shape_gives_the_golden_lines_and_notes_of_the_recorded_output() {
 fn fio_shape_refuses_an_output_the_judge_refuses_or_one_past_16_mib_with_exit_1() {
     let scratch = Scratch::new();
     let recorded = String::from_utf8(read(&golden("fio-shape.json"))).expect("UTF-8");
-    let at = recorded
-        .rfind("\"groupid\" : 2")
+    let (head, tail) = recorded
+        .rsplit_once("\"groupid\" : 2")
         .expect("the last job's group");
-    let regrouped = format!("{}\"groupid\" : 3{}", &recorded[..at], &recorded[at + 13..]);
+    let regrouped = format!("{head}\"groupid\" : 3{tail}");
     let regrouped = scratch.file("regrouped.json", regrouped.as_bytes());
     let edge = scratch.sparse("edge.json", 1 << 24);
     let past = scratch.sparse("past.json", (1 << 24) + 1);
     for (output, reason) in [
         (
             &regrouped,
-            "job write-rate-1: groupid is not its section's index",
+            "job write-rate-1: groupid is 3 and its section's index is 2",
         ),
         (&past, "the file is longer than 16777216 bytes"),
     ] {

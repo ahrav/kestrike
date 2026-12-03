@@ -466,7 +466,7 @@ pub enum Refusal {
     Size,
     Prefill(String, u128),
     Listed(String),
-    Group(String),
+    Group(String, u128, usize),
     Runtime(String),
     Bandwidth(String),
     Samples(String),
@@ -510,7 +510,10 @@ impl fmt::Display for Refusal {
                 write!(f, "job {job}: {bytes} bytes written, not the span")
             }
             Refusal::Listed(reason) => write!(f, "{reason}"),
-            Refusal::Group(job) => write!(f, "job {job}: groupid is not its section's index"),
+            Refusal::Group(job, found, group) => write!(
+                f,
+                "job {job}: groupid is {found} and its section's index is {group}"
+            ),
             Refusal::Runtime(job) => write!(f, "job {job}: runtime is 0 ms"),
             Refusal::Bandwidth(job) => write!(f, "job {job}: bw_min is above bw_max"),
             Refusal::Samples(job) => write!(
@@ -893,9 +896,13 @@ fn judged(
             return Err(Refusal::Options(job.name.clone()));
         }
         if let Mode::Shape(devices) = &mode
-            && usize::try_from(integer(members, "groupid", &path)?) != Ok(at / devices.names.len())
+            && let (found, group) = (
+                integer(members, "groupid", &path)?,
+                at / devices.names.len(),
+            )
+            && usize::try_from(found) != Ok(group)
         {
-            return Err(Refusal::Group(job.name.clone()));
+            return Err(Refusal::Group(job.name.clone(), found, group));
         }
         checked.push((job.name.as_str(), members, path));
     }
