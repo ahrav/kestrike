@@ -12,11 +12,11 @@ use super::channel::{Call, Desk, Replied, Reply, SOCKET, Server};
 use super::commands::{
     LIFECYCLE, Seen, Settle, Unit, Untaken, admitted_start, announced, answering, blank, ceased,
     ceasing, check_as, checked, custody_exit, custody_held, end_published, end_published_by,
-    entered, fill_as, filled, lifecycle, mark_cleared, open_published, opened_by, outside_state,
-    owned, owner_as, patterned, peer, peer_rows, prelaunch, readied, refused_cleared, released_by,
-    relinquished, remote, returned, ruled, ruled_by, settle_of, settle_step, settled_by, start_as,
-    state_held, still_last, stop_as, stop_run, stopped, taken, unit_env, untaken, unwound, within,
-    within_state, yielded,
+    entered, fill_as, filled, last_open, lifecycle, mark_cleared, open_published, opened_by,
+    outside_state, owned, owner_as, patterned, peer, peer_rows, prelaunch, readied,
+    refused_cleared, released_by, relinquished, remote, returned, ruled, ruled_by, settle_of,
+    settle_step, settled_by, start_as, state_held, still_last, stop_as, stop_run, stopped, taken,
+    unit_env, untaken, unwound, within, within_state, yielded,
 };
 use super::exercise::{
     Ended, Exercise, SNAPSHOTS, end_record, end_status, open_record, record_name, start_record,
@@ -1623,6 +1623,8 @@ fn each_command_exits_2_ahead_of_any_unit_act_or_write_for_each_refused_caller_o
         state::publish(dir, super::record::IDENTITY, identity.as_bytes()).unwrap();
         state::publish(dir, &record_name("start", 1), starts[0].as_bytes()).unwrap();
         state::publish(dir, &record_name("start", 2), starts[1].as_bytes()).unwrap();
+        let tenure = super::exercise::tenure_record(&held, 2);
+        state::publish(dir, &record_name("tenure", 2), tenure.as_bytes()).unwrap();
         state::publish(dir, &record_name("open", 2), open.as_bytes()).unwrap();
     }
     std::fs::set_permissions(&shared, Permissions::from_mode(0o777)).unwrap();
@@ -3273,6 +3275,8 @@ fn fill_refuses_an_earlier_start_that_check_refuses_ahead_of_any_request() {
     };
     let open = open_record(base, 2, &unfiled);
     state::publish(dir, &record_name("open", 2), open.as_bytes()).unwrap();
+    let entry = super::exercise::tenure_record(base, 2);
+    state::publish(dir, &record_name("tenure", 2), entry.as_bytes()).unwrap();
     readied(base, 2, &loaded_digest()).unwrap();
     let first = dir.join(record_name("start", 1));
     let whole = std::fs::read(&first).unwrap();
@@ -3297,6 +3301,33 @@ fn fill_refuses_an_earlier_start_that_check_refuses_ahead_of_any_request() {
     );
     std::fs::write(&tenure, entry).unwrap();
     assert_eq!(cell.fill(&mut mem), 0, "an earlier start read whole");
+}
+
+#[test]
+fn fill_and_check_refuse_a_last_start_with_an_open_record_and_no_tenure_record() {
+    let cell = Cell::new(Opened::Warm);
+    let tenure = cell.dir().join(record_name("tenure", 1));
+    let entry = std::fs::read(&tenure).unwrap();
+    for torn in [None, Some(&b"{}\n"[..])] {
+        match torn {
+            None => std::fs::remove_file(&tenure).unwrap(),
+            Some(text) => std::fs::write(&tenure, text).unwrap(),
+        }
+        let mut mem = Mem::new();
+        assert_eq!((cell.fill(&mut mem), mem.asked), (2, 0), "{torn:?}");
+        let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+        assert_eq!((exit, out.as_str(), mem.asked), (2, "", 0), "{torn:?}");
+        for written in [LEDGER, "cell-pattern"] {
+            assert!(!cell.dir().join(written).exists(), "{torn:?}: {written}");
+        }
+    }
+    let refused = last_open(&cell.exercise, &cell.exercise.snapshot().unwrap()).unwrap_err();
+    assert!(refused.contains("cell-tenure.1"), "{refused}");
+    std::fs::remove_file(&tenure).unwrap();
+    let refused = last_open(&cell.exercise, &cell.exercise.snapshot().unwrap()).unwrap_err();
+    assert_eq!(refused, "start 1 holds an open record and no tenure record");
+    std::fs::write(&tenure, entry).unwrap();
+    assert_eq!(cell.fill(&mut Mem::new()), 0, "the tenure record stands");
 }
 
 #[test]

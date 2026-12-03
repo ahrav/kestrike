@@ -1386,7 +1386,7 @@ pub(crate) fn announced(
     }
 }
 
-fn last_open(exercise: &Exercise, workload: &[u8]) -> Result<(u64, Opening), String> {
+pub(crate) fn last_open(exercise: &Exercise, workload: &[u8]) -> Result<(u64, Opening), String> {
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     serial_held(dir, base)?;
     let last =
@@ -1394,6 +1394,11 @@ fn last_open(exercise: &Exercise, workload: &[u8]) -> Result<(u64, Opening), Str
     none_above(dir, last)?;
     started(dir, last, base)?;
     let (opening, _) = opening(dir, last, base)?.ok_or("the last start left no open record")?;
+    if !super::exercise::entered(dir, last, base)? {
+        return Err(format!(
+            "start {last} holds an open record and no tenure record"
+        ));
+    }
     match ready_digest(dir, last, base)? {
         Some(loaded) if loaded != sha256_of(workload) => {
             let name = Reader::name("WORKLOAD");
