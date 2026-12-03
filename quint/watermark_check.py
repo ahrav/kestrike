@@ -1,14 +1,23 @@
 """Check the finite watermark-client model: safety, each invariant, a reachability witness per step choice and outcome, directed runs and one mutation per invariant."""
 
 CONSTANTS = {"BOUND": "9"}
-INVARIANTS = ("NoAdoptionBelowMark", "RefusalWithdraws", "WithdrawnIsSilent", "MarkIsDurable")
+INVARIANTS = ("NoAdoptionBelowMark", "RefusalWithdraws", "WithdrawnIsSilent", "MarkIsDurable", "NoAdoptionBelowFloor",
+              "ClearIsAdmitted", "DropKeepsValue")
 WITNESSES = ("witnessRead", "witnessStaleAdmitted", "witnessStaleRegression", "witnessUnavailable", "witnessBumped",
              "witnessRefused", "witnessLostAcknowledged", "witnessLostRegression", "witnessLostThenRead",
              "witnessDoubleWinRegression", "witnessDoubleWinCommitted", "witnessUnknownCommitted",
              "witnessUnknownUncommitted", "witnessOther", "witnessOtherKeeps", "witnessOtherFlips",
              "witnessReusedVersion", "witnessLowerVersion", "witnessLowerValue", "witnessLog",
              "witnessWithdrawn", "witnessRestartKeepsMark", "witnessRestartAboveStore", "witnessLogBreak",
-             "witnessLogMend")
+             "witnessLogMend", "witnessDropped", "witnessDropRefused", "witnessDropUnknownCommitted",
+             "witnessClearAdmitted", "witnessOlderRefused", "witnessEarlyClearRefused", "witnessOtherPublishes",
+             "witnessOtherDrops", "witnessOtherClearsEarly", "witnessOtherRenames")
+# Six versions: two published checkpoints, a later tenure's value, the clear and a checkpoint named behind it.
+SIX_VERSIONS = ("pure val VERSIONS = 4", "pure val VERSIONS = 6")
+# The client adopts the second checkpoint under a later tenure's value, another tenure's drop clears it and the client
+# admits the clear, and a version behind the clear names a checkpoint again.
+NAMED_BEHIND_CLEAR = ["otherPublishes", "otherPublishes", "other", "readPass", "otherDrops", "readPass", "otherRenames",
+                      "readPass"]
 RUNS = {
     # A restarted process enforces the mark its predecessor recorded: a read that misses the last commit regresses.
     "watermark-run-restart-keeps-the-mark": (["readPass", "bumpPass", "restart", "readStale", "readPass"],
@@ -35,7 +44,30 @@ RUNS = {
     "watermark-run-timeout-after-other": (["readPass", "other", "bumpTimeoutCommit"],
                                           'ev.res == "Unknown" and hist.length() == 2 and held.ver == 1 and late == 0 '
                                           'and not(witnessUnknownCommitted)'),
+    # The client's own drop clears the checkpoint it adopted and keeps the record's value; the next process admits
+    # the cleared record from the log and keeps the dropped checkpoint as its floor.
+    "watermark-run-drop-admitted-after-restart": (["otherPublishes", "other", "readPass", "dropPass", "restart",
+                                                   "readPass"],
+                                                  'ev.res == "Ok" and floor == {at: 0, n: 1} and mark == {ver: 4, e: 1} '
+                                                  'and cks[3].n == 0 and hist[3] == 1 and seen.ck.n == 0'),
+    # A drop whose reply is lost after its commit leaves the client's mark below the record; the next process reads
+    # the cleared record and admits it.
+    "watermark-run-drop-unknown-then-read": (["otherPublishes", "other", "readPass", "dropTimeoutCommit", "restart",
+                                              "readPass"],
+                                             'ev.res == "Ok" and floor == {at: 0, n: 1} and mark == {ver: 4, e: 1} '
+                                             'and cks[3].n == 0'),
+    # A record that loses the checkpoint its own value's session captured is beneath the floor.
+    "watermark-run-early-clear-refused": (["otherPublishes", "readPass", "otherClearsEarly", "readPass"],
+                                          'ev.res == "Checkpoint" and withdrawn and floor == {at: 0, n: 1} '
+                                          'and mark == {ver: 2, e: 0}'),
+    # Behind an admitted clear the floor still refuses the older checkpoint, and the dropped checkpoint named again
+    # at a higher version passes it: the version mark alone covers that record.
+    "watermark-run-named-behind-the-clear": (NAMED_BEHIND_CLEAR,
+                                             '(seen.ck.n == 1 implies (ev.res == "Checkpoint" and withdrawn)) '
+                                             'and (seen.ck.n == 2 implies ev.res == "Ok") and floor == {at: 0, n: 2}'),
 }
+# The mutations of the model's text a run's instance takes beside its recipe.
+RUN_MUTATIONS = {"watermark-run-named-behind-the-clear": [SIX_VERSIONS]}
 # Each mutation, the invariant it breaks, and the one replacement of the model's text.
 MUTANTS = {
     "observe-accepts-any-result": ("NoAdoptionBelowMark", ("val regresses = below(r, mark)", "val regresses = false")),
@@ -47,8 +79,24 @@ MUTANTS = {
                                  ('if (withdrawn) refuseWithdrawn("readPass") else all { take("readPass", current), unchangedStore }',
                                   'all { take("readPass", current), unchangedStore }')),
     "raise-without-record": ("MarkIsDurable", ("logMark' = if (raised and logged) r else logMark,", "logMark' = logMark,")),
-    "restart-from-empty-mark": ("MarkIsDurable", ("mark' = logMark, withdrawn' = false, held' = NONE,",
-                                                  "mark' = NONE, withdrawn' = false, held' = NONE,")),
+    "restart-from-empty-mark": ("MarkIsDurable", ("mark' = logMark, withdrawn' = false, held' = UNHELD,",
+                                                  "mark' = NONE, withdrawn' = false, held' = UNHELD,")),
+    "raise-floor-without-record": ("MarkIsDurable", ("logFloor' = if (raised and logged) adopts else logFloor,",
+                                                     "logFloor' = logFloor,")),
+    "drop-bumps-value": ("DropKeepsValue", ("val kept = held.e", "val kept = held.e + 1")),
+}
+# Each recipe mutation of the floor: the invariant it breaks, its recipe and its replacements of the model's text.
+FLOOR_MUTANTS = {
+    # The rule admits every record without a checkpoint: a clear at the capturing session's own value is adopted.
+    "floor-admits-any-clear": ("NoAdoptionBelowFloor", RUNS["watermark-run-early-clear-refused"][0],
+                               [("val early = got.ck.n == 0 and got.e <= f.at", "val early = false")]),
+    # The adopted checkpoint is erased on the clear's admission: the older checkpoint named behind it then passes.
+    "clear-erases-floor": ("NoAdoptionBelowFloor", NAMED_BEHIND_CLEAR,
+                           [SIX_VERSIONS, ("    if (keeps) f else got.ck\n", "    got.ck\n")]),
+    # The rule refuses every record without a checkpoint at the floor's generation, as before the fallback: the
+    # client that adopted the dropped checkpoint withdraws on the cleared record.
+    "floor-refuses-the-clear": ("ClearIsAdmitted", ["otherPublishes", "other", "readPass", "otherDrops", "readPass"],
+                                [("val early = got.ck.n == 0 and got.e <= f.at", "val early = got.ck.n == 0")]),
 }
 
 
@@ -61,15 +109,19 @@ def cases(Case):
         yield Case(f"watermark-reach-{witness}", invariant="unreached", expected="violation", family="watermark",
                    extra=f"  val unreached = not({witness})\n")
     for name, (recipe, outcome) in RUNS.items():
+        mutations = RUN_MUTATIONS.get(name, [])
         yield Case(name, invariant="runSafety", family="watermark", recipe=recipe,
-                   settings={"BOUND": str(len(recipe))},
+                   settings={"BOUND": str(len(recipe))}, mutations=mutations,
                    extra=f"  val runSafety = safety and (turn == {len(recipe)} implies ({outcome}))\n")
         yield Case(f"{name}-reached", invariant="runWitness", expected="violation", family="watermark", recipe=recipe,
-                   settings={"BOUND": str(len(recipe))},
+                   settings={"BOUND": str(len(recipe))}, mutations=mutations,
                    extra=f"  val runWitness = not(turn == {len(recipe)} and ({outcome}))\n")
     for name, (invariant, mutation) in MUTANTS.items():
         yield Case(f"watermark-mutant-{name}", invariant=invariant, expected="violation", family="watermark",
                    mutations=[mutation])
+    for name, (invariant, recipe, mutations) in FLOOR_MUTANTS.items():
+        yield Case(f"watermark-mutant-{name}", invariant=invariant, expected="violation", family="watermark",
+                   recipe=recipe, settings={"BOUND": str(len(recipe))}, mutations=mutations, trace=len(recipe) + 1)
     # The conjunction `safety` and a directed run's `runSafety` each reject a mutation themselves.
     yield Case("watermark-mutant-safety-observe-accepts-any-result", invariant="safety", expected="violation",
                family="watermark", mutations=[MUTANTS["observe-accepts-any-result"][1]])

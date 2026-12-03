@@ -25,10 +25,12 @@ prefixed = tenure_checks.prefixed
 
 CONSTANTS = {"BOUND": "12", "UNCERTIFIED": "4"}
 INVARIANTS = ("OneOwner", "ReplayReflectsCut", "NoResurrection", "RecoveredIntact", "Retained", "NoConflict",
-              "HistoryNotReused", "InTenureCapacity", "RefusalChangesNothing", "UncertifiedBounded")
+              "HistoryNotReused", "InTenureCapacity", "RefusalChangesNothing", "UncertifiedBounded",
+              "DroppedNeverReturns")
 # Cases whose cap binds: the default `UNCERTIFIED` of `J` never refuses inside one tenure.
 TIGHT = {"UNCERTIFIED": "2"}
-WITNESSES = ("witnessRecovered", "witnessDamage", "witnessRefused", "witnessWrapped")
+WITNESSES = ("witnessRecovered", "witnessDamage", "witnessRefused", "witnessWrapped", "witnessFallBack",
+             "witnessColdOpen")
 FILL_X = "fill(1, 1, false)"
 FILL_Y = "fill(2, 2, false)"
 COMPLETE = "nondet b = pending.oneOf() complete(b)"
@@ -38,6 +40,14 @@ PUBLISHED_X = [FILL_X, "seal", COMPLETE, "publish"]
 # of key 2 on X's released unit left in the open block after an extension admits it.
 SPLIT_TOMB = [FILL_X, "seal", COMPLETE, "nondet r = live.oneOf() replace(r, 2, true)", "seal", COMPLETE, COMPLETE,
               "certify", "extend", "fill(2, 1, false)"]
+# X and Y inserted, durable and certified, Y's block damaged, the host lost, the successor's fallback and the next
+# incarnation's open.
+COLD = [FILL_X, "seal", COMPLETE, FILL_Y, "seal", COMPLETE, "certify", "corrupt(1)", "lose", "fallBack", "recover"]
+# X in the checkpoint, its REMOVE and Y's INSERT durable and certified above the cut, Y's block damaged, then the
+# same fallback and open.
+COLD_REMOVED = PUBLISHED_X + [EVICT_X, "seal", COMPLETE, FILL_Y, "seal", COMPLETE, "certify", "corrupt(2)", "lose",
+                              "fallBack", "recover"]
+DROP = "base' = Set(), cut' = reserved, chain' = [],"
 SPLIT_TOMB_OUTCOME = "damage and recovered.exists(r => r.id == 1 and payload.get(r.unit) != r.id)"
 # Each run, its recipe and the outcome its last state holds.
 RUNS = {
@@ -131,6 +141,18 @@ RUNS = {
     "removedAgain": ([FILL_X, "seal", COMPLETE, EVICT_X, "seal", COMPLETE, "certify", "fill(2, 1, false)", "lose",
                       "corrupt(1)", "recover", EVICT_X, "seal", "lose", "recover"],
                      "damage and tombAt.get(1).size() == 2 and recovered.exists(r => r.id == 1 and payload.get(r.unit) != r.id)"),
+    # A successor refuses the damaged history and drops the checkpoint, the cut and the chain; the next incarnation
+    # opens cold: it loads nothing, X's intact INSERT included, and reports no damage.
+    "coldFallback": (COLD, 'ev == "coldOpen" and recovered.size() == 0 and live.size() == 0 and not(damage) '
+                           "and base.size() == 0 and chain.length() == 1 and cut == 3 and dropFloor == 3 and session == 6"),
+    # The dropped checkpoint held X, whose REMOVE is whole on the medium above the dropped cut: the cold open loads
+    # neither X nor Y.
+    "coldFallbackRemovedKey": (COLD_REMOVED, 'ev == "coldOpen" and recovered.size() == 0 and tombstoned(1) '
+                                             "and dropFloor == 3"),
+    # The cold tenure inserts an entry of its own, and the recovery after its host loss loads exactly that entry.
+    "coldThenWarm": (COLD + ["fill(1, 1, false)", "seal", COMPLETE, "lose", "recover"],
+                     'ev == "recover" and recovered.size() == 1 and recovered.forall(r => r.id == 3 and r.key == 1) '
+                     "and not(damage) and session == 8"),
 }
 # Runs whose recipe needs the binding cap.
 RUN_SETTINGS = {"uncertifiedCap": TIGHT}
@@ -184,6 +206,15 @@ MUTANTS = {
                                [("        held' = held.union(Set(r.unit)), removedIds' = removedIds.union(Set(r.id)),",
                                  "        held' = held, removedIds' = removedIds.union(Set(r.id)),")]),
 }
+# The fallback keeps the checkpoint and clears the chain: the cold open loads X, whose REMOVE is whole on the medium,
+# so a removed key hits.
+MUTANTS["fallback-keeps-base"] = ("coldFallbackRemovedKey", "NoResurrection",
+                                  [(DROP, "base' = base, cut' = reserved, chain' = [],")])
+# The fallback clears the checkpoint and keeps the cut and the chain with the lost tenure's suffix: the cold open
+# replays X's INSERT, and an entry of the refused set returns.
+MUTANTS["fallback-keeps-chain"] = ("coldFallback", "DroppedNeverReturns", [(
+    DROP, "base' = Set(), cut' = cut, "
+          "chain' = chain.append({ session: session, start: start, certified: certified, end: reserved }),")])
 # The replay of a published pass starts at the head when it publishes, not at the cut its start sealed: the
 # snapshot's X, whose REMOVE lies below that head, resurrects on the unit Y's payload took.
 MUTANTS["cut-at-publish"] = ("publishAfterRecordedRemoval", "RecoveredIntact",

@@ -12,7 +12,9 @@
 /// its payload at issue. A planned exit (`drainStep`) stops fills, publishes the drain's checkpoint at the head,
 /// keeps appending REMOVEs, stops all mutations with the open block sealed, and transfers once the certified end
 /// reaches the head; the recovery after the transfer replays that checkpoint and suffix, and before the transfer the
-/// exit may resume in place.
+/// exit may resume in place. A successor whose warm load refuses a damaged suffix history falls back (`fallBack`):
+/// one write of its record drops the checkpoint with its cut and its chain, its tenure ends, and the next
+/// incarnation's recovery replays that record, which names no checkpoint and no earlier suffix, and opens cold.
 module suffix {
   const BOUND: int
   /// The most blocks the head runs past the certified end: an append whose last block reaches the certified end plus
@@ -74,6 +76,9 @@ module suffix {
   /// Ghost: the planned exit published its checkpoint after fills stopped. A resume, a host loss and a recovery end
   /// the exit and clear it.
   var drainPublished: bool
+  /// Ghost: the next entry id at the last fallback, 0 before any. Every entry acknowledged before that fallback has
+  /// a lower id.
+  var dropFloor: int
   /// The state an action starts from, for `RefusalChangesNothing`.
   var prior: (Set[Mutation], Set[int], List[Mutation], int, int)
   var phase: str
@@ -96,11 +101,12 @@ module suffix {
     phase' = "serving", recovered' = Set(),
     damage' = false, conflict' = false, excludedIds' = Set(), supersededIds' = Set(), droppedIds' = Set(),
     removedIds' = Set(), tombAt' = Map(), insAt' = Map(), damagedLsns' = Set(), drainPublished' = false,
-    prior' = (Set(), Set(), [], 0, 0), turn' = 0,
+    dropFloor' = 0, prior' = (Set(), Set(), [], 0, 0), turn' = 0,
     ev' = "init",
   }
   action tick(act: str): bool = all {
     turn < BOUND, turn' = turn + 1, ev' = act, prior' = (live, held, open, lsnHead, reserved),
+    dropFloor' = if (act == "fallBack") nextId else dropFloor,
   }
   action sameLog = all { lsnHead' = lsnHead, open' = open, reserved' = reserved, capacity' = capacity, start' = start }
   action sameMedia = all {
@@ -299,6 +305,25 @@ module suffix {
       sameRecord, sameLive,
     }
   }
+  /// The lost tenure's suffix or a suffix of the chain holds, from the cut to its certified end, a block that is
+  /// not on the medium undamaged under its session: the damage for which a warm load refuses the whole history.
+  def refusable: bool = chain.append({ session: session, start: start, certified: certified, end: reserved })
+    .foldl(false, (found, sfx) => found or (if (sfx.start > cut) sfx.start else cut).to(sfx.certified - 1).exists(l =>
+      region.get(l % J).lsn != l or region.get(l % J).session != sfx.session or region.get(l % J).damaged))
+  /// The successor's fence ends every pending attempt, its warm load refuses the damaged history, and one write of
+  /// its record drops the checkpoint, the cut and the chain together: the record names no entry and no earlier
+  /// suffix, and the floor of required history is the reserved end. The tenure, which installed nothing and wrote no
+  /// block, ends; the next incarnation's recovery opens cold from that record.
+  action fallBack: bool = all {
+    Set("lost", "transferred").contains(phase), refusable, tick("fallBack"), phase' = "dropped",
+    base' = Set(), cut' = reserved, chain' = [],
+    session' = session + 2, start' = reserved, lsnHead' = reserved, open' = [], reserved' = reserved,
+    capacity' = capacity, pending' = Set(), region' = region, replaced' = replaced, durable' = reserved,
+    certified' = reserved, liveAt' = Map(), durableLive' = Set(), before' = before, passCut' = -1,
+    passBase' = Set(), recovered' = recovered, damage' = damage, conflict' = conflict, excludedIds' = excludedIds,
+    supersededIds' = supersededIds, droppedIds' = droppedIds, drainPublished' = false,
+    live' = Set(), ever' = ever, nextId' = nextId, held' = Set(), payload' = payload, sameGhost,
+  }
   /// The successor's fence ends every pending attempt; its recovery replays the checkpoint, then every suffix of
   /// the chain from the cut: tombstones of whole blocks exclude, inserts apply up to each suffix's first hole, each
   /// suffix's certified end rises to the blocks the recovery read whole, and its own suffix starts at the
@@ -335,7 +360,8 @@ module suffix {
     val floor = cut
     val capacityNext = (if (floor < reserved) floor else reserved) + J
     all {
-      Set("lost", "transferred").contains(phase), tick(if (phase == "transferred") "handoffRecover" else "recover"),
+      Set("lost", "transferred", "dropped").contains(phase),
+      tick(if (phase == "transferred") "handoffRecover" else if (phase == "dropped") "coldOpen" else "recover"),
       phase' = "serving",
       pending' = Set(), region' = region, replaced' = replaced, durable' = reserved, certified' = reserved,
       liveAt' = Map(), durableLive' = loaded.map(p => p._2), before' = durableLive,
@@ -371,6 +397,7 @@ module suffix {
     corrupt(u),
     lose,
     recover,
+    fallBack,
   }
 
   /// The free scheduler with a planned exit: fills stop, the drain's publish, all mutations stop, the transfer, and
@@ -390,8 +417,9 @@ module suffix {
   /// on, for a split tombstone that never became whole too, and does not show that the damage resurrected the entry.
   def tombDamaged(id: int): bool =
     tombAt.keys().contains(id) and tombAt.get(id).exists(t => damagedLsns.contains(t._1) or damagedLsns.contains(t._2))
-  /// A recovery took the step: the successor's after a host loss, or the one after a planned transfer.
-  val recovering = ev == "recover" or ev == "handoffRecover"
+  /// A recovery took the step: the successor's after a host loss, the one after a planned transfer, or the cold
+  /// open behind a fallback.
+  val recovering = ev == "recover" or ev == "handoffRecover" or ev == "coldOpen"
   /// P6: no two recovered entries own one unit or one key.
   val OneOwner = recovered.forall(a => recovered.forall(b => a == b or (a.unit != b.unit and a.key != b.key)))
   /// P5: a recovery loads only acknowledged entries, and every checkpoint entry it does not load is excluded by a
@@ -444,14 +472,20 @@ module suffix {
   /// from, whose live set and head the transfer fixed.
   val HandoffCutIsExact = ev == "handoffRecover" implies (recovered == prior._1
     or (damage and damagedLsns.exists(l => l >= cut and l < prior._4)))
+  /// The dropped set never returns: a recovery behind a fallback, the cold open first, loads no entry acknowledged
+  /// before the fallback, and the cold open loads none at all.
+  val DroppedNeverReturns = recovering implies recovered.forall(r => r.id >= dropFloor)
   val safety = OneOwner and ReplayReflectsCut and NoResurrection and RecoveredIntact and Retained and NoConflict
     and HistoryNotReused and InTenureCapacity and RefusalChangesNothing and UncertifiedBounded and HandoffCutIsExact
-    and TransferAtCertifiedHead and TransferFollowsPublish
+    and TransferAtCertifiedHead and TransferFollowsPublish and DroppedNeverReturns
 
   val witnessRecovered = ev == "recover" and recovered.size() >= 1
   val witnessDamage = ev == "recover" and damage
   val witnessRefused = ev == "refusedRange"
   val witnessWrapped = ev == "land" and replaced >= 0
+  /// A successor drops a nonempty checkpoint, and the next incarnation opens cold.
+  val witnessFallBack = ev == "fallBack" and prior._1 != Set()
+  val witnessColdOpen = ev == "coldOpen" and recovered == Set() and dropFloor > 1
   /// A recovery after a planned transfer loads a nonempty membership, and one reports damage.
   val witnessHandoffRecovered = ev == "handoffRecover" and recovered.size() >= 1
   val witnessHandoffDamage = ev == "handoffRecover" and damage

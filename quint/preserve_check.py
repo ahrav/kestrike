@@ -15,7 +15,7 @@ CONSTANTS = {"BOUND": "9"}
 DAMAGE_BOUND = "8"
 WITNESSES = ("witnessWarm", "witnessStaleLanding", "witnessBarrierFreed", "witnessRefusedSlot", "witnessRefusedFull",
              "witnessRefusedLog", "witnessRefusedReplace", "witnessExcluded", "witnessTombLanded", "witnessChain", "witnessReopen",
-             "witnessDeposedWrite", "witnessFencedCrash")
+             "witnessDeposedWrite", "witnessFencedCrash", "witnessFallback", "witnessColdTakeover")
 # Witnesses reached under `damageStep` at `DAMAGE_BOUND`.
 DAMAGE_WITNESSES = ("witnessDamagedLoss",)
 # The fills take ids 1 and 2; the capture takes row ids 3 and 4 and Publish id 5.
@@ -64,6 +64,8 @@ JOURNAL_REUSE = (["fill(0)", "capture", "applyId(4)", "ackId(4)", 'drop(0, "evic
 # The fill takes id 1, the tombstone takes id 5, the capture takes row ids 6 and 7 and Publish id 8, and the refill
 # takes id 9: tombstone 5 never lands, so recovery at tenure 3 frees payload 1's unit, the refill reuses it, and the
 # rollback names slot 0 again, whose eligible entry is payload 1.
+# The successor's fence, its refused warm load's drop, and the next incarnation's takeover, fence and recovery.
+FALLBACK = ["lose", "takeover", "fence", "fallback", "takeover", "fence", "recover"]
 ROLLBACK_REUSE = (["fill(0)", "capture", "applyId(4)", "ackId(4)"] + TAKEOVER
                   + ['drop(0, "evict")', "capture", "applyId(8)", "ackId(8)"] + TAKEOVER + ["fill(0)", "lose", "rollback"])
 RUNS = {
@@ -105,6 +107,23 @@ RUNS = {
                              "st.corrupted == Set() and st.live.get(1) == 6 and st.own.get(1) == 6", {}),
     "rollbackPastReuse": (ROLLBACK_REUSE + ["reopen"] + TAKEOVER[1:], "st.named == 1 and st.recovered == Set() and st.ten == 4",
                           {19: "st.restored and st.named == 0 and st.img.get(0) == 9"}),
+    # The successor refuses the warm load of S = {1, 2} and drops the named slot; the next incarnation recovers cold
+    # at tenure 3 with every unit free.
+    "coldFallback": (PUBLISHED + FALLBACK,
+                     "st.recovered == Set() and st.named == -1 and st.ten == 3 and st.dropped == Set(1, 2) "
+                     "and st.free == UNITS and KEYS.forall(k => st.live.get(k) == 0)",
+                     {9: 'ev == "fallback" and st.named == -1 and st.ver == 3 and st.ten == 2 and st.poss == Set()'}),
+    # The cold tenure fills and publishes; the refill takes id 6 and the capture row ids 7 and 8 and Publish id 9.
+    # A third incarnation loads warm exactly what the cold tenure published, on the slot the dropped cut held.
+    "coldThenWarm": (PUBLISHED + FALLBACK + ["fill(0)", "capture", "applyId(9)", "ackId(9)"] + TAKEOVER,
+                     "st.recovered == Set(6) and st.named == 0 and st.ten == 4 and st.dropped == Set(1, 2)", {}),
+    # A capture of the lost tenure whose Publish is in flight, with row ids 6 and 7 and Publish id 8, loses the
+    # version race behind the drop: no later record names an older checkpoint.
+    "fallbackEndsStalePublish": (PUBLISHED + ["capture", "lose", "takeover", "fence", "fallback", "applyId(8)"],
+                                 'ev == "apply" and st.named == -1 and not(st.committed.contains(8)) and st.ver == 3', {}),
+    # An invalidation acknowledged before the fallback stays acknowledged across the drop and the cold recovery.
+    "fallbackKeepsAcked": (PUBLISHED + ['drop(0, "invalidate")'] + FALLBACK,
+                           "st.recovered == Set() and st.acked == Set(1) and st.named == -1", {}),
     "damageRepairedByCapture": (PUBLISHED + ["corrupt(4)"] + TAKEOVER + ["capture", "applyId(8)", "ackId(8)", "barrier",
                                                                        "capture"],
                                 "st.corrupted == Set() and st.img.get(4) == 10", {}),
@@ -177,7 +196,17 @@ MUTANTS = {
     "shrink-drops-named": ("NamedIsPossible", PUBLISHED,
                            [("poss: if (shrink) Set(p.slot) else st.poss", "poss: if (shrink) Set() else st.poss")]),
     "tomb-keeps-head": ("Support", EVICTED, [("nextW: t + 1, lsn: st.lsn + 1,", "nextW: t + 1, lsn: st.lsn,")]),
+    # The fallback leaves the record naming the refused checkpoint: the next incarnation would open over a record
+    # that still names it.
+    "cold-keeps-named": ("DroppedStaysOut", PUBLISHED + FALLBACK[:4],
+                         [("named: -1, ver: st.ver + 1, known: st.ver + 1,", "named: st.named, ver: st.ver + 1, known: st.ver + 1,")]),
+    # The same fallback through the next incarnation, read by its recovery: the refused set returns.
+    "cold-keeps-named-loads-warm": ("coldLoadsNothing", PUBLISHED + FALLBACK,
+                                    [("named: -1, ver: st.ver + 1, known: st.ver + 1,",
+                                      "named: st.named, ver: st.ver + 1, known: st.ver + 1,")]),
 }
+# The properties a mutant case checks that the model does not declare.
+MUTANT_EXTRA = {"cold-keeps-named-loads-warm": '  val coldLoadsNothing = ev == "recover" implies st.recovered == Set()\n'}
 # The landing guard of the free scheduler; the stale-landing witness offers every landing.
 LAND_GUARD = [("all { st.img.get(a.unit) != a.id, land(a) }", "land(a)")]
 # The issued-id guard of `landId`; without it a Publish id reports an ended attempt.
@@ -219,7 +248,8 @@ def cases(Case):
                trace=len(PUBLISHED) + 2, extra='  val noEndedLanding = ev != "landEnded"\n')
     for name, (prop, recipe, mutations) in MUTANTS.items():
         yield Case(f"preserve-mutant-{name}", invariant=prop, expected="violation", family="preserve", recipe=recipe,
-                   settings={"BOUND": str(len(recipe))}, mutations=mutations, trace=len(recipe) + 1)
+                   settings={"BOUND": str(len(recipe))}, mutations=mutations, trace=len(recipe) + 1,
+                   extra=MUTANT_EXTRA.get(name, ""))
 
 
 def inputs(case, source):

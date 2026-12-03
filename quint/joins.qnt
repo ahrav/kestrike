@@ -39,7 +39,7 @@ module captureSuffix {
     S::tombAt' = S::tombAt, S::insAt' = S::insAt, S::damagedLsns' = S::damagedLsns, S::prior' = S::prior,
     S::phase' = S::phase, S::recovered' = S::recovered, S::damage' = S::damage, S::conflict' = S::conflict,
     S::excludedIds' = S::excludedIds, S::supersededIds' = S::supersededIds, S::droppedIds' = S::droppedIds,
-    S::turn' = S::turn, S::ev' = S::ev, S::drainPublished' = S::drainPublished,
+    S::turn' = S::turn, S::ev' = S::ev, S::drainPublished' = S::drainPublished, S::dropFloor' = S::dropFloor,
   }
   action joint(a: str): bool = all { turn < BOUND, turn' = turn + 1, act' = a }
   action keepGhost = all { idOf' = idOf, startCut' = startCut }
@@ -132,7 +132,9 @@ module captureSuffix {
 /// - `fill` is a coverage FILL together with the preservation fill when coverage admits it, and coverage alone when
 ///   coverage refuses it;
 /// - capture, Publish application and acknowledgment, host loss, takeover, the lineage fence and recovery are
-///   preservation alone, and recovery runs once the successor fenced every coverage page.
+///   preservation alone, and recovery runs once the successor fenced every coverage page;
+/// - `fallback` is preservation's drop of the named checkpoint alone, by a successor that fenced every coverage
+///   page: it writes no coverage page, and the successor's tenure ends with it.
 /// Preservation key `k` is coverage key `k + 1` at version 1, on page `k`; a preservation tenure is the coverage tenure
 /// of its number. Tenure 1's host runs while it issues commands, deposed between the successor's takeover and fence
 /// included; the successor's runs from its takeover on. Only key 0 is invalidated; key 1 is the unaffected entry.
@@ -186,6 +188,7 @@ module coveragePreserve {
   action takeover = all { P::st.ten < 2, joint("takeover"), P::takeover, keepC }
   action fence = all { joint("fence"), P::fence, keepC }
   action recover = all { C::fenced.get(P::st.ten) == C::PAGES, joint("recover"), P::recover, keepC }
+  action fallback = all { C::fenced.get(P::st.ten) == C::PAGES, joint("fallback"), P::fallback, keepC }
   action step = any {
     nondet k = P::KEYS.oneOf()
     fill(k),
@@ -194,7 +197,7 @@ module coveragePreserve {
     any { apply(i), timeout(i), reply(i) },
     nondet p = C::PAGES.oneOf()
     any { pageFence(p), reread(p) },
-    capture, publish, settle, lose, takeover, fence, recover,
+    capture, publish, settle, lose, takeover, fence, recover, fallback,
   }
 
   /// The state map: preservation's acknowledged invalidations are coverage's acknowledged INVALIDATEs.
@@ -205,7 +208,10 @@ module coveragePreserve {
   /// built by fencing every page.
   val ExclusionCovered = P::ev == "recover" implies
     P::st.acked.forall(w => C::covered(C::cov.get(P::st.ten), P::m(w).key + 1, 1))
+  /// The drop follows the dropping tenure's fence of every coverage page.
+  val DropBehindFences = P::ev == "fallback" implies C::fenced.get(P::st.ten) == C::PAGES
   val safety = C::safety and P::safety and AcksAgree and InvalidationNotReinstated and ExclusionCovered
+    and DropBehindFences
 
   /// A recovery loads a nonempty set and excludes an entry of its cut whose INVALIDATE was acknowledged.
   val witnessAckedExcludedRetained = act == "recover" and P::st.recovered != Set()
@@ -225,6 +231,10 @@ module coveragePreserve {
     and P::st.recovered.exists(w => P::m(w).key == C::results.get(i).p
       and C::covered(C::cov.get(P::st.ten), P::m(w).key + 1, 1)))
     and P::st.recovered.exists(w => P::m(w).key == 1)
+  /// The successor drops a cut that holds an entry whose INVALIDATE tenure 1 acknowledged, and the acknowledgment
+  /// stands in the coverage it fenced.
+  val witnessFallbackKeepsAcked = act == "fallback" and P::st.acked.exists(w => P::st.dropped.contains(w))
+    and P::st.acked.forall(w => C::covered(C::cov.get(P::st.ten), P::m(w).key + 1, 1))
 }
 
 /// Possibly named slots, the settled floor and reuse (P6, P7). One tenure of `prefix` publishes captures through
