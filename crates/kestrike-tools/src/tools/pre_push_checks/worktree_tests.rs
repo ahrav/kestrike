@@ -169,6 +169,14 @@ impl<'a> Entries for &'a Counted {
         }
         Kernel.target(&link.0)
     }
+
+    /// The open by name is no entry of the walk, so neither count takes it.
+    fn mount_at(&self, path: &std::path::Path) -> std::io::Result<Option<u64>> {
+        if self.fixed_mount.is_some() {
+            return Ok(self.fixed_mount);
+        }
+        Kernel.mount_at(path)
+    }
 }
 
 fn read(file: impl Fn(&str, u64) -> Option<(Vec<u8>, u32)>, user: u32) -> Mapping {
@@ -3619,6 +3627,124 @@ fn the_walk_refuses_a_fuse_mount_of_another_id_on_a_directory_above_the_scratch_
     assert_eq!(walk(me), Ok(reached(&private)));
 }
 
+/// `Named` reads through `stub`, and answers [`Entries::mount_at`] for the path `at` with `named`.
+struct Named<'a> {
+    stub: Stubbed<'a>,
+    at: &'a std::path::Path,
+    named: std::io::Result<Option<u64>>,
+}
+
+impl Entries for Named<'_> {
+    type Held = Held;
+
+    fn open(&self, above: Option<&Held>, name: &std::ffi::OsStr) -> std::io::Result<Held> {
+        self.stub.open(above, name)
+    }
+
+    fn status(&self, held: &Held) -> std::io::Result<Status> {
+        self.stub.status(held)
+    }
+
+    fn mount(&self, held: &Held) -> std::io::Result<Option<u64>> {
+        self.stub.mount(held)
+    }
+
+    fn procfs(&self, entry: &Held) -> std::io::Result<bool> {
+        self.stub.procfs(entry)
+    }
+
+    fn target(&self, link: &Held) -> std::io::Result<std::path::PathBuf> {
+        self.stub.target(link)
+    }
+
+    fn mount_at(&self, path: &std::path::Path) -> std::io::Result<Option<u64>> {
+        if path == self.at {
+            return match &self.named {
+                Ok(id) => Ok(*id),
+                Err(error) => Err(std::io::Error::from_raw_os_error(
+                    error
+                        .raw_os_error()
+                        .expect("the stand-in is a system error"),
+                )),
+            };
+        }
+        self.stub.mount_at(path)
+    }
+}
+
+/// The walk holds `mnt` on a mount whose id the listing carries only behind a line feed inside
+/// another mount's line, as text a filesystem supplies can. Where the path of `mnt` names an entry
+/// on another mount, or on none the kernel reports, or cannot be opened, the held mount is no
+/// longer attached there and the walk is a fault. The control is the same listing where the path
+/// names the held mount, as for a mount listed behind a line that holds a raw line feed: the walk
+/// reaches the directory below it.
+#[test]
+fn a_mount_whose_record_stands_behind_a_line_feed_passes_only_where_its_path_still_names_it() {
+    use std::os::unix::fs::DirBuilderExt;
+
+    let scratch = crate::paths::tests::Scratch::new("named-mount");
+    let mnt = scratch.0.join("mnt");
+    let leaf = mnt.join("leaf");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .recursive(true)
+        .create(&leaf)
+        .expect("the directories are made");
+    let Some(below) = mount_of(&leaf) else {
+        eprintln!("skipped: this kernel reports no mount id, so the listing is not consulted");
+        return;
+    };
+    let me = crate::ownership::real_uid();
+    let held: u64 = 4_000_000_002;
+    let listed = format!(
+        "{}4000000000 1 0:1 / /mnt rw - cifs //host/a\n{held} 1 0:1 / / rw - x y z\n",
+        listing(&scratch.0)
+    );
+    assert_eq!(
+        remapped(Some(listed.as_bytes()), held, me, Mapping::Whole),
+        None,
+        "the listing's reader takes the text behind the line feed as the mount's line"
+    );
+    let walk = |named: std::io::Result<Option<u64>>| {
+        let entries = Named {
+            stub: Stubbed {
+                mount: &|entry| holds(entry, &mnt).then_some(Ok(Some(held))),
+                probe: &|_| None,
+                owner: &|found| found.owner,
+            },
+            at: &mnt,
+            named,
+        };
+        walked(
+            Some(&scratch.0),
+            &leaf,
+            me,
+            Mapping::Whole,
+            &entries,
+            || Some(listed.clone().into_bytes()),
+        )
+    };
+    let moved = |error: Option<&str>| {
+        let reason = error.map_or_else(
+            || {
+                "the path names an entry on another mount than the one the walk read it on, as \
+                 where a mount was placed or detached on the path while it was read"
+                    .to_owned()
+            },
+            str::to_owned,
+        );
+        Err(Unusable::Fault(format!("{}: {reason}", mnt.display())))
+    };
+    assert_eq!(walk(Ok(Some(held))), Ok(reached(&leaf)));
+    assert_eq!(walk(Ok(Some(below))), moved(None));
+    assert_eq!(walk(Ok(None)), moved(None));
+    let absent = std::io::Error::from_raw_os_error(libc::ENOENT);
+    assert_eq!(
+        walk(Err(std::io::Error::from_raw_os_error(libc::ENOENT))),
+        moved(Some(&absent.to_string()))
+    );
+}
+
 #[cfg(target_os = "linux")]
 struct Swapped<'a> {
     original: Status,
@@ -4192,54 +4318,73 @@ fn a_mount_placed_after_the_open_cannot_supply_the_held_entry_s_mount_id() {
         );
         placed.detach();
 
-        let Some(before) = TestMount::start(&parent) else {
-            break 'tmpfs;
-        };
-        let id = mount_of(&parent).expect("the first mount has an id");
         let listing =
             || std::fs::read_to_string("/proc/thread-self/mountinfo").expect("mountinfo reads");
-        assert_eq!(control(&listing()), Ok(reached(&parent)));
-        let current = std::cell::RefCell::new(Some(before));
-        let entries = Swapped {
-            original: status_of(&parent),
-            done: std::cell::Cell::new(false),
-            swap: &|| {
-                current.take().expect("the first mount was made").detach();
-                *current.borrow_mut() = TestMount::start(&parent);
-            },
+        let replaced_behind_the_open = |continued: bool| {
+            let before = TestMount::start(&parent)?;
+            let id = mount_of(&parent).expect("the first mount has an id");
+            assert_eq!(control(&listing()), Ok(reached(&parent)));
+            let current = std::cell::RefCell::new(Some(before));
+            let entries = Swapped {
+                original: status_of(&parent),
+                done: std::cell::Cell::new(false),
+                swap: &|| {
+                    current.take().expect("the first mount was made").detach();
+                    *current.borrow_mut() = TestMount::start(&parent);
+                },
+            };
+            let walk = walked(
+                Some(&scratch.0),
+                &parent,
+                me,
+                Mapping::Whole,
+                &entries,
+                || {
+                    let mut listing = listing();
+                    if current.borrow().is_none() {
+                        return Some(listing.into_bytes());
+                    }
+                    let replacement = mount_of(&parent).expect("the replacement mount has an id");
+                    assert_ne!(id, replacement);
+                    let has_id = |id| {
+                        listing.lines().any(|line| {
+                            line.split(' ')
+                                .next()
+                                .and_then(|name| name.parse::<u64>().ok())
+                                == Some(id)
+                        })
+                    };
+                    assert!(!has_id(id));
+                    assert!(has_id(replacement));
+                    if continued {
+                        listing.push_str(&format!(
+                            "4000000000 1 0:1 / /mnt rw - cifs //host/a\n{id} 1 0:1 / / rw - x y z\n"
+                        ));
+                    }
+                    Some(listing.into_bytes())
+                },
+            );
+            assert!(entries.done.get(), "the walk reaches the held tmpfs");
+            let replaced = current.take()?;
+            replaced.detach();
+            Some(walk)
         };
-        let walk = walked(
-            Some(&scratch.0),
-            &parent,
-            me,
-            Mapping::Whole,
-            &entries,
-            || {
-                let listing = listing();
-                if current.borrow().is_none() {
-                    return Some(listing.into_bytes());
-                }
-                let replacement = mount_of(&parent).expect("the replacement mount has an id");
-                assert_ne!(id, replacement);
-                let has_id = |id| {
-                    listing.lines().any(|line| {
-                        line.split(' ')
-                            .next()
-                            .and_then(|name| name.parse::<u64>().ok())
-                            == Some(id)
-                    })
-                };
-                assert!(!has_id(id));
-                assert!(has_id(replacement));
-                Some(listing.into_bytes())
-            },
-        );
-        assert!(entries.done.get(), "the walk reaches the held tmpfs");
-        let Some(replaced) = current.take() else {
+        let Some(walk) = replaced_behind_the_open(false) else {
             break 'tmpfs;
         };
         assert_eq!(walk, Ok(Walk::Foreign(parent.clone(), Exposure::Unlisted)));
-        replaced.detach();
+        let Some(walk) = replaced_behind_the_open(true) else {
+            break 'tmpfs;
+        };
+        assert_eq!(
+            walk,
+            Err(Unusable::Fault(format!(
+                "{}: the path names an entry on another mount than the one the walk read it on, \
+                 as where a mount was placed or detached on the path while it was read",
+                parent.display()
+            ))),
+            "text behind a line feed of another mount's line carries the detached mount's id"
+        );
         println!("\n{}", HELD_ARMS[0].done);
     }
 
@@ -4290,7 +4435,8 @@ fn a_mount_placed_after_the_open_cannot_supply_the_held_entry_s_mount_id() {
     assert_eq!(
         moved,
         Err(Unusable::Fault(format!(
-            "{}: the path resolves to another entry than the directory its names and links give",
+            "{}: the path names an entry on another mount than the one the walk read it on, as \
+             where a mount was placed or detached on the path while it was read",
             leaf.display()
         )))
     );

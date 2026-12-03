@@ -1791,10 +1791,16 @@ held descriptor keeps its mount ID allocated through the listing read.
 A detached mount has no genuine record in the listing, which normally
 leads to an unlisted refusal. The text parser cannot distinguish a
 record-shaped continuation from a genuine mount record where a filesystem
-supplies an unescaped line feed. Where the held mount has been detached and
-such a continuation carries its id, the walk passes that mount; planting the
-text takes the right to mount a filesystem that prints raw strings (CIFS,
-9p, AFS) in the pusher's mount namespace. An early FUSE or ID-mapped refusal stops
+supplies an unescaped line feed, as CIFS, 9p and AFS can, so the listing
+alone does not show that a held mount is still attached. Behind the final
+listing, with every entry still held, the tool therefore opens by name the
+path at which it first read each mount, with `O_PATH` and `O_NOFOLLOW` and
+no request for a directory, and requires the same mount id there: a
+detached mount stands at no path, and its id names no other mount while
+the walk holds its entry. Where a path names an entry on another mount or
+cannot be opened, the push ends with exit 1 and
+`pre-push-checks: ENTRY: the path names an entry on another mount than the one the walk read it on, as where a mount was placed or detached on the path while it was read`,
+or the open's error. An early FUSE or ID-mapped refusal stops
 the walk before it opens another entry. An absent mount in the early listing
 leaves the decision to the final read, which governs all passes and any mount
 refusal still pending. A server can observe and delay lookups before its

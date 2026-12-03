@@ -31,7 +31,7 @@
 //! On Linux, [`finish_walk`] opens each entry of the path once and reads its status, its mount id, its
 //! filesystem and a link's text through that descriptor. [`finish_walk`] holds each descriptor
 //! through the read of [`MOUNTS`], so the kernel keeps each mount id allocated through the read.
-//! [`foreign_entry`] tests the owner of each entry along the path, the filesystem root included.
+//! [`finish_walk`] tests the owner of each entry along the path, the filesystem root included.
 //! A link passes the owner test when the tool's real user or root owns it, and when the directory that holds it gives its group and other users no write access.
 //! A path directory passes the owner test if its owner UID matches the tool's real UID or if both the directory and [`OVERFLOW`] report owner UID 0. Root in the initial namespace owns [`OVERFLOW`].
 //! The owner of a directory can rename what stands below it between any two steps, so [`scratch`] refuses a parent below a directory that another account owns, and the remedy is a `TMPDIR` outside that directory.
@@ -1379,7 +1379,8 @@ fn statx(
 
 /// `remapped` expects `mounts` in [`MOUNTS`] format, including the final newline. It uses line
 /// feeds as record boundaries. A filesystem that emits an unescaped line feed followed by a
-/// record-shaped continuation can make that continuation look like a genuine record.
+/// record-shaped continuation can make that continuation look like a genuine record, so the listing
+/// alone does not show that a mount is attached: [`Walker::attached`] shows that by the mount's path.
 pub(super) fn remapped(
     mounts: Option<&[u8]>,
     id: u64,
@@ -1526,6 +1527,14 @@ pub(super) trait Entries {
 
     /// `target` returns the text of the link `link`.
     fn target(&self, link: &Self::Held) -> io::Result<PathBuf>;
+
+    /// `mount_at` returns the id of the mount that the entry which the absolute `path` names now
+    /// stands on, a last name that is a link read as the link itself. This form opens the path as
+    /// `open` does.
+    fn mount_at(&self, path: &Path) -> io::Result<Option<u64>> {
+        let held = self.open(None, path.as_os_str())?;
+        self.mount(&held)
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -1559,6 +1568,13 @@ impl Entries for Kernel {
     fn target(&self, link: &File) -> io::Result<PathBuf> {
         let text = link_text(link.as_fd(), c"", LINK_TEXT_LIMIT + 1)?;
         Ok(PathBuf::from(OsString::from_vec(text)))
+    }
+
+    /// The open asks for no directory, so it mounts nothing at an automount point.
+    fn mount_at(&self, path: &Path) -> io::Result<Option<u64>> {
+        let name = CString::new(path.as_os_str().as_bytes())?;
+        let entry = opened(None, &name, Open::Probe)?;
+        mount_id(entry.as_fd())
     }
 }
 
@@ -1664,7 +1680,9 @@ pub(super) fn walked<E: Entries>(
 /// The early listing can refuse a known FUSE or ID-mapped mount before the walk descends into it.
 /// `finish_walk` calls `listing` after the last open, while the walk holds all its entries. Their
 /// mount IDs stay allocated through this read. The final read governs every pass and any mount
-/// refusal still pending after the early check.
+/// refusal still pending after the early check. Behind that read, where no mount is refused,
+/// `finish_walk` opens the path of each mount it recorded by name and requires the recorded mount id
+/// there, with every entry still held.
 /// `finish_walk` accepts `trusted` and each ancestor of `trusted`.
 /// `finish_walk` holds one entry for `/`, for each name it looks up in a directory and for each `..`
 /// it opens, [`HELD`] at most, and drops them all after the final judgment.
@@ -1673,8 +1691,9 @@ pub(super) fn walked<E: Entries>(
 ///
 /// [`Unusable::Fault`] for a relative `path`, for an open or a status error other than an absent
 /// path's, for a link that cannot be read, for a mount error other than `EPERM` and `EACCES`,
-/// for a `..` whose identity differs from the held directory above, and for a path that
-/// needs more than [`HELD`] entries.
+/// for a `..` whose identity differs from the held directory above, for a path that
+/// needs more than [`HELD`] entries, and for a recorded mount whose path names another mount behind
+/// the final listing.
 fn finish_walk<E: Entries, T>(
     trusted: Option<&Path>,
     path: &Path,
@@ -1715,6 +1734,10 @@ fn finish_walk<E: Entries, T>(
     } else {
         refused.map_or(end, Ok)
     };
+    let answer = answer.and_then(|walk| match walk {
+        Walk::Foreign(..) => Ok(walk),
+        Walk::Reached { .. } | Walk::Missing(..) => walker.attached().map(|()| walk),
+    });
     let result = finish(answer, walker.leaf_mount);
     drop(walker);
     result
@@ -1818,6 +1841,32 @@ impl<E: Entries> Walker<'_, E> {
         }
         self.record_mount(entry, mounted_at)?;
         Ok((entry, true))
+    }
+
+    /// `attached` opens the path of each recorded mount again by name and requires there the mount id
+    /// that the walk read through the entry it holds. A mount that was detached behind the walk's open
+    /// stands at no path, and its id names no other mount while the walk holds the entry, so the name
+    /// then gives another id, whatever text the listing holds for the held one.
+    ///
+    /// # Errors
+    ///
+    /// [`Unusable::Fault`] for a path whose open or mount read fails and for one that names an entry on
+    /// another mount.
+    fn attached(&self) -> Result<(), Unusable> {
+        for (id, at) in &self.mounts {
+            let named = self
+                .entries
+                .mount_at(at)
+                .map_err(|error| Unusable::Fault(format!("{}: {error}", shown(at))))?;
+            if named != Some(*id) {
+                return Err(Unusable::Fault(format!(
+                    "{}: the path names an entry on another mount than the one the walk read it on, \
+                     as where a mount was placed or detached on the path while it was read",
+                    shown(at)
+                )));
+            }
+        }
+        Ok(())
     }
 
     fn record_mount(&mut self, entry: usize, at: &Path) -> Result<(), End> {
