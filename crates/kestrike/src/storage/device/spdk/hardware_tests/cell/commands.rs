@@ -15,9 +15,9 @@ use super::exercise::{
 use super::inputs::{Base, Reader};
 use super::ledger::{Book, Header, LEDGER, Ledger, MAX_LEDGER};
 use super::measure::{
-    Admitted, IDENTITY_UNSYNCED, NODE_POLL, Standing, Stopped, Untenured, admit, bind, clock_us,
-    collides, custody_begun, custody_ended, handed_back, inside, marked, placed, release,
-    released_then, returned as returned_node, state_rule, tagged, unrecorded_read,
+    Admitted, IDENTITY_UNSYNCED, MARK_PAUSE, NODE_POLL, Standing, Stopped, Untenured, admit, bind,
+    clock_us, collides, custody_begun, custody_ended, handed_back, inside, mark_written, marked,
+    placed, release, released_then, returned as returned_node, state_rule, tagged, unrecorded_read,
 };
 use super::owner::{FORM, OpenRecord, Opened, Refused, Shape, Storages, open};
 use super::pattern::Pattern;
@@ -470,20 +470,25 @@ pub(crate) fn yielded(
     stopped: Stopped,
     lock: OwnerLock,
     release: impl FnOnce(OwnerLock) -> Result<(), String>,
+    hold: impl FnOnce(&Path),
 ) -> bool {
     if matches!(stopped, Stopped::Unproven(_)) {
+        let marked = Ok(((), stopped.clone()));
         let kept = match boot {
             Some(boot) => custody_ended(dir, &boot, early, Ok(((), stopped))),
             None => Err(Untenured::refused(
                 "a driver's stop is unproven and the host's boot id is unreadable".to_owned(),
             )),
         };
-        match kept {
+        match &kept {
             Ok((_, Stopped::Unproven(why) | Stopped::Unfinished(why))) => {
                 eprintln!("cell: {why}");
             }
             Err(refused) => eprintln!("cell: {}", refused.why()),
             Ok((_, Stopped::Clean)) => {}
+        }
+        if kept != marked {
+            hold(dir);
         }
         std::mem::forget(lock);
         return false;
@@ -672,7 +677,12 @@ impl Hand<'_> {
             freed.map(drop).map_err(|error| format!("release: {error}"))
         };
         let custody = (self.ordinal, Some(boot), self.early);
-        yielded(&self.base.state, custody, stopped, lock, freed)
+        let host = self.binder.host();
+        let hold = |dir: &Path| {
+            let boot = || host.instance_and_boot().map(|(_, boot)| boot);
+            mark_written(dir, boot, || std::thread::sleep(MARK_PAUSE));
+        };
+        yielded(&self.base.state, custody, stopped, lock, freed, hold)
     }
 }
 

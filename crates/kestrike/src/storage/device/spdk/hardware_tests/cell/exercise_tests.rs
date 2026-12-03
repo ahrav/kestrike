@@ -1245,6 +1245,8 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "Every command exits 2 for this text, a refused input or a state directory of another identity",
         "stop exits 1 while a custody mark of this boot stands",
         "and while any mark stands where the boot id is unreadable",
+        "behind an unproven driver stop on every host, and a proven stop of the cycle's last start removes it",
+        "Where the stop mark cannot be written behind an unproven stop, the owner does not end: it keeps the owner lock and writes the mark again each second, and ending it there is a killed owner",
         "Over a state directory of another identity stop ends the cycle's units and releases nothing: it exits 1 where it ended a unit now or a unit's end failed, and 2 where it ended none and no custody mark holds it at 1",
         "While a start of the state directory runs, stop ends the cycle's units and waits one limit for that start's end; where the start still runs then, stop exits 1 and releases nothing",
         "appends each acknowledged refill to the ledger and reads those keys again",

@@ -85,7 +85,9 @@ stop ended the unit now and the last start's end record reads status 0; it found
 reads status 0; or no start of the cycle left an open record and stop ended no unit now. stop exits 1
 while a custody mark of this boot stands, and while any mark stands where the boot id is unreadable: the
 owner writes it ahead of its attach on a host with no IOMMU and
-behind an unproven driver stop on every host, and a proven stop removes it. A record that stop reads and
+behind an unproven driver stop on every host, and a proven stop of the cycle's last start removes it. Where
+the stop mark cannot be written behind an unproven stop, the owner does not end: it keeps the owner lock and
+writes the mark again each second, and ending it there is a killed owner. A record that stop reads and
 refuses ends stop with 1 behind the unit's end and the release: stop reads the names of the start, open, end,
 tenure, took and ready records, each tenure record, the open record of each ready record, and the last start's
 start, open and end records. Over a state directory of another

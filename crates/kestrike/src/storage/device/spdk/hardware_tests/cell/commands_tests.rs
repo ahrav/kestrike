@@ -375,7 +375,7 @@ fn a_superseded_owner_keeps_its_custody_mark_and_took_record_behind_a_proven_sto
             Ok(())
         };
         let custody = (1, Some(BOOT.to_owned()), early);
-        assert!(!yielded(dir, custody, stopped, lock, release));
+        assert!(!yielded(dir, custody, stopped, lock, release, unheld));
         assert!(!released, "early {early}");
         assert_eq!(custody_held(dir, BOOT), early, "the mark as it stood");
         assert_eq!(custody_exit(0, dir, Some(BOOT), early), i32::from(early));
@@ -383,6 +383,10 @@ fn a_superseded_owner_keeps_its_custody_mark_and_took_record_behind_a_proven_sto
         assert_eq!(took, Some(super::commands::took_record(1, BOOT)));
         assert!(OwnerLock::acquire(dir).is_ok(), "the lock is free");
     }
+}
+
+fn unheld(_: &Path) {
+    panic!("a proven stop or a written mark holds no process");
 }
 
 fn admitted_on(bound: &Bound) -> (super::inputs::Base, Recorded) {
@@ -675,7 +679,14 @@ fn a_proven_stop_on_a_host_with_an_iommu_removes_its_own_start_s_took_record() {
         assert!(!custody_held(dir, BOOT), "the mark stays unwritten");
         let lock = OwnerLock::acquire(dir).unwrap();
         let clean = super::measure::Stopped::Clean;
-        assert!(yielded(dir, (1, boot, false), clean, lock, |_| Ok(())));
+        assert!(yielded(
+            dir,
+            (1, boot, false),
+            clean,
+            lock,
+            |_| Ok(()),
+            unheld
+        ));
         assert!(!dir.join(&took).exists());
     }
     let scratch = Scratch::new();
@@ -687,7 +698,7 @@ fn a_proven_stop_on_a_host_with_an_iommu_removes_its_own_start_s_took_record() {
     let lock = OwnerLock::acquire(dir).unwrap();
     let clean = super::measure::Stopped::Clean;
     let custody = (1, Some(BOOT.to_owned()), false);
-    assert!(yielded(dir, custody, clean, lock, |_| Ok(())));
+    assert!(yielded(dir, custody, clean, lock, |_| Ok(()), unheld));
     assert!(!dir.join(&took).exists(), "the start's own took record");
     assert!(dir.join(&other).is_file(), "another ordinal's took record");
     let scratch = Scratch::new();
@@ -701,7 +712,7 @@ fn a_proven_stop_on_a_host_with_an_iommu_removes_its_own_start_s_took_record() {
         Ok(())
     };
     let custody = (1, Some(BOOT.to_owned()), false);
-    assert!(!yielded(dir, custody, clean, lock, release));
+    assert!(!yielded(dir, custody, clean, lock, release, unheld));
     assert!(released, "a took record whose removal fails");
 }
 
@@ -2727,7 +2738,7 @@ fn an_unproven_stop_leaves_the_custody_mark_and_the_lock_and_releases_nothing() 
         };
         let unproven = super::measure::Stopped::Unproven("a driver's stop is unproven".to_owned());
         let custody = (1, Some(BOOT.to_owned()), early);
-        assert!(!yielded(dir, custody, unproven, lock, release));
+        assert!(!yielded(dir, custody, unproven, lock, release, unheld));
         assert!(custody_held(dir, BOOT), "early {early}");
         assert_eq!(custody_exit(0, dir, Some(BOOT), early), 1);
         assert!(!released, "early {early}");
@@ -2735,6 +2746,55 @@ fn an_unproven_stop_leaves_the_custody_mark_and_the_lock_and_releases_nothing() 
         let second = second.map_err(|error| error.kind());
         assert_eq!(second, Err(std::io::ErrorKind::WouldBlock));
     }
+}
+
+#[test]
+fn an_unproven_stop_whose_mark_is_unwritten_holds_the_owner_under_its_lock_until_the_mark_stands() {
+    let _quiet = super::binding::spawn_quiet();
+    let held = |dir: &Path| {
+        let second = OwnerLock::acquire(dir).map(drop);
+        second.map_err(|error| error.kind()) == Err(std::io::ErrorKind::WouldBlock)
+    };
+    for boot in [Some(BOOT.to_owned()), None] {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        started(dir, 1);
+        let marker = dir.join("cell-unstopped");
+        std::fs::create_dir(&marker).unwrap();
+        let lock = OwnerLock::acquire(dir).unwrap();
+        let pauses = std::cell::Cell::new(0);
+        let pause = || {
+            pauses.set(pauses.get() + 1);
+            assert!(held(dir), "the lock is held at the pause");
+            if pauses.get() == 2 {
+                std::fs::remove_dir(&marker).unwrap();
+            }
+        };
+        let hold = |dir: &Path| super::measure::mark_written(dir, || Some(BOOT.to_owned()), pause);
+        let unproven = super::measure::Stopped::Unproven("a driver's stop is unproven".to_owned());
+        let mut released = false;
+        let release = |_| {
+            released = true;
+            Ok(())
+        };
+        let known = boot.is_some();
+        assert!(!yielded(
+            dir,
+            (1, boot, false),
+            unproven,
+            lock,
+            release,
+            hold
+        ));
+        assert_eq!(pauses.get(), 2, "known boot id: {known}");
+        assert_eq!(std::fs::read(&marker).unwrap(), BOOT.as_bytes());
+        assert!(custody_held(dir, BOOT) && !released && held(dir));
+    }
+    let source = include_str!("commands.rs");
+    let parted = &source[source.find("    pub(crate) fn parted(").unwrap()..];
+    let parted = &parted[..parted.find("\n    }\n").unwrap()];
+    assert!(parted.contains("mark_written(dir, boot, || std::thread::sleep(MARK_PAUSE));"));
+    assert!(parted.contains("yielded(&self.base.state, custody, stopped, lock, freed, hold)"));
 }
 
 /// After a proven driver stop, `yielded` removes the took record and the mark, frees the owner lock and calls
@@ -2767,7 +2827,10 @@ fn a_proven_stop_clears_its_starts_mark_and_releases_and_reads_clean_only_with_e
             }
             frees.then_some(()).ok_or("release: refused".to_owned())
         };
-        assert_eq!(yielded(dir, (1, boot, true), stopped, lock, release), clean);
+        assert_eq!(
+            yielded(dir, (1, boot, true), stopped, lock, release, unheld),
+            clean
+        );
         let under = Some((Err(std::io::ErrorKind::WouldBlock), false));
         assert_eq!(
             released, under,
@@ -2790,7 +2853,7 @@ fn a_proven_stop_clears_its_starts_mark_and_releases_and_reads_clean_only_with_e
         Ok(())
     };
     let lock = OwnerLock::acquire(dir).unwrap();
-    assert!(!yielded(dir, (1, None, true), Clean, lock, release));
+    assert!(!yielded(dir, (1, None, true), Clean, lock, release, unheld));
     let under = Some(Err(std::io::ErrorKind::WouldBlock));
     assert_eq!(released, under, "an unknown boot id");
     assert!(custody_held(dir, BOOT), "an unknown boot id");
@@ -2808,7 +2871,14 @@ fn a_proven_stop_clears_its_starts_mark_and_releases_and_reads_clean_only_with_e
         drop(held);
         Ok(())
     };
-    assert!(yielded(dir, (1, boot(), false), Clean, lock, release));
+    assert!(yielded(
+        dir,
+        (1, boot(), false),
+        Clean,
+        lock,
+        release,
+        unheld
+    ));
     assert_eq!(released, under, "no mark");
     assert!(!custody_held(dir, BOOT), "no mark is written");
 }
