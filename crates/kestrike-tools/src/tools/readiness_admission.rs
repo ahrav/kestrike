@@ -1,4 +1,4 @@
-//! `run` holds one stated GD-2 run record to the seal its inputs entry pins and to a rerun of the
+//! `run` holds one stated GD-2 run record to the seal `--seal` names and to a rerun of the
 //! game-day judge over the evidence directory, and prints `{refused, doubt, image}` as one JSON line.
 //! Each refusal of a read, a parse, the rerun or the confirmation is one line on standard error and
 //! exit 1, and standard output stays empty: the line is written behind every step.
@@ -17,7 +17,7 @@ optional arguments:
   -h, --help           show this help message and exit
   --evidence EVIDENCE  the evidence directory the game-day judge reruns over
   --record RECORD      the stated run record
-  --seal SEAL          the seal_sha256 the record's inputs entry pins
+  --seal SEAL          the seal_sha256 the record is held to
 ";
 
 #[cfg(target_os = "linux")]
@@ -43,40 +43,48 @@ const OPTIONS: [crate::args::Opt; 4] = {
     ]
 };
 
+#[cfg(target_os = "linux")]
+const STREAM_FAILED: u8 = 120;
+
 /// `run` returns 0 behind help or the printed line, the reader's code behind a usage text, 1 behind a
-/// refusal and 120 where a write to a standard stream fails.
+/// refusal and [`STREAM_FAILED`] where a write to a standard stream fails.
 #[cfg(target_os = "linux")]
 pub fn run(top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
-    use std::io::{self, Write};
+    use std::io;
 
     use crate::args::{Parsed, Prefixes, Reader};
 
     let (mut out, mut err) = (io::stdout(), io::stderr());
     let help = format!("{USAGE}\n\n{DESCRIPTION}");
     let reader = Reader::new(NAME, USAGE, &help, Prefixes::Select, &OPTIONS);
-    let (printed, code) = match reader.parse(args) {
+    let printed = match reader.parse(args) {
         Parsed::Run(values) => {
             let value = |name| values.get(name).expect("each option is required");
             match admitted(top, value("--evidence"), value("--record"), value("--seal")) {
-                Ok(line) => (line, 0),
+                Ok(line) => line,
                 Err(refusal) => {
                     let line = format!("{NAME}: {refusal}\n");
-                    let written = err.write_all(line.as_bytes()).and_then(|()| err.flush());
-                    return if written.is_ok() { 1 } else { 120 };
+                    return written(&mut err, &line).map_or(STREAM_FAILED, |()| 1);
                 }
             }
         }
-        Parsed::Help(help) => (help, 0),
+        Parsed::Help(help) => help,
         Parsed::Refused { code, text } => {
-            let written = err.write_all(text.as_bytes()).and_then(|()| err.flush());
-            return if written.is_ok() { code } else { 120 };
+            return written(&mut err, &text).map_or(STREAM_FAILED, |()| code);
         }
     };
-    let Err(error) = out.write_all(printed.as_bytes()).and_then(|()| out.flush()) else {
-        return code;
+    let Err(error) = written(&mut out, &printed) else {
+        return 0;
     };
-    let _ = err.write_all(format!("{NAME}: standard output: {error}\n").as_bytes());
-    120
+    let _ = written(&mut err, &format!("{NAME}: standard output: {error}\n"));
+    STREAM_FAILED
+}
+
+#[cfg(target_os = "linux")]
+fn written(stream: &mut dyn std::io::Write, text: &str) -> std::io::Result<()> {
+    stream
+        .write_all(text.as_bytes())
+        .and_then(|()| stream.flush())
 }
 
 /// `admitted` reads the pinned game-day catalog and fault-injection profiles under `top`, then the
@@ -131,7 +139,8 @@ fn admitted(
     let image = match &again {
         Value::Object(members) => members.get("image_sha256").cloned(),
         _ => None,
-    };
+    }
+    .unwrap_or(Value::Null);
     let mut input = Object::new();
     input.insert("seal_sha256", Value::String(Text::from_os(seal)));
     let mut ev = Object::new();
@@ -142,7 +151,7 @@ fn admitted(
     let mut printed = Object::new();
     printed.insert("refused", refused.map_or(Value::Null, Value::Object));
     printed.insert("doubt", doubt.map_or(Value::Null, Value::String));
-    printed.insert("image", image.unwrap_or(Value::Null));
+    printed.insert("image", image);
     Ok(crate::json::line(&Value::Object(printed)) + "\n")
 }
 

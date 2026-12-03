@@ -21,6 +21,7 @@ use crate::scratch_support::scratch_root;
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 const IMAGE: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const SEAL: &str = "5ea15ea15ea15ea15ea15ea15ea15ea15ea15ea15ea15ea15ea15ea15ea15ea1";
+const OTHER: &str = "07e507e507e507e507e507e507e507e507e507e507e507e507e507e507e507e5";
 /// `WITHIN` limits each run of the tool to 120 seconds.
 const WITHIN: Duration = Duration::from_secs(120);
 
@@ -35,6 +36,17 @@ fn record(verdict: &str, seal: &str) -> String {
     format!(
         r#"{{"schema": 1, "run_status": "COMPLETED", "verdict": "{verdict}", "seal": {{"sha256": "{seal}", "algorithm": "sha256"}}}}"#
     )
+}
+
+/// `printed` is the tool's line for a refusal `(grade, reason)`, a doubt and an image, each null
+/// where absent. Each text holds no `"` and no backslash, so it stands in the line unescaped.
+fn printed(refused: Option<(&str, &str)>, doubt: Option<&str>, image: Option<&str>) -> String {
+    let quoted = |text: Option<&str>| text.map_or("null".to_owned(), |text| format!("\"{text}\""));
+    let refused = refused.map_or("null".to_owned(), |(grade, reason)| {
+        format!(r#"{{"grade": "{grade}", "reason": "{reason}", "identity": null}}"#)
+    });
+    let (doubt, image) = (quoted(doubt), quoted(image));
+    format!("{{\"refused\": {refused}, \"doubt\": {doubt}, \"image\": {image}}}\n")
 }
 
 fn folder(path: &Path) {
@@ -68,10 +80,29 @@ impl Drop for Top {
     }
 }
 
+/// `Ran` holds the tool's exit code, `None` where a signal ended it, and its two output streams.
+struct Ran {
+    code: Option<i32>,
+    out: String,
+    err: String,
+}
+
+/// `Full` names the stream of a run that goes to `/dev/full`.
+#[derive(Clone, Copy, PartialEq)]
+enum Full {
+    Neither,
+    Out,
+    Err,
+}
+
 impl Top {
-    /// `new` copies `CATALOG` and `PROFILES`, creates `evidence/`, and writes a stand-in that writes
-    /// `written` as the rerun's record and exits with `code`.
     fn new(written: &str, code: i32) -> Self {
+        Self::planted(written, code, "")
+    }
+
+    /// `planted` creates `evidence/`, copies `CATALOG` and `PROFILES`, and writes a stand-in that
+    /// prints `said` on standard error, writes `written` as the rerun's record and exits with `code`.
+    fn planted(written: &str, code: i32, said: &str) -> Self {
         let top = Self(
             make_temp_dir("readiness-admission-", scratch_root()).expect("the scratch is made"),
         );
@@ -96,6 +127,7 @@ impl Top {
              \x20 esac\n\
              done\n\
              printf 'sha256 {IMAGE}\\n'\n\
+             printf '%s' '{said}' >&2\n\
              printf '%s' '{written}' > \"$record\"\n\
              exit {code}\n"
         );
@@ -114,6 +146,10 @@ impl Top {
     }
 
     fn admit(&self, run: &str, record: &Path, seal: &str) -> Ran {
+        self.admit_into(run, record, seal, Full::Neither)
+    }
+
+    fn admit_into(&self, run: &str, record: &Path, seal: &str, full: Full) -> Ran {
         let evidence = self.path("evidence");
         let args = [
             "--evidence".as_ref(),
@@ -123,15 +159,22 @@ impl Top {
             "--seal".as_ref(),
             seal.as_ref(),
         ];
-        self.ran(run, &args)
+        self.ran(run, &args, full)
     }
 
-    fn ran(&self, run: &str, args: &[&OsStr]) -> Ran {
+    fn ran(&self, run: &str, args: &[&OsStr], full: Full) -> Ran {
         let (out, err) = (
             self.path(&format!("{run}.out")),
             self.path(&format!("{run}.err")),
         );
-        let file = |path: &Path| File::create_new(path).expect("an output file is made");
+        let stream = |path: &Path, to_full: bool| {
+            let file = if to_full {
+                File::options().write(true).open("/dev/full")
+            } else {
+                File::create_new(path)
+            };
+            file.expect("an output file opens")
+        };
         let mut child = Command::new(BINARY)
             .arg(&self.0)
             .arg("readiness-admission")
@@ -139,8 +182,8 @@ impl Top {
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
             .stdin(Stdio::null())
-            .stdout(file(&out))
-            .stderr(file(&err))
+            .stdout(stream(&out, full == Full::Out))
+            .stderr(stream(&err, full == Full::Err))
             .spawn()
             .expect("the tool starts");
         let deadline = Instant::now() + WITHIN;
@@ -155,41 +198,25 @@ impl Top {
             }
             std::thread::sleep(Duration::from_millis(10));
         };
+        let text = |path: &Path, to_full: bool| {
+            if to_full {
+                String::new()
+            } else {
+                String::from_utf8(read(path)).expect("UTF-8")
+            }
+        };
         Ran {
             code: status.code(),
-            out: String::from_utf8(read(&out)).expect("standard output is UTF-8"),
-            err: String::from_utf8(read(&err)).expect("standard error is UTF-8"),
+            out: text(&out, full == Full::Out),
+            err: text(&err, full == Full::Err),
         }
     }
 
-    /// `log` returns the stand-in's arguments, one per line, or `None` where `scripts/tool.sh.log`
-    /// is absent.
     fn log(&self) -> Option<Vec<String>> {
         let path = self.path("scripts/tool.sh.log");
         fs::symlink_metadata(&path).ok()?;
         let text = String::from_utf8(read(&path)).expect("the log is UTF-8");
         Some(text.lines().map(str::to_owned).collect())
-    }
-}
-
-/// `Ran` holds the tool's exit code, `None` where a signal ended it, and its two output streams.
-struct Ran {
-    code: Option<i32>,
-    out: String,
-    err: String,
-}
-
-fn member<'v>(value: &'v Value, key: &str) -> &'v Value {
-    match value {
-        Value::Object(members) => members.get(key).unwrap_or_else(|| panic!("{key} stands")),
-        other => panic!("{other:?} is an object"),
-    }
-}
-
-fn words(value: &Value) -> &str {
-    match value {
-        Value::String(text) => text.to_str().expect("UTF-8"),
-        other => panic!("{other:?} is a text"),
     }
 }
 
@@ -206,8 +233,7 @@ fn a_record_the_rerun_reproduces_under_the_pinned_seal_prints_the_image_and_no_r
     let stated = top.stated("stated.json", &written);
     let ran = top.admit("held", &stated, SEAL);
     assert_eq!((ran.code, ran.err.as_str()), (Some(0), ""));
-    let line = format!("{{\"refused\": null, \"doubt\": null, \"image\": \"{IMAGE}\"}}\n");
-    assert_eq!(ran.out, line);
+    assert_eq!(ran.out, printed(None, None, Some(IMAGE)));
     let log = top.log().expect("the stand-in ran");
     let [
         fresh,
@@ -269,8 +295,7 @@ fn an_absent_evidence_directory_prints_the_doubt_that_names_it_and_starts_no_rer
         "the evidence directory '{}' is absent, so no rerun of the game-day judge confirms the record",
         evidence.display()
     );
-    let line = format!("{{\"refused\": null, \"doubt\": \"{doubt}\", \"image\": null}}\n");
-    assert_eq!(ran.out, line);
+    assert_eq!(ran.out, printed(None, Some(&doubt), None));
     assert_eq!(top.log(), None);
     folder(&evidence);
     let control = top.admit("present", &stated, SEAL);
@@ -282,20 +307,40 @@ fn an_absent_evidence_directory_prints_the_doubt_that_names_it_and_starts_no_rer
 }
 
 #[test]
-fn control_a_stated_seal_other_than_the_pinned_one_is_refused_missing_by_both_seals() {
-    let other = "07e507e507e507e507e507e507e507e507e507e507e507e507e507e507e507e5";
-    let top = Top::new(&record("HELD", SEAL), 0);
-    let stated = top.stated("stated.json", &record("HELD", other));
-    let ran = top.admit("other", &stated, SEAL);
+fn a_judge_that_refuses_the_directory_gives_the_doubt_beside_its_image() {
+    let said = "gameday-judge: the stand-in refuses the directory; no record written\n";
+    let top = Top::planted(&record("HELD", SEAL), 2, said);
+    let stated = top.stated("stated.json", &record("HELD", SEAL));
+    let ran = top.admit("refusing", &stated, SEAL);
     assert_eq!((ran.code, ran.err.as_str()), (Some(0), ""));
-    let printed = parsed(ran.out.as_bytes());
-    let refused = member(&printed, "refused");
-    assert_eq!(words(member(refused, "grade")), "MISSING", "{}", ran.out);
-    let reason = words(member(refused, "reason"));
-    let named = format!("the record's seal {other} differs from the seal_sha256 {SEAL}");
-    assert!(reason.contains(&named), "{reason}");
-    assert_eq!(member(&printed, "doubt"), &Value::Null);
-    assert_eq!(words(member(&printed, "image")), IMAGE);
+    let doubt = format!(
+        "the game-day judge refuses the evidence directory '{}': the stand-in refuses the directory",
+        top.path("evidence").display()
+    );
+    assert_eq!(ran.out, printed(None, Some(&doubt), Some(IMAGE)));
+}
+
+#[test]
+fn control_each_seal_other_than_the_pinned_one_is_refused_missing_by_both_seals() {
+    let stated_other = format!(
+        "the record's seal {OTHER} differs from the seal_sha256 {SEAL} its inputs entry pins: the \
+         record is refused"
+    );
+    let evidence_other = format!(
+        "the evidence's seal {SEAL} differs from the seal_sha256 {OTHER} its inputs entry pins: the \
+         collection was sealed again after the pinned seal, and the record is refused"
+    );
+    for (stated, pinned, reason) in [(OTHER, SEAL, stated_other), (OTHER, OTHER, evidence_other)] {
+        let top = Top::new(&record("HELD", SEAL), 0);
+        let path = top.stated("stated.json", &record("HELD", stated));
+        let ran = top.admit("other", &path, pinned);
+        assert_eq!((ran.code, ran.err.as_str()), (Some(0), ""));
+        assert_eq!(
+            ran.out,
+            printed(Some(("MISSING", &reason)), None, Some(IMAGE))
+        );
+        assert!(top.log().is_some(), "the stand-in ran");
+    }
 }
 
 #[test]
@@ -304,87 +349,179 @@ fn control_a_stated_verdict_the_rerun_does_not_reproduce_is_refused_failed_by_bo
     let stated = top.stated("stated.json", &record("HELD", SEAL));
     let ran = top.admit("disproven", &stated, SEAL);
     assert_eq!((ran.code, ran.err.as_str()), (Some(0), ""));
-    let printed = parsed(ran.out.as_bytes());
-    let refused = member(&printed, "refused");
-    assert_eq!(words(member(refused, "grade")), "FAILED", "{}", ran.out);
-    let reason = words(member(refused, "reason"));
-    let named = "the record states COMPLETED HELD and the game-day judge's rerun over the evidence \
-                 reads COMPLETED DISPROVEN";
-    assert!(reason.contains(named), "{reason}");
-    assert_eq!(member(&printed, "doubt"), &Value::Null);
-    assert_eq!(words(member(&printed, "image")), IMAGE);
-}
-
-fn refused(top: &Top, record: &Path, restore: impl FnOnce() -> PathBuf) -> String {
-    let ran = top.admit("refused", record, SEAL);
-    assert_eq!((ran.code, ran.out.as_str()), (Some(1), ""), "{}", ran.err);
-    assert_eq!(ran.err.find('\n'), Some(ran.err.len() - 1), "{}", ran.err);
-    assert_eq!(top.log(), None);
-    let control = top.admit("control", &restore(), SEAL);
-    assert_eq!((control.code, control.err.as_str()), (Some(0), ""));
-    assert!(top.log().is_some(), "the stand-in starts on the control");
-    ran.err
-}
-
-#[test]
-fn an_absent_stated_record_exits_1_with_the_reason_its_read_gives() {
-    let written = record("HELD", SEAL);
-    let top = Top::new(&written, 0);
-    let absent = top.path("stated.json");
-    let line = refused(&top, &absent, || top.stated("stated.json", &written));
-    let reason = format!(
-        "readiness-admission: the stated record '{}' is unreadable: No such file or directory\n",
-        absent.display()
-    );
-    assert_eq!(line, reason);
-}
-
-#[test]
-fn a_stated_record_that_is_no_json_exits_1_with_the_parsers_reason() {
-    let written = record("HELD", SEAL);
-    let top = Top::new(&written, 0);
-    let broken = top.stated("broken.json", "{");
-    let line = refused(&top, &broken, || top.stated("stated.json", &written));
-    let lead = "readiness-admission: the stated record is not JSON: ";
-    assert!(line.starts_with(lead), "{line}");
-}
-
-#[test]
-fn a_stated_record_that_repeats_a_key_exits_1() {
-    let written = record("HELD", SEAL);
-    let top = Top::new(&written, 0);
-    let repeated = top.stated(
-        "repeated.json",
-        &written.replacen('{', r#"{"schema": 0, "#, 1),
-    );
-    let line = refused(&top, &repeated, || top.stated("stated.json", &written));
+    let reason = "the record states COMPLETED HELD and the game-day judge's rerun over the evidence \
+                  reads COMPLETED DISPROVEN: the record differs from the rerun's in ['verdict'] and \
+                  is refused";
     assert_eq!(
-        line,
-        "readiness-admission: the stated record repeats an object key\n"
+        ran.out,
+        printed(Some(("FAILED", reason)), None, Some(IMAGE))
     );
+    assert!(top.log().is_some(), "the stand-in ran");
 }
 
 #[test]
-fn an_absent_pinned_document_exits_1_with_the_readers_reason() {
-    for (document, what) in [
-        (CATALOG, "the game-day catalog"),
-        (PROFILES, "the fault-injection profiles"),
-    ] {
-        let written = record("HELD", SEAL);
+fn a_seal_off_a_digests_form_is_compared_as_text() {
+    let written = record("HELD", "seal");
+    let top = Top::new(&written, 0);
+    let stated = top.stated("stated.json", &written);
+    let ran = top.admit("text", &stated, "seal");
+    assert_eq!((ran.code, ran.err.as_str()), (Some(0), ""));
+    assert_eq!(ran.out, printed(None, None, Some(IMAGE)));
+}
+
+fn removed(top: &Top, documents: &[&str]) {
+    for document in documents {
+        fs::remove_file(top.path(document)).expect("the document is removed");
+    }
+}
+
+fn restored(top: &Top, documents: &[&str]) {
+    for document in documents {
+        put(&top.path(document), &read(&tree().join(document)));
+    }
+}
+
+fn unreadable(top: &Top, what: &str, rel: &str) -> String {
+    let path = top.path(rel).display().to_string();
+    let named = if what == "the stated record" {
+        format!("'{path}'")
+    } else {
+        format!("PosixPath('{path}')")
+    };
+    format!("readiness-admission: {what} {named} is unreadable: No such file or directory\n")
+}
+
+struct Refused {
+    plant: fn(&Top) -> PathBuf,
+    restore: fn(&Top),
+    line: fn(&Top) -> String,
+    reran: bool,
+}
+
+const REFUSED: [Refused; 9] = [
+    Refused {
+        plant: |top| top.path("absent.json"),
+        restore: |_| {},
+        line: |top| unreadable(top, "the stated record", "absent.json"),
+        reran: false,
+    },
+    Refused {
+        plant: |top| top.stated("broken.json", "{"),
+        restore: |_| {},
+        line: |_| {
+            "readiness-admission: the stated record is not JSON: expected a key at byte 1\n".into()
+        },
+        reran: false,
+    },
+    Refused {
+        plant: |top| {
+            top.stated(
+                "twice.json",
+                &record("HELD", SEAL).replacen('{', r#"{"schema": 0, "#, 1),
+            )
+        },
+        restore: |_| {},
+        line: |_| "readiness-admission: the stated record repeats an object key\n".into(),
+        reran: false,
+    },
+    Refused {
+        plant: |top| {
+            removed(top, &[CATALOG]);
+            top.path("stated.json")
+        },
+        restore: |top| restored(top, &[CATALOG]),
+        line: |top| unreadable(top, "the game-day catalog", CATALOG),
+        reran: false,
+    },
+    Refused {
+        plant: |top| {
+            removed(top, &[PROFILES]);
+            top.path("stated.json")
+        },
+        restore: |top| restored(top, &[PROFILES]),
+        line: |top| unreadable(top, "the fault-injection profiles", PROFILES),
+        reran: false,
+    },
+    Refused {
+        plant: |top| {
+            removed(top, &[CATALOG, PROFILES]);
+            top.path("absent.json")
+        },
+        restore: |top| restored(top, &[CATALOG, PROFILES]),
+        line: |top| unreadable(top, "the game-day catalog", CATALOG),
+        reran: false,
+    },
+    Refused {
+        plant: |top| {
+            removed(top, &[PROFILES]);
+            top.path("absent.json")
+        },
+        restore: |top| restored(top, &[PROFILES]),
+        line: |top| unreadable(top, "the fault-injection profiles", PROFILES),
+        reran: false,
+    },
+    Refused {
+        plant: |top| {
+            put(&top.path("target"), b"");
+            top.path("stated.json")
+        },
+        restore: |top| fs::remove_file(top.path("target")).expect("the file is removed"),
+        line: |top| {
+            let target = top.path("target").display().to_string();
+            format!("readiness-admission: the directory '{target}' cannot be made: File exists\n")
+        },
+        reran: false,
+    },
+    Refused {
+        plant: |top| top.stated("list.json", "[]"),
+        restore: |_| {},
+        line: |_| "readiness-admission: the run record is no object\n".into(),
+        reran: true,
+    },
+];
+
+#[test]
+fn each_refused_read_rerun_or_confirmation_exits_1_with_one_line_in_the_order_of_the_steps() {
+    let written = record("HELD", SEAL);
+    for (at, row) in REFUSED.iter().enumerate() {
         let top = Top::new(&written, 0);
         let stated = top.stated("stated.json", &written);
-        let path = top.path(document);
-        fs::remove_file(&path).expect("the document is removed");
-        let line = refused(&top, &stated, || {
-            put(&path, &read(&tree().join(document)));
-            stated.clone()
-        });
-        let reason = format!(
-            "readiness-admission: {what} PosixPath('{}') is unreadable: No such file or directory\n",
-            path.display()
+        let ran = top.admit("refused", &(row.plant)(&top), SEAL);
+        assert_eq!(
+            (ran.code, ran.out.as_str()),
+            (Some(1), ""),
+            "row {at}: {}",
+            ran.err
         );
-        assert_eq!(line, reason);
+        assert_eq!(ran.err, (row.line)(&top), "row {at}");
+        assert_eq!(top.log().is_some(), row.reran, "row {at}");
+        (row.restore)(&top);
+        let control = top.admit("control", &stated, SEAL);
+        assert_eq!(
+            (control.code, control.err.as_str()),
+            (Some(0), ""),
+            "row {at}"
+        );
+        assert!(
+            top.log().is_some(),
+            "row {at}: the stand-in starts on the control"
+        );
     }
+}
+
+#[test]
+fn a_failed_write_of_either_stream_exits_120() {
+    let written = record("HELD", SEAL);
+    let top = Top::new(&written, 0);
+    let stated = top.stated("stated.json", &written);
+    let out = top.admit_into("full-out", &stated, SEAL, Full::Out);
+    let line = "readiness-admission: standard output: No space left on device (os error 28)\n";
+    assert_eq!((out.code, out.err.as_str()), (Some(120), line));
+    let absent = top.path("absent.json");
+    let err = top.admit_into("full-err", &absent, SEAL, Full::Err);
+    assert_eq!((err.code, err.out.as_str()), (Some(120), ""));
+    let control = top.admit("control", &absent, SEAL);
+    assert_eq!(control.code, Some(1), "{}", control.err);
 }
 
 #[test]
@@ -399,17 +536,19 @@ fn a_missing_option_is_the_readers_refusal_and_help_exits_0() {
         "--record".as_ref(),
         stated.as_os_str(),
     ];
-    let missing = top.ran("missing", &args);
-    assert_eq!((missing.code, missing.out.as_str()), (Some(2), ""));
+    let missing = top.ran("missing", &args, Full::Neither);
     let usage = "usage: readiness-admission [-h] --evidence EVIDENCE --record RECORD --seal SEAL\n";
-    assert!(missing.err.starts_with(usage), "{}", missing.err);
-    assert!(missing.err.contains("--seal"), "{}", missing.err);
+    let refusal = format!(
+        "{usage}readiness-admission: error: the following arguments are required: --seal\n"
+    );
+    assert_eq!((missing.code, missing.out.as_str()), (Some(2), ""));
+    assert_eq!(missing.err, refusal);
     assert_eq!(top.log(), None);
     args.extend([OsStr::new("--seal"), OsStr::new(SEAL)]);
-    let control = top.ran("sealed", &args);
+    let control = top.ran("sealed", &args, Full::Neither);
     assert_eq!((control.code, control.err.as_str()), (Some(0), ""));
     assert!(top.log().is_some(), "the stand-in starts on the control");
-    let help = top.ran("help", &["-h".as_ref()]);
+    let help = top.ran("help", &[OsStr::new("-h")], Full::Neither);
     assert_eq!((help.code, help.err.as_str()), (Some(0), ""));
     assert!(help.out.starts_with(usage), "{}", help.out);
 }
