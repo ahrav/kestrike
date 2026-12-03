@@ -5665,7 +5665,7 @@ fn a_get_submits_commands_ahead_only_under_a_record_with_a_read_ahead() {
         assert_eq!(acked, [Outcome::Acked]);
         let mut ops = Local::new(&mut rig, &mut tenure, SEED, &tuned.classes).unwrap();
         assert_eq!(ops.start(0, request(Op::Get, 1)), None);
-        assert_eq!(ops.ahead(), ahead, "ahead of the first poll");
+        assert_eq!(ops.report().reads_ahead, ahead, "ahead of the first poll");
         let mut ended = Vec::new();
         for _ in 0..65536 {
             if ops.in_flight() == 0 {
@@ -5726,7 +5726,7 @@ fn a_reading_whose_grants_merged_at_its_get_reads_ahead_behind_later_deliveries(
     let mut ops = Local::new(&mut rig, &mut tenure, SEED, &tuned.classes).unwrap();
     assert_eq!(ops.start(0, request(Op::Get, 1)), None);
     assert_eq!(ops.start(1, long(Op::Get)), None);
-    assert_eq!(ops.ahead(), 2, "the first get's two commands");
+    assert_eq!(ops.report().reads_ahead, 2, "the first get's two commands");
     let mut ended = Vec::new();
     for _ in 0..65536 {
         if !ended.is_empty() {
@@ -5735,7 +5735,7 @@ fn a_reading_whose_grants_merged_at_its_get_reads_ahead_behind_later_deliveries(
         ops.step(&mut ended);
     }
     assert_eq!(ended, [(0, Outcome::Hit)]);
-    let alone = ops.ahead();
+    let alone = ops.report().reads_ahead;
     for _ in 0..65536 {
         if ops.in_flight() == 0 {
             break;
@@ -5743,8 +5743,80 @@ fn a_reading_whose_grants_merged_at_its_get_reads_ahead_behind_later_deliveries(
         ops.step(&mut ended);
     }
     assert_eq!(ended, [(0, Outcome::Hit), (1, Outcome::Hit)]);
-    assert!(ops.ahead() > alone, "{alone}");
+    assert!(ops.report().reads_ahead > alone, "{alone}");
     drop(ops);
     assert_eq!(tenure.volume().report().reads_waited, 1);
     stop(&mut rig, tenure).unwrap();
+}
+
+fn behind_an_ended_get(ahead: usize, renewed: bool) {
+    use crate::storage::device::sim::{Fault, Stage};
+    let text = format!(
+        r#"{{"read_ops":1,"read_commands":4,"read_ahead":{ahead},"buffer_bytes":16384,"table_depth":8,"metadata_commands":1}}"#
+    );
+    let tuned = Shape {
+        record: Some(super::shape::Record::parse(text.as_bytes()).unwrap()),
+        concurrency: 1,
+        ..shape()
+    };
+    let scratch = Scratch::new();
+    let arena = tuned.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::shaped(&arena, &tuned);
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, scratch.path(), &tuned, &storages, &mut || Ok(()));
+    let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+    for key in [1, 3] {
+        let fill = [request(Op::Fill, key)];
+        let acked = together(&mut rig, scratch.path(), &mut tenure, (&tuned, &fill));
+        assert_eq!(acked, [Outcome::Acked]);
+    }
+    let control = rig.control().unwrap().clone();
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &tuned.classes).unwrap();
+    assert_eq!(ops.start(0, request(Op::Get, 1)), None);
+    let commands = control.ready(Stage::Execute);
+    assert_eq!(commands.len(), 1 + ahead, "the get's commands at its start");
+    control.fault(commands[0], Fault::CorruptSuccess);
+    if let Some(&held) = commands.get(1) {
+        control.hold(held);
+    }
+    let mut ended = Vec::new();
+    for _ in 0..65536 {
+        if !ended.is_empty() {
+            break;
+        }
+        ops.step(&mut ended);
+    }
+    assert_eq!(ended, [(0, Outcome::Error)]);
+    assert_eq!(control.pending(), ahead, "the command ahead is held");
+    if renewed {
+        drop(ops);
+        ops = Local::new(&mut rig, &mut tenure, SEED, &tuned.classes).unwrap();
+    }
+    ended.clear();
+    let submitted = ops.report().reads_submitted;
+    assert_eq!(ops.start(1, request(Op::Get, 3)), None, "at {ahead}");
+    for _ in 0..8 * ahead {
+        ops.step(&mut ended);
+    }
+    let kept = ops.report().reads_submitted == submitted;
+    assert_eq!((kept, ended.len(), ops.in_flight()), (ahead > 0, 0, 1));
+    if let Some(&held) = commands.get(1) {
+        control.release(held);
+    }
+    assert_eq!(drained(&mut ops, || {}), [(1, Outcome::Hit)]);
+    drop(ops);
+    stop(&mut rig, tenure).unwrap();
+}
+
+/// A get that ends in error while its command ahead is held keeps its read record. The next get stays in flight until that command's terminal and then hits. With a read-ahead of 0 the next get submits its first command at its start.
+#[test]
+fn a_get_due_behind_an_ended_get_starts_once_the_held_command_ahead_drains() {
+    behind_an_ended_get(1, false);
+    behind_an_ended_get(0, false);
+}
+
+/// A new `Local` over the volume holds no reading of the ended get, and its first get stays in flight until the held command's terminal.
+#[test]
+fn a_get_through_a_new_local_waits_for_the_record_an_earlier_local_left_undrained() {
+    behind_an_ended_get(1, true);
 }

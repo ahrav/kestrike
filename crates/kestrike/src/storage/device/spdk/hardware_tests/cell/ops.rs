@@ -10,6 +10,7 @@ use crate::storage::{
     LookupError, MetadataOutcome, ReadEvent, ReadOp, ReadRefusal, ReadStatus, Readiness,
     ReceiveError, Registration, Storage, VerifiedReadInfo, WorkBudget, WritableFill,
 };
+use std::collections::VecDeque;
 
 pub(crate) const TRIES: usize = 2;
 pub(crate) const SHARDS: usize = 1;
@@ -232,7 +233,7 @@ impl Reading {
     }
 }
 
-/// [`Ops`] over an open volume. A tenure that opened warm removes the owner file, synced, before its first fill or invalidation starts; a fill or an invalidation is acknowledged once its call returned and the journal settled while the volume is live and its metadata is open, and once the volume is lost, its readiness leaves `Live` or the metadata ends, each pending fill and invalidation reads `Error`. A get is a hit only on `Done { Complete }` with the pattern's bytes under the verified key.
+/// [`Ops`] over an open volume. A tenure that opened warm removes the owner file, synced, before its first fill or invalidation starts; a fill or an invalidation is acknowledged once its call returned and the journal settled while the volume is live and its metadata is open, and once the volume is lost, its readiness leaves `Live` or the metadata ends, each pending fill and invalidation reads `Error`. A get is a hit only on `Done { Complete }` with the pattern's bytes under the verified key. `start` passes a get to `Volume::read` and grants its `read_ahead` commands in the same call.
 pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     rig: &'t mut R,
     storage: &'s Storage<TestPlatform>,
@@ -243,6 +244,8 @@ pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     pub(super) classes: &'t [Class],
     fills: Vec<Filling<'s, 'a>>,
     reads: Vec<Reading>,
+    /// `kept` queues gets refused with `OpsExhausted` when `reads.len() + kept.len() < storage.read_ops`. `deliver` retries each queued get once in FIFO order.
+    kept: VecDeque<(u64, u64, Class)>,
     settling: Vec<u64>,
     events: Vec<ReadEvent<'a>>,
     departed: bool,
@@ -276,6 +279,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             classes,
             fills: Vec::new(),
             reads: Vec::new(),
+            kept: VecDeque::new(),
             settling: Vec::new(),
             events: Vec::with_capacity(16),
             departed: true,
@@ -293,8 +297,8 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
     }
 
     #[cfg(test)]
-    pub(super) fn ahead(&self) -> u64 {
-        self.volume.report().reads_ahead
+    pub(super) fn report(&self) -> crate::storage::VolumeReport {
+        self.volume.report()
     }
 
     #[cfg(test)]
@@ -314,7 +318,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
     }
 
     pub(crate) fn in_flight(&self) -> usize {
-        self.fills.len() + self.reads.len() + self.settling.len()
+        self.fills.len() + self.reads.len() + self.kept.len() + self.settling.len()
     }
 
     fn retire(&mut self) -> bool {
@@ -347,7 +351,16 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                 }
                 None
             }
-            Err(refused) => Some(unread(refused.refusal)),
+            Err(refused) => {
+                let held = self.reads.len() + self.kept.len();
+                if refused.refusal == ReadRefusal::OpsExhausted
+                    && held < self.storage.read_ops as usize
+                {
+                    self.kept.push_back((id, key, class));
+                    return None;
+                }
+                Some(unread(refused.refusal))
+            }
         }
     }
 
@@ -497,6 +510,14 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         }
         for reading in &mut self.reads {
             reading.grant(self.volume);
+        }
+        for _ in 0..self.kept.len() {
+            let Some((id, key, class)) = self.kept.pop_front() else {
+                break;
+            };
+            if let Some(outcome) = self.get(id, key, class) {
+                ended.push((id, outcome));
+            }
         }
         self.events = events;
     }
