@@ -180,6 +180,24 @@ fn own_returns_this_process_s_two_opens_of_a_file_that_a_second_process_opens_on
     }
 }
 
+/// The second process opens the file while this process holds `held` open and unread, so the
+/// directory's two `IN_OPEN` events are adjacent but for the events of the file's own watch.
+#[test]
+fn own_keeps_adjacent_opens_of_a_file_apart() {
+    let bench = Bench::new("opens-adjacent");
+    let (mut every, mut own) = (Opens::of(&bench.watched), Opens::own(&bench.watched));
+    let open = || fs::File::open(&bench.file).expect("the file opens");
+    drop((open(), open()));
+    assert_eq!(own.opened(), ["file", "file"]);
+    counted_by_every_process(&mut every, 1);
+    bench.read();
+    let held = open();
+    bench.read_by_a_second_process();
+    drop(held);
+    assert_eq!(own.opened(), ["file", "file"]);
+    counted_by_every_process(&mut every, 2);
+}
+
 #[test]
 fn both_watches_return_the_two_files_this_process_opens() {
     let bench = Bench::new("opens-two");
@@ -353,6 +371,7 @@ fn the_opens_role_runs_only_with_the_token_of_its_start() {
             "own_returns_this_process_s_two_opens_of_a_file_that_a_second_process_opens_once",
             3,
         ),
+        ("own_keeps_adjacent_opens_of_a_file_apart", 1),
     ] {
         crate::restart::runs_its_own_rows(module_path!(), name, STARTED, &[ROLE], claims);
     }
