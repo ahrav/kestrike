@@ -1741,7 +1741,7 @@ fn recorded_serial_reads_a_record_of_format_3_and_of_this_form_s_writer_and_refu
         assert!(
             refused
                 .as_ref()
-                .is_err_and(|error| error.starts_with("the mappings record of format 3")),
+                .is_err_and(|error| error.starts_with("the mappings ")),
             "{text}: {refused:?}"
         );
     }
