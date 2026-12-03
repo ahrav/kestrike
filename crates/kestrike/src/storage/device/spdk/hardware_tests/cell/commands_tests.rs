@@ -1105,6 +1105,8 @@ fn each_command_exits_2_ahead_of_any_unit_act_or_write_for_each_refused_caller_o
     std::fs::create_dir_all(foreign.proc().join("self/ns")).unwrap();
     std::fs::write(foreign.proc().join("self/ns/pid"), "").unwrap();
     assert_eq!(foreign.in_initial_pid_namespace().ok(), Some(false));
+    let unread = super::binding::Host::rooted(&root.join("unread"), "i-0", BOOT);
+    assert!(unread.in_initial_pid_namespace().is_err());
     let inputs = root.join("inputs");
     std::fs::create_dir(&inputs).unwrap();
     std::fs::write(
@@ -1163,6 +1165,13 @@ fn each_command_exits_2_ahead_of_any_unit_act_or_write_for_each_refused_caller_o
         drop(Book::create(dir, &header).unwrap());
         drop(lifecycle(dir).unwrap());
     }
+    // `Book::open` truncates the ledger at its last line feed, so the torn suffix makes a call detectable in the tree
+    // snapshot.
+    let whole = std::fs::read(state.join(LEDGER)).unwrap();
+    for dir in &stocked {
+        let torn = [whole.as_slice(), br#"{"seq":0"#].concat();
+        std::fs::write(dir.join(LEDGER), torn).unwrap();
+    }
     let refused = |state: &Path, caller, why: &str, rows: &str| {
         let before = tree(root);
         let base = super::exercise_tests::base(state);
@@ -1186,6 +1195,12 @@ fn each_command_exits_2_ahead_of_any_unit_act_or_write_for_each_refused_caller_o
         (0, &foreign),
         NOT_HOST_PID_WHY,
         "a caller outside the host's PID namespace",
+    );
+    refused(
+        &state,
+        (0, &unread),
+        NOT_HOST_PID_WHY,
+        "a caller whose PID namespace is unreadable",
     );
     let fresh = root.join("fresh");
     refused(
@@ -1270,6 +1285,7 @@ fn each_command_exits_2_ahead_of_any_unit_act_or_write_for_each_refused_caller_o
         ),
     }
     refused(&fresh, (0, &host), "NotFound", "a missing state path");
+    std::fs::write(state.join(LEDGER), &whole).unwrap();
     let before = tree(root);
     let runs = guarded(&set(&state), (0, &host));
     let exits: Vec<_> = (runs.iter())
@@ -1599,7 +1615,7 @@ fn a_node_that_never_returns_reads_unopened_with_no_mappings_file() {
     assert_eq!((label.as_str(), kept), ("ok", Ok(())));
 }
 
-fn stopped_behind_a_stale_mapping(read: &'static str) -> (Result<i32, String>, String) {
+fn stopped_behind_a_stale_mapping(read: &str) -> (Result<i32, String>, String) {
     let (step, exit, out) = stopped_behind(|dir| Record::sample().write(dir), read);
     assert_eq!(
         step,
@@ -1611,7 +1627,7 @@ fn stopped_behind_a_stale_mapping(read: &'static str) -> (Result<i32, String>, S
 
 fn stopped_behind(
     place: fn(&std::path::Path),
-    read: &'static str,
+    read: &str,
 ) -> (Settle, Result<i32, String>, String) {
     let _quiet = super::binding::spawn_quiet();
     let scratch = Scratch::new();
@@ -1648,8 +1664,12 @@ fn stop_behind_a_stale_mapping_exits_0_only_for_a_read_of_the_held_serial() {
 
 #[test]
 fn stop_behind_a_stale_mapping_settles_any_read_of_the_verified_node_and_prints_its_label() {
-    for read in ["Short 512", "Other errno 5"] {
-        let (exit, out) = stopped_behind_a_stale_mapping(read);
+    let short = super::measure::read_label(Ok(512));
+    let failed = super::measure::read_label(Err(std::io::Error::from_raw_os_error(libc::EIO)));
+    assert_eq!(short, "Short 512", "the label of the node's short read");
+    assert!(failed.ends_with(" errno 5"), "{failed}");
+    for read in [short, failed] {
+        let (exit, out) = stopped_behind_a_stale_mapping(&read);
         assert_eq!(exit, Ok(0), "{read}");
         assert!(out.contains(&format!(r#""kernel_read":"{read}""#)), "{out}");
     }
@@ -1933,15 +1953,19 @@ fn a_proven_stop_clears_its_starts_mark_and_releases_and_reads_clean_only_with_e
         let lock = OwnerLock::acquire(dir).unwrap();
         let mut released = None;
         let release = || {
-            released = Some(
-                OwnerLock::acquire(dir)
-                    .map(drop)
-                    .map_err(|error| error.kind()),
-            );
+            let lock = OwnerLock::acquire(dir)
+                .map(drop)
+                .map_err(|error| error.kind());
+            let marked = custody_held(dir, BOOT);
+            released = Some((lock, marked));
+            if marked {
+                return Err("release: the custody mark stands".to_owned());
+            }
             frees.then_some(()).ok_or("release: refused".to_owned())
         };
         assert_eq!(yielded(dir, (boot, true), stopped, lock, release), clean);
-        assert_eq!(released, Some(Ok(())), "release takes the owner lock");
+        let behind = Some((Ok(()), false));
+        assert_eq!(released, behind, "release behind the lock and the mark");
         assert!(!custody_held(dir, BOOT));
         assert!(!dir.join(record_name("took", 1)).exists());
         assert!(OwnerLock::acquire(dir).is_ok(), "the lock is free");
@@ -2050,7 +2074,8 @@ fn ruled_admits_a_private_state_directory_and_refuses_each_broken_rule_with_noth
         assert!(why.starts_with("KESTRIKE_CELL_STATE: "), "{state:?}: {why}");
         why
     };
-    refused(link.clone());
+    let why = refused(link.clone());
+    assert!(why.contains("mode 0700"), "a final link: {why}");
     for spelled in ["state/", "link/", "state/.", "./state"] {
         let why = refused(scratch.path().join(spelled));
         assert!(
@@ -2059,7 +2084,8 @@ fn ruled_admits_a_private_state_directory_and_refuses_each_broken_rule_with_noth
         );
     }
     std::fs::set_permissions(&dir, Permissions::from_mode(0o750)).unwrap();
-    refused(dir.clone());
+    let why = refused(dir.clone());
+    assert!(why.contains("mode 0700"), "a leaf of mode 0750: {why}");
     std::fs::set_permissions(&dir, Permissions::from_mode(0o700)).unwrap();
     assert_eq!(
         (listed(scratch.path()), listed(&dir)),
