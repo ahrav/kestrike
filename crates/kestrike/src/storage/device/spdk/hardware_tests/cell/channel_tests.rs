@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use super::channel::{
-    Call, Desk, Remote, Replied, SOCKET, Server, Stamp, parse_reply, request_line,
+    BLOCK, Call, Desk, Ids, Remote, Replied, SOCKET, Server, Stamp, parse_reply, request_line,
 };
 use super::exercise::serve;
 use super::exercise_tests::{base, shape};
@@ -306,8 +306,8 @@ fn a_foreign_reply_is_an_identity_error_through_ops_and_call() {
 #[test]
 fn a_second_start_before_its_step_sends_nothing_and_a_later_call_reads_its_own_reply() {
     let scratch = Scratch::new();
-    let acked = format!("{}\n", told(0, 9, "acked")).into_bytes();
-    let peer = answering(scratch.path(), vec![acked.clone(), acked], |_| {});
+    let replies = [0, 1].map(|id| format!("{}\n", told(id, 9, "acked")).into_bytes());
+    let peer = answering(scratch.path(), replies.to_vec(), |_| {});
     let mut remote = remote(scratch.path());
     assert_eq!(remote.start(0, asked(Op::Fill, 1, 1)), None);
     assert_eq!(remote.start(1, asked(Op::Fill, 2, 1)), Some(Outcome::Error));
@@ -319,8 +319,16 @@ fn a_second_start_before_its_step_sends_nothing_and_a_later_call_reads_its_own_r
     assert_eq!(later.map(|reply| reply.replied), Ok(Replied::Acked));
     drop(remote);
     let heard = peer.join().unwrap();
-    let sent = [1, 4].map(|key| request_line(0, "run", 4, asked(Op::Fill, key, 1)));
+    let sent =
+        [(0, 1), (1, 4)].map(|(id, key)| request_line(id, "run", 4, asked(Op::Fill, key, 1)));
     assert_eq!(heard[1..], sent, "{heard:?}");
+}
+
+#[test]
+fn the_id_sequence_ends_below_the_session_check_s_id() {
+    let mut ids = Ids(u64::MAX - 1);
+    assert_eq!(ids.take(), Some(u64::MAX - 1));
+    assert_eq!([ids.take(), ids.take()], [None, None]);
 }
 
 #[test]
@@ -375,6 +383,123 @@ fn a_reply_past_its_bound_or_of_two_lines_is_refused_where_it_ends_in_a_line_fee
         over.as_ref().is_err_and(|error| error.contains("bound")),
         "one byte past the bound: {over:?}"
     );
+    peer.join().unwrap();
+}
+
+/// The peer answers the session check as the form-1 owner of session 9.
+fn probed(listener: &UnixListener) -> (UnixStream, BufReader<UnixStream>) {
+    let (stream, _) = listener.accept().unwrap();
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    let mut probe = String::new();
+    reader.read_line(&mut probe).unwrap();
+    let session = answered_ahead_of_any_op(probe.trim_end()).unwrap();
+    (&stream).write_all(session.as_bytes()).unwrap();
+    (stream, reader)
+}
+
+/// `Remote` detects the queued unsolicited reply before sending the second request, so the peer receives only the first request.
+#[test]
+fn a_reply_line_written_behind_an_answered_request_is_refused_ahead_of_the_next_send() {
+    let scratch = Scratch::new();
+    let listener = UnixListener::bind(scratch.path().join(SOCKET)).unwrap();
+    let (go, gone) = std::sync::mpsc::channel::<()>();
+    let (tell, written) = std::sync::mpsc::channel::<()>();
+    let peer = std::thread::spawn(move || {
+        let (stream, mut reader) = probed(&listener);
+        let mut heard = vec![String::new()];
+        reader.read_line(&mut heard[0]).unwrap();
+        let first = format!("{}\n", told(0, 9, "acked"));
+        (&stream).write_all(first.as_bytes()).unwrap();
+        gone.recv().unwrap();
+        let second = format!("{}\n", told(1, 9, "acked"));
+        (&stream).write_all(second.as_bytes()).unwrap();
+        tell.send(()).unwrap();
+        heard.extend(reader.lines().map_while(Result::ok));
+        heard
+    });
+    let mut remote = remote(scratch.path());
+    let first = remote.call(asked(Op::Fill, 1, 1));
+    assert_eq!(first.map(|reply| reply.replied), Ok(Replied::Acked));
+    go.send(()).unwrap();
+    written.recv_timeout(Duration::from_secs(30)).unwrap();
+    let second = remote.call(asked(Op::Fill, 2, 1));
+    assert!(
+        second
+            .as_ref()
+            .is_err_and(|error| error.contains("no request")),
+        "{second:?}"
+    );
+    let third = remote.call(asked(Op::Fill, 3, 1));
+    assert!(
+        third.as_ref().is_err_and(|error| error.contains("earlier")),
+        "{third:?}"
+    );
+    drop(remote);
+    let heard = peer.join().unwrap();
+    assert_eq!(heard.len(), 1, "the peer heard one request: {heard:?}");
+}
+
+/// When the first reply's line feed occupies the receive block's last byte, `Remote` accepts a lone reply and rejects the exchange if a second line is queued.
+#[test]
+fn a_second_reply_line_behind_a_line_feed_at_the_block_s_last_byte_is_refused() {
+    let acked = told(0, 9, "acked");
+    let first = format!("{acked}{}\n", " ".repeat(BLOCK - 1 - acked.len()));
+    let second = format!("{}\n", told(1, 9, "acked"));
+    for (behind, outcome) in [("", Outcome::Acked), (second.as_str(), Outcome::Error)] {
+        let scratch = Scratch::new();
+        let listener = UnixListener::bind(scratch.path().join(SOCKET)).unwrap();
+        let (tell, written) = std::sync::mpsc::channel::<()>();
+        let reply = format!("{first}{behind}").into_bytes();
+        let peer = std::thread::spawn(move || {
+            let (stream, mut reader) = probed(&listener);
+            let mut request = String::new();
+            reader.read_line(&mut request).unwrap();
+            (&stream).write_all(&reply).unwrap();
+            tell.send(()).unwrap();
+            reader.lines().map_while(Result::ok).count()
+        });
+        let clock = clock_us as fn() -> _;
+        let mut remote =
+            Remote::connect(scratch.path(), ("run", 4, 9), BLOCK / 2, (clock, LIMIT)).unwrap();
+        assert_eq!(remote.start(0, asked(Op::Fill, 1, 1)), None);
+        written.recv_timeout(Duration::from_secs(30)).unwrap();
+        let mut ended = Vec::new();
+        remote.step(&mut ended);
+        assert_eq!(ended, [(0, outcome)], "behind the line: {behind:?}");
+        drop(remote);
+        peer.join().unwrap();
+    }
+}
+
+/// `Ops` and `Call` share a wire id sequence: the `Ops` request uses id 0 and the later call uses id 1. `settle` pairs the outcome for wire id 0 with the caller's tag.
+#[test]
+fn an_ops_request_and_a_later_call_carry_two_wire_ids_and_settle_returns_the_caller_s_tag() {
+    let scratch = Scratch::new();
+    let acked = format!("{}\n", told(0, 9, "acked")).into_bytes();
+    let peer = answering(scratch.path(), vec![acked.clone(), acked.clone()], |_| {});
+    let mut remote = remote(scratch.path());
+    assert_eq!(remote.start(0, asked(Op::Fill, 1, 1)), None);
+    let mut ended = Vec::new();
+    remote.step(&mut ended);
+    assert_eq!(ended, [(0, Outcome::Acked)]);
+    let repeated = remote.call(asked(Op::Fill, 2, 1));
+    assert!(
+        repeated.as_ref().is_err_and(|error| error.contains("id 0")),
+        "{repeated:?}"
+    );
+    drop(remote);
+    let heard = peer.join().unwrap();
+    let sent =
+        [(0, 1), (1, 2)].map(|(id, key)| request_line(id, "run", 4, asked(Op::Fill, key, 1)));
+    assert_eq!(heard[1..], sent, "{heard:?}");
+    let tagged = Scratch::new();
+    let peer = answering(tagged.path(), vec![acked], |_| {});
+    let mut remote = self::remote(tagged.path());
+    assert_eq!(remote.start(7, asked(Op::Fill, 1, 1)), None);
+    let mut ended = Vec::new();
+    remote.step(&mut ended);
+    assert_eq!(ended, [(7, Outcome::Acked)]);
+    drop(remote);
     peer.join().unwrap();
 }
 
@@ -1008,6 +1133,24 @@ fn a_failed_receive_ends_the_remote_and_a_later_operation_writes_nothing() {
 }
 
 #[test]
+fn a_hit_with_no_bytes_reads_error_through_ops_and_one_with_bytes_reads_hit() {
+    let scratch = Scratch::new();
+    let hit = |bytes: &str| {
+        let line = told(0, 9, "hit").replace('}', "");
+        format!("{line},\"version\":1,\"bytes\":\"{bytes}\"}}\n").into_bytes()
+    };
+    let peer = peer(scratch.path(), vec![hit(""), hit("0a")]);
+    let mut ended = Vec::new();
+    for _ in 0..2 {
+        let mut read = remote(scratch.path());
+        assert_eq!(read.start(0, asked(Op::Get, 1, 0)), None);
+        read.step(&mut ended);
+    }
+    assert_eq!(ended, [(0, Outcome::Error), (0, Outcome::Hit)]);
+    peer.join().unwrap();
+}
+
+#[test]
 fn a_reply_of_a_kind_the_request_cannot_take_reads_error_through_ops_and_raw_through_call() {
     let scratch = Scratch::new();
     let acked = format!("{}\n", told(0, 9, "acked")).into_bytes();
@@ -1036,7 +1179,7 @@ fn a_fill_whose_owner_answers_another_identity_ends_with_the_identity_error_and_
     let peer = peer(scratch.path(), vec![foreign]);
     let mut remote = remote(scratch.path());
     let header = super::ledger::Header::new("run", 4, SEED, super::rules_tests::KEYS);
-    let refused = super::exercise::fill(&mut remote, scratch.path(), &header, &pattern());
+    let refused = super::exercise::fill(&mut remote, scratch.path(), (&header, 9), &pattern());
     assert!(
         refused
             .as_ref()

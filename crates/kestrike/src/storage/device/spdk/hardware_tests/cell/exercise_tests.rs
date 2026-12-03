@@ -9,7 +9,7 @@ use super::channel::{Call, Desk, Replied, Reply, Stamp, parse_reply, request_lin
 use super::exercise::{
     Ended, Exercise, Scene, USAGE, check, clean, end_record, end_status, fill, in_host_time,
     last_start, open_record, opening, record_name, serial_held, start_reading, start_record,
-    started,
+    started, tenure_record,
 };
 use super::inputs::Base;
 use super::ledger::{Book, Header, LEDGER, Ledger};
@@ -17,7 +17,7 @@ use super::ops::{Local, Op, Ops, Outcome, Request};
 use super::owner::{Opened, Shape, Storages, clean_stop, open, stop};
 use super::owner_tests::Scratch;
 use super::pattern::{DEFAULT_KEYS, Fate};
-use super::rules::{Event, Opening, filled, superseded, unjudged};
+use super::rules::{Event, Opening, Peer, filled, superseded, unjudged};
 use super::rules_tests::{KEYS, SEED, classes, pattern};
 use super::sim::Sim;
 use super::state;
@@ -47,6 +47,14 @@ pub(crate) fn base(dir: &Path) -> Base {
         limit_s: 60,
         wc_manifest: "/etc/kestrike/wc.json".into(),
     }
+}
+
+fn beside<'p>(open: &'p Opening, ledger: &'p Ledger) -> Option<Peer<'p>> {
+    Some(Peer {
+        open,
+        ledger,
+        base: 1,
+    })
 }
 
 fn header(base: &Base) -> Header {
@@ -157,7 +165,11 @@ impl Cycle {
         self.publish("open", ordinal, &open_record(&self.base, ordinal, &record));
         let (noted, _) = opening(dir, ordinal, &self.base).unwrap().unwrap();
         let Some(mut tenure) = tenure else {
-            self.publish("end", ordinal, &end_record(ordinal, Ended::Failed));
+            self.publish(
+                "end",
+                ordinal,
+                &end_record(&self.base, ordinal, Ended::Failed),
+            );
             return (noted, body(None));
         };
         let desk = Desk::new(&self.base.run, self.base.cycle, tenure.volume().session());
@@ -176,7 +188,11 @@ impl Cycle {
         match end {
             End::Clean => {
                 clean_stop(rig, tenure, &mut || Ok(())).unwrap();
-                self.publish("end", ordinal, &end_record(ordinal, Ended::Clean));
+                self.publish(
+                    "end",
+                    ordinal,
+                    &end_record(&self.base, ordinal, Ended::Clean),
+                );
             }
             End::Dropped => stop(rig, tenure).unwrap(),
         }
@@ -188,12 +204,21 @@ impl Cycle {
             fill(
                 call.unwrap(),
                 self.dir(),
-                &header(&self.base),
+                (&header(&self.base), self.session()),
                 &self.pattern,
             )
         });
         filled.unwrap();
         opening
+    }
+
+    fn noted(&self) -> Opening {
+        let last = last_start(self.dir()).unwrap();
+        opening(self.dir(), last, &self.base).unwrap().unwrap().0
+    }
+
+    fn session(&self) -> u64 {
+        self.noted().session.unwrap()
     }
 
     fn ledger(&self) -> (Ledger, Book) {
@@ -229,14 +254,14 @@ impl Cycle {
         let pattern = self.pattern.clone();
         let dir = self.dir();
         let last = last_start(dir).unwrap();
-        let (noted, _) = opening(dir, last, &self.base).unwrap().unwrap();
+        let noted = self.noted();
         let start = started(dir, last, &self.base).unwrap();
         let scene = Scene {
             pattern: &pattern,
             open: &noted,
             clean: clean(dir, last, &noted, &self.base).unwrap(),
             event,
-            peer,
+            peer: peer.and_then(|(open, ledger)| beside(open, ledger)),
             start_us: start_reading(&start, Some(BOOT), true),
         };
         let (ledger, mut book) = self.ledger();
@@ -548,13 +573,13 @@ fn rule_3_holds_a_clean_stop_to_a_warm_open_and_admits_a_cold_open_behind_a_drop
     state::remove(cycle.dir(), state::OWNER).unwrap();
     let (cold, result) = cycle.checked(&mut rig, Event::Plain, None, plain);
     assert_eq!((cold.open, cold.owner_file), (Opened::Cold, false));
-    assert_eq!(end_status(cycle.dir(), 2).unwrap(), Some(0));
+    assert_eq!(end_status(cycle.dir(), 2, &cycle.base).unwrap(), Some(0));
     assert_eq!(verdict(&result), (false, "check:3".to_owned()));
 
     let (dropped, ()) = cycle.tenure(&mut rig, End::Dropped, |_| ());
     assert_eq!(dropped.open, Opened::Warm);
     state::remove(cycle.dir(), state::OWNER).unwrap();
-    assert_eq!(end_status(cycle.dir(), 4).unwrap(), None);
+    assert_eq!(end_status(cycle.dir(), 4, &cycle.base).unwrap(), None);
     cycle.clock.set(10_000_000);
     let before = cycle.ledger().0;
     let lines = before.lines.len();
@@ -610,7 +635,12 @@ fn an_act_whose_ledger_line_is_lost_is_unjudged() {
     }
     let (_, cut) = cycle.tenure(&mut rig, End::Clean, |call| {
         let mut cut = Cut(call.unwrap(), lost);
-        fill(&mut cut, cycle.dir(), &header(&cycle.base), &pattern)
+        fill(
+            &mut cut,
+            cycle.dir(),
+            (&header(&cycle.base), cycle.session()),
+            &pattern,
+        )
     });
     assert_eq!(cut, Err("the channel ended".to_owned()));
     let (ledger, book) = cycle.ledger();
@@ -684,7 +714,7 @@ fn a_refused_open_passes_only_as_a_returned_device_refused_as_superseded() {
         (Opened::Refused, "store")
     );
     assert_eq!(verdict(&result), (false, "check:open".to_owned()));
-    assert_eq!(end_status(cycle.dir(), 3).unwrap(), Some(1));
+    assert_eq!(end_status(cycle.dir(), 3, &cycle.base).unwrap(), Some(1));
     let (_, result) = cycle.checked(&mut rig, Event::Return, None, plain);
     assert_eq!(verdict(&result), (false, "check:5".to_owned()));
 
@@ -762,14 +792,24 @@ fn fill_ends_where_the_owner_refuses_and_check_where_no_owner_answers() {
     let pattern = pattern();
     let (warm, refused) = cycle.tenure(&mut rig, End::Clean, |call| {
         let call = call.unwrap();
-        let again = fill(call, cycle.dir(), &header(&cycle.base), &pattern);
+        let again = fill(
+            call,
+            cycle.dir(),
+            (&header(&cycle.base), cycle.session()),
+            &pattern,
+        );
         assert!(again.unwrap_err().contains("written once"));
         let mut other = cycle.base.clone();
         other.run = "made-run-2".to_owned();
         assert!(Book::open(cycle.dir(), &header(&other)).is_err());
         let held = std::fs::read(cycle.dir().join(LEDGER)).unwrap();
         std::fs::remove_file(cycle.dir().join(LEDGER)).unwrap();
-        let refused = fill(call, cycle.dir(), &header(&cycle.base), &pattern);
+        let refused = fill(
+            call,
+            cycle.dir(),
+            (&header(&cycle.base), cycle.session()),
+            &pattern,
+        );
         let (left, _) = cycle.ledger();
         assert!(left.lines.is_empty(), "a refused act leaves no line");
         std::fs::write(cycle.dir().join(LEDGER), held).unwrap();
@@ -923,13 +963,27 @@ fn a_start_record_states_its_time_namespace_and_one_with_no_statement_gives_no_r
 #[test]
 fn the_host_time_namespace_is_known_by_its_fixed_inode() {
     let scratch = Scratch::new();
-    std::fs::create_dir_all(scratch.path().join("self/ns")).unwrap();
-    assert!(
-        in_host_time(scratch.path()).unwrap(),
+    let ns = scratch.path().join("self/ns");
+    let kind = |read: std::io::Result<bool>| read.map_err(|error| error.kind());
+    let absent = Err(std::io::ErrorKind::NotFound);
+    assert_eq!(kind(in_host_time(scratch.path())), absent, "no proc root");
+    std::fs::create_dir_all(&ns).unwrap();
+    assert_eq!(kind(in_host_time(scratch.path())), absent, "no sibling");
+    std::fs::write(ns.join("uts"), "").unwrap();
+    assert_eq!(
+        kind(in_host_time(scratch.path())),
+        Ok(true),
         "a kernel with no time namespaces"
     );
-    std::fs::write(scratch.path().join("self/ns/time"), "").unwrap();
-    assert!(!in_host_time(scratch.path()).unwrap());
+    std::os::unix::fs::symlink("time:[4026531834]", ns.join("time")).unwrap();
+    assert_eq!(
+        kind(in_host_time(scratch.path())),
+        Err(std::io::ErrorKind::InvalidData),
+        "a time entry that names no file"
+    );
+    std::fs::remove_file(ns.join("time")).unwrap();
+    std::fs::write(ns.join("time"), "").unwrap();
+    assert_eq!(kind(in_host_time(scratch.path())), Ok(false));
     assert!(in_host_time(Path::new("/proc")).unwrap());
 }
 #[test]
@@ -977,7 +1031,8 @@ fn the_exercises_variables_are_refused_by_name() {
     let all: HashMap<String, String> = (pairs.iter())
         .map(|(name, value)| (format!("KESTRIKE_CELL_{name}"), (*value).to_owned()))
         .collect();
-    let read = |vars: &HashMap<String, String>| Exercise::read(&|name| vars.get(name).cloned());
+    let read =
+        |vars: &HashMap<String, String>| Exercise::read(&|name| vars.get(name).map(Into::into));
     let whole = read(&all).unwrap();
     assert_eq!(
         whole.header(),
@@ -1095,6 +1150,8 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "Over a state directory of another identity stop ends the cycle's units and releases nothing: it exits 1 where it ended a unit now or a unit's end failed, and 2 where it ended none and no custody mark holds it at 1",
         "While a start of the state directory runs, stop ends the cycle's units and waits one limit for that start's end; where the start still runs then, stop exits 1 and releases nothing",
         "appends each acknowledged refill to the ledger and reads those keys again",
+        "An owner whose session is below the ledger's last row's gets no refill, and check judges the ledger as read",
+        "answers an accepted open under another session than its open record's",
         "boot than check's or outside the host's time namespace, or where a reading carries no such statement",
         "A span is printed where check and each reading it subtracts were in the host's time namespace of one boot",
         "the owner states the same of the reading in each hit reply",
@@ -1213,6 +1270,8 @@ fn a_clean_stop_is_read_from_the_owner_file_note_or_the_last_tenures_end_record(
         cut: None,
     };
     let noted = |ordinal: u64, open, owner_file| {
+        let start = start_record(base, ordinal, BOOT, (5, None, None), true);
+        cycle.publish("start", ordinal, &start);
         cycle.publish(
             "open",
             ordinal,
@@ -1222,7 +1281,7 @@ fn a_clean_stop_is_read_from_the_owner_file_note_or_the_last_tenures_end_record(
     };
     let first = noted(1, Opened::Cold, false);
     assert_eq!(clean(dir, 1, &first, base), Ok(false));
-    cycle.publish("end", 1, &end_record(1, Ended::Failed));
+    cycle.publish("end", 1, &end_record(base, 1, Ended::Failed));
     let second = noted(2, Opened::Cold, true);
     assert_eq!(
         clean(dir, 2, &second, base),
@@ -1231,30 +1290,57 @@ fn a_clean_stop_is_read_from_the_owner_file_note_or_the_last_tenures_end_record(
     );
     let second = noted(2, Opened::Cold, false);
     assert_eq!(clean(dir, 2, &second, base), Ok(false));
+    let clean_line = end_record(base, 1, Ended::Clean);
     for status in [2, -1] {
-        let line = format!("{{\"form\":1,\"ordinal\":1,\"status\":{status}}}\n");
+        let line = clean_line.replace("\"status\":0", &format!("\"status\":{status}"));
         cycle.publish("end", 1, &line);
-        assert!(end_status(dir, 1).is_err(), "status {status}");
+        assert!(end_status(dir, 1, base).is_err(), "status {status}");
         assert!(clean(dir, 2, &second, base).is_err(), "status {status}");
     }
-    cycle.publish("end", 1, &end_record(1, Ended::Clean));
+    let (mut other_cycle, mut other_run) = (base.clone(), base.clone());
+    other_cycle.cycle += 1;
+    other_run.run = "made-run-2".to_owned();
+    for (what, line) in [
+        ("another cycle", end_record(&other_cycle, 1, Ended::Clean)),
+        ("another run", end_record(&other_run, 1, Ended::Clean)),
+        ("another ordinal", end_record(base, 2, Ended::Clean)),
+        (
+            "no run and cycle",
+            "{\"form\":1,\"ordinal\":1,\"status\":0}\n".to_owned(),
+        ),
+    ] {
+        cycle.publish("end", 1, &line);
+        assert!(end_status(dir, 1, base).is_err(), "an end record of {what}");
+        assert!(
+            clean(dir, 2, &second, base).is_err(),
+            "an end record of {what}"
+        );
+    }
+    cycle.publish("end", 1, &clean_line);
     assert_eq!(clean(dir, 2, &second, base), Ok(true));
     noted(2, Opened::Refused, false);
-    cycle.publish("end", 2, &end_record(2, Ended::Failed));
+    cycle.publish("end", 2, &end_record(base, 2, Ended::Failed));
     let third = noted(3, Opened::Cold, false);
     assert_eq!(
         clean(dir, 3, &third, base),
         Ok(true),
         "a refused start is no tenure"
     );
+    let start = dir.join(record_name("start", 1));
+    let held = std::fs::read(&start).unwrap();
+    std::fs::remove_file(&start).unwrap();
+    assert_eq!(
+        clean(dir, 3, &third, base),
+        Err("no start record stands".to_owned()),
+        "an open record and a clean end record with no start record"
+    );
+    std::fs::write(&start, held).unwrap();
+    assert_eq!(clean(dir, 3, &third, base), Ok(true));
     let path = dir.join(record_name("end", 1));
-    std::fs::write(
-        &path,
-        "{\"form\":1,\"ordinal\":1,\"status\":0,\"status\":1}\n",
-    )
-    .unwrap();
+    let repeated = clean_line.replace("\"status\":0", "\"status\":0,\"status\":1");
+    std::fs::write(&path, repeated).unwrap();
     assert!(clean(dir, 3, &third, base).is_err(), "a repeated key");
-    std::fs::write(&path, "{\"form\":2,\"ordinal\":1,\"status\":0}\n").unwrap();
+    std::fs::write(&path, clean_line.replace("\"form\":1", "\"form\":2")).unwrap();
     assert!(clean(dir, 3, &third, base).is_err(), "another form");
     let line = start_record(base, 9, BOOT, (5, None, Some(6)), true);
     let mut partial: Value = serde_json::from_str(&line).unwrap();
@@ -1290,7 +1376,7 @@ fn a_clean_stop_is_read_from_the_owner_file_note_or_the_last_tenures_end_record(
     std::fs::write(dir.join("cell-open"), "").unwrap();
     assert_eq!(
         last_start(dir).unwrap(),
-        0,
+        3,
         "a staged name and another name"
     );
     cycle.publish(
@@ -1316,7 +1402,7 @@ fn a_clean_stop_is_read_from_the_owner_file_note_or_the_last_tenures_end_record(
         "a malformed open name"
     );
     std::fs::remove_file(dir.join("cell-open.01")).unwrap();
-    assert_eq!(last_start(dir).unwrap(), 1);
+    assert_eq!(last_start(dir).unwrap(), 3);
 }
 
 #[test]
@@ -1556,7 +1642,13 @@ fn a_warm_open_under_a_higher_generation_fails_rule_4() {
             start_us: None,
         };
         let lines = ledger.lines.len();
-        let result = check(&scene, (ledger, &mut book), call, &mut || Some(9));
+        let mut raised = Planted {
+            inner: call.unwrap(),
+            plant: |_: &Request, reply: &mut Reply| reply.session = last + (1 << 32),
+        };
+        let result = check(&scene, (ledger, &mut book), Some(&mut raised), &mut || {
+            Some(9)
+        });
         drop(book);
         assert_eq!(
             cycle.ledger().0.lines.len(),
@@ -1635,7 +1727,12 @@ fn a_lost_first_fill_or_a_lost_second_version_is_unjudged() {
         let mut rig = rig(&arena);
         let (_, (cut, dropped)) = cycle.tenure(&mut rig, End::Clean, |call| {
             let mut cut = Cut(call.unwrap(), lost, None);
-            let filled = fill(&mut cut, cycle.dir(), &header(&cycle.base), &pattern);
+            let filled = fill(
+                &mut cut,
+                cycle.dir(),
+                (&header(&cycle.base), cycle.session()),
+                &pattern,
+            );
             (filled, cut.2)
         });
         assert_eq!(cut, Err("the channel ended".to_owned()));
@@ -1788,10 +1885,14 @@ fn a_sparse_start_ordinal_finds_the_tenure_before_in_one_scan() {
         stop: None,
         cut: None,
     };
+    for ordinal in [2, 5] {
+        let start = start_record(base, ordinal, BOOT, (5, None, None), true);
+        cycle.publish("start", ordinal, &start);
+    }
     cycle.publish("open", 2, &open_record(base, 2, &record(Opened::Cold)));
-    cycle.publish("end", 2, &end_record(2, Ended::Clean));
+    cycle.publish("end", 2, &end_record(base, 2, Ended::Clean));
     cycle.publish("open", 5, &open_record(base, 5, &record(Opened::Refused)));
-    cycle.publish("end", 5, &end_record(5, Ended::Failed));
+    cycle.publish("end", 5, &end_record(base, 5, Ended::Failed));
     let (last, _) = opening(dir, 2, base).unwrap().unwrap();
     let (sender, receiver) = std::sync::mpsc::channel();
     let (dir, base) = (dir.to_owned(), base.clone());
@@ -1820,9 +1921,20 @@ fn a_start_with_no_tenure_record_keeps_the_clean_stop_and_one_with_a_tenure_reco
     }
     cycle.publish("start", 2, &start);
     assert!(clean(cycle.dir(), 3, &first, &cycle.base).unwrap());
-    cycle.publish("tenure", 2, "3\n");
-    assert!(clean(cycle.dir(), 3, &first, &cycle.base).is_err());
-    cycle.publish("tenure", 2, "2\n");
+    let (mut other_cycle, mut other_run) = (cycle.base.clone(), cycle.base.clone());
+    other_cycle.cycle += 1;
+    other_run.run = "made-run-2".to_owned();
+    for (what, line) in [
+        ("another ordinal", tenure_record(&cycle.base, 3)),
+        ("another cycle", tenure_record(&other_cycle, 2)),
+        ("another run", tenure_record(&other_run, 2)),
+        ("no run and cycle", "2\n".to_owned()),
+    ] {
+        cycle.publish("tenure", 2, &line);
+        let read = clean(cycle.dir(), 3, &first, &cycle.base);
+        assert!(read.is_err(), "a tenure record of {what}: {read:?}");
+    }
+    cycle.publish("tenure", 2, &tenure_record(&cycle.base, 2));
     assert!(!clean(cycle.dir(), 3, &first, &cycle.base).unwrap());
 }
 
@@ -2009,6 +2121,102 @@ fn a_fill_in_flight_at_a_quarter_of_the_limit_cuts_the_tenure_behind_its_unprove
 }
 
 #[test]
+fn a_checkpoint_at_its_deadline_on_an_unreadable_clock_or_past_the_clock_s_range_is_refused() {
+    let end = 60 * super::exercise::CHECKPOINT_US_PER_LIMIT_S;
+    let unknown = Some("the checkpoint's deadline is unknown");
+    for (seen, later, limit_s, what) in [
+        (Some(0), Some(end - 1), 60, None),
+        (Some(7), Some(end + 6), 60, None),
+        (
+            Some(0),
+            Some(end),
+            60,
+            Some("the checkpoint's deadline passed"),
+        ),
+        (
+            Some(0),
+            None,
+            60,
+            Some("the clock is unreadable at the checkpoint"),
+        ),
+        (None, Some(0), 60, unknown),
+        (Some(u64::MAX - end + 1), Some(0), 60, unknown),
+        (Some(u64::MAX - end), Some(u64::MAX - 1), 60, None),
+        (Some(0), Some(0), u64::MAX, unknown),
+    ] {
+        let (scratch, arena) = (Scratch::new(), arena());
+        let mut rig = rig(&arena);
+        let (dir, shape) = (scratch.path(), shape());
+        let storages = Storages::default();
+        let (_, tenure) = open(&mut rig, dir, &shape, &storages, &mut || Ok(()));
+        let mut readings = 0u32;
+        let clock = move || {
+            readings += 1;
+            if readings == 1 { seen } else { later }
+        };
+        let served = super::exercise::serve(
+            &mut rig,
+            dir,
+            (&shape, SEED),
+            ("made-run-1", 4),
+            tenure.unwrap(),
+            || true,
+            (clock, || true, limit_s),
+        );
+        let cut = served.as_ref().err().map(|cut| cut.what.as_str());
+        assert_eq!(cut, what, "{seen:?} then {later:?} under {limit_s} s");
+        let checkpointed = state::read(dir, state::OWNER).unwrap().is_some();
+        assert_eq!(checkpointed, what.is_none(), "{seen:?} then {later:?}");
+    }
+}
+
+#[test]
+fn a_drain_whose_last_turn_ends_past_its_deadline_is_held_to_the_checkpoint_s_deadline() {
+    let quarter = 60 * super::exercise::DRAIN_US_PER_LIMIT_S;
+    let end = 60 * super::exercise::CHECKPOINT_US_PER_LIMIT_S;
+    for (late, what) in [
+        (end - 1, None),
+        (end, Some("the checkpoint's deadline passed")),
+    ] {
+        let (scratch, arena) = (Scratch::new(), arena());
+        let mut rig = rig(&arena);
+        let (dir, shape, key) = (scratch.path(), shape(), key_of(Fate::Once));
+        let storages = Storages::default();
+        let (_, tenure) = open(&mut rig, dir, &shape, &storages, &mut || Ok(()));
+        let (asked, socket) = (Rc::new(Cell::new(false)), dir.join(super::channel::SOCKET));
+        let stopping = Rc::clone(&asked);
+        let mut client = one_fill(dir, key);
+        let mut readings = 0u32;
+        let clock = move || {
+            readings += u32::from(stopping.get());
+            Some(match (readings, socket.exists()) {
+                (0 | 1, _) => 0,
+                (_, true) => quarter - 1,
+                (_, false) => late,
+            })
+        };
+        let requested = move || {
+            let stop = client();
+            asked.set(stop);
+            stop
+        };
+        let served = super::exercise::serve(
+            &mut rig,
+            dir,
+            (&shape, SEED),
+            ("made-run-1", 4),
+            tenure.unwrap(),
+            requested,
+            (clock, || true, 60),
+        );
+        let cut = served.as_ref().err().map(|cut| cut.what.as_str());
+        assert_eq!(cut, what, "the checkpoint at {late}");
+        let checkpointed = state::read(dir, state::OWNER).unwrap().is_some();
+        assert_eq!(checkpointed, what.is_none(), "the checkpoint at {late}");
+    }
+}
+
+#[test]
 fn a_socket_name_held_by_another_entry_or_another_directory_cuts_serve_behind_its_stop() {
     let (scratch, arena) = (Scratch::new(), arena());
     let mut rig = rig(&arena);
@@ -2130,13 +2338,15 @@ fn an_owner_keeping_hits_answers_a_read_of_other_bytes_with_the_bytes_it_read() 
     clean_stop(&mut rig, tenure, &mut || Ok(())).unwrap();
 }
 
+const COUNTED: u64 = (3 << 32) + 2;
+
 struct Counted(u32);
 
 impl Call for Counted {
     fn call(&mut self, _: Request) -> Result<Reply, String> {
         self.0 += 1;
         Ok(Reply {
-            session: (3 << 32) + 2,
+            session: COUNTED,
             replied: Replied::Acked,
         })
     }
@@ -2147,9 +2357,9 @@ fn a_fill_under_a_held_ledger_sends_no_request_and_the_holders_row_stands() {
     let cycle = Cycle::new();
     let (dir, header) = (cycle.dir(), header(&cycle.base));
     let mut holder = Book::create(dir, &header).unwrap();
-    holder.append(Op::Fill, 0, 1, (3 << 32) + 2).unwrap();
+    holder.append(Op::Fill, 0, 1, COUNTED).unwrap();
     let mut counted = Counted(0);
-    let refused = fill(&mut counted, dir, &header, &pattern()).unwrap_err();
+    let refused = fill(&mut counted, dir, (&header, COUNTED), &pattern()).unwrap_err();
     assert_eq!(refused, "the ledger has another writer");
     assert_eq!(counted.0, 0);
     drop(holder);
@@ -2171,7 +2381,7 @@ fn a_fill_whose_ledger_directory_sync_fails_sends_no_request() {
         observe: Box::new(|_| {}),
     }));
     let mut counted = Counted(0);
-    let refused = fill(&mut counted, dir, &header, &pattern());
+    let refused = fill(&mut counted, dir, (&header, COUNTED), &pattern());
     let script = SCRIPT.take().unwrap();
     assert_eq!(refused, Err("the ledger: InputOutputError".to_owned()));
     assert_eq!(counted.0, 0);
@@ -2193,7 +2403,7 @@ fn check_refuses_a_peer_of_another_seed_before_its_first_request() {
         open: &opening,
         clean: true,
         event: Event::Successor,
-        peer: Some((&peer, &foreign)),
+        peer: beside(&peer, &foreign),
         start_us: Some(0),
     };
     let (ledger, mut book) = cycle.ledger();
@@ -2316,7 +2526,12 @@ fn a_record_of_another_length_reaches_check_as_a_hit_that_fails_rule_1() {
                     lengths: Lengths::default(),
                 };
                 let header = header(&cycle.base);
-                fill(&mut reclassed, cycle.dir(), &header, &cycle.pattern)
+                fill(
+                    &mut reclassed,
+                    cycle.dir(),
+                    (&header, cycle.session()),
+                    &cycle.pattern,
+                )
             });
             filled.unwrap();
         }
@@ -2330,7 +2545,6 @@ fn a_record_of_another_length_reaches_check_as_a_hit_that_fails_rule_1() {
         });
         let expected = if admitted { Opened::Cold } else { Opened::Warm };
         assert_eq!(opened.open, expected);
-        let class = &classes()[0];
         let lengths = lengths.borrow();
         assert_eq!(
             lengths.get(&keys[0]),
@@ -2339,7 +2553,7 @@ fn a_record_of_another_length_reaches_check_as_a_hit_that_fails_rule_1() {
         );
         assert_eq!(
             lengths.get(&keys[1]),
-            Some(&Some(class.metadata + class.body)),
+            Some(&Some(0)),
             "a read short of its class"
         );
         assert_eq!(
@@ -2365,9 +2579,15 @@ fn a_successor_filled_on_the_pattern_above_its_former_passes_rule_6s_version_cla
         let dir = successor.dir();
         let last = last_start(dir).unwrap();
         let (noted, _) = opening(dir, last, &successor.base).unwrap().unwrap();
-        let based = successor_pattern(pattern(), &noted, Some((&before, &theirs))).unwrap();
+        let based = successor_pattern(pattern(), &noted, beside(&before, &theirs)).unwrap();
         let header = header(&successor.base);
-        fill(call.unwrap(), dir, &header, &based).unwrap();
+        fill(
+            call.unwrap(),
+            dir,
+            (&header, noted.session.unwrap()),
+            &based,
+        )
+        .unwrap();
         based
     });
     assert!(after.session > before.session);
@@ -2380,17 +2600,16 @@ fn a_successor_filled_on_the_pattern_above_its_former_passes_rule_6s_version_cla
         clean: true,
         answers: &answers,
         event: Event::Successor,
-        peer: Some((&before, &theirs)),
+        peer: beside(&before, &theirs),
         boundary: Some(Boundary {
             last_seq: theirs.lines.last().map(|line| line.seq),
             replies: &[],
         }),
-        refilled: 0,
     };
     let judged = case.successor().unwrap();
     assert_ne!(judged, Err(Six::Version), "{judged:?}");
     assert_eq!(
-        successor_pattern(pattern(), &before, Some((&after, &own))).unwrap(),
+        successor_pattern(pattern(), &before, beside(&after, &own)).unwrap(),
         pattern(),
         "a peer of the higher session leaves the pattern as it is"
     );
@@ -2400,7 +2619,7 @@ fn a_successor_filled_on_the_pattern_above_its_former_passes_rule_6s_version_cla
     let mut lost = theirs.clone();
     lost.lines.truncate(second);
     assert!(lost.lines.iter().all(|line| line.version == 1));
-    let based = successor_pattern(pattern(), &after, Some((&before, &lost))).unwrap();
+    let based = successor_pattern(pattern(), &after, beside(&before, &lost)).unwrap();
     assert!(
         based.acts().iter().all(|act| act.version > 2),
         "the successor stands above the lost second fill"
@@ -2438,9 +2657,9 @@ fn each_optional_exercise_variable_is_read_once() {
             match changing.iter().find(|(changed, ..)| *changed == name) {
                 Some((changed, first, later)) => {
                     let valid = *changed != refused || *count > 1;
-                    Some(if valid { *later } else { *first }.to_owned())
+                    Some(if valid { *later } else { *first }.into())
                 }
-                None => all.get(name).cloned(),
+                None => all.get(name).map(Into::into),
             }
         };
         assert_eq!(Exercise::read(&var), Err(refused.to_owned()));
@@ -2483,4 +2702,163 @@ fn an_untimed_hit_after_a_timed_first_hit_keeps_both_times() {
         ),
         "{value}"
     );
+}
+
+const OTHER_GENERATION: u64 = 1 << 32;
+
+#[test]
+fn a_reply_under_another_session_than_the_open_record_s_ends_check_and_fill_ahead_of_its_row() {
+    for step in [0, 1, 2] {
+        let (cycle, arena) = (Cycle::new(), arena());
+        let mut rig = rig(&arena);
+        dropped_then_admitted(&cycle, &mut rig);
+        let ledger = cycle.ledger().0;
+        let refills = (0..KEYS).filter(|&key| filled(&ledger, key).is_some());
+        let rows = [0, 0, refills.count()][step];
+        let before = std::fs::read(cycle.dir().join(LEDGER)).unwrap();
+        let mut at = 0;
+        let (cold, result) = cycle.checked(&mut rig, Event::Plain, None, move |call| {
+            Box::new(Planted {
+                inner: call,
+                plant: move |request: &Request, reply: &mut Reply| {
+                    let reached = match (at, request.op) {
+                        (0, Op::Get) => 0,
+                        (0, _) => 1,
+                        (_, Op::Get) => 2,
+                        _ => 3,
+                    };
+                    at = at.max(u32::from(request.op == Op::Fill));
+                    if reached == step {
+                        reply.session += OTHER_GENERATION;
+                    }
+                },
+            })
+        });
+        assert_eq!(cold.open, Opened::Cold);
+        assert!(
+            result
+                .as_ref()
+                .is_err_and(|error| error.contains("the open record names session")),
+            "step {step}: {result:?}"
+        );
+        let after = std::fs::read(cycle.dir().join(LEDGER)).unwrap();
+        let added = after[before.len()..].iter().filter(|&&byte| byte == b'\n');
+        assert_eq!(
+            (after.starts_with(&before), added.count()),
+            (true, rows),
+            "step {step}"
+        );
+    }
+    let (cycle, arena) = (Cycle::new(), arena());
+    let mut rig = rig(&arena);
+    let (_, filled) = cycle.tenure(&mut rig, End::Clean, |call| {
+        let mut planted = Planted {
+            inner: call.unwrap(),
+            plant: |_: &Request, reply: &mut Reply| reply.session += OTHER_GENERATION,
+        };
+        let held = (&header(&cycle.base), cycle.session());
+        fill(&mut planted, cycle.dir(), held, &cycle.pattern)
+    });
+    assert!(
+        filled
+            .as_ref()
+            .is_err_and(|error| error.contains("the open record names session")),
+        "{filled:?}"
+    );
+    assert!(cycle.ledger().0.lines.is_empty());
+}
+
+#[test]
+fn a_replacement_at_a_lower_generation_gets_no_refill_and_reads_check_4() {
+    let (cycle, arena) = (Cycle::new(), arena());
+    let mut rig = rig(&arena);
+    let first = cycle.filled(&mut rig, End::Clean);
+    let before = std::fs::read(cycle.dir().join(LEDGER)).unwrap();
+    let replaced = self::arena();
+    let mut replacement = self::rig(&replaced);
+    let lower = first.generation.unwrap() - 1;
+    (replacement.generation, replacement.serial) = (lower, "vol0replaced".to_owned());
+    let refills = Rc::new(Cell::new(0u32));
+    let seen = Rc::clone(&refills);
+    let (cold, result) = cycle.checked(&mut replacement, Event::Replace, None, move |call| {
+        Box::new(Planted {
+            inner: call,
+            plant: move |request: &Request, _: &mut Reply| {
+                seen.set(seen.get() + u32::from(request.op == Op::Fill));
+            },
+        })
+    });
+    assert_eq!((cold.open, cold.generation), (Opened::Cold, Some(lower)));
+    assert_eq!(verdict(&result), (false, "check:4".to_owned()));
+    assert_eq!(refills.get(), 0);
+    assert_eq!(std::fs::read(cycle.dir().join(LEDGER)).unwrap(), before);
+}
+
+#[test]
+fn a_record_of_another_split_and_the_same_total_keeps_no_bytes_and_is_no_intact_hit() {
+    let (cycle, arena) = (Cycle::new(), arena());
+    let mut rig = rig(&arena);
+    cycle.filled(&mut rig, End::Clean);
+    let pattern = pattern();
+    let key = misclassed()[0];
+    let own = classes()[0];
+    let split = super::ops::Class {
+        metadata: own.metadata * 2,
+        body: own.body - own.metadata,
+    };
+    assert_eq!(split.staged(), own.staged());
+    let classes = [split, classes()[1]];
+    let (dir, shape) = (cycle.dir(), shape());
+    let storages = Storages::default();
+    let (_, tenure) = open(&mut rig, dir, &shape, &storages, &mut || Ok(()));
+    let mut tenure = tenure.unwrap();
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).unwrap();
+    ops.keep_hits = true;
+    let (outcome, _) = read(&mut ops, key, 0);
+    assert_eq!(outcome, Outcome::Error);
+    let kept = ops.verified.take().unwrap();
+    assert_eq!(kept.version, pattern.issued(key));
+    assert!(kept.bytes.is_empty(), "{} bytes kept", kept.bytes.len());
+    let mut desk = Desk::new(&cycle.base.run, cycle.base.cycle, 9);
+    let line = desk.ended(outcome, Some(kept), None);
+    let Replied::Hit { version, bytes, .. } = parse_reply(line.trim_end(), 0).unwrap().replied
+    else {
+        panic!("the desk answers a completed read under its key as a hit: {line}");
+    };
+    let answer = super::rules::Answer::hit(&pattern, key, version, &bytes, None);
+    assert!(
+        matches!(&answer, super::rules::Answer::Hit(hit) if !hit.intact()),
+        "{answer:?}"
+    );
+    drop(ops);
+    clean_stop(&mut rig, tenure, &mut || Ok(())).unwrap();
+}
+
+#[test]
+fn two_checks_of_one_open_behind_a_cut_under_a_raised_generation_both_read_check_7() {
+    let (cycle, arena) = (Cycle::new(), arena());
+    let mut rig = rig(&arena);
+    let first = cycle.filled(&mut rig, End::Clean);
+    let (dropped, ()) = cycle.tenure(&mut rig, End::Dropped, |_| ());
+    assert_eq!(dropped.open, Opened::Warm);
+    state::remove(cycle.dir(), state::OWNER).unwrap();
+    let raised = first.generation.unwrap() + 2;
+    rig.generation = raised;
+    let path = cycle.dir().join(LEDGER);
+    let before = std::fs::read(&path).unwrap();
+    let (cold, (once, between, again)) = cycle.tenure(&mut rig, End::Clean, |call| {
+        let call = call.unwrap();
+        let once = cycle.judged(Event::Cut, None, Some(&mut *call));
+        let between = std::fs::read(&path).unwrap();
+        let again = cycle.judged(Event::Cut, None, Some(&mut *call));
+        (once, between, again)
+    });
+    assert_eq!((cold.open, cold.generation), (Opened::Cold, Some(raised)));
+    assert_eq!(verdict(&once), (false, "check:7".to_owned()));
+    assert!(
+        between.starts_with(&before) && between.len() > before.len(),
+        "the first check appended its refills"
+    );
+    assert_eq!(verdict(&again), (false, "check:7".to_owned()));
+    assert_eq!(std::fs::read(&path).unwrap(), between);
 }

@@ -201,11 +201,12 @@ fn the_owner_unit_reads_the_starters_cycle_with_a_plain_event() {
     ] {
         starter.insert(format!("KESTRIKE_CELL_{name}"), value.to_owned());
     }
-    let started = Exercise::read(&|name| starter.get(name).cloned()).unwrap();
-    let env: HashMap<String, String> = unit_env(&|name| starter.get(name).cloned(), 5)
-        .into_iter()
-        .collect();
-    let owned = Exercise::read(&|name| env.get(name).cloned()).unwrap();
+    let started = Exercise::read(&|name| starter.get(name).map(std::ffi::OsString::from)).unwrap();
+    let env: HashMap<String, String> =
+        unit_env(&|name| starter.get(name).map(std::ffi::OsString::from), 5)
+            .into_iter()
+            .collect();
+    let owned = Exercise::read(&|name| env.get(name).map(std::ffi::OsString::from)).unwrap();
     assert_eq!(
         (&owned.base, &owned.workload, owned.seed, owned.keys),
         (&started.base, &started.workload, started.seed, started.keys)
@@ -215,6 +216,27 @@ fn the_owner_unit_reads_the_starters_cycle_with_a_plain_event() {
         env.get("KESTRIKE_CELL_ORDINAL").map(String::as_str),
         Some("5")
     );
+}
+
+#[test]
+fn an_event_variable_that_is_no_utf_8_text_is_refused_by_its_name_and_an_absent_one_is_plain() {
+    use std::os::unix::ffi::OsStringExt;
+    let scratch = Scratch::new();
+    let vars = vars(scratch.path());
+    let given = |name: &str| vars.get(name).map(std::ffi::OsString::from);
+    let plain = Exercise::read(&given).unwrap();
+    assert_eq!((plain.event, plain.peer), (Event::Plain, None));
+    let undecodable = |name: &str| match name {
+        "KESTRIKE_CELL_EVENT" => Some(std::ffi::OsString::from_vec(vec![0xff, 0xfe])),
+        name => given(name),
+    };
+    let refused = Exercise::read(&undecodable).unwrap_err();
+    assert_eq!(refused, "KESTRIKE_CELL_EVENT");
+    let host = super::binding::Host::system();
+    let unreached = |_: &Exercise, _: &Pattern, _: &Opening| -> Result<&mut Mem, String> {
+        panic!("a command with a refused input connects to no owner")
+    };
+    assert_eq!(fill_as(&undecodable, (euid(), (0, &host)), unreached), 2);
 }
 
 #[test]
@@ -367,7 +389,7 @@ fn an_owner_that_loses_its_start_publishes_nothing_over_the_winner_s_records() {
     let (dir, base) = (scratch.path(), base(scratch.path()));
     started(dir, 1);
     let open = open_record(&base, 1, &opened(Opened::Warm));
-    let won = owned(dir, 1, |lock| {
+    let won = owned(&base, 1, |lock| {
         state::publish(dir, &record_name("open", 1), open.as_bytes()).unwrap();
         drop(lock);
         true
@@ -378,9 +400,12 @@ fn an_owner_that_loses_its_start_publishes_nothing_over_the_winner_s_records() {
         (read("open"), read("end"))
     };
     let before = records();
-    assert_eq!(before, (Some(open), Some(end_record(1, Ended::Clean))));
+    assert_eq!(
+        before,
+        (Some(open), Some(end_record(&base, 1, Ended::Clean)))
+    );
     let mut ran = false;
-    let lost = owned(dir, 1, |_| {
+    let lost = owned(&base, 1, |_| {
         ran = true;
         true
     });
@@ -388,7 +413,7 @@ fn an_owner_that_loses_its_start_publishes_nothing_over_the_winner_s_records() {
     assert_eq!(records(), before);
     started(dir, 2);
     let held = OwnerLock::acquire(dir).unwrap();
-    let lost = owned(dir, 2, |_| {
+    let lost = owned(&base, 2, |_| {
         ran = true;
         true
     });
@@ -410,14 +435,14 @@ fn a_record_whose_publication_fails_behind_its_rename_reads_failed_or_is_removed
         state::publish(dir, name, bytes)?;
         if calls == 1 { unsynced() } else { Ok(()) }
     };
-    assert_eq!(end_published_by(dir, 1, Ended::Clean, &mut once), 1);
-    assert_eq!(end_status(dir, 1), Ok(Some(1)));
+    assert_eq!(end_published_by(&base, 1, Ended::Clean, &mut once), 1);
+    assert_eq!(end_status(dir, 1, &base), Ok(Some(1)));
     let mut always = |dir: &Path, name: &str, bytes: &[u8]| {
         state::publish(dir, name, bytes)?;
         unsynced()
     };
-    assert_eq!(end_published_by(dir, 2, Ended::Clean, &mut always), 1);
-    assert_eq!(end_status(dir, 2), Ok(None));
+    assert_eq!(end_published_by(&base, 2, Ended::Clean, &mut always), 1);
+    assert_eq!(end_status(dir, 2, &base), Ok(None));
     let warm = opened(Opened::Warm);
     assert!(!open_published(&base, 2, &warm, &mut always));
     assert_eq!(super::exercise::opening(dir, 2, &base), Ok(None));
@@ -646,7 +671,7 @@ fn stop_takes_the_lifecycle_lock_behind_the_start_and_releases_under_it() {
             started(dir, 1);
             let open = open_record(&base, 1, &opened(Opened::Warm));
             state::publish(dir, &record_name("open", 1), open.as_bytes()).unwrap();
-            let end = end_record(1, Ended::Clean);
+            let end = end_record(&base, 1, Ended::Clean);
             state::publish(dir, &record_name("end", 1), end.as_bytes()).unwrap();
         }
         let mut units = Starting {
@@ -999,7 +1024,7 @@ fn guarded(
     vars: &HashMap<String, String>,
     caller: (u32, &super::binding::Host),
 ) -> Vec<(&'static str, i32, Effects)> {
-    let var = |name: &str| vars.get(name).cloned();
+    let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
     let mut runs = Vec::new();
     let (made, mut effects) = (std::cell::Cell::new(0), Effects::default());
     let exit = start_as(
@@ -1102,7 +1127,7 @@ fn each_command_exits_2_ahead_of_any_unit_act_or_write_for_each_refused_caller_o
     private(&state, 0o700);
     let held = {
         let vars = vars(&state);
-        super::inputs::Reader(&|name| vars.get(name).cloned())
+        super::inputs::Reader(&|name| vars.get(name).map(std::ffi::OsString::from))
             .base()
             .unwrap()
     };
@@ -1126,7 +1151,7 @@ fn each_command_exits_2_ahead_of_any_unit_act_or_write_for_each_refused_caller_o
     };
     let header = {
         let vars = set(&state);
-        Exercise::read(&|name| vars.get(name).cloned())
+        Exercise::read(&|name| vars.get(name).map(std::ffi::OsString::from))
             .unwrap()
             .header()
     };
@@ -1316,11 +1341,11 @@ fn started(dir: &std::path::Path, ordinal: u64) {
 fn the_owner_of_the_last_start_enters_once() {
     let _quiet = super::binding::spawn_quiet();
     let scratch = Scratch::new();
-    let dir = scratch.path();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
     started(dir, 1);
     started(dir, 2);
     let lock = OwnerLock::acquire(dir).unwrap();
-    let code = |ordinal| entered(dir, ordinal, &lock).map_err(|refused| refused.code);
+    let code = |ordinal| entered(&base, ordinal, &lock).map_err(|refused| refused.code);
     assert_eq!(code(1), Err("superseded".to_owned()));
     assert!(!dir.join("cell-tenure.1").exists());
     assert_eq!(code(2), Ok(()));
@@ -1494,7 +1519,7 @@ fn stop_over_a_record_name_the_other_commands_refuse_ends_the_unit_releases_and_
         started(dir, 1);
         let open = open_record(&base, 1, &opened(Opened::Warm));
         state::publish(dir, &record_name("open", 1), open.as_bytes()).unwrap();
-        let end = end_record(1, Ended::Clean);
+        let end = end_record(&base, 1, Ended::Clean);
         state::publish(dir, &record_name("end", 1), end.as_bytes()).unwrap();
         if ["cell-end.2", "cell-tenure.1"].contains(&name) {
             std::fs::create_dir(dir.join(name)).unwrap();
@@ -2256,7 +2281,7 @@ fn fill_then_check_of_a_warm_owner_exit_0_and_time_only_on_the_hosts_clock() {
 #[test]
 fn check_and_fill_behind_an_ended_owner_exit_1_without_reaching_the_socket() {
     let cell = Cell::new(Opened::Warm);
-    let end = end_record(1, super::exercise::Ended::Clean);
+    let end = end_record(&cell.exercise.base, 1, super::exercise::Ended::Clean);
     state::publish(cell.dir(), &record_name("end", 1), end.as_bytes()).unwrap();
     let refused = |_: &Exercise, _: &Pattern, _: &Opening| -> Result<&mut Mem, String> {
         panic!("a command connected behind an ended owner")
@@ -2565,14 +2590,14 @@ fn start_reads_opened_only_for_a_warm_or_cold_open_whose_line_it_printed() {
 #[test]
 fn the_owner_exits_with_its_end_records_status_and_1_where_the_record_does_not_publish() {
     let scratch = Scratch::new();
-    let dir = scratch.path();
-    assert_eq!(end_published(dir, 1, Ended::Clean), 0);
-    assert_eq!(end_status(dir, 1), Ok(Some(0)));
-    assert_eq!(end_published(dir, 2, Ended::Failed), 1);
-    assert_eq!(end_status(dir, 2), Ok(Some(1)));
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    assert_eq!(end_published(&base, 1, Ended::Clean), 0);
+    assert_eq!(end_status(dir, 1, &base), Ok(Some(0)));
+    assert_eq!(end_published(&base, 2, Ended::Failed), 1);
+    assert_eq!(end_status(dir, 2, &base), Ok(Some(1)));
     std::fs::create_dir(dir.join(record_name("end", 3))).unwrap();
     assert_eq!(
-        end_published(dir, 3, Ended::Clean),
+        end_published(&base, 3, Ended::Clean),
         1,
         "an unpublished record"
     );

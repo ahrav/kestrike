@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use super::exercise::{
     Ended, end_record, end_status, open_record, opening, record_name, start_record, started,
+    tenure_record,
 };
 use super::exercise_tests::base;
 use super::measure::clock_us;
@@ -106,10 +107,10 @@ fn stop_exits_0_only_behind_a_clean_stop_on_record() {
     for ended_now in [true, false, false] {
         assert_eq!(stop_exit(dir, &base, ended_now), Ok(1), "a killed owner");
     }
-    publish(dir, "end", 1, &end_record(1, Ended::Failed));
+    publish(dir, "end", 1, &end_record(&base, 1, Ended::Failed));
     assert_eq!(stop_exit(dir, &base, false), Ok(1));
     assert_eq!(stop_exit(dir, &base, true), Ok(1));
-    publish(dir, "end", 1, &end_record(1, Ended::Clean));
+    publish(dir, "end", 1, &end_record(&base, 1, Ended::Clean));
     assert_eq!(stop_exit(dir, &base, true), Ok(0));
     assert_eq!(stop_exit(dir, &base, false), Ok(0));
     publish(
@@ -129,9 +130,9 @@ fn stop_exits_0_only_behind_a_clean_stop_on_record() {
         2,
         &open_record(&base, 2, &record(Opened::Refused)),
     );
-    publish(dir, "end", 2, &end_record(2, Ended::Failed));
+    publish(dir, "end", 2, &end_record(&base, 2, Ended::Failed));
     assert_eq!(stop_exit(dir, &base, false), Ok(1));
-    publish(dir, "end", 2, &end_record(3, Ended::Clean));
+    publish(dir, "end", 2, &end_record(&base, 3, Ended::Clean));
     assert!(
         stop_exit(dir, &base, false).is_err(),
         "an end record of another ordinal"
@@ -144,7 +145,7 @@ fn a_clean_end_record_beside_a_refused_open_is_no_clean_stop() {
     let (dir, base) = (scratch.path(), base(scratch.path()));
     let start = start_record(&base, 1, "boot", (5, None, None), true);
     publish(dir, "start", 1, &start);
-    publish(dir, "end", 1, &end_record(1, Ended::Clean));
+    publish(dir, "end", 1, &end_record(&base, 1, Ended::Clean));
     for (open, exit) in [
         (Opened::Warm, Some(0)),
         (Opened::Cold, Some(0)),
@@ -168,9 +169,15 @@ fn stop_refuses_a_tenure_record_whose_text_is_not_its_ordinal() {
         1,
         &open_record(&base, 1, &record(Opened::Warm)),
     );
-    publish(dir, "end", 1, &end_record(1, Ended::Clean));
-    for (text, exit) in [("1\n", Some(0)), ("2\n", None), ("", None), ("1", None)] {
-        publish(dir, "tenure", 1, text);
+    publish(dir, "end", 1, &end_record(&base, 1, Ended::Clean));
+    let rows = [
+        (tenure_record(&base, 1), Some(0)),
+        (tenure_record(&base, 2), None),
+        (String::new(), None),
+        ("1\n".to_owned(), None),
+    ];
+    for (text, exit) in rows {
+        publish(dir, "tenure", 1, &text);
         assert_eq!(stop_exit(dir, &base, false).ok(), exit, "{text:?}");
     }
 }
@@ -213,7 +220,7 @@ fn a_refused_open_reads_1_and_a_clean_later_start_behind_it_reads_0() {
         1,
         &open_record(&base, 1, &record(Opened::Refused)),
     );
-    publish(dir, "end", 1, &end_record(1, Ended::Failed));
+    publish(dir, "end", 1, &end_record(&base, 1, Ended::Failed));
     assert_eq!(stop_exit(dir, &base, false), Ok(1), "a refused open");
     publish(
         dir,
@@ -227,7 +234,7 @@ fn a_refused_open_reads_1_and_a_clean_later_start_behind_it_reads_0() {
         2,
         &open_record(&base, 2, &record(Opened::Cold)),
     );
-    publish(dir, "end", 2, &end_record(2, Ended::Clean));
+    publish(dir, "end", 2, &end_record(&base, 2, Ended::Clean));
     assert_eq!(stop_exit(dir, &base, false), Ok(0), "a clean later start");
     assert_eq!(stop_exit(dir, &base, true), Ok(0));
 }
@@ -263,7 +270,7 @@ fn the_last_starts_clean_end_decides_ahead_of_an_older_open_record() {
         2,
         &start_record(&base, 2, "boot", (9, None, None), true),
     );
-    publish(dir, "end", 2, &end_record(2, Ended::Clean));
+    publish(dir, "end", 2, &end_record(&base, 2, Ended::Clean));
     assert!(
         stop_exit(dir, &base, false).is_err(),
         "a clean end with no open"
@@ -297,7 +304,7 @@ fn stop_credits_a_clean_end_only_behind_the_cycles_own_start_and_open() {
         1,
         &open_record(&base, 1, &record(Opened::Cold)),
     );
-    publish(dir, "end", 1, &end_record(1, Ended::Clean));
+    publish(dir, "end", 1, &end_record(&base, 1, Ended::Clean));
     let foreign = stop_exit(dir, &base, false).unwrap_err();
     assert!(foreign.contains("another"), "{foreign}");
     publish(
@@ -310,7 +317,7 @@ fn stop_credits_a_clean_end_only_behind_the_cycles_own_start_and_open() {
     for kind in ["open", "end"] {
         let line = match kind {
             "open" => open_record(&base, 2, &record(Opened::Cold)),
-            _ => end_record(2, Ended::Clean),
+            _ => end_record(&base, 2, Ended::Clean),
         };
         publish(dir, kind, 2, &line);
         let orphan = stop_exit(dir, &base, false).unwrap_err();
@@ -372,10 +379,10 @@ fn the_pinned_record_lines_read_back() {
     let (dir, base) = (scratch.path(), base(scratch.path()));
     let start = "{\"boot_id\":\"boot\",\"boottime_us\":null,\"cycle\":4,\"form\":1,\"host_time\":true,\"monotonic_us\":5,\"ordinal\":1,\"run\":\"made-run-1\",\"wall_us\":null}\n";
     let open = "{\"authority\":\"fixture\",\"coverage\":\"harness\",\"cycle\":4,\"fallback\":null,\"form\":1,\"format_version\":32772,\"generation\":3,\"open\":\"cold\",\"ordinal\":1,\"owner_file\":false,\"reason_code\":\"Open\",\"run\":\"made-run-1\",\"session\":12884901890}\n";
-    let end = "{\"form\":1,\"ordinal\":1,\"status\":1}\n";
+    let end = "{\"cycle\":4,\"form\":1,\"ordinal\":1,\"run\":\"made-run-1\",\"status\":1}\n";
     assert_eq!(start_record(&base, 1, "boot", (5, None, None), true), start);
     assert_eq!(open_record(&base, 1, &record(Opened::Cold)), open);
-    assert_eq!(end_record(1, Ended::Failed), end);
+    assert_eq!(end_record(&base, 1, Ended::Failed), end);
     for (kind, line) in [("start", start), ("open", open), ("end", end)] {
         assert_eq!(record_name(kind, 1), format!("cell-{kind}.1"));
         std::fs::write(dir.join(record_name(kind, 1)), line).unwrap();
@@ -385,7 +392,7 @@ fn the_pinned_record_lines_read_back() {
         opening(dir, 1, &base).unwrap().unwrap().0.open,
         Opened::Cold
     );
-    assert_eq!(end_status(dir, 1), Ok(Some(1)));
+    assert_eq!(end_status(dir, 1, &base), Ok(Some(1)));
     assert_eq!(stop_exit(dir, &base, false), Ok(1));
 }
 

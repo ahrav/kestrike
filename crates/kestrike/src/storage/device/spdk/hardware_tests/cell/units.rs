@@ -614,11 +614,11 @@ pub(crate) fn stop_exit(dir: &Path, base: &Base, ended_now: bool) -> Result<i32,
     let last = last_start(dir).map_err(unread)?;
     none_above(dir, last)?;
     for ordinal in ordinals(dir, "tenure").map_err(unread)? {
-        entered(dir, ordinal)?;
+        entered(dir, ordinal, base)?;
     }
     if last > 0 {
         started(dir, last, base)?;
-        if end_status(dir, last)? == Some(0) {
+        if end_status(dir, last, base)? == Some(0) {
             let (open, _) =
                 opening(dir, last, base)?.ok_or("a clean end record stands with no open record")?;
             if open.open == Opened::Refused {

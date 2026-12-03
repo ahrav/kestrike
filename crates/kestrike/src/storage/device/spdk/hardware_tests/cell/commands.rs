@@ -10,7 +10,7 @@ use super::device::{Spdk, arena, authorities, bound, finish, no_iommu_allowed, r
 use super::exercise::{
     Ended, Exercise, Scene, USAGE, blank_book, clean, end_record, end_status, fill_through,
     identity_serial, in_host_time, last_start, open_record, opening, record_name, serial_held,
-    serve, start_reading, start_record, started, successor_pattern,
+    serve, start_reading, start_record, started, successor_pattern, tenure_record,
 };
 use super::inputs::{Base, Reader};
 use super::ledger::{Book, Header, LEDGER, Ledger, MAX_LEDGER};
@@ -22,7 +22,7 @@ use super::measure::{
 use super::owner::{FORM, OpenRecord, Opened, Refused, Shape, Storages, open};
 use super::pattern::Pattern;
 use super::record::Released;
-use super::rules::{Case, Event, Opening};
+use super::rules::{Case, Event, Opening, Peer};
 use super::state;
 use super::tools::{children_awaited, limits_as_errors, sha256_of};
 use super::units::{
@@ -47,7 +47,7 @@ const PASSED: [&str; 10] = [
     "KEYS",
 ];
 
-type Var<'v> = &'v dyn Fn(&str) -> Option<String>;
+type Var<'v> = &'v dyn Fn(&str) -> Option<std::ffi::OsString>;
 pub(crate) type Publish<'p> = &'p mut dyn FnMut(&Path, &str, &[u8]) -> std::io::Result<()>;
 
 fn usage(why: &str) -> i32 {
@@ -151,7 +151,7 @@ fn binder(base: &Base) -> Binder {
 
 pub(crate) fn unit_env(var: Var<'_>, ordinal: u64) -> Vec<(String, String)> {
     let mut env: Vec<(String, String)> = (PASSED.iter())
-        .filter_map(|short| Some((Reader::name(short), Reader(var).set(short)?)))
+        .filter_map(|short| Some((Reader::name(short), Reader(var).set(short).ok()??)))
         .collect();
     env.push((Reader::name(ORDINAL), ordinal.to_string()));
     env
@@ -545,13 +545,14 @@ fn unentered(dir: &Path, ordinal: u64) -> Result<(), String> {
 
 /// `entered` admits one owner of start `ordinal` under the owner lock, where `ordinal` names the last start, and
 /// records its entry ahead of the owner's first device step so that every later owner of `ordinal` is refused.
-pub(crate) fn entered(dir: &Path, ordinal: u64, _lock: &OwnerLock) -> Result<(), Refused> {
+pub(crate) fn entered(base: &Base, ordinal: u64, _lock: &OwnerLock) -> Result<(), Refused> {
+    let dir = base.state.as_path();
     let last = last_start(dir).map_err(|_| Refused::new("history"))?;
     if last != ordinal {
         return Err(Refused::new("superseded"));
     }
     unentered(dir, ordinal).map_err(|_| Refused::new("entered"))?;
-    let line = format!("{ordinal}\n");
+    let line = tenure_record(base, ordinal);
     state::publish(dir, &record_name("tenure", ordinal), line.as_bytes())
         .map_err(|_| Refused::new("entry"))
 }
@@ -655,10 +656,10 @@ pub(crate) fn open_published(
     }
 }
 
-pub(crate) fn owned(dir: &Path, ordinal: u64, tenure: impl FnOnce(OwnerLock) -> bool) -> i32 {
-    let claimed = OwnerLock::acquire(dir)
+pub(crate) fn owned(base: &Base, ordinal: u64, tenure: impl FnOnce(OwnerLock) -> bool) -> i32 {
+    let claimed = OwnerLock::acquire(&base.state)
         .map_err(|_| "lock".to_owned())
-        .and_then(|lock| match entered(dir, ordinal, &lock) {
+        .and_then(|lock| match entered(base, ordinal, &lock) {
             Ok(()) => Ok(lock),
             Err(refused) => Err(refused.code),
         });
@@ -668,7 +669,7 @@ pub(crate) fn owned(dir: &Path, ordinal: u64, tenure: impl FnOnce(OwnerLock) -> 
                 true => Ended::Clean,
                 false => Ended::Failed,
             };
-            end_published(dir, ordinal, ended)
+            end_published(base, ordinal, ended)
         }
         Err(code) => failed(&format!(
             "start {ordinal} is another owner's or none's: {code}"
@@ -838,7 +839,7 @@ pub(crate) fn owner_as(
 
 fn served(exercise: &Exercise, ordinal: u64, serial: &str, shape: &Shape) -> i32 {
     let serving = Serving::start(Duration::MAX);
-    let exit = owned(&exercise.base.state, ordinal, |lock| {
+    let exit = owned(&exercise.base, ordinal, |lock| {
         tenure(exercise, (ordinal, lock), serial, shape)
     });
     drop(serving);
@@ -846,21 +847,26 @@ fn served(exercise: &Exercise, ordinal: u64, serial: &str, shape: &Shape) -> i32
 }
 
 /// `end_published` returns exit status 1 if publication fails or `ended` equals `Ended::Failed`; otherwise it returns 0.
-pub(crate) fn end_published(dir: &Path, ordinal: u64, ended: Ended) -> i32 {
-    end_published_by(dir, ordinal, ended, &mut state::publish)
+pub(crate) fn end_published(base: &Base, ordinal: u64, ended: Ended) -> i32 {
+    end_published_by(base, ordinal, ended, &mut state::publish)
 }
 
 pub(crate) fn end_published_by(
-    dir: &Path,
+    base: &Base,
     ordinal: u64,
     ended: Ended,
     publish: Publish<'_>,
 ) -> i32 {
     let (line, spare) = (
-        end_record(ordinal, ended),
-        end_record(ordinal, Ended::Failed),
+        end_record(base, ordinal, ended),
+        end_record(base, ordinal, Ended::Failed),
     );
-    match published(dir, &record_name("end", ordinal), (&line, &spare), publish) {
+    match published(
+        &base.state,
+        &record_name("end", ordinal),
+        (&line, &spare),
+        publish,
+    ) {
         Ok(()) => i32::from(ended == Ended::Failed),
         Err(error) => {
             eprintln!("cell: the end record: {:?}", error.kind());
@@ -1201,7 +1207,7 @@ pub(crate) fn stopped(
 }
 
 fn unended(base: &Base, last: u64) -> Result<(), String> {
-    match end_status(&base.state, last)? {
+    match end_status(&base.state, last, base)? {
         None => Ok(()),
         Some(status) => Err(format!(
             "the owner of start {last} has ended with status {status}"
@@ -1311,12 +1317,20 @@ pub(crate) fn fill_as<C: Call>(
     commanded(var, (owner, caller), |exercise| filled(&exercise, connect))
 }
 
+fn beside((open, ledger): &(Opening, Ledger)) -> Peer<'_> {
+    Peer {
+        open,
+        ledger,
+        base: 1,
+    }
+}
+
 fn historied(
     pattern: &Pattern,
     ledger: &Ledger,
     open: &Opening,
     event: Event,
-    peer: Option<(&Opening, &Ledger)>,
+    peer: Option<Peer<'_>>,
 ) -> Result<(), String> {
     let case = Case {
         pattern,
@@ -1327,7 +1341,6 @@ fn historied(
         event,
         peer,
         boundary: None,
-        refilled: 0,
     };
     case.history()
 }
@@ -1342,7 +1355,7 @@ pub(crate) fn filled<C: Call>(
         let (pattern, _) = exercise.shaped(&workload)?;
         let (last, opening) = last_open(exercise)?;
         let peer = peer(exercise)?;
-        let peered = peer.as_ref().map(|(opening, ledger)| (opening, ledger));
+        let peered = peer.as_ref().map(beside);
         let pattern = successor_pattern(pattern, &opening, peered)?;
         let header = exercise.header();
         blank(&exercise.base.state, &header)?;
@@ -1374,7 +1387,8 @@ pub(crate) fn filled<C: Call>(
             state::publish(dir, PATTERN, record.as_bytes())
                 .map_err(|error| format!("the pattern record: {:?}", error.kind()))?;
         }
-        fill_through(&mut call, &mut book, &pattern)
+        let session = opening.session.ok_or("the open record names no session")?;
+        fill_through(&mut call, &mut book, (&pattern, session))
     });
     match filled {
         Ok(()) => 0,
@@ -1497,7 +1511,7 @@ pub(crate) fn checked<C: Call>(
         let clean = clean(dir, last, &opening, base)?;
         patterned(exercise, &workload)?;
         let peer = peer(exercise)?;
-        let peered = peer.as_ref().map(|(opening, ledger)| (opening, ledger));
+        let peered = peer.as_ref().map(beside);
         let pattern = successor_pattern(pattern, &opening, peered)?;
         let header = exercise.header();
         let held = Book::open(dir, &header)?;
@@ -1537,7 +1551,7 @@ pub(crate) fn checked<C: Call>(
         open: &opening,
         clean,
         event: exercise.event,
-        peer: peer.as_ref().map(|(opening, ledger)| (opening, ledger)),
+        peer: peer.as_ref().map(beside),
         start_us,
     };
     let mut call = match opening.open {
@@ -1577,7 +1591,7 @@ pub(crate) fn checked<C: Call>(
 
 fn run(command: fn(Var<'_>) -> i32) -> ! {
     let status = match limits_as_errors().and_then(|()| children_awaited()) {
-        Ok(()) => command(&|name| std::env::var(name).ok()),
+        Ok(()) => command(&|name| std::env::var_os(name)),
         Err(reason) => usage(&reason),
     };
     std::process::exit(status)
