@@ -7087,6 +7087,334 @@ fn a_loom_failure_two_literals_of_one_of_two_model_sources_hold_is_refused() {
     }
 }
 
+/// The refusals of eight checks over a store planted in the fill file with `c` beside a place the check
+/// reads as a word edge. Rows one and two give the row's scope `fn extra` a second header of that
+/// spelling, with `c` directly behind it and with `c` directly ahead of it in a macro's tokens. Rows
+/// three and four plant the store under `impl Tr<c> for Extra` and name that scope without the spaces
+/// beside `c` and with them. Rows five and six pass `v<c> as u64` to the store and bind a call that
+/// spells the argument without the space behind `c` and with it. Row seven plants `fn extra<c>` alone
+/// under the scope `fn extra`. Row eight names the scope of rows three and four up to `c`, `impl Tr<c>`.
+fn word_edge_refusals(c: char) -> [Vec<(String, String)>; 8] {
+    let store = "state.store(1, Ordering::Release);";
+    let function = format!("fn extra(state: &AtomicU64) {{\n    {store}\n}}");
+    let implemented = format!(
+        "impl Tr{c} for Extra {{\n    fn run(state: &AtomicU64) {{\n        {store}\n    }}\n}}"
+    );
+    let stored = |find: &str, fields: &[(&str, Value)]| {
+        let mut held = vec![
+            ("op", string("store")),
+            ("find", string(find)),
+            ("replace", string(&find.replace("Release", "Relaxed"))),
+        ];
+        held.extend(fields.iter().cloned());
+        planted_row(&held)
+    };
+    let scoped = |headers: &[&str]| stored(store, &[("scope", names(headers))]);
+    let bound = |call: String| {
+        let find = format!("state.store(v{c} as u64, Ordering::Release);");
+        let function = format!("fn extra(state: &AtomicU64, v{c}: u8) {{\n    {find}\n}}");
+        let mut planted = stored(&find, &[("binding", string("planted-binding"))]);
+        object(&mut planted).remove("scope");
+        let mut plants = with_extra(&function, vec![planted]);
+        plants.extend(declaration_with(|declared| {
+            let binding = value(&format!(
+                r#"{{"id": "planted-binding", "kind": "store", "operands": ["v{c} as u64"],
+                    "orderings": ["Release"],
+                    "production": {{"file": "{FILL}", "scope": ["fn extra"], "call": "{call}"}}}}"#
+            ));
+            match declared.get_mut("bindings") {
+                Some(Value::Array(bindings)) => bindings.push(binding),
+                _ => panic!("the declaration lists bindings"),
+            }
+        }));
+        plants
+    };
+    [
+        with_extra(
+            &format!("fn extra{c}(state: &AtomicU64) {{}}\n\n{function}"),
+            vec![scoped(&["fn extra"])],
+        ),
+        with_extra(
+            &format!("probe! {{ a{c}fn extra() {{}} }}\n\n{function}"),
+            vec![scoped(&["fn extra"])],
+        ),
+        with_extra(
+            &implemented,
+            vec![scoped(&[&format!("impl Tr{c}for Extra"), "fn run"])],
+        ),
+        with_extra(
+            &implemented,
+            vec![scoped(&[&format!("impl Tr{c} for Extra"), "fn run"])],
+        ),
+        bound(format!("state.store(v{c}as u64")),
+        bound(format!("state.store(v{c} as u64")),
+        with_extra(
+            &format!("fn extra{c}(state: &AtomicU64) {{\n    {store}\n}}"),
+            vec![scoped(&["fn extra"])],
+        ),
+        with_extra(
+            &implemented,
+            vec![scoped(&[&format!("impl Tr{c}"), "fn run"])],
+        ),
+    ]
+    .map(|plants| {
+        let (report, code) = checked(plants);
+        let refusals: Vec<(String, String)> = items(member(&report, "refusals"))
+            .iter()
+            .map(
+                |entry| match (get(entry, "refusal"), get(entry, "message")) {
+                    (Value::String(refusal), Value::String(message)) => {
+                        (refusal.to_string(), message.to_string())
+                    }
+                    _ => panic!("a refusal names its class and its message: {entry:?}"),
+                },
+            )
+            .collect();
+        assert_eq!(code, u8::from(!refusals.is_empty()), "{report:?}");
+        refusals
+    })
+}
+
+/// A code point that Unicode assigned after 13.0 is no word character where the check normalizes a
+/// production file, a scope header, a find or a binding's call, or looks for a header: a second
+/// header with one directly behind it or ahead of it gives the scope two bodies, and the spaces beside
+/// one close, so a scope or a call spelled without them is held. A word character of Unicode 13.0 in
+/// the same place hides the second header and keeps its spaces. A whole header and a call spelled as
+/// the source spells them are held with either. A header with one directly behind it is a header, so
+/// `fn extra<c>` alone gives the scope `fn extra` its one body; and a scope named up to one, with a
+/// space and a word behind it in the source, is a header no longer, since that space closes. With a
+/// word character of Unicode 13.0 the first has no body and the second has its one. U+11F50 is a
+/// later decimal digit and U+1E4D0 a later letter; U+0663 is a digit and U+16F4 a letter of Unicode
+/// 13.0.
+#[test]
+fn a_code_point_assigned_after_unicode_13_is_no_word_character_of_a_scope_or_a_binding_s_call() {
+    let two = (
+        "enclosing item".to_owned(),
+        "planted: fn extra resolves to 2 bodies, or its body lacks the find".to_owned(),
+    );
+    for later in ['\u{11f50}', '\u{1e4d0}'] {
+        assert_eq!(
+            word_edge_refusals(later),
+            [
+                vec![two.clone()],
+                vec![two.clone()],
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                vec![(
+                    "enclosing item".to_owned(),
+                    format!(
+                        "planted: impl Tr{later} > fn run resolves to 0 bodies, or its body lacks the \
+                         find"
+                    ),
+                )],
+            ],
+            "U+{:X}",
+            u32::from(later)
+        );
+    }
+    for earlier in ['\u{663}', '\u{16f4}'] {
+        assert_eq!(
+            word_edge_refusals(earlier),
+            [
+                Vec::new(),
+                Vec::new(),
+                vec![(
+                    "enclosing item".to_owned(),
+                    format!(
+                        "planted: impl Tr{earlier}for Extra > fn run resolves to 0 bodies, or its body \
+                         lacks the find"
+                    ),
+                )],
+                Vec::new(),
+                vec![(
+                    "reference".to_owned(),
+                    format!(
+                        "planted: binding 'planted-binding' binds 'state.store(v{earlier}as u64', which \
+                         its find lacks"
+                    ),
+                )],
+                Vec::new(),
+                vec![(
+                    "enclosing item".to_owned(),
+                    "planted: fn extra resolves to 0 bodies, or its body lacks the find".to_owned(),
+                )],
+                Vec::new(),
+            ],
+            "U+{:X}",
+            u32::from(earlier)
+        );
+    }
+}
+
+/// A row whose site lies in a nested `fn` is refused as nested where the outer body holds a statement
+/// that differs from its find by the space behind `c` alone, whether or not the normalization closes
+/// that space: the check judges the row at its site's place. U+11F50 and U+1E4D0 are no word
+/// characters, so the two statements normalize to one text; U+0663 and U+16F4 are, so they normalize
+/// to two.
+#[test]
+fn a_site_nested_beside_a_statement_that_differs_by_a_space_is_refused_with_either_class_of_code_point()
+ {
+    for c in ['\u{11f50}', '\u{1e4d0}', '\u{663}', '\u{16f4}'] {
+        let outer = format!("state.store(v{c} as u64, Ordering::Release);");
+        let inner = format!("state.store(v{c}as u64, Ordering::Release);");
+        assert_eq!(
+            crate::genmc::normalized(&outer) == crate::genmc::normalized(&inner),
+            matches!(c, '\u{11f50}' | '\u{1e4d0}'),
+            "U+{:X}",
+            u32::from(c)
+        );
+        let function = format!(
+            "fn extra(state: &AtomicU64) {{\n    {outer}\n    fn inner(state: &AtomicU64) {{\n        \
+             {inner}\n    }}\n}}"
+        );
+        let rows = [("outer", &outer), ("inner", &inner)]
+            .map(|(name, find)| {
+                planted_row(&[
+                    ("id", string(&format!("planted-{name}"))),
+                    ("op", string("store")),
+                    ("find", string(find)),
+                    ("replace", string(&find.replace("Release", "Relaxed"))),
+                ])
+            })
+            .to_vec();
+        let (report, code) = checked(with_extra(&function, rows));
+        assert_eq!(code, 1, "U+{:X}: {report:?}", u32::from(c));
+        assert_eq!(
+            messages_of(&report, "enclosing item"),
+            ["planted-inner: its site lies in an item nested in fn extra"],
+            "U+{:X}",
+            u32::from(c)
+        );
+        assert_eq!(items(member(&report, "refusals")).len(), 1, "{report:?}");
+    }
+}
+
+/// A nested `fn` or `impl` is read as an item where the normalization joins its keyword to a code
+/// point that Unicode assigned after 13.0, and a keyword is read wherever no word character of
+/// Unicode 13.0 stands beside it. A row whose site lies in `fn <c>inner` or in `impl <c>Spare` is
+/// refused as nested for U+1E4D0 as for U+16F4, a letter of Unicode 7.0; a digit starts no name, so
+/// with U+11F50 or U+0663 the file does not lex and is refused as a scope file. Behind `a<c>` and a
+/// space, the `fn` of a macro's tokens is an item for all four. Directly behind `a<c>`, and directly
+/// ahead of `<c>flag` in the name of a condition, `fn` and `impl` are read as keywords for the two
+/// later code points, whose rows are refused as nested, and as parts of one name for the two earlier
+/// ones, whose rows are accepted. A source that the token reader refuses stops every exclusion: the
+/// reports for U+11F50 and U+0663 in a name hold the stop's line for the planted file, and the
+/// refusal that `files` lacks [`STEPS`] before the `scope file` refusal of that file.
+#[test]
+fn a_nested_item_beside_a_code_point_assigned_after_unicode_13_is_still_an_item() {
+    let store = "state.store(1, Ordering::Release);";
+    let reported = |function: String| {
+        let row = planted_row(&[
+            ("op", string("store")),
+            ("find", string(store)),
+            ("replace", string(&store.replace("Release", "Relaxed"))),
+        ]);
+        checked(with_extra(&function, vec![row]))
+    };
+    let refusals_in = |function: String| {
+        let (report, code) = reported(function);
+        let refusals: Vec<(String, String)> = items(member(&report, "refusals"))
+            .iter()
+            .map(
+                |entry| match (get(entry, "refusal"), get(entry, "message")) {
+                    (Value::String(refusal), Value::String(message)) => {
+                        (refusal.to_string(), message.to_string())
+                    }
+                    _ => panic!("a refusal names its class and its message: {entry:?}"),
+                },
+            )
+            .collect();
+        assert_eq!(code, u8::from(!refusals.is_empty()), "{report:?}");
+        refusals
+    };
+    let framed = |body: String| format!("fn extra(state: &AtomicU64) {{\n    {body}\n}}");
+    let within = |body: String| refusals_in(framed(body));
+    let nested = [(
+        "enclosing item".to_owned(),
+        "planted: its site lies in an item nested in fn extra".to_owned(),
+    )];
+    let function = |c: char| format!("fn {c}inner(state: &AtomicU64) {{\n        {store}\n    }}");
+    let implementation =
+        |c: char| format!("impl {c}Spare {{\n        const _: () = {store}\n    }}");
+    let named = |c: char| within(function(c));
+    let implemented = |c: char| within(implementation(c));
+    let spaced = |c: char| within(format!("probe! {{ a{c} fn inner() {{ {store} }} }}"));
+    let behind = |c: char| within(format!("probe! {{ a{c}fn inner() {{ {store} }} }}"));
+    let ahead = |keyword: &str, c: char| {
+        refusals_in(format!(
+            "fn extra(state: &AtomicU64, {keyword}{c}flag: bool) {{\n    if {keyword}{c}flag {{\n        \
+             {store}\n    }}\n}}"
+        ))
+    };
+    for letter in ['\u{1e4d0}', '\u{16f4}'] {
+        assert_eq!(named(letter), nested, "fn U+{:X}", u32::from(letter));
+        assert_eq!(
+            implemented(letter),
+            nested,
+            "impl U+{:X}",
+            u32::from(letter)
+        );
+    }
+    for digit in ['\u{11f50}', '\u{663}'] {
+        for item in [function(digit), implementation(digit)] {
+            let (report, code) = reported(framed(item));
+            let messages = messages_of(&report, "scope file");
+            let [first, second] = &messages[..] else {
+                panic!("two refusals for U+{:X}: {messages:?}", u32::from(digit));
+            };
+            let (place, _) = second
+                .split_once(": a token does not lex")
+                .unwrap_or_else(|| panic!("{second}"));
+            assert!(place.starts_with(&format!("{FILL}:")), "{place}");
+            assert_eq!(
+                (code, first, items(member(&report, "refusals")).len()),
+                (1, &lacks(STEPS), 2),
+                "{report:?}"
+            );
+            let stop = format!("{place}: a source that the token reader refuses");
+            assert_eq!(under_the_stop(&report, &stop), std::slice::from_ref(second));
+        }
+    }
+    for c in ['\u{11f50}', '\u{1e4d0}', '\u{663}', '\u{16f4}'] {
+        assert_eq!(spaced(c), nested, "U+{:X}", u32::from(c));
+    }
+    for later in ['\u{11f50}', '\u{1e4d0}'] {
+        assert_eq!(behind(later), nested, "U+{:X}", u32::from(later));
+        assert_eq!(ahead("fn", later), nested, "U+{:X}", u32::from(later));
+        assert_eq!(ahead("impl", later), nested, "U+{:X}", u32::from(later));
+    }
+    for earlier in ['\u{663}', '\u{16f4}'] {
+        assert_eq!(behind(earlier), [], "U+{:X}", u32::from(earlier));
+        assert_eq!(ahead("fn", earlier), [], "U+{:X}", u32::from(earlier));
+        assert_eq!(ahead("impl", earlier), [], "U+{:X}", u32::from(earlier));
+    }
+}
+
+/// The place of a site in a normalized text is the length of the normalized text ahead of it, read
+/// with the class the whole text was normalized with. Ahead of the store below, the space behind
+/// U+1E4D0 closes and the space behind U+1E2C0, a letter of Unicode 12.0 of the same length in UTF-8,
+/// stays, so the store stands one byte further on with the earlier letter.
+#[test]
+fn a_site_s_place_counts_the_spaces_the_normalization_keeps() {
+    let store = "state.store(1, Ordering::Release);";
+    for (c, place) in [('\u{1e4d0}', 14), ('\u{1e2c0}', 15)] {
+        let production = format!("fn f() {{ a{c} b; {store} }}");
+        let normal = crate::genmc::normalized(&production);
+        let start = production
+            .find(store)
+            .expect("the store stands in the text");
+        assert_eq!(
+            super::place_of(&normal, &production, start),
+            place,
+            "{normal}"
+        );
+        assert_eq!(&normal[place..place + 11], "state.store", "{normal}");
+    }
+}
+
 /// The check requires `files` to list `leaf.rs` when a bare declaration inside an inline module of
 /// `scope_parent/mod.rs` loads it, even if a test-only path attribute in the root names it too. With
 /// only the test-only declaration, the check exits 0 and lists the file as excluded.
