@@ -622,18 +622,70 @@ class SelectTests(unittest.TestCase):
             args += ["--output", self.file("output", output), "--exit", str(exit_code)]
         return self.select(*args)
 
-    def ordinary(self, runnable=ORDINARY_RUNNABLE, ignored=None, output=None, exit_code=0):
+    def ordinary(self, runnable=ORDINARY_RUNNABLE, ignored=None, output=None, exit_code=0, arch=None):
         declared = INVENTORY["ordinary"]["kestrike"]["ignored"]["kestrike"]
         ignored = declared if ignored is None else ignored
         args = [
             "run" if output is not None else "listing", "--cfg", "ordinary", "--crate", "kestrike",
-            "--target", "kestrike",
+            "--target", "kestrike", *(["--arch", arch] if arch else []),
             "--list", self.file("list", listing(runnable + ignored, ORDINARY_HEADER)),
             "--ignored", self.file("ignored", listing(ignored, ORDINARY_HEADER)),
         ]
         if output is not None:
             args += ["--output", self.file("output", output), "--exit", str(exit_code)]
         return self.select(*args)
+
+    def test_an_aarch64_listing_omits_the_controls_of_its_unbuilt_modules_and_no_other(self):
+        """`--arch aarch64` requires no control under the modules the inventory declares unbuilt there and refuses a
+        listed test of them; no `--arch`, and `--arch x86_64`, require every control. The declared module is the one
+        `entropy.rs` compiles off aarch64 alone."""
+        modules = COMMITTED["ordinary"]["kestrike"]["required"]["kestrike"]["unbuilt"]["aarch64"]
+        self.assertEqual(modules, ["entropy::syscall_tests"])
+        self.assertIn('any(miri, not(target_arch = "aarch64"))))]\nmod syscall_tests;',
+                      (ROOT / "crates/kestrike/src/entropy.rs").read_text(encoding="utf-8"))
+        gated = sorted(name for name in REQUIRED["tests"] if name.startswith(modules[0] + "::"))
+        kept = [name for name in ORDINARY_RUNNABLE if name not in gated]
+        self.assertTrue(gated and set(gated) < set(ORDINARY_RUNNABLE), gated)
+        code, report = self.ordinary(runnable=kept, output=ordinary_run(runnable=kept), arch="aarch64")
+        self.assertEqual(code, 0, report)
+        self.assertEqual(report["targets"]["kestrike"]["witnesses"]["controls"], sorted(set(REQUIRED["tests"]) - set(gated)))
+        for arch in (None, "x86_64"):
+            code, report = self.ordinary(runnable=kept, arch=arch)
+            self.assertEqual(code, 1, report)
+            self.assertIn(f"omits required controls {gated}", report["reason"])
+        code, report = self.ordinary(runnable=kept + gated[:1], arch="aarch64")
+        self.assertEqual(code, 1, report)
+        self.assertIn(f"lists tests of modules unbuilt for aarch64 {gated[:1]}", report["reason"])
+        for unbuilt in ({"riscv64": modules}, {"aarch64": []}, {"aarch64": modules * 2}, [modules]):
+            broken = copy.deepcopy(COMMITTED)
+            broken["ordinary"]["kestrike"]["required"]["kestrike"]["unbuilt"] = unbuilt
+            with self.subTest(unbuilt=unbuilt), self.assertRaisesRegex(select_tests.Refusal, "malformed inventory"):
+                select_tests.load_inventory(self.file("inventory.json", json.dumps(broken)))
+
+    def test_an_aarch64_listing_owes_no_runnable_test_of_a_required_module_it_does_not_build(self):
+        """A module under `modules` that the inventory also declares unbuilt for aarch64, or that lies below such a
+        module, holds no test in an aarch64 build: `--arch aarch64` requires no runnable test of it. No `--arch`,
+        and `--arch x86_64`, require one, and a module whose name only begins with an unbuilt module's stays required."""
+        unbuilt = REQUIRED["unbuilt"]["aarch64"][0]
+        self.assertNotIn(unbuilt, REQUIRED["modules"])
+        kept = [name for name in ORDINARY_RUNNABLE if not name.startswith(unbuilt + "::")]
+        declared = INVENTORY["ordinary"]["kestrike"]["ignored"]["kestrike"]
+        names = select_tests.parse_listing(listing(kept + declared, ORDINARY_HEADER), "--list")
+        ignored = select_tests.parse_listing(listing(declared, ORDINARY_HEADER), "--ignored")
+
+        def judged(arch, *modules):
+            entry = {"required": {"kestrike": dict(REQUIRED, modules=REQUIRED["modules"] + list(modules))}, "ignored": {}}
+            report, _ = select_tests.judge_ordinary(INVENTORY, ["kestrike"], ["kestrike"], names, ignored, entry, arch)
+            return sorted(report["kestrike"]["witnesses"]["runnable_modules"])
+
+        self.assertEqual(judged("aarch64", unbuilt, unbuilt + "::inner"), sorted(REQUIRED["modules"]))
+        for arch in (None, "x86_64"):
+            with self.subTest(arch=arch), self.assertRaises(select_tests.Refusal) as refused:
+                judged(arch, unbuilt)
+            self.assertIn(f"lists no runnable test of required modules {[unbuilt]}", str(refused.exception))
+        with self.assertRaises(select_tests.Refusal) as refused:
+            judged("aarch64", unbuilt, unbuilt + "_beside")
+        self.assertIn(f"lists no runnable test of required modules {[unbuilt + '_beside']}", str(refused.exception))
 
     def test_accepts_the_declared_loom_module_and_its_run(self):
         code, report = self.loom(output=loom_run())

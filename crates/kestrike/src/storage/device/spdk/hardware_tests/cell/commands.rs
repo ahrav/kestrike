@@ -19,7 +19,7 @@ use super::measure::{
     clock_us, collides, custody_begun, custody_ended, handed_back, inside, mark_written, marked,
     placed, release, released_then, returned as returned_node, state_rule, tagged, unrecorded_read,
 };
-use super::owner::{FORM, OpenRecord, Opened, Refused, Shape, Storages, open};
+use super::owner::{FORM, OpenRecord, Opened, Refused, Shape, Storages, cpus, open, startable};
 use super::pattern::Pattern;
 use super::record::Released;
 use super::rules::{Case, Event, Opening, Peer};
@@ -863,7 +863,8 @@ fn tenure(
         }
     };
     drop(lock);
-    let Some((mut lock, env)) = hand.attached(bound(dir, &binding, &boot), &binding) else {
+    let Some((mut lock, env)) = hand.attached(bound(dir, &binding, &boot, shape.cpus), &binding)
+    else {
         return false;
     };
     if let Err(refused) = still_last(dir, ordinal, &lock) {
@@ -986,10 +987,13 @@ pub(crate) fn owner_as(
         let read = Reader(var).number(ORDINAL).and_then(|ordinal| {
             super::exercise::stoppable::<Spdk<'_, '_>>(exercise.base.limit_s)?;
             let workload = admitted_workload(&exercise)?;
-            let (_, shape) = exercise.shaped(&workload)?;
+            let (_, mut shape) = exercise.shaped(&workload)?;
             let serial = serial_held(&exercise.base.state, &exercise.base)?;
             started(&exercise.base.state, ordinal, &exercise.base)?;
             unentered(&exercise.base.state, ordinal)?;
+            let pair = cpus()?;
+            startable(&pair)?;
+            shape.cpus = Some(pair);
             Ok((ordinal, shape, (serial, sha256_of(&workload))))
         });
         match read {

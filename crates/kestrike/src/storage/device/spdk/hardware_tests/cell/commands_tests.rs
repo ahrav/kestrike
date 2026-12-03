@@ -27,6 +27,7 @@ use super::exercise::{
 use super::exercise_tests::base;
 use super::ledger::{Book, Header, LEDGER};
 use super::measure::{Device, Standing};
+use super::measure_tests::on_low_cpus;
 use super::ops::{Op, Ops, Outcome, Request};
 use super::owner::{OpenRecord, Opened, Refused};
 use super::owner_tests::Scratch;
@@ -342,7 +343,7 @@ fn an_owner_hands_back_only_while_its_start_is_the_last() {
     let admitted = behind.matches("hand.back(lock, Some(&binding), ").count();
     assert_eq!(admitted, 2, "{behind}");
     assert_eq!(behind.matches("hand.back(lock, ").count(), 2, "{behind}");
-    assert!(behind.contains("hand.attached(bound(dir, &binding, &boot), &binding)"));
+    assert!(behind.contains("hand.attached(bound(dir, &binding, &boot, shape.cpus), &binding)"));
     assert!(behind.contains("hand.parted(boot, &binding, stopped, lock)"));
     assert_eq!(tenure.matches("release").count(), 0, "{tenure}");
 }
@@ -892,6 +893,10 @@ fn a_refusal_ahead_of_the_attach_removes_the_took_record_on_a_host_with_an_iommu
 #[test]
 fn the_owner_s_input_check_refuses_a_short_limit_a_workload_in_the_state_directory_and_an_entered_ordinal()
  {
+    on_low_cpus(the_owner_s_input_check_on_low_cpus)
+}
+
+fn the_owner_s_input_check_on_low_cpus() {
     let _quiet = super::binding::spawn_quiet();
     let host = super::binding::Host::system();
     let (scratch, mut vars) = launchable_in(private_scratch());
@@ -971,6 +976,10 @@ fn the_owner_s_input_check_refuses_a_short_limit_a_workload_in_the_state_directo
 
 #[test]
 fn the_owner_refuses_a_workload_whose_parent_changes_between_its_check_and_its_read() {
+    on_low_cpus(a_parent_change_on_low_cpus)
+}
+
+fn a_parent_change_on_low_cpus() {
     let _quiet = super::binding::spawn_quiet();
     let host = super::binding::Host::system();
     let (scratch, mut vars) = launchable_in(private_scratch());
@@ -1024,7 +1033,9 @@ fn the_owner_refuses_a_workload_whose_parent_changes_between_its_check_and_its_r
     let owner = || {
         let mut served = Vec::new();
         let serve = |_: &Exercise, _: u64, (_, loaded): (&str, &str), shape: &_| {
-            served.push((loaded.to_owned(), super::owner::Shape::clone(shape)));
+            let mut shape = super::owner::Shape::clone(shape);
+            assert!(shape.cpus.take().is_some(), "the served shape holds a pair");
+            served.push((loaded.to_owned(), shape));
             0
         };
         let exit = owner_as(&var, (euid(), (0, &host)), serve);
@@ -1039,6 +1050,10 @@ fn the_owner_refuses_a_workload_whose_parent_changes_between_its_check_and_its_r
 
 #[test]
 fn the_owner_refuses_a_workload_under_its_state_directory_that_a_parent_swap_hides_from_the_walk() {
+    on_low_cpus(a_parent_swap_on_low_cpus)
+}
+
+fn a_parent_swap_on_low_cpus() {
     let _quiet = super::binding::spawn_quiet();
     let host = super::binding::Host::system();
     let (scratch, mut vars) = launchable_in(private_scratch());
@@ -1106,6 +1121,51 @@ fn the_owner_refuses_a_workload_under_its_state_directory_that_a_parent_swap_hid
     assert_eq!((exit, served), (2, 0), "the owner serves no workload");
     assert_eq!(SNAPSHOTS.get(), before, "the owner read no workload");
     restored();
+}
+
+#[test]
+fn the_owner_s_input_check_refuses_a_thread_that_may_use_one_cpu_alone() {
+    use crate::storage::CpuSet;
+    let _quiet = super::binding::spawn_quiet();
+    let host = super::binding::Host::system();
+    let (scratch, mut vars) = launchable_in(private_scratch());
+    if host.in_initial_pid_namespace().ok() != Some(true) {
+        eprintln!("skipped: the owner's rows need the host's PID namespace");
+        return;
+    }
+    let state = scratch.path().join("state");
+    vars.insert("KESTRIKE_CELL_ORDINAL".to_owned(), "1".to_owned());
+    let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
+    let base = super::inputs::Reader(&var).base().unwrap();
+    let identity = super::record::identity(&base, "vol-held", "nvme1n1");
+    state::publish(&state, super::record::IDENTITY, identity.as_bytes()).unwrap();
+    let start = start_record(&base, 1, BOOT, (1_000_000, None, None), true);
+    state::publish(&state, &record_name("start", 1), start.as_bytes()).unwrap();
+    let owner = || {
+        let mut pairs = Vec::new();
+        let exit = owner_as(&var, (euid(), (0, &host)), |_, _, _, shape| {
+            pairs.push(shape.cpus);
+            0
+        });
+        (exit, pairs)
+    };
+    let lone = || {
+        let lowest: Vec<usize> = CpuSet::current().unwrap().cpus().take(1).collect();
+        let mask = CpuSet::from_cpus(&lowest).unwrap();
+        mask.apply_current().unwrap();
+        (super::owner::cpus(), owner())
+    };
+    let (read, refused) = std::thread::scope(|scope| scope.spawn(lone).join()).unwrap();
+    let why = read.unwrap_err();
+    let alone = "recovery-cpus: the thread may use the owner's CPU ";
+    assert!(why.starts_with(alone), "{why}");
+    assert_eq!(refused, (2, Vec::new()), "one CPU serves nothing");
+    let (exit, pairs) = on_low_cpus(owner);
+    assert_eq!(exit, 0, "the same inputs on the low CPUs");
+    let [Some(pair)] = pairs[..] else {
+        panic!("the served shape holds the pair the read returned: {pairs:?}");
+    };
+    assert!(!pair.recovery().is_empty(), "{pair:?}");
 }
 
 const UNIT: &str = "made-run-1-4-1";
@@ -2102,7 +2162,7 @@ fn each_command_exits_2_ahead_of_any_unit_act_or_write_for_each_refused_caller_o
     refused(&fresh, (0, &host), "NotFound", "a missing state path");
     std::fs::write(state.join(LEDGER), &whole).unwrap();
     let before = tree(root);
-    let runs = guarded(&set(&state), (0, &host));
+    let runs = on_low_cpus(|| guarded(&set(&state), (0, &host)));
     let exits: Vec<_> = (runs.iter())
         .map(|(name, exit, effects)| (*name, *exit, effects.acts))
         .collect();

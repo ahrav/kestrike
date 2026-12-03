@@ -5,6 +5,7 @@ mod check;
 mod checkout;
 mod citations;
 mod classes;
+mod command;
 mod committed;
 mod constants;
 mod decode;
@@ -39,16 +40,17 @@ mod verdict;
 #[cfg(test)]
 pub(crate) mod verdict_support;
 
-pub use adapters::{FIS_ENVELOPE, OwningJudges, Registry};
+pub use adapters::{FIS_ENVELOPE, Hardware, OwningJudges, Registry, fis_episode};
 pub use check::{check, check_gates, contradictions};
 pub use checkout::{checkout_commit, modified_files};
 pub use citations::{
     Citations, cited_sources, linked_source, named, named_sources, production, source_citations,
-    source_files,
+    source_files, untagged,
 };
 pub use classes::{
     acceptance_cited, check_citation, check_class, check_classes, gameday_kind, one_home,
 };
+pub use command::{ACCEPTANCE, HIT_GATE, OWNING, OwningKeys, RECORD, run};
 pub use committed::{Committed, context};
 pub use constants::{INPUT_LIMIT, README, RUNBOOKS};
 pub use decode::{decoded, unescape, unquote, unseen};

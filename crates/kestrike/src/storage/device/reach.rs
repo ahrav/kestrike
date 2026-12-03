@@ -43,7 +43,9 @@ pub struct SingleReach<'d> {
 
 impl SingleReach<'_> {
     /// A driver in `storage::device` calls `stated` for the pair it admits medium commands for when exactly one host
-    /// reaches its device.
+    /// reaches its device. `reach` is the reach the driver holds for its device: the SPDK driver passes the
+    /// `identity_reach` of the kind and PCI pair its attach accepted, and a simulated driver passes the reach its
+    /// test scripted.
     pub(super) fn stated(own: Pair, reach: Reach) -> Self {
         Self {
             own,
@@ -57,7 +59,7 @@ impl SingleReach<'_> {
         self.own
     }
 
-    /// The reach the stating driver classifies its attached device as.
+    /// The reach the stating driver passed to [`stated`](Self::stated) for its attached device.
     pub(crate) fn reach(&self) -> Reach {
         self.reach
     }

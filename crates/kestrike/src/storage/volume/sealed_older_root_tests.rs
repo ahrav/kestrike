@@ -5,12 +5,12 @@ use super::super::device::sim::{Media, media};
 use super::super::recovery::sealed_tests::reseal;
 use super::super::recovery::{MetadataOutcome, Slot};
 use super::super::volume_fixture::OneBlock;
-use super::bootstrap_tests::over_capacity;
+use super::bootstrap_tests::{over, over_capacity};
 use super::sealed_sim_tests::{
     CANDIDATES, FAILS, cold, cold_faulting, cold_on, cold_then_format, constructed, planted,
     refusals, wide_root,
 };
-use super::volume_tests::storage_of;
+use super::volume_tests::{storage as plain, storage_of};
 
 pub(super) const ADMITTED: u32 = 262_144;
 
@@ -223,5 +223,42 @@ fn a_piece_past_the_usable_device_is_a_read_that_comes_short_and_writes_nothing(
             ),
             "{case}: a root inside the device keeps its refusal on the small device"
         );
+    }
+}
+
+#[test]
+fn a_failed_or_short_read_of_slot_b_or_a_candidate_behind_a_torn_older_root_refuses_with_no_write()
+{
+    let _facts = OneBlock::hold(BlockWrite::Sealed);
+    for unit in OLDER {
+        let reads = decided_on(&pieces(unit, 0));
+        for other_version in [true, false] {
+            let mut root = older_root(unit, other_version, Slot::A);
+            root[20_000] ^= 1;
+            for nth in pieces(unit, 0).len()..reads.len() {
+                for fault in FAILS {
+                    let case = format!(
+                        "unit {unit}, another version {other_version}: {fault:?} at byte {}",
+                        reads[nth]
+                    );
+                    let store = planted(0, &root);
+                    let before = store.borrow().clone();
+                    let storage = plain(2);
+                    let (outcome, writes, held) =
+                        cold_on(&storage, over(&store), Some((nth, fault)));
+                    assert_eq!(
+                        (outcome, writes, &held[..]),
+                        (
+                            MetadataOutcome::SlotUnreadable { slot: Slot::B },
+                            0,
+                            &reads[..=nth]
+                        ),
+                        "{case}"
+                    );
+                    assert!(*store.borrow() == before, "{case}: the media is unchanged");
+                    assert!(storage.is_closed(), "{case}: the refusal closes admission");
+                }
+            }
+        }
     }
 }

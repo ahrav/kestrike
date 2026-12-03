@@ -238,31 +238,65 @@ pub(crate) fn expected(row: &Value) -> Object {
 
 /// `recorded_outcome` returns the recorded outcome unchanged when it is one member `value` or one
 /// nonempty text `fault`, and for a `class_cells` row of one array `steps` it applies `steps` to the
-/// passing cells and returns the result under `value`. Any other outcome is an error naming the row.
+/// passing cells and returns the result under `value`.
+///
+/// # Errors
+///
+/// The error opens with the row's name and states the rule that refused: a row without `expected`,
+/// an `expected` that is no object, a member that stands beside another, `steps` in a row of another
+/// function or of another kind than an array, a `fault` that is no nonempty text, or an object that
+/// holds none of the three members. Where an outcome breaks several rules, the error names the
+/// first of `steps`, `fault` and `value` that the outcome holds, and states the member's place
+/// beside another ahead of its kind.
+///
+/// # Panics
+///
+/// `recorded_outcome` panics if `row` is no object, if a refused row holds no text `name`, if a row
+/// of one array `steps` holds no text `function`, or if the steps of a `class_cells` row are no
+/// edits of the passing cells that leave an object.
 pub(crate) fn recorded_outcome(row: &Value) -> Result<Object, String> {
-    let expected = members(
-        members(row)
-            .get("expected")
-            .expect("a row records its outcome"),
-    );
-    let only = |key: &str| expected.len() == 1 && expected.get(key).is_some();
-    match (expected.get("steps"), expected.get("fault")) {
-        (Some(steps @ Value::Array(_)), _) if only("steps") && function(row) == "class_cells" => {
+    let refused = |rule: &str| Err(format!("{}: {rule}", name(row)));
+    let Some(recorded) = members(row).get("expected") else {
+        return refused("the row records no outcome under expected");
+    };
+    let shown = || json::text(recorded);
+    let Value::Object(expected) = recorded else {
+        return refused(&format!(
+            "the recorded outcome is an object, not {}",
+            shown()
+        ));
+    };
+    let Some((key, held)) = ["steps", "fault", "value"]
+        .into_iter()
+        .find_map(|key| expected.get(key).map(|held| (key, held)))
+    else {
+        return refused(&format!(
+            "the recorded outcome holds one of value, fault or steps, not {}",
+            shown()
+        ));
+    };
+    if expected.len() != 1 {
+        return refused(&format!(
+            "the member {key} of a recorded outcome stands alone, not in {}",
+            shown()
+        ));
+    }
+    match (key, held) {
+        ("steps", Value::Array(_)) if function(row) == "class_cells" => {
             let mut value = Object::new();
-            value.insert(
-                "value",
-                Value::Object(stepped(passing_cells(), Some(steps))),
-            );
+            value.insert("value", Value::Object(stepped(passing_cells(), Some(held))));
             Ok(value)
         }
-        (_, Some(Value::String(class))) if only("fault") && !class.is_empty() => {
-            Ok(expected.clone())
-        }
-        _ if only("value") => Ok(expected.clone()),
-        _ => Err(format!(
-            "{}: the recorded outcome is one of value, fault or steps, not {}",
-            name(row),
-            json::text(&Value::Object(expected.clone()))
+        ("steps", Value::Array(_)) => refused(&format!(
+            "recorded steps stand in a row of class_cells, not of {}",
+            function(row)
         )),
+        ("steps", _) => refused(&format!("recorded steps are an array, not {}", shown())),
+        ("fault", Value::String(class)) if !class.is_empty() => Ok(expected.clone()),
+        ("fault", _) => refused(&format!(
+            "a recorded fault is a nonempty text, not {}",
+            shown()
+        )),
+        _ => Ok(expected.clone()),
     }
 }

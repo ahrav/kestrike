@@ -1,11 +1,17 @@
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
+use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use kestrike_tools::json::{self, Value};
+use kestrike_tools::hardware_lane::{self, judge_profile};
+use kestrike_tools::hit_gate::{Form, Lane, Refusal, read_file};
+use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::python::{hexdigest, repr};
+use kestrike_tools::readiness::{Cited, Context, Hardware, Registry, fis_episode, fis_grade};
+use kestrike_tools::text::Text;
 
 use crate::fis_support::lane_shape::mappings_format;
 use crate::fis_support::process::{Fixture, LIMIT, Ran, Run, spawn, volume};
@@ -48,20 +54,18 @@ fn host_path() -> OsString {
     std::env::join_paths(directories).expect("the directories join")
 }
 
-const GRADE: &str = r#"import importlib.util, json, sys
-def load(name, path):
-    spec = importlib.util.spec_from_file_location(name, path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-readiness, lane = load("readiness", sys.argv[1]), load("hardware_lane", sys.argv[2])
-episode, hardware, profiles, pinned = sys.argv[3:7]
-receipt = json.load(open(episode))["fis"]["lane_receipt"]
-revision = json.load(open(receipt))["hardware"]["revision"]
-judges = readiness.Judges({"acceptance_ctx": None, "log": None, "fis": json.load(open(profiles)), "files": {
-    "hardware_profiles_sha256": open(hardware, "rb").read(), "fis_profiles_sha256": open(pinned, "rb").read()}}, lane)
-graded = readiness.fis_grade(judges.fis("fis-read-latency", {"episode": episode, "lane": receipt}, revision), revision)
-json.dump([graded["grade"], graded["reason"]], sys.stdout)
+const REGISTRY: &str = r#"import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("hardware_lane", sys.argv[1])
+lane = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(lane)
+with open(sys.argv[2]) as document:
+    profiles = json.load(document)
+try:
+    lane.registry_rows(profiles)
+except lane.Stop as stop:
+    print(json.dumps({"refused": str(stop)}))
+else:
+    print(json.dumps({}))
 "#;
 
 fn judged(label: &str) -> Fixture {
@@ -99,28 +103,127 @@ fn receipt_path(fixture: &Fixture) -> PathBuf {
     fixture.at("artifacts/fis-fis-read-latency-e1.json")
 }
 
-fn grade(fixture: &Fixture, pinned: &Path) -> (String, String) {
-    let scripts = tree().join("scripts");
+fn registry_check(fixture: &Fixture, profiles: &Value) -> Result<(), hardware_lane::Error> {
+    let document = fixture
+        .scratch
+        .file("registry-profiles.json", json::line(profiles).as_bytes());
+    let mut prefix = OsString::from("pycache_prefix=");
+    prefix.push(fixture.at("registry-pycache"));
     let mut command = Command::new(python());
     command
-        .args(["-I", "-c", GRADE])
-        .arg(scripts.join("readiness.py"))
-        .arg(scripts.join("hardware-lane.py"))
-        .arg(receipt_path(fixture))
-        .arg(&fixture.hardware_manifest)
-        .arg(fixture.at("fis-profiles.json"))
-        .arg(pinned)
+        .args(["-I", "-B", "-X"])
+        .arg(prefix)
+        .args(["-c", REGISTRY])
+        .arg(tree().join("scripts/hardware-lane.py"))
+        .arg(&document)
         .env_clear()
         .env("PATH", host_path());
     let (status, stdout, stderr) = spawn(command).wait(LIMIT);
-    assert!(status.success(), "{status:?}: {stderr}");
-    match value(&stdout) {
-        Value::Array(pair) => match pair.as_slice() {
-            [Value::String(grade), Value::String(reason)] => {
-                (grade.to_string(), reason.to_string())
-            }
-            other => panic!("a grade and a reason, not {other:?}"),
+    fs::remove_file(&document).expect("the profiles document is removed");
+    let line = stdout
+        .strip_suffix('\n')
+        .filter(|line| line.is_ascii() && !line.contains(['\n', '\r']));
+    let reply = match line {
+        Some(line) if status.success() => json::parse_unique(line).ok(),
+        _ => None,
+    };
+    if let Some(Value::Object(reply)) = &reply {
+        if reply.is_empty() {
+            return Ok(());
+        }
+        if let (1, Some(Value::String(sentence))) = (reply.len(), reply.get("refused")) {
+            return Err(hardware_lane::Error::Refused(sentence.clone()));
+        }
+    }
+    Err(hardware_lane::Error::System(io::Error::other(format!(
+        "the registry's check ended with {status:?}, standard output {stdout:?} and standard error {stderr:?}"
+    ))))
+}
+
+fn bytes(path: &Path, what: &str) -> Vec<u8> {
+    read_file(path, Form::Text, &Text::from(what), None).unwrap_or_else(refused)
+}
+
+fn parsed(path: &Path, what: &str) -> Value {
+    let data = bytes(path, what);
+    value(std::str::from_utf8(&data).unwrap_or_else(|error| panic!("{}: {error}", path.display())))
+}
+
+fn read(path: &Text, what: &str) -> Result<(Vec<u8>, Text), Refusal> {
+    let name = path
+        .to_os()
+        .unwrap_or_else(|| panic!("the path {} encodes", path.repr()));
+    let data = read_file(Path::new(&name), Form::Text, &Text::from(what), None)?;
+    let digest = Text::from(hexdigest(&data));
+    Ok((data, digest))
+}
+
+fn refused<T>(refusal: Refusal) -> T {
+    panic!("{}", refusal.sentence())
+}
+
+fn grade(fixture: &Fixture, pinned: &Path) -> (String, String) {
+    let episode = receipt_path(fixture);
+    let lane_receipt = member(
+        &parsed(&episode, "episode receipt"),
+        &["fis", "lane_receipt"],
+    )
+    .clone();
+    let Value::String(lane_path) = &lane_receipt else {
+        panic!("the episode names its lane receipt, not {lane_receipt:?}");
+    };
+    let lane_file = PathBuf::from(lane_path.to_os().expect("the lane receipt's path encodes"));
+    let revision = match member(
+        &parsed(&lane_file, "lane receipt"),
+        &["hardware", "revision"],
+    ) {
+        Value::String(revision) => revision.clone(),
+        other => panic!("the lane receipt names its revision, not {other:?}"),
+    };
+    let context = Context {
+        files: vec![
+            (
+                "hardware_profiles_sha256",
+                Some(bytes(&fixture.hardware_manifest, "hardware manifest")),
+            ),
+            (
+                "fis_profiles_sha256",
+                Some(bytes(pinned, "pinned profiles")),
+            ),
+        ],
+        acceptance: Value::Null,
+        acceptance_cited: Cited {
+            sources: BTreeSet::new(),
+            ids: BTreeSet::new(),
         },
+        catalog: Object::new(),
+        fis: parsed(&fixture.at("fis-profiles.json"), "fault-injection profiles"),
+        gamedays: None,
+        packages: None,
+        root: PathBuf::new(),
+    };
+    let lane: &Lane<'_> = &|platforms, name, profile, receipts, sha256, revision| {
+        judge_profile(platforms, name, profile, receipts, sha256, Some(revision))
+    };
+    let registry: &Registry<'_> = &|profiles| registry_check(fixture, profiles);
+    let mut hardware = Hardware::new(lane, registry);
+    let mut files = Object::new();
+    files.insert("episode", Value::String(Text::from_os(episode.as_os_str())));
+    files.insert("lane", lane_receipt);
+    let evidence = fis_episode(
+        &context,
+        &mut hardware,
+        &mut read,
+        &Text::from("fis-read-latency"),
+        &Value::Object(files),
+        &revision,
+    )
+    .unwrap_or_else(refused);
+    let graded = fis_grade(Some(&evidence), &revision).unwrap_or_else(refused);
+    match (graded.get("grade"), graded.get("reason")) {
+        (Some(Value::String(grade)), Some(Value::String(reason))) => {
+            (grade.to_string(), reason.to_string())
+        }
         other => panic!("a grade and a reason, not {other:?}"),
     }
 }
@@ -172,7 +275,7 @@ fn unjudged(fixture: &mut Fixture, name: &str, parts: &[&str]) {
     assert_eq!(named, Vec::<&str>::new(), "{name}: no binding of a credit");
 }
 
-#[ignore = "a process case of the FIS controller; run it with --ignored"]
+#[ignore = "a process case of the FIS controller: it starts the controller and its stand-ins as processes under time limits a loaded gate runner can exceed, so the job fis-controller runs it on the schedule and on dispatch, with --ignored"]
 #[test]
 fn a_credited_lane_receipt_holds_only_when_the_judge_validates_it_under_the_launched_identity() {
     let mut fixture = judged("judged-identity");
@@ -269,7 +372,7 @@ fn graded(grade: &str, reason: &str) -> (String, String) {
     (grade.to_owned(), reason.to_owned())
 }
 
-#[ignore = "a process case of the FIS controller; run it with --ignored"]
+#[ignore = "a process case of the FIS controller: it starts the controller and its stand-ins as processes under time limits a loaded gate runner can exceed, so the job fis-controller runs it on the schedule and on dispatch, with --ignored"]
 #[test]
 fn an_episode_with_its_timeout_restoration_and_credited_case_holds() {
     let mut fixture = judged("judged-held");
@@ -406,7 +509,7 @@ fn an_episode_with_its_timeout_restoration_and_credited_case_holds() {
     );
 }
 
-#[ignore = "a process case of the FIS controller; run it with --ignored"]
+#[ignore = "a process case of the FIS controller: it starts the controller and its stand-ins as processes under time limits a loaded gate runner can exceed, so the job fis-controller runs it on the schedule and on dispatch, with --ignored"]
 #[test]
 fn an_inconclusive_episode_rewritten_to_held_earns_no_readiness_credit() {
     let mut fixture = judged("judged-rewritten");

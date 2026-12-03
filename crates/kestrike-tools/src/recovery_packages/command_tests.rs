@@ -19,6 +19,7 @@ use super::{
 };
 use crate::hit_gate::READ_LIMIT;
 use crate::hit_gate::run_support::as_object as members;
+use crate::hit_gate::test_support::sparse;
 use crate::hit_gate::test_support::top;
 use crate::json::{self, Object, Value};
 use crate::judges;
@@ -203,8 +204,17 @@ impl Inputs {
         }
     }
 
-    fn ran(&self, row: &Object, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
-        command(&top(), &self.args(row), out, err)
+    /// Runs the row's command on a thread whose working directory is the scratch directory, so a
+    /// relative path among the row's arguments names an entry of that directory alone.
+    fn ran(&self, row: &Object, out: &mut (dyn Write + Send), err: &mut (dyn Write + Send)) -> u8 {
+        let run = || {
+            // SAFETY: `unshare(CLONE_FS)` takes no pointer; on success the calling thread holds its
+            // own working directory.
+            assert_eq!(unsafe { libc::unshare(libc::CLONE_FS) }, 0);
+            std::env::set_current_dir(self.path()).expect("the thread enters the directory");
+            command(&top(), &self.args(row), out, err)
+        };
+        std::thread::scope(|scope| scope.spawn(run).join().expect("the command returns"))
     }
 
     fn outcome(&self, exit: u8, out: &[u8], err: &[u8]) -> Ran {
@@ -545,6 +555,8 @@ fn help_and_usage_at_both_levels() {
         assert!(found.err.starts_with(&format!("{usage}\n")), "{name}");
         assert_eq!(found.out, "", "{name}");
     }
+    let word = held("negative_digits_ahead_of_the_word");
+    assert!(word.err.contains("invalid choice: '-\u{665}'"));
     assert_eq!(held(&format!("{CARRIED}/2")).exit, 0);
     assert_eq!(held("judge_stdout").exit, 1);
     held_to(
@@ -628,29 +640,13 @@ fn the_stated_differences_give_the_entrys_own_outcome() {
             .err
             .contains(r"'{dir}/\u0378' is not a regular file")
     );
-    let (_, negative) = own(
+    for name in [
         "manifest_negative_digits",
-        2,
-        "",
-        &format!(
-            "{CHECK_USAGE}\nrecovery-packages check: error: argument --manifest: expected one argument\n"
-        ),
-    );
-    assert!(negative.err.contains("manifest '-\u{665}' is unreadable: "));
-    held_to(
         "manifest_negative_digits_attached",
-        " is unreadable: ",
-        &refused(&format!("manifest '-\u{665}' {UNREADABLE}")),
-    );
-    let (_, word) = own(
-        "negative_digits_ahead_of_the_word",
-        2,
-        "",
-        &format!(
-            "{USAGE}\nrecovery-packages: error: the following arguments are required: command\n"
-        ),
-    );
-    assert!(word.err.contains("invalid choice: '-\u{665}'"));
+    ] {
+        let absent = refused(&format!("manifest '-\u{665}' {UNREADABLE}"));
+        held_to(name, " is unreadable: ", &absent);
+    }
     for (name, what) in [
         ("manifest_dashes", "manifest"),
         ("campaign_dashes", "campaign"),
@@ -1042,10 +1038,10 @@ fn the_default_manifest_stands_under_top() {
 fn a_campaign_past_the_read_limit_is_refused_ahead_of_the_write() {
     let scratch = Scratch::new("recovery-command");
     let campaign = scratch.0.join("campaign.json");
-    create(&campaign, b"");
-    opened(&campaign, true)
-        .set_len(READ_LIMIT + 1)
-        .expect("the file grows sparsely");
+    let made = File::create_new(&campaign)
+        .unwrap_or_else(|error| panic!("{}: {error}", campaign.display()));
+    sparse(&made, READ_LIMIT + 1);
+    drop(made);
     let output = scratch.0.join("package.json");
     let args = ["judge", "--campaign", "", "--output", ""].map(OsString::from);
     let mut args = args.to_vec();
