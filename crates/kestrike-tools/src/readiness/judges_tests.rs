@@ -762,7 +762,9 @@ fn a_run_record_with_a_repeated_key_or_a_field_off_its_type_is_refused() {
 }
 
 /// Reading the rehearsal record marks its path as evidence: `guard_output` refuses that path as an
-/// existing entry before the read and as evidence after the read.
+/// existing entry before the read and as evidence after the read. The row of a relative name of
+/// 256 letters reaches the open in the directory the tests start in, whose file system refuses a
+/// name of more than 255 bytes whatever entries it holds.
 #[test]
 fn a_rehearsal_record_is_hashed_from_its_bytes_whatever_they_hold() {
     singles(REHEARSAL);
