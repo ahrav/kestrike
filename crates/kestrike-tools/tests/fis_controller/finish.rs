@@ -1417,6 +1417,43 @@ fn a_case_whose_seconds_are_nan_or_null_is_waited_for_with_no_bound() {
     assert!(handle.signals().is_empty() && !ended.abandoned_mark);
 }
 
+#[test]
+fn a_case_whose_seconds_are_no_number_or_pass_the_largest_float_is_refused_before_any_wait() {
+    let unreadable = Failure::Unreadable(Text::from("the profile's case_seconds is no number"));
+    let overflow = Failure::Overflow(Text::from("a wait's seconds pass the largest float"));
+    let past = format!("1{}", "0".repeat(400));
+    let rows = [
+        ("a text", r#""3""#, Err(unreadable.clone())),
+        ("a list", "[3]", Err(unreadable.clone())),
+        ("an object", r#"{"seconds": 3}"#, Err(unreadable)),
+        (
+            "a whole number past the largest float",
+            &past,
+            Err(overflow),
+        ),
+        ("a finite number", "3", Ok(())),
+    ];
+    for (label, seconds, result) in rows {
+        let (mut scene, mut fis) = quick("end-seconds-refused");
+        scene.profile_set("case_seconds", seconds);
+        let handle = scene.case();
+        let clock = scene.plane.clock.clone();
+        let how = How::Finish { abandon: false };
+        let ended = scene.end(&mut fis, None, how, None, || {
+            handle.end_at(clock.now() as f64 / 1e9 + 1.0, 0);
+        });
+        let (waits, exit) = match result {
+            Ok(()) => (vec![Some(Duration::from_secs(3))], Some(whole(0))),
+            Err(_) => (vec![], None),
+        };
+        assert_eq!(ended.result, result, "{label}");
+        assert_eq!(handle.waits(), waits, "{label}");
+        assert_eq!(ended.exit(), exit, "{label}");
+        assert!(ended.signals.is_empty(), "{label}");
+        assert!(!ended.abandoned_mark, "{label}");
+    }
+}
+
 fn nan_graces(scene: &mut Scene) {
     let text = fs::read_to_string(hardware_manifest()).expect("the hardware manifest reads");
     let mut made = String::new();
