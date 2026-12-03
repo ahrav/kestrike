@@ -1,6 +1,6 @@
 #![cfg(target_os = "linux")]
 
-mod runs;
+pub(crate) mod runs;
 mod signals;
 
 use std::ffi::{OsStr, OsString};

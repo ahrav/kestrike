@@ -5,10 +5,8 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
 use std::path::Path;
 use std::time::Duration;
 
-use super::{
-    Clock, FIRST_PAUSE, Held, LIMIT, LONGEST_PAUSE, Monotonic, Unheld, attempt, exposed, open,
-    waited,
-};
+use super::super::clock::{Clock, Monotonic};
+use super::{FIRST_PAUSE, Held, LIMIT, LONGEST_PAUSE, Unheld, attempt, exposed, open, waited};
 use crate::paths::tests::Scratch;
 
 struct Stepped<'a> {

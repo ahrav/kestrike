@@ -11279,6 +11279,118 @@ fn an_unnamed_period_whose_enrollment_write_is_lost_ends_beside_another_actor_s_
     assert_eq!(store.deferred(&key).collect::<Vec<_>>(), [&rewrite]);
 }
 
+/// A reconciler's parked designation is the one write of the shard's record its tick sends, and the loop takes the
+/// write's effect from the records its next survey reads. On the standby-loss fleet the designation of s2's
+/// replacement standby takes `Arm::Hold` on the reconciler's actor: the store parks the exact-version write on the
+/// record's stored version, its reply is unknown, the step waits and the record still names the lost standby.
+/// Released before the next tick, the parked write commits, and that tick plans the end of the lost standby's
+/// attach with no write of the record. Left parked over the next tick, that tick designates again from its own
+/// survey with one more write, which commits; the released write is then refused on its version condition, and the
+/// tick after plans the same end. In both orders the record commits one designation and the run's credit passes.
+#[test]
+fn a_parked_designation_is_its_tick_s_one_write_of_the_shard_record_and_commits_once_released() {
+    use super::reconcile::{REPAIR_SETTLE_ROUNDS, TICK_ROUNDS};
+    use crate::failover::zone_loop::actuate::{Reason, Verdict as StepVerdict};
+    use crate::failover::zone_loop::plan::Step;
+    use crate::storage::store::Refusal;
+    const AT: usize = 2;
+    // A tick's rows of the shard, then the reconciler's writes of its record since the arm and the writes of the
+    // record the store has yet to apply, both read after the tick.
+    type Tick = (Vec<(Step, StepVerdict)>, u64, usize);
+    let parked = |retried: bool| -> (Vec<Tick>, Vec<Outcome>, usize, [Step; 2]) {
+        let config = Config::standby_loss(1);
+        let (fleet, draws) = hosted_unstarted(&config);
+        let _inline = Inline::set();
+        let mut seen = None;
+        let ran = fleet.play_script_with(draws, |fleet, live, slots| {
+            let shard = fleet.cells[AT].placement.shard;
+            let key = Key::Shard(shard);
+            let actor = fleet.reconcilers[0].actor_id(fleet.topology.members.len());
+            let boot = fleet.record_now(AT);
+            let lost = boot.standby.expect("the boot standby");
+            // The designation falls due once the volume record enrolls the host the census reserved for the shard.
+            let reserved = |fleet: &Fleet<'_>| {
+                let census = fleet.census_now(fleet.zone_of(AT)).expect("the census");
+                let host = census.slot(shard).map(|entry| entry.host);
+                host.filter(|&host| host != lost && fleet.volume_now(AT).enrolled(host).is_some())
+            };
+            for _ in 0..REPAIR_SETTLE_ROUNDS {
+                if reserved(fleet).is_some() {
+                    break;
+                }
+                fleet.episodes(live, slots)?;
+                fleet.turn(live);
+            }
+            let host = reserved(fleet).expect("an enrolled replacement standby");
+            let target = crate::failover::retire::Target::of(&boot);
+            let steps = [
+                Step::Designate {
+                    shard,
+                    host,
+                    target,
+                },
+                Step::End { shard, host: lost },
+            ];
+            let stored = |fleet: &Fleet<'_>| {
+                let store = fleet.store.0.borrow();
+                let version = store.current(&key).map(|item| item.version);
+                (version, store.commit_count(&key))
+            };
+            let (version, commits) = stored(fleet);
+            let before = fleet.faults.store.borrow().sent(actor, &key);
+            fleet.faults.store.borrow_mut().arm_write(actor, Arm::Hold);
+            // A reconciler ticks once in `TICK_ROUNDS` rounds.
+            let mut tick = |fleet: &mut Fleet<'_>| {
+                let rows = fleet.recon.outcomes.len();
+                for _ in 0..TICK_ROUNDS {
+                    fleet.episodes(live, slots)?;
+                    fleet.turn(live);
+                }
+                let rows = fleet.recon.outcomes[rows..].iter();
+                let rows = rows.filter(|row| row.step.shard() == shard);
+                let sent = fleet.faults.store.borrow().sent(actor, &key);
+                let waiting = fleet.store.0.borrow().deferred(&key).count();
+                let rows = rows.map(|row| (row.step, row.verdict)).collect();
+                Ok::<Tick, Stopped>((rows, sent.since(before).writes, waiting))
+            };
+            let mut ticks = vec![tick(fleet)?];
+            assert_eq!(ticks[0].1, 1, "one write of the record while it is parked");
+            let held: Vec<(Key, Write)> = fleet.store.0.borrow().parked().iter().cloned().collect();
+            let [(of, Write::Exact { expect, value })] = &held[..] else {
+                panic!("the parked write: {held:?}");
+            };
+            let named = ShardRecord::decode(value).expect("a shard record").standby;
+            assert_eq!((*of, Some(*expect), named), (key, version, Some(host)));
+            assert_eq!(fleet.record_now(AT).standby, Some(lost), "no commit");
+            if retried {
+                ticks.push(tick(fleet)?);
+            }
+            let released = fleet.store.release();
+            ticks.push(tick(fleet)?);
+            assert_eq!(fleet.record_now(AT).standby, Some(host));
+            seen = Some((ticks, released, stored(fleet).1 - commits, steps));
+            fleet.run_hosts(live, slots)
+        });
+        let report = ran.expect("a run inside the limits");
+        assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
+        seen.expect("the ticks")
+    };
+    let (ticks, released, committed, [designate, end]) = parked(false);
+    let waits = (vec![(designate, StepVerdict::Wait(Reason::Unknown))], 1, 1);
+    let ends = |writes: u64| (vec![(end, StepVerdict::Advance)], writes, 0);
+    assert_eq!(ticks, [waits.clone(), ends(1)]);
+    assert!(
+        matches!(released[..], [Outcome::Committed(_)]),
+        "{released:?}"
+    );
+    assert_eq!(committed, 1);
+    let (ticks, released, committed, _) = parked(true);
+    let retries = (vec![(designate, StepVerdict::Advance)], 2, 1);
+    assert_eq!(ticks, [waits, retries, ends(2)]);
+    assert_eq!(released, [Outcome::NotCommitted(Refusal::Condition)]);
+    assert_eq!(committed, 1);
+}
+
 /// A duplicated enrollment write commits and is acknowledged, and its second delivery is held in the store. The
 /// enrollment reads the shard record after its acknowledged write, and that request applies the held delivery, which
 /// expects the version the first one replaced and commits nothing. The period ends with no write of the volume

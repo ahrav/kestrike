@@ -203,10 +203,13 @@ const NAMING_WRITE: usize = 3;
 const SPARE_REWRITE: usize = 2;
 const ACTIVE_MARK: usize = 4;
 const FLIP_WRITE: usize = 6;
-/// `retire` reads the volume and shard, writes the retired state, then conditions the settling write on the shard
-/// version read.
+/// `retire` of a volume at or past active reads the volume and shard, writes the retired state, then conditions
+/// the settling write on the shard version read.
 const RETIRE_WRITE: usize = 2;
 const RETIRE_SETTLE: usize = 3;
+/// `retire` of a volume short of active: volume read, shard read, the read of the shard's receipt, then the
+/// retired-state write.
+const UNACTIVATED_RETIRE_WRITE: usize = 3;
 
 /// `retire_spare` of a named spare that no receipt records: volume read, shard read, receipt read, the removal, the
 /// retired-state write, then the settling write.
@@ -1613,7 +1616,7 @@ fn held_retired_write_is_settled_by_its_retry() {
         let store = world();
         let mut reconciler = reconciler(&store);
         let spare = attach(&mut reconciler, vol("vol-0b"), SPARE);
-        park(&store, RETIRE_WRITE, Arm::Hold);
+        park(&store, UNACTIVATED_RETIRE_WRITE, Arm::Hold);
         assert_eq!(
             reconciler.retire(sid(), vol("vol-0b")).map(drop),
             Err(ReconcileError::Store(StoreError::Unknown))
@@ -7412,22 +7415,23 @@ fn refuses_a_foreign_volume(
 }
 
 /// Requires that `step` for `volume`, which the record of shard [`sid`] names in no role and whose own record
-/// names that shard, retires it under that shard in two reads and two writes: the retired state, one commit of the
-/// volume record, and the settling write, one commit of the shard record. The record of shard `other` keeps its
-/// commit count.
+/// names that shard, retires it under that shard in `reads` reads and two writes: the retired state, one commit of
+/// the volume record, and the settling write, one commit of the shard record. The reads are the volume record and
+/// the shard record, and for a volume short of active a third, of the shard's receipt. The record of shard
+/// `other` keeps its commit count.
 fn retires_its_own_volume(
     what: &str,
     store: &Shared,
     step: RetireStep,
     other: Shard,
-    volume: VolumeId,
+    (volume, reads): (VolumeId, usize),
 ) {
     let keys = [Key::Volume(volume), Key::Shard(sid()), Key::Shard(other)];
     let before = keys.map(|key| commits(store, key));
     assert_eq!(stored_volume(store, volume).shard, Some(sid()), "{what}");
     let (result, requests) = retirement(step, store, sid(), volume);
-    assert_eq!(result, Ok(()), "{what}");
-    assert_eq!(requests, (2, 2), "{what}");
+    assert_eq!(result, Ok(()), "{what}: the step's result");
+    assert_eq!(requests, (reads, 2), "{what}: the step's reads and writes");
     assert_eq!(
         stored_volume(store, volume).state,
         VolumeState::Retired,
@@ -7468,7 +7472,7 @@ fn a_retirement_refuses_a_volume_whose_record_names_another_shard(step: RetireSt
         &store,
         step,
         other,
-        displaced,
+        (displaced, 2),
     );
 }
 
@@ -7543,7 +7547,13 @@ fn a_retirement_refuses_a_volume_whose_record_names_no_shard(step: RetireStep) {
 
     let own = vol("vol-0e");
     attach(&mut reconciler(&store), own, SPARE);
-    retires_its_own_volume("a volume provisioned for shard 7", &store, step, other, own);
+    retires_its_own_volume(
+        "a volume provisioned for shard 7",
+        &store,
+        step,
+        other,
+        (own, 3),
+    );
 }
 
 /// [`Reconciler::retire`] refuses a volume whose record names no shard, under another shard than the one that
@@ -7702,6 +7712,441 @@ fn retire_spare_removes_a_spare_whose_record_names_no_shard() {
             "recorded retired: {retired}"
         );
     }
+}
+
+/// The retry of `create_replacement` over an issued receipt: receipt read, shard read, provider call, the volume
+/// record's create, then the receipt's volume write. It makes no issue write.
+const REISSUED_CREATED_WRITE: usize = CREATED_WRITE - 1;
+
+/// [`issued_world`] after a retry of its create that stored the volume record and lost the receipt's volume write:
+/// the receipt still reads issued and names no volume, the record of [`first_created`] is the one the create
+/// stored, provisioning and naming the receipt's shard, and the shard record names the volume in no role.
+fn create_in_flight() -> (Shared, Provisioner) {
+    let (store, mut provider) = issued_world();
+    park(
+        &store,
+        REISSUED_CREATED_WRITE,
+        Arm::Timeout { commit: false },
+    );
+    assert_eq!(
+        create(&store, &mut provider).map(drop),
+        Err(ReconcileError::Store(StoreError::Unknown))
+    );
+    let made = first_created();
+    let wrote = VolumeRecord {
+        shard: Some(sid()),
+        ..creation_replay::provisioning(made, layout())
+    };
+    assert_eq!(stored_volume(&store, made), wrote);
+    assert_eq!(stored_receipt(&store).phase, Phase::Issued);
+    let tenure = stored(&store).1;
+    assert!(tenure.active != made && tenure.spare.is_none());
+    (store, provider)
+}
+
+/// The commits of the record of `volume`, of the record of shard [`sid`] and of that shard's receipt.
+fn retirement_commits(store: &Shared, volume: VolumeId) -> [usize; 3] {
+    [
+        Key::Volume(volume),
+        Key::Shard(sid()),
+        Key::Replacement(sid()),
+    ]
+    .map(|key| commits(store, key))
+}
+
+/// A create under shard 7's receipt stored its volume record and stopped short of the receipt's volume write, so
+/// the receipt reads issued and the shard record names the volume in no role. `step` for that volume under shard
+/// 7 refuses `Conflict` on every repeat, after its volume, shard and receipt reads and before any write. The
+/// create's retry then finds the record it stored and records the volume in the receipt, and `step` retires the
+/// volume under that receipt.
+fn a_retirement_refuses_the_volume_of_an_issued_create(step: RetireStep) {
+    let (store, mut provider) = create_in_flight();
+    let other = second_shard(&store);
+    let made = first_created();
+    let before = retirement_commits(&store, made);
+    let (held, issued) = (stored_volume(&store, made), stored_receipt(&store));
+    for repeat in 0..2 {
+        let what = format!("the volume of an issued create, repeat {repeat}");
+        let (result, requests) = retirement(step, &store, sid(), made);
+        assert_eq!(
+            result,
+            Err(ReconcileError::Conflict),
+            "{what}: the step's result"
+        );
+        assert_eq!(requests, (3, 0), "{what}: three reads and no write");
+        assert_eq!(
+            (stored_volume(&store, made), stored_receipt(&store)),
+            (held.clone(), issued.clone()),
+            "{what}: the volume record and the receipt"
+        );
+        assert_eq!(
+            retirement_commits(&store, made),
+            before,
+            "{what}: the commits of the volume record, the shard record and the receipt"
+        );
+    }
+    let retried = create(&store, &mut provider).map(|read| read.value().clone());
+    assert_eq!(
+        retried,
+        Ok(held),
+        "the create's retry takes the record it stored"
+    );
+    assert_eq!(stored_receipt(&store).phase, Phase::Created(made));
+    assert_eq!(provider.created.len(), 1);
+    assert_eq!(
+        commits(&store, Key::Volume(made)),
+        before[0],
+        "the one create of the record"
+    );
+    retires_its_own_volume(
+        "the volume once its receipt records it",
+        &store,
+        step,
+        other,
+        (made, 3),
+    );
+}
+
+/// [`Reconciler::retire`] writes no retired state on the volume of a create whose receipt still reads issued
+/// (RETIRE-AFTER-ISSUED-CREATE): the create's retry would find a retired record under the name its token returns
+/// and refuse `Conflict` on every repeat, with the receipt issued for good.
+#[test]
+fn retire_refuses_the_volume_of_an_issued_create() {
+    a_retirement_refuses_the_volume_of_an_issued_create(RETIRE);
+}
+
+/// The third case of [`Reconciler::retire_spare`], a volume its shard record names in no role, writes no retired
+/// state on the volume of a create whose receipt still reads issued.
+#[test]
+fn retire_spare_refuses_a_volume_in_no_role_of_an_issued_create() {
+    a_retirement_refuses_the_volume_of_an_issued_create(RETIRE_SPARE);
+}
+
+/// A store that holds a volume short of active whose record names shard 7 and that no shard record names, with
+/// the phase of shard 7's receipt, `None` where the shard has none. The volume is [`first_created`] beside a
+/// receipt and `vol-0c` beside none.
+type ReceiptCase = fn() -> (Shared, Option<Phase>);
+
+/// A volume short of active whose record names shard 7 and that no shard record names retires under each state
+/// of shard 7's receipt but an issued one, in three reads and two writes, and the receipt keeps its commit count:
+///
+/// - the shard has no receipt;
+/// - the receipt records the volume, as after a create that finished;
+/// - the receipt records another volume: the provider forgot the token of the create that stored the volume's
+///   record, so the create's retry made and recorded a second volume;
+/// - the receipt reads open at the next attempt: the provider answered the retry of that create `Failed`.
+///
+/// The last two take a provider that breaks its contract, by forgetting a token or by refusing one that made a
+/// volume. In both the receipt moved off the attempt whose create stored the record, so no create's retry takes
+/// that record again.
+fn a_retirement_passes_a_receipt_that_does_not_read_issued(step: RetireStep) {
+    let absent = || {
+        let store = world();
+        let volume = vol("vol-0c");
+        let made = reconciler(&store).provision_for(sid(), volume, layout());
+        assert_eq!(made.map(drop), Ok(()));
+        assert_eq!(commits(&store, Key::Replacement(sid())), 0);
+        (store, None)
+    };
+    let recorded = || {
+        let store = world();
+        bump(&store);
+        receipt_after(&store, 0);
+        let made = create(&store, &mut Provisioner::default()).unwrap();
+        assert_eq!(made.value().volume, first_created());
+        (store, Some(Phase::Created(first_created())))
+    };
+    let forgotten = || {
+        let (store, mut provider) = create_in_flight();
+        provider.created[0].0.clear();
+        let second = create(&store, &mut provider).unwrap().value().volume;
+        assert_ne!(second, first_created());
+        (store, Some(Phase::Created(second)))
+    };
+    let refused = || {
+        let (store, mut provider) = create_in_flight();
+        provider.failed.push(stored_receipt(&store).token());
+        assert_eq!(
+            create(&store, &mut provider).map(drop),
+            Err(ReconcileError::Create(CreateError::Failed))
+        );
+        assert_eq!(stored_receipt(&store).attempt, 2);
+        (store, Some(Phase::Open))
+    };
+    let cases: [(&str, ReceiptCase); 4] = [
+        ("a shard with no receipt", absent),
+        ("a receipt that records the volume", recorded),
+        ("a receipt that records another volume", forgotten),
+        ("a receipt open at the next attempt", refused),
+    ];
+    for (what, world_of) in cases {
+        let (store, phase) = world_of();
+        let other = second_shard(&store);
+        let volume = match phase {
+            None => vol("vol-0c"),
+            Some(_) => first_created(),
+        };
+        let receipt = commits(&store, Key::Replacement(sid()));
+        let held = (receipt > 0).then(|| stored_receipt(&store));
+        assert_eq!(held.as_ref().map(|held| held.phase), phase, "{what}");
+        assert_eq!(
+            stored_volume(&store, volume).state,
+            VolumeState::Provisioning,
+            "{what}"
+        );
+        retires_its_own_volume(what, &store, step, other, (volume, 3));
+        assert_eq!(
+            commits(&store, Key::Replacement(sid())),
+            receipt,
+            "{what}: no receipt write"
+        );
+    }
+}
+
+/// [`Reconciler::retire`] refuses for the shard's receipt only while it reads issued.
+#[test]
+fn retire_passes_a_receipt_that_does_not_read_issued() {
+    a_retirement_passes_a_receipt_that_does_not_read_issued(RETIRE);
+}
+
+/// The third case of [`Reconciler::retire_spare`] refuses for the shard's receipt only while it reads issued.
+#[test]
+fn retire_spare_passes_a_receipt_that_does_not_read_issued() {
+    a_retirement_passes_a_receipt_that_does_not_read_issued(RETIRE_SPARE);
+}
+
+/// A volume at or past active is the product of no create still issued, and `step` reads no receipt for it: the
+/// volume a flip of shard 7 displaced, whose record the flip left active and naming shard 7, retires in two reads
+/// and two writes while shard 7's receipt reads issued, and the repeat for the retired record settles in two
+/// reads and one write. The receipt keeps its value and its commit count.
+fn a_retirement_at_or_past_active_reads_no_receipt(step: RetireStep) {
+    let (store, _) = spared();
+    let other = second_shard(&store);
+    bump(&store);
+    receipt_after(&store, 0);
+    let mut lossy = Provisioner {
+        lose: 1,
+        ..Provisioner::default()
+    };
+    assert_eq!(
+        create(&store, &mut lossy),
+        Err(ReconcileError::Create(CreateError::Unknown))
+    );
+    let target = Target::of(&stored(&store).1);
+    reconciler(&store)
+        .flip(&StandbyGate::qualified(), sid(), target)
+        .unwrap();
+    let displaced = record().active;
+    let issued = stored_receipt(&store);
+    let receipt = commits(&store, Key::Replacement(sid()));
+    assert_eq!(issued.phase, Phase::Issued);
+    assert_eq!(stored_volume(&store, displaced).state, VolumeState::Active);
+    retires_its_own_volume(
+        "a displaced volume beside an issued receipt",
+        &store,
+        step,
+        other,
+        (displaced, 2),
+    );
+    let what = "a retired volume beside an issued receipt";
+    let (result, requests) = retirement(step, &store, sid(), displaced);
+    assert_eq!(result, Ok(()), "{what}: the step's result");
+    assert_eq!(requests, (2, 1), "{what}: two reads and the settling write");
+    assert_eq!(
+        (
+            stored_receipt(&store),
+            commits(&store, Key::Replacement(sid()))
+        ),
+        (issued, receipt),
+        "the receipt stands"
+    );
+}
+
+/// [`Reconciler::retire`] reads the shard's receipt only for a volume short of active.
+#[test]
+fn retire_at_or_past_active_reads_no_receipt() {
+    a_retirement_at_or_past_active_reads_no_receipt(RETIRE);
+}
+
+/// [`Reconciler::retire_spare`] reads the shard's receipt for a volume in no role only short of active.
+#[test]
+fn retire_spare_at_or_past_active_reads_no_receipt() {
+    a_retirement_at_or_past_active_reads_no_receipt(RETIRE_SPARE);
+}
+
+/// The volume of an issued create whose record names no shard, as a create that names none stored it, refuses
+/// [`ReconcileError::ForeignVolume`] under its receipt's shard after the volume and shard reads: the check of the
+/// shard the record names comes first, and the step reads no receipt for a record that names none. The create's
+/// retry names the shard on the record and records the volume, and `step` then retires it.
+fn a_retirement_refuses_an_issued_create_s_volume_that_names_no_shard(step: RetireStep) {
+    let (store, mut provider) = issued_world();
+    let other = second_shard(&store);
+    let made = first_created();
+    reconciler(&store).provision(made, layout()).unwrap();
+    assert_eq!(stored_receipt(&store).phase, Phase::Issued);
+    refuses_a_foreign_volume(
+        "the volume of an issued create that names no shard",
+        &store,
+        step,
+        (sid(), other),
+        made,
+    );
+    let retried = create(&store, &mut provider).unwrap();
+    assert_eq!(retried.value().shard, Some(sid()));
+    assert_eq!(stored_receipt(&store).phase, Phase::Created(made));
+    retires_its_own_volume(
+        "the volume once the create's retry named and recorded it",
+        &store,
+        step,
+        other,
+        (made, 3),
+    );
+}
+
+/// [`Reconciler::retire`] refuses a record that names no shard ahead of the receipt read.
+#[test]
+fn retire_refuses_an_issued_create_s_volume_that_names_no_shard() {
+    a_retirement_refuses_an_issued_create_s_volume_that_names_no_shard(RETIRE);
+}
+
+/// The third case of [`Reconciler::retire_spare`] refuses a record that names no shard ahead of the receipt read.
+#[test]
+fn retire_spare_refuses_an_issued_create_s_volume_in_no_role_that_names_no_shard() {
+    a_retirement_refuses_an_issued_create_s_volume_that_names_no_shard(RETIRE_SPARE);
+}
+
+/// A planted retirement, as another writer of the store: the reads and the refusals of [`Reconciler::retire`],
+/// `Named` and then `ForeignVolume`, then a read of the shard's receipt, and `Conflict` where `refuses` holds
+/// for the volume record and the receipt's phase, `None` for a shard with no receipt. It then writes the retired
+/// state and the settling shard write as `retire` does.
+fn planted_retirement(
+    mut writer: Client<crate::storage::store::sim::Counting<Shared>, MemLog>,
+    (shard, volume): (Shard, VolumeId),
+    refuses: fn(&VolumeRecord, Option<Phase>) -> bool,
+) -> Result<(), ReconcileError> {
+    let read = writer.read::<VolumeRecord>(Key::Volume(volume))?;
+    let record = writer.read::<ShardRecord>(Key::Shard(shard))?;
+    let retired = read.value().state >= VolumeState::Retired;
+    let spare = (record.value().spare).is_some_and(|(spare, _)| spare == volume);
+    if record.value().active == volume || (!retired && spare) {
+        return Err(ReconcileError::Named);
+    }
+    if read.value().shard != Some(shard) {
+        return Err(ReconcileError::ForeignVolume);
+    }
+    let phase = match writer.read::<Receipt>(Key::Replacement(shard)) {
+        Err(StoreError::Absent) => None,
+        receipt => Some(receipt?.value().phase),
+    };
+    if refuses(read.value(), phase) {
+        return Err(ReconcileError::Conflict);
+    }
+    if !retired {
+        let next = VolumeRecord {
+            state: VolumeState::Retired,
+            ..read.value().clone()
+        };
+        writer.replace(&read, next)?;
+    }
+    let settled = ShardRecord {
+        spare: record.value().spare.filter(|_| !spare),
+        ..*record.value()
+    };
+    writer.replace(&record, settled)?;
+    Ok(())
+}
+
+/// The planted retirement that refuses under no receipt: it judges the volume by its record and the shard record
+/// alone.
+const RETIRE_UNDER_ANY_RECEIPT: RetireStep =
+    |writer, shard, volume, _| planted_retirement(writer, (shard, volume), |_, _| false);
+
+/// The planted retirement that refuses beside an issued receipt whatever state the volume record reads: the
+/// rule without its clause on the volume's state.
+const RETIRE_REFUSING_AT_ANY_STATE: RetireStep = |writer, shard, volume, _| {
+    planted_retirement(writer, (shard, volume), |_, phase| {
+        phase == Some(Phase::Issued)
+    })
+};
+
+/// The planted retirement that refuses every volume short of active whatever the shard's receipt reads: the rule
+/// without its clause on the receipt's phase.
+const RETIRE_REFUSING_UNDER_ANY_PHASE: RetireStep = |writer, shard, volume, _| {
+    planted_retirement(writer, (shard, volume), |held, _| {
+        held.state < VolumeState::Active
+    })
+};
+
+/// The planted retirement that refuses a volume short of active under every receipt the shard has.
+const RETIRE_REFUSING_UNDER_ANY_RECEIPT: RetireStep = |writer, shard, volume, _| {
+    planted_retirement(writer, (shard, volume), |held, phase| {
+        held.state < VolumeState::Active && phase.is_some()
+    })
+};
+
+/// The planted retirement that refuses a volume short of active unless the shard's receipt, where it has one,
+/// records that volume.
+const RETIRE_REFUSING_ANOTHER_VOLUME_S_RECEIPT: RetireStep = |writer, shard, volume, _| {
+    planted_retirement(writer, (shard, volume), |held, phase| {
+        let passes = phase.is_none_or(|phase| phase == Phase::Created(held.volume));
+        held.state < VolumeState::Active && !passes
+    })
+};
+
+/// The planted retirement that refuses a volume short of active under a receipt that records no volume, open or
+/// issued.
+const RETIRE_REFUSING_AN_OPEN_RECEIPT: RetireStep = |writer, shard, volume, _| {
+    planted_retirement(writer, (shard, volume), |held, phase| {
+        held.state < VolumeState::Active && matches!(phase, Some(Phase::Open | Phase::Issued))
+    })
+};
+
+/// Negative control for the receipt read: the planted retirement that reads past every receipt retires the volume
+/// of the issued create.
+#[test]
+#[should_panic(expected = "the volume of an issued create, repeat 0: the step's result")]
+fn negative_control_a_retirement_under_any_receipt_retires_the_volume_of_an_issued_create() {
+    a_retirement_refuses_the_volume_of_an_issued_create(RETIRE_UNDER_ANY_RECEIPT);
+}
+
+/// Negative control for the clause on the volume's state: the planted retirement that judges the receipt at every
+/// state refuses the volume a flip displaced.
+#[test]
+#[should_panic(expected = "a displaced volume beside an issued receipt: the step's result")]
+fn negative_control_a_retirement_that_refuses_at_any_state_keeps_a_displaced_volume() {
+    a_retirement_at_or_past_active_reads_no_receipt(RETIRE_REFUSING_AT_ANY_STATE);
+}
+
+/// Negative control for the clause on the receipt's phase: the planted retirement that refuses under every phase
+/// refuses a volume of a shard that has no receipt.
+#[test]
+#[should_panic(expected = "a shard with no receipt: the step's result")]
+fn negative_control_a_retirement_that_refuses_under_any_phase_keeps_a_volume_no_create_awaits() {
+    a_retirement_passes_a_receipt_that_does_not_read_issued(RETIRE_REFUSING_UNDER_ANY_PHASE);
+}
+
+/// Negative controls for the phase the clause names, one for each receipt the passing test holds: a planted
+/// retirement that refuses under every receipt keeps the volume its receipt records; one that passes only the
+/// receipt of its own volume keeps a volume beside a receipt of another; and one that refuses an open receipt as
+/// it refuses an issued one keeps a volume whose receipt reads open at the next attempt.
+#[test]
+#[should_panic(expected = "a receipt that records the volume: the step's result")]
+fn negative_control_a_retirement_that_refuses_under_any_receipt_keeps_a_recorded_volume() {
+    a_retirement_passes_a_receipt_that_does_not_read_issued(RETIRE_REFUSING_UNDER_ANY_RECEIPT);
+}
+
+#[test]
+#[should_panic(expected = "a receipt that records another volume: the step's result")]
+fn negative_control_a_retirement_that_passes_only_its_volume_s_receipt_keeps_a_forgotten_volume() {
+    a_retirement_passes_a_receipt_that_does_not_read_issued(
+        RETIRE_REFUSING_ANOTHER_VOLUME_S_RECEIPT,
+    );
+}
+
+#[test]
+#[should_panic(expected = "a receipt open at the next attempt: the step's result")]
+fn negative_control_a_retirement_that_refuses_an_open_receipt_keeps_a_refused_create_s_volume() {
+    a_retirement_passes_a_receipt_that_does_not_read_issued(RETIRE_REFUSING_AN_OPEN_RECEIPT);
 }
 
 /// The owner's verified instance in these tests.
