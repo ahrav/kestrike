@@ -548,7 +548,13 @@ fn an_absent_manifest_or_output_parent_gives_the_entry_s_own_refusal() {
     assert_eq!(ran(twin.root(), &control, &mut sources).exit, 1);
     assert_ne!(listing(&scratch.0), before);
     let written = listing(&scratch.0);
-    fs::write(scratch.0.join("in.json"), b"{}").expect("the inputs file is rewritten");
+    let inputs = fs::read(scratch.0.join("in.json")).expect("the inputs file is read");
+    let turned = inputs
+        .iter()
+        .map(|&byte| if byte == b'a' { b'b' } else { byte });
+    let turned: Vec<u8> = turned.collect();
+    assert!(turned.len() == inputs.len() && turned != inputs);
+    fs::write(scratch.0.join("in.json"), turned).expect("the inputs file is rewritten");
     let rewritten = listing(&scratch.0);
     assert_ne!(rewritten, written);
     let pipe = CString::new(scratch.0.join("pipe").into_os_string().into_vec())
@@ -589,16 +595,48 @@ impl Write for Failing {
     }
 }
 
-/// `Unflushed` takes every write and fails its flush.
-struct Unflushed;
+/// `Unflushed` accepts every write and sets its flag to true. `flush` succeeds when the flag is
+/// false and returns `EIO` when the flag is true.
+struct Unflushed(bool);
 
 impl Write for Unflushed {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0 = true;
         Ok(bytes.len())
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        Err(io::Error::from_raw_os_error(libc::EIO))
+        if self.0 {
+            return Err(io::Error::from_raw_os_error(libc::EIO));
+        }
+        Ok(())
+    }
+}
+
+struct Partial(bool);
+
+impl Write for Partial {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if std::mem::replace(&mut self.0, true) || bytes.is_empty() {
+            return Err(io::Error::from_raw_os_error(libc::EIO));
+        }
+        Ok(1)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+struct Untouched;
+
+impl Write for Untouched {
+    fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+        panic!("the stream takes no write");
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        panic!("the stream takes no flush");
     }
 }
 
@@ -635,26 +673,27 @@ fn a_failed_write_of_either_stream_exits_120() {
             exit,
             "{args:?}"
         );
-        for flush in [false, true] {
-            let mut failing: Box<dyn Write> = if flush {
-                Box::new(Unflushed)
-            } else {
-                Box::new(Failing)
-            };
+        let doubles: [Box<dyn Write>; 3] = [
+            Box::new(Failing),
+            Box::new(Unflushed(false)),
+            Box::new(Partial(false)),
+        ];
+        for (double, mut failing) in doubles.into_iter().enumerate() {
             let (mut out, mut err) = (Vec::new(), Vec::new());
             let failed = if stream == "out" {
                 through(twin.root(), args, &mut sources, &mut *failing, &mut err)
             } else {
                 through(twin.root(), args, &mut sources, &mut out, &mut *failing)
             };
-            assert_eq!(failed, 120, "{args:?} {flush}");
-            assert!(out.is_empty(), "{args:?} {flush}");
+            assert_eq!(failed, 120, "{args:?} {double}");
             if stream == "out" {
                 assert_eq!(
                     String::from_utf8(err).expect("UTF-8"),
                     format!("acceptance: standard output: {error}\n"),
-                    "{args:?} {flush}"
+                    "{args:?} {double}"
                 );
+            } else {
+                assert!(out.is_empty(), "{args:?} {double}");
             }
         }
     }
@@ -662,7 +701,7 @@ fn a_failed_write_of_either_stream_exits_120() {
     let named = ["judge", "--inputs", &inputs, "--output", path_text(&output)];
     let mut err = Vec::new();
     assert_eq!(
-        through(twin.root(), &named, &mut sources, &mut Failing, &mut err),
+        through(twin.root(), &named, &mut sources, &mut Untouched, &mut err),
         1
     );
     assert!(err.is_empty());
