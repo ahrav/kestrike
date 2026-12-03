@@ -23,7 +23,8 @@ use super::scans::{
     GATE_STATES, HEADER_ROW, NAMED_ID, NO_STATUS_READ, SEALED_ONLY, array, commands, committed,
     document, entries, escalation_parameters, field, guides, indexed_files, indexed_runbooks,
     inherited_access, markdown_files, member, miswritten_gate_states, not_read_only, owned, pairs,
-    root, step_reads_undeclared, string, text_at, undeclared, unescalated, unprofiled,
+    reads_a_state_field, root, step_reads_undeclared, string, text_at, undeclared, unescalated,
+    unprofiled,
 };
 
 const ALARMS: &str = "crates/kestrike/src/failover/report/alarms.json";
@@ -432,7 +433,17 @@ fn a_committed_runbook_writes_a_gate_state_in_the_form_of_the_field_it_reads() {
         .collect();
     states.sort_unstable();
     assert_eq!(labels, states, "{STATUS_CONTRACT}: labels.\"gate.state\"");
-    let wrong: BTreeMap<String, Vec<(String, String)>> = indexed_runbooks(&indexed_files())
+    let texts = indexed_runbooks(&indexed_files());
+    let wave = format!("{}RB-wave.md", rd::RUNBOOKS);
+    let handoff = format!("{}RB-handoff.md", rd::RUNBOOKS);
+    for name in [&wave, &handoff] {
+        assert!(texts.contains_key(name), "{name} is no indexed runbook");
+    }
+    assert!(
+        reads_a_state_field(&texts[&wave]),
+        "{wave} shows no `gate.state` field"
+    );
+    let wrong: BTreeMap<String, Vec<(String, String)>> = texts
         .into_iter()
         .map(|(name, text)| (name, miswritten_gate_states(&text)))
         .filter(|(_, wrong)| !wrong.is_empty())
