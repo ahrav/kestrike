@@ -9,13 +9,14 @@ use std::sync::LazyLock;
 use super::binding::hit_gate;
 use super::binding::tests::{COMMIT, file};
 use super::campaign::campaign_id;
-use super::frame_support::Tree;
+use super::frame_support::{Tree, written};
 use super::records::{RecordKind, Records, canonical, pin};
 use super::records_support::{build, committed, object};
 use super::report::{Binding, Held, Judges, Reader, report_by};
 use super::samples::per_request;
 use super::samples_support::samples_file;
 use super::test_support::members;
+use super::tracked_tree::commit;
 use super::vocabulary::{CONTROLS, NO_PATCH, RECORDS_PATH};
 use crate::hit_gate::run_support::{IDS, JUDGE, stand_in};
 use crate::hit_gate::test_support::top;
@@ -209,7 +210,7 @@ impl<'s> Seams<'s> {
 pub(crate) struct Campaign {
     scratch: Scratch,
     sources: super::Sources,
-    _tree: Tree,
+    tree: Tree,
     pub(crate) records: Records,
     pub(crate) value: Value,
 }
@@ -237,7 +238,7 @@ impl Campaign {
         let mut campaign = Self {
             scratch,
             sources,
-            _tree: tree,
+            tree,
             records: records.clone(),
             value: Value::Null,
         };
@@ -277,6 +278,20 @@ impl Campaign {
 
     pub(crate) fn dir(&self) -> &Path {
         &self.scratch.0
+    }
+
+    pub(crate) fn commit(&self) -> String {
+        commit(self.tree.root(), "the tree")
+    }
+
+    /// `commit_records` creates exclusively, at each record path of the campaign's tree, the file
+    /// [`held`] gives for the campaign's records, commits the tree and returns the commit's id.
+    pub(crate) fn commit_records(&self) -> String {
+        for (path, bytes) in held(&self.records) {
+            let path = path.to_str().expect("a record path is UTF-8");
+            written(&self.tree.root().join(path), &bytes);
+        }
+        self.commit()
     }
 
     pub(crate) fn fields(&mut self) -> &mut Object {

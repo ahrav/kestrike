@@ -1032,8 +1032,6 @@ fn distinct_runs_evidence_kinds_and_separator_strings_keep_distinct_identities()
             .get(&json::line(&identity))
             .is_some()
     );
-    let receipt = c.reported();
-    assert_eq!(entries(&receipt).len(), 5);
     let identity = key_of(
         &id_of(records(), NO_PATCH),
         "hit_latency",
@@ -1260,6 +1258,47 @@ fn a_patched_campaign_binds_no_hit_gate_samples_and_an_unpatched_one_binds_them(
     );
     let (receipt, _) = patched(&other, false);
     assert_eq!(gate_reasons(&receipt), [FAULTED]);
+}
+
+/// When the declared campaign ID differs from the derived ID, the gate reports `inconclusive` and
+/// lists its reasons in order: `UNESTABLISHED` first and the patch reason second. An unpatched
+/// tree leaves `UNESTABLISHED` alone, and the patched campaign under its derived ID lists
+/// `FAULTED` before the patch reason.
+#[test]
+fn a_patched_campaign_of_an_unestablished_id_names_the_registration_ahead_of_the_patch() {
+    let other = "e".repeat(64);
+    let gate_of = |patch: &str| {
+        let mut c = campaign();
+        object(c.fields().get_mut("revision").expect("a revision"))
+            .insert("patch_sha256", word(patch));
+        c.fields().insert("campaign", word(ANOTHER_ID));
+        let gate = c.file("gate", b"{}\n");
+        c.fields().insert("hit_gate", gate);
+        let cell = c.hit(None, &[]);
+        let seams = Seams::default().pair(bound(&cell));
+        let receipt = taken(c.report(log(), &supported(), seams));
+        for key in ["run", "summary"] {
+            assert!(members(only(&receipt)).get(key).is_none(), "{key}");
+        }
+        at(&receipt, "hit_gate").clone()
+    };
+    let h = gate_of(&other);
+    assert_eq!(verdict(&h), "inconclusive");
+    assert_eq!(
+        reasons(&h),
+        [
+            UNESTABLISHED.to_string(),
+            format!(
+                "the hit gate's lane admits only an unmodified tree of the commit, so no gate run \
+                 is a build of patch {other}; an unpatched campaign declares {NO_PATCH}"
+            ),
+        ]
+    );
+    let h = gate_of(NO_PATCH);
+    assert_eq!(verdict(&h), "inconclusive");
+    assert_eq!(reasons(&h), [UNESTABLISHED]);
+    let (receipt, _) = patched(&other, true);
+    assert_eq!(gate_reasons(&receipt)[0], FAULTED);
 }
 
 #[test]
@@ -2186,22 +2225,35 @@ fn an_earlier_way_out_holds_where_a_later_one_applies_too() {
     )
     .clone();
     let zeros = "0".repeat(64);
+    let controls_with = |second: String| {
+        vec![
+            AA_UNREACHED.to_string(),
+            second,
+            reporting("leaked-capacity", "plateau-fails"),
+            reporting("foreground-hog", "hit-gate-fails"),
+            reporting("advertised-rate", "uncredited"),
+            DRIFT_UNREACHED.to_string(),
+        ]
+    };
     let receipt = taken(reported_with(&mut c, |v| {
         always_miss(v, Some(&zeros), "retention-holds");
     }));
     assert_eq!(
-        reasons(&receipt)[1],
-        format!(
+        reasons(&receipt),
+        controls_with(format!(
             "control always-miss evidence {} is not the file its SHA-256 names",
             quoted(&path)
-        )
+        ))
     );
     let receipt = taken(reported_with(&mut c, |v| {
         always_miss(v, None, "retention-holds");
     }));
     assert_eq!(
-        reasons(&receipt)[1],
-        "control always-miss observed 'retention-holds', not its declared 'retention-fails'"
+        reasons(&receipt),
+        controls_with(
+            "control always-miss observed 'retention-holds', not its declared 'retention-fails'"
+                .to_string()
+        )
     );
 }
 
@@ -2230,6 +2282,84 @@ fn a_held_policy_record_that_is_no_json_is_refused_with_the_parse() {
         found.starts_with("the campaign's policy record is not JSON: "),
         "{found}"
     );
+}
+
+fn pinning_beside(member: &str) -> (Vec<u8>, usize) {
+    let [frame, statistics] = [RecordKind::Frame, RecordKind::Statistics]
+        .map(|kind| json::line(&pin(records(), kind).expect("a version")));
+    let head = format!(r#"{{"frame": {frame}, "statistics": {statistics}, "unused": "#);
+    let offset = head.len();
+    (format!("{head}{member}}}").into_bytes(), offset)
+}
+
+const ANOTHER_ID: &str = "measure-0000000000000000";
+
+/// The integer stands in a member the report never reads, so the pins match in every arm and the
+/// digit count alone decides between the receipt and the refusal. The refusal stands ahead of the
+/// id's `inconclusive`, which the control of 4,300 digits under another id reaches.
+#[test]
+fn a_held_policy_record_reads_an_integer_of_4300_digits_and_is_refused_at_4301() {
+    let (taken_record, _) = pinning_beside(&"1".repeat(4300));
+    assert_eq!(
+        verdict(&taken(under_held_policy(&taken_record, None))),
+        "retained"
+    );
+    let (found, derived) = under_held_policy_edited(&taken_record, Some(ANOTHER_ID), |_| {});
+    let receipt = taken(found);
+    assert_eq!(verdict(&receipt), "inconclusive");
+    assert_eq!(
+        reasons(&receipt),
+        [format!(
+            "the campaign id is not {derived}, the one its records and revision derive"
+        )]
+    );
+    let (refused_record, offset) = pinning_beside(&"1".repeat(4301));
+    let expected = format!(
+        "the campaign's policy record is not JSON: an integer of more digits than the reader takes \
+         at byte {offset}"
+    );
+    for stated in [None, Some(ANOTHER_ID)] {
+        assert_eq!(
+            refused(under_held_policy(&refused_record, stated)),
+            expected,
+            "{stated:?}"
+        );
+    }
+}
+
+/// The record's object is the first level and each `[` of the unused member one more, so 999
+/// brackets end at level 1,000 and the last of 1,000 brackets opens level 1,001, where the refusal
+/// names its byte. The pins match in every arm, and the refusal stands ahead of the id's
+/// `inconclusive`, which the control of 1,000 levels under another id reaches.
+#[test]
+fn a_held_policy_record_reads_1000_levels_and_is_refused_at_1001() {
+    let nested = |brackets: usize| format!("{}{}", "[".repeat(brackets), "]".repeat(brackets));
+    let (taken_record, _) = pinning_beside(&nested(999));
+    assert_eq!(
+        verdict(&taken(under_held_policy(&taken_record, None))),
+        "retained"
+    );
+    let (found, derived) = under_held_policy_edited(&taken_record, Some(ANOTHER_ID), |_| {});
+    let receipt = taken(found);
+    assert_eq!(verdict(&receipt), "inconclusive");
+    assert_eq!(
+        reasons(&receipt),
+        [format!(
+            "the campaign id is not {derived}, the one its records and revision derive"
+        )]
+    );
+    let (refused_record, offset) = pinning_beside(&nested(1000));
+    let expected = format!(
+        "the campaign's policy record is not JSON: nesting deeper than the reader takes at byte {}",
+        offset + 999
+    );
+    for stated in [None, Some(ANOTHER_ID)] {
+        assert_eq!(
+            refused(under_held_policy(&refused_record, stated)),
+            expected,
+            "{stated:?}"
+        );
+    }
 }
 
 #[test]
@@ -2350,6 +2480,50 @@ fn a_cell_that_repeats_a_run_identity_is_passed_over_with_its_reason() {
             .iter()
             .any(|r| r.ends_with("repeats a run identity"))
     );
+}
+
+/// The first cell names a missing file under the digest of the second cell's samples, so the
+/// first reference fails its evidence check before the sample reader runs. The report skips a
+/// second cell with the same run identity before reading its samples, so the reader count stays
+/// at zero. Setting the second cell's `n_max` to 3 gives it a distinct run identity, so the
+/// reader runs once.
+#[test]
+fn a_cell_that_repeats_a_run_identity_is_passed_over_before_its_samples_are_read() {
+    for (extra, repeats) in [(None, true), (Some(parsed(r#"{"n_max": 3}"#)), false)] {
+        let mut c = campaign();
+        let read = match &extra {
+            Some(header) => c.hit(None, &[("header", header.clone())]),
+            None => c.hit(None, &[]),
+        };
+        let digest = at(at(&read, "samples"), "sha256").clone();
+        let absent = with(&missing(&c, "samples"), "sha256", digest);
+        let mut first = with(&read, "samples", absent);
+        object(&mut first).remove("header");
+        cells_mut(&mut c).insert(0, first.clone());
+        let parses = Cell::new(0);
+        let seams = Seams::default().pair(bound(&read)).reader(counted(&parses));
+        let receipt = taken(c.report(log(), &supported(), seams));
+        let identity = key_of(
+            &id_of(records(), NO_PATCH),
+            "hit_latency",
+            "idle",
+            &first,
+            integer(1),
+        );
+        let repeated = format!("cell {identity} repeats a run identity");
+        let found = entries(&receipt);
+        assert!(members(found[0]).get("summary").is_none(), "{repeats}");
+        if repeats {
+            assert_eq!(parses.get(), 0);
+            assert_eq!(found.len(), 1);
+            holds(&reasons(&receipt), &repeated);
+        } else {
+            assert_eq!(parses.get(), 1);
+            assert_eq!(found.len(), 2);
+            assert!(members(found[1]).get("summary").is_some());
+            lacks(&reasons(&receipt), &repeated);
+        }
+    }
 }
 
 #[test]
@@ -2485,6 +2659,175 @@ fn the_public_report_takes_the_held_read_and_the_binding_of_production() {
     );
 }
 
+fn no_run_gate(candidate: &str) -> Vec<u8> {
+    format!(
+        r#"{{"campaign": "hit-gate-0", "main": "{}", "candidate": "{candidate}", "runs": []}}"#,
+        "a".repeat(40)
+    )
+    .into_bytes()
+}
+
+/// The test commits the campaign tree before and after writing the records to their paths. At
+/// the first commit each record's lookup finds no blob, so the registration gives one reason for
+/// each kind; at the second the public report reads each blob through `git_show` and equals the
+/// report whose held read returns the committed records' bytes from memory.
+#[test]
+fn the_public_report_reads_the_records_at_a_commit_that_holds_them() {
+    use crate::hit_gate::run_support::stand_in;
+    let mut c = campaign();
+    let bare = c.commit();
+    let holding = c.commit_records();
+    assert_ne!(bare, holding);
+    for (commit, held) in [(&bare, false), (&holding, true)] {
+        object(c.fields().get_mut("revision").expect("a revision")).insert("commit", word(commit));
+        let id = id_at(records(), commit, NO_PATCH);
+        c.fields().insert("campaign", Value::String(id));
+        let gate = c.file("hit-gate.json", &no_run_gate(commit));
+        c.fields().insert("hit_gate", gate);
+        let public = taken(c.published(log(), manifest(), &stand_in));
+        let unregistered: Vec<String> = KINDS
+            .iter()
+            .zip(RecordKind::ALL)
+            .map(|(kind, record)| {
+                format!(
+                    "commit {commit} does not hold {kind} version {}, so nothing shows it \
+                     preceded the runs",
+                    version(record)
+                )
+            })
+            .collect();
+        let controlled = [
+            AA_UNREACHED.to_string(),
+            reporting("always-miss", "retention-fails"),
+            reporting("leaked-capacity", "plateau-fails"),
+            reporting("foreground-hog", "hit-gate-fails"),
+            reporting("advertised-rate", "uncredited"),
+            DRIFT_UNREACHED.to_string(),
+        ];
+        let h = at(&public, "hit_gate");
+        assert_eq!(verdict(h), "handoff", "{held}");
+        if held {
+            assert_eq!(reasons(&public), controlled);
+            assert_eq!(reasons(h), [FAULTED]);
+            let seamed = taken(c.report(log(), manifest(), Seams::default()));
+            assert_eq!(public, seamed);
+        } else {
+            let mut expected = unregistered;
+            expected.extend(controlled);
+            assert_eq!(reasons(&public), expected);
+            assert_eq!(reasons(h), [UNESTABLISHED]);
+        }
+    }
+}
+
+/// `arranged_records` returns the records for the caller to commit and their log. The frame
+/// copies `qualification.recovery.n_max` into `envelope.n_max` and pins the qualification by its
+/// canonical SHA-256 digest.
+fn arranged_records(arranged: &crate::hit_gate::run_support::Arranged) -> (Records, Value) {
+    let q = at(&arranged.document, "qualification");
+    let n_max = at(at(q, "recovery"), "n_max").clone();
+    let sha256 = word(&canonical(q));
+    let pinned = move |frame: &mut Value| {
+        object(at_mut(frame, "envelope")).insert("n_max", n_max.clone());
+        object(at_mut(frame, "hit_gate")).insert("qualification_sha256", sha256.clone());
+    };
+    build(Some(&pinned), None, None, true)
+}
+
+/// The campaign's commit holds its records, and the gate campaign names that commit as its
+/// candidate, so the hit gate judges the cell and binds candidate-arm runs. The first cell names
+/// the samples of such a run, and the public report summarizes them through its own samples
+/// reader: every sample is a routed hit. The second cell names the samples of a main-arm run of
+/// the same block kind. The report finds no bound run for those samples, so the cell has no run
+/// and no summary.
+#[test]
+fn the_public_report_summarizes_a_cell_that_the_real_judgment_binds() {
+    use crate::hit_gate::run_support::{Arranged, campaign_under, counts, episode, q_of, stand_in};
+    use crate::hit_gate::test_support::{MAIN, REQUESTS};
+    use crate::hit_gate::{Arm, campaign_id, campaign_seed, schedule};
+    let arranged = Arranged::new();
+    let (records, log) = arranged_records(&arranged);
+    let q = at(&arranged.document, "qualification");
+    let mut c = Campaign::new(&records);
+    let hosts = vec![
+        c.host("owner", true, None, &[]),
+        c.host("client", false, None, &[]),
+    ];
+    c.fields().insert("hosts", Value::Array(hosts));
+    let header = header_mut(&mut c);
+    header.insert("rate", at(q, "offered_rate").clone());
+    header.insert("n_max", at(at(q, "recovery"), "n_max").clone());
+    let commit = c.commit_records();
+    object(c.fields().get_mut("revision").expect("a revision")).insert("commit", word(&commit));
+    let id = id_at(&records, &commit, NO_PATCH);
+    c.fields().insert("campaign", Value::String(id));
+    let seed = campaign_seed(digest(), &Text::from(MAIN), &Text::from(commit.as_str()))
+        .expect("the seed's parts are UTF-8");
+    let gate_campaign = campaign_under(&arranged, &commit, seed, 800, None, None);
+    let reference = c.file("hit-gate.json", json::line(&gate_campaign).as_bytes());
+    c.fields().insert("hit_gate", reference);
+    let cell_key = ["request-weighted", "idle", "0"].map(Text::from);
+    let plan = schedule(
+        &Text::from(seed.to_string()),
+        [&cell_key[0], &cell_key[1], &cell_key[2]],
+        counts(q_of(&arranged)),
+    )
+    .expect("a UTF-8 cell");
+    let run_of = |arm: Arm| {
+        let position = plan
+            .iter()
+            .find(|position| position.arm == arm && !position.null)
+            .expect("a run of the arm in a block of both arms");
+        let coordinates = [
+            position.block,
+            u64::from(position.slot),
+            u64::from(position.repeat),
+        ];
+        let id = episode(&arranged, &campaign_id(seed), coordinates);
+        let samples = std::fs::read(arranged.dir().join(format!("{id}.samples")))
+            .expect("the run's samples file reads");
+        (id, samples)
+    };
+    let (run, candidate_samples) = run_of(Arm::B);
+    let (_, main_samples) = run_of(Arm::A);
+    for samples in [&candidate_samples, &main_samples] {
+        c.cell("hit_latency", "hardware", "client", Some(samples), &[]);
+    }
+    let public = taken(c.published(&log, &arranged.document, &stand_in));
+    let [bound_entry, unbound_entry] = entries(&public)[..] else {
+        panic!("two cells, not {:?}", entries(&public));
+    };
+    assert_eq!(reasons(bound_entry), UNBOUND);
+    let mut named = Object::new();
+    named.insert("id", word(&run));
+    named.insert("workload", word("request-weighted"));
+    assert_eq!(at(bound_entry, "run"), &Value::Object(named));
+    let summary = at(bound_entry, "summary");
+    let mut strata = Object::new();
+    strata.insert("hit", integer(REQUESTS));
+    for stratum in ["miss", "refused", "error"] {
+        strata.insert(stratum, integer(0));
+    }
+    assert_eq!(at(summary, "strata"), &Value::Object(strata));
+    assert_eq!(at(at(summary, "hits"), "requests"), &integer(REQUESTS));
+    assert_eq!(
+        reasons(unbound_entry),
+        ["the hit gate admitted these samples for no non-null candidate-arm run of a decided cell"]
+    );
+    for key in ["run", "summary"] {
+        assert!(members(unbound_entry).get(key).is_none(), "{key}");
+    }
+    let h = at(&public, "hit_gate");
+    assert_eq!(reasons(h), [FAULTED]);
+    assert_eq!(
+        verdict(at(at(at(h, "gate"), "cells"), CELL)),
+        "fail",
+        "the judgment decides the cell"
+    );
+    let seamed = taken(c.report(&log, &arranged.document, Seams::default().holding(&records)));
+    assert_eq!(public, seamed);
+}
+
 static RECORDED_JUDGES: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
     json::parse_unique(include_str!("recorded_judges.json")).expect("the recorded document is JSON")
 });
@@ -2540,14 +2883,7 @@ fn each_judge_digest_stands_in_its_own_receipt_behind_the_real_judgment() {
     use crate::hit_gate::test_support::{CANDIDATE, DIGEST};
     use crate::measurement_frame::edits_support::string as text_of;
     let arranged = Arranged::new();
-    let q = at(&arranged.document, "qualification");
-    let n_max = at(at(q, "recovery"), "n_max").clone();
-    let sha256 = word(&canonical(q));
-    let pinned = move |frame: &mut Value| {
-        object(at_mut(frame, "envelope")).insert("n_max", n_max.clone());
-        object(at_mut(frame, "hit_gate")).insert("qualification_sha256", sha256.clone());
-    };
-    let (records, log) = build(Some(&pinned), None, None, true);
+    let (records, log) = arranged_records(&arranged);
     let mut c = Campaign::new(&records);
     let hosts = vec![
         c.host("owner", true, None, &[]),
@@ -2713,7 +3049,10 @@ fn a_failed_samples_read_is_kept_for_its_digest() {
     assert_eq!(calls.get(), 1);
     let mut expected: Vec<String> = UNBOUND.map(String::from).to_vec();
     expected.push("Refusal: the reader refuses".to_string());
-    for entry in entries(&receipt) {
+    let [first, second] = entries(&receipt)[..] else {
+        panic!("two cells, not {:?}", entries(&receipt));
+    };
+    for entry in [first, second] {
         assert_eq!(reasons(entry), expected);
     }
 }
@@ -2875,6 +3214,32 @@ fn a_revision_contrast_judges_its_ticket_by_the_hit_gates_result_before_its_demo
             &reasons(ticket),
             "control aa derived 'null' from values the campaign driver declares, which no judge \
              on this revision derives from their evidence",
+        );
+        let found = reasons(ticket);
+        let declared = found
+            .iter()
+            .position(|reason| reason == crate::measurement_frame::DECLARED)
+            .expect("the ticket's reasons hold the declared sentence");
+        let open: Vec<String> = [
+            "n_max",
+            "volume_size_bytes",
+            "iops",
+            "host_sharing",
+            "platform_row",
+            "cpu_family",
+            "workload_sha256",
+        ]
+        .iter()
+        .map(|key| format!("the envelope declares no {key}, so the blocks' header is unfrozen"))
+        .chain([
+            "the frame names no frozen population manifest, so the blocks' workload is unfrozen"
+                .to_string(),
+        ])
+        .collect();
+        assert_eq!(found[declared + 1..][..open.len()], open);
+        lacks(
+            &found,
+            "the envelope declares no e_max, so the blocks' header is unfrozen",
         );
         assert_eq!(
             at(comparison, "declared"),
