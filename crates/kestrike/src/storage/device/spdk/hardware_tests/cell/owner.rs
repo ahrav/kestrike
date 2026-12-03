@@ -660,7 +660,10 @@ fn cold<'s, 'a, R: CellRig<'a>>(
                 failure => format!("{failure:?}"),
             }));
         }
-        if volume.metadata_outcome() == MetadataOutcome::Bootstrapping {
+        if matches!(
+            volume.metadata_outcome(),
+            MetadataOutcome::Bootstrapping | MetadataOutcome::Unformatted
+        ) {
             idle(rig, &mut volume, &mut out);
         }
         match volume.metadata_outcome() {

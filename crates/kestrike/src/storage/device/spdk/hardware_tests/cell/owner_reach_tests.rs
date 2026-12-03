@@ -132,6 +132,55 @@ fn a_cold_single_reach_open_whose_window_closes_at_loaded_goes_live_behind_the_n
 }
 
 #[test]
+fn a_cold_single_reach_open_whose_window_closes_at_unformatted_formats_behind_the_next_read() {
+    let _assumed = crate::storage::device::assume_supplies(crate::bind::DeviceKind::Nvme);
+    use crate::storage::MetadataOutcome;
+    let _gated = crate::storage::gated();
+    let mut setup = crate::bind::authority_tests::Setup::new();
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = single_reach(&mut setup, &arena, scratch.path(), false);
+    let (mut closed, mut waited) = (false, 0);
+    let reads = std::rc::Rc::new(std::cell::Cell::new(0));
+    let counted = std::rc::Rc::clone(&reads);
+    rig.reach.as_mut().unwrap().turn = Some(Box::new(move |volume, records| {
+        if !closed && volume.metadata_outcome() == MetadataOutcome::Unformatted {
+            let now = volume.serving_now();
+            volume.authority_event(crate::failover::serving::Event::Expire { now });
+            assert!(!volume.record_window_open(), "premise: the window closed");
+            closed = true;
+        } else if closed && waited < 3 {
+            waited += 1;
+            if waited == 3 {
+                assert_eq!(
+                    volume.metadata_outcome(),
+                    MetadataOutcome::Unformatted,
+                    "premise: the format waits for the window"
+                );
+                records.read(volume, 0).expect("a naming read");
+                counted.set(counted.get() + 1);
+            }
+        }
+    }));
+    let storages = Storages::default();
+    let (first, tenure) = open(
+        &mut rig,
+        scratch.path(),
+        &shape(),
+        &storages,
+        &mut || Ok(()),
+    );
+    assert_eq!(
+        (first.open, first.reason_code.as_str()),
+        (Opened::Cold, "Open"),
+        "{first:?}"
+    );
+    assert_eq!(reads.get(), 1, "the format waited for the next read");
+    assert!(!first.fallback);
+    clean_stop(&mut rig, tenure.unwrap()).unwrap();
+}
+
+#[test]
 fn a_cold_single_reach_open_whose_tenure_is_superseded_ends_with_the_withdrawal() {
     let _assumed = crate::storage::device::assume_supplies(crate::bind::DeviceKind::Nvme);
     let _gated = crate::storage::gated();
