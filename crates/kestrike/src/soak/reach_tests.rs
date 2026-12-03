@@ -2664,3 +2664,129 @@ fn a_window_that_closes_behind_the_first_sample_commits_no_label() {
     drop(lock);
     remove(&state);
 }
+
+fn failed_write(kind: i32) -> crate::storage::device::sim::Fault {
+    crate::storage::device::sim::Fault::Status(crate::storage::DeviceStatus::Kernel(kind))
+}
+
+fn a_marked_fill_behind_a_renewal(
+    scene: &mut Scene<'_, '_, '_, '_>,
+    lock: &OwnerLock,
+) -> crate::storage::device::CommandToken {
+    let live = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Live;
+    assert!(scene.until(400, live));
+    let control = scene.soak.device.clone().unwrap();
+    let token = staged_fill(scene).expect("a staged fill's write");
+    control.hold(token);
+    control.fault(token, failed_write(-5));
+    close_by_an_unavailable_read(scene, lock);
+    let marked = |soak: &SimSoak<'_, '_>| soak.filling.as_ref().is_some_and(|fill| fill.paused);
+    assert!(marked(&scene.soak), "premise: the pause holds the fill");
+    scene.now.set(2 * PERIOD);
+    scene.step();
+    assert!(scene.soak.volume.record_window_open(), "premise: renewed");
+    assert!(marked(&scene.soak), "premise: the fill waits for its write");
+    assert_eq!(scene.soak.failure(), None);
+    token
+}
+
+#[test]
+fn a_marked_fill_s_failed_write_behind_a_renewal_fails_the_turn_whose_poll_collects_it() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    let (state, mut lock) = scratch("reach-marked-last-turn");
+    let device = media(MEDIA);
+    let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
+        let token = a_marked_fill_behind_a_renewal(scene, lock);
+        scene.soak.device.clone().unwrap().release(token);
+        let outstanding = |soak: &SimSoak<'_, '_>| {
+            soak.filling
+                .as_ref()
+                .map_or(0, |fill| fill.fill.outstanding_commands(&soak.volume))
+        };
+        for _ in 0..8 {
+            if outstanding(&scene.soak) == 0 {
+                break;
+            }
+            scene.step();
+        }
+        assert_eq!(outstanding(&scene.soak), 0, "premise: the terminal arrived");
+        assert!(
+            matches!(scene.soak.failure(), Some(SoakFailure::Fill { .. })),
+            "the turn that collected the terminal: {:?}",
+            scene.soak.failure()
+        );
+    })
+    .unwrap();
+    assert!(
+        matches!(run.failure, Some(SoakFailure::Fill { .. })),
+        "{run:?}"
+    );
+    drop(lock);
+    remove(&state);
+}
+
+#[test]
+fn a_marked_fill_s_failed_write_in_the_close_s_polls_fails_the_run() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    let (state, mut lock) = scratch("reach-marked-close");
+    let device = media(MEDIA);
+    let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
+        let token = a_marked_fill_behind_a_renewal(scene, lock);
+        scene.soak.device.clone().unwrap().release(token);
+    })
+    .unwrap();
+    assert!(
+        matches!(run.failure, Some(SoakFailure::Fill { .. })),
+        "{run:?}"
+    );
+    assert!(run.line.contains("\"aborted_fill\": true"), "{run:?}");
+    assert!(run.line.contains("\"lifecycle\": \"drained\""), "{run:?}");
+    drop(lock);
+    remove(&state);
+}
+
+#[test]
+fn a_report_basis_close_drops_an_open_fill_whose_write_fails_with_no_failure() {
+    let (storage, arena) = fixture();
+    let (disk, control) = sim_attached(config_for(7), media(MEDIA), facts(BUFFER));
+    let volume = Volume::attach(
+        &storage,
+        &arena,
+        disk,
+        crate::storage::portable::scripted::ScriptedClock::trusted(),
+        crate::storage::ServingAuthority::fixture(),
+        DEPTH,
+        TICK,
+        &mut EngineBudget::new(1 << 24),
+    )
+    .map_err(|(error, _)| error)
+    .expect("attach");
+    let reader = storage.register().unwrap();
+    let mut soak = Soak::new(&storage, volume, reader, CONFIG, Vec::new());
+    soak.device = Some(control.clone());
+    let mut token = None;
+    for _ in 0..400 {
+        let before = write_tokens(&control).len();
+        let _ = soak.step();
+        if soak.filling.is_some()
+            && let Some(&staged) = write_tokens(&control).get(before)
+        {
+            token = Some(staged);
+            break;
+        }
+    }
+    let token = token.expect("a staged fill's write");
+    control.hold(token);
+    control.fault(token, failed_write(-5));
+    assert_eq!(
+        soak.volume.window_basis(),
+        Some(crate::storage::Basis::Report)
+    );
+    assert_eq!(soak.failure(), None);
+    control.release(token);
+    let ended = soak.close();
+    let line = lifecycle(&ended.receipt);
+    assert_eq!(ended.failure, None, "{line}");
+    assert!(line.contains("\"aborted_fill\": true"), "{line}");
+    assert!(line.contains("\"lifecycle\": \"drained\""), "{line}");
+}

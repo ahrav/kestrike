@@ -1156,9 +1156,11 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             }
         }
         self.events = events;
-        if (!self.reads.is_empty() || self.filling.is_some())
-            && self.paused()
-            && self.filling.is_some()
+        let closed = (!self.reads.is_empty() || self.filling.is_some()) && self.paused();
+        if self
+            .filling
+            .as_ref()
+            .is_some_and(|filling| closed || filling.paused)
         {
             self.pause();
         }
@@ -1297,7 +1299,9 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
     /// cancellation of every live read and drains them, then closes the
     /// volume until it quiesces within a fresh `patience` window, and writes
     /// the final lifecycle line, which names the remaining logical records
-    /// and physical commands.
+    /// and physical commands. A fill that `pause()` marked stays open until
+    /// its write terminals arrive or `patience` passes; a failed or
+    /// unfinished write triggers [`SoakFailure::Fill`].
     pub fn close(mut self) -> Ended<'s, 'a, P, D, W> {
         if self.witnesses.served && self.failure.is_none() && self.paused() {
             self.fail(SoakFailure::Unrenewed {
@@ -1309,7 +1313,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             self.checkpoint();
         }
         let _ = self.release(self.leases.len());
-        if let Some(filling) = self.filling.take() {
+        if let Some(filling) = self.filling.take_if(|filling| !filling.paused) {
             filling.fill.abort();
             self.aborted_fill = true;
         }
@@ -1318,8 +1322,19 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             self.cancel(at);
         }
         let begun = Instant::now();
-        while !self.reads.is_empty() && begun.elapsed() < self.config.patience {
+        while (!self.reads.is_empty() || self.filling.is_some())
+            && begun.elapsed() < self.config.patience
+        {
             self.poll();
+        }
+        if let Some(filling) = self.filling.take() {
+            if filling.fill.terminal_failed(&self.volume)
+                || filling.fill.outstanding_commands(&self.volume) > 0
+            {
+                self.fail(SoakFailure::Fill { key: filling.key });
+            }
+            filling.fill.abort();
+            self.aborted_fill = true;
         }
         let begun = Instant::now();
         let quiesced = loop {
