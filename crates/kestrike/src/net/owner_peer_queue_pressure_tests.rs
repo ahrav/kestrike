@@ -71,27 +71,26 @@ struct Run {
     retired: bool,
     /// Each held GET's outcome and whether its bytes are the object's, after the reads returned.
     held: Vec<(Option<Outcome>, bool)>,
-    /// The probe's outcome once it ended, inside the answer turns or after the reads returned, and whether the
-    /// bytes the client took for it are the object's.
-    probe_served: (Option<Outcome>, bool),
+    /// Whether the bytes the client took for the probe inside the answer turns are the object's.
+    probe_exact: bool,
     /// The new GET's outcome and whether its bytes are the object's.
     new: (Option<Outcome>, bool),
     /// The session's state at the end.
     state_at_end: SessionState,
 }
 
-/// Turns both ends until request `id` has an outcome or `FETCH_TURNS` pass, taking its fragments after the
-/// `taken` bytes the caller already took, and returns the outcome and whether all the bytes taken are `object`.
+/// Turns both ends until request `id` has an outcome or `FETCH_TURNS` pass, taking its fragments, and returns
+/// the outcome and whether the bytes taken are `object`.
 fn fetch<'m>(
     client: &mut Client<'m, LinkEnd<'m>>,
     owner: &mut TestOwner<'_, '_, '_>,
     control: &SimControl,
     nets: &[Rc<RefCell<Net<'_>>>],
     turn: &mut u64,
-    (id, taken): (RequestId, Vec<u8>),
+    id: RequestId,
     object: &[u8],
 ) -> (Option<Outcome>, bool) {
-    let mut bytes = taken;
+    let mut bytes = Vec::new();
     *turn = drive(
         &mut [&mut *client],
         owner,
@@ -179,7 +178,7 @@ fn run(held: usize) -> Run {
     let state_at_answer = client.state();
     let retired = answered.is_some() && probe.is_some_and(|id| client.retire(id));
 
-    // The device returns the held reads; every held GET, and a probe the owner admitted, runs to its end.
+    // The device returns the held reads; every held GET runs to its end.
     for &(_, token) in &pending {
         control.release(token);
     }
@@ -191,7 +190,7 @@ fn run(held: usize) -> Run {
             &control,
             &nets,
             &mut turn,
-            (id, Vec::new()),
+            id,
             &object,
         );
         if !client.retire(id) {
@@ -199,22 +198,7 @@ fn run(held: usize) -> Run {
         }
         fetched.push(seen);
     }
-    let probe_served = match probe {
-        Some(id) if !retired => {
-            let seen = fetch(
-                &mut client,
-                &mut owner,
-                &control,
-                &nets,
-                &mut turn,
-                (id, probe_bytes),
-                &object,
-            );
-            let _ = client.retire(id);
-            seen
-        }
-        _ => (answered, probe_bytes == object),
-    };
+    let probe_exact = probe_bytes == object;
 
     // A new GET under the same session.
     let new = match client.get(key(1), 0, 1 << 20, turn * 100, 30_000_000) {
@@ -225,7 +209,7 @@ fn run(held: usize) -> Run {
                 &control,
                 &nets,
                 &mut turn,
-                (id, Vec::new()),
+                id,
                 &object,
             );
             let _ = client.retire(id);
@@ -258,7 +242,7 @@ fn run(held: usize) -> Run {
         state_at_answer,
         retired,
         held: fetched,
-        probe_served,
+        probe_exact,
         new,
         state_at_end,
     }
@@ -352,9 +336,8 @@ fn a_get_below_the_peers_share_is_served() {
         (Some(Outcome::Complete), true),
         "answer: the GET within the share was not served while the held read was still held: {run:?}"
     );
-    assert_eq!(
-        run.probe_served,
-        (Some(Outcome::Complete), true),
+    assert!(
+        run.probe_exact,
         "answer: the GET within the share was not served the object's bytes: {run:?}"
     );
     assert!(

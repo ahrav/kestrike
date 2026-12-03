@@ -672,22 +672,20 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         }
     }
 
-    /// `pause()` keeps the fill open while commands remain outstanding and elapsed time since `filling.begun` is at most `self.config.patience`. Otherwise, `pause()` records `SoakFailure::Fill` if a terminal failed or commands remain outstanding, then aborts the fill regardless of failure.
+    /// A terminal failure records `SoakFailure::Fill`, but outstanding commands keep the fill open while `filling.begun.elapsed() <= self.config.patience`.
     fn pause(&mut self) {
         let Some(mut filling) = self.filling.take() else {
             return;
         };
         filling.paused = true;
-        if filling.fill.outstanding_commands(&self.volume) > 0
-            && filling.begun.elapsed() <= self.config.patience
-        {
+        let outstanding = filling.fill.outstanding_commands(&self.volume) > 0;
+        let waits = outstanding && filling.begun.elapsed() <= self.config.patience;
+        if filling.fill.terminal_failed(&self.volume) || (outstanding && !waits) {
+            self.fail(SoakFailure::Fill { key: filling.key });
+        }
+        if waits {
             self.filling = Some(filling);
             return;
-        }
-        if filling.fill.terminal_failed(&self.volume)
-            || filling.fill.outstanding_commands(&self.volume) > 0
-        {
-            self.fail(SoakFailure::Fill { key: filling.key });
         }
         filling.fill.abort();
         self.aborted_fill = true;
@@ -695,7 +693,9 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
     }
 
     /// A record-basis turn pauses when withdrawal is absent and the record window reads closed. A pause blocks
-    /// workload actions; polling continues.
+    /// workload actions; polling continues. A call that reads closed after one that read open increments
+    /// `closures`. Each poll with a live read calls `paused()`. If the poll observes an open-to-closed transition,
+    /// `closures` differs from the read's admission count even if renewal reopens the window before the next turn.
     fn paused(&mut self) -> bool {
         let paused = self.volume.window_basis() == Some(crate::storage::Basis::Record)
             && self.volume.authority_withdrawal().is_none()
@@ -1156,8 +1156,10 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             }
         }
         self.events = events;
-        // A write terminal that the closed window refused fails its set; the pause takes the fill in this turn, ahead of a renewal that reopens the window.
-        if self.filling.is_some() && self.paused() {
+        if (!self.reads.is_empty() || self.filling.is_some())
+            && self.paused()
+            && self.filling.is_some()
+        {
             self.pause();
         }
         self.check_metadata(records);

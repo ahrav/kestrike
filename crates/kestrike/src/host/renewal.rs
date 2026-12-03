@@ -145,18 +145,13 @@ impl<'c> Renewal<'c> {
 
     /// `enrolled_own` uses `Read<ShardRecord>` equality to compare the enrolled read with the shard record this
     /// handle's client reads. When `enrolled` is `Some` and `own` is `false`, each call reads the shard through the
-    /// client; `enrolled_own` caches a match until the next `enroll` call. `enrolled_own` returns `false` when
-    /// `enrolled` is `None` or when the reads differ and `names` accepts the client record. When the reads differ and
-    /// `names` rejects the client record, `enrolled_own` returns `true` and leaves `own` false. The next call with the
-    /// same enrollment reads the shard again.
+    /// client. A match sets `own` to `true`, so later calls skip the client read while `own` stays `true`. A `true`
+    /// result from a tenure mismatch applies only to that call; the next call rechecks the shard.
     ///
     /// # Errors
     ///
     /// A failed client read propagates, and the next call with the same enrollment reads again.
-    pub(crate) fn enrolled_own(
-        &mut self,
-        names: impl FnOnce(&ShardRecord) -> bool,
-    ) -> Result<bool, StoreError> {
+    pub(crate) fn enrolled_own(&mut self, session: &Session) -> Result<bool, StoreError> {
         let Some(enrolled) = self.enrolled.as_ref() else {
             return Ok(false);
         };
@@ -166,7 +161,7 @@ impl<'c> Renewal<'c> {
         let read = enrolled.read();
         let current = self.client.current(read.value().shard)?;
         self.own = current == *read;
-        Ok(self.own || !names(current.value()))
+        Ok(self.own || !current.names_tenure(session))
     }
 
     pub(crate) fn write_label(

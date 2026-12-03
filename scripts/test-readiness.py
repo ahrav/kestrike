@@ -5792,6 +5792,22 @@ class Runbooks(unittest.TestCase):
         outcome, verification = rows("RB-rollback.md")
         self.assertIn("step 1's comparison fails", outcome)
         self.assertIn("no rollback command was sent", verification)
+        ran = ("list of the builds that ran against `{store_table}` shows a build that declares writes of volume "
+               "format 4 while the earlier artifact")
+        self.assertIn(ran, outcome)
+        self.assertIn(ran, verification)
+        # A create this build began can wait under an earlier artifact that names no shard: step 1 records the
+        # row, and the code the sentence is written from refuses the named record and waits.
+        waits = self.step("RB-rollback.md", 1).partition("**Deviation:**")[2].partition("- **Retry or reconcile:**")[0]
+        for mark in ("reads volume format 4 and names no shard passes this step",
+                     "reads `Replacing` with `phase` `Issued`, record the row", "roll forward"):
+            self.assertIn(mark, " ".join(waits.split()))
+        failover = ROOT / "crates/kestrike/src/failover"
+        for path, code in (("reconcile.rs", "if *held.value() != unnamed {\n                    "
+                            "return Err(ReconcileError::Conflict);"),
+                           ("zone_loop/actuate.rs", "| ReconcileError::Conflict => Verdict::Wait(Reason::Moved),")):
+            with self.subTest("the code the wait is written from", path=path, code=code):
+                self.assertIn(code, (failover / path).read_text(encoding="utf-8"))
         outcome, verification = rows("RB-host-replacement.md")
         self.assertIn("is eligible capacity of the zone", outcome)
         self.assertNotIn("its replacement takes roles", outcome)
@@ -6424,8 +6440,10 @@ class Runbooks(unittest.TestCase):
                 "`retire` and `retire_spare` refuse, before their first write, a volume that the store's records "
                 "do not show to be the given shard's",
                 f"On this tree neither does: `{rd.TBD}`",
-                "takes the shard and the volume it acts on as separate inputs, and the caller supplies a volume "
-                "the shard owns, since the volume record names no shard (the doc of `Reconciler`)",
+                "takes the shard and the volume it acts on as separate inputs and judges the volume against that "
+                "shard's record, so the caller supplies a volume the shard owns (the doc of `Reconciler`)",
+                "A volume record names its shard where a replacement's create or a flip wrote it "
+                "(SHARD-FROM-RECORDS), and neither `retire` nor `retire_spare` reads that name",
                 "`retire` reads the volume record and the record of the shard it is given, and no other shard's",
                 "For a volume short of retired it refuses `Named` where that record names the volume active or "
                 "spare",
@@ -6551,8 +6569,10 @@ class Runbooks(unittest.TestCase):
             return " ".join(committed(path).replace("///", " ").split())
 
         reconcile = flat("crates/kestrike/src/failover/reconcile.rs")
-        for code in ("Each step takes the shard and the volume it acts on as separate inputs; the caller supplies a "
-                     "volume the shard owns, since the volume record names no shard.",
+        for code in ("Each step takes the shard and the volume it acts on as separate inputs and judges the volume "
+                     "against that shard's record, so the caller supplies a volume the shard owns.",
+                     "- SHARD-FROM-RECORDS: the shard a volume record names is one its writing step read from a "
+                     "record.",
                      "pub fn retire(&mut self, shard: Shard, volume: VolumeId) -> Result<Retired, ReconcileError> {",
                      "pub fn retire_spare( &mut self, shard: Shard, request: &Retirement, ) -> "
                      "Result<Retired, ReconcileError> {",
@@ -7760,13 +7780,13 @@ class RouteGuides(unittest.TestCase):
     def test_the_committed_standby_capacity_guide_ends_the_warm_up_hold_for_a_run_that_admitted_a_hostless_directory(
             self):
         # The survey's flag for the reports latches: one tick whose admitted directory lists no host in the zone
-        # sets it for the rest of the run. So the three guarded rows can fire in a run that admitted such a
+        # sets it for the rest of the run. So the four guarded rows can fire in a run that admitted such a
         # directory at some tick, also once a later directory lists a host.
         closing = passages(committed(f"{rd.RUNBOOKS}RB-route-standby-capacity.md"))[-1]
         for mark in ("in a run that admitted a directory with no host in the zone at some tick", "latches",
                      "`survey` in `failover/zone_loop/plan.rs`"):
             with self.subTest(mark=mark):
-                self.assertIn(mark, closing.partition("A row of the three fires on this tree only")[2])
+                self.assertIn(mark, closing.partition("A row of the four fires on this tree only")[2])
         with self.subTest("the hold's end is not tied to the directory of the tick that ended it"):
             self.assertNotIn("whose warm-up hold ended on an admitted directory", closing)
 

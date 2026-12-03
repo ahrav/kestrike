@@ -14,7 +14,7 @@ use crate::failover::serving::Cause;
 use crate::host::renewal::Renewal;
 use crate::storage::device::sim::{Media, media, sim_attached};
 use crate::storage::gate_fixture::{OwnerClock, Strategy, bounds_with, limits, own};
-use crate::storage::owner_fixture::write_tokens;
+use crate::storage::owner_fixture::{read_tokens, write_tokens};
 use crate::storage::volume_fixture::{BUFFER, DEPTH, MEDIA, TICK, config_for, facts};
 use crate::storage::{EngineBudget, FormatId, MetadataOutcome, Operation, Readiness, Volume};
 
@@ -317,7 +317,7 @@ fn a_closed_record_window_keeps_the_soak_from_the_replay_transition_until_a_read
     let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let (state, mut lock) = scratch("reach-window");
     let device = media(MEDIA);
-    let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
+    let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
         let control = scene.soak.device.clone().unwrap();
         let mut held = None;
         for _ in 0..400 {
@@ -342,9 +342,18 @@ fn a_closed_record_window_keeps_the_soak_from_the_replay_transition_until_a_read
             "held short"
         );
         assert_eq!(scene.soak.failure(), None);
+        assert_eq!(
+            shard_now(lock).label.map(|label| label.state),
+            Some(LabelState::Pending),
+            "the closed window admits no label commit"
+        );
         drop(planted);
         scene.step();
         assert_eq!(scene.soak.volume.readiness(), Readiness::Live);
+        assert_eq!(
+            shard_now(lock).label.map(|label| label.state),
+            Some(LabelState::Committed)
+        );
         for _ in 0..200 {
             scene.step();
         }
@@ -352,6 +361,141 @@ fn a_closed_record_window_keeps_the_soak_from_the_replay_transition_until_a_read
     .unwrap();
     assert_eq!(run.failure, None, "{run:?}");
     assert!(code(&run.line, "opened fresh"), "{run:?}");
+    drop(lock);
+    remove(&state);
+}
+
+/// The run ends with `SoakFailure::Label` when the pending label's ID differs from the volume's format ID. The store
+/// retains the pending label.
+#[test]
+fn a_pending_label_of_another_format_id_ends_label_and_the_store_commits_nothing() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    let (state, mut lock) = scratch("reach-pending-other-id");
+    let device = media(MEDIA);
+    let other = FormatId([7; 16]);
+    let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
+        let control = scene.soak.device.clone().unwrap();
+        let mut held = None;
+        for _ in 0..400 {
+            scene.step();
+            held = write_tokens(&control).get(1).copied();
+            if let Some(token) = held {
+                control.hold(token);
+                break;
+            }
+        }
+        let held = held.expect("slot B's RESET write");
+        let planted = NoRead::planted();
+        scene.now.set(WINDOW);
+        control.release(held);
+        for _ in 0..50 {
+            scene.step();
+        }
+        assert_eq!(scene.soak.volume.readiness(), Readiness::Loaded);
+        assert_ne!(scene.soak.volume.format_id(), Some(other));
+        let tenure = scene.soak.volume.tenure();
+        (scene.records)
+            .write_label(tenure, other, LabelState::Pending)
+            .expect("premise: a pending label takes another pending ID");
+        drop(planted);
+        scene.step();
+        assert_eq!(scene.soak.failure(), Some(SoakFailure::Label));
+        assert_eq!(
+            shard_now(lock).label,
+            Some(Label {
+                state: LabelState::Pending,
+                id: other
+            })
+        );
+    })
+    .unwrap();
+    assert_eq!(run.failure, Some(SoakFailure::Label), "{run:?}");
+    assert_eq!(run.readiness, Readiness::Loaded, "{run:?}");
+    assert!(!run.witnesses.served, "{run:?}");
+    assert_eq!(
+        run.label.map(|label| label.state),
+        Some(LabelState::Pending)
+    );
+    drop(lock);
+    remove(&state);
+}
+
+#[test]
+fn a_run_that_ends_unformatted_or_with_its_last_root_in_flight_closes_never_serving() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    let mut unformatted = Vec::new();
+    for n in 0..8 {
+        let (state, mut lock) = scratch(&format!("reach-ends-unformatted-{n}"));
+        let device = media(MEDIA);
+        let planted = std::cell::RefCell::new(None);
+        let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
+            let control = scene.soak.device.clone().unwrap();
+            let mut held = None;
+            for _ in 0..400 {
+                scene.step();
+                held = read_tokens(&control).get(n).copied();
+                let probing = scene.soak.metadata_outcome() == MetadataOutcome::Bootstrapping;
+                if held.is_some() || !probing {
+                    break;
+                }
+            }
+            let Some(held) = held else {
+                return;
+            };
+            control.hold(held);
+            *planted.borrow_mut() = Some(NoRead::planted());
+            scene.now.set(WINDOW);
+            control.release(held);
+            for _ in 0..50 {
+                scene.step();
+            }
+            if scene.soak.metadata_outcome() == MetadataOutcome::Unformatted {
+                assert!(!scene.soak.formatted, "the closed window held the format");
+                assert_eq!(scene.soak.failure(), None);
+                unformatted.push(n);
+            }
+        })
+        .unwrap();
+        drop(planted.take());
+        if unformatted.last() == Some(&n) {
+            assert!(code(&run.line, "MetadataOutcome::Unformatted"), "{run:?}");
+            assert_eq!(run.failure, Some(SoakFailure::NeverServing), "{run:?}");
+            assert_eq!((run.label, run.writes), (None, 0), "{run:?}");
+        }
+        drop(lock);
+        remove(&state);
+    }
+    assert!(
+        !unformatted.is_empty(),
+        "premise: a run ended unformatted behind a closed window"
+    );
+
+    let (state, mut lock) = scratch("reach-ends-root-in-flight");
+    let device = media(MEDIA);
+    let run = run_over(&mut lock, &device, WIDE, |scene, _| {
+        let control = scene.soak.device.clone().unwrap();
+        for _ in 0..400 {
+            scene.step();
+            if write_tokens(&control).len() >= 2 {
+                break;
+            }
+        }
+        assert_eq!(
+            write_tokens(&control).len(),
+            2,
+            "premise: slot B's RESET write"
+        );
+        assert_ne!(scene.soak.volume.readiness(), Readiness::Loaded, "premise");
+        assert_eq!(scene.soak.failure(), None);
+    })
+    .unwrap();
+    assert!(
+        code(&run.line, "MetadataOutcome::Open"),
+        "premise: the close's poll ended the root write: {run:?}"
+    );
+    assert_eq!(run.failure, Some(SoakFailure::NeverServing), "{run:?}");
+    let label = run.label.map(|label| label.state);
+    assert_eq!(label, Some(LabelState::Pending), "{run:?}");
     drop(lock);
     remove(&state);
 }
@@ -386,6 +530,93 @@ fn a_volume_loaded_but_never_live_reads_the_open_outcome_and_no_acceptance_code(
     drop(planted.take());
     assert!(code(&run.line, "MetadataOutcome::Open"), "{run:?}");
     assert!(!code(&run.line, "opened fresh"), "{run:?}");
+    drop(lock);
+    remove(&state);
+}
+
+/// `writes_in` returns tokens in submission order for accepted writes whose first byte lies in `bytes`.
+fn writes_in(
+    control: &crate::storage::device::sim::SimControl,
+    bytes: std::ops::Range<u64>,
+) -> Vec<crate::storage::device::CommandToken> {
+    let from = crate::storage::owner_fixture::writes_from(control, bytes.start);
+    let past = crate::storage::owner_fixture::writes_from(control, bytes.end);
+    from.into_iter()
+        .filter(|token| !past.contains(token))
+        .collect()
+}
+
+/// After the volume reaches `Live`, `reason_code` retains `opened fresh` or `opened cold` even when a later suffix
+/// block write exhausts its retries.
+#[test]
+fn a_run_that_reached_live_keeps_its_acceptance_code_beside_a_later_metadata_failure() {
+    use crate::failover::records::{FIRST_SLOT_UNIT, Layout, Suffix, UNIT_ENTRIES};
+    use crate::storage::checkpoint::SuffixLimits;
+    use crate::storage::device::sim::Fault;
+    use crate::storage::{Crc32c, DeviceStatus, IO_UNIT, TEST_METADATA_UNITS};
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    let (state, mut lock) = scratch("reach-late-metadata");
+    let device = media(MEDIA);
+    let layout = Layout {
+        units: TEST_METADATA_UNITS,
+        slots: 1,
+        slot_units: 1,
+        entries: UNIT_ENTRIES as u32,
+    };
+    let limits = SuffixLimits {
+        flush_ns: 0,
+        queue_blocks: 8,
+        oldest_ns: 1 << 40,
+        uncertified: 16,
+    };
+    let delta = (FIRST_SLOT_UNIT + 1) * IO_UNIT as u64..TEST_METADATA_UNITS * IO_UNIT as u64;
+    let failed = SoakFailure::Metadata {
+        outcome: MetadataOutcome::MetadataFailed,
+    };
+    for reason in ["opened fresh", "opened cold"] {
+        let run = run_over(&mut lock, &device, WIDE, |scene, _| {
+            let live = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Live;
+            assert!(scene.until(400, live), "premise: the run reaches Live");
+            assert_eq!(scene.soak.metadata_outcome(), MetadataOutcome::Open);
+            let tenure = scene.soak.volume.tenure();
+            let own = Suffix {
+                session: tenure.get(),
+                start: 0,
+                certified: 0,
+                end: 16,
+            };
+            let identity = (Crc32c::detect(), tenure.shard());
+            let opened = (scene.soak.storage)
+                .with_suffix(|log| log.open(identity, (limits, &layout), own, 0));
+            assert_eq!(opened, Ok(true), "premise: the tenure's suffix log opens");
+            let control = scene.soak.device.clone().unwrap();
+            let mut faulted = 0;
+            for _ in 0..2_000 {
+                scene.step();
+                for token in writes_in(&control, delta.clone()).into_iter().skip(faulted) {
+                    control.fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
+                    faulted += 1;
+                }
+                if scene.soak.metadata_outcome() != MetadataOutcome::Open {
+                    break;
+                }
+            }
+            assert!(faulted > 0, "premise: the fault met a suffix block's write");
+            assert_eq!(
+                scene.soak.metadata_outcome(),
+                MetadataOutcome::MetadataFailed,
+                "premise: the suffix block's write failed past its retries"
+            );
+        })
+        .unwrap();
+        assert_eq!(run.failure, Some(failed), "{run:?}");
+        assert!(
+            (run.line).contains("\"failure\": \"Some(Metadata { outcome: MetadataFailed })\""),
+            "{run:?}"
+        );
+        assert!(code(&run.line, reason), "{run:?}");
+        assert!(run.witnesses.served, "{run:?}");
+    }
     drop(lock);
     remove(&state);
 }
@@ -571,11 +802,13 @@ fn store_bytes(state: &std::path::Path) -> Vec<(std::ffi::OsString, Vec<u8>)> {
 /// ahead of the bump, in both directions.
 #[test]
 fn the_store_s_first_create_sets_the_bound_reach_and_each_mismatch_ends_with_the_reach_code() {
-    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let ebs = binding(DeviceKind::Ebs, 0x8061);
-    for (name, first, second, created, code) in [
+    let volume_serial = crate::bind::serial_of("vol-0a").unwrap();
+    let attached = super::bound_tests::binding(DeviceKind::Hdd, 0x8061, &volume_serial);
+    for (name, assumed, first, second, created, code) in [
         (
             "reach-shared-store",
+            DeviceKind::Nvme,
             &ebs,
             &nvme(),
             Reach::Shared,
@@ -583,12 +816,22 @@ fn the_store_s_first_create_sets_the_bound_reach_and_each_mismatch_ends_with_the
         ),
         (
             "reach-single-store",
+            DeviceKind::Nvme,
             &nvme(),
             &ebs,
             Reach::Instance,
             "reach=Instance",
         ),
+        (
+            "reach-attached-store",
+            DeviceKind::Hdd,
+            &attached,
+            &ebs,
+            Reach::Attached,
+            "reach=Attached",
+        ),
     ] {
+        let _assumed = crate::storage::device::assume_supplies(assumed);
         let (state, mut lock) = scratch(name);
         let opened = open(&mut lock, first).unwrap();
         assert_eq!(opened.read.read().value().reach, created, "{name}");
@@ -605,6 +848,58 @@ fn the_store_s_first_create_sets_the_bound_reach_and_each_mismatch_ends_with_the
         let again = open(&mut lock, first).unwrap();
         assert_eq!(again.read.read().value().attempts, 2, "{name}");
         drop((again, lock));
+        remove(&state);
+    }
+}
+
+#[test]
+fn the_bound_run_takes_its_handle_on_single_reach_and_its_reservation_limits_on_shared_reach() {
+    let limits = crate::storage::ReservationLimits::new(3, 2, 10, 20).unwrap();
+    let volume_serial = crate::bind::serial_of("vol-0a").unwrap();
+    let attached = super::bound_tests::binding(DeviceKind::Hdd, 0x8061, &volume_serial);
+    for (name, assumed, bound, reach) in [
+        (
+            "composed-shared",
+            DeviceKind::Nvme,
+            binding(DeviceKind::Ebs, 0x8061),
+            Reach::Shared,
+        ),
+        (
+            "composed-instance",
+            DeviceKind::Nvme,
+            nvme(),
+            Reach::Instance,
+        ),
+        (
+            "composed-attached",
+            DeviceKind::Hdd,
+            attached,
+            Reach::Attached,
+        ),
+    ] {
+        let _assumed = crate::storage::device::assume_supplies(assumed);
+        let (state, mut lock) = scratch(name);
+        let Opened {
+            mut client, read, ..
+        } = open(&mut lock, &bound).unwrap();
+        assert_eq!(super::store::reach(&bound), reach, "{name}");
+        let bumped = read.read().clone();
+        let (records, kept) = super::bound::composed(reach, &mut client, read, Some(limits));
+        match reach {
+            Reach::Shared => {
+                assert!(records.is_none(), "{name}: a shared run holds no handle");
+                assert_eq!(kept, Some(limits), "{name}");
+            }
+            Reach::Instance | Reach::Attached => {
+                let records = records.expect("a single-reach run holds a handle");
+                assert!(
+                    records.enrolled() == Some(&bumped),
+                    "{name}: the handle's enrolled read is the bump's"
+                );
+                assert_eq!(kept, None, "{name}");
+            }
+        }
+        drop(lock);
         remove(&state);
     }
 }
@@ -1004,8 +1299,18 @@ fn a_deferred_draw_taken_under_another_state_directory_s_lock_refuses_before_tha
     mappings.write(&setup.state.join("mappings")).unwrap();
     let draw = super::draw(&mut setup.lock, own());
     let (other_state, other_lock) = scratch("reach-draw-other-lock");
+    std::fs::copy(setup.state.join("mappings"), other_state.join("mappings")).unwrap();
+    assert_eq!(
+        other_lock.mappings().unwrap().nvme,
+        setup.lock.mappings().unwrap().nvme,
+        "premise: both directories record the drawn mapping"
+    );
     let taken = draw.take(&other_lock).map(drop);
-    assert!(taken.is_err(), "{taken:?}");
+    let refusal = taken.expect_err("the take refuses the other directory's lock");
+    assert!(
+        refusal.contains("taken under the lock of"),
+        "the refusal names both state directories: {refusal}"
+    );
     assert!(
         !other_state.join(super::STORE_DIR).exists(),
         "the other directory's store stays absent"
@@ -1257,6 +1562,75 @@ fn a_device_write_that_fails_after_the_pause_began_ends_the_soak_fill() {
     remove(&state);
 }
 
+/// Returns `[held, second]` for two writes of the same fill. The caller must release `held`.
+fn fill_with_two_writes(
+    scene: &mut Scene<'_, '_, '_, '_>,
+) -> Option<[crate::storage::device::CommandToken; 2]> {
+    let control = scene.soak.device.clone().unwrap();
+    for _ in 0..40 {
+        let first = staged_fill(scene)?;
+        control.hold(first);
+        for _ in 0..8 {
+            let outstanding = scene.soak.filling.as_ref().map_or(0, |filling| {
+                filling.fill.outstanding_commands(&scene.soak.volume)
+            });
+            if outstanding == 2 {
+                let tokens = write_tokens(&control);
+                let at = tokens.iter().position(|token| *token == first)?;
+                return tokens.get(at + 1).map(|second| [first, *second]);
+            }
+            scene.step();
+        }
+        control.release(first);
+    }
+    None
+}
+
+#[test]
+fn a_device_write_that_fails_beside_an_outstanding_write_of_a_paused_fill_ends_the_soak_fill() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    use crate::storage::device::sim::Fault;
+    let (state, mut lock) = scratch("reach-pause-failure-beside-held");
+    let device = media(MEDIA);
+    let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
+        let live = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Live;
+        assert!(scene.until(400, live));
+        let control = scene.soak.device.clone().unwrap();
+        let [held, failed] =
+            fill_with_two_writes(scene).expect("premise: a fill with two writes at the device");
+        control.fault(
+            failed,
+            Fault::Status(crate::storage::DeviceStatus::Kernel(-5)),
+        );
+        close_by_an_unavailable_read(scene, lock);
+        let filling = scene.soak.filling.as_ref();
+        let filling = filling.expect("premise: the pause holds the fill for its outstanding write");
+        assert!(filling.paused, "premise: the fill is the pause's");
+        assert!(
+            filling.fill.terminal_failed(&scene.soak.volume),
+            "premise: the device failed one write"
+        );
+        assert_eq!(
+            filling.fill.outstanding_commands(&scene.soak.volume),
+            1,
+            "premise: the held write is outstanding"
+        );
+        assert!(
+            matches!(scene.soak.failure(), Some(SoakFailure::Fill { .. })),
+            "the pause recorded the failed write: {:?}",
+            scene.soak.failure()
+        );
+        control.release(held);
+    })
+    .unwrap();
+    assert!(
+        matches!(run.failure, Some(SoakFailure::Fill { .. })),
+        "{run:?}"
+    );
+    drop(lock);
+    remove(&state);
+}
+
 #[test]
 fn a_run_that_ends_paused_after_it_served_ends_unrenewed() {
     let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
@@ -1482,6 +1856,74 @@ fn a_handle_that_fails_its_check_while_the_window_reads_open_starts_no_work_in_t
     remove(&other_state);
 }
 
+/// After the volume reaches `Readiness::Live`, enrolling another store's read with the run's attempt count causes
+/// `SoakFailure::Label` on the next turn.
+#[test]
+fn a_checked_handle_that_takes_another_store_s_read_at_its_own_attempt_ends_label() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    let (other_state, mut other_lock) = scratch("reach-swap-equal-source");
+    let foreign = (0..2)
+        .map(|_| open(&mut other_lock, &nvme()).unwrap().read)
+        .last()
+        .unwrap();
+    let (state, mut lock) = scratch("reach-swap-equal");
+    open(&mut lock, &nvme()).unwrap();
+    assert_eq!(
+        foreign.read().value().attempts,
+        shard_now(&lock).attempts + 1,
+        "premise: the foreign read names the attempt the run's own bump takes"
+    );
+    let device = media(MEDIA);
+    let mut foreign = Some(foreign);
+    let run = run_over(&mut lock, &device, WIDE, |scene, _| {
+        let live = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Live;
+        assert!(scene.until(400, live), "the first read opens the window");
+        assert_eq!(scene.soak.failure(), None);
+        let admitted = scene.soak.next_id;
+        scene.records.enroll(foreign.take());
+        scene.step();
+        assert_eq!(scene.soak.failure(), Some(SoakFailure::Label));
+        assert_eq!(
+            scene.soak.next_id, admitted,
+            "the failing turn admits nothing"
+        );
+    })
+    .unwrap();
+    assert_eq!(run.failure, Some(SoakFailure::Label), "{run:?}");
+    drop((lock, other_lock));
+    remove(&state);
+    remove(&other_state);
+}
+
+/// Enrolling the store's later bump read, which names the next attempt, causes `SoakFailure::Label` before the
+/// handle sends a shard-record read or the device accepts a write.
+#[test]
+fn a_handle_enrolled_for_a_later_tenure_of_its_own_store_ends_label_ahead_of_any_read() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    let (state, mut lock) = scratch("reach-later-tenure");
+    let device = media(MEDIA);
+    let before = device.borrow().clone();
+    let run = run_over(&mut lock, &device, WIDE, |scene, lock| {
+        let later = open(lock, &nvme()).unwrap().read;
+        assert_eq!(
+            later.read().value().attempts,
+            scene.soak.volume.tenure().target().attempts + 1,
+            "premise: the later bump names the next attempt"
+        );
+        scene.records.enroll(Some(later));
+        scene.step();
+        assert_eq!(scene.soak.failure(), Some(SoakFailure::Label));
+        assert_eq!(scene.records.sent_at(), None, "no read was sent");
+    })
+    .unwrap();
+    assert_eq!(run.failure, Some(SoakFailure::Label), "{run:?}");
+    assert_eq!(run.writes, 0, "{run:?}");
+    assert!(*device.borrow() == before, "the device keeps every byte");
+    assert_eq!(run.label, None, "{run:?}");
+    drop(lock);
+    remove(&state);
+}
+
 /// The returned `ReadOp` identifies the read admitted before the window closed.
 fn a_read_behind_a_renewed_closure(
     scene: &mut Scene<'_, '_, '_, '_>,
@@ -1547,6 +1989,7 @@ fn a_withdrawal_outside_a_due_read_behind_a_renewed_closure_fails_the_run_withdr
 
 #[test]
 fn a_quiesced_read_behind_a_renewed_closure_is_the_pause_s_only_while_no_withdrawal_stands() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     use crate::storage::ReadStatus;
     for withdraw in [false, true] {
         let (state, mut lock) = scratch(&format!("reach-quiesced-behind-closure-{withdraw}"));
@@ -1567,15 +2010,105 @@ fn a_quiesced_read_behind_a_renewed_closure_is_the_pause_s_only_while_no_withdra
                 "withdrawn {withdraw}: {failure:?}"
             );
             assert!(withdraw || failure.is_none(), "{failure:?}");
-        });
+        })
+        .unwrap();
         drop(run);
         drop(lock);
         remove(&state);
     }
 }
 
+/// The record window expires after a turn's pause check with no fill open, and that turn's poll refuses a read's
+/// next command. The poll counts the closure, so the read's `Quiesced` end is the pause's even when the next turn's
+/// shard read reopens the window before that end arrives. Reading `n` of the serving clock inside the poll moves
+/// the clock to the window's end; the case holds for each `n` and names the readings that met the later command.
+#[test]
+fn a_later_command_refused_at_a_closure_the_next_read_renews_ends_its_read_as_the_pause_s() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    let several = |len: usize| len > 2 * BUFFER as usize;
+    let mut refused_later = Vec::new();
+    for n in 1..=24 {
+        let (state, mut lock) = scratch(&format!("reach-closure-inside-poll-{n}"));
+        let device = media(MEDIA);
+        let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
+            let long = |soak: &SimSoak<'_, '_>| {
+                soak.volume.readiness() == Readiness::Live
+                    && soak.filling.is_none()
+                    && soak.reads.is_empty()
+                    && soak
+                        .published
+                        .iter()
+                        .flatten()
+                        .any(|published| several(published.len))
+            };
+            assert!(
+                scene.until(4000, long),
+                "premise: a published body of several commands with nothing in flight"
+            );
+            let key = scene
+                .soak
+                .published
+                .iter()
+                .position(|published| published.is_some_and(|published| several(published.len)))
+                .unwrap() as u8;
+            let control = scene.soak.device.clone().unwrap();
+            let _ = scene.soak.read(key);
+            let read = scene.soak.reads.last();
+            let read = read.expect("premise: the read is admitted");
+            let (op, closures) = (read.op, read.closures);
+            let sent = control.accepted(Operation::Read);
+            STEP_AT.set(Some((n, WINDOW)));
+            scene.soak.poll();
+            if STEP_AT.take().is_some() {
+                return;
+            }
+            let later = scene
+                .soak
+                .reads
+                .iter()
+                .find(|read| read.op == op)
+                .is_some_and(|read| !read.bytes.is_empty() && read.bytes.len() < read.len)
+                && control.accepted(Operation::Read) == sent;
+            scene.step();
+            assert!(
+                scene.soak.volume.record_window_open(),
+                "reading {n}: the next turn's read renews"
+            );
+            for _ in 0..4 {
+                scene.step();
+            }
+            assert_eq!(
+                scene.soak.failure(),
+                None,
+                "reading {n}: a Quiesced end behind the closure is the pause's"
+            );
+            if later {
+                refused_later.push(n);
+                assert!(
+                    scene.soak.reads.iter().all(|read| read.op != op),
+                    "reading {n}: the read ended"
+                );
+                assert_eq!(
+                    scene.soak.closures,
+                    closures + 1,
+                    "reading {n}: the poll counted the closure"
+                );
+            }
+        })
+        .unwrap();
+        assert_eq!(run.failure, None, "reading {n}: {run:?}");
+        drop(lock);
+        remove(&state);
+    }
+    assert!(
+        !refused_later.is_empty(),
+        "a reading inside the poll meets the window's end at the read's later command"
+    );
+}
+
 #[test]
 fn a_closed_storage_at_a_closed_window_fails_the_run_at_its_read_and_its_fill() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let published = |soak: &SimSoak<'_, '_>| {
         soak.volume.readiness() == Readiness::Live && soak.published.iter().any(Option::is_some)
     };
@@ -1603,7 +2136,8 @@ fn a_closed_storage_at_a_closed_window_fails_the_run_at_its_read_and_its_fill() 
             "{:?}",
             scene.soak.failure()
         );
-    });
+    })
+    .unwrap();
     drop(run);
     drop(lock);
     remove(&state);
@@ -1637,7 +2171,8 @@ fn a_closed_storage_at_a_closed_window_fails_the_run_at_its_read_and_its_fill() 
         scene.soak.storage.close();
         scene.soak.advance();
         assert_eq!(scene.soak.failure(), Some(SoakFailure::Fill { key }));
-    });
+    })
+    .unwrap();
     drop(run);
     drop(lock);
     remove(&state);
@@ -1771,6 +2306,7 @@ fn successful_reads_that_leave_the_window_closed_end_the_run_unrenewed_with_no_s
 
 #[test]
 fn a_pause_longer_than_a_window_of_turns_cuts_no_empty_window() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let (state, mut lock) = scratch("reach-long-pause");
     let device = media(MEDIA);
     let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
@@ -1785,7 +2321,8 @@ fn a_pause_longer_than_a_window_of_turns_cuts_no_empty_window() {
         assert!(scene.soak.paused(), "no read was due");
         assert_eq!(scene.soak.window, window, "the pause cut no window");
         assert_eq!(scene.soak.failure(), None);
-    });
+    })
+    .unwrap();
     drop(run);
     drop(lock);
     remove(&state);
@@ -1834,6 +2371,7 @@ fn a_withdrawing_read_that_lands_with_a_fill_write_in_flight_drains_the_write_at
 
 #[test]
 fn format_and_begin_replay_refuse_label_at_their_own_boundary_with_no_device_write() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     use crate::failover::records::VolumeId;
     use crate::net::ownership::Shard;
     let (state, mut lock) = scratch("reach-label-boundary");
@@ -1903,7 +2441,8 @@ fn format_and_begin_replay_refuse_label_at_their_own_boundary_with_no_device_wri
         }
         assert_eq!(write_tokens(&control).len(), writes, "no device write");
         assert_eq!(shard_now(lock).label, label, "the run's label stands");
-    });
+    })
+    .unwrap();
     drop(run);
     drop(lock);
     remove(&state);

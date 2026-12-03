@@ -41,14 +41,13 @@ form and a run on the head form differ by those calls on a single-reach cell, an
 `ebs`, where the head form's rig draws a tenancy with no store handle, its window check reads open off the record
 basis, and its format and replay are the volume's own.
 
-`head_form!` holds what the start commit's crate cannot express in three files: the simulated rig's statement of
-single reach (`cell/sim.rs`), the module line of the owner's single-reach cases (`cell/owner_tests.rs`, whose
-module `cell/owner_reach_tests.rs` the start tree keeps as text), and the single-reach lines of the capped
-driver's case `the_wrapper_forwards_the_reservation_methods_to_the_inner_driver` (`cell/cap_tests.rs`).
+`head_form!` holds what the start commit's crate cannot express in two files: the simulated rig's statement of
+single reach (`cell/sim.rs`) and the module line of the owner's single-reach cases (`cell/owner_tests.rs`, whose
+module `cell/owner_reach_tests.rs` the start tree keeps as text).
 The case `binding_tests::the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file` holds one use in
-each of those three files and none in any other file of this directory. The capped driver's forward of the
-single-reach statement (`cell/cap.rs`) names `forward_single_reach!` alone, whose body stands in the binding file,
-as the next paragraph states.
+each of those two files and none in any other file of this directory. The capped driver's forward of the
+single-reach statement (`cell/cap.rs`) names `forward_single_reach!` alone, whose body and case stand in the
+binding file, as the next paragraph states.
 
 The binding file also holds the macro `forward_single_reach!`, which `cell/cap.rs` expands inside the capped
 driver's `Disk` impl. In `cell/binding.rs` it expands to `single_reach`, the forward of the inner driver's
