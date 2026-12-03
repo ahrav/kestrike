@@ -1894,7 +1894,12 @@ hardware() {
 # hardware manifest before the build starts. FIS_STEP_SECONDS is the workflow step's `timeout` budget
 # (225 minutes): a campaign runs the profiles of one attachment mode, and the four
 # single-attachment profiles, the largest such set, need 12900 s under a 60 s
-# effect timeout, leaving the build about eight minutes before the campaign is refused.
+# effect timeout, leaving 480 s before the campaign is refused. That
+# allowance covers two builds: the kestrike library's test build, then the `fis-controller`
+# tool's build through `scripts/tool.sh`, which gets the seconds the first build leaves. The
+# tool's three cold builds took 28.1 s, 28.7 s and 28.4 s on an aarch64 host with 32
+# processors; each run started with an empty build directory. These timings apply only to the
+# tool build on that host.
 # FIS_KILL_GRACE_SECONDS is the step's `--kill-after`, the time the controller's
 # cleanup has after the step's signal; the controller admits only contracts
 # whose cleanup fits it.

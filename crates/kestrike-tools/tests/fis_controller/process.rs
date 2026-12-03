@@ -74,7 +74,7 @@ fn set_operator(fixture: &mut Fixture, key: &str, changed: Value) {
     members.insert(key, changed);
 }
 
-#[ignore = "a process case of the FIS controller; run it with --ignored"]
+#[ignore = "a process case of the FIS controller: it starts the controller and its stand-ins as processes under time limits a loaded gate runner can pass, so the job fis-controller runs it on the schedule and on dispatch, with --ignored"]
 #[test]
 fn a_malformed_operator_contract_is_rejected_and_the_campaign_lists_unprovisioned_profiles() {
     let mut fixture = Fixture::new("malformed-contract");
@@ -106,7 +106,7 @@ fn a_malformed_operator_contract_is_rejected_and_the_campaign_lists_unprovisione
     );
 }
 
-#[ignore = "a process case of the FIS controller; run it with --ignored"]
+#[ignore = "a process case of the FIS controller: it starts the controller and its stand-ins as processes under time limits a loaded gate runner can pass, so the job fis-controller runs it on the schedule and on dispatch, with --ignored"]
 #[test]
 fn the_platform_row_is_admitted_from_the_hardware_manifest_the_case_runs_under() {
     let mut fixture = Fixture::new("platform-row");
@@ -158,7 +158,7 @@ fn the_platform_row_is_admitted_from_the_hardware_manifest_the_case_runs_under()
     );
 }
 
-#[ignore = "a process case of the FIS controller; run it with --ignored"]
+#[ignore = "a process case of the FIS controller: it starts the controller and its stand-ins as processes under time limits a loaded gate runner can pass, so the job fis-controller runs it on the schedule and on dispatch, with --ignored"]
 #[test]
 fn a_host_naming_no_platform_row_is_rejected_before_any_aws_call_or_case() {
     let mut fixture = Fixture::new("no-row");
@@ -185,7 +185,7 @@ fn a_host_naming_no_platform_row_is_rejected_before_any_aws_call_or_case() {
     }
 }
 
-#[ignore = "a process case of the FIS controller; run it with --ignored"]
+#[ignore = "a process case of the FIS controller: it starts the controller and its stand-ins as processes under time limits a loaded gate runner can pass, so the job fis-controller runs it on the schedule and on dispatch, with --ignored"]
 #[test]
 fn a_campaign_starts_no_profile_after_one_that_left_custody_held() {
     let mut fixture = Fixture::new("campaign-held");
@@ -219,7 +219,7 @@ fn a_campaign_starts_no_profile_after_one_that_left_custody_held() {
     );
 }
 
-#[ignore = "a process case of the FIS controller; run it with --ignored"]
+#[ignore = "a process case of the FIS controller: it starts the controller and its stand-ins as processes under time limits a loaded gate runner can pass, so the job fis-controller runs it on the schedule and on dispatch, with --ignored"]
 #[test]
 fn the_case_deadline_covers_every_controller_phase_and_an_effect_timeout_past_the_case_is_rejected()
 {
@@ -252,7 +252,7 @@ fn the_case_deadline_covers_every_controller_phase_and_an_effect_timeout_past_th
     );
 }
 
-#[ignore = "a process case of the FIS controller; run it with --ignored"]
+#[ignore = "a process case of the FIS controller: it starts the controller and its stand-ins as processes under time limits a loaded gate runner can pass, so the job fis-controller runs it on the schedule and on dispatch, with --ignored"]
 #[test]
 fn a_second_controller_on_the_host_exits_held_before_any_call() {
     let mut fixture = Fixture::new("second-controller");
@@ -278,7 +278,7 @@ fn a_second_controller_on_the_host_exits_held_before_any_call() {
     drop(holder);
 }
 
-#[ignore = "a process case of the FIS controller; run it with --ignored"]
+#[ignore = "a process case of the FIS controller: it starts the controller and its stand-ins as processes under time limits a loaded gate runner can pass, so the job fis-controller runs it on the schedule and on dispatch, with --ignored"]
 #[test]
 fn a_polling_interval_that_is_negative_or_not_finite_is_rejected_before_any_call() {
     let fixture = Fixture::new("poll-finite");
@@ -313,7 +313,7 @@ fn a_polling_interval_that_is_negative_or_not_finite_is_rejected_before_any_call
     }
 }
 
-#[ignore = "a process case of the FIS controller; run it with --ignored"]
+#[ignore = "a process case of the FIS controller: it starts the controller and its stand-ins as processes under time limits a loaded gate runner can pass, so the job fis-controller runs it on the schedule and on dispatch, with --ignored"]
 #[test]
 fn a_host_a_custody_marker_quarantines_runs_no_fis_profile() {
     let mut fixture = Fixture::new("custody-held");
@@ -353,7 +353,7 @@ fn a_host_a_custody_marker_quarantines_runs_no_fis_profile() {
     }
 }
 
-#[ignore = "a process case of the FIS controller; run it with --ignored"]
+#[ignore = "a process case of the FIS controller: it starts the controller and its stand-ins as processes under time limits a loaded gate runner can pass, so the job fis-controller runs it on the schedule and on dispatch, with --ignored"]
 #[test]
 fn an_operator_whose_cleanup_after_a_signal_outlasts_the_kill_grace_is_rejected() {
     use kestrike_tools::fis_controller::{
@@ -406,7 +406,7 @@ fn an_operator_whose_cleanup_after_a_signal_outlasts_the_kill_grace_is_rejected(
     }
 }
 
-#[ignore = "a process case of the FIS controller; run it with --ignored"]
+#[ignore = "a process case of the FIS controller: it starts the controller and its stand-ins as processes under time limits a loaded gate runner can pass, so the job fis-controller runs it on the schedule and on dispatch, with --ignored"]
 #[test]
 fn an_aws_call_limit_that_is_not_finite_is_rejected_before_any_call() {
     let fixture = Fixture::new("aws-finite");
@@ -441,7 +441,7 @@ fn an_aws_call_limit_that_is_not_finite_is_rejected_before_any_call() {
     }
 }
 
-#[ignore = "a process case of the FIS controller; run it with --ignored"]
+#[ignore = "a process case of the FIS controller: it starts the controller and its stand-ins as processes under time limits a loaded gate runner can pass, so the job fis-controller runs it on the schedule and on dispatch, with --ignored"]
 #[test]
 fn a_symlink_planted_under_a_mark_s_name_is_refused_rather_than_followed() {
     let mut fixture = Fixture::new("mark-link");
@@ -471,7 +471,7 @@ fn a_symlink_planted_under_a_mark_s_name_is_refused_rather_than_followed() {
     );
 }
 
-#[ignore = "a process case of the FIS controller; run it with --ignored"]
+#[ignore = "a process case of the FIS controller: it starts the controller and its stand-ins as processes under time limits a loaded gate runner can pass, so the job fis-controller runs it on the schedule and on dispatch, with --ignored"]
 #[test]
 fn an_unwritable_custody_directory_is_rejected_before_any_call() {
     let mut fixture = Fixture::new("custody-unwritable");
@@ -490,7 +490,7 @@ fn an_unwritable_custody_directory_is_rejected_before_any_call() {
     rejected(&fixture, &ran, "not writable");
 }
 
-#[ignore = "a process case of the FIS controller; run it with --ignored"]
+#[ignore = "a process case of the FIS controller: it starts the controller and its stand-ins as processes under time limits a loaded gate runner can pass, so the job fis-controller runs it on the schedule and on dispatch, with --ignored"]
 #[test]
 fn a_symlink_planted_under_the_receipt_s_name_is_refused_rather_than_followed() {
     let mut fixture = Fixture::new("receipt-link");
@@ -508,7 +508,7 @@ fn a_symlink_planted_under_the_receipt_s_name_is_refused_rather_than_followed() 
     assert_eq!(fs::read_to_string(&target).expect("reads"), "kept\n");
 }
 
-#[ignore = "a process case of the FIS controller; run it with --ignored"]
+#[ignore = "a process case of the FIS controller: it starts the controller and its stand-ins as processes under time limits a loaded gate runner can pass, so the job fis-controller runs it on the schedule and on dispatch, with --ignored"]
 #[test]
 fn a_symlink_planted_under_the_observer_log_s_name_is_refused_before_the_spawn() {
     let mut fixture = Fixture::new("observer-link");
@@ -526,7 +526,7 @@ fn a_symlink_planted_under_the_observer_log_s_name_is_refused_before_the_spawn()
     assert_eq!(fs::read_to_string(&target).expect("reads"), "kept\n");
 }
 
-#[ignore = "a process case of the FIS controller; run it with --ignored"]
+#[ignore = "a process case of the FIS controller: it starts the controller and its stand-ins as processes under time limits a loaded gate runner can pass, so the job fis-controller runs it on the schedule and on dispatch, with --ignored"]
 #[test]
 fn a_campaign_naming_no_profile_under_a_contract_is_rejected_rather_than_green() {
     let mut fixture = Fixture::new("campaign-none");
@@ -538,7 +538,7 @@ fn a_campaign_naming_no_profile_under_a_contract_is_rejected_rather_than_green()
     rejected(&fixture, &ran, "names no profile");
 }
 
-#[ignore = "a process case of the FIS controller; run it with --ignored"]
+#[ignore = "a process case of the FIS controller: it starts the controller and its stand-ins as processes under time limits a loaded gate runner can pass, so the job fis-controller runs it on the schedule and on dispatch, with --ignored"]
 #[test]
 fn an_episode_name_that_is_not_one_path_component_is_rejected() {
     let fixture = Fixture::new("episode-name");
@@ -576,7 +576,7 @@ fn an_episode_name_that_is_not_one_path_component_is_rejected() {
     }
 }
 
-#[ignore = "a process case of the FIS controller; run it with --ignored"]
+#[ignore = "a process case of the FIS controller: it starts the controller and its stand-ins as processes under time limits a loaded gate runner can pass, so the job fis-controller runs it on the schedule and on dispatch, with --ignored"]
 #[test]
 fn an_episode_name_whose_template_tag_would_overflow_is_rejected_before_any_case_runs() {
     let mut fixture = Fixture::new("tag-overflow");
@@ -661,7 +661,7 @@ fn an_episode_name_whose_template_tag_would_overflow_is_rejected_before_any_case
     );
 }
 
-#[ignore = "a process case of the FIS controller; run it with --ignored"]
+#[ignore = "a process case of the FIS controller: it starts the controller and its stand-ins as processes under time limits a loaded gate runner can pass, so the job fis-controller runs it on the schedule and on dispatch, with --ignored"]
 #[test]
 fn a_manifest_profile_name_that_is_not_one_path_component_is_rejected_before_any_call() {
     let mut fixture = Fixture::new("profile-name");
@@ -686,7 +686,7 @@ fn a_manifest_profile_name_that_is_not_one_path_component_is_rejected_before_any
     );
 }
 
-#[ignore = "a process case of the FIS controller; run it with --ignored"]
+#[ignore = "a process case of the FIS controller: it starts the controller and its stand-ins as processes under time limits a loaded gate runner can pass, so the job fis-controller runs it on the schedule and on dispatch, with --ignored"]
 #[test]
 fn a_manifest_profile_with_an_unknown_attachment_mode_is_rejected_before_any_call() {
     let mut fixture = Fixture::new("attachment-mode");
@@ -721,7 +721,7 @@ fn multi_attach() -> Value {
     ])
 }
 
-#[ignore = "a process case of the FIS controller; run it with --ignored"]
+#[ignore = "a process case of the FIS controller: it starts the controller and its stand-ins as processes under time limits a loaded gate runner can pass, so the job fis-controller runs it on the schedule and on dispatch, with --ignored"]
 #[test]
 fn a_multi_attach_contract_declares_one_instance_and_a_campaign_serves_one_mode() {
     let mut fixture = Fixture::new("multi-attach");
@@ -754,7 +754,7 @@ fn a_multi_attach_contract_declares_one_instance_and_a_campaign_serves_one_mode(
     rejected(&fixture, &ran, "one volume serves one mode");
 }
 
-#[ignore = "a process case of the FIS controller; run it with --ignored"]
+#[ignore = "a process case of the FIS controller: it starts the controller and its stand-ins as processes under time limits a loaded gate runner can pass, so the job fis-controller runs it on the schedule and on dispatch, with --ignored"]
 #[test]
 fn a_latency_profile_whose_direction_flags_are_not_booleans_is_rejected_before_any_call() {
     let mut fixture = Fixture::new("direction");
@@ -774,7 +774,7 @@ fn a_latency_profile_whose_direction_flags_are_not_booleans_is_rejected_before_a
     );
 }
 
-#[ignore = "a process case of the FIS controller; run it with --ignored"]
+#[ignore = "a process case of the FIS controller: it starts the controller and its stand-ins as processes under time limits a loaded gate runner can pass, so the job fis-controller runs it on the schedule and on dispatch, with --ignored"]
 #[test]
 fn a_profile_whose_latency_or_action_the_manifest_cannot_shape_is_rejected_before_any_call() {
     let mut fixture = Fixture::new("latency-shape");
@@ -845,7 +845,7 @@ fn a_profile_whose_latency_or_action_the_manifest_cannot_shape_is_rejected_befor
     }
 }
 
-#[ignore = "a process case of the FIS controller; run it with --ignored"]
+#[ignore = "a process case of the FIS controller: it starts the controller and its stand-ins as processes under time limits a loaded gate runner can pass, so the job fis-controller runs it on the schedule and on dispatch, with --ignored"]
 #[test]
 fn a_zero_polling_interval_is_rejected_before_any_call() {
     let mut fixture = Fixture::new("poll-zero");
@@ -878,7 +878,7 @@ fn whole(document: &Value, path: &[&str]) -> u64 {
     }
 }
 
-#[ignore = "a process case of the FIS controller; run it with --ignored"]
+#[ignore = "a process case of the FIS controller: it starts the controller and its stand-ins as processes under time limits a loaded gate runner can pass, so the job fis-controller runs it on the schedule and on dispatch, with --ignored"]
 #[test]
 fn the_campaign_budget_counts_every_bounded_phase() {
     let mut fixture = Fixture::new("budget-phases");
@@ -952,7 +952,7 @@ fn the_campaign_budget_counts_every_bounded_phase() {
     assert!(!fixture.at("calls.log").exists());
 }
 
-#[ignore = "a process case of the FIS controller; run it with --ignored"]
+#[ignore = "a process case of the FIS controller: it starts the controller and its stand-ins as processes under time limits a loaded gate runner can pass, so the job fis-controller runs it on the schedule and on dispatch, with --ignored"]
 #[test]
 fn an_operator_contract_without_a_positive_effect_timeout_is_rejected_before_any_call() {
     let mut fixture = Fixture::new("effect-positive");
@@ -964,7 +964,7 @@ fn an_operator_contract_without_a_positive_effect_timeout_is_rejected_before_any
     }
 }
 
-#[ignore = "a process case of the FIS controller; run it with --ignored"]
+#[ignore = "a process case of the FIS controller: it starts the controller and its stand-ins as processes under time limits a loaded gate runner can pass, so the job fis-controller runs it on the schedule and on dispatch, with --ignored"]
 #[test]
 fn an_operator_contract_with_a_malformed_field_is_rejected_before_any_call() {
     let mut fixture = Fixture::new("malformed-field");
@@ -990,7 +990,7 @@ fn an_operator_contract_with_a_malformed_field_is_rejected_before_any_call() {
     }
 }
 
-#[ignore = "a process case of the FIS controller; run it with --ignored"]
+#[ignore = "a process case of the FIS controller: it starts the controller and its stand-ins as processes under time limits a loaded gate runner can pass, so the job fis-controller runs it on the schedule and on dispatch, with --ignored"]
 #[test]
 fn an_operator_document_that_is_not_an_object_is_rejected_before_any_call() {
     let fixture = Fixture::new("operator-document");
@@ -1024,7 +1024,7 @@ fn an_operator_document_that_is_not_an_object_is_rejected_before_any_call() {
     }
 }
 
-#[ignore = "a process case of the FIS controller; run it with --ignored"]
+#[ignore = "a process case of the FIS controller: it starts the controller and its stand-ins as processes under time limits a loaded gate runner can pass, so the job fis-controller runs it on the schedule and on dispatch, with --ignored"]
 #[test]
 fn a_campaign_past_its_budget_or_naming_an_undeclared_profile_is_rejected() {
     let fixture = Fixture::new("campaign-budget");
@@ -1092,7 +1092,7 @@ fn without_aws(fixture: &mut Fixture, path: &std::path::Path) -> Ran {
     )
 }
 
-#[ignore = "a process case of the FIS controller; run it with --ignored"]
+#[ignore = "a process case of the FIS controller: it starts the controller and its stand-ins as processes under time limits a loaded gate runner can pass, so the job fis-controller runs it on the schedule and on dispatch, with --ignored"]
 #[test]
 fn an_entry_with_no_aws_named_and_none_on_its_path_makes_no_call() {
     let mut fixture = Fixture::new("no-aws");
@@ -1174,7 +1174,7 @@ fn signalled_at_the_describe(
     (status, out, err, fixture)
 }
 
-#[ignore = "a process case of the FIS controller; run it with --ignored"]
+#[ignore = "a process case of the FIS controller: it starts the controller and its stand-ins as processes under time limits a loaded gate runner can pass, so the job fis-controller runs it on the schedule and on dispatch, with --ignored"]
 #[test]
 fn a_hangup_reaches_no_signal_record_and_ends_the_controller_by_its_default_action() {
     use std::os::unix::process::ExitStatusExt;

@@ -814,7 +814,7 @@ fn the_stand_in_and_the_mappings_sentence_hold_under_a_temporary_directory_of_an
     std::fs::remove_dir(&apostrophe).expect("the directory is empty");
 }
 
-#[ignore = "a process case of the FIS controller; run it with --ignored"]
+#[ignore = "a process case of the FIS controller: it starts the controller and its stand-ins as processes under time limits a loaded gate runner can pass, so the job fis-controller runs it on the schedule and on dispatch, with --ignored"]
 #[test]
 fn a_start_makes_one_cli_attempt_whatever_the_parent_allows() {
     use crate::fis_support::process::{Fixture, Run, volume};

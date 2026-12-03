@@ -214,7 +214,7 @@ fn built(fixture: &mut Fixture) {
     ]);
 }
 
-#[ignore = "a process case of the FIS controller; run it with --ignored"]
+#[ignore = "a process case of the FIS controller: it starts the controller and its stand-ins as processes under time limits a loaded gate runner can pass, so the job fis-controller runs it on the schedule and on dispatch, with --ignored"]
 #[test]
 fn the_built_tool_holds_an_episode_rejects_input_and_records_a_sigterm() {
     let mut fixture = Fixture::new("tool-built");
