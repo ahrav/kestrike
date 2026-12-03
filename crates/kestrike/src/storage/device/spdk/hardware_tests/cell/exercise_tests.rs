@@ -2743,6 +2743,20 @@ fn a_successor_filled_on_the_pattern_above_its_former_passes_rule_6s_version_cla
         "the former's next act is an invalidation at version 1 of a key it would fill again"
     );
     let based = pattern().starting_at(2).unwrap();
+    let none = Ledger {
+        header: theirs.header.clone(),
+        lines: Vec::new(),
+    };
+    let peer = Peer {
+        open: &before,
+        ledger: &none,
+        base: 3,
+    };
+    assert_eq!(
+        successor_pattern(pattern(), &after, Some(peer)).unwrap(),
+        pattern().starting_at(4).unwrap(),
+        "a former of a header alone starts its pattern at the peer's base"
+    );
     let unfilled = Ledger {
         header: own.header.clone(),
         lines: Vec::new(),
