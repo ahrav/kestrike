@@ -2880,6 +2880,10 @@ fn unit_write_under(session: impl FnOnce(u64) -> u64) -> UnitWritten {
 fn a_stage_of_another_session_ends_the_pass_abandoned_with_no_unit_write() {
     let refused = unit_write_under(|own| own + 2);
     assert_eq!(refused.step.0, 7, "the pass ends");
+    assert_eq!(
+        refused.step, refused.finished,
+        "the pass ends as it finishes"
+    );
     assert_eq!(refused.abandoned, 1, "the pass ends abandoned");
     assert_eq!(refused.writes, 0, "no unit write reaches the device");
     let control = unit_write_under(|own| own);

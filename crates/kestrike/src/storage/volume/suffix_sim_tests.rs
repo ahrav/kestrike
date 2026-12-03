@@ -1948,6 +1948,7 @@ fn a_delta_terminal_that_lands_under_a_later_tenure_fails_the_metadata_and_moves
         "premise: the one sealed block is outstanding below the durable prefix"
     );
     let writes = submitted(&dev.control, Operation::Write).len();
+    dev.volume.metadata.delta_retry = (u64::MAX - 1, 1);
     dev.volume.serve_later_tenure();
     let samples = storage.platform.samples_taken();
     tick(&mut dev.volume, &dev.control);
@@ -1955,6 +1956,15 @@ fn a_delta_terminal_that_lands_under_a_later_tenure_fails_the_metadata_and_moves
         (kept(), prefix()),
         before,
         "the outstanding block, the durable prefix and the prefix word stay"
+    );
+    assert_eq!(
+        dev.volume.metadata.delta_retry,
+        (u64::MAX - 1, 1),
+        "the retry time and count stay"
+    );
+    assert!(
+        dev.volume.metadata.commands[JOURNAL].is_none(),
+        "nothing is staged"
     );
     assert_eq!(
         dev.volume.metadata.delta,
@@ -2680,7 +2690,7 @@ fn a_store_step_over_a_log_that_never_opened_samples_it_only_on_a_storage_of_the
                 ..own
             };
             let whole = || storage.with_suffix(|log| format!("{log:?}")).unwrap();
-            let unchanged = whole();
+            let (unchanged, set) = (whole(), format!("{possible:?}"));
             let (unheld, due) = suffix_step(
                 &mut host,
                 &mut possible,
@@ -2705,6 +2715,7 @@ fn a_store_step_over_a_log_that_never_opened_samples_it_only_on_a_storage_of_the
                 "{arm}: the pair, the capacity and the ends stay"
             );
             assert_eq!(whole(), unchanged, "{arm}: the log and its flag stay");
+            assert_eq!(format!("{possible:?}"), set, "{arm}: the set stays");
         }
         let (stepped, due) = suffix_step(
             &mut host,

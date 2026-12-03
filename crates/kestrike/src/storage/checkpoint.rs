@@ -1034,7 +1034,7 @@ pub struct SuffixDue {
 
 struct Sampled {
     suffix: Suffix,
-    end: Option<u64>,
+    extension: Option<u64>,
     durable: u64,
     due: SuffixDue,
     bound: u64,
@@ -1086,7 +1086,7 @@ pub fn suffix_step<S: Store, L: WatermarkLog, P: super::Platform>(
         let extend = log.needs_extension(bounds.margin) && end > log.recorded().end;
         Some(Sampled {
             suffix: log.recorded(),
-            end: extend.then_some(end),
+            extension: extend.then_some(end),
             durable: log.durable(),
             due: SuffixDue {
                 handoff: log.handoff_due(bounds.margin),
@@ -1097,7 +1097,7 @@ pub fn suffix_step<S: Store, L: WatermarkLog, P: super::Platform>(
     });
     let Ok(Some(Sampled {
         suffix,
-        end,
+        extension: end,
         durable,
         due,
         bound,
