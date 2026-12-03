@@ -2778,18 +2778,26 @@ fn a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_st
         for through_the_lock in [false, true] {
             local.hold(&own).unwrap();
             fs::write(&path, planted).unwrap();
-            failing(step);
+            SCRIPT.set(Some(Script {
+                outcomes: vec![(step, Scripted::Errno(libc::EIO)); 3],
+                reached: vec![],
+                observe: Box::new(|_| {}),
+            }));
             let released = match through_the_lock {
                 true => setup.lock.release_held(&own),
                 false => local.release_hold(&own),
             };
-            let steps = SCRIPT.take().unwrap().reached;
+            let steps: Vec<_> = SCRIPT.take().unwrap().reached;
+            let steps: Vec<_> = steps.into_iter().map(|reached| reached.0).collect();
             assert_eq!(released, Err(AdmissionError::DurableWrite), "{step:?}");
             assert_eq!(hold_files(&setup), 1, "{step:?}: the hold stands");
             let bytes = fs::read(&path).unwrap();
-            if step == RecordStep::Unlink {
+            if step == RecordStep::DirectoryOpen {
+                assert_eq!(bytes, planted, "a failed directory open runs no unlink");
+                assert_eq!(steps, [RecordStep::DirectoryOpen]);
+            } else if step == RecordStep::Unlink {
                 assert_eq!(bytes, planted, "a failed unlink's entry is not replaced");
-                assert_eq!(steps.len(), 1, "{steps:?}");
+                assert_eq!(steps, [RecordStep::DirectoryOpen, RecordStep::Unlink]);
             } else {
                 assert_eq!(
                     LocalRecord::decode(&bytes),
@@ -2804,8 +2812,8 @@ fn a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_st
             assert_eq!(
                 again,
                 [
-                    RecordStep::Unlink,
                     RecordStep::DirectoryOpen,
+                    RecordStep::Unlink,
                     RecordStep::DirectorySync
                 ],
                 "{step:?}: a clean retry removes the hold"
@@ -2940,7 +2948,7 @@ fn a_release_that_fails_with_an_absent_entry_behind_its_unlink_writes_the_hold_b
             SCRIPT.take().unwrap();
             assert_eq!(released, Err(AdmissionError::DurableWrite), "{step:?}");
             let bytes = fs::read(&path).unwrap();
-            if step == RecordStep::Unlink {
+            if step != RecordStep::DirectorySync {
                 assert_eq!(bytes, [0x5a; 64], "an entry that stands is not replaced");
             } else {
                 assert_eq!(

@@ -225,15 +225,6 @@ impl OwnerLock {
     }
 
     /// Removes the hold of `record` durably; an absent hold counts as removed once the directory syncs.
-    ///
-    /// If the first probe finds an entry, `Mappings::discard` returns an error, and the second probe returns an
-    /// error, `discard_hold` attempts to restore the hold from `record` through
-    /// `write_record_file` and returns `AdmissionError::DurableWrite` regardless of the restoration result.
-    ///
-    /// # Errors
-    ///
-    /// `discard_hold` returns `AdmissionError::DurableWrite` if the initial probe returns an error other than
-    /// `NotFound`, `Mappings::discard` fails, or syncing the directory for an absent hold fails.
     fn discard_hold(&self, record: &LocalRecord) -> Result<(), AdmissionError> {
         self.check_authority_directory()?;
         let name = hold_name(record);
@@ -243,13 +234,22 @@ impl OwnerLock {
                 Mappings::sync_directory_of(&path)
             }
             Err(error) => Err(error),
-            Ok(_) => Mappings::discard(&path).inspect_err(|_| {
+            Ok(_) => self.unlink_hold(&path).inspect_err(|_| {
                 if fs::symlink_metadata(&path).is_err() {
                     let _ = self.write_record_file(&name, record);
                 }
             }),
         };
         removed.map_err(|_| AdmissionError::DurableWrite)
+    }
+
+    fn unlink_hold(&self, path: &Path) -> std::io::Result<()> {
+        use super::record_step::{RecordStep, step};
+        let directory = step(RecordStep::DirectoryOpen, || {
+            fs::File::open(self.state_dir())
+        })?;
+        step(RecordStep::Unlink, || fs::remove_file(path))?;
+        step(RecordStep::DirectorySync, || directory.sync_all())
     }
 
     fn stored_identity(&self, record: &LocalRecord) -> Result<(), AdmissionError> {
