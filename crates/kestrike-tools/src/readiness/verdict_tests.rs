@@ -262,13 +262,13 @@ fn the_rows_hold_each_function_s_recorded_count() {
         *counts.entry(function(row)).or_insert(0) += 1;
     }
     let recorded = [
-        ("class_cells", 178),
+        ("class_cells", 197),
         ("date_of", 9),
         ("day_number", 70),
-        ("lift_contradictions", 129),
-        ("register", 142),
-        ("valid_until", 170),
-        ("verdict", 124),
+        ("lift_contradictions", 135),
+        ("register", 156),
+        ("valid_until", 172),
+        ("verdict", 125),
     ];
     assert_eq!(counts.into_iter().collect::<Vec<_>>(), recorded);
     assert_eq!(judgments().len(), 78);
@@ -343,6 +343,10 @@ fn each_state_of_register_fires_alone_beside_its_control() {
         ),
         (
             "an exception of an expiry off the calendar",
+            "rejected: its expiry is no YYYY-MM-DD",
+        ),
+        (
+            "an exception of an expiry off the calendar before the judging day",
             "rejected: its expiry is no YYYY-MM-DD",
         ),
         (
@@ -459,6 +463,11 @@ fn each_sentence_of_lift_contradictions_fires_alone_beside_its_control() {
             "the real-path gate lifted over an unresolved hit-gate item",
             "real-path",
             "gate real-path is lifted while its items ['hit-latency'] are unresolved",
+        ),
+        (
+            "the real-path gate lifted over another unresolved item of the source hit-gate",
+            "real-path",
+            "gate real-path is lifted while its items ['support-model'] are unresolved",
         ),
         (
             "the acceptance gate lifted with no acceptance evidence",
@@ -597,6 +606,55 @@ fn each_form_of_a_cell_fires_beside_its_control() {
             "grade",
             text("UNVERIFIED"),
         ),
+        (
+            "a citation's first item failing",
+            "census-full",
+            "staging",
+            "grade",
+            text("FAILED"),
+        ),
+        (
+            "two graded citations, the first failing",
+            "census-full",
+            "staging",
+            "grade",
+            text("FAILED"),
+        ),
+        (
+            "a failing citation ahead of one that grades nothing",
+            "census-full",
+            "staging",
+            "ungraded",
+            list(&["gameday:GD-99"]),
+        ),
+        (
+            "a failing citation ahead of one whose item is marked unjudged",
+            "census-full",
+            "staging",
+            "unjudged",
+            list(&["support-model"]),
+        ),
+        (
+            "a citation's first item failing ahead of one marked unjudged",
+            "census-full",
+            "staging",
+            "unjudged",
+            list(&["census-full-staging"]),
+        ),
+        (
+            "a lone acceptance kind over a failing column",
+            "host-loss",
+            "model",
+            "grade",
+            text("FAILED"),
+        ),
+        (
+            "the acceptance record citing no column under a kind",
+            "host-loss",
+            "model",
+            "ungraded",
+            list(&["acceptance:host-loss"]),
+        ),
     ];
     for (label, class, kind, key, expected) in forms {
         let found = row_named(&format!("class_cells: {label}"));
@@ -623,18 +681,155 @@ fn each_form_of_a_cell_fires_beside_its_control() {
     }
 }
 
-#[test]
-fn a_cell_holds_ungraded_ahead_of_unjudged() {
-    let label = "a citation's item marked unjudged beside a citation that grades nothing";
+fn staging_cell(label: &str) -> String {
     let cells = value(row_named(&format!("class_cells: {label}")));
     let cell = members(&cells)
         .get("census-full")
         .and_then(|row| members(row).get("staging"))
         .expect("the cells hold the staging cell of census-full");
+    json::text(cell)
+}
+
+#[test]
+fn a_cell_holds_ungraded_ahead_of_unjudged() {
+    let label = "a citation's item marked unjudged beside a citation that grades nothing";
     assert_eq!(
-        json::text(cell),
+        staging_cell(label),
         r#"{"grade":"MISSING","citations":["gameday:GD-9","gameday:GD-99"],"ungraded":["gameday:GD-99"],"unjudged":["census-full-staging"]}"#
     );
+}
+
+/// A cell whose first citation or first item grades `FAILED`, the worst grade, still reads every
+/// later citation and item. The cell records later `ungraded` and `unjudged` entries; the row's
+/// outcome reports a later fault.
+#[test]
+fn a_failing_grade_keeps_the_marks_and_the_faults_behind_it() {
+    for (label, cell) in [
+        (
+            "a failing citation ahead of one that grades nothing",
+            r#"{"grade":"FAILED","citations":["gameday:GD-9","gameday:GD-99"],"ungraded":["gameday:GD-99"]}"#,
+        ),
+        (
+            "a failing citation ahead of one whose item is marked unjudged",
+            r#"{"grade":"FAILED","citations":["gameday:GD-9","gameday:GD-8"],"unjudged":["support-model"]}"#,
+        ),
+        (
+            "a citation's first item failing ahead of one marked unjudged",
+            r#"{"grade":"FAILED","citations":["gameday:GD-9"],"unjudged":["census-full-staging"]}"#,
+        ),
+        (
+            "two graded citations, the first failing",
+            r#"{"grade":"FAILED","citations":["gameday:GD-9","gameday:GD-8"]}"#,
+        ),
+    ] {
+        assert_eq!(staging_cell(label), cell, "{label}");
+    }
+    for (failing, behind) in [
+        (
+            "a citation's item failing",
+            "the fault of a failing citation ahead of an acceptance citation of a class the acceptance record lacks",
+        ),
+        (
+            "a lone acceptance kind over a failing column",
+            "the fault of a lone acceptance kind over a failing column ahead of one the receipt lacks",
+        ),
+    ] {
+        let (failing, behind) = (
+            row_named(&format!("class_cells: {failing}")),
+            row_named(&format!("class_cells: {behind}")),
+        );
+        assert_eq!(name(control_of(behind)), name(failing));
+        assert!(outcome(failing).get("value").is_some(), "{}", name(failing));
+        assert!(outcome(behind).get("fault").is_some(), "{}", name(behind));
+    }
+}
+
+#[test]
+fn the_real_path_gate_selects_the_exact_source_alone() {
+    let lifted = |label: &str| value(row_named(&format!("lift_contradictions: {label}")));
+    let exact = lifted("the real-path gate lifted over an unresolved hit-gate item");
+    assert_eq!(
+        json::text(&exact),
+        r#"{"real-path":"gate real-path is lifted while its items ['hit-latency'] are unresolved"}"#
+    );
+    for (label, source) in [
+        (
+            "the real-path gate lifted over the hit-gate item unresolved under a longer source",
+            "hit-gate-x",
+        ),
+        (
+            "the real-path gate lifted over the hit-gate item unresolved under a source that holds hit-gate past its start",
+            "x-hit-gate",
+        ),
+    ] {
+        let row = row_named(&format!("lift_contradictions: {label}"));
+        let steps = json::text(members(row).get("items").expect("the row steps its items"));
+        assert_eq!(
+            steps,
+            format!(
+                r#"[["set",["hit-latency","grade"],"FAILED"],["set",["hit-latency","source"],"{source}"]]"#
+            ),
+            "{label}"
+        );
+        assert!(members(&value(row)).is_empty(), "{label}");
+    }
+    let other =
+        lifted("the real-path gate lifted over another unresolved item of the source hit-gate");
+    assert_eq!(
+        json::text(&other),
+        r#"{"real-path":"gate real-path is lifted while its items ['support-model'] are unresolved"}"#
+    );
+}
+
+#[test]
+fn the_least_accepted_expiry_stands_wherever_it_is_written() {
+    for (label, least) in [
+        (
+            "two accepted expiries, the earlier written last",
+            "2026-12-15",
+        ),
+        (
+            "two accepted expiries, the earlier written first",
+            "2026-12-15",
+        ),
+        (
+            "three accepted expiries, the earliest written between the others",
+            "2026-12-01",
+        ),
+        (
+            "three accepted expiries, the earliest written last",
+            "2026-12-01",
+        ),
+    ] {
+        let found = value(row_named(&format!("valid_until: {label}")));
+        assert_eq!(found, Value::String(Text::from(least)), "{label}");
+    }
+}
+
+/// An id is a floor where any record item of that id holds a true `floor`, whichever of them the
+/// record lists last, and a record whose `items` hold no member names no floor.
+#[test]
+fn a_floor_is_an_id_that_any_record_item_holds_as_a_floor() {
+    let floor = "rejected: the item is a floor, which no exception covers";
+    for (label, state) in [
+        (
+            "an exception of a floor item whose id a later record item of no floor repeats",
+            floor,
+        ),
+        (
+            "an exception of an item whose id a later floor item of the record repeats",
+            floor,
+        ),
+        (
+            "an exception of an item whose floor the record clears",
+            "accepted",
+        ),
+        ("record items of an empty object", "accepted"),
+        ("record items of an empty text", "accepted"),
+    ] {
+        let found = row_named(&format!("register: {label}"));
+        assert_eq!(states(found), [Text::from(state)], "{label}");
+    }
 }
 
 #[test]
@@ -669,9 +864,15 @@ fn fault_of(named: &str) -> Text {
     string(found.get("fault").expect("the row gives a fault")).clone()
 }
 
+fn faults_read(faults: &[(&str, &str)]) {
+    for (named, sentence) in faults {
+        assert_eq!(fault_of(named), Text::from(*sentence), "{named}");
+    }
+}
+
 #[test]
 fn a_fault_names_the_holder_that_lacks_the_member() {
-    let faults = [
+    faults_read(&[
         (
             "class_cells: the fault of a record without classes",
             "the record holds no member 'classes'",
@@ -685,13 +886,113 @@ fn a_fault_names_the_holder_that_lacks_the_member() {
             "the acceptance receipt holds no member 'classes'",
         ),
         (
+            "class_cells: the fault of a failing citation ahead of an acceptance citation of a class the acceptance record lacks",
+            "the acceptance record's classes holds no member 'census-full'",
+        ),
+        (
+            "register: the fault of a record item without floor and no exception",
+            "a record item holds no member 'floor'",
+        ),
+        (
+            "register: the fault of an authority without risk and no exception",
+            "the record's authority holds no member 'risk'",
+        ),
+        (
+            "register: the fault of an authority without launch and no exception",
+            "the record's authority holds no member 'launch'",
+        ),
+    ]);
+}
+
+#[test]
+fn a_fault_names_the_holder_that_is_no_object() {
+    faults_read(&[
+        (
             "lift_contradictions: the fault of an item of a number",
             "an item is no object, so its member 'source' is unread",
         ),
         (
-            "lift_contradictions: a record without gates ahead of an item of a number source",
-            "a true item source is no text",
+            "lift_contradictions: the fault of gates of a list",
+            "the record's gates is no object, so its member 'gamedays' is unread",
         ),
+        (
+            "lift_contradictions: the fault of a gate of a number",
+            "a gate is no object, so its member 'lifted' is unread",
+        ),
+        (
+            "lift_contradictions: the fault of an acceptance identity of a number",
+            "the acceptance evidence's identity is no object, so its member 'accepted' is unread",
+        ),
+        (
+            "register: the fault of a record item of a number and no exception",
+            "a record item is no object, so its member 'floor' is unread",
+        ),
+        (
+            "register: the fault of record items of an object",
+            "a record item is no object, so its member 'floor' is unread",
+        ),
+        (
+            "register: the fault of record items of a text",
+            "a record item is no object, so its member 'floor' is unread",
+        ),
+        (
+            "register: the fault of an exception of an item of a number",
+            "an item is no object, so its member 'grade' is unread",
+        ),
+        (
+            "verdict: the fault of an item of a number",
+            "an item is no object, so its member 'grade' is unread",
+        ),
+        (
+            "valid_until: the fault of an exception of a number",
+            "an exception is no object, so its member 'state' is unread",
+        ),
+        (
+            "class_cells: the fault of an item of a number",
+            "an item is no object, so its member 'source' is unread",
+        ),
+        (
+            "class_cells: the fault of a class row of a number",
+            "a class row is no object, so its member 'excluded' is unread",
+        ),
+        (
+            "class_cells: the fault of an excluded kind of a number",
+            "an exclusion is no object, so its member 'reason' is unread",
+        ),
+        (
+            "class_cells: the fault of an acceptance record of a number",
+            "the acceptance record is no object, so its member 'classes' is unread",
+        ),
+        (
+            "class_cells: the fault of an acceptance record's classes of a number",
+            "the acceptance record's classes is no object, so its member 'host-loss' is unread",
+        ),
+        (
+            "class_cells: the fault of an acceptance record's class of a number",
+            "an acceptance record's class is no object, so its member 'evidence' is unread",
+        ),
+        (
+            "class_cells: the fault of an acceptance record's evidence of a number",
+            "an acceptance record's evidence is no object, so its member 'model' is unread",
+        ),
+        (
+            "class_cells: the fault of a lone delegated class over a receipt of a number",
+            "the acceptance receipt is no object, so its member 'classes' is unread",
+        ),
+        (
+            "class_cells: the fault of a lone delegated class over a receipt's classes of a number",
+            "the acceptance receipt's classes is no object, so its member 'host-loss' is unread",
+        ),
+        (
+            "class_cells: the fault of a lone delegated class over a receipt's class of a number",
+            "an acceptance receipt's class is no object, so its member 'verdict' is unread",
+        ),
+    ]);
+}
+
+#[test]
+fn a_fault_names_the_values_that_are_not_iterated() {
+    faults_read(&[
         (
             "class_cells: the fault of a kind's citations of a number",
             "a class row's citations are a number, a boolean or null, so they are not iterated",
@@ -704,6 +1005,12 @@ fn a_fault_names_the_holder_that_lacks_the_member() {
             "register: the fault of record items of a number",
             "the record's items are a number, a boolean or null, so they are not iterated",
         ),
+    ]);
+}
+
+#[test]
+fn a_fault_names_the_excluded_kinds_that_are_no_object() {
+    faults_read(&[
         (
             "class_cells: the fault of excluded kinds of a number",
             "a class row's excluded kinds are no container",
@@ -712,10 +1019,25 @@ fn a_fault_names_the_holder_that_lacks_the_member() {
             "class_cells: the fault of a kind excluded by a list that holds it",
             "the excluded kind 'staging' is read from a list or a text",
         ),
-    ];
-    for (named, sentence) in faults {
-        assert_eq!(fault_of(named), Text::from(sentence), "{named}");
-    }
+    ]);
+}
+
+#[test]
+fn the_fault_of_an_earlier_read_stands_ahead_of_a_later_one() {
+    faults_read(&[
+        (
+            "lift_contradictions: a record without gates ahead of an item of a number source",
+            "a true item source is no text",
+        ),
+        (
+            "register: the fault of a record without items or authority",
+            "the record holds no member 'items'",
+        ),
+        (
+            "register: the fault of a record item without floor in a record without authority",
+            "a record item holds no member 'floor'",
+        ),
+    ]);
 }
 
 #[test]
@@ -738,25 +1060,97 @@ fn a_recorded_outcome_of_another_shape_is_refused() {
     let fault = Value::String(Text::from("KeyError"));
     assert!(recorded_outcome(&shaped(vec![("steps", steps.clone())])).is_ok());
     assert!(recorded_outcome(&shaped(vec![("fault", fault.clone())])).is_ok());
-    for refused in [
-        vec![("fault", Value::Null)],
-        vec![("fault", Value::String(Text::from("")))],
-        vec![("steps", steps.clone()), ("value", Value::Null)],
-        vec![("steps", steps.clone()), ("fault", fault.clone())],
-        vec![("steps", Value::Null)],
-        vec![],
+    assert!(recorded_outcome(&shaped(vec![("value", Value::Null)])).is_ok());
+    let named = "class_cells: a citation's item failing: ";
+    for (refused, rule) in [
+        (
+            vec![("fault", Value::Null)],
+            "a recorded fault is a nonempty text, not ",
+        ),
+        (
+            vec![("fault", Value::String(Text::from("")))],
+            "a recorded fault is a nonempty text, not ",
+        ),
+        (
+            vec![("steps", steps.clone()), ("value", Value::Null)],
+            "the member steps of a recorded outcome stands alone, not in ",
+        ),
+        (
+            vec![("steps", steps.clone()), ("fault", fault.clone())],
+            "the member steps of a recorded outcome stands alone, not in ",
+        ),
+        (
+            vec![("fault", fault.clone()), ("value", Value::Null)],
+            "the member fault of a recorded outcome stands alone, not in ",
+        ),
+        (
+            vec![("value", Value::Null), ("other", Value::Null)],
+            "the member value of a recorded outcome stands alone, not in ",
+        ),
+        (
+            vec![("steps", Value::Null)],
+            "recorded steps are an array, not ",
+        ),
+        (
+            vec![],
+            "the recorded outcome holds one of value, fault or steps, not ",
+        ),
+        (
+            vec![("other", Value::Null)],
+            "the recorded outcome holds one of value, fault or steps, not ",
+        ),
     ] {
         let why = recorded_outcome(&shaped(refused)).expect_err("another shape");
-        assert!(
-            why.starts_with("class_cells: a citation's item failing:"),
-            "{why}"
-        );
+        assert!(why.starts_with(&format!("{named}{rule}")), "{why}");
     }
     let mut register = members(row_named("register: an accepted exception")).clone();
     let mut outcome = Object::new();
     outcome.insert("steps", steps);
     register.insert("expected", Value::Object(outcome));
-    assert!(recorded_outcome(&Value::Object(register)).is_err());
+    assert_eq!(
+        recorded_outcome(&Value::Object(register)),
+        Err(
+            "register: an accepted exception: recorded steps stand in a row of class_cells, not of register"
+                .to_owned()
+        )
+    );
+}
+
+#[test]
+fn a_row_without_a_recorded_outcome_is_refused_by_its_name() {
+    use crate::readiness::verdict_support::recorded_outcome;
+    let mut row = Object::new();
+    for (key, member) in members(row_named("register: an accepted exception")).iter() {
+        if *key != "expected" {
+            row.insert(key.clone(), member.clone());
+        }
+    }
+    assert_eq!(
+        recorded_outcome(&Value::Object(row)),
+        Err(
+            "register: an accepted exception: the row records no outcome under expected".to_owned()
+        )
+    );
+}
+
+#[test]
+fn a_recorded_outcome_that_is_no_object_is_refused_by_its_name() {
+    use crate::readiness::verdict_support::recorded_outcome;
+    let base = members(row_named("register: an accepted exception"));
+    for (other, shown) in [
+        (Value::Null, "null"),
+        (Value::String(Text::from("accepted")), "\"accepted\""),
+        (Value::Array(vec![Value::Null]), "[null]"),
+    ] {
+        let mut row = base.clone();
+        row.insert("expected", other);
+        assert_eq!(
+            recorded_outcome(&Value::Object(row)),
+            Err(format!(
+                "register: an accepted exception: the recorded outcome is an object, not {shown}"
+            ))
+        );
+    }
 }
 
 fn vocabulary_names(key: &str) -> Vec<Text> {
