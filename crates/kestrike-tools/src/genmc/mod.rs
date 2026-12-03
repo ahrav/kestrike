@@ -12,6 +12,6 @@ pub mod transcription;
 
 pub use names::{check_names, is_case_name, name_refusal};
 pub use sources::{
-    INCLUDED, WALK_DEPTH, bodies, code, is_file, lexeme_text, no_nul, normalized, package_sources,
-    read_decoded, read_text, under_target, walk,
+    INCLUDED, WALK_DEPTH, bodies, body_spans, code, is_file, lexeme_text, no_nul, normalized,
+    package_sources, read_decoded, read_text, under_target, walk,
 };

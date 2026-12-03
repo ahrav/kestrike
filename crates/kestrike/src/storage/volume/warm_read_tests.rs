@@ -2975,10 +2975,14 @@ fn a_suffix_recorded_longer_than_the_delta_region_refuses_unreadable_ahead_of_a_
     );
 }
 
+/// The restart at `E = 1` of an attachment with no hold, over a record that names a checkpoint: the authentic
+/// recovery, whose warm source is the name. The same record under a standing hold refuses `Unconfirmed` first, with
+/// no device call and no bump.
 fn restart_over_a_raced_name(slot: u32, capture: u32, units: u32) -> WarmSource {
     use crate::failover::restart::tests as restart_fixture;
+    use crate::failover::single_reach::SingleReachCheck;
     use crate::failover::single_reach::tests::{
-        Script, instance, restart_for, restart_store, single,
+        Locals, Script, instance, restart_for, restart_store, single,
     };
     let base = single(restart_fixture::shard_record(1), instance());
     let named = NamedCheckpoint {
@@ -2994,6 +2998,22 @@ fn restart_over_a_raced_name(slot: u32, capture: u32, units: u32) -> WarmSource 
     };
     let store = restart_store(raced);
     let mut script = Script::new(restart_fixture::own());
+    let held = Locals::holding(restart_fixture::sample().0.unwrap(), true);
+    let refused = restart_for(restart_fixture::restart().holder, instance())
+        .run(
+            &mut super::super::super::store_tests::client(&store),
+            &held,
+            &mut script,
+        )
+        .map(drop)
+        .expect_err("under the hold the restart refuses the name");
+    assert_eq!(refused.check, SingleReachCheck::Unconfirmed);
+    assert!(script.calls().is_empty(), "no device call under the hold");
+    assert_eq!(
+        restart_fixture::shard_now(&store),
+        raced,
+        "no bump under the hold"
+    );
     let (restarted, _) = restart_for(restart_fixture::restart().holder, instance())
         .run(
             &mut super::super::super::store_tests::client(&store),
@@ -3053,7 +3073,7 @@ fn unwritten_name(held: NamedCheckpoint, layout: &Layout, units: u32) -> NamedCh
 }
 
 #[test]
-fn a_raced_name_of_two_units_with_no_bytes_on_the_device_is_the_restart_s_warm_source_and_its_load_refuses()
+fn a_name_of_two_units_with_no_bytes_on_the_device_is_the_authentic_recovery_s_warm_source_and_its_load_refuses()
  {
     let (store, _, held, layout, session, _) = checkpointed(0);
     assert_eq!(session, crate::net::ownership::session_of(1, 2));
@@ -3073,7 +3093,7 @@ fn a_raced_name_of_two_units_with_no_bytes_on_the_device_is_the_restart_s_warm_s
 }
 
 #[test]
-fn a_raced_name_of_one_unit_with_no_bytes_on_the_device_is_the_restart_s_warm_source_and_its_load_opens_empty()
+fn a_name_of_one_unit_with_no_bytes_on_the_device_is_the_authentic_recovery_s_warm_source_and_its_load_opens_empty()
  {
     let (store, _, held, layout, session, _) = checkpointed(0);
     assert_eq!(session, crate::net::ownership::session_of(1, 2));
@@ -3093,7 +3113,7 @@ fn a_raced_name_of_one_unit_with_no_bytes_on_the_device_is_the_restart_s_warm_so
 }
 
 #[test]
-fn a_raced_name_whose_identity_seeded_bytes_match_is_the_restart_s_warm_source_and_its_load_restores_an_entry()
+fn a_name_whose_identity_seeded_bytes_match_is_the_authentic_recovery_s_warm_source_and_its_load_restores_an_entry()
  {
     let (store, entries, held, layout, session, _) = checkpointed(1);
     assert_eq!(session, crate::net::ownership::session_of(1, 2));

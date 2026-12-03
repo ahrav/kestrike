@@ -28,8 +28,12 @@
 //! where Git cannot start for the removal; 2 is also signal handlers that cannot be installed and a
 //! checkout's top that cannot be made absolute, each named by a `pre-push-checks: ` line.
 //! A presence read, and a read of the inventory or the registry, whose Git
-//! command exits nonzero reads as an absent file, a `git merge-base` of `origin/main` and a tip that exits 1
-//! with no output names no base, and a removal that Git refuses is a warning. 120 is a
+//! command exits nonzero reads as an absent file, and a removal that Git refuses is a warning. The tool
+//! asks for the merge base of `refs/remotes/origin/main` and a tip where `git for-each-ref` lists a ref
+//! under that name, which matches by prefix, and names the remote-tracking ref in full, so a local
+//! branch or tag named `origin/main` decides nothing. Where the listing holds a line equal to the full
+//! name, a `git merge-base` that exits 1 with no output names no base; where it holds none, each answer
+//! of `git merge-base`, a commit or that exit 1, is a refusal with exit 2. 120 is a
 //! failed write to standard error; 101 a panic in the scan; and
 //! `128 + n` the first signal `n` that [`cancel`] records, regardless of its inherited disposition. The
 //! tool checks the signal record after reading the scratch directory's status, after reading standard
@@ -37,7 +41,8 @@
 //! of the guard, through the plan's probe, after each scan, after each line it prints, and while a check or
 //! `git worktree add` runs. After a Git read or scan returns, the tool honors the recorded signal
 //! regardless of the result and starts no further read, scan or check, and it then prints only a failed
-//! worktree removal and a running check whose SIGKILL or reap failed.
+//! worktree removal, a running check whose SIGKILL or reap failed, with the line of its kept worktree,
+//! and a row's leader whose reap failed.
 //! The tool also checks the signal record after validating each ref line's form and before reporting a
 //! refusal for that line.
 //!
@@ -49,6 +54,7 @@
 //! Each Git child and each check starts with SIGXFSZ at its default action, which `execve` restores.
 
 mod cancel;
+mod clock;
 mod lock;
 mod place;
 mod worktree;
@@ -131,7 +137,12 @@ fn shown(path: &Path) -> Text {
 /// recorded by the time the write returns outranks both: `fail` then returns its `128 + n`, the write
 /// done or not.
 fn fail(line: &str, code: Exit) -> Exit {
-    let written = say(line);
+    failed(say(line), code)
+}
+
+/// `failed` is the exit code behind a failure line whose write gave `written`: `code`, or the
+/// write's own code where it failed, and the `128 + n` of a signal recorded by now ahead of both.
+fn failed(written: Result<(), Exit>, code: Exit) -> Exit {
     match cancel::check() {
         Err(signal) => signal,
         Ok(()) => written.map_or_else(|failed| failed, |()| code),
