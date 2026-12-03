@@ -32,8 +32,8 @@ Every created body ends with:
 
 Generate one UUID per item with `uuidgen` or
 `python3 -c 'import uuid; print(uuid.uuid4())'`. Show every marker in the
-mutation preview. Before approval, search for each marker and require zero
-hits. Never reuse a marker across items or approval rounds.
+mutation preview. Before applying a preview, search for each marker and require
+zero hits. Never reuse a marker across items or previews.
 
 ## Create A Specification
 
@@ -41,8 +41,8 @@ Create a temporary body file outside the worktree:
 
 `BODY_FILE=$(mktemp "${TMPDIR:-/tmp}/issue-body.XXXXXX")`
 
-Write the approved body, ending with its work-item marker, to `$BODY_FILE`.
-Hold the approved title in `TITLE`, then run:
+Write the previewed body, ending with its work-item marker, to `$BODY_FILE`.
+Hold the previewed title in `TITLE`, then run:
 
 `gh issue create -R ahrav/kestrike --title "$TITLE" --body-file "$BODY_FILE"`
 
@@ -54,12 +54,12 @@ Capture the issue URL printed by the command as the stable reference. Remove
 Create blockers before blocked tickets so later bodies can link their issue
 URLs.
 
-For each approved ticket, create a fresh temporary body file:
+For each ticket of the preview, create a fresh temporary body file:
 
 `BODY_FILE=$(mktemp "${TMPDIR:-/tmp}/issue-body.XXXXXX")`
 
-Write the approved body, ending with its work-item marker, to `$BODY_FILE`.
-Hold the approved title in `TITLE`, then run:
+Write the previewed body, ending with its work-item marker, to `$BODY_FILE`.
+Hold the previewed title in `TITLE`, then run:
 
 `gh issue create -R ahrav/kestrike --title "$TITLE" --body-file "$BODY_FILE"`
 
@@ -68,23 +68,25 @@ every exit path.
 
 ## Update Existing Items
 
-Title and body updates require approval of an exact preview: issue numbers and
+Title and body updates are made from an exact preview: issue numbers and
 URLs, current title/body hashes, replacement titles, full body diffs, preserved
 state, labels, relationships and work-item markers, and execution order.
-Approval covers only that unchanged set. Apply serially. Immediately before each
+Check the preview as the [Mutation Gate](#mutation-gate) says and apply only
+that unchanged set. Apply serially. Immediately before each
 write, re-fetch that exact issue and compare its title/body hashes and preserved
-metadata with the approved preview. Stop before writing if anything differs.
+metadata with the preview. Stop before writing if anything differs.
 
 Use an atomic conditional update only when the endpoint's support is verified;
 bind it to the version just checked and stop on a precondition failure. Without
-that support, the pre-write read and write still race. Disclose this limit in the
-preview and require approval of that limitation before proceeding. Never claim
+that support, the pre-write read and write still race. State this limit in the
+preview and in the report of the run. Never claim
 that a later readback prevents lost concurrent edits.
 
-Read each issue back after writing to verify approved content and preserved
+Read each issue back after writing to verify the previewed content and preserved
 metadata. Stop on the first failure, observed concurrent edit, or unknown outcome.
-Reconcile by exact issue number and readback; never retry blindly. Re-preview and
-obtain approval for the remaining set before resuming. Keep temporary manifests
+Reconcile by exact issue number and readback; never retry blindly. Preview the
+remaining set again and check that preview before resuming. Keep temporary
+manifests
 and journals outside the worktree and remove them after reconciliation. Do not
 edit comments.
 
@@ -118,18 +120,27 @@ not create one.
 ## Mutation Gate
 
 No tracker mutation is implied by a coding request. State changes, labels,
-assignments, and relationships also require approval of the exact target and
-change, followed by readback. Do not add, edit, or delete comments. Never
+assignments, and relationships are also made from a preview of the exact target
+and change, followed by readback. Do not add, edit, or delete comments. Never
 stage, commit, push, or run an automatic repository sync as a tracker step.
 
-Before any create command, show every title, complete body including its
-work-item marker, parent link, blocker edge, and execution order. Require one
-explicit user approval for that exact mutation set.
+Before any create command, write the preview: every title, complete body
+including its work-item marker, parent link, blocker edge, and execution order.
+Check every line of a preview against the public-content rule under
+[Backend](#backend), and then apply exactly that mutation set. A checked
+preview does not replace an approval that a narrower contract requires for the
+mutation. Before the first create command, read the highest number the
+repository holds, issues and pull requests together, and keep it in the run's
+journal. It is the higher of the two numbers these print:
+
+`gh issue list -R ahrav/kestrike --state all --limit 1 --json number`
+
+`gh pr list -R ahrav/kestrike --state all --limit 1 --json number`
 
 A reference to an item in the same set does not exist before publication.
 Show it as `<ref: <marker>>`, where `<marker>` is the referenced item's
-work-item marker. Approval covers replacing exactly that placeholder with the
-created issue URL. Any other body change requires fresh approval.
+work-item marker. The preview covers replacing exactly that placeholder with the
+created issue URL. Any other body change needs a fresh preview.
 
 ## Failure Recovery
 
@@ -141,8 +152,11 @@ outcome. Never retry creation blindly.
 Resolve each unknown item by its exact marker:
 
 1. Run the marker search from Read Operations. One hit resolves the item to
-   that URL. Two or more hits mean the marker was reused; report every URL and
-   ask the user which issue to keep.
+   that URL. Two or more hits mean the marker was reused; report every URL.
+   Where every hit's title and body equal the preview's, keep the lowest number
+   as the item's; otherwise resolve nothing, keep the outcome unknown and go on
+   with the items that do not reference it. Closing another hit is a mutation
+   of its own under the Mutation Gate.
 2. Zero hits do not prove failure because GitHub search lag has no documented
    bound. Also run:
 
@@ -151,9 +165,14 @@ Resolve each unknown item by its exact marker:
    Resolve only an issue whose body contains the exact marker line. Matching
    title or creation time alone is insufficient.
 3. If both checks fail, report the marker, exact title, and attempt time.
-   Keep the outcome unknown. Recreate only after the user inspects the
-   repository and confirms the issue is absent.
+   Keep the outcome unknown. Recreate only after a read of every issue number
+   above the highest number the repository held before the run's first create
+   command, each fetched by its number and none found through search, shows no
+   issue whose body holds the marker line; a number that cannot be read keeps
+   the outcome unknown. Report the numbers read; where absence cannot be shown,
+   report the outcome as unknown and do not retry.
 
-Resume only after every unknown outcome is resolved, the remaining mutation
-set is recomputed, and the user approves that remaining set. Never repeat the
-full create loop.
+Resume only after every unknown outcome is resolved or stands reported as
+unknown under the steps above, the remaining mutation set is recomputed
+without the items that reference one, and a fresh preview of that remaining
+set passes the Mutation Gate's check. Never repeat the full create loop.
