@@ -5,16 +5,22 @@
 //! stand as word rows, which the walking cases of `readiness_words` check.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
+use std::ffi::OsStr;
+use std::fs::{self, DirBuilder, OpenOptions};
 use std::io;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::Path;
 
 use kestrike_tools::classes;
 use kestrike_tools::json::{self, Integer, Object, Value};
 use kestrike_tools::python;
 use kestrike_tools::readiness::{self, Effect};
+use kestrike_tools::temp_dir::make_temp_dir;
 use kestrike_tools::text::{self, Text};
 
 use crate::readiness_words::{Region, cut, document, hand, hand_rows, table, top};
+use crate::scratch_support::scratch_root;
 
 const TABLES: [&str; 7] = [
     "RB-activation",
@@ -378,22 +384,30 @@ fn word_names<'t>(text: &'t str, prefix: &str) -> Vec<&'t str> {
         .collect()
 }
 
-/// `listed` returns the entry names of `directory`, a path from the tree's top, in byte order.
-fn listed(directory: &str) -> Vec<String> {
-    let path = top().join(directory);
-    let mut names: Vec<String> = fs::read_dir(&path)
-        .unwrap_or_else(|error| panic!("{directory}: the directory does not list: {error}"))
-        .map(|entry| {
-            let entry = entry
-                .unwrap_or_else(|error| panic!("{directory}: an entry does not list: {error}"));
-            entry
-                .file_name()
+/// `listed` returns, in byte order, the names in `directory`, a path from the tree's top, that end
+/// with `suffix`. `listed` compares raw bytes and decodes only matching names.
+///
+/// # Errors
+///
+/// A directory that does not list and a name with `suffix` that is no UTF-8 each return an error that
+/// names `directory`.
+fn listed(directory: &str, suffix: &str) -> Result<Vec<String>, String> {
+    let listing = fs::read_dir(top().join(directory))
+        .map_err(|error| format!("{directory}: the directory does not list: {error}"))?;
+    let mut names = Vec::new();
+    for entry in listing {
+        let entry =
+            entry.map_err(|error| format!("{directory}: an entry does not list: {error}"))?;
+        let raw = entry.file_name();
+        if raw.as_bytes().ends_with(suffix.as_bytes()) {
+            let name = raw
                 .into_string()
-                .unwrap_or_else(|name| panic!("{directory}: the name {name:?} is no UTF-8"))
-        })
-        .collect();
+                .map_err(|raw| format!("{directory}: the name {raw:?} is no UTF-8"))?;
+            names.push(name);
+        }
+    }
     names.sort_unstable();
-    names
+    Ok(names)
 }
 
 /// The expected values come from the self-test's patterns `^### Step (\w+)[^\n]*\n.*?(?=^#|\Z)`
@@ -446,6 +460,96 @@ fn the_use_count_reads_a_name_between_two_python_word_edges() {
     let text = "add_spare x_add_spare add_spare\u{e9} (add_spare) \u{e9}add_spare add_spare2 \u{b2}add_spare \
                 add_spare";
     assert_eq!(uses_of(text, &name_pattern("add_spare")), 3);
+}
+
+/// `tree` creates a directory of mode 0700 under a fresh name in the scratch root, with an empty
+/// file of mode 0600 at each of `files`, and returns its path.
+fn tree(files: &[&[u8]]) -> String {
+    let made =
+        make_temp_dir("readiness-words-waves-", scratch_root()).expect("the directory is made");
+    for file in files {
+        let path = made.join(OsStr::from_bytes(file));
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(path.parent().expect("a written path has a parent"))
+            .expect("the parent is made");
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    }
+    made.into_os_string()
+        .into_string()
+        .expect("the scratch path is UTF-8")
+}
+
+/// Each pruned directory holds a name with the suffix that is no UTF-8, so a walk that lists either
+/// directory returns an error. Each control arm changes one input, the skip word or the held path.
+#[test]
+fn the_source_walk_lists_no_directory_under_the_skip_word_and_not_the_held_subtree() {
+    let root = tree(&[
+        b"src/kept.rs",
+        b"src/deep/also.rs",
+        b"src/deep/other.md",
+        b"unit_tests/\xff.rs",
+        b"held/\xff.rs",
+    ]);
+    let held = format!("{root}/held");
+    let found = files(&root, ".rs", "tests", Some(&held));
+    let every_directory = files(&root, ".rs", "absent", Some(&held));
+    let no_subtree = files(&root, ".rs", "tests", None);
+    fs::remove_dir_all(&root).expect("the directory is removed");
+    assert_eq!(
+        found,
+        Ok(vec![
+            format!("{root}/src/deep/also.rs"),
+            format!("{root}/src/kept.rs")
+        ])
+    );
+    assert_eq!(
+        every_directory,
+        Err(format!(
+            "{root}/unit_tests: the name \"\\xFF.rs\" is no UTF-8"
+        ))
+    );
+    assert_eq!(
+        no_subtree,
+        Err(format!("{held}: the name \"\\xFF.rs\" is no UTF-8"))
+    );
+}
+
+/// Each error case adds an invalid UTF-8 basename whose suffix selects it for both `files` and
+/// `listed`.
+#[test]
+fn a_walk_decodes_a_name_with_its_suffix_and_passes_by_every_other_name() {
+    let names: [&[u8]; 4] = [b"a.rs", b"b.md", b"cache-\xff.tmp", b"deep/c.rs"];
+    let passed = tree(&names);
+    let sources = files(&passed, ".rs", "tests", None);
+    let guides = listed(&passed, ".md");
+    fs::remove_dir_all(&passed).expect("the directory is removed");
+    assert_eq!(
+        sources,
+        Ok(vec![
+            format!("{passed}/a.rs"),
+            format!("{passed}/deep/c.rs")
+        ])
+    );
+    assert_eq!(guides, Ok(vec!["b.md".to_owned()]));
+    for (name, suffix) in [(&b"\xff.rs"[..], ".rs"), (b"\xff.md", ".md")] {
+        let refused = tree(&[&names[..], &[name][..]].concat());
+        let walked = files(&refused, suffix, "tests", None);
+        let read = listed(&refused, suffix);
+        fs::remove_dir_all(&refused).expect("the directory is removed");
+        let failure = Err(format!(
+            "{refused}: the name {:?} is no UTF-8",
+            OsStr::from_bytes(name)
+        ));
+        assert_eq!(walked, failure);
+        assert_eq!(read, failure);
+    }
 }
 
 #[test]
@@ -519,10 +623,8 @@ fn a_committed_runbook_cites_a_source_by_its_symbol_and_never_by_a_line_number()
         ]
     );
     let mut cited = BTreeMap::new();
-    for name in listed(directory) {
-        if !name.ends_with(mark(at(&row, "suffix"))) {
-            continue;
-        }
+    let suffix = mark(at(&row, "suffix"));
+    for name in listed(directory, suffix).unwrap_or_else(|failure| panic!("{failure}")) {
         let text = read(&format!("{directory}/{name}"));
         let lines: Vec<String> = pattern
             .find_iter(&text)
@@ -760,32 +862,66 @@ fn key(text: &Text) -> &str {
         .unwrap_or_else(|| panic!("{} holds a lone surrogate", text.repr()))
 }
 
-fn files(root: &str, suffix: &str, skip: &str) -> Vec<String> {
+/// `files` returns, sorted, each path below `root` whose name ends with `suffix` and whose
+/// components all lack `skip`. It starts at `root` and prunes a child directory whose name contains
+/// `skip` or whose path equals `held`. `files` compares `suffix` with the raw name bytes. It skips
+/// an entry whose name fails UTF-8 conversion if the entry is no directory and the name lacks
+/// `suffix`.
+///
+/// # Errors
+///
+/// `files` returns an error for a directory that does not list, for a name that fails UTF-8
+/// conversion and ends with `suffix` or names a directory, and for a file-type error other than
+/// `NotFound`.
+fn files(root: &str, suffix: &str, skip: &str, held: Option<&str>) -> Result<Vec<String>, String> {
     let (mut found, mut open) = (Vec::new(), vec![root.to_owned()]);
     while let Some(directory) = open.pop() {
         let listing = fs::read_dir(top().join(&directory))
-            .unwrap_or_else(|error| panic!("{directory}: the directory does not list: {error}"));
+            .map_err(|error| format!("{directory}: the directory does not list: {error}"))?;
         for entry in listing {
-            let entry = entry
-                .unwrap_or_else(|error| panic!("{directory}: an entry does not list: {error}"));
-            let name = entry
-                .file_name()
-                .into_string()
-                .unwrap_or_else(|name| panic!("{directory}: the name {name:?} is no UTF-8"));
+            let entry =
+                entry.map_err(|error| format!("{directory}: an entry does not list: {error}"))?;
+            let raw = entry.file_name();
+            let enters = match entry.file_type() {
+                Ok(kind) => kind.is_dir(),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+                Err(error) => return Err(format!("{directory}: {raw:?}: no type: {error}")),
+            };
+            let ends = raw.as_bytes().ends_with(suffix.as_bytes());
+            let name = match raw.into_string() {
+                Ok(name) => name,
+                Err(raw) if ends || enters => {
+                    return Err(format!("{directory}: the name {raw:?} is no UTF-8"));
+                }
+                Err(_) => continue,
+            };
             let path = format!("{directory}/{name}");
-            if name.ends_with(suffix) && !path.split('/').any(|part| part.contains(skip)) {
+            if ends && !path.split('/').any(|part| part.contains(skip)) {
                 found.push(path.clone());
             }
-            match entry.file_type() {
-                Ok(kind) if kind.is_dir() => open.push(path),
-                Ok(_) => {}
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => panic!("{path}: no type: {error}"),
+            if enters && !name.contains(skip) && held != Some(path.as_str()) {
+                open.push(path);
             }
         }
     }
     found.sort_unstable();
-    found
+    Ok(found)
+}
+
+/// `scratch_below_top` returns the test executable's scratch root relative to the checkout's top,
+/// or `None` if the scratch root lies outside the checkout. Cases of the executable create and
+/// remove trees under that root while a walk of the checkout runs.
+fn scratch_below_top() -> Option<String> {
+    let resolved = |path: &Path| {
+        path.canonicalize()
+            .unwrap_or_else(|error| panic!("{}: no resolved path: {error}", path.display()))
+    };
+    let scratch = resolved(scratch_root());
+    let below = scratch.strip_prefix(resolved(&top())).ok()?;
+    let below = below
+        .to_str()
+        .unwrap_or_else(|| panic!("{}: the path is no UTF-8", below.display()));
+    Some(below.to_owned())
 }
 
 fn counts(value: &Value) -> BTreeMap<String, usize> {
@@ -905,11 +1041,15 @@ fn retire_uses() {
         .map(|(name, _)| (key(name), name_pattern(key(name))))
         .collect();
     let mut found = vec![BTreeMap::new(); patterns.len()];
-    for file in files(
+    let scratch = scratch_below_top();
+    let sources = files(
         mark(at(&uses, "root")),
         mark(at(&uses, "suffix")),
         mark(at(&uses, "skip")),
-    ) {
+        scratch.as_deref(),
+    )
+    .unwrap_or_else(|failure| panic!("{failure}"));
+    for file in sources {
         let text_lines = lines(&read(&file));
         let code: Vec<&str> = text_lines
             .iter()
@@ -1032,8 +1172,8 @@ fn builders_named() {
     let (word, comment) = (mark(at(&named, "word")), mark(at(&named, "comment")));
     let (suffix, skip) = (mark(at(&named, "suffix")), mark(at(&named, "skip")));
     let mut found = Vec::new();
-    for name in listed(directory) {
-        if !name.ends_with(suffix) || name.ends_with(skip) {
+    for name in listed(directory, suffix).unwrap_or_else(|failure| panic!("{failure}")) {
+        if name.ends_with(skip) {
             continue;
         }
         for line in lines(&read(&format!("{directory}/{name}"))) {
