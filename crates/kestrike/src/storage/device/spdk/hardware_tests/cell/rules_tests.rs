@@ -1824,7 +1824,15 @@ fn rule_6_counts_the_formers_first_unwritten_act_in_the_version_floor() {
         "a version under the base"
     );
     assert_eq!(started(3, 4, &at(1, 3)), Ok(Some("1")), "the second fill");
-    assert!(started(0, 4, &answers).is_err(), "a base of 0");
+    let peers = |refusal: &str| Err(format!("the peer's pattern: {refusal}"));
+    let unbased = "the pattern's base version is 0 or leaves no second version";
+    assert_eq!(started(0, 4, &answers), peers(unbased), "a base of 0");
+    assert_eq!(
+        started(u64::MAX, 4, &answers),
+        peers(unbased),
+        "a base with no second version"
+    );
+    assert_eq!(started(u64::MAX - 1, 4, &answers), Ok(Some("6")));
 }
 
 #[test]
@@ -3063,7 +3071,7 @@ fn each_admission_term_refuses_the_cases_own_ledger_and_the_peers() {
     };
     let own_text = |text: &str| text.to_owned();
     type Spoil = Box<dyn Fn(&mut Ledger)>;
-    let terms: [(Spoil, &str, &str); 8] = [
+    let terms: [(Spoil, &str, &str); 9] = [
         (
             Box::new(|ledger| ledger.header.form = 2),
             "the ledger is of another form",
@@ -3096,6 +3104,11 @@ fn each_admission_term_refuses_the_cases_own_ledger_and_the_peers() {
         ),
         (
             Box::new(|ledger| ledger.header.cycle += 1),
+            "the open record and ledger are of two runs or cycles",
+            "the peer's open record and ledger are of two runs or cycles",
+        ),
+        (
+            Box::new(|ledger| ledger.header.run.push('2')),
             "the open record and ledger are of two runs or cycles",
             "the peer's open record and ledger are of two runs or cycles",
         ),
@@ -3193,6 +3206,65 @@ fn rule_1_credits_the_formers_unwritten_second_fill_to_an_owner_above_it_alone()
         first.verdict(&at_version(2)),
         Some("1"),
         "an owner under a session below the peer's is the former and inherits no act"
+    );
+}
+
+#[test]
+fn rule_1_credits_the_formers_first_unwritten_fill_behind_a_refill_tail() {
+    let pattern = pattern();
+    let acts = pattern.acts();
+    let at = acts.iter().position(|act| act.version == 2).unwrap();
+    let key = acts[at].key;
+    let kept = (key + 1..KEYS)
+        .find(|other| {
+            !acts[..at]
+                .iter()
+                .any(|act| (act.op, act.key) == (Op::Invalidate, *other))
+        })
+        .unwrap();
+    let mut rows = lines(&acts[..at], &vec![session(3, 2); at]);
+    rows.push(Line {
+        seq: at as u64,
+        op: Op::Fill,
+        key: kept,
+        version: 1,
+        session: session(3, 2),
+    });
+    let former = ledger_of(rows);
+    assert!(
+        follows(&pattern, &former),
+        "a refill of a key whose last line is its fill"
+    );
+    assert_eq!(unwritten(&pattern, &former), Some(acts[at]));
+    let based = pattern.clone().starting_at(3).unwrap();
+    let own = ledger_of(Vec::new());
+    let (before, after) = (
+        opening(Opened::Cold, session(3, 2)),
+        opening(Opened::Cold, session(3, 6)),
+    );
+    let scene = Scene {
+        pattern: &based,
+        ledger: &own,
+        open: &after,
+        clean: false,
+        event: Event::Successor,
+        peer: beside(&before, &former),
+        boundary: Some(observed(&former)),
+    };
+    let at_version = |key: u64, version| {
+        let mut answers = misses();
+        answers[key as usize] = hit(&based, key, version);
+        answers
+    };
+    assert_eq!(
+        scene.verdict(&at_version(key, 2)),
+        None,
+        "the former's first unwritten fill, behind a refill of another key"
+    );
+    assert_eq!(
+        scene.verdict(&at_version(kept, 2)),
+        Some("1"),
+        "a version the former's pattern issues no earlier than behind its first unwritten act"
     );
 }
 

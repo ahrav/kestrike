@@ -468,7 +468,8 @@ impl Case<'_> {
                 return Err("a peer ledger line names a session no tenure activated".to_owned());
             }
             let base = theirs.lines.first().map_or(base, |line| line.version);
-            let based = self.pattern.clone().starting_at(base)?;
+            let based = (self.pattern.clone().starting_at(base))
+                .map_err(|error| format!("the peer's pattern: {error}"))?;
             let (reached, mut past) = matched(&based, theirs);
             if !refills(theirs, reached) {
                 return Err("the peer ledger's lines are not a pattern's".to_owned());
