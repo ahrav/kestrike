@@ -1,6 +1,7 @@
 //! A GenMC case build compiles the kernel package's files and the production files they include by
 //! `#[path]`; [`package_sources`] lists them. A transcription check compares Rust texts in their
-//! [`normalized`] form and finds an item's body by its header with [`bodies`].
+//! [`normalized`] form and finds an item's body by its header with [`bodies`]. A word character of
+//! both is a member of [`WORD`]: a letter, a number or `_` that Unicode had assigned by version 13.0.
 //!
 //! Offsets are byte offsets. [`read_text`] decodes a file as UTF-8 and reads `\r\n` and a lone `\r` as
 //! `\n`. [`walk`] lists every entry under a directory, hidden entries included, and enters each
@@ -18,10 +19,11 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::classes::{SPACE, WORD, compiled, is_word};
+use crate::classes::{SPACE, compiled};
 use crate::ownership::{ignored, status};
 use crate::paths::{Outside, resolve, within};
 use crate::production_text::closing;
+use crate::python::{self, WORD};
 use crate::rust_text::{Lexeme, lexemes};
 use crate::text::{newlines, strip_str};
 
@@ -32,7 +34,8 @@ pub static INCLUDED: LazyLock<Regex> =
 
 static SPACES: LazyLock<Regex> = LazyLock::new(|| compiled(&format!("{SPACE}+")));
 
-static PUNCTUATION: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(" ?([^{WORD} ]) ?")));
+static PUNCTUATION: LazyLock<Regex> =
+    LazyLock::new(|| compiled(&format!(" ?([^{w} ]) ?", w = *WORD)));
 
 /// The text that stands for a lexeme of `kind` in [`code`].
 pub fn lexeme_text(kind: Lexeme) -> &'static str {
@@ -93,7 +96,9 @@ pub fn body_spans(text: &str, header: &str) -> Vec<(usize, usize)> {
         let end = start + header.len();
         let before = text[..start].chars().next_back();
         let after = text[end..].chars().next();
-        if before.is_some_and(|c| is_word(c) || c == '.') || after.is_some_and(is_word) {
+        if before.is_some_and(|c| python::is_word(c) || c == '.')
+            || after.is_some_and(python::is_word)
+        {
             at = start + text[start..].chars().next().map_or(1, char::len_utf8);
             continue;
         }

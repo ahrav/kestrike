@@ -37,6 +37,13 @@ use crate::text::Text;
 /// the next.
 pub const DEPTH: usize = 993;
 
+/// `resolve` walks a path as `Path.resolve()` of Python 3.9.23 and of each later release of Python
+/// 3.9 walks it: with the steps of `os.path.realpath` and one lookup of the result. Up to Python
+/// 3.9.22 that method walks with another resolver, whose results can differ. The walk takes a
+/// component whose lookup fails as a plain name, one that holds a NUL included, where Python raises
+/// for the NUL; a caller that needs such a path refused refuses it itself. Links nest [`DEPTH`] deep
+/// here and as deep as the interpreter's recursion limit allows there.
+///
 /// # Errors
 ///
 /// `resolve` returns an error when reading the working directory fails for a relative `path`, when a link
