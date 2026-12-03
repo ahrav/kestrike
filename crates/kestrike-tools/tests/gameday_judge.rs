@@ -547,7 +547,13 @@ fn a_catalog_is_read_as_readiness_reads_it_and_a_digest_input_it_lacks_is_exit_2
     let catalog = parsed(raw.as_bytes(), "catalog");
     let budget = member(member(member(&catalog, "budgets"), "origin-load"), "value");
     assert_eq!(budget, &Value::Float(2.0));
-    let scratch = Scratch::new();
+    let scratch = Scratch(
+        make_temp_dir(
+            "kestrike-tools-gameday-judge-",
+            crate::scratch_support::scratch_root(),
+        )
+        .expect("the scratch directory is made"),
+    );
     let launched = |name: &str, written: &str| {
         let path = scratch.0.join(format!("{name}.json"));
         fs::write(&path, written).expect("the catalog is written");
@@ -560,7 +566,7 @@ fn a_catalog_is_read_as_readiness_reads_it_and_a_digest_input_it_lacks_is_exit_2
         let kept = fs::symlink_metadata(&record)
             .is_ok()
             .then(|| decoded(&record));
-        let said = String::from_utf8_lossy(&output.stderr).into_owned();
+        let said = String::from_utf8(output.stderr).expect("the judge's standard error is UTF-8");
         (output.status.code(), said, kept)
     };
     let (code, said, kept) = launched("kept", &raw);
@@ -588,10 +594,7 @@ fn a_catalog_is_read_as_readiness_reads_it_and_a_digest_input_it_lacks_is_exit_2
         packages: Some(packages),
         root: tree(),
     };
-    let readiness = parsed(
-        &read("verification/readiness/failover.json"),
-        "readiness record",
-    );
+    let readiness = parsed(&read(kestrike_tools::readiness::RECORD), "readiness record");
     let Value::Object(readiness) = readiness else {
         panic!("the readiness record is an object")
     };

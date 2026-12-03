@@ -13,9 +13,9 @@ use kestrike_tools::classes::is_word;
 use kestrike_tools::readiness as rd;
 
 use crate::readiness_access::scans::{
-    array, indexed_files, indexed_runbooks, member, pairs, string,
+    array, committed, indexed_files, indexed_runbooks, member, pairs, string,
 };
-use crate::readiness_words::{Table, document, hand, hand_rows, table};
+use crate::readiness_words::{Table, hand, hand_rows, table};
 
 const CASE: &str =
     "every_runbook_literal_of_a_root_version_above_this_builds_is_the_sealed_encodings";
@@ -23,8 +23,9 @@ const LABEL: &str = "committed";
 
 /// The words of the hand row `committed`. `source` is the root block's source by its path from the
 /// tree's top, `version` and `sealed` name its constants of this build's version and of the sealed
-/// encoding, and `runbooks` are the file names under [`rd::RUNBOOKS`] that write the sealed literal.
-struct Committed {
+/// encoding, and `runbooks` are the file names under [`rd::RUNBOOKS`] that the hand case requires to
+/// write the sealed literal in a code span; the moved-constant check expects the first of them.
+struct HandRow {
     source: String,
     version: String,
     sealed: String,
@@ -35,7 +36,7 @@ fn formats() -> Table {
     table("formats").unwrap_or_else(|refused| panic!("{}", refused.join("\n")))
 }
 
-fn committed() -> Committed {
+fn hand_row() -> HandRow {
     let formats = formats();
     let words = hand(&formats, CASE, LABEL).unwrap_or_else(|refused| panic!("{refused}"));
     let text = |key: &str| string(member(words, key, LABEL), LABEL).to_owned();
@@ -44,7 +45,7 @@ fn committed() -> Committed {
         !runbooks.is_empty(),
         "the hand row {LABEL} names no runbook"
     );
-    Committed {
+    HandRow {
         source: text("source"),
         version: text("version"),
         sealed: text("sealed"),
@@ -69,9 +70,8 @@ fn root_version(source: &str, name: &str) -> Result<u32, String> {
             let digits = line.strip_prefix(head.as_str())?.strip_suffix(';')?;
             let hexadecimal =
                 digits.len() == 4 && digits.bytes().all(|byte| byte.is_ascii_hexdigit());
-            hexadecimal
-                .then(|| u32::from_str_radix(digits, 16).ok())
-                .flatten()
+            hexadecimal.then_some(digits)?;
+            u32::from_str_radix(digits, 16).ok()
         })
         .ok_or_else(|| format!("no line of the source declares {name} as `{head}<four digits>;`"))
 }
@@ -99,7 +99,7 @@ fn literals(text: &str) -> BTreeSet<&str> {
 fn stray_root_versions(
     source: &str,
     runbooks: &BTreeMap<String, String>,
-    names: &Committed,
+    names: &HandRow,
 ) -> Result<Vec<(String, String)>, String> {
     let version = root_version(source, &names.version)?;
     let sealed = root_version(source, &names.sealed)?;
@@ -117,9 +117,8 @@ fn stray_root_versions(
 
 #[test]
 fn every_runbook_literal_of_a_root_version_above_this_builds_is_the_sealed_encodings() {
-    let names = committed();
-    let source =
-        document(&names.source).unwrap_or_else(|error| panic!("{}: {error}", names.source));
+    let names = hand_row();
+    let source = committed(&names.source);
     let runbooks = indexed_runbooks(&indexed_files());
     assert_eq!(
         stray_root_versions(&source, &runbooks, &names),
@@ -148,7 +147,7 @@ fn the_hand_rows_of_the_formats_table_are_the_ones_this_file_reads() {
     assert_eq!(hand_rows(&formats()), [(CASE, LABEL)]);
 }
 
-fn declarations(names: &Committed, version: &str, sealed: &str) -> String {
+fn declarations(names: &HandRow, version: &str, sealed: &str) -> String {
     format!(
         "pub(crate) const {}: u16 = 0x{version};\npub(crate) const {}: u16 = 0x{sealed};\n",
         names.version, names.sealed
@@ -161,7 +160,7 @@ fn written(texts: &[(&str, &str)]) -> BTreeMap<String, String> {
 
 #[test]
 fn a_literal_above_the_version_is_stray_unless_it_is_the_sealed_one() {
-    let names = committed();
+    let names = hand_row();
     let source = declarations(&names, "8004", "8005");
     let runbooks = written(&[("a.md", "`0x8003`, `0x8004`, `0x8005` and `0x8006`")]);
     assert_eq!(
@@ -173,11 +172,17 @@ fn a_literal_above_the_version_is_stray_unless_it_is_the_sealed_one() {
         stray_root_versions(&sealed, &runbooks, &names),
         Ok(pairs(&[("a.md", "0x8005")]))
     );
+    let lettered = declarations(&names, "800a", "800c");
+    let spelled = written(&[("a.md", "0x800C 0x800b 0x800A 0x8009")]);
+    assert_eq!(
+        stray_root_versions(&lettered, &spelled, &names),
+        Ok(pairs(&[("a.md", "0x800b")]))
+    );
 }
 
 #[test]
 fn a_literal_is_four_digits_behind_0x_that_no_word_character_follows() {
-    let names = committed();
+    let names = hand_row();
     let source = declarations(&names, "0001", "0002");
     let runbooks = written(&[
         (
@@ -189,6 +194,10 @@ fn a_literal_is_four_digits_behind_0x_that_no_word_character_follows() {
             "c.md",
             "0x000c\u{1c89} 0x0010\u{301} 0x0011\u{b2} 0x0012\u{203f}",
         ),
+        (
+            "d.md",
+            "0x80g1 0x+801 0x801. 0x800\u{e9} 0x8000x801A 0x801a 0x000b 0x80",
+        ),
     ]);
     let found = [
         ("a.md", "0x8007"),
@@ -199,6 +208,9 @@ fn a_literal_is_four_digits_behind_0x_that_no_word_character_follows() {
         ("b.md", "0x000b"),
         ("c.md", "0x0010"),
         ("c.md", "0x0012"),
+        ("d.md", "0x000b"),
+        ("d.md", "0x801A"),
+        ("d.md", "0x801a"),
     ];
     assert_eq!(
         stray_root_versions(&source, &runbooks, &names),
@@ -208,7 +220,7 @@ fn a_literal_is_four_digits_behind_0x_that_no_word_character_follows() {
 
 #[test]
 fn a_root_version_is_the_first_whole_line_that_declares_its_constant() {
-    let names = committed();
+    let names = hand_row();
     let head = format!("pub(crate) const {}: u16 = 0x", names.version);
     let lines = [
         format!(" {head}8001;"),
