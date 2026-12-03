@@ -275,7 +275,7 @@ fn signals_behind_a_failed_wait() {
     assert_eq!(
         (poll, unseen, refused, kill, deadline, setup, drop_ahead),
         (0, 0, 1, 1, 1, 0, 1),
-        "the supervisor signalled a child behind a failed wait or a refused kill"
+        "the supervisor signalled a child behind a failed wait or a refused kill, or a drop ahead of any wait made other than one attempt"
     );
 }
 

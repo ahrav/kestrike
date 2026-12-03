@@ -174,6 +174,9 @@ impl fmt::Debug for Outcome {
 /// supervisor attempts to kill and reap its child.
 pub(crate) struct ExactChild {
     child: Child,
+    /// `start` opens `descriptor` ahead of its first `try_wait`. A child that
+    /// `try_wait` finds running held its process ID when `start` opened
+    /// `descriptor`, so `descriptor` names that child.
     descriptor: OwnedFd,
     /// True once a wait for the child returned its status or failed, or a
     /// signal to the child failed with `ESRCH`. The supervisor signals the
@@ -195,7 +198,8 @@ impl ExactChild {
     /// - If the current executable's path cannot be resolved.
     /// - If the child process fails to spawn.
     /// - If opening the child's process descriptor or the first wait for the
-    ///   child fails.
+    ///   child fails. `start` then drops the child's handle and returns the
+    ///   error, and a child still running continues unsupervised.
     pub(crate) fn spawn(id: &str, env: &[(&str, &str)]) -> std::io::Result<Self> {
         let mut command = Command::new(std::env::current_exe()?);
         command.args(["--exact", id, "--test-threads=1", "--nocapture"]);
@@ -239,7 +243,7 @@ impl ExactChild {
         let quiet = spawn_quiet();
         let mut child = command.spawn()?;
         drop(quiet);
-        let descriptor = open(&child)?;
+        let descriptor = open_descriptor(&child)?;
         let settled = child.try_wait()?.is_some();
         let mut supervised = Self {
             child,
@@ -330,7 +334,6 @@ impl ExactChild {
         if !self.settled
             && let Err(error) = self.signal()
         {
-            self.settled |= error.raw_os_error() == Some(libc::ESRCH);
             panic!("kill child {}: {error}", self.child.id());
         }
         let waited = self.child.wait();
@@ -365,8 +368,8 @@ impl ExactChild {
 
     fn kill_and_reap(&mut self) {
         if !self.settled {
-            let sent = self.signal();
-            if !sent.is_err_and(|error| error.raw_os_error() == Some(libc::ESRCH)) {
+            let _ = self.signal();
+            if !self.settled {
                 let _ = self.child.wait();
             }
             self.settled = true;
@@ -375,7 +378,11 @@ impl ExactChild {
 
     fn signal(&mut self) -> std::io::Result<()> {
         SIGNALS.with(|sent| sent.set(sent.get().saturating_add(1)));
-        send_kill(&self.descriptor)
+        let sent = send_kill(&self.descriptor);
+        self.settled |= sent
+            .as_ref()
+            .is_err_and(|error| error.raw_os_error() == Some(libc::ESRCH));
+        sent
     }
 
     fn drain_stdout(&mut self) -> Vec<String> {
@@ -397,7 +404,7 @@ impl Drop for ExactChild {
 /// # Errors
 ///
 /// The `pidfd_open` error, `ESRCH` for a process ID the kernel has released.
-fn open(child: &Child) -> std::io::Result<OwnedFd> {
+fn open_descriptor(child: &Child) -> std::io::Result<OwnedFd> {
     let pid = libc::pid_t::try_from(child.id()).map_err(std::io::Error::other)?;
     // SAFETY: `pidfd_open` takes a process ID and flags by value and touches
     // no memory.
