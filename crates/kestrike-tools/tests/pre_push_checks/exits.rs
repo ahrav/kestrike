@@ -408,12 +408,23 @@ fn a_failed_worktree_removal_is_named_and_the_checks_decide_the_exit() {
     assert_eq!(fx.worktrees(), 1);
 }
 
+/// The longest the case waits for the last reader of its pipe to close.
+#[cfg(target_os = "linux")]
+const UNREAD_WITHIN: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// The tool gets the writing end of a pipe as its standard error once a poll shows the pipe without a
+/// reader, so each write of the tool fails: a child that another test thread forks holds a copy of the
+/// reading end until its `execve`, and a write inside that time succeeds.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_failed_write_to_standard_error_exits_120_before_any_check() {
     let fx = Fixture::new();
     let head = fx.commit(&[INVENTORY]);
-    let (reader, unread) = std::io::pipe().expect("the pipe is made");
-    drop(reader);
+    let unread = crate::model_links::runs::unread(
+        std::io::pipe().expect("the pipe is made"),
+        "a_failed_write_to_standard_error_exits_120_before_any_check",
+        UNREAD_WITHIN,
+    );
     let mut child = fx
         .tool()
         .stdin(Stdio::piped())

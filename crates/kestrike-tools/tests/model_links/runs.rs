@@ -285,7 +285,7 @@ const UNREAD_WITHIN: Duration = Duration::from_secs(120);
 ///
 /// `unread` panics if no poll shows the pipe without a reader within `within`, or `poll` fails with
 /// an error other than `EINTR`.
-fn unread(
+pub(crate) fn unread(
     (reader, writer): (io::PipeReader, io::PipeWriter),
     label: &str,
     within: Duration,
