@@ -266,9 +266,7 @@ impl Tree {
             env.is_file() && env.permissions().mode() & 0o111 != 0,
             "/usr/bin/env is executable"
         );
-        let scratch = Path::new(env!("CARGO_TARGET_TMPDIR"));
-        fs::create_dir_all(scratch).expect("the scratch directory is made");
-        let scratch = scratch
+        let scratch = crate::scratch_support::scratch_root()
             .canonicalize()
             .expect("the scratch directory resolves");
         static NEXT: AtomicUsize = AtomicUsize::new(0);

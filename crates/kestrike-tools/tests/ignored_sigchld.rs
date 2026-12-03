@@ -74,7 +74,7 @@ fn executable(path: &Path, text: &str) {
 
 #[test]
 fn a_tool_started_with_sigchld_ignored_refuses_before_its_first_child() {
-    let scratch = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let scratch = crate::scratch_support::scratch_root();
     let stand_in = make_temp_dir("ignored-sigchld-", scratch).expect("the scratch is made");
     let marker = stand_in.join("marker");
     let script = format!("#!/bin/sh\necho \"$0\" >> '{}'\nexit 1\n", marker.display());

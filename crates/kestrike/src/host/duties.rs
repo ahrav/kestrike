@@ -444,9 +444,10 @@ pub struct Duties<'l, S, L, P: Platform> {
     step_at: u64,
     /// A suffix step holds the set on the lane.
     stepping: bool,
-    /// The signals of the last suffix step that sampled them, `None` until one did and after a step whose one try of
-    /// the capture mutex failed. A Publish that commits after that step clears the publication bit
-    /// ([`Duties::publication_settled`]).
+    /// The signals of the last suffix step that returned them. `due` is `None` until a step returns them, and after a
+    /// step that fails to acquire the capture mutex on its single try, whose storage or opened log belongs to a
+    /// different pair than the set, or whose read the set does not hold under `own`. A Publish that commits after
+    /// that step clears the publication bit ([`Duties::publication_settled`]).
     due: Option<SuffixDue>,
     /// The refusal of the last step adopted, `None` once a step committed.
     #[cfg(test)]

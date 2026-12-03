@@ -1,5 +1,6 @@
 //! The rules that hold the failover readiness record to its pins, class rows, items, floors, launch plan, game-day catalog and runbook index.
 
+mod adapters;
 mod check;
 mod checkout;
 mod citations;
@@ -35,6 +36,7 @@ mod verdict;
 #[cfg(test)]
 pub(crate) mod verdict_support;
 
+pub use adapters::{FIS_ENVELOPE, OwningJudges, Registry};
 pub use check::{check, check_gates, contradictions};
 pub use checkout::{checkout_commit, modified_files};
 pub use citations::{

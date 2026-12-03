@@ -28,6 +28,8 @@ pub enum Check {
 /// One check: its argument vector, run in a worktree of the tip, the path whose presence at the tip the
 /// selection asks for where it asks, and whether its Cargo build goes to [`TOOLS_TARGET`] under the
 /// checkout's top level in place of the worktree's own target directory.
+/// Where the plan names a base for `Check::Admit`, `--base` and that commit follow the row's argument
+/// vector.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Row {
     pub check: Check,

@@ -12,6 +12,7 @@
 //! weakened-test scan of each range through [`scan_range`], with standard error as its report stream, the
 //! chaos record guard, and each tip's checks in a worktree of the tip that the run adds and removes. Every
 //! failure is printed as `pre-push: failed: <failure>` at the end.
+//! Where the plan names a base for a tip's admission, `--base` and that commit follow the admission's words.
 //!
 //! Exit 0 passes; 1 is a failed check or a failed step of the tool's own, a scratch directory whose
 //! status cannot be read, a Git start error with a raw OS error code and a
@@ -27,7 +28,8 @@
 //! where Git cannot start for the removal; 2 is also signal handlers that cannot be installed and a
 //! checkout's top that cannot be made absolute, each named by a `pre-push-checks: ` line.
 //! A presence read, and a read of the inventory or the registry, whose Git
-//! command exits nonzero reads as an absent file, and a removal that Git refuses is a warning. 120 is a
+//! command exits nonzero reads as an absent file, a `git merge-base` of `origin/main` and a tip that exits 1
+//! with no output names no base, and a removal that Git refuses is a warning. 120 is a
 //! failed write to standard error; 101 a panic in the scan; and
 //! `128 + n` the first signal `n` that [`cancel`] records, regardless of its inherited disposition. The
 //! tool checks the signal record after reading the scratch directory's status, after reading standard
@@ -209,7 +211,13 @@ fn push(top: &Path, destination: &OsStr) -> Result<Exit, Exit> {
     cancel::check()?;
     failures.extend(guarded.map_err(|failure| refused(&failure))?);
     for (tip, checks) in plan.checks() {
-        failures.extend(worktree::run_checks(environ, top, tip, &checks)?);
+        failures.extend(worktree::run_checks(
+            environ,
+            top,
+            tip,
+            &checks,
+            plan.admission_base(tip),
+        )?);
     }
     for failure in &failures {
         let said = say(&format!("pre-push: failed: {failure}"));
