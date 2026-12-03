@@ -1030,14 +1030,29 @@ fn a_missing_positional_joins_the_missing_options_at_its_place_in_the_table() {
     }
 }
 
-/// A hyphen ahead of a decimal digit outside ASCII reads as an unknown option and leaves the
-/// positional row empty; Python 3.9's `argparse` takes `-\u{661}` as the positional's value.
+/// The non-ASCII digit is U+16AC1, a decimal digit that Unicode assigned after 13.0: a hyphen ahead of
+/// it reads as an unknown option and leaves the positional row empty, as Python 3.9's `argparse`
+/// leaves it.
 #[test]
 fn a_hyphen_ahead_of_a_non_ascii_digit_leaves_the_positional_empty() {
     assert_eq!(
-        positional(&[HELP, POSITIONAL], &["-\u{661}"]),
+        positional(&[HELP, POSITIONAL], &["-\u{16ac1}"]),
         refused("the following arguments are required: runbook")
     );
+}
+
+/// A hyphen ahead of a decimal digit of Unicode 13.0 outside ASCII is the positional's value, whole or
+/// behind a point. Python 3.9's `argparse` with `-h` and the positional `runbook` supplies each row.
+#[test]
+fn a_hyphen_ahead_of_a_digit_of_unicode_13_is_the_positional_s_value() {
+    let table = [HELP, POSITIONAL];
+    for value in ["-\u{661}", "-.\u{661}"] {
+        assert_eq!(
+            taken(&positional(&table, &[value]), "runbook"),
+            Some(OsString::from(value)),
+            "{value:?}"
+        );
+    }
 }
 
 #[test]
