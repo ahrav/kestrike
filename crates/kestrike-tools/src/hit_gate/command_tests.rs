@@ -6,6 +6,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
+use std::time::Duration;
 
 use super::{
     CHECK_HELP, HELP, JUDGE_HELP, SCHEDULE_HELP, Unbuffered, command, lane, usage, verdict_exit,
@@ -148,18 +149,96 @@ fn fifo(path: &Path) {
     // SAFETY: `name` is a NUL-terminated path that outlives the call.
     let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
     assert_eq!(made, 0, "{}", io::Error::last_os_error());
-    fs::set_permissions(path, Permissions::from_mode(0o600)).expect("the FIFO's mode is set");
+    let made = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(path)
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let kind = made
+        .metadata()
+        .expect("the FIFO's status reads")
+        .file_type();
+    assert!(kind.is_fifo(), "{}", path.display());
+    made.set_permissions(Permissions::from_mode(0o600))
+        .expect("the FIFO's mode is set");
 }
 
-/// `Arranged` holds a row's scratch directory, built from the row's steps, and the name and bytes of
-/// each file that a `document`, `catalog`, `repeated` or `utf-16` step wrote.
+/// `alone` gives the calling thread a file system context of its own, which holds the thread's umask,
+/// working directory and root directory, and sets that context's umask to `mask`.
+fn alone(mask: u32) {
+    // SAFETY: `unshare(CLONE_FS)` takes no pointer; on success the calling thread holds its own umask.
+    let unshared = unsafe { libc::unshare(libc::CLONE_FS) };
+    assert_eq!(unshared, 0, "{}", io::Error::last_os_error());
+    // SAFETY: `umask` takes no pointer and sets the mask of the context that `unshare` gave this thread.
+    unsafe { libc::umask(mask) };
+}
+
+/// `masked` runs `work` on a thread of its own under [`alone`] with `mask` and returns what `work`
+/// returns: `work` starts with `mask` as its thread's umask, independent of the test process's umask.
+/// A panic of `work` resumes on the caller.
+fn masked<T: Send>(mask: u32, work: impl FnOnce() -> T + Send) -> T {
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                alone(mask);
+                work()
+            })
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
+}
+
+/// `scratch` makes a scratch directory of mode 0700.
+fn scratch(label: &str) -> Scratch {
+    masked(0o022, || Scratch::new(label))
+}
+
+fn mask_of(row: &Object) -> u32 {
+    match at(row, "mask") {
+        Value::Integer(mask) => mask.to_string().parse().expect("a mask fits a u32"),
+        other => panic!("a mask, not {other:?}"),
+    }
+}
+
+/// `Arranged` holds a row's scratch directory, built from the row's steps under the row's umask, the
+/// name and bytes of each file that a `document`, `catalog`, `repeated` or `utf-16` step wrote, the
+/// row's arguments with `{dir}` naming the scratch directory, the row's umask and whether the row runs
+/// with the scratch directory as its working directory.
 struct Arranged {
     scratch: Scratch,
     written: Vec<(String, Vec<u8>)>,
+    args: Vec<OsString>,
+    mask: u32,
+    cwd: bool,
 }
 
 impl Arranged {
     fn of(row: &Object) -> Self {
+        let mask = mask_of(row);
+        let (scratch, written) = masked(mask, || Self::built(row));
+        let (marker, dir) = (
+            Text::from("{dir}"),
+            Text::from(scratch.0.to_str().expect("the scratch path is UTF-8")),
+        );
+        let args = items(at(row, "args"))
+            .iter()
+            .map(|arg| {
+                string(arg)
+                    .replace(&marker, &dir)
+                    .to_os()
+                    .expect("an argument encodes")
+            })
+            .collect();
+        Self {
+            scratch,
+            written,
+            args,
+            mask,
+            cwd: row.get("cwd") == Some(&Value::Bool(true)),
+        }
+    }
+
+    fn built(row: &Object) -> (Scratch, Vec<(String, Vec<u8>)>) {
         let scratch = Scratch::new("hit-gate-command");
         let dir = scratch.0.to_str().expect("the scratch path is UTF-8");
         assert!(
@@ -214,25 +293,27 @@ impl Arranged {
                 }
             }
         }
-        Self { scratch, written }
+        (scratch, written)
     }
 
     fn dir(&self) -> &str {
         self.scratch.0.to_str().expect("the scratch path is UTF-8")
     }
 
-    /// `args` is the row's arguments with `{dir}` naming the scratch directory.
-    fn args(&self, row: &Object) -> Vec<OsString> {
-        let (marker, dir) = (Text::from("{dir}"), Text::from(self.dir()));
-        items(at(row, "args"))
-            .iter()
-            .map(|arg| {
-                string(arg)
-                    .replace(&marker, &dir)
-                    .to_os()
-                    .expect("an argument encodes")
-            })
-            .collect()
+    /// `under` runs `work` over the row's arguments on a thread under [`alone`] with the row's umask;
+    /// for a row with `cwd` the thread's working directory is the scratch directory.
+    fn under<T: Send>(&self, work: impl FnOnce(&[OsString]) -> T + Send) -> T {
+        masked(self.mask, || {
+            if self.cwd {
+                std::env::set_current_dir(&self.scratch.0)
+                    .expect("the thread enters the scratch directory");
+            }
+            work(&self.args)
+        })
+    }
+
+    fn ran(&self, top: &Path) -> Ran {
+        self.under(|args| ran_under(top, args, self.dir()))
     }
 
     /// `after` lists the scratch tree in the recorder's form: each entry's path, kind and detail, and for
@@ -319,10 +400,6 @@ fn ran_under(top: &Path, args: &[OsString], dir: &str) -> Ran {
     }
 }
 
-fn ran(args: &[OsString], dir: &str) -> Ran {
-    ran_under(&top(), args, dir)
-}
-
 fn recorded_ran(row: &Object) -> Ran {
     let Value::Integer(exit) = at(row, "exit") else {
         panic!("a row records its exit");
@@ -349,7 +426,7 @@ fn recorded_after(row: &Object) -> Value {
 
 fn arranged_ran(row: &Object) -> (Arranged, Ran) {
     let arranged = Arranged::of(row);
-    let found = ran(&arranged.args(row), arranged.dir());
+    let found = arranged.ran(&top());
     (arranged, found)
 }
 
@@ -401,6 +478,24 @@ fn object_of(pairs: Vec<(&str, Value)>) -> Value {
     Value::Object(object)
 }
 
+/// The rows hold what the script of the recorded commit gives: the checkout's script has the SHA-256
+/// the recorded document names. Regenerate the rows when the script changes.
+#[test]
+fn the_checkouts_script_is_the_recorded_one() {
+    let recorded = members(at(&RECORDED, "recorded"));
+    let checked: Vec<String> = items(at(recorded, "checked")).iter().map(utf8).collect();
+    assert!(
+        checked.contains(&"scripts/hit-gate.py".to_owned()),
+        "{checked:?}"
+    );
+    let script = fs::read(top().join("scripts/hit-gate.py")).expect("the script reads");
+    assert_eq!(
+        python::hexdigest(&script),
+        utf8(at(recorded, "judge_sha256")),
+        "the script is the recorded one"
+    );
+}
+
 #[test]
 fn the_committed_manifest_checks_and_judges_no_pass() {
     let committed = fs::read_to_string(top().join(MANIFEST)).expect("the committed manifest reads");
@@ -408,7 +503,7 @@ fn the_committed_manifest_checks_and_judges_no_pass() {
         committed == input("manifest"),
         "the committed manifest is the recorded one; the rows are recorded again where it changes"
     );
-    let catalog = Scratch::new("hit-gate-catalog");
+    let catalog = scratch("hit-gate-catalog");
     file(&catalog.0.join("catalog.json"), input("catalog").as_bytes());
     let manifest = json::parse_unique(&committed).expect("the committed manifest is JSON");
     let qualification = members(at(members(&manifest), "qualification"));
@@ -461,18 +556,19 @@ fn the_committed_manifest_checks_and_judges_no_pass() {
     assert_eq!(scheduled.exit, 2, "an undeclared protocol has no schedule");
 }
 
-#[test]
-fn the_schedule_command_prints_the_judges_campaign_seed_and_order() {
-    let found = held("the schedule of the filled manifest");
-    let filled = document_text("filled");
+/// `printed_schedule` is the text `schedule` prints for the cell request-weighted, idle, 0 of the
+/// document `name` under the revisions `main` and [`CANDIDATE`]: the campaign line and one line per
+/// position, built from the judge's own seed, id and order.
+fn printed_schedule(name: &str, main: &str) -> String {
+    let filled = document_text(name);
     let digest = Text::from(python::hexdigest(filled.as_bytes()));
-    let seed = campaign_seed(&digest, &Text::from(MAIN), &Text::from(CANDIDATE))
+    let seed = campaign_seed(&digest, &Text::from(main), &Text::from(CANDIDATE))
         .expect("the seed's key is UTF-8");
     let head = object_of(vec![
         ("campaign", text(&campaign_id(seed))),
         ("seed", integer(seed)),
     ]);
-    let filled = json::parse_unique(&filled).expect("the filled manifest is JSON");
+    let filled = json::parse_unique(&filled).expect("the document is JSON");
     let counts = counts(members(at(members(&filled), "qualification")));
     let cell = [
         &Text::from("request-weighted"),
@@ -492,12 +588,18 @@ fn the_schedule_command_prints_the_judges_campaign_seed_and_order() {
             ("null", Value::Bool(position.null)),
         ])
     }));
-    let printed: String = expected
+    expected
         .iter()
         .map(|line| json::line(line) + "\n")
-        .collect();
+        .collect()
+}
+
+#[test]
+fn the_schedule_command_prints_the_judges_campaign_seed_and_order() {
+    let found = held("the schedule of the filled manifest");
     assert_eq!(
-        found.out, printed,
+        found.out,
+        printed_schedule("filled", MAIN),
         "each line's keys stand in the printed order"
     );
     for name in ["equal revisions", "an undeclared cell"] {
@@ -506,13 +608,42 @@ fn the_schedule_command_prints_the_judges_campaign_seed_and_order() {
     }
 }
 
+/// After a 60-second receive timeout or a channel disconnect, the case attempts a nonblocking writer
+/// open; if the open succeeds, closing the writer can unblock a FIFO reader. The case then waits up to
+/// ten more seconds for the worker's result and attempts to remove the scratch directory before it
+/// fails.
 #[test]
 fn a_special_file_is_refused_instead_of_read() {
+    let name = "a campaign that is a FIFO";
+    let row = row(name);
+    let arranged = Arranged::of(row);
+    let (campaign, dir) = (
+        arranged.scratch.0.join("campaign.json"),
+        arranged.scratch.0.clone(),
+    );
     let (sent, received) = std::sync::mpsc::channel();
-    std::thread::spawn(move || sent.send(held("a campaign that is a FIFO")));
-    let found = received
-        .recv_timeout(std::time::Duration::from_secs(60))
-        .expect("the read of the FIFO ends");
+    std::thread::spawn(move || {
+        let found = arranged.ran(&top());
+        let after = arranged.after();
+        drop(arranged);
+        sent.send((found, after))
+    });
+    let Ok((found, after)) = received.recv_timeout(Duration::from_secs(60)) else {
+        drop(
+            OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&campaign),
+        );
+        let ended = received.recv_timeout(Duration::from_secs(10)).is_ok();
+        let removed = fs::remove_dir_all(&dir);
+        panic!(
+            "the read of the FIFO ends within 60 s; behind a writer's open and close the worker \
+             ended: {ended}; the scratch directory's removal: {removed:?}"
+        );
+    };
+    assert_eq!(found, recorded_ran(row), "{name}");
+    assert_eq!(after, recorded_after(row), "{name}");
     assert_eq!(found.exit, 2);
     assert!(found.err.contains("not a regular file"), "{}", found.err);
 }
@@ -524,37 +655,14 @@ fn a_manifest_the_lane_refuses_is_refused() {
     assert!(found.err.contains("top-level keys"), "{}", found.err);
 }
 
-/// `alone` gives the calling thread a file system context of its own and sets that context's umask
-/// to `mask`, so the process's umask stays as it is.
-fn alone(mask: u32) {
-    // SAFETY: `unshare(CLONE_FS)` takes no pointer; on success the calling thread holds its own umask.
-    let unshared = unsafe { libc::unshare(libc::CLONE_FS) };
-    assert_eq!(unshared, 0, "{}", io::Error::last_os_error());
-    // SAFETY: `umask` takes no pointer and sets the mask of the context that `unshare` gave this thread.
-    unsafe { libc::umask(mask) };
-}
-
-fn mask_of(name: &str) -> u32 {
-    match at(row(name), "mask") {
-        Value::Integer(mask) => mask.to_string().parse().expect("a mask fits a u32"),
-        other => panic!("a mask, not {other:?}"),
-    }
-}
-
 #[test]
 fn the_receipt_replaces_only_a_regular_file_at_the_output_path() {
     for (name, mode) in [
         ("a receipt over an earlier one under the mask 022", 0o644),
         ("a receipt over an earlier one under the mask 002", 0o664),
     ] {
-        let mask = mask_of(name);
-        assert_eq!(0o666 & !mask, mode, "{name}");
-        let found = std::thread::spawn(move || {
-            alone(mask);
-            held(name)
-        })
-        .join()
-        .expect("the row's thread ends");
+        assert_eq!(0o666 & !mask_of(row(name)), mode, "{name}");
+        let found = held(name);
         assert_eq!((found.exit, found.out.as_str()), (1, ""), "{name}");
         let after = items(at(row(name), "after"));
         let receipt = after
@@ -612,6 +720,10 @@ fn credited_run(manifest_sha256: &str) -> (Campaign, Object) {
 }
 
 fn lane_reasons(revision: &str) -> Vec<String> {
+    masked(0o022, || lane_reasons_of(revision))
+}
+
+fn lane_reasons_of(revision: &str) -> Vec<String> {
     let (arranged, _) = credited_run(DIGEST);
     let receipts: Vec<Value> = ["owner", "client"]
         .iter()
@@ -643,17 +755,19 @@ fn lane_reasons(revision: &str) -> Vec<String> {
 
 #[test]
 fn the_real_lane_refuses_receipts_of_another_manifest() {
-    let (arranged, run) = credited_run(&"e".repeat(64));
-    let refusal = admit(
-        &lane,
-        &arranged.document,
-        &Text::from(DIGEST),
-        &run,
-        &Text::from("r"),
-        &Text::from(MAIN),
-        SEED,
-    )
-    .expect_err("receipts of another manifest credit no run");
+    let refusal = masked(0o022, || {
+        let (arranged, run) = credited_run(&"e".repeat(64));
+        admit(
+            &lane,
+            &arranged.document,
+            &Text::from(DIGEST),
+            &run,
+            &Text::from("r"),
+            &Text::from(MAIN),
+            SEED,
+        )
+        .expect_err("receipts of another manifest credit no run")
+    });
     assert_eq!(refusal.kind(), Kind::Refused, "{refusal}");
     let sentence = refusal.sentence().to_string();
     let reason = format!(
@@ -839,8 +953,18 @@ fn the_usage_and_help_texts_are_the_recorded_ones() {
             "usage: hit-gate check [-h] [--manifest MANIFEST] [--obligations OBLIGATIONS]",
             CHECK_HELP,
         ),
-        ("help of schedule", usage(SCHEDULE_HELP), SCHEDULE_HELP),
-        ("help of judge", usage(JUDGE_HELP), JUDGE_HELP),
+        (
+            "help of schedule",
+            "usage: hit-gate schedule [-h] [--manifest MANIFEST] [--obligations OBLIGATIONS] --main MAIN \
+             --candidate CANDIDATE --workload WORKLOAD --phase PHASE [--permille PERMILLE]",
+            SCHEDULE_HELP,
+        ),
+        (
+            "help of judge",
+            "usage: hit-gate judge [-h] [--manifest MANIFEST] [--obligations OBLIGATIONS] --campaign \
+             CAMPAIGN [--output OUTPUT]",
+            JUDGE_HELP,
+        ),
     ] {
         assert_eq!(help, recorded_ran(row(name)).out, "{name}");
         assert_eq!(super::usage(help), usage, "{name}");
@@ -913,10 +1037,12 @@ fn an_empty_output_prints_the_receipt_and_creates_no_file() {
             .all(|entry| utf8(&items(entry)[0]) != "receipt.json")
     );
     let arranged = Arranged::of(row);
-    let mut args = arranged.args(row);
-    *args.last_mut().expect("the row names an output") =
-        OsString::from(format!("{}/receipt.json", arranged.dir()));
-    let named = ran(&args, arranged.dir());
+    let named = arranged.under(|args| {
+        let mut args = args.to_vec();
+        *args.last_mut().expect("the row names an output") =
+            OsString::from(format!("{}/receipt.json", arranged.dir()));
+        ran_under(&top(), &args, arranged.dir())
+    });
     assert_eq!((named.exit, named.out.as_str()), (1, ""));
     let written =
         fs::read_to_string(arranged.scratch.0.join("receipt.json")).expect("the receipt stands");
@@ -985,12 +1111,12 @@ impl Write for Failing {
 fn a_failed_write_of_either_stream_exits_120() {
     let name = "check over the filled manifest";
     let arranged = Arranged::of(row(name));
-    let args = arranged.args(row(name));
+    let args = &arranged.args;
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    assert_eq!(command(&top(), &args, &mut out, &mut err), 0);
+    assert_eq!(command(&top(), args, &mut out, &mut err), 0);
     for at_flush in [false, true] {
         let mut err = Vec::new();
-        let exit = command(&top(), &args, &mut Failing { at_flush }, &mut err);
+        let exit = command(&top(), args, &mut Failing { at_flush }, &mut err);
         assert_eq!(
             (exit, String::from_utf8(err).expect("UTF-8")),
             (
@@ -1009,15 +1135,9 @@ fn a_failed_write_of_either_stream_exits_120() {
             command(&top(), &unknown, &mut Vec::new(), &mut Failing { at_flush }),
             120
         );
-        let refused = row("equal revisions");
-        let arranged = Arranged::of(refused);
+        let refused = Arranged::of(row("equal revisions"));
         let mut out = Vec::new();
-        let exit = command(
-            &top(),
-            &arranged.args(refused),
-            &mut out,
-            &mut Failing { at_flush },
-        );
+        let exit = command(&top(), &refused.args, &mut out, &mut Failing { at_flush });
         assert_eq!((exit, out.len()), (120, 0), "{at_flush}");
     }
 }
@@ -1132,8 +1252,15 @@ fn a_campaign_the_two_readers_read_apart_gives_the_entrys_outcome() {
 #[test]
 fn arguments_the_shared_reader_reads_otherwise_give_the_entrys_outcome() {
     let (found, recorded) = apart("a main revision that is the end marker");
-    assert_eq!((recorded.exit, found.exit, found.err.as_str()), (2, 0, ""));
-    assert_eq!(found.out.lines().count(), 17);
+    assert_eq!(recorded.exit, 2);
+    assert_eq!(
+        found,
+        Ran {
+            exit: 0,
+            out: printed_schedule("filled", "--"),
+            err: String::new(),
+        }
+    );
     for (name, help, tool) in [
         ("an empty attachment to -h", HELP, "hit-gate"),
         (
@@ -1206,13 +1333,11 @@ fn a_receipt_written_to_its_output_writes_nothing_to_standard_output() {
     let row = row(name);
     for at_flush in [false, true] {
         let arranged = Arranged::of(row);
-        let mut err = Vec::new();
-        let exit = command(
-            &top(),
-            &arranged.args(row),
-            &mut Failing { at_flush },
-            &mut err,
-        );
+        let (exit, err) = arranged.under(|args| {
+            let mut err = Vec::new();
+            let exit = command(&top(), args, &mut Failing { at_flush }, &mut err);
+            (exit, err)
+        });
         assert_eq!((exit, err.len()), (1, 0), "{at_flush}");
         let written = fs::read_to_string(arranged.scratch.0.join("receipt.json"))
             .expect("the receipt stands");
@@ -1228,16 +1353,8 @@ fn bare_names_are_read_and_written_in_the_working_directory() {
     let row = row(name);
     assert_eq!(*at(row, "cwd"), Value::Bool(true));
     let arranged = Arranged::of(row);
-    let empty = Scratch::new("hit-gate-top");
-    let (args, dir) = (arranged.args(row), arranged.dir().to_owned());
-    let (cwd, top) = (arranged.scratch.0.clone(), empty.0.clone());
-    let found = std::thread::spawn(move || {
-        alone(mask_of(name));
-        std::env::set_current_dir(&cwd).expect("the thread enters the scratch directory");
-        ran_under(&top, &args, &dir)
-    })
-    .join()
-    .expect("the row's thread ends");
+    let empty = scratch("hit-gate-top");
+    let found = arranged.ran(&empty.0);
     assert_eq!(found, recorded_ran(row));
     assert_eq!(arranged.after(), recorded_after(row));
     assert_eq!(
@@ -1247,8 +1364,10 @@ fn bare_names_are_read_and_written_in_the_working_directory() {
     );
 }
 
-/// `--output=--` prints the receipt to standard output and leaves the working directory unchanged.
-/// The control `--output=receipt.json` writes the receipt in the working directory.
+/// `--output=--` prints the receipt to standard output and leaves the working directory unchanged, a
+/// path named ahead of it included. The controls `--output=receipt.json` and `--output=--/` write the
+/// receipt in the working directory, as `receipt.json` and as `--`. `top` is an empty directory apart
+/// from the working directory and stays empty.
 #[test]
 fn an_output_of_the_end_marker_prints_the_receipt() {
     for (name, file) in [
@@ -1258,24 +1377,23 @@ fn an_output_of_the_end_marker_prints_the_receipt() {
         let row = row(name);
         assert_eq!(*at(row, "cwd"), Value::Bool(true), "{name}");
         let arranged = Arranged::of(row);
-        let (args, dir) = (arranged.args(row), arranged.dir().to_owned());
-        let cwd = arranged.scratch.0.clone();
-        let found = std::thread::spawn(move || {
-            alone(mask_of(name));
-            std::env::set_current_dir(&cwd).expect("the thread enters the scratch directory");
-            ran(&args, &dir)
-        })
-        .join()
-        .expect("the row's thread ends");
+        let empty = scratch("hit-gate-top");
+        let found = arranged.ran(&empty.0);
         assert_eq!(found, recorded_ran(row), "{name}");
         assert_eq!(arranged.after(), recorded_after(row), "{name}");
-        assert!(!arranged.scratch.0.join("--").exists(), "{name}");
-        assert_eq!(
-            file.is_some_and(|file| arranged.scratch.0.join(file).exists()),
-            file.is_some(),
-            "{name}"
-        );
+        for written in ["--", "receipt.json"] {
+            assert_eq!(
+                arranged.scratch.0.join(written).exists(),
+                file == Some(written),
+                "{name}: {written}"
+            );
+        }
         assert_eq!(found.out.is_empty(), file.is_some(), "{name}");
+        assert_eq!(
+            fs::read_dir(&empty.0).expect("the top lists").count(),
+            0,
+            "{name}: the top stays empty"
+        );
     }
 }
 
