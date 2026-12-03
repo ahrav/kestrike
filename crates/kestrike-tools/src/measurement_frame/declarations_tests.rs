@@ -247,7 +247,10 @@ fn a_bare_command_starts_by_the_path_of_the_first_executable_file_of_its_name_on
     fs::create_dir(folder.join("python3")).expect("a directory takes the name");
     fs::write(plain.join("python3"), "#!/bin/sh\nexit 9\n").expect("a plain file is written");
     let unmade = Path::new("/kestrike-unmade/interpreter");
-    script(&broken.join("python3"), "#!/kestrike-unmade/interpreter\n");
+    script(
+        &broken.join("python3"),
+        &format!("#!{}\n", unmade.display()),
+    );
     let ran = scratch.0.join("ran");
     script(&held.join("python3"), &recording(&ran));
     fs::create_dir(build.join("relative")).expect("a relative entry's directory is made");

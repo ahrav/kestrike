@@ -44,7 +44,8 @@ pub(crate) fn items(value: &Value) -> &[Value] {
 /// `shell_word` returns `text` as one word of shell text: `text` between apostrophes, with each
 /// apostrophe of `text` written as `'\''`, which closes the quoted segment, adds an escaped
 /// apostrophe and opens the next segment. Between apostrophes the shell reads every character as
-/// itself, so shell metacharacters in NUL-free `text` remain literal.
+/// itself, so shell metacharacters in NUL-free `text` remain literal. Git reads an entry of
+/// `GIT_CONFIG_PARAMETERS` in the same form: quoted whole, with an apostrophe as `'\''`.
 ///
 /// # Panics
 ///
@@ -66,9 +67,9 @@ pub(crate) fn printed(line: &str) -> String {
 
 /// `record` returns one build message as [`json::text`] writes it: an object whose `reason` is
 /// `reason`, whose `target` holds the `name` `target`, and whose `executable` is `executable`.
-/// [`json::text`] escapes a quotation mark, a backslash and every code point outside ASCII, so the
-/// message is one line of ASCII for each path, also where [`Text::splitlines`] would split the
-/// path's own characters.
+/// [`json::text`] writes each code point from U+0020 through U+007E as itself, except a quotation
+/// mark and a backslash, and escapes every other one, so the message is one line of printable ASCII
+/// for each path, also where [`Text::splitlines`] would split the path's own characters.
 pub(crate) fn record(reason: &str, target: &str, executable: &Path) -> String {
     let mut named = Object::new();
     named.insert("name", Value::String(Text::from(target)));

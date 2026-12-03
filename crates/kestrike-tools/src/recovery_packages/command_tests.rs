@@ -1043,8 +1043,10 @@ fn the_default_manifest_stands_under_top() {
 fn a_campaign_past_the_read_limit_is_refused_ahead_of_the_write() {
     let scratch = Scratch::new("recovery-command");
     let campaign = scratch.0.join("campaign.json");
-    create(&campaign, b"");
-    sparse(&opened(&campaign, true), READ_LIMIT + 1);
+    let made = File::create_new(&campaign)
+        .unwrap_or_else(|error| panic!("{}: {error}", campaign.display()));
+    sparse(&made, READ_LIMIT + 1);
+    drop(made);
     let output = scratch.0.join("package.json");
     let args = ["judge", "--campaign", "", "--output", ""].map(OsString::from);
     let mut args = args.to_vec();
