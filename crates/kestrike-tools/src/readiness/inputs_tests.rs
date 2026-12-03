@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 
 use super::*;
 use crate::hit_gate::Kind;
@@ -165,7 +166,16 @@ fn assert_row(row: &Value) {
                 found.as_ref().ok().map(json::line),
                 Some(json::line(value)),
                 "{named}: {found:?}"
-            )
+            );
+            if let (Ok(Value::Object(found)), Value::Object(value)) = (&found, value)
+                && let Some(Value::String(reason)) = value.get("reason")
+            {
+                assert_eq!(
+                    found.get("reason"),
+                    Some(&Value::String(reason.clone())),
+                    "{named}: the reason's code points"
+                );
+            }
         }
         (None, Some(sentence), None) => match &found {
             Err(refusal) => {
@@ -243,16 +253,21 @@ fn the_rows_hold_each_function_s_recorded_count() {
         ("dated_source", 20),
         ("worst", 8),
     ];
+    assert_counts(rows(), &counts);
+}
+
+/// `assert_counts` holds each function to its count of `rows`, and the counts to the rows whole.
+fn assert_counts(rows: &[Value], counts: &[(&str, usize)]) {
     for (function, count) in counts {
-        let found = rows()
+        let found = rows
             .iter()
-            .filter(|row| string(field(row, "function")) == &Text::from(function))
+            .filter(|row| string(field(row, "function")) == &Text::from(*function))
             .count();
-        assert_eq!(found, count, "{function}");
+        assert_eq!(found, *count, "{function}");
     }
     assert_eq!(
         counts.iter().map(|(_, count)| count).sum::<usize>(),
-        rows().len()
+        rows.len()
     );
 }
 
@@ -286,6 +301,122 @@ fn every_row_gives_the_script_s_outcome() {
     for row in rows() {
         assert_row(row);
     }
+}
+
+const BOUNDARY: &str = include_str!("inputs_boundary_recorded.json");
+
+/// `boundary_document` admits `text` as a rows file recorded over the passing arrangement of
+/// `inputs_recorded.json` and returns its document. The head names that file with the SHA-256 of
+/// its bytes and holds its commit, script, self-test, context and interpreter. Each row's name
+/// stands once across both files. Each row holds the steps of its function, and its control is a
+/// row of either file with another outcome. A `library` or `unassigned` field causes admission to
+/// fail regardless of its value. The error names the first check that fails.
+fn boundary_document(text: &str) -> Result<Object, String> {
+    use crate::readiness::inputs_support::{ROWS, admitted};
+    use crate::readiness::record_support::CONTEXT;
+    use crate::readiness::verdict_support;
+    admitted(text, CONTEXT)?;
+    let document = verdict_support::admitted(text, ROWS, CONTEXT)?;
+    let boundary = items(document.get("rows").ok_or("the boundary file holds rows")?);
+    let mut named = BTreeMap::new();
+    for each in boundary.iter().chain(rows()) {
+        if named.insert(string(field(each, "name")), each).is_some() {
+            return Err(format!("{} stands twice", name(each)));
+        }
+    }
+    for each in boundary {
+        let row = members(each);
+        if row.get("library").is_some() || row.get("unassigned").is_some() {
+            return Err(format!("{} holds a mark", name(each)));
+        }
+        let stepped = match string(field(each, "function")).to_str() {
+            Some("check_inputs") => matches!(row.get("inputs"), Some(Value::Array(_))),
+            Some("acceptance_cell") => {
+                row.get("accepted").is_some()
+                    && matches!(row.get("arguments"), Some(Value::Array(found)) if found.len() == 4)
+            }
+            _ => false,
+        };
+        if !stepped {
+            return Err(format!("{} holds no steps of its function", name(each)));
+        }
+        let control = match row.get("control") {
+            Some(Value::String(control)) => named.get(control),
+            _ => None,
+        };
+        let Some(control) = control else {
+            return Err(format!("{} names no row as its control", name(each)));
+        };
+        if json::line(field(each, "expected")) == json::line(field(control, "expected")) {
+            return Err(format!(
+                "{} and its control {} record one outcome",
+                name(each),
+                name(control)
+            ));
+        }
+    }
+    drop(named);
+    Ok(document)
+}
+
+/// `boundary_document` rejects a copy of the file whose first row carries a mark, holds its steps
+/// under another key, names a control that no row has, reuses a row name from
+/// `inputs_recorded.json`, or records its control's outcome.
+#[test]
+fn every_boundary_row_gives_the_script_s_outcome() {
+    let document = boundary_document(BOUNDARY).unwrap_or_else(|why| panic!("{why}"));
+    let boundary = items(document.get("rows").expect("the boundary rows"));
+    assert_counts(boundary, &[("check_inputs", 134), ("acceptance_cell", 25)]);
+    for each in boundary {
+        assert_row(each);
+    }
+    let first = "{\"name\": \"member: ids 1 and the text 1, items 1.0 and the text 1\", ";
+    let function = "\"function\": \"check_inputs\", ";
+    let control = "\"control\": \"member: id 1, items 1.0 and the text 1\", ";
+    let steps = format!("{function}{control}\"inputs\": ");
+    let copies = [
+        (
+            function,
+            format!("{function}\"library\": \"x\", "),
+            "holds a mark",
+        ),
+        (
+            function,
+            format!("{function}\"unassigned\": false, "),
+            "holds a mark",
+        ),
+        (
+            &*steps,
+            format!("{function}{control}\"steps\": "),
+            "holds no steps",
+        ),
+        (
+            control,
+            "\"control\": \"no row\", ".to_owned(),
+            "names no row",
+        ),
+        (
+            first,
+            "{\"name\": \"the passing inputs\", ".to_owned(),
+            "stands twice",
+        ),
+    ];
+    for (from, changed, said) in copies {
+        let copy = BOUNDARY.replacen(from, &changed, 1);
+        assert_ne!(copy, BOUNDARY, "{said}");
+        let found = boundary_document(&copy).expect_err(said);
+        assert!(found.contains(said), "{found}");
+    }
+    let twin = boundary
+        .iter()
+        .find(|each| name(each) == "member: id 1, items 1.0 and the text 1")
+        .expect("the first row's control");
+    let admitted = "\"expected\": {\"value\": null}}";
+    let refused = format!("\"expected\": {}}}", json::line(field(twin, "expected")));
+    let copy = BOUNDARY.replacen(admitted, &refused, 1);
+    assert!(BOUNDARY.find(first) < BOUNDARY.find(admitted));
+    let found = boundary_document(&copy).expect_err("one outcome");
+    assert!(found.contains("record one outcome"), "{found}");
 }
 
 /// Each row with a control records another outcome than its control, and every row has a control

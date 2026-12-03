@@ -5806,7 +5806,8 @@ class Runbooks(unittest.TestCase):
 
     def test_a_committed_store_hold_says_which_held_restart_reaches_a_report(self):
         # A restart held on a store error other than `unknown` that ended `Exit::Held` hands over no final status:
-        # `held_status` builds one for the unknown bump alone, and the process has ended. The agent then seals no
+        # `held_status` builds one for the unknown bump alone, `held_load_status` builds one for a bring-up held on
+        # a refused warm load alone, and the process has ended. The agent then seals no
         # entry of the shard, so `hold-store`, which reads the entry's recovery part, has nothing to fire on, the
         # producer-missing gauge counts the volume and the shard reads silent. The section says so before step S1,
         # whose precondition reads that entry, and step S1 keeps the read of denied calls GD-6's deny phase rests on.
@@ -5816,9 +5817,11 @@ class Runbooks(unittest.TestCase):
         section = " ".join(found.group().split())
         for mark in ("A hold of this section whose incarnation ended `Exit::Held` leaves the host agent no entry of "
                      "the shard to seal",
-                     "the host code builds a held incarnation's final status only for a restart held after a bump "
+                     "the host code builds a held incarnation's final status for a restart held after a bump "
                      "whose reply is unknown (`held_status` in `host/recover.rs`; "
-                     "[RB-unknown-write](RB-unknown-write.md))",
+                     "[RB-unknown-write](RB-unknown-write.md)) and for a bring-up held on a refused warm load "
+                     "(`held_load_status` there; the row `load-refused` of "
+                     "[RB-route-recovery](RB-route-recovery.md)), a hold of this section is neither",
                      "and the process that held has ended",
                      "So `hold-store` fires on such a hold only where the owner binary, which does not ship on this "
                      "tree ([RB-activation](RB-activation.md)), publishes the refused attempt in a status of its own",
@@ -5838,6 +5841,7 @@ class Runbooks(unittest.TestCase):
                 self.assertIn(mark, check)
         host = ROOT / "crates/kestrike/src"
         for path, code in (("host/recover.rs", "entry.held_restart().then(|| Status {"),
+                           ("host/recover.rs", "entry.held_load().then(|| Status {"),
                            ("failover/report.rs", "Some(RecoveryNext::Hold),\n                Some(StoreClass::"
                             "Unknown),\n            )\n    }"),
                            ("host/exit.rs", "Self::Stopped | Self::Rerun(_) | Self::Held { .. } | Self::Deposed | "
@@ -6673,9 +6677,10 @@ class Runbooks(unittest.TestCase):
                           rerun)
 
     def test_a_committed_activation_waits_for_a_retirement_that_proves_its_volume_is_its_shards(self):
-        # `Reconciler::retire`, and `retire_spare` for a volume its shard record names in no role, write only where
-        # the volume's own record names the shard they are given, and refuse `ForeignVolume` otherwise. `add_spare`
-        # names a volume on its caller's word under any shard, and the flip activates what it named. RB-activation
+        # `Reconciler::retire`, `retire_spare` for a volume its shard record names in no role, and `add_spare` write
+        # only where the volume's own record names the shard they are given, and refuse `ForeignVolume` otherwise.
+        # The flip reads the records of the spare it activates and of the volume it displaces before its first
+        # write and refuses `ForeignVolume` where either names another shard. RB-activation
         # holds the change that gives one of these steps a production caller, the standby gate's opening or an
         # operator's retire command, until all of them prove the pairing from the records. `create_shard` takes
         # the pair on its caller's word and no gate either, so the
@@ -6715,12 +6720,12 @@ class Runbooks(unittest.TestCase):
                 "the Target proof names",
                 "each refuses, before its first write, a volume that the store's records do not show to be the "
                 "given shard's",
-                f"On this tree `retire` and `retire_spare` do, and `add_spare` and the flip do not: `{rd.TBD}`",
+                "On this tree `retire`, `retire_spare`, `add_spare` and the flip each do.",
                 "takes the shard and the volume it acts on as separate inputs and judges the volume against that "
                 "shard's record, so the caller supplies a volume the shard owns (the doc of `Reconciler`)",
                 "A volume record names its shard where a replacement's create or a flip wrote it "
                 "(SHARD-FROM-RECORDS), and the retirement steps read that name (RETIRE-UNDER-NAMED-SHARD in "
-                "`failover/reconcile.rs`)",
+                "`failover/reconcile.rs`), as the spare naming and the flip do (NAME-UNDER-NAMED-SHARD there)",
                 "`retire` reads the volume record and the record of the shard it is given, and no other shard's",
                 "It refuses `Named` where that shard record names the volume active, or spare before the volume "
                 "reads retired",
@@ -6737,13 +6742,22 @@ class Runbooks(unittest.TestCase):
                 "`retire_refuses_a_volume_whose_record_names_no_shard`, and their `retire_spare` siblings, hold "
                 "the refusals",
                 "A retired record stays retired (RETIRED-IS-FINAL)",
-                "`Reconciler::add_spare` takes its volume on the word of its caller, under any shard",
-                "the flip activates the spare that `add_spare` named",
-                "the flip stops at a volume whose record names another shard only by the store client's successor "
-                "rule, for the displaced volume after the spare's record is written",
-                "the proof that has not landed covers those two",
-                "they name and activate no volume that the records show under another shard",
-                "the removal of a named spare then rests on a naming that the records bear out",
+                "`Reconciler::add_spare` writes the spare slot only for a volume whose record names the shard it is "
+                "given",
+                "after its `Stale` and `Conflict` refusals it refuses `ForeignVolume`, before its receipt read and "
+                "any write, for a record that names another shard or none",
+                "it returns a shard record that already names the spare as it is, with no write",
+                "The flip reads the record of the spare it activates and the record of the active volume it "
+                "displaces before its first write, and refuses `ForeignVolume` where either names another shard "
+                "than the shard record it read",
+                "it names its shard on a record that names none, which its own shard read names spare or active",
+                "The tests `add_spare_refuses_a_volume_whose_record_names_another_shard`, "
+                "`add_spare_refuses_a_volume_whose_record_names_no_shard`, "
+                "`a_flip_refuses_a_spare_whose_record_names_another_shard_before_any_write` and "
+                "`a_flip_refuses_a_displaced_volume_whose_record_names_another_shard_before_any_write` hold these "
+                "refusals, and `two_shards_cannot_both_name_and_activate_one_volume` holds the two steps together",
+                "those two name and activate no volume that the records show under another shard",
+                "the removal of a spare that `add_spare` named rests on a naming that the records bear out",
                 f"Three runbook acts drive `retire` for an operator, and each reads `{rd.TBD}`",
                 "[RB-volume-unnamed step 3](RB-volume-unnamed.md#step-3-retire-the-stranded-volume), which names "
                 "the same issue"),
@@ -6818,9 +6832,9 @@ class Runbooks(unittest.TestCase):
                          .partition("\n## ")[0].split())
         for mark in ("Four of the six writes that take no gate take a volume and a shard from their caller as "
                      "separate inputs: `retire`, `retire_spare`, `add_spare` and `create_shard`.",
-                     "`retire`, and `retire_spare` for a volume its shard record names in no role, write only where "
-                     "the volume's own record names that shard; `add_spare` and `create_shard` pair the two on "
-                     "their caller's word.",
+                     "`retire`, `retire_spare` for a volume its shard record names in no role, and `add_spare` write "
+                     "only where the volume's own record names that shard; `create_shard` pairs the two on its "
+                     "caller's word.",
                      "For a step that drives one of the four it is any change that gives that write a caller outside "
                      "the zone loop's actuation, an operator's retire command among them, whether or not it opens "
                      "a gate.",
@@ -6886,7 +6900,17 @@ class Runbooks(unittest.TestCase):
                      "self.write_retired(&read)?; } self.settle_on(&record, volume) }",
                      "fn belongs(held: &VolumeRecord, shard: Shard) -> Result<(), ReconcileError> { match "
                      "held.shard { Some(named) if named == shard => Ok(()), Some(_) | None => "
-                     "Err(ReconcileError::ForeignVolume), } }"):
+                     "Err(ReconcileError::ForeignVolume), } }",
+                     "- NAME-UNDER-NAMED-SHARD: no step names a volume spare, activates it or displaces it for "
+                     "another shard than the //! one its record names.",
+                     "if held == Some(spare) { return Ok(read); } belongs(candidate.value(), shard)?; "
+                     "self.unheld(shard, attached.volume)?;",
+                     "nameable(spare.value(), after.shard)?; let active = self .client "
+                     ".read::<VolumeRecord>(Key::Volume(read.value().active))?; nameable(active.value(), "
+                     "after.shard)?; let activated = VolumeRecord {",
+                     "fn nameable(held: &VolumeRecord, shard: Shard) -> Result<(), ReconcileError> { match "
+                     "held.shard { Some(named) if named != shard => Err(ReconcileError::ForeignVolume), Some(_) | "
+                     "None => Ok(()), } }"):
             with self.subTest("the reconciler's code the step is written from", code=code):
                 self.assertEqual(reconcile.count(code), 1)
         with self.subTest("`add_spare` takes no gate and its shard from its caller"):
@@ -6933,9 +6957,19 @@ class Runbooks(unittest.TestCase):
                      "fn retire_refuses_a_volume_whose_record_names_no_shard() {",
                      "fn retire_spare_refuses_a_volume_in_no_role_whose_record_names_another_shard() {",
                      "fn retire_spare_refuses_a_volume_in_no_role_whose_record_names_no_shard() {",
-                     'assert_eq!( result, Err(ReconcileError::ForeignVolume), "{what}: the step\'s result" );'):
+                     "fn add_spare_refuses_a_volume_whose_record_names_another_shard() {",
+                     "fn add_spare_refuses_a_volume_whose_record_names_no_shard() {",
+                     "fn a_flip_refuses_a_spare_whose_record_names_another_shard_before_any_write() {",
+                     "fn a_flip_refuses_a_displaced_volume_whose_record_names_another_shard_before_any_write() {",
+                     "fn two_shards_cannot_both_name_and_activate_one_volume() {",
+                     'assert_eq!( flipped, Err(ReconcileError::ForeignVolume), "{what}: the flip\'s result" );'):
             with self.subTest("the tests the step names", code=code):
                 self.assertEqual(pinned.count(code), 1)
+        with self.subTest("the retirement's and the spare naming's refusals are each asserted on the step's result"):
+            self.assertEqual(pinned.count('assert_eq!( result, Err(ReconcileError::ForeignVolume), '
+                                          '"{what}: the step\'s result" );'), 2)
+            for helper in ("fn refuses_a_foreign_volume(", "fn refuses_to_name_a_foreign_volume("):
+                self.assertEqual(pinned.count(helper), 1, helper)
         with self.subTest("no test holds a retirement under another shard as its expected outcome"):
             self.assertNotIn("fn retire_judges_only_the_shard_it_is_given() {", pinned)
 
