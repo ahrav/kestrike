@@ -37,27 +37,24 @@ pub(crate) fn real_uid() -> u32 {
 }
 
 /// `execute_access` asks the kernel whether this process may execute the file at `path` by its
-/// effective user and groups, which the kernel checks at a start. On Linux the call is the system
-/// call `faccessat2` itself, so the answer is the kernel's: a kernel or a sandbox without that call
-/// answers `ENOSYS` or `EPERM`, which says nothing of the file. On another system the C library's
-/// `faccessat` answers.
+/// effective user and groups, the credentials the kernel checks at exec. `execute_access` calls
+/// `faccessat2` directly. A kernel or sandbox that blocks or lacks the syscall answers `ENOSYS` or
+/// `EPERM`, leaving the file's execute access undetermined.
 ///
 /// # Errors
 ///
 /// `execute_access` returns the system's error for a denied or failed probe, and an error of kind
 /// `InvalidInput` without a system code for a `path` that holds a NUL byte.
+#[cfg(target_os = "linux")]
 pub(crate) fn execute_access(path: &Path) -> io::Result<()> {
     let name = CString::new(path.as_os_str().as_bytes())?;
-    #[cfg(target_os = "linux")]
     type Word = libc::c_long;
-    // SAFETY: on Linux the number selects `faccessat2(dirfd, pathname, mode, flags)`, and on another
-    // system the call is the C library's `faccessat` with the same four parameters. Each reads the
+    // SAFETY: the number selects `faccessat2(dirfd, pathname, mode, flags)`, which reads the
     // NUL-terminated `name`, which outlives the call, writes no memory of the caller and keeps no
-    // pointer. The Linux arguments are long words for musl's `syscall`; the zero fifth and sixth
-    // words are unused by the kernel's `faccessat2`.
+    // pointer. The arguments are long words for musl's `syscall`; the zero fifth and sixth words are
+    // unused by the kernel's `faccessat2`.
     let answered = unsafe {
-        #[cfg(target_os = "linux")]
-        let answered = libc::syscall(
+        libc::syscall(
             libc::SYS_faccessat2,
             Word::from(libc::AT_FDCWD),
             name.as_ptr() as usize as Word,
@@ -65,10 +62,7 @@ pub(crate) fn execute_access(path: &Path) -> io::Result<()> {
             Word::from(libc::AT_EACCESS),
             0 as Word,
             0 as Word,
-        );
-        #[cfg(not(target_os = "linux"))]
-        let answered = libc::faccessat(libc::AT_FDCWD, name.as_ptr(), libc::X_OK, libc::AT_EACCESS);
-        answered
+        )
     };
     if answered == 0 {
         Ok(())

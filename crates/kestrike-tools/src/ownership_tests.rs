@@ -4,10 +4,13 @@ use std::os::unix::fs::PermissionsExt;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use super::{Opened, execute_access, open_regular_with, opened};
+#[cfg(target_os = "linux")]
+use super::execute_access;
+use super::{Opened, open_regular_with, opened};
 use crate::paths::tests::Scratch;
 
 /// The kernel grants no process, user 0 included, execution of a regular file with no execute bit.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_execute_probe_gives_the_kernel_s_answer_for_a_file_a_plain_file_and_no_file() {
     let scratch = Scratch::new("execute-access");
@@ -30,6 +33,88 @@ fn the_execute_probe_gives_the_kernel_s_answer_for_a_file_a_plain_file_and_no_fi
     assert_eq!(
         (held.kind(), held.raw_os_error()),
         (std::io::ErrorKind::InvalidInput, None)
+    );
+}
+
+#[cfg(target_os = "linux")]
+const ROLE: &str = "KESTRIKE_PROBE_ROLE";
+#[cfg(target_os = "linux")]
+const STARTED: &str = "KESTRIKE_PROBE_STARTED";
+
+/// The child process isolates changes to the working directory from the parent test.
+#[cfg(target_os = "linux")]
+#[test]
+fn role_of_the_relative_probe() {
+    if crate::restart::started_again(STARTED).is_none() {
+        return;
+    }
+    let top = std::env::var_os(ROLE).expect("the role is given a directory");
+    let top = std::path::PathBuf::from(top);
+    let mode = fs::read_to_string(top.join("mode")).expect("the mode is read");
+    std::env::set_current_dir(top.join(&mode)).expect("the role enters the directory");
+    let probed = execute_access(std::path::Path::new("runs")).map_err(|error| error.raw_os_error());
+    fs::write(top.join("result"), format!("{probed:?}")).expect("the result is written");
+}
+
+#[cfg(target_os = "linux")]
+fn probe_tree(top: &std::path::Path, mode: &str) {
+    fs::write(top.join("mode"), mode).expect("the mode is written");
+    for directory in ["inside", "outside"] {
+        fs::create_dir(top.join(directory)).expect("a directory of the case is made");
+    }
+    let runs = top.join("inside/runs");
+    fs::write(&runs, "#!/bin/sh\n").expect("the file is written");
+    fs::set_permissions(&runs, fs::Permissions::from_mode(0o755)).expect("the mode is set");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_execute_probe_reads_a_relative_name_from_the_working_directory() {
+    for (mode, expected) in [("inside", "Ok(())"), ("outside", "Err(Some(2))")] {
+        let scratch = Scratch::new("execute-relative");
+        probe_tree(&scratch.0, mode);
+        let mut command =
+            std::process::Command::new(std::env::current_exe().expect("the test executable"));
+        command
+            .args([
+                "--exact",
+                "ownership::tests::role_of_the_relative_probe",
+                "--test-threads=1",
+            ])
+            .env(ROLE, &scratch.0);
+        let start = crate::restart::Start::of(&mut command, STARTED);
+        let output = command.output().expect("the role starts");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        start.expect_taken();
+        assert_eq!(
+            fs::read_to_string(scratch.0.join("result")).expect("the role wrote its result"),
+            expected,
+            "{mode}"
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_probe_role_runs_only_with_the_token_of_its_start() {
+    crate::restart::role_needs_its_token(
+        module_path!(),
+        "role_of_the_relative_probe",
+        STARTED,
+        &[ROLE],
+        &|directory| probe_tree(directory, "inside"),
+        "the mode is read",
+    );
+    crate::restart::runs_its_own_rows(
+        module_path!(),
+        "the_execute_probe_reads_a_relative_name_from_the_working_directory",
+        STARTED,
+        &[ROLE],
+        2,
     );
 }
 
