@@ -835,7 +835,7 @@ fn a_refused_descriptor_wait_ends_the_run_and_the_stop_with_its_error_and_no_wai
             assert_eq!(error.raw_os_error(), Some(libc::EINVAL), "{error}");
             assert_eq!(tool::acts(), [polled(By::Descriptor, EINVAL)], "the run");
             drop(running);
-            assert_eq!(tool::acts(), [BY_DESCRIPTOR], "the drop");
+            assert_eq!(tool::acts(), [], "the drop acted on an unwaited tool");
             assert!(is_child(pid), "a wait by PID reaped {pid}");
 
             let past = spawn_sh("read line; head -c 1048577 /dev/zero; exec sleep 60");

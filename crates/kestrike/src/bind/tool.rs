@@ -37,13 +37,9 @@
 //! bound. Each wait for a tool with a confirmed descriptor goes through it
 //! (`waitid` with `P_PIDFD`, which sets the module's kernel floor at Linux
 //! 5.4), and only an exit or a death report settles the tool. The drop's
-//! reap of a killed tool blocks in `waitid` until the exit. A wait that
-//! fails with an error other than `ECHILD` leaves the tool unsettled and
-//! ends the run or the stop with that error. That error ends the runner's
-//! waits for the tool, and a later signal goes through a descriptor
-//! confirmed before the failure. A signal that fails by descriptor and by
-//! PID ends the stop with the signal's error and ends the drop ahead of its
-//! reap.
+//! reap of a killed tool blocks in `waitid` until the exit. After a wait
+//! error other than `ECHILD`, the runner stops signaling and waiting for
+//! the tool. Subsequent wait calls return that error.
 //!
 //! Under an ignored `SIGCHLD`, a second child of the same process that
 //! takes the tool's released PID between the spawn and the confirming wait
@@ -166,27 +162,14 @@ enum Process {
     /// The open's error, for a cause other than `ESRCH`, where the wait
     /// behind it found the tool running.
     Refused(io::Error),
-    /// The error, other than `ECHILD`, of a wait for the tool. The variant
-    /// carries a descriptor only if the runner had confirmed it before that
-    /// wait. The runner's waits for the tool end here.
-    Unwaited(Option<OwnedFd>, io::Error),
+    /// `Unwaited` retains the wait error for subsequent wait calls. The
+    /// runner's signals and waits for the tool end here.
+    Unwaited(io::Error),
     /// The status a wait returned.
     Reaped(ExitStatus),
     /// The `ECHILD` of a wait, or the `ESRCH` of an open or a signal. The
     /// runner's signals and waits for the tool end here.
     Released(io::Error),
-}
-
-impl Process {
-    fn unwaited(&mut self, error: io::Error) {
-        let confirmed = match std::mem::replace(self, Process::Unwaited(None, error)) {
-            Process::Confirmed(descriptor) => Some(descriptor),
-            _ => None,
-        };
-        if let Process::Unwaited(descriptor, _) = self {
-            *descriptor = confirmed;
-        }
-    }
 }
 
 /// A tool's input and the write of it to the tool's standard input.
@@ -378,7 +361,7 @@ impl Running {
                 let until = Instant::now() + LIMITS.cleanup;
                 let _ended = tool.exit(until);
             }
-            if let Process::Unwaited(_, error) = &tool.process {
+            if let Process::Unwaited(error) = &tool.process {
                 return again(error);
             }
         }
@@ -416,7 +399,7 @@ impl Tool {
         match settled_by(waited) {
             Ok(None) => {}
             Ok(Some(settled)) => self.process = settled,
-            Err(error) => self.process.unwaited(error),
+            Err(error) => self.process = Process::Unwaited(error),
         }
     }
 
@@ -426,18 +409,16 @@ impl Tool {
             self.process = confirm(&self.child);
         }
         let mut sent = match &self.process {
-            Process::Confirmed(descriptor) | Process::Unwaited(Some(descriptor), _) => {
-                signal(descriptor)
-            }
+            Process::Confirmed(descriptor) => signal(descriptor),
             Process::Refused(_) => kill_by_pid(&mut self.child),
-            Process::Unwaited(None, error) => return Err(again(error)),
+            Process::Unwaited(error) => return Err(again(error)),
             Process::Reaped(_) | Process::Released(_) => return Ok(()),
         };
         if matches!(self.process, Process::Confirmed(_)) && refused(&sent) {
             self.settle_if_exited();
             sent = match &self.process {
                 Process::Confirmed(_) => kill_by_pid(&mut self.child),
-                Process::Unwaited(_, error) => Err(again(error)),
+                Process::Unwaited(error) => Err(again(error)),
                 _ => return Ok(()),
             };
         }
@@ -454,7 +435,7 @@ impl Tool {
         let descriptor = match &self.process {
             Process::Confirmed(descriptor) => Some(descriptor),
             Process::Refused(_) => None,
-            Process::Unwaited(..) | Process::Reaped(_) | Process::Released(_) => return,
+            Process::Unwaited(_) | Process::Reaped(_) | Process::Released(_) => return,
         };
         let _reaped = wait(&self.child, descriptor, true);
     }
@@ -474,15 +455,15 @@ impl Tool {
         match self.process {
             Process::Confirmed(_) => self.settle_if_exited(),
             Process::Refused(_) => self.process = confirm(&self.child),
-            Process::Unwaited(..) | Process::Reaped(_) | Process::Released(_) => {}
+            Process::Unwaited(_) | Process::Reaped(_) | Process::Released(_) => {}
         }
         loop {
             let exited = match &self.process {
                 Process::Confirmed(descriptor) => descriptor.as_raw_fd(),
                 Process::Reaped(status) => return Ok(Some(*status)),
-                Process::Refused(error)
-                | Process::Unwaited(_, error)
-                | Process::Released(error) => return Err(again(error)),
+                Process::Refused(error) | Process::Unwaited(error) | Process::Released(error) => {
+                    return Err(again(error));
+                }
             };
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
@@ -645,7 +626,7 @@ fn confirm(child: &Child) -> Process {
     let opened = pidfd(child);
     match settled_by(wait(child, None, false)) {
         Ok(Some(settled)) => settled,
-        Err(error) => Process::Unwaited(None, error),
+        Err(error) => Process::Unwaited(error),
         Ok(None) => match opened {
             Ok(descriptor) => Process::Confirmed(descriptor),
             Err(error) if error.raw_os_error() == Some(libc::ESRCH) => Process::Released(error),
