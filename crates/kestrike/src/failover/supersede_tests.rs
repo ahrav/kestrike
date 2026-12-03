@@ -1540,6 +1540,40 @@ fn a_rerun_resumes_no_creation_at_a_generation_the_successor_write_never_writes(
         );
         assert!(!volume_held(&store, named.volume), "{generation}");
     }
+    for (generation, ended) in [
+        (1, ReconcileError::Stale),
+        (last, ReconcileError::Exhausted),
+    ] {
+        let clean = ShardRecord {
+            generation: ShardGeneration::new(generation).unwrap(),
+            attempts: 0,
+            label: None,
+            binding: None,
+            checkpoint: None,
+            cut: 0,
+            ancestry: Ancestry::default(),
+            ..populated(Reach::Attached)
+        };
+        let store = store_of(clean);
+        let named = Successor {
+            generation: clean.generation,
+            volume: clean.active,
+            host: clean.owner,
+            ..successor("vol-0c")
+        };
+        let before = commits(&store);
+        assert_eq!(
+            reconciler(&store).supersede(shard(), lost_alone(&clean), named),
+            Err(ended),
+            "{generation}: the rule's answer for a lost volume comes ahead of the resume"
+        );
+        assert_eq!(commits(&store), before, "{generation}");
+        assert_eq!(
+            store.0.borrow().requests(&Key::Volume(named.volume)),
+            0,
+            "{generation}: the step sends no request on the volume's record"
+        );
+    }
     for generation in [2, last - 1] {
         let clean = ShardRecord {
             generation: ShardGeneration::new(generation).unwrap(),
