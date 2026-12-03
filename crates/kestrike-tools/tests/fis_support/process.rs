@@ -829,16 +829,10 @@ fn a_child_that_left_its_group_is_killed_by_its_own_id_at_the_limit() {
 fn a_child_stopped_under_trace_is_no_end_and_is_killed_at_the_limit() {
     let mut command = Command::new("/usr/bin/sleep");
     command.arg("120");
-    // SAFETY: between fork and exec the child makes the `ptrace` system call alone, with null for
-    // both pointers, and `last_os_error()` reads `errno` alone.
+    // SAFETY: between fork and exec the child calls `try_trace_me` alone, whose calls are
+    // async-signal-safe.
     unsafe {
-        command.pre_exec(|| {
-            let none = std::ptr::null_mut::<libc::c_void>();
-            if libc::ptrace(libc::PTRACE_TRACEME, 0, none, none) != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
+        command.pre_exec(crate::restart::try_trace_me);
     }
     let running = spawn(command);
     let begun = Instant::now();
@@ -859,6 +853,14 @@ fn a_child_stopped_under_trace_is_no_end_and_is_killed_at_the_limit() {
         message.ends_with(&killed_and_reaped()),
         "the traced child ended by SIGKILL and was reaped: {message}"
     );
+}
+
+/// A test thread inherits its starter's signal mask, and so does the child it forks.
+#[test]
+fn a_traced_child_s_stop_is_reported_where_the_starter_blocks_sigtrap() {
+    const CASE: &str =
+        "fis_support::process::a_child_stopped_under_trace_is_no_end_and_is_killed_at_the_limit";
+    crate::restart::without_token_under(CASE, &[], &["--block-signal=TRAP"]).succeeded();
 }
 
 /// A failed assertion can drop `Running` before the test calls `wait`. The test checks reaping
