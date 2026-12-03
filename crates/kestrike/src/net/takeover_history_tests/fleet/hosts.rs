@@ -2116,12 +2116,12 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
         let row = report.shards.get(shard.get() as usize - 1);
         let activated = row.map_or(&[][..], |row| &row.activated[..]);
         let published = |record: &ShardRecord| {
-            let session = |tenure: &Tenure| (tenure.g << 32) | tenure.a;
             let own = (record.generation.get() << 32) | (u64::from(record.attempts) * 2);
             report.config.scenario.plans()
                 && record.checkpoint.is_some_and(|named| {
                     named.session <= own
-                        && (activated.iter()).any(|(tenure, _)| session(tenure) == named.session)
+                        && (activated.iter())
+                            .any(|(tenure, _)| super::degraded::fence_of(*tenure) == named.session)
                 })
         };
         let changed = versions.first().is_some_and(|seed| {
