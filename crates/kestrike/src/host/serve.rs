@@ -16,6 +16,10 @@
 //!   format yields [`Exit::Retire`] under STORED-FORMAT-RETIRES, and every other outcome yields [`Exit::Held`] at
 //!   the tenure's `(g, owner, E)`. A refused setup step yields [`Exit::Fault`], and a turn that unwinds yields
 //!   [`Rerun::Unwound`].
+//! - HELD-LOAD: a bring-up that ends [`Exit::Held`] over a warm load that ended refused returns the owner, which
+//!   holds the refusal, the retention account and the read count. [`Unbrought::refused_load`] reads them for the one
+//!   final status the incarnation hands over ([`held_load_status`](super::recover::held_load_status)) before it
+//!   tears the owner down; `bring_up` itself publishes nothing.
 //! - STORED-FORMAT-RETIRES: a bootstrap that ends `MetadataOutcome::ForeignFormat`, a root pair whose whole root
 //!   another encoding version wrote, under an authority that stands yields [`Exit::Retire`] at the tenure's
 //!   `(g, owner, E)`, the request a restart refused on `restart::Check::Volume` raises: no retry changes a stored
@@ -94,6 +98,18 @@ pub enum Custody<'s, 'a, 'm, P: Platform, D: Disk, T> {
 pub struct Unbrought<'s, 'a, 'm, P: Platform, D: Disk, T> {
     pub exit: Exit,
     pub custody: Custody<'s, 'a, 'm, P, D, T>,
+}
+
+impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Unbrought<'_, 'a, '_, P, D, T> {
+    /// What the returned owner reports of a warm load that ended refused ([`Owner::refused_load`]), for the final
+    /// status [`held_load_status`](super::recover::held_load_status) builds while the caller still holds the
+    /// custody; `None` for a bring-up that returned no owner or whose load ended otherwise.
+    pub fn refused_load(&self) -> Option<crate::failover::report::RefusedLoad> {
+        match &self.custody {
+            Custody::Owner(owner) => owner.refused_load(),
+            Custody::Driver { .. } | Custody::Volume { .. } => None,
+        }
+    }
 }
 
 /// An owner, or the bring-up that ended before it with its exit and custody. [`bring_up`]'s owner is `Live`.

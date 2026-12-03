@@ -292,6 +292,12 @@ fn control_cold_on_mismatch_fails_the_compatibility_scenario() {
 #[test]
 fn the_format_table_reads_from_the_codecs_and_admits_itself() {
     let current = FormatSet::current();
+    let rows = Family::ALL.map(|family| current.versions(family));
+    assert_eq!(
+        FormatSet::new(rows),
+        Ok(current),
+        "the table passes the rule of a set a release lists"
+    );
     assert_eq!(compatible(&current, &current), Ok(()));
     let volume = current.versions(Family::VolumeRecord);
     assert_eq!((volume.reads, volume.writes), ((2, 4), (2, 4)));
@@ -324,6 +330,55 @@ fn the_format_table_reads_from_the_codecs_and_admits_itself() {
         FormatSet::new(rows),
         Err(FormatRefusal::Range(Family::Census))
     );
+}
+
+/// The gate compares the target's set with the set of each build a host reports, the target's own once a restarted
+/// host reports it, so a set whose row writes a version outside that row's reads names a build [`compatible`]
+/// refuses beside itself. [`FormatSet::new`] refuses such a row, whether its writes end above its reads, start
+/// below them or run high to low, so no release lists one. Beside a present build that reads the volume record in
+/// 2 to 3 and writes 2, a target that reads 2 and writes 3 passes both comparisons of [`compatible`] and fails the
+/// one against itself. A row whose writes end at either end of its reads is admitted.
+#[test]
+fn a_format_row_that_writes_outside_its_own_reads_is_refused() {
+    let current = FormatSet::current();
+    let with_row = |reads, writes| {
+        let mut rows = Family::ALL.map(|family| current.versions(family));
+        rows[Family::VolumeRecord.position()] = Versions { reads, writes };
+        FormatSet::new(rows)
+    };
+    let refused = [
+        (
+            "a target that writes the version above its reads",
+            (2, 2),
+            (3, 3),
+        ),
+        ("writes that end above the reads", (2, 2), (2, 3)),
+        ("writes that start below the reads", (3, 3), (2, 3)),
+        ("writes below the reads", (3, 3), (2, 2)),
+        (
+            "writes that run high to low inside the reads",
+            (2, 4),
+            (4, 2),
+        ),
+    ];
+    for (row, reads, writes) in refused {
+        assert_eq!(
+            with_row(reads, writes),
+            Err(FormatRefusal::Range(Family::VolumeRecord)),
+            "{row}"
+        );
+    }
+    let admitted = [
+        ("writes at the low end of the reads", (2, 3), (2, 2)),
+        ("writes at the high end of the reads", (2, 3), (3, 3)),
+        ("writes that equal the reads", (2, 3), (2, 3)),
+    ];
+    for (row, reads, writes) in admitted {
+        let set = with_row(reads, writes).unwrap_or_else(|refusal| panic!("{row}: {refusal:?}"));
+        let versions = set.versions(Family::VolumeRecord);
+        assert_eq!((versions.reads, versions.writes), (reads, writes), "{row}");
+        assert_eq!(compatible(&set, &set), Ok(()), "{row}");
+    }
 }
 
 /// A build that reads volume format 4 and writes none is admitted beside the build before it, which reads and
