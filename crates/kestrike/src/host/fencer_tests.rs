@@ -79,7 +79,7 @@ impl ServingClock for Lifting {
 /// A serving clock that advances one microsecond at every read and runs one tick of the simulated device under it,
 /// so a medium command the fencer polls for executes and completes. Before the tick, each medium command the device
 /// holds for the first time takes the next scripted fault, where `None` leaves it unfaulted.
-pub(super) struct Driving {
+pub(crate) struct Driving {
     now: Cell<u64>,
     control: SimControl,
     faults: RefCell<VecDeque<Option<Fault>>>,
@@ -87,7 +87,7 @@ pub(super) struct Driving {
 }
 
 impl Driving {
-    pub(super) fn new(
+    pub(crate) fn new(
         control: &SimControl,
         faults: impl IntoIterator<Item = Option<Fault>>,
     ) -> Self {

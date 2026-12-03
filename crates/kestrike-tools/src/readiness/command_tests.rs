@@ -4,7 +4,9 @@
 //! record; their cases apply that edit to the twin's record and compare the exit, the verdict line
 //! and standard error. The rows marked `twin` the script gave for `judge` over the committed record;
 //! their case runs them over the judge twin, a committed tree whose head stands for the recorded
-//! commit. A row of `pin` or `digest`, and a row of `check` or `judge` that ends ahead of the
+//! commit. The row marked `lane` the script gave for `judge` over that commit with one line printed
+//! in the lane file's registry check; its case runs it over a judge twin whose lane file prints that
+//! line. A row of `pin` or `digest`, and a row of `check` or `judge` that ends ahead of the
 //! context, runs over a scratch tree whose `Sources` name a `PATH` of one empty directory, so
 //! executable lookups through `PATH` fail.
 
@@ -228,7 +230,7 @@ impl Laid {
             };
             let at = base.join(word(at));
             match word(kind) {
-                "file" => written(&at, word(arg).as_bytes()),
+                "file" => written(&at, placed(word(arg), &base).as_bytes()),
                 "pad" => {
                     let length = count(arg);
                     assert!(
@@ -459,21 +461,28 @@ fn replayed(row: &Object) {
     }
 }
 
+/// A row that holds one of these members runs over a committed tree; a row that holds none is a
+/// scratch row.
+const MARKS: [&str; 3] = ["edit", "twin", "lane"];
+
+fn scratch_row(row: &Object) -> bool {
+    MARKS.iter().all(|mark| row.get(mark).is_none())
+}
+
 #[test]
 fn each_recorded_row_gives_the_script_s_exit_streams_and_record_bytes() {
     let recorded = object_of(member(&DOCUMENT, "recorded"));
     assert_eq!(word(member(recorded, "python")), "3.9.25");
     let mut replays = 0;
     for row in rows().iter().map(object_of) {
-        if row.get("edit").is_none() && row.get("twin").is_none() {
+        if scratch_row(row) {
             replayed(row);
             replays += 1;
         }
     }
     assert_eq!(replays, 68);
     for (name, _) in DIFFERS {
-        assert!(row(name).get("edit").is_none(), "{name}");
-        assert!(row(name).get("twin").is_none(), "{name}");
+        assert!(scratch_row(row(name)), "{name}");
     }
 }
 
@@ -1809,9 +1818,11 @@ fn summary(text: &str) -> Value {
     Value::Object(shown)
 }
 
-/// `twin_row` lays `row` in a scratch directory of its own with the twin's record at
-/// `failover.json` and runs the entry on the row's arguments over the judge twin, in that directory.
-fn twin_row(judging: &mut Judging, row: &Object) {
+/// `laid_run` lays `row` in a scratch directory of its own with the twin's record at
+/// `failover.json` and runs the entry on the row's arguments over the judge twin, in that directory,
+/// with [`TOUCHED`] edited for a row of [`EDITED`]. It returns the directory, the entry's exit and
+/// streams, and the entries the run changed.
+fn laid_run(judging: &mut Judging, row: &Object) -> (Laid, Ran, Value) {
     let name = word(member(row, "name"));
     let ops: Vec<Value> = items(member(row, "lay"))
         .iter()
@@ -1830,11 +1841,21 @@ fn twin_row(judging: &mut Judging, row: &Object) {
         judging.touched(true);
     }
     let before = listing(&laid.base);
-    let (code, out, err) = within(&laid.base, || judging.judge(&args));
+    let ran = within(&laid.base, || judging.judge(&args));
     if edited {
         judging.touched(false);
     }
     let after = listing(&laid.base);
+    (laid, ran, changed(&before, &after))
+}
+
+/// `twin_row` uses [`laid_run`] to check the exit code, the last line of standard output and
+/// standard error against `row`, and the changed entries and the receipt's summary where the row
+/// records them. For a row named in [`TWIN_DIFFERS`] it expects that entry's exit code and standard
+/// error with an empty standard output.
+fn twin_row(judging: &mut Judging, row: &Object) {
+    let name = word(member(row, "name"));
+    let (laid, (code, out, err), entries) = laid_run(judging, row);
     let verdict = out.trim_end_matches('\n').rsplit('\n').next().unwrap_or("");
     let script = (
         u8::try_from(count(member(row, "exit"))).expect("an exit fits u8"),
@@ -1873,7 +1894,7 @@ fn twin_row(judging: &mut Judging, row: &Object) {
         Some(_) => Vec::new(),
         None => kinds(member(row, "changed")),
     };
-    assert_eq!(kinds(&changed(&before, &after)), recorded, "{name}");
+    assert_eq!(kinds(&entries), recorded, "{name}");
     let receipt = match (differs, member(row, "receipt")) {
         (Some(_), _) | (None, Value::Null) => return,
         (None, receipt) => receipt,
@@ -2062,18 +2083,23 @@ fn each_reply_and_end_of_the_registry_s_child_reaches_the_receipt() {
 
 const INTERPRETER: &str = "exec /usr/bin/python3 \"$@\"";
 
-#[test]
-fn the_registry_s_program_reads_the_lane_s_admission_stop_and_faults() {
+fn interpreter() {
     assert!(
         Path::new("/usr/bin/python3").is_file(),
         "the named cases run /usr/bin/python3, which this host lacks"
     );
-    let lane = |body: &str| {
-        format!("class Stop(Exception):\n    pass\n\n\ndef registry_rows(profiles):\n    {body}\n")
-    };
+}
+
+fn lane_file(body: &str) -> String {
+    format!("class Stop(Exception):\n    pass\n\n\ndef registry_rows(profiles):\n    {body}\n")
+}
+
+#[test]
+fn the_registry_s_program_reads_the_lane_s_admission_stop_and_faults() {
+    interpreter();
     let admits =
         "if 'fis-read' not in profiles:\n        raise Stop('no profile fis-read')\n    return {}";
-    let (admitted, log) = fis_evidence(&lane(admits), INTERPRETER);
+    let (admitted, log) = fis_evidence(&lane_file(admits), INTERPRETER);
     assert_eq!(log.len(), 1);
     let keys: Vec<String> = object_of(&admitted)
         .iter()
@@ -2082,12 +2108,12 @@ fn the_registry_s_program_reads_the_lane_s_admission_stop_and_faults() {
     assert_eq!(keys, ["episode_sha256", "lane_sha256"]);
     let named = [
         (
-            lane("raise Stop('the rows differ')"),
+            lane_file("raise Stop('the rows differ')"),
             "Refusal",
             "the rows differ",
         ),
         (
-            lane("raise KeyError('k')"),
+            lane_file("raise KeyError('k')"),
             "Fault",
             "the registry's check raised KeyError: ",
         ),
@@ -2102,6 +2128,271 @@ fn the_registry_s_program_reads_the_lane_s_admission_stop_and_faults() {
         assert_eq!(log.len(), 1, "{sentence}");
         refused_by(&evidence, kind, sentence, kind == "Refusal");
     }
+}
+
+/// `plain` returns `path` as UTF-8 text when it holds no `'`, `"`, `\` or control character. Such a
+/// path stands unescaped inside a JSON string and inside a single-quoted shell word.
+fn plain(path: &Path) -> &str {
+    let shown = path.to_str().expect("a scratch path is UTF-8");
+    let escaped = |c: char| "'\"\\".contains(c) || c.is_control();
+    assert!(
+        !shown.chars().any(escaped),
+        "the scratch path {shown} holds a character that JSON or a quoted shell word escapes"
+    );
+    shown
+}
+
+/// `erring` is a body of the Python stand-in that runs [`INTERPRETER`] for the registry's child
+/// with the child's standard error appended to the file `kept`.
+fn erring(kept: &Path) -> String {
+    format!("{INTERPRETER} 2>> '{}'", plain(kept))
+}
+
+fn admitted(evidence: &Value) {
+    let keys: Vec<String> = object_of(evidence)
+        .iter()
+        .map(|(key, _)| key.to_string())
+        .collect();
+    assert_eq!(keys, ["episode_sha256", "lane_sha256"]);
+}
+
+/// The row marked `lane` holds the script's outcome over a lane file that prints one line in its
+/// registry check: the script's standard output holds that line ahead of the receipt. The entry
+/// over a twin whose lane file prints the line gives the row's exit, standard error, changed
+/// entries, receipt summary and evidence, whose two digests are those of the laid files. The
+/// entry's standard output holds the receipt alone, and the line stands on the child's standard
+/// error.
+#[test]
+fn a_lane_file_that_prints_in_its_registry_check_is_admitted_as_the_script_admits_it() {
+    interpreter();
+    let mut marked = rows()
+        .iter()
+        .map(object_of)
+        .filter(|row| row.get("lane").is_some());
+    let (Some(row), None) = (marked.next(), marked.next()) else {
+        panic!("the document holds one row marked lane");
+    };
+    let argv: Vec<&str> = items(member(row, "argv")).iter().map(word).collect();
+    let judge = [
+        "judge",
+        "--record",
+        "<scratch>/failover.json",
+        "--inputs",
+        "<scratch>/inputs.json",
+    ];
+    assert_eq!(argv, judge);
+    let lay: Vec<(&str, &str)> = items(member(row, "lay"))
+        .iter()
+        .map(|op| match items(op) {
+            [kind, at, Value::String(_)] => (word(kind), word(at)),
+            other => panic!("an op holds a kind, a path and a text: {other:?}"),
+        })
+        .collect();
+    let files = [
+        ("file", "episode.json"),
+        ("file", "lane.json"),
+        ("file", "inputs.json"),
+    ];
+    assert_eq!(lay, files);
+    let printed = word(member(row, "lane"));
+    let case = Case::new();
+    let said = case.scratch.0.join("registry.err");
+    // `erring` checks `said` by `plain`. The row's directory, which the lay writes into
+    // `inputs.json`, has the same parent as the case's directory and a name of letters, digits
+    // and `-`.
+    let prints = format!("print({})\n    return {{}}", Text::from(printed).repr());
+    let mut judging = judging(&lane_file(&prints), &erring(&said));
+    let (laid, (code, out, err), entries) = laid_run(&mut judging, row);
+    assert_eq!(usize::from(code), count(member(row, "exit")));
+    assert_eq!(judging.shown(&err, &laid.base), word(member(row, "stderr")));
+    assert_eq!(entries, *member(row, "changed"));
+    assert_eq!(word(member(row, "stdout")), format!("{printed}\n<receipt>"));
+    assert_eq!(&summary(&out), member(row, "receipt"));
+    let receipt = receipt(&out);
+    let evidence = member(&receipt, "evidence");
+    assert_eq!(evidence, member(row, "evidence"));
+    let fis = object_of(member(object_of(evidence), "fis"));
+    let profile = object_of(member(fis, PROFILE));
+    for (key, file) in [
+        ("episode_sha256", "episode.json"),
+        ("lane_sha256", "lane.json"),
+    ] {
+        let bytes = fs::read(laid.base.join(file)).expect("the laid file reads");
+        assert_eq!(word(member(profile, key)), hexdigest(&bytes), "{key}");
+    }
+    assert_eq!(profile.len(), 2);
+    assert_eq!(judging.logged("registry.log").len(), 1);
+    let said = fs::read_to_string(said).expect("the child's standard error reads");
+    assert_eq!(said, format!("{printed}\n"));
+}
+
+/// Python text of `duplicate()`, which searches descriptors 3 through 255 and returns the number
+/// of the sole pipe that closes on exec, raising `Stop` for another count. In the registry's
+/// child that pipe is the program's duplicate of its standard output.
+const DUPLICATE: &str = "import os, stat\n\n\ndef duplicate():\n    found = []\n    \
+    for number in range(3, 256):\n        try:\n            \
+    if stat.S_ISFIFO(os.fstat(number).st_mode) and not os.get_inheritable(number):\n                \
+    found.append(number)\n        except OSError:\n            pass\n    \
+    if len(found) != 1:\n        \
+    raise Stop('%d pipes above descriptor 2 close on exec' % len(found))\n    \
+    return found[0]\n\n\n";
+
+fn kept(path: &Path) -> String {
+    fs::read_to_string(path).expect("the kept file reads")
+}
+
+/// A lane file that writes through Python's standard output stream leaves the reply one line. A
+/// lane that prints and returns is admitted with its line on the child's standard error, and a
+/// lane that prints and raises `Stop` is refused with the exception's message. A lane that prints
+/// a lone surrogate is a fault of `UnicodeEncodeError`, since the stream has the error handler of
+/// the interpreter's standard output. A lane that writes through `sys.stdout` and
+/// `sys.__stdout__` at its load and then raises `LookupError` is a fault of a child that exited
+/// 1, and the one line the refusal quotes holds the raised message.
+#[test]
+fn a_lane_file_s_text_on_python_s_standard_output_leaves_the_reply_and_the_quoted_line_whole() {
+    interpreter();
+    let prints = "print('registry rows checked')\n    return {}";
+    let (printed, log) = fis_evidence(&lane_file(prints), INTERPRETER);
+    assert_eq!(log.len(), 1);
+    admitted(&printed);
+    let case = Case::new();
+    let said = case.scratch.0.join("stopped");
+    let stops = "print('registry rows checked')\n    raise Stop('the rows differ')";
+    let (stopped, log) = fis_evidence(&lane_file(stops), &erring(&said));
+    assert_eq!(log.len(), 1);
+    refused_by(&stopped, "Refusal", "the rows differ", true);
+    assert_eq!(kept(&said), "registry rows checked\n");
+    let unencodable = "print('\\ud800')\n    return {}";
+    let (unencoded, log) = fis_evidence(&lane_file(unencodable), INTERPRETER);
+    assert_eq!(log.len(), 1);
+    let raised = "the registry's check raised UnicodeEncodeError: ";
+    refused_by(&unencoded, "Fault", raised, false);
+    let unloads = "import sys\nprint('loading')\nsys.__stdout__.write('held back')\n\
+                   raise LookupError('the lane does not load')\n";
+    let (unloaded, log) = fis_evidence(unloads, INTERPRETER);
+    assert_eq!(log.len(), 1);
+    let exited = "the registry's child exited 1: ";
+    refused_by(&unloaded, "Fault", exited, false);
+    let refused = word(member(object_of(&unloaded), "refused"));
+    let (_, quoted) = refused
+        .split_once(exited)
+        .expect("the refusal quotes a line");
+    assert!(quoted.contains("the lane does not load"), "{refused}");
+    assert!(!quoted.contains(['\n', '\r']), "{refused}");
+    assert!(!quoted.contains("held back"), "{refused}");
+}
+
+/// Descriptor 1 initially routes lane output to the child's standard error. A program the lane
+/// starts inherits descriptor 1 with the reply's descriptor closed. After `os.dup2(file, 1)` in
+/// the lane, the file receives the printed line and standard error stays empty. Each lane is
+/// admitted, as is one that closes descriptor 2 and writes to standard output.
+#[test]
+fn a_lane_file_s_writes_to_descriptor_1_reach_the_child_s_standard_error_and_no_reply() {
+    interpreter();
+    let case = Case::new();
+    let ran = |name: &str, lane: &str| {
+        let said = case.scratch.0.join(name);
+        let (evidence, log) = fis_evidence(lane, &erring(&said));
+        assert_eq!(log.len(), 1, "{name}");
+        admitted(&evidence);
+        kept(&said)
+    };
+    let writes = "os.write(1, b'written in the check\\n')\n    return {}";
+    let loads = "import os\nos.write(1, b'written at the load\\n')\n\n\n";
+    let said = ran("written", &format!("{loads}{}", lane_file(writes)));
+    assert_eq!(said, "written at the load\nwritten in the check\n");
+    let starts = "script = \"echo 'written by a started program' || exit 3\\n\" \\\n        \
+                  \"( echo '{}' >&%d ) 2>/dev/null && exit 4\\nexit 0\\n\" % duplicate()\n    \
+                  code = subprocess.run(['/bin/sh', '-c', script], close_fds=False, timeout=30).returncode\n    \
+                  if code != 0:\n        raise Stop('the started program exited %d' % code)\n    \
+                  return {}";
+    let started = format!("import subprocess\n{DUPLICATE}{}", lane_file(starts));
+    assert_eq!(ran("started", &started), "written by a started program\n");
+    let captured = case.scratch.0.join("captured.txt");
+    let captures = format!(
+        "saved = os.dup(1)\n    \
+         file = os.open({}, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)\n    \
+         os.dup2(file, 1)\n    print('captured by the lane', flush=True)\n    \
+         os.dup2(saved, 1)\n    os.close(saved)\n    os.close(file)\n    return {{}}",
+        Text::from(plain(&captured)).repr()
+    );
+    let said = ran(
+        "captured",
+        &format!("import os\n\n\n{}", lane_file(&captures)),
+    );
+    assert_eq!(said, "");
+    assert_eq!(kept(&captured), "captured by the lane\n");
+    let closes = "os.close(2)\n    sys.stdout.write('short')\n    return {}";
+    let closing = format!("import os, sys\n\n\n{}", lane_file(closes));
+    let (closed, log) = fis_evidence(&closing, INTERPRETER);
+    assert_eq!(log.len(), 1);
+    admitted(&closed);
+}
+
+/// A lane file that closes the program's duplicate, or puts a file of its own, open for reading
+/// and writing, at the duplicate's number, is a fault of a child that exited 1, and the lane's
+/// file keeps its bytes. The reply's
+/// descriptor closes in a process the lane forks, so the entry returns the admission while that
+/// process, with descriptors 0 to 2 closed, waits for its release.
+#[test]
+fn a_lane_file_that_closes_or_replaces_the_duplicate_is_a_fault_and_a_forked_process_holds_none() {
+    interpreter();
+    let exited = "the registry's child exited 1: ";
+    let closes = format!(
+        "import os\n\n\n{}",
+        lane_file("os.closerange(3, 256)\n    return {}")
+    );
+    let (closed, log) = fis_evidence(&closes, INTERPRETER);
+    assert_eq!(log.len(), 1);
+    refused_by(&closed, "Fault", exited, false);
+    let case = Case::new();
+    let own = case.scratch.0.join("own.txt");
+    written(&own, b"known");
+    let replaces = format!(
+        "os.dup2(os.open({}, os.O_RDWR), duplicate())\n    return {{}}",
+        Text::from(plain(&own)).repr()
+    );
+    let (replaced, log) =
+        fis_evidence(&format!("{DUPLICATE}{}", lane_file(&replaces)), INTERPRETER);
+    assert_eq!(log.len(), 1);
+    refused_by(&replaced, "Fault", exited, false);
+    let refused = word(member(object_of(&replaced), "refused"));
+    assert!(
+        refused.contains("the reply's descriptor names another file"),
+        "{refused}"
+    );
+    assert_eq!(kept(&own), "known");
+    let (release, done) = (case.scratch.0.join("release"), case.scratch.0.join("done"));
+    let forks = format!(
+        "release, done = {}, {}\n    \
+         if os.fork() == 0:\n        os.closerange(0, 3)\n        \
+         end = time.monotonic() + 30\n        \
+         while not os.path.exists(release) and time.monotonic() < end:\n            \
+         time.sleep(0.02)\n        \
+         with open(done, 'x') as said:\n            \
+         said.write('released' if os.path.exists(release) else 'expired')\n        \
+         os._exit(0)\n    return {{}}",
+        Text::from(plain(&release)).repr(),
+        Text::from(plain(&done)).repr()
+    );
+    let forking = format!("import os, time\n\n\n{}", lane_file(&forks));
+    let (forked, log) = fis_evidence(&forking, INTERPRETER);
+    assert!(
+        !done.exists(),
+        "the forked process ended ahead of the entry"
+    );
+    assert_eq!(log.len(), 1);
+    admitted(&forked);
+    written(&release, b"");
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while fs::read_to_string(&done).map_or(true, |said| said.is_empty()) {
+        assert!(
+            std::time::Instant::now() < end,
+            "the forked process ends once released"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(kept(&done), "released");
 }
 
 /// A registry child that appends to the lane file changes that owning judge's digest between the

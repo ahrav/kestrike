@@ -15,7 +15,7 @@ use std::process::Command;
 
 use super::config::{self, pins, stables};
 use super::options::Options;
-use super::process::{INTERRUPT, capture, exit_code, file_size_default};
+use super::process::{INTERRUPT, capture, exit_code, program_in};
 use super::stop::{Fault, Stop};
 pub(super) use crate::environ::Environ;
 use crate::environ::{get, set};
@@ -108,13 +108,8 @@ impl GitError {
 
 /// `git` runs `git -C top ARGS` in `git_env` and returns its standard output.
 pub(super) fn git(git_env: &Environ, top: &OsStr, args: &[&OsStr]) -> Result<Vec<u8>, GitError> {
-    let mut command = Command::new("git");
-    file_size_default(&mut command)
-        .arg("-C")
-        .arg(top)
-        .args(args)
-        .env_clear()
-        .envs(git_env.iter().cloned());
+    let mut command = program_in(OsStr::new("git"), git_env);
+    command.arg("-C").arg(top).args(args);
     let output = match capture(&mut command, &INTERRUPT) {
         Err(stop) => return Err(GitError::Interrupted(Stop::from(stop))),
         Ok(Err(error)) => return Err(GitError::Start(Fault::os(&error, Some(OsStr::new("git"))))),
@@ -209,11 +204,8 @@ pub(super) fn read_pins(path: &Path) -> Result<String, Stop> {
 }
 
 fn text_command(program: &OsStr, args: &[&str], env: &Environ) -> Command {
-    let mut command = Command::new(program);
-    file_size_default(&mut command)
-        .args(args)
-        .env_clear()
-        .envs(env.iter().cloned());
+    let mut command = program_in(program, env);
+    command.args(args);
     command
 }
 
