@@ -585,19 +585,34 @@ const LANE_FILE: &str = "hardware-lane.py";
 
 /// The child's program, run as `<python> -I -B -c REGISTRY <lane file>` with the manifest's
 /// `profiles` as JSON on standard input. Ahead of the lane file's load it duplicates descriptor 1 for
-/// its reply, points descriptor 1 at descriptor 2, and binds `sys.stdout` and `sys.__stdout__` to
-/// the stream of standard error, so the lane file's output on either stream, and what a child of it
-/// writes to descriptor 1, reaches the child's standard error. The duplicate closes on exec, and
-/// the lane's own process can still write to its number. The program writes one line to the
-/// duplicate and exits 0: `{}` where `registry_rows` of the loaded lane file returns,
+/// its reply and points descriptor 1 at descriptor 2. It gives `sys.stdout` and `sys.__stdout__` one
+/// stream on descriptor 1 that has the encoding and the error handler of the interpreter's standard
+/// output and passes each write to the descriptor at once, so text the lane file writes before it
+/// fails stands ahead of the traceback; text written at the interpreter's exit can follow the
+/// traceback. What the lane file writes to standard output, and what a child it starts writes to
+/// descriptor 1, reaches the child's standard error. The duplicate closes on exec, and a process
+/// forked through `os.fork` closes its copy. The lane's own process can write to the duplicate's
+/// number, close it or open another file at it; where the number no longer names the file the
+/// program duplicated, the program raises `OSError` and exits nonzero. Otherwise it writes one line
+/// to the duplicate and exits 0: `{}` where `registry_rows` of the loaded lane file returns,
 /// `{"refused": <text>}` where that call raises the lane's `Stop`, and
 /// `{"fault": "<class>: <text>"}` where it raises a class of `FAULTS`.
-const REGISTRY: &str = r#"import importlib.util, json, os, sys
+const REGISTRY: &str = r#"import importlib.util, io, json, os, sys
 FAULTS = (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError,
           ArithmeticError, MemoryError)
-kept = os.dup(1)
+kept = [os.dup(1)]
+held = os.fstat(kept[0])
+
+
+def released():
+    while kept:
+        os.close(kept.pop())
+
+
+os.register_at_fork(after_in_child=released)
 os.dup2(2, 1)
-sys.stdout = sys.__stdout__ = sys.stderr
+sys.stdout = sys.__stdout__ = io.TextIOWrapper(
+    io.FileIO(1, "w", closefd=False), sys.stdout.encoding, sys.stdout.errors, write_through=True)
 spec = importlib.util.spec_from_file_location("hardware_lane", sys.argv[1])
 lane = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(lane)
@@ -610,8 +625,11 @@ except FAULTS as error:
     reply = {"fault": f"{type(error).__name__}: {error}"}
 else:
     reply = {}
-with os.fdopen(kept, "w") as out:
-    out.write(json.dumps(reply) + "\n")
+out = kept.pop()
+if not os.path.samestat(os.fstat(out), held):
+    raise OSError("the reply's descriptor names another file than the child's standard output")
+with os.fdopen(out, "w") as stream:
+    stream.write(json.dumps(reply) + "\n")
 "#;
 
 /// `registry_rows` checks the hardware lane's registry rows against `profiles`: `python` runs
