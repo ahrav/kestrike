@@ -174,9 +174,9 @@ impl fmt::Debug for Outcome {
 /// supervisor attempts to kill and reap its child.
 pub(crate) struct ExactChild {
     child: Child,
-    /// `start` opens `descriptor` ahead of its first `try_wait`. A child that
-    /// `try_wait` finds running held its process ID when `start` opened
-    /// `descriptor`, so `descriptor` names that child.
+    /// `start` opens `descriptor` ahead of its first `try_wait`. If the child
+    /// keeps its process ID from the spawn through that `try_wait`,
+    /// `descriptor` names that child.
     descriptor: OwnedFd,
     /// True once a wait for the child returned its status or failed, or a
     /// signal to the child failed with `ESRCH`. The supervisor signals the
@@ -376,6 +376,8 @@ impl ExactChild {
         }
     }
 
+    /// Counts one attempt and sends `SIGKILL` through `descriptor`. A send
+    /// that fails with `ESRCH` settles the supervisor.
     fn signal(&mut self) -> std::io::Result<()> {
         SIGNALS.with(|sent| sent.set(sent.get().saturating_add(1)));
         let sent = send_kill(&self.descriptor);
