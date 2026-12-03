@@ -435,6 +435,11 @@ fn a_row_whose_data_sync_fails_is_cut_back_and_the_next_open_reads_the_synced_ro
     assert_eq!(failed, "the ledger: InputOutputError");
     assert_eq!(std::fs::read(dir.join(LEDGER)).unwrap(), synced);
     assert!(book.append(Op::Fill, 1, 1, SESSION).is_err());
+    assert_eq!(
+        book.room(Op::Fill, 1, 1, SESSION),
+        Err("the ledger's earlier write or sync failed".to_owned()),
+        "a book whose sync failed has no room"
+    );
     drop(book);
     let (ledger, _) = Book::open(dir, &header()).unwrap().unwrap();
     assert_eq!(ledger.lines.len(), 1);

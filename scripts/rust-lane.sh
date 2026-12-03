@@ -420,7 +420,9 @@ unheld_case() {
 }
 
 # Fails the lane when the library's test process, `kestrike-<hash>`, peaked above LIBRARY_PEAK_MIB of resident
-# memory, with a message that names the figure, and adds the figure to the summary.
+# memory, with a message that names the figure, and adds the figure to the summary. The workspace receipt binds
+# peak-rss.txt, and credit makes the same check of the bytes it binds, as `peak_gap` of scripts/verify-receipts.py
+# does under the pattern and the bound it reads here, in the line below and in `LIBRARY_PEAK_MIB`.
 peak_bound() {
   local verdict
   verdict=$(python3 scripts/peak-rss.py check "$EVIDENCE/peak-rss.txt" 'kestrike-[0-9a-f]+' "$LIBRARY_PEAK_MIB") \
@@ -455,7 +457,9 @@ workspace() {
   peak_bound
   # The worker's protocol contract case links the supervisor's parser only under its own cfg, built in a
   # target directory of its own so the flag leaves the cache the later lanes reuse unchanged. A run that
-  # selects no case exits 0, so the lane also requires the case's passing line.
+  # selects no case exits 0, so the lane also requires the case's passing line. The workspace receipt binds
+  # contract.txt, and credit requires the same whole line there, as `contract_passed` of
+  # scripts/verify-receipts.py reads it.
   step contract deadline 10m env -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS="--cfg protocol_contract" \
     CARGO_TARGET_DIR="$CARGO_TARGET_DIR-contract" "${STABLE_CARGO[@]}" test -p kestrike --test sim_worker \
     -- --exact "$CONTRACT_CASE"

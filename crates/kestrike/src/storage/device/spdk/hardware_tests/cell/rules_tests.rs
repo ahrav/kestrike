@@ -980,6 +980,9 @@ fn the_event_the_open_record_and_the_ledgers_lines_are_read_strictly() {
         line.replace("\"open\":\"cold\"", "\"open\":\"warm\",\"open\":\"cold\""),
         line.replace(",", ", "),
         refused.replace("\"refused\"", "\"cold\""),
+        refused
+            .replace("\"refused\"", "\"cold\"")
+            .replace("\"Superseded\"", "\"Open\""),
         line.replace("\"fixture\"", "\"shipped\""),
         line.replace("\"harness\"", "\"saved\""),
         line.replace("\"authority\":\"fixture\",", ""),
@@ -2896,6 +2899,17 @@ fn rule_3_holds_a_successor_to_a_hit_of_each_key_it_filled_and_lifts_for_the_for
         None,
         "the former misses every key it filled, behind a successor that opened"
     );
+    let twin = opening(Opened::Cold, old);
+    let unwritten = ledger_of(Vec::new());
+    let level = Scene {
+        peer: beside(&twin, &unwritten),
+        ..predecessor
+    };
+    assert_eq!(
+        level.verdict(&misses()),
+        Some("3"),
+        "a peer under the case's own session lifts nothing"
+    );
 }
 
 #[test]
@@ -2942,6 +2956,24 @@ fn rule_1_credits_a_formers_fill_beside_the_successors_own_lines() {
         successor.verdict(&at(5, 2)),
         Some("1"),
         "a version no ledger holds"
+    );
+    let first = ledger_of(lines(&pattern.acts()[..2], &[session(3, 2); 2]));
+    let later = ledger_of(lines(&based.acts()[..keys], &vec![session(3, 6); keys]));
+    let predecessor = Scene {
+        pattern: &pattern,
+        ledger: &first,
+        open: &before,
+        clean: false,
+        event: Event::Successor,
+        peer: beside(&after, &later),
+        boundary: Some(observed(&first)),
+    };
+    let mut answers = misses();
+    answers[5] = hit(&pattern, 5, 2);
+    assert_eq!(
+        predecessor.verdict(&answers),
+        Some("1"),
+        "a fill the peer's ledger alone records, asked from the case under the lower session"
     );
 }
 
