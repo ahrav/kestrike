@@ -737,6 +737,10 @@ pub(crate) fn held_to<'r>(
     }
 }
 
+pub(crate) fn handed_serial<'s>(probed: &'s str, wrote: Option<&'s Recorded>) -> &'s str {
+    wrote.map_or(probed, Recorded::serial)
+}
+
 fn standing_of(step: Binding) -> Standing {
     match step {
         Binding::Reuse => Standing::Unrestored,
@@ -1499,7 +1503,8 @@ pub(crate) fn command(var: &dyn Fn(&str) -> Option<String>, kind: Kind<'_>) -> i
         ran: Err(why),
         released: handed_back(standing, |wrote| {
             let whole = held_to(device.step, device.bound.as_ref(), wrote);
-            release(&device.serial, whole, &*binder, || limit_us)
+            let serial = handed_serial(&device.serial, wrote);
+            release(serial, whole, &*binder, || limit_us)
         }),
         teardown: None,
         unstopped: false,

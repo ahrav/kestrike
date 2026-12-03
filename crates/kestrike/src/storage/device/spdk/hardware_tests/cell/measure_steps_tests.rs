@@ -2803,6 +2803,7 @@ fn the_probe_and_the_settle_step_read_through_the_kind_they_are_given() {
     use super::binding::{BOOT, Check};
     use super::binding_tests::{EBS, planted};
     use super::commands::{Settle, settle_by, settle_held};
+    let _quiet = super::binding::spawn_quiet();
     let scratch = Scratch::new();
     let state = scratch.path().join("state");
     std::fs::create_dir(&state).unwrap();
@@ -2850,4 +2851,40 @@ fn the_probe_and_the_settle_step_read_through_the_kind_they_are_given() {
     assert_eq!(settle_held(&state, pair.clone(), &current), held);
     let none = (Settle::Read, None);
     assert_eq!(settle_held(&state, pair, &told(Ok(None))), none);
+}
+
+#[test]
+fn a_misbound_hand_back_is_keyed_by_the_written_record_s_serial_and_any_other_by_the_probed_one() {
+    use super::binding::Check;
+    use super::measure::{Standing, handed_back, handed_serial};
+    let (held, _) = Record::sample().standing(Check::Current).unwrap();
+    let other = Record::sample().swapped("vol0123456789abcdef1", "0000:00:1f.0");
+    let (wrote, _) = other.standing(Check::Current).unwrap();
+    assert_ne!(wrote.serial(), held.serial());
+    let handed = |standing: Standing| {
+        let mut given = Vec::new();
+        let released = handed_back(standing, |made| {
+            let serial = handed_serial(held.serial(), made).to_owned();
+            given.push((serial, made.cloned()));
+            Ok(())
+        });
+        assert_eq!(released, Ok(()));
+        given
+    };
+    let misbound = handed(Standing::Misbound(Box::new(wrote.clone())));
+    assert_eq!(misbound, [(wrote.serial().to_owned(), Some(wrote.clone()))]);
+    let same = handed(Standing::Misbound(Box::new(held.clone())));
+    assert_eq!(same, [(held.serial().to_owned(), Some(held.clone()))]);
+    let unrestored = handed(Standing::Unrestored);
+    assert_eq!(unrestored, [(held.serial().to_owned(), None)]);
+
+    let squashed = |text: &str| crate::oracle::guard_tests::tokens(text).concat();
+    let measure = squashed(include_str!("measure.rs"));
+    let keyed = "letwhole=held_to(device.step,device.bound.as_ref(),wrote);\
+                 letserial=handed_serial(&device.serial,wrote);release(serial,whole,&*binder,||limit_us)";
+    assert_eq!(measure.matches(keyed).count(), 1);
+    assert_eq!(measure.matches("release(&device.serial,whole").count(), 0);
+    let commands = squashed(include_str!("commands.rs"));
+    let start = "handed(handed_serial(&device.serial,made),made.or(wrote.as_ref()))";
+    assert_eq!(commands.matches(start).count(), 1);
 }
