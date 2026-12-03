@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::ffi::OsString;
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::fs;
+use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -104,16 +104,16 @@ fn receipt_path(fixture: &Fixture) -> PathBuf {
 }
 
 fn registry_check(fixture: &Fixture, profiles: &Value) -> Result<(), hardware_lane::Error> {
-    let document = fixture.at("registry-profiles.json");
-    OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&document)
-        .and_then(|mut file| file.write_all(json::line(profiles).as_bytes()))
-        .unwrap_or_else(|error| panic!("{}: {error}", document.display()));
+    let document = fixture
+        .scratch
+        .file("registry-profiles.json", json::line(profiles).as_bytes());
+    let mut prefix = OsString::from("pycache_prefix=");
+    prefix.push(fixture.at("registry-pycache"));
     let mut command = Command::new(python());
     command
-        .args(["-I", "-B", "-c", REGISTRY])
+        .args(["-I", "-B", "-X"])
+        .arg(prefix)
+        .args(["-c", REGISTRY])
         .arg(tree().join("scripts/hardware-lane.py"))
         .arg(&document)
         .env_clear()
@@ -122,7 +122,7 @@ fn registry_check(fixture: &Fixture, profiles: &Value) -> Result<(), hardware_la
     fs::remove_file(&document).expect("the profiles document is removed");
     let line = stdout
         .strip_suffix('\n')
-        .filter(|line| !line.contains('\n'));
+        .filter(|line| line.is_ascii() && !line.contains(['\n', '\r']));
     let reply = match line {
         Some(line) if status.success() => json::parse_unique(line).ok(),
         _ => None,
@@ -140,12 +140,13 @@ fn registry_check(fixture: &Fixture, profiles: &Value) -> Result<(), hardware_la
     ))))
 }
 
-fn parsed(path: &Path) -> Value {
-    value(&fs::read_to_string(path).unwrap_or_else(|error| panic!("{}: {error}", path.display())))
+fn bytes(path: &Path, what: &str) -> Vec<u8> {
+    read_file(path, Form::Text, &Text::from(what), None).unwrap_or_else(refused)
 }
 
-fn bytes(path: &Path) -> Vec<u8> {
-    fs::read(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+fn parsed(path: &Path, what: &str) -> Value {
+    let data = bytes(path, what);
+    value(std::str::from_utf8(&data).unwrap_or_else(|error| panic!("{}: {error}", path.display())))
 }
 
 fn read(path: &Text, what: &str) -> Result<(Vec<u8>, Text), Refusal> {
@@ -163,12 +164,19 @@ fn refused<T>(refusal: Refusal) -> T {
 
 fn grade(fixture: &Fixture, pinned: &Path) -> (String, String) {
     let episode = receipt_path(fixture);
-    let lane_receipt = member(&parsed(&episode), &["fis", "lane_receipt"]).clone();
+    let lane_receipt = member(
+        &parsed(&episode, "episode receipt"),
+        &["fis", "lane_receipt"],
+    )
+    .clone();
     let Value::String(lane_path) = &lane_receipt else {
         panic!("the episode names its lane receipt, not {lane_receipt:?}");
     };
     let lane_file = PathBuf::from(lane_path.to_os().expect("the lane receipt's path encodes"));
-    let revision = match member(&parsed(&lane_file), &["hardware", "revision"]) {
+    let revision = match member(
+        &parsed(&lane_file, "lane receipt"),
+        &["hardware", "revision"],
+    ) {
         Value::String(revision) => revision.clone(),
         other => panic!("the lane receipt names its revision, not {other:?}"),
     };
@@ -176,9 +184,12 @@ fn grade(fixture: &Fixture, pinned: &Path) -> (String, String) {
         files: vec![
             (
                 "hardware_profiles_sha256",
-                Some(bytes(&fixture.hardware_manifest)),
+                Some(bytes(&fixture.hardware_manifest, "hardware manifest")),
             ),
-            ("fis_profiles_sha256", Some(bytes(pinned))),
+            (
+                "fis_profiles_sha256",
+                Some(bytes(pinned, "pinned profiles")),
+            ),
         ],
         acceptance: Value::Null,
         acceptance_cited: Cited {
@@ -186,7 +197,7 @@ fn grade(fixture: &Fixture, pinned: &Path) -> (String, String) {
             ids: BTreeSet::new(),
         },
         catalog: Object::new(),
-        fis: parsed(&fixture.at("fis-profiles.json")),
+        fis: parsed(&fixture.at("fis-profiles.json"), "fault-injection profiles"),
         gamedays: None,
         packages: None,
         root: PathBuf::new(),

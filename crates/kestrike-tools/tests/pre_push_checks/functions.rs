@@ -1,6 +1,7 @@
 //! The seven cases of the hook's self-test that call its functions alone and start no hook.
 
 use std::fs;
+#[cfg(target_os = "linux")]
 use std::io::ErrorKind;
 use std::path::Path;
 
@@ -8,6 +9,7 @@ use kestrike_tools::hook::{
     Check, Held, Members, account_number, checks_for, destination_refs, ignored_tests,
     record_values,
 };
+#[cfg(target_os = "linux")]
 use kestrike_tools::readiness::OWNING;
 use kestrike_tools::text::Text;
 
@@ -353,26 +355,8 @@ fn a_game_day_judge_input_runs_its_self_test_at_a_tip_that_holds_it() {
             assert!(!selected(&path, unheld).contains(&test), "{path}");
         }
     }
-    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let mut owning: Vec<String> = OWNING
-        .scripts
-        .iter()
-        .map(|name| format!("scripts/{name}"))
-        .collect();
-    for (key, _) in OWNING.judges {
-        let path = format!("scripts/{key}.py");
-        let held = match fs::metadata(top.join(&path)) {
-            Ok(status) if status.is_file() => true,
-            Err(error) if error.kind() == ErrorKind::NotFound => false,
-            other => panic!("{path} is a file or absent, not {other:?}"),
-        };
-        if held && !owning.contains(&path) {
-            owning.push(path);
-        }
-    }
-    assert_eq!(owning.len(), 9, "{owning:?}");
     let names = ["readiness.py", "test-readiness.py", "tool.sh"];
-    for path in owning
+    for path in owning_paths()
         .into_iter()
         .chain(names.map(|name| format!("scripts/{name}")))
     {
@@ -421,6 +405,38 @@ fn fleet_bound_paths() -> Vec<String> {
     paths.sort_unstable();
     paths.dedup();
     paths
+}
+
+/// `owning_paths` returns `scripts/<name>` for each name of `OWNING.scripts`, then `scripts/<key>.py`
+/// for each key of `OWNING.judges` whose file exists and whose path is new to the list.
+#[cfg(target_os = "linux")]
+fn owning_paths() -> Vec<String> {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut owning: Vec<String> = OWNING
+        .scripts
+        .iter()
+        .map(|name| format!("scripts/{name}"))
+        .collect();
+    for (key, _) in OWNING.judges {
+        let path = format!("scripts/{key}.py");
+        let held = match fs::metadata(top.join(&path)) {
+            Ok(status) if status.is_file() => true,
+            Err(error) if error.kind() == ErrorKind::NotFound => false,
+            other => panic!("{path} is a file or absent, not {other:?}"),
+        };
+        if held && !owning.contains(&path) {
+            owning.push(path);
+        }
+    }
+    // An absent script adds no path, so the exact count is what fails when a held script drops out.
+    assert_eq!(owning.len(), 9, "{owning:?}");
+    owning
+}
+
+/// `OWNING` is Linux-only, so `owning_paths` returns an empty vector on other targets.
+#[cfg(not(target_os = "linux"))]
+fn owning_paths() -> Vec<String> {
+    Vec::new()
 }
 
 /// The host stop controller's row runs its Rust cases by a `cargo test` filter, built into the launcher's

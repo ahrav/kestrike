@@ -64,7 +64,8 @@ pub struct OwningJudges<'a> {
 /// The hardware lane's side of a fault-injection judgment: the lane's profile judgment, its check
 /// of its registry rows, and the pinned manifest that the lane admitted, kept for later calls.
 /// Later calls read the kept manifest in place of their context's pinned bytes, so one `Hardware`
-/// serves the judgments of one [`Context`].
+/// serves the judgments of one [`Context`] whose `hardware_profiles_sha256` bytes stay unchanged
+/// while the `Hardware` is reused; a caller that changes those bytes builds a new `Hardware`.
 pub struct Hardware<'a> {
     lane: &'a Lane<'a>,
     registry: &'a Registry<'a>,
@@ -344,7 +345,9 @@ impl<'a> OwningJudges<'a> {
 /// `fis_episode` gives what [`OwningJudges::fis`] gives, reading the profiles and the pinned files
 /// of `context` and judging with the lane, the registry check and the kept manifest of `hardware`.
 /// `read` returns the file's bytes and their SHA-256 for a path and the subject that names the file
-/// in a refusal.
+/// in a refusal. `read` opens every file the judgment reads, so a caller that needs a record of those
+/// files keeps it in `read`. `files` and the profiles of `context` nest within
+/// [`crate::json::MAX_DEPTH`] levels.
 ///
 /// # Errors
 ///
