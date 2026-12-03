@@ -1684,8 +1684,8 @@ fn a_kill_or_a_wait_behind_it_that_fails_leaves_the_worktree_in_place() {
 
 /// A leader whose reap fails may no longer be this process's child: its group gets no probe, the lock is
 /// left held with no unlock, and the row's result names the failure with exit 1. The first arm fails the
-/// reap of the first leader, the second that of a leader behind a group that is gone; the control reaps
-/// both, finds both groups gone and unlocks.
+/// reap of the first leader, the second that of a leader behind a group that is gone, and the third that
+/// of a leader behind one that still runs; the control reaps both, finds both groups gone and unlocks.
 #[test]
 fn a_reap_that_fails_is_reported_in_the_row_s_result_and_its_group_gets_no_probe() {
     use super::super::lock;
@@ -1693,17 +1693,22 @@ fn a_reap_that_fails_is_reported_in_the_row_s_result_and_its_group_gets_no_probe
     let _serial = serial();
     let scratch = crate::paths::tests::Scratch::new("row-unreaped");
     let tip = crate::text::Text::from("0123456789abcdef");
-    let row = |failing: Option<usize>| {
-        let path = scratch.0.join(format!("{failing:?}.lock"));
+    let row = |first_runs: bool, failing: Option<usize>| {
+        let path = scratch.0.join(format!("{first_runs}-{failing:?}.lock"));
         let held = lock::take(&path, || Ok(())).expect("the case takes its own lock");
         let mut holder = sleeper();
         holder.process_group(0);
         let holder = held.spawn(holder).expect("the holder starts");
+        let first = if first_runs {
+            "exec sleep 600"
+        } else {
+            "exit 0"
+        };
         let mut groups = vec![
-            (leader("exit 0"), path.clone()),
+            (leader(first), path.clone()),
             (leader("exit 0"), path.clone()),
         ];
-        for (leader, _) in &mut groups {
+        for (leader, _) in groups.iter_mut().skip(usize::from(first_runs)) {
             end(leader);
         }
         let ids: Vec<u32> = groups.iter().map(|(leader, _)| leader.id()).collect();
@@ -1750,17 +1755,22 @@ fn a_reap_that_fails_is_reported_in_the_row_s_result_and_its_group_gets_no_probe
     };
     let failed = Some(libc::ECHILD);
     assert_eq!(
-        row(Some(0)),
+        row(false, Some(0)),
         (Some(0), vec![(0, failed)], vec![], Err(1), true),
         "the first leader's reap fails"
     );
     assert_eq!(
-        row(Some(1)),
+        row(false, Some(1)),
         (Some(1), vec![(1, failed)], vec![0], Err(1), true),
         "the second leader's reap fails"
     );
     assert_eq!(
-        row(None),
+        row(true, Some(1)),
+        (Some(0), vec![(1, failed)], vec![], Err(1), true),
+        "the reap of a leader behind one that still runs fails"
+    );
+    assert_eq!(
+        row(false, None),
         (
             None,
             vec![],
