@@ -22,7 +22,7 @@ use crate::failover::standbys::tests::roomy;
 use crate::failover::standbys::{
     Attach, Census, Entry, Population, Refusal as PopulationRefusal, Slot, Zone,
 };
-use crate::net::ownership::ShardGeneration;
+use crate::net::ownership::{Shard, ShardGeneration};
 use crate::storage::store::dynamo;
 use crate::storage::store::sim::{Arm, AsProvisioner, AsReconciler, MemLog, Point, Shared, hooked};
 use crate::storage::store::{Client, Key, Outcome, Read, Refusal, StoreError};
@@ -135,7 +135,20 @@ fn bump(store: &Shared) {
     owner.bump(&read).unwrap();
 }
 
+/// Provisions `id` with the shard [`sid`] named on its record, as a create under that shard's replacement receipt
+/// leaves it, and records its attach to `holder`: a replacement of the shard that no shard record names yet.
 fn attach(
+    reconciler: &mut Reconciler<AsReconciler<Shared>, MemLog>,
+    id: VolumeId,
+    holder: u64,
+) -> AttachRecorded {
+    reconciler.provision_for(sid(), id, layout()).unwrap();
+    reconciler.record_attach(id, host(holder), ERA).unwrap()
+}
+
+/// Provisions `id` through [`Reconciler::provision`], which names no shard on its record, and records its attach to
+/// `holder`: a shard's first volume.
+fn attach_unnamed(
     reconciler: &mut Reconciler<AsReconciler<Shared>, MemLog>,
     id: VolumeId,
     holder: u64,
@@ -149,7 +162,7 @@ fn attach(
 fn world() -> Shared {
     let store = Shared::new();
     provisioner(&store).create_shard(empty()).unwrap();
-    attach(&mut reconciler(&store), record().active, OWNER);
+    attach_unnamed(&mut reconciler(&store), record().active, OWNER);
     store
 }
 
@@ -1092,7 +1105,7 @@ fn assert_a_flip_names_its_shard(flip: FlipStep) {
     ];
     for (shard, active, spare) in flips {
         let mut reconciler = reconciler(&store);
-        let attached = attach(&mut reconciler, spare, SPARE);
+        let attached = attach_unnamed(&mut reconciler, spare, SPARE);
         let read = client(&store).read::<ShardRecord>(Key::Shard(shard));
         let target = Target::of(read.unwrap().value());
         reconciler.add_spare(shard, target, &attached).unwrap();
@@ -1223,7 +1236,11 @@ fn a_flip_stops_at_a_volume_record_that_names_another_shard() {
     for (what, foreign, spare_writes) in
         [("the spare", spare, 0), ("the displaced volume", active, 1)]
     {
-        let (store, _) = spared();
+        let store = world();
+        let attached = attach_unnamed(&mut reconciler(&store), spare, SPARE);
+        reconciler(&store)
+            .add_spare(sid(), Target::of(&empty()), &attached)
+            .unwrap();
         edit_volume(&store, foreign, |held| VolumeRecord {
             shard: other,
             ..held.clone()
@@ -1354,41 +1371,6 @@ fn a_below_floor_spare_is_refused_at_attach_replay_and_flip() {
     assert_eq!(commits(&store, Key::Volume(id)), seeded);
     assert_eq!(stored_volume(&store, id), below);
     assert!(store.0.borrow().flips.is_empty());
-}
-
-/// [`Reconciler::retire`] reads the record of the shard it is given and no other. Under the volume's own shard it
-/// refuses `Named` and writes nothing. Under another shard, whose record does not name the volume, it writes the
-/// retired state of a volume that its own shard's record still names active. A caller's proof that no shard names
-/// the volume is therefore a read of every shard record, not the refusal.
-#[test]
-fn retire_judges_only_the_shard_it_is_given() {
-    let store = world();
-    let other = crate::net::ownership::Shard::new(8).unwrap();
-    client(&store)
-        .create_shard(ShardRecord {
-            shard: other,
-            active: vol("vol-0f9"),
-            ..empty()
-        })
-        .unwrap();
-    let mut reconciler = reconciler(&store);
-    let active = record().active;
-    let held = stored_volume(&store, active);
-    assert!(held.state < VolumeState::Retired);
-    assert_eq!(
-        reconciler.retire(sid(), active).map(drop),
-        Err(ReconcileError::Named)
-    );
-    assert_eq!(stored_volume(&store, active), held);
-    reconciler
-        .retire(other, active)
-        .expect("the given shard's record does not name the volume");
-    assert_eq!(stored_volume(&store, active).state, VolumeState::Retired);
-    assert_eq!(
-        stored(&store).1.active,
-        active,
-        "the volume's own shard record still names it active"
-    );
 }
 
 /// Retirement refuses a volume the shard record names active, or spare before its removal, and writes nothing;
@@ -5413,7 +5395,7 @@ fn a_designation_replay_refuses_a_volume_that_no_longer_serves() {
 fn extra_shard(store: &Shared, n: u32) -> crate::net::ownership::Shard {
     let other = crate::net::ownership::Shard::new(sid().get() + n).unwrap();
     let active = vol(&format!("vol-0d{n}"));
-    attach(&mut reconciler(store), active, OWNER);
+    attach_unnamed(&mut reconciler(store), active, OWNER);
     let created = ShardRecord {
         shard: other,
         active,
@@ -5719,7 +5701,7 @@ fn create(
     create_beside(store, 0, provider)
 }
 
-/// The retirement witness of `volume`, a replacement no shard role names.
+/// The retirement witness of `volume`, a replacement no shard role names and whose record names the shard.
 fn retired(store: &Shared, volume: VolumeId) -> Retired {
     reconciler(store).retire(sid(), volume).unwrap()
 }
@@ -5941,7 +5923,9 @@ fn a_failed_create_raises_the_attempt_and_the_next_token_creates_the_volume() {
     );
 
     let stray = vol("vol-0e");
-    reconciler(&store).provision(stray, layout()).unwrap();
+    reconciler(&store)
+        .provision_for(sid(), stray, layout())
+        .unwrap();
     let before = stored_receipt(&store);
     let earlier = Receipt {
         attempt: 1,
@@ -6244,7 +6228,7 @@ fn the_last_attempt_refuses_another() {
             .map(drop),
             _ => {
                 reconciler(&store)
-                    .provision(vol("vol-0c0"), layout())
+                    .provision_for(sid(), vol("vol-0c0"), layout())
                     .unwrap();
                 let witness = retired(&store, vol("vol-0c0"));
                 reconciler(&store)
@@ -7225,40 +7209,41 @@ fn settling_refuses_the_active_volume(step: Step, state: VolumeState) {
     );
 }
 
-/// `retire` takes a volume whose record shows it retired straight to the settling step, which reads the shard record
-/// and refuses [`ReconcileError::Named`] ahead of its write while that record names the volume active: a [`Retired`]
-/// witness comes only from a shard write that names the volume in no role (RETIRED-IS-FINAL). The refused step
-/// leaves the shard record and the volume record at the commit counts read before it.
+/// `retire` of a volume whose record shows it retired reads the shard record and refuses [`ReconcileError::Named`]
+/// ahead of the settling write while that record names the volume active, whatever shard the volume record names:
+/// a [`Retired`] witness comes only from a shard write that names the volume in no role (RETIRED-IS-FINAL). The
+/// refused step leaves the shard record and the volume record at the commit counts read before it.
 #[test]
 fn retire_refuses_a_retired_volume_the_shard_record_names_active() {
     settling_refuses_the_active_volume(Step::Retire, VolumeState::Retired);
 }
 
-/// A deleted volume takes the same path through `retire` as a retired one: the settling step refuses
-/// [`ReconcileError::Named`] ahead of its write while the shard record names the volume active, and both records
-/// keep their commit counts.
+/// A deleted volume takes the same path through `retire` as a retired one: the step refuses
+/// [`ReconcileError::Named`] ahead of the settling write while the shard record names the volume active, and both
+/// records keep their commit counts.
 #[test]
 fn retire_refuses_a_deleted_volume_the_shard_record_names_active() {
     settling_refuses_the_active_volume(Step::Retire, VolumeState::Deleted);
 }
 
-/// `retire_spare` takes a retired volume to the settling step ahead of its own check of the active volume and of
-/// the spare's removal, so the settling step's check of its shard read is the one that refuses
-/// [`ReconcileError::Named`] for the volume the shard record names active. Both records keep their commit counts.
+/// `retire_spare` judges a retired volume by its shard read ahead of the settling write, as it judges one short of
+/// retired ahead of the spare's removal: it refuses [`ReconcileError::Named`] for the volume the shard record names
+/// active, whatever shard the volume record names. Both records keep their commit counts.
 #[test]
 fn retire_spare_refuses_a_retired_volume_the_shard_record_names_active() {
     settling_refuses_the_active_volume(Step::RetireSpare, VolumeState::Retired);
 }
 
-/// `retire_spare` of a deleted volume the shard record names active refuses [`ReconcileError::Named`] at the
-/// settling step's check of its shard read, as for a retired one, and both records keep their commit counts.
+/// `retire_spare` of a deleted volume the shard record names active refuses [`ReconcileError::Named`] at its
+/// shard read, as for a retired one, and both records keep their commit counts.
 #[test]
 fn retire_spare_refuses_a_deleted_volume_the_shard_record_names_active() {
     settling_refuses_the_active_volume(Step::RetireSpare, VolumeState::Deleted);
 }
 
-/// For an unnamed volume in `Retired` or `Deleted`, `retire` and `retire_spare` obtain the [`Retired`] witness by
-/// recommitting the same shard value. The volume record retains its commit count and state.
+/// For a volume in `Retired` or `Deleted` that the shard record names in no role and whose own record names the
+/// shard, `retire` and `retire_spare` obtain the [`Retired`] witness by recommitting the same shard value. The
+/// volume record retains its commit count and state.
 #[test]
 fn each_step_returns_its_witness_for_a_volume_the_shard_record_does_not_name() {
     let unnamed = vol("vol-0c");
@@ -7312,6 +7297,408 @@ fn each_step_returns_its_witness_for_a_volume_the_shard_record_does_not_name() {
                 "{case}: the volume record stands"
             );
         }
+    }
+}
+
+/// The shard record `store` holds for `shard`, read without consuming a scheduled arm.
+fn stored_shard(store: &Shared, shard: Shard) -> ShardRecord {
+    let item = store.0.borrow().current(&Key::Shard(shard)).cloned();
+    ShardRecord::decode(&item.unwrap().value).unwrap()
+}
+
+/// Shard 8, created with `vol-0f9` active and no spare, beside the shard of [`world`].
+fn second_shard(store: &Shared) -> Shard {
+    let other = Shard::new(8).unwrap();
+    client(store)
+        .create_shard(ShardRecord {
+            shard: other,
+            active: vol("vol-0f9"),
+            ..empty()
+        })
+        .unwrap();
+    other
+}
+
+/// A retirement of a volume under a shard, over a client that counts its requests; the tenure is the one the
+/// stored record of that shard holds.
+type RetireStep = fn(
+    Client<crate::storage::store::sim::Counting<Shared>, MemLog>,
+    Shard,
+    VolumeId,
+    Target,
+) -> Result<(), ReconcileError>;
+
+/// [`Reconciler::retire`].
+const RETIRE: RetireStep = |client, shard, volume, _| {
+    let retired = Reconciler::new(client).retire(shard, volume);
+    retired.map(drop)
+};
+
+/// [`Reconciler::retire_spare`], for a request of the spare role at the shard record's tenure.
+const RETIRE_SPARE: RetireStep = |client, shard, volume, target| {
+    let retired = Reconciler::new(client).retire_spare(shard, &drop_request(volume, target));
+    retired.map(drop)
+};
+
+/// A planted retirement that makes the step's two reads, refuses `Named` as [`Reconciler::retire`] does, and writes
+/// the retired state and the settling shard write whatever shard the volume record names.
+const RETIRE_UNDER_ANY_SHARD: RetireStep = |mut writer, shard, volume, _| {
+    let read = writer.read::<VolumeRecord>(Key::Volume(volume))?;
+    let record = writer.read::<ShardRecord>(Key::Shard(shard))?;
+    let retired = read.value().state >= VolumeState::Retired;
+    let spare = (record.value().spare).is_some_and(|(spare, _)| spare == volume);
+    if record.value().active == volume || (!retired && spare) {
+        return Err(ReconcileError::Named);
+    }
+    if !retired {
+        let next = VolumeRecord {
+            state: VolumeState::Retired,
+            ..read.value().clone()
+        };
+        writer.replace(&read, next)?;
+    }
+    let settled = ShardRecord {
+        spare: record.value().spare.filter(|_| !spare),
+        ..*record.value()
+    };
+    writer.replace(&record, settled)?;
+    Ok(())
+};
+
+/// Runs `step` for `volume` under `shard` and returns its result and the reads and writes it made.
+fn retirement(
+    step: RetireStep,
+    store: &Shared,
+    shard: Shard,
+    volume: VolumeId,
+) -> (Result<(), ReconcileError>, (usize, usize)) {
+    let (client, requests) = counting(store);
+    let target = Target::of(&stored_shard(store, shard));
+    (step(client, shard, volume, target), requests.seen())
+}
+
+/// Requires that `step` for `volume` under `given` refuses [`ReconcileError::ForeignVolume`] after its volume read
+/// and its shard read and before any write: the volume record keeps its value, and it and the records of shard
+/// [`sid`] and of shard `other` keep their commit counts.
+fn refuses_a_foreign_volume(
+    what: &str,
+    store: &Shared,
+    step: RetireStep,
+    (given, other): (Shard, Shard),
+    volume: VolumeId,
+) {
+    let keys = [Key::Volume(volume), Key::Shard(sid()), Key::Shard(other)];
+    let before = keys.map(|key| commits(store, key));
+    let held = stored_volume(store, volume);
+    let (result, requests) = retirement(step, store, given, volume);
+    assert_eq!(
+        result,
+        Err(ReconcileError::ForeignVolume),
+        "{what}: the step's result"
+    );
+    assert_eq!(requests, (2, 0), "{what}: two reads and no write");
+    assert_eq!(
+        stored_volume(store, volume),
+        held,
+        "{what}: the volume record"
+    );
+    assert_eq!(
+        keys.map(|key| commits(store, key)),
+        before,
+        "{what}: the commits of the volume record and of both shard records"
+    );
+}
+
+/// Requires that `step` for `volume`, which the record of shard [`sid`] names in no role and whose own record
+/// names that shard, retires it under that shard in two reads and two writes: the retired state, one commit of the
+/// volume record, and the settling write, one commit of the shard record. The record of shard `other` keeps its
+/// commit count.
+fn retires_its_own_volume(
+    what: &str,
+    store: &Shared,
+    step: RetireStep,
+    other: Shard,
+    volume: VolumeId,
+) {
+    let keys = [Key::Volume(volume), Key::Shard(sid()), Key::Shard(other)];
+    let before = keys.map(|key| commits(store, key));
+    assert_eq!(stored_volume(store, volume).shard, Some(sid()), "{what}");
+    let (result, requests) = retirement(step, store, sid(), volume);
+    assert_eq!(result, Ok(()), "{what}");
+    assert_eq!(requests, (2, 2), "{what}");
+    assert_eq!(
+        stored_volume(store, volume).state,
+        VolumeState::Retired,
+        "{what}"
+    );
+    assert_eq!(
+        keys.map(|key| commits(store, key)),
+        [before[0] + 1, before[1] + 1, before[2]],
+        "{what}: one volume write and one write of its own shard's record"
+    );
+}
+
+/// After shard 7 flips to its replacement, the records of the replacement, which shard 7 names active, and of the
+/// volume the flip displaced both name shard 7. Shard 8's record names neither, and `step` under shard 8 refuses
+/// each of them and writes nothing. Under shard 7 the same step retires the displaced volume.
+fn a_retirement_refuses_a_volume_whose_record_names_another_shard(step: RetireStep) {
+    let (store, _) = spared();
+    let other = second_shard(&store);
+    reconciler(&store)
+        .flip(&StandbyGate::qualified(), sid(), Target::of(&empty()))
+        .unwrap();
+    let (active, displaced) = (vol("vol-0b"), record().active);
+    assert_eq!(stored(&store).1.active, active);
+    for (what, volume) in [
+        ("the active replacement of shard 7 under shard 8", active),
+        ("the volume shard 7 displaced under shard 8", displaced),
+    ] {
+        assert_eq!(stored_volume(&store, volume).shard, Some(sid()), "{what}");
+        refuses_a_foreign_volume(what, &store, step, (other, other), volume);
+    }
+    assert_eq!(
+        stored(&store).1.active,
+        active,
+        "shard 7 still names its replacement active"
+    );
+    retires_its_own_volume(
+        "the volume shard 7 displaced under shard 7",
+        &store,
+        step,
+        other,
+        displaced,
+    );
+}
+
+/// [`Reconciler::retire`] retires a volume only under the shard its record names (RETIRE-UNDER-NAMED-SHARD): a
+/// record of another shard that does not name the volume is no evidence that no shard names it active.
+#[test]
+fn retire_refuses_a_volume_whose_record_names_another_shard() {
+    a_retirement_refuses_a_volume_whose_record_names_another_shard(RETIRE);
+}
+
+/// The third case of [`Reconciler::retire_spare`], a volume its shard record names in no role, retires a volume
+/// only under the shard its record names.
+#[test]
+fn retire_spare_refuses_a_volume_in_no_role_whose_record_names_another_shard() {
+    a_retirement_refuses_a_volume_whose_record_names_another_shard(RETIRE_SPARE);
+}
+
+/// A volume whose record names no shard retires under no shard. The first volume of shard 7, which `provision`
+/// recorded and shard 7's record names active, stays short of retired under shard 8, whose record names `vol-0f9`
+/// active and no spare. A volume that no shard record names stays short of retired under shard 7, also once shard
+/// 7's replacement receipt records it as created, the record a create leaves when its receipt read `Created`
+/// before any write named the volume: the receipt does not stand in for the name. A volume provisioned with shard
+/// 7 named on its record retires under shard 7.
+fn a_retirement_refuses_a_volume_whose_record_names_no_shard(step: RetireStep) {
+    let store = world();
+    let other = second_shard(&store);
+    let active = record().active;
+    let held = stored_volume(&store, active);
+    assert!(held.state < VolumeState::Retired && held.shard.is_none());
+    refuses_a_foreign_volume(
+        "the first volume of shard 7 under shard 8",
+        &store,
+        step,
+        (other, other),
+        active,
+    );
+    assert_eq!(
+        stored(&store).1.active,
+        active,
+        "the volume's own shard record still names it active"
+    );
+
+    let stray = vol("vol-0c");
+    attach_unnamed(&mut reconciler(&store), stray, SPARE);
+    refuses_a_foreign_volume(
+        "a volume no shard record names",
+        &store,
+        step,
+        (sid(), other),
+        stray,
+    );
+    bump(&store);
+    let open = receipt_after(&store, 0);
+    let created = Receipt {
+        phase: Phase::Created(stray),
+        ..open.value().clone()
+    };
+    client(&store).replace(&open, created).unwrap();
+    let returned = create(&store, &mut Provisioner::default()).unwrap();
+    assert_eq!(
+        (returned.value().volume, returned.value().shard),
+        (stray, None),
+        "a create over a receipt that records its volume returns that record and names no shard on it"
+    );
+    refuses_a_foreign_volume(
+        "a volume the shard's receipt records as created",
+        &store,
+        step,
+        (sid(), other),
+        stray,
+    );
+
+    let own = vol("vol-0e");
+    attach(&mut reconciler(&store), own, SPARE);
+    retires_its_own_volume("a volume provisioned for shard 7", &store, step, other, own);
+}
+
+/// [`Reconciler::retire`] refuses a volume whose record names no shard, under another shard than the one that
+/// names it active and under a shard whose receipt records it.
+#[test]
+fn retire_refuses_a_volume_whose_record_names_no_shard() {
+    a_retirement_refuses_a_volume_whose_record_names_no_shard(RETIRE);
+}
+
+/// The third case of [`Reconciler::retire_spare`] refuses a volume whose record names no shard.
+#[test]
+fn retire_spare_refuses_a_volume_in_no_role_whose_record_names_no_shard() {
+    a_retirement_refuses_a_volume_whose_record_names_no_shard(RETIRE_SPARE);
+}
+
+/// A volume recorded retired or deleted takes no settling write under a shard whose record names it in no role
+/// unless its own record names that shard: one that names shard 7 refuses under shard 8, and one that names no
+/// shard refuses under shard 7. Neither shard record gains a commit.
+/// [`each_step_returns_its_witness_for_a_volume_the_shard_record_does_not_name`] holds the settling write of a
+/// volume whose record names the step's shard.
+fn a_retirement_refuses_a_retired_volume_whose_record_does_not_name_the_shard(step: RetireStep) {
+    for state in [VolumeState::Retired, VolumeState::Deleted] {
+        let store = world();
+        let other = second_shard(&store);
+        let (named, unnamed) = (vol("vol-0c"), vol("vol-0e"));
+        attach(&mut reconciler(&store), named, SPARE);
+        attach_unnamed(&mut reconciler(&store), unnamed, SPARE);
+        for volume in [named, unnamed] {
+            edit_volume(&store, volume, |held| VolumeRecord {
+                state,
+                ..held.clone()
+            });
+        }
+        assert_eq!(stored_volume(&store, named).shard, Some(sid()));
+        refuses_a_foreign_volume(
+            &format!("a volume of shard 7 recorded {state:?} under shard 8"),
+            &store,
+            step,
+            (other, other),
+            named,
+        );
+        refuses_a_foreign_volume(
+            &format!("a volume that names no shard recorded {state:?} under shard 7"),
+            &store,
+            step,
+            (sid(), other),
+            unnamed,
+        );
+    }
+}
+
+/// [`Reconciler::retire`] of a volume already retired makes its settling shard write, and returns its witness,
+/// only under the shard the volume record names.
+#[test]
+fn retire_refuses_a_retired_volume_whose_record_does_not_name_the_shard() {
+    a_retirement_refuses_a_retired_volume_whose_record_does_not_name_the_shard(RETIRE);
+}
+
+/// The first case of [`Reconciler::retire_spare`], for a volume its shard record names in no role, makes its
+/// settling shard write only under the shard the volume record names.
+#[test]
+fn retire_spare_refuses_a_retired_volume_in_no_role_whose_record_does_not_name_the_shard() {
+    a_retirement_refuses_a_retired_volume_whose_record_does_not_name_the_shard(RETIRE_SPARE);
+}
+
+/// Negative control for the check of a volume record that names another shard: under the planted retirement, shard
+/// 8 retires the replacement that shard 7 names active.
+#[test]
+#[should_panic(expected = "the active replacement of shard 7 under shard 8: the step's result")]
+fn negative_control_a_retirement_under_any_shard_retires_another_shard_s_active_volume() {
+    a_retirement_refuses_a_volume_whose_record_names_another_shard(RETIRE_UNDER_ANY_SHARD);
+}
+
+/// Negative control for the check of a volume record that names no shard: under the planted retirement, shard 8
+/// retires the first volume of shard 7, which shard 7 names active.
+#[test]
+#[should_panic(expected = "the first volume of shard 7 under shard 8: the step's result")]
+fn negative_control_a_retirement_under_any_shard_retires_a_volume_whose_record_names_no_shard() {
+    a_retirement_refuses_a_volume_whose_record_names_no_shard(RETIRE_UNDER_ANY_SHARD);
+}
+
+/// Negative control for the check on a volume already retired: under the planted retirement, shard 8 makes its
+/// settling write for a retired volume of shard 7.
+#[test]
+#[should_panic(expected = "a volume of shard 7 recorded Retired under shard 8: the step's result")]
+fn negative_control_a_retirement_under_any_shard_settles_another_shard_s_retired_volume() {
+    a_retirement_refuses_a_retired_volume_whose_record_does_not_name_the_shard(
+        RETIRE_UNDER_ANY_SHARD,
+    );
+}
+
+/// [`Reconciler::retire`] judges a volume recorded retired by the volume's own record, also where its shard record
+/// names the volume spare: a retired spare whose record names no shard keeps its slot and takes no write.
+/// [`held_retired_write_is_settled_by_its_retry`] holds the retry that clears a retired spare whose record names
+/// the shard, and [`retire_spare_removes_a_spare_whose_record_names_no_shard`] the step that clears this one.
+#[test]
+fn retire_refuses_a_retired_spare_whose_record_names_no_shard() {
+    let store = world();
+    let other = second_shard(&store);
+    let spare = vol("vol-0b");
+    let attached = attach_unnamed(&mut reconciler(&store), spare, SPARE);
+    reconciler(&store)
+        .add_spare(sid(), Target::of(&empty()), &attached)
+        .unwrap();
+    edit_volume(&store, spare, |held| VolumeRecord {
+        state: VolumeState::Retired,
+        ..held.clone()
+    });
+    refuses_a_foreign_volume(
+        "a retired spare that names no shard",
+        &store,
+        RETIRE,
+        (sid(), other),
+        spare,
+    );
+    assert_eq!(stored(&store).1.spare, Some((spare, host(SPARE))));
+}
+
+/// A spare's removal rests on the shard record that names the volume spare, and not on the shard the volume record
+/// names: [`Reconciler::retire_spare`] removes and retires a spare whose record names no shard, in its three reads
+/// and three writes, and clears one already recorded retired by its settling write alone.
+#[test]
+fn retire_spare_removes_a_spare_whose_record_names_no_shard() {
+    for retired in [false, true] {
+        let store = world();
+        let spare = vol("vol-0b");
+        let attached = attach_unnamed(&mut reconciler(&store), spare, SPARE);
+        reconciler(&store)
+            .add_spare(sid(), Target::of(&empty()), &attached)
+            .unwrap();
+        if retired {
+            edit_volume(&store, spare, |held| VolumeRecord {
+                state: VolumeState::Retired,
+                ..held.clone()
+            });
+        }
+        let keys = [Key::Volume(spare), Key::Shard(sid())];
+        let before = keys.map(|key| commits(&store, key));
+        let (result, requests) = retirement(RETIRE_SPARE, &store, sid(), spare);
+        assert_eq!(result, Ok(()), "recorded retired: {retired}");
+        let (requests_made, writes) = if retired {
+            ((2, 1), [0, 1])
+        } else {
+            ((3, 3), [1, 2])
+        };
+        assert_eq!(requests, requests_made, "recorded retired: {retired}");
+        assert_eq!(
+            keys.map(|key| commits(&store, key)),
+            [before[0] + writes[0], before[1] + writes[1]],
+            "recorded retired: {retired}"
+        );
+        let held = stored_volume(&store, spare);
+        assert_eq!(
+            (held.state, held.shard, stored(&store).1.spare),
+            (VolumeState::Retired, None, None),
+            "recorded retired: {retired}"
+        );
     }
 }
 

@@ -39,17 +39,24 @@
 //!   later ticks whatever the listing then shows. A replacement whose record reads retired raises `Reason::Foreign`
 //!   with no listing read, after the settling shard write while the shard record still names it spare. The receipt
 //!   keeps a rejected volume as created until the volume reads lost, when ABANDON-ENTRY opens the next attempt, or
-//!   until the operator settles the shard.
+//!   until the operator settles the shard. `Reconciler::retire_spare` retires a replacement that the shard record
+//!   does not name spare only where the replacement's record names the shard (RETIRE-UNDER-NAMED-SHARD in
+//!   `failover::reconcile`), as the create under the receipt leaves it. A replacement whose record names no shard,
+//!   which a create leaves when its receipt read `Created` before any write named the volume, refuses
+//!   `ForeignVolume` there on every repeat with no write, an alarm of `Reason::Step`, and its record stays short
+//!   of retired.
 //! - FLIP-ENTRY: `flip_to` follows the step's receipt read, which equals the survey's receipt: the spare is the
 //!   receipt's created volume, unheld, at the generation after the shard record's. `flip_to` conditions its write
 //!   on a shard read that names the verified spare and refuses a hold it reads over that spare. A shard record that names another spare raises `Reason::Spare`. A receipt at any other
 //!   later generation raises a step conflict.
 //! - ABANDON-ENTRY: `abandon` follows this tick's listing of the created volume as lost under an unheld receipt, a
 //!   receipt read in the same step equal to the survey's, and the retirement of that volume by
-//!   `Reconciler::retire_spare`, which removes it as spare when its own shard read names it. The next attempt opens
-//!   held only beside another impaired volume while the active volume's loss still reads confirmed
+//!   `Reconciler::retire_spare`, which removes it as spare when its own shard read names it and otherwise retires
+//!   it only where its record names the shard (RETIRE-UNDER-NAMED-SHARD in `failover::reconcile`). The next attempt
+//!   opens held only beside another impaired volume while the active volume's loss still reads confirmed
 //!   (CORRELATED-HOLD); over an active volume that no longer reads lost it opens unheld.
-//! - RETIRE-DISPLACED: `retire` of the displaced volume follows a flip this step committed. It writes the volume's
+//! - RETIRE-DISPLACED: `retire` of the displaced volume follows a flip this step committed, which named the shard
+//!   on that volume's record, so the retirement's check of that name holds. It writes the volume's
 //!   retired state and the settling shard write; the volume stays attached. This loop keeps each displaced volume in
 //!   memory, across later flips of the same shard, and repeats a failed retirement at the end of each later
 //!   actuation while the shard record names another active volume, also after the directory omits the shard, when

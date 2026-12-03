@@ -49,6 +49,7 @@ impl From<ReconcileError> for StepError {
             ReconcileError::Held => Self::Held,
             ReconcileError::Exhausted => Self::Exhausted,
             ReconcileError::Create(_) => Self::Create,
+            ReconcileError::ForeignVolume => Self::ForeignVolume,
         }
     }
 }

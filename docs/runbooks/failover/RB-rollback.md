@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 13 |
+| Revision | 14 |
 | Status | DRAFT |
 | Outcome | A compatible earlier artifact is deployed by a forward wave; or step 1's list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while the earlier artifact reads volume formats 2 to 3, or step 1's comparison fails, and the procedure ends there, with the current artifact in place and no command sent; or the gate refuses an incompatible format set and the procedure ends before the rollback restarts any host. Where the procedure ends with no rollback installed, a wave already in flight goes on unless [RB-emergency-stop](RB-emergency-stop.md) stops it. |
 | Applies to / excludes | A return of one zone and color to a retained earlier artifact. Excludes a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
@@ -62,6 +62,11 @@ shard's row in `status.json` stays `Replacing` with `phase` `Issued`, and the re
 of this revision or later runs the create, which takes the record as its own and records the volume. No
 production build makes a `StandbyGate` on this tree (`StandbyGate::qualified` is compiled for tests alone), so no
 production caller reaches the create yet.
+
+A build of this revision seals the reconciler status in schema 2 and declares that one version for the status, to
+read and to write (`report::status::SCHEMA`). The gate refuses a rollback, and a wave, between it and a build
+that declares status schema 1, in either direction (`Family::Status`), and a status reader of one schema refuses
+a status of the other by name. The procedure ends at step 1 for such a pair, with the current artifact in place.
 
 A rollback rewinds nothing: each restart bumps `E`, and the store client's watermark refuses a lower version,
 `(g, E)` or page fence (`storage/store/watermark.rs`). Attempt counters, record versions, coverage fences and
