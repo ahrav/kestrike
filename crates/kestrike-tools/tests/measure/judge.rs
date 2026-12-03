@@ -910,3 +910,370 @@ fn a_sparse_file_past_its_limit_is_refused_by_its_length_with_no_read_of_it() {
         assert!(reads.taken() >= 1, "{word}: a file at its limit is read");
     }
 }
+
+fn shape_job(workload: &str, shape: &str, devices: &str) -> Output {
+    tool(&[
+        "fio-shape-job",
+        "--workload",
+        workload,
+        "--shape",
+        shape,
+        "--devices",
+        devices,
+    ])
+}
+
+fn shape_lines(workload: &str, shape: &str, devices: &str, output: &str) -> Output {
+    judge(&[
+        "fio-shape",
+        "--workload",
+        workload,
+        "--shape",
+        shape,
+        "--devices",
+        devices,
+        "--output",
+        output,
+    ])
+}
+
+#[test]
+fn fio_shape_job_prints_the_golden_job_file_for_two_names() {
+    let (workload, shape, devices) = (
+        path("workload.json"),
+        path("shape.json"),
+        path("devices.txt"),
+    );
+    let run = shape_job(&workload, &shape, &devices);
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    assert!(run.stderr.is_empty(), "{}", stderr(&run));
+    assert_eq!(run.stdout, read(&golden("job-shape.fio")));
+    let text = String::from_utf8(run.stdout).expect("UTF-8");
+    assert_eq!(text.matches("\n[").count() + 1, 6);
+    assert_eq!(text.matches("stonewall=1\n").count(), 3);
+    assert_eq!(text.matches("filename=stand-in-0\n").count(), 3);
+    assert_eq!(text.matches("filename=stand-in\\:1\n").count(), 3);
+    let run = tool(&["fio-job", "--workload", &workload]);
+    assert_eq!(run.stdout, read(&golden("job.fio")));
+}
+
+#[test]
+fn fio_shape_gives_the_golden_lines_and_notes_of_the_recorded_output() {
+    let run = shape_lines(
+        &path("workload.json"),
+        &path("shape.json"),
+        &path("devices.txt"),
+        &path("fio-shape.json"),
+    );
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    assert_eq!(run.stdout, read(&golden("raw-shape-measures.txt")));
+    assert_eq!(run.stderr, read(&golden("raw-shape-notes.txt")));
+    let notes = stderr(&run);
+    for (job, device) in [
+        ("read-rate-0", "\"stand-in-0\""),
+        ("read-rate-1", "\"stand-in\\\\:1\""),
+        ("write-rate-0", "\"stand-in-0\""),
+        ("write-rate-1", "\"stand-in\\\\:1\""),
+    ] {
+        let note = format!("measure-judge: job {job} on {device}: ");
+        assert_eq!(notes.matches(&note).count(), 1, "{note}: {notes}");
+    }
+    let lines = String::from_utf8(run.stdout).expect("UTF-8");
+    let targets = ["made.raw-shape-read-rate", "made.raw-shape-write-rate"];
+    for (line, target) in lines.lines().zip(targets) {
+        assert!(
+            line.starts_with(&format!("MEASURE {{\"target\": \"{target}\"")),
+            "{line}"
+        );
+    }
+    assert_eq!(lines.lines().count(), 2);
+    let run = judge(&[
+        "fio",
+        "--workload",
+        &path("workload.json"),
+        "--output",
+        &path("fio.json"),
+    ]);
+    assert_eq!(run.stdout, read(&golden("raw-measures.txt")));
+}
+
+#[test]
+fn both_shape_words_refuse_each_malformed_shape_and_devices_file_and_each_unfit_pair_with_exit_1() {
+    let scratch = Scratch::new();
+    let made = String::from_utf8(read(&golden("workload.json"))).expect("UTF-8");
+    let shape = String::from_utf8(read(&golden("shape.json"))).expect("UTF-8");
+    let flushed = made.replacen("\"raw_flush\": false", "\"raw_flush\": true", 1);
+    assert_ne!(flushed, made);
+    let flushed = scratch.file("flushed.json", flushed.as_bytes());
+    let (workload, devices, output) = (
+        path("workload.json"),
+        path("devices.txt"),
+        path("fio-shape.json"),
+    );
+    let shape_with = |from: &str, to: &str| {
+        assert_eq!(shape.matches(from).count(), 1, "{from}");
+        shape.replacen(from, to, 1)
+    };
+    let shapes = [
+        (
+            "not-json",
+            "{\"read_ops\": 8".to_owned(),
+            "the input ends before a whole value",
+        ),
+        ("array", "[]".to_owned(), "is not an object"),
+        (
+            "unknown",
+            shape_with("1}", "1, \"queue\": 2}"),
+            "queue: the key is unknown",
+        ),
+        (
+            "missing",
+            shape_with(", \"metadata_commands\": 1", ""),
+            "metadata_commands: the key is missing",
+        ),
+        (
+            "repeated",
+            shape_with("1}", "1, \"read_ops\": 8}"),
+            "the key \"read_ops\" repeats",
+        ),
+        (
+            "decimal",
+            shape_with("8192", "8192.0"),
+            "buffer_bytes: is not an integer from 0 to 4294967295",
+        ),
+        (
+            "over",
+            shape_with("\"read_ahead\": 0", "\"read_ahead\": 256"),
+            "read_ahead: is not an integer from 0 to 255",
+        ),
+        (
+            "buffer",
+            shape_with("8192", "6000"),
+            "buffer_bytes of 6000 is no positive multiple of 4096",
+        ),
+        (
+            "depth",
+            shape_with("\"table_depth\": 5", "\"table_depth\": 3"),
+            "leaves the write section a depth below 1",
+        ),
+    ];
+    let mut cases: Vec<(String, String, String, &str)> = Vec::new();
+    for (name, text, reason) in shapes {
+        let file = scratch.file(&format!("{name}.json"), text.as_bytes());
+        cases.push((workload.clone(), file, devices.clone(), reason));
+    }
+    let listed: [(&str, &[u8], &str); 5] = [
+        ("empty", b"", "holds no name"),
+        (
+            "colon",
+            b"stand-in-0\na:b\n",
+            "line 2: \"a:b\" names no one device",
+        ),
+        (
+            "twice",
+            b"stand-in-0\nstand-in-0\n",
+            "line 2: \"stand-in-0\" repeats a name",
+        ),
+        (
+            "open",
+            b"stand-in-0\nstand-in\\:1",
+            "its last line ends with no line feed",
+        ),
+        ("many", &[], "holds more than 64 names"),
+    ];
+    let many: String = (0..65).map(|at| format!("/dev/d{at}\n")).collect();
+    for (name, bytes, reason) in listed {
+        let bytes = if name == "many" {
+            many.as_bytes()
+        } else {
+            bytes
+        };
+        let file = scratch.file(&format!("{name}.txt"), bytes);
+        cases.push((workload.clone(), path("shape.json"), file, reason));
+    }
+    cases.push((
+        flushed,
+        path("shape.json"),
+        devices.clone(),
+        "raw_flush is true",
+    ));
+    for (workload, shape, devices, reason) in &cases {
+        let printed = shape_job(workload, shape, devices);
+        let judged = shape_lines(workload, shape, devices, &output);
+        for (word, run) in [("fio-shape-job", printed), ("fio-shape", judged)] {
+            assert_eq!(
+                run.status.code(),
+                Some(1),
+                "{word} {reason}: {}",
+                stderr(&run)
+            );
+            assert!(run.stdout.is_empty(), "{word} {reason}");
+            assert!(
+                stderr(&run).contains(reason),
+                "{word} {reason}: {}",
+                stderr(&run)
+            );
+        }
+    }
+}
+
+#[test]
+fn each_shape_word_s_usage_fault_exits_2_with_its_flags_and_fio_s_command() {
+    let (workload, shape, devices) = (
+        path("workload.json"),
+        path("shape.json"),
+        path("devices.txt"),
+    );
+    let output = path("fio-shape.json");
+    let printed: [&[&str]; 6] = [
+        &["fio-shape-job", "--workload", &workload, "--shape", &shape],
+        &[
+            "fio-shape-job",
+            "--workload",
+            &workload,
+            "--devices",
+            &devices,
+        ],
+        &["fio-shape-job", "--shape", &shape, "--devices", &devices],
+        &[
+            "fio-shape-job",
+            "--workload",
+            &workload,
+            "--shape",
+            &shape,
+            "--devices",
+        ],
+        &[
+            "fio-shape-job",
+            "--workload",
+            &workload,
+            "--shape",
+            &shape,
+            "--devices",
+            &devices,
+            "--seed",
+            "6",
+        ],
+        &[
+            "fio-shape-job",
+            "--workload",
+            &workload,
+            "--shape",
+            &shape,
+            "--shape",
+            &shape,
+            "--devices",
+            &devices,
+        ],
+    ];
+    let judged: [&[&str]; 6] = [
+        &[
+            "fio-shape",
+            "--workload",
+            &workload,
+            "--shape",
+            &shape,
+            "--devices",
+            &devices,
+        ],
+        &[
+            "fio-shape",
+            "--workload",
+            &workload,
+            "--shape",
+            &shape,
+            "--output",
+            &output,
+        ],
+        &[
+            "fio-shape",
+            "--workload",
+            &workload,
+            "--devices",
+            &devices,
+            "--output",
+            &output,
+        ],
+        &[
+            "fio-shape",
+            "--shape",
+            &shape,
+            "--devices",
+            &devices,
+            "--output",
+            &output,
+        ],
+        &[
+            "fio-shape",
+            "--workload",
+            &workload,
+            "--shape",
+            &shape,
+            "--devices",
+            &devices,
+            "--output",
+            &output,
+            "--targets",
+            &workload,
+        ],
+        &[
+            "fio-shape",
+            "--workload",
+            &workload,
+            "--shape",
+            &shape,
+            "--devices",
+            &devices,
+            "--output",
+            "--x",
+        ],
+    ];
+    let runs = printed.iter().map(|args| (*args, tool(args)));
+    let runs = runs.chain(judged.iter().map(|args| (*args, judge(args))));
+    for (args, run) in runs {
+        assert_eq!(run.status.code(), Some(2), "{args:?}: {}", stderr(&run));
+        assert!(run.stdout.is_empty(), "{args:?}");
+        let text = stderr(&run);
+        let usage = match args[0] {
+            "fio-shape-job" => {
+                "measure-tape fio-shape-job --workload FILE --shape FILE --devices FILE"
+            }
+            _ => {
+                "measure-judge fio-shape --workload FILE --shape FILE --devices FILE --output FILE"
+            }
+        };
+        assert!(text.contains(usage), "{args:?}: {text}");
+        let file = if args[0] == "fio-shape-job" {
+            "OUTPUT"
+        } else {
+            "FILE"
+        };
+        let command =
+            format!("fio --size=BYTES --output-format=json --output='{file}' './JOBFILE'");
+        let whole = |line: &str| line.strip_prefix("  ") == Some(command.as_str());
+        assert!(
+            text.split('\n').any(whole),
+            "{args:?}: one line holds {command}"
+        );
+        let flat = text.split_whitespace().collect::<Vec<&str>>().join(" ");
+        for sentence in [
+            "no --filename: each job names its own device",
+            "the first job of a section alone holds stonewall=1",
+            "a table_depth - read_commands below 1, and a workload whose raw_flush is true",
+        ] {
+            let held =
+                flat.contains(sentence) || sentence.contains("stonewall") && args[0] == "fio-shape";
+            assert!(held, "{sentence}: {text}");
+        }
+        if args[0] == "fio-shape" {
+            for sentence in [
+                "no measured bound of the sum",
+                "It takes no --targets",
+                "global options other than size alone at the span, a filename among them",
+                "a table_depth - read_commands below 1, and a workload whose raw_flush is true",
+            ] {
+                assert!(flat.contains(sentence), "{sentence}: {text}");
+            }
+        }
+    }
+}

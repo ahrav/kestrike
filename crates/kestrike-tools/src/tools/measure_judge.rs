@@ -4,12 +4,12 @@ use std::io::{self, Write};
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 
-use crate::measure::fio;
+use crate::measure::fio::{self, Devices};
 use crate::measure::input;
 use crate::measure::judge::{self, Verdict};
 use crate::measure::samples::Samples;
 use crate::measure::targets::Targets;
-use crate::measure::workload::Workload;
+use crate::measure::workload::{Shape, Workload};
 
 pub const NAME: &str = "measure-judge";
 
@@ -19,6 +19,7 @@ const OUTPUT_MAX_BYTES: u64 = 1 << 24;
 
 const USAGE: &str = "usage: measure-judge samples --workload FILE --samples FILE [--targets FILE]
        measure-judge fio --workload FILE --output FILE [--targets FILE]
+       measure-judge fio-shape --workload FILE --shape FILE --devices FILE --output FILE
 The raw- figures are fio's: fio times an operation from its submission on its own clock. Under a
 rate it does not count from the intended issue of an operation that starts late, and its lat_ns
 holds no wait for a free slot of the queue depth. A raw latency line is fio's own percentile value,
@@ -113,6 +114,22 @@ regular file that is shorter than the span. DEVICE and every directory of its pa
 starts: fio makes the missing directories of the path, with mode 0700 less the bits that the
 process's umask clears, before it fails on an absent file, and no option of the job file prevents
 that.
+measure-judge fio-shape judges the output of the job file of measure-tape fio-shape-job for the
+same workload, shape and devices files and prints raw-shape-read-rate and raw-shape-write-rate,
+each the sum over the devices of a job's io_bytes * 1000 / runtime on its driven side, with low and
+high the sums of each job's bw_min * 1024 and bw_max * 1024, widened to hold the value: sums of each
+job's least and greatest window, no measured bound of the sum. Standard error holds one note for
+each device and section with the device's word and its rate. The output is the file fio writes
+under --output, with no --filename: each job names its own device, in
+  fio --size=BYTES --output-format=json --output='FILE' './JOBFILE'
+measure-judge fio-shape refuses another release than fio-3.32, global options other than size
+alone at the span, a filename among them, jobs other than the job file's in count, order or name,
+a job whose error is not 0 or whose options differ from the job file's in count, order, key or
+value, a short or dropped transfer, an undriven side that moved a request, a prefill job whose
+bytes are not the span and a timed job outside the run-time bounds of measure-judge fio. It checks
+each name as a word and no identity of the device behind it. It takes no --targets, exits with the
+statuses of measure-judge fio and refuses with exit 1 what measure-tape fio-shape-job refuses,
+a table_depth - read_commands below 1, and a workload whose raw_flush is true among them.
 A samples file is read up to 8 GiB, each of its lines up to 4,096 bytes, an fio output up to 16 MiB
 and a workload or targets file up to 1 MiB; a larger file or line is refused with exit 1. So is a
 file that yields more bytes than the length it reported, whether it grew or its file system reports
@@ -129,10 +146,11 @@ the tool detects, as exit 1.
 Where the restart span holds no recovered hit, first-recovered-hit reads restart_span_s on its line,
 and standard error says so.";
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum Word {
     Samples,
     Fio,
+    FioShape { shape: PathBuf, devices: PathBuf },
 }
 
 struct Paths {
@@ -194,7 +212,7 @@ fn judged(paths: &Paths) -> Result<Verdict, String> {
         None => None,
     };
     let named_input = |reason: String| named(&paths.input, reason);
-    let verdict = match paths.word {
+    let verdict = match &paths.word {
         Word::Samples => {
             let bytes = read(&paths.input, SAMPLES_MAX_BYTES)?;
             let samples =
@@ -206,6 +224,17 @@ fn judged(paths: &Paths) -> Result<Verdict, String> {
             fio::fit(&workload).map_err(|refusal| named(&paths.workload, refusal.to_string()))?;
             let bytes = read(&paths.input, OUTPUT_MAX_BYTES)?;
             fio::judge(&workload, &bytes).map_err(|refusal| named_input(refusal.to_string()))?
+        }
+        Word::FioShape { shape, devices } => {
+            let record = Shape::read(&read(shape, FILE_MAX_BYTES)?)
+                .map_err(|refusal| named(shape, refusal.to_string()))?;
+            let names = Devices::read(&read(devices, FILE_MAX_BYTES)?)
+                .map_err(|refusal| named(devices, refusal.to_string()))?;
+            fio::shape_fit(&workload, &record)
+                .map_err(|refusal| format!("{:?} with {shape:?}: {refusal}", paths.workload))?;
+            let bytes = read(&paths.input, OUTPUT_MAX_BYTES)?;
+            fio::shape_judge(&workload, &record, &names, &bytes)
+                .map_err(|refusal| named_input(refusal.to_string()))?
         }
     };
     let verdict = match &targets {
@@ -221,6 +250,22 @@ fn judged(paths: &Paths) -> Result<Verdict, String> {
 }
 
 fn arguments(args: &[OsString]) -> Result<Paths, String> {
+    if let Some((word, rest)) = args.split_first()
+        && word == "fio-shape"
+    {
+        let names = ["--workload", "--shape", "--devices", "--output"];
+        let [workload, shape, devices, output] = input::flags(rest, names)?;
+        let word = Word::FioShape {
+            shape: PathBuf::from(shape.ok_or("--shape is missing")?),
+            devices: PathBuf::from(devices.ok_or("--devices is missing")?),
+        };
+        return Ok(Paths {
+            word,
+            workload: PathBuf::from(workload.ok_or("--workload is missing")?),
+            input: PathBuf::from(output.ok_or("--output is missing")?),
+            targets: None,
+        });
+    }
     let (word, input, rest) = match args.split_first() {
         Some((word, rest)) if word == "samples" => (Word::Samples, "--samples", rest),
         Some((word, rest)) if word == "fio" => (Word::Fio, "--output", rest),

@@ -1,4 +1,4 @@
-//! [`Workload::read`] validates a workload file.
+//! [`Workload::read`] validates a workload file, and [`Shape::read`] validates a shape record.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -16,6 +16,16 @@ pub const SEED_LIMIT: u64 = 1 << 24;
 pub const SHARE_DIGITS_MAX: usize = 9;
 pub const KIND_MAX_BYTES: usize = 32;
 pub const WEIGHT_SUM_MAX: u64 = 1 << 32;
+
+/// `Shape::read` requires each of these members once and binds them in this order.
+pub const SHAPE_MEMBERS: [&str; 6] = [
+    "read_ops",
+    "read_commands",
+    "read_ahead",
+    "buffer_bytes",
+    "table_depth",
+    "metadata_commands",
+];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Problem {
@@ -257,6 +267,59 @@ struct Field<'v> {
     path: String,
 }
 
+/// `Shape` holds a shape record: one JSON object with exactly the members of `SHAPE_MEMBERS`, each
+/// an integer in the range of its field's type. `sha256` is the SHA-256 of the record's bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shape {
+    sha256: String,
+    read_ops: u32,
+    read_commands: u32,
+    read_ahead: u8,
+    buffer_bytes: u32,
+    table_depth: u16,
+    metadata_commands: u32,
+}
+
+impl Shape {
+    accessors! {
+        copied {
+            read_ops: u32, read_commands: u32, read_ahead: u8, buffer_bytes: u32,
+            table_depth: u16, metadata_commands: u32,
+        }
+        borrowed { sha256: str }
+    }
+
+    /// `read` requires a single JSON object whose members are exactly those in `SHAPE_MEMBERS`,
+    /// each appearing once with an integer value in its field's type range.
+    pub fn read(bytes: &[u8]) -> Result<Shape, Refusal> {
+        let root = reader::parse(bytes).map_err(|fault| Refusal {
+            path: String::new(),
+            problem: Problem::Unreadable(fault),
+        })?;
+        let root = Field {
+            value: &root,
+            path: String::new(),
+        };
+        let [
+            read_ops,
+            read_commands,
+            read_ahead,
+            buffer_bytes,
+            table_depth,
+            metadata_commands,
+        ] = root.members(SHAPE_MEMBERS)?;
+        Ok(Shape {
+            sha256: sha256::hex(bytes),
+            read_ops: read_ops.whole(u32::MAX.into())?,
+            read_commands: read_commands.whole(u32::MAX.into())?,
+            read_ahead: read_ahead.whole(u8::MAX.into())?,
+            buffer_bytes: buffer_bytes.whole(u32::MAX.into())?,
+            table_depth: table_depth.whole(u16::MAX.into())?,
+            metadata_commands: metadata_commands.whole(u32::MAX.into())?,
+        })
+    }
+}
+
 impl<'v> Field<'v> {
     fn refuse(&self, problem: Problem) -> Refusal {
         Refusal {
@@ -320,6 +383,11 @@ impl<'v> Field<'v> {
             Value::Integer(value) if (low..=high).contains(value) => Ok(*value),
             _ => Err(self.refuse(Problem::Range { low, high })),
         }
+    }
+
+    fn whole<T: TryFrom<u64>>(&self, high: u64) -> Result<T, Refusal> {
+        let range = || self.refuse(Problem::Range { low: 0, high });
+        T::try_from(self.integer(0, high)?).map_err(|_| range())
     }
 
     fn integers(&self, length: RangeInclusive<usize>, low: u64) -> Result<Vec<u64>, Refusal> {
