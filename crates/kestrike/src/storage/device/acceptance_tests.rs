@@ -1436,8 +1436,8 @@ fn a_set_sharing_bit_refuses_s3_of_every_single_reach_row_and_ends_the_attach_un
         );
         if kind == DeviceKind::Ebs {
             assert_eq!(
-                (clear.verdicts(), set.verdicts()),
-                (clear.verdicts(), clear.verdicts()),
+                set.verdicts(),
+                clear.verdicts(),
                 "{at}: control, the bit changes no verdict of a reserving row"
             );
             assert!(!set.unsupplied(), "{at}");

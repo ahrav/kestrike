@@ -1016,11 +1016,14 @@ fn a_binding_of_another_ebs_volume_refuses_at_the_store_and_leaves_its_files() {
     assert_eq!((first, second), (2, 4));
 }
 
-/// The driver attaches an `ebs` binding alone, so the attach of an `nvme` or
-/// `hdd` binding always refuses. A soak over one refuses before its session:
-/// a state directory without a soak store gains none, and a store an `ebs`
-/// run left keeps every byte, so the next `ebs` run takes the session that
-/// follows the first `ebs` run's.
+/// Outside the test build's assumed supplies the driver attaches an `ebs`
+/// binding alone, so the attach of an `nvme` or `hdd` binding always refuses,
+/// and a soak over one refuses before its session with the kind refusal. Under
+/// each single-reach row's assumed supplies the kind attaches, and the soak
+/// refuses it before its session with the single-reach refusal. Either way a
+/// state directory without a soak store gains none, and a store an `ebs` run
+/// left keeps every byte, so the next `ebs` run takes the session that follows
+/// the first `ebs` run's.
 #[test]
 fn a_binding_of_a_kind_the_driver_does_not_attach_refuses_before_the_soak_store() {
     const STATED: &str = "AWS1F2E3D4C5B6A7980";
@@ -1037,13 +1040,21 @@ fn a_binding_of_a_kind_the_driver_does_not_attach_refuses_before_the_soak_store(
     let mut refuse_each = |lock: &mut OwnerLock, stage: &str| {
         let before = store_files(&state);
         for nvme in &unattachable {
-            let refused = session(lock, nvme).map(|session| session.epoch().get());
-            let named = refused
+            let kind = format!("kind {}", nvme.kind);
+            let unattached = session(lock, nvme).map(|session| session.epoch().get());
+            let named = unattached.as_ref().is_err_and(|error| {
+                error.contains(&kind) && error.contains("which the driver does not attach")
+            });
+            let assumed = crate::storage::device::assume_supplies(nvme.kind);
+            let attaches = crate::storage::device::attaches_kind(nvme.kind, nvme.pci);
+            let single = session(lock, nvme).map(|session| session.epoch().get());
+            drop(assumed);
+            let reached = single
                 .as_ref()
-                .is_err_and(|error| error.contains(&format!("kind {}", nvme.kind)));
-            if !named || store_files(&state) != before {
+                .is_err_and(|error| error.contains(&kind) && error.contains("on single reach"));
+            if !named || !attaches || !reached || store_files(&state) != before {
                 wrong.push(format!(
-                    "{stage}, {} on {:04x}: {refused:?}",
+                    "{stage}, {} on {:04x}: {unattached:?}, assumed {attaches} {single:?}",
                     nvme.kind, nvme.pci.1
                 ));
             }
