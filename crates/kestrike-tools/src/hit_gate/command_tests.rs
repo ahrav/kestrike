@@ -793,26 +793,16 @@ fn a_share_is_read_as_python_3_9_reads_an_integer_text() {
     }
 }
 
-/// The reader reads `-` and a non-ASCII digit as an option where the script reads a negative share:
-/// the row records the script's refusal of the cell, and the entry gives the reader's usage fault.
+/// The reader reads `-` and a non-ASCII decimal digit as a value, as the script's parser does: the
+/// entry refuses the cell of the share -5 and schedules the main revision `-٥` with the recorded text.
 #[test]
-fn a_negative_share_of_a_non_ascii_digit_is_a_usage_fault() {
-    let (found, recorded) = apart("a negative share of an Arabic-Indic digit");
+fn a_hyphen_and_a_non_ascii_digit_is_the_value_the_script_reads() {
     assert_eq!(
-        recorded.err,
+        held("a negative share of an Arabic-Indic digit").err,
         "hit-gate: refused: the qualification declares no cell ('request-weighted', 'publish', -5)\n"
     );
-    assert_eq!(
-        found,
-        Ran {
-            exit: 2,
-            out: String::new(),
-            err: format!(
-                "{}\nhit-gate schedule: error: argument --permille: expected one argument\n",
-                usage(SCHEDULE_HELP)
-            ),
-        }
-    );
+    let main = held("a main revision of minus an Arabic-Indic digit");
+    assert_eq!((main.exit, main.out.lines().count()), (0, 17));
 }
 
 #[test]
@@ -1169,19 +1159,6 @@ fn arguments_the_shared_reader_reads_otherwise_give_the_entrys_outcome() {
         );
     }
     assert_eq!(held("an empty attachment to --help").exit, 2);
-    let (found, recorded) = apart("a main revision of minus an Arabic-Indic digit");
-    assert_eq!(recorded.exit, 0);
-    assert_eq!(
-        found,
-        Ran {
-            exit: 2,
-            out: String::new(),
-            err: format!(
-                "{}\nhit-gate schedule: error: argument --main: expected one argument\n",
-                usage(SCHEDULE_HELP)
-            ),
-        }
-    );
 }
 
 /// The hit gate's check reads a case's `witnesses` as a list alone, and a run's id formats the plain
