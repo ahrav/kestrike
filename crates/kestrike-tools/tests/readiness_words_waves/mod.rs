@@ -1,11 +1,12 @@
 #![cfg(target_os = "linux")]
 //! Hand cases of the runbook word tables under `readiness_words/tables/`: the activation, blocker,
-//! wave, rollback, emergency-stop, correlated-hold, control-plane and store runbooks. Each case reads
-//! the words it compares from a hand row of its case's table and checks a rule over every step,
-//! entry, file or alarm row.
+//! wave, rollback, emergency-stop, correlated-hold, control-plane and store runbooks. A hand case
+//! reads the words it compares from a hand row of its case's table; the case's other statements
+//! stand as word rows, which the walking cases of `readiness_words` check.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io;
 
 use kestrike_tools::classes;
 use kestrike_tools::json::{self, Integer, Object, Value};
@@ -49,47 +50,166 @@ const DEPLOY: &str =
     "a_committed_deploy_guide_reads_roll_due_as_a_bound_that_only_capturing_and_rolling_duties_end";
 const RECOVERY: &str = "a_committed_recovery_guide_gives_no_roll_and_no_publication_to_an_owner_with_no_capture_policy";
 
-/// The `(table, case, label)` of each hand row that a case of this module reads through [`words`].
-const READ: [(&str, &str, &str); 23] = [
-    ("RB-activation", RETIRE, "sweep"),
-    ("RB-activation", RETIRE, "steps"),
-    ("RB-activation", RETIRE, "code"),
-    ("RB-activation", RETIRE, "uses"),
-    ("RB-activation", BUILDERS, "decide"),
-    ("RB-activation", BUILDERS, "anchor"),
-    ("RB-activation", BUILDERS, "named"),
-    ("RB-activation", SCHEMA, "schema step"),
-    ("RB-blocker", STORE, "store route"),
-    ("RB-rollback", FAMILIES, "families"),
-    ("RB-rollback", CLOCK, "anchored"),
-    ("RB-wave", DOCS, "docs"),
-    ("RB-wave", ROLL, "roll fields"),
-    ("RB-wave", ROLL, "anchor"),
-    ("runbooks", EFFECTS, "effects"),
-    ("runbooks", CITES, "citations"),
-    ("runbooks", PERSONS, "two persons"),
-    ("runbooks", DRILL, "prerequisites"),
-    ("runbooks", SENDERS, "senders"),
-    ("runbooks", DEPLOY, "gone"),
-    ("runbooks", DEPLOY, "anchor"),
-    ("runbooks", DEPLOY, "roll fields"),
-    ("runbooks", RECOVERY, "anchor"),
+/// `READ` lists `(table, case, label, keys)` for each hand row read by [`words`], with `keys` the
+/// key set of the row's `words`.
+const READ: [(&str, &str, &str, &[&str]); 23] = [
+    (
+        "RB-activation",
+        RETIRE,
+        "sweep",
+        &[
+            "index",
+            "skip",
+            "step",
+            "action",
+            "drives",
+            "blocked",
+            "acts",
+            "spellings",
+            "document",
+            "region",
+            "stem",
+            "link",
+        ],
+    ),
+    (
+        "RB-activation",
+        RETIRE,
+        "steps",
+        &["document", "step", "steps"],
+    ),
+    ("RB-activation", RETIRE, "code", &["marker", "counts"]),
+    (
+        "RB-activation",
+        RETIRE,
+        "uses",
+        &["root", "suffix", "skip", "comment", "uses"],
+    ),
+    (
+        "RB-activation",
+        BUILDERS,
+        "decide",
+        &["document", "steps", "last", "marks", "ahead"],
+    ),
+    ("RB-activation", BUILDERS, "anchor", &["document", "anchor"]),
+    (
+        "RB-activation",
+        BUILDERS,
+        "named",
+        &["directory", "suffix", "skip", "word", "comment", "lines"],
+    ),
+    (
+        "RB-activation",
+        SCHEMA,
+        "schema step",
+        &["document", "steps", "last", "title", "step"],
+    ),
+    (
+        "RB-blocker",
+        STORE,
+        "store route",
+        &[
+            "document",
+            "route",
+            "report",
+            "report ids",
+            "sources",
+            "prefix",
+            "status",
+            "status signals",
+        ],
+    ),
+    (
+        "RB-rollback",
+        FAMILIES,
+        "families",
+        &["source", "pattern", "document", "region", "separator"],
+    ),
+    (
+        "RB-rollback",
+        CLOCK,
+        "anchored",
+        &["index", "id", "path", "symbol"],
+    ),
+    ("RB-wave", DOCS, "docs", &["source", "marker", "in", "out"]),
+    (
+        "RB-wave",
+        ROLL,
+        "roll fields",
+        &["document", "region", "holding", "keys"],
+    ),
+    ("RB-wave", ROLL, "anchor", &["document", "anchor"]),
+    ("runbooks", EFFECTS, "effects", &["index", "counts"]),
+    (
+        "runbooks",
+        CITES,
+        "citations",
+        &["directory", "suffix", "pattern", "read"],
+    ),
+    (
+        "runbooks",
+        PERSONS,
+        "two persons",
+        &[
+            "document", "step", "effect", "mark", "evidence", "persons", "guarded",
+        ],
+    ),
+    (
+        "runbooks",
+        DRILL,
+        "prerequisites",
+        &["document", "region", "id"],
+    ),
+    (
+        "runbooks",
+        SENDERS,
+        "senders",
+        &["index", "mark", "id", "path", "symbol"],
+    ),
+    (
+        "runbooks",
+        DEPLOY,
+        "gone",
+        &["document", "id", "cells", "out"],
+    ),
+    ("runbooks", DEPLOY, "anchor", &["document", "anchor"]),
+    (
+        "runbooks",
+        DEPLOY,
+        "roll fields",
+        &["document", "region", "holding", "keys"],
+    ),
+    ("runbooks", RECOVERY, "anchor", &["document", "anchor"]),
 ];
 
 /// `words` is the `words` of the hand row `label` of `case` in `tables/<name>.json`.
 ///
 /// # Panics
 ///
-/// `words` panics on the reader's refusal or where `(name, case, label)` is missing from [`READ`].
+/// `words` panics where `table` or `hand` returns an error, where [`READ`] lacks
+/// `(name, case, label)`, and where the row's `words` is not an object with the keys [`READ`] gives.
 fn words(name: &str, case: &str, label: &str) -> Value {
-    assert!(
-        READ.contains(&(name, case, label)),
-        "the hand row ({name}, {case}, {label}) stands in no line of READ"
-    );
+    let keys = READ
+        .iter()
+        .find(|&&(table, named, labelled, _)| (table, named, labelled) == (name, case, label))
+        .unwrap_or_else(|| {
+            panic!("the hand row ({name}, {case}, {label}) stands in no line of READ")
+        })
+        .3;
     let table = table(name).unwrap_or_else(|refused| panic!("{}", refused.join("\n")));
-    hand(&table, case, label)
+    let words = hand(&table, case, label)
         .unwrap_or_else(|refused| panic!("tables/{name}.json: {refused}"))
-        .clone()
+        .clone();
+    let Value::Object(object) = &words else {
+        panic!("tables/{name}.json: the hand row {label} of {case} is no object");
+    };
+    let found: BTreeSet<&str> = object.iter().map(|(field, _)| key(field)).collect();
+    let asked: BTreeSet<&str> = keys.iter().copied().collect();
+    assert_eq!(
+        found, asked,
+        "tables/{name}.json: the keys of the hand row {label} of {case}"
+    );
+    words
 }
 
 fn at<'a>(value: &'a Value, key: &str) -> &'a Value {
@@ -119,6 +239,25 @@ fn items(value: &Value) -> &[Value] {
 
 fn strings(value: &Value) -> Vec<&str> {
     items(value).iter().map(string).collect()
+}
+
+fn mark(value: &Value) -> &str {
+    let text = string(value);
+    assert!(!text.is_empty(), "{} is an empty mark", json::line(value));
+    text
+}
+
+fn marks(value: &Value) -> Vec<&str> {
+    let found: Vec<&str> = items(value).iter().map(mark).collect();
+    assert!(!found.is_empty(), "{} holds no mark", json::line(value));
+    found
+}
+
+fn pair(value: &Value) -> (&str, &str) {
+    match marks(value)[..] {
+        [start, end] => (start, end),
+        _ => panic!("{} is no pair of marks", json::line(value)),
+    }
 }
 
 fn number(value: &Value) -> usize {
@@ -197,22 +336,21 @@ fn walk<'t>(text: &'t str, prefix: &str) -> Vec<(&'t str, &'t str)> {
         .chain(text.match_indices('\n').map(|(at, _)| at + 1))
         .collect();
     let (mut found, mut resume) = (Vec::new(), 0);
-    for &start in &starts {
+    for (index, &start) in starts.iter().enumerate() {
         let Some(rest) = text[start..].strip_prefix(prefix) else {
             continue;
         };
         let length = word_length(rest);
-        let Some(feed) = text[start..].find('\n') else {
+        if !text[start..].contains('\n') {
             continue;
-        };
+        }
         if start < resume || length == 0 {
             continue;
         }
-        let body = start + feed + 1;
-        let end = starts
+        let end = starts[index + 1..]
             .iter()
             .copied()
-            .find(|&at| at >= body && text[at..].starts_with('#'))
+            .find(|&at| text[at..].starts_with('#'))
             .unwrap_or(text.len());
         found.push((&rest[..length], &text[start..end]));
         resume = end;
@@ -259,8 +397,9 @@ fn listed(directory: &str) -> Vec<String> {
 }
 
 /// The expected values come from the self-test's patterns `^### Step (\w+)[^\n]*\n.*?(?=^#|\Z)`
-/// (`finditer`), `^### Step ([^:\n]+): ` and `^### Step (\w+): ` (`findall`, `re.M`) over the same
-/// text under `python3 -I` (Python 3.9.25).
+/// (`finditer`, `re.M | re.S`), `^### Step ([^:\n]+): ` and `^### Step (\w+): ` (`findall`, `re.M`),
+/// and from `^Step (\w+)[^\n]*\n.*?(?=^#|\Z)` (`finditer`, `re.M | re.S`), over the same texts under
+/// `python3 -I` (Python 3.9.25).
 #[test]
 fn the_step_walks_find_the_steps_a_heading_pattern_finds() {
     let text = "### Step 1: One\nalpha\n#### Sub\nbeta\n### Step 2b: Two\n## Section\n### Step : none\n\
@@ -282,6 +421,22 @@ fn the_step_walks_find_the_steps_a_heading_pattern_finds() {
     assert_eq!(word_names(text, "### Step "), ["1", "2b", "4", "5"]);
     let tail = "### Step 1: One\n### Step 2: tail";
     assert_eq!(walk(tail, "### Step "), [("1", "### Step 1: One\n")]);
+    let odd = "### Step 1: One\n# lone\nzeta\n### Step 2:x tight\n### Step 3: a: b\nend";
+    assert_eq!(
+        walk(odd, "### Step "),
+        [
+            ("1", "### Step 1: One\n"),
+            ("2", "### Step 2:x tight\n"),
+            ("3", "### Step 3: a: b\nend"),
+        ]
+    );
+    assert_eq!(colon_names(odd, "### Step "), ["1", "3"]);
+    assert_eq!(word_names(odd, "### Step "), ["1", "3"]);
+    let bare = "Step 1: a\nStep 2: b\n# end\nStep 3: c\n";
+    assert_eq!(
+        walk(bare, "Step "),
+        [("1", "Step 1: a\nStep 2: b\n"), ("3", "Step 3: c\n")]
+    );
 }
 
 /// The expected count is `len(re.findall(r"\badd_spare\b", text))` under `python3 -I` (Python
@@ -290,7 +445,7 @@ fn the_step_walks_find_the_steps_a_heading_pattern_finds() {
 fn the_use_count_reads_a_name_between_two_python_word_edges() {
     let text = "add_spare x_add_spare add_spare\u{e9} (add_spare) \u{e9}add_spare add_spare2 \u{b2}add_spare \
                 add_spare";
-    assert_eq!(uses_of(text, "add_spare"), 3);
+    assert_eq!(uses_of(text, &name_pattern("add_spare")), 3);
 }
 
 #[test]
@@ -306,7 +461,7 @@ fn the_hand_rows_read_are_the_hand_rows_of_the_tables() {
     }
     let listed_read: Vec<(String, String, String)> = READ
         .iter()
-        .map(|&(name, case, label)| (name.to_owned(), case.to_owned(), label.to_owned()))
+        .map(|&(name, case, label, _)| (name.to_owned(), case.to_owned(), label.to_owned()))
         .collect();
     assert_eq!(rows, listed_read);
 }
@@ -314,7 +469,8 @@ fn the_hand_rows_read_are_the_hand_rows_of_the_tables() {
 #[test]
 fn every_committed_runbook_states_its_effect_in_the_header_table_under_its_title() {
     let row = words("runbooks", EFFECTS, "effects");
-    let index = parsed(string(at(&row, "index")));
+    let index_path = string(at(&row, "index"));
+    let index = parsed(index_path);
     let mut stated = BTreeMap::new();
     for entry in items(at(&index, "entries")) {
         let file = string(at(entry, "file"));
@@ -336,7 +492,8 @@ fn every_committed_runbook_states_its_effect_in_the_header_table_under_its_title
     };
     assert_eq!(
         (count(Effect::Mild), count(Effect::Risky)),
-        (number(at(counts, "mild")), number(at(counts, "risky")))
+        (number(at(counts, "mild")), number(at(counts, "risky"))),
+        "{index_path}: the (Mild, Risky) counts of {stated:?}"
     );
 }
 
@@ -344,8 +501,7 @@ fn every_committed_runbook_states_its_effect_in_the_header_table_under_its_title
 fn a_committed_runbook_cites_a_source_by_its_symbol_and_never_by_a_line_number() {
     let row = words("runbooks", CITES, "citations");
     let directory = string(at(&row, "directory"));
-    let word = classes::WORD.trim_start_matches('[').trim_end_matches(']');
-    let pattern = classes::compiled(&string(at(&row, "pattern")).replace(r"\w", word));
+    let pattern = classes::compiled(&string(at(&row, "pattern")).replace(r"\w", classes::WORD));
     let written = "see crates/\u{e9}/src/a.rs:12-14 and b.rs:3 or c.rs: none, d.rs:\u{663}, \
                    x\u{301}.rs:1 \u{b2}.rs:2 a\u{203f}b.rs:3";
     let found: Vec<&str> = pattern
@@ -364,7 +520,7 @@ fn a_committed_runbook_cites_a_source_by_its_symbol_and_never_by_a_line_number()
     );
     let mut cited = BTreeMap::new();
     for name in listed(directory) {
-        if !name.ends_with(string(at(&row, "suffix"))) {
+        if !name.ends_with(mark(at(&row, "suffix"))) {
             continue;
         }
         let text = read(&format!("{directory}/{name}"));
@@ -388,14 +544,16 @@ fn a_committed_control_plane_runbook_names_both_persons_of_each_two_person_step(
     let row = words("runbooks", PERSONS, "two persons");
     let path = string(at(&row, "document"));
     let text = read(path);
-    let effect = strings(at(&row, "effect"));
-    let (mark, persons) = (string(at(&row, "mark")), string(at(&row, "persons")));
+    let effect = pair(at(&row, "effect"));
+    let evidence = mark(at(&row, "evidence"));
+    let prefix = mark(at(&row, "step"));
+    let (mark, persons) = (mark(at(&row, "mark")), mark(at(&row, "persons")));
     let (mut guarded, mut unnamed) = (Vec::new(), Vec::new());
-    for name in colon_names(&text, string(at(&row, "step"))) {
+    for name in colon_names(&text, prefix) {
         let body = step(&text, name, path);
-        if ahead(behind(&body, effect[0]), effect[1]).contains(mark) {
+        if ahead(behind(&body, effect.0), effect.1).contains(mark) {
             guarded.push(name);
-            if !behind(&body, string(at(&row, "evidence"))).contains(persons) {
+            if !behind(&body, evidence).contains(persons) {
                 unnamed.push(name);
             }
         }
@@ -416,13 +574,18 @@ fn a_committed_runbook_names_every_format_family_and_blocks_a_read_of_the_sealed
     let row = words("RB-rollback", FAMILIES, "families");
     let source = string(at(&row, "source"));
     let code = read(source);
-    let found = classes::compiled(string(at(&row, "pattern")))
+    let pattern = string(at(&row, "pattern"));
+    let found = classes::compiled(pattern)
         .captures(&code)
         .unwrap_or_else(|| panic!("{source}: no match of the count's pattern"));
-    let count = python::decimal(&found[1]).unwrap_or_else(|error| panic!("{source}: {error}"));
+    let digits = found
+        .get(1)
+        .unwrap_or_else(|| panic!("{source}: the pattern {pattern} holds no group 1"));
+    let count =
+        python::decimal(digits.as_str()).unwrap_or_else(|error| panic!("{source}: {error}"));
     let path = string(at(&row, "document"));
     let families = region_text(&read(path), at(&row, "region"), path);
-    let names = families.split(string(at(&row, "separator"))).count();
+    let names = families.split(mark(at(&row, "separator"))).count();
     assert_eq!(Integer::from(names), count, "{path}: {families}");
 }
 
@@ -449,7 +612,10 @@ fn a_committed_fire_drill_injects_each_control_in_a_window_of_its_own_after_the_
 }
 
 fn entries(index: &str) -> Vec<Value> {
-    readiness::read_index(Some(read(index).as_bytes()))
+    let bytes = readiness::optional_file(&top(), index, readiness::INPUT_LIMIT)
+        .unwrap_or_else(|refusal| panic!("{index}: {refusal}"))
+        .unwrap_or_else(|| panic!("{index}: absent"));
+    readiness::read_index(Some(&bytes))
         .unwrap_or_else(|refusal| panic!("{index}: read_index refuses: {refusal}"))
         .0
 }
@@ -466,27 +632,27 @@ fn hashed(value: &Value) -> &Value {
 }
 
 fn anchors_action(entry: &Value, path: &str, symbol: &str) -> bool {
-    let actions: Vec<(&Value, &Value)> = items(at(entry, "actions"))
-        .iter()
-        .map(|action| (hashed(at(action, "path")), hashed(at(action, "symbol"))))
-        .collect();
-    actions
-        .iter()
-        .any(|&(found, named)| is_text(found, path) && is_text(named, symbol))
+    let mut anchored = false;
+    for action in items(at(entry, "actions")) {
+        let (found, named) = (hashed(at(action, "path")), hashed(at(action, "symbol")));
+        anchored |= is_text(found, path) && is_text(named, symbol);
+    }
+    anchored
 }
 
 #[test]
 fn a_committed_entry_anchors_the_command_function_its_runbook_sends_a_gate_command_through() {
     let row = words("runbooks", SENDERS, "senders");
-    let mark = string(at(&row, "mark"));
+    let mark = mark(at(&row, "mark"));
     let indexed = entries(string(at(&row, "index")));
     let senders: Vec<&Value> = indexed
         .iter()
         .filter(|entry| read(string(at(entry, "file"))).contains(mark))
         .collect();
     let id = string(at(&row, "id"));
+    let ids: Vec<&Value> = senders.iter().map(|entry| at(entry, "id")).collect();
     assert!(
-        senders.iter().any(|entry| is_text(at(entry, "id"), id)),
+        ids.iter().any(|found| is_text(found, id)),
         "{id} sends no {mark}"
     );
     let (path, symbol) = (string(at(&row, "path")), string(at(&row, "symbol")));
@@ -507,22 +673,20 @@ fn a_committed_rollback_proves_the_authorization_past_the_actuation_clock_of_the
     let row = words("RB-rollback", CLOCK, "anchored");
     let id = string(at(&row, "id"));
     let (path, symbol) = (string(at(&row, "path")), string(at(&row, "symbol")));
-    let anchored: Vec<bool> = entries(string(at(&row, "index")))
-        .iter()
-        .filter(|entry| is_text(at(entry, "id"), id))
-        .map(|entry| anchors_action(entry, path, symbol))
-        .collect();
-    assert!(
-        anchored.contains(&true),
-        "no action of {id} is ({path}, {symbol})"
-    );
+    let mut anchored = false;
+    for entry in entries(string(at(&row, "index"))) {
+        if is_text(at(&entry, "id"), id) {
+            anchored |= anchors_action(&entry, path, symbol);
+        }
+    }
+    assert!(anchored, "no action of {id} is ({path}, {symbol})");
 }
 
 #[test]
 fn a_committed_wave_and_the_gates_docs_end_a_halt_by_a_rollback_the_gate_installs() {
     let row = words("RB-wave", DOCS, "docs");
     let source = string(at(&row, "source"));
-    let marker = string(at(&row, "marker"));
+    let marker = mark(at(&row, "marker"));
     let text_lines = lines(&read(source));
     let docs: Vec<&str> = text_lines
         .iter()
@@ -530,10 +694,10 @@ fn a_committed_wave_and_the_gates_docs_end_a_halt_by_a_rollback_the_gate_install
         .map(text::strip_str)
         .collect();
     let docs = docs.join(" ");
-    for mark in strings(at(&row, "in")) {
+    for mark in marks(at(&row, "in")) {
         assert!(docs.contains(mark), "{source}: the docs lack {mark:?}");
     }
-    for mark in strings(at(&row, "out")) {
+    for mark in marks(at(&row, "out")) {
         assert!(!docs.contains(mark), "{source}: the docs hold {mark:?}");
     }
 }
@@ -551,7 +715,7 @@ fn a_committed_store_hold_names_a_source_outside_the_report_for_a_denied_write_a
         }
     }
     let (report, status) = (at(&row, "report"), at(&row, "status"));
-    let prefix = string(at(&row, "prefix"));
+    let prefix = mark(at(&row, "prefix"));
     let (mut reports, mut sources, mut signals) = (Vec::new(), BTreeSet::new(), Object::new());
     for (name, (source, signal)) in &store {
         sources.insert(json::line(source));
@@ -575,12 +739,16 @@ fn a_committed_store_hold_names_a_source_outside_the_report_for_a_denied_write_a
     );
 }
 
-fn uses_of(code: &str, name: &str) -> usize {
+fn name_pattern(name: &str) -> regex::Regex {
     assert!(
         !name.is_empty() && name.chars().all(classes::is_word),
         "the name {name:?} holds a character outside a word"
     );
-    classes::bounded_iter(&classes::compiled(name), code).count()
+    classes::compiled(name)
+}
+
+fn uses_of(code: &str, pattern: &regex::Regex) -> usize {
+    classes::bounded_iter(pattern, code).count()
 }
 
 fn key(text: &Text) -> &str {
@@ -591,15 +759,24 @@ fn key(text: &Text) -> &str {
 fn files(root: &str, suffix: &str, skip: &str) -> Vec<String> {
     let (mut found, mut open) = (Vec::new(), vec![root.to_owned()]);
     while let Some(directory) = open.pop() {
-        for name in listed(&directory) {
+        let listing = fs::read_dir(top().join(&directory))
+            .unwrap_or_else(|error| panic!("{directory}: the directory does not list: {error}"));
+        for entry in listing {
+            let entry = entry
+                .unwrap_or_else(|error| panic!("{directory}: an entry does not list: {error}"));
+            let name = entry
+                .file_name()
+                .into_string()
+                .unwrap_or_else(|name| panic!("{directory}: the name {name:?} is no UTF-8"));
             let path = format!("{directory}/{name}");
-            let status = fs::symlink_metadata(top().join(&path))
-                .unwrap_or_else(|error| panic!("{path}: no status: {error}"));
             if name.ends_with(suffix) && !path.split('/').any(|part| part.contains(skip)) {
                 found.push(path.clone());
             }
-            if status.is_dir() {
-                open.push(path);
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() => open.push(path),
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => panic!("{path}: no type: {error}"),
             }
         }
     }
@@ -636,7 +813,8 @@ fn retire_steps() {
 fn retire_sweep() {
     let sweep = words("RB-activation", RETIRE, "sweep");
     let drives = classes::compiled(string(at(&sweep, "drives")));
-    let (action, blocked) = (strings(at(&sweep, "action")), string(at(&sweep, "blocked")));
+    let (action, blocked) = (pair(at(&sweep, "action")), mark(at(&sweep, "blocked")));
+    let (skip, prefix) = (mark(at(&sweep, "skip")), mark(at(&sweep, "step")));
     let index = parsed(string(at(&sweep, "index")));
     let indexed: BTreeSet<&str> = items(at(&index, "entries"))
         .iter()
@@ -644,13 +822,13 @@ fn retire_sweep() {
         .collect();
     let mut acts = Vec::new();
     for file in indexed {
-        if file.ends_with(string(at(&sweep, "skip"))) {
+        if file.ends_with(skip) {
             continue;
         }
         let text = read(file);
         let name = file.rsplit('/').next().unwrap_or(file);
-        for (number, found) in walk(&text, string(at(&sweep, "step"))) {
-            let act = ahead(behind(found, action[0]), action[1]);
+        for (number, found) in walk(&text, prefix) {
+            let act = ahead(behind(found, action.0), action.1);
             if drives.is_match(act) {
                 acts.push((name.to_owned(), number.to_owned(), act.contains(blocked)));
             }
@@ -666,7 +844,21 @@ fn retire_sweep() {
         })
         .collect();
     assert_eq!(acts, asked);
-    for spelling in strings(at(&sweep, "spellings")) {
+    let path = string(at(&sweep, "document"));
+    let field = region_text(&read(path), at(&sweep, "region"), path);
+    let stem = mark(at(&sweep, "stem"));
+    let [open, named, target, slug, tail] = strings(at(&sweep, "link"))[..] else {
+        panic!(
+            "{} is no link of five parts",
+            json::line(at(&sweep, "link"))
+        );
+    };
+    for (file, number, _) in &acts {
+        let shown = file.strip_suffix(stem).unwrap_or(file);
+        let link = format!("{open}{shown}{named}{number}{target}{file}{slug}{number}{tail}");
+        assert!(field.contains(&link), "{path}: no {link:?}");
+    }
+    for spelling in marks(at(&sweep, "spellings")) {
         assert!(
             drives.is_match(spelling),
             "the sweep's pattern misses {spelling}"
@@ -676,14 +868,18 @@ fn retire_sweep() {
 
 fn retire_codes() {
     let code = words("RB-activation", RETIRE, "code");
-    let marker = string(at(&code, "marker"));
+    let marker = mark(at(&code, "marker"));
     let Value::Object(sources) = at(&code, "counts") else {
         panic!("the counts are no object");
     };
+    assert!(!sources.is_empty(), "the counts name no source");
     for (source, codes) in sources.iter() {
         let source = key(source);
         let flat = joined(&read(source).replace(marker, " "));
-        for (code, asked) in counts(codes) {
+        let asked = counts(codes);
+        assert!(!asked.is_empty(), "{source}: no code is counted");
+        for (code, asked) in asked {
+            assert!(!code.is_empty(), "{source}: an empty code");
             assert_eq!(
                 flat.matches(code.as_str()).count(),
                 asked,
@@ -695,12 +891,20 @@ fn retire_codes() {
 
 fn retire_uses() {
     let uses = words("RB-activation", RETIRE, "uses");
-    let comment = string(at(&uses, "comment"));
-    let mut sources = Vec::new();
+    let comment = mark(at(&uses, "comment"));
+    let Value::Object(names) = at(&uses, "uses") else {
+        panic!("the uses are no object");
+    };
+    assert!(!names.is_empty(), "the uses name no name");
+    let patterns: Vec<(&str, regex::Regex)> = names
+        .iter()
+        .map(|(name, _)| (key(name), name_pattern(key(name))))
+        .collect();
+    let mut found = vec![BTreeMap::new(); patterns.len()];
     for file in files(
-        string(at(&uses, "root")),
-        string(at(&uses, "suffix")),
-        string(at(&uses, "skip")),
+        mark(at(&uses, "root")),
+        mark(at(&uses, "suffix")),
+        mark(at(&uses, "skip")),
     ) {
         let text_lines = lines(&read(&file));
         let code: Vec<&str> = text_lines
@@ -708,19 +912,16 @@ fn retire_uses() {
             .map(String::as_str)
             .filter(|line| !text::strip_str(line).starts_with(comment))
             .collect();
-        sources.push((file, code.join("\n")));
+        let code = code.join("\n");
+        for ((_, pattern), counted) in patterns.iter().zip(&mut found) {
+            let count = uses_of(&code, pattern);
+            if count > 0 {
+                counted.insert(file.clone(), count);
+            }
+        }
     }
-    let Value::Object(names) = at(&uses, "uses") else {
-        panic!("the uses are no object");
-    };
-    for (name, asked) in names.iter() {
-        let name = key(name);
-        let found: BTreeMap<String, usize> = sources
-            .iter()
-            .map(|(file, code)| (file.clone(), uses_of(code, name)))
-            .filter(|&(_, count)| count > 0)
-            .collect();
-        assert_eq!(found, counts(asked), "the uses of {name}");
+    for (((name, _), counted), (_, asked)) in patterns.iter().zip(found).zip(names.iter()) {
+        assert_eq!(counted, counts(asked), "the uses of {name}");
     }
 }
 
@@ -730,9 +931,18 @@ fn retire_uses() {
 fn decided(words: &Value) -> (Vec<(String, String)>, String) {
     let path = string(at(words, "document"));
     let text = read(path);
-    let steps: Vec<(String, String)> = classes::compiled(string(at(words, "steps")))
+    let pattern = string(at(words, "steps"));
+    let steps: Vec<(String, String)> = classes::compiled(pattern)
         .captures_iter(&text)
-        .map(|found| (found[1].to_owned(), found[2].to_owned()))
+        .map(|found| {
+            let group = |index: usize| {
+                found.get(index).map_or_else(
+                    || panic!("{path}: the pattern {pattern} gives no group {index}"),
+                    |part| part.as_str().to_owned(),
+                )
+            };
+            (group(1), group(2))
+        })
         .collect();
     let last = string(at(words, "last"));
     assert!(
@@ -771,7 +981,7 @@ fn roll_fields(words: &Value) {
         }
         region => panic!("{path}: the region {region:?} is no object or list"),
     };
-    fields.retain(|field| field.contains(string(at(words, "holding"))));
+    fields.retain(|field| field.contains(mark(at(words, "holding"))));
     fields.sort_unstable();
     assert_eq!(fields, strings(at(words, "keys")), "{path}");
 }
@@ -790,7 +1000,9 @@ fn builders_decide() {
     let (steps, text) = decided(&decide);
     let last = steps.len();
     let flat = joined(&text);
-    for mark in items(at(&decide, "marks")) {
+    let asked = items(at(&decide, "marks"));
+    assert!(!asked.is_empty(), "{path}: the hand row holds no mark");
+    for mark in asked {
         let [head, back, tail] = items(mark) else {
             panic!("{} is no mark of three parts", json::line(mark));
         };
@@ -800,7 +1012,7 @@ fn builders_decide() {
         let mark = format!("{}{place}{}", string(head), string(tail));
         assert!(flat.contains(&mark), "{path}: no {mark:?}");
     }
-    let effect = string(at(&decide, "ahead"));
+    let effect = mark(at(&decide, "ahead"));
     for number in 1..last {
         let body = step(&text, &number.to_string(), path);
         assert!(
@@ -813,12 +1025,11 @@ fn builders_decide() {
 fn builders_named() {
     let named = words("RB-activation", BUILDERS, "named");
     let directory = string(at(&named, "directory"));
-    let (word, comment) = (string(at(&named, "word")), string(at(&named, "comment")));
+    let (word, comment) = (mark(at(&named, "word")), mark(at(&named, "comment")));
+    let (suffix, skip) = (mark(at(&named, "suffix")), mark(at(&named, "skip")));
     let mut found = Vec::new();
     for name in listed(directory) {
-        if !name.ends_with(string(at(&named, "suffix")))
-            || name.ends_with(string(at(&named, "skip")))
-        {
+        if !name.ends_with(suffix) || name.ends_with(skip) {
             continue;
         }
         for line in lines(&read(&format!("{directory}/{name}"))) {
@@ -867,7 +1078,9 @@ fn a_committed_deploy_guide_reads_roll_due_as_a_bound_that_only_capturing_and_ro
     let gone = words("runbooks", DEPLOY, "gone");
     let path = string(at(&gone, "document"));
     let text = read(path);
-    let cells: Vec<String> = items(at(&gone, "cells"))
+    let numbers = items(at(&gone, "cells"));
+    assert!(!numbers.is_empty(), "{path}: the hand row names no cell");
+    let cells: Vec<String> = numbers
         .iter()
         .map(|cell| {
             let mut cut = Object::new();
@@ -877,7 +1090,7 @@ fn a_committed_deploy_guide_reads_roll_due_as_a_bound_that_only_capturing_and_ro
         })
         .collect();
     let cells = cells.join(" ");
-    for mark in strings(at(&gone, "out")) {
+    for mark in marks(at(&gone, "out")) {
         assert!(!cells.contains(mark), "{path}: the row holds {mark:?}");
     }
     anchored(&words("runbooks", DEPLOY, "anchor"));
