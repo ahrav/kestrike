@@ -1029,3 +1029,14 @@ fn an_applicable_item_of_a_floor_nested_at_the_readers_bound_is_refused_at_the_f
     assert_eq!(outcome.0, Kind::Refused);
     assert!(outcome.1.contains(&written), "{}", outcome.1);
 }
+
+#[test]
+fn the_floors_check_groups_each_safety_and_retention_item_once() {
+    let (record, ctx, ids) = inputs(row("the base record"));
+    ITEMS_GROUPED.set(0);
+    let (report, _reasons) = check_items(&record, &ctx, &ids).expect("the base record passes");
+    let floors = members(report.get("floors").expect("the report holds its floors"));
+    let held = |floor: &str| items(floors.get(floor).expect("the floor holds its items")).len();
+    assert_eq!(held("safety") + held("retention"), 61);
+    assert_eq!(ITEMS_GROUPED.get(), 61);
+}

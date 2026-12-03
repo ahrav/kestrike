@@ -4,7 +4,7 @@
 //! broken. [`check_items`] walks the items in list order, the floors in the order of [`FLOORS`] and
 //! the class rows in document order.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
     ACTIVATION, AUTHORIZATION, Context, DELEGATE, DOMAINS, FLOOR_ITEMS, FLOORS, GAMEDAY, GATES,
@@ -17,6 +17,17 @@ use crate::json::{Integer, Object, Value};
 use crate::measurement_frame::EVIDENCE;
 use crate::python;
 use crate::text::{Piece, Text, text};
+
+#[cfg(test)]
+thread_local! {
+    /// Per thread, `ITEMS_GROUPED` counts the floor items that [`by_class`] places under their class.
+    pub(super) static ITEMS_GROUPED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn counted(count: &'static std::thread::LocalKey<std::cell::Cell<u64>>, more: usize) {
+    count.with(|held| held.set(held.get() + more as u64));
+}
 
 fn fault(what: impl Piece) -> Refusal {
     Refusal::fault(text!(what))
@@ -735,6 +746,19 @@ fn excludes_every_kind(excluded: &Value, class: &Text) -> Result<bool, Refusal> 
     Ok(!other && held.iter().all(|held| *held))
 }
 
+/// `by_class` groups floor items under the text of their class, each group in the items' order.
+fn by_class<'a>(held: &[&'a Object]) -> BTreeMap<&'a Text, Vec<&'a Object>> {
+    #[cfg(test)]
+    counted(&ITEMS_GROUPED, held.len());
+    let mut groups: BTreeMap<&Text, Vec<&Object>> = BTreeMap::new();
+    for item in held {
+        if let Value::String(class) = field(item, "class") {
+            groups.entry(class).or_default().push(item);
+        }
+    }
+    groups
+}
+
 fn check_floors(record: &Object, ctx: &Context, by_floor: &ByFloor<'_>) -> Result<(), Refusal> {
     let empty: Vec<&str> = by_floor
         .iter()
@@ -793,6 +817,8 @@ fn check_floors(record: &Object, ctx: &Context, by_floor: &ByFloor<'_>) -> Resul
     }
     let acceptance = acceptance_classes(ctx)?;
     let rows = object(classes(record)?, "the readiness record's classes")?;
+    let safety_of = by_class(on(by_floor, "safety"));
+    let retention_of = by_class(on(by_floor, "retention"));
     for (name, row) in rows.iter() {
         let row = object(row, text!("class row ", name))?;
         let delegated = member(row, "delegated", text!("class row ", name))?;
@@ -803,15 +829,11 @@ fn check_floors(record: &Object, ctx: &Context, by_floor: &ByFloor<'_>) -> Resul
                 "cold",
                 text!("acceptance class ", name),
             )?);
-        let named = Value::String(name.clone());
-        let of_class = |floor: &str| -> Vec<&Object> {
-            on(by_floor, floor)
-                .iter()
-                .copied()
-                .filter(|item| python::equal(field(item, "class"), &named))
-                .collect()
-        };
-        let retention = of_class("retention");
+        let safety = safety_of.get(name).map(Vec::as_slice).unwrap_or_default();
+        let retention = retention_of
+            .get(name)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
         need(
             !cold || retention.is_empty(),
             || {
@@ -819,7 +841,7 @@ fn check_floors(record: &Object, ctx: &Context, by_floor: &ByFloor<'_>) -> Resul
                     "class ",
                     name,
                     " starts cold and claims no retention, but holds retention floor items ",
-                    python::str_of(&ids(&retention))
+                    python::str_of(&ids(retention))
                 )
             },
             SUBJECT,
@@ -850,13 +872,13 @@ fn check_floors(record: &Object, ctx: &Context, by_floor: &ByFloor<'_>) -> Resul
         if excludes_every_kind(excluded, name)? {
             continue;
         }
-        let floors: &[&str] = if cold {
-            &["safety"]
+        let floors: &[(&str, &[&Object])] = if cold {
+            &[("safety", safety)]
         } else {
-            &["safety", "retention"]
+            &[("safety", safety), ("retention", retention)]
         };
-        for floor in floors {
-            let kinds: Vec<&Text> = of_class(floor)
+        for (floor, held) in floors {
+            let kinds: Vec<&Text> = held
                 .iter()
                 .map(|item| match field(item, "kind") {
                     Value::String(kind) => kind,
@@ -884,7 +906,7 @@ fn check_floors(record: &Object, ctx: &Context, by_floor: &ByFloor<'_>) -> Resul
             || holds(excluded, &Text::from("simulation"), || {
                 text!("the exclusions of class row ", name)
             })?
-            || of_class("safety")
+            || safety
                 .iter()
                 .any(|item| among(field(item, "kind"), &["simulation"]));
         need(
