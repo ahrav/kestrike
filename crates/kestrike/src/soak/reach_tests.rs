@@ -62,6 +62,9 @@ struct Run {
     label: Option<Label>,
     /// The shard record's `E` after the close, then the `E` of the run's session.
     attempts: (u32, u32),
+    /// The soak's keys that a lookup through a fresh registration finds after the close, or `None` where the
+    /// storage refuses the registration.
+    resident: Option<Vec<u8>>,
 }
 
 struct Scene<'r, 'c, 's, 'a> {
@@ -201,6 +204,14 @@ fn run_with(
         }
     };
     let record = shard_now(lock);
+    let resident = storage.register().ok().map(|mut reader| {
+        (0..CONFIG.keys.get())
+            .filter(|&n| {
+                let found = reader.lookup(&super::key(n), super::TRIES, &mut super::budget());
+                found.is_ok()
+            })
+            .collect()
+    });
     Ok(Run {
         failure: ended.failure,
         line: lifecycle(&ended.receipt),
@@ -211,6 +222,7 @@ fn run_with(
         format,
         label: record.label,
         attempts: (record.attempts, taken),
+        resident,
     })
 }
 
@@ -2977,6 +2989,85 @@ fn a_marked_fill_s_failed_write_in_the_close_s_polls_fails_the_run() {
     );
     assert!(run.line.contains("\"aborted_fill\": true"), "{run:?}");
     assert!(run.line.contains("\"lifecycle\": \"drained\""), "{run:?}");
+    drop(lock);
+    remove(&state);
+}
+
+#[test]
+fn a_marked_fill_whose_writes_complete_in_the_close_s_polls_is_aborted_and_never_published() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    let (state, mut lock) = scratch("reach-marked-close-written");
+    let device = media(MEDIA);
+    let (mut marked, mut published) = (None, Vec::new());
+    let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
+        let some_key = |soak: &SimSoak<'_, '_>| {
+            soak.volume.readiness() == Readiness::Live && soak.published.iter().any(Option::is_some)
+        };
+        assert!(scene.until(2000, some_key), "premise: a published key");
+        let control = scene.soak.device.clone().unwrap();
+        let submitted = |soak: &SimSoak<'_, '_>| {
+            soak.filling.as_ref().is_some_and(|fill| {
+                let progress = fill.fill.progress(&soak.volume);
+                progress.submitted_units == progress.len_units
+            })
+        };
+        let mut held = Vec::new();
+        for _ in 0..2000 {
+            if submitted(&scene.soak) {
+                break;
+            }
+            let before = write_tokens(&control).len();
+            scene.step();
+            if scene.soak.filling.is_some() {
+                for token in write_tokens(&control).into_iter().skip(before) {
+                    control.hold(token);
+                    held.push(token);
+                }
+            }
+        }
+        assert!(
+            submitted(&scene.soak) && !held.is_empty(),
+            "premise: a fill whose whole body stands in held writes"
+        );
+        marked = scene.soak.filling.as_ref().map(|fill| fill.key);
+        close_by_an_unavailable_read(scene, lock);
+        let paused = |soak: &SimSoak<'_, '_>| soak.filling.as_ref().is_some_and(|fill| fill.paused);
+        assert!(paused(&scene.soak), "premise: the pause holds the fill");
+        scene.now.set(2 * PERIOD);
+        scene.step();
+        assert!(scene.soak.volume.record_window_open(), "premise: renewed");
+        assert!(
+            paused(&scene.soak),
+            "premise: the fill waits for its writes"
+        );
+        assert_eq!(scene.soak.failure(), None);
+        let resident = |n: &u8| {
+            let publication = scene.soak.published[usize::from(*n)].as_ref();
+            publication.is_some_and(|publication| publication.resident)
+        };
+        published = (0..CONFIG.keys.get()).filter(resident).collect();
+        for token in held {
+            control.release(token);
+        }
+    })
+    .unwrap();
+    let marked = marked.expect("premise: a marked fill");
+    let resident = run.resident.as_ref();
+    let resident = resident.expect("premise: the storage admits a reader behind the close");
+    assert!(
+        !resident.contains(&marked),
+        "the close published the paused fill: {run:?}"
+    );
+    assert_eq!(run.failure, None, "{run:?}");
+    assert!(run.line.contains("\"aborted_fill\": true"), "{run:?}");
+    assert!(run.line.contains("\"lifecycle\": \"drained\""), "{run:?}");
+    assert!(!published.is_empty(), "premise: keys the run published");
+    for key in published {
+        assert!(
+            resident.contains(&key),
+            "control: a lookup behind the close finds key {key}: {run:?}"
+        );
+    }
     drop(lock);
     remove(&state);
 }
