@@ -2648,6 +2648,14 @@ fn a_case_refuses_a_typed_open_record_that_the_records_reader_refuses() {
             },
         ),
         (
+            "a fallback under the reason code a refusal alone writes",
+            Opening {
+                owner_file: true,
+                reason_code: superseded(),
+                ..cold.clone()
+            },
+        ),
+        (
             "a refused open under the plain reason code",
             Opening {
                 reason_code: "Open".to_owned(),

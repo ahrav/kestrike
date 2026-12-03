@@ -112,8 +112,9 @@ impl Opening {
         let loaded = self.open != Opened::Warm || self.owner_file;
         let plain = self.open != Opened::Refused && !self.fallback();
         let reasoned = !self.reason_code.is_empty() && (self.reason_code == opened()) == plain;
+        let accepted = self.open == Opened::Refused || self.reason_code != superseded();
         let formed = self.format_version == crate::storage::recovery::BLOCK_VERSION;
-        sessions && loaded && reasoned && formed && named(&self.run)
+        sessions && loaded && reasoned && accepted && formed && named(&self.run)
     }
 }
 
