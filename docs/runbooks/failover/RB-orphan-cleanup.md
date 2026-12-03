@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 15 |
+| Revision | 16 |
 | Status | DRAFT |
 | Outcome | Each orphan that carries a token tag and each retired volume is found and proven by its tag and by the store's records, and is deleted under two-person control once the delete step names its command; until then the procedure ends with the proof recorded. A tagged volume left `Provisioning` is found and proven the same way, and joins the retired volumes once its record reads retired: by step 4 under two-person control, which names no command yet, or by [RB-volume-unnamed](RB-volume-unnamed.md) for one that lists impaired or lost. |
 | Applies to / excludes | A cache volume that no volume record or receipt records (an orphan), a tagged volume whose record still reads `Provisioning` as its create wrote it, which no shard record names and no pending receipt records (a volume left `Provisioning`), and a volume whose record reads retired. Excludes a displaced volume still recorded active ([RB-volume-unnamed](RB-volume-unnamed.md)); the retirement of a volume left `Provisioning` that lists impaired or lost, which the same runbook holds, so that such a volume enters here once its record reads retired; and an untagged volume that no volume record holds: neither its tag nor a record ties it to this cache, so step 1 records it and escalates. |
@@ -68,10 +68,10 @@
   creation; it is not deleted here. One recorded short of retired leaves the scan: it is in use, or it is
   displaced and belongs to [RB-volume-unnamed](RB-volume-unnamed.md). Run both listings as written and add no
   option to them: `--query` prints the volumes alone, so a listing that `--max-items` cut carries no `NextToken` to
-  show it. For each volume alone under its token, read the receipt `replacement#<shard>` and the shard record
-  `shard#<shard>` of the token's shard ([reading a store record](README.md#reading-a-store-record)), with the
-  shard taken from the token as step 2's Target proof reads it: the Deviation's last two cases turn on those
-  two records.
+  show it. For each token value, with one volume under it or more, read the receipt `replacement#<shard>` and
+  the shard record `shard#<shard>` of the token's shard ([reading a store record](README.md#reading-a-store-record)),
+  with the shard taken from the token as step 2's Target proof reads it: the Deviation's cases turn on those two
+  records.
 - **Expected invariant:** one volume per token value, and every untagged volume of the zone is without a volume
   record and escalated, recorded short of retired, or listed as a retired candidate, so the scan does not read
   complete while step 2 blocks one of those.
@@ -84,15 +84,15 @@
   receipt of its token's shard records it as created, that receipt is superseded (its generation is at or below
   the shard record's; step 2) and the shard record names the volume in no role. The create step writes `Created`
   before its last read of the shard record (`create_at`), so a flip between the two leaves the receipt over a
-  volume no shard names. Step 2 takes it as a volume left `Provisioning` when its record reads so. A volume
-  alone under its token is a candidate as well where, by the two records the Action reads, the receipt of its
-  token's shard records it as created at a generation above the shard record's and that record states single
-  reach (`Reach::Instance` or `Reach::Attached`): no step of the loop settles that receipt, and step 2 stops for
-  the volume and escalates. Where either record cannot be read, the step names no such candidate and its
+  volume no shard names. Step 2 takes it as a volume left `Provisioning` when its record reads so. A volume,
+  alone under its token or beside a duplicate, is a candidate as well where, by the two records the Action
+  reads, the receipt of its token's shard records it as created at a generation above the shard record's and
+  that record states single reach (`Reach::Instance` or `Reach::Attached`): no step of the loop settles that
+  receipt, and step 2 stops for the volume and escalates. Where either record cannot be read, the step names no such candidate and its
   evidence says which volumes stayed unread.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the listing, and the two records read for each volume alone under its token.
+- **Evidence:** the listing, and the two records read for each token value.
 
 ### Step 2: Prove the target by the store's records
 

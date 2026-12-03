@@ -5537,11 +5537,28 @@ class Runbooks(unittest.TestCase):
                      "(`standby_of` in `failover/rollout/grade.rs`)",
                      "can admit under a host hold the restart of a `Protected` shard whose record names a standby, "
                      "where the candidate's other checks pass (`standby_ready` in `failover/rollout/gate.rs`), and "
-                     "then halts on the tick after"):
+                     "then halts on the tick after",
+                     "A host that owns a shard of `Instance` or `Attached` reach is refused `no-standby` on every "
+                     "tick, and no input of the wave clears that refusal: the wave restarts no such host and can "
+                     "stand `Held` on it (step 4). Record the host and the shard row and escalate to "
+                     "`{escalation_owner}` before the start."):
             with self.subTest("step 1 Deviation", mark=mark):
                 self.assertIn(mark, deviation)
         with self.subTest("step 1 Deviation promises no admission"):
             self.assertNotIn("admits the restart", deviation)
+        with self.subTest("step 4 leaves no single-reach refusal to clear by itself"):
+            self.assertIn("A `no-standby` for a host that owns a shard of `Instance` or `Attached` reach has no "
+                          "input that clears: step 1's Deviation names the act.",
+                          self.step("RB-wave.md", 4).partition("**Action:**")[2])
+        capacity = (ROOT / rd.RUNBOOKS / "RB-route-standby-capacity.md").read_text(encoding="utf-8")
+        build = (ROOT / "crates/kestrike/src/failover/report/status/build.rs").read_text(encoding="utf-8")
+        with self.subTest("the capacity guide counts an unread shard as unknown, whatever its clock"):
+            self.assertIn("a row that reads `Unobserved` keeps an open clock as it stood, and the alarm does not "
+                          "count it by that clock: an unread shard's standby state reads `unknown` (`standby` in "
+                          "`failover/report/status/build.rs`), which counts in `zones.standby.unknown` and not in "
+                          "`zones.standby.past`, however long the clock has run.", capacity)
+            self.assertIn("ShardState::Unobserved(_) | ShardState::StandbyUnknown => Standby::Unknown,", build)
+            self.assertIn("whose row reads another state than `Initial` has no live named standby", capacity)
         source = ROOT / "crates/kestrike/src/failover/rollout"
         for path, code in (("grade.rs", ".filter(|_| fact.state == ShardState::Protected)"),
                            ("grade.rs", "Reason::NoStandby"),
@@ -5578,9 +5595,16 @@ class Runbooks(unittest.TestCase):
                      "record of `Instance` reach where the listing holds a row for it.",
                      "Read each as the loop does (`volume_health` in `failover/zone_loop/evidence.rs`): state "
                      "`in-use` or `available` with a status check of `ok` reads available, and no other reading does.",
-                     "Where the listing holds no row for the device of a record of `Instance` reach, ahead of its "
-                     "batch this step reads its record alone and no state of its device, which its owner's entry "
-                     "shows only behind the batch (step 4) and step 5's precondition reads again.",
+                     "A record of `Instance` reach holds its data on its owner's instance storage, which the "
+                     "provider documents as lost when the instance stops, hibernates or terminates.",
+                     "So for each such record, ahead of its shard's batch, read the owner's instance, whose id the "
+                     "directory holds for the owner's host: `aws ec2 describe-instances --profile "
+                     "{ec2_read_profile} --region {region} --instance-ids <instance id> --query "
+                     "'Reservations[].Instances[].{id:InstanceId,state:State.Name,launch:LaunchTime}'`, and compare "
+                     "its id and its launch time with the read of `{zone_baseline}`",
+                     "Where the listing holds no row for the device of such a record, this step reads no state of "
+                     "the device itself ahead of the batch; the owner's entry shows it only behind the batch (step "
+                     "4), and step 5's precondition reads it again.",
                      "In a repetition before a later batch, read also the rows' blocker `DeviceFailureHold` "
                      "([RB-hold-device](RB-hold-device.md#step-d1-read-the-hold)) and, for each shard of `Instance` "
                      "reach that an earlier batch started, its owner's entry",
@@ -5594,9 +5618,11 @@ class Runbooks(unittest.TestCase):
         for mark in ("so each restart of a record of `Shared` or `Attached` reach loads warm, and the joined listing "
                      "reads the active volume of each such record available, as it reads the device of a record of "
                      "`Instance` reach that it shows.",
-                     "For a record of `Instance` reach whose device the listing does not show, the step holds what "
-                     "its record names and no reading of its device, so it promises no warm load for it ahead of its "
-                     "batch."):
+                     "For a record of `Instance` reach the owner's instance reads `running` or `pending` under the "
+                     "id the directory held at the read of `{zone_baseline}`, with a launch time no later than that "
+                     "read.",
+                     "The step holds no reading of the device of such a record that the listing does not show, so it "
+                     "promises no warm load for it ahead of its batch."):
             with self.subTest("step 2 Expected invariant", mark=mark):
                 self.assertIn(mark, invariant)
         stops = compare.partition("**Deviation:**")[2].partition("- **Retry or reconcile:**")[0]
@@ -5610,8 +5636,10 @@ class Runbooks(unittest.TestCase):
                      "status value (row 5), with a status check that is missing or reads `insufficient-data` (row "
                      "6), in another state than `in-use` and `available` or with a status check that reads "
                      "`impaired` or `warning` (row 7), or not at all (row 8).",
-                     "The return takes none of that table's further reads: it stops at the first such listing, by "
-                     "the routes below.",
+                     "The return stops at the first such listing and starts no batch over it.",
+                     "For a status check that is missing or reads `insufficient-data` (row 6), list again before any "
+                     "route, as that row does: after `loss_ticks` (2) further reads that still show it, take the "
+                     "routes below, and a read that shows a value goes on by that value.",
                      "The loop gives a volume of rows 6 and 8 no health value (`volume_health`), so the shard's row reads as it "
                      "would over a healthy volume, the lost count leaves the volume out and `zones.volumes.unknown` "
                      "of the sealed status alone counts it.",
@@ -5623,6 +5651,13 @@ class Runbooks(unittest.TestCase):
                      "whose escalation applies to a record of `Instance` or `Attached` reach.",
                      "A record that names a completed replacement is read by the replacement it names (row 11), so "
                      "the volume it named before stops nothing, deleted or in state `error`.",
+                     "A record of `Instance` reach whose owner's instance reads `stopping`, `stopped`, "
+                     "`shutting-down` or `terminated`, shows a launch time later than the read of `{zone_baseline}` "
+                     "or another id than the directory held at that read, or whose instance read fails, stops the "
+                     "return for that shard ahead of its batch",
+                     "Start no batch that holds that owner, and take the shard to "
+                     "[a volume lost alone](RB-correlated-hold.md#a-volume-lost-alone) with the row and the record, "
+                     "whose escalation applies.",
                      "In a repetition before a later batch, a row whose `blocker` reads `DeviceFailureHold` stops "
                      "the return ([RB-hold-device](RB-hold-device.md#step-d1-read-the-hold)), and so does a shard "
                      "of `Instance` reach that an earlier batch started whose owner's report holds no entry for it: "
@@ -5649,6 +5684,9 @@ class Runbooks(unittest.TestCase):
                      "Deviation.",
                      "A record of `Instance` reach whose device the listing does not show is read by its owner entry "
                      "and the blocker `DeviceFailureHold`, by the bullets below.",
+                     "- A record of `Instance` reach whose owner's instance step 2's read shows stopped, started "
+                     "again or replaced since the read of `{zone_baseline}`, or whose instance read fails: step 2's "
+                     "Deviation.",
                      "- A listing that fails or is cut short in this repetition: it shows no volume's state, so the "
                      "precondition is not met. List again, and open [RB-control-plane](RB-control-plane.md) where "
                      "it keeps failing.",
@@ -5673,8 +5711,13 @@ class Runbooks(unittest.TestCase):
             self.assertIn("The active volume of a record of `Shared` or `Attached` reach, or the listed device of a "
                           "record of `Instance` reach, that step 2's joined "
                           "listing does not read available, which is state `in-use` or `available` with a status "
-                          "check of `ok`, is step 2's deviation, whatever its shard's row reads.",
-                          header_row(text, "Verification"))
+                          "check of `ok`, is step 2's deviation, whatever its shard's row reads, and so is a record "
+                          "of `Instance` reach whose owner's instance was stopped, started again or replaced since "
+                          "the read of `{zone_baseline}`.", header_row(text, "Verification"))
+        with self.subTest("what the code does, the instance storage a stop does not keep"):
+            self.assertIn("The instance storage of a record of `Instance` reach is lost when its owner's instance "
+                          "stops, hibernates or terminates, by the provider's documented behavior, and step 2 stops "
+                          "the return for such a shard ahead of its batch.", " ".join(text.split()))
         lone = (ROOT / rd.RUNBOOKS / "RB-correlated-hold.md").read_text(encoding="utf-8")
         with self.subTest("the section of RB-correlated-hold the step opens"):
             self.assertIn("a-volume-lost-alone", rd.anchors(lone))
@@ -5699,13 +5742,26 @@ class Runbooks(unittest.TestCase):
                      "name as that step's invariant reads them"):
             with self.subTest("the game day's reach", mark=mark):
                 self.assertIn(mark, drill["oracle"]["reach"])
+        with self.subTest("the game day runs in an AZ with no record of `Instance` reach"):
+            self.assertTrue(drill["injection"]["action"].startswith(
+                "stop every instance of one staging AZ whose shard records name no record of `Instance` reach, "))
+            self.assertIn("those records name no record of `Instance` reach, whose instance storage the stop would "
+                          "lose, and an AZ that holds one failed to inject;", drill["oracle"]["reach"])
+            self.assertIn("the return of a shard whose record states Instance reach: the drill's stop of its "
+                          "owner's instance loses its instance storage, by the provider's documented behavior, so "
+                          "the drill runs in an AZ whose shard records name no such record", drill["not_claimed"])
+            self.assertIn("whose step 2 stops ahead of its batch a shard of `Instance` reach found in the AZ against "
+                          "the drill's precondition and escalates it,", drill["restoration"]["steps"])
         with self.subTest("the game day's injection clears the hold as the return's step 5 does"):
             self.assertTrue(drill["injection"]["action"].endswith(
                 "and clear the hold as RB-zone-return step 5 does, by RB-zone-hold once that step's whole "
                 "precondition passes after the last batch"))
         normal, _, abort = drill["restoration"]["steps"].partition("On an abort")
         only = ("clears the operator zone hold only through RB-zone-return step 5, after its whole precondition "
-                "passes on a fresh read, by RB-zone-hold's two-person step")
+                "passes on a fresh read (every batch verified, the repetition of step 2 passed, every shard row "
+                "reading `Protected`, `Enrolling`, `NoCandidate` or `Closed` with no held blocker, every owner entry "
+                "serving at its record's tenure, and the host part of every named standby reading "
+                "`detector.self_suspect_us` 0), by RB-zone-hold's two-person step")
         with self.subTest("the game day's restoration clears the hold behind the return's whole precondition"):
             self.assertIn(f"each behind that runbook's step 2 with its joined listing of the AZ's volumes, and {only}",
                           normal)
@@ -5713,11 +5769,20 @@ class Runbooks(unittest.TestCase):
                      "the operator escalates as RB-zone-return's Escalation row names, with the receipt and the "
                      "record.",
                      "The hold is cleared only through RB-zone-return step 5: it stays until that step's whole "
-                     "precondition passes on a fresh read, and only then RB-zone-hold's two-person step clears it",
+                     "precondition, each part the restoration above names, passes on a fresh read, and only then "
+                     "RB-zone-hold's two-person step clears it",
                      "Where the precondition cannot pass, the hold stays and the operator escalates as "
                      "RB-zone-return's Escalation row names."):
             with self.subTest("the game day's abort clears the hold the same way, or keeps it", mark=mark):
                 self.assertIn(mark, abort)
+        named = clear.partition("**Precondition:**")[2].partition("- **Target proof:**")[0]
+        for mark in ("every batch verified, and one repetition of step 2, issued after the last batch is verified",
+                     "in which every shard row reads `Protected`, `Enrolling`, `NoCandidate` or `Closed` and no row's "
+                     "`blocker` shows the shard's owner or its standby held",
+                     "reads `entries.recovery.outcome` `completed` and `entries.serving` `serving`",
+                     "reads `detector.self_suspect_us` 0"):
+            with self.subTest("step 5's precondition holds each part the game day names", mark=mark):
+                self.assertIn(mark, named)
         for part, text in (("restoration", normal), ("abort", abort)):
             with self.subTest("no branch clears the hold by RB-zone-hold's step alone", part=part):
                 cleared = [sentence for sentence in sentences(text) if "RB-zone-hold's two-person step" in sentence]
@@ -7145,8 +7210,9 @@ class Runbooks(unittest.TestCase):
                      "and the shard row",
                      "A host of the zone whose report is missing or stale leaves the entry unread: read a later "
                      "report first, for one fresh window at most.",
-                     "A host whose report stays missing or stale past that window gives no later report, as a host "
-                     "the directory lists retired, which publishes none: escalate to `{escalation_owner}` with the "
+                     "A host whose report stays missing or stale past that window is read as giving no later report, "
+                     "a host the directory lists retired among them where it no longer publishes: escalate to "
+                     "`{escalation_owner}` with the "
                      "owner's entry, the shard row and the directory's entry of that host, which the operator reads "
                      "from the report, `status.json` and the directory file, and with the shard record where its "
                      "decoder reads it; while the record is unread, say so in the escalation."):
@@ -8533,11 +8599,13 @@ class RouteGuides(unittest.TestCase):
             self.assertIn("The repeated scan of step 4 and of step 5 stops on the same case.",
                           step_field(text, "2", "Deviation"))
         with self.subTest("step 1 Action reads the two records the nomination turns on"):
-            self.assertIn("For each volume alone under its token, read the receipt `replacement#<shard>` and the "
-                          "shard record `shard#<shard>` of the token's shard", step_field(text, "1", "Action"))
+            self.assertIn("For each token value, with one volume under it or more, read the receipt "
+                          "`replacement#<shard>` and the shard record `shard#<shard>` of the token's shard",
+                          step_field(text, "1", "Action"))
         nominated = step_field(text, "1", "Deviation")
-        for mark in ("A volume alone under its token is a candidate as well where, by the two records the Action "
-                     "reads, the receipt of its token's shard records it as created at a generation above the shard "
+        for mark in ("A volume, alone under its token or beside a duplicate, is a candidate as well where, by the two "
+                     "records the Action reads, the receipt of its token's shard records it as created at a "
+                     "generation above the shard "
                      "record's and that record states single reach (`Reach::Instance` or `Reach::Attached`): no "
                      "step of the loop settles that receipt, and step 2 stops for the volume and escalates.",
                      "Where either record cannot be read, the step names no such candidate and its evidence says "

@@ -937,10 +937,11 @@ struct Reading {
     label: Option<Standby>,
     reserves: bool,
     lost: u32,
+    unjudged: u32,
 }
 
 fn reading(cell: &Cell, tick: &Tick) -> Reading {
-    let [_available, _impaired, lost, _unjudged] = tick.part.volumes;
+    let [_available, _impaired, lost, unjudged] = tick.part.volumes;
     let rows = &tick.survey.status.shards;
     let row = rows.iter().find(|row| row.shard == id(1)).unwrap();
     Reading {
@@ -956,6 +957,7 @@ fn reading(cell: &Cell, tick: &Tick) -> Reading {
             .map(|row| row.standby),
         reserves: reserves(&tick.survey, 1),
         lost,
+        unjudged,
     }
 }
 
@@ -1020,6 +1022,7 @@ fn a_single_reach_shard_past_its_first_attempt_reads_protected_and_runs_no_clock
             label: Some(Standby::Unneeded),
             reserves: false,
             lost: 0,
+            unjudged: 0,
         };
         let first = seen.iter().find(|(_, read)| *read != protected);
         if let Some(first) = first {
@@ -1092,11 +1095,11 @@ fn an_impaired_volume_keeps_a_single_reach_shard_impaired_and_its_clock_closed_a
                 assert_eq!(row, impaired, "{case}: {read:?}");
                 let slot = Blocker::VolumeImpaired.position();
                 assert_eq!(read.blockers[slot], 1, "{case}: {read:?}");
-                let shown = (read.exposure_us, read.clock_us);
+                let shown = (read.exposure_us, read.clock_us, read.overdue);
                 let open = Some(*elapsed_us);
                 match reach {
-                    Reach::Shared => assert_eq!(shown, (open, open), "{case}: {read:?}"),
-                    _ => assert_eq!(shown, (None, None), "{case}: {read:?}"),
+                    Reach::Shared => assert_eq!(shown, (open, open, false), "{case}: {read:?}"),
+                    _ => assert_eq!(shown, (None, None, false), "{case}: {read:?}"),
                 }
             }
             cell.clean();
@@ -1483,7 +1486,6 @@ fn the_release_of_an_omitted_single_reach_shards_census_entry_alarms_on_each_tur
 
 fn starts_beside(reach: Reach, impaired: bool) -> Vec<u32> {
     use super::survey::{Scene, bounds_with, records, volume_record};
-    use crate::failover::loss::Health;
     use crate::storage::store_tests::OWNER;
     let owners = [(1, OWNER), (2, 13), (3, 13), (4, OWNER), (5, OWNER)];
     let shards = owners.map(|(number, owner)| {
@@ -1584,7 +1586,11 @@ fn a_single_reach_shards_own_unconfirmed_loss_counts_in_its_slot_and_runs_no_clo
             };
             let assert_decided = |read: &Reading, now_us: u64, at: &str| {
                 let counts = (read.blockers[slot], read.lost);
-                assert_eq!((read.state, counts), (decided, (0, 1)), "{case} {at}");
+                let row = (read.state, read.blocker);
+                assert_eq!((row, counts), ((decided, None), (0, 1)), "{case} {at}");
+                if reach != Reach::Shared {
+                    assert_eq!(read.label, Some(Standby::Unneeded), "{case} {at}");
+                }
                 assert_clock(read, now_us, at);
             };
             let before = tick_until(&mut cell, decided);
@@ -1615,6 +1621,58 @@ fn a_single_reach_shards_own_unconfirmed_loss_counts_in_its_slot_and_runs_no_clo
             assert_decided(&reading(&cell, &tick), cell.now_us, "after");
             cell.clean();
         }
+    }
+}
+
+#[test]
+fn a_volume_in_error_with_no_status_value_leaves_a_single_reach_shard_protected_and_uncounted() {
+    use crate::failover::zone_loop::evidence::{ListedVolumeState, VolumeStatus};
+    let unvalued = condition(ListedVolumeState::Error, VolumeStatus::InsufficientData);
+    for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
+        let mut cell = Cell::new(HOSTS, 1);
+        with_reach(&cell, reach);
+        assert!(cell.shard(1).attempts > 0, "{reach:?}");
+        cell.fixture.world.volume(volume(1), unvalued);
+        for at in 0..4 {
+            let tick = super::slot_host::part_tick(&mut cell);
+            let read = reading(&cell, &tick);
+            assert_eq!(
+                (read.lost, read.unjudged),
+                (0, 1),
+                "{reach:?} {at}: {read:?}"
+            );
+            let loss = Blocker::LossUnconfirmed.position();
+            let impaired = Blocker::VolumeImpaired.position();
+            let slots = (read.blockers[loss], read.blockers[impaired]);
+            assert_eq!(slots, (0, 0), "{reach:?} {at}: {read:?}");
+            match reach {
+                Reach::Shared => {
+                    assert_ne!(read.state, ShardState::Protected, "{at}: {read:?}");
+                    assert_eq!(read.clock_us, Some(at * 10 * S), "{at}: {read:?}");
+                }
+                _ => {
+                    let row = (read.state, read.blocker, read.label);
+                    let protected = (ShardState::Protected, None, Some(Standby::Unneeded));
+                    assert_eq!(row, protected, "{reach:?} {at}");
+                    let closed = (read.exposure_us, read.clock_us, read.overdue);
+                    assert_eq!(closed, (None, None, false), "{reach:?} {at}: {read:?}");
+                    assert_no_plan(&tick.survey, &format!("{reach:?} {at}"));
+                }
+            }
+            cell.now_us += 10 * S;
+        }
+        cell.fixture.world.volume(volume(1), error());
+        let decided = match reach {
+            Reach::Shared => ShardState::Replacing { phase: Phase::Open },
+            _ => ShardState::Protected,
+        };
+        let valued = tick_until(&mut cell, decided);
+        assert_eq!(
+            (valued.lost, valued.unjudged),
+            (1, 0),
+            "{reach:?}: {valued:?}"
+        );
+        cell.clean();
     }
 }
 
