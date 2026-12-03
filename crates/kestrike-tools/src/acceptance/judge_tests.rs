@@ -2162,3 +2162,6 @@ fn an_accepted_power_with_a_null_value_adds_no_quantitative_reason() {
         ["power None is provisional"]
     );
 }
+
+#[path = "judge_calls_tests.rs"]
+mod calls;
