@@ -59,9 +59,9 @@ The snapshot directory, written by the store's reader:
      bytes; a snapshot path or alarm name with a control character or no UTF-8 form.
   2. Refuse unless `sts get-caller-identity` names `identity`. From here each call is cut at the run's deadline, and a
      deadline passed before `injection/` is made is a refusal.
-  3. Refuse a malformed, stale or inconsistent snapshot, a cut before the package's baseline window starts (the judge
-     shows no stop from one), an owned shard with no witness key in the package or a witness key of a shard the target
-     does not own, a status read of the declared set that fails, names another set or shows an instance not running (a
+  3. Refuse a malformed, stale or inconsistent snapshot, a cut before the package's baseline window starts (by the
+     judge's `read_in_windows`, the test its reach shows no stop behind such a read by), an owned shard with no
+     witness key in the package or a witness key of a shard the target does not own, a status read of the declared set that fails, names another set or shows an instance not running (a
      run left open), a `roles.json` past the judge's file size, and a deadline passed before `injection/` is made. Make
      `injection/`, hold its lock (`flock`) to the run's end and write `roles.json`; a failure before it stands removes
      `injection/` again and is a refusal. Apply the judge's pre-stop reach conditions (`roles_reach`, with its working
@@ -628,7 +628,7 @@ def read_snapshot(operator, package, names, now):
          f"{sorted(set(package['shards']) - set(records))}")
     need(len(times) == 1, f"shards.jsonl holds read times {sorted(times)}, not one cut")
     (cut,), earliest = times, set(times)
-    need(package["baseline"]["start"] <= cut, f"shards.jsonl's cut {cut} lies before the baseline window starts")
+    need(judge.read_in_windows(package, cut), f"shards.jsonl's cut {cut} lies before the baseline window starts")
     for i, row in lines("hosts.jsonl"):
         what = f"hosts.jsonl line {i}"
         need(isinstance(row, dict) and set(row) == {"host", "instance", "report"}, f"{what} holds other keys than "

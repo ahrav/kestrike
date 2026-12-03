@@ -6,9 +6,9 @@ game-day catalog and `HeldUnderSetCatalog` runs every one of its cases again und
 budgets set to values other than the fixture's working values, its prerequisites met and a runbook named. `Refusals`
 holds the cases that refuse before a budget is read. The cases cover the held record and its byte-equal rerun, the
 controls of each of the eleven rules with the vacuity check that replaces each rule by one that holds, the boundaries
-of the rules' windows and counts, the end of observation at a restoration inside the run window, the reach oracle, the
-abort mark, unobserved rules, the refusals that write no record, the simulation kind, the grade `scripts/readiness.py`
-gives each record, and the command line."""
+of the rules' windows and counts, the end of observation at a restoration inside the run window, the rows a file holds
+outside its span, the reach oracle, the abort mark, unobserved rules, the refusals that write no record, the simulation
+kind, the grade `scripts/readiness.py` gives each record, and the command line."""
 
 import contextlib
 import copy
@@ -28,6 +28,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from collections import namedtuple
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -1970,19 +1971,39 @@ class ClockAndCoverage(Judging):
             last, moved = ev.records("s5")[0], {"owner": "h4", "standby": "h3"}
             ev["records/s5.jsonl"] = [{**last, **moved}, {**last, "time": 104.3, **moved}, {**last, "time": 104.6}]
 
-        record = self.assert_pair(planted(error, owned_by_h4_then_h3), "FAILED_TO_INJECT", "INCONCLUSIVE")
+        # The two earlier versions name h4 owner of the tenure roles.json pins on h3: one-owner-per-tenure reads its
+        # two owners, and no other safety rule reads a change. With those versions of generation 4 it holds too.
+        record = self.assert_pair(planted(error, owned_by_h4_then_h3), "HALTED", "DISPROVEN")
+        self.assertEqual(self.results(record, "disproven"), {"one-owner-per-tenure"})
+        self.assertEqual(self.results(record, "held"), set(SAFETY) - {"one-owner-per-tenure"})
+        self.assertIsNone(record["rules"]["others-keep-owner"]["guardrail"])
+
+        def of_generation_4(ev):
+            for version in ev.records("s5")[:2]:
+                version["generation"] = 4
+
+        record = self.assert_pair(planted(error, owned_by_h4_then_h3, of_generation_4), "FAILED_TO_INJECT",
+                                  "INCONCLUSIVE")
         self.assertEqual(self.results(record, "held"), set(SAFETY))
         self.assertIsNone(record["rules"]["others-keep-owner"]["guardrail"])
         # Without the version at 50 the file holds none surely before the read, which may then name a version
         # ahead of the file that equals the one at 104.6: the version at 104.3 would follow the read. The three
-        # safety rules that read the versions are unobserved, and no guardrail is named.
-        record = self.assert_pair(planted(error, owned_by_h4_then_h3, lambda ev: ev.records("s5").pop(0)),
-                                  "FAILED_TO_INJECT", "INCONCLUSIVE")
-        self.assertEqual(self.results(record, "held"), {"no-volume-created", "no-replacement-receipt"})
-        self.assertEqual(record["rules"]["no-generation-change"]["detail"], [
-            "records/s5.jsonl covers no version of s5 surely before the roles read, so a version ahead of the one "
-            "the read names may follow the read"])
-        self.assertIsNone(record["rules"]["others-keep-owner"]["guardrail"])
+        # safety rules that read the versions are unobserved, and no guardrail is named. The version at 104.3
+        # names h4 owner of the pinned tenure, which one-owner-per-tenure reads as its second owner; with that
+        # version of generation 4 the rule is unobserved with the other two.
+        for plants, disproven in (((), {"one-owner-per-tenure"}),
+                                  ((lambda ev: ev.records("s5")[0].update(generation=4),), set())):
+            with self.subTest(without_the_version_at_50=sorted(disproven)):
+                record = self.record(planted(error, owned_by_h4_then_h3, lambda ev: ev.records("s5").pop(0),
+                                             *plants))[1]
+                self.assertEqual((record["run_status"], record["verdict"]), ("HALTED", "DISPROVEN") if disproven
+                                 else ("FAILED_TO_INJECT", "INCONCLUSIVE"))
+                self.assertEqual(self.results(record, "disproven"), disproven)
+                self.assertEqual(self.results(record, "held"), {"no-volume-created", "no-replacement-receipt"})
+                self.assertEqual(record["rules"]["no-generation-change"]["detail"], [
+                    "records/s5.jsonl covers no version of s5 surely before the roles read, so a version ahead of "
+                    "the one the read names may follow the read"])
+                self.assertIsNone(record["rules"]["others-keep-owner"]["guardrail"])
 
     def test_a_blocker_stamped_the_clock_error_inside_a_drains_end_is_undecided(self):
         def error(ev):
@@ -2305,10 +2326,23 @@ class ClockAndCoverage(Judging):
         # start is whole.
         self.assert_pair(planted(lambda ev: ev.roles.update(time=95), spanning("provider.jsonl", 100)), "COMPLETED",
                          "HELD")
-        # A contradiction the rows show outranks the short span, and a span from the baseline's start is whole.
+        # A contradiction the rows show outranks the short span: the tenure's two activations stand in the package,
+        # the first ahead of the span.
         self.assert_disproven(planted(activated_again, spanning("activations.jsonl", 100)), tenure)
-        self.assert_pair(planted(lambda ev: ev.package["baseline"].update(start=50),
-                                 *(spanning(rel, 50) for rel in Evidence()["coverage.json"])), "COMPLETED", "HELD")
+        # A span from the baseline's start is whole over files that hold no row ahead of it. The fixture's
+        # activations at 5 to 12 stand ahead of a span from 50: the rule would compare them, their collection
+        # vouches for none, and the rule gives no pass over them.
+        def from_50(ev):
+            ev.package["baseline"]["start"] = 50
+
+        record = self.assert_pair(planted(from_50, *(spanning(rel, 50) for rel in Evidence()["coverage.json"])),
+                                  "COMPLETED", "INCONCLUSIVE")
+        self.assertEqual(self.results(record, "unobserved"), tenure)
+        self.assertEqual(record["rules"]["one-owner-per-tenure"]["detail"], [
+            "activations.jsonl holds 5 rows outside its span, where its collection vouches for no owner and no "
+            "activation"])
+        self.assert_pair(planted(from_50, *(span_of(rel, **{"from": 50}) for rel in Evidence()["coverage.json"])),
+                         "COMPLETED", "HELD")
 
         # A run window from 40 that starts before the baseline window, from 70: both rules that read the two windows
         # read from 40. The reconciler's CreateVolume and receipt, at 90 and 40 in the fixture, are dated before 40.
@@ -2914,7 +2948,13 @@ class Edges(Judging):
             ev["records/s5.jsonl"] = [{**first, "time": 104.3, "owner": "h4", "standby": "h3"},
                                       {**first, "time": 104.6}, {**first, "time": 130, **moved}]
 
-        record = self.assert_pair(planted(clock_error(1), changed_behind_an_unread_start), "FAILED_TO_INJECT",
+        # The version at 104.3 names h4 owner of the tenure roles.json pins on h3, so one-owner-per-tenure reads
+        # its two owners; with that version of generation 4 no safety rule is contradicted.
+        record = self.assert_disproven(planted(clock_error(1), changed_behind_an_unread_start),
+                                       {"one-owner-per-tenure"}, "HALTED")
+        self.assertEqual(record["rules"]["others-keep-owner"]["guardrail"], GUARD["roleless"])
+        record = self.assert_pair(planted(clock_error(1), changed_behind_an_unread_start,
+                                          lambda ev: ev.records("s5")[0].update(generation=4)), "FAILED_TO_INJECT",
                                   "INCONCLUSIVE")
         self.assertEqual(record["rules"]["others-keep-owner"]["guardrail"], GUARD["roleless"])
         # With the roles read at 120, `one-owner-per-tenure` counts h4's activation at the stop (112).
@@ -2966,9 +3006,18 @@ class Edges(Judging):
                          GUARD["roleless"])
         self.assert_disproven(planted(*late({"time": 113.5, **twice[0]}, {"time": 115, **twice[1]}, **twice[1])),
                               {"changes-hands-once"}, "HALTED")
-        # h4 owns the tenure (generation 5, attempts 1) that h3 held: a conflict when that version follows the stop.
-        self.assertEqual(word("one-owner-per-tenure", *late({"time": 112.5, **other}, **other)), "unobserved")
-        self.assert_disproven(planted(*late({"time": 113.5, **other}, **other)), {"one-owner-per-tenure"}, "HALTED")
+        # h4 owns the tenure (generation 5, attempts 1) that h3 held, in the version roles.json pins: the pinned
+        # tenure has two owners wherever that version stands. Where the read names h4 at the next attempt, the
+        # conflict is one of an earlier tenure, and it counts when the version follows the stop.
+        for time in (112.5, 113.5):
+            with self.subTest(a_second_owner_of_the_pinned_tenure_at=time):
+                self.assert_disproven(planted(*late({"time": time, **other}, **other)), {"one-owner-per-tenure"},
+                                      "HALTED")
+        next_attempt = {"time": 115, **other, "attempts": 2}
+        self.assertEqual(word("one-owner-per-tenure", *late({"time": 112.5, **other}, next_attempt, **other,
+                                                            attempts=2)), "unobserved")
+        self.assert_disproven(planted(*late({"time": 113.5, **other}, next_attempt, **other, attempts=2)),
+                              {"one-owner-per-tenure"}, "HALTED")
         # Where the stop may follow a version naming the target owner, s5 may be the target's own: the guardrail of
         # a shard with no role on the target is not met, and the shard needs a witness key only when every version
         # the stop may follow names the target.
@@ -2999,14 +3048,14 @@ class Edges(Judging):
         ev = planted(lambda ev: ev.roles.update(time=120))
         ev.package["witness"].append({"key": "img/k5", "shard": "s5", "sha256": hashlib.sha256(b"k5").hexdigest()})
         loaded = gj.load_evidence(ev.bytes())
-        loaded["origin.jsonl"] = []
-        first, rules = loaded["records/s5.jsonl"][0], ("no-generation-change", "one-owner-per-tenure",
-                                                       "changes-hands-once")
+        loaded["rows"]["origin.jsonl"] = []
+        first, rules = gj.covered(loaded, "records/s5.jsonl")[0], ("no-generation-change", "one-owner-per-tenure",
+                                                                   "changes-hands-once")
 
         def judged_at(error, times, versions):
             loaded["package"]["clock_error_seconds"] = error
             rows = [first] + [{**first, **v, "time": times[i]} for i, v in enumerate(versions)]
-            loaded["records/s5.jsonl"] = rows
+            loaded["rows"]["records/s5.jsonl"] = rows
             loaded["injection/roles.json"]["shards"]["s5"] = {k: rows[-1][k] for k in gj.VERSION}
             record = gj.judge(loaded, self.catalog, FIS, rd)["rules"]
             return [record[r]["result"] for r in rules] + [record["others-keep-owner"]["guardrail"]]
@@ -3029,7 +3078,16 @@ class Edges(Judging):
             return lambda ev: ev.activations(host).append({"shard": "s1", "generation": 7, "attempt": epoch,
                                                            "time": time})
 
-        for name, plant in (("record owners before the read", two_record_owners_before_the_read),
+        def earlier_tenure(ev):
+            # The versions at 50 and 60 name h3 and h4 owners of generation 4, not of the pinned tenure.
+            for version in ev.records("s5")[:2]:
+                version["generation"] = 4
+
+        # The version roles.json pins is an observation at the reference: h4 owned its tenure at 60, so the tenure
+        # has two owners, wherever the row at 60 stands. Two owners of an earlier tenure are compared against.
+        self.assert_disproven(planted(two_record_owners_before_the_read), {"one-owner-per-tenure"})
+        for name, plant in (("record owners of an earlier tenure before the read",
+                             lambda ev: (two_record_owners_before_the_read(ev), earlier_tenure(ev))),
                             ("an activation before the roles read", activation("h4", 2, 104)),
                             ("an activation at the run window's end", activation("h4", 4, 400)),
                             ("a version at the run window's end", at("s1", {"time": 400, "owner": "h3"}))):
@@ -3333,6 +3391,13 @@ class Edges(Judging):
             with self.subTest(unmet=name):
                 record = self.assert_pair(planted(plant), "FAILED_TO_INJECT", "INCONCLUSIVE")
                 self.assertTrue(any(words in d for d in record["reach"]["detail"]), record["reach"]["detail"])
+        # A read at the baseline window's start shows the stop. The bound is `read_in_windows`, the test the stop
+        # controller refuses a snapshot's cut by: with it replaced by one that fails, the held fixture shows no stop.
+        self.assert_pair(planted(before_the_windows, lambda ev: ev.roles.update(time=70)), "COMPLETED", "HELD")
+        with mock.patch.object(gj, "read_in_windows", return_value=False):
+            record = self.assert_pair(Evidence(), "FAILED_TO_INJECT", "INCONCLUSIVE")
+        self.assertIn("the baseline and run windows leave part of the span from the roles read to the stop unobserved",
+                      record["reach"]["detail"])
 
     def test_every_pinned_witness_key_is_judged(self):
         self.assert_pair(planted(second_key), "COMPLETED", "HELD")
@@ -3574,6 +3639,512 @@ class Restoration(Judging):
                 self.assertEqual(result(plant, restored(300)), "disproven")
 
 
+def span_of(rel, *rows, keep=True, **span):
+    """The collection of the row file `rel` over `span` (`from`, `to`; the fixture's where one is left out): the rows
+    of the file inside that span other than `rows`, and with `keep` the rows `rows` too, wherever they are stamped. A
+    row of `activations.jsonl` is (host, activation)."""
+    def plant(ev):
+        bounds = ev["coverage.json"][rel]
+        bounds.update(span)
+
+        def stays(row, host=None):
+            return bounds["from"] <= row["time"] <= bounds["to"] and (row if host is None else (host, row)) not in rows
+
+        if rel == "activations.jsonl":
+            for line in ev[rel]:
+                line["activations"] = [a for a in line["activations"] if stays(a, line["host"])]
+            for host, activation in rows if keep else ():
+                ev.activations(host).append(activation)
+        else:
+            ev[rel] = sorted([*filter(stays, ev[rel]), *(rows if keep else ())], key=lambda r: r["time"])
+    return plant
+
+
+def stamped(shard, time, **changes):
+    """The held fixture's first version of `shard`, stamped `time` and changed by `changes`."""
+    return {**Evidence().records(shard)[0], "time": time, **changes}
+
+
+def versions(shard, *rows):
+    return lambda ev: ev.files.update({f"records/{shard}.jsonl": list(rows)})
+
+
+def activation(shard, generation, attempt, time):
+    return {"shard": shard, "generation": generation, "attempt": attempt, "time": time}
+
+
+def hit(key, host, time):
+    digest = next(w["sha256"] for w in Evidence().package["witness"] if w["key"] == key)
+    return {"key": key, "host": host, "time": time, "outcome": "hit", "sha256": digest}
+
+
+def burst(start, n):
+    """`n` origin requests four a second from `start`, as rows."""
+    return [{"time": start + i / 4, "key": f"img/burst-{i}"} for i in range(n)]
+
+
+def create_volume(time):
+    return {"event": "CreateVolume", "principal": "reconciler", "time": time}
+
+
+def baseline_from_50(ev):
+    ev.package["baseline"]["start"] = 50
+
+
+def activated_again(ev):
+    """h2 activates s4's tenure (generation 3, attempts 1) a second time at 200; its first activation stands at 5."""
+    ev.activations("h2").append(activation("s4", 3, 2, 200))
+
+
+def late_read_of_generation_6(ev):
+    """The roles read at 120, behind the stop, names s5 at generation 6."""
+    ev.roles["time"], ev.roles["shards"]["s5"]["generation"] = 120, 6
+
+
+# A plant of rows outside a file's span: the rule (or the reach) that would read them, the file, what the rows are,
+# the plants both twins share, the span, the rows, the kind of the judgment that would read them, the reading asserted
+# for the rule with the rows outside the span, its reading with the same rows in the fixture's whole span, and for a
+# judgment of kind 2 that contradicts inside the span, rows the span leaves room for that undo the contradiction. A
+# rule's reading is (result, guardrail by its GUARD key or None), the reach's is the list of its details that name s5,
+# and a refusal reads "refused". The kinds:
+#   1  the rows contradict the rule by themselves or beside rows that stand, so the rule reads as with the rows
+#      inside the span, and not as the collection without them reads;
+#   2  the judgment needs the absence of a row or that no row stands between two rows, so the rule and every other
+#      rule read as over the collection without the rows;
+#   3  the rows contradict nothing, the rule would read them, and it gives no pass: it holds over the collection
+#      without them and with them inside the span.
+Plant = namedtuple("Plant", "rule rel rows_are setup span rows kind reading inside undo", defaults=((),))
+UNREAD, HOLDS = ("unobserved", None), ("held", None)
+S1_WRITE = stamped("s1", 125, owner="h2", standby=None, attempts=2)
+S1_ENROLLED = stamped("s1", 150, owner="h2", standby="h4", attempts=2)
+S1_TO_ITS_WRITE = versions("s1", stamped("s1", 50), S1_WRITE)
+# s1 owned by its standby h2 at 40, at generation 6: roles.json pins s1 on the target at generation 7.
+S1_EARLIER = stamped("s1", 40, owner="h2", standby="h4", generation=6)
+S5_OWNER_BACK = versions("s5", stamped("s5", 50), stamped("s5", 104.4, owner="h4", standby="h3"), stamped("s5", 104.7))
+S5_GENERATION_BACK = versions("s5", stamped("s5", 50), stamped("s5", 104.4, generation=6), stamped("s5", 104.7))
+# A version of s5 other than the one the read names, in the room a span from 60 leaves behind the version at 50.
+S5_BETWEEN = stamped("s5", 55, standby="h2")
+S1_BLOCKER = {"shard": "s1", "time": 130, "name": "no spare host"}
+K2_ORIGIN = {"time": 120, "key": "img/k2"}
+RECONCILER_RECEIPT = {"shard": "s2", "principal": "reconciler"}
+SHORT_OF_THE_STOP = ("the collection of records/s5.jsonl spans [{}, {}], short of the span from the roles read to the "
+                     "stop")
+ANOTHER_STANDBY = ("shard s5 names owner h3 and standby h2 at {}, between the roles read and the stop or within the "
+                   "clock error of either")
+# Rows stamped before their file's `from`. The fixture reads the roles at 105, sends the stop at 110 and reads the
+# target stopped at 112, with the baseline window [0, 100) and the run window [100, 400).
+AHEAD = (
+    Plant("takeover", "records/s1.jsonl", "the one version of an owned shard, owned by its standby at an earlier "
+          "generation", (versions("s1"),), {"from": 50}, [S1_EARLIER], 2, ("disproven", None), "refused"),
+    Plant("takeover", "records/s1.jsonl", "the takeover write and the enrollment", (), {"from": 200},
+          [S1_WRITE, S1_ENROLLED], 2, UNREAD, HOLDS),
+    Plant("others-keep-owner", "records/s5.jsonl", "the last version before the read, which the read names, with "
+          "another owner beside the read behind it", (clock_error(1), S5_OWNER_BACK), {"from": 60},
+          [stamped("s5", 50)], 2, UNREAD, ("unobserved", "roleless"), [S5_BETWEEN]),
+    Plant("others-keep-owner", "records/s5.jsonl", "another owner surely after the read", (), {"from": 108},
+          [stamped("s5", 107, owner="h4", standby="h3")], 1, ("unobserved", "roleless"), ("unobserved", "roleless")),
+    Plant("no-volume-created", "provider.jsonl", "the reconciler's CreateVolume in the run window", (),
+          {"from": 200}, [create_volume(150)], 1, ("disproven", "create"), ("disproven", "create")),
+    Plant("no-generation-change", "records/s5.jsonl", "the last version before the read, which the read names, "
+          "with another generation beside the read behind it", (clock_error(1), S5_GENERATION_BACK), {"from": 60},
+          [stamped("s5", 50)], 2, UNREAD, ("disproven", "generation"), [S5_BETWEEN]),
+    Plant("no-generation-change", "records/s5.jsonl", "another generation surely after the read", (),
+          {"from": 108}, [stamped("s5", 107, generation=6)], 1, ("disproven", "generation"),
+          ("disproven", "generation")),
+    Plant("no-generation-change", "records/s5.jsonl", "the last version before the stop, behind a read at 120 that "
+          "names a later generation", (late_read_of_generation_6,
+                                       versions("s5", stamped("s5", 50), stamped("s5", 115, generation=6))),
+          {"from": 100}, [stamped("s5", 50)], 2, UNREAD, ("disproven", "generation"),
+          [stamped("s5", 80, generation=6)]),
+    Plant("no-generation-change", "records/s5.jsonl", "another generation surely after the stop, behind a read at "
+          "120", (clock_error(1), late_read_of_generation_6,
+                  versions("s5", stamped("s5", 113.5), stamped("s5", 115, generation=6))),
+          {"from": 114}, [stamped("s5", 113.5)], 1, ("disproven", "generation"), ("disproven", "generation")),
+    Plant("one-owner-per-tenure", "records/s4.jsonl", "another owner of a tenure, before both windows",
+          (baseline_from_50,), {"from": 50}, [stamped("s4", 30, owner="h4")], 1, ("disproven", None),
+          ("disproven", None)),
+    Plant("one-owner-per-tenure", "records/s4.jsonl", "an earlier version of a tenure under its one owner, before "
+          "both windows", (baseline_from_50,), {"from": 50}, [stamped("s4", 30)], 3, UNREAD, HOLDS),
+    Plant("one-owner-per-tenure", "records/s1.jsonl", "a second owner of the tenure roles.json pins, before the "
+          "roles read", (versions("s1"),), {"from": 50}, [stamped("s1", 40, owner="h2", standby="h4")], 1,
+          ("disproven", None), "refused"),
+    Plant("one-owner-per-tenure", "records/s1.jsonl", "that owner at an earlier generation than the pinned one",
+          (versions("s1"),), {"from": 50}, [S1_EARLIER], 2, UNREAD, "refused"),
+    Plant("one-owner-per-tenure", "records/s1.jsonl", "the versions two activations are made under", (),
+          {"from": 200}, [S1_WRITE, S1_ENROLLED], 2, UNREAD, HOLDS),
+    Plant("one-owner-per-tenure", "activations.jsonl", "a tenure's first activation, before both windows",
+          (baseline_from_50, activated_again), {"from": 50}, [("h2", activation("s4", 3, 2, 5))], 1,
+          ("disproven", None), ("disproven", None)),
+    Plant("one-owner-per-tenure", "activations.jsonl", "a tenure's first activation, inside the baseline window",
+          (activated_again,), {"from": 100}, [("h2", activation("s4", 3, 2, 5))], 1, ("disproven", None),
+          ("disproven", None)),
+    Plant("one-owner-per-tenure", "activations.jsonl", "a tenure's one activation, before both windows",
+          (baseline_from_50,), {"from": 50}, [("h2", activation("s4", 3, 2, 5))], 3, UNREAD, HOLDS),
+    Plant("standby-again", "records/s4.jsonl", "the enrollment", (), {"from": 190},
+          [stamped("s4", 180, standby="h3")], 2, UNREAD, HOLDS),
+    Plant("standby-again", "blockers.jsonl", "the blocker of an unenrolled shard", (unenrolled,), {"from": 140},
+          [S1_BLOCKER], 2, UNREAD, HOLDS),
+    Plant("standby-again", "blockers.jsonl", "that blocker, under an unmet reach that shows the stop",
+          (stands_by_for_none, unenrolled), {"from": 140}, [S1_BLOCKER], 2, UNREAD, UNREAD),
+    Plant("origin-load", "origin.jsonl", "a burst after the stop", (), {"from": 150}, burst(120, 100), 2, UNREAD,
+          ("disproven", "origin"), burst(0, 400)),
+    Plant("origin-load", "origin.jsonl", "a burst of the baseline, under a busy interval", (flood(190, 60),),
+          {"from": 50}, burst(0, 150), 2, UNREAD, HOLDS),
+    Plant("origin-load", "origin.jsonl", "that burst, under an unmet reach", (stands_by_for_none, flood(190, 60)),
+          {"from": 50}, burst(0, 150), 2, UNREAD, UNREAD),
+    Plant("witness-first-hit", "witness.jsonl", "a first hit on another host", (witness_rows("img/k3"),),
+          {"from": 138}, [hit("img/k3", "h3", 135)], 2, UNREAD, ("disproven", None), [hit("img/k3", "h2", 131)]),
+    Plant("witness-first-hit", "records/s1.jsonl", "the takeover write", (), {"from": 130}, [S1_WRITE], 2, UNREAD,
+          HOLDS),
+    Plant("no-origin-before-hit", "witness.jsonl", "the first hit, ahead of an origin request",
+          (origin_request(150),), {"from": 145}, [hit("img/k2", "h3", 141)], 2, UNREAD, HOLDS),
+    Plant("no-origin-before-hit", "origin.jsonl", "an origin request between the stop and the first hit", (),
+          {"from": 125}, [K2_ORIGIN], 1, ("disproven", None), ("disproven", None)),
+    Plant("no-replacement-receipt", "records/receipts.jsonl", "the reconciler's receipt in the run window", (),
+          {"from": 200}, [{**RECONCILER_RECEIPT, "time": 150}], 1, ("disproven", "receipt"), ("disproven", "receipt")),
+    Plant("changes-hands-once", "records/s5.jsonl", "the last version before the read, which the read names, with "
+          "the owner there and back beside the read behind it", (clock_error(1), S5_OWNER_BACK), {"from": 60},
+          [stamped("s5", 50)], 2, UNREAD, ("disproven", "twice"), [S5_BETWEEN]),
+    Plant("changes-hands-once", "records/s5.jsonl", "a second owner surely after the read",
+          (versions("s5", stamped("s5", 50), stamped("s5", 108.5)),), {"from": 108},
+          [stamped("s5", 107, owner="h4", standby="h3")], 1, ("disproven", "twice"), ("disproven", "twice")),
+    Plant("the reach", "records/s5.jsonl", "another standby between the roles read and the stop", (),
+          {"from": 108}, [stamped("s5", 107, standby="h2")], 2, [SHORT_OF_THE_STOP.format(108, 400)],
+          [ANOTHER_STANDBY.format(107)]),
+)
+# Rows stamped after their file's `to`, which lies before the run window's end.
+BEHIND = (
+    Plant("takeover", "records/s1.jsonl", "a last version of another volume", (S1_TO_ITS_WRITE,), {"to": 140},
+          [{**S1_ENROLLED, "volume": "vol-x"}], 1, ("disproven", None), ("disproven", None)),
+    Plant("others-keep-owner", "records/s5.jsonl", "another owner", (), {"to": 150},
+          [stamped("s5", 200, owner="h4", standby="h3", attempts=2)], 1, ("disproven", "roleless"),
+          ("disproven", "roleless")),
+    Plant("no-volume-created", "provider.jsonl", "the reconciler's CreateVolume in the run window", (),
+          {"to": 300}, [create_volume(350)], 1, ("disproven", "create"), ("disproven", "create")),
+    Plant("no-generation-change", "records/s4.jsonl", "another generation", (versions("s4", stamped("s4", 50)),),
+          {"to": 170}, [stamped("s4", 180, standby="h3", generation=4)], 1, ("disproven", "generation"),
+          ("disproven", "generation")),
+    Plant("one-owner-per-tenure", "records/s1.jsonl", "the successor under the tenure roles.json pins on the "
+          "target", (S1_TO_ITS_WRITE,), {"to": 140}, [{**S1_ENROLLED, "attempts": 1}], 1, ("disproven", None),
+          ("disproven", None)),
+    Plant("one-owner-per-tenure", "activations.jsonl", "a second host activating a tenure", (), {"to": 125.5},
+          [("h4", activation("s1", 7, 4, 126))], 1, ("disproven", "activation"), ("disproven", "activation")),
+    Plant("standby-again", "records/s4.jsonl", "the enrollment", (), {"to": 170},
+          [stamped("s4", 180, standby="h3")], 2, UNREAD, HOLDS),
+    Plant("standby-again", "blockers.jsonl", "the blocker of an unenrolled shard", (unenrolled,), {"to": 120},
+          [S1_BLOCKER], 2, UNREAD, HOLDS),
+    Plant("standby-again", "blockers.jsonl", "that blocker, under an unmet reach that shows the stop",
+          (stands_by_for_none, unenrolled), {"to": 120}, [S1_BLOCKER], 2, UNREAD, UNREAD),
+    Plant("origin-load", "origin.jsonl", "a burst", (), {"to": 180}, burst(190, 100), 1, ("disproven", "origin"),
+          ("disproven", "origin")),
+    Plant("witness-first-hit", "witness.jsonl", "a first hit on another host", (witness_rows("img/k3"),),
+          {"to": 141.5}, [hit("img/k3", "h3", 142)], 2, UNREAD, ("disproven", None), [hit("img/k3", "h2", 141.8)]),
+    Plant("witness-first-hit", "records/s1.jsonl", "the takeover write and the enrollment", (), {"to": 120},
+          [S1_WRITE, S1_ENROLLED], 2, UNREAD, HOLDS),
+    Plant("no-origin-before-hit", "witness.jsonl", "the first hit, ahead of an origin request",
+          (origin_request(150),), {"to": 140.5}, [hit("img/k2", "h3", 141)], 2, UNREAD, HOLDS),
+    Plant("no-origin-before-hit", "origin.jsonl", "an origin request between the stop and the first hit", (),
+          {"to": 115}, [K2_ORIGIN], 1, ("disproven", None), ("disproven", None)),
+    Plant("no-replacement-receipt", "records/receipts.jsonl", "the reconciler's receipt in the run window", (),
+          {"to": 300}, [{**RECONCILER_RECEIPT, "time": 350}], 1, ("disproven", "receipt"), ("disproven", "receipt")),
+    Plant("changes-hands-once", "records/s1.jsonl", "a second change of owner", (S1_TO_ITS_WRITE,), {"to": 140},
+          [{**S1_ENROLLED, "owner": "h3", "attempts": 3}], 1, ("disproven", "twice"), ("disproven", "twice")),
+    Plant("the reach", "records/s5.jsonl", "another standby between the roles read and the stop", (), {"to": 109},
+          [stamped("s5", 109.5, standby="h2")], 2, [SHORT_OF_THE_STOP.format(0, 109)], [ANOTHER_STANDBY.format(109.5)]),
+)
+
+
+class Spans(Judging):
+    """A row a file holds outside the span `coverage.json` names for it stands in the package, and its collection
+    vouches for no row beside it. A rule reads it as a contradiction that rests on rows that stand, and as a row it
+    gives no pass over, and as nothing else: no first, last or only row of its kind, and no row that removes a
+    contradiction. Each plant names the rule, or the reach, that would read its rows and the file that holds them;
+    the cases run under the blocked catalog copy."""
+
+    def told(self, ev):
+        """(the record of `ev` without its seal, or None; the refusal, or None)."""
+        _, record, refusal = self.judge(ev)
+        return record and {k: v for k, v in record.items() if k != "seal"}, refusal
+
+    @staticmethod
+    def guard(rule):
+        return next((key for key, text in GUARD.items() if text == rule["guardrail"]), None)
+
+    def outline(self, told):
+        """The pair, whether the reach is met, and each rule's (result, guardrail) of a record; a refusal's text."""
+        record, refusal = told
+        return refusal if record is None else (record["run_status"], record["verdict"], record["reach"]["met"], {
+            name: (rule["result"], self.guard(rule)) for name, rule in record["rules"].items()})
+
+    def reading(self, told, rule):
+        record, _ = told
+        if record is None:
+            return "refused"
+        if rule == "the reach":
+            return [detail for detail in record["reach"]["detail"] if "s5" in detail]
+        return record["rules"][rule]["result"], self.guard(record["rules"][rule])
+
+    def test_behind_the_loader_a_collected_files_rows_stand_under_the_two_sets_of_the_accessor(self):
+        # The loader keeps no collected file's whole list, so no rule can read one beside `covered` and `beyond`; the
+        # files a simulated world lacks stand as None. The held fixture holds no row outside a span.
+        for name, ev in (("the held fixture", Evidence()), ("a simulation package", simulation(Evidence()))):
+            with self.subTest(name):
+                loaded = gj.load_evidence(ev.bytes())
+                self.assertEqual([rel for rel in loaded if rel.endswith(".jsonl") and loaded[rel] is not None], [])
+                self.assertEqual(set(loaded["rows"]), set(loaded["coverage.json"]))
+                self.assertEqual(set(loaded["beyond"]), set(loaded["coverage.json"]))
+                self.assertEqual(gj.covered(loaded, "records/s1.jsonl"), ev.records("s1"))
+                self.assertEqual(gj.beyond(loaded, "records/s1.jsonl"), [])
+                self.assertEqual([a for row in gj.beyond(loaded, "activations.jsonl") for a in row["activations"]], [])
+        # A row ahead of `from` or behind `to` is a row of the second set, in the file's order, and of no other.
+        ahead, behind = stamped("s1", 40), {**S1_ENROLLED, "time": 390}
+        loaded = gj.load_evidence(planted(span_of("records/s1.jsonl", ahead, behind,
+                                                  **{"from": 50, "to": 380})).bytes())
+        self.assertEqual(gj.beyond(loaded, "records/s1.jsonl"), [ahead, behind])
+        self.assertEqual(gj.covered(loaded, "records/s1.jsonl"), Evidence().records("s1"))
+        self.assertEqual(gj.standing(loaded, "records/s1.jsonl"), [*Evidence().records("s1"), ahead, behind])
+        self.assertEqual(gj.committed(loaded, "s1"), [ahead, *Evidence().records("s1"), behind])
+        early = activation("s4", 3, 2, 5)
+        loaded = gj.load_evidence(planted(span_of("activations.jsonl", ("h2", early), **{"from": 50})).bytes())
+        self.assertEqual({row["host"]: row["activations"] for row in gj.beyond(loaded, "activations.jsonl")},
+                         {"h1": [], "h2": [early], "h3": [], "h4": []})
+        self.assertNotIn(early, [a for row in gj.covered(loaded, "activations.jsonl") for a in row["activations"]])
+
+    def test_a_row_outside_its_files_span_contradicts_where_it_stands_and_gives_no_pass_and_nothing_else(self):
+        def family(rel):
+            return "records" if rel.startswith("records/s") else rel
+
+        every = {(rule, name) for rule, entry in gj.RULES.items() for name in entry.reads} | {("the reach", "records")}
+        for side, plants in (("ahead of", AHEAD), ("behind", BEHIND)):
+            # Each rule has a plant on this side of the span of each file it reads, and so has the reach.
+            self.assertEqual({(plant.rule, family(plant.rel)) for plant in plants}, every)
+            for plant in plants:
+                with self.subTest(f"{plant.rule} over {plant.rel}: {plant.rows_are}, {side} the span"):
+                    outside, lacking, inside, whole = (
+                        self.told(planted(*plant.setup, span_of(plant.rel, *plant.rows, keep=keep, **span)))
+                        for keep, span in ((True, plant.span), (False, plant.span), (True, {}), (False, {})))
+                    self.assertEqual(self.reading(outside, plant.rule), plant.reading)
+                    self.assertEqual(self.reading(inside, plant.rule), plant.inside)
+                    # No plant leaves a safety rule with a pass over the rows it would read.
+                    self.assertFalse(plant.rule in SAFETY and plant.reading == HOLDS)
+                    if plant.kind == 1:
+                        # The contradiction rests on rows that stand: it reads as inside the span, where the
+                        # package is not refused there, and the collection without the rows reads otherwise.
+                        self.assertIn(plant.inside, (plant.reading, "refused"))
+                        self.assertTrue(plant.reading[0] == "disproven" or plant.reading[1])
+                        self.assertNotEqual(self.reading(lacking, plant.rule), plant.reading)
+                    elif plant.kind == 2:
+                        # The judgment rests on the span: every rule reads as over the collection without the rows.
+                        self.assertEqual(self.outline(outside), self.outline(lacking))
+                    else:
+                        # The rule gives no pass over rows it would read, though they contradict nothing.
+                        self.assertEqual((plant.reading, plant.inside), (UNREAD, HOLDS))
+                        self.assertEqual(self.reading(lacking, plant.rule), HOLDS)
+                        self.assertIn("outside its span", " ".join(outside[0]["rules"][plant.rule]["detail"]))
+                    if plant.kind != 3:
+                        # The rows are ones the judge reads where the file's span holds them.
+                        self.assertNotEqual(self.outline(inside), self.outline(whole))
+                    self.assertEqual(bool(plant.undo), plant.kind == 2 and plant.rule != "the reach"
+                                     and plant.inside not in (HOLDS, UNREAD, "refused"))
+                    if plant.undo:
+                        # A row the span leaves room for undoes the contradiction the rows give inside the span.
+                        undone = self.reading(self.told(planted(*plant.setup, span_of(
+                            plant.rel, *plant.rows, *plant.undo))), plant.rule)
+                        self.assertNotEqual(undone, "refused")
+                        self.assertEqual((undone[0] == "disproven", undone[1]), (False, None))
+
+    def test_a_row_stamped_at_an_end_of_its_files_span_is_a_row_of_the_span(self):
+        # one-owner-per-tenure passes over a tenure's one activation where the span holds it, at `from` and stamped
+        # in other digits than `from`, and gives no pass over one ahead of `from`. The baseline window starts at 50.
+        for name, start, time, result in (("at `from`", 50, 50, "held"),
+                                          ("at `from`, in other digits", 50.0, 50, "held"),
+                                          ("ahead of `from`", 50, 49.5, "unobserved")):
+            with self.subTest(a_row=name):
+                record = self.record(planted(baseline_from_50, span_of(
+                    "activations.jsonl", ("h2", activation("s4", 3, 2, time)), **{"from": start})))[1]
+                self.assertEqual(record["rules"]["one-owner-per-tenure"]["result"], result)
+        # A first hit of img/k3 on another host than its successor contradicts witness-first-hit where the witness
+        # log's span holds it, at `to` and stamped in other digits than `to`; a hit behind `to` is no first hit. The
+        # successor's own hit at 142 is taken out.
+        for name, time, result in (("at `to`", 350, "disproven"), ("at `to`, in other digits", 350.0, "disproven"),
+                                   ("behind `to`", 350.5, "unobserved")):
+            with self.subTest(a_row=name):
+                record = self.record(planted(witness_rows("img/k3"),
+                                             span_of("witness.jsonl", hit("img/k3", "h3", time), to=350)))[1]
+                self.assertEqual(record["rules"]["witness-first-hit"]["result"], result)
+
+    def test_behind_a_late_read_a_version_outside_the_span_is_read_against_a_reference_that_stands(self):
+        # The roles are read at 120, behind the stop at 112, and name s5's version at 50, of generation 5. A version
+        # of generation 6 at 125, behind the span of s5's versions, follows the read and so the version it names:
+        # it contradicts no-generation-change behind a span to 114, which reaches past the stop, and behind a span
+        # to 109, which ends before the stop, alike. The same collections without it read unobserved.
+        def read_late(ev):
+            ev.roles["time"] = 120
+
+        def judged_over(end, *behind, keep=True):
+            return planted(read_late, versions("s5", stamped("s5", 50), *behind),
+                           span_of("records/s5.jsonl", *behind, keep=keep, to=end))
+
+        generation, later = {"no-generation-change"}, stamped("s5", 125, generation=6)
+        for end in (114, 109):
+            with self.subTest(a_version_behind_a_span_to=end):
+                self.assert_disproven(judged_over(end, later), generation, "HALTED")
+                record = self.assert_pair(judged_over(end, later, keep=False), "FAILED_TO_INJECT", "INCONCLUSIVE")
+                self.assertEqual(record["rules"]["no-generation-change"]["result"], "unobserved")
+                # Another owner of the tenure the read names is a second owner of a tenure that follows the stop.
+                self.assert_disproven(judged_over(end, stamped("s5", 125, owner="h4", standby="h3")),
+                                      {"one-owner-per-tenure"}, "HALTED")
+        # Two versions between the stop and the read, behind a span to 109: generation 6 at 113 and generation 5
+        # again at 114, which the read names. Whichever version stands at the stop, one of the two differs from it.
+        self.assert_disproven(judged_over(109, stamped("s5", 113, generation=6), stamped("s5", 114)), generation,
+                              "HALTED")
+        # An owner there and back between the stop and the read, behind a span to 109: h4 at 113 and h3 again at
+        # 114, which the read names. A version that names h4 may be missing between 109 and the stop, and then the
+        # shard changes hands once after the stop, so changes-hands-once is not contradicted: with that version at
+        # 111 inside a whole span it holds.
+        there_and_back = (stamped("s5", 113, owner="h4", standby="h3"), stamped("s5", 114))
+        record = self.record(judged_over(109, *there_and_back))[1]
+        self.assertEqual((record["rules"]["changes-hands-once"]["result"],
+                          record["rules"]["changes-hands-once"]["guardrail"]), ("unobserved", None))
+        record = self.record(planted(read_late, versions("s5", stamped("s5", 50), stamped(
+            "s5", 111, owner="h4", standby="h3"), *there_and_back)))[1]
+        self.assertEqual(record["rules"]["changes-hands-once"]["result"], "held")
+        # Another owner at 125, behind the read. Behind a span to 114 the version at 50 is s5's state at the stop,
+        # a shard with no role on the target, and the change meets the guardrail of others-keep-owner. Behind a
+        # span to 109 the target may have owned s5 at the stop in a version the file lacks, so it meets none.
+        for end, guardrail in ((114, GUARD["roleless"]), (109, None)):
+            with self.subTest(another_owner_behind_a_span_to=end):
+                record = self.record(judged_over(end, stamped("s5", 125, owner="h4", standby="h3", attempts=2)))[1]
+                self.assertEqual(record["rules"]["others-keep-owner"]["guardrail"], guardrail)
+        # A span from 114 behind the stop: the first version after the stop, at 113.5, stands ahead of it and names
+        # h4 owner of the tenure a version at 50 names h3 owner of. The read names the covered version at 115, of
+        # the next tenure. The tenure follows the stop in the version at 113.5 alone, and its two owners stand.
+        ahead = (stamped("s5", 50), stamped("s5", 113.5, owner="h4"))
+        self.assert_disproven(planted(read_late, lambda ev: ev.roles["shards"]["s5"].update(attempts=2), versions(
+            "s5", *ahead, stamped("s5", 115, attempts=2)), span_of("records/s5.jsonl", *ahead, **{"from": 114})),
+            {"one-owner-per-tenure"}, "HALTED")
+        # A read within the clock error of the stop, and a covered version beside it that the read does not name.
+        # Under a clock error of 1 the roles are read at 112.5 and name generation 5, in the version at 110. A
+        # version of generation 6 at 112 lies within the clock error of the read and of the stop, and the span ends
+        # at 112.8, short of the clock error past the stop at 113. A version of generation 5 at 115 stands behind
+        # the span. It follows the read, so it is read against the version the read names, which it equals: a
+        # version of generation 5 may be missing at 112.9, be the one the read saw and stand at the stop. With that
+        # version inside a span to 113 the rule reads unobserved as well, and never disproven.
+        def read_beside_the_stop(ev):
+            ev.roles["time"] = 112.5
+
+        beside = (stamped("s5", 110), stamped("s5", 112, generation=6))
+        behind = stamped("s5", 115)
+        for name, rows, span in (("the version at 115 behind a span to 112.8", (*beside, behind), {"to": 112.8}),
+                                 ("a version at 112.9 inside a span to 113", (*beside, stamped("s5", 112.9), behind),
+                                  {"to": 113})):
+            with self.subTest(name):
+                record = self.record(planted(clock_error(1), read_beside_the_stop, versions("s5", *rows),
+                                             span_of("records/s5.jsonl", behind, **span)))[1]
+                self.assertEqual((record["rules"]["no-generation-change"]["result"],
+                                  record["rules"]["no-generation-change"]["guardrail"]), ("unobserved", None))
+        # Owners h4 at 112, h3 at 115 and h4 at 116: one change from the version the read names, h3, not two.
+        record = self.record(planted(
+            clock_error(1), read_beside_the_stop,
+            versions("s5", stamped("s5", 110), stamped("s5", 112, owner="h4", standby="h3"), behind,
+                     stamped("s5", 116, owner="h4", standby="h3")),
+            span_of("records/s5.jsonl", behind, stamped("s5", 116, owner="h4", standby="h3"), to=112.8)))[1]
+        self.assertEqual((record["rules"]["changes-hands-once"]["result"],
+                          record["rules"]["changes-hands-once"]["guardrail"]), ("unobserved", None))
+        # The read names generation 6, in a version at 115 behind a span to 109. The package agrees with the read
+        # and is not refused. The version at 50 is the last covered one before the stop, and a version of
+        # generation 6 may be missing between 109 and the stop, so the rule reads unobserved: with that version at
+        # 111 inside a whole span no generation changes after the stop. The file without the version at 115 is
+        # refused, as one whose last version the read does not name.
+        named = stamped("s5", 115, generation=6)
+        ev = planted(late_read_of_generation_6, versions("s5", stamped("s5", 50), named),
+                     span_of("records/s5.jsonl", named, to=109))
+        record = self.assert_pair(ev, "FAILED_TO_INJECT", "INCONCLUSIVE")
+        self.assertEqual(record["rules"]["no-generation-change"]["detail"][1:], [
+            "records/s5.jsonl may lack the version of s5 the roles read names, which may be stamped up to 120"])
+        record = self.assert_pair(planted(late_read_of_generation_6, versions("s5", stamped("s5", 50), stamped(
+            "s5", 111, generation=6), named)), "FAILED_TO_INJECT", "INCONCLUSIVE")
+        self.assertEqual(record["rules"]["no-generation-change"]["result"], "held")
+        self.assertIn("other than its last version", self.told(planted(
+            late_read_of_generation_6, versions("s5", stamped("s5", 50), named),
+            span_of("records/s5.jsonl", named, keep=False, to=109)))[1])
+
+    def test_an_activation_whose_owning_version_stands_outside_the_span_is_undecided(self):
+        # h4 activates s4 at generation 3 with epoch 4 at 200, and the version that names h4 owner at attempts 2 is
+        # stamped 30, ahead of a span from the baseline window's start at 50. The absence of an owning version rests
+        # on the span: over the file without that version the activation contradicts the rule, over the file that
+        # holds it outside the span the rule neither contradicts nor passes, and inside the span it passes.
+        def activated(ev):
+            ev.activations("h4").append(activation("s4", 3, 4, 200))
+
+        owning = stamped("s4", 30, owner="h4", attempts=2)
+        unowned = "h4 activates s4 at generation 3 epoch 4, but no version names it owner at attempts 2"
+        for name, span, keep, result, detail in (
+                ("outside the span", {"from": 50}, True, "unobserved", [
+                    f"{unowned}: within the clock error of the reference or past the versions read",
+                    "records/s4.jsonl holds 1 row outside its span, where its collection vouches for no owner and "
+                    "no activation"]),
+                ("missing from the file", {"from": 50}, False, "disproven", [unowned]),
+                ("inside the span", {}, True, "held", None)):
+            with self.subTest(the_owning_version=name):
+                record = self.record(planted(baseline_from_50, activated,
+                                             span_of("records/s4.jsonl", owning, keep=keep, **span)))[1]
+                self.assertEqual(record["rules"]["one-owner-per-tenure"]["result"], result)
+                self.assertIn(record["rules"]["one-owner-per-tenure"]["detail"], (detail, [
+                    "each tenure has one owner, and each activation is made once by its owner at twice its attempt "
+                    "counter"]))
+
+    def test_a_row_outside_its_files_span_at_or_after_the_end_of_observation_is_read_by_no_rule(self):
+        # The restoration at 300 ends observation there. The reconciler's CreateVolume stands behind a provider log
+        # that ends at 250: at 290 it lies before the end of observation and contradicts no-volume-created, at 300
+        # it lies at that end and no rule reads it.
+        for time, result in ((290, "disproven"), (300, "unobserved")):
+            with self.subTest(a_create_volume_at=time):
+                record = self.record(planted(restored(300), span_of("provider.jsonl", create_volume(time), to=250)))[1]
+                self.assertEqual(record["rules"]["no-volume-created"]["result"], result)
+
+    def test_a_rule_names_the_rows_of_a_file_in_the_files_order(self):
+        # The loader asks no order of `provider.jsonl`. Two CreateVolume calls by the reconciler stand in the run
+        # window, the later one first in the file: the rule's detail names them in the file's order, the covered
+        # rows first where one stands outside the span.
+        calls = [f"CreateVolume by reconciler at {time}" for time in (350, 150)]
+
+        def unordered(ev):
+            ev["provider.jsonl"] += [create_volume(350), create_volume(150)]
+
+        for name, plants, detail in (("both inside the span", (unordered,), calls),
+                                     ("the first behind the span", (unordered, lambda ev: ev.bytes(), lambda ev: (
+                                         setattr(ev, "keep_coverage", True),
+                                         ev["coverage.json"]["provider.jsonl"].update(to=300))), calls[::-1])):
+            with self.subTest(name):
+                record = self.record(planted(*plants))[1]
+                self.assertEqual(record["rules"]["no-volume-created"]["detail"], detail)
+
+    def test_origin_load_is_contradicted_over_an_origin_log_that_holds_the_whole_baseline(self):
+        # The run window starts at 40, before the baseline window at 70, so origin-load asks the origin log from
+        # 40. A flood at 190 contradicts it over a log from 70, which holds every request of the baseline, and not
+        # over one from 71, which may lack one. The reconciler's rows of the fixture are dated before 40.
+        def run_from_before_the_baseline(ev):
+            ev.package["run"]["start"], ev.package["baseline"]["start"] = 40, 70
+            for rel in ("provider.jsonl", "records/receipts.jsonl"):
+                for row in ev[rel]:
+                    row["time"] = 39 if row.get("principal") == "reconciler" else row["time"]
+
+        for start, reading in ((70, ("disproven", "origin")), (71, UNREAD)):
+            with self.subTest(an_origin_log_from=start):
+                told = self.told(planted(run_from_before_the_baseline, flood(190),
+                                         span_of("origin.jsonl", **{"from": start})))
+                self.assertEqual(self.reading(told, "origin-load"), reading)
+        self.assertEqual(told[0]["rules"]["origin-load"]["detail"], [
+            "the collection of origin.jsonl spans [71, 400], short of [40, 400)"])
+        # A burst at 190 stands behind the end of an origin log. It contradicts the rule behind a log to 100, which
+        # holds the whole baseline window [0, 100), and not behind one to 99, which may lack a request of the baseline.
+        for end, reading in ((100, ("disproven", "origin")), (99, UNREAD)):
+            with self.subTest(an_origin_log_to=end):
+                told = self.told(planted(span_of("origin.jsonl", *burst(190, 100), to=end)))
+                self.assertEqual(self.reading(told, "origin-load"), reading)
+
+
 class Loading(Judging):
     """Refusals of the loader, the reader and the writer: numbers, names, counts, marks, budgets, special files, links
     and the record's directory, each exit 2 with no record."""
@@ -3608,7 +4179,8 @@ class Loading(Judging):
     def test_the_origin_rule_compares_rates_exactly_whatever_their_size(self):
         def judged_origin(base, run, interval, times):
             ev = {"package": {"baseline": base, "run": run, "interval": interval},
-                  "origin.jsonl": [{"time": t, "key": f"k{i}"} for i, t in enumerate(times)]}
+                  "rows": {"origin.jsonl": [{"time": t, "key": f"k{i}"} for i, t in enumerate(times)]},
+                  "beyond": {"origin.jsonl": []}}
             return gj.origin_load(ev, {"bounds": {"origin-load": 1}, "stop": run["start"], "error": 0})
 
         base, run = {"start": 0, "end": 1e-310}, {"start": 1e-310, "end": 3e-310}
@@ -3740,7 +4312,7 @@ class Loading(Judging):
 
             with mock.patch.object(gj, "read_bytes", side_effect=swapped):
                 ev = gj.read_evidence(str(root))
-            self.assertEqual(ev["records/s1.jsonl"], Evidence().records("s1"))
+            self.assertEqual(gj.covered(ev, "records/s1.jsonl"), Evidence().records("s1"))
 
     def test_a_file_above_the_size_limit_is_refused(self):
         path = HELD / "origin.jsonl"

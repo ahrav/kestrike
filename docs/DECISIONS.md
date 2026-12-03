@@ -206,3 +206,13 @@ every figure of spend.
   with, a prefix and a number, and a defect a pull request found and fixed
   in its own work comes with none; the row's gap is the one that exclusion
   states.
+- 2026-12-03 16:20. The game-day judge's rule `one-owner-per-tenure` reads a
+  second owner of the tenure `roles.json` pins as a contradiction wherever the
+  row that names it stands, also where the file holds the version the read
+  names and the second owner's row was committed before it. Five assertions of
+  the judge's self-test stated `HELD` or unobserved for such a package and now
+  state the contradiction, each beside a twin of an earlier generation that
+  keeps the former reading. Reason: two rows that name two owners of one
+  generation and one count of attempts both stand, and no row reconciles
+  them. A judge that counted the second owner only where the file lacks the
+  named version would read a pass on the same package with one more row.

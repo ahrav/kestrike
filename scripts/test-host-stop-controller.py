@@ -1031,6 +1031,14 @@ class Run(Case):
             self.repackage(lambda p: p["baseline"].update(start=99))
             self.snapshot("shards.jsonl", lambda rows: [r.update(time=98) for r in rows])
             self.assert_refused(["sts get-caller-identity"], "cut 98 lies before the baseline window")
+        # The bound is the judge's own test of a roles read, which its reach shows no stop behind: a cut at the
+        # baseline window's start passes it, and with that test replaced by one that fails the fixture's cut is
+        # refused.
+        self.assertEqual([gj.read_in_windows({"baseline": {"start": 99}}, cut) for cut in (98, 99)], [False, True])
+        with self.subTest("the fixture's cut, under a judge whose test of a roles read fails"):
+            self.setUp()
+            with mock.patch.object(gj, "read_in_windows", return_value=False):
+                self.assert_refused(["sts get-caller-identity"], "cut 100 lies before the baseline window")
 
     def test_an_input_that_is_a_named_pipe_or_a_link_is_refused_without_waiting(self):
         (self.tmp / "snapshot" / "hosts.jsonl").unlink()
