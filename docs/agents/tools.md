@@ -565,8 +565,13 @@ The cuts, each a JSON object:
   ahead of it, or behind its last place; `{"flat": true}`: the region joined, a list of texts first
   joined by one blank.
 
-A heading, field, row or line that a cut names must stand once, a mark that a cut cuts at must stand,
-and a cut that leaves an empty text fails its row.
+A heading, field, header row, line, decision row or `{"id": X}` that a cut names must stand once,
+a mark that a cut cuts at must stand, a `cell` or an index must lie within its list, and a cut that
+leaves an empty text fails its row. On a region that is a JSON value and no text, only `in`, `out`,
+`equals` and `flat` apply. An entries row fails where no element of its list gives its region. The
+reader refuses a table, with one line for each row, where a row has none of the three forms, a key
+or cut is unknown, a mark is empty or stands in both `in` and `out`, a `count` is 0, an `order`
+holds one mark, or a `case` stands in two tables.
 
 A `document` can be a runbook, a source file of another crate or a JSON record. The pull request
 that changes a document's words changes its rows in the same pull request, by the session that
@@ -580,8 +585,9 @@ tables/gamedays.json row 6 case a_committed_abort_stops_the_controllers_dispatch
 ```
 
 The line names the table, the row's index from 0, its `case`, the document, the cut or key that
-failed and its word. Run the cases with
-`cargo test -p kestrike-tools --test tools -- readiness_words::`.
+failed and its word. `cargo test -p kestrike-tools --test tools -- readiness_words` runs the
+walking cases and each case module whose name begins with `readiness_words`, so the modules that
+read hand rows run with them.
 
 ## The FIS controller's Python
 

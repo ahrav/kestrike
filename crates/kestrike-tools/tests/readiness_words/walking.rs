@@ -1,7 +1,7 @@
 //! The walking cases read the tables in file-name order and check each word row and entries row
 //! against the committed documents. `walk` returns the failure lines, and each case prints them.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
@@ -56,33 +56,28 @@ pub(super) fn tables(directory: &Path) -> (Vec<Table>, Vec<String>) {
         let shown = format!("tables/{}", name.to_string_lossy());
         match read_file(&path) {
             Ok(text) => match read_text(&shown, &text) {
-                Ok(table) => read.push((shown, table)),
+                Ok(table) => read.push(table),
                 Err(refused) => failures.extend(refused),
             },
             Err(error) => failures.push(format!("{}: {error}", path.display())),
         }
     }
     let mut homes: HashMap<&str, &str> = HashMap::new();
-    for (shown, table) in &read {
-        let mut met: HashMap<&str, ()> = HashMap::new();
+    for table in &read {
+        let mut met = HashSet::new();
         for row in table.rows() {
-            match homes.get(row.case()) {
-                Some(home) if home != shown => {
-                    if met.insert(row.case(), ()).is_none() {
-                        failures.push(format!(
-                            "{shown} row {} case {}: the case stands in {home} too",
-                            row.index,
-                            row.case()
-                        ));
-                    }
-                }
-                _ => {
-                    homes.insert(row.case(), shown);
-                }
+            let home = *homes.entry(row.case()).or_insert(&row.table);
+            if home != row.table && met.insert(row.case()) {
+                failures.push(format!(
+                    "{} row {} case {}: the case stands in {home} too",
+                    row.table,
+                    row.index,
+                    row.case()
+                ));
             }
         }
     }
-    (read.into_iter().map(|(_, table)| table).collect(), failures)
+    (read, failures)
 }
 
 /// `walk` returns the table failures of `directory` and, for `Kind::Words` and `Kind::Entries`, the

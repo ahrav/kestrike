@@ -149,13 +149,7 @@ fn cut_one(text: &str, each: &Cut) -> Result<String, String> {
         Cut::Section(heading) => {
             let mark = format!("{heading}\n");
             let start = opening(text, &mark)?;
-            let body = start + mark.len();
-            let end = if text[body..].starts_with("## ") {
-                body
-            } else {
-                next_line(text, body, "## ")
-            };
-            joined(&text[start..end])
+            joined(&text[start..next_line(text, start + heading.len(), "## ")])
         }
         Cut::Row(row) => {
             let mark = format!("| {row} | ");

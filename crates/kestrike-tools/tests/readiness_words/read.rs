@@ -39,7 +39,7 @@ pub(super) enum Form {
     },
 }
 
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 pub(super) struct Keys {
     pub(super) within: Vec<String>,
     pub(super) out: Vec<String>,
@@ -116,7 +116,10 @@ pub(super) fn read_text(shown: &str, text: &str) -> Result<Table, Vec<String>> {
         return Err(refused("the table is no object".to_owned()));
     };
     if let Some((key, _)) = top.iter().find(|(key, _)| *key != "rows") {
-        return Err(refused(format!("the key {key} is unknown")));
+        return Err(refused(format!(
+            "the key {} is unknown",
+            json::line(&Value::String(key.clone()))
+        )));
     }
     let rows = match top.get("rows") {
         Some(Value::Array(rows)) if !rows.is_empty() => rows,
@@ -126,7 +129,10 @@ pub(super) fn read_text(shown: &str, text: &str) -> Result<Table, Vec<String>> {
     for (index, row) in rows.iter().enumerate() {
         match read_row(shown, index, row) {
             Ok(row) => read.push(row),
-            Err(reason) => failures.push(format!("{shown} row {index}: {reason}")),
+            Err((Some(case), reason)) => {
+                failures.push(format!("{shown} row {index} case {case}: {reason}"));
+            }
+            Err((None, reason)) => failures.push(format!("{shown} row {index}: {reason}")),
         }
     }
     if failures.is_empty() {
@@ -142,11 +148,13 @@ const WORDS: [&str; 10] = [
     "case", "document", "region", "in", "out", "count", "equals", "order", "starts", "ends",
 ];
 
-fn read_row(shown: &str, index: usize, value: &Value) -> Result<Row, String> {
+fn read_row(shown: &str, index: usize, value: &Value) -> Result<Row, (Option<String>, String)> {
     let Value::Object(row) = value else {
-        return Err("the row is no object".to_owned());
+        return Err((None, "the row is no object".to_owned()));
     };
-    let case = text(required(row, "case")?, "case")?;
+    let case = required(row, "case")
+        .and_then(|case| text(case, "case"))
+        .map_err(|reason| (None, reason))?;
     let form = if row.get("hand").is_some() {
         known(row, &HAND).and_then(|()| {
             Ok(Form::Hand {
@@ -159,7 +167,7 @@ fn read_row(shown: &str, index: usize, value: &Value) -> Result<Row, String> {
     } else {
         known(row, &WORDS).and_then(|()| words(row))
     }
-    .map_err(|reason| format!("case {case}: {reason}"))?;
+    .map_err(|reason| (Some(case.clone()), reason))?;
     Ok(Row {
         table: shown.to_owned(),
         index,
@@ -196,7 +204,7 @@ fn words(row: &Object) -> Result<Form, String> {
     if let Some(value) = row.get("out") {
         keys.out = marks(value, "out")?;
     }
-    if let Some(both) = keys.within.iter().find(|mark| keys.out.contains(mark)) {
+    if let Some(both) = keys.within.iter().find(|within| keys.out.contains(within)) {
         return Err(format!("the mark {both:?} stands in both in and out"));
     }
     if let Some(value) = row.get("count") {
@@ -206,10 +214,10 @@ fn words(row: &Object) -> Result<Form, String> {
         if counts.is_empty() {
             return Err("count is empty".to_owned());
         }
-        for (mark, n) in counts.iter() {
-            let mark = text(&Value::String(mark.clone()), "a mark of count")?;
+        for (key, n) in counts.iter() {
+            let mark = mark(&Value::String(key.clone()), "count")?;
             let n = match n {
-                Value::Integer(n) => n.to_string().parse::<usize>().ok(),
+                Value::Integer(n) => native::<usize>(n),
                 _ => None,
             };
             match n {
@@ -228,11 +236,11 @@ fn words(row: &Object) -> Result<Form, String> {
     }
     keys.starts = row
         .get("starts")
-        .map(|value| text(value, "starts"))
+        .map(|value| mark(value, "starts"))
         .transpose()?;
     keys.ends = row
         .get("ends")
-        .map(|value| text(value, "ends"))
+        .map(|value| mark(value, "ends"))
         .transpose()?;
     Ok(Form::Words {
         document: text(required(row, "document")?, "document")?,
@@ -262,7 +270,7 @@ fn required<'a>(row: &'a Object, key: &str) -> Result<&'a Value, String> {
 fn text(value: &Value, what: &str) -> Result<String, String> {
     match value {
         Value::String(text) => match text.to_str() {
-            Some("") => Err(format!("a mark is empty: {what}")),
+            Some("") => Err(format!("{what} is empty")),
             Some(text) => Ok(text.to_owned()),
             None => Err(format!("{what} holds a lone surrogate")),
         },
@@ -270,10 +278,21 @@ fn text(value: &Value, what: &str) -> Result<String, String> {
     }
 }
 
+fn mark(value: &Value, what: &str) -> Result<String, String> {
+    match value {
+        Value::String(text) if text.is_empty() => Err(format!("a mark is empty: {what}")),
+        _ => text(value, what),
+    }
+}
+
+fn native<T: std::str::FromStr>(integer: &json::Integer) -> Option<T> {
+    integer.to_string().parse().ok()
+}
+
 fn marks(value: &Value, what: &str) -> Result<Vec<String>, String> {
     match value {
         Value::Array(marks) if !marks.is_empty() => {
-            marks.iter().map(|mark| text(mark, what)).collect()
+            marks.iter().map(|each| mark(each, what)).collect()
         }
         _ => Err(format!("{what} is no list of marks")),
     }
@@ -291,8 +310,11 @@ fn cut_of(value: &Value) -> Result<Cut, String> {
     let Value::Object(cut) = value else {
         return Err(unknown());
     };
-    let mark = |key: &str| text(required(cut, key)?, key);
+    let mark = |key: &str| mark(required(cut, key)?, key);
     let keys: Vec<&str> = cut.iter().filter_map(|(key, _)| key.to_str()).collect();
+    if keys.len() != cut.len() {
+        return Err(unknown());
+    }
     Ok(match keys[..] {
         ["step"] => Cut::Step(mark("step")?),
         ["step", "field"] | ["field", "step"] => Cut::Field {
@@ -305,7 +327,7 @@ fn cut_of(value: &Value) -> Result<Cut, String> {
         ["cells", "cell"] | ["cell", "cells"] => Cut::Cells {
             id: mark("cells")?,
             cell: match cut.get("cell") {
-                Some(Value::Integer(cell)) => cell.to_string().parse().map_err(|_| unknown())?,
+                Some(Value::Integer(cell)) => native(cell).ok_or_else(unknown)?,
                 _ => return Err(unknown()),
             },
         },
@@ -329,9 +351,7 @@ fn path(value: &Value) -> Result<Vec<Step>, String> {
             Ok(match step {
                 Value::String(key) if *key == "*" => Step::Every,
                 Value::String(_) => Step::Key(text(step, "a key of a member path")?),
-                Value::Integer(index) => {
-                    Step::Index(index.to_string().parse().map_err(|_| unknown())?)
-                }
+                Value::Integer(index) => Step::Index(native(index).ok_or_else(unknown)?),
                 Value::Object(id) if id.len() == 1 => Step::Id(text(
                     id.get("id").ok_or_else(unknown)?,
                     "an id of a member path",

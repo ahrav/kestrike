@@ -108,14 +108,7 @@ fn words(root: &Path, document: &str, region: &[Cut], keys: &Keys) -> Vec<String
         Err(failure) => return vec![failure],
     };
     let mut failures = Vec::new();
-    let keyless = keys.within.is_empty()
-        && keys.out.is_empty()
-        && keys.count.is_empty()
-        && keys.equals.is_none()
-        && keys.order.is_empty()
-        && keys.starts.is_none()
-        && keys.ends.is_none();
-    if keyless {
+    if *keys == Keys::default() {
         match &region {
             Region::Text(text) if !text.is_empty() => {}
             Region::Text(_) => failures.push("the region is empty".to_owned()),
@@ -227,21 +220,25 @@ fn entries(
     ids: &[String],
 ) -> Vec<String> {
     let each = Cut::Member(each.to_vec());
-    let items = match document_in(root, document)
-        .and_then(|text| cut_all(&text, std::slice::from_ref(&each)))
-    {
+    let text = match document_in(root, document) {
+        Ok(text) => text,
+        Err(failure) => return vec![failure],
+    };
+    let items = match cut_all(&text, std::slice::from_ref(&each)) {
         Ok(Region::Value(Value::Array(items))) => items,
         Ok(_) => return vec![format!("each {each}: the region is no list")],
         Err(failure) => return vec![format!("each {failure}")],
     };
-    let (mut holding, mut failures) = (Vec::new(), Vec::new());
+    let (mut holding, mut failures, mut given) = (Vec::new(), Vec::new(), 0);
     for (at, item) in items.iter().enumerate() {
         let Value::Object(object) = item else {
             failures.push(format!("each {each}: element {at} is no object"));
             continue;
         };
-        let holds = cut_from(Region::Value(item.clone()), region)
-            .is_ok_and(|found| marks.iter().all(|mark| contains(&found, mark) == Ok(true)));
+        let found = cut_from(Region::Value(item.clone()), region);
+        given += usize::from(found.is_ok());
+        let holds =
+            found.is_ok_and(|found| marks.iter().all(|mark| contains(&found, mark) == Ok(true)));
         if holds {
             match object.get("id").and_then(|id| match id {
                 Value::String(id) => id.to_str(),
@@ -253,6 +250,13 @@ fn entries(
                 )),
             }
         }
+    }
+    if failures.is_empty() && !items.is_empty() && given == 0 {
+        let region: Vec<String> = region.iter().map(ToString::to_string).collect();
+        failures.push(format!(
+            "region [{}]: no element of the list gives it",
+            region.join(", ")
+        ));
     }
     if failures.is_empty() && holding != ids {
         failures.push(format!(
