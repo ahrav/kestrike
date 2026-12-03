@@ -7,7 +7,7 @@ use super::owner_tests::Scratch;
 use super::pattern::{Act, DEFAULT_KEYS, Fate, Pattern};
 use super::rules::{
     Answer, Boundary, Case, Event, Opening, Peer, Six, admitted, covered, filled, follows,
-    superseded, unjudged,
+    superseded, unjudged, unwritten,
 };
 
 pub(crate) const SEED: u64 = 11;
@@ -3051,4 +3051,60 @@ fn rule_1_credits_the_formers_unwritten_second_fill_to_an_owner_above_it_alone()
         Some("1"),
         "an owner under the peer's own session is no successor and inherits no act"
     );
+    let earlier = opening(Opened::Cold, session(2, 2));
+    let first = Scene {
+        boundary: Some(observed(&own)),
+        ..scene(&earlier)
+    };
+    assert_eq!(
+        first.verdict(&at_version(2)),
+        Some("1"),
+        "an owner under a session below the peer's is the former and inherits no act"
+    );
+}
+
+#[test]
+fn the_first_unwritten_act_names_its_key_and_its_version() {
+    let pattern = pattern();
+    let acts = pattern.acts();
+    let at = acts.iter().position(|act| act.version == 2).unwrap() - 1;
+    let gone = acts[at];
+    assert_eq!((gone.op, gone.version), (Op::Invalidate, 1));
+    let former = ledger_of(lines(&acts[..at], &vec![session(3, 2); at]));
+    assert_eq!(unwritten(&pattern, &former), Some(gone));
+    assert_eq!(unjudged(&pattern, &former), Some(gone.key));
+    assert_eq!(
+        pattern.issued(gone.key),
+        2,
+        "the key's last issued version stands above the unwritten act's"
+    );
+    let whole = ledger_of(lines(&acts, &vec![session(3, 2); acts.len()]));
+    assert_eq!(unwritten(&pattern, &whole), None);
+
+    let (before, after) = (
+        opening(Opened::Cold, session(3, 2)),
+        opening(Opened::Cold, session(3, 6)),
+    );
+    let own = ledger_of(Vec::new());
+    let answers = misses();
+    let started = |base: u64| {
+        let based = pattern.clone().starting_at(base).unwrap();
+        Case {
+            pattern: &based,
+            ledger: &own,
+            open: &after,
+            clean: false,
+            answers: &answers,
+            event: Event::Successor,
+            peer: beside(&before, &former),
+            boundary: Some(observed(&former)),
+        }
+        .successor()
+    };
+    assert_eq!(
+        started(gone.version + 1),
+        Ok(Ok(())),
+        "a successor one above the unwritten invalidation's version"
+    );
+    assert_eq!(started(gone.version), Ok(Err(Six::Version)));
 }

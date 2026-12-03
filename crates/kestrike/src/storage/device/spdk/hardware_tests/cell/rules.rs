@@ -282,8 +282,12 @@ pub(crate) fn follows(pattern: &Pattern, ledger: &Ledger) -> bool {
     refills(ledger, matched(pattern, ledger).0)
 }
 
+pub(crate) fn unwritten(pattern: &Pattern, ledger: &Ledger) -> Option<Act> {
+    matched(pattern, ledger).1.next()
+}
+
 pub(crate) fn unjudged(pattern: &Pattern, ledger: &Ledger) -> Option<u64> {
-    matched(pattern, ledger).1.next().map(|act| act.key)
+    unwritten(pattern, ledger).map(|act| act.key)
 }
 
 pub(crate) fn filled(ledger: &Ledger, key: u64) -> Option<u64> {
