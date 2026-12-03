@@ -233,7 +233,8 @@ impl Running {
     /// `end` sends SIGKILL to the group and the child, then polls for exit with [`REAP`] as the
     /// foreground timeout. If `reaped_within` returns `Ok(None)`, `end` moves the child to a
     /// thread that waits for it. `end` returns both signal results and the poll result, or `None`
-    /// if `self.child` is `None` on entry.
+    /// if `self.child` is `None` on entry. If the pre-signal child status check fails, `end` returns
+    /// `None` before sending either signal or polling for exit.
     fn end(&mut self) -> Option<(Killed, std::io::Result<Option<ExitStatus>>)> {
         let killed = self.kill()?;
         let reaped = self.reaped_within(REAP);
@@ -260,7 +261,7 @@ impl Running {
             reader.as_ref().is_none_or(JoinHandle::is_finished)
         };
         loop {
-            if begun.elapsed() > limit {
+            if begun.elapsed() >= limit {
                 let Some((killed, reaped)) = self.end() else {
                     panic!(
                         "{} ran past {limit:?}; the look at its child failed, so no signal was sent",
