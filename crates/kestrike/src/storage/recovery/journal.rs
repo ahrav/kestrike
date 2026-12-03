@@ -75,6 +75,8 @@ impl JournalWords {
     }
 
     /// A write verdict remains available when the shard or session is unset.
+    /// The attach calls `set_attached`, then `set_block_write`, whose release store orders the pair's stores ahead of a reader's acquire load of that verdict.
+    /// `attachment` returns `None` until `set_block_write` stores a verdict.
     pub(crate) fn attachment(&self) -> Option<(BlockWrite, Option<(Shard, u64)>)> {
         let write = self.block_write()?;
         Some((write, self.attached()))

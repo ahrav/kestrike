@@ -3457,9 +3457,7 @@ fn tries_after_a_stage_whose_clock_sample_was(second: Option<u64>) -> usize {
     tries() - at_56
 }
 
-/// Sibling: with every sample served, the try at 55 sets the next try one flush interval later, so a stage at 56
-/// takes no capture-mutex try (stage_delta: "A block it cannot stage for want of a buffer ... waits one flush
-/// interval before the next try").
+/// With every clock sample served, the try at 55 sets the next try one flush interval later, so a stage at 56 returns ahead of the capture mutex's try.
 #[test]
 fn a_served_clock_keeps_the_flush_interval_between_unstaged_tries() {
     assert_eq!(tries_after_a_stage_whose_clock_sample_was(Some(55)), 0);
