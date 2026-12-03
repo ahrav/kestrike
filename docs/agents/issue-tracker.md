@@ -23,7 +23,7 @@ needed.
 
 Find an issue by its work-item marker, including closed issues:
 
-`gh issue list -R ahrav/kestrike --state all --search "in:body $MARKER" --json number,title,url,state,createdAt`
+`gh issue list -R ahrav/kestrike --state all --search "in:body $MARKER" --json number,title,url,state,createdAt,body`
 
 GitHub search can lag after creation. An empty result does not prove absence.
 
@@ -34,7 +34,9 @@ Every created body ends with:
 Generate one UUID per item with `uuidgen` or
 `python3 -c 'import uuid; print(uuid.uuid4())'`. Show every marker in the
 mutation preview. Before applying a preview, search for each marker and require
-zero hits. Never reuse a marker across items or previews.
+zero hits. Never reuse a marker across items or previews; the one exception is
+the recreate of step 3 of [Failure Recovery](#failure-recovery), which keeps
+its item's marker.
 
 ## Create A Specification
 
@@ -170,15 +172,18 @@ Resolve each unknown item by its exact marker:
    title or creation time alone is insufficient.
 3. If both checks fail, report the marker, exact title, and attempt time.
    Keep the outcome unknown. Recreate only after a read of every number of a
-   range shows no issue whose body holds the marker line. Start the read no
-   sooner than one minute after the create command ended: the command can send
-   its request at any moment before it ends, GitHub ends a request it has
-   processed for ten seconds, and a request can wait ahead of that. The range
-   runs from one above the number the run's journal holds from before the
-   first create command through the highest number the repository holds when
-   the read starts, the higher of the two that the Mutation Gate's commands
-   then print. A run whose journal holds no such number keeps the outcome
-   unknown. Fetch each number by itself:
+   range shows no issue whose body holds the marker line. The recreate uses
+   the item's previewed title and body, with its marker, as an item of the
+   fresh preview that the resume rule below asks; where that preview's marker
+   search shows a hit, resolve the item as step 1 says and do not recreate it.
+   Start the read no sooner than one minute after the create command ended:
+   the command can send its request at any moment before it ends, GitHub ends
+   a request it has processed for ten seconds, and a request can wait ahead of
+   that. The range runs from one above the number the run's journal holds from
+   before the first create command through the highest number the repository
+   holds when the read starts, the higher of the two that the Mutation Gate's
+   commands then print. A run whose journal holds no such number keeps the
+   outcome unknown. Fetch each number by itself:
 
    `gh issue view -R ahrav/kestrike <number> --json number,body`
 
@@ -188,11 +193,14 @@ Resolve each unknown item by its exact marker:
    the same way. A number that cannot be read, in the range or above it, one
    that names no issue or pull request included, keeps the outcome unknown.
    The read shows that no issue held the marker when it ended. A create that
-   commits behind it leaves a second issue with the marker, which step 1
-   treats when a marker search finds it; state this limit in the report of
-   the run. Report the numbers read and each number that could not be read;
-   where absence cannot be shown, report the outcome as unknown, do not retry,
-   and go on with the items that do not reference it.
+   commits behind it leaves a second issue with the marker, and a run whose
+   recreate prints its URL does not search the marker again. State this limit
+   in the report of the run, with the marker as one a later run searches: the
+   recreated issue's URL stays the item's, and the close of the copy is
+   previewed as a mutation of its own under the Mutation Gate. Report the
+   numbers read and each number that could not be read; where absence cannot
+   be shown, report the outcome as unknown, do not retry, and go on with the
+   items that do not reference it.
 
 Resume only after every unknown outcome is resolved or stands reported as
 unknown under the steps above, the remaining mutation set is recomputed
