@@ -99,8 +99,9 @@ const SCENARIO_KEYS: [&str; 6] = [
 /// `check` passes `sources`, `constants` and `counts` to [`check_input`] for each input, so one
 /// `Sources` and one `Constants` for the checkout's root serve the whole check. The root of
 /// `sources` is the checkout's absolute, resolved path, and `constants` is fresh or bound to that
-/// root. The structural rule can start Git, Cargo to build the lister, the lister, and the Python
-/// command for a path that ends in `.py`; each of these children runs under the limit of `sources`,
+/// root and to the blob limit of `sources`. The structural rule can start Git, Cargo to build the
+/// lister, the lister, and the Python command where a path resolves to a file whose name ends in
+/// `.py`; each of these children runs under the limit of `sources`,
 /// and [`tracked`](crate::measurement_frame::tracked) refuses a Git listing that passes it.
 /// While the call runs, the caller keeps the conditions of [`check_input`]: the call is each
 /// child's only waiter until the call reaps the child, SIGCHLD stays at its default disposition or

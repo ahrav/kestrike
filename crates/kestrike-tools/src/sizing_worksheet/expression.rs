@@ -45,7 +45,7 @@ pub const LITERALS: [u32; 2] = [1, 2];
 const MAX_OPEN: usize = 200;
 
 /// The keywords of Python 3.9, which no name spells.
-const KEYWORDS: [&str; 36] = [
+pub(super) const KEYWORDS: [&str; 36] = [
     "False",
     "None",
     "True",
