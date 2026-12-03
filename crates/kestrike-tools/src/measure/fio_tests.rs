@@ -3701,7 +3701,18 @@ fn each_summed_line_is_the_sum_of_its_devices_rates_and_each_note_names_its_devi
         let renamed = "\"filename\" : \"third\"";
         tripled = within(&tripled, &format!("{section}-2"), named, renamed);
     }
+    let mut tripled = moved(&tripled, "read-rate-2", "read", 5000, 5000 * 8192);
+    tripled = moved(&tripled, "write-rate-2", "write", 2100, 2100 * 8192);
+    for (job, side, runtime, least, greatest) in [
+        ("read-rate-2", "read", 997, 40100, 40900),
+        ("write-rate-2", "write", 995, 16500, 17900),
+    ] {
+        tripled = member(&tripled, job, side, "runtime", runtime);
+        tripled = member(&tripled, job, side, "bw_min", least);
+        tripled = member(&tripled, job, side, "bw_max", greatest);
+    }
     let judged = shape_judge(&made(), &shape(), &three, tripled.as_bytes()).expect("judged");
+    let reported = parse(tripled.as_bytes()).expect("the output of three devices parses");
     let mut notes = Vec::new();
     for (line, (section, side)) in judged
         .lines()
@@ -3709,16 +3720,19 @@ fn each_summed_line_is_the_sum_of_its_devices_rates_and_each_note_names_its_devi
         .zip([("read-rate", "read"), ("write-rate", "write")])
     {
         let (mut value, mut low, mut high) = (0, 0, 0);
+        let mut figures = Vec::new();
         for (at, device) in three.names().iter().enumerate() {
-            let recorded = format!("{section}-{}", at.min(1));
-            let figure = |key| field(&root, &recorded, side, key);
+            let job = format!("{section}-{at}");
+            let figure = |key| field(&reported, &job, side, key);
             let rate = figure("io_bytes") * 1000 / figure("runtime");
             value += rate;
             low += figure("bw_min") * 1024;
             high += figure("bw_max") * 1024;
-            notes.push(format!(
-                "job {section}-{at} on {device:?}: {rate} bytes a second"
-            ));
+            notes.push(format!("job {job} on {device:?}: {rate} bytes a second"));
+            let own = ["io_bytes", "runtime", "bw_min", "bw_max"].map(figure);
+            let apart = |other: &[u128; 4]| own.iter().zip(other).all(|(one, two)| one != two);
+            assert!(at < 2 || figures.iter().all(apart), "{job}: {own:?}");
+            figures.push(own);
         }
         assert_eq!(
             (line.value(), line.low(), line.high()),
@@ -3728,7 +3742,19 @@ fn each_summed_line_is_the_sum_of_its_devices_rates_and_each_note_names_its_devi
     }
     assert_eq!(judged.notes(), notes);
     assert_eq!(notes.len(), 6);
-    assert_eq!(judged.lines()[0].value(), 42408535 + 2 * 42441270);
+    let lines = judged.lines();
+    let lines = lines
+        .iter()
+        .map(|line| (line.value(), line.low(), line.high()));
+    let summed = [
+        (125933054, 125521920, 127242240),
+        (53331174, 52463616, 54706176),
+    ];
+    assert_eq!(lines.collect::<Vec<(u128, u128, u128)>>(), summed);
+    let note = "job read-rate-2 on \"third\": 41083249 bytes a second";
+    assert_eq!(judged.notes()[2], note);
+    let note = "job write-rate-2 on \"third\": 17289648 bytes a second";
+    assert_eq!(judged.notes()[5], note);
 }
 
 #[test]
