@@ -377,7 +377,11 @@ fn the_nvme_and_each_hdd_step_print_each_supply_verdict_and_refuse() {
                     "row {row}: the record's host_id=unset line is the connect's"
                 );
                 assert_eq!(out.lines().next(), Some(ran.first_line.as_str()));
-                assert_eq!((ran.judged, ran.armed), (Judged::Refused, true), "row {row}");
+                assert_eq!(
+                    (ran.judged, ran.armed),
+                    (Judged::Refused, true),
+                    "row {row}"
+                );
                 assert_eq!(ran.log, TORN, "row {row}");
                 assert_eq!(ran.calls.last(), Some(&Call::Detach), "{:?}", ran.calls);
                 let unissued = [Call::GetFeature, Call::AllocQpair];
