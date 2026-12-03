@@ -114,9 +114,15 @@ fn reaped(pid: u32) -> bool {
 /// Once the kernel releases a child's process ID, another process can take
 /// that number. `released` returns `true` when `/proc/<pid>/stat` is absent
 /// or vanishes during the read, or when its fourth field, the parent's
-/// process ID, names another process than this one.
+/// process ID, names another process than this one. An entry whose parent
+/// is this process reads as the polled child, so a caller polls only while
+/// this process has no other child.
 fn released(pid: u32) -> bool {
-    let stat = match fs::read(format!("/proc/{pid}/stat")) {
+    released_in(pid, fs::read(format!("/proc/{pid}/stat")))
+}
+
+fn released_in(pid: u32, read: std::io::Result<Vec<u8>>) -> bool {
+    let stat = match read {
         Ok(stat) => stat,
         Err(error)
             if error.kind() == std::io::ErrorKind::NotFound
@@ -152,16 +158,6 @@ fn within(until: Instant, done: impl Fn() -> bool) -> bool {
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-}
-
-fn finished_once(
-    child: ExactChild,
-    until: Instant,
-    gone: impl Fn() -> bool,
-) -> (bool, std::thread::Result<Outcome>) {
-    let seen = within(until, gone);
-    let end = panic::catch_unwind(AssertUnwindSafe(|| child.finish(until)));
-    (seen, end)
 }
 
 fn panic_text(payload: &(dyn std::any::Any + Send)) -> &str {
@@ -203,7 +199,11 @@ fn signals_behind_a_failed_wait() {
     let child = control("pass");
     let until = Instant::now() + DEADLINE;
     let pid = child.id();
-    let (first, poll) = attempts(|| finished_once(child, until, || released(pid)));
+    let (first, poll) = attempts(|| {
+        let seen = within(until, || released(pid));
+        let end = panic::catch_unwind(AssertUnwindSafe(|| child.finish(until)));
+        (seen, end)
+    });
     let (released_in_time, polled) = first.expect("the release wait and the poll return");
     assert!(
         released_in_time,
@@ -753,12 +753,9 @@ fn released_reads_a_running_child_as_held_and_any_other_entry_or_none_as_release
     );
     let child = stalling("stall", Instant::now() + DEADLINE);
     let pid = child.id();
-    let running = released(pid);
+    let held = !released(pid);
     let outcome = child.kill();
-    assert!(
-        !running,
-        "the stalled child {pid} runs as this process's child"
-    );
+    assert!(held, "the stalled child {pid} runs as this process's child");
     assert!(
         matches!(
             outcome,
@@ -777,6 +774,43 @@ fn the_parent_is_read_behind_the_last_parenthesis_of_the_command_name() {
     assert_eq!(parent_in(b"7 (a) b\xff c) S 42 7 7 0"), Some(42));
     assert_eq!(parent_in(b"7 (a) S"), None);
     assert_eq!(parent_in(b"7 42 S 42"), None);
+}
+
+#[test]
+fn released_reads_each_lookup_outcome_and_parent() {
+    let own = std::process::id();
+    let parent = std::os::unix::process::parent_id();
+    let line = |parent: u32| {
+        let mut stat = b"7 (a) b\xff c) S ".to_vec();
+        stat.extend(format!("{parent} 7 7 0").bytes());
+        Ok(stat)
+    };
+    assert!(!released_in(7, line(own)), "this process's child holds 7");
+    let others = (1..=3)
+        .map(|n| own.wrapping_add(n))
+        .filter(|p| *p != parent);
+    for other in others.take(2) {
+        assert!(released_in(7, line(other)), "parent {other} holds 7");
+    }
+    for gone in [libc::ENOENT, libc::ESRCH] {
+        let error = std::io::Error::from_raw_os_error(gone);
+        assert!(released_in(7, Err(error)), "errno {gone}");
+    }
+    let refused = panic::catch_unwind(|| {
+        released_in(7, Err(std::io::Error::from_raw_os_error(libc::EACCES)))
+    })
+    .expect_err("a refused lookup panics");
+    let eacces = std::io::Error::from_raw_os_error(libc::EACCES);
+    assert_eq!(
+        panic_text(&*refused),
+        format!("look up /proc/7/stat: {eacces}")
+    );
+    let malformed = panic::catch_unwind(|| released_in(7, Ok(b"7 (a) S".to_vec())))
+        .expect_err("a line with no parent panics");
+    assert_eq!(
+        panic_text(&*malformed),
+        "read the parent in /proc/7/stat: \"7 (a) S\""
+    );
 }
 
 #[test]
