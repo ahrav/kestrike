@@ -1461,7 +1461,7 @@ pub(crate) fn standby_extra_index(reader: usize, read: usize) -> u32 {
 pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
-pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v95-operator-spare-names-shard";
+pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v97-recovery-status-linked";
 
 /// One tenure that started, loaded from the source it carried and opened its client session: warm from the
 /// checkpoint its shard record named, or cold where the record named none, as on a replacement volume.
@@ -2742,6 +2742,10 @@ struct Cell {
     held: Vec<(usize, volumes::Held)>,
     /// Each member's recovery attempts on the cell's volume since the member's host booted ([`Cell::attempt`]).
     attempts: Vec<(usize, u32)>,
+    /// The recovery status of each host's owner process on the cell's volume since that host booted, as
+    /// `host::recover` and `host::stand_by` marked it for the sequences the process ran ([`Cell::marked`]). A host
+    /// whose process ran no sequence holds none.
+    recovery: std::cell::RefCell<Vec<(Host, crate::failover::report::RecoveryStatus)>>,
 }
 
 /// How a scenario seeds one shard: with or without its named standby, and with a third attached host.
@@ -2923,6 +2927,7 @@ impl Cell {
             planned: Vec::new(),
             held: Vec::new(),
             attempts: Vec::new(),
+            recovery: std::cell::RefCell::default(),
         }
     }
 
@@ -2979,6 +2984,26 @@ impl Cell {
         let count = &mut self.attempts[at].1;
         *count = count.saturating_add(1);
         *count
+    }
+
+    /// The recovery status of `host`'s owner process on the cell's volume, as the production composition last
+    /// marked it: the status with no attempt until the process runs its first sequence. It restarts when the host
+    /// goes down, as the status of a report writer's boot does, and when a replacement volume becomes the cell's.
+    fn marked(&self, host: Host) -> crate::failover::report::RecoveryStatus {
+        let recovery = self.recovery.borrow();
+        let kept = recovery.iter().find(|(of, _)| *of == host);
+        kept.map_or(
+            crate::failover::report::RecoveryStatus::NO_ATTEMPT,
+            |kept| kept.1,
+        )
+    }
+
+    /// Keeps `status` as the recovery status of `host`'s owner process: the value [`Cell::marked`] returned, after
+    /// one `host::recover` or `host::stand_by` call marked it.
+    fn mark(&self, host: Host, status: crate::failover::report::RecoveryStatus) {
+        let mut recovery = self.recovery.borrow_mut();
+        recovery.retain(|(of, _)| *of != host);
+        recovery.push((host, status));
     }
 
     /// Accounts a refused restart, takeover or fresh activation that holds the shard: the check joins the cell's
