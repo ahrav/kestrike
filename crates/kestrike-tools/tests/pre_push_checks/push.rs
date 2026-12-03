@@ -65,6 +65,7 @@ pub const LINKS_REGISTRY: &str = r#"{"models": [{"path": "tla/Lifecycle.tla", "k
 /// The answers that pass [`LINKS_REGISTRY`] over a model `Next == A` and a cited file `fn a() {}`: the
 /// load, the model's definitions, the identifiers of its one disjunct and of its body, its cases, and the
 /// cited file's two texts.
+#[cfg(target_os = "linux")]
 pub const LINKS_ANSWERS: &str = concat!(
     "{\"n\": 0, \"ok\": null}\n",
     "{\"n\": 1, \"ok\": {\"names\": [\"A\", \"Next\"], \"next\": \" A\"}}\n",

@@ -237,9 +237,8 @@ fn the_start_passes_its_arguments_the_environment_and_the_standard_error() {
     assert!(names.iter().all(|name| shell.contains(name)), "{exported}");
 }
 
-/// The child's own child reports the signal mask it inherited. The standard library's spawn gives the
-/// child an empty mask ahead of the module's hook, which unblocks SIGINT, SIGTERM and SIGHUP again, so
-/// the test verifies the mask after both operations.
+/// The child's own child reports the signal mask it inherited. A child inherits the mask of the thread
+/// that starts it, so the hook ahead of the child's exec is what unblocks SIGINT, SIGTERM and SIGHUP.
 #[test]
 fn a_child_started_from_a_thread_that_blocks_the_handled_signals_starts_with_them_unblocked() {
     let body =
@@ -1698,13 +1697,14 @@ fn a_fifo_that_takes_the_name_of_a_leased_text_file_is_no_file() {
 }
 
 /// The caller must keep the thread identified by `id` alive while `waits_in_its_open` reads its
-/// `/proc/self/task/{id}` records.
+/// `/proc/self/task/{id}` records. The thread calls `openat` once, so observing `SYS_openat` both
+/// before and after the `stat` read places the sampled state within that call.
 ///
 /// # Panics
 ///
-/// `waits_in_its_open` panics at the first of the two records that cannot be read.
+/// `waits_in_its_open` panics at the first read of a record that fails.
 fn waits_in_its_open(id: libc::pid_t) -> bool {
-    let [call, stat] = ["syscall", "stat"].map(|record| {
+    let [before, stat, after] = ["syscall", "stat", "syscall"].map(|record| {
         let path = format!("/proc/self/task/{id}/{record}");
         fs::read_to_string(&path).unwrap_or_else(|error| {
             panic!(
@@ -1713,11 +1713,14 @@ fn waits_in_its_open(id: libc::pid_t) -> bool {
             )
         })
     });
-    let number = call.split_whitespace().next().and_then(|n| n.parse().ok());
+    let opening = |call: &str| {
+        let number = call.split_whitespace().next().and_then(|n| n.parse().ok());
+        number == Some(libc::SYS_openat)
+    };
     let asleep = stat
         .rsplit_once(") ")
         .is_some_and(|(_, state)| state.starts_with('S'));
-    number == Some(libc::SYS_openat) && asleep
+    opening(&before) && asleep && opening(&after)
 }
 
 /// A thread waits in its blocking open of a FIFO for writing, and any open of that FIFO for
