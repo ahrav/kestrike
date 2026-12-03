@@ -6,7 +6,7 @@ use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::seeded::SplitMix64;
 use crate::storage::warm_cycle::{Rig, RigVolume};
 use crate::storage::{
-    BeginError, CacheVersion, Decision, FillPublishError, FillReserveError, InvalidateError,
+    BeginError, CacheVersion, Decision, FillPublishError, FillReserveError, Grant, InvalidateError,
     LookupError, MetadataOutcome, ReadEvent, ReadOp, ReadRefusal, ReadStatus, Readiness,
     ReceiveError, Registration, Storage, VerifiedReadInfo, WorkBudget, WritableFill,
 };
@@ -312,6 +312,11 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         };
         match self.volume.read(lease, u64::MAX) {
             Ok(op) => {
+                for _ in 0..self.storage.read_ahead {
+                    if self.volume.grant_read(op) != Ok(Grant::Added) {
+                        break;
+                    }
+                }
                 self.reads.push(Reading {
                     id,
                     key,

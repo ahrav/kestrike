@@ -288,7 +288,8 @@ impl Shape {
         // A warm load reads windows of up to one maintenance buffer, and the attach requires the recovery limits to
         // hold one window's input and output.
         let recovery = &mut volume.recovery;
-        let window = values.buffer_bytes as usize;
+        let window =
+            (values.buffer_bytes as usize).min(crate::storage::checkpoint::READ_LEN as usize);
         let output = window.saturating_mul(recovery.output_bytes / recovery.input_bytes);
         recovery.input_bytes = recovery.input_bytes.max(window);
         recovery.output_bytes = recovery.output_bytes.max(output);

@@ -15,14 +15,17 @@ use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::volume_fixture::facts_for;
 use crate::storage::{
-    AttachFacts, CommandToken, CompletionSink, DeviceGeometry, DeviceRange, Disk, DmaRange,
-    QuiesceStatus, RefusalReason, ReservationLimits, ServingAuthority, SubmitRefusal, Volume,
+    AttachError, AttachFacts, CommandToken, CompletionSink, DeviceGeometry, DeviceRange, Disk,
+    DmaRange, EngineBudget, QuiesceStatus, RefusalReason, ReservationCommand, ReservationLimits,
+    ServingAuthority, SubmitRefusal, Volume,
 };
 
 pub(crate) const VARIABLE: &str = "KESTRIKE_CELL_SHAPE";
 /// A refusal of a record's values starts with this word.
 pub(crate) const REFUSED: &str = "shape-record";
 pub(crate) const TABLE_DEPTH: u16 = 8;
+/// `charged` refuses pools whose backing exceeds 32 GiB before it builds the heap arena.
+pub(crate) const DRY_BACKING: usize = 1 << 35;
 const READ_COMMANDS: u32 = 4;
 const READ_AHEAD: u8 = 0;
 const METADATA_COMMANDS: u32 = 1;
@@ -33,7 +36,7 @@ const DECLINED: SubmitRefusal = SubmitRefusal {
     code: None,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub(crate) struct Values {
     /// The plan's read operations live at once.
     pub(crate) read_ops: u32,
@@ -129,21 +132,16 @@ impl Record {
     }
 
     pub(crate) fn json(&self) -> Value {
-        let values = &self.values;
-        json!({
-            "sha256": self.sha256,
-            "read_ops": values.read_ops,
-            "read_commands": values.read_commands,
-            "read_ahead": values.read_ahead,
-            "buffer_bytes": values.buffer_bytes,
-            "table_depth": values.table_depth,
-            "metadata_commands": values.metadata_commands,
-        })
+        let mut object = json!(self.values);
+        object["sha256"] = json!(self.sha256);
+        object
     }
 }
 
-/// `Dry` states the device rig's geometry, reservation limits and attach facts for a volume of `capacity` bytes and
-/// refuses every submission, so `quiesce` always returns `QuiesceStatus::Stopped`.
+/// `charged` lends `Dry` to `Volume::attach_charge`. `Dry` states the device rig's reservation limits and
+/// requested queue, `buffer_bytes` as the largest transfer, 512-byte blocks and the volume fixture's attach
+/// facts for `capacity` bytes. `Dry` refuses every submission, so `quiesce` always returns
+/// `QuiesceStatus::Stopped`.
 pub(crate) struct Dry {
     geometry: DeviceGeometry,
     limits: ReservationLimits,
@@ -165,11 +163,9 @@ impl Dry {
     }
 }
 
-// SAFETY: Every submit returns a constant refusal and reads neither range, so `Dry` accepts no command, holds no
-// memory and has no completion to report. `quiesce` returns `Stopped` over zero accepted commands, and each submit
-// refuses `DeviceGone`. The geometry, limits and facts are owned fields that never change. `dry_checked` lends
-// `Dry` to `attach_charge` alone, which submits nothing, so the default reservation submit and report check stay
-// uncalled.
+// SAFETY: `Dry` returns `DeviceGone` for every read, write and reservation submission before accessing either
+// range, so it accepts no command, holds no memory and has no completion to report. `quiesce` returns `Stopped`
+// over zero accepted commands. The geometry, limits and facts are owned fields that never change.
 unsafe impl Disk for Dry {
     fn geometry(&self) -> DeviceGeometry {
         self.geometry
@@ -197,6 +193,15 @@ unsafe impl Disk for Dry {
         Some(self.limits)
     }
 
+    unsafe fn submit_reservation(
+        &mut self,
+        _: CommandToken,
+        _: ReservationCommand,
+        _: DmaRange,
+    ) -> Result<(), SubmitRefusal> {
+        Err(DECLINED)
+    }
+
     fn pick_completions(&mut self, _: &mut CompletionSink<'_>) {}
 
     fn quiesce(&mut self) -> QuiesceStatus {
@@ -208,17 +213,24 @@ unsafe impl Disk for Dry {
     }
 }
 
-/// `charged` returns the charge for `shape` in bytes.
+/// `charged` returns the bytes one attach of `shape` charges its budget. It calls `Volume::attach_charge` with
+/// a storage of the shape's plan, a heap arena of its pools and a [`Dry`] driver. A warm guard selects the warm
+/// plan's recovery limits for the charge.
+///
+/// # Errors
+///
+/// `charged` returns validation errors from the plan, pools or arena, the `DRY_BACKING` limit error, or the
+/// attach error variant. `held` prefixes these errors with `REFUSED` and `: `.
 pub(crate) fn charged(shape: &Shape) -> Result<usize, String> {
     let values = shape.values();
     shape.admitted()?;
-    let [_backing, bookkeeping] = shape.pools()?.charges();
-    if bookkeeping > ENGINE_BUDGET {
+    let [backing, _records] = shape.pools()?.charges();
+    if backing > DRY_BACKING {
         return Err(format!(
-            "the buffer pools' records take {bookkeeping} bytes, above {ENGINE_BUDGET}"
+            "the buffer pools take {backing} bytes, above the input check's {DRY_BACKING}"
         ));
     }
-    let storage = shape.storage(false)?;
+    let storage = shape.storage(shape.guard()?.is_some())?;
     let arena = shape.try_arena(TestPlatform::heap(PAGE))?;
     let limits = limits().map_err(|limits| limits.code)?;
     let disk = Dry::new(shape.bytes, &values, limits);
@@ -236,12 +248,17 @@ pub(crate) fn charged(shape: &Shape) -> Result<usize, String> {
 }
 
 /// Admission requires `read_ops >= shape.concurrency` and a successful [`charged`] result of at most
-/// `ENGINE_BUDGET` bytes.
+/// `ENGINE_BUDGET` bytes, the budget of each rig's attach.
 ///
 /// # Errors
 ///
 /// Every error starts with `REFUSED`.
 pub(crate) fn dry_checked(shape: &Shape) -> Result<(), String> {
+    held(shape, ENGINE_BUDGET)
+}
+
+/// `held` applies the checks of [`dry_checked`] with an attach budget of `budget` bytes.
+pub(crate) fn held(shape: &Shape, budget: usize) -> Result<(), String> {
     let read_ops = shape.values().read_ops;
     let refused = |why: String| format!("{REFUSED}: {why}");
     if read_ops < shape.concurrency {
@@ -250,8 +267,6 @@ pub(crate) fn dry_checked(shape: &Shape) -> Result<(), String> {
             "read_ops {read_ops} is below rates.concurrency {floor}"
         )));
     }
-    match charged(shape).map_err(refused)? {
-        charge if charge > ENGINE_BUDGET => Err(refused("Envelope".to_owned())),
-        _ => Ok(()),
-    }
+    let charge = EngineBudget::new(budget).charge(charged(shape).map_err(refused)?);
+    charge.map_err(|over| refused(variant(&AttachError::Envelope(over))))
 }

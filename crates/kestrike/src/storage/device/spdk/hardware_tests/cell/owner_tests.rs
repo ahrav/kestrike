@@ -5643,3 +5643,43 @@ fn the_usage_text_states_the_helper_wait_for_one_receive_and_the_receives_of_one
     assert!(!usage.contains("at each poll of the owner, up to 60 seconds"));
     assert!(usage.contains("shipped build's receive returns at once"));
 }
+
+#[test]
+fn a_get_submits_commands_ahead_only_under_a_record_with_a_read_ahead() {
+    for ahead in [0u64, 2] {
+        let text = format!(
+            r#"{{"read_ops":2,"read_commands":6,"read_ahead":{ahead},"buffer_bytes":16384,"table_depth":12,"metadata_commands":1}}"#
+        );
+        let tuned = Shape {
+            record: Some(super::shape::Record::parse(text.as_bytes()).unwrap()),
+            ..shape()
+        };
+        let scratch = Scratch::new();
+        let arena = tuned.arena(TestPlatform::heap(4096));
+        let mut rig = Sim::shaped(&arena, &tuned);
+        let storages = Storages::default();
+        let (record, tenure) = open(&mut rig, scratch.path(), &tuned, &storages, &mut || Ok(()));
+        let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+        let fill = [request(Op::Fill, 1)];
+        let acked = together(&mut rig, scratch.path(), &mut tenure, (&tuned, &fill));
+        assert_eq!(acked, [Outcome::Acked]);
+        let get = [request(Op::Get, 1)];
+        let hit = together(&mut rig, scratch.path(), &mut tenure, (&tuned, &get));
+        assert_eq!(hit, [Outcome::Hit]);
+        let submitted = tenure.volume().report().reads_ahead;
+        assert_eq!(
+            submitted >= 2 * ahead,
+            submitted > 0 || ahead == 0,
+            "{submitted}"
+        );
+        assert_eq!(submitted == 0, ahead == 0, "{submitted}");
+        let short = [request(Op::Fill, 0)];
+        let acked = together(&mut rig, scratch.path(), &mut tenure, (&tuned, &short));
+        assert_eq!(acked, [Outcome::Acked]);
+        let get = [request(Op::Get, 0)];
+        let hit = together(&mut rig, scratch.path(), &mut tenure, (&tuned, &get));
+        assert_eq!(hit, [Outcome::Hit]);
+        assert_eq!(tenure.volume().report().reads_ahead, submitted);
+        stop(&mut rig, tenure).unwrap();
+    }
+}

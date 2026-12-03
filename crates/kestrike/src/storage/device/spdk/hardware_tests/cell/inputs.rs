@@ -19,9 +19,10 @@ objects inside KESTRIKE_CELL_BYTES, and removes the state directory's owner file
 disposable volume and a state directory of this cell alone. An admitted run removes the state directory's
 cell-record and cell-samples of an earlier run ahead of the bind: save them before a retry.
 Each tenure attaches with the bounds of the shape record KESTRIKE_CELL_SHAPE names. The default, where the
-variable is unset, holds the harness's bounds, whatever rates.concurrency reads: a command table of 8
+variable is unset, holds the harness's bounds: a command table of 8
 over a requested SPDK queue depth of 10, 4 read commands, 1 metadata command, 2 reservation commands, a read-ahead
-of 0 and buffers of 16384 bytes, with read operations of rates.concurrency and at least 2. RECORD states the
+of 0 and buffers of 16384 bytes, whatever rates.concurrency reads, and read operations of the larger of
+rates.concurrency and 2. RECORD states the
 bounds of the run's last attach under io, and under shape the record that was read: null for the default, else
 an object of the file's sha256 and its six members. Two runs compare by the six members; the digest names the file.
 A recovery helper pool of the test build waits up to 60 seconds at each receive of a running job's terminal,
@@ -66,21 +67,24 @@ The tools binary is copied once, ahead of the bind, into a memory file that the 
 write. Both tools run from that copy, and RECORD's tools_sha256 is the copy's digest. Behind each tool's run
 the file that was opened for the copy is read again through that descriptor, under the limit: another length,
 other bytes or a failed read ends that step, and a file put at KESTRIKE_CELL_TOOLS behind the copy is not read.
-Optional: KESTRIKE_CELL_SHAPE, the shape record, an absolute path: a regular file of at most 1 MiB outside the
-state directory, its last name no symbolic link, that holds one JSON object with exactly the members read_ops,
-read_commands, read_ahead, buffer_bytes, table_depth and metadata_commands, each a whole number of digits inside
-its type (u32, u32, u8, u32, u16, u32). read_ops is at least rates.concurrency. A tenure's plan takes read_ops,
-read_commands, read_ahead and metadata_commands; the read, receive and maintenance pools hold buffers of
+Optional: KESTRIKE_CELL_SHAPE, the shape record, an absolute path: a regular file of at most 1 MiB at none of
+the names this command keeps in the state directory, its last name no symbolic link, that holds one JSON object
+with exactly the members read_ops, read_commands, read_ahead, buffer_bytes, table_depth and metadata_commands,
+each a whole number of digits inside its type (u32, u32, u8, u32, u16, u32). A tenure's plan takes read_ops,
+read_commands, read_ahead and metadata_commands, and each of its recovery limits holds at least one read window:
+buffer_bytes, at most 256 KiB, in, and 24 times that out. The read, receive and maintenance pools hold buffers of
 buffer_bytes, the read pool the larger of read_ops * (1 + read_ahead) and 4, plus 4, the receive pool twice that,
-and the maintenance pool metadata_commands; each attach's command table is table_depth deep over a requested SPDK
-queue of the larger of 10 and table_depth. The input check runs the build's attach checks on the record with the
-device's reservation limits and no device: a record they refuse, a depth below 8 or a zero among them, ends with
-exit 2 and the reason `shape-record: ` and the attach's variant, or the text of the plan's or the pools' check
-that refused it, as does a read_ops below rates.concurrency and a record whose attach charges more than the
-2^28 bytes of a tenure's attach (Envelope). The check attaches cold at the workload's population and holds the
-pools' records to 2^28 bytes, a bound of its own: the keys the tape adds, the warm load's own limits and charge,
-the hugepages that back the pools, the queue the driver grants and the device's largest transfer are read behind
-the bind, and a record they refuse is refused at that open, where the run ends with exit 1 and its cut.
+and the maintenance pool metadata_commands. Each attach's command table is table_depth deep over a requested SPDK
+queue of the larger of 10 and table_depth, and each get grants read_ahead commands at its start. The input check
+runs the build's attach checks on the record with this harness's reservation limits, a heap arena and no device.
+Exit 2 with the reason `shape-record: ` and the attach's variant, or the text of the plan's or the pools' check:
+a record those checks refuse (a table_depth below 8, or a zero in a member other than read_ahead), read_ops below
+rates.concurrency, pools above 2^35 bytes (the check's bound on its heap arena), or an attach charge above the
+2^28 bytes of a tenure's attach (Envelope), charged at the workload's population with the warm plan's recovery
+limits where the volume restarts warm. Read behind the bind: the keys the tape adds, at the plan's sizing, and
+the hugepages that back the pools, each ending the run ahead of its first open with exit 1 and its cut; the warm
+source's charge, the queue the driver grants and the device's largest transfer and atomic write unit, each read
+at an attach, where a refused record ends the run with that open's entry, exit 1 and its cut.
 Optional: KESTRIKE_ALLOW_NO_IOMMU=1 on a host with no guest IOMMU. A run the controller ends at its limit
 there is a killed owner: reboot the host before the next bind. A run whose RECORD holds `unstopped` ended with a
 driver's stop unproven, or found the stop mark of such a run of this boot, and the device is still bound: reboot

@@ -12,7 +12,9 @@ use super::owner_tests::Scratch;
 use super::phases::{Plan, five_phases};
 use super::phases_tests::{TAPE, WARM_TAPE, plan};
 use super::record::{Provenance, Unjudged, ended};
-use super::shape::{Dry, REFUSED, Record, TABLE_DEPTH, VARIABLE, Values, charged, dry_checked};
+use super::shape::{
+    DRY_BACKING, Dry, REFUSED, Record, TABLE_DEPTH, VARIABLE, Values, charged, dry_checked, held,
+};
 use super::sim::Sim;
 use super::tape::Tape;
 use super::tools::sha256_of;
@@ -118,7 +120,16 @@ fn an_absent_record_builds_the_plan_and_the_pools_of_a_file_of_the_default_s_val
         (Ok(()), Ok(()))
     );
     let shape = filed.record.as_ref().map(Record::json);
-    assert_eq!(shape.unwrap()["sha256"], sha256_of(DEFAULT.as_bytes()));
+    let mut rendered: serde_json::Value = serde_json::from_str(DEFAULT).unwrap();
+    rendered["sha256"] = sha256_of(DEFAULT.as_bytes()).into();
+    assert_eq!(shape, Some(rendered));
+    let one = Shape {
+        concurrency: 1,
+        ..absent.clone()
+    };
+    assert_eq!(one.values().read_ops, 2);
+    let ahead = with(&absent, &member(DEFAULT, "read_ahead", "2"));
+    assert_eq!(pools(&ahead)[..2], [(10, 16384), (20, 16384)]);
 }
 
 #[test]
@@ -207,11 +218,10 @@ fn five_phases_over_the_simulated_rig_at_a_read_ahead_of_2_and_6_read_commands_e
             hits.filter(|row| row[5].as_u64() >= Some(body)).count() > 0,
             "{samples}"
         );
-        assert!(
-            rows.iter()
-                .all(|row| row[3] != "get" || row[6] != "refused"),
-            "{samples}"
-        );
+        let short = |row: &&serde_json::Value| row[6] == "refused" || row[6] == "error";
+        let short: Vec<_> = rows.iter().filter(short).collect();
+        assert_eq!(short.len(), usize::from(warm), "{samples}");
+        assert!(short.iter().all(|row| row[3] == "fill"), "{samples}");
     }
 }
 
@@ -259,13 +269,31 @@ fn the_dry_driver_refuses_each_submit_and_reads_as_stopped() {
     // SAFETY: As for the read above.
     let write = unsafe { disk.submit_write(CommandToken::from_raw(2), device, memory) };
     assert_eq!((read, write), (gone, gone));
-    let mut out = Vec::new();
-    disk.pick_completions(&mut CompletionSink::new(&mut out, 4));
-    assert!(out.is_empty());
+    let report = crate::storage::ReservationCommand::Report { not_before: 0 };
+    let bytes = limits.report_bytes();
+    let reported = DmaRange::new(std::ptr::NonNull::from(&mut page).cast(), 0, bytes);
+    // SAFETY: As for the read above, with `bytes` of `page` for the report.
+    let reserved = unsafe { disk.submit_reservation(CommandToken::from_raw(4), report, reported) };
+    assert_eq!(reserved, gone);
+    let picked = |disk: &mut Dry| {
+        let mut out = Vec::with_capacity(4);
+        let mut sink = CompletionSink::new(&mut out, 4);
+        disk.pick_completions(&mut sink);
+        (sink.refused(), out.len())
+    };
+    assert_eq!(picked(&mut disk), (0, 0));
     assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
     // SAFETY: As for the read above.
     let late = unsafe { disk.submit_read(CommandToken::from_raw(3), device, memory) };
-    assert_eq!(late, gone);
+    // SAFETY: As for the report above.
+    let after = unsafe { disk.submit_reservation(CommandToken::from_raw(5), report, reported) };
+    assert_eq!((late, after), (gone, gone));
+    assert_eq!(picked(&mut disk), (0, 0));
+    let wide = Dry::new(64 << 20, &recorded(WIDE).values(), limits);
+    assert_eq!(
+        (wide.geometry().max_transfer, wide.geometry().queue_depth),
+        (32768, 12)
+    );
 }
 
 fn shaped(scratch: &Scratch) -> (HashMap<String, String>, std::path::PathBuf) {
@@ -293,6 +321,14 @@ fn the_input_check_reads_the_record_onto_the_plan_s_shape() {
     assert_eq!(read.plan.shape.record, Some(recorded(WIDE)));
     assert_eq!(read.shape, Some(recorded(WIDE).json()));
     assert_eq!(read.plan.shape.values().table_depth, 12);
+    let padded = format!(" {WIDE}\n");
+    std::fs::write(&file, &padded).unwrap();
+    let read = checked(&|name| whole.get(name).cloned()).unwrap();
+    let shape = read.shape.unwrap();
+    assert_eq!(shape["sha256"], sha256_of(padded.as_bytes()));
+    assert_ne!(shape["sha256"], sha256_of(WIDE.as_bytes()));
+    assert_eq!(read.plan.shape.values(), recorded(WIDE).values());
+    std::fs::write(&file, WIDE).unwrap();
     let eight = super::measure_tests::WORKLOAD.replace("\"concurrency\":2", "\"concurrency\":8");
     std::fs::write(scratch.path().join("workload.json"), eight).unwrap();
     let short = checked(&|name| whole.get(name).cloned()).err();
@@ -340,10 +376,24 @@ fn a_record_the_attach_refuses_ends_the_input_check_with_the_product_s_variant()
     assert!(charge(under) < edge && charge(over) > edge, "{each}");
     assert_eq!(refused(&record(under)), None);
     assert_eq!(refused(&record(over)), named("Envelope"));
-    let billion = with(&plan().shape, &record(1_000_000_000));
-    let [_, records] = billion.pools().unwrap().charges();
-    let bound = format!("the buffer pools' records take {records} bytes, above {edge}");
-    assert_eq!(refused(&record(1_000_000_000)), named(&bound));
+    let default = with(&plan().shape, DEFAULT);
+    let exact = charged(&default).unwrap();
+    assert_eq!(held(&default, exact), Ok(()));
+    assert_eq!(
+        held(&default, exact - 1),
+        Err(format!("{REFUSED}: Envelope"))
+    );
+    assert!(include_str!("shape.rs").contains("    held(shape, ENGINE_BUDGET)\n"));
+    let large = member(&record(6000), "buffer_bytes", "2097152");
+    let [backing, records] = with(&plan().shape, &large).pools().unwrap().charges();
+    assert!(records < 1 << 28 && backing > DRY_BACKING);
+    let bound =
+        format!("the buffer pools take {backing} bytes, above the input check's {DRY_BACKING}");
+    assert_eq!(refused(&large), named(&bound));
+    let half = member(DEFAULT, "buffer_bytes", "524288");
+    let window = crate::storage::checkpoint::READ_LEN as usize;
+    assert_eq!(recovery(&with(&plan().shape, &half)), (window, 24 * window));
+    assert_eq!(refused(&half), None);
     let overflow = named("read_ops, read_ahead: the buffer pools");
     assert_eq!(refused(&record(u64::from(u32::MAX))), overflow);
     let (whole, file) = shaped(&scratch);
@@ -431,6 +481,28 @@ fn a_malformed_record_is_refused_by_the_variable_s_name_and_its_member() {
     std::fs::write(&inside, DEFAULT).unwrap();
     assert_eq!(refusal(&whole, &[("SHAPE", &inside)]), named);
     assert_eq!(std::fs::read(&inside).unwrap(), DEFAULT.as_bytes());
+    let plain = at("state/shape.json");
+    std::fs::write(&plain, DEFAULT).unwrap();
+    assert_eq!(refusal(&whole, &[("SHAPE", &plain)]), None);
+    assert_eq!(refusal(&whole, &[("SHAPE", "")]), named);
+    use std::os::unix::ffi::OsStringExt;
+    let raw = std::env::VarError::NotUnicode(std::ffi::OsString::from_vec(vec![0xff]));
+    assert_eq!(super::measure::stated(Err(raw)), Some(String::new()));
+    assert_eq!(
+        super::measure::stated(Err(std::env::VarError::NotPresent)),
+        None
+    );
+    assert_eq!(
+        super::measure::stated(Ok("a".to_owned())),
+        Some("a".to_owned())
+    );
+    for name in whole.keys() {
+        let empty = |asked: &str| match asked == name {
+            true => Some(String::new()),
+            false => whole.get(asked).cloned(),
+        };
+        assert_eq!(checked(&empty).err().as_ref(), Some(name));
+    }
 }
 
 #[test]
@@ -542,4 +614,31 @@ fn the_device_rig_takes_the_shape_s_depth_for_its_queue_its_attach_and_io() {
     for (source, line) in carried {
         assert_eq!(source.matches(line).count(), 1, "{line}");
     }
+}
+
+#[test]
+fn the_dry_charge_of_a_shape_with_a_warm_guard_holds_the_warm_plan_s_recovery_limits() {
+    use crate::storage::portable::scripted::ScriptedClock;
+    use crate::storage::{ServingAuthority, Volume};
+    let big = Shape {
+        bytes: 1 << 30,
+        ..with(&plan().shape, DEFAULT)
+    };
+    let guard = big.guard().unwrap().unwrap();
+    assert!(guard > recovery(&big).0, "{guard}");
+    let (values, limits) = (big.values(), super::device::limits().unwrap());
+    let arena = big.arena(TestPlatform::heap(4096));
+    let cold = Volume::attach_charge(
+        &big.storage(false).unwrap(),
+        &arena,
+        &Dry::new(big.bytes, &values, limits),
+        &*ScriptedClock::trusted(),
+        &ServingAuthority::fixture_limits(limits),
+        values.table_depth,
+        super::super::TICK,
+    );
+    let (cold, warm) = (cold.unwrap(), charged(&big).unwrap());
+    assert!(warm > cold, "{warm} {cold}");
+    assert_eq!(held(&big, warm), Ok(()));
+    assert_eq!(held(&big, cold), Err(format!("{REFUSED}: Envelope")));
 }
