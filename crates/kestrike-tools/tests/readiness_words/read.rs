@@ -1,13 +1,18 @@
 //! The table reader checks each row for one of the three forms before it reads any document.
 //!
 //! The reader rejects a table and reports one line per row with any of these errors: no matching
-//! form, an unknown key or cut, an empty mark, a mark in both `in` and `out`, a zero `count`, or a
-//! single-mark `order`.
+//! form, a word row with no key, an unknown key or cut, an empty mark, a mark in both `in` and `out`,
+//! a zero `count`, a single-mark `order`, or a `nonempty` other than `true`.
+
+use std::fs::{File, OpenOptions};
+use std::io::Read;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
 
 use kestrike_tools::json::{self, Object, Value};
 
 use super::cuts::{Cut, Step};
-use super::{TABLES, held, top};
+use super::tables;
 
 pub(crate) struct Table {
     rows: Vec<Row>,
@@ -48,6 +53,7 @@ pub(super) struct Keys {
     pub(super) order: Vec<String>,
     pub(super) starts: Option<String>,
     pub(super) ends: Option<String>,
+    pub(super) nonempty: bool,
 }
 
 impl Table {
@@ -62,17 +68,43 @@ impl Row {
     }
 }
 
-/// `table` reads `top()/TABLES/<name>.json`.
+/// `table` reads `tables/<name>.json` of the case directory.
 ///
 /// # Errors
 ///
 /// `table` returns one line for a file, JSON or table-level error, and otherwise one line per invalid
 /// row in table order, each with the row's index from 0.
 pub(crate) fn table(name: &str) -> Result<Table, Vec<String>> {
-    let shown = format!("tables/{name}.json");
-    let text = held::read_file(&top().join(TABLES).join(format!("{name}.json")))
-        .map_err(|error| vec![format!("{shown}: {error}")])?;
-    read_text(&shown, &text)
+    read_table(
+        &tables().join(format!("{name}.json")),
+        &format!("tables/{name}.json"),
+    )
+}
+
+/// `read_table` reads the table at `path` and names it `shown` in each refusal line.
+pub(super) fn read_table(path: &Path, shown: &str) -> Result<Table, Vec<String>> {
+    let text = read_file(path).map_err(|error| vec![format!("{shown}: {error}")])?;
+    read_text(shown, &text)
+}
+
+/// `read_file` opens `path` once in nonblocking mode and rejects a symlink at the final component. It
+/// checks that the opened file is regular and reads through the same descriptor.
+pub(super) fn read_file(path: &Path) -> Result<String, String> {
+    let mut file: File = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .map_err(|error| format!("no regular file: {error}"))?;
+    let status = file
+        .metadata()
+        .map_err(|error| format!("no regular file: {error}"))?;
+    if !status.is_file() {
+        return Err("no regular file".to_owned());
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)
+        .map_err(|error| format!("the read fails: {error}"))?;
+    String::from_utf8(bytes).map_err(|_| "no UTF-8".to_owned())
 }
 
 /// `hand` returns `words` from the unique hand row matching `case` and `label`.
@@ -115,12 +147,7 @@ pub(super) fn read_text(shown: &str, text: &str) -> Result<Table, Vec<String>> {
     let Value::Object(top) = value else {
         return Err(refused("the table is no object".to_owned()));
     };
-    if let Some((key, _)) = top.iter().find(|(key, _)| *key != "rows") {
-        return Err(refused(format!(
-            "the key {} is unknown",
-            json::line(&Value::String(key.clone()))
-        )));
-    }
+    known(&top, &["rows"]).map_err(refused)?;
     let rows = match top.get("rows") {
         Some(Value::Array(rows)) if !rows.is_empty() => rows,
         _ => return Err(refused("rows is absent or empty".to_owned())),
@@ -130,6 +157,7 @@ pub(super) fn read_text(shown: &str, text: &str) -> Result<Table, Vec<String>> {
         match read_row(shown, index, row) {
             Ok(row) => read.push(row),
             Err((Some(case), reason)) => {
+                let case = super::shown(&case);
                 failures.push(format!("{shown} row {index} case {case}: {reason}"));
             }
             Err((None, reason)) => failures.push(format!("{shown} row {index}: {reason}")),
@@ -144,8 +172,9 @@ pub(super) fn read_text(shown: &str, text: &str) -> Result<Table, Vec<String>> {
 
 const HAND: [&str; 3] = ["case", "hand", "words"];
 const ENTRIES: [&str; 6] = ["case", "document", "region", "each", "ids", "in"];
-const WORDS: [&str; 10] = [
+const WORDS: [&str; 11] = [
     "case", "document", "region", "in", "out", "count", "equals", "order", "starts", "ends",
+    "nonempty",
 ];
 
 fn read_row(shown: &str, index: usize, value: &Value) -> Result<Row, (Option<String>, String)> {
@@ -242,9 +271,19 @@ fn words(row: &Object) -> Result<Form, String> {
         .get("ends")
         .map(|value| mark(value, "ends"))
         .transpose()?;
+    keys.nonempty = match row.get("nonempty") {
+        None => false,
+        Some(Value::Bool(true)) => true,
+        Some(_) => return Err("nonempty is no true".to_owned()),
+    };
+    let document = text(required(row, "document")?, "document")?;
+    let region = cuts(required(row, "region")?)?;
+    if keys == Keys::default() {
+        return Err("the row has none of the three forms: a word row holds no key".to_owned());
+    }
     Ok(Form::Words {
-        document: text(required(row, "document")?, "document")?,
-        region: cuts(required(row, "region")?)?,
+        document,
+        region,
         keys,
     })
 }
@@ -350,7 +389,11 @@ fn path(value: &Value) -> Result<Vec<Step>, String> {
             let unknown = || format!("the step {} of a member path is unknown", json::line(step));
             Ok(match step {
                 Value::String(key) if *key == "*" => Step::Every,
-                Value::String(_) => Step::Key(text(step, "a key of a member path")?),
+                Value::String(key) => Step::Key(
+                    key.to_str()
+                        .ok_or_else(|| "a key of a member path holds a lone surrogate".to_owned())?
+                        .to_owned(),
+                ),
                 Value::Integer(index) => Step::Index(native(index).ok_or_else(unknown)?),
                 Value::Object(id) if id.len() == 1 => Step::Id(text(
                     id.get("id").ok_or_else(unknown)?,
