@@ -288,7 +288,7 @@ fn an_unreadable_origin_main_fails_the_push_with_a_git_error() {
         assert!(
             error
                 .to_string()
-                .starts_with(&format!("git merge-base origin/main {head}: ")),
+                .starts_with(&format!("git merge-base refs/remotes/origin/main {head}: ")),
             "{error}"
         );
         return;
@@ -568,9 +568,10 @@ fn a_null_remote_id_of_either_width_is_a_new_ref() {
     nulls(&test);
 }
 
-/// The probe for `origin/main` lists refs under that name and the merge base resolves the short name: a
-/// local branch named `origin/main` at the tip makes the tip its own base, and a clone that holds only a
-/// ref under `refs/remotes/origin/main/` ends with the merge base's error.
+/// The probe for `origin/main` lists refs under `refs/remotes/origin/main` and the merge base names that
+/// ref in full: a local branch named `origin/main` at the tip leaves the remote-tracking ref's merge base
+/// as the base, and a clone that holds only a ref under `refs/remotes/origin/main/` ends with the merge
+/// base's error.
 #[test]
 fn the_origin_main_probe_and_the_merge_base_read_the_name_differently() {
     if let Some(row) = child() {
@@ -579,7 +580,10 @@ fn the_origin_main_probe_and_the_merge_base_read_the_name_differently() {
             let plan = planned(&[line(&head, ZERO)]);
             assert_eq!(
                 (checks(&plan), scans(&plan)),
-                (vec![], vec![(head.clone(), head)])
+                (
+                    vec![(head.clone(), vec![Check::Reconcile])],
+                    vec![(row.get("BASE"), head)]
+                )
             );
         } else {
             let mut plan = Plan::new("origin".as_ref(), || Ok(())).expect("the plan starts");
@@ -587,7 +591,9 @@ fn the_origin_main_probe_and_the_merge_base_read_the_name_differently() {
                 .line(&line(&head, ZERO), |_| {})
                 .expect_err("the merge base fails");
             assert!(
-                error.to_string().starts_with("git merge-base origin/main "),
+                error
+                    .to_string()
+                    .starts_with("git merge-base refs/remotes/origin/main "),
                 "{error}"
             );
         }
@@ -597,10 +603,13 @@ fn the_origin_main_probe_and_the_merge_base_read_the_name_differently() {
         module_path!(),
         "the_origin_main_probe_and_the_merge_base_read_the_name_differently",
     );
-    let (branch, _) = fixture("origin-main-branch");
+    let (branch, base) = fixture("origin-main-branch");
     let head = branch.commit(&[("crates/v.rs", "edited\n")]);
     branch.git(&["branch", "origin/main", &head]);
-    branch.in_child(&test, &[("CASE", "branch"), ("HEAD", &head)]);
+    branch.in_child(
+        &test,
+        &[("CASE", "branch"), ("HEAD", &head), ("BASE", &base)],
+    );
     let (nested, base) = fixture("origin-main-nested");
     let head = nested.commit(&[("crates/v.rs", "edited\n")]);
     nested.git(&["update-ref", "-d", "refs/remotes/origin/main"]);

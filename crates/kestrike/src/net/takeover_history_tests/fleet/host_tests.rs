@@ -5085,8 +5085,10 @@ fn a_takeover_over_a_replacement_with_no_named_checkpoint_attaches_cold_and_earn
 /// before the bring-up formatted the blank volume. H0 held that tenure when it stopped, so its return restarts s3:
 /// the restart reads the restart role at `E = 1`, bumps to `E = 2`, carries no warm source, formats the volume in
 /// its bring-up and serves an empty index. That tenure is the first that serves the replacement, so it counts the
-/// cold start, once. The scenario's outcome holds with every witness reached and every verdict but one passes: the
-/// dropped tenure activated and swept nothing, so the retained-set verdict reads unrun and the run earns no credit.
+/// cold start, once. The crash dropped the fresh activation's tenure before its client session opened, so that
+/// tenure owes no sweep: the retained-set check counts the boot tenure and the restart's, which both swept, every
+/// verdict passes and the lone loss earns its credit. Control: the report with the dropped tenure counted again
+/// reads the retained-set check, and so the credit, `Unrun`.
 #[test]
 fn a_crash_that_drops_a_fresh_activation_s_rising_tenure_leaves_its_cold_start_to_the_restart() {
     let script = lost_alone_then_h0_crashes(a_fresh_tenure_rises, Some(2));
@@ -5119,15 +5121,19 @@ fn a_crash_that_drops_a_fresh_activation_s_rising_tenure_leaves_its_cold_start_t
         "{}",
         report.summary()
     );
-    let unswept = Verdict::Unrun(oracles::UNSWEPT);
     for (name, verdict) in report.verdicts.named() {
-        let required = match name {
-            "retained set" => &unswept,
-            _ => &Verdict::Pass,
-        };
-        assert_eq!(verdict, required, "{name}");
+        assert_eq!(verdict, &Verdict::Pass, "{name}");
     }
-    assert_eq!(report.credit(), unswept, "{}", report.summary());
+    assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
+    let s3 = &report.evidence.retention[hosts::FAULTED];
+    let logged = report.shards[hosts::FAULTED].activated.len();
+    assert_eq!((logged, s3.activations, s3.sweeps.len()), (3, 2, 2));
+    let unswept = Verdict::Unrun(oracles::UNSWEPT);
+    let mut counted = report.clone();
+    counted.evidence.retention[hosts::FAULTED].activations += 1;
+    counted.verdicts = counted.judged();
+    assert_eq!(counted.verdicts.retained, unswept);
+    assert_eq!(counted.credit(), unswept);
 }
 
 /// The controls of the zone rule over a replaced shard. The report of the restart over a replacement
@@ -5331,10 +5337,13 @@ fn a_restart_whose_own_record_read_fails_reruns_through_its_production_exit_and_
     assert_eq!(report.verdicts.untouched, Verdict::Pass);
 }
 
-/// A crash that drops a bring-up in progress counts no withdrawal: on the host-loss scenario H3 crashes, and returns
-/// five rounds later, while its takeover loads of s0 and s1 are rising. Its dropped tenures had not served, so the
-/// settle verdict reads its host scenario's `Unrun` and not the withdrawn rule, and the run ends with s0, s1 and s2
-/// taken over.
+/// A crash that drops a bring-up in progress counts no withdrawal and leaves no sweep due: on the host-loss scenario
+/// H3 crashes, and returns five rounds later, while its takeover load of s0 is rising. Its dropped tenure had not
+/// served, so the settle verdict reads its host scenario's `Unrun` and not the withdrawn rule, and the run ends with
+/// s0, s1 and s2 taken over. The crash dropped that tenure before its client session opened, so it activated nothing
+/// in s0's history and owes no sweep: the retained-set check counts every other activation, each of which swept, and
+/// passes. The tenure H3 served s3 under dropped in the same crash and stays counted, as do the three H0's crash
+/// dropped. Control: the report with the dropped tenure counted again reads the check `Unrun`.
 #[test]
 fn a_crash_that_drops_a_rising_tenure_counts_no_withdrawal() {
     fn rising_on_h3(fleet: &Fleet<'_>) -> bool {
@@ -5366,6 +5375,69 @@ fn a_crash_that_drops_a_rising_tenure_counts_no_withdrawal() {
         Verdict::Unrun(oracles::NO_RECONCILER)
     );
     assert_eq!(taken(&report), [(1, H3), (2, H3), (3, H5)]);
+    assert_eq!(
+        report.verdicts.retained,
+        Verdict::Pass,
+        "{}",
+        report.summary()
+    );
+    // s0's tenures in activation order: its boot tenure, the takeover's that the crash dropped, and the takeover's
+    // that served after H3's return. The dropped one reached no recovery.
+    let dropped = Tenure { g: 3, a: 12 };
+    let s0 = &report.shards[0];
+    let activated: Vec<Tenure> = s0.activated.iter().map(|&(tenure, _)| tenure).collect();
+    assert_eq!(activated[1], dropped, "{activated:?}");
+    let recovered: Vec<Tenure> = s0.recoveries.iter().map(|r| r.tenure).collect();
+    assert_eq!(recovered, [activated[0], activated[2]]);
+    let retention = &report.evidence.retention;
+    let owed: Vec<usize> = retention.iter().map(|shard| shard.activations).collect();
+    let mut logged: Vec<usize> = (report.shards.iter())
+        .map(|shard| shard.activated.len())
+        .collect();
+    assert_eq!(logged, [3, 2, 2, 2, 1, 1]);
+    logged[0] -= 1;
+    assert_eq!(owed, logged);
+    let mut counted = report.clone();
+    counted.evidence.retention[0].activations += 1;
+    assert_eq!(counted.judged().retained, Verdict::Unrun(oracles::UNSWEPT));
+}
+
+/// The control of the dropped tenure's clause "before its client session opened". The host-loss script as above,
+/// with H3's crash held until a session of its takeover loads has opened and is not yet active: by then both loads,
+/// of s0 and of s1, opened theirs. Each of those tenures activated its load in its shard's history, which judges
+/// its retained set, so each stays a tenure that activated and did not sweep: the retained-set check counts every
+/// activation and reads `Unrun`, as it does for every such tenure.
+#[test]
+fn a_crash_that_drops_a_tenure_whose_session_opened_leaves_its_sweep_due() {
+    fn opened_on_h3(fleet: &Fleet<'_>) -> bool {
+        (fleet.rises.iter()).any(|rise| rise.opened && fleet.cells[rise.at].holder == 3)
+    }
+    let mut script = Scenario::HostLoss.episodes(false);
+    script.push(Episode {
+        trigger: Trigger::When(opened_on_h3),
+        scope: vec![3],
+        action: Action::Crash,
+        heal: Some(5),
+    });
+    let report = scripted(&Config::host_loss(1), script);
+    assert!(
+        report.hosts.fired.iter().all(Option::is_some),
+        "{:?}",
+        report.hosts.fired
+    );
+    let s0 = &report.shards[0];
+    let activated: Vec<Tenure> = s0.activated.iter().map(|&(tenure, _)| tenure).collect();
+    let recovered: Vec<Tenure> = s0.recoveries.iter().map(|r| r.tenure).collect();
+    assert_eq!(recovered, [activated[0], activated[2]], "{activated:?}");
+    let retention = &report.evidence.retention;
+    let owed: Vec<usize> = retention.iter().map(|shard| shard.activations).collect();
+    let logged: Vec<usize> = (report.shards.iter())
+        .map(|shard| shard.activated.len())
+        .collect();
+    assert_eq!(logged, [3, 3, 2, 2, 1, 1]);
+    assert_eq!(owed, logged);
+    let unswept = Verdict::Unrun("the retained-set sweep did not run");
+    assert_eq!(report.verdicts.retained, unswept, "{}", report.summary());
 }
 
 /// The flat-progress gray owner: under plant `FlatProgress` (code 56) every tenure of H0 publishes flat device and
@@ -11205,6 +11277,118 @@ fn an_unnamed_period_whose_enrollment_write_is_lost_ends_beside_another_actor_s_
     assert_eq!(fleet.volume_now(0).enrolled(host), None);
     let store = fleet.store.0.borrow();
     assert_eq!(store.deferred(&key).collect::<Vec<_>>(), [&rewrite]);
+}
+
+/// A reconciler's parked designation is the one write of the shard's record its tick sends, and the loop takes the
+/// write's effect from the records its next survey reads. On the standby-loss fleet the designation of s2's
+/// replacement standby takes `Arm::Hold` on the reconciler's actor: the store parks the exact-version write on the
+/// record's stored version, its reply is unknown, the step waits and the record still names the lost standby.
+/// Released before the next tick, the parked write commits, and that tick plans the end of the lost standby's
+/// attach with no write of the record. Left parked over the next tick, that tick designates again from its own
+/// survey with one more write, which commits; the released write is then refused on its version condition, and the
+/// tick after plans the same end. In both orders the record commits one designation and the run's credit passes.
+#[test]
+fn a_parked_designation_is_its_tick_s_one_write_of_the_shard_record_and_commits_once_released() {
+    use super::reconcile::{REPAIR_SETTLE_ROUNDS, TICK_ROUNDS};
+    use crate::failover::zone_loop::actuate::{Reason, Verdict as StepVerdict};
+    use crate::failover::zone_loop::plan::Step;
+    use crate::storage::store::Refusal;
+    const AT: usize = 2;
+    // A tick's rows of the shard, then the reconciler's writes of its record since the arm and the writes of the
+    // record the store has yet to apply, both read after the tick.
+    type Tick = (Vec<(Step, StepVerdict)>, u64, usize);
+    let parked = |retried: bool| -> (Vec<Tick>, Vec<Outcome>, usize, [Step; 2]) {
+        let config = Config::standby_loss(1);
+        let (fleet, draws) = hosted_unstarted(&config);
+        let _inline = Inline::set();
+        let mut seen = None;
+        let ran = fleet.play_script_with(draws, |fleet, live, slots| {
+            let shard = fleet.cells[AT].placement.shard;
+            let key = Key::Shard(shard);
+            let actor = fleet.reconcilers[0].actor_id(fleet.topology.members.len());
+            let boot = fleet.record_now(AT);
+            let lost = boot.standby.expect("the boot standby");
+            // The designation falls due once the volume record enrolls the host the census reserved for the shard.
+            let reserved = |fleet: &Fleet<'_>| {
+                let census = fleet.census_now(fleet.zone_of(AT)).expect("the census");
+                let host = census.slot(shard).map(|entry| entry.host);
+                host.filter(|&host| host != lost && fleet.volume_now(AT).enrolled(host).is_some())
+            };
+            for _ in 0..REPAIR_SETTLE_ROUNDS {
+                if reserved(fleet).is_some() {
+                    break;
+                }
+                fleet.episodes(live, slots)?;
+                fleet.turn(live);
+            }
+            let host = reserved(fleet).expect("an enrolled replacement standby");
+            let target = crate::failover::retire::Target::of(&boot);
+            let steps = [
+                Step::Designate {
+                    shard,
+                    host,
+                    target,
+                },
+                Step::End { shard, host: lost },
+            ];
+            let stored = |fleet: &Fleet<'_>| {
+                let store = fleet.store.0.borrow();
+                let version = store.current(&key).map(|item| item.version);
+                (version, store.commit_count(&key))
+            };
+            let (version, commits) = stored(fleet);
+            let before = fleet.faults.store.borrow().sent(actor, &key);
+            fleet.faults.store.borrow_mut().arm_write(actor, Arm::Hold);
+            // A reconciler ticks once in `TICK_ROUNDS` rounds.
+            let mut tick = |fleet: &mut Fleet<'_>| {
+                let rows = fleet.recon.outcomes.len();
+                for _ in 0..TICK_ROUNDS {
+                    fleet.episodes(live, slots)?;
+                    fleet.turn(live);
+                }
+                let rows = fleet.recon.outcomes[rows..].iter();
+                let rows = rows.filter(|row| row.step.shard() == shard);
+                let sent = fleet.faults.store.borrow().sent(actor, &key);
+                let waiting = fleet.store.0.borrow().deferred(&key).count();
+                let rows = rows.map(|row| (row.step, row.verdict)).collect();
+                Ok::<Tick, Stopped>((rows, sent.since(before).writes, waiting))
+            };
+            let mut ticks = vec![tick(fleet)?];
+            assert_eq!(ticks[0].1, 1, "one write of the record while it is parked");
+            let held: Vec<(Key, Write)> = fleet.store.0.borrow().parked().iter().cloned().collect();
+            let [(of, Write::Exact { expect, value })] = &held[..] else {
+                panic!("the parked write: {held:?}");
+            };
+            let named = ShardRecord::decode(value).expect("a shard record").standby;
+            assert_eq!((*of, Some(*expect), named), (key, version, Some(host)));
+            assert_eq!(fleet.record_now(AT).standby, Some(lost), "no commit");
+            if retried {
+                ticks.push(tick(fleet)?);
+            }
+            let released = fleet.store.release();
+            ticks.push(tick(fleet)?);
+            assert_eq!(fleet.record_now(AT).standby, Some(host));
+            seen = Some((ticks, released, stored(fleet).1 - commits, steps));
+            fleet.run_hosts(live, slots)
+        });
+        let report = ran.expect("a run inside the limits");
+        assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
+        seen.expect("the ticks")
+    };
+    let (ticks, released, committed, [designate, end]) = parked(false);
+    let waits = (vec![(designate, StepVerdict::Wait(Reason::Unknown))], 1, 1);
+    let ends = |writes: u64| (vec![(end, StepVerdict::Advance)], writes, 0);
+    assert_eq!(ticks, [waits.clone(), ends(1)]);
+    assert!(
+        matches!(released[..], [Outcome::Committed(_)]),
+        "{released:?}"
+    );
+    assert_eq!(committed, 1);
+    let (ticks, released, committed, _) = parked(true);
+    let retries = (vec![(designate, StepVerdict::Advance)], 2, 1);
+    assert_eq!(ticks, [waits, retries, ends(2)]);
+    assert_eq!(released, [Outcome::NotCommitted(Refusal::Condition)]);
+    assert_eq!(committed, 1);
 }
 
 /// A duplicated enrollment write commits and is acknowledged, and its second delivery is held in the store. The

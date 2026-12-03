@@ -454,7 +454,7 @@ pub(crate) fn admit_by(
     if !fits(inputs.bytes, device.size) {
         return Err("KESTRIKE_CELL_BYTES".to_owned());
     }
-    let line = identity(inputs, &device.serial, &device.namespace);
+    let line = identity(&inputs.base(), &device.serial, &device.namespace);
     let claim = || claim(&inputs.state, &line);
     let left = match admitted_by(&inputs.state, &line, device.step, claim) {
         Ok(()) => None,
@@ -1257,7 +1257,7 @@ pub(crate) fn collides(state: &Path, path: &Path) -> io::Result<bool> {
     Ok(crossed || owned(state, &located(path)?))
 }
 
-pub(crate) fn checked(var: &dyn Fn(&str) -> Option<String>) -> Result<Checked, String> {
+pub(crate) fn checked(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Result<Checked, String> {
     let inputs = Inputs::read(var)?;
     let upward = |part| part == std::path::Component::ParentDir;
     if inputs.state.components().any(upward) {
@@ -1319,7 +1319,7 @@ pub(crate) fn parted(sealing: Option<OwnerLock>, unstopped: bool) {
     }
 }
 
-fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
+fn command(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
     if let Err(reason) = limits_as_errors().and_then(|()| children_awaited()) {
         return usage(&reason);
     }
@@ -1466,5 +1466,5 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
 #[test]
 #[ignore = "needs a cell: root, a disposable EBS volume that is bound or bindable, a state directory of this cell alone and the KESTRIKE_CELL_* variables of the usage text"]
 fn measure() {
-    std::process::exit(command(&|name| std::env::var(name).ok()));
+    std::process::exit(command(&|name| std::env::var_os(name)));
 }

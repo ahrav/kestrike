@@ -344,7 +344,12 @@ impl Action {
 
 impl Replay {
     fn new() -> Self {
-        let fixture = Fixture::new(4096).unlisted();
+        Self::under(&std::env::temp_dir())
+    }
+
+    /// [`new`](Self::new) with the fixture tree under `base`.
+    fn under(base: &Path) -> Self {
+        let fixture = Fixture::under(base, 4096).unlisted();
         for owner in 0..2 {
             fs::create_dir(fixture.root.join(format!("owner-{owner}"))).unwrap();
         }
@@ -375,10 +380,11 @@ impl Replay {
             return Err(format!("binder {owner} still runs its last call"));
         }
         self.spawned += 1;
-        let socket = self.fixture.root.join(format!("socket-{}", self.spawned));
+        let socket = format!("socket-{}", self.spawned);
         let journal = self.fixture.root.join(format!("journal-{}", self.spawned));
         let io = |error: io::Error| error.to_string();
-        let listener = UnixListener::bind(&socket).map_err(io)?;
+        let tree = File::open(&self.fixture.root).map_err(io)?;
+        let listener = UnixListener::bind(replay_control::address(&tree, &socket)).map_err(io)?;
         listener.set_nonblocking(true).map_err(io)?;
         let request: Vec<String> = self.requests[owner].iter().map(usize::to_string).collect();
         let child = ExactChild::spawn(
@@ -388,7 +394,7 @@ impl Replay {
                 (OWNER, &owner.to_string()),
                 (MODE, mode),
                 (REQUEST, &request.join(",")),
-                (SOCKET, socket.to_str().unwrap()),
+                (SOCKET, &socket),
                 (JOURNAL, journal.to_str().unwrap()),
             ],
         )
@@ -950,6 +956,22 @@ fn replay_all(traces: [(&str, &str); 2]) {
 #[test]
 fn committed_traces_replay() {
     replay_all(FIXTURES);
+}
+
+/// The supervisor binds each child's socket, and each child connects to
+/// it, in a fixture tree whose path alone is longer than a socket address
+/// holds: one component of 108 bytes passes the limit wherever the
+/// temporary directory lies.
+#[test]
+fn a_trace_replays_in_a_tree_whose_path_is_longer_than_a_socket_address() {
+    let base = crate::scratch::own_dir(&std::env::temp_dir(), "bind-replay", 0o777);
+    let long = base.join("d".repeat(108));
+    fs::create_dir(&long).unwrap();
+    let mut replay = Replay::under(&long);
+    let actions = replay.run(LOCK_GAP_PREFIX).unwrap();
+    assert!(replay.spawned > 0 && actions > 0);
+    drop(replay);
+    let _ = fs::remove_dir_all(&base);
 }
 
 /// Quint regenerates each trace; the committed fixture must equal it, so

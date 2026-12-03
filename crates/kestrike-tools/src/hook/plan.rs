@@ -179,7 +179,9 @@ impl Plan {
     ///
     /// A line [`Plan::object_ids`] refuses is [`Failure::Malformed`] before any Git read of the line
     /// starts, a failed read is its error, and a probe that reports `Err` once a read returns is
-    /// [`Failure::Cancelled`].
+    /// [`Failure::Cancelled`]. An answer of `git merge-base` for `refs/remotes/origin/main`, a commit or
+    /// no shared history, where the listing of refs under that name held no line equal to it, is
+    /// [`Failure::Form`].
     pub fn line(&mut self, line: &OsStr, note: impl FnOnce(Skipped)) -> Result<(), Failure> {
         let Some((local, remote)) = Self::object_ids(line)? else {
             return Ok(());

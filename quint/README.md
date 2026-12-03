@@ -5186,7 +5186,12 @@ Abstractions:
   observation of a lost recorded volume; the Rust `abandon` refuses unless
   the caller's observed receipt is unheld, records the volume of the
   `Retired` witness and still equals the stored receipt, and takes no health
-  evidence, and the Rust `retire` checks neither rule. The receipt clause of
+  evidence, and the Rust `retire` checks neither rule: it judges the volume
+  by the record of the shard it is given and by the shard the volume's own
+  record names, which is the abandon's shard for a volume that the create
+  under its receipt named, and for a volume record short of active it
+  reads that shard's receipt and refuses while it reads issued. The receipt
+  clause of
   `HostLossCreatesNothing` checks the replacement step's decision, its
   provider-call clause follows from the create step's receipt read, which
   refuses an absent receipt as `create_replacement` does, and its
@@ -5458,8 +5463,10 @@ metadata, and replays it.
 Abstraction map. Model shard `s` is shard `s`, owned by host `s`, whose
 shard record starts at generation 1 with volume `s` active and no spare.
 Model volumes 1 and 2 are `vol-0a1` and `vol-0a2`, whose records start
-active; model volume `v` from 3 is `vol-0c` followed by `v - 3` in decimal,
-the name `Provisioner` gives its `(v - 2)`th created volume. The model's token
+active and name their shard, the record a flip's write of the volume it
+displaces leaves; model volume `v` from 3 is `vol-0c` followed by `v - 3`
+in decimal, the name `Provisioner` gives its `(v - 2)`th created volume.
+The model's token
 `(s, a)` is the token of shard `s`'s receipt for generation 2 at attempt `a`.
 After every step the replay compares, in model units, read from the stored
 records and the provider double:
@@ -5547,8 +5554,17 @@ refusal, and the model's shard read and then its volume read of that flip make
 no request. The
 retired-state write of `retire` also answers its settling write of the shard
 record, and the volume read of `abandon` that finds the volume retired also
-answers `retire`'s shard read and settling write. The receipt recheck of a
-flip also answers `flip`'s read of the displaced active volume's record,
+answers `retire`'s shard read and settling write. The shard read of `abandon`
+that does not end it `named`, after a volume read that found the volume
+record provisioned, also answers `retire`'s read of the shard's receipt
+(RETIRE-AFTER-ISSUED-CREATE in `failover/reconcile.rs`). The model holds no
+step for that read. While the receipt reads issued the code refuses
+`Conflict` there and sends no write, where the model goes on to its
+retirement write. That takes another abandon that retires the volume and
+raises the attempt, and a create that issues the next attempt, between this
+abandon's volume read and its shard read; the model's retirement write then
+fails its condition. No committed trace holds that schedule. The receipt
+recheck of a flip also answers `flip`'s read of the displaced active volume's record,
 before the receipt read. A write request is matched by its key, and its
 condition and value are compared through the stored records once it commits.
 At the end of a trace each operation still running must be the operation and
@@ -5651,9 +5667,10 @@ or that the driver's fixed inputs make vacuous:
   with no lineage and no modification;
 - `replacement` over a receipt of another request, and `prior`'s reading of
   it: each shard has one request, generation 2;
-- in `flip_read`, the displaced volume's write to `Active` and the receipt
-  fence write (`fence`): the displaced volume is the shard's first, whose
-  record starts active, and no receipt records it;
+- in `flip_read`, the displaced volume's write, which marks it active and
+  names the shard, and the receipt fence write (`fence`): the displaced
+  volume is the shard's first, whose record starts active and names its
+  shard, and no receipt records it;
 - `create_replacement`'s `Stale` for a receipt that is not issued once the
   shard's generation has moved: the model flips only over a created receipt;
 - `abandon`'s refusal of an observation that is held, of another phase or of

@@ -281,7 +281,7 @@ fn a_reused_binding_needs_its_identity_record_and_a_fresh_bind_writes_one() {
     let scratch = Scratch::new();
     let (dir, inputs) = (scratch.path(), inputs(scratch.path()));
     let user = owner(dir);
-    let line = identity(&inputs, "vol0abc", "nvme1n1");
+    let line = identity(&inputs.base(), "vol0abc", "nvme1n1");
     let held = || state::read(dir, "cell-identity").unwrap();
     let reused = freed(|| admit(&inputs, user, |_| Ok(device(&inputs, Binding::Reuse))));
     assert!(reused.err().unwrap().contains("no identity record"));
@@ -438,7 +438,7 @@ fn a_refused_tools_image_ends_the_run_ahead_of_the_bind_with_exit_1_and_no_measu
         let mut given = variables.clone();
         let tools = tools.to_str().unwrap().to_owned();
         given.insert("KESTRIKE_CELL_TOOLS".to_owned(), tools);
-        checked(&|name| given.get(name).cloned())
+        checked(&|name| given.get(name).cloned().map(Into::into))
     };
     let usage = Some("KESTRIKE_CELL_TOOLS".to_owned());
     let mode = |file: &File, mode| {
@@ -767,7 +767,8 @@ fn an_input_file_above_its_bound_is_refused_and_the_digests_are_taken() {
     std::fs::write(&workload, super::measure_tests::WORKLOAD).unwrap();
     let path = workload.to_str().unwrap().to_owned();
     whole.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), path.clone());
-    let read = checked(&|name| whole.get(name).cloned()).unwrap_or_else(|why| panic!("{why}"));
+    let read = checked(&|name| whole.get(name).cloned().map(Into::into))
+        .unwrap_or_else(|why| panic!("{why}"));
     let shell = sha256_through(&File::open("/bin/sh").unwrap()).unwrap();
     let own = sha256_through(&File::open(std::env::current_exe().unwrap()).unwrap()).unwrap();
     assert_eq!(
@@ -785,7 +786,7 @@ fn an_input_file_above_its_bound_is_refused_and_the_digests_are_taken() {
         " ".repeat(1024 * 1024)
     );
     std::fs::write(&workload, &padded).unwrap();
-    let long = checked(&|name| whole.get(name).cloned()).err();
+    let long = checked(&|name| whole.get(name).cloned().map(Into::into)).err();
     assert_eq!(long.as_deref(), Some("KESTRIKE_CELL_WORKLOAD"));
     std::fs::write(&workload, super::measure_tests::WORKLOAD).unwrap();
     let targets = scratch.path().join("targets.json");
@@ -795,12 +796,12 @@ fn an_input_file_above_its_bound_is_refused_and_the_digests_are_taken() {
         "KESTRIKE_CELL_TARGETS".to_owned(),
         targets.to_str().unwrap().to_owned(),
     );
-    checked(&|name| whole.get(name).cloned()).unwrap_or_else(|why| panic!("{why}"));
+    checked(&|name| whole.get(name).cloned().map(Into::into)).unwrap_or_else(|why| panic!("{why}"));
     std::fs::write(&targets, &padded).unwrap();
-    let long = checked(&|name| whole.get(name).cloned()).err();
+    let long = checked(&|name| whole.get(name).cloned().map(Into::into)).err();
     assert_eq!(long.as_deref(), Some("KESTRIKE_CELL_TARGETS"));
     whole.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), "/dev/null".to_owned());
-    let special = checked(&|name| whole.get(name).cloned()).err();
+    let special = checked(&|name| whole.get(name).cloned().map(Into::into)).err();
     assert_eq!(special.as_deref(), Some("KESTRIKE_CELL_WORKLOAD"));
     assert!(!state.exists());
 }
@@ -819,7 +820,9 @@ fn a_metadata_prefix_that_fills_the_volume_is_refused_ahead_of_any_effect() {
     std::fs::write(&workload, populous).unwrap();
     let path = workload.to_str().unwrap().to_owned();
     whole.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), path);
-    let refused = checked(&|name| whole.get(name).cloned()).err().unwrap();
+    let refused = checked(&|name| whole.get(name).cloned().map(Into::into))
+        .err()
+        .unwrap();
     let named = "KESTRIKE_CELL_WORKLOAD: bytes: the metadata prefix fills the volume";
     assert_eq!(refused, named);
     assert!(!state.exists());
@@ -901,8 +904,8 @@ fn the_samples_are_published_under_the_owner_lock_with_their_digest() {
 fn the_first_identity_record_is_claimed_and_a_second_claim_leaves_it() {
     let scratch = Scratch::new();
     let (dir, inputs) = (scratch.path(), inputs(scratch.path()));
-    let first = identity(&inputs, "vol0abc", "nvme1n1");
-    let second = identity(&inputs, "vol0abd", "nvme1n1");
+    let first = identity(&inputs.base(), "vol0abc", "nvme1n1");
+    let second = identity(&inputs.base(), "vol0abd", "nvme1n1");
     assert!(claimed(dir, &first).unwrap());
     assert!(!claimed(dir, &second).unwrap());
     assert!(!claimed(dir, &first).unwrap());
@@ -1012,8 +1015,8 @@ fn a_state_directory_under_run_is_refused_with_nothing_created() {
 fn the_second_of_two_first_claimants_is_refused_and_the_first_identity_stands() {
     let scratch = Scratch::new();
     let (dir, inputs) = (scratch.path(), inputs(scratch.path()));
-    let first = identity(&inputs, "vol0abc", "nvme1n1");
-    let second = identity(&inputs, "vol0abd", "nvme1n1");
+    let first = identity(&inputs.base(), "vol0abc", "nvme1n1");
+    let second = identity(&inputs.base(), "vol0abd", "nvme1n1");
     assert_eq!(admitted(dir, &first, Binding::Bind), Ok(()));
     let loser = admitted(dir, &second, Binding::Bind).unwrap_err();
     assert!(matches!(&loser, Unclaimed::Refused(why) if why.contains("of another run")));
@@ -1233,7 +1236,7 @@ fn an_input_at_a_name_of_the_state_directory_is_refused_and_stands_unchanged() {
         if name == "TARGETS" {
             changed.insert("KESTRIKE_CELL_CLASS".to_owned(), "candidate".to_owned());
         }
-        checked(&|name| changed.get(name).cloned()).err()
+        checked(&|name| changed.get(name).cloned().map(Into::into)).err()
     };
     let beside = state.join("workload.json");
     std::fs::write(&beside, super::measure_tests::WORKLOAD).unwrap();
@@ -1604,7 +1607,7 @@ fn an_identity_left_linked_and_unsynced_ends_through_the_record_with_exit_1_and_
     let scratch = Scratch::new();
     let (dir, inputs) = (scratch.path(), inputs(scratch.path()));
     let user = owner(dir);
-    let line = identity(&inputs, "vol0abc", "nvme1n1");
+    let line = identity(&inputs.base(), "vol0abc", "nvme1n1");
     let held = || state::read(dir, "cell-identity").unwrap();
     std::fs::write(dir.join("cell-samples"), "an earlier run's samples\n").unwrap();
     let errno = io::Error::from_raw_os_error;
@@ -1688,8 +1691,8 @@ fn a_name_installed_ahead_of_a_failed_directory_sync_is_removed_again() {
     let _quiet = super::binding::spawn_quiet();
     let scratch = Scratch::new();
     let (dir, inputs) = (scratch.path(), inputs(scratch.path()));
-    let first = identity(&inputs, "vol0abc", "nvme1n1");
-    let second = identity(&inputs, "vol0abd", "nvme1n1");
+    let first = identity(&inputs.base(), "vol0abc", "nvme1n1");
+    let second = identity(&inputs.base(), "vol0abd", "nvme1n1");
     let unsynced = with_one_failed_directory_sync(|| claimed(dir, &first)).unwrap_err();
     assert!(
         matches!(&unsynced, Unclaimed::Refused(why) if why.contains("removed again")),
@@ -1892,7 +1895,7 @@ fn a_state_path_with_a_parent_step_is_refused_with_nothing_created() {
         let path = workload.to_str().unwrap().to_owned();
         whole.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), path);
         whole.insert("KESTRIKE_CELL_TOP".to_owned(), "/".to_owned());
-        checked(&|name| whole.get(name).cloned()).err()
+        checked(&|name| whole.get(name).cloned().map(Into::into)).err()
     };
     for detour in ["absent/../elsewhere", "absent/elsewhere/..", "../state"] {
         let refused = refusal(&scratch.path().join(detour));
@@ -1907,7 +1910,7 @@ fn a_state_path_with_a_parent_step_is_refused_with_nothing_created() {
     let mut whole = super::measure_tests::variables(&scratch.path().join("absent/../state"));
     let inside = state.join("cell-tape").to_str().unwrap().to_owned();
     whole.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), inside);
-    let spelled = checked(&|name| whole.get(name).cloned()).err();
+    let spelled = checked(&|name| whole.get(name).cloned().map(Into::into)).err();
     assert_eq!(spelled.as_deref(), Some("KESTRIKE_CELL_STATE"));
 }
 

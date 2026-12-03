@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 
-use super::inputs::Inputs;
+use super::inputs::{Base, Inputs};
 use super::owner::{Cpus, FORM};
 use super::phases::Ran;
 
@@ -47,7 +47,7 @@ pub(crate) enum Binding {
     Refuse,
 }
 
-pub(crate) fn identity(inputs: &Inputs, serial: &str, namespace: &str) -> String {
+pub(crate) fn identity(inputs: &Base, serial: &str, namespace: &str) -> String {
     let value = json!({
         "form": FORM,
         "run": inputs.run,
