@@ -488,8 +488,10 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     /// `SpdkAttachError::Authority(AdmissionError::Binding)` when the mappings hold another entry than `built`, and
     /// when `identity_reach` classifies `built` as another reach than `reach` or the build attaches no device of its
     /// kind; `SpdkAttachError::Identity(IdentityPart::Namespace)` for a namespace ID of zero; then the connect's
-    /// checks that `attach_restart` shares (`Mappings`, `Stale`, `Identity`, `Authority(AdmissionError::Binding)` for
-    /// a changed reread, `KernelBinding`), each ahead of the device lock, and the lock's and the native connect's.
+    /// checks that `attach_restart` shares (`Mappings`, `Stale`, `Identity(IdentityPart::Record)`,
+    /// `Authority(AdmissionError::Binding)` for a changed reread, `Identity` for the recorded identity,
+    /// `KernelBinding`), each ahead of the device lock; then the lock's, `Connect` for an address the transport
+    /// parse refuses, `AlreadyAttached`, and the native connect's.
     pub fn attach_single_restart(
         host: &Host,
         lock: &'l OwnerLock,

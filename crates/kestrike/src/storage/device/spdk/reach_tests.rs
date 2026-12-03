@@ -2124,8 +2124,9 @@ fn each_single_reach_entry_point_refuses_a_namespace_id_of_zero_before_the_devic
 
 /// Over the mapped entry passed as `built`, under a valid configuration, a record of instance reach over a device of
 /// attached reach is refused by the reach comparison of `single_entry` before the device lock and any native call,
-/// and a record of attached reach reaches the device lock the test holds. Under an invalid configuration the attached-reach restart answers `Config`, and a
-/// shared-reach restart answers `Binding`, which shows the shared guard ahead of the configuration check.
+/// and a record of attached reach reaches the device lock the test holds. Under an invalid configuration the
+/// attached-reach restart answers `Config`, and a shared-reach restart answers `Binding`, which shows the shared
+/// guard ahead of the configuration check.
 #[test]
 fn a_restart_over_the_built_entry_refuses_another_reach_and_a_shared_reach_ahead_of_the_configuration()
  {
