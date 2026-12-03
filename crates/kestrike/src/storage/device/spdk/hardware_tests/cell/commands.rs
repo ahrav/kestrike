@@ -545,12 +545,17 @@ fn unentered(dir: &Path, ordinal: u64) -> Result<(), String> {
 
 /// `entered` admits one owner of start `ordinal` under the owner lock, where `ordinal` names the last start, and
 /// records its entry ahead of the owner's first device step so that every later owner of `ordinal` is refused.
-pub(crate) fn entered(base: &Base, ordinal: u64, _lock: &OwnerLock) -> Result<(), Refused> {
-    let dir = base.state.as_path();
+pub(crate) fn still_last(dir: &Path, ordinal: u64, _lock: &OwnerLock) -> Result<(), Refused> {
     let last = last_start(dir).map_err(|_| Refused::new("history"))?;
-    if last != ordinal {
-        return Err(Refused::new("superseded"));
+    match last == ordinal {
+        true => Ok(()),
+        false => Err(Refused::new("superseded")),
     }
+}
+
+pub(crate) fn entered(base: &Base, ordinal: u64, lock: &OwnerLock) -> Result<(), Refused> {
+    let dir = base.state.as_path();
+    still_last(dir, ordinal, lock)?;
     unentered(dir, ordinal).map_err(|_| Refused::new("entered"))?;
     let line = tenure_record(base, ordinal);
     state::publish(dir, &record_name("tenure", ordinal), line.as_bytes())
@@ -592,7 +597,6 @@ pub(crate) fn relinquished(
 ) -> bool {
     if let Err(unfinished) = unbound {
         eprintln!("cell: {unfinished}");
-        return false;
     }
     match refused {
         Untaken::Custody(refused) => !refused.is_marked(),
@@ -727,6 +731,14 @@ fn tenure(
             return false;
         }
     };
+    if let Err(refused) = still_last(dir, ordinal, &lock) {
+        noted(&refusal(&refused.code));
+        if let Err(unfinished) = unbound(env) {
+            eprintln!("cell: {unfinished}");
+        }
+        handed(lock, false);
+        return false;
+    }
     let early = no_iommu_allowed();
     if let Err(refused) = taken(dir, ordinal, &boot, early) {
         eprintln!("cell: {}", refused.why());
@@ -742,10 +754,10 @@ fn tenure(
         Ok(arena) => arena,
         Err(refused) => {
             noted(&refusal(&refused.code));
-            match unbound(env) {
-                Ok(()) => handed(lock, true),
-                Err(unfinished) => eprintln!("cell: {unfinished}"),
+            if let Err(unfinished) = unbound(env) {
+                eprintln!("cell: {unfinished}");
             }
+            handed(lock, true);
             return false;
         }
     };
@@ -920,6 +932,30 @@ pub(crate) fn lifecycle(dir: &Path) -> std::io::Result<std::fs::File> {
     Ok(file)
 }
 
+pub(crate) fn state_held(dir: &Path, owner: u32) -> Result<std::fs::File, String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let stated = |why: String| format!("{}: {why}", Reader::name("STATE"));
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(dir)
+        .map_err(|error| stated(format!("{:?}", error.kind())))?;
+    let meta = (held.metadata()).map_err(|error| stated(format!("{:?}", error.kind())))?;
+    if !meta.is_dir() || meta.uid() != owner || meta.mode() & 0o7777 != 0o700 {
+        return Err(stated(
+            "a directory of mode 0700 that the command's user owns".to_owned(),
+        ));
+    }
+    let synced = super::measure::persisted(dir);
+    synced.map_err(|error| stated(format!("{:?}", error.kind())))?;
+    Ok(held)
+}
+
+pub(crate) fn within(held: &std::fs::File) -> std::path::PathBuf {
+    use std::os::fd::AsRawFd;
+    Path::new("/proc/self/fd").join(held.as_raw_fd().to_string())
+}
+
 pub(crate) fn prelaunch<T>(
     bound: Result<T, (String, Standing)>,
     custody: impl FnOnce() -> Result<(), String>,
@@ -1026,10 +1062,11 @@ fn launched(
     let Ok(executable) = std::env::current_exe() else {
         return failed("the test executable's path is unreadable");
     };
-    if let Err(reason) = super::measure::settled(&base.state, 0) {
-        return usage(&reason);
-    }
-    let _cycle = match lifecycle(dir) {
+    let held = match state_held(dir, 0) {
+        Ok(held) => held,
+        Err(reason) => return usage(&reason),
+    };
+    let _cycle = match lifecycle(&within(&held)) {
         Ok(cycle) => cycle,
         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
             return usage("another start or a stop of this state directory runs");

@@ -14,8 +14,8 @@ use super::commands::{
     checked, custody_exit, custody_held, end_published, end_published_by, entered, fill_as, filled,
     lifecycle, mark_cleared, open_published, opened_by, outside_state, owned, owner_as, patterned,
     peer, prelaunch, refused_cleared, released_by, relinquished, remote, ruled, ruled_by,
-    settle_of, settle_step, settled_by, start_as, stop_as, stop_run, stopped, taken, unit_env,
-    within_state, yielded,
+    settle_of, settle_step, settled_by, start_as, state_held, still_last, stop_as, stop_run,
+    stopped, taken, unit_env, within, within_state, yielded,
 };
 use super::exercise::{
     Ended, Exercise, SNAPSHOTS, end_record, end_status, open_record, record_name, start_record,
@@ -237,6 +237,53 @@ fn an_event_variable_that_is_no_utf_8_text_is_refused_by_its_name_and_an_absent_
         panic!("a command with a refused input connects to no owner")
     };
     assert_eq!(fill_as(&undecodable, (euid(), (0, &host)), unreached), 2);
+}
+
+#[test]
+fn start_opens_the_state_directory_it_holds_to_the_rule_and_locks_inside_that_one() {
+    let scratch = Scratch::new();
+    let (state, moved) = (scratch.path().join("state"), scratch.path().join("moved"));
+    let refused = state_held(&state, euid()).unwrap_err();
+    assert!(
+        refused.starts_with("KESTRIKE_CELL_STATE: NotFound"),
+        "{refused}"
+    );
+    assert!(!state.exists(), "start makes no state directory");
+    std::fs::create_dir(&state).unwrap();
+    std::fs::set_permissions(&state, Permissions::from_mode(0o750)).unwrap();
+    let refused = state_held(&state, euid()).unwrap_err();
+    assert!(refused.contains("mode 0700"), "{refused}");
+    std::fs::set_permissions(&state, Permissions::from_mode(0o700)).unwrap();
+    let held = state_held(&state, euid()).unwrap();
+    std::fs::rename(&state, &moved).unwrap();
+    std::fs::create_dir(&state).unwrap();
+    let lock = lifecycle(&within(&held)).unwrap();
+    assert!(
+        moved.join(LIFECYCLE).is_file(),
+        "the lock stands in the held directory"
+    );
+    assert_eq!(
+        std::fs::read_dir(&state).unwrap().count(),
+        0,
+        "the replacement is untouched"
+    );
+    let second = lifecycle(&moved).map(drop).map_err(|error| error.kind());
+    assert_eq!(second, Err(std::io::ErrorKind::WouldBlock));
+    drop(lock);
+}
+
+#[test]
+fn an_owner_whose_start_is_no_longer_the_last_is_refused_under_its_lock() {
+    let _quiet = super::binding::spawn_quiet();
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    started(dir, 1);
+    let lock = OwnerLock::acquire(dir).unwrap();
+    assert!(still_last(dir, 1, &lock).is_ok());
+    started(dir, 2);
+    let refused = still_last(dir, 1, &lock).unwrap_err();
+    assert_eq!(refused.code, "superseded");
+    assert!(still_last(dir, 2, &lock).is_ok());
 }
 
 #[test]
@@ -477,8 +524,9 @@ fn a_failed_took_publication_clears_the_mark_its_own_call_wrote() {
     );
     assert!(custody_held(dir, BOOT), "the mark this call wrote");
     let unbound = Err("the environment stayed up".to_owned());
-    assert!(!relinquished(dir, (1, BOOT, true), &refused, unbound));
-    assert!(custody_held(dir, BOOT), "a failed unbind keeps the mark");
+    assert!(relinquished(dir, (1, BOOT, true), &refused, unbound));
+    assert!(!custody_held(dir, BOOT), "behind a failed teardown too");
+    super::measure::mark(dir, BOOT).unwrap();
     assert!(relinquished(dir, (1, BOOT, true), &refused, Ok(())));
     assert!(!custody_held(dir, BOOT));
     assert!(dir.join(&took).is_dir(), "an entry of another writer stays");
@@ -495,8 +543,10 @@ fn a_failed_took_publication_clears_the_mark_its_own_call_wrote() {
     super::measure::mark(dir, BOOT).unwrap();
     let standing = taken(dir, 1, BOOT, true).unwrap_err();
     assert!(standing.is_marked(), "{standing:?}");
-    assert!(!relinquished(dir, (1, BOOT, true), &standing, Ok(())));
-    assert!(custody_held(dir, BOOT), "a mark found standing stays");
+    for unbound in [Ok(()), Err("the environment stayed up".to_owned())] {
+        assert!(!relinquished(dir, (1, BOOT, true), &standing, unbound));
+        assert!(custody_held(dir, BOOT), "a mark found standing stays");
+    }
 }
 
 const UNIT: &str = "made-run-1-4-1";
