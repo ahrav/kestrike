@@ -252,8 +252,8 @@ fn a_bare_command_starts_by_the_path_of_the_first_executable_file_of_its_name_on
     );
     fs::create_dir(folder.join("python3")).expect("a directory takes the name");
     fs::write(plain.join("python3"), "#!/bin/sh\nexit 9\n").expect("a plain file is written");
-    let unmade = scratch.0.join("unmade/interpreter");
-    script(&broken.join("python3"), &format!("#!{}\n", quoted(&unmade)));
+    let unmade = Path::new("/kestrike-unmade/interpreter");
+    script(&broken.join("python3"), &format!("#!{}\n", quoted(unmade)));
     let ran = scratch.0.join("ran");
     script(
         &held.join("python3"),
@@ -711,16 +711,31 @@ fn a_file_the_kernel_denies_is_passed_for_the_stand_in_behind_it() {
     let mut given = environ();
     set(&mut given, "PATH", listed(&[&denied, &held]));
     let sources = Sources::new(scratch.0.clone(), scratch.0.clone(), given);
-    if crate::ownership::real_uid() == 0 {
-        assert_eq!(located(&sources), Ok(denied.join("python3")));
+    let probed = crate::ownership::execute_access(&denied.join("python3"))
+        .map_err(|error| error.raw_os_error());
+    if probed == Err(Some(libc::EACCES)) {
+        assert_eq!(
+            located(&sources),
+            Ok(held.join("python3")),
+            "the probe denies the first file, so the lookup passes it"
+        );
+        assert_eq!(
+            python_declarations(&sources, "x = 1\n"),
+            Ok(BTreeSet::new())
+        );
+        assert_eq!(started_by(&ran), shown(&held.join("python3")));
         return;
     }
-    assert_eq!(located(&sources), Ok(held.join("python3")));
-    assert_eq!(
-        python_declarations(&sources, "x = 1\n"),
-        Ok(BTreeSet::new())
+    assert!(
+        matches!(probed, Ok(()) | Err(Some(libc::ENOSYS | libc::EPERM))),
+        "the probe grants the file to user 0, or the host refuses the probe: {probed:?} for real user {}",
+        crate::ownership::real_uid()
     );
-    assert_eq!(started_by(&ran), shown(&held.join("python3")));
+    assert_eq!(
+        located(&sources),
+        Ok(denied.join("python3")),
+        "the probe answers {probed:?}, which admits the first file"
+    );
 }
 
 #[test]

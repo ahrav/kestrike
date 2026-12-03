@@ -4,7 +4,7 @@
 use std::ffi::OsStr;
 use std::fmt;
 use std::io::{self, Read, Write};
-use std::os::fd::{AsRawFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::path::Path;
 use std::process::{
     Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Output, Stdio,
@@ -17,12 +17,30 @@ use crate::hit_gate::Refusal;
 use crate::process::refuse_ignored_sigchld;
 use crate::text::text;
 
+/// `Ended` is the outcome of one start under a limit.
 #[derive(Debug)]
 pub(crate) enum Ended {
-    /// The child exited and both of its output streams reached their end within the limit.
+    /// Both output streams reached their end and a look at the child's status found it ended, each
+    /// before a clock reading reached the limit. The child can exit after the deadline because the
+    /// wait checks its status before reading the clock.
     Exited(Output),
+    /// The variant carries the spawn error, or the `InvalidInput` error of `environ::check` for a
+    /// name that contains `=` after its first byte.
     Unstarted(io::Error),
+    /// A clock reading reached the limit while a stream was open or before a look found the child
+    /// ended. The variant carries the status that the wait in `stopped` returned.
     Passed(#[cfg_attr(not(test), expect(dead_code))] ExitStatus),
+}
+
+#[cfg(test)]
+type Look = Box<dyn FnMut() -> Option<io::Error>>;
+
+#[cfg(test)]
+thread_local! {
+    /// `ended` calls the installed hook on its own thread before `waitid` and returns the hook's
+    /// error in place of the child's status.
+    pub(super) static LOOKING: std::cell::RefCell<Option<Look>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// Linux's `PIPE_BUF`: a pipe whose poll reports room takes a write of this size whole.
@@ -39,7 +57,9 @@ const LAST_PAUSE: Duration = Duration::from_millis(50);
 ///
 /// The limit counts on [`Instant`] from the instant the spawn returns and covers the write of the input,
 /// the end of both streams and the child's exit, so a descendant that holds a stream open holds the call
-/// until the limit. At the limit the call closes its pipes, sends SIGKILL to the child alone and waits for
+/// until the limit, also when the child itself has exited: the call then returns [`Ended::Passed`]
+/// with the child's exit status. At the limit the call closes its pipes. If `ended` reports a running
+/// child or an error other than `ECHILD`, `killed` attempts to send SIGKILL to the child alone and waits for
 /// it with no bound. A write that fails because the child closed its input or exited ends the input, and
 /// the call goes on reading. Once both streams have ended, each turn of the wait asks whether the child
 /// has ended before it reads the clock, so an exit seen in the turn that reaches the limit is returned
@@ -56,8 +76,14 @@ const LAST_PAUSE: Duration = Duration::from_millis(50);
 ///
 /// # Errors
 ///
-/// A [`Refusal::fault`] for a failed poll, read or write of a pipe, output that cannot be held in memory,
-/// a failed kill, or a failed wait. A failed kill in `stopped` still leads to a wait with no bound.
+/// After the spawn, the call returns a [`Refusal::fault`] when a pipe cannot be set nonblocking, for a
+/// failed poll or read of a pipe, for a failed write of the input unless the child closed its input
+/// or exited, for output that cannot be held in memory, for a failed kill, and for a failed look at
+/// the child's status or a failed wait. Before the call returns a fault of a pipe, `stopped` waits
+/// without a timeout if `ended` reports that the child has ended. If `ended` reports a running child
+/// or an error other than `ECHILD`, `killed` attempts the kill and waits regardless of the result,
+/// and the call appends any cleanup fault to the original fault. A look that fails with `ECHILD`
+/// returns its fault immediately.
 pub(crate) fn output_within<S: AsRef<OsStr>>(
     program: &OsStr,
     args: &[S],
@@ -94,28 +120,33 @@ fn within<S: AsRef<OsStr>>(
     command.env_clear();
     environ::give(&mut command, environ);
     command.args(args).current_dir(directory);
-    run(command, program, input, limit, now)
+    run(command, input, limit, now)
 }
 
-/// `command_within` passes `command` directly to `run`, which applies the stream and deadline
-/// handling of [`output_within`]. The child keeps the program, arguments, environment and working
-/// directory that `command` holds.
-pub(crate) fn command_within(
-    command: Command,
-    input: Option<&[u8]>,
-    limit: Duration,
-) -> Result<Ended, Refusal> {
-    let program = command.get_program().to_owned();
-    run(command, &program, input, limit, Instant::now)
+/// `command_within` applies the stream and deadline handling of [`output_within`] to `command` and
+/// gives the child the null device as its standard input. The child keeps the program, arguments,
+/// environment and working directory that `command` holds. The caller must maintain the conditions
+/// of [`output_within`] until the call returns: the call is the child's one waiter, and SIGCHLD
+/// stays at its default disposition or at a handler without `SA_NOCLDWAIT`. The caller also checks
+/// the names of the environment it gave `command`, as `environ::check` does for [`output_within`].
+///
+/// # Errors
+///
+/// `command_within` returns the same faults as [`output_within`]. Each fault identifies the program
+/// returned by `Command::get_program`.
+pub(crate) fn command_within(command: Command, limit: Duration) -> Result<Ended, Refusal> {
+    run(command, None, limit, Instant::now)
 }
 
+/// `run` names the child in each fault by `Command::get_program` of `command`.
 fn run(
     mut command: Command,
-    program: &OsStr,
     input: Option<&[u8]>,
     limit: Duration,
     mut now: impl FnMut() -> Instant,
 ) -> Result<Ended, Refusal> {
+    let program = command.get_program().to_owned();
+    let program = program.as_os_str();
     command
         .stdin(if input.is_some() {
             Stdio::piped()
@@ -155,7 +186,7 @@ fn run(
         Drained::Failed(fault) => {
             return Err(match stopped(&mut child, program) {
                 Ok(_) => fault,
-                Err(stop) => Refusal::fault(text!(fault.sentence(), "; ", stop.sentence())),
+                Err(stop) => joined(&fault, &stop),
             });
         }
     };
@@ -171,7 +202,7 @@ fn run(
                 }));
             }
             Ok(false) => {}
-            Err(error) => return Err(unwaited(program, &error)),
+            Err(error) => return Err(unlooked(&mut child, program, &error)),
         }
         let left = deadline.map(|deadline| deadline.saturating_duration_since(now()));
         if left == Some(Duration::ZERO) {
@@ -182,31 +213,53 @@ fn run(
     }
 }
 
-/// `stopped` sends SIGKILL unless the child has already exited or died by a signal, then waits with no
-/// timeout, whether or not the kill succeeded.
 fn stopped(child: &mut Child, program: &OsStr) -> Result<ExitStatus, Refusal> {
-    let killed = match ended(child) {
-        Ok(true) => Ok(()),
-        Ok(false) => child
-            .kill()
-            .map_err(|error| fault(program, "it cannot be killed", &error)),
-        Err(error) => return Err(unwaited(program, &error)),
-    };
+    match ended(child) {
+        Ok(true) => child.wait().map_err(|error| unwaited(program, &error)),
+        Ok(false) => killed(child, program),
+        Err(error) => Err(unlooked(child, program, &error)),
+    }
+}
+
+/// `killed` sends SIGKILL, then waits with no timeout, whether or not the kill succeeded.
+fn killed(child: &mut Child, program: &OsStr) -> Result<ExitStatus, Refusal> {
+    let killed = child
+        .kill()
+        .map_err(|error| fault(program, "it cannot be killed", &error));
     let waited = child.wait().map_err(|error| unwaited(program, &error));
     match (killed, waited) {
         (Ok(()), waited) => waited,
         (Err(kill), Ok(_)) => Err(kill),
-        (Err(kill), Err(wait)) => Err(Refusal::fault(text!(
-            kill.sentence(),
-            "; ",
-            wait.sentence()
-        ))),
+        (Err(kill), Err(wait)) => Err(joined(&kill, &wait)),
     }
+}
+
+/// `unlooked` reports `error` as a child-status fault. On `ECHILD`, `unlooked` returns the status
+/// fault immediately because the process ID is outside the caller's set of waitable children. After
+/// any other error the child may still run, so `unlooked` calls `killed` and appends any fault it
+/// returns.
+fn unlooked(child: &mut Child, program: &OsStr, error: &io::Error) -> Refusal {
+    let look = unwaited(program, error);
+    if error.raw_os_error() == Some(libc::ECHILD) {
+        return look;
+    }
+    match killed(child, program) {
+        Ok(_) => look,
+        Err(stop) => joined(&look, &stop),
+    }
+}
+
+fn joined(first: &Refusal, then: &Refusal) -> Refusal {
+    Refusal::fault(text!(first.sentence(), "; ", then.sentence()))
 }
 
 /// `ended` reports whether the child has exited or died by a signal and leaves it unreaped, so `Child`
 /// reaps it only after its end. A child that a signal stopped reads as running.
 fn ended(child: &Child) -> io::Result<bool> {
+    #[cfg(test)]
+    if let Some(error) = LOOKING.with_borrow_mut(|hook| hook.as_mut().and_then(|hook| hook())) {
+        return Err(error);
+    }
     loop {
         // SAFETY: all-zero bytes are a valid `siginfo_t`, and `info` outlives the call.
         let (found, info) = unsafe {
@@ -266,9 +319,9 @@ impl<'a> Pipes<'a> {
     /// iteration.
     fn nonblocking(&self) -> io::Result<()> {
         let ends = [
-            self.stdin.as_ref().map(AsRawFd::as_raw_fd),
-            self.stdout.as_ref().map(AsRawFd::as_raw_fd),
-            self.stderr.as_ref().map(AsRawFd::as_raw_fd),
+            self.stdin.as_ref().map(AsFd::as_fd),
+            self.stdout.as_ref().map(AsFd::as_fd),
+            self.stderr.as_ref().map(AsFd::as_fd),
         ];
         ends.into_iter().flatten().try_for_each(nonblocking)
     }
@@ -388,13 +441,15 @@ fn read(
     Ok(())
 }
 
-fn nonblocking(fd: RawFd) -> io::Result<()> {
-    // SAFETY: `Pipes` keeps `fd` open during the call, and `F_GETFL` returns its flags as an integer.
+fn nonblocking(end: BorrowedFd<'_>) -> io::Result<()> {
+    let fd = end.as_raw_fd();
+    // SAFETY: `end` borrows an open descriptor for the whole call, and `F_GETFL` returns its flags as an
+    // integer.
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
     if flags == -1 {
         return Err(io::Error::last_os_error());
     }
-    // SAFETY: `fd` stays open, and `F_SETFL` takes its flags as an integer.
+    // SAFETY: `end` keeps `fd` open, and `F_SETFL` takes its flags as an integer.
     if unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } == -1 {
         return Err(io::Error::last_os_error());
     }
@@ -416,4 +471,4 @@ fn milliseconds(left: Duration) -> libc::c_int {
 
 #[cfg(test)]
 #[path = "child_tests.rs"]
-mod tests;
+pub(super) mod tests;

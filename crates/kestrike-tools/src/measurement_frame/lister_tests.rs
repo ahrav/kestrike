@@ -687,13 +687,16 @@ fn a_lister_that_prints_rows_and_fails_keeps_none_and_the_next_call_lists_again(
     let StandIns {
         cargo, lister, log, ..
     } = stand_ins(&scratch.0);
-    first_then(
+    let replaced = first_then(
         &scratch.0,
         "lister",
         "/usr/bin/cat > /dev/null; printf 'production\\titem\\tpub fn stale\\n'; echo failed >&2; exit 1",
         "/usr/bin/cat > /dev/null; printf 'production\\titem\\tpub fn fresh\\n'",
     );
-    assert!(lister.ends_with("lister"));
+    assert_eq!(
+        replaced, lister,
+        "the stand-in Cargo names the program this case wrote"
+    );
     let mut reader = with(&scratch, &cargo);
     assert_eq!(
         refused(rust_declarations(&mut reader, "pub fn one() {}\n")),

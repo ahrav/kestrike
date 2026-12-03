@@ -1,3 +1,7 @@
+//! Builds the lister of the package `source-anchors` with Cargo and lists the declarations of a Rust
+//! source with it. `Listed` holds the lister's path and the rows of each distinct source for the
+//! `Sources` value that owns it. A refusal or fault leaves the corresponding cache entry vacant.
+
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
@@ -58,8 +62,19 @@ pub(super) struct Listed {
 /// cache miss, `rust_declarations` builds the lister with the Cargo program and build directory from
 /// `sources`. Both Cargo and the lister run under `sources.limit()`.
 ///
+/// Until the call returns, the caller keeps the conditions of [`output_within`]: the call is the one
+/// waiter of each child, and SIGCHLD stays at its default disposition or at a handler without
+/// `SA_NOCLDWAIT`. The process ignores SIGPIPE, so a write to a lister that closed its input returns
+/// an error, which ends the input.
+///
 /// # Errors
 ///
+/// `rust_declarations` refuses with `<command> did not run: <reason>` a Cargo or a lister that does
+/// not start or passes the limit, with the last line of its standard error a Cargo or a lister that
+/// exits other than 0, and with a count a build that names other than one `source-anchors`
+/// executable. It returns a fault for a compiler-artifact line whose target is no object, for an
+/// executable that cannot be encoded as a path, for output of the lister that is not UTF-8 and for
+/// a row of other than three fields. A fault of [`output_within`] passes through.
 /// `rust_declarations` returns a fault for a row whose build is neither `production` nor `gated`.
 pub fn rust_declarations(
     sources: &mut Sources,
