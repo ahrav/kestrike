@@ -595,8 +595,8 @@ pub fn decode<'a>(
 
 /// Decodes `bytes` as block `expected` for a reader of session `reader`. Under `Atomic`, `open` delegates to
 /// [`decode`]. Under `Sealed` it checks the header under [`sectored_key`], the chunk crc and the write identity of each
-/// sector after the first. Once those checks pass it gathers the payload in place, so `bytes` no longer holds the bytes
-/// read from the device, and decodes the parts of the gathered payload.
+/// sector after the first. Once all checks pass, `open` overwrites the device data in `bytes` with the gathered payload
+/// and decodes its parts.
 ///
 /// # Errors
 ///
