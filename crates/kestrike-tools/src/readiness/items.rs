@@ -682,36 +682,57 @@ fn ids<'a, 'b: 'a>(items: impl IntoIterator<Item = &'a &'b Object>) -> Value {
     )
 }
 
-/// Returns `Ok(true)` when the set of exclusions equals [`KINDS`]. A non-iterable `excluded` value or
-/// an array or object member produces a fault.
+/// Returns `Ok(true)` when the set of exclusions equals [`KINDS`]: the members of an array, the keys
+/// of an object, or the code points of a text, each as a text of one code point. A non-iterable
+/// `excluded` value or an array or object member produces a fault.
 fn excludes_every_kind(excluded: &Value, class: &Text) -> Result<bool, Refusal> {
-    let members = python::iterated(excluded).ok_or_else(|| {
-        fault(text!(
-            "the exclusions of class row ",
-            class,
-            " are ",
-            python::type_name(excluded),
-            ", which has no members"
-        ))
-    })?;
-    let mut kinds = BTreeSet::new();
+    let mut held = [false; KINDS.len()];
     let mut other = false;
-    for member in members.iter() {
-        match member {
-            Value::Array(_) | Value::Object(_) => {
-                return Err(fault(text!(
-                    "an exclusion of class row ",
-                    class,
-                    " is an array or an object, which no set holds"
-                )));
+    let mut note = |at: Option<usize>| match at {
+        Some(at) => held[at] = true,
+        None => other = true,
+    };
+    match excluded {
+        Value::Array(members) => {
+            for member in members {
+                match member {
+                    Value::Array(_) | Value::Object(_) => {
+                        return Err(fault(text!(
+                            "an exclusion of class row ",
+                            class,
+                            " is an array or an object, which no set holds"
+                        )));
+                    }
+                    Value::String(kind) => note(KINDS.iter().position(|name| *kind == *name)),
+                    _ => note(None),
+                }
             }
-            Value::String(kind) if KINDS.iter().any(|name| *kind == *name) => {
-                kinds.insert(kind.clone());
+        }
+        Value::Object(members) => {
+            for (kind, _) in members.iter() {
+                note(KINDS.iter().position(|name| *kind == *name));
             }
-            _ => other = true,
+        }
+        Value::String(text) => {
+            for code in text.code_points() {
+                note(
+                    KINDS
+                        .iter()
+                        .position(|name| name.chars().map(u32::from).eq([code])),
+                );
+            }
+        }
+        other => {
+            return Err(fault(text!(
+                "the exclusions of class row ",
+                class,
+                " are ",
+                python::type_name(other),
+                ", which has no members"
+            )));
         }
     }
-    Ok(!other && kinds.len() == KINDS.len())
+    Ok(!other && held.iter().all(|held| *held))
 }
 
 fn check_floors(record: &Object, ctx: &Context, by_floor: &ByFloor<'_>) -> Result<(), Refusal> {
