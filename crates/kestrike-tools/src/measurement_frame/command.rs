@@ -170,8 +170,10 @@ fn usage(help: &str) -> &str {
 /// directory above it, since [`hit_gate::write_receipt`] resolves that path by name at
 /// each step. While the call runs, the caller keeps the conditions of [`report`]: the call is each
 /// child's only waiter until the call reaps the child, SIGCHLD stays at its default disposition or at a
-/// handler without `SA_NOCLDWAIT`, and SIGPIPE stays ignored. [`report`] waits with no bound to reap a
-/// child killed at its limit, so the call of `report` or `ticket` has no bound on its runtime.
+/// handler without `SA_NOCLDWAIT`, and SIGPIPE stays ignored. Every word runs the checks, which wait
+/// with no bound to reap a child killed at its limit, and the Git children that [`report`] starts for
+/// `report` and `ticket` and that [`prior_log`] starts for `check` with a `--base` run with no time
+/// limit, so no word's call has a bound on its runtime.
 ///
 /// `run` returns 120 where a write to standard output or standard error returns an error, a refusal
 /// line's write included. [`hit_gate::write_receipt`] compares a receipt's length with the soft file
