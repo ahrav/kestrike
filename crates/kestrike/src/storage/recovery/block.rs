@@ -264,7 +264,7 @@ pub(crate) fn verified(
     index: u64,
 ) -> Result<FormatId, Undecodable> {
     let sealed = write == BlockWrite::Sealed;
-    if excluded(block, block.len(), write) {
+    if block.len() < HEAD || excluded(block, block.len(), write) {
         return Err(Undecodable::Invalid);
     }
     let version = u16::from_le_bytes(field(block, VERSION_AT));
@@ -290,7 +290,10 @@ pub(crate) fn verified(
 /// `write`. The first 24 bytes suffice to decide whether to exclude the position. If the version is unfamiliar,
 /// matching magic and unit length keep the position eligible for further checks.
 pub(crate) fn excluded(head: &[u8], len: usize, write: BlockWrite) -> bool {
-    if head.len() < HEAD || head[..VERSION_AT] != MAGIC {
+    if head.len() < UNITS_AT {
+        return false;
+    }
+    if head[..VERSION_AT] != MAGIC {
         return true;
     }
     let other = match write {

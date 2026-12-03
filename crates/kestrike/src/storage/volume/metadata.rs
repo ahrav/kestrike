@@ -20,9 +20,9 @@ use super::super::device::{
 use super::super::os::Platform;
 use super::super::readiness::{Event, ReadinessError};
 use super::super::recovery::{
-    Area, Decision, FormatId, IoClass, Labeled, MetadataOutcome, Persisted, Probe, Probed,
-    ROOT_AREA, Recorded, Root, Slot, UNIT_BYTES, Undecodable, Wide, beside, candidates, decide,
-    decide_under, elsewhere, encode_in, probe, warm_gate_under,
+    Area, Decision, Elsewhere, FormatId, IoClass, Labeled, MetadataOutcome, Persisted, Probe,
+    Probed, ROOT_AREA, Recorded, Root, Slot, UNIT_BYTES, Undecodable, Wide, beside, candidates,
+    decide, decide_under, elsewhere, encode_in, probe, warm_gate_under,
 };
 use super::attach::{Owner, Volume, map_token};
 use super::fence::{Fenced, GateStep};
@@ -889,14 +889,23 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             Labeled::Pending(id) | Labeled::Committed(id) => Some(id),
             Labeled::Shared | Labeled::Unlabeled => None,
         };
-        let layouts = [&pair.0, &pair.1]
-            .map(|probed| matches!(probed, Some(Err(Undecodable::ForeignLayout))));
+        let framed = [&pair.0, &pair.1].map(|probed| {
+            matches!(
+                probed,
+                Some(Err(Undecodable::ForeignLayout
+                    | Undecodable::Foreign { .. }
+                    | Undecodable::Unsupported { .. }))
+            )
+        });
         let read = (&read[..to], self.metadata.root_read);
-        match elsewhere(self.crc, &self.metadata.area, read, from, layouts)? {
-            Some((_, Ok(format))) if Some(format) == own => Some(MetadataOutcome::FormatMismatch),
-            Some((_, Ok(_))) => Some(MetadataOutcome::OtherDevice),
-            Some((slot, Err(whole))) => Some(beside(&pair.0, &pair.1, (slot, whole))),
-            None => Some(MetadataOutcome::SlotUnreadable {
+        match elsewhere(self.crc, &self.metadata.area, read, from, framed) {
+            Elsewhere::Clear => None,
+            Elsewhere::Found(_, Ok(format)) if Some(format) == own => {
+                Some(MetadataOutcome::FormatMismatch)
+            }
+            Elsewhere::Found(_, Ok(_)) => Some(MetadataOutcome::OtherDevice),
+            Elsewhere::Found(slot, Err(whole)) => Some(beside(&pair.0, &pair.1, (slot, whole))),
+            Elsewhere::Unread => Some(MetadataOutcome::SlotUnreadable {
                 slot: if pair.0.is_none() { Slot::A } else { Slot::B },
             }),
         }

@@ -277,12 +277,24 @@ pub(crate) fn candidates(area: &Area, torn: Option<u64>) -> impl Iterator<Item =
     longer.chain(older)
 }
 
+/// The result of [`elsewhere`] over the root positions it walked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Elsewhere {
+    /// Returned bytes rule out a root at every walked position.
+    Clear,
+    /// A read gap leaves a root possible at a walked position.
+    Unread,
+    /// The slot index that `block::verified` checked the block against, with the root's format ID or the block's
+    /// refusal.
+    Found(Slot, Result<FormatId, Undecodable>),
+}
+
 /// `elsewhere` checks alternate-layout root slots whose first piece fits entirely in `read` and whose exclusive end
 /// exceeds `from`. `read` covers the root-area prefix, and bit `n` of `pieces` is set when a read returned piece
 /// `n` of [`UNIT_BYTES`](super::layout::UNIT_BYTES) bytes. `elsewhere` skips a slot when [`block::excluded`] rules it
-/// out from its read first piece or when verification of the fully read slot returns `Err(Undecodable::Invalid)`; a
-/// slot ending past `read` waits for a later call. The result is `Some(Some(_))` for the first other verified slot,
-/// else `Some(None)` when a plausible slot holds an unread piece.
+/// out from its read first piece, when the slot ends past `read`, or when verification of the fully read slot returns
+/// `Err(Undecodable::Invalid)`. The result is [`Elsewhere::Found`] for the first verified slot, else
+/// [`Elsewhere::Unread`] when a plausible slot holds an unread piece, else [`Elsewhere::Clear`].
 /// The `Slot` returned with a result is the slot index that `block::verified` checked the root against.
 pub(crate) fn elsewhere(
     crc: Crc32c,
@@ -290,7 +302,7 @@ pub(crate) fn elsewhere(
     (read, pieces): (&[u8], u64),
     from: usize,
     own_slots: [bool; 2],
-) -> Option<Option<(Slot, Result<FormatId, Undecodable>)>> {
+) -> Elsewhere {
     let unit = super::layout::UNIT_BYTES as usize;
     let whole =
         |at: usize, len: usize| (at / unit..(at + len) / unit).all(|n| pieces >> n & 1 == 1);
@@ -323,7 +335,11 @@ pub(crate) fn elsewhere(
                 found => Some((slot, found)),
             }
         });
-    found.map(Some).or(unread.then_some(None))
+    match found {
+        Some((slot, found)) => Elsewhere::Found(slot, found),
+        None if unread => Elsewhere::Unread,
+        None => Elsewhere::Clear,
+    }
 }
 
 /// Decodes the root slot `slot` of `area` from `block`, the slot's first area block.
