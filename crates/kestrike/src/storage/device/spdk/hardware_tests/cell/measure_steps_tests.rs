@@ -795,7 +795,7 @@ fn an_input_file_above_its_bound_is_refused_and_the_digests_are_taken() {
         "KESTRIKE_CELL_TARGETS".to_owned(),
         targets.to_str().unwrap().to_owned(),
     );
-    assert!(checked(&|name| whole.get(name).cloned()).is_ok());
+    checked(&|name| whole.get(name).cloned()).unwrap_or_else(|why| panic!("{why}"));
     std::fs::write(&targets, &padded).unwrap();
     let long = checked(&|name| whole.get(name).cloned()).err();
     assert_eq!(long.as_deref(), Some("KESTRIKE_CELL_TARGETS"));
@@ -2404,6 +2404,7 @@ fn a_tenure_is_refused_under_a_stop_mark_of_this_boot_and_the_mark_stands() {
         at("bound(of.state"),
         at("bound(of.state, of.binding, of.boot, of.shape.cpus)?;")
     );
+    assert_eq!(body.matches("bound(of.").count(), 1);
     let device = include_str!("device.rs");
     let from = device.find("pub(crate) fn bound(").unwrap();
     let bound = &device[from..];
