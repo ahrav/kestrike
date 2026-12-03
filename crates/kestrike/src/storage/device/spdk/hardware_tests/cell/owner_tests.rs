@@ -5646,7 +5646,8 @@ fn the_usage_text_states_the_helper_wait_for_one_receive_and_the_receives_of_one
 
 #[test]
 fn a_get_submits_commands_ahead_only_under_a_record_with_a_read_ahead() {
-    for ahead in [0u64, 2] {
+    let cap = u64::from(crate::storage::MAX_READ_AHEAD);
+    for ahead in [0u64, 2, 4].into_iter().filter(|&ahead| ahead <= cap) {
         let text = format!(
             r#"{{"read_ops":2,"read_commands":6,"read_ahead":{ahead},"buffer_bytes":16384,"table_depth":12,"metadata_commands":1}}"#
         );
@@ -5664,9 +5665,20 @@ fn a_get_submits_commands_ahead_only_under_a_record_with_a_read_ahead() {
         let acked = together(&mut rig, scratch.path(), &mut tenure, (&tuned, &fill));
         assert_eq!(acked, [Outcome::Acked]);
         let mut ops = Local::new(&mut rig, &mut tenure, SEED, &tuned.classes).unwrap();
+        let before = ops.report();
         assert_eq!(ops.start(0, request(Op::Get, 1)), None);
         assert_eq!(ops.report().reads_ahead, ahead, "ahead of the first poll");
         let mut ended = Vec::new();
+        let mut polls = 0;
+        while ahead == 0 && ops.report().validated_bytes == before.validated_bytes {
+            ops.poll();
+            let submitted = ops.report().reads_submitted - before.reads_submitted;
+            assert_eq!(submitted, 1, "up to the first chunk, at poll {polls}");
+            ops.settle(&mut ended);
+            polls += 1;
+            assert!(polls < 65536, "no chunk was validated");
+        }
+        assert_eq!(polls > 0, ahead == 0);
         for _ in 0..65536 {
             if ops.in_flight() == 0 {
                 break;
