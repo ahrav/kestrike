@@ -916,6 +916,10 @@ impl Record {
         Some(Self(other))
     }
 
+    pub(crate) fn refusal_of_format_3(key: &str, value: &str) -> String {
+        format!("the mappings record of format 3: {key}={value}")
+    }
+
     pub(crate) fn write_in_the_other_format(&self, state: &Path) {
         let path = bind::mappings_path(state);
         self.0.write(&path).unwrap();

@@ -856,6 +856,16 @@ impl Record {
         None
     }
 
+    pub(crate) fn refusal_of_format_3(key: &str, value: &str) -> String {
+        let _ = value;
+        match key {
+            "nvme.original_driver" => {
+                "the mappings file records another original driver than nvme".to_owned()
+            }
+            _ => format!("the mappings record: Format({key:?})"),
+        }
+    }
+
     pub(crate) fn write_in_the_other_format(&self, state: &Path) {
         let path = bind::mappings_path(state);
         self.0.write(&path).unwrap();
