@@ -17,10 +17,7 @@ use crate::fixtures::tests::script;
 use crate::hardware_lane::ENVELOPE;
 use crate::hit_gate::run_support::{Arranged, EPISODE, text as gate_text};
 use crate::hit_gate::test_support::{CANDIDATE, DIGEST, MAIN, REQUESTS, top};
-use crate::hit_gate::{
-    Form, Lane, OBLIGATIONS, ObligationIds, READ_LIMIT, Refusal, obligation_ids, read_document,
-    render,
-};
+use crate::hit_gate::{Form, Lane, ObligationIds, READ_LIMIT, Refusal, read_document, render};
 use crate::json::{self, Object, Value};
 use crate::judges;
 use crate::measurement_frame::binding::tests::COMMIT;
@@ -1074,13 +1071,25 @@ fn role_of_the_closed_streams() {
         .expect("the result is written");
 }
 
-/// The script writes a quoted path by `repr`: between double quotes where the path holds an
-/// apostrophe, and with a tab as `\t`. Each row's refusal quotes a path under the scratch directory.
+/// `repr` writes a path with an apostrophe and no double quote between double quotes, a path with
+/// both between apostrophes with the apostrophe escaped, and a tab as `\t`. Each replayed row's
+/// refusal quotes a path under the scratch directory, whose name holds the label.
 #[test]
 fn a_quoted_scratch_path_is_replayed_as_its_repr() {
+    for (inputs, quoted) in [
+        ("/s/plain", "'/s/plain/a.json'"),
+        ("/s/it's", "\"/s/it's/a.json\""),
+        ("/s/a\tb", "'/s/a\\tb/a.json'"),
+        ("/s/it's \"x\"", "'/s/it\\'s \"x\"/a.json'"),
+    ] {
+        assert_eq!(
+            placed("at '{inputs}/a.json' and {inputs}/b", inputs, ""),
+            format!("at {quoted} and {inputs}/b")
+        );
+    }
     let tree = tree(&[]);
     let mut sources = tree.sources();
-    for (label, quoted) in [("command'", "\"/"), ("command\t", "\\t-")] {
+    for label in ["command'", "command\t", "command'\""] {
         for name in [
             "a refused manifest, catalog and record",
             "a refused catalog and record",
@@ -1088,8 +1097,7 @@ fn a_quoted_scratch_path_is_replayed_as_its_repr() {
             "ticket over a receipt that names a directory",
             "report to an output that names a directory",
         ] {
-            let found = replay_labeled(row(name), &mut sources, "", label);
-            assert!(found.err.contains(quoted), "{name}: {}", found.err);
+            replay_labeled(row(name), &mut sources, "", label);
         }
     }
 }
@@ -1652,6 +1660,15 @@ fn a_receipt_the_campaign_does_not_derive_is_refused() {
     let mut receipt = twin.read_receipt();
     let accepted = std::fs::read(twin.receipt()).expect("the receipt reads");
     assert_eq!(render(&receipt).as_bytes(), accepted.as_slice());
+    let mut flipped = receipt.clone();
+    let digest = string(at(&flipped, "manifest_sha256")).to_string();
+    let first = if digest.starts_with('0') { '1' } else { '0' };
+    object(&mut flipped).insert("manifest_sha256", word(&format!("{first}{}", &digest[1..])));
+    let flipped = render(&flipped);
+    assert_eq!(flipped.len(), accepted.len());
+    assert_ne!(flipped.as_bytes(), accepted.as_slice());
+    replaced(&twin.receipt(), flipped.as_bytes());
+    refused_with(&twin.ticket(COMMIT, &mut standing), &sentence);
     let ticket = object(at_mut(at_mut(&mut receipt, "comparison"), "ticket"));
     ticket.insert("verdict", word("PASS"));
     ticket.insert("merges", Value::Bool(true));
@@ -2070,8 +2087,14 @@ fn ticket_compares_and_digests_the_bytes_of_its_one_read_of_the_receipt() {
     assert_eq!(found, control);
     let line = format!("Retained receipt SHA-256: {}\n", hexdigest(&read));
     assert!(found.out.contains(&line), "{}", found.out);
-    let mut restoring = observed(|_, _, _, _, _| replaced(&path, &read));
-    let found = twin.ticket(COMMIT, &mut *restoring);
+    let sibling = twin.scratch.0.join("derived.json");
+    written(&sibling, &read);
+    let mut opens = Opens::of(&twin.scratch.0);
+    let mut restoring = observed(|_, _, _, _, _| {
+        std::fs::rename(&sibling, &path).expect("the derived receipt is put in place");
+    });
+    let found = ran_by(&args, &mut twin.tree.sources(), &mut *restoring);
+    assert_eq!(opens.opened(), ["receipt.json", "campaign.json"]);
     assert_eq!(std::fs::read(&path).expect("the receipt reads"), read);
     refused_with(&found, "is not the bytes campaign");
 }
@@ -2089,19 +2112,13 @@ fn the_reporter_takes_the_manifest_the_catalog_and_the_lane_the_entry_read() {
     written(&manifest_path, json::line(&manifest).as_bytes());
     let bytes = std::fs::read(&manifest_path).expect("the manifest reads");
     let sentinel = word("the-reporter-takes-the-catalog-the-entry-read");
-    let committed_ids =
-        obligation_ids(&top().join(OBLIGATIONS), Form::Text).expect("the catalog reads");
-    assert_eq!(committed_ids.contains(&sentinel).ok(), Some(false));
-    let mut ids: Vec<Value> = std::iter::once(sentinel)
-        .chain(
-            items(at(
-                &json::parse_unique(&input("obligations")).expect("JSON"),
-                "records",
-            ))
-            .iter()
-            .map(|record| at(record, "id").clone()),
-        )
+    let recorded_catalog = json::parse_unique(&input("obligations")).expect("JSON");
+    let mut ids: Vec<Value> = items(at(&recorded_catalog, "records"))
+        .iter()
+        .map(|record| at(record, "id").clone())
+        .chain(std::iter::once(sentinel.clone()))
         .collect();
+    assert_eq!(ids.iter().filter(|id| **id == sentinel).count(), 1);
     ids.reverse();
     let records = ids
         .iter()
