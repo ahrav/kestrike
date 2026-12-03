@@ -1,6 +1,7 @@
 //! A GenMC case build compiles the kernel package's files and the production files they include by
 //! `#[path]`; [`package_sources`] lists them. A transcription check compares Rust texts in their
-//! [`normalized`] form and finds an item's body by its header with [`bodies`].
+//! [`normalized`] form and finds an item's body by its header with [`bodies`]. A word character of
+//! both is a member of [`WORD`]: a letter, a number or `_` that Unicode had assigned by version 13.0.
 //!
 //! Offsets are byte offsets. [`read_text`] decodes a file as UTF-8 and reads `\r\n` and a lone `\r` as
 //! `\n`. [`walk`] lists every entry under a directory, hidden entries included, and enters each
@@ -18,10 +19,11 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::classes::{SPACE, WORD, compiled, is_word};
+use crate::classes::{SPACE, compiled};
 use crate::ownership::{ignored, status};
 use crate::paths::{Outside, resolve, within};
 use crate::production_text::closing;
+use crate::python::{self, WORD};
 use crate::rust_text::{Lexeme, lexemes};
 use crate::text::{newlines, strip_str};
 
@@ -32,7 +34,8 @@ pub static INCLUDED: LazyLock<Regex> =
 
 static SPACES: LazyLock<Regex> = LazyLock::new(|| compiled(&format!("{SPACE}+")));
 
-static PUNCTUATION: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(" ?([^{WORD} ]) ?")));
+static PUNCTUATION: LazyLock<Regex> =
+    LazyLock::new(|| compiled(&format!(" ?([^{w} ]) ?", w = *WORD)));
 
 /// The text that stands for a lexeme of `kind` in [`code`].
 pub fn lexeme_text(kind: Lexeme) -> &'static str {
@@ -74,6 +77,15 @@ pub fn normalized(text: &str) -> String {
 /// brace block that opens at the first `{` after it; a `;` before that brace, or a block that never
 /// closes, gives it none.
 pub fn bodies(text: &str, header: &str) -> Vec<String> {
+    body_spans(text, header)
+        .into_iter()
+        .map(|(open, close)| text[open..close].to_owned())
+        .collect()
+}
+
+/// The half-open byte range in `text` of each body [`bodies`] returns, in the same order: `start` is
+/// the offset of the body's opening `{` and `end` the offset just past its closing `}`.
+pub fn body_spans(text: &str, header: &str) -> Vec<(usize, usize)> {
     let mut found = Vec::new();
     let mut at = 0;
     while at <= text.len() {
@@ -84,7 +96,9 @@ pub fn bodies(text: &str, header: &str) -> Vec<String> {
         let end = start + header.len();
         let before = text[..start].chars().next_back();
         let after = text[end..].chars().next();
-        if before.is_some_and(|c| is_word(c) || c == '.') || after.is_some_and(is_word) {
+        if before.is_some_and(|c| python::is_word(c) || c == '.')
+            || after.is_some_and(python::is_word)
+        {
             at = start + text[start..].chars().next().map_or(1, char::len_utf8);
             continue;
         }
@@ -93,20 +107,17 @@ pub fn bodies(text: &str, header: &str) -> Vec<String> {
         } else {
             end
         };
-        if let Some(body) = body_after(text, end) {
-            found.push(body.to_owned());
-        }
+        found.extend(body_after(text, end));
     }
     found
 }
 
-/// The brace block that opens at the first `{` at or after `end`, unless a `;` comes first.
-fn body_after(text: &str, end: usize) -> Option<&str> {
+fn body_after(text: &str, end: usize) -> Option<(usize, usize)> {
     let open = end + text[end..].find(['{', ';'])?;
     if text.as_bytes()[open] == b';' {
         return None;
     }
-    closing(text, open).map(|close| &text[open..close])
+    closing(text, open).map(|close| (open, close))
 }
 
 /// The text of the file at `path`, decoded as UTF-8, with `\r\n` and a lone `\r` read as `\n`.
