@@ -632,3 +632,25 @@ fn a_fold_begins_over_no_first_piece_shorter_than_the_block_header() {
         assert!(fold.is_none(), "unit {unit}: {fold:?}");
     }
 }
+
+/// `Fold::begin` refuses a first piece of 144 to 151 bytes, whose 8-byte trailer overlaps the 144-byte head, and
+/// begins a fold over a 152-byte first piece, where the trailer starts at byte offset 144.
+#[test]
+fn a_fold_begins_over_no_first_piece_whose_trailer_would_lie_over_its_head() {
+    let crc = Crc32c::detect();
+    let first = |unit: u32| {
+        let mut first = vec![0u8; unit as usize];
+        first[..16].copy_from_slice(&recording(8192)[..16]);
+        first[12..16].copy_from_slice(&(2 * unit).to_le_bytes());
+        let layout = Layout {
+            unit,
+            metadata_units: 16,
+        };
+        Fold::begin(crc, layout, &first, Role::Root, None)
+    };
+    for unit in 144..=151u32 {
+        let fold = first(unit);
+        assert!(fold.is_none(), "unit {unit}: {fold:?}");
+    }
+    assert_eq!(first(152).map(|fold| fold.unit()), Some(304));
+}

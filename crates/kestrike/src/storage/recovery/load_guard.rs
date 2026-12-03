@@ -53,6 +53,7 @@ pub enum LoadRefusal {
     /// A warm install found an admitted entry whose restoration and retained-set membership remain unresolved, a slot
     /// load that withheld an entry, or a clock that withholds every pair.
     Unrestorable,
+    /// A suffix block passes every check of the other block-write verdict's encoding.
     OtherEncoding,
 }
 /// Why a checkpoint entry was evicted at load.

@@ -45,6 +45,7 @@ pub fn key(shard: Shard) -> [u8; 32] {
     key
 }
 
+/// For the same `shard`, [`sectored_key`] and [`key`] differ only in their eight-byte prefix.
 pub fn sectored_key(shard: Shard) -> [u8; 32] {
     let mut key = key(shard);
     key[..8].copy_from_slice(b"IMGCKDS1");
@@ -485,7 +486,14 @@ pub fn seal_into(crc: Crc32c, block: Block, payload: &[u8], unit: &mut [u8; UNIT
     let (identity, first) = (block.identity(), ExtentPosition::FIRST);
     encode_header(crc, &layout, &identity, first, &mut unit[..]).expect("a unit holds its block");
 }
-
+/// Encodes `block` and `payload` into `unit`. Under `Atomic`, [`seal_into`] encodes them. Under `Sealed`, `seal_under`
+/// spreads the payload across sectors, stamps each sector with `block.write()`, and encodes the header with
+/// `block.sectored()` as its identity.
+///
+/// # Panics
+///
+/// Under `Sealed`, `seal_under` panics if `payload.len() > SECTORED_ROOM`. Under `Atomic`, the panic conditions of
+/// [`seal_into`] apply.
 pub fn seal_under(
     crc: Crc32c,
     write: BlockWrite,
@@ -583,7 +591,16 @@ pub fn decode<'a>(
     }
     parts_of(payload, parts)
 }
-
+/// Decodes `bytes` as block `expected` for a reader of session `reader`. Under `Atomic`, `open` delegates to
+/// [`decode`]. Under `Sealed` it checks the header under [`sectored_key`], the chunk crc and each sector's write
+/// identity, gathers the payload in place, and then decodes its parts, so `bytes` no longer holds the bytes read from
+/// the device.
+///
+/// # Errors
+///
+/// Under `Atomic`, `open` propagates errors from [`decode`]. Under `Sealed`, it returns `Unread` when
+/// `bytes.len() != UNIT_LEN`, `Header` for a failed header identity check, and `Chunk` for a failed chunk crc or a
+/// sector whose write identity differs from `expected.write()`.
 pub fn open<'a>(
     crc: Crc32c,
     write: BlockWrite,

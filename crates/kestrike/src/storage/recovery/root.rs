@@ -213,22 +213,28 @@ pub(crate) struct Wide {
     fold: Option<Fold>,
     /// The area block the next read takes.
     next: u64,
-    /// For a candidate, the unit its first block must record: the byte the candidate starts at.
-    expect: Option<u32>,
+    /// For slot A's longer read, `None` permits any root unit accepted by [`Fold::begin`]. For slot B, `Some` requires the first block's recorded unit to equal the candidate's byte offset.
+    expect: Option<Offset>,
+}
+
+/// A slot B candidate's byte offset, which is the unit its first block must record.
+#[derive(Debug, Clone, Copy)]
+enum Offset {
+    Unit(u32),
+    /// An offset past the `u32` range: [`Wide::feed`] returns `Invalid` for the first block before a fold begins.
+    Beyond,
 }
 
 impl Wide {
-    /// A longer layout places slot B at a byte offset equal to its unit, so a slot B root at area block `block` must record `block * area.layout().unit` as its unit. A byte offset above `u32::MAX` matches no recorded unit, and the candidate's first block then reads `Invalid`.
+    /// A longer layout places slot B at a byte offset equal to its unit. A slot B root at area block `block` must therefore record `block * area.layout().unit` as its unit. If the product passes the `u32` range, [`feed`](Self::feed) returns `Invalid` before starting a fold.
     pub(crate) fn candidate(area: &Area, block: u64) -> Self {
+        let offset = block
+            .checked_mul(u64::from(area.layout().unit))
+            .and_then(|offset| u32::try_from(offset).ok());
         Self {
             fold: None,
             next: block,
-            expect: Some(
-                block
-                    .checked_mul(u64::from(area.layout().unit))
-                    .and_then(|unit| u32::try_from(unit).ok())
-                    .unwrap_or(u32::MAX),
-            ),
+            expect: Some(offset.map_or(Offset::Beyond, Offset::Unit)),
         }
     }
 
@@ -246,10 +252,17 @@ impl Wide {
     pub(crate) fn feed(self, crc: Crc32c, area: &Area, bytes: &[u8]) -> Probe {
         let folded = match self.fold {
             Some(fold) => fold.piece(bytes),
-            None => match Fold::begin(crc, area.layout(), bytes, Role::Root, self.expect) {
-                Some(fold) => Folded::More(fold),
-                None => Folded::Whole(Undecodable::Invalid),
-            },
+            None => {
+                let unit = match self.expect {
+                    None => None,
+                    Some(Offset::Unit(unit)) => Some(unit),
+                    Some(Offset::Beyond) => return Probe::Decoded(Err(Undecodable::Invalid)),
+                };
+                match Fold::begin(crc, area.layout(), bytes, Role::Root, unit) {
+                    Some(fold) => Folded::More(fold),
+                    None => Folded::Whole(Undecodable::Invalid),
+                }
+            }
         };
         match folded {
             Folded::More(fold) => Probe::Read(Self {
