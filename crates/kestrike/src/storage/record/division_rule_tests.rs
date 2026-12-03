@@ -3,16 +3,16 @@
 //!
 //! An oracle written here from plain 128-bit division, sharing no code with `record::arithmetic`, states the
 //! rule: a payload of `p` bytes under `c`-byte windows fills `ceil(p / c)` windows, its header is
-//! `108 + 4 * (ceil(p / c) + 1)` bytes, its first payload byte lies in window `floor(header / c)`, its payload
-//! lies in `ceil((header + p) / c) - first` windows, and its record is `header + p` bytes. The tests compare
-//! every length function the device path uses with that oracle: the multiply-shift
-//! `ValidRecordConfig::windows` and `header_bytes`, the dividing `arithmetic::header_bytes`, `layout`,
-//! `local_layout`, and both `payload_of` forms. The chunk lengths are 1 to 9 units of 4096 bytes and larger
-//! unit counts that are mostly not powers of two, 2^20 - 1 (the largest a `u32` admits) among them. The byte
-//! counts lie at and beside every boundary of a sample of windows (the first windows, powers of two and their
-//! neighbours, window 1000, the middle window, the last windows below 2^33): 0, 1, a window end minus one,
-//! exact and plus one, one unit past a window end and its neighbours, the payloads whose record ends exactly
-//! on a window end, the two largest sums of two `u32` lengths, and a fixed pseudo-random sample.
+//! `108 + 4 * (ceil(p / c) + 1)` bytes, its first payload byte lies in window `floor(header / c)`, a nonempty
+//! payload lies in `ceil((header + p) / c) - first` windows and an empty payload in none, and its record is
+//! `header + p` bytes. The tests compare every length function the device path uses with that oracle: the
+//! multiply-shift `ValidRecordConfig::windows` and `header_bytes`, the dividing `arithmetic::header_bytes`,
+//! `layout`, `local_layout`, and both `payload_of` forms. The chunk lengths are 1 to 9 units of 4096 bytes and
+//! larger unit counts that are mostly not powers of two, 2^20 - 1 (the largest a `u32` admits) among them. The
+//! byte counts lie at and beside every boundary of a sample of windows (the first windows, powers of two and
+//! their neighbours, window 1000, the middle window, the last windows below 2^33): 0, 1, a window end minus
+//! one, exact and plus one, one unit past a window end and its neighbours, the payloads whose record ends
+//! exactly on a window end, the two largest sums of two `u32` lengths, and a fixed pseudo-random sample.
 //!
 //! The multiply-shift scales by `arithmetic::reciprocal`, which is `ceil(2^42 / units)`. A unit count that is
 //! a power of two divides `2^42`, so there the ceiling and the floor of `2^42 / units` are one number and the
@@ -62,8 +62,8 @@ const ODD_UNITS: [u128; 6] = [3, 5, 7, 63, 4095, UNITS_MAX];
 /// Unit counts that are powers of two.
 const POWER_UNITS: [u128; 6] = [1, 2, 4, 64, 4096, 1 << 19];
 
-/// Window lengths in units: 1 to 9, then larger counts. Only 16, 1024 and 2^19 are powers of two; the last
-/// entry is the largest unit count whose byte length fits a `u32`.
+/// Window lengths in units: 1 to 9, then larger counts. Of the counts above 9, only 16, 1024 and 2^19 are
+/// powers of two; the last entry is the largest unit count whose byte length fits a `u32`.
 const UNITS: [u128; 25] = [
     1,
     2,

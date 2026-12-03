@@ -1628,8 +1628,9 @@ fn an_impaired_run_confirms_no_loss_at_the_first_lost_reading() {
 
 /// WATERMARK beside ANSWERED-STORE: shard 2's record holds a version whose bytes do not decode between two that
 /// do. The loop reads the newest and holds its mark. When the store then returns the undecodable version, a read
-/// at or below the mark, shard 2 reads the regression in place of a `Codec` error, the client withdraws, and on
-/// every later tick each shard reads withdrawn and the store reads unanswered.
+/// at or below the mark, shard 2 reads the regression in place of a `Codec` error and the client withdraws. The
+/// census read of that tick succeeded, so the regression alone leaves the store unanswered and the tick's store
+/// flag clear. On every later tick each shard reads withdrawn and the store reads unanswered.
 #[test]
 fn an_undecodable_shard_record_below_its_mark_is_a_regression_that_withdraws_the_client() {
     let mut fixture = roomy_fixture(6, 2);
@@ -1658,6 +1659,11 @@ fn an_undecodable_shard_record_below_its_mark_is_a_regression_that_withdraws_the
     let survey = surveyed(&mut fixture, START + 10 * S);
     let regressed = StoreError::Regression(crate::storage::store::Regression::Value(key));
     assert_eq!(unobserved(&survey, 2), Some(regressed));
+    assert!(
+        !survey.observation.answered,
+        "a regression leaves the store read unanswered"
+    );
+    assert!(!survey.observation.complete.store);
     for step in 2..5 {
         let survey = surveyed(&mut fixture, START + step * 10 * S);
         assert!(!survey.observation.answered, "step {step}");
@@ -1791,11 +1797,18 @@ fn a_listed_issuer_whose_read_fails_keeps_its_membership_unread() {
     }
 }
 
-/// On a call that skips the lookups, no judgement reads complete beside an unnamed cache volume the judgement does
-/// not count: one that reads impaired, which the status's count carries, and one that reads unvalued.
+/// On a call that skips the lookups every judgement reads incomplete, and its `others` counts only the volumes the
+/// read records name, which all read available here, so it is 0. That holds beside an unnamed cache volume that
+/// reads impaired, which the status's count carries, beside one that reads unvalued, and beside one that reads
+/// available.
 #[test]
 fn a_call_without_lookups_judges_no_view_complete_beside_an_unnamed_volume() {
-    for (listed, counted) in [(impaired(), Some(1)), (unvalued(), Some(0))] {
+    let cases = [
+        (impaired(), Some(1)),
+        (unvalued(), Some(0)),
+        (in_use(), Some(0)),
+    ];
+    for (listed, counted) in cases {
         let mut fixture = roomy_fixture(6, 2);
         provision(&fixture.store, orphan());
         fixture.world.volume(orphan(), listed);
@@ -1804,12 +1817,8 @@ fn a_call_without_lookups_judges_no_view_complete_beside_an_unnamed_volume() {
         assert_eq!(view.unnamed, counted, "{listed:?}");
         for number in [1, 2] {
             let judged = judgement(&survey, number);
-            let whole = match counted {
-                Some(1) => !judged.complete || judged.others == 1,
-                _ => !judged.complete,
-            };
             let case = format!("{listed:?}, shard {number}: {judged:?}");
-            assert!(whole, "complete beside an uncounted volume, {case}");
+            assert_eq!((judged.others, judged.complete), (0, false), "{case}");
         }
     }
 }

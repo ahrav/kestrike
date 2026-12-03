@@ -18,15 +18,10 @@
 use crate::storage::{Crc32c, EngineBudget};
 
 use super::auth::{AuthError, KeyEntry, KeyRing};
+use super::auth_tests::{CLIENT, CLIENT_NONCE, ENDPOINT, KEY, OWNER_NONCE};
 use super::datagram::{HEADER_LEN, PeerId};
 use super::frame::{AUTHENTICATED_LEN, Direction, Header, Kind, encode, parse, seal};
 use super::frame_tests::put_frame;
-
-const ENDPOINT: u32 = 0x00E1_0001;
-const CLIENT: u32 = 0x0000_0C11;
-const KEY: [u8; 32] = [0x11; 32];
-const OWNER_NONCE: [u8; 16] = [0x0A; 16];
-const CLIENT_NONCE: [u8; 16] = [0x0C; 16];
 
 /// The owner's ring and the client's ring, each holding the one key of principal [`CLIENT`] as peer 0.
 fn rings() -> (KeyRing, KeyRing) {

@@ -9,7 +9,9 @@
 //!   (`net::adapters::written`, the device capture through the volume's token bindings) tile the record's
 //!   extent. Sorted by start they begin at the extent's first byte, each begins where the one before it ends,
 //!   and they end at the extent's last byte, so no two overlap and none leaves a hole. The extent is the one
-//!   the storage's slot facts give the record (`Storage::slot_facts_into`), which no write command sets.
+//!   the storage's slot facts (`Storage::slot_facts_into`) give the one slot that stores the hash of the
+//!   uploaded key. The test reads it from the slot table alone, so neither a write command nor a byte on the
+//!   device sets it.
 //!
 //! The second test is the same history for an object of another length, one whose record takes more commands.
 //!
@@ -17,7 +19,7 @@
 //! has returned, so a failed check ends in the test's own result line.
 
 use super::adapters::{Attempt, FRAGMENT, tenures, written};
-use super::owner_tests::PRINCIPALS;
+use super::owner_tests::{PRINCIPALS, key};
 use super::put_tests::{Scene, scene};
 use super::upload::UploadOutcome;
 use crate::oracle::{ActionKind, CommandEvidence, Label, Obligation, Recorder, check};
@@ -38,19 +40,24 @@ struct Seen {
     completions: Vec<Vec<CommandEvidence>>,
     /// The write commands the device accepted for the fill's serial, sorted by device start.
     device: Vec<CommandEvidence>,
-    /// The device byte range of the slot extent that begins where the first command begins.
+    /// The device byte range of the extent of the one slot that stores the hash of `NAME`'s key.
     extent: Option<std::ops::Range<u64>>,
 }
 
-/// The device byte range of the slot extent that begins at device byte `start`.
-fn extent_at(scene: &Scene<'_, '_>, start: u64) -> Option<std::ops::Range<u64>> {
+/// The device byte range of the extent of the one slot that stores the hash of `NAME`'s key, or `None` when
+/// no slot or more than one stores it. The storage writes a slot's key hash when it binds the slot's object,
+/// so the slot is the one the upload's record took.
+fn extent_of(scene: &Scene<'_, '_>) -> Option<std::ops::Range<u64>> {
+    let storage = scene.media().storage();
+    let fingerprint = storage.fingerprint_of(&key(NAME))?.2;
     let mut facts = Vec::new();
-    scene.media().storage().slot_facts_into(&mut facts).ok()?;
-    facts
-        .iter()
-        .filter_map(|fact| fact.media())
-        .map(|range| range.start as u64..range.end as u64)
-        .find(|range| range.start == start && !range.is_empty())
+    storage.slot_facts_into(&mut facts).ok()?;
+    let mut holding = facts.iter().filter(|fact| fact.fingerprint == fingerprint);
+    let range = holding.next()?.media()?;
+    holding
+        .next()
+        .is_none()
+        .then_some(range.start as u64..range.end as u64)
 }
 
 /// Uploads `len` bytes under `NAME` until the client decides the attempt, and returns what the oracle and the
@@ -68,9 +75,7 @@ fn upload(len: u64) -> Seen {
             .map(|serial| written(&scene, serial))
             .unwrap_or_default();
         device.sort_by_key(|command| command.start);
-        let extent = device
-            .first()
-            .and_then(|first| extent_at(&scene, first.start));
+        let extent = extent_of(&scene);
         let completions = rec
             .rows()
             .iter()
@@ -115,7 +120,7 @@ fn judge(len: u64, least: usize) {
     );
     let extent = seen
         .extent
-        .expect("premise: a slot extent begins where the fill's first write command begins");
+        .expect("premise: one slot stores the hash of the uploaded key");
     assert!(
         extent.end - extent.start >= len
             && (extent.end - extent.start).is_multiple_of(IO_UNIT as u64),

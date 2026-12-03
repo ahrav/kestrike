@@ -28,7 +28,6 @@
 
 use std::collections::BTreeSet;
 use std::io;
-use std::ops::RangeInclusive;
 use std::panic::{self, AssertUnwindSafe};
 
 use super::watermark::{Regression, Watermark, WatermarkLog};
@@ -40,8 +39,8 @@ use crate::failover::flip::{
 use crate::failover::loss::Receipt;
 use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::{
-    CodecError, CoveragePage, Host, NamedCheckpoint, Namespace, Record, SHARD_READS, SHARD_WRITES,
-    ShardRecord, SuccessorRule, TenureBinding, VolumeRecord,
+    CodecError, CoveragePage, Host, NamedCheckpoint, Namespace, Record, ShardRecord, SuccessorRule,
+    TenureBinding, VolumeRecord,
 };
 use crate::failover::retire::{Admitted, Retirement, Stale, Target};
 use crate::failover::standbys::Census;
@@ -293,6 +292,12 @@ impl Read<ShardRecord> {
             single_reach: self.value.single_reach(),
         })
     }
+
+    /// For both `Some(_)` and `None` in `sent_at`, `names_tenure` returns true exactly when the record matches `session`
+    /// on shard, `(g, owner, E)`, and active volume.
+    pub(crate) fn names_tenure(&self, session: &crate::storage::Session) -> bool {
+        identity(&self.value, session)
+    }
 }
 
 fn names(record: &ShardRecord, session: &crate::storage::Session) -> bool {
@@ -300,6 +305,21 @@ fn names(record: &ShardRecord, session: &crate::storage::Session) -> bool {
     if plant::NAMES_ANY.get() {
         return true;
     }
+    identity(record, session)
+}
+
+fn named_by<'e>(
+    enrolled: &'e Enrolled,
+    session: &crate::storage::Session,
+) -> Result<&'e Read<ShardRecord>, StoreError> {
+    if identity(&enrolled.0.value, session) {
+        Ok(&enrolled.0)
+    } else {
+        Err(StoreError::Stale(Stale::Target))
+    }
+}
+
+fn identity(record: &ShardRecord, session: &crate::storage::Session) -> bool {
     record.shard == session.shard()
         && Target::of(record) == session.target()
         && record.active == session.active()
@@ -367,6 +387,29 @@ impl Bumped {
     /// The shard record at the version the bump committed.
     pub fn committed(&self) -> &Read<ShardRecord> {
         &self.committed
+    }
+
+    /// The bump's acknowledged write as the label writers' witness.
+    pub(crate) fn enrolled(&self) -> Enrolled {
+        Enrolled(self.committed.clone())
+    }
+}
+
+/// `Enrolled` holds a shard record read that the client returned from its own acknowledged write of that record:
+/// the bump ([`Bumped::enrolled`]), the confirming write ([`Client::confirm_shard`]) or a label write. The label
+/// writers [`Client::label_pending`] and [`Client::label_commit`] take it, so an ordinary read of the record reaches
+/// neither writer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Enrolled(Read<ShardRecord>);
+
+impl Enrolled {
+    pub fn read(&self) -> &Read<ShardRecord> {
+        &self.0
+    }
+
+    #[cfg(test)]
+    pub(crate) fn planted(read: Read<ShardRecord>) -> Self {
+        Self(read)
     }
 }
 
@@ -436,7 +479,7 @@ pub trait Tracked: Record + sealed::Sealed {
     }
 
     /// Record kinds can override `creation` to restrict which formats a create writes.
-    fn creation(&self, key: &Key, _writes: &RangeInclusive<u16>) -> Result<Vec<u8>, CodecError> {
+    fn creation(&self, key: &Key) -> Result<Vec<u8>, CodecError> {
         self.encoded(key)
     }
 
@@ -491,11 +534,11 @@ impl Tracked for ShardRecord {
         }
     }
 
-    /// Encoding errors take precedence over `CodecError::Version` when [`ShardRecord::creatable_within`] rejects the
+    /// Encoding errors take precedence over `CodecError::Version` when [`ShardRecord::creatable`] rejects the
     /// record.
-    fn creation(&self, key: &Key, writes: &RangeInclusive<u16>) -> Result<Vec<u8>, CodecError> {
+    fn creation(&self, key: &Key) -> Result<Vec<u8>, CodecError> {
         let bytes = self.encoded(key)?;
-        match self.creatable_within(writes) {
+        match self.creatable() {
             true => Ok(bytes),
             false => Err(CodecError::Version),
         }
@@ -635,7 +678,6 @@ pub struct Client<S, L> {
     /// The first cause that withdrew the client; the client is admitted exactly while it reads [`Alarm::Clear`].
     alarm: Alarm,
     tally: Tally,
-    shard_writes: RangeInclusive<u16>,
 }
 
 impl<S: Store, L: WatermarkLog> Client<S, L> {
@@ -655,25 +697,6 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
             mark,
             alarm: Alarm::Clear,
             tally: Tally::default(),
-            shard_writes: SHARD_WRITES,
-        })
-    }
-
-    /// The client with `writes` as the shard formats its creates write, in place of the shipped range 2 to 3.
-    ///
-    /// # Errors
-    ///
-    /// [`CodecError::Version`] for a range that is empty or reaches outside the formats this build reads.
-    pub fn with_shard_writes(self, writes: RangeInclusive<u16>) -> Result<Self, CodecError> {
-        if writes.is_empty()
-            || !SHARD_READS.contains(writes.start())
-            || !SHARD_READS.contains(writes.end())
-        {
-            return Err(CodecError::Version);
-        }
-        Ok(Self {
-            shard_writes: writes,
-            ..self
         })
     }
 
@@ -817,9 +840,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     pub fn create<R: Tracked>(&mut self, key: Key, value: R) -> Result<Read<R>, StoreError> {
         self.admit()?;
         self.namespaced(&value)?;
-        let bytes = value
-            .creation(&key, &self.shard_writes)
-            .map_err(StoreError::Codec)?;
+        let bytes = value.creation(&key).map_err(StoreError::Codec)?;
         let version = self.submit(&key, &Write::Create(bytes))?;
         let created = self.adopt(key, version, value);
         self.settle_one(created)
@@ -844,7 +865,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         self.admit()?;
         self.namespaced(&record)?;
         record
-            .creation(&Key::Shard(record.shard), &self.shard_writes)
+            .creation(&Key::Shard(record.shard))
             .map_err(StoreError::Codec)?;
         let empty = Write::Create(CoveragePage::default().encode());
         for page in 0..record.pages.get() {
@@ -1135,38 +1156,58 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         Ok(Bumped { committed })
     }
 
-    /// The client marks `id` pending on `target`'s shard record using an exact-version compare-and-swap on `read`'s
-    /// version ([`label_pending`]).
+    /// The client marks `id` pending on the shard record of `session`'s tenure using an exact-version compare-and-swap
+    /// on `enrolled`'s version ([`label_pending`]), and returns the acknowledged write as the next witness.
     ///
     /// # Errors
     ///
-    /// If [`label_pending`] refuses the transition, the client returns the error before calling `shard_write`.
-    pub fn label_pending(
+    /// [`StoreError::Stale`] with [`Stale::Target`] before any request when `enrolled` does not name `session`'s
+    /// shard, `(g, owner, E)` and active volume; if [`label_pending`] refuses the transition, the client returns the
+    /// error before calling `shard_write`.
+    pub(crate) fn label_pending(
         &mut self,
-        read: &Read<ShardRecord>,
-        target: Target,
+        enrolled: &Enrolled,
+        session: &crate::storage::Session,
         id: FormatId,
-    ) -> Result<Read<ShardRecord>, StoreError> {
+    ) -> Result<Enrolled, StoreError> {
         self.admit()?;
-        let next = label_pending(&read.value, target, id)?;
-        self.shard_write(read, &next)
+        let read = named_by(enrolled, session)?;
+        let next = label_pending(&read.value, (session.shard(), session.target()), id)?;
+        self.shard_write(read, &next).map(Enrolled)
     }
 
-    /// The client marks `id` committed on `target`'s shard record using an exact-version compare-and-swap on
-    /// `read`'s version ([`label_committed`]).
+    /// The client marks `id` committed on the shard record of `session`'s tenure using an exact-version
+    /// compare-and-swap on `enrolled`'s version ([`label_committed`]), and returns the acknowledged write as the next
+    /// witness.
     ///
     /// # Errors
     ///
-    /// If [`label_committed`] refuses the transition, the client returns the error before calling `shard_write`.
-    pub fn label_commit(
+    /// [`StoreError::Stale`] with [`Stale::Target`] before any request when `enrolled` does not name `session`'s
+    /// shard, `(g, owner, E)` and active volume; if [`label_committed`] refuses the transition, the client returns the
+    /// error before calling `shard_write`.
+    pub(crate) fn label_commit(
+        &mut self,
+        enrolled: &Enrolled,
+        session: &crate::storage::Session,
+        id: FormatId,
+    ) -> Result<Enrolled, StoreError> {
+        self.admit()?;
+        let read = named_by(enrolled, session)?;
+        let next = label_committed(&read.value, (session.shard(), session.target()), id)?;
+        self.shard_write(read, &next).map(Enrolled)
+    }
+
+    /// The single-reach fresh sequence's confirming write: [`Client::replace`] of `read`'s record with itself, whose
+    /// acknowledged write is the label writers' witness.
+    ///
+    /// # Errors
+    ///
+    /// As [`Client::replace`].
+    pub(crate) fn confirm_shard(
         &mut self,
         read: &Read<ShardRecord>,
-        target: Target,
-        id: FormatId,
-    ) -> Result<Read<ShardRecord>, StoreError> {
-        self.admit()?;
-        let next = label_committed(&read.value, target, id)?;
-        self.shard_write(read, &next)
+    ) -> Result<Enrolled, StoreError> {
+        self.replace(read, read.value).map(Enrolled)
     }
 
     /// On success, `drop_checkpoint` clears the checkpoint, cut and ancestry and preserves every other field.

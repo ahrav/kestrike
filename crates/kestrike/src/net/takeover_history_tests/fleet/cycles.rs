@@ -2008,6 +2008,9 @@ fn unwindowed(report: &Report) -> Result<(), String> {
 /// unreadable tables read `Unrun(CYCLE_UNREAD)`. The witnesses' controls: a drawn round the log lacks and one dropped
 /// reconciler loop more than the drawn reconciler crashes read `Unrun(CYCLE_ROUNDS)`, and an untouched-shards check
 /// that is unrun for a reason other than `NO_OVERLAP` reads `Unrun(CYCLE_UNTOUCHED)`.
+/// A log that holds a round past its root's drawn rounds fails `UNSCRIPTED`, and a log short of its last drawn round
+/// whose installed script lacks that round's episodes reads `Unrun(CYCLE_ROUNDS)`: the dependency-fault judgments
+/// hold no log short of a drawn round to its installed script.
 /// A hosts' log whose first episode did not fire and one short of its last episode's firing round each miss the
 /// rounds witness first in [`witnesses`], which their controls read alone, since the dependency-fault judgments hold
 /// that log to the driver's log of firings, and each store and control-plane window to its episode's firing, and
@@ -2204,6 +2207,31 @@ fn controls(report: &Report) -> Result<(), String> {
         if verdict != Verdict::Unrun(witness) {
             return Err(format!("a report short of [{witness}] read {verdict:?}"));
         }
+    }
+    // The log holds its last drawn round twice, a round the root did not draw: the dependency-fault judgment fails
+    // it by the unscripted rule, ahead of the rounds witness.
+    let longer = whole(&|report| {
+        let again = report.cycles.kinds.last().copied();
+        report.cycles.kinds.extend(again);
+    });
+    if longer.rule() != Some(super::oracles::UNSCRIPTED) {
+        return Err(format!(
+            "a log one round past its drawn rounds read {longer:?}"
+        ));
+    }
+    // The log lacks its last drawn round and the installed script that round's episodes: the judgment that holds
+    // the installed script to the drawn rounds reads no log short of a drawn round, so the rounds witness leaves the
+    // copy unrun.
+    let shorter = whole(&|report| {
+        let lacked = report.cycles.kinds.pop();
+        let lacked = lacked.map_or(0, |(kind, _)| kind.episodes());
+        let kept = report.cycles.script.len() - lacked;
+        report.cycles.script.truncate(kept);
+    });
+    if shorter != Verdict::Unrun(CYCLE_ROUNDS) {
+        return Err(format!(
+            "a log and an installed script short of the last drawn round read {shorter:?}"
+        ));
     }
     let unread = [
         altered(&|sample| sample.transients = None),

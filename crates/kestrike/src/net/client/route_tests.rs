@@ -9,7 +9,7 @@ use crate::net::ownership::{
 use crate::storage::EngineBudget;
 use crate::storage::seeded::SplitMix64;
 
-fn table(capacity: u32) -> ShardRoutes {
+pub(in crate::net) fn table(capacity: u32) -> ShardRoutes {
     ShardRoutes::new(
         NonZeroU32::new(capacity).unwrap(),
         &mut EngineBudget::new(1 << 20),
@@ -34,7 +34,8 @@ fn shard() -> Shard {
     Shard::new(3).unwrap()
 }
 
-fn tenure(g: u64, a: u32, x: u8) -> Tenure {
+/// The tenure of generation `g` and activation `a` at the host whose identity bytes are all `x`.
+pub(in crate::net) fn tenure(g: u64, a: u32, x: u8) -> Tenure {
     Tenure {
         generation: ShardGeneration::new(g).unwrap(),
         epoch: ActivatedEpoch::new(2 * a).unwrap(),
@@ -78,7 +79,7 @@ fn reply(x: u8, named: Option<Tenure>, state: VolumeState, validity: u8) -> Owne
 }
 
 /// The session whose READY binds a route in these tests and whose newest frame may withdraw it.
-const SESSION: Binder = Binder::new([7; 16], 1).unwrap();
+pub(in crate::net) const SESSION: Binder = Binder::new([7; 16], 1).unwrap();
 
 const SERVING: u8 = Validity::REPORT | Validity::SERVING | Validity::LIVE;
 

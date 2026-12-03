@@ -549,7 +549,7 @@ impl FileLog {
 }
 
 impl WatermarkLog for FileLog {
-    /// Loads a log file of this process's user with mode 0600 and at most [`LOAD_LIMIT`] bytes; any other file
+    /// Loads a log file of this process's user with mode 0600 and at most `LOAD_LIMIT` bytes; any other file
     /// refuses with `InvalidData`.
     fn load(&self) -> io::Result<Watermark> {
         let owner = std::fs::metadata("/proc/self")?.uid();
@@ -558,7 +558,7 @@ impl WatermarkLog for FileLog {
         Watermark::decode(&bytes).map_err(|_| io::ErrorKind::InvalidData.into())
     }
 
-    /// Refuses with `InvalidInput` an encoding longer than [`LOAD_LIMIT`], which [`load`](Self::load) would
+    /// Refuses with `InvalidInput` an encoding longer than `LOAD_LIMIT`, which [`load`](Self::load) would
     /// refuse, before it replaces the file.
     fn record(&mut self, mark: &Watermark) -> io::Result<()> {
         self.table = None;

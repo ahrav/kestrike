@@ -2,7 +2,9 @@
 //! `python3` first on `PATH`, and a push that starts the built binary as `pre-push-checks origin url` with
 //! one ref line per pair of commits on standard input.
 //!
-//! The stand-in, a POSIX `sh` program, reads its arguments as `python3 [-I] SCRIPT ARGUMENT...`. A script
+//! The stand-in, a POSIX `sh` program, reads its arguments as `python3 [-I] SCRIPT ARGUMENT...`. Started as
+//! `python3 -I -B -c ...`, the form the links check starts its child in, it runs `bin/links-child` in its
+//! place. A script
 //! missing in the working directory exits 2, as the interpreter does. A script that holds a line
 //! `sys.exit(N)` exits `N` and logs nothing. Any other script appends `NAME ARGUMENT...` to the file
 //! `STUB_LOG` names, `NAME` being the script's file name, appends the same line to `STUB_LOG.isolated`
@@ -18,7 +20,8 @@
 //! ignores SIGINT, SIGTERM, SIGHUP and SIGQUIT and then hangs as `# hang` does; one that holds
 //! `# release` hangs, then exits 0 once `STUB_LOG.release` stands or 60 seconds pass; one that holds
 //! `# locked` makes the directory `locked` in its working directory, holding the empty file `kept`, with
-//! mode 0500.
+//! mode 0500. A script that holds `# argv` also appends the count of its arguments and each argument on
+//! a line of its own to `STUB_LOG.argv`.
 //!
 //! A stand-in `cargo`, first on `PATH` beside it, appends `cargo ARGUMENT...` to the file `STUB_LOG`
 //! names, the value of `CARGO_TARGET_DIR` to `STUB_LOG.target`, the values of `CARGO_BUILD_BUILD_DIR`
@@ -53,6 +56,21 @@ pub const ZERO: &str = "0000000000000000000000000000000000000000";
 /// The stub every check script of the fixtures holds: the interpreter would run it as the stand-in does.
 pub const STUB: &str = "import os, sys\nname = os.path.basename(sys.argv[0])\nwith open(os.environ[\"STUB_LOG\"], \"a\") as log:\n    log.write(\" \".join([name, *sys.argv[1:]]) + \"\\n\")\nsys.exit(int(os.environ.get(\"STUB_\" + name.replace(\"-\", \"_\").replace(\".py\", \"\").upper(), \"0\")))\n";
 
+/// A links registry the check accepts: it enrolls `tla/Lifecycle.tla`, whose one action `A` has a row
+/// with one anchor in `crates/cited.rs`.
+pub const LINKS_REGISTRY: &str = r#"{"models": [{"path": "tla/Lifecycle.tla", "kinds": ["action"]}], "rows": [{"model": "tla/Lifecycle.tla", "kind": "action", "name": "A", "note": "n", "anchors": [{"path": "crates/cited.rs", "quote": "fn a("}]}]}"#;
+
+/// The answers that pass [`LINKS_REGISTRY`] over a model `Next == A` and a cited file `fn a() {}`: the
+/// load, the model's definitions, the identifiers of its one disjunct and of its body, its cases, and the
+/// cited file's two texts.
+pub const LINKS_ANSWERS: &str = concat!(
+    "{\"n\": 0, \"ok\": null}\n",
+    "{\"n\": 1, \"ok\": {\"names\": [\"A\", \"Next\"], \"next\": \" A\"}}\n",
+    "{\"n\": 2, \"ok\": [[\"A\"], [\"A\"]]}\n",
+    "{\"n\": 3, \"ok\": [[\"A\"]]}\n",
+    "{\"n\": 4, \"ok\": {\"code\": \"fn a() {}\\n\", \"masked\": \"fn a() {}\\n\"}}\n",
+);
+
 /// The longest wait for a file a stand-in writes and for a stopped process group to end.
 pub const LIMIT: Duration = Duration::from_secs(10);
 
@@ -80,7 +98,31 @@ pub const HOLDS_LOCK: &str = r#"holds_lock() {
 
 const LOCK: &str = "# the checkout's lock\nversion = 4\n";
 
-const PYTHON: &str = r#"isolated=no
+/// The child the links check starts as `python3 -I -B -c <question> <root> <answers>`, a `bash` script in
+/// posix mode since the answers' descriptor can have two digits. It logs `links child`, moves the answers'
+/// descriptor to its descriptor 1, writes its own record of `/proc` to `STUB_LOG.links-stat` and then its
+/// process id to `STUB_LOG.links`, and answers the load and each request with the next line of
+/// `STUB_LOG.answers`. When `STUB_LINKS_HOLD` is nonempty, the child replaces itself with `sleep 60`
+/// before the load's answer.
+const LINKS_CHILD: &str = r#"#!/bin/bash --posix
+printf 'links child\n' >> "$STUB_LOG"
+for a; do :; done
+eval "exec 1>&$a $a>&-" || exit 107
+/bin/cat "/proc/$$/stat" > "$STUB_LOG.links-stat" || exit 101
+printf '%s\n' "$$" > "$STUB_LOG.links.tmp" && /bin/mv "$STUB_LOG.links.tmp" "$STUB_LOG.links" || exit 101
+if [ -n "${STUB_LINKS_HOLD-}" ]; then exec /bin/sleep 60; fi
+exec 3< "$STUB_LOG.answers" || exit 102
+IFS= read -r answer <&3 || exit 103
+printf '%s\n' "$answer"
+while IFS= read -r request; do
+    IFS= read -r answer <&3 || exit 105
+    printf '%s\n' "$answer"
+done
+exit 0
+"#;
+
+const PYTHON: &str = r#"if [ "${1-}" = -I ] && [ "${2-}" = -B ] && [ "${3-}" = -c ]; then exec /bin/bash --posix "${0%/*}/links-child" "$@"; fi
+isolated=no
 if [ "$1" = -I ]; then isolated=yes; shift; fi
 script=$1
 shift
@@ -95,6 +137,7 @@ line=$name
 for arg; do line="$line $arg"; done
 printf '%s\n' "$line" >> "$STUB_LOG"
 if [ "$isolated" = yes ]; then printf '%s\n' "$line" >> "$STUB_LOG.isolated"; fi
+if grep -qx '# argv' "$script"; then printf '%s\n' "$#" "$@" >> "$STUB_LOG.argv"; fi
 child() {
   sh -c 'printf "%s\n" "$$" > "$1.tmp" && mv "$1.tmp" "$1" && exec sleep 600' sh "$1" > /dev/null 2>&1 < /dev/null &
 }
@@ -250,28 +293,39 @@ pub fn directory(path: &Path, mode: u32) {
     }
 }
 
+/// `probe` is [`probe_to`] with an empty remote name. With that name and an empty list of ref lines the
+/// tool judges the scratch directory, reads standard input and exits before its first Git command, so
+/// the run is the same in a checkout and in a directory outside a repository.
+pub fn probe(root: &Path) -> Run {
+    probe_to(root, "")
+}
+
+/// `probe_to` starts the built tool for a push to `remote` with an empty list of ref lines and returns
+/// the tool's run. The tool's working directory, its `TMPDIR` and its whole `PATH` are one new, empty
+/// directory below `root`. If the tool starts `git`, the lookup searches that directory alone and fails.
+pub fn probe_to(root: &Path, remote: &str) -> Run {
+    let probe = fresh(root, "scratch-root-");
+    let mut tool = Command::new(BINARY);
+    tool.arg(&probe)
+        .args(["pre-push-checks", remote, "url"])
+        .env("TMPDIR", &probe)
+        .env("PATH", &probe)
+        .current_dir(&probe);
+    let ran = finished(spawn_with_input(&mut tool, ""));
+    fs::remove_dir_all(&probe).expect("the probe's directory is removed");
+    ran
+}
+
 /// `scratch_root()` probes once whether the built tool accepts a `TMPDIR` under `CARGO_TARGET_TMPDIR`.
 /// The probe identifies a refusal by the `pre-push: the scratch directory ` prefix in stderr and panics
 /// with a message that includes the matching line.
 pub fn scratch_root() -> &'static Path {
     static CHECKED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let root = crate::scratch_support::scratch_root();
     CHECKED.get_or_init(|| {
-        directory(root, 0o755);
-        let probe = fresh(root, "scratch-root-");
-        let ran = Command::new(BINARY)
-            .arg(&probe)
-            .args(["pre-push-checks", "origin", "url"])
-            .env("TMPDIR", &probe)
-            .current_dir(&probe)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .output()
-            .expect("the tool starts");
-        fs::remove_dir_all(&probe).expect("the probe's directory is removed");
-        let stderr = String::from_utf8_lossy(&ran.stderr);
-        let refusal = stderr
+        let ran = probe(root);
+        let refusal = ran
+            .stderr
             .lines()
             .find(|line| line.starts_with("pre-push: the scratch directory "));
         if let Some(refusal) = refusal {
@@ -366,6 +420,7 @@ impl Fixture {
             &bin.join("python3"),
             &format!("#!/bin/sh\n{HOLDS_LOCK}{PYTHON}"),
         );
+        executable(&bin.join("links-child"), LINKS_CHILD);
         executable(
             &bin.join("cargo"),
             &format!("#!/bin/sh\n{HOLDS_LOCK}{CARGO}"),
@@ -380,7 +435,7 @@ impl Fixture {
             )
             .filter(|(key, _)| {
                 let key = key.to_string_lossy();
-                !key.starts_with("GIT_") && !key.starts_with("GITHUB_")
+                !key.starts_with("GIT_") && !key.starts_with("GITHUB_") && !key.starts_with("STUB_")
             })
             .collect();
         let path = std::env::var_os("PATH").unwrap_or_default();
@@ -510,9 +565,13 @@ impl Fixture {
         for suffix in [
             "",
             ".isolated",
+            ".argv",
             ".child",
             ".leader",
             ".lingering",
+            ".links",
+            ".links-stat",
+            ".links.tmp",
             ".git",
             ".env",
             ".where",

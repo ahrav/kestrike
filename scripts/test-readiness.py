@@ -2508,7 +2508,7 @@ class Runbooks(unittest.TestCase):
             # The check reaches exactly the procedures the row's procedure cell links, with no line unread.
             self.assertEqual(rd.routed(text, row["id"], files), linked, row["id"])
             pairs |= {(row["id"], file) for file in linked}
-        self.assertEqual((len({alarm for alarm, _ in pairs}), len(pairs)), (12, 16))
+        self.assertEqual((len({alarm for alarm, _ in pairs}), len(pairs)), (12, 17))
 
     def test_an_unresolved_action_anchor_reads_stale_with_the_anchor_named(self):
         anchor = {"path": "scripts/readiness.py", "symbol": "def release_hold", "sha256": None}
@@ -3569,6 +3569,100 @@ class Runbooks(unittest.TestCase):
                            ("Step M3 does not serve it", unread), ("the volume retained", unread)):
             with self.subTest(mark):
                 self.assertIn(mark, text)
+        held = "or could not read takes no exit, also where the loop reads its active volume lost"
+        with self.subTest("the hold is step 3's first decision"):
+            self.assertIn(held, exits)
+            for later in ("exit A", "exit B", "the loop reads lost"):
+                self.assertNotIn(later, exits.partition(held)[0])
+        loss = exits.partition("A request whose active volume the loop reads lost")[2].partition(
+            "For a fresh acquisition's request")[0]
+        for mark in ("whatever cause step 2 read, unless the first decision holds it",
+                     "Each exit B of this rule, on the list, on the provider's diagnosis and behind a released hold, "
+                     "is the exit of a request the first decision does not hold"):
+            with self.subTest("the rule for a lost active volume excepts a held request", mark=mark):
+                self.assertIn(mark, loss)
+        declared = self.step("RB-retirement.md", r"6 \(exit B\)").partition("**Precondition:**")[2].partition(
+            "- **Target proof:**")[0]
+        with self.subTest("step 6's precondition"):
+            self.assertIn("a `foreign-format` request whose root version step M1 read as `0x8005` or could not read "
+                          "has no exit B, also where its active volume reads lost", declared)
+        newer = ("A `foreign-format` request whose root version step M1 read above this build's `VERSION` and not as "
+                 "`0x8005`, a newer build's root, takes no exit while a rollback is open, also where the loop reads "
+                 "its active volume lost")
+        with self.subTest("a newer build's root during an open rollback is held ahead of every exit"):
+            self.assertIn(newer, exits)
+            for later in ("exit A", "exit B"):
+                self.assertNotIn(later, exits.partition(newer)[0])
+        for mark, text in (("the one gate of every `foreign-format` request", exits),
+                           ("Once no rollback is open such a request leaves the hold", exits),
+                           ("each leave a held request held", exits),
+                           ("a newer build's root, above this build's `VERSION` and not `0x8005`, has no exit B "
+                            "while a rollback is open", declared),
+                           ("takes no step M3 while a rollback is open (step M1), also where the loop reads the "
+                            "volume lost", precondition)):
+            with self.subTest("the rollback hold", mark=mark):
+                self.assertIn(mark, text)
+
+    def test_a_committed_blocker_runbook_keeps_each_sentence_that_holds_a_sealed_or_unread_root_from_exit_b(self):
+        find, recognise = self.step("RB-blocker.md", 1), self.step("RB-blocker.md", "M1")
+        action = recognise.partition("**Action:**")[2].partition("- **Expected invariant:**")[0]
+        deviation = recognise.partition("**Deviation:**")[2].partition("- **Retry or reconcile:**")[0]
+        listed = self.step("RB-blocker.md", "M2").partition("**Action:**")[2].partition("- **Expected invariant:**")[0]
+        precondition = self.step("RB-blocker.md", "M3").partition("**Precondition:**")[2].partition(
+            "- **Target proof:**")[0]
+        exits = self.step("RB-retirement.md", 3).partition("**Action:**")[2].partition("- **Expected invariant:**")[0]
+        marks = (
+            ("step 1", find, "or cannot read is never served: step M1 holds it with the volume retained"),
+            ("step M1, one slot named", action,
+             "`ForeignFormat` names one slot, the first that holds a whole root of another version, slot A first, "
+             "and that slot's version alone (`foreign` in `storage/recovery/root.rs`)"),
+            ("step M1, slot B behind slot A", action,
+             "where it names slot A, slot B's root version is a second reading, which no outcome carries"),
+            ("step M1, a sealed root", deviation,
+             "so step M3 and [RB-retirement](RB-retirement.md) exit B do not serve this entry, with a rollback open "
+             "or without"),
+            ("step M1, a sealed root holds here", deviation,
+             "takes neither step M2 nor step M3: hold it here, with the request standing and the volume retained"),
+            ("step M1, a sealed or unread slot B", deviation,
+             "The same hold takes an entry whose outcome names slot A while slot B's root reads `0x8005` or is "
+             "unread"),
+            ("step M1, a newer build", deviation, "do not take step M3 while a rollback is open"),
+            ("step M1, an unread version", deviation, "Step M3 does not serve it, with a rollback open or without"),
+            ("step M1, an unread version holds", deviation,
+             "Hold it with the request standing and the volume retained"),
+            ("step M2", listed,
+             "apart from them every `foreign-format` entry whose root version step M1 read as `0x8005` or could "
+             "not read, which step M3 does not serve"),
+            ("step M3, the named slot", precondition, "it is not `0x8005`, this build's sealed encoding"),
+            ("step M3, slot B behind slot A", precondition,
+             "with slot A named, slot B's version is read as well and is not `0x8005`"),
+            ("step M3, slot B unread", precondition,
+             "while it is unread the request stands with the volume retained"),
+            ("step M3, a newer build", precondition,
+             "A root version above this build's `VERSION` takes no step M3 while a rollback is open"),
+            ("step M3, an unread version", precondition, "whose root version is unread takes no step M3"),
+            ("step M3, the approver", precondition,
+             "has checked the root version read for each slot against these rules"),
+            ("RB-retirement step 3, both slots", exits,
+             "The hold reads both root slots: a root of `0x8005` in slot B beside an admitted older root in slot A "
+             "holds the request, and so does a slot B whose version is unread"),
+        )
+        for name, text, mark in marks:
+            with self.subTest(name):
+                self.assertIn(mark, text)
+
+    def test_every_runbook_literal_of_a_root_version_above_this_builds_is_the_sealed_encodings(self):
+        source = (ROOT / "crates/kestrike/src/storage/recovery/block.rs").read_text(encoding="utf-8")
+        runbooks = indexed_runbooks()
+        self.assertEqual(stray_root_versions(source, runbooks), [])
+        sealed = root_version(source, "SECTORED")
+        for name in ("RB-blocker.md", "RB-retirement.md"):
+            with self.subTest(name):
+                self.assertIn(f"`0x{sealed:04x}`", runbooks[f"{rd.RUNBOOKS}{name}"])
+        moved = source.replace(f"const SECTORED: u16 = 0x{sealed:04x};", f"const SECTORED: u16 = 0x{sealed + 1:04x};")
+        self.assertNotEqual(moved, source)
+        with self.subTest("a constant that moved leaves the runbooks' literal stray"):
+            self.assertIn((f"{rd.RUNBOOKS}RB-blocker.md", f"0x{sealed:04x}"), stray_root_versions(moved, runbooks))
 
     def row(self, name, row):
         text = (ROOT / rd.RUNBOOKS / name).read_text(encoding="utf-8")
@@ -5942,8 +6036,8 @@ class Runbooks(unittest.TestCase):
         for mark in ("This step takes no smaller value, because the operator cannot fix which shards a smaller one "
                      "admits",
                      "the plan takes the shards that have no census entry in its own order: a fresh need first, "
-                     "then the longer `exposure_us`, then the owner with more shards that lack a live named "
-                     "standby, then the lower shard number",
+                     "then the longer `exposure_us`, then the owner with more shards past `E = 0` that lack a "
+                     "live named standby whose pair is enrolled, then the lower shard number",
                      "Each one whose candidate passes the planner's other checks takes a place, until the census "
                      "reaches the cap (`plan` and `Zone::admit` in `failover/zone_loop/plan.rs`)",
                      "A shard that comes to need a standby between the approver's read and the restart, or after "
@@ -7497,6 +7591,25 @@ def indexed_files():
     return {entry["id"]: entry["file"] for entry in json.loads(committed(f"{rd.RUNBOOKS}index.json"))["entries"]}
 
 
+def root_version(source, name):
+    """The value of the `u16` constant `name` in the root block's source text `source`."""
+    found = re.search(rf"^pub\(crate\) const {name}: u16 = 0x([0-9a-fA-F]{{4}});$", source, re.M)
+    assert found is not None, name
+    return int(found.group(1), 16)
+
+
+def stray_root_versions(source, runbooks):
+    """Each `(file, literal)` of `runbooks`, a mapping of path to text, whose four-digit hexadecimal literal lies
+    above the root block's `VERSION` in `source` and differs from its `SECTORED`, in file order."""
+    version, sealed = root_version(source, "VERSION"), root_version(source, "SECTORED")
+    stray = []
+    for file, text in runbooks.items():
+        for literal in sorted(set(re.findall(r"0x[0-9a-fA-F]{4}\b", text))):
+            if int(literal, 16) > version and int(literal, 16) != sealed:
+                stray.append((file, literal))
+    return stray
+
+
 def indexed_runbooks():
     """The committed text of each file an entry of the runbook index names, by its repository path. The index admits
     a runbook at any path below the runbook directory and under any name (`rd.runbook_file`), so a pattern over the
@@ -7789,6 +7902,36 @@ class RouteGuides(unittest.TestCase):
                      "stop that procedure there and follow [RB-retirement](RB-retirement.md) alone"):
             with self.subTest("Procedure, a loss alone behind the request", mark=mark):
                 self.assertIn(mark, retired)
+        with self.subTest("Procedure, the request step 3 holds"):
+            self.assertIn("whose step 3 first holds a `foreign-format` request with a root version of `0x8005` or "
+                          "unread, or a newer build's root while a rollback is open, at no exit, whatever the list "
+                          "reads", retired)
+        for mark in ("for a request that step 3's first decision holds, that procedure's steps 1 and 2 read and "
+                     "record only, release nothing and escalate, and its step 4 leaves the shard's receipt held",
+                     "for every other request, with two or more volumes in that list, or with a receipt that reads "
+                     "`held: true`, that procedure goes on from its step 1 beside the retirement"):
+            with self.subTest("Procedure, the hold ahead of the correlated-hold continuation", mark=mark):
+                self.assertIn(mark, retired)
+        release = committed(f"{rd.RUNBOOKS}RB-correlated-hold.md")
+        for field, mark in (
+                ("Deviation", "The shard's row reads `RetirementRequested` and step 3 of "
+                              "[RB-retirement](RB-retirement.md#step-3-choose-the-exit) holds its request at its first "
+                              "decision"),
+                ("Deviation", "steps 1 and 2 read and record for that shard, release nothing, and escalate to "
+                              "`{escalation_owner}`"),
+                ("Deviation", "The hold of one shard stops no release of another shard's receipt"),
+                ("Deviation", "An owner entry that is missing or unread does not show the hold resolved")):
+            with self.subTest("RB-correlated-hold step 2 stops at a request step 3 holds", mark=mark):
+                self.assertIn(mark, step_field(release, "2", field))
+        for mark in ("One more read applies only to a shard whose row reads `RetirementRequested`, or last read it, "
+                     "with a `foreign-format` request that step 3 of "
+                     "[RB-retirement](RB-retirement.md#step-3-choose-the-exit) holds at its first decision",
+                     "read its owner entry again now, before this attempt and before every retry, release nothing "
+                     "while the entry still raises that request, and escalate to `{escalation_owner}`",
+                     "a missing or unread owner entry of such a shard keeps its receipt held",
+                     "For every other shard this target proof is the list above alone"):
+            with self.subTest("RB-correlated-hold step 4, the target proof", mark=mark):
+                self.assertIn(mark, step_field(release, "4", "Target proof"))
         hold = committed(f"{rd.RUNBOOKS}RB-correlated-hold.md")
         with self.subTest("the invariant the row states"):
             self.assertEqual(step_field(hold, "1", "Expected invariant"),
@@ -7802,6 +7945,8 @@ class RouteGuides(unittest.TestCase):
         # where no request stands beside it.
         applies = header_row(retirement, "Applies to / excludes")
         for mark in ("A request whose active volume also reads lost is served here",
+                     "except a `foreign-format` request whose root version reads `0x8005` or is unread, or a newer "
+                     "build's root while a rollback is open, which step 3 holds at no exit with the volume retained",
                      "`assess` in `failover/zone_loop/plan.rs`",
                      "a loss the reconciler judged from EC2 evidence with no retirement request beside it"):
             with self.subTest("RB-retirement, Applies to / excludes", mark=mark):
@@ -7822,7 +7967,9 @@ class RouteGuides(unittest.TestCase):
                 self.assertIn(mark, exit_of)
         for mark in ("the two reads together do not show that it is", "record the match as unread",
                      "applies its rule for a lost active volume only to a request whose volume the zone's list "
-                     "holds in state `error`"):
+                     "holds in state `error`",
+                     "holds first a `foreign-format` request whose root version reads `0x8005` or is unread, or a "
+                     "newer build's root while a rollback is open"):
             with self.subTest("step G1 Deviation, the match of the row's volume", mark=mark):
                 self.assertIn(mark, step_field(text, "G1", "Deviation"))
         # The match on state `error` keeps the request off exit A. Exit B needs the loss itself: the list reads
@@ -7833,7 +7980,8 @@ class RouteGuides(unittest.TestCase):
                      "Until then the volume reads impaired: take neither exit and read the list again"):
             with self.subTest("RB-retirement step 3, the loss before exit B", mark=mark):
                 self.assertIn(mark, exit_of)
-        for mark in ("A request whose active volume the loop reads lost", "whatever cause step 2 read",
+        for mark in ("A request whose active volume the loop reads lost",
+                     "whatever cause step 2 read, unless the first decision holds it",
                      "With that volume alone in the list and no held receipt behind the row: exit B",
                      "exit A's restart reads the same volume active (step 5)",
                      "With another impaired or lost volume in the list, or a held receipt: take neither exit yet",
@@ -7849,6 +7997,8 @@ class RouteGuides(unittest.TestCase):
                      "Take exit B once the provider's diagnosis and `{approver}` find this volume lost"):
             with self.subTest("RB-retirement step 3, a lost active volume", mark=mark):
                 self.assertIn(mark, exit_of)
+        with self.subTest("RB-retirement step 3, the loss rule names no exit for a held request"):
+            self.assertNotRegex(exit_of, r"whatever cause step 2 read(?!, unless the first decision holds it)")
         # Exit B's flip passes every receipt but a held one at `Created` with its target, and a later replacement
         # refuses over a receipt left at `Issued` or at `Created` with a volume the record does not name. So
         # exit B is gated on the receipt's phase.

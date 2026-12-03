@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 31 |
+| Revision | 32 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md)) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -87,11 +87,9 @@
 
 - **Effect:** REVERSIBLE
 - **Precondition:** step 1.
-- **Single reach:** this handoff step is for a shard of shared reach (`Reach::Shared`). For a shard whose record
-  states single reach (`Reach::Instance` or `Reach::Attached`), stop: such a shard has no standby, spare or
-  replacement, each reconciler step for it refuses `SingleReach`, and its device is bound by the record's label
-  ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). Escalate to `{escalation_owner}`
-  with the shard row.
+  Single reach: this handoff step is for a shard of shared reach (`Reach::Shared`); for a shard whose record states
+  single reach (`Reach::Instance` or `Reach::Attached`), stop and escalate as [RB-blocker's single-reach
+  stop](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one) states.
 - **Target proof:** the shard records that name the host owner.
 - **Action:** hand off each one with [RB-handoff](RB-handoff.md) steps 1 to 4, one at a time; wait for the moved
   shard's new standby (its row `Protected`) and for the release of the moved shard's action, which needs every
@@ -116,12 +114,9 @@
   census entry and no live attach of the old host beside a shard record of single reach: where it found one, the
   procedure stopped ahead of this step, which adds a host number for good. The new machine has its
   instance, and `{key_custodian}` supplied its report and request keys; `{approver}` agrees.
-- **Single reach:** this replacement host and wait-for-enrollment step is for a shard of shared reach
-  (`Reach::Shared`). For a shard whose record states single reach (`Reach::Instance` or `Reach::Attached`), stop:
-  such a shard has no standby, spare or replacement, each reconciler step for it refuses `SingleReach`, and its
-  device is bound by the record's label
-  ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). Escalate to `{escalation_owner}`
-  with the shard row.
+  Single reach: this replacement host and wait-for-enrollment step is for a shard of shared reach (`Reach::Shared`);
+  for a shard whose record states single reach (`Reach::Instance` or `Reach::Attached`), stop and escalate as
+  [RB-blocker's single-reach stop](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one) states.
 - **Target proof:** a host number no directory version has listed, the new instance, and the proof
   [editing the directory file](README.md#editing-the-directory-file) asks.
 - **Action:** add the host with its `instance`, `zone`, `partition`, `color` and `state` `active`, its report key
@@ -311,7 +306,21 @@ For the shard of each role, the named host:
    (`fn admit` in `failover/zone_loop/plan.rs`), and the operator hold also withholds an in-flight attach (`plan`,
    same file), so a role whose only candidates need a new attach under such a hold is not proven: wait for the
    hold to clear, by [RB-zone-hold](RB-zone-hold.md) for the operator hold, and read the list again before the
-   retirement edit;
+   retirement edit. The edit itself changes one input of the zone host hold (`zone_host_hold` in
+   `failover/zone_loop/plan.rs`). The hold needs more hosts short of `retired` that read lost or unknown than
+   the zone's largest partition holds, and `Directory::largest_partition` (`failover/zone_loop/directory.rs`)
+   leaves a retired host out. So retiring a host of the zone's one largest partition lowers that count by one,
+   and the hold's other side falls only where the old host itself read lost or unknown. A stopped old host reads
+   `Conflict` while its last report is fresh (item 2), and the hold can then turn true on the first tick after
+   the edit with no verdict changed. On the read right before the edit, take a `status.json` document whose
+   `directory_version` reads the `version` of `{directory_file}`: a document at a lower version formed its
+   verdicts before the file's last edit, a host that edit retired can be missing from its `lost`, and the
+   subtraction below then counts too few bad hosts; wait for the tick at the file's version. On that document
+   take `lost` plus `unknown` under `verdicts` less the number of this zone's hosts that `{directory_file}`
+   lists `retired`, and the largest number of this zone's hosts short of `retired` that share one `partition`,
+   counted with the old host left out. The first at or below the second keeps `holds.zone_host` false after the
+   edit while no other verdict changes. Otherwise the role is not proven: wait until fewer hosts read lost or
+   unknown, and read the list again;
 9. has headroom in a fresh report (`room` in `failover/standbys.rs`; a host with no fresh report has none):
    `headroom.recovery` reads room, and where the host has no live attach there, `headroom.attachments` reads room
    beyond what the host owes. It owes one attach for each role this list has given it: each role this list gives

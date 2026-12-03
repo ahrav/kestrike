@@ -701,6 +701,58 @@ pub(crate) fn root_generations(store: &Media, unit: u32) -> [Option<u64>; 2] {
     decoded_roots(store, root_layout(unit)).map(|root| root.map(|(_, root)| root.generation))
 }
 
+pub(crate) use super::recovery::Undecodable as RootRefusal;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RootProbe {
+    Root,
+    Refused(RootRefusal),
+    Unread,
+}
+
+pub(crate) fn probed_root(store: &Media, slot: usize) -> RootProbe {
+    use super::recovery::{Area, Probe, Slot, probe};
+    let facts = facts(BUFFER);
+    let profile = super::device::PersistenceProfile::derive(&facts).ok();
+    let units = super::owner_fixture::PREFIX_UNITS;
+    let area = profile.and_then(|profile| Area::new(profile, units, facts.block_write).ok());
+    let slot = match slot {
+        0 => Slot::A,
+        1 => Slot::B,
+        _ => return RootProbe::Unread,
+    };
+    let media = store.borrow();
+    let block = area.as_ref().and_then(|area| {
+        let unit = usize::try_from(area.layout().unit).ok()?;
+        let at = usize::try_from(slot.block()).ok()?.checked_mul(unit)?;
+        Some((area, media.get(at..at.checked_add(unit)?)?))
+    });
+    let Some((area, block)) = block else {
+        return RootProbe::Unread;
+    };
+    match probe(Crc32c::detect(), area, block, slot, false) {
+        Probe::Decoded(Ok(_)) => RootProbe::Root,
+        Probe::Decoded(Err(refusal)) => RootProbe::Refused(refusal),
+        Probe::Read(_) => RootProbe::Unread,
+    }
+}
+
+pub(crate) fn root_formats(store: &Media, unit: u32) -> [Option<super::recovery::FormatId>; 2] {
+    (1..=1024)
+        .map(|metadata_units| {
+            decoded_roots(
+                store,
+                super::recovery::Layout {
+                    unit,
+                    metadata_units,
+                },
+            )
+        })
+        .find(|roots| roots.iter().any(Option::is_some))
+        .unwrap_or([None, None])
+        .map(|root| root.map(|(format, _)| format))
+}
+
 /// A tenure's fenced coverage holding version 0 of each key of `covered`.
 pub(crate) fn fenced(covered: &[[u8; 32]]) -> super::cache::coverage::Coverage {
     fenced_over(covered, (0, 0))
@@ -731,7 +783,14 @@ fn attach_disk<'s, 'a>(
     disk: SimDisk,
     control: &SimControl,
 ) -> TestVolume<'s, 'a> {
-    attach_clocked(storage, arena, disk, control, ScriptedClock::trusted())
+    let authority = crate::storage::ServingAuthority::fixture();
+    attach_clocked(
+        storage,
+        arena,
+        disk,
+        control,
+        (ScriptedClock::trusted(), authority),
+    )
 }
 
 /// `storage`'s volume over `disk` reading `clock`, bootstrapped.
@@ -740,7 +799,7 @@ fn attach_clocked<'s, 'a>(
     arena: &'a BufferArena<TestPlatform>,
     disk: SimDisk,
     control: &SimControl,
-    clock: Box<dyn PhysicalClock>,
+    (clock, authority): (Box<dyn PhysicalClock>, crate::storage::ServingAuthority),
 ) -> TestVolume<'s, 'a> {
     let mut budget = EngineBudget::new(1 << 25);
     let mut volume = Volume::attach(
@@ -748,7 +807,7 @@ fn attach_clocked<'s, 'a>(
         arena,
         disk,
         clock,
-        crate::storage::ServingAuthority::fixture(),
+        authority,
         DEPTH,
         TICK,
         &mut budget,
@@ -1030,6 +1089,23 @@ impl<'s, 'a> Device<'s, 'a> {
         Self { volume, control }
     }
 
+    pub(crate) fn under(
+        storage: &'s Storage<TestPlatform>,
+        arena: &'a BufferArena<TestPlatform>,
+        session: super::recovery::Session,
+    ) -> Self {
+        let (disk, control) = device_with(7, BUFFER);
+        let authority = crate::storage::ServingAuthority::fixture_under(session);
+        let clock = ScriptedClock::trusted();
+        let volume = attach_clocked(storage, arena, disk, &control, (clock, authority));
+        Self { volume, control }
+    }
+
+    pub(crate) fn pair(&self) -> (crate::net::ownership::Shard, u64) {
+        let session = self.volume.tenure();
+        (session.shard(), session.get())
+    }
+
     /// `storage`'s volume, bootstrapped, over a fresh simulated disk whose
     /// commands move bytes in `media`, which other incarnations share: the
     /// first incarnation formats the media and each later one RESETs it
@@ -1051,7 +1127,8 @@ impl<'s, 'a> Device<'s, 'a> {
         clock: Box<dyn PhysicalClock>,
     ) -> Self {
         let (disk, control) = device_with(7, BUFFER);
-        let volume = attach_clocked(storage, arena, disk, &control, clock);
+        let authority = crate::storage::ServingAuthority::fixture();
+        let volume = attach_clocked(storage, arena, disk, &control, (clock, authority));
         Self { volume, control }
     }
 
