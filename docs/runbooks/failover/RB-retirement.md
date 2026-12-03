@@ -58,14 +58,21 @@ generation can activate: at the last generation a session activates, qualifying 
 `(g + 1, V', host, E = 0)` by one write at the exact version of its read. That write clears the label, the binding
 and the saved-state names and keeps the coverage pages. The step leaves the superseded volume's record as it is.
 That record names no shard, and neither does the successor's, which the step creates through `provision`: no
-flip and no create under a replacement receipt writes a volume of single reach. No step of this build retires
-such a volume, the superseded one or a successor that is superseded later: `retire` and `retire_spare` refuse
-`ForeignVolume` for a record that names no shard. The operator stops for that volume and escalates to
+flip and no create under a replacement receipt writes a volume of single reach. Neither the superseded volume
+nor a successor that is superseded later has a retire act in this build: `retire` and `retire_spare` refuse
+`ForeignVolume` for a volume whose record names no shard and that the shard record names in no role.
+`retire_spare` still retires a spare the shard record names, and a shard of single reach takes no spare. The
+operator stops for that volume and escalates to
 `{escalation_owner}` with the volume record, as
 [RB-volume-unnamed step 2](RB-volume-unnamed.md#step-2-find-the-shard-it-was-displaced-from) says.
-While that volume lists impaired or lost, it counts as an unnamed volume of the zone beside each later loss: a
-later loss of a `Shared` shard holds beside it, and a later loss of an `Attached` shard retains, as the third
-form above states, with no hold and no receipt. Between the successor write
+The volume counts as an unnamed volume of the zone on each tick that reads its record short of retired and
+judges its listing impaired or lost, and the count lasts while the volume lists impaired or lost with its
+record short of retired. On such a tick the count blocks the third form above alone, the lost volume of an
+`Attached` shard, which retains with no hold and no receipt: the rule reads the count of other volumes for
+that form and for neither the open-outcome form nor the ended-instance form. A
+loss of a `Shared` shard on such a tick holds beside it, and
+[RB-correlated-hold step 4](RB-correlated-hold.md#step-4-release-the-hold) is that hold's release, behind
+that procedure's diagnosis. Between the successor write
 and the creation of the record of `V'`, the zone loop reads the shard as unread, so it judges no shard of the zone
 complete until a rerun of the step completes the creation. The name `V'` is the
 caller's to keep exclusive: the step refuses a name that a volume record holds at its read and reserves nothing.

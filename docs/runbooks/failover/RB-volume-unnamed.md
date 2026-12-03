@@ -79,6 +79,10 @@ volume's own text, which can be stale or copied from another volume. So the proo
 volume stays a read of every shard record and receipt of the store table, the ones of a shard the directory
 file omits among them.
 
+The refusal is for a volume that names no shard and that the shard record names in no role.
+`Reconciler::retire_spare` still retires a spare the shard record names, whatever the volume record names, and a
+shard of single reach takes no spare.
+
 On this tree the loop retires only the displaced volumes in its own memory, through `ZoneLoop::actuate`, which no
 production command calls, so the operator retires a stranded volume by the steps below (`Reconciler::retire`).
 

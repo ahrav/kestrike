@@ -8166,11 +8166,20 @@ class RouteGuides(unittest.TestCase):
                 "[RB-volume-unnamed step 2](RB-volume-unnamed.md#step-2-find-the-shard-it-was-displaced-from) says.")
         for mark in ("The step leaves the superseded volume's record as it is. That record names no shard, and neither "
                      "does the successor's, which the step creates through `provision`",
-                     "No step of this build retires such a volume, the superseded one or a successor that is "
-                     "superseded later: `retire` and `retire_spare` refuse `ForeignVolume` for a record that names no "
-                     "shard.", stop,
-                     "While that volume lists impaired or lost, it counts as an unnamed volume of the zone beside each "
-                     "later loss"):
+                     "Neither the superseded volume nor a successor that is superseded later has a retire act in "
+                     "this build: `retire` and `retire_spare` refuse `ForeignVolume` for a volume whose record names "
+                     "no shard and that the shard record names in no role.",
+                     "`retire_spare` still retires a spare the shard record names, and a shard of single reach takes "
+                     "no spare.", stop,
+                     "The volume counts as an unnamed volume of the zone on each tick that reads its record short of "
+                     "retired and judges its listing impaired or lost, and the count lasts while the volume lists "
+                     "impaired or lost with its record short of retired.",
+                     "On such a tick the count blocks the third form above alone, the lost volume of an `Attached` "
+                     "shard, which retains with no hold and no receipt: the rule reads the count of other volumes "
+                     "for that form and for neither the open-outcome form nor the ended-instance form.",
+                     "A loss of a `Shared` shard on such a tick holds beside it, and [RB-correlated-hold step 4]"
+                     "(RB-correlated-hold.md#step-4-release-the-hold) is that hold's release, behind that "
+                     "procedure's diagnosis."):
             with self.subTest("RB-retirement, a single-reach shard", mark=mark):
                 self.assertIn(mark, section)
         unnamed = committed(f"{rd.RUNBOOKS}RB-volume-unnamed.md")
@@ -8187,6 +8196,9 @@ class RouteGuides(unittest.TestCase):
                           "the volume a single-reach supersession left behind, which no flip displaced, and the "
                           "successor's volume, which `Reconciler::supersede` creates through `provision` "
                           "([RB-retirement](RB-retirement.md#a-single-reach-shard)).", does)
+            self.assertIn("The refusal is for a volume that names no shard and that the shard record names in no "
+                          "role. `Reconciler::retire_spare` still retires a spare the shard record names, whatever "
+                          "the volume record names, and a shard of single reach takes no spare.", does)
         code = " ".join(committed("crates/kestrike/src/failover/reconcile.rs").split())
         with self.subTest("the retire steps' check refuses a record that names no shard"):
             belongs = code.partition("fn belongs(held: &VolumeRecord, shard: Shard)")[2].partition(" fn ")[0]
@@ -8198,10 +8210,21 @@ class RouteGuides(unittest.TestCase):
             provision = code.partition("pub fn provision(")[2].partition(" fn provision_for(")[0]
             self.assertIn("self.provision_naming(None, volume, layout)", provision)
             self.assertNotIn("shard: Some(", creation)
-        with self.subTest("the flip and the create under a receipt refuse single reach"):
-            for step in ("fn flip_read(", "fn create_at("):
+        with self.subTest("the flip, the create under a receipt and the adding of a spare refuse single reach"):
+            for step in ("fn flip_read(", "fn create_at(", "pub fn add_spare("):
                 body = code.partition(step)[2].partition(" fn ")[0]
                 self.assertIn("shared(", body, step)
+        with self.subTest("the rule reads the count of other volumes for the lost-volume form alone"):
+            loss = " ".join(committed("crates/kestrike/src/failover/loss.rs").split())
+            rule = loss.partition("pub fn single_reach(")[2].partition("pub enum CreateError")[0]
+            self.assertEqual(rule.count("others"), 2)
+            self.assertIn("( Reach::Attached, Form::Volume { volume, others, tenure, }, ) => volume == record.active "
+                          "&& others == 0 && Target::of(record) == tenure,", rule)
+            self.assertIn("### Step 4: Release the hold\n", committed(f"{rd.RUNBOOKS}RB-correlated-hold.md"))
+        with self.subTest("the spare's retire step asks the name only of a volume in no role"):
+            spare = code.partition("pub fn retire_spare(")[2].partition(" fn ")[0]
+            self.assertIn("(false, _) => { belongs(read.value(), shard)?; record }", spare)
+            self.assertEqual(spare.count("belongs("), 1)
 
     def test_the_committed_ownership_guide_routes_a_foreign_enumeration_by_the_flip_request(self):
         # The entry carries the listing's check whatever the poll decided, and the alarm reads no `entries.flip`. A
