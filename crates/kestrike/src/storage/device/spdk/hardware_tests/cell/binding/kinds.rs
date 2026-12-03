@@ -30,7 +30,7 @@ pub(crate) const OWNER_CASE: &str =
 pub(crate) const VOLUME: &str = "VOLUME";
 pub(crate) const SERIAL: &str = "SERIAL";
 
-type Var<'v> = &'v dyn Fn(&str) -> Option<String>;
+type Var<'v> = &'v dyn Fn(&str) -> Option<std::ffi::OsString>;
 
 /// `given` stores `KESTRIKE_CELL_VOLUME` as read and `volume` stores its `vol-` form. `serial` stores `KESTRIKE_CELL_SERIAL` for `nvme` or the volume ID's `vol` form for `hdd`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,10 +48,11 @@ impl Stated {
         let holds = "the cache's name under nvme or the volume ID under hdd";
         let given = (reader.text(VOLUME)).map_err(|name| format!("{name}: {holds}"))?;
         let named = |rule: &str| format!("{}: {rule}", Reader::name(VOLUME));
-        let (kind, rule, serial, vol) = match reader.set(SERIAL) {
+        let serial_rule = "1 to 20 printable ASCII characters with no space and no =";
+        let stated = (reader.set(SERIAL)).map_err(|name| format!("{name}: {serial_rule}"))?;
+        let (kind, rule, serial, vol) = match stated {
             Some(serial) if !is_serial(&serial) => {
-                let rule = "1 to 20 printable ASCII characters with no space and no =";
-                return Err(format!("{}: {rule}", Reader::name(SERIAL)));
+                return Err(format!("{}: {serial_rule}", Reader::name(SERIAL)));
             }
             Some(serial) => {
                 let rule = "the cache's name, vol- and 1 to 17 lowercase hexadecimal digits";
@@ -480,20 +481,9 @@ fn stop_command(var: Var<'_>) -> i32 {
     stop_of(var, &|binder, _| stopping(var, binder))
 }
 
-/// `Stated::read` can distinguish an unset `KESTRIKE_CELL_SERIAL` or `KESTRIKE_CELL_VOLUME` from a value containing invalid UTF-8: `entry_var` preserves the latter as `Some` with replacement characters.
-fn entry_var(name: &str, value: Option<std::ffi::OsString>) -> Option<String> {
-    match [SERIAL, VOLUME]
-        .iter()
-        .any(|short| Reader::name(short) == name)
-    {
-        true => value.map(|value| value.to_string_lossy().into_owned()),
-        false => value.and_then(|value| value.into_string().ok()),
-    }
-}
-
 fn run(command: fn(Var<'_>) -> i32) -> ! {
     let status = match limits_as_errors().and_then(|()| children_awaited()) {
-        Ok(()) => command(&|name| entry_var(name, std::env::var_os(name))),
+        Ok(()) => command(&|name| std::env::var_os(name)),
         Err(reason) => {
             eprintln!("cell: {reason}\n{USAGE}");
             2
@@ -505,7 +495,7 @@ fn run(command: fn(Var<'_>) -> i32) -> ! {
 #[test]
 #[ignore = "needs a cell: root, a disposable local NVMe disk or st1 volume that is bound or bindable, a state directory of this cell alone, the KESTRIKE_CELL_* variables of the usage text and KESTRIKE_CELL_VOLUME, with KESTRIKE_CELL_SERIAL for nvme"]
 fn measure() {
-    let status = measure_command(&|name| entry_var(name, std::env::var_os(name)));
+    let status = measure_command(&|name| std::env::var_os(name));
     std::process::exit(status);
 }
 

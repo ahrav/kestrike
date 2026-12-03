@@ -429,7 +429,7 @@ fn live_data_survives_a_control_retirement_and_drains_to_the_shrunk_cap() {
 /// One record of `drained_records`: the data leases still held; the view's `(data, data_cap, reserve_shortfall(), free)`; whether every held lease has the buffer identity and the bytes it started with; and whether `acquire(Data)` and `retain_as_data` on a fresh control lease each admit.
 type Drain = (u32, (u32, u32, u32, u32), bool, [bool; 2]);
 
-/// Over a view of six buffers with a control reserve of three, three data leases take the whole data cap, each with bytes of its own length and value. Then `retirements` buffers retire: the free stack's top buffer gets its terminal incarnation, is leased for control and dropped. The leases then drain one by one. Returns one record before each drain and one with no lease left; the trial leases of a record are dropped at once and leave the counts as they were.
+/// Over a view of six buffers with a control reserve of three, three data leases take the whole data cap, each with bytes of its own length and value. Then `retirements` buffers retire: the free stack's top buffer gets its terminal incarnation, is leased for control and dropped. The leases then drain one by one. Returns one record before each drain and one with no lease left. While it is held, the lease of a record's conversion trial counts as data when the view converted it and as control when the view refused; the trial leases of a record are then dropped and leave the counts as they were.
 fn drained_records(retirements: u32) -> Vec<Drain> {
     const KIND: PoolKind = PoolKind::PacketReceive;
     let arena_config = packet_config(6, 16384);
@@ -464,6 +464,16 @@ fn drained_records(retirements: u32) -> Vec<Drain> {
             .acquire(PacketUse::Control)
             .expect("a buffer is free for the conversion trial");
         let converted = control.retain_as_data().is_ok();
+        let during = pool.report();
+        assert_eq!(
+            (during.data, during.control, during.free),
+            (
+                report.data + u32::from(converted),
+                report.control + u32::from(!converted),
+                report.free - 1
+            ),
+            "the trial lease counts as data when converted and as control when refused"
+        );
         drop(control);
         let after = pool.report();
         assert_eq!((after.data, after.free), (report.data, report.free));
@@ -638,7 +648,8 @@ fn alignment_padding_is_charged_and_one_byte_short_refuses() {
     .unwrap();
     // 4 KiB, then 1 MiB - 4 KiB of padding before the 1 MiB stride, 2 MiB of receive buffers and 16 KiB of headers: 3 MiB + 16 KiB, rounded to two hugepages.
     assert_eq!(config.backing_len(), 4 << 20);
-    let charge = (4 << 20) + 7 * 20;
+    // The charge adds `Pools`, two 8-byte reference counts, and 20 bytes for each of the 7 buffers to the backing.
+    let charge = (4 << 20) + size_of::<crate::storage::device::Pools>() + 16 + 7 * 20;
     let mut short = EngineBudget::new(charge - 1);
     let before = short;
     assert!(BufferArena::initialize(&config, TestPlatform::heap(4096), &mut short).is_err());

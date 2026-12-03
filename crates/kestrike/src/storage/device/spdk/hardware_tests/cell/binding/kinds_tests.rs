@@ -15,7 +15,7 @@ use super::super::super::record::{Binding, Unjudged, ended};
 use super::super::{
     Binder, Host, Manifest, OwnerLock, Record, Recorded, held, mappings_path, moved, spawn_quiet,
 };
-use super::{Local, OWNER_CASE, SERIAL, Stated, VOLUME, entry_var, owned, stopping};
+use super::{Local, OWNER_CASE, SERIAL, Stated, VOLUME, owned, stopping};
 use crate::bind::{DeviceKind, DeviceRequest, NvmeBinding};
 
 const INSTANCE_STORAGE: (&str, &str) = ("Amazon EC2 NVMe Instance Storage", "0xcd01");
@@ -52,11 +52,11 @@ impl Record {
     }
 }
 
-fn var(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> + use<> {
+fn var(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<std::ffi::OsString> + use<> {
     let named: HashMap<String, String> = (pairs.iter())
         .map(|(short, value)| (Reader::name(short), (*value).to_owned()))
         .collect();
-    move |name| named.get(name).cloned()
+    move |name| named.get(name).map(std::ffi::OsString::from)
 }
 
 fn nvme() -> Stated {
@@ -778,12 +778,12 @@ fn each_entry_refuses_ebs_and_every_word_but_its_own_two_ahead_of_any_write_of_s
     ordered(
         "\npub(crate) fn owner_by(",
         &[
-            "let (word, shape) = worded(&exercise)?;",
+            "let (word, _, shape) = exercise.kinded(&workload)?;",
             "let binder = kind(binder(&exercise.base), Some(&word))?;",
             "let serial = identity_serial(&exercise.base.state, &exercise.base)?;",
-            "if (binder.recorded_serial()?).is_some_and(|recorded| recorded != serial) {",
+            "let serial = serial_named(serial, binder.recorded_serial()?)?;",
             "unentered(&exercise.base.state, ordinal)?;",
-            "serve(&exercise, (ordinal, &serial, &shape), &*binder)",
+            "serve(&exercise, (ordinal, (&serial, &loaded), &shape), &*binder)",
             "Err(reason) => usage(&reason),",
         ],
     );
@@ -817,7 +817,10 @@ fn each_entry_refuses_ebs_and_every_word_but_its_own_two_ahead_of_any_write_of_s
     let stop = stop.unwrap();
     let pair = Some((record.pair().0.to_owned(), record.pair().1.to_owned()));
     let why = "the mappings file records another kind".to_owned();
-    assert_eq!(settle_by(&cell.state, pair, &stop), Settle::Refuse(why));
+    assert_eq!(
+        settle_by(&cell.state, VOLUME_SERIAL, pair, &stop),
+        Settle::Refuse(why)
+    );
     assert_eq!(cell.record(), before);
 }
 
@@ -1033,7 +1036,9 @@ impl Cycle {
                 .iter()
                 .map(|(short, value)| (named(short), (*value).to_owned())),
         );
-        let base = Reader(&|name| vars.get(name).cloned()).base().unwrap();
+        let base = Reader(&|name| vars.get(name).map(std::ffi::OsString::from))
+            .base()
+            .unwrap();
         let identity = record::identity(&base, serial, "nvme1n1");
         files::publish(&state, record::IDENTITY, identity.as_bytes()).unwrap();
         let boot = super::super::BOOT;
@@ -1056,13 +1061,13 @@ impl Cycle {
     }
 
     fn recorded(&self) -> Result<Option<String>, String> {
-        let var = |name: &str| self.vars.get(name).cloned();
+        let var = |name: &str| self.vars.get(name).map(std::ffi::OsString::from);
         let binder = Binder::new(Host::system(), self.state.clone());
         Local::worded(&var, binder, &self.word)?.recorded_serial()
     }
 
     fn owner(&self) -> (i32, Vec<(String, &'static str)>) {
-        let var = |name: &str| self.vars.get(name).cloned();
+        let var = |name: &str| self.vars.get(name).map(std::ffi::OsString::from);
         let before = self.stood();
         let mut seen = Vec::new();
         let caller = (euid(), (0, &Host::system()));
@@ -1071,7 +1076,7 @@ impl Cycle {
             owned(&var, binder, word)
         };
         let exit = owner_by(&var, caller, &kind, |_, turn, owner| {
-            seen.push((turn.1.to_owned(), owner.case()));
+            seen.push((turn.1.0.to_owned(), owner.case()));
             0
         });
         assert_eq!(self.stood(), before, "the owner's reads write nothing");
@@ -1152,7 +1157,7 @@ struct Running {
 }
 
 impl super::super::super::units::Units for Running {
-    fn active(&mut self, _: &str) -> Result<Vec<super::super::super::units::Live>, String> {
+    fn active(&mut self, _: &str, _: u64) -> Result<Vec<super::super::super::units::Live>, String> {
         self.live.retain(|unit| !self.stopped.contains(unit));
         let shown = |unit: &String| super::super::super::units::Live {
             unit: unit.clone(),
@@ -1161,7 +1166,7 @@ impl super::super::super::units::Units for Running {
         Ok(self.live.iter().map(shown).collect())
     }
 
-    fn stop(&mut self, unit: &str) -> Result<super::super::super::units::Stopped, String> {
+    fn stop(&mut self, unit: &str, _: u64) -> Result<super::super::super::units::Stopped, String> {
         self.stopped.push(unit.to_owned());
         Ok(super::super::super::units::Stopped::Ended)
     }
@@ -1198,7 +1203,13 @@ fn a_stop_refuses_a_record_of_another_kind_or_stated_part_ahead_of_any_unit_s_st
             (None, _) => {}
         }
         let workload = Reader::name("WORKLOAD");
-        let var = |name: &str| cycle.vars.get(name).filter(|_| name != workload).cloned();
+        let var = |name: &str| {
+            cycle
+                .vars
+                .get(name)
+                .filter(|_| name != workload)
+                .map(std::ffi::OsString::from)
+        };
         let made = stopping(&var, Binder::new(Host::system(), cycle.state.clone()));
         assert_eq!(made.err(), refusal, "row {at}");
         if !cycle.guarded {
@@ -1227,7 +1238,7 @@ fn a_stop_refuses_a_record_of_another_kind_or_stated_part_ahead_of_any_unit_s_st
     }
     let nvme_pairs = [(VOLUME, CACHE_NAME), (SERIAL, LOCAL_SERIAL)];
     let stated = |cycle: &Cycle| {
-        let var = |name: &str| cycle.vars.get(name).cloned();
+        let var = |name: &str| cycle.vars.get(name).map(std::ffi::OsString::from);
         stopping(&var, Binder::new(Host::system(), cycle.state.clone())).err()
     };
     let other = Cycle::of("nvme", &nvme_pairs, SPARE_SERIAL);
@@ -1345,9 +1356,9 @@ fn a_serial_outside_utf_8_is_refused_and_an_unset_serial_alone_selects_hdd() {
     let (volume, serial) = (Reader::name(VOLUME), Reader::name(SERIAL));
     let read = |given: Option<OsString>, stated: Option<OsString>| {
         let stated = Stated::read(&|name| match name {
-            name if name == volume => entry_var(name, given.clone()),
-            name if name == serial => entry_var(name, stated.clone()),
-            name => entry_var(name, None),
+            name if name == volume => given.clone(),
+            name if name == serial => stated.clone(),
+            _ => None,
         });
         stated.map(|stated| stated.kind)
     };
@@ -1358,10 +1369,6 @@ fn a_serial_outside_utf_8_is_refused_and_an_unset_serial_alone_selects_hdd() {
     assert!(refused.starts_with(&serial), "{refused}");
     let refused = read(broken(), None).unwrap_err();
     assert!(refused.starts_with(&volume), "{refused}");
-    let state = Reader::name("STATE");
-    assert_eq!(entry_var(&state, broken()), None);
-    assert_eq!(entry_var(&state, text("/x")), Some("/x".to_owned()));
-    assert_eq!(entry_var(&serial, None), None);
 }
 
 #[test]
@@ -1375,7 +1382,7 @@ fn each_entry_runs_its_own_command_over_its_own_factory_behind_the_two_signal_di
     let set = run
         .find("match limits_as_errors().and_then(|()| children_awaited()) {")
         .unwrap();
-    let read = "command(&|name| entry_var(name, std::env::var_os(name)))";
+    let read = "command(&|name| std::env::var_os(name))";
     assert!(
         set < run.find(&format!("Ok(()) => {read}")).unwrap(),
         "{run}"

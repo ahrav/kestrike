@@ -24,7 +24,7 @@ use crate::host::recover_tests::{fresh_own, own_holds};
 use crate::host::serve::loop_tests::{ROUND_US, Rounds, Stage, staged, staged_over_on};
 use crate::host::serve::tests::warm_volume_certified;
 use crate::host::{Exit, HostGate};
-use crate::net::{Outcome as Fetched, RequestId};
+use crate::net::{DrainStage, Outcome as Fetched, RequestId};
 use crate::storage::device::sim::Media;
 use crate::storage::gate_fixture::Control;
 use crate::storage::store::sim::{Arm, MemLog, Recorder, Shared};
@@ -303,6 +303,60 @@ fn an_ended_standby_that_never_registered_drops_with_no_preempt() {
         assert_eq!(run.exit, Exit::Stopped);
         assert_eq!((run.preempts, run.writes), (0, 1));
         assert!(dropped(&stage.store));
+    });
+}
+
+/// A drain closes the owner's admission and changes nothing of the volume's authority, so the reclaim step follows
+/// each poll of a draining owner as it follows an active one's: the owner drains at its first turn, and the preempt
+/// of C's ended key and the drop of C's pair both leave an owner that reports `DrainStage::Mutations`.
+#[test]
+fn a_draining_owner_preempts_an_ended_successors_key_and_drops_its_pair() {
+    staged_keyed(|mut stage| {
+        end_c(&stage.store);
+        let (traced, calls) = traced(&stage);
+        let mut duties = duties_on(&stage, Client::open(traced, MemLog::default()).unwrap());
+        let (store, registry) = (stage.store.clone(), stage.registry.clone());
+        let stage_at_preempt = Cell::new(None);
+        let stage_at_write = Cell::new(None);
+        let since = Cell::new(None::<u64>);
+        let (served, _) = stage.serve_until(
+            |_, at, stop| {
+                if dropped(&store) {
+                    let from = since.get().unwrap_or(at);
+                    since.set(Some(from));
+                }
+                // A reclaim that never drops ends the run at the turn cap, and the assertions below fail.
+                if since.get().is_some_and(|from| at >= from + 200) || at >= 4_000 {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                owner.drain(DrainStage::Mutations, now);
+                let (issued, written) = (preempts(&registry), volume_writes(&calls));
+                let exit = duties.turn(owner, now);
+                if preempts(&registry) > issued {
+                    stage_at_preempt.set(Some(owner.draining()));
+                }
+                if volume_writes(&calls) > written {
+                    stage_at_write.set(Some(owner.draining()));
+                }
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        let draining = Some(Some(DrainStage::Mutations));
+        assert_eq!(
+            (preempts(&stage.registry), stage_at_preempt.get()),
+            (1, draining),
+            "the draining owner issued the one preempt of C's ended key"
+        );
+        assert_eq!(
+            (volume_writes(&calls), stage_at_write.get()),
+            (1, draining),
+            "the draining owner wrote the one drop job"
+        );
+        assert!(dropped(&stage.store), "C's pair left the record");
+        assert!(!c_registered(&stage.registry));
     });
 }
 

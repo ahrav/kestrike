@@ -1,4 +1,6 @@
 //! `FetchCore::close` retires a completed GET whose application left fragments untaken: the table slot's window is empty afterwards and their receive boxes are back in the pool, and the next request on the same wire slot is handed only its own fragments, in order, stopping at a DATA hole.
+//!
+//! The control closes the first GET with every fragment taken: the close has nothing to drop, each lease keeps its own box and bytes, and the slot serves the second request the same way.
 
 use crate::net::datagram::{HEADER_LEN, PeerId};
 use crate::net::fetch_tests::{Fetcher, client, lease_of};
@@ -9,12 +11,15 @@ use crate::net::serve::Manifest;
 use crate::net::session::{Admitted, Caps};
 use crate::storage::{Crc32c, EngineBudget};
 
-use super::{Outcome, Releases};
+use super::{FragmentLease, Outcome, Releases};
 
 /// Fragments in each request's body, equal to the window.
 const WINDOW: u32 = 4;
 const FRAGMENT: usize = 8192;
 const BOXES: u32 = 8;
+/// The payload tags of the first and the second request.
+const OLD: u8 = 0xA0;
+const NEW: u8 = 0xB0;
 
 const SESSION: Admitted = Admitted {
     peer: PeerId(0),
@@ -94,11 +99,10 @@ fn manifest(allocation: u64) -> Manifest {
     }
 }
 
-/// A GET that completes with three of its four fragments untaken is closed: retirement empties the slot's window and returns the three boxes while the lease the application took keeps its own, and a second request for another key and allocation on the same wire slot, sent DATA 0 and 2 and DATA 1 only later, is handed its own fragment 0 and waits for fragment 1 before it hands out more.
-#[test]
-fn close_drops_untaken_fragments_before_the_slot_serves_another_request() {
-    const OLD: u8 = 0xA0;
-    const NEW: u8 = 0xB0;
+/// Closes a completed GET with `taken` of its four fragments, at least one, handed out, then serves a second request on the same wire slot.
+///
+/// The first GET (key 7, allocation 9) receives its four fragments; the application takes `taken` of them in order, the COMPLETE arrives and the request is closed. After the close the slot's window holds no fragment, the pool's free count shows the box of every untaken fragment returned, and each lease taken reads its own fragment. The application then keeps its lease of fragment 0 and drops the others, which leaves the pool, whose data share is six of its eight boxes, room for the second request. A second GET (key 8, allocation 10) on the slot receives DATA 0 and 2: it is handed its own fragment 0 and then nothing, after DATA 1 its own fragments 1 and 2, and nothing for fragment 3, which is never sent. The lease kept from the first request still reads its own fragment at the end.
+fn close_then_reuse(taken: u32) {
     let crc = Crc32c::detect();
     let pool = test_pool(BOXES, 2).unwrap();
     let releases = Releases::new(1, &mut EngineBudget::new(1 << 20)).unwrap();
@@ -108,7 +112,9 @@ fn close_drops_untaken_fragments_before_the_slot_serves_another_request() {
     for index in 0..WINDOW {
         deliver(&mut client, &pool, crc, &start, OLD, index);
     }
-    let issued = client.take(old).expect("fragment 0 of the first request");
+    let mut issued: Vec<FragmentLease<'_>> = (0..taken)
+        .map(|_| client.take(old).expect("a fragment of the first request"))
+        .collect();
     client.complete(
         SESSION,
         &Header {
@@ -122,7 +128,11 @@ fn close_drops_untaken_fragments_before_the_slot_serves_another_request() {
         BOXES - WINDOW,
         "a completed request keeps its untaken fragments until it is closed"
     );
-    assert_eq!(client.core.held.iter().flatten().count(), 3);
+    assert_eq!(
+        client.core.held.iter().flatten().count(),
+        (WINDOW - taken) as usize,
+        "the window holds the fragments the application left untaken"
+    );
 
     assert!(client.close(old), "a decided request retires");
     // Retirement drops unclaimed fragments.
@@ -133,13 +143,17 @@ fn close_drops_untaken_fragments_before_the_slot_serves_another_request() {
     );
     assert_eq!(
         pool.report().free,
-        BOXES - 1,
-        "close returned every unclaimed fragment's box; the issued lease keeps its own"
+        BOXES - taken,
+        "close returned every unclaimed fragment's box; each issued lease keeps its own"
     );
-    // The lease the application took before the close is fragment 0 of the first request.
-    assert_eq!(issued.index(), 0);
-    assert_eq!(issued.manifest(), manifest(9));
-    assert_eq!(issued.bytes(), payload(OLD, 0));
+    // Each lease the application took before the close is its own fragment of the first request.
+    for (index, lease) in (0..).zip(&issued) {
+        assert_eq!(lease.index(), index);
+        assert_eq!(lease.manifest(), manifest(9));
+        assert_eq!(lease.bytes(), payload(OLD, index));
+    }
+    // The application keeps fragment 0; the second request's three fragments need the data boxes of the others.
+    issued.truncate(1);
 
     // Retirement frees the wire slot for the peer's next request.
     let (new, start) = started(&mut client, [8; 32], 10);
@@ -172,4 +186,21 @@ fn close_drops_untaken_fragments_before_the_slot_serves_another_request() {
         assert_eq!(lease.bytes(), payload(NEW, index));
     }
     assert!(client.take(new).is_none(), "fragment 3 was never sent");
+    // The lease kept from the first request reads its own fragment after the slot served the second request.
+    let kept = issued.first().expect("the lease of fragment 0");
+    assert_eq!(kept.index(), 0);
+    assert_eq!(kept.manifest(), manifest(9));
+    assert_eq!(kept.bytes(), payload(OLD, 0));
+}
+
+/// A GET that completes with three of its four fragments untaken is closed: retirement empties the slot's window and returns the three boxes while the lease the application took keeps its own, and a second request for another key and allocation on the same wire slot, sent DATA 0 and 2 and DATA 1 only later, is handed its own fragment 0 and waits for fragment 1 before it hands out more.
+#[test]
+fn close_drops_untaken_fragments_before_the_slot_serves_another_request() {
+    close_then_reuse(1);
+}
+
+/// The same history with every fragment taken before the close: the close has nothing to drop, each of the four leases keeps its own box and bytes, and the second request is served the same way.
+#[test]
+fn close_with_every_fragment_taken_leaves_the_leases_and_the_slot_to_the_second_request() {
+    close_then_reuse(WINDOW);
 }

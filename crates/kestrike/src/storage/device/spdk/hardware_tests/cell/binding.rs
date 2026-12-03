@@ -77,7 +77,7 @@ pub(crate) fn attached(kind: &str) -> Result<(), String> {
     }
 }
 
-pub(crate) fn without_eni(var: &dyn Fn(&str) -> Option<String>) -> Result<(), String> {
+pub(crate) fn without_eni(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Result<(), String> {
     match var("KESTRIKE_CELL_ENI") {
         None => Ok(()),
         Some(_) => Err("KESTRIKE_CELL_ENI: the measure command binds no ENI".to_owned()),
@@ -194,7 +194,7 @@ mod verdict_tests {
         let storage = crate::storage::owner_fixture::storage(2);
         assert!(seal(&storage).is_none());
         for write in [BlockWrite::Sealed, BlockWrite::Atomic] {
-            storage.set_block_write(write);
+            storage.set_block_write(write).unwrap();
             assert_eq!(seal(&storage).map(|(_, held)| held), Some(write));
         }
     }
@@ -458,11 +458,7 @@ fn canonical_bdf(bdf: &str) -> bool {
         && (b'0'..=b'7').contains(&bytes[11])
 }
 
-fn driver_name(name: &str) -> bool {
-    !name.is_empty() && (name.bytes()).all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-}
-
-/// `format_3_serial` requires exactly one line per key in `FORMAT_3_KEYS` and exactly one `=` per line. It returns
+/// `format_3_serial` requires exactly one line per key in `FORMAT_3_KEYS` and exactly one `=` per line. `wc.modules` is empty or a `;`-separated list whose every entry `bind::WcModule::parse` accepts, and `nvme.original_driver` equals `KERNEL_DRIVER`. It returns
 /// the serial of `nvme.volume`.
 fn format_3_serial(text: &str) -> Result<String, String> {
     let refused = |why: String| format!("the mappings record of format 3: {why}");
@@ -484,12 +480,18 @@ fn format_3_serial(text: &str) -> Result<String, String> {
     valid(0, &|format| format == "3")?;
     valid(1, &|instance| !instance.is_empty())?;
     valid(2, &|boot| !boot.is_empty())?;
-    (3..7).try_for_each(|at| value(at).map(drop))?;
+    (3..6).try_for_each(|at| value(at).map(drop))?;
+    let listed = |modules: &str| {
+        modules
+            .split(';')
+            .all(|module| bind::WcModule::parse(module).is_some())
+    };
+    valid(6, &|modules| modules.is_empty() || listed(modules))?;
     valid(8, &canonical_bdf)?;
     valid(9, &|nsid| nsid.parse::<u32>().is_ok())?;
     valid(10, &|sector| sector.parse::<u32>().is_ok())?;
     valid(11, &|capacity| capacity.parse::<u64>().is_ok())?;
-    valid(12, &driver_name)?;
+    valid(12, &|driver| driver == KERNEL_DRIVER)?;
     value(13)?;
     serial_of(value(7)?).ok_or_else(|| refused("the volume ID".to_owned()))
 }
