@@ -2,9 +2,12 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::ffi::OsString;
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
+use super::binding::without_eni;
 use super::inputs::{Inputs, Workload};
 use super::measure::checked;
 use super::measure_tests::{WORKLOAD, variables};
@@ -40,7 +43,7 @@ fn given(whole: &HashMap<String, String>, changes: &[(&str, &str)]) -> HashMap<S
 
 fn refusal(whole: &HashMap<String, String>, changes: &[(&str, &str)]) -> Option<String> {
     let changed = given(whole, changes);
-    checked(&|name| changed.get(name).cloned()).err()
+    checked(&|name| changed.get(name).cloned().map(Into::into)).err()
 }
 
 /// `probed` runs `checked` on its own thread and waits up to ten seconds for its result. On timeout or channel disconnect, `probed` attempts a nonblocking writer open on `fifo` to unblock a waiting reader before panicking.
@@ -52,7 +55,7 @@ fn probed(
     let changed = given(whole, changes);
     let (sent, received) = std::sync::mpsc::channel();
     let probe = std::thread::spawn(move || {
-        let _ = sent.send(checked(&|name| changed.get(name).cloned()).err());
+        let _ = sent.send(checked(&|name| changed.get(name).cloned().map(Into::into)).err());
     });
     match received.recv_timeout(std::time::Duration::from_secs(10)) {
         Ok(refused) => {
@@ -126,7 +129,7 @@ fn each_variable_is_read_once() {
     let lookups = RefCell::new(HashMap::<String, u32>::new());
     let counted = |name: &str| {
         *lookups.borrow_mut().entry(name.to_owned()).or_default() += 1;
-        whole.get(name).cloned()
+        whole.get(name).cloned().map(OsString::from)
     };
     let read = Inputs::read(&counted).unwrap();
     assert_eq!(read.device.to_str(), Some("/dev/nvme1n1"));
@@ -142,16 +145,71 @@ fn each_variable_is_read_once() {
         let asked = RefCell::new(0);
         let changing = |asked_name: &str| {
             if asked_name != name {
-                return whole.get(asked_name).cloned();
+                return whole.get(asked_name).cloned().map(OsString::from);
             }
             *asked.borrow_mut() += 1;
             match *asked.borrow() {
-                1 => Some(first.to_owned()),
-                _ => whole.get(asked_name).cloned(),
+                1 => Some(OsString::from(first)),
+                _ => whole.get(asked_name).cloned().map(OsString::from),
             }
         };
         assert_eq!(Inputs::read(&changing), Err(name.to_owned()));
     }
+}
+
+#[test]
+fn a_variable_that_is_present_and_undecodable_is_refused_by_its_name() {
+    let scratch = Scratch::new();
+    let whole = variables(scratch.path());
+    let torn = || OsString::from_vec(vec![b'/', b't', 0xff]);
+    let read = |undecodable: &[&str]| {
+        Inputs::read(&|name| match undecodable.contains(&name) {
+            true => Some(torn()),
+            false => whole.get(name).cloned().map(OsString::from),
+        })
+    };
+    let (run, targets) = ("KESTRIKE_CELL_RUN", "KESTRIKE_CELL_TARGETS");
+    assert_eq!(whole.get("KESTRIKE_CELL_CLASS").unwrap(), "baseline");
+    assert_eq!(read(&[]).map(|read| read.targets), Ok(None));
+    assert_eq!(
+        read(&[targets]),
+        Err(targets.to_owned()),
+        "an optional variable of a class that takes none"
+    );
+    assert_eq!(read(&[run]), Err(run.to_owned()), "a required variable");
+    assert_eq!(
+        read(&[targets, run]),
+        Err(run.to_owned()),
+        "the first variable in the usage text's order"
+    );
+    assert_eq!(without_eni(&|_| None), Ok(()));
+    let refused = without_eni(&|_| Some(torn())).unwrap_err();
+    assert!(refused.starts_with("KESTRIKE_CELL_ENI: "), "{refused}");
+
+    assert!(
+        std::path::Path::new(torn().to_string_lossy().as_ref()).is_absolute(),
+        "a lossy decoding of the value is an absolute path"
+    );
+    for name in ["KESTRIKE_CELL_STATE", "KESTRIKE_CELL_TOP"] {
+        assert_eq!(read(&[name]), Err(name.to_owned()), "a path's variable");
+    }
+    let mut candidate = whole.clone();
+    candidate.insert("KESTRIKE_CELL_CLASS".to_owned(), "candidate".to_owned());
+    let asked = Inputs::read(&|name| match name == targets {
+        true => Some(torn()),
+        false => candidate.get(name).cloned().map(OsString::from),
+    });
+    assert_eq!(
+        asked,
+        Err(targets.to_owned()),
+        "the targets of a class that takes them"
+    );
+    let source = include_str!("measure.rs");
+    assert!(
+        source.contains("command(&|name| std::env::var_os(name))")
+            && !source.contains("std::env::var("),
+        "the measure command reads the process environment through `var_os` alone"
+    );
 }
 
 fn changed(from: &str, to: &str) -> String {

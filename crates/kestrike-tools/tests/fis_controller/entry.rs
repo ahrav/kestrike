@@ -303,9 +303,12 @@ fn help_ahead_of_the_command_s_word_exits_0_with_the_help_on_standard_output() {
 }
 
 #[test]
-fn a_separator_ahead_of_the_command_s_word_is_read_as_the_word() {
+fn a_separator_or_a_negative_number_ahead_of_the_command_s_word_is_read_as_the_word() {
     let invalid = "argument command: invalid choice: '--' (choose from 'episode', 'campaign')";
-    let rows: [(&[&str], &str); 5] = [
+    let digit = "argument command: invalid choice: '-\u{663}' (choose from 'episode', 'campaign')";
+    let rows: [(&[&str], &str); 7] = [
+        (&["-\u{663}", "-h"], digit),
+        (&["-\u{663}", "episode", "-h"], digit),
         (
             &["--", "episode", "--operator", "x", "--profile", "p"],
             invalid,
