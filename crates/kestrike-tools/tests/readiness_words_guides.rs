@@ -330,8 +330,21 @@ fn first(words: &Words) {
 }
 
 /// `swept` reads file paths from `index` using `files`, fails if any file's `region` contains a
-/// text in `out`, and returns the number of distinct files.
+/// text in `out`, and returns the number of distinct files. It first requires `files` to be one
+/// `member` cut whose path is a key, `"*"` and a key, and `region` to be the one cut `flat`, so
+/// that the sweep reads every element's path and each whole file joined.
 fn swept(words: &Words) -> usize {
+    assert!(
+        every_element(words.value("files")),
+        "{}: files is no member cut over every element",
+        words.name
+    );
+    assert_eq!(
+        words.value("region"),
+        &json::parse(r#"[{"flat": true}]"#).expect("the cut flat parses"),
+        "{}: region is no flat cut of the whole file",
+        words.name
+    );
     let marks = words.texts("out");
     let index = words.text("index");
     let files: BTreeSet<String> = match cut(&words.document(index), words.value("files")) {
@@ -354,6 +367,23 @@ fn swept(words: &Words) -> usize {
     }
     assert!(found.is_empty(), "{}: {}", words.name, found.join("; "));
     files.len()
+}
+
+fn every_element(files: &Value) -> bool {
+    let Value::Array(cuts) = files else {
+        return false;
+    };
+    let [Value::Object(cut)] = &cuts[..] else {
+        return false;
+    };
+    let Some(Value::Array(path)) = cut.get("member") else {
+        return false;
+    };
+    cut.len() == 1
+        && matches!(
+            &path[..],
+            [Value::String(_), Value::String(every), Value::String(_)] if every.to_str() == Some("*")
+        )
 }
 
 /// `branch` sweeps the index and checks that it names more distinct files than `above`.
@@ -463,6 +493,22 @@ fn held_gives_each_mark_of_a_text_the_sweeps_cut_joins() {
 fn absent_gives_every_mark_a_text_lacks() {
     assert_eq!(absent("a mark b", &["mark", "one", "two"]), ["one", "two"]);
     assert_eq!(absent("a mark b", &["mark"]), Vec::<&str>::new());
+}
+
+#[test]
+#[should_panic(expected = "the written words: files is no member cut over every element")]
+fn a_sweep_refuses_a_files_cut_of_one_element() {
+    record_sweep(&written(
+        r#"{"index": "a.json", "files": [{"member": ["a", 0, "b"]}], "region": [{"flat": true}], "out": ["a"]}"#,
+    ));
+}
+
+#[test]
+#[should_panic(expected = "the written words: region is no flat cut of the whole file")]
+fn a_sweep_refuses_a_region_other_than_the_whole_file_joined() {
+    record_sweep(&written(
+        r#"{"index": "a.json", "files": [{"member": ["a", "*", "b"]}], "region": [], "out": ["a"]}"#,
+    ));
 }
 
 #[test]
