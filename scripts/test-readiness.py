@@ -8468,6 +8468,54 @@ class RouteGuides(unittest.TestCase):
             self.assertIn("its row reads `LossUnconfirmed` until the loss is decided and then `Protected`, or "
                           "`Initial` at `E = 0`.", cells[2])
 
+    def test_the_committed_device_guide_escalates_a_volume_that_left_the_listing_while_the_decoder_is_blocked(self):
+        text = committed(f"{rd.RUNBOOKS}RB-route-device.md")
+        rows = {number: (shown, act) for number, shown, act in g1_table(text)}
+        outside = g1_outside_table(text)
+        with self.subTest("a recorded volume the joined listing no longer shows is a lone loss"):
+            self.assertEqual(rows[8], ("A volume of S that the joined listing does not show, which row 11 does not "
+                                       "cover", "Record the volume as unlisted and unmatched; lone loss."))
+        with self.subTest("with the decoder blocked, a listing with no volume in `error` is a lone loss"):
+            self.assertEqual(rows[9], ("The decoder is blocked, so the page cannot match each volume of S to the "
+                                       "record that names it active, and the joined listing shows no volume in "
+                                       "state `error`", "Record that the counted volume was not seen; lone loss."))
+        with self.subTest("row 12 holds on neither listing"):
+            self.assertEqual(rows[12][0], "None of rows 1, 2, 4 and 9 holds, and every volume of S is listed in "
+                                          "state `in-use` or `available` with a status of `ok`, or has left S by "
+                                          "row 10 or 11")
+        section = committed(f"{rd.RUNBOOKS}RB-correlated-hold.md").partition("\n## A volume lost alone\n")[2]
+        opening = " ".join(section.partition("\n### Step A1")[0].split())
+        with self.subTest("step A1 of the section admits a row in one of three states"):
+            self.assertEqual(step_field(section, "A1", "Precondition"),
+                             "a shard row reads `Replacing`, `LossUnconfirmed` or `ReplacementHeld`.")
+        with self.subTest("the section's one escalation ahead of its step covers a retained single-reach loss"):
+            self.assertEqual(opening.count("{escalation_owner}"), 1)
+            self.assertIn("retains every record of single reach, whatever the other volumes and the generation read: "
+                          "such a shard's row then reads `Protected`", opening)
+            self.assertIn("so the absence of a loss row does not end the incident; escalate to `{escalation_owner}` "
+                          "with the row and the volume.", opening)
+        with self.subTest("the reach that escalation speaks of is in the shard record, which the page does not read"):
+            self.assertIn("The id of the volume it lost is in the shard record, and the command that decodes a record "
+                          "reads `TBD - BLOCKS EXECUTION`", step_field(section, "A1", "Target proof"))
+        fallback = ("Where that section's step A1 does not admit the row and its escalation does not cover the case, "
+                    "keep the page open and escalate to `{escalation_owner}` with the recorded volume, the listing "
+                    "and its read history, and the shard row where one is known, with the match marked unread where "
+                    "it is.")
+        lone = ("\"lone loss\" means: keep the page open and take the volume, with its shard row where one is known, "
+                f"to {LONE_LOSS}")
+        bound = ("Where six reads of this step in all have passed since the page opened without row 12 or an "
+                 f"escalation, take the page to {LONE_LOSS[:-1]}, with what each read showed; the count does not "
+                 "start again when the reading changes.")
+        for place, route in (("the definition of a lone loss", lone), ("the bound of six reads", bound)):
+            with self.subTest("the fallback stands directly behind the route to the section", place=place):
+                self.assertIn(f"{route} {fallback}", outside)
+        with self.subTest("the step sends the operator to the owner by the fallback's two sentences alone"):
+            self.assertEqual([part for part in sentences(outside) if "{escalation_owner}" in part], [fallback] * 2)
+        with self.subTest("the header's Escalation row declares the owner for this case"):
+            self.assertEqual(header_row(text, "Escalation"),
+                             "`{escalation_provider}`; `{escalation_owner}` for a lone loss that step A1 of "
+                             "RB-correlated-hold does not admit and its section's escalation does not cover.")
+
     def test_the_committed_device_guide_table_takes_each_class_of_input_in_exactly_one_row(self):
         text = committed(f"{rd.RUNBOOKS}RB-route-device.md")
         rows = {number: shown for number, shown, _ in g1_table(text)}

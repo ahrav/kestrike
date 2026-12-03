@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 11 |
+| Revision | 12 |
 | Status | DRAFT |
 | Outcome | The operator knows whether the volume is lost or its reads fail checks, and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `device` and whose `runbook` is this guide. `hold-device` and `hold-recorded-holder` name [RB-hold-device](RB-hold-device.md) directly. |
@@ -14,7 +14,7 @@
 | Highest effect and overlays | READ-ONLY |
 | Execution ownership | `{oncall}` |
 | Verification | The procedure the table names is open, or the observation is recorded. |
-| Escalation | `{escalation_provider}` |
+| Escalation | `{escalation_provider}`; `{escalation_owner}` for a lone loss that step A1 of RB-correlated-hold does not admit and its section's escalation does not cover. |
 | Entry points | `volume-lost` (page); `read-defect` (ticket). |
 | Evidence | The alarm record and the fields read, in `{evidence_store}`. |
 
@@ -53,7 +53,10 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   still apply. Then apply row 11, so that a record's completed replacement is judged in the old volume's place,
   then row 10, then rows 5 to 8 for each volume of S and row 9, and take row 12 only where it holds. In the table,
   "lone loss" means: keep the page open and take the volume, with its shard row where one is known, to
-  [a volume lost alone](RB-correlated-hold.md#a-volume-lost-alone), whose escalation applies. "Two further
+  [a volume lost alone](RB-correlated-hold.md#a-volume-lost-alone), whose escalation applies. Where that
+  section's step A1 does not admit the row and its escalation does not cover the case, keep the page open and
+  escalate to `{escalation_owner}` with the recorded volume, the listing and its read history, and the shard
+  row where one is known, with the match marked unread where it is. "Two further
   reads" means `loss_ticks` (2) further reads in a row that show the same.
 
   | Row | What the status and the joined listing show | What the operator does |
@@ -75,7 +78,10 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   `error` goes by row 5 and a listing with none goes by row 9, each to the escalation. Where six reads of this
   step in all have passed since the page opened without row 12 or an escalation, take the page to
   [a volume lost alone](RB-correlated-hold.md#a-volume-lost-alone), whose escalation applies, with what each
-  read showed; the count does not start again when the reading changes. Row 12 speaks of the volumes the
+  read showed; the count does not start again when the reading changes. Where that section's step A1 does not
+  admit the row and its escalation does not cover the case, keep the page open and escalate to
+  `{escalation_owner}` with the recorded volume, the listing and its read history, and the shard row where one
+  is known, with the match marked unread where it is. Row 12 speaks of the volumes the
   listings show: the device of a record of `Instance` reach that no listing shows is not judged by this page,
   and where the decoder reads such a record on a `volume-lost` page the operator notes it as unjudged beside
   row 12's record. Under row 3, a volume the listing shows in state `error` beside a row that
