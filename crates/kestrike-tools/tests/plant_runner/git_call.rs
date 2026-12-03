@@ -277,3 +277,46 @@ fn a_name_holding_an_equals_sign_stops_the_call() {
     let done = git::text(&env, &repository.top, &args).expect("the call runs");
     assert_eq!(done.code, 3, "the recorder ran");
 }
+
+/// The given `PATH` differs from the test process's, so the call names the file it selected along
+/// that `PATH`. A selected script without an interpreter line fails each call's start with `ENOEXEC`
+/// and never runs; the same script with `#!/bin/sh` writes the marker and exits 5.
+#[test]
+fn a_git_without_an_interpreter_line_fails_each_call_s_start_and_no_shell_runs_it() {
+    for interpreter in [false, true] {
+        let repository = Repository::new();
+        let dir = repository.scratch.join("first");
+        private_dir(&dir);
+        let marker = repository.scratch.join("ran");
+        let line = if interpreter { "#!/bin/sh\n" } else { "" };
+        executable(
+            &dir.join("git"),
+            &format!("{line}echo ran >> '{}'\nexit 5\n", marker.display()),
+        );
+        let mut env = repository.env();
+        let mut path = dir.into_os_string();
+        path.push(":/usr/bin:/bin");
+        set(&mut env, "PATH", path);
+        let args = [OsStr::new("status")];
+        let calls = [
+            git::text(&env, &repository.top, &args).map(|done| done.code),
+            git::bytes(&env, &repository.top, &args, b"").map(|done| done.code),
+        ];
+        for call in calls {
+            if interpreter {
+                assert_eq!(call.expect("the call runs"), 5);
+            } else {
+                let Err(CallError::Start(error)) = call else {
+                    panic!("the start fails: {call:?}");
+                };
+                assert_eq!(error.raw_os_error(), Some(libc::ENOEXEC));
+            }
+        }
+        let ran = match fs::read_to_string(&marker) {
+            Ok(ran) => ran,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(error) => panic!("the marker reads: {error}"),
+        };
+        assert_eq!(ran, if interpreter { "ran\nran\n" } else { "" });
+    }
+}

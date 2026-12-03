@@ -5,9 +5,8 @@ use std::io::{self, Read};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt};
-use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
 use crate::environ;
@@ -335,9 +334,12 @@ pub(crate) fn opened_at(
     Ok(unsafe { OwnedFd::from_raw_fd(opened) })
 }
 
-/// `spawned_in` starts `command` with the directory open at `top` as the child's working directory,
-/// whatever entry the directory's name holds at the start.
-fn spawned_in(mut command: Command, top: &File) -> io::Result<Child> {
+/// `python_in` prepares `python3` to start in `environ` with the directory open at `top` as the
+/// child's working directory, whatever entry the directory's name holds at the start. The child
+/// changes to the `/proc/self/fd` entry of the returned descriptor, a copy of `top` at 3 or above, since
+/// the child's standard-stream redirections target descriptors 0 through 2 before that change. The
+/// caller keeps the descriptor open until the start returns.
+fn python_in(environ: &[(OsString, OsString)], top: &File) -> io::Result<(Command, OwnedFd)> {
     // SAFETY: `fcntl` with `F_DUPFD_CLOEXEC` takes a descriptor and an integer and reads no memory of
     // the caller.
     let copy = unsafe { libc::fcntl(top.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 3) };
@@ -346,19 +348,9 @@ fn spawned_in(mut command: Command, top: &File) -> io::Result<Child> {
     }
     // SAFETY: a return of 0 or more is a new descriptor that this call alone owns.
     let copy = unsafe { OwnedFd::from_raw_fd(copy) };
-    // SAFETY: between fork and exec, the child calls `fchdir`, which is async-signal-safe and
-    // allocates nothing. The closure owns `copy`, keeping the descriptor open through `fchdir`.
-    // `F_DUPFD_CLOEXEC` placed it at 3 or above, and the child's standard-stream redirections
-    // target descriptors 0 through 2 before the closure runs.
-    unsafe {
-        command.pre_exec(move || {
-            if libc::fchdir(copy.as_raw_fd()) != 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-    command.spawn()
+    let here = PathBuf::from(format!("/proc/self/fd/{}", copy.as_raw_fd()));
+    let command = crate::git::command_in(&environ.to_vec(), "python3", &here);
+    Ok((command, copy))
 }
 
 impl From<Text> for Failed {
@@ -488,18 +480,17 @@ pub(super) fn started(judging: &Judging<'_>, arguments: &[OsString]) -> Result<O
         .write(true)
         .open("/dev/null")
         .map_err(|error| text!("python3 cannot be started: /dev/null: ", error.to_string()))?;
-    environ::check(judging.environ)
-        .map_err(|error| text!("python3 cannot be started: ", error.to_string()))?;
-    let mut command = Command::new("python3");
+    let unstarted = |error: io::Error| text!("python3 cannot be started: ", error.to_string());
+    environ::check(judging.environ).map_err(unstarted)?;
+    let (mut command, here) =
+        python_in(judging.environ, &judging.top.held.borrow()).map_err(unstarted)?;
     command
         .args(arguments)
-        .env_clear()
         .stdin(null)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    environ::give(&mut command, judging.environ);
-    let child = spawned_in(command, &judging.top.held.borrow())
-        .map_err(|error| text!("python3 cannot be started: ", error.to_string()))?;
+    let child = command.spawn().map_err(unstarted)?;
+    drop(here);
     match process::captured_within(child, judging.limit, judging.interrupt) {
         Err(stop) => Err(Failed::Interrupted(stop)),
         Ok(Err(error)) => {

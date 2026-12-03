@@ -72,7 +72,7 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
         Stream::of(libc::STDOUT_FILENO),
         Stream::of(libc::STDERR_FILENO),
     );
-    if let Err(error) = crate::process::ignore_file_size_signal() {
+    if let Err(error) = crate::stream::catch_file_size_signal() {
         let _ = said(
             &mut err,
             &text!("plant-runner: SIGXFSZ: ", error.to_string()),

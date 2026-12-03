@@ -5,7 +5,7 @@
 //! that arrives while a child is being started is acted on once that child has started. A supervised child
 //! leads a new session and group, starts with the three signals unblocked and each handled one at its
 //! default action, and receives SIGTERM when the thread that started it ends; the run starts every child
-//! from its main thread. The run ignores SIGXFSZ, so a write past the soft file size limit returns
+//! from its main thread. The run catches SIGXFSZ, so a write past the soft file size limit returns
 //! `EFBIG`, and every child it starts takes SIGXFSZ at its default action.
 
 use std::ffi::{OsStr, OsString};
@@ -16,6 +16,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+use crate::environ::Environ;
 use crate::process::{
     GroupStop, GroupStopped, Interrupted, Leader, POLL, child_defaults, file_size_signal_default,
     handled_set, leader_left_within, stop_group,
@@ -41,12 +42,11 @@ const STOP: GroupStop<'static> = GroupStop::new(
 )
 .with_second_grace();
 
-/// `file_size_default` makes the child that `command` starts take SIGXFSZ at its default action before it
-/// runs its program.
-pub(super) fn file_size_default(command: &mut Command) -> &mut Command {
-    // SAFETY: the hook runs in the forked child before `exec` and calls only `signal`, which is
-    // async-signal-safe.
-    unsafe { command.pre_exec(file_size_signal_default) }
+/// The child of the command receives the last value of each name `env` holds more than once, and
+/// [`crate::git::command`] finds `program` along the `PATH` that child receives.
+pub(super) fn program_in(program: &OsStr, env: &[(OsString, OsString)]) -> Command {
+    let last_first: Environ = env.iter().rev().cloned().collect();
+    crate::git::command(&last_first, program)
 }
 
 /// `lead_new_session` makes the child started by `command` lead a new session, return each of [`SIGNALS`](crate::process::SIGNALS)

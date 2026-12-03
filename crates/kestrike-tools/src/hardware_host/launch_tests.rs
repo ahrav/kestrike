@@ -109,6 +109,39 @@ fn a_git_that_cannot_start_is_its_own_error() {
     }
 }
 
+/// When the `git` first on the given `PATH` is a script without an interpreter line, the kernel
+/// returns `ENOEXEC`, which is the start's error, and the script never runs, whatever `git` a later
+/// entry holds. The same script with `#!/bin/sh` writes the marker and its output is the revision.
+#[test]
+fn a_git_without_an_interpreter_line_fails_the_start_and_no_shell_runs_it() {
+    let scratch = Scratch::new("launch-refused");
+    for (name, interpreter) in [("refused", false), ("run", true)] {
+        let directory = scratch.0.join(name);
+        fs::create_dir(&directory).expect("made");
+        let marker = directory.join("ran");
+        let line = if interpreter { "#!/bin/sh\n" } else { "" };
+        program(
+            &directory.join("git"),
+            &format!(
+                "{line}echo ran > {}\necho revision\n",
+                quoted(marker.as_os_str())
+            ),
+        );
+        let mut path = directory.into_os_string();
+        path.push(":/usr/bin:/bin");
+        let environ = vec![(OsString::from("PATH"), path)];
+        match git_revision(Path::new("/top"), &environ) {
+            Ok(revision) if interpreter => assert_eq!(revision, "revision"),
+            Err(RevisionError::Start(error)) if !interpreter => {
+                assert_eq!(error.raw_os_error(), Some(libc::ENOEXEC));
+            }
+            other => panic!("{name}: {other:?}"),
+        }
+        let ran = marker.try_exists().expect("the marker's entry reads");
+        assert_eq!(ran, interpreter, "{name}");
+    }
+}
+
 fn facts(path: &OsStr) -> Option<String> {
     mappings_facts(path).map(|facts| json::text(&Value::Object(facts)))
 }

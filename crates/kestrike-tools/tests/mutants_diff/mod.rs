@@ -1191,26 +1191,97 @@ fn a_write_past_the_file_size_limit_fails_the_run_with_a_report() {
     assert!(trees.is_empty(), "no worktree stays: {trees:?}");
 }
 
-/// The run ignores SIGXFSZ and each child it starts, captured or supervised, Git and Cargo alike, starts
-/// with SIGXFSZ at its default action.
+/// The shell run verifies that the Git stand-in can detect an inherited SIGXFSZ ignore disposition.
 #[test]
 fn every_child_starts_with_sigxfsz_at_its_default() {
     let fx = Fixture::new("sigxfsz-default");
     fs::write(fx.state.join("record_sigign"), "").expect("written");
     fx.plan(&Plan::caught(&one_mutant("2:1: m")));
-    let out = fx.start().env(fx.git_wrapper("")).run();
+    let wrapped = fx.git_wrapper("");
+    let out = fx.start().env(wrapped.clone()).run();
     assert_eq!(out.code, 0, "{}", out.all());
-    let lines = fs::read_to_string(fx.state.join("sigign")).expect("the stand-ins recorded");
-    let masks: Vec<u64> = lines
-        .lines()
-        .map(|line| {
-            let mask = line.strip_prefix("SigIgn:").expect("a SigIgn line");
-            u64::from_str_radix(mask.trim(), 16).expect("a mask")
-        })
-        .collect();
-    assert!(masks.len() >= 8, "{lines}");
-    for mask in masks {
-        assert_eq!(mask & (1 << (libc::SIGXFSZ - 1)), 0, "{lines}");
+    let recorded = || -> Vec<u64> {
+        let lines = fs::read_to_string(fx.state.join("sigign")).expect("the stand-ins recorded");
+        lines
+            .lines()
+            .map(|line| {
+                let mask = line.strip_prefix("SigIgn:").expect("a SigIgn line");
+                u64::from_str_radix(mask.trim(), 16).expect("a mask")
+            })
+            .collect()
+    };
+    let file_size = 1 << (libc::SIGXFSZ - 1);
+    let masks = recorded();
+    assert!(masks.len() >= 8, "{masks:x?}");
+    for mask in &masks {
+        assert_eq!(mask & file_size, 0, "{masks:x?}");
+    }
+    fs::remove_file(fx.state.join("sigign")).expect("the record is removed");
+    let ignoring = std::process::Command::new("/bin/sh")
+        .args(["-c", "trap '' XFSZ; exec git --version"])
+        .env_clear()
+        .envs(wrapped)
+        .output()
+        .expect("the stand-in runs");
+    assert!(ignoring.status.success(), "{ignoring:?}");
+    let masks: Vec<u64> = recorded().iter().map(|mask| mask & file_size).collect();
+    assert_eq!(masks, [file_size]);
+}
+
+/// When the first `git` on `PATH` is a script without an interpreter line, the kernel returns `ENOEXEC`:
+/// the first Git call's start fails with that error, the run exits 2 and the script never runs. The
+/// same script with `#!/bin/sh` writes the marker, and the run exits 0.
+#[test]
+fn a_git_without_an_interpreter_line_fails_its_start_and_no_shell_runs_it() {
+    for interpreter in [false, true] {
+        let fx = Fixture::new("refused-git");
+        fx.plan(&Plan::caught(&one_mutant("2:1: m")));
+        let path = fx
+            .env
+            .iter()
+            .find(|(name, _)| name == "PATH")
+            .map(|(_, value)| value.clone())
+            .expect("the fixture's environment holds PATH");
+        let real = std::env::split_paths(&path)
+            .map(|directory| directory.join("git"))
+            .find(|candidate| candidate.is_file())
+            .expect("git stands on PATH");
+        let first = fx.state.join("first");
+        fs::create_dir(&first).expect("the directory is made");
+        let marker = fx.state.join("ran");
+        let line = if interpreter { "#!/bin/sh\n" } else { "" };
+        fixture::executable(
+            &first.join("git"),
+            &format!(
+                "{line}echo ran > '{}'\nexec '{}' \"$@\"\n",
+                marker.display(),
+                real.display()
+            ),
+        );
+        let mut joined = first.into_os_string();
+        joined.push(":");
+        joined.push(path);
+        let out = fx
+            .start()
+            .env(fixture::with(&fx.env, &[("PATH", &joined)]))
+            .run();
+        assert_eq!(
+            marker.try_exists().expect("the marker's entry reads"),
+            interpreter,
+            "{}",
+            out.all()
+        );
+        if interpreter {
+            assert_eq!(out.code, 0, "{}", out.all());
+        } else {
+            assert_eq!(out.code, 2, "{}", out.all());
+            assert!(
+                out.stderr.contains("Exec format error (os error 8): git"),
+                "{}",
+                out.all()
+            );
+            assert!(fx.calls().is_empty(), "no build runs");
+        }
     }
 }
 

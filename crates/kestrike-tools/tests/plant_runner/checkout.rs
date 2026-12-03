@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use super::fixture::{APART, Fixture, PLANTS, extras, mode_bits, shown, text_of, wait_for};
+use super::fixture::{APART, Fixture, PLANTS, extras, mode_bits, shown, text_of, wait_for, which};
 
 /// A run of every plant but those that need a signal leaves the checkout as it was but for the score.
 #[test]
@@ -651,4 +651,93 @@ fn a_score_past_the_file_size_limit_exits_4_and_keeps_the_earlier_score() {
         })
         .count();
     assert_eq!(staged, 0);
+}
+
+/// `first_git` passes the path of the Git the fixture's `PATH` names to `text` and writes the returned
+/// script to `fx.bin/git`. It returns the fixture's `PATH` with `fx.bin` prepended.
+fn first_git(fx: &Fixture, text: impl Fn(&str) -> String) -> String {
+    let path = fx
+        .env
+        .iter()
+        .find(|(name, _)| name == "PATH")
+        .map(|(_, value)| value.to_string_lossy().into_owned())
+        .expect("the fixture's environment holds PATH");
+    std::fs::create_dir_all(&fx.bin).expect("the directory is made");
+    super::repository::executable(&fx.bin.join("git"), &text(&which("git", &path)));
+    format!("{}:{path}", fx.bin.display())
+}
+
+/// When the first `git` on `PATH` is a script without an interpreter line, the kernel returns `ENOEXEC`:
+/// the run's first Git call fails at its start with that error and the script never runs. The same
+/// script with `#!/bin/sh` writes the marker, and the run judges the plant.
+#[test]
+fn a_git_without_an_interpreter_line_fails_its_start_and_no_shell_runs_it() {
+    for interpreter in [false, true] {
+        let mut fx = Fixture::new();
+        let marker = fx.scratch.join("ran");
+        let line = if interpreter { "#!/bin/sh\n" } else { "" };
+        let path = first_git(&fx, |real| {
+            format!(
+                "{line}echo ran > '{}'\nexec '{real}' \"$@\"\n",
+                marker.display()
+            )
+        });
+        let done = fx.run(&["p-catch"], &[("PATH", &path)]);
+        assert_eq!(
+            marker.try_exists().expect("the marker's entry reads"),
+            interpreter,
+            "{}",
+            done.stderr
+        );
+        if interpreter {
+            assert_eq!(done.code, 0, "{}", done.stderr);
+        } else {
+            assert_eq!(done.code, 4, "{}", done.stderr);
+            assert!(
+                done.stderr
+                    .contains("git cannot be started: Exec format error (os error 8)"),
+                "{}",
+                done.stderr
+            );
+            assert!(!fx.score.exists());
+        }
+    }
+}
+
+/// The Git wrapper appends its own `SigIgn` mask to a file as it starts. The shell run verifies that
+/// the wrapper can detect an inherited SIGXFSZ ignore disposition.
+#[test]
+fn every_git_child_starts_with_sigxfsz_at_its_default() {
+    let mut fx = Fixture::new();
+    let log = fx.scratch.join("ignored");
+    let path = first_git(&fx, |real| {
+        format!(
+            "#!/bin/sh\nawk '/^SigIgn:/ {{ print $2 }}' /proc/$$/status >> '{}'\nexec '{real}' \"$@\"\n",
+            log.display()
+        )
+    });
+    let done = fx.run(&["p-catch"], &[("PATH", &path)]);
+    assert_eq!(done.code, 0, "{}", done.stderr);
+    let file_size = 1u64 << (libc::SIGXFSZ - 1);
+    let masks = || -> Vec<u64> {
+        std::fs::read_to_string(&log)
+            .expect("the wrapper recorded")
+            .lines()
+            .map(|mask| u64::from_str_radix(mask, 16).expect("a SigIgn mask is hexadecimal"))
+            .collect()
+    };
+    let found = masks();
+    assert!(found.len() >= 4, "{found:x?}");
+    for mask in &found {
+        assert_eq!(mask & file_size, 0, "{found:x?}");
+    }
+    std::fs::remove_file(&log).expect("the record is removed");
+    let ignoring = std::process::Command::new("/bin/sh")
+        .args(["-c", "trap '' XFSZ; exec \"$0\" --version"])
+        .arg(fx.bin.join("git"))
+        .output()
+        .expect("the wrapper runs");
+    assert!(ignoring.status.success(), "{ignoring:?}");
+    let found: Vec<u64> = masks().iter().map(|mask| mask & file_size).collect();
+    assert_eq!(found, [file_size]);
 }
