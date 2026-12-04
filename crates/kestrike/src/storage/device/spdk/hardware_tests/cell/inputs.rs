@@ -177,7 +177,7 @@ boot over a controller on its kernel driver. Each later command of the boot refu
 the bound volume` where the node has another name), until the cell's pass that empties the state directory,
 or a reboot, ends it.";
 
-const CLASSES: [&str; 4] = ["baseline", "noise", "characterization", "candidate"];
+pub(crate) const CLASSES: [&str; 4] = ["baseline", "noise", "characterization", "candidate"];
 const MAX_LIMIT_S: u64 = 604_800;
 pub(crate) const MAX_RECORD: u64 = 1024 * 1024 * 1024;
 
