@@ -113,9 +113,13 @@ impl<C: Clocks> Lane<'_, C> {
             return self.end(supervised, entry).map(|()| None);
         }
         supervised.stepped = true;
+        let rows = self.held.len();
         let stepped = std::panic::catch_unwind(AssertUnwindSafe(|| {
             self.step(case, closing, supervised, entry)
         }));
+        if self.held.len() > rows {
+            supervised.in_custody = true;
+        }
         let ended = self.end(supervised, entry);
         match stepped {
             Ok(status) => status.and_then(|status| ended.map(|()| status)),

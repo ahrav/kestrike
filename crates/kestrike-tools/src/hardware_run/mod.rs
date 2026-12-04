@@ -6,9 +6,11 @@
 //!
 //! The caller reserves waits for the case process and any-child waits for the [`Lane`] from the start
 //! through the ending step, and `SIGCHLD` keeps `SIG_DFL` or a handler with `SA_NOCLDWAIT` clear.
-//! Under that rule the leader's PID names its group at each read and each signal. The caller's process
-//! may signal the child and every member of its group, and ignores `SIGXFSZ`, so that a write of the
-//! observer log past the soft file size limit fails as an observer failure.
+//! Under that rule the leader's PID names its group at each read and each signal. The lane's censuses
+//! read the mounted `/proc` and see a member only where that mount lists it. After a reap, the
+//! ending step probes the kernel for the group and fails where a member stands in it. The caller's
+//! process may signal the child and every member of its group, and ignores `SIGXFSZ`, so that a
+//! write of the observer log past the soft file size limit fails as an observer failure.
 //!
 //! The lane takes its clocks and pauses from its [`Clocks`](crate::hardware_host::Clocks) value,
 //! and every wait of the lane reads that clock. The lane's sleeps and the observer's lock waits use

@@ -1,3 +1,12 @@
+//! A [`Lane`] is the state of one role's cases on a host: the role's custody over the resolved
+//! custody directory, its observer log, its clocks, the lane's recorded signal, the groups its holds
+//! found alive and the role's first failure. [`Lane::wait_after`] waits for the predecessor's
+//! readiness, and `relay` appends a case's observations to the log.
+//!
+//! Within a process, at most one lane holds a claim on each resolved custody directory, so only the
+//! claiming lane writes the process's sentinel there. Every census of a lane reads the process
+//! table that [`Lane::new`] checked.
+
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs::File;
@@ -235,7 +244,10 @@ impl<C: Clocks> Drop for Lane<'_, C> {
 
 impl<'a, C: Clocks> Lane<'a, C> {
     /// `new` checks that `self/status` of the kernel's process table, `/proc`, names this process's
-    /// one id, and the lane's censuses read that table. It resolves `host.custody` and claims it
+    /// one id, and the lane's censuses read that table: a census sees a group member only where the
+    /// mounted `/proc` lists it. The ending step's probe of the kernel after a reap finds a member
+    /// that a census missed; the hold's stop proof and the marker's census read the mounted table
+    /// alone. `new` resolves `host.custody` and claims it
     /// for this lane, then makes the role's custody over `host`'s paths, with the resolved custody
     /// directory, and its observer log under `host.observer`, whose lock waits last
     /// [`OBSERVER_SECONDS`]. The resolved directory is the longest leading part of

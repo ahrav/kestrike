@@ -1920,6 +1920,32 @@ fn a_failed_ending_step_behind_a_written_marker_refuses_the_lane_s_next_case() {
 }
 
 #[test]
+fn an_earlier_row_with_the_leader_s_number_is_no_custody_of_the_present_case() {
+    let place = Place::new("run-earlier-row");
+    let interrupt = Interrupt::new();
+    let run = Run::new(&place, "wait");
+    let mut lane = live(
+        &place,
+        &place.observer,
+        role("owner", "{}"),
+        &interrupt,
+        System,
+    );
+    let mut entry = entry();
+    let mut reaped = started(&mut lane, &place, &run, "0.3", &mut entry);
+    let stop = Ended::Stopped(Text::from("deadline"));
+    assert_eq!(ended(&reaped, Held::Running), stop);
+    assert!(run.armed(), "the role arms its parent-death signal");
+    let pid = reaped.0.pid();
+    lane.held.push((pid, Text::from("held: an earlier case")));
+    if let Err(error) = lane.end(&mut reaped.0, &mut entry) {
+        panic!("the ending step holds the group: {error}");
+    }
+    assert_eq!(lane.held().len(), 2, "the present hold adds its own row");
+    assert_eq!(state(pid), "T", "the present case's leader is stopped");
+}
+
+#[test]
 fn an_ending_step_of_another_lane_s_case_is_refused() {
     let (first, second) = (Place::new("run-lane-a"), Place::new("run-lane-b"));
     let interrupt = Interrupt::new();
@@ -2365,8 +2391,9 @@ fn one_file_for_both_streams_relays_its_observation_once() {
 /// each listed member that is a child of this process, and waits within [`LIMIT`] until the leader
 /// has exited and no member stands beside it. A member whose parent exited is a child of this
 /// process where this process is a subreaper.
-fn end_the_group(pid: u32) {
+fn end_the_group(pid: u32) -> usize {
     let members = members_of(pid);
+    let mut reaped = 0;
     let group = libc::pid_t::try_from(pid).expect("a pid fits pid_t");
     // SAFETY: `killpg` takes two integers. The case holds the leader `pid` unreaped, so `group`
     // names its group.
@@ -2374,13 +2401,17 @@ fn end_the_group(pid: u32) {
     let begun = Instant::now();
     for member in members {
         let member = libc::pid_t::try_from(member).expect("a pid fits pid_t");
-        // SAFETY: `waitpid` takes a PID, a null status pointer and an option word. `member` was
-        // listed in the held leader's group ahead of the signal; as this process's child its PID
-        // stays reserved until this wait, and as another's the call fails with `ECHILD`.
-        while unsafe { libc::waitpid(member, std::ptr::null_mut(), libc::WNOHANG) } == 0
-            && begun.elapsed() < LIMIT
-        {
-            thread::sleep(Duration::from_millis(2));
+        loop {
+            // SAFETY: `waitpid` takes a PID, a null status pointer and an option word. `member` was
+            // listed in the held leader's group ahead of the signal; as this process's child its PID
+            // stays reserved until this wait, and as another's the call fails with `ECHILD`.
+            match unsafe { libc::waitpid(member, std::ptr::null_mut(), libc::WNOHANG) } {
+                0 if begun.elapsed() < LIMIT => thread::sleep(Duration::from_millis(2)),
+                found => {
+                    reaped += usize::from(found == member);
+                    break;
+                }
+            }
         }
     }
     let gone = || matches!(held(pid), Ok(Held::Ended(_))) && beside(pid).is_empty();
@@ -2388,11 +2419,16 @@ fn end_the_group(pid: u32) {
         thread::sleep(Duration::from_millis(2));
     }
     assert!(gone(), "the group ends");
+    reaped
 }
 
 /// The hook ends the group at the second reading behind `target`'s setting, the first of the hold's
 /// stop proof, which `end`'s own reading precedes.
-fn ended_in_the_hold<'h>(target: &'h Cell<Option<u32>>, seen: &'h Cell<usize>) -> Hooked<'h> {
+fn ended_in_the_hold<'h>(
+    target: &'h Cell<Option<u32>>,
+    seen: &'h Cell<usize>,
+    members: &'h Cell<usize>,
+) -> Hooked<'h> {
     let mut clocks = Hooked::new();
     clocks.on_read = Box::new(move |_| {
         let Some(pid) = target.get() else {
@@ -2400,7 +2436,7 @@ fn ended_in_the_hold<'h>(target: &'h Cell<Option<u32>>, seen: &'h Cell<usize>) -
         };
         seen.set(seen.get() + 1);
         if seen.get() == 2 {
-            end_the_group(pid);
+            members.set(end_the_group(pid));
         }
     });
     clocks
@@ -2411,8 +2447,8 @@ fn a_hold_that_finds_a_running_leader_s_group_gone_lets_the_ending_step_reap_it(
     let place = Place::new("run-hold-gone");
     let interrupt = Interrupt::new();
     let run = Run::new(&place, "wait");
-    let (target, seen) = (Cell::new(None), Cell::new(0));
-    let clocks = ended_in_the_hold(&target, &seen);
+    let (target, seen, members) = (Cell::new(None), Cell::new(0), Cell::new(0));
+    let clocks = ended_in_the_hold(&target, &seen, &members);
     let mut lane = live(
         &place,
         &place.observer,
@@ -2436,10 +2472,12 @@ fn a_hold_that_finds_a_running_leader_s_group_gone_lets_the_ending_step_reap_it(
 
 #[test]
 fn a_hold_that_finds_an_exited_leader_s_member_gone_lets_the_ending_step_reap_it() {
-    crate::restart::passes_under(
+    let executable = std::env::current_exe().expect("the test executable is named");
+    crate::restart::rerun(
+        std::process::Command::new(executable),
         module_path!(),
         "member_gone_under_a_subreaper",
-        &[&format!("{SUBREAPER}=1")],
+        SUBREAPER,
     );
 }
 
@@ -2449,7 +2487,7 @@ const SUBREAPER: &str = "KESTRIKE_TOOLS_HARDWARE_RUN_SUBREAPER";
 /// becomes this process's child at the role's exit, and `end_the_group` reaps it by its PID.
 #[test]
 fn member_gone_under_a_subreaper() {
-    if std::env::var_os(SUBREAPER).is_none() {
+    if started_again(SUBREAPER).is_none() {
         return;
     }
     let (one, zero): (libc::c_ulong, libc::c_ulong) = (1, 0);
@@ -2460,8 +2498,8 @@ fn member_gone_under_a_subreaper() {
     let place = Place::new("run-member-gone");
     let interrupt = Interrupt::new();
     let run = Run::new(&place, "fork");
-    let (target, seen) = (Cell::new(None), Cell::new(0));
-    let clocks = ended_in_the_hold(&target, &seen);
+    let (target, seen, members) = (Cell::new(None), Cell::new(0), Cell::new(0));
+    let clocks = ended_in_the_hold(&target, &seen, &members);
     let mut lane = live(
         &place,
         &place.observer,
@@ -2479,20 +2517,23 @@ fn member_gone_under_a_subreaper() {
     target.set(Some(reaped.0.pid()));
     let ending = lane.end(&mut reaped.0, &mut entry);
     assert!(ending.is_ok(), "{ending:?}");
+    assert!(seen.get() >= 2, "the hold read the clock");
+    assert_eq!(members.get(), 1, "the hook reaped the member");
     assert!(reaped.gone(), "the ending step reaped the leader");
     assert!(lane.held().is_empty());
 }
 
 /// The lane's process table is the scratch one, which holds no record of the group, so the census
-/// behind the leader's exit finds no member while the `fork` role's member runs.
+/// behind the leader's exit finds no member while the `fork` role's member runs. The control arm
+/// runs the `exit` role, whose group holds no member, over a table of the same kind.
 #[test]
 fn the_reap_behind_an_empty_census_sends_the_group_no_signal() {
     let place = Place::new("run-reap-silent");
     let interrupt = Interrupt::new();
     let run = Run::new(&place, "fork");
     let host = place.host(place.observer.as_os_str());
-    let mut lane = match Lane::new_over(&host, &place.proc, role("owner", "{}"), &interrupt, System)
-    {
+    let made = Lane::new_over(&host, &place.proc, role("owner", "{}"), &interrupt, System);
+    let mut lane = match made {
         Ok(lane) => lane,
         Err(error) => panic!("the lane is made: {error}"),
     };
@@ -2503,13 +2544,11 @@ fn the_reap_behind_an_empty_census_sends_the_group_no_signal() {
         descendants: false,
     };
     assert_eq!(ended(&reaped, Held::Ended(0)), exited);
-    let members = members_of(reaped.0.pid());
+    let pid = reaped.0.pid();
+    let members = members_of(pid);
     assert_eq!(members.len(), 1, "the member runs in the leader's group");
     let member = pidfd_open(members[0]);
-    if let Err(error) = lane.end(&mut reaped.0, &mut entry) {
-        panic!("the ending step reaps the leader: {error}");
-    }
-    assert!(reaped.gone(), "the ending step reaped the leader");
+    let ending = lane.end(&mut reaped.0, &mut entry);
     let ended_within = |millis: i32| {
         let mut ended = libc::pollfd {
             fd: member.as_raw_fd(),
@@ -2533,13 +2572,48 @@ fn the_reap_behind_an_empty_census_sends_the_group_no_signal() {
         }
     };
     let silent = ended_within(1_000);
+    let standing = state(members[0]);
+    let markers = place.markers();
     assert_eq!(send(libc::SIGKILL), 0, "the member takes a signal");
     let signalled = ended_within(i32::try_from(LIMIT.as_millis()).expect("the limit fits"));
+    assert!(reaped.gone(), "the ending step reaped the leader");
     assert_eq!(silent, 0, "the member runs on for a second behind the reap");
+    assert_eq!(
+        standing, "T",
+        "the census stopped the member and the reap left it stopped"
+    );
     assert_eq!(
         signalled, 1,
         "the same wait sees the member end by a signal"
     );
+    match ending {
+        Err(Error::Process(error)) => {
+            let named = format!("stands in the case's group {pid} behind");
+            assert!(error.to_string().contains(&named), "{error}");
+        }
+        other => panic!("a member the census left out fails the ending step, not {other:?}"),
+    }
+    assert_eq!(
+        markers,
+        [format!("{pid}.json")],
+        "the group's marker remains"
+    );
+    refused_as_busy(&mut lane, "run-reap-silent-next");
+
+    let place = Place::new("run-reap-silent-control");
+    let run = Run::new(&place, "exit");
+    let host = place.host(place.observer.as_os_str());
+    let made = Lane::new_over(&host, &place.proc, role("owner", "{}"), &interrupt, System);
+    let mut lane = match made {
+        Ok(lane) => lane,
+        Err(error) => panic!("the lane is made: {error}"),
+    };
+    let mut entry = self::entry();
+    let mut reaped = started(&mut lane, &place, &run, "60", &mut entry);
+    if let Err(error) = lane.end(&mut reaped.0, &mut entry) {
+        panic!("a group with no member ends well: {error}");
+    }
+    assert!(reaped.gone(), "the ending step reaped the leader");
 }
 
 #[test]
@@ -2699,6 +2773,87 @@ fn a_lane_dropped_with_its_case_open_keeps_its_custody_directory_claimed() {
     }
 }
 
+/// The leader ends inside the reap's tenth sleep, whose end is the reap's bound on the stepped
+/// clock, so the turn behind it reads the bound as passed before it asks for the leader's state.
+#[test]
+fn a_leader_that_exits_just_behind_the_reap_s_bound_stays_unreaped() {
+    let place = Place::new("run-reap-late-exit");
+    let interrupt = Interrupt::new();
+    let run = Run::new(&place, "wait");
+    let (leader, last) = (Cell::new(None), Cell::new(None));
+    let mut clocks = Hooked::new();
+    clocks.step = Some(1_000_000_000);
+    clocks.sleeps = false;
+    clocks.on_sleep = Box::new(|slept| {
+        if Some(slept) == last.get() {
+            end_the_group(leader.get().expect("the leader is named"));
+        }
+    });
+    let host = place.host(place.observer.as_os_str());
+    let made = Lane::new_over(&host, &place.proc, role("owner", "{}"), &interrupt, clocks);
+    let mut lane = match made {
+        Ok(lane) => lane,
+        Err(error) => panic!("the lane is made: {error}"),
+    };
+    let mut entry = entry();
+    let mut reaped = started(&mut lane, &place, &run, "0.3", &mut entry);
+    let stop = Ended::Stopped(Text::from("deadline"));
+    assert_eq!(ended(&reaped, Held::Running), stop);
+    assert!(run.armed(), "the role arms its parent-death signal");
+    let pid = reaped.0.pid();
+    leader.set(Some(pid));
+    last.set(Some(lane.clocks.slept + 9));
+    match lane.end(&mut reaped.0, &mut entry) {
+        Err(Error::Process(error)) => assert!(error.to_string().contains("outlived"), "{error}"),
+        other => {
+            panic!("a leader first seen as exited behind the bound is an error, not {other:?}")
+        }
+    }
+    assert!(
+        matches!(held(pid), Ok(Held::Ended(_))),
+        "the exited leader stays unreaped"
+    );
+}
+
+/// The lane's clock gives one reading for the whole case, so the reap's bound never passes on it and
+/// the count of turns ends the wait.
+#[test]
+fn a_reap_on_a_clock_that_does_not_move_ends_at_its_count_of_turns() {
+    let place = Place::new("run-reap-frozen");
+    let interrupt = Interrupt::new();
+    let run = Run::new(&place, "wait");
+    let mut clocks = Hooked::new();
+    clocks.step = Some(0);
+    clocks.sleeps = false;
+    clocks.on_sleep = Box::new(|_| interrupt.record(libc::SIGTERM));
+    let host = place.host(place.observer.as_os_str());
+    let made = Lane::new_over(&host, &place.proc, role("owner", "{}"), &interrupt, clocks);
+    let mut lane = match made {
+        Ok(lane) => lane,
+        Err(error) => panic!("the lane is made: {error}"),
+    };
+    let mut entry = entry();
+    let mut reaped = started(&mut lane, &place, &run, "60", &mut entry);
+    let stop = Ended::Stopped(Text::from("lane signal 15"));
+    assert_eq!(ended(&reaped, Held::Running), stop);
+    assert!(run.armed(), "the role arms its parent-death signal");
+    let slept = lane.clocks.slept;
+    match lane.end(&mut reaped.0, &mut entry) {
+        Err(Error::Process(error)) => assert!(error.to_string().contains("outlived"), "{error}"),
+        other => panic!("a leader that runs through every turn is an error, not {other:?}"),
+    }
+    assert_eq!(
+        lane.clocks.slept,
+        slept + 201,
+        "the reap slept once a turn: ten seconds over a poll of 50 ms, and one"
+    );
+    assert_eq!(
+        held(reaped.0.pid()).ok(),
+        Some(Held::Running),
+        "the leader stays unreaped"
+    );
+}
+
 /// `refused_as_busy` asserts that `lane` refuses a case of a `Place` of its own because its last
 /// case has not passed its ending step.
 fn refused_as_busy<C: crate::hardware_host::Clocks>(lane: &mut Lane<'_, C>, label: &str) {
@@ -2752,9 +2907,10 @@ fn a_leader_that_runs_past_the_reap_s_bound_stays_unreaped_and_fails_the_ending_
         Err(Error::Process(error)) => assert!(error.to_string().contains("outlived"), "{error}"),
         other => panic!("a leader that outlives the reap's bound is an error, not {other:?}"),
     }
-    assert!(
-        lane.clocks.slept >= slept + 10,
-        "the reap waited ten seconds of the lane's clock"
+    assert_eq!(
+        lane.clocks.slept,
+        slept + 10,
+        "the reap slept ten times, a second of the lane's clock each"
     );
     assert_eq!(
         held(pid).ok(),
@@ -2803,6 +2959,11 @@ fn a_panic_behind_the_start_returns_the_case_held_for_its_ending_step() {
     }
     assert_eq!(lane.held().len(), 1);
     assert_eq!(state(reaped.0.pid()), "T");
+    assert_eq!(
+        entry.get("seconds"),
+        None,
+        "a start with no reading has no seconds"
+    );
 }
 
 #[test]
@@ -2810,8 +2971,18 @@ fn a_panic_behind_the_start_s_reading_keeps_the_seconds_for_the_ending_step() {
     let place = Place::new("run-panic-later");
     let interrupt = Interrupt::new();
     let run = Run::new(&place, "wait");
+    let now = Cell::new(0);
     let mut clocks = Hooked::new();
-    clocks.on_read = Box::new(|at| assert!(at != 1, "the first turn's reading panics"));
+    clocks.step = Some(0);
+    clocks.on_read = Box::new(|at| {
+        assert!(at != 1, "the first turn's reading panics");
+        now.set(if at == 0 {
+            1_000_000_000
+        } else {
+            3_345_600_000
+        });
+    });
+    clocks.jump = Box::new(|| now.get());
     let mut lane = live(
         &place,
         &place.observer,
@@ -2830,19 +3001,73 @@ fn a_panic_behind_the_start_s_reading_keeps_the_seconds_for_the_ending_step() {
     if let Err(error) = lane.end(&mut reaped.0, &mut entry) {
         panic!("the ending step holds the group: {error}");
     }
-    assert!(
-        matches!(entry.get("seconds"), Some(Value::Float(_))),
-        "the entry holds the seconds from the start's reading: {:?}",
-        entry.get("seconds")
+    assert_eq!(
+        entry.get("seconds"),
+        Some(&Value::Float(2.346)),
+        "the seconds run from the start's reading, 1 s, to the ending step's, 3.3456 s"
     );
 }
 
-/// `Unwinding` is a panic payload whose drop panics unless its thread is already unwinding.
+#[test]
+fn a_second_ending_step_behind_one_that_unwound_writes_no_second_duration() {
+    let place = Place::new("run-seconds-once");
+    let interrupt = Interrupt::new();
+    let run = Run::new(&place, "wait");
+    let armed = Cell::new(0);
+    let mut clocks = Hooked::new();
+    clocks.on_read = Box::new(|_| match armed.get() {
+        1 => armed.set(2),
+        2 => {
+            armed.set(0);
+            panic!("the hold's first reading panics");
+        }
+        _ => {}
+    });
+    let mut lane = live(
+        &place,
+        &place.observer,
+        role("owner", "{}"),
+        &interrupt,
+        clocks,
+    );
+    let mut entry = entry();
+    let mut reaped = started(&mut lane, &place, &run, "0.3", &mut entry);
+    let stop = Ended::Stopped(Text::from("deadline"));
+    assert_eq!(ended(&reaped, Held::Running), stop);
+    armed.set(1);
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        lane.end(&mut reaped.0, &mut entry)
+    }));
+    assert!(unwound.is_err(), "the first ending step unwinds");
+    let first = entry.get("seconds").cloned();
+    assert!(matches!(first, Some(Value::Float(_))), "{first:?}");
+    thread::sleep(Duration::from_millis(50));
+    held_at_the_end(&mut lane, &mut reaped, &mut entry, (&place, &run), "T");
+    assert_eq!(
+        entry.get("seconds").cloned(),
+        first,
+        "the second call keeps the first duration"
+    );
+}
+
+static PAYLOAD_DROPPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `Unwinding` is a panic payload whose drop records its run and panics with a [`Second`].
 struct Unwinding;
 
 impl Drop for Unwinding {
     fn drop(&mut self) {
-        assert!(thread::panicking(), "the payload's drop panics");
+        PAYLOAD_DROPPED.store(true, std::sync::atomic::Ordering::SeqCst);
+        std::panic::panic_any(Second);
+    }
+}
+
+/// `Second` is a panic payload whose drop panics.
+struct Second;
+
+impl Drop for Second {
+    fn drop(&mut self) {
+        panic!("the second payload's drop panics");
     }
 }
 
@@ -2871,12 +3096,19 @@ fn a_panic_whose_payload_panics_in_its_drop_returns_the_case_held_for_its_ending
     let mut reaped = match supervised {
         Ok(Ok(supervised)) => Reaped::new(supervised),
         Ok(Err(error)) => panic!("the case starts: {error}"),
-        Err(_) => panic!("supervise unwound behind the start and returned no handle"),
+        Err(payload) => {
+            std::mem::forget(payload);
+            panic!("supervise unwound behind the start and returned no handle");
+        }
     };
     assert!(
         matches!(reaped.0.ended(), Err(Error::Panicked(_))),
         "{:?}",
         reaped.0.ended()
+    );
+    assert!(
+        !PAYLOAD_DROPPED.load(std::sync::atomic::Ordering::SeqCst),
+        "the payload's drop ran"
     );
     assert_eq!(held(reaped.0.pid()).ok(), Some(Held::Running));
     assert!(run.armed(), "the role arms its parent-death signal");

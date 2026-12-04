@@ -1,3 +1,7 @@
+//! [`held`] asks `waitid` with `WNOWAIT` for the state of a child of this process, so the child stays
+//! waitable and its PID stays reserved for this process. The lane reads a leader's end through it
+//! and keeps the leader for its ending step.
+
 use std::io;
 
 /// [`held`] reports the child's state and preserves any exit status for its reaper.
