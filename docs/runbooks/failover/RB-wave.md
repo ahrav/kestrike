@@ -259,7 +259,9 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   the rest: fix the input by its own runbook ([RB-store-degraded](RB-store-degraded.md),
   [RB-control-plane](RB-control-plane.md)). `authorization` clears only when the gate installs a current
   authorization (`Gate::start`): an accepted `Start` or `Rollback` of the installed release for the wave's color
-  or a later one, or of another release id once no unreleased action of another release stands. A `Start` of an
+  or a later one, or of another release id once no unreleased action of another release stands. Each such send goes through
+  step 2, or for a `Rollback` through [RB-rollback](RB-rollback.md) step 2, whose action reads the two lists ahead
+  of it. A `Start` of an
   earlier color of the installed release, and a repeat of the installed release and authorization, read
   `Accepted` and leave the installed authorization, so the hold stays. `moved` clears when another release id
   replaces the canary's release, after an `Abandon` of the canary when it is still unreleased (step 7; until then
