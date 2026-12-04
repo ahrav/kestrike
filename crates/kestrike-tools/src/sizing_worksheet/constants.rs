@@ -420,18 +420,18 @@ fn listed(folder: &Path) -> io::Result<Vec<fs::DirEntry>> {
 /// `walked` returns each regular file, links followed, whose name ends in `.rs` in `directory`
 /// and in the directories below it, with its names below `directory`, sorted by those names.
 /// `list` returns the entries of a directory, and `walked` iterates over them in the returned order.
-/// `kind` reports a symlink as a symlink. The walk enters each entry whose reported kind is
-/// a directory. A `kind`
-/// error of `EACCES` or `EPERM` ends further calls to `kind` in that directory; the walk still
-/// tests each of that directory's `.rs` names. The walk processes all pending directories,
-/// including earlier entries whose kind was a directory. If listing a directory fails
-/// with `EACCES` or `EPERM`, the walk skips that directory.
+/// `kind` reports a symlink as a symlink. On entering a directory the walk lists it once and tests
+/// each `.rs` name of the listing for a regular file. It then asks `kind` for each entry of the
+/// listing and walks an entry whose kind is a directory, with every directory below it, before it
+/// asks for the next entry. A `kind` error of `EACCES` or `EPERM` ends the walk of the directory
+/// that holds the entry, and the walk goes on with the next entry of the directory above. If
+/// listing a directory fails with `EACCES` or `EPERM`, the walk skips that directory.
 ///
 /// # Errors
 ///
-/// `walked` returns a fault for a directory-listing error other than `EACCES` and `EPERM`, for
-/// an error of `kind` other than those two and outside `crate::ownership::ignored`, and for
-/// an error from `is_file` on a `.rs` entry.
+/// `walked` returns the first fault in the order of its visits: a directory-listing error other
+/// than `EACCES` and `EPERM`, an error from `is_file` on a `.rs` entry, or an error of `kind`
+/// other than those two and outside `crate::ownership::ignored`.
 fn walked(
     directory: &Path,
     list: impl Fn(&Path) -> io::Result<Vec<fs::DirEntry>>,
@@ -444,33 +444,45 @@ fn walked(
             error.to_string()
         ))
     };
-    let mut pending = vec![(directory.to_path_buf(), Vec::new())];
     let mut found = Vec::new();
-    while let Some((folder, names)) = pending.pop() {
-        let entries = match list(&folder) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => continue,
-            Err(error) => return Err(fault(error, &folder)),
-        };
-        let mut descending = true;
-        for entry in entries {
-            let path = entry.path();
-            let mut inner = names.clone();
-            inner.push(Text::from_os(&entry.file_name()));
-            if descending {
-                match kind(&entry).map(|kind| kind.is_dir()) {
-                    Ok(true) => pending.push((path.clone(), inner.clone())),
-                    Ok(false) => {}
-                    Err(error) if crate::ownership::ignored(&error) => {}
-                    Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-                        descending = false;
-                    }
-                    Err(error) => return Err(fault(error, &path)),
+    let mut frames: Vec<(Vec<Text>, std::vec::IntoIter<fs::DirEntry>)> = Vec::new();
+    let mut entered = Some((directory.to_path_buf(), Vec::new()));
+    loop {
+        if let Some((folder, names)) = entered.take() {
+            let entries = match list(&folder) {
+                Ok(entries) => entries,
+                Err(error) if error.kind() == io::ErrorKind::PermissionDenied => continue,
+                Err(error) => return Err(fault(error, &folder)),
+            };
+            for entry in &entries {
+                let path = entry.path();
+                if entry.file_name().as_encoded_bytes().ends_with(b".rs") && regular(&path)? {
+                    let mut inner = names.clone();
+                    inner.push(Text::from_os(&entry.file_name()));
+                    found.push((inner, path));
                 }
             }
-            if entry.file_name().as_encoded_bytes().ends_with(b".rs") && regular(&path)? {
-                found.push((inner, path));
+            frames.push((names, entries.into_iter()));
+        }
+        let Some((names, entries)) = frames.last_mut() else {
+            break;
+        };
+        let Some(entry) = entries.next() else {
+            frames.pop();
+            continue;
+        };
+        match kind(&entry).map(|kind| kind.is_dir()) {
+            Ok(true) => {
+                let mut inner = names.clone();
+                inner.push(Text::from_os(&entry.file_name()));
+                entered = Some((entry.path(), inner));
             }
+            Ok(false) => {}
+            Err(error) if crate::ownership::ignored(&error) => {}
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                frames.pop();
+            }
+            Err(error) => return Err(fault(error, &entry.path())),
         }
     }
     found.sort();

@@ -1601,7 +1601,7 @@ fn a_rust_name_behind_a_refused_kind_query_is_still_tested_beside_the_tree_witho
     assert_eq!(found, Ok(vec!["lib.rs".to_owned()]));
     symlink("x".repeat(300), root.join("long.rs")).expect("the link is made");
     let (found, asked) = spied(&root, &root, Some((0, libc::EACCES)));
-    assert_eq!(asked, ["a_dir"]);
+    assert!(asked.is_empty(), "{asked:?}");
     let fault = found.expect_err("the status of a name behind the refusal is read");
     let sentence = text!(
         Text::from_os(root.join("long.rs").as_os_str()),
@@ -1609,6 +1609,76 @@ fn a_rust_name_behind_a_refused_kind_query_is_still_tested_beside_the_tree_witho
         io::Error::from_raw_os_error(libc::ENAMETOOLONG).to_string()
     );
     assert_eq!((fault.kind(), fault.sentence()), (Kind::Fault, &sentence));
+}
+
+fn unnamed(link: &Path) -> (Kind, Text) {
+    symlink("x".repeat(300), link).expect("the link is made");
+    let sentence = text!(
+        Text::from_os(link.as_os_str()),
+        ": ",
+        io::Error::from_raw_os_error(libc::ENAMETOOLONG).to_string()
+    );
+    (Kind::Fault, sentence)
+}
+
+fn faulted(found: Result<Vec<String>, Refusal>) -> (Kind, Text) {
+    let fault = found.expect_err("the walk returns a fault");
+    (fault.kind(), fault.sentence().clone())
+}
+
+#[test]
+fn the_fault_of_the_directory_listed_first_is_returned_beside_the_tree_whose_one_fault_stands_in_a_later_one()
+ {
+    let scratch = Scratch::new("constants-walk");
+    let root = scratch.0.join("crate");
+    for file in ["a/deep/inner.rs", "a/inner.rs", "b/inner.rs", "lib.rs"] {
+        written(&root.join(file), b"");
+    }
+    let later = unnamed(&root.join("b/long.rs"));
+    let (found, asked) = spied(&root, &root, None);
+    assert_eq!(asked, ["a", "b"]);
+    assert_eq!(faulted(found), later);
+    let below = unnamed(&root.join("a/deep/long.rs"));
+    let (found, asked) = spied(&root, &root, None);
+    assert_eq!(asked, ["a"]);
+    assert_eq!(faulted(found), below);
+    let (found, asked) = spied(&root, &root.join("a"), None);
+    assert_eq!(asked, ["deep"]);
+    assert_eq!(faulted(found), below);
+    let own = unnamed(&root.join("a/long.rs"));
+    let (found, asked) = spied(&root, &root.join("a"), None);
+    assert!(asked.is_empty(), "{asked:?}");
+    assert_eq!(faulted(found), own);
+}
+
+#[test]
+fn a_fault_below_an_earlier_directory_is_returned_ahead_of_a_later_entry_s_kind_query_beside_the_tree_without_it()
+ {
+    let scratch = Scratch::new("constants-walk");
+    let root = scratch.0.join("crate");
+    for file in ["a/inner.rs", "b/inner.rs", "c/inner.rs", "lib.rs"] {
+        written(&root.join(file), b"");
+    }
+    for code in [libc::EACCES, libc::EPERM] {
+        let (found, asked) = spied(&root, &root, Some((1, code)));
+        assert_eq!(asked, ["a", "b"], "{code}");
+        let files = vec!["a/inner.rs".to_owned(), "lib.rs".to_owned()];
+        assert_eq!(found, Ok(files), "{code}");
+    }
+    let (found, asked) = spied(&root, &root, Some((1, libc::EIO)));
+    assert_eq!(asked, ["a", "b"]);
+    let queried = text!(
+        Text::from_os(root.join("b").as_os_str()).repr(),
+        ": ",
+        io::Error::from_raw_os_error(libc::EIO).to_string()
+    );
+    assert_eq!(faulted(found), (Kind::Fault, queried));
+    let earlier = unnamed(&root.join("a/long.rs"));
+    for code in [libc::EACCES, libc::EPERM, libc::EIO] {
+        let (found, asked) = spied(&root, &root, Some((1, code)));
+        assert_eq!(asked, ["a"], "{code}");
+        assert_eq!(faulted(found), earlier, "{code}");
+    }
 }
 
 #[test]
