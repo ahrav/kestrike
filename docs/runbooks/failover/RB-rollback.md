@@ -278,7 +278,11 @@ nothing submitted: the exception of step 1's deviation covers a failed compariso
 the first, step 1's comparison is the drill's reach: it shows the family and the direction that fail. The drill
 then goes on to step 2 on purpose, under step 2's approvals and its read of the two lists, to observe the gate's
 own decision,
-`Refused(Incompatible)`. That submission is safe to make: the gate checks the format sets before it installs the
+`Refused(Incompatible)`. The gate decides on the reports that are fresh at the tick that takes the command, so
+that refusal holds only while the report of the host whose build fails the comparison is fresh at that tick;
+where it is not, the decision reads `Accepted`, the gate installs the drill's release and clears a latched halt,
+and the drill ends there by step 2's deviation for an `Accepted` decision. While that report is fresh the
+submission is safe to make: the gate checks the format sets before it installs the
 release, so the refused command admits nothing, no host restarts toward that artifact, and the gate's state, a
 latched halt and an installed wave included, stays as it was (`Gate::start` in `failover/rollout/gate.rs`).
 Step 2's deviation then ends the procedure for that artifact. The second, compatible artifact runs steps 1 to 3 as
