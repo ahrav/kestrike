@@ -1596,6 +1596,15 @@ pub(crate) fn hugepaged(
 
 pub(crate) const PATTERN_BYTES: usize = 1 << 26;
 
+/// `share_ppm` returns the floor of `compared_bytes * pattern_us * 1000000 / (PATTERN_BYTES * span_us)`. It returns `None` when `span_us` is 0 or the quotient exceeds `u64::MAX`.
+pub(crate) fn share_ppm(compared_bytes: u64, pattern_us: u64, span_us: u64) -> Option<u64> {
+    let wide = |value: u64| u128::from(value);
+    let cost = wide(compared_bytes) * wide(pattern_us);
+    let whole = wide(PATTERN_BYTES as u64) * wide(span_us);
+    let share = cost.checked_div(whole)? * 1_000_000 + (cost % whole) * 1_000_000 / whole;
+    u64::try_from(share).ok()
+}
+
 pub(crate) fn generator(
     samples: &Samples,
     buffer_bytes: u32,
@@ -1633,12 +1642,8 @@ pub(crate) fn generator(
     let Some(pattern_us) = last.checked_sub(first).filter(|&elapsed| elapsed > 0) else {
         return null;
     };
-    let wide = |value: u64| u128::from(value);
-    let cost = wide(compared_bytes) * wide(pattern_us);
-    let whole = wide(PATTERN_BYTES as u64) * wide(span_us);
-    let share = (cost / whole) * 1_000_000 + (cost % whole) * 1_000_000 / whole;
-    match u64::try_from(share) {
-        Ok(share_ppm) => serde_json::json!({
+    match share_ppm(compared_bytes, pattern_us, span_us) {
+        Some(share_ppm) => serde_json::json!({
             "pattern_bytes": PATTERN_BYTES,
             "pattern_us": pattern_us,
             "hit_bytes": hit_bytes,
@@ -1646,7 +1651,7 @@ pub(crate) fn generator(
             "span_us": span_us,
             "share_ppm": share_ppm,
         }),
-        Err(_) => null,
+        None => null,
     }
 }
 

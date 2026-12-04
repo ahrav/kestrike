@@ -1817,6 +1817,19 @@ fn the_generator_s_share_is_the_stated_quotient_of_its_other_five_members() {
 }
 
 #[test]
+fn the_share_is_the_floor_of_the_stated_quotient_and_none_at_a_span_of_zero_or_past_u64() {
+    use super::measure::share_ppm;
+    assert_eq!(share_ppm(200, 200, 1), Some(596));
+    assert_eq!(share_ppm(400, 200, 1), Some(1192));
+    assert_eq!(share_ppm(400, 200, 2), Some(596));
+    assert_eq!(share_ppm(0, 200, 1), Some(0));
+    assert_eq!(share_ppm(400, 200, 0), None);
+    assert_eq!(share_ppm(u64::MAX, u64::MAX, 1), None);
+    let largest = share_ppm(1 << 63, 1 << 48, 1 << 48);
+    assert_eq!(largest, Some(137_438_953_472_000_000));
+}
+
+#[test]
 fn a_hugepage_share_refuses_an_arena_above_it_and_fewer_free_pages_read_through_its_seam() {
     use super::measure::hugepaged;
     let shape = plan().shape;
