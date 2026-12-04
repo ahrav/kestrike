@@ -521,9 +521,9 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
             "less than its rate less 1 percent and its slack",
             "below its job_runtime by",
             "the file that fio writes under --output in fio --filename='DEVICE' --size=BYTES \
-             --output-format=json --output='FILE' './JOBFILE' where BYTES is sizes.volume_gib * \
+             --output-format=json --output='FILE' 'JOBFILE' where BYTES is sizes.volume_gib * \
              2^30 in decimal digits and JOBFILE is the path of the file that holds the fio-job \
-             text. That path stands with ./ ahead of it, or as an absolute path without the ./, \
+             text. That path stands with ./ ahead of it, or as an absolute path, \
              so that fio reads no option and no standard input in it. FILE stands with ./ ahead \
              of it, or as an absolute path, as JOBFILE does: measure-judge fio refuses a value of \
              its own --output that begins with two dashes.",
@@ -531,7 +531,9 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
              of the path takes one added backslash right before it, also where the path already \
              holds a backslash there, and fio takes out the added one alone. The word \
              holds no colon without that backslash, no ';', '#' or control byte, no white space \
-             at either end, and is not '-'. DEVICE is UTF-8: fio writes each byte of the word \
+             at either end, and is not '-'. A '$' of DEVICE reaches fio as written: fio replaces \
+             ${NAME} and its keywords in the values of a job file, and DEVICE is a word of its \
+             command line. DEVICE is UTF-8: fio writes each byte of the word \
              into its JSON as it is, with one backslash added ahead of a backslash and a double \
              quote, and measure-judge fio refuses an output that is not UTF-8. \
              measure-judge fio refuses an output whose file name breaks these rules of form. It \
@@ -591,7 +593,7 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
             assert!(flat.contains(sentence), "{sentence}: {text}");
         }
         let command = "fio --filename='DEVICE' --size=BYTES --output-format=json --output='FILE' \
-                       './JOBFILE'";
+                       'JOBFILE'";
         let whole = |line: &str| line.strip_prefix("  ") == Some(command);
         assert!(
             text.split('\n').any(whole),
@@ -602,8 +604,11 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
     assert!(run.stdout.is_empty());
     assert_eq!(run.status.code(), Some(2));
     assert!(stderr(&run).contains("measure-tape fio-job --workload FILE"));
-    let reserved = "each input file's buffer is the one allocation whose refusal the tool detects";
-    assert!(stderr(&run).contains(reserved), "{}", stderr(&run));
+    let reserved = "The reservation of each input file's buffer is the one allocation whose \
+                    refusal the tool detects, as exit 1.";
+    let text = stderr(&run);
+    let flat = text.split_whitespace().collect::<Vec<&str>>().join(" ");
+    assert!(flat.contains(reserved), "{text}");
     let text = stderr(&judge(&[]));
     let flat = text.split_whitespace().collect::<Vec<&str>>().join(" ");
     for sentence in [
@@ -1059,8 +1064,6 @@ fn fio_shape_refuses_an_output_the_judge_refuses_or_one_past_16_mib_with_exit_1(
         assert!(run.stdout.is_empty(), "{reason}");
         let text = stderr(&run);
         assert_eq!(text, format!("measure-judge: {output:?}: {reason}\n"));
-        assert!(text.contains(&format!("{output:?}: ")), "{text}");
-        assert!(text.contains(reason), "{reason}: {text}");
         assert!(!text.contains("bytes a second"), "{text}");
     }
     let run = shape_lines(
@@ -1437,8 +1440,7 @@ fn each_shape_word_s_usage_fault_exits_2_with_its_flags_and_fio_s_command() {
         } else {
             "FILE"
         };
-        let command =
-            format!("fio --size=BYTES --output-format=json --output='{file}' './JOBFILE'");
+        let command = format!("fio --size=BYTES --output-format=json --output='{file}' 'JOBFILE'");
         let whole = |line: &str| line.strip_prefix("  ") == Some(command.as_str());
         assert!(
             text.split('\n').any(whole),
@@ -1465,14 +1467,18 @@ fn each_shape_word_s_usage_fault_exits_2_with_its_flags_and_fio_s_command() {
                  since no shape job holds bs_unaligned, and it shares its other refusals of an \
                  output with measure-judge fio, these among them: another release than fio-3.32, \
                  a global option other than size and filename, a size other than the span, jobs \
-                 other",
-                "a driven side whose lat_ns.N is not its total_ios",
+                 other than the job file's in count, order or name, a job whose error is not 0 or \
+                 whose options differ from the job file's in count, order, key or value, a short \
+                 or dropped transfer, an undriven side that moved, a driven side whose lat_ns.N \
+                 is not its total_ios, a prefill whose bytes are not the span and a timed job \
+                 outside the run-time bounds of measure-judge fio.",
             ] {
                 assert!(flat.contains(sentence), "{sentence}: {text}");
             }
         } else {
             for sentence in [
-                "It exits 1 for a shape or devices file refused or unread, a buffer_bytes that is 0",
+                "It exits 1 for a shape or devices file refused or unread, a span above 2^63 - 1 \
+                 bytes, the largest size fio reads, a buffer_bytes that is 0",
                 "The devices file begins with no byte order mark and holds 1 to 64 names",
                 "of at most 4,095 bytes",
                 "admit with no '$' and no byte order mark: in an option's value of a job file \
@@ -1535,8 +1541,7 @@ fn each_shape_usage_says_ahead_of_fio_s_command_that_the_run_overwrites_every_na
             warned < verified,
             "the warning stands ahead of the check: {text}"
         );
-        let command =
-            format!("fio --size=BYTES --output-format=json --output='{file}' './JOBFILE'");
+        let command = format!("fio --size=BYTES --output-format=json --output='{file}' 'JOBFILE'");
         let bound = format!("and then runs {command} {stays}");
         assert_eq!(flat.matches(&bound).count(), 1, "{bound}: {text}");
         assert_eq!(flat.matches(stays).count(), 1, "{stays}: {text}");

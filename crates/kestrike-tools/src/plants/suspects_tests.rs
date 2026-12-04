@@ -403,6 +403,14 @@ impl<'a> Source<'a> {
     /// first comma or group end. A `.` or `?` behind an initial block continues the arm's
     /// expression, so the result includes the block and all following sibling tokens up to the
     /// first comma or group end. `returned` strips a leading `return` and a block's trailing `;`.
+    /// It refuses an arm with a leading `return` when `exits(body, arrow)` is false. For an empty
+    /// result or one starting with a token other than `return`, `returned` requires that
+    /// `closes(body, arrow)` hold.
+    ///
+    /// `exits` also refuses two forms whose `return` leaves `function`. One is a statement with a
+    /// binary `|` sibling before a group on the arm's path, as in `a | b`. The other is a comma
+    /// list whose earlier element contributes a closure's `|` to the siblings ahead of such a
+    /// group in its statement.
     fn returned(&self, function: &str, pattern: &str) -> Result<(usize, Vec<usize>), String> {
         let entries = self.tokens.entries();
         let body = self.body(function)?;
@@ -452,6 +460,14 @@ impl<'a> Source<'a> {
             .first()
             .is_some_and(|&first| self.word(first) == "return")
         {
+            if !self.exits(body, *arrow) {
+                return Err(format!(
+                    "line {line} of {SEEDS}: the arm {pattern} of fn {function} stands behind a \
+                     return that leaves a closure, an async block or a nested fn inside fn \
+                     {function}, another form than the one in which {SUSPECTS} reads its class \
+                     word; {ROW}"
+                ));
+            }
             result.remove(0);
         } else if !self.closes(body, *arrow) {
             return Err(format!(
@@ -490,6 +506,40 @@ impl<'a> Source<'a> {
                 None => true,
             };
             if !(self.braced(at) && led && last) {
+                return false;
+            }
+            block = entries[at].group();
+        }
+        false
+    }
+
+    /// `exits` rejects the arm of `arrow` when a group on the path from `arrow` to `body`,
+    /// `body` excluded, has a sibling `|`, `async` or `fn` ahead of it in its own statement.
+    /// Reaching `body` accepts the arm. A statement starts behind a sibling `;` or `=>`, or behind
+    /// a brace group followed by a `Kind::Lifetime` token or by an identifier other than `else`
+    /// and `as`; otherwise it starts at the group's first sibling.
+    fn exits(&self, body: usize, arrow: usize) -> bool {
+        let entries = self.tokens.entries();
+        let mut block = entries[arrow].group();
+        while let Some(at) = block {
+            if at == body {
+                return true;
+            }
+            let siblings = self.inside(entries[at].group());
+            let place = siblings.partition_point(|&other| other < at);
+            let ahead = &siblings[..place];
+            let ends = |cut: usize| {
+                let follower = siblings[cut + 1];
+                let named = match entries[follower].kind() {
+                    Kind::Ident { .. } => !matches!(self.word(follower), "else" | "as"),
+                    Kind::Lifetime => true,
+                    _ => false,
+                };
+                matches!(self.word(ahead[cut]), ";" | "=>") || self.braced(ahead[cut]) && named
+            };
+            let start = (0..place).rposition(ends).map_or(0, |cut| cut + 1);
+            let opened = |&other: &usize| matches!(self.word(other), "|" | "async" | "fn");
+            if ahead[start..].iter().any(opened) {
                 return false;
             }
             block = entries[at].group();
@@ -643,6 +693,25 @@ fn a_word_or_a_form_changed_at_one_producing_arm_fails_the_class_word_reading() 
     const VIOLATION_ARM: &str = "Outcome::Violation => Ending::Suspect(\"violation\".into()),";
     const SOME_ARM: &str = "Some(replayed) => Some((\"replay differs\", Some(replayed))),";
     const NONE_HEAD: &str = "\"replay differs\",\n";
+    const MATCHED: &str = "match self::block(&mut rest, seed, listing) {";
+    const COMPARED_END: &str = "..Block::default()\n            }),\n        )),\n    }";
+    const CALLED: &str = "..Block::default()\n            }),\n        )),\n    })()\n    \
+                          .map(|(_, block)| (\"other class\", block))";
+    const BLOCK_CALLED: &str = "..Block::default()\n            }),\n        )),\n    } })()\n    \
+                                .map(|(_, block)| (\"other class\", block))";
+    const RETURNED: [(&str, &str); 2] = [
+        (
+            SOME_ARM,
+            "Some(replayed) => return Some((\"replay differs\", Some(replayed))),",
+        ),
+        ("        None => Some((", "        None => return Some(("),
+    ];
+    const SUMMARY: &str = "let summary = match &self.run {";
+    const SUMMARY_END: &str = "None => return Ending::Suspect(\"no terminal\".into()),\n        };";
+    const LEFT_COMPARED: &str = "the arm Some(replayed) of fn compared stands behind a return that \
+                                 leaves a closure, an async block or a nested fn inside fn compared";
+    const LEFT_ENDING: &str = "the arm Some(Run::Panicked(_)) of fn ending stands behind a return \
+                               that leaves a closure, an async block or a nested fn inside fn ending";
     const ELSEWHERE: &str = "fn elsewhere(run: Option<Run>) -> Ending {
         match run {
             Some(Run::Panicked(_)) => return Ending::Suspect(\"panic\".into()),
@@ -668,7 +737,7 @@ fn a_word_or_a_form_changed_at_one_producing_arm_fails_the_class_word_reading() 
         "(".repeat(20_000),
         ")".repeat(20_000)
     );
-    let passing: [&[(&str, &str)]; 7] = [
+    let passing: [&[(&str, &str)]; 9] = [
         &[(
             PANICKED,
             "Some(/* a run */ Run::Panicked(_ /* its text */))",
@@ -692,6 +761,14 @@ fn a_word_or_a_form_changed_at_one_producing_arm_fails_the_class_word_reading() 
             "Some(replayed) => Some((\"replay differs\", Some(replayed,))),",
         )],
         &[lookalike],
+        &[(
+            SUMMARY,
+            "let keep = |run: &Run| run;\n        let summary = match &self.run {",
+        )],
+        &[(
+            SUMMARY,
+            "fn keep(run: &Run) -> &Run {\n            run\n        }\n        let summary = match &self.run {",
+        )],
     ];
     for plants in passing {
         assert_eq!(held(&planted(plants)), Ok(()), "{plants:?}");
@@ -706,7 +783,65 @@ fn a_word_or_a_form_changed_at_one_producing_arm_fails_the_class_word_reading() 
             "Outcome::Violation => Ending::Suspect(\"panic\".into()),",
         ),
     ];
-    let refused: [(&[(&str, &str)], &str); 31] = [
+    let refused: [(&[(&str, &str)], &str); 36] = [
+        (
+            &[
+                (MATCHED, "(|| match self::block(&mut rest, seed, listing) {"),
+                RETURNED[0],
+                RETURNED[1],
+                (COMPARED_END, CALLED),
+            ],
+            LEFT_COMPARED,
+        ),
+        (
+            &[
+                (
+                    MATCHED,
+                    "(|| { match self::block(&mut rest, seed, listing) {",
+                ),
+                RETURNED[0],
+                RETURNED[1],
+                (COMPARED_END, BLOCK_CALLED),
+            ],
+            LEFT_COMPARED,
+        ),
+        (
+            &[
+                (
+                    MATCHED,
+                    "(|| if left { None } else if code < 0 { None } else { \
+                     match self::block(&mut rest, seed, listing) {",
+                ),
+                RETURNED[0],
+                RETURNED[1],
+                (COMPARED_END, BLOCK_CALLED),
+            ],
+            LEFT_COMPARED,
+        ),
+        (
+            &[
+                (SUMMARY, "let summary = async { match &self.run {"),
+                (
+                    SUMMARY_END,
+                    "None => return Ending::Suspect(\"no terminal\".into()),\n        } };",
+                ),
+            ],
+            LEFT_ENDING,
+        ),
+        (
+            &[
+                (
+                    SUMMARY,
+                    "fn run(seed: &Seed) -> &Summary { match &seed.run {",
+                ),
+                (
+                    SUMMARY_END,
+                    "None => return Ending::Suspect(\"no terminal\".into()),\n        } }\n        \
+                     let summary = run(self);",
+                ),
+            ],
+            LEFT_ENDING,
+        ),
         (
             &[("Suspect(\"panic\".into())", "Suspect(\"panicked\".into())")],
             "makes the class \"panicked\" at the arm Some(Run::Panicked(_)) of fn ending",
