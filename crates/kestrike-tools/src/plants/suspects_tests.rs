@@ -329,6 +329,9 @@ impl<'a> Source<'a> {
         }
     }
 
+    /// `body` returns the first brace group after the name of the unique function named
+    /// `function`. It refuses the function when `expands` holds for that group or for a group
+    /// that contains the `fn`.
     fn body(&self, function: &str) -> Result<usize, String> {
         let entries = self.tokens.entries();
         let mut bodies = Vec::new();
@@ -339,6 +342,14 @@ impl<'a> Source<'a> {
             let closed = after
                 .copied()
                 .find(|&at| self.braced(at) || self.word(at) == ";");
+            if std::iter::successors(closed, |&at| entries[at].group()).any(|at| self.expands(at)) {
+                return Err(format!(
+                    "line {} of {SEEDS}: the first brace group behind the name of fn {function}, \
+                     or a group around that fn, holds the input of a macro, another form than the \
+                     one in which {SUSPECTS} reads its class words; {ROW}",
+                    entries[name].line()
+                ));
+            }
             bodies.extend(closed.filter(|&at| self.braced(at)));
         }
         let [body] = bodies[..] else {
@@ -403,9 +414,8 @@ impl<'a> Source<'a> {
     /// first comma or group end. A `.` or `?` behind an initial block continues the arm's
     /// expression, so the result includes the block and all following sibling tokens up to the
     /// first comma or group end. `returned` strips a leading `return` and a block's trailing `;`.
-    /// It refuses an arm with a leading `return` when `exits(body, arrow)` is false. For an empty
-    /// result or one starting with a token other than `return`, `returned` requires that
-    /// `closes(body, arrow)` hold.
+    /// It refuses an arm when `exits(body, arrow)` is false. For an empty result or one starting
+    /// with a token other than `return`, `returned` also requires that `closes(body, arrow)` hold.
     ///
     /// `exits` also refuses two forms whose `return` leaves `function`. One is a statement with a
     /// binary `|` sibling before a group on the arm's path, as in `a | b`. The other is a comma
@@ -470,7 +480,7 @@ impl<'a> Source<'a> {
                 ));
             }
             result.remove(0);
-        } else if !self.closes(body, *arrow) {
+        } else if !(self.exits(body, *arrow) && self.closes(body, *arrow)) {
             return Err(format!(
                 "line {line} of {SEEDS}: the arm {pattern} of fn {function} stands in a match whose \
                  value is not the function's, another form than the one in which {SUSPECTS} reads \
@@ -527,18 +537,26 @@ impl<'a> Source<'a> {
         })
     }
 
+    /// `expands` holds for a group that is a macro call's input or a `macro_rules` body.
+    fn expands(&self, at: usize) -> bool {
+        let entries = self.tokens.entries();
+        let (siblings, place) = (self.inside(entries[at].group()), entries[at].place());
+        let back = |by: usize| place.checked_sub(by).map(|at| siblings[at]);
+        let word = |by: usize, word: &str| back(by).is_some_and(|at| self.word(at) == word);
+        let named = back(2).is_some_and(|at| matches!(entries[at].kind(), Kind::Ident { .. }));
+        word(1, "!") && named || word(2, "!") && word(3, "macro_rules")
+    }
+
     /// `exits` rejects the arm of `arrow` when a group on the path from `arrow` to `body`,
     /// `body` excluded, has a sibling `|`, `async` or `fn` ahead of it in its own statement, or
     /// holds the input of a macro. Reaching `body` accepts the arm. A statement starts behind a
     /// sibling `;` or `=>`, or behind a brace group followed by a `Kind::Lifetime` token or by an
     /// identifier other than `else`, `as`, `in` and `where`; otherwise it starts at the group's
     /// first sibling. A sibling `,` continues the statement, since a nested fn's generic list or a
-    /// closure's return type can put one between the `fn` or `|` and its body. A group holds the
-    /// input of a macro when its sibling right ahead is a `!` behind an identifier, or when the
-    /// three siblings ahead are `macro_rules`, `!` and a name.
+    /// closure's return type can put one between the `fn` or `|` and its body.
     fn exits(&self, body: usize, arrow: usize) -> bool {
         let entries = self.tokens.entries();
-        self.walks(body, arrow, |_, siblings, place| {
+        self.walks(body, arrow, |at, siblings, place| {
             let ahead = &siblings[..place];
             let ends = |cut: usize| {
                 let follower = siblings[cut + 1];
@@ -553,11 +571,7 @@ impl<'a> Source<'a> {
             };
             let start = (0..place).rposition(ends).map_or(0, |cut| cut + 1);
             let opened = |&other: &usize| matches!(self.word(other), "|" | "async" | "fn");
-            let back = |by: usize| place.checked_sub(by).map(|at| ahead[at]);
-            let word = |by: usize, word: &str| back(by).is_some_and(|at| self.word(at) == word);
-            let ident = back(2).is_some_and(|at| matches!(entries[at].kind(), Kind::Ident { .. }));
-            let macro_input = word(1, "!") && ident || word(2, "!") && word(3, "macro_rules");
-            !macro_input && !ahead[start..].iter().any(opened)
+            !self.expands(at) && !ahead[start..].iter().any(opened)
         })
     }
 
@@ -1231,5 +1245,119 @@ fn each_clause_of_the_statement_rule_decides_whether_a_return_leaves_its_functio
     for (clause, plants, reason) in refused {
         let refusal = held(plants).expect_err(clause);
         assert!(refusal.contains(reason), "{clause}: {refusal}");
+    }
+}
+
+#[test]
+fn a_watched_function_behind_a_macro_or_a_nested_fn_fails_the_class_word_reading() {
+    const EXPANDED: &str = "holds the input of a macro";
+    const ENDING_END: &str = "Ending::Suspect(terminal.to_string()),\n        }\n    }";
+    const PASSED: &str = "Ending::Suspect(terminal.to_string()),\n        }\n    } {\n        \
+                          Ending::Pass\n    }";
+    const TAIL: &str = "the arm Some(replayed) of fn compared stands in a match";
+    const OTHERS: &str = "whose value is not the function's";
+    const INNER_END: &str = "..Block::default()\n            }),\n        )),\n    }\n    }";
+    let live = seeds();
+    let held = |plants: &[(&str, &str)]| {
+        class_words(&plant(&live, plants), CATCH_CLASSES, PANIC, REPLAY_DIFFERS)
+    };
+    let passing: [(&str, &[Plant]); 2] = [
+        (
+            "a nested fn item right ahead of the tail match ends its statement",
+            &[(
+                MATCHED,
+                "fn keep() {}\n    match self::block(&mut rest, seed, listing) {",
+            )],
+        ),
+        (
+            "a nested fn item right ahead of a labeled tail block ends its statement",
+            &[
+                (
+                    MATCHED,
+                    "fn keep() {}\n    'read: { match self::block(&mut rest, seed, listing) {",
+                ),
+                (COMPARED_END, INNER_END),
+            ],
+        ),
+    ];
+    for (clause, plants) in passing {
+        assert_eq!(held(plants), Ok(()), "{clause}");
+    }
+    let refused: [(&str, &[Plant], &str, &str); 5] = [
+        (
+            "a braced macro's input in the return type is read as no body",
+            &[
+                (
+                    "-> Ending {\n        let summary",
+                    "-> ending_type! {\n        let summary",
+                ),
+                (ENDING_END, PASSED),
+            ],
+            "the first brace group behind the name of fn ending, or a group around that fn",
+            EXPANDED,
+        ),
+        (
+            "a braced macro's input in the where clause is read as no body",
+            &[
+                (
+                    "-> Ending {\n        let summary",
+                    "-> Ending where bound! {\n        let summary",
+                ),
+                (
+                    ENDING_END,
+                    "Ending::Suspect(terminal.to_string()),\n        }\n    }: Sized {\n        \
+                     Ending::Pass\n    }",
+                ),
+            ],
+            "the first brace group behind the name of fn ending, or a group around that fn",
+            EXPANDED,
+        ),
+        (
+            "a function inside a macro's input is read as no watched function",
+            &[
+                ("\nfn compared(", "\nmap_class! {\nfn compared("),
+                (
+                    COMPARED_END,
+                    "..Block::default()\n            }),\n        )),\n    }\n}",
+                ),
+            ],
+            "the first brace group behind the name of fn compared, or a group around that fn",
+            EXPANDED,
+        ),
+        (
+            "a nested fn whose return type is a braced macro holds no tail of its outer fn",
+            &[
+                (
+                    MATCHED,
+                    "return inner(&mut rest).map(|(_, block)| (\"other class\", block));\n    \
+                     fn inner(rest: &mut &[u8]) -> replay_result! {} {\n    \
+                     match self::block(rest, seed, listing) {",
+                ),
+                (COMPARED_END, INNER_END),
+            ],
+            TAIL,
+            OTHERS,
+        ),
+        (
+            "a nested fn whose where clause ends in a comma holds no tail of its outer fn",
+            &[
+                (
+                    MATCHED,
+                    "return inner::<u8>(&mut rest).map(|(_, block)| (\"other class\", block));\n    \
+                     fn inner<T>(rest: &mut &[u8]) -> Option<(&'static str, Option<Block>)>\n    \
+                     where\n        T: Copy,\n    {\n    match self::block(rest, seed, listing) {",
+                ),
+                (COMPARED_END, INNER_END),
+            ],
+            TAIL,
+            OTHERS,
+        ),
+    ];
+    for (clause, plants, reason, form) in refused {
+        let refusal = held(plants).expect_err(clause);
+        assert!(
+            refusal.contains(reason) && refusal.contains(form) && refusal.ends_with(ROW),
+            "{clause}: {refusal}"
+        );
     }
 }
