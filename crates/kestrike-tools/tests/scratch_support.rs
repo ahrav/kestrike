@@ -132,14 +132,16 @@ struct Own(PathBuf);
 
 impl Own {
     /// The stand-ins below this directory get write bits for their group and for other users, so `new`
-    /// panics if another user owns or can write to the scratch root or an ancestor.
+    /// panics if another user owns or can write to the scratch root's resolved path or an ancestor
+    /// of it. The case's directory stands under that resolved path.
     fn new() -> Self {
-        let shared = shared_directories(scratch_root()).expect("the scratch lineage reads");
+        let root = fs::canonicalize(scratch_root()).expect("the scratch root resolves");
+        let shared = shared_directories(&root).expect("the scratch lineage reads");
         assert!(
             shared.is_empty(),
             "another user owns or can write {shared:?}; run the tests under a private directory"
         );
-        Self(fresh(scratch_root(), "scratch-support-"))
+        Self(fresh(&root, "scratch-support-"))
     }
 
     /// `directory` makes `name` below the case's directory and sets its mode to `mode`, whatever the

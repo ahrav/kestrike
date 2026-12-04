@@ -18,6 +18,7 @@ use super::owner::{Cpus, Shape, cpus, recover_store, startable};
 use super::phases::{Plan, Ran, five_phases};
 use super::record::{Binding, Ended, JUDGE_LATE, Provenance, Released, Unjudged, ended, identity};
 use super::samples::Samples;
+use super::shape::Record;
 use super::state;
 use super::tape::Tape;
 use super::tools::{
@@ -159,6 +160,11 @@ fn usage(why: &str) -> i32 {
 
 pub(crate) fn regular(path: &Path) -> io::Result<Vec<u8>> {
     binding::read_bytes(path, FILE_BYTES, |_| true)
+}
+
+fn recorded(path: &Path) -> Result<Record, String> {
+    let bytes = regular(path).map_err(|_| super::shape::VARIABLE)?;
+    Record::parse(&bytes)
 }
 
 pub(crate) fn attribute_within(path: &Path, limit: usize) -> Option<String> {
@@ -865,6 +871,7 @@ fn driven<T>(
         arena: &arena,
         serial: of.binding.serial().to_owned(),
         bytes: of.shape.bytes,
+        depth: of.shape.values().table_depth,
         unstopped: false,
         io: None,
         started: Vec::new(),
@@ -1246,6 +1253,7 @@ pub(crate) struct Checked {
     pub(crate) executable_sha256: String,
     /// `Err` names the step of the sealed image that was refused.
     pub(crate) tools: Result<Tools, String>,
+    pub(crate) shape: Option<serde_json::Value>,
     pub(crate) cpus: Cpus,
     bytes: Vec<u8>,
     limit_us: u64,
@@ -1314,6 +1322,7 @@ pub(crate) fn checked(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Resul
         ("TOOLS", Some(&inputs.tools)),
         ("TOP", Some(&inputs.top)),
         ("TARGETS", inputs.targets.as_ref()),
+        ("SHAPE", inputs.shape.as_ref()),
     ];
     for (name, path) in given {
         if path.is_some_and(|path| collides(&state, path).unwrap_or(true)) {
@@ -1335,6 +1344,8 @@ pub(crate) fn checked(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Resul
     }
     (plan.shape.prefix()).map_err(|error| format!("KESTRIKE_CELL_WORKLOAD: {error}"))?;
     workload.held(&plan.shape)?;
+    plan.shape.record = (inputs.shape.as_deref()).map(recorded).transpose()?;
+    super::shape::dry_checked(&plan.shape)?;
     let tools = tools_of(&inputs)?;
     if (inputs.targets.as_deref()).is_some_and(|targets| regular(targets).is_err()) {
         return Err("KESTRIKE_CELL_TARGETS".to_owned());
@@ -1342,6 +1353,7 @@ pub(crate) fn checked(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Resul
     let executable_sha256 = File::open("/proc/self/exe")
         .and_then(|file| sha256_through(&file))
         .map_err(|error| format!("the test executable: {:?}", error.kind()))?;
+    let shape = (plan.shape.record.as_ref()).map(Record::json);
     let cpus = cpus()?;
     startable(&cpus)?;
     plan.shape.cpus = Some(cpus);
@@ -1351,6 +1363,7 @@ pub(crate) fn checked(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Resul
         plan,
         executable_sha256,
         tools,
+        shape,
         cpus,
         bytes,
         limit_us,
@@ -1374,6 +1387,7 @@ fn command(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
         plan,
         executable_sha256,
         tools,
+        shape,
         cpus,
         bytes,
         limit_us,
@@ -1414,6 +1428,7 @@ fn command(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
         unstopped: false,
         install_run: warm_cycle::install_run(),
         io: None,
+        shape,
         cpus,
     };
     let binder = Binder::new(host, inputs.state.clone());
