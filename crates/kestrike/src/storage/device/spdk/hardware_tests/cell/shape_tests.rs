@@ -737,7 +737,7 @@ fn the_usage_text_names_the_variable_its_members_the_refusal_and_the_key() {
         "records take more than 2^28 bytes",
         "charges the warm attach at a checkpoint of one unit",
         "again behind each turn's deliveries",
-        "Behind each chunk whose grant merged into a kept grant the get asks once more, up to read_ahead grants ahead.",
+        "The get asks once more for each chunk whose grant merged into a kept grant, up to read_ahead grants ahead.",
         "A shape has a warm guard where the bitmaps a\nwarm load keeps, 8 bytes for each 64 key slots (one more than the keys) and for each 64 units of the payload, take\nat most 2^26 bytes; a tenure of such a shape can open warm.",
         "above the 192 commands that the pinned driver's default\nI/O queue of 256 entries holds (Table)",
         "for this and each other KESTRIKE_CELL variable",
@@ -747,11 +747,8 @@ fn the_usage_text_names_the_variable_its_members_the_refusal_and_the_key() {
     for word in words {
         assert!(USAGE.contains(word), "{word}");
     }
-    let defined = USAGE.find("A shape has a warm guard where").unwrap();
-    assert_eq!(
-        USAGE.find("warm guard"),
-        Some(defined + "A shape has a ".len())
-    );
+    let first = USAGE.find("warm guard").unwrap();
+    assert!(USAGE[first..].starts_with("warm guard where the bitmaps"));
     let owner = include_str!("owner.rs");
     assert_eq!(
         owner
@@ -771,7 +768,7 @@ fn the_usage_text_names_the_variable_its_members_the_refusal_and_the_key() {
         assert_eq!(body.matches(line).count(), 1, "{line}");
     }
     let ops = include_str!("ops.rs");
-    let merged = "(reading.ahead.saturating_add(1)).min(self.storage.read_ahead);\n";
+    let merged = "if let (Ok(Grant::Merged), Some(reading)) = (granted, reading) {\n                        reading.ahead =\n                            (reading.ahead.saturating_add(1)).min(self.storage.read_ahead);\n";
     assert_eq!(ops.matches(merged).count(), 1);
 }
 

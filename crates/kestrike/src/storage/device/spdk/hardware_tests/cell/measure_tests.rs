@@ -7,6 +7,7 @@ use sha2::{Digest, Sha256};
 
 use super::device::io_shape;
 use super::inputs::{Inputs, USAGE, Workload};
+use super::inputs_tests::given;
 use super::measure::{checked, finished, guarded, load_figures, published, sealed, sealed_by};
 use super::owner::{Cut, Opened, Shape, cpus_of, startable};
 use super::owner_tests::Scratch;
@@ -698,9 +699,10 @@ fn a_run_whose_restart_is_refused_for_its_envelope_ends_with_exit_1_and_names_th
     let arena = plan.shape.arena(TestPlatform::heap(4096));
     let depth = plan.shape.values().table_depth;
     let tried = |warm| io_shape(&plan.shape.storage(warm).unwrap(), &arena, depth).unwrap();
-    assert_eq!(tried(false), tried(true));
-    let attempted = || Provenance {
-        io: Some(tried(true)),
+    let (cold, warm) = (tried(false), tried(true));
+    assert_eq!(cold, warm);
+    let attempted = |io: &serde_json::Value| Provenance {
+        io: Some(io.clone()),
         ..provenance()
     };
 
@@ -712,16 +714,16 @@ fn a_run_whose_restart_is_refused_for_its_envelope_ends_with_exit_1_and_names_th
         Ok(&first),
         released(),
         unstarted,
-        attempted(),
+        attempted(&cold),
     );
     let at_first = (&end.record["cut"], &end.record["io"]);
-    assert_eq!(at_first, (&"open refused Envelope".into(), &tried(false)));
+    assert_eq!(at_first, (&"open refused Envelope".into(), &cold));
     let end = ended(
         (&inputs, "made-warm"),
         Ok(&refused),
         released(),
         unstarted,
-        attempted(),
+        attempted(&warm),
     );
     assert_eq!((end.exit, end.measures.len()), (1, 0));
     let mut printed = Vec::new();
@@ -735,7 +737,7 @@ fn a_run_whose_restart_is_refused_for_its_envelope_ends_with_exit_1_and_names_th
         (&1.into(), &0.into())
     );
     assert_eq!(record["cut"], "open refused Envelope");
-    assert_eq!(record["io"], tried(true));
+    assert_eq!(record["io"], warm);
     let opens = record["opens"].as_array().unwrap();
     assert_eq!(opens.len(), 2);
     assert_eq!(
@@ -1143,25 +1145,19 @@ fn the_input_check_gives_the_recovery_the_thread_s_cpus_less_the_owner_s_and_ref
                 let shallow = scratch.path().join("shape.json");
                 let depth_7 = r#"{"read_ops":2,"read_commands":4,"read_ahead":0,"buffer_bytes":16384,"table_depth":7,"metadata_commands":1}"#;
                 std::fs::write(&shallow, depth_7).unwrap();
-                let ahead = [
-                    ("SHAPE", shallow.to_str().unwrap()),
-                    ("TOOLS", "/nonexistent/tools"),
-                    ("TARGETS", "/nonexistent/t"),
+                let shape = shallow.to_str().unwrap();
+                let absent = scratch.path().join("absent");
+                let absent = absent.to_str().unwrap();
+                let rows: [(&[(&str, &str)], &str); 3] = [
+                    (&[("SHAPE", shape)], "shape-record: BurstAboveDepth"),
+                    (&[("TOOLS", absent)], "KESTRIKE_CELL_TOOLS"),
+                    (&[("CLASS", "candidate"), ("TARGETS", absent)], "KESTRIKE_CELL_TARGETS"),
                 ];
-                let first = ahead.map(|(name, value)| {
-                    let mut two = whole.clone();
-                    two.insert(format!("KESTRIKE_CELL_{name}"), value.to_owned());
-                    if name == "TARGETS" {
-                        two.insert("KESTRIKE_CELL_CLASS".to_owned(), "candidate".to_owned());
-                    }
-                    checked(&|name| two.get(name).cloned().map(Into::into)).err()
+                let first = rows.map(|(changes, _)| {
+                    let bad = given(&whole, changes);
+                    checked(&|var| bad.get(var).cloned().map(Into::into)).err()
                 });
-                let named = [
-                    "shape-record: BurstAboveDepth",
-                    "KESTRIKE_CELL_TOOLS",
-                    "KESTRIKE_CELL_TARGETS",
-                ];
-                assert_eq!(first, named.map(|named| Some(named.to_owned())));
+                assert_eq!(first, rows.map(|(_, named)| Some(named.to_owned())));
                 CpuSet::from_cpus(&[spare])
                     .unwrap()
                     .apply_current()
@@ -1513,26 +1509,35 @@ fn the_record_and_the_usage_text_state_the_io_bounds_of_an_attach() {
     for phrase in &stated {
         assert!(USAGE.contains(phrase.as_str()), "{phrase}");
     }
-    let tried = "RECORD states under io the bounds the run's last attach was tried with, also where that\nattach was refused, and null where no driver started;";
+    let tried = "RECORD states under io the bounds the run's last attach was tried with, also where that\nattach was refused, and null where the run tried no attach;";
     assert!(USAGE.contains(tried));
     let device = include_str!("device.rs");
     let from = device.find("    fn try_attach<'s>(").unwrap();
     let body = &device[from..];
     let body = &body[..body.find("\n    }\n").unwrap()];
-    let at = |line: &str| (body.matches(line).count(), body.find(line));
+    let at = |body: &str, line: &str| {
+        assert_eq!(body.matches(line).count(), 1, "{line}");
+        body.find(line).unwrap()
+    };
     let order = [
-        at("        let disk = self.start()?;\n"),
-        at("        self.io = "),
-        at("        match Volume::attach(\n"),
-        at("            Ok(volume) => Ok(volume),\n"),
+        at(body, "\n        let disk = self.start()?;\n"),
+        at(body, "\n        self.io = "),
+        at(body, "\n        match Volume::attach(\n"),
+        at(body, "\n            Ok(volume) => Ok(volume),\n"),
     ];
-    assert!(
-        order.iter().all(|at| at.0 == 1) && order.is_sorted(),
-        "{order:?}"
-    );
+    assert!(order.is_sorted(), "{order:?}");
     assert_eq!(body.matches("self.io").count(), 1);
-    let merged = "        self.io = io.or(self.io.take());\n";
-    assert_eq!(device.matches(merged).count(), 1);
+    let from = device
+        .find("    fn over<C: FnMut() -> Option<u64>>(")
+        .unwrap();
+    let stretch = &device[from..];
+    let stretch = &stretch[..stretch.find("\n    }\n").unwrap()];
+    at(stretch, "\n        self.io = io.or(self.io.take());\n");
+    let measure = include_str!("measure.rs");
+    let from = measure.find("    let ran = run(&mut bench);\n").unwrap();
+    let driven = &measure[from..];
+    let driven = &driven[..driven.find("    drop(bench);\n").unwrap()];
+    at(driven, "\n    *io = bench.io.take();\n");
 
     let scratch = Scratch::new();
     let inputs = inputs(scratch.path());

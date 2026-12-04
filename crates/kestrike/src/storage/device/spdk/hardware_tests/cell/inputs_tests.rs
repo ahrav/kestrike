@@ -33,7 +33,10 @@ pub(crate) fn admitted(scratch: &Scratch) -> HashMap<String, String> {
     whole
 }
 
-fn given(whole: &HashMap<String, String>, changes: &[(&str, &str)]) -> HashMap<String, String> {
+pub(crate) fn given(
+    whole: &HashMap<String, String>,
+    changes: &[(&str, &str)],
+) -> HashMap<String, String> {
     let mut changed = whole.clone();
     for (name, value) in changes {
         changed.insert(format!("KESTRIKE_CELL_{name}"), (*value).to_owned());
