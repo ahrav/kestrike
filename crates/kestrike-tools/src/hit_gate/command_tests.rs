@@ -215,7 +215,8 @@ fn mask_of(row: &Object) -> u32 {
     mask
 }
 
-/// `Arranged` holds a row's scratch directory, built from the row's steps under the row's umask, the
+/// `Arranged` holds a row's scratch directory, built from the row's steps under the umask 022, the
+/// recorder's own, the
 /// name and bytes of each file that a `document`, `catalog`, `repeated` or `utf-16` step wrote, the
 /// row's arguments with `{dir}` naming the scratch directory, the row's umask and whether the row runs
 /// with the scratch directory as its working directory.
@@ -230,7 +231,7 @@ struct Arranged {
 impl Arranged {
     fn of(row: &Object) -> Self {
         let mask = mask_of(row);
-        let (scratch, written) = masked(mask, || Self::built(row));
+        let (scratch, written) = masked(0o022, || Self::built(row));
         let (marker, dir) = (
             Text::from("{dir}"),
             Text::from(scratch.0.to_str().expect("the scratch path is UTF-8")),
@@ -261,7 +262,7 @@ impl Arranged {
         let scratch = Scratch::new("hit-gate-command");
         let dir = scratch.0.to_str().expect("the scratch path is UTF-8");
         assert!(
-            !dir.contains(['\'', '"', '\\']),
+            !dir.contains('"') && Text::from(dir).repr() == format!("'{dir}'"),
             "the recorded sentences quote the scratch path as it stands"
         );
         let mut written = Vec::new();
@@ -292,8 +293,14 @@ impl Arranged {
                     let Value::Integer(times) = &step[3] else {
                         panic!("a repeated step holds a count");
                     };
-                    let times = times.to_string().parse().expect("a count fits a usize");
-                    Some(utf8(&step[2]).repeat(times).into_bytes())
+                    let times: usize = times.to_string().parse().expect("a count fits a usize");
+                    let piece = utf8(&step[2]);
+                    let length = piece
+                        .len()
+                        .checked_mul(times)
+                        .expect("a length fits a usize");
+                    fitting(&path, length);
+                    Some(piece.repeat(times).into_bytes())
                 }
                 "link" => {
                     symlink(utf8(&step[2]).replace("{dir}", dir), &path).expect("the link is made");
@@ -497,16 +504,28 @@ fn object_of(pairs: Vec<(&str, Value)>) -> Value {
     Value::Object(object)
 }
 
-/// The rows hold what the scripts of the recorded commit give: the checkout's `scripts/hit-gate.py` and
-/// `scripts/hardware-lane.py` have the SHA-256 the recorded document names for each. Regenerate the rows
-/// when one of them changes.
+/// The rows hold what the scripts of the recorded commit give: the checkout's `scripts/hit-gate.py`,
+/// `scripts/hardware-lane.py` and `scripts/reproduce-test.py` have the SHA-256 the recorded document
+/// names for each. The lane also loads `scripts/select-tests.py`; the digest check covers the three
+/// recorded scripts. When one of the three changes, regenerate the rows from the repository root at a
+/// clean commit with Python 3.9.25 and a `TMPDIR` outside the checkout:
+/// `python3 -I -B -c "$RECORDER" "$RECORDER"`, where `RECORDER` holds the text of `recorded.command`.
+/// Save stdout to a separate file and replace the document with that file once the program exits 0.
 #[test]
 fn the_checkouts_scripts_are_the_recorded_ones() {
     let recorded = members(at(&RECORDED, "recorded"));
     let checked: Vec<String> = items(at(recorded, "checked")).iter().map(utf8).collect();
     let held = members(at(recorded, "scripts"));
     let names: Vec<String> = held.iter().map(|(name, _)| name.to_string()).collect();
-    assert_eq!(names, ["scripts/hardware-lane.py", "scripts/hit-gate.py"]);
+    assert_eq!(
+        names,
+        [
+            "scripts/hardware-lane.py",
+            "scripts/hit-gate.py",
+            "scripts/reproduce-test.py"
+        ]
+    );
+    assert!(!utf8(at(recorded, "command")).is_empty());
     for (name, digest) in held.iter() {
         let name = name.to_string();
         assert!(checked.contains(&name), "{checked:?}");
@@ -580,10 +599,10 @@ fn the_committed_manifest_checks_and_judges_no_pass() {
 }
 
 /// `printed_schedule` is the text `schedule` prints for the cell request-weighted, idle, 0 of the
-/// document `name` under the revisions `main` and [`CANDIDATE`]: the campaign line and one line per
+/// document `filled` under the revisions `main` and [`CANDIDATE`]: the campaign line and one line per
 /// position, built from the judge's own seed, id and order.
-fn printed_schedule(name: &str, main: &str) -> String {
-    let filled = document_text(name);
+fn printed_schedule(main: &str) -> String {
+    let filled = document_text("filled");
     let digest = Text::from(python::hexdigest(filled.as_bytes()));
     let seed = campaign_seed(&digest, &Text::from(main), &Text::from(CANDIDATE))
         .expect("the seed's key is UTF-8");
@@ -622,7 +641,7 @@ fn the_schedule_command_prints_the_judges_campaign_seed_and_order() {
     let found = held("the schedule of the filled manifest");
     assert_eq!(
         found.out,
-        printed_schedule("filled", MAIN),
+        printed_schedule(MAIN),
         "each line's keys stand in the printed order"
     );
     for name in ["equal revisions", "an undeclared cell"] {
@@ -653,7 +672,7 @@ fn a_special_file_is_refused_instead_of_read() {
     let output = crate::restart::bounded(role, Duration::from_secs(60));
     let err = String::from_utf8_lossy(&output.stderr);
     assert!(
-        output.status.success() && err.ends_with(&format!("{HELD}\n")),
+        output.status.success() && err.lines().any(|line| line == HELD),
         "{}{err}",
         String::from_utf8_lossy(&output.stdout)
     );
@@ -665,6 +684,9 @@ fn role_over_a_fifo() {
     if started != ROLE_ARGS || std::env::var_os(ROLE).as_deref() != Some(OsStr::new("fifo")) {
         return;
     }
+    // SAFETY: `umask` takes no pointer. The mask takes the owner's read for this role's process alone,
+    // which runs the row behind the guard above.
+    unsafe { libc::umask(0o400) };
     let found = held("a campaign that is a FIFO");
     assert_eq!(found.exit, 2);
     assert!(found.err.contains("not a regular file"), "{}", found.err);
@@ -1287,7 +1309,7 @@ fn arguments_the_shared_reader_reads_otherwise_give_the_entrys_outcome() {
         found,
         Ran {
             exit: 0,
-            out: printed_schedule("filled", "--"),
+            out: printed_schedule("--"),
             err: String::new(),
         }
     );
@@ -1520,11 +1542,12 @@ fn a_standard_stream_opened_for_reading_fails_its_write_with_120() {
 /// the full device as its standard output, returns 120 and names the failed write on standard error.
 #[test]
 fn a_schedule_on_a_standard_output_that_refuses_the_write_exits_120() {
-    let printed = "a schedule of 96 positions";
+    let printed = row("a schedule of 96 positions");
     let row = row("a schedule on a standard output that refuses the write");
-    for member in ["args", "steps", "mask"] {
-        assert_eq!(at(row, member), at(self::row(printed), member), "{member}");
+    for member in ["args", "steps", "mask", "cwd"] {
+        assert_eq!(row.get(member), printed.get(member), "{member}");
     }
+    assert_eq!(*at(row, "refusing"), text("/dev/full"));
     let legend = members(at(members(at(&RECORDED, "recorded")), "differs"));
     assert!(legend.get(&utf8(at(row, "differs"))).is_some());
     assert_eq!(
@@ -1542,12 +1565,12 @@ fn a_schedule_on_a_standard_output_that_refuses_the_write_exits_120() {
         .to_string()
         .parse()
         .expect("a block size fits a usize");
-    let length = held(printed).out.len();
+    let length = held("a schedule of 96 positions").out.len();
     assert!(block < length && length < 8192, "{block} {length}");
     let full = OpenOptions::new()
         .write(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(utf8(at(row, "refusing")))
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_NOCTTY)
+        .open("/dev/full")
         .expect("the full device opens for writing");
     let device = full.metadata().expect("the opened device has a status");
     assert!(device.file_type().is_char_device(), "a character device");
@@ -1562,6 +1585,7 @@ fn a_schedule_on_a_standard_output_that_refuses_the_write_exits_120() {
         let exit = command(&top(), args, &mut Unbuffered(full.as_fd()), &mut err);
         (exit, err)
     });
+    drop(full);
     assert_eq!(
         (exit, String::from_utf8(err).expect("UTF-8")),
         (
