@@ -14,7 +14,7 @@ use std::process::Child;
 use std::time::{Duration, Instant};
 
 use super::controller::{Asked, Controller, ask};
-use super::held::{Held, held};
+use super::held::Held;
 use super::lane::{Case, Error, Lane};
 use super::supervise::{Ended, Supervised};
 use crate::hardware_host::{Clocks, GroupSignal, Leader, POLL, group_alive, send, stopped};
@@ -85,8 +85,8 @@ impl<C: Clocks> Lane<'_, C> {
     /// # Errors
     ///
     /// `finish` calls [`Lane::end`] even if the selected step fails. It returns the first error. If
-    /// `self.running` differs from `Some(supervised.pid())`, `finish` returns `REJECTED` before it
-    /// sends a signal.
+    /// `supervised.open_in(self.id)` is false or `self.running` differs from
+    /// `Some(supervised.pid())`, `finish` returns `REJECTED` before it sends a signal.
     pub fn finish(
         &mut self,
         case: &Case,
@@ -94,7 +94,7 @@ impl<C: Clocks> Lane<'_, C> {
         supervised: &mut Supervised,
         entry: &mut Object,
     ) -> Result<Option<i32>, Error> {
-        if self.running != Some(supervised.pid()) {
+        if !supervised.open_in(self.id) || self.running != Some(supervised.pid()) {
             let pid = supervised.pid().to_string();
             let open = " names no open case of this lane";
             return Err(Error::refused(text!("process group ", pid, open)));
@@ -145,32 +145,24 @@ impl<C: Clocks> Lane<'_, C> {
         entry: &mut Object,
     ) -> Result<(), Error> {
         if closing.closes_on_sigterm && entry.get("ready").is_some() {
+            self.status(child)?;
             let now = self.clocks.monotonic_ns().map_err(Error::Clock)?;
             let requested = Duration::from_nanos(now).as_secs_f64();
             entry.insert("close_requested", Value::Float(requested));
             let leader = Leader::new(child).map_err(Error::Custody)?;
             send(&leader, GroupSignal::Terminate).map_err(Error::Custody)?;
-            let left = process::leader_left_within(child.id(), closing.grace, POLL, &|| false)
+            let cutoff = cutoff(Instant::now(), closing.grace)?;
+            let left = process::leader_left_by(child.id(), Some(cutoff), POLL, &|| false)
                 .map_err(Error::Process)?;
-            let grace = if left == process::Leader::Running {
+            let running = left == process::Leader::Running;
+            let grace = if running {
                 "alive after grace"
             } else {
                 "exited within grace"
             };
             entry.insert("grace", Value::String(Text::from(grace)));
-            if left != process::Leader::Running {
-                match held(child.id()).map_err(Error::Process)? {
-                    Held::Gone => {
-                        return Err(Error::Process(io::Error::from_raw_os_error(libc::ECHILD)));
-                    }
-                    Held::Ended(0) => {
-                        if self.survivors(child, entry)? {
-                            self.contain_or_hold(case, closing, child, entry)?;
-                        }
-                        return Ok(());
-                    }
-                    Held::Ended(_) | Held::Running => {}
-                }
+            if !running && self.status(child)? == Held::Ended(0) && !self.survivors(child, entry)? {
+                return Ok(());
             }
         } else {
             let grace = if closing.closes_on_sigterm {
@@ -202,6 +194,7 @@ impl<C: Clocks> Lane<'_, C> {
         entry: &mut Object,
     ) -> Result<(), Error> {
         let pid = child.id();
+        self.status(child)?;
         let leader = Leader::new(child).map_err(Error::Custody)?;
         send(&leader, GroupSignal::Stop).map_err(Error::Custody)?;
         let limit = Duration::from_secs_f64(STOP_SECONDS);
@@ -229,8 +222,7 @@ impl<C: Clocks> Lane<'_, C> {
         }
         let every = Text::from("every member stopped before the controller was asked");
         entry.insert("stopped", Value::String(every));
-        let containment = self.containment(case, closing, pid)?;
-        let acknowledged = containment.get("acknowledged") == Some(&Value::Bool(true));
+        let (containment, acknowledged) = self.containment(case, closing, pid)?;
         entry.insert("containment", Value::Object(containment));
         if !acknowledged {
             return self.hold(child, entry);
@@ -241,13 +233,8 @@ impl<C: Clocks> Lane<'_, C> {
         let delivered = Delivered::new();
         let mut record = Record::new(&delivered);
         loop {
-            let ended = match held(pid).map_err(Error::Process)? {
-                Held::Gone => {
-                    return Err(Error::Process(io::Error::from_raw_os_error(libc::ECHILD)));
-                }
-                Held::Running => false,
-                Held::Ended(_) => !group_alive(&leader, &self.proc).map_err(Error::Processes)?,
-            };
+            let ended = self.status(child)? != Held::Running
+                && !group_alive(&leader, &self.proc).map_err(Error::Processes)?;
             let now = self.clocks.monotonic_ns().map_err(Error::Clock)?;
             if ended || u128::from(now) >= deadline {
                 return Ok(());
@@ -264,7 +251,12 @@ impl<C: Clocks> Lane<'_, C> {
     /// # Errors
     ///
     /// [`ask`] fails.
-    fn containment(&mut self, case: &Case, closing: &Closing, pid: u32) -> Result<Object, Error> {
+    fn containment(
+        &mut self,
+        case: &Case,
+        closing: &Closing,
+        pid: u32,
+    ) -> Result<(Object, bool), Error> {
         let mut request = Object::new();
         let episode = Text::from_os(&self.role.episode);
         request.insert("episode", Value::String(episode));
@@ -276,22 +268,29 @@ impl<C: Clocks> Lane<'_, C> {
         let request = Value::Object(request);
         let mut containment = Object::new();
         containment.insert("requested", request.clone());
-        containment.insert("acknowledged", Value::Bool(false));
+        let mut acknowledged = false;
         let answer = match &closing.controller {
             None => Text::from("no controller"),
             Some(controller) => match ask(controller, "contain", &request, &mut self.clocks)? {
                 Asked::Unanswered(reason) => reason,
                 Asked::Answer { code, output } => {
                     let answer = output.strip();
-                    let acknowledged = code == 0 && answer == text!("contained ", &case.id);
-                    containment.insert("acknowledged", Value::Bool(acknowledged));
+                    acknowledged = code == 0 && answer == text!("contained ", &case.id);
                     text!("exit ", code.to_string(), ": ", &answer)
                 }
             },
         };
+        containment.insert("acknowledged", Value::Bool(acknowledged));
         containment.insert("answer", Value::String(answer));
-        Ok(containment)
+        Ok((containment, acknowledged))
     }
+}
+
+fn cutoff(now: Instant, grace: Duration) -> Result<Instant, Error> {
+    now.checked_add(grace).ok_or_else(|| {
+        let reason = "the close's grace passes the range of the monotonic clock";
+        Error::Process(io::Error::new(io::ErrorKind::InvalidInput, reason))
+    })
 }
 
 #[cfg(test)]

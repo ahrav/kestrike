@@ -7,7 +7,9 @@ use std::path::Path;
 
 use super::kill_verdict;
 use crate::hardware_host::System;
-use crate::hardware_run::close::tests::{Inputs, Kept, replay, rows, started, supervisable};
+use crate::hardware_run::close::tests::{
+    Gated, Guarded, Inputs, Kept, replay, rows, started, supervisable,
+};
 use crate::hardware_run::held::{Held, held};
 use crate::hardware_run::lane::tests::{Place, case, entry, role};
 use crate::hardware_run::{Closing, Ended, Lane, Start};
@@ -39,7 +41,7 @@ fn status(status: Option<i32>) -> Value {
 #[test]
 fn every_recorded_kill_sets_the_script_s_members_and_sentences() {
     for row in rows("kill") {
-        replay(&row, System, |lane, inputs: Inputs<'_>| {
+        replay(&row, Gated::new, |lane, inputs: Inputs<'_>| {
             let child = inputs.child.expect("a case's child");
             let killed = lane.kill(
                 inputs.case,
@@ -157,12 +159,14 @@ fn the_kill_relays_past_the_supervision_s_offsets_and_the_ending_step_reaps_the_
     };
     let mut entry = entry();
     let case = case("60");
-    let mut supervised = lane
+    let supervised = lane
         .supervise(&case, &mut entry, &start)
         .expect("the case starts");
+    let mut guarded = Guarded(supervised);
+    let supervised = &mut guarded.0;
     let pid = supervised.pid();
     let ended = supervised.ended().ok().cloned();
-    let status = lane.finish(&case, &closing("5"), &mut supervised, &mut entry);
+    let status = lane.finish(&case, &closing("5"), supervised, &mut entry);
     assert_eq!(ended, Some(Ended::Kill));
     assert_eq!(status.expect("the case ends"), Some(-libc::SIGKILL));
     assert_eq!(
@@ -191,11 +195,50 @@ fn the_kill_relays_past_the_supervision_s_offsets_and_the_ending_step_reaps_the_
         2,
         "a relay from 0 records the line again"
     );
-    let again = lane.finish(&case, &closing("5"), &mut supervised, &mut entry);
+    let again = lane.finish(&case, &closing("5"), supervised, &mut entry);
     let refused = format!("process group {pid} names no open case of this lane");
     assert!(
         matches!(&again, Err(crate::hardware_run::Error::Refused { reason, .. })
             if reason.to_string() == refused),
         "{again:?}"
     );
+}
+
+#[test]
+fn a_killed_event_that_a_malformed_log_refuses_is_an_error_behind_the_marker_and_the_signal() {
+    let place = Place::new("kill-malformed");
+    let interrupt = Interrupt::new();
+    let mut lane = live(&place, &interrupt, r#"{"ready": "READY", "kill": 0}"#);
+    let role = supervisable(&place, "observe-ready");
+    let start = Start {
+        argv: &role.argv,
+        environ: &role.environ,
+        cwd: Some(&place.scratch.0),
+        stdout: place.stdout(),
+        stderr: place.stderr(),
+    };
+    let mut entry = entry();
+    let case = case("60");
+    let supervised = lane
+        .supervise(&case, &mut entry, &start)
+        .expect("the case starts");
+    let mut guarded = Guarded(supervised);
+    assert_eq!(guarded.0.ended().ok(), Some(&Ended::Kill));
+    let pid = guarded.0.pid();
+    let log = place.observer.join("e1.jsonl");
+    let mut lines = fs::read_to_string(&log).expect("the log reads");
+    lines.push_str("no event\n");
+    fs::write(&log, lines).expect("the log is written");
+    let failed = lane.finish(&case, &closing("5"), &mut guarded.0, &mut entry);
+    assert!(
+        matches!(&failed, Err(crate::hardware_run::Error::Observer(error))
+            if !crate::hardware_run::lane::failure(error)),
+        "{failed:?}"
+    );
+    assert_eq!(entry.get("killed"), None);
+    assert!(place.markers().contains(&"killed-e1.json".to_owned()));
+    crate::hardware_run::close::tests::until("the SIGKILL ended the leader", || {
+        matches!(held(pid), Ok(Held::Gone | Held::Ended(-9)))
+    });
+    assert_eq!(lane.running, None, "the ending step ran");
 }

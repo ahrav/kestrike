@@ -105,6 +105,20 @@
    "snapshots": 1,
    "raises": "KeyError",
    "text": "'kind'"
+  },
+  {
+   "name": "an event of this profile with no role",
+   "log": "{\"ordinal\": 1, \"profile\": \"host-pair\", \"kind\": \"ready\"}\n",
+   "snapshots": 1,
+   "raises": "KeyError",
+   "text": "'role'"
+  },
+  {
+   "name": "a line that is a JSON list",
+   "log": "{\"ordinal\": 1, \"profile\": \"host-pair\", \"role\": \"owner\", \"kind\": \"start\"}\n[1, 2]\n",
+   "snapshots": 1,
+   "raises": "AttributeError",
+   "text": "'list' object has no attribute 'get'"
   }
  ],
  "relay": [
@@ -357,6 +371,23 @@
      ]
     }
    ]
+  },
+  {
+   "name": "an append that fails",
+   "polls": [
+    {
+     "raises": "FileExistsError",
+     "writes": [
+      "646961676e6f737469630a6f6273657276653a206120310a6f6273657276653a206220320a746f726e",
+      "6f6273657276653a206320330a"
+     ],
+     "offsets": [
+      37,
+      0
+     ],
+     "observed": []
+    }
+   ]
   }
  ],
  "supervise": [
@@ -471,7 +502,7 @@
   },
   {
    "argv": [
-    "<scratch>/unrunnable-44/case"
+    "<scratch>/unrunnable-47/case"
    ],
    "code": null,
    "entry": {
@@ -483,7 +514,7 @@
    "name": "a spawn that fails",
    "raises": "PermissionError",
    "ran": false,
-   "text": "[Errno 13] Permission denied: '<scratch>/unrunnable-44/case'",
+   "text": "[Errno 13] Permission denied: '<scratch>/unrunnable-47/case'",
    "written": {
     "starting-<pid>": "{\"boot\": \"0123abcd-0000-4000-8000-00000000beef\", \"case\": \"the::case\", \"custody\": \"unknown: the::case was starting when its supervisor ended\", \"episode\": \"e1\", \"pgid\": null, \"profile\": \"host-pair\", \"role\": \"owner\", \"supervisor\": <pid>}\n"
    }
