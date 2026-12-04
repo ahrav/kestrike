@@ -215,8 +215,14 @@ fn own_keeps_adjacent_opens_of_a_file_apart() {
 
 #[test]
 fn own_keeps_the_writing_open_of_a_file_made_behind_the_watch_apart_from_a_later_open() {
-    let bench = Bench::new("opens-late");
-    fs::remove_file(&bench.file).expect("the file is removed");
+    let scratch = Scratch::new("opens-late");
+    let watched = scratch.0.join("watched");
+    fs::create_dir(&watched).expect("the watched directory is made");
+    let bench = Bench {
+        file: watched.join("file"),
+        watched,
+        scratch,
+    };
     let mut own = Opens::own(&bench.watched);
     fs::write(&bench.file, b"read").expect("the file is written behind the watch");
     bench.read_by_a_second_process();
