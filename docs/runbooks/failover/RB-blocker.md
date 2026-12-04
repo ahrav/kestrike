@@ -884,7 +884,8 @@ While the remedy is open, the operator does not:
   `Family::RecoveryBlock` in `failover/rollout/formats.rs`): its sealed encoder writes `0x8005` on an area admitted
   as sealed blocks, and outside the crate's test build no attach of an `nvme` or `hdd` device reaches a root read.
   A mapped kind this build attaches no device of refuses where the fencer is built
-  (`SingleReachCheck::Unsupplied`), the driver's single-reach attaches refuse it as `AdmissionError::Binding` ahead
+  (`SingleReachCheck::Unsupplied`), the driver's single-reach attaches that reach their check of the mapped kind
+  refuse it there as `AdmissionError::Binding`, ahead
   of the device lock, and every other attach of the driver that reaches the device acceptance record with such a
   kind ends there with `SpdkAttachError::Unsupplied`, ahead of the allocation of the I/O queue pair. So no
   production attach of this build reaches that encoder, or the decoder of
