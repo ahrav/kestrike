@@ -54,7 +54,7 @@ The ignored case `storage::device::spdk::hardware_tests::cell::measure::built_at
 asserts that the tick reads `1 << 20` and names the tick it found when it fails; it opens no device. A block
 starts it by its exact name on each of its three executables, with no build between an executable's build and
 its probe: the block holds each ordinary executable's SHA-256 from its build to its probe and ends where a
-Command between them rebuilt the file. It ends unless the two ordinary executables each read one case failed
+command between them rebuilt the file. It ends unless the two ordinary executables each read one case failed
 with `install_run found 16` and exit 101, and the measure executable reads one case passed and exit 0.
 
 ## Commands
@@ -76,7 +76,8 @@ overlay=("$cell" "$measure/tape.jsonl" "$measure/samples.jsonl" "$measure/worklo
 probe=storage::device::spdk::hardware_tests::cell::measure::built_at_the_shipped_tick
 tree=../kestrike-start
 built() {
-  awk '/^ *Executable unittests src\/lib\.rs \(/ { sub(/^[^(]*\(/, ""); sub(/\)$/, ""); print; n++ }
+  awk '{ print > "/dev/stderr" }
+    /^ *Executable unittests src\/lib\.rs \(/ { sub(/^[^(]*\(/, ""); sub(/\)$/, ""); print; n++ }
     END { exit n != 1 }'
 }
 reads() {
@@ -113,7 +114,7 @@ cd "$tree"
 test ! -e Cargo.lock
 
 lane="$(CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \
-  cargo test -p kestrike --lib --no-run 2>&1 | tee /dev/stderr | built)"
+  cargo test -p kestrike --lib --no-run 2>&1 | built)"
 held="$(sha256sum "$lane")"
 cp Cargo.lock "$kind/Cargo.lock"
 cargo tree --locked -p kestrike -e normal,build,dev --prefix none -f '{p} {f}' \
@@ -127,14 +128,14 @@ CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \
 sha256sum --quiet -c <<<"$held"
 reads "$lane" 'install_run found 16' 'test result: FAILED\. 0 passed; 1 failed; .*' 'exit 101'
 
-release="$(cargo test --locked -p kestrike --lib --release --no-run 2>&1 | tee /dev/stderr | built)"
+release="$(cargo test --locked -p kestrike --lib --release --no-run 2>&1 | built)"
 held="$(sha256sum "$release")"
 cargo test --locked -p kestrike --lib --release -- storage::device::spdk::hardware_tests::cell::
 sha256sum --quiet -c <<<"$held"
 reads "$release" 'install_run found 16' 'test result: FAILED\. 0 passed; 1 failed; .*' 'exit 101'
 
-measured="$(KESTRIKE_MEASURE_INSTALL_RUN=shipped cargo test --locked -p kestrike --lib --release --no-run 2>&1 \
-  | tee /dev/stderr | built)"
+measured="$(KESTRIKE_MEASURE_INSTALL_RUN=shipped cargo test --locked -p kestrike --lib --release --no-run \
+  2>&1 | built)"
 copy="$kind/measure-$start-$head"
 staged="$(mktemp "$kind/measure.XXXXXX")"
 cp "$measured" "$staged"
@@ -160,7 +161,8 @@ test -z "${KESTRIKE_MEASURE_INSTALL_RUN+set}"
 head="$(git rev-parse HEAD)"
 probe=storage::device::spdk::hardware_tests::cell::measure::built_at_the_shipped_tick
 built() {
-  awk '/^ *Executable unittests src\/lib\.rs \(/ { sub(/^[^(]*\(/, ""); sub(/\)$/, ""); print; n++ }
+  awk '{ print > "/dev/stderr" }
+    /^ *Executable unittests src\/lib\.rs \(/ { sub(/^[^(]*\(/, ""); sub(/\)$/, ""); print; n++ }
     END { exit n != 1 }'
 }
 reads() {
@@ -178,21 +180,21 @@ cargo tree --locked -p kestrike -e normal,build,dev --prefix none -f '{p} {f}' \
   | sed -e 's/ (\*)$//' -e 's/ *$//' | LC_ALL=C sort -u | cmp - "$kind/closure.txt"
 
 lane="$(CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \
-  cargo test --locked -p kestrike --lib --no-run 2>&1 | tee /dev/stderr | built)"
+  cargo test --locked -p kestrike --lib --no-run 2>&1 | built)"
 held="$(sha256sum "$lane")"
 CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \
   cargo test --locked -p kestrike --lib -- storage::device::spdk::hardware_tests::cell::
 sha256sum --quiet -c <<<"$held"
 reads "$lane" 'install_run found 16' 'test result: FAILED\. 0 passed; 1 failed; .*' 'exit 101'
 
-release="$(cargo test --locked -p kestrike --lib --release --no-run 2>&1 | tee /dev/stderr | built)"
+release="$(cargo test --locked -p kestrike --lib --release --no-run 2>&1 | built)"
 held="$(sha256sum "$release")"
 cargo test --locked -p kestrike --lib --release -- storage::device::spdk::hardware_tests::cell::
 sha256sum --quiet -c <<<"$held"
 reads "$release" 'install_run found 16' 'test result: FAILED\. 0 passed; 1 failed; .*' 'exit 101'
 
-measured="$(KESTRIKE_MEASURE_INSTALL_RUN=shipped cargo test --locked -p kestrike --lib --release --no-run 2>&1 \
-  | tee /dev/stderr | built)"
+measured="$(KESTRIKE_MEASURE_INSTALL_RUN=shipped cargo test --locked -p kestrike --lib --release --no-run \
+  2>&1 | built)"
 copy="$kind/measure-$head-$head"
 staged="$(mktemp "$kind/measure.XXXXXX")"
 cp "$measured" "$staged"
