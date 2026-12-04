@@ -1327,6 +1327,35 @@ fn a_release_leaves_a_controller_on_the_kernel_driver_that_is_not_the_recorded_d
 }
 
 #[test]
+fn a_release_under_the_owner_lock_of_another_state_directory_is_refused_with_both_as_they_stood() {
+    let _quiet = spawn_quiet();
+    let handed = Handed::new();
+    let state = &handed.cell.state;
+    super::super::super::measure::mark(state, &handed.boot).unwrap();
+    let (empty, link) = (state.with_file_name("other"), state.with_file_name("link"));
+    std::fs::create_dir(&empty).unwrap();
+    std::os::unix::fs::symlink(state, &link).unwrap();
+    let over = |dir: &Path| Local {
+        binder: Binder::new(handed.cell.host.clone(), dir.to_owned()),
+        stated: nvme(),
+    };
+    let stood = || (handed.device(), listing(state), listing(&empty));
+    let before = stood();
+    let refused = "release: the owner lock is of another state directory".to_owned();
+    for whole in [None, Some(&handed.recorded)] {
+        let released = over(&empty).released_under(handed.cell.lock(), LOCAL_SERIAL, whole);
+        assert_eq!(released, Err(refused.clone()));
+        assert_eq!(stood(), before);
+    }
+    for dir in [state, &link] {
+        let released = over(dir).released_under(handed.cell.lock(), LOCAL_SERIAL, None);
+        let marked = released.unwrap_err();
+        assert!(marked.contains("unproven in this boot"), "{marked}");
+        assert_eq!(stood(), before);
+    }
+}
+
+#[test]
 fn the_release_s_writes_pass_the_override_of_a_controller_the_release_itself_bound() {
     use crate::bind::Kernel;
     let handed = Handed::new();
@@ -1526,7 +1555,10 @@ fn the_release_its_guard_the_admission_and_the_read_follow_the_binding_file_s_in
             ("pub(crate)fnrelease_under(", "fnreleased_under("),
             (
                 "{let(instance,boot)=(self.host.instance_and_boot())",
-                "{letstate=self.state_dir();let(instance,boot)=(self.host().instance_and_boot())",
+                "{letstate=lock.0.state_dir();\
+                 if!fs::canonicalize(self.state_dir()).is_ok_and(|own|own==state)\
+                 {returnErr(\"\".to_owned());}\
+                 let(instance,boot)=(self.host().instance_and_boot())",
             ),
             ("marked(&self.state_dir,&boot)", "marked(state,&boot)"),
             (&format!("={admission}"), &format!("=(self.{admission})")),
