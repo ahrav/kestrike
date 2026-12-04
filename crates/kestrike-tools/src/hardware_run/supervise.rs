@@ -407,9 +407,9 @@ impl<C: Clocks> Lane<'_, C> {
             group_alive(&leader, &self.proc).map_err(Error::Processes)
         };
         if !matches!(alive, Ok(false)) {
-            self.hold(child, entry)?;
-            if self.holds(child.id()) {
-                return alive.map(drop);
+            let hold = self.hold(child, entry);
+            if hold.is_err() || self.holds(child.id()) {
+                return alive.map(drop).and(hold);
             }
         }
         let stopped = reaped(child);

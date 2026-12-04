@@ -431,6 +431,10 @@ fn a_process_table_of_another_pid_namespace_is_refused_before_any_file() {
         Err(error) => panic!("the table is refused, not failed: {error}"),
         Ok(_) => panic!("a table that shows two ids is refused"),
     }
+    assert!(
+        !place.custody.exists() && place.markers().is_empty(),
+        "the refusal writes no marker"
+    );
     let own = place.host(&place.proc, place.observer.as_os_str());
     assert!(
         Lane::new(&own, role("owner", "{}"), &interrupt, System).is_ok(),

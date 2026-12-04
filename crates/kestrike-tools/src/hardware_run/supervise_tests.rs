@@ -954,7 +954,7 @@ fn an_exit_by_a_signal_is_the_signal_s_negated_number() {
 }
 
 #[test]
-fn a_log_write_past_the_file_size_limit_is_an_observer_failure() {
+fn a_log_write_past_the_file_size_limit_with_sigxfsz_ignored_is_a_recorded_failure_kind() {
     let place = Place::new("run-fsize");
     let interrupt = Interrupt::new();
     let run = Run::new(&place, "fsize");
@@ -1123,4 +1123,36 @@ fn a_lane_runs_one_case_until_its_ending_step() {
     if let Err(error) = lane.end(&mut next.0, &mut entry) {
         panic!("behind the ending step the next case runs and ends: {error}");
     }
+}
+
+#[test]
+fn a_leader_another_waiter_reaped_gives_echild_and_gets_nothing() {
+    let place = Place::new("run-reaped");
+    let interrupt = Interrupt::new();
+    let run = Run::new(&place, "exit");
+    let mut lane = live(
+        &place,
+        &place.observer,
+        role("owner", "{}"),
+        &interrupt,
+        System,
+    );
+    let mut entry = entry();
+    let mut reaped = started(&mut lane, &place, &run, "60", &mut entry);
+    let status = reaped
+        .0
+        .child
+        .wait()
+        .expect("the case's leader is reaped elsewhere");
+    assert_eq!(status.code(), Some(3));
+    match lane.end(&mut reaped.0, &mut entry) {
+        Err(Error::Process(error)) => assert_eq!(error.raw_os_error(), Some(libc::ECHILD)),
+        other => panic!("the ending step reports the reap elsewhere, not {other:?}"),
+    }
+    assert_eq!(
+        member(&entry, "stop"),
+        Value::Null,
+        "the ending step held nothing"
+    );
+    assert!(lane.held().is_empty());
 }
