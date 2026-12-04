@@ -80,7 +80,10 @@ runner artifact directory, unchanged, and `receipt.json`, which names both
 commits, each carried path with its blob ID at the head, the SHA-256 of this
 script, the runner and its selector as read at startup, each leg's
 `artifact.json` path and the SHA-256 of it and of each attempt output file
-taken after the leg ends, the leg's exit, verdict and wall time, the base
+taken after the leg ends, the leg's exit, verdict and wall time, the
+codegen-unit count the leg's `artifact.json` records for its build
+(`codegen_units`: 16 for a `--release` leg, which the runner builds at the
+loom lane's count, and null for a leg whose environment named none), the base
 streams that held the text, the result, and the command that repeats the run
 from the repository root with both revisions as full commit IDs.
 The base verdict reads the same attempt bytes that the receipt hashes. A
@@ -182,6 +185,16 @@ FRAMING = (
     r"note: (run with .*|Some details .*|panic did not contain expected string|expected panic with string value,)",
     r"\s*panic message: .*", r"\s*expected substring: .*", r"\s*found non-string value: .*",
 )
+
+
+def recorded_units(artifact):
+    """The codegen-unit count that the bytes of a leg's `artifact.json` record for the leg's build, or None where
+    they record none."""
+    try:
+        units = json.loads(artifact)["environment"].get("CARGO_PROFILE_RELEASE_CODEGEN_UNITS")
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None
+    return units if isinstance(units, str) else None
 
 
 def _load_runner(temp_root):
@@ -548,7 +561,7 @@ class Receipt:
         verdict = lines[-1] if lines else ""
         found = [line.split(": ", 1)[1] for line in stderr.splitlines() if line.startswith("artifact: ")]
         entry = {"exit": code, "verdict": verdict, "seconds": round(time.monotonic() - started, 3),
-                 "artifact": None, "sha256": None, "attempt_sha256": {}}
+                 "artifact": None, "sha256": None, "codegen_units": None, "attempt_sha256": {}}
         self.record["legs"][name] = entry
         return (code, verdict, *self.evidence(name, found[-1] if found else None, entry))
 
@@ -573,7 +586,7 @@ class Receipt:
         except OSError as error:
             entry["evidence_error"] = str(error)
             return None, {}
-        entry.update(artifact=str(artifact), sha256=digest(data),
+        entry.update(artifact=str(artifact), sha256=digest(data), codegen_units=recorded_units(data),
                      attempt_sha256={stream: digest(output) for stream, output in outputs.items()})
         return artifact, outputs
 

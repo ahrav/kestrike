@@ -626,6 +626,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
     /// The authority's report at one serving-clock reading: the two ages, the read gate's refusal and the withhold
     /// are all judged at that reading, so the report describes one instant and costs one clock reading and one
     /// gate evaluation.
+    #[inline(always)]
     pub fn authority_report(&self) -> AuthorityReport {
         let a = &self.authority;
         let now = a.reading();

@@ -168,7 +168,8 @@ CARGO = textwrap.dedent('''\
     with (state / "builds.txt").open("a") as out:
         out.write(json.dumps({"leg": tree.name, "argv": sys.argv[1:], "lock_held": held, "stdin": sys.stdin.read(),
                               "target_dir": os.environ.get("CARGO_TARGET_DIR"),
-                              "build_dir": os.environ.get("CARGO_BUILD_BUILD_DIR")}) + "\\n")
+                              "build_dir": os.environ.get("CARGO_BUILD_BUILD_DIR"),
+                              "units": os.environ.get("CARGO_PROFILE_RELEASE_CODEGEN_UNITS")}) + "\\n")
     if leg.get("replace"):
         Path(leg["replace"]).write_text("import sys\\nprint('Traceback (most recent call last): replaced')\\nsys.exit(1)\\n")
     if leg.get("build_hang"):
@@ -1050,7 +1051,7 @@ class RedGreen(unittest.TestCase):
         binaries.mkdir()
         (binaries / "-cargo").symlink_to(self.state / "cargo")
         env = dict(self.env, CARGO_TARGET_DIR="../shared", CARGO_BUILD_BUILD_DIR=str(self.root / "elsewhere"),
-                   PATH=f"{binaries}{os.pathsep}{self.env['PATH']}")
+                   CARGO_PROFILE_RELEASE_CODEGEN_UNITS="1", PATH=f"{binaries}{os.pathsep}{self.env['PATH']}")
         result = subprocess.run(self.command("--release", package="fixture-pkg", target="table_it", base=False,
                                              cargo="-cargo"), cwd=self.repo, text=True, capture_output=True, env=env)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -1064,6 +1065,11 @@ class RedGreen(unittest.TestCase):
             record = json.loads(Path(receipt["legs"][leg]["artifact"]).read_text())
             self.assertEqual((record["revision"], record["release"], record["package"], record["target"]),
                              (commit, True, "fixture-pkg", "table_it"))
+            # Each release leg builds at the loom lane's unit count, whatever count the invoking environment names,
+            # and the receipt holds the count the leg's own record names.
+            self.assertEqual(record["environment"]["CARGO_PROFILE_RELEASE_CODEGEN_UNITS"], "16")
+            self.assertEqual(receipt["legs"][leg]["codegen_units"], "16")
+        self.assertEqual([build["units"] for build in self.builds()], ["16", "16"])
         self.assertEqual(json.loads((self.state / "base-tree.json").read_text())["table_tests.rs"], "#[test]\n")
         self.assertEqual([build["argv"][:5] for build in self.builds()],
                          [["test", "-p", "fixture-pkg", "--test", "table_it"]] * 2)

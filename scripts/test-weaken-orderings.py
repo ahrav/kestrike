@@ -1762,6 +1762,7 @@ class RunCommand(unittest.TestCase):
         self.assertEqual((report["pins"]["STABLE"], report["pins"]["NIGHTLY"], report["pins"]["loom resolved"], report["pins"]["rustc"]),
                          (pins["STABLE"], pins["NIGHTLY"], f"v{pins['LOOM']}", f"rustc +{pins['STABLE']}-stub"))
         self.assertEqual((report["pins"]["host"], report["pins"]["cpus"], report["pins"]["CARGO_BUILD_JOBS"]), (os.uname().machine, os.cpu_count(), "3"))
+        self.assertEqual(report["pins"]["release codegen units"], "16")
         self.assertEqual((self.base / "work/copy/Cargo.lock").read_text(), "stub lock\n")
         self.assertEqual(report["pins"]["Cargo.lock sha256"], hashlib.sha256(b"stub lock\n").hexdigest())
         self.assertEqual([entry["exit"] for entry in report["baseline"]], [0] * len(RUN_TESTS))
@@ -1773,7 +1774,8 @@ class RunCommand(unittest.TestCase):
         label = f"row{[entry['id'] for entry in self.catalog['rows']].index(RUN_FENCE):02d}"
         outputs = set()
         for entry in report["baseline"] + report["rows"][RUN_FENCE]["results"]:
-            self.assertEqual(entry["command"], f'RUSTFLAGS="--cfg loom" cargo +{pins["STABLE"]} test -p kestrike --lib --release '
+            self.assertEqual(entry["command"], f'RUSTFLAGS="--cfg loom" CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 '
+                                               f'cargo +{pins["STABLE"]} test -p kestrike --lib --release '
                                                f'{entry["test"]} -- --exact')
             self.assertEqual(entry["digest"], hashlib.sha256(Path(entry["output"]).read_bytes()).hexdigest())
             self.assertTrue(Path(entry["output"]).is_relative_to(self.base / "work/evidence"), entry)
@@ -1804,13 +1806,18 @@ class RunCommand(unittest.TestCase):
         self.commit()
         ambient = {"RUSTC_WRAPPER": "sccache", "RUSTC": "/elsewhere/rustc", "CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS": "false",
                    "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER": "/elsewhere/run", "CARGO_BUILD_TARGET": "x86_64-unknown-linux-gnu",
-                   "CARGO_BUILD_BUILD_DIR": str(self.base / "elsewhere"), "RUSTDOCFLAGS": "--cfg x", "CARGO_BUILD_JOBS": None}
+                   "CARGO_BUILD_BUILD_DIR": str(self.base / "elsewhere"), "RUSTDOCFLAGS": "--cfg x", "CARGO_BUILD_JOBS": None,
+                   "CARGO_PROFILE_RELEASE_CODEGEN_UNITS": "1"}
         result, report = self.run_rows(RUN_FENCE, env=ambient)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIsNone(report["pins"]["CARGO_BUILD_JOBS"])
         target = str(self.base / "work/target-loom")
+        # The one profile variable a loom build runs under is the lane's unit count, whatever count the operator's
+        # environment names.
         for call in self.stub_calls():
-            self.assertEqual(call["env"], {"RUSTFLAGS": "--cfg loom", "CARGO_TARGET_DIR": target, "CARGO_BUILD_BUILD_DIR": target}, call)
+            self.assertEqual(call["env"], {"RUSTFLAGS": "--cfg loom", "CARGO_PROFILE_RELEASE_CODEGEN_UNITS": "16",
+                                           "CARGO_TARGET_DIR": target, "CARGO_BUILD_BUILD_DIR": target}, call)
+        self.assertEqual(report["pins"]["release codegen units"], "16")
 
     def test_a_pass_under_the_plant_survives(self):
         self.commit()

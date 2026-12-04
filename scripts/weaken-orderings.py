@@ -306,8 +306,11 @@ pass, which outlasts the lane's own 30-second grace.
   profile and output-directory variable (`RUSTC*`, `RUSTFLAGS`,
   `RUSTDOCFLAGS`, `CARGO_ENCODED_*FLAGS`, `CARGO_BUILD_*` but
   `CARGO_BUILD_JOBS`, `CARGO_TARGET_*`, `CARGO_PROFILE_*`) cleared;
-  `RUSTFLAGS="--cfg loom"`, `CARGO_TARGET_DIR` and `CARGO_BUILD_BUILD_DIR`
-  under `DIR`, plain Cargo status lines and a 60-minute deadline.
+  `RUSTFLAGS="--cfg loom"`, `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16`, the
+  count the loom lane builds the library test target at
+  (`LIBRARY_TEST_UNITS` of `scripts/rust-lane.sh`), `CARGO_TARGET_DIR` and
+  `CARGO_BUILD_BUILD_DIR` under `DIR`, plain Cargo status lines and a
+  60-minute deadline.
   `killed`: the test failed and a panic in its output reports the location
   of the one assertion, panic or `expect` whose message literal holds the
   entry's `failure`, the line of its macro or method name in the test's
@@ -342,6 +345,7 @@ between them; a planted row in progress holds no `agrees`. It is the
 record of a run that stops after its configuration checks. `report.json`
 holds `revision`, the copy's; `pins`, the toolchain pins with the `rustc`
 version, the host architecture, the CPU count, `CARGO_BUILD_JOBS`, the
+codegen units of the loom tests' release build (`release codegen units`), the
 loom version the copy resolved (`loom resolved`) and the digest of the
 workspace lock file the copy's builds use, the revision's own where it
 tracks one (`Cargo.lock sha256`, null when the copy holds none); `baseline` and, per row
@@ -349,7 +353,7 @@ under `rows`, the plant, `expected`, `results`, `seconds` and `agrees`, or
 for a skipped row `result` and `reason`; `mismatched`; `no verdict`, the
 rows with a test that no entry judged `killed` or `survived`; and the
 run's `seconds`, from the command's start to its last row. Each result
-holds the command (for a loom test with its `RUSTFLAGS`), `exit` (a GenMC
+holds the command (for a loom test with its `RUSTFLAGS` and unit count), `exit` (a GenMC
 case's own, an integer or null, with the lane's as `lane_exit`), its
 `seconds` (for a GenMC case, the whole lane run's), the output's path and
 sha256 digest, shared by the results of one run, and the result with its
@@ -1217,6 +1221,10 @@ TERM = {"CARGO_TERM_COLOR": "never", "CARGO_TERM_QUIET": "false"}
 # loom tests build without; `CARGO_BUILD_JOBS` stays.
 SHAPING_ENV = re.compile(r"^(?:RUSTC|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|RUSTFLAGS|RUSTDOCFLAGS|CARGO_ENCODED_RUSTFLAGS|"
                          r"CARGO_ENCODED_RUSTDOCFLAGS|CARGO_BUILD_(?!JOBS$)\w+|CARGO_TARGET_\w+|CARGO_PROFILE_\w+|LOOM_\w+)$")
+# The codegen units of the loom tests' release build of the library test target, as `LIBRARY_TEST_UNITS` of
+# scripts/rust-lane.sh sets them for the loom lane: the release profile's one unit does not fit this target's compiler
+# into a build runner's memory.
+LIBRARY_TEST_UNITS = "16"
 LOOM_PASS = re.compile(r"^test result: ok\. 1 passed; 0 failed; 0 ignored;", re.M)
 LOOM_FAIL = re.compile(r"^test result: FAILED\. 0 passed; 1 failed; 0 ignored;", re.M)
 LOOM_IGNORED = re.compile(r"^test result: ok\. 0 passed; 0 failed; 1 ignored;", re.M)
@@ -1277,11 +1285,12 @@ def workflow_pins(copy):
 
 
 def lane_env(work, pins):
-    """The loom lane's environment: the pins, every name `SHAPING_ENV` matches cleared, `--cfg loom`, the target and
-    build directories under `work` and plain Cargo status lines."""
+    """The loom lane's environment: the pins, every name `SHAPING_ENV` matches cleared, `--cfg loom`, the lane's
+    codegen units for a release build, the target and build directories under `work` and plain Cargo status lines."""
     env = {name: value for name, value in os.environ.items() if not SHAPING_ENV.match(name)}
     target = str(work / "target-loom")
-    return dict(env, **pins, **TERM, RUSTFLAGS="--cfg loom", CARGO_TARGET_DIR=target, CARGO_BUILD_BUILD_DIR=target)
+    return dict(env, **pins, **TERM, RUSTFLAGS="--cfg loom", CARGO_PROFILE_RELEASE_CODEGEN_UNITS=LIBRARY_TEST_UNITS,
+                CARGO_TARGET_DIR=target, CARGO_BUILD_BUILD_DIR=target)
 
 
 def stop_group(child, grace=STOP_GRACE, deliveries=(), spent=0):
@@ -1534,7 +1543,8 @@ class Runner:
             text = output.read_text(encoding="utf-8", errors="replace")
             if row is not None and REBUILT["loom"].search(text):
                 self.rebuilt = row
-            runs[("loom", test)] = {"command": f'RUSTFLAGS="{env["RUSTFLAGS"]}" {shlex.join(command)}', "exit": code, "seconds": seconds,
+            units = f'CARGO_PROFILE_RELEASE_CODEGEN_UNITS={env["CARGO_PROFILE_RELEASE_CODEGEN_UNITS"]}'
+            runs[("loom", test)] = {"command": f'RUSTFLAGS="{env["RUSTFLAGS"]}" {units} {shlex.join(command)}', "exit": code, "seconds": seconds,
                                     "output": str(output), "digest": genmc.sha256(output), "text": text}
         run = runs[("loom", test)]
         site = loom_site(test, failure, self.read) if failure else None
@@ -1622,6 +1632,7 @@ def run(work, selected):
     output["pins"]["host"] = os.uname().machine
     output["pins"]["cpus"] = os.cpu_count()
     output["pins"]["CARGO_BUILD_JOBS"] = os.environ.get("CARGO_BUILD_JOBS")
+    output["pins"]["release codegen units"] = lane_env(work, runner.pins)["CARGO_PROFILE_RELEASE_CODEGEN_UNITS"]
 
     def checkpoint(active):
         save(work / "progress.json", dict(output, active=active, seconds=round(time.monotonic() - started, 1)))

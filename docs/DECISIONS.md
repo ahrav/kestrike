@@ -988,6 +988,18 @@ every figure of spend.
   lies between two `kcmp` calls on one process, where the premise that stays
   either way, an install behind the last comparison, spans the rest of the
   pass and the wait of `ENTRY` behind it.
+- 2026-12-04 04:13. The release profile builds each crate as one codegen unit
+  (`codegen-units = 1` in the root manifest), and `cargo bench` and
+  `cargo test --release` inherit the key. Reason: a change of production code
+  is judged on a one-unit build, because under cargo's default of 16 units an
+  edit moves the cut between a crate's units and with it the instruction
+  counts of paths the edit never names. The build that shipped had 16 units,
+  so a head could read no slower where it was judged and slower where it
+  shipped. One build is now measured and shipped. The cost is the compile:
+  a crate's code generation runs on one thread and the compiler holds the
+  whole crate at once. LTO and `opt-level` stay cargo's defaults, and a build
+  root outside the workspace (the fuzz package, the reach tool, the GenMC
+  kernels) keeps its own profile.
 - 2026-12-04 04:50. The binder's fault case `rollback/discard-failed`
   declares, beside the deadline every case shares for its steps, the waits
   its binds cannot run without: three waits of the entry span for each of
@@ -1164,6 +1176,34 @@ every figure of spend.
   definitions; it clears Miri and leaves the sanitizer lanes as they were.
   The four crates that read a count or hold a start keep `test-support`.
   Review of pull request #2958 raised it.
+- 2026-12-04 09:40. The lanes and tools that make a release build of a test target holding the
+  `kestrike` module tree build it at 16 codegen units, where the release
+  profile builds one: the `loom` lane and the tag comparison, which build the
+  library test target, and the `fuzz` and `fuzz-smoke` lanes, which build the
+  instrumented worker (`LIBRARY_TEST_UNITS` of `scripts/rust-lane.sh`),
+  `scripts/weaken-orderings.py`, and the `--release` forms of
+  `scripts/reproduce-test.py` and `scripts/red-green.py`. Each sets
+  `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16` itself, over the count its
+  environment names, and records the count where its evidence stands: the
+  loom and fuzz lanes in `pins.txt`, the tag comparison in its build identity,
+  which its judgment refuses at another count, `weaken-orderings.py` in its
+  report's pins and commands, `reproduce-test.py` in `artifact.json`, and
+  `red-green.py` in each leg of its receipt. The loom commands that the
+  manifests and the models' texts give carry the same variable. Reason: the
+  library test target holds the crate's module tree and every unit test, and
+  at one unit its compiler passed 23 GiB on an aarch64 host and did not finish
+  inside 24 GiB, where at 16 units it peaks near 13 GiB, as it did before the
+  profile named a count. The worker's target holds the same module tree,
+  `fuzz-smoke` builds it on a runner whose step ends at 12288 MiB, and no
+  one-unit build of it was measured, so it keeps the count it had before the
+  profile named one; the instrumented worker ships nowhere, so the reason for
+  one unit does not reach it. The cost: the loom models, the tag comparison
+  and the worker's fuzz targets judge a 16-unit build of test code while a
+  one-unit build ships. The tag comparison's procedure names the count, and
+  its confirmation stays with the security and build owner. Tests of
+  `scripts/test-rust-lane.py` hold the lane script, the judge and the two
+  tools to one count, every function of the lane script that hands Cargo
+  `--release` to that count, and every documented loom command to it.
 - 2026-12-04 09:45. The child supervisor of `kept-threads` joins each of a child's two reader
   threads at the child's end, once the drain of its pipe finds the reader's
   sender gone, and keeps in its list only the handle of a reader whose pipe
@@ -1210,6 +1250,33 @@ every figure of spend.
   run until the next landing folds. The mode reads the commit and never the
   work tree, so an entry file that no commit holds yet fails no run on the tip
   of `main`.
+- 2026-12-04 10:40. `Watermark` keeps its marks in one allocation in entry order, one mark an
+  entry, and finds a mark by binary search, where it kept a B-tree map; a
+  result of a held key is checked and raised with one search. Reason: a log
+  that keeps the watermark it last recorded, as the simulated store's and
+  every in-memory log does, copies the whole watermark once a record and
+  drops the copy it held. A map's copy allocates and fills a node for every
+  few marks and its drop visits every mark, so at 64 shards that copy and
+  drop were more than a third of a reconciler step over such a log, and with the
+  release profile at one codegen unit they read slower than at 16. One
+  allocation makes the copy one allocation and one copy of the marks and
+  the drop one release, at any unit count. The cost: a mark of a new entry
+  moves the marks above it, where the map found a leaf, so the first mark of
+  a record in a watermark of a hundred thousand marks moves megabytes; it
+  comes once a record, beside the log write that makes it durable. The file
+  format, the order of the encoded marks and every refusal of the decoder
+  stay as they were, and the decoder sorts the marks of a file whose slots
+  hold them in another order.
+- 2026-12-04 10:45. `Volume::authority_report` is `#[inline(always)]`. Reason: the report is
+  a value of twelve fields and 120 bytes that the function writes through a
+  pointer, so a caller that keeps it copies it again, and beside the release
+  profile's one codegen unit the read of a serving owner's report took more
+  instructions than under 16 units, part of them in the function's own
+  body, where the compiler read two of the authority's fields a second
+  time. Inlined, each caller builds the report where it keeps it and reads
+  only the fields it uses: the status read and the owner's report entry both
+  take fewer instructions and less time than they did under 16 units. The
+  cost is the body's text once for each of the owner's six reads of it.
 - 2026-12-04 11:35. `step` of `scripts/rust-lane.sh` writes one line to the lane's output behind
   each step's command: the step's name, the whole seconds the command took and,
   for a command under `deadline`, its limit. The workspace lane's deadlines stay
@@ -1242,6 +1309,15 @@ every figure of spend.
   decide no kind of `maps` or `records`. The push hook starts its `--base`
   alone and the workflow reaches it only through that self-test, and it has no
   kind to hand on, so `ARTIFACT_MAP_STARTS` takes no row.
+- 2026-12-04 12:40. `Client::settle_one` of the store client carries `#[inline]`. Reason: every
+  single-record read and write of the client ends in it, and whether the
+  compiler inlines it into those callers moved with the size of unrelated
+  code: beside the watermark's new form it became a function of its own, and
+  a provisioning step took 68 instructions more than with it inlined, the
+  call and the result's copy through memory. With the hint each of the six
+  reconciler steps measured over the production library takes fewer
+  instructions than it did before the watermark changed. The cost is the
+  body's text at its six call sites, which it had there before.
 - 2026-12-04 13:19. Step 9 of `docs/runbooks/failover/RB-activation.md` names `Duties::linked` as the fourth builder of serving
   duties in its action, its bullets, its invariant, its deviation and its evidence, and keeps its heading, "Serving
   duties hold a capture policy, a roll cap and the request intake". Reason: the heading's anchor is linked from
