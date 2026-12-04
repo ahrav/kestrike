@@ -347,8 +347,8 @@ impl<C: Clocks> Lane<'_, C> {
         stop
     }
 
-    /// `survivors` reads the process table once, with the group running, so a member that a fork
-    /// replaces during that read can be missed.
+    /// `survivors` asks [`group_alive`] once, with the group running; its two passes over the process
+    /// table narrow, and leave open, the window in which a member that a fork replaces goes unseen.
     fn survivors(&self, child: &Child, entry: &mut Object) -> Result<bool, Error> {
         let leader = Leader::new(child).map_err(Error::Custody)?;
         let alive = group_alive(&leader, &self.proc).map_err(Error::Processes)?;
@@ -445,8 +445,9 @@ impl<C: Clocks> Lane<'_, C> {
 
     /// `reap` reaps an exited leader whose group [`group_alive`] finds empty. Where the group holds
     /// another member or cannot be read, `reap` holds it, and reaps the leader only where that hold
-    /// finds the group gone. The census is one read of a running group, so a member that a fork
-    /// replaces during that read can be missed and reach [`process::stop_group`].
+    /// finds the group gone. The census is one call of [`group_alive`] on a running group, two passes
+    /// over the process table, so a member that a fork replaces between a listing and a read can be
+    /// missed and reach [`process::stop_group`].
     fn reap(&mut self, child: &mut Child, entry: &mut Object) -> Result<(), Error> {
         let alive = {
             let leader = Leader::new(child).map_err(Error::Custody)?;
