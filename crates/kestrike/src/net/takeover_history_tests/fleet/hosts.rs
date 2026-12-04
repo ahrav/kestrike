@@ -1256,6 +1256,9 @@ pub(crate) struct HostActor {
     pub(crate) member: usize,
     pub(crate) host: Host,
     pub(crate) up: Up,
+    /// The round of the host's latest crash, or of the hosts' start for a host that never crashed. While the host is
+    /// down, [`Fleet::end_due`] counts the loss bound from it.
+    pub(super) stopped: u64,
     pub(crate) boot: u8,
     pub(crate) agent: Option<Agent>,
     /// The shard records of the host's zone as the host last read them.
@@ -3312,6 +3315,7 @@ impl<'c> Fleet<'c> {
                 member,
                 host: of.host,
                 up: Up::Down,
+                stopped: self.round,
                 boot: 0,
                 agent: None,
                 records: Vec::new(),
@@ -4318,9 +4322,11 @@ impl<'c> Fleet<'c> {
         for at in 0..self.cells.len() {
             self.end_wait(at, member);
         }
+        let round = self.round;
         let host = &mut self.hosts[member];
         host.up = up;
         if up == Up::Down {
+            host.stopped = round;
             host.agent = None;
             host.inbox.clear();
             host.probes.clear();
@@ -4690,9 +4696,11 @@ impl<'c> Fleet<'c> {
     /// unsettled round clears it again. `ReconLog::settled` records
     /// whether the phase has stayed settled through the fixpoint count's ticks or has passed
     /// [`REPAIR_SETTLE_ROUNDS`] with a shard unsettled or no reclaim due. The fixpoint count starts at a settled round
-    /// on which every loop's plan is empty and no reclaim is due ([`Fleet::unwinding`]). A run whose shards are all
-    /// settled ends only with no reclaim due: while one is due it goes on past the bound, to the host loop's horizon
-    /// if the reclaim never completes.
+    /// on which every loop's plan is empty, no reclaim is due ([`Fleet::unwinding`]) and no end of a down host's
+    /// live attach is due ([`Fleet::end_due`]), which holds the start for at most
+    /// [`LOSS_ROUNDS`](super::reconcile::LOSS_ROUNDS) behind the host's crash. A run whose shards are all settled
+    /// ends only with no reclaim due: while one is due it goes on past the bound, to the host loop's horizon if the
+    /// reclaim never completes.
     /// A shard that both serves with a standby and carries a blocker other than `VolumeImpaired` counts as
     /// unsettled.
     pub(super) fn settle_phase(&mut self, live: &Live<'_>) {
@@ -4737,7 +4745,7 @@ impl<'c> Fleet<'c> {
         // reclaim is due: that run goes on until the reclaim completes or the host loop's horizon names the stall.
         let late = turns > REPAIR_SETTLE_ROUNDS && !(done && unwinding);
         self.recon.settled = ended || late;
-        let quiet = self.quiet() && !unwinding;
+        let quiet = self.quiet() && !unwinding && !self.end_due();
         self.recon.sample(done, quiet);
     }
 
@@ -4750,6 +4758,43 @@ impl<'c> Fleet<'c> {
     /// A flip follows the write of its replacement's attach record, so the active volume's record is stored.
     pub(super) fn unwinding(&self) -> bool {
         use crate::failover::records::EventKind;
+        self.leftover(|_, event| event.kind == EventKind::Ended)
+    }
+
+    /// Whether the record of a shard's active volume holds, at `E > 0`, a live attach of a down host outside the
+    /// shard record's owner and standby roles: the loop's `End` of that attach is due. The zone loop plans the end
+    /// of a lost host's attach from the tick on which its evidence reads the host lost (`Zone::ends` in
+    /// `failover::zone_loop::plan`), some report periods after the loss, and its plans before that tick hold no
+    /// step for the attach; the `Ended` entry its write leaves makes the reclaim due ([`Fleet::unwinding`]). The
+    /// takeovers of the lost host's shards can serve with their new standbys inside that wait, so a count that
+    /// started on the empty plan would hold the loop's end, detach and release of each such attach. A host that
+    /// runs or is paused owes no end by this reading.
+    ///
+    /// The end is due for [`LOSS_ROUNDS`](super::reconcile::LOSS_ROUNDS) rounds behind the host's crash and for none
+    /// after. Inside them a loop that ran before the crash reads the host lost. Past them, with the host not read
+    /// lost, the count starts over the live attach and holds every write and call the loop makes from there on.
+    ///
+    /// The bound does not hold for a loop incarnation that started behind the crash. It counts the host's silence
+    /// from its own baseline, so it can read the host lost, and plan the end, later than the bound. For that
+    /// incarnation the settle phase waits [`AGE_ROUNDS`](super::reconcile::AGE_ROUNDS) behind its start
+    /// ([`Fleet::settle_starts`]), and no count starts ahead of the settle phase.
+    pub(super) fn end_due(&self) -> bool {
+        use crate::failover::records::EventKind;
+        let down = |host: Host| {
+            self.member_of(host).is_some_and(|member| {
+                let host = &self.hosts[member];
+                host.up == Up::Down && self.round - host.stopped <= super::reconcile::LOSS_ROUNDS
+            })
+        };
+        self.leftover(|host, event| event.kind == EventKind::Attach && down(host))
+    }
+
+    /// Whether the record of some shard's active volume holds, at `E > 0`, a host outside the shard record's owner
+    /// and standby roles whose latest entry `reads` true.
+    fn leftover(
+        &self,
+        reads: impl Fn(Host, &crate::failover::records::AttachmentEvent) -> bool,
+    ) -> bool {
         (0..self.cells.len()).any(|at| {
             let record = self.record_now(at);
             if record.attempts == 0 {
@@ -4762,7 +4807,7 @@ impl<'c> Fleet<'c> {
             hosts.into_iter().filter(|&host| !roles(host)).any(|host| {
                 volume
                     .latest(host)
-                    .is_some_and(|(_, event)| event.kind == EventKind::Ended)
+                    .is_some_and(|(_, event)| reads(host, event))
             })
         })
     }

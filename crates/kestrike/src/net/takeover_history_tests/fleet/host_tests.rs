@@ -5608,8 +5608,13 @@ fn a_restart_over_a_replacement_whose_tenure_published_loads_that_checkpoint_war
 /// alone, H0's fresh activation serves the replacement cold, its duties publish capture 1 of that tenure and the
 /// reconciler names H2 standby on the replacement. H0 is then lost for good: H2 takes s3 over at `E = 2` with a
 /// warm source of that checkpoint, which holds no entry, so its sweep counts no retained object. The cold start is
-/// counted once, the zone log holds no restart of s3, and every named verdict passes. The test reads the
-/// takeover's warm source and the named verdicts; it reads neither the scenario's outcome nor the run's credit.
+/// counted once, the zone log holds no restart of s3, and every named verdict passes.
+///
+/// Every shard of this run serves with a standby one round before the tick on which the zone loop reads H0 lost
+/// and ends its four leftover attaches, on a sample that finds every plan empty and no entry ended. The end of
+/// those attaches is due there (`Fleet::end_due`), so the fixpoint count starts behind the loop's `End`, `Detach`
+/// and `ReleaseAttach` of each, counts no write and no call over its ticks, and the run earns the lone loss's
+/// credit.
 #[test]
 fn a_takeover_over_a_replacement_whose_tenure_published_loads_that_checkpoint_warm() {
     let script =
@@ -5635,6 +5640,135 @@ fn a_takeover_over_a_replacement_whose_tenure_published_loads_that_checkpoint_wa
     for (name, verdict) in report.verdicts.named() {
         assert_eq!(verdict, &Verdict::Pass, "{name}");
     }
+    assert_eq!(reclaims_of_h0(&report), [4, 4, 4]);
+    let (settled, ended) = settled_and_first_end_of_h0(&report);
+    assert!(settled < ended, "settled at {settled}, ended at {ended}");
+    assert_eq!(report.recon.after_settle, Some((0, 0)));
+    assert!(report.recon.fixpoint_ticks >= super::reconcile::FIXPOINT_TICKS);
+    assert_eq!(hosts::expected(&report), Verdict::Pass);
+    assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
+}
+
+/// The zone loop's `End`, `Detach` and `ReleaseAttach` steps of H0's attaches that the run logged, by count.
+fn reclaims_of_h0(report: &Report) -> [usize; 3] {
+    use super::reconcile::Reclaim;
+    let reclaims = &report.recon.reclaims;
+    [Reclaim::End, Reclaim::Detach, Reclaim::Release].map(|phase| {
+        let of_h0 = |(_, of, host): &&(u32, Reclaim, u64)| *of == phase && *host == H0;
+        reclaims.iter().filter(of_h0).count()
+    })
+}
+
+/// The round on which every shard first read settled, and the round of the tick whose actuation first ended an
+/// attach of H0, both since the hosts started.
+fn settled_and_first_end_of_h0(report: &Report) -> (u64, u64) {
+    use crate::failover::zone_loop::plan::Step;
+    let phase = report.recon.settle.expect("the settle phase");
+    let settled = phase.started + phase.turns.expect("every shard settled");
+    let mut outcomes = report.recon.outcomes.iter();
+    let ended = outcomes.find(|stepped| {
+        matches!(stepped.step, Step::End { host, .. } if host.get() == H0) && stepped.advanced()
+    });
+    (settled, ended.expect("an end of H0's attach").round)
+}
+
+/// Control: a loop that works behind its fixpoint in that run fails LOOP-FIXPOINT. Under `Plant::SettledWrite` loop
+/// 0's store rewrites zone 1's census on the first reconciler round inside the fixpoint count. The count starts
+/// behind the loop's twelve reclaim steps of H0's attaches, so it holds the plant's write and none of theirs: the
+/// rule fails at one write and no call.
+#[test]
+fn control_a_store_write_behind_the_reclaim_of_the_lost_host_s_attaches_fails_the_fixpoint_rule() {
+    let script =
+        lost_alone_then_h0_crashes(the_replacement_names_a_checkpoint_under_a_standby, None);
+    let config = Config::lost_alone(1).hostile(Plant::SettledWrite, 0);
+    let (report, _) = scripted_restoring(&config, script, hosts::FAULTED);
+    assert!(report.planted, "the plant's write committed");
+    assert_eq!(reclaims_of_h0(&report), [4, 4, 4]);
+    let (settled, ended) = settled_and_first_end_of_h0(&report);
+    assert!(settled < ended, "settled at {settled}, ended at {ended}");
+    let fixpoint = "a settled zone's loop made a store write or a mutating call";
+    let failed = Verdict::Fail(fixpoint, "1 writes, 0 calls".into());
+    assert_eq!(hosts::expected(&report), failed, "{}", report.summary());
+    assert_eq!(report.credit(), failed);
+}
+
+/// The run of `config`'s fleet under `script`, a script that loses H0 for good, in which the zone double lists H0's
+/// instance running with healthy checks from the first round on which H0 is down and every shard's record names
+/// another owner and a standby other than H0. H0's reports stay silent, and silence beside a running instance
+/// reads unknown and never lost (LOST-NEEDS-TWO-CLASSES in `failover::zone_loop::evidence`), so the loop plans no
+/// end of H0's leftover attaches for the rest of the run. Up to that round the host loop stops a round at a time,
+/// at a horizon of the round it stands in.
+fn played_with_h0_listed_running(config: &Config, script: Vec<Episode>) -> Report {
+    use crate::failover::zone_loop::evidence::InstanceState;
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.faults = Faults::new(script, fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    let _guards = super::guards(config);
+    let played = fleet.play_script_with(draws, |fleet, live, slots| {
+        let h0 = fleet.hosts.iter().position(|host| host.host.get() == H0);
+        let h0 = h0.expect("H0's member");
+        let moved = |fleet: &Fleet<'_>| {
+            (0..fleet.cells.len()).all(|at| {
+                let record = fleet.record_now(at);
+                record.owner.get() != H0 && record.standby.is_some_and(|host| host.get() != H0)
+            })
+        };
+        let horizon = fleet.horizon;
+        while fleet.hosts[h0].up != hosts::Up::Down || !moved(fleet) {
+            fleet.horizon = fleet.round - fleet.host_start;
+            let stopped = fleet.run_hosts(live, slots);
+            assert!(matches!(stopped, Err(Stopped::Stalled(_))), "{stopped:?}");
+        }
+        assert!(fleet.end_due(), "the end of H0's leftover attaches is due");
+        fleet.list_instance(h0, InstanceState::Running);
+        fleet.horizon = horizon;
+        fleet.run_hosts(live, slots)
+    });
+    played.expect("a run inside the limits")
+}
+
+/// A loop that never ends a down host's attach still meets LOOP-FIXPOINT: the end that is due for the attach holds
+/// the count's start for a bounded wait and no longer. In the takeover's run the zone double lists H0's instance
+/// running from the round no shard's record names H0 and each names a standby
+/// ([`played_with_h0_listed_running`]), so the loop never reads H0 lost and logs no `End`, `Detach` or
+/// `ReleaseAttach` of its four leftover attaches. The fixpoint count starts behind that wait, and under
+/// `Plant::SettledWrite` loop 0's store rewrites zone 1's census on the first reconciler round inside it: the rule
+/// fails at one write and no call.
+#[test]
+fn a_store_write_behind_an_attach_of_a_down_host_that_the_loop_never_ends_fails_the_fixpoint_rule()
+{
+    let script =
+        lost_alone_then_h0_crashes(the_replacement_names_a_checkpoint_under_a_standby, None);
+    let config = Config::lost_alone(1).hostile(Plant::SettledWrite, 0);
+    let report = played_with_h0_listed_running(&config, script);
+    assert_eq!(reclaims_of_h0(&report), [0, 0, 0]);
+    let fixpoint = "a settled zone's loop made a store write or a mutating call";
+    let failed = Verdict::Fail(fixpoint, "1 writes, 0 calls".into());
+    assert_eq!(hosts::expected(&report), failed, "{}", report.summary());
+    assert!(report.planted, "the plant's write committed");
+    assert_eq!(report.credit(), failed);
+}
+
+/// Control: the write fails that run and not the attach the loop never ends. The same run with no plant starts its
+/// fixpoint count past the loss bound, over H0's four live attaches, counts no write and no call over at least
+/// `FIXPOINT_TICKS` ticks, and earns the lone loss's credit with every named verdict passing.
+#[test]
+fn control_a_loop_that_never_ends_a_down_host_s_attach_and_writes_nothing_meets_the_fixpoint_rule()
+{
+    let script =
+        lost_alone_then_h0_crashes(the_replacement_names_a_checkpoint_under_a_standby, None);
+    let report = played_with_h0_listed_running(&Config::lost_alone(1), script);
+    assert!(!report.planted);
+    assert_eq!(reclaims_of_h0(&report), [0, 0, 0]);
+    for (name, verdict) in report.verdicts.named() {
+        assert_eq!(verdict, &Verdict::Pass, "{name}");
+    }
+    assert_eq!(report.recon.after_settle, Some((0, 0)));
+    assert!(report.recon.fixpoint_ticks >= super::reconcile::FIXPOINT_TICKS);
+    assert_eq!(hosts::expected(&report), Verdict::Pass);
+    assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
 }
 
 /// Whether s3's replacement has a tenure that followed a planned exit: a tenure of the cell ended its duties
