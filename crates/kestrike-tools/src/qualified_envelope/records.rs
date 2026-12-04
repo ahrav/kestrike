@@ -23,7 +23,9 @@ use crate::text::{Text, newlines, text};
 
 use super::refusal::{Refusal, WriterFault};
 
-pub(super) const ARTIFACT_FIELDS: [&str; 8] = [
+/// The members an artifact reference holds, in the order of the `lacks` sentence and of the reference
+/// [`artifact_reference`] returns.
+const ARTIFACT_FIELDS: [&str; 8] = [
     "target",
     "rustflags",
     "generated",
@@ -34,50 +36,28 @@ pub(super) const ARTIFACT_FIELDS: [&str; 8] = [
     "source",
 ];
 
-/// A line a record or bindings file records: the field it fills and the pattern whose first capture
-/// gives the field's value.
-pub(super) struct Line {
-    pub(super) name: &'static str,
-    pub(super) pattern: Regex,
+/// The patterns of the lines an install record and its bindings file record, each whose first capture
+/// gives the field of [`Recorded`] of its name.
+struct Patterns {
+    target: Regex,
+    header_digest: Regex,
+    generator_digest: Regex,
+    generator: Regex,
 }
 
-fn line(name: &'static str, pattern: &str) -> Line {
-    Line {
-        name,
-        pattern: compiled(pattern),
-    }
-}
-
-/// The kind word and the two lines of the install record and then of its bindings file, in the order
-/// [`recorded`] checks them.
-pub(super) static RECORDED: LazyLock<[(&str, [Line; 2]); 2]> = LazyLock::new(|| {
-    [
-        (
-            "record",
-            [
-                line("target", &format!(r"(?m)^Target: ({NONSPACE}+)\.")),
-                line("header_digest", r"(?m)^Header digest: ([0-9a-f]{64})$"),
-            ],
-        ),
-        (
-            "bindings",
-            [
-                line(
-                    "generator_digest",
-                    r"(?m)^// Generator digest: ([0-9a-f]{64})$",
-                ),
-                line("generator", r"(?m)^// (bindgen [^\n]*)$"),
-            ],
-        ),
-    ]
+static RECORDED: LazyLock<Patterns> = LazyLock::new(|| Patterns {
+    target: compiled(&format!(r"(?m)^Target: ({NONSPACE}+)\.")),
+    header_digest: compiled(r"(?m)^Header digest: ([0-9a-f]{64})$"),
+    generator_digest: compiled(r"(?m)^// Generator digest: ([0-9a-f]{64})$"),
+    generator: compiled(r"(?m)^// (bindgen [^\n]*)$"),
 });
 
 /// The line of an install record that names its generated output.
-pub(super) static OUTPUT: LazyLock<Regex> =
+static OUTPUT: LazyLock<Regex> =
     LazyLock::new(|| compiled(&format!(r"(?m)^Output: ({NONSPACE}+)$")));
 
 /// A line of the controlled native build's lineage in an install record.
-pub(super) static LINEAGE_LINE: LazyLock<Regex> =
+static LINEAGE_LINE: LazyLock<Regex> =
     LazyLock::new(|| compiled(r"(?m)^(Source|Patches|Build inputs|Compilers|Configure|Archive): "));
 
 const INSTALLS: &str = "crates/spdk-sys/src/generated/installs";
@@ -146,12 +126,15 @@ fn parts(path: &Text) -> (&'static str, Vec<Text>) {
 }
 
 fn assembled(root: &str, names: &[Text]) -> Text {
-    if root.is_empty() && names.is_empty() {
-        return Text::from(".");
+    match (root, names) {
+        ("", []) => Text::from("."),
+        ("", names) => Text::join("/", names),
+        (root, names) => {
+            let mut assembled = Text::from(root);
+            assembled.push_text(&Text::join("/", names));
+            assembled
+        }
     }
-    let mut assembled = Text::from(root);
-    assembled.push_text(&Text::join("/", names));
-    assembled
 }
 
 pub(super) fn pure(path: &Text) -> Text {
@@ -191,7 +174,7 @@ fn os_path(path: &Text) -> Option<PathBuf> {
     (!os.as_bytes().contains(&0)).then(|| PathBuf::from(os))
 }
 
-enum Unread {
+pub(super) enum Unread {
     Os(io::Error),
     Unencodable,
     /// An allocation failure of the read's buffer, which carries no errno.
@@ -199,7 +182,7 @@ enum Unread {
 }
 
 impl Unread {
-    fn of(error: io::Error) -> Self {
+    pub(super) fn of(error: io::Error) -> Self {
         if exhausted(&error) {
             Self::Exhausted
         } else {
@@ -207,15 +190,23 @@ impl Unread {
         }
     }
 
-    /// `head` and the operating system's error text for a failed read, or the fault of a path the file
-    /// system cannot encode or of a buffer it could not allocate.
-    fn refusal(self, path: &Text, head: Text) -> Refusal {
+    /// The sentence `unreadable [<kind> ]<path>: <error>` for a failed read, or the fault of a path the
+    /// file system cannot encode or of a buffer it could not allocate.
+    pub(super) fn refusal(self, path: &Text, kind: Option<&str>) -> Refusal {
         match self {
-            Self::Os(error) => Refusal::Sentence(text!(head, error.to_string())),
+            Self::Os(error) => unreadable(kind, path, &error.to_string()),
             Self::Unencodable => WriterFault::Unencodable { path: path.clone() }.into(),
             Self::Exhausted => WriterFault::Exhausted { path: path.clone() }.into(),
         }
     }
+}
+
+fn unreadable(kind: Option<&str>, path: &Text, reason: &str) -> Refusal {
+    let head = match kind {
+        Some(kind) => text!("unreadable ", kind, " "),
+        None => Text::from("unreadable "),
+    };
+    Refusal::Sentence(text!(head, path, ": ", reason))
 }
 
 /// An allocation failure of a read's buffer carries no errno, where the system's `ENOMEM` carries one
@@ -227,6 +218,13 @@ pub(super) fn exhausted(error: &io::Error) -> bool {
 /// `read_whole` reads the file at `path` through one descriptor and closes it once; a failed close
 /// takes the place of the read's outcome.
 pub(super) fn read_whole(path: &Path) -> io::Result<Vec<u8>> {
+    read_closed(path, close)
+}
+
+pub(super) fn read_closed(
+    path: &Path,
+    close: impl FnOnce(File) -> io::Result<()>,
+) -> io::Result<Vec<u8>> {
     let mut file = File::open(path)?;
     let mut read = Vec::new();
     let outcome = file.read_to_end(&mut read).map(|_| read);
@@ -245,25 +243,26 @@ fn read_text(path: &Text) -> Result<Option<String>, Unread> {
 }
 
 /// The JSON value at `path`, or the sentence `unreadable <what> <path>: <reason>` where the read fails
-/// with an OS error, the path is unencodable, or the bytes are no UTF-8 or no JSON. A buffer that
-/// cannot be allocated gives [`WriterFault::Exhausted`].
+/// with an OS error, the path is unencodable, or the bytes are no UTF-8 or no JSON. A buffer of the
+/// read or a reservation of the JSON reader that finds no room gives [`WriterFault::Exhausted`].
 pub(super) fn read_json(path: &Text, what: &str) -> Result<Value, Refusal> {
-    let unreadable =
-        |reason: String| Refusal::Sentence(text!("unreadable ", what, " ", path, ": ", reason));
+    let unreadable = |reason: &str| unreadable(Some(what), path, reason);
+    let exhausted = || WriterFault::Exhausted { path: path.clone() }.into();
     let read = match read_text(path) {
         Ok(Some(read)) => read,
-        Ok(None) => return Err(unreadable("the bytes are no UTF-8".to_owned())),
-        Err(Unread::Os(error)) => return Err(unreadable(error.to_string())),
+        Ok(None) => return Err(unreadable("the bytes are no UTF-8")),
+        Err(Unread::Os(error)) => return Err(unreadable(&error.to_string())),
         Err(Unread::Unencodable) => {
             return Err(unreadable(
-                "the path holds a code point the file system cannot encode".to_owned(),
+                "the path holds a code point the file system cannot encode",
             ));
         }
-        Err(Unread::Exhausted) => {
-            return Err(WriterFault::Exhausted { path: path.clone() }.into());
-        }
+        Err(Unread::Exhausted) => return Err(exhausted()),
     };
-    json::parse(&read).map_err(|error| unreadable(error.to_string()))
+    match json::try_parse(&read) {
+        Ok(parsed) => parsed.map_err(|error| unreadable(&error.to_string())),
+        Err(_) => Err(exhausted()),
+    }
 }
 
 /// `read_record` refuses with `unreadable <kind> <path>: <error>` where the read fails. A path the
@@ -273,7 +272,7 @@ fn read_record(path: &Text, kind: &str) -> Result<String, Refusal> {
     match read_text(path) {
         Ok(Some(read)) => Ok(read),
         Ok(None) => Err(WriterFault::Undecoded { path: path.clone() }.into()),
-        Err(unread) => Err(unread.refusal(path, text!("unreadable ", kind, " ", path, ": "))),
+        Err(unread) => Err(unread.refusal(path, Some(kind))),
     }
 }
 
@@ -286,7 +285,7 @@ fn read_record(path: &Text, kind: &str) -> Result<String, Refusal> {
 pub(super) fn sha256(path: &Text) -> Result<Text, Refusal> {
     read_bytes(path)
         .map(|bytes| Text::from(hexdigest(&bytes)))
-        .map_err(|unread| unread.refusal(path, text!("unreadable ", path, ": ")))
+        .map_err(|unread| unread.refusal(path, None))
 }
 
 /// Whether `path` in pure form, links followed, names a regular file. `is_file` returns `false` for a
@@ -305,41 +304,45 @@ pub(super) fn is_file(path: &Text) -> Result<bool, Refusal> {
     })
 }
 
-/// The first capture of `line`'s pattern in `read`, or the sentence `<path> records no <name> line`.
-fn captured(read: &str, path: &Text, line: &Line) -> Result<Text, Refusal> {
-    match line.pattern.captures(read) {
+/// The first capture of `pattern` in `read`, or the sentence `<path> records no <name> line`.
+fn captured(read: &str, path: &Text, pattern: &Regex, name: &str) -> Result<Text, Refusal> {
+    match pattern.captures(read) {
         Some(found) => Ok(Text::from(&found[1])),
         None => Err(Refusal::Sentence(text!(
             path,
             " records no ",
-            line.name.replace('_', " "),
+            name,
             " line"
         ))),
     }
 }
 
 /// The lines of [`RECORDED`] in the install record at `record` and the bindings file at `bindings`,
-/// read in that order, each file's two lines in order.
+/// read in that order: the target and the header digest of the record, then the generator digest and
+/// the generator of the bindings.
 ///
 /// # Errors
 ///
 /// `recorded` refuses with `unreadable <kind> <path>: <error>` where a read fails and with
-/// `<path> records no <name> line` for the first line it misses, and faults where a file's bytes are
-/// no UTF-8.
+/// `<path> records no <name> line` for the first line it misses, and returns the faults of
+/// [`read_record`]: [`WriterFault::Unencodable`], [`WriterFault::Exhausted`] and
+/// [`WriterFault::Undecoded`].
 pub(super) fn recorded(record: &Text, bindings: &Text) -> Result<Recorded, Refusal> {
-    let [
-        (record_kind, [target, header_digest]),
-        (bindings_kind, [generator_digest, generator]),
-    ] = &*RECORDED;
-    let read = read_record(record, record_kind)?;
-    let target = captured(&read, record, target)?;
-    let header_digest = captured(&read, record, header_digest)?;
-    let read = read_record(bindings, bindings_kind)?;
+    let patterns = &*RECORDED;
+    let read = read_record(record, "record")?;
+    let target = captured(&read, record, &patterns.target, "target")?;
+    let header_digest = captured(&read, record, &patterns.header_digest, "header digest")?;
+    let read = read_record(bindings, "bindings")?;
     Ok(Recorded {
         target,
         header_digest,
-        generator_digest: captured(&read, bindings, generator_digest)?,
-        generator: captured(&read, bindings, generator)?,
+        generator_digest: captured(
+            &read,
+            bindings,
+            &patterns.generator_digest,
+            "generator digest",
+        )?,
+        generator: captured(&read, bindings, &patterns.generator, "generator")?,
     })
 }
 
@@ -364,10 +367,18 @@ pub(super) fn lineage(record: &Text, identity: &Text) -> Result<Text, Refusal> {
             "; the record is stale"
         )));
     }
-    Ok(identity.clone())
+    Ok(expected)
 }
 
-pub(super) fn output_bindings(record: &Text, outputs: &Text) -> Result<Text, Refusal> {
+/// The bindings file of the output that the `Output` line of the install record at `record` names,
+/// joined to `outputs` as written. An absolute name or a `..` component can resolve outside `outputs`.
+///
+/// # Errors
+///
+/// `output_bindings` refuses with `<record> records no output line` and with
+/// `<record> names the output <name>, which <outputs> lacks` where the joined path names no regular
+/// file, and returns the faults of [`read_record`] and of [`is_file`].
+fn output_bindings(record: &Text, outputs: &Text) -> Result<Text, Refusal> {
     let read = read_record(record, "record")?;
     let Some(line) = OUTPUT.captures(&read) else {
         return Err(Refusal::Sentence(text!(record, " records no output line")));
@@ -407,20 +418,16 @@ pub(super) fn output_bindings(record: &Text, outputs: &Text) -> Result<Text, Ref
 /// and propagates the faults of the readers it calls.
 pub(super) fn artifact_reference(path: &Text, top: &Path) -> Result<Artifact, Refusal> {
     let document = read_json(path, "artifact reference")?;
-    let Value::Object(document) = document else {
+    let Value::Object(mut document) = document else {
         return Err(WriterFault::Reference {
             path: path.clone(),
             found: type_name(&document),
         }
         .into());
     };
-    let field = |name: &str| match document.get(name) {
-        Some(Value::String(field)) if !field.is_empty() => Some(field),
-        _ => None,
-    };
     let missing: Vec<Value> = ARTIFACT_FIELDS
         .iter()
-        .filter(|name| field(name).is_none())
+        .filter(|name| field(&document, name).is_none())
         .map(|name| Value::String(Text::from(*name)))
         .collect();
     if !missing.is_empty() {
@@ -431,23 +438,26 @@ pub(super) fn artifact_reference(path: &Text, top: &Path) -> Result<Artifact, Re
             repr(&Value::Array(missing))
         )));
     }
-    let filled =
-        |name: &str| field(name).expect("every member is a nonempty text behind the check");
-    let mut reference = Object::new();
-    for name in ARTIFACT_FIELDS {
-        reference.insert(name, Value::String(filled(name).clone()));
-    }
+    let filled = |name: &str| {
+        field(&document, name).expect("every member is a nonempty text behind the check")
+    };
     let name = filled("generated");
     let installs = installs(top);
-    let record = joined(&installs, name);
-    if *name == "." || *name == ".." || name.as_bytes().contains(&b'/') || !is_file(&record)? {
-        return Err(Refusal::Sentence(text!(
+    let lacked = || {
+        Refusal::Sentence(text!(
             "the artifact reference names install record ",
             name.repr(),
             ", which ",
             installs,
             " lacks"
-        )));
+        ))
+    };
+    if *name == "." || *name == ".." || name.as_bytes().contains(&b'/') {
+        return Err(lacked());
+    }
+    let record = joined(&installs, name);
+    if !is_file(&record)? {
+        return Err(lacked());
     }
     let bindings = output_bindings(&record, &outputs(top))?;
     let found = recorded(&record, &bindings)?;
@@ -469,11 +479,25 @@ pub(super) fn artifact_reference(path: &Text, top: &Path) -> Result<Artifact, Re
             )));
         }
     }
+    let mut reference = Object::new();
+    for name in ARTIFACT_FIELDS {
+        let member = document
+            .remove(name)
+            .expect("every member stands behind the check");
+        reference.insert(name, member);
+    }
     Ok(Artifact {
         reference,
         record,
         bindings,
     })
+}
+
+fn field<'a>(document: &'a Object, name: &str) -> Option<&'a Text> {
+    match document.get(name) {
+        Some(Value::String(field)) if !field.is_empty() => Some(field),
+        _ => None,
+    }
 }
 
 /// `checkout_path` returns the resolution of `path` relative to `top` where it lies under `top`, `.`
@@ -497,8 +521,7 @@ pub(super) fn checkout_path(path: &Text, top: &Path) -> Result<Text, Refusal> {
     let top = Text::from_os(top.as_os_str());
     let ((root, names), (top_root, top_names)) = (parts(&resolved), parts(&top));
     Ok(match names.strip_prefix(top_names.as_slice()) {
-        Some([]) if root == top_root => Text::from("."),
-        Some(inside) if root == top_root => Text::join("/", inside),
+        Some(inside) if root == top_root => assembled("", inside),
         _ => path.clone(),
     })
 }

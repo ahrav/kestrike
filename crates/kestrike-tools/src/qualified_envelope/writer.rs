@@ -83,6 +83,7 @@ pub struct QemuArgs {
     pub run_minutes: Integer,
 }
 
+/// The `Args` variant selects the domain whose rules `envelope` checks.
 #[derive(Clone, Debug)]
 pub enum Args {
     Asan(AsanArgs),
@@ -102,6 +103,12 @@ pub struct Run {
 /// `measurement` and each path in `args` in pathlib's pure form, resolving a relative path from the
 /// working directory.
 ///
+/// A sentence and the `path` members of `inputs`, `executable` and `initrd` write a path of `args` as
+/// given, and the sentences of the runtime and `runtime.archive` write the runtime's pure form.
+/// `generated` is the pure parent of the bindings path, and `install` is the record's resolution
+/// relative to `top` where it lies under `top`, else the record's path as given. For `qemu` the record
+/// and the bindings are the paths under `top` that the artifact reference names.
+///
 /// # Errors
 ///
 /// `envelope` returns the sentence of the first check the run fails, or the fault of the check at
@@ -110,7 +117,8 @@ pub struct Run {
 /// deadlines, the runtime's digest. For `qemu`: the measurement, the artifact reference, the lineage,
 /// the record's and the bindings' lines, the target, the resolution of the record's path, the
 /// deadlines, the host and then the guest settings, and the digests of the inputs file, the executable
-/// and the initrd. The deadline rule reports earlier gaps only if the inventory read succeeds.
+/// and the initrd. A `qemu` run whose run minutes are a positive integer reads the inventory, and a
+/// fault of the deadline rule stands in place of the deadline gaps found ahead of it.
 pub fn envelope(args: &Args, top: &Path, run: &Run, measurement: &Text) -> Result<Value, Refusal> {
     let domain = match args {
         Args::Asan(_) => Domain::Asan,
@@ -124,13 +132,9 @@ pub fn envelope(args: &Args, top: &Path, run: &Run, measurement: &Text) -> Resul
             .expect("a refused basis holds a gap");
         Refusal::Sentence(text!(measurement, ": ", gap))
     })?;
-    let measured = Measured {
-        basis: &basis,
-        value: &value,
-    };
     let mut written = match args {
-        Args::Asan(args) => asan_envelope(args, top, run, measured)?,
-        Args::Qemu(args) => qemu_envelope(args, top, run, measured)?,
+        Args::Asan(args) => asan_envelope(args, top, run, &basis)?,
+        Args::Qemu(args) => qemu_envelope(args, top, run, &basis, &value)?,
     };
     written.insert("measured", value);
     Ok(Value::Object(written))
@@ -140,13 +144,6 @@ pub fn envelope(args: &Args, top: &Path, run: &Run, measurement: &Text) -> Resul
 /// final JSON token, and it renders a non-finite float as `NaN`, `Infinity` or `-Infinity`.
 pub fn envelope_text(envelope: &Value) -> String {
     json::indented_by_nonfinite(envelope, 2)
-}
-
-/// [`Basis::new`] derives `basis` from `value`.
-#[derive(Clone, Copy)]
-struct Measured<'a> {
-    basis: &'a Basis<'a>,
-    value: &'a Value,
 }
 
 /// Each domain supplies `Shared` from its run's arguments.
@@ -187,12 +184,9 @@ fn named(variable: Option<&Text>) -> Value {
     }
 }
 
-fn core(
-    shared: Shared<'_>,
-    top: &Path,
-    run: &Run,
-    measured: Measured<'_>,
-) -> Result<Object, Refusal> {
+/// `core` returns the members both domains write, with a null `measured` member that [`envelope`]
+/// replaces by the measurement.
+fn core(shared: Shared<'_>, top: &Path, run: &Run, basis: &Basis<'_>) -> Result<Object, Refusal> {
     let found = recorded(shared.record, shared.bindings)?;
     if found.target != *shared.target {
         return Err(Refusal::Sentence(text!(
@@ -203,12 +197,9 @@ fn core(
     }
     let install = checkout_path(shared.record, top)?;
     let generated = parent(shared.bindings);
-    let deadlines = deadlines(measured.basis, shared.minutes, top)?;
+    let deadlines = deadlines(basis, shared.minutes, top)?;
     Ok(record([
-        (
-            "domain",
-            Value::String(Text::from(measured.basis.domain().name())),
-        ),
+        ("domain", Value::String(Text::from(basis.domain().name()))),
         ("attempt", named(run.attempt.as_ref())),
         ("run", named(run.id.as_ref())),
         ("target", string(shared.target)),
@@ -250,13 +241,16 @@ fn deadlines(basis: &Basis<'_>, minutes: [&Integer; 2], top: &Path) -> Result<Va
 }
 
 /// `inventory` returns the `qemu` member of the inventory under `top`. It reports a failed read,
-/// invalid UTF-8, malformed JSON, a non-object root and a missing `qemu` member.
+/// invalid UTF-8, malformed JSON, insufficient memory for the parsed value, a non-object root and a
+/// missing `qemu` member.
 fn inventory(top: &Path) -> Result<Value, Text> {
     let read = read_whole(&top.join(INVENTORY))
         .map_err(|error| text!(INVENTORY, " under the top is unread: ", error.to_string()))?;
     let decoded =
         String::from_utf8(read).map_err(|_| text!(INVENTORY, " holds bytes that are no UTF-8"))?;
-    match json::parse(&newlines(decoded)) {
+    let parsed = json::try_parse(&newlines(decoded))
+        .map_err(|unfit| text!(INVENTORY, " is unparsed: ", unfit.to_string()))?;
+    match parsed {
         Ok(Value::Object(mut document)) => document
             .remove("qemu")
             .ok_or_else(|| text!(INVENTORY, " holds no qemu member")),
@@ -274,7 +268,7 @@ fn asan_envelope(
     args: &AsanArgs,
     top: &Path,
     run: &Run,
-    measured: Measured<'_>,
+    basis: &Basis<'_>,
 ) -> Result<Object, Refusal> {
     let runtime = pure(&args.runtime);
     if !is_file(&runtime)? {
@@ -293,7 +287,7 @@ fn asan_envelope(
         native: native(&args.compilers, &args.configure, &args.archives, identity),
         minutes: [&args.build_minutes, &args.run_minutes],
     };
-    let mut envelope = core(shared, top, run, measured)?;
+    let mut envelope = core(shared, top, run, basis)?;
     envelope.insert("sanitizer", string(&args.sanitizer));
     let digest = sha256(&runtime)?;
     envelope.insert(
@@ -312,7 +306,8 @@ fn qemu_envelope(
     args: &QemuArgs,
     top: &Path,
     run: &Run,
-    measured: Measured<'_>,
+    basis: &Basis<'_>,
+    measured: &Value,
 ) -> Result<Object, Refusal> {
     let artifact = artifact_reference(&args.artifact, top)?;
     let identity = lineage(artifact.record(), &args.lineage)?;
@@ -329,7 +324,7 @@ fn qemu_envelope(
         ),
         minutes: [&args.handshake_minutes, &args.run_minutes],
     };
-    let mut envelope = core(shared, top, run, measured)?;
+    let mut envelope = core(shared, top, run, basis)?;
     envelope.insert("artifact", Value::Object(artifact.into_reference()));
     let host = record([
         ("kernel", string(&args.host_kernel)),
@@ -342,8 +337,8 @@ fn qemu_envelope(
         ("memory_mib", Value::Integer(args.memory_mib.clone())),
         ("backing_mib", Value::Integer(args.backing_mib.clone())),
     ]));
-    let mut gaps = host_gaps(measured.basis, &host)?;
-    gaps.extend(guest_resource_gaps(measured.value, &guest));
+    let mut gaps = host_gaps(basis, &host)?;
+    gaps.extend(guest_resource_gaps(measured, &guest));
     if let Some(gap) = gaps.into_iter().next() {
         return Err(Refusal::Sentence(gap));
     }
