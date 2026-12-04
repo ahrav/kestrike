@@ -66,7 +66,7 @@ Pull requests and pushes to `main` run, in dependency order:
    and soak tests keep their state.
 
    Check and clippy link no test binary, so the lane's step `build`,
-   `cargo test --workspace --no-run`, is its first command that compiles
+   `cargo test --locked --workspace --no-run`, is its first command that compiles
    and links the test binaries, every one of them on a runner whose
    target directory holds none. The step has a 50-minute deadline and
    writes `build.txt` in the evidence. The two listings behind it name
@@ -558,10 +558,10 @@ when the step's test selection or the nightly pin changes.
   diagnostic outside the gate. The FIS controller's process cases run in the
   job `fis-controller` outside the gate, on the schedule and on dispatch
   alone, as
-  `cargo test -p kestrike-tools --test tools -- --ignored fis_controller::`
+  `cargo test --locked -p kestrike-tools --test tools -- --ignored fis_controller::`
   with the workspace lane's profile values, and the job fails where that
   filter passes no case. A pull request that changes the controller has its
-  author run that command on a Linux checkout under the pinned stable
+  author run that command without `--locked` on a Linux checkout under the pinned stable
   toolchain (`STABLE` of the workflow's `env` block), with the host's
   `python3` and `git` at `/usr/bin`, and see a nonzero count of passed cases.
 
@@ -848,23 +848,31 @@ the composed model joins, the implementation history records, the package
 proxies, the hardware packages, the actual-volume-loss record and the
 comparison receipts. Each failure class (host loss with warm takeover,
 same-host restart, controller reset, process kill and the actual-volume-loss
-cold control) cites those sources by evidence kind and column. `python3
-scripts/acceptance.py check` refuses a citation that crosses evidence kinds or
+cold control) cites those sources by evidence kind and column. `bash
+scripts/tool.sh acceptance check` refuses a citation that crosses evidence kinds or
 classes or claims cold retention, and lists the open gates and unrun domains.
-CI runs `check`. `python3 scripts/acceptance.py judge --inputs F` re-derives
-each supplied lane, package and comparison receipt through its own judge
-(`scripts/verify-receipts.py credit`, `scripts/recovery-packages.py` and
-`scripts/measurement-frame.py`) and writes per class the structural verdict
+CI runs `check`. `bash scripts/tool.sh acceptance judge --inputs F` re-derives
+each supplied lane, package and comparison receipt through its own judge (a
+lane's through `scripts/verify-receipts.py credit` under `python3`, a package's
+and a comparison's through the library calls `recovery_packages::judge` and
+`measurement_frame::report`) and writes per class the structural verdict
 of each column by evidence kind and its quantitative verdict, with H under
-R6 and F apart. An optional sizing input adds the worksheet's conditional
-scenarios from `scripts/sizing-worksheet.py` with no verdict. A citation
+the policy's ceilings and F apart for a class with a frame class (a class
+without one reads `unscored`). An optional sizing input adds the worksheet's
+conditional scenarios from the library call `sizing_worksheet::evaluate` with no
+verdict. That call admits a cited comparison receipt only where its
+`judge_sha256` is the build-time digest of the measurement frame's Rust judge,
+so a receipt that `python3 scripts/measurement-frame.py report` wrote is a
+receipt problem there and the inputs that depend on it read withheld; the
+verdict stays as it reads. A citation
 whose input is absent reads unrun, a supplied input its judge refuses reads
 inconclusive, and either keeps the column from passing. Lane credit runs
 `scripts/verify-receipts.py credit --read-only`, which leaves the lane's
 evidence directory and the step summary unchanged. Both commands run
-measurement-frame's check, which calls `cargo` to resolve source anchors, so
-they need the pinned Rust toolchain. `scripts/acceptance.py`'s header states
-the rules.
+the measurement frame's check, which builds its source lister with `cargo` and
+reads each cited Python source through `python3`, so they need the pinned Rust
+toolchain and `python3`. The module documentation of
+`crates/kestrike-tools/src/acceptance/mod.rs` states the rules.
 
 `verification/readiness/failover.json` is the failover readiness record. It
 names the 19 gates that keep failover closed, each with an owner, its lifting
@@ -893,7 +901,7 @@ for a row delegated to it) and the line `NOT READY`.
 A gate without open items stays open while it reads `lifted: false`; its lift
 is a reviewed diff of the record. CI runs `bash scripts/tool.sh readiness check`,
 and `cargo test -p kestrike-tools` runs the readiness cases of the tools crate. `check` runs the
-acceptance check, which calls `cargo`, so it needs the pinned Rust toolchain.
+acceptance check, which calls `cargo` and `python3`, so it needs the pinned Rust toolchain and `python3`.
 Only the tools crate's library `readiness` and its cases read the record, and the module documentation of
 `crates/kestrike-tools/src/readiness/mod.rs` states the rules.
 
@@ -1151,8 +1159,8 @@ verdict of one run of GD-2 from an evidence directory and writes the run
 record that `bash scripts/tool.sh readiness judge` reads under `gamedays`. It reads GD-2
 from `verification/readiness/gamedays.json` and the fleet bounds below from
 two Rust files, all of its own tree, and makes no git or network call; the
-launcher first builds the tool with the pinned toolchain, and a first build
-in a clone may resolve dependencies, as `docs/agents/tools.md` states. It creates FILE and replaces no entry, and exits 0 on a
+launcher first builds the tool with the pinned toolchain under `--locked`,
+which fails where the tracked `Cargo.lock` does not satisfy the manifests, as `docs/agents/tools.md` states, and where it cannot download a locked package the Cargo home lacks. It creates FILE and replaces no entry, and exits 0 on a
 `HELD` record, 1 on any other record and 2 when the run delivers no record.
 Exit 2 acknowledges no record of this run, and an entry at FILE after it is
 no judged record: one that stood before the run, one another writer made
@@ -2306,7 +2314,7 @@ require:
   there runs `bash scripts/tool.sh model-links check` on a Linux host before
   the push;
 - the links check's Rust cases,
-  `cargo test --package kestrike-tools --lib --test tools -- links:: model_links::`,
+  `cargo test --locked --package kestrike-tools --lib --test tools -- links:: model_links::`,
   built into `target/tools` as the host stop controller's row below is, at any
   tip, for a change at or under `crates/kestrike-tools/src/links/`,
   `crates/kestrike-tools/src/tools/model_links/`,
@@ -2406,7 +2414,7 @@ require:
   of those files only where a test under `chaos/tests/` reads it; where none
   does, a pass says nothing about it;
 - the game-day judge's Rust cases,
-  `cargo test --package kestrike-tools --lib --test tools -- gameday:: gameday_judge::`,
+  `cargo test --locked --package kestrike-tools --lib --test tools -- gameday:: gameday_judge::`,
   built into `target/tools` as the host stop controller's row below is, at a
   tip that holds `crates/kestrike-tools/tests/gameday_judge.rs`, for a change
   at or under `crates/kestrike-tools/src/gameday/`, to
@@ -2423,12 +2431,16 @@ require:
   host other than Linux the row prints that the cases run on Linux alone and
   runs nothing;
 - the host stop controller's Rust cases,
-  `cargo test --package kestrike-tools --test tools -- host_stop:: host_stop_checks:: host_stop_controller:: host_stop_support::`,
+  `cargo test --locked --package kestrike-tools --test tools -- host_stop:: host_stop_checks:: host_stop_controller:: host_stop_support::`,
   built with `CARGO_TARGET_DIR` and `CARGO_BUILD_BUILD_DIR` set to
   `target/tools` under the checkout's top level, the directory
   `scripts/tool.sh` builds into, so the dependencies' build outlasts the tip's
   worktree, with `CARGO_CACHE_RUSTC_INFO=0`, and with the checkout's
-  `Cargo.lock` copied into a worktree that holds none. Its `cargo` is the
+  `Cargo.lock` copied into a worktree that holds none. Under `--locked` a
+  tip that tracks no lock builds in one of two states: the checkout's copy
+  stands in the worktree and Cargo refuses where it does not satisfy the
+  tip's manifests, or the checkout holds no regular lock file, the worktree
+  holds none and Cargo refuses for the missing lock. Its `cargo` is the
   push's first `cargo` on `PATH`: the row builds with the pusher's toolchain,
   where the launcher and the `workspace` job build with the workflow's pinned
   one. It
@@ -2709,8 +2721,8 @@ require:
   workspace of the checkout above the worktree, where the tip's `Cargo.toml`
   is a link, to a file of the tip included, since from the worktree a link
   can name the working copy's manifest, and where the tip's `Cargo.lock` is
-  a link, since the row passes no `--locked` and Cargo would write the file
-  the link names: from the worktree `../../../Cargo.lock` is the working
+  a link, since Cargo would read the file the link names in place of a
+  lockfile the tip holds: from the worktree `../../../Cargo.lock` is the working
   copy's lockfile. The remedy is a tip that tracks a regular file. A regular
   root manifest with no workspace table still lets Cargo search the
   directories above the worktree for a workspace root, and Cargo then fails
