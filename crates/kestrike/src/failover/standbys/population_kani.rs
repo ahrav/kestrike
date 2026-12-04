@@ -749,6 +749,7 @@ mod verification {
             readiness: None,
             metadata: None,
             load_refusal: None,
+            load_cause: None,
             recovery: Recovery::UNAVAILABLE,
             phase: None,
             ended: None,

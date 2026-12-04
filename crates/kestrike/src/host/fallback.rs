@@ -3,8 +3,9 @@
 
 use super::exit::Exit;
 use super::gate::HostGate;
-use super::serve::{Custody, Unbrought, take_named};
+use super::serve::{Custody, Unbrought, named_read, take_named};
 use crate::failover::records::{Label, LabelState, Reach, ShardRecord};
+use crate::failover::report::RecoveryStatus;
 use crate::failover::serving::State;
 use crate::net::{Datagrams, Owner};
 use crate::storage::store::{Client, Read, Store, StoreError, WatermarkLog};
@@ -71,6 +72,12 @@ pub fn decide(account: &Account) -> Verdict {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Decided {
+    pub verdict: Verdict,
+    read: Read<ShardRecord>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Fallback {
     Dropped(Box<Read<ShardRecord>>),
     Held(Held),
@@ -87,14 +94,16 @@ pub fn identity(record: &ShardRecord, format: Option<FormatId>) -> bool {
 }
 
 /// `fall_back` takes the shard read stored in `unbrought`, so a second call on the same `unbrought` finds none.
-/// A [`Verdict::Drop`] from [`decide`] issues one [`Client::drop_checkpoint`] call conditioned on that read's
-/// version. That call requires an owner in custody, [`Exit::Held`] at the owner's tenure, and a stored read that
-/// names a checkpoint under the owner's shard, active volume and `(g, owner, E)`; every other input returns
-/// [`Fallback::Kept`].
+/// It uses the verdict stored in [`Unbrought::verdict`] and calls no [`decide`]. A [`Verdict::Drop`] issues one
+/// [`Client::drop_checkpoint`] call conditioned on that read's version. That call requires an owner in custody,
+/// [`Exit::Held`] at the owner's tenure, and a stored read that names a checkpoint under the owner's shard, active
+/// volume and `(g, owner, E)`; every other input, and an `unbrought` with no verdict, returns [`Fallback::Kept`]. A
+/// committed drop records the load's refusal and cause in `recovery` with [`RecoveryStatus::fell_back`].
 pub fn fall_back<'a, P, D, T, S, L>(
     gate: &HostGate,
     unbrought: &mut Unbrought<'_, 'a, '_, P, D, T>,
     client: &mut Client<S, L>,
+    recovery: &mut RecoveryStatus,
 ) -> Fallback
 where
     P: Platform,
@@ -106,14 +115,106 @@ where
     let Custody::Owner(owner) = &mut unbrought.custody else {
         return Fallback::Kept;
     };
-    fall_back_owner(gate, owner, &unbrought.exit, client)
+    let decided = unbrought.verdict.clone();
+    fall_back_owner(gate, owner, &unbrought.exit, decided, (client, recovery))
+}
+
+/// The verdict of [`decide`] over the [`Account`] of the owner in `unbrought`'s custody. `None` for no owner in
+/// custody, an exit other than [`Exit::Held`] at the owner's tenure, or no stored read naming a checkpoint under
+/// that tenure: the inputs on which [`fall_back`] returns [`Fallback::Kept`].
+pub(crate) fn verdict<'a, P, D, T>(
+    unbrought: &mut Unbrought<'_, 'a, '_, P, D, T>,
+) -> Option<Decided>
+where
+    P: Platform,
+    D: Disk,
+    T: Datagrams<'a>,
+{
+    let Custody::Owner(owner) = &mut unbrought.custody else {
+        return None;
+    };
+    let (account, read) = accounted(owner, &unbrought.exit)?;
+    #[cfg(test)]
+    let account = match planted() {
+        Some(Plant::CauseOfStatus) if unbrought.unpublished.is_some() => Account {
+            cause: (unbrought.unpublished.as_ref())
+                .and_then(|status| status.entry)
+                .and_then(|entry| entry.load_cause),
+            ..account
+        },
+        _ => account,
+    };
+    Some(Decided {
+        verdict: decide(&account),
+        read,
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn decided<'a, P, D, T>(
+    owner: &mut Owner<'_, 'a, '_, P, D, T>,
+    exit: &Exit,
+) -> Option<Decided>
+where
+    P: Platform,
+    D: Disk,
+    T: Datagrams<'a>,
+{
+    accounted(owner, exit).map(|(account, read)| Decided {
+        verdict: decide(&account),
+        read,
+    })
+}
+
+fn accounted<'a, P, D, T>(
+    owner: &mut Owner<'_, 'a, '_, P, D, T>,
+    exit: &Exit,
+) -> Option<(Account, Read<ShardRecord>)>
+where
+    P: Platform,
+    D: Disk,
+    T: Datagrams<'a>,
+{
+    let read = named_read(owner)?;
+    let session = owner.tenure();
+    let record = read.value();
+    let named = record.checkpoint.is_some() && read.names_tenure(session);
+    if *exit
+        != (Exit::Held {
+            recovery: session.target(),
+        })
+        || !named
+    {
+        return None;
+    }
+    Some((account_of(owner, record), read.clone()))
+}
+
+fn account_of<'a, P, D, T>(owner: &Owner<'_, 'a, '_, P, D, T>, record: &ShardRecord) -> Account
+where
+    P: Platform,
+    D: Disk,
+    T: Datagrams<'a>,
+{
+    let warm = owner.recovery_report().warm;
+    Account {
+        outcome: owner.volume_metadata_outcome(),
+        cause: warm.cause,
+        unread_units: warm.unread_units,
+        unread_blocks: warm.suffix_missed,
+        authority: owner.authority_state(),
+        identity: identity(record, owner.volume_format_id()),
+        covered: owner.covered(),
+        cold_root: warm.cold_root,
+    }
 }
 
 pub(crate) fn fall_back_owner<'a, P, D, T, S, L>(
     _gate: &HostGate,
     owner: &mut Owner<'_, 'a, '_, P, D, T>,
     exit: &Exit,
-    client: &mut Client<S, L>,
+    decided: Option<Decided>,
+    (client, recovery): (&mut Client<S, L>, &mut RecoveryStatus),
 ) -> Fallback
 where
     P: Platform,
@@ -136,27 +237,33 @@ where
         Some(named) if read.names_tenure(session) => named,
         _ => return Fallback::Kept,
     };
-    let warm = owner.recovery_report().warm;
-    let account = Account {
-        outcome: owner.volume_metadata_outcome(),
-        cause: warm.cause,
-        unread_units: warm.unread_units,
-        unread_blocks: warm.suffix_missed,
-        authority: owner.authority_state(),
-        identity: identity(record, owner.volume_format_id()),
-        covered: owner.covered(),
-        cold_root: warm.cold_root,
-    };
+    let verdict = (decided.filter(|decided| decided.read == *read)).map(|decided| decided.verdict);
     #[cfg(test)]
     let reread = (planted() == Some(Plant::FreshRead))
         .then(|| client.read::<ShardRecord>(crate::storage::store::Key::Shard(record.shard)))
         .and_then(Result::ok);
     #[cfg(test)]
     let read = reread.as_ref().unwrap_or(read);
-    match decide(&account) {
-        Verdict::Hold(held) => Fallback::Held(held),
-        Verdict::Drop => match client.drop_checkpoint(read, target, named) {
-            Ok(dropped) => Fallback::Dropped(Box::new(dropped)),
+    #[cfg(test)]
+    let verdict = match planted() {
+        Some(Plant::DecidesAgain) => Some(decide(&account_of(owner, record))),
+        _ => verdict,
+    };
+    let withdrawn = matches!(owner.authority_state(), State::Withdrawn | State::Closed);
+    match verdict {
+        None => Fallback::Kept,
+        Some(Verdict::Hold(held)) => Fallback::Held(held),
+        Some(Verdict::Drop) if withdrawn => Fallback::Held(Held::Authority),
+        Some(Verdict::Drop) if !owner.covered() => Fallback::Held(Held::Coverage),
+        Some(Verdict::Drop) => match client.drop_checkpoint(read, target, named) {
+            Ok(dropped) => {
+                let refused = owner.refused_load();
+                let cause = owner.recovery_report().warm.cause;
+                if let Some((load, cause)) = refused.zip(cause) {
+                    recovery.fell_back(load.refusal, cause);
+                }
+                Fallback::Dropped(Box::new(dropped))
+            }
             Err(error) => Fallback::Refused(error),
         },
     }
@@ -169,6 +276,8 @@ pub(crate) enum Plant {
     IgnoresUnread,
     RootIsWarmGate,
     FreshRead,
+    CauseOfStatus,
+    DecidesAgain,
 }
 
 #[cfg(test)]
@@ -181,6 +290,9 @@ fn planted() -> Option<Plant> {
     PLANT.with(std::cell::Cell::get)
 }
 
+#[cfg(test)]
+#[path = "fallback_handover_tests.rs"]
+mod handover_tests;
 #[cfg(test)]
 #[path = "fallback_reach_tests.rs"]
 pub(crate) mod reach_tests;

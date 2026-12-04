@@ -27,6 +27,7 @@ use super::exercise::{
 use super::exercise_tests::base;
 use super::ledger::{Book, Header, LEDGER};
 use super::measure::{Device, Standing};
+use super::measure_tests::on_low_cpus;
 use super::ops::{Op, Ops, Outcome, Request};
 use super::owner::{OpenRecord, Opened, Refused};
 use super::owner_tests::Scratch;
@@ -37,6 +38,7 @@ use super::rules_tests::{KEYS, SEED, pattern};
 use super::state;
 use super::units::{Live, Stopped, Units, Unlaunched, own_unit, ready_digest, ready_record};
 use super::units_tests::{Listed, Unlisted};
+use super::workload::{STEPS, Step};
 
 struct Fake {
     live: Vec<String>,
@@ -341,7 +343,7 @@ fn an_owner_hands_back_only_while_its_start_is_the_last() {
     let admitted = behind.matches("hand.back(lock, Some(&binding), ").count();
     assert_eq!(admitted, 2, "{behind}");
     assert_eq!(behind.matches("hand.back(lock, ").count(), 2, "{behind}");
-    assert!(behind.contains("hand.attached(bound(dir, &binding, &boot), &binding)"));
+    assert!(behind.contains("hand.attached(bound(dir, &binding, &boot, shape.cpus), &binding)"));
     assert!(behind.contains("hand.parted(boot, &binding, stopped, lock)"));
     assert_eq!(tenure.matches("release").count(), 0, "{tenure}");
 }
@@ -891,6 +893,10 @@ fn a_refusal_ahead_of_the_attach_removes_the_took_record_on_a_host_with_an_iommu
 #[test]
 fn the_owner_s_input_check_refuses_a_short_limit_a_workload_in_the_state_directory_and_an_entered_ordinal()
  {
+    on_low_cpus(the_owner_s_input_check_on_low_cpus)
+}
+
+fn the_owner_s_input_check_on_low_cpus() {
     let _quiet = super::binding::spawn_quiet();
     let host = super::binding::Host::system();
     let (scratch, mut vars) = launchable_in(private_scratch());
@@ -970,6 +976,10 @@ fn the_owner_s_input_check_refuses_a_short_limit_a_workload_in_the_state_directo
 
 #[test]
 fn the_owner_refuses_a_workload_whose_parent_changes_between_its_check_and_its_read() {
+    on_low_cpus(a_parent_change_on_low_cpus)
+}
+
+fn a_parent_change_on_low_cpus() {
     let _quiet = super::binding::spawn_quiet();
     let host = super::binding::Host::system();
     let (scratch, mut vars) = launchable_in(private_scratch());
@@ -1023,7 +1033,9 @@ fn the_owner_refuses_a_workload_whose_parent_changes_between_its_check_and_its_r
     let owner = || {
         let mut served = Vec::new();
         let serve = |_: &Exercise, _: u64, (_, loaded): (&str, &str), shape: &_| {
-            served.push((loaded.to_owned(), super::owner::Shape::clone(shape)));
+            let mut shape = super::owner::Shape::clone(shape);
+            assert!(shape.cpus.take().is_some(), "the served shape holds a pair");
+            served.push((loaded.to_owned(), shape));
             0
         };
         let exit = owner_as(&var, (euid(), (0, &host)), serve);
@@ -1034,6 +1046,126 @@ fn the_owner_refuses_a_workload_whose_parent_changes_between_its_check_and_its_r
     restored();
     let admitted = (super::tools::sha256_of(first.as_bytes()), shaped(first).1);
     assert_eq!(owner(), (0, vec![admitted]), "the checked workload");
+}
+
+#[test]
+fn the_owner_refuses_a_workload_under_its_state_directory_that_a_parent_swap_hides_from_the_walk() {
+    on_low_cpus(a_parent_swap_on_low_cpus)
+}
+
+fn a_parent_swap_on_low_cpus() {
+    let _quiet = super::binding::spawn_quiet();
+    let host = super::binding::Host::system();
+    let (scratch, mut vars) = launchable_in(private_scratch());
+    let state = scratch.path().join("state");
+    let at = |name: &str| scratch.path().join(name);
+    let first = include_str!("fixtures/workload.json");
+    let second = first.replace("[1, 3]", "[3, 1]");
+    std::fs::rename(at("inputs"), at("other")).unwrap();
+    std::fs::write(at("other").join("workload.json"), &second).unwrap();
+    std::fs::create_dir(state.join("held")).unwrap();
+    std::fs::write(state.join("held/workload.json"), first).unwrap();
+    std::os::unix::fs::symlink(state.join("held"), at("inputs")).unwrap();
+    vars.insert("KESTRIKE_CELL_ORDINAL".to_owned(), "1".to_owned());
+    let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
+    let exercise = Exercise::read(&var).unwrap();
+    let shaped = |text: &str| exercise.shaped(text.as_bytes()).unwrap();
+    assert_ne!(shaped(first).0, shaped(&second).0, "two valid workloads");
+    let turned = |aside: &str, back: &str| -> Step {
+        let (inputs, aside, back) = (at("inputs"), at(aside), at(back));
+        Some(Box::new(move || {
+            std::fs::rename(&inputs, aside).unwrap();
+            std::fs::rename(back, &inputs).unwrap();
+        }))
+    };
+    let swapped = || STEPS.set([turned("aside", "other"), turned("other", "aside")]);
+    let restored = || {
+        let left = STEPS.take();
+        assert!(
+            left.iter().all(Option::is_none),
+            "the parent was swapped and put back"
+        );
+        let read = std::fs::read_to_string(&exercise.workload).unwrap();
+        assert_eq!(
+            read, first,
+            "the path names the workload under the state directory"
+        );
+    };
+    let within = Err("KESTRIKE_CELL_WORKLOAD: a path outside the state directory".to_owned());
+    assert_eq!(admitted_workload(&exercise), within, "a path that stays");
+    swapped();
+    let before = SNAPSHOTS.get();
+    let refused = Err("KESTRIKE_CELL_WORKLOAD".to_owned());
+    assert_eq!(
+        admitted_workload(&exercise),
+        refused,
+        "the walk entered the outside directory, and the path names another file than it opened"
+    );
+    assert_eq!(SNAPSHOTS.get(), before, "refused ahead of any read");
+    restored();
+
+    if host.in_initial_pid_namespace().ok() != Some(true) {
+        eprintln!("skipped: the owner's rows need the host's PID namespace");
+        return;
+    }
+    let identity = super::record::identity(&exercise.base, "vol-held", "nvme1n1");
+    state::publish(&state, super::record::IDENTITY, identity.as_bytes()).unwrap();
+    let start = start_record(&exercise.base, 1, BOOT, (1_000_000, None, None), true);
+    state::publish(&state, &record_name("start", 1), start.as_bytes()).unwrap();
+    swapped();
+    let mut served = 0;
+    let exit = owner_as(&var, (euid(), (0, &host)), |_, _, _, _| {
+        served += 1;
+        0
+    });
+    assert_eq!((exit, served), (2, 0), "the owner serves no workload");
+    assert_eq!(SNAPSHOTS.get(), before, "the owner read no workload");
+    restored();
+}
+
+#[test]
+fn the_owner_s_input_check_refuses_a_thread_that_may_use_one_cpu_alone() {
+    use crate::storage::CpuSet;
+    let _quiet = super::binding::spawn_quiet();
+    let host = super::binding::Host::system();
+    let (scratch, mut vars) = launchable_in(private_scratch());
+    if host.in_initial_pid_namespace().ok() != Some(true) {
+        eprintln!("skipped: the owner's rows need the host's PID namespace");
+        return;
+    }
+    let state = scratch.path().join("state");
+    vars.insert("KESTRIKE_CELL_ORDINAL".to_owned(), "1".to_owned());
+    let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
+    let base = super::inputs::Reader(&var).base().unwrap();
+    let identity = super::record::identity(&base, "vol-held", "nvme1n1");
+    state::publish(&state, super::record::IDENTITY, identity.as_bytes()).unwrap();
+    let start = start_record(&base, 1, BOOT, (1_000_000, None, None), true);
+    state::publish(&state, &record_name("start", 1), start.as_bytes()).unwrap();
+    let owner = || {
+        let mut pairs = Vec::new();
+        let exit = owner_as(&var, (euid(), (0, &host)), |_, _, _, shape| {
+            pairs.push(shape.cpus);
+            0
+        });
+        (exit, pairs)
+    };
+    let lone = || {
+        let lowest: Vec<usize> = CpuSet::current().unwrap().cpus().take(1).collect();
+        let mask = CpuSet::from_cpus(&lowest).unwrap();
+        mask.apply_current().unwrap();
+        (super::owner::cpus(), owner())
+    };
+    let (read, refused) = std::thread::scope(|scope| scope.spawn(lone).join()).unwrap();
+    let why = read.unwrap_err();
+    let alone = "recovery-cpus: the thread may use the owner's CPU ";
+    assert!(why.starts_with(alone), "{why}");
+    assert_eq!(refused, (2, Vec::new()), "one CPU serves nothing");
+    let (exit, pairs) = on_low_cpus(owner);
+    assert_eq!(exit, 0, "the same inputs on the low CPUs");
+    let [Some(pair)] = pairs[..] else {
+        panic!("the served shape holds the pair the read returned: {pairs:?}");
+    };
+    assert!(!pair.recovery().is_empty(), "{pair:?}");
 }
 
 const UNIT: &str = "made-run-1-4-1";
@@ -2030,7 +2162,7 @@ fn each_command_exits_2_ahead_of_any_unit_act_or_write_for_each_refused_caller_o
     refused(&fresh, (0, &host), "NotFound", "a missing state path");
     std::fs::write(state.join(LEDGER), &whole).unwrap();
     let before = tree(root);
-    let runs = guarded(&set(&state), (0, &host));
+    let runs = on_low_cpus(|| guarded(&set(&state), (0, &host)));
     let exits: Vec<_> = (runs.iter())
         .map(|(name, exit, effects)| (*name, *exit, effects.acts))
         .collect();
@@ -2795,6 +2927,70 @@ fn an_unproven_stop_whose_mark_is_unwritten_holds_the_owner_under_its_lock_until
     let parted = &parted[..parted.find("\n    }\n").unwrap()];
     assert!(parted.contains("mark_written(dir, boot, || std::thread::sleep(MARK_PAUSE));"));
     assert!(parted.contains("yielded(&self.base.state, custody, stopped, lock, freed, hold)"));
+}
+
+/// When `/dev/full` rejects the diagnostic for `Stopped::Unproven`, `yielded` still calls `hold(dir)`, so the stop
+/// mark stands when the owner's process ends.
+#[test]
+fn an_owner_whose_error_stream_is_a_full_device_reaches_its_hold_behind_an_unproven_stop() {
+    const STATE: &str = "KESTRIKE_CELL_CASE_UNPROVEN_STATE";
+    if let Some(dir) = std::env::var_os(STATE) {
+        let dir = Path::new(&dir);
+        let lock = OwnerLock::acquire(dir).unwrap();
+        let hold = |dir: &Path| super::measure::mark_written(dir, || Some(BOOT.to_owned()), || {});
+        let unproven = super::measure::Stopped::Unproven("a driver's stop is unproven".to_owned());
+        let custody = (1, None, false);
+        assert!(!yielded(dir, custody, unproven, lock, |_| Ok(()), hold));
+        return;
+    }
+    let _quiet = super::binding::spawn_quiet();
+    let scratch = Scratch::new();
+    let full = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::cell::commands_tests::",
+        "an_owner_whose_error_stream_is_a_full_device_reaches_its_hold_behind_an_unproven_stop",
+    );
+    let ended = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", case, "--nocapture", "--test-threads=1"])
+        .env(STATE, scratch.path())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(full)
+        .status()
+        .unwrap();
+    assert!(
+        custody_held(scratch.path(), BOOT),
+        "the mark stands behind the child's end: {ended}"
+    );
+    assert!(ended.success(), "{ended}");
+    let source = include_str!("commands.rs");
+    let body = |name: &str| {
+        let from = &source[source.find(name).unwrap()..];
+        &from[..from.find("\n}\n").unwrap()]
+    };
+    let arm = body("\npub(crate) fn yielded(");
+    let arm = &arm[arm
+        .find("    if matches!(stopped, Stopped::Unproven(_)) {")
+        .unwrap()..];
+    let arm = &arm[..arm.find("            hold(dir);\n").unwrap()];
+    assert_eq!(arm.matches("told(format_args!(").count(), 2, "{arm}");
+    let tenure = body("\nfn tenure(");
+    let tenure = &tenure[tenure.find("    let (record, tenure) = open(").unwrap()..];
+    let spans = [
+        arm,
+        tenure,
+        body("\npub(crate) fn announced("),
+        body("\npub(crate) fn open_published("),
+        body("\npub(crate) fn published("),
+    ];
+    for span in spans {
+        assert!(span.contains("told(format_args!("), "{span}");
+        let prints = span.matches("println!(").count() + span.matches("print!(").count();
+        assert_eq!(prints, 0, "{span}");
+    }
 }
 
 /// After a proven driver stop, `yielded` removes the took record and the mark, frees the owner lock and calls

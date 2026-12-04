@@ -10,6 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::evidence::{Evidence, layout_of};
+use super::exact::shown;
 use super::order::{ends_observation, later, time};
 use super::package::{number, shards};
 use super::reach::roles_reach;
@@ -287,8 +288,7 @@ pub struct Facts {
     owned: Vec<Text>,
     stood: Vec<Text>,
     stop: Option<Value>,
-    read: Value,
-    mark: Option<Value>,
+    mark: Value,
     error: Decimal,
     requested: BTreeSet<Text>,
     first_hit: Object,
@@ -297,6 +297,7 @@ pub struct Facts {
     never: Vec<Text>,
     write: Vec<(Text, Vec<Value>)>,
     history: Vec<(Text, History)>,
+    unplaced: BTreeSet<Text>,
 }
 
 impl Facts {
@@ -368,23 +369,124 @@ impl Facts {
         found.map(|(_, history)| history)
     }
 
-    /// `after_ref` compares stamp `t` with `stop` when the roles read is at or after `stop`, and
-    /// otherwise with the roles read, which `t` must strictly follow; it preserves `None` from [`later`].
+    /// `mark` is the stamp of the reference the version rules read from: the stop where the roles read
+    /// is at or after it, and the roles read otherwise.
+    pub fn mark(&self) -> &Value {
+        &self.mark
+    }
+
+    /// `after_ref` tells whether stamp `t` is at or after [`mark`](Self::mark), as [`later`] compares.
     ///
     /// # Panics
     ///
     /// `after_ref` panics where [`later`] panics on `t`.
     pub fn after_ref(&self, t: &Value) -> Option<bool> {
-        match &self.mark {
-            Some(stop) => later(t, stop, &self.error),
-            None => later(t, &self.read, &self.error)
-                .map(|after| after && number(t) > number(&self.read)),
-        }
+        later(t, &self.mark, &self.error)
+    }
+
+    /// The shards whose file can lack a place of the stop: behind a roles read at or after the stop, a
+    /// shard whose reference [`unread_reference`](Self::unread_reference) leaves undecided, or one
+    /// whose file contains no version named by the read and either satisfies [`unnamed`] or starts
+    /// after the clock error before the stop.
+    pub fn unplaced(&self) -> &BTreeSet<Text> {
+        &self.unplaced
+    }
+
+    /// `unread_reference` returns the reason the records for `shard` in `seen` leave the shard's
+    /// reference undecided, or `None`. It answers, in this order: the file can lack the
+    /// version the roles read names ([`unnamed`]); behind a roles read at or after the stop that names
+    /// a version of the file, the file holds no version at or after its span's start that is surely
+    /// before the stop; the version the read names stands behind a cut version that is not surely
+    /// before the read, or behind the cut's end,
+    /// and the last version surely before the read is absent or stamped before the span's start.
+    pub(super) fn unread_reference(&self, seen: &Observed<'_>, shard: &Text) -> Option<Text> {
+        unread_reference(seen, self.stop.as_ref(), &self.error, shard)
     }
 }
 
 fn reference_stop<'v>(read: &Value, stop: Option<&'v Value>) -> Option<&'v Value> {
     stop.filter(|stop| number(read) >= number(stop))
+}
+
+fn anchor(observed: &Observed<'_>, shard: &Text) -> Option<usize> {
+    observed.evidence.anchors().get(shard).copied().flatten()
+}
+
+/// `covered` returns `(from, to)` for the coverage span of `shard`'s records file.
+pub(super) fn covered(observed: &Observed<'_>, shard: &Text) -> (Decimal, Decimal) {
+    let coverage = observed
+        .evidence
+        .file("coverage.json")
+        .expect("the layout requires the coverage");
+    let span = checked_object(coverage)
+        .get_text(&said!("records/", shard, ".jsonl"))
+        .expect("the layout covers each shard's records");
+    (
+        number(checked_field(span, "from")),
+        number(checked_field(span, "to")),
+    )
+}
+
+/// `unnamed` tells whether the roles read names a version that the rows read of `shard`'s file can
+/// lack. The read names such a version where the shard has no anchor and the latest stamp of the named
+/// version, the read's stamp plus `error`, lies past the collection's `to` or at or after the end of
+/// observation.
+fn unnamed(observed: &Observed<'_>, error: &Decimal, shard: &Text) -> bool {
+    let past = &time(roles(observed.evidence)) + error;
+    let (_, to) = covered(observed, shard);
+    anchor(observed, shard).is_none() && (to < past || observed.end <= past)
+}
+
+fn unread_reference(
+    observed: &Observed<'_>,
+    stop: Option<&Value>,
+    error: &Decimal,
+    shard: &Text,
+) -> Option<Text> {
+    let read = checked_field(roles(observed.evidence), "time");
+    let rows = records(observed, shard);
+    let (from, _) = covered(observed, shard);
+    if unnamed(observed, error, shard) {
+        return Some(said!(
+            "records/",
+            shard,
+            ".jsonl may lack the version of ",
+            shard,
+            " the roles read names, which may be stamped up to ",
+            shown(&(&number(read) + error))
+        ));
+    }
+    let anchor = anchor(observed, shard);
+    if let (Some(stop), Some(_)) = (reference_stop(read, stop), anchor) {
+        let placed = rows.iter().any(|v| {
+            later(checked_field(v, "time"), stop, error) == Some(false) && time(v) >= from
+        });
+        return (!placed).then(|| {
+            said!(
+                "records/",
+                shard,
+                ".jsonl covers no version of ",
+                shard,
+                " surely before the stop, so the shard's state at the stop is not read"
+            )
+        });
+    }
+    let before = rows
+        .iter()
+        .filter(|v| later(read, checked_field(v, "time"), error) == Some(true))
+        .count();
+    let last = before.checked_sub(1).map(|last| &rows[last]);
+    let placed = anchor.is_none_or(|at| at <= before) || last.is_some_and(|v| time(v) >= from);
+    (!placed).then(|| {
+        said!(
+            "records/",
+            shard,
+            ".jsonl covers no version of ",
+            shard,
+            " surely before the roles read, so a version ahead of the one the read names may follow \
+             the read"
+        )
+    })
 }
 
 pub(super) fn records<'v>(observed: &'v Observed<'_>, shard: &Text) -> &'v [Value] {
@@ -421,30 +523,52 @@ fn pins(evidence: &Evidence) -> BTreeMap<&Text, &Value> {
 }
 
 /// `history` gives the reference versions of `shard` in the cut evidence, in commit order, and the
-/// versions surely after them. For `None`, the reference is the roles mark's entry `pin` and the later
-/// versions follow the shard's anchor; with no anchor, they are every version. For `Some(stop)`, the
-/// reference starts at the last version surely before `stop`, or at the first version if none qualifies,
-/// and extends through the versions whose stamps [`later`] cannot order relative to `stop`. A shard with
-/// no version gives `pin` and no later version.
+/// versions surely after them.
+///
+/// The reference is the roles mark's entry `pin` where the roles read `read` precedes `stop`, where
+/// there is no stop, and where the shard has no anchor. The later versions then follow the shard's
+/// anchor, or are every version with no anchor; of these a version stamped before the file's span
+/// counts only where its stamp surely follows the read, and none counts where [`unnamed`] holds.
+///
+/// For a read at or after `stop` with an anchor, a version stamped before the file's span takes part
+/// only where it is surely after `stop`. Of the versions that take part, the reference starts at the
+/// last one surely before `stop`, or at the first if none qualifies, and extends through those whose
+/// stamps [`later`] cannot order relative to `stop`. With no version taking part the reference is `pin`
+/// and no version is later.
 fn history(
     observed: &Observed<'_>,
     pin: &Value,
+    read: &Value,
     stop: Option<&Value>,
     error: &Decimal,
     shard: &Text,
 ) -> History {
     let rows = records(observed, shard);
-    let Some(stop) = stop else {
-        let anchor = observed.evidence.anchors().get(shard).copied().flatten();
-        let from = anchor.map_or(0, |at| at.saturating_add(1));
+    let (from, _) = covered(observed, shard);
+    let anchor = anchor(observed, shard);
+    let Some(stop) = reference_stop(read, stop).filter(|_| anchor.is_some()) else {
         // The cut must preserve a prefix of the commit sequence for the anchor index to identify the
         // same record.
-        let after = rows.get(from..).unwrap_or_default().to_vec();
+        let behind = rows
+            .get(anchor.map_or(0, |at| at.saturating_add(1))..)
+            .unwrap_or_default();
+        let follows = |v: &&Value| {
+            time(v) >= from || later(read, checked_field(v, "time"), error) == Some(false)
+        };
+        let after = if unnamed(observed, error, shard) {
+            Vec::new()
+        } else {
+            behind.iter().filter(follows).cloned().collect()
+        };
         return History {
             refs: vec![pin.clone()],
             after,
         };
     };
+    let rows: Vec<&Value> = rows
+        .iter()
+        .filter(|v| time(v) >= from || later(checked_field(v, "time"), stop, error) == Some(true))
+        .collect();
     if rows.is_empty() {
         return History {
             refs: vec![pin.clone()],
@@ -460,9 +584,10 @@ fn history(
     let count = |side| sides.iter().filter(|found| **found == Some(side)).count();
     let first = count(false).saturating_sub(1);
     let after = (rows.len() - count(true)).max(first + 1);
+    let versions = |rows: &[&Value]| rows.iter().map(|v| (*v).clone()).collect();
     History {
-        refs: rows[first..after].to_vec(),
-        after: rows[after..].to_vec(),
+        refs: versions(&rows[first..after]),
+        after: versions(&rows[after..]),
     }
 }
 
@@ -642,7 +767,8 @@ fn report_problem(evidence: &Evidence, stop: Option<&Value>, error: &Decimal) ->
 }
 
 /// `between` reports coverage gaps before role mismatches. It checks each shard's coverage against the
-/// span from the roles read at `read` to the stop request at `stop`, then each version inside that span,
+/// span from the roles read at `read` less `error` to the stop request at `stop` plus `error`, then
+/// each version inside the span from the read to the request,
 /// or within the clock error of either end, against the owner and standby of the roles mark.
 fn between(evidence: &Evidence, read: &Value, stop: &Value, error: &Decimal) -> Vec<Text> {
     let p = evidence.package();
@@ -653,10 +779,16 @@ fn between(evidence: &Evidence, read: &Value, stop: &Value, error: &Decimal) -> 
     );
     let mut unmet = Vec::new();
     let (read_at, stop_at) = (number(read), number(stop));
+    let (low, high) = (&read_at - error, &stop_at + error);
+    let widened = if error.is_zero() {
+        ""
+    } else {
+        ", widened by the clock error"
+    };
     for shard in shards(p) {
         let span = coverage[&said!("records/", shard, ".jsonl")];
         let (from, to) = (checked_field(span, "from"), checked_field(span, "to"));
-        if number(from) > read_at || number(to) < stop_at {
+        if number(from) > low || number(to) < high {
             unmet.push(said!(
                 "the collection of records/",
                 shard,
@@ -664,7 +796,8 @@ fn between(evidence: &Evidence, read: &Value, stop: &Value, error: &Decimal) -> 
                 str_of(from),
                 ", ",
                 str_of(to),
-                "], short of the span from the roles read to the stop"
+                "], short of the span from the roles read to the stop",
+                widened
             ));
         }
     }
@@ -732,7 +865,8 @@ impl<'a> Reading<'a> {
 ///
 /// `reading` returns the first applicable refusal in this order: `injection/roles.json` names another
 /// package digest; the first budget [`bounds`] refuses; package shards, in the package's order, whose
-/// every reference version names the target as owner and that have no witness key (a reference can
+/// every reference version names the target as owner, that have no witness key and that stand outside
+/// [`Facts::unplaced`] (a reference can
 /// differ from [`Facts::owned`] under a roles read at or after the stop); and, under a met reach alone,
 /// witness keys on shards the target did not own, sorted.
 ///
@@ -779,18 +913,32 @@ pub fn reading<'a>(evidence: &'a Evidence, budgets: &Object) -> Result<Reading<'
         .map(|s| (s.clone(), takeover_write(&seen, s)))
         .collect();
     let read = checked_field(roles, "time");
-    let mark = reference_stop(read, stop.as_ref()).cloned();
+    let late = reference_stop(read, stop.as_ref());
+    let mark = late.unwrap_or(read).clone();
     let histories: Vec<(Text, History)> = shards(p)
         .map(|shard| {
-            let found = history(&seen, pins[shard], mark.as_ref(), &error, shard);
+            let found = history(&seen, pins[shard], read, stop.as_ref(), &error, shard);
             (shard.clone(), found)
         })
+        .collect();
+    let unplaced: BTreeSet<Text> = shards(p)
+        .filter(|shard| {
+            let Some(stop) = late else {
+                return false;
+            };
+            if anchor(&seen, shard).is_some() {
+                unread_reference(&seen, Some(stop), &error, shard).is_some()
+            } else {
+                unnamed(&seen, &error, shard) || covered(&seen, shard).0 > &number(stop) - &error
+            }
+        })
+        .cloned()
         .collect();
     let held: Vec<Value> = histories
         .iter()
         .filter(|(shard, found)| {
             let theirs = |v: &Value| checked_field(v, "owner") == host;
-            found.refs.iter().all(theirs) && !keyed.contains(shard)
+            found.refs.iter().all(theirs) && !keyed.contains(shard) && !unplaced.contains(shard)
         })
         .map(|(shard, _)| Value::String(shard.clone()))
         .collect();
@@ -799,7 +947,6 @@ pub fn reading<'a>(evidence: &'a Evidence, budgets: &Object) -> Result<Reading<'
         stood: given("standby"),
         owned,
         stop,
-        read: read.clone(),
         mark,
         error,
         requested,
@@ -809,6 +956,7 @@ pub fn reading<'a>(evidence: &'a Evidence, budgets: &Object) -> Result<Reading<'
         never,
         write,
         history: histories,
+        unplaced,
     };
     need(held.is_empty(), || {
         said!(
@@ -845,7 +993,8 @@ struct WitnessFacts {
     never: Vec<Text>,
 }
 
-/// `witness_facts` reads the cut witness rows [`in_run`] keeps and returns, in order:
+/// `witness_facts` includes each cut witness row inside the run window and each row within the clock
+/// error of `stop`. The returned `WitnessFacts` has these fields:
 ///
 /// - the keys a row surely after `stop` requests, less each undecided key;
 /// - each key's first `hit` row surely after `stop`, in file order, including hits for undecided keys;
@@ -857,14 +1006,24 @@ struct WitnessFacts {
 fn witness_facts(seen: &Observed<'_>, stop: Option<&Value>, error: &Decimal) -> WitnessFacts {
     let witness = checked_list(checked_member(seen.package(), "witness"));
     let rows = checked_list(seen.file("witness.jsonl").expect("the layout requires it"));
-    let sides: Vec<(&Value, Option<bool>)> = in_run(seen, rows)
-        .into_iter()
+    let run = checked_member(seen.package(), "run");
+    let (start, end) = (
+        number(checked_field(run, "start")),
+        number(checked_field(run, "end")),
+    );
+    let in_run = |row: &Value| {
+        let at = time(row);
+        start <= at && at < end
+    };
+    let sides: Vec<(&Value, Option<bool>)> = rows
+        .iter()
         .map(|row| {
             let side = stop.map_or(Some(true), |stop| {
                 later(checked_field(row, "time"), stop, error)
             });
             (row, side)
         })
+        .filter(|(row, side)| in_run(row) || side.is_none())
         .collect();
     fn key(row: &Value) -> &Text {
         checked_text(checked_field(row, "key"))

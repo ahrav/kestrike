@@ -10,7 +10,7 @@ use std::path::Path;
 use super::binding::without_eni;
 use super::inputs::{Inputs, Workload};
 use super::measure::checked;
-use super::measure_tests::{WORKLOAD, variables};
+use super::measure_tests::{WORKLOAD, on_low_cpus, variables};
 use super::owner_tests::Scratch;
 use super::phases::{Plan, five_phases};
 use super::phases_tests::TAPE;
@@ -43,7 +43,7 @@ fn given(whole: &HashMap<String, String>, changes: &[(&str, &str)]) -> HashMap<S
 
 fn refusal(whole: &HashMap<String, String>, changes: &[(&str, &str)]) -> Option<String> {
     let changed = given(whole, changes);
-    checked(&|name| changed.get(name).cloned().map(Into::into)).err()
+    on_low_cpus(|| checked(&|name| changed.get(name).cloned().map(Into::into)).err())
 }
 
 /// `probed` runs `checked` on its own thread and waits up to ten seconds for its result. On timeout or channel disconnect, `probed` attempts a nonblocking writer open on `fifo` to unblock a waiting reader before panicking.
@@ -77,13 +77,13 @@ fn probed(
 fn a_special_or_oversized_input_file_is_refused_before_any_effect() {
     let scratch = Scratch::new();
     let whole = admitted(&scratch);
-    assert!(refusal(&whole, &[]).is_none());
+    assert_eq!(refusal(&whole, &[]), None);
     let at = |name: &str| scratch.path().join(name).to_str().unwrap().to_owned();
     fifo(Path::new(&at("fifo")));
     let padded = |bytes: usize| format!("{WORKLOAD}{}", " ".repeat(bytes - WORKLOAD.len()));
     std::fs::write(at("long"), padded((1 << 20) + 1)).unwrap();
     std::fs::write(at("full"), padded(1 << 20)).unwrap();
-    assert!(refusal(&whole, &[("WORKLOAD", &at("full"))]).is_none());
+    assert_eq!(refusal(&whole, &[("WORKLOAD", &at("full"))]), None);
     for (name, special, long) in [
         (
             "WORKLOAD",
@@ -115,7 +115,7 @@ fn a_special_or_oversized_input_file_is_refused_before_any_effect() {
         assert_eq!(changes(&long), named);
     }
     let targets = [("CLASS", "candidate"), ("TARGETS", &at("workload.json"))];
-    assert!(refusal(&whole, &targets).is_none());
+    assert_eq!(refusal(&whole, &targets), None);
     assert!(!scratch.path().join("state").exists());
 }
 

@@ -15,6 +15,9 @@
 /// exit may resume in place. A successor whose warm load refuses a damaged suffix history falls back (`fallBack`):
 /// one write of its record drops the checkpoint with its cut and its chain, its tenure ends, and the next
 /// incarnation's recovery replays that record, which names no checkpoint and no earlier suffix, and opens cold.
+/// `fallBack` stands for the bring-up's verdict of drop and the drop together: the bring-up takes that verdict
+/// before the held load's final status and hands over none behind it (DECIDE-BEFORE-HAND-OVER in `host/serve.rs`),
+/// so the model holds no status step beside the drop.
 module suffix {
   const BOUND: int
   /// The most blocks the head runs past the certified end: an append whose last block reaches the certified end plus

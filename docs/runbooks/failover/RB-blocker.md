@@ -648,8 +648,16 @@ version: every commit raises the version by one and `E` by at most one, and the 
 version rose over the client's mark by no more than its `E` did is a `Checkpoint` regression. The client keeps
 that last observed checkpoint in its process alone (`Watermark::check_presence`).
 
-What an operator reads: the refusing incarnation's entry reads `unloadable` with its `entries.load_refusal`, and
-the next incarnation's entry reads no `unloadable` and serves an empty index, which refills from the origin. An
+What an operator reads: the fallback's verdict is taken in the bring-up, ahead of the held load's final status
+(DECIDE-BEFORE-HAND-OVER in `host/serve.rs`). A refusal the fallback covers hands over no held final status, so
+the host agent latches no held entry for the refusing incarnation and its health bit does not read the process
+held; the refusal, its cause and its retention account stay with the bring-up's result
+(`Unbrought::refused_load`). The next incarnation's entry reads no `unloadable`, serves an empty index, which
+refills from the origin, and reads the dropped load's `entries.load_refusal` and `entries.load_cause` beside its
+cold open until the start after its own completed attempt (`RecoveryStatus::fell_back`), so the row `load-refused`
+fires there and a rollout's grade reads the refusal on the tenure it grades. A refusal the fallback does not cover
+hands over the held final status as before, and its entry reads `unloadable` with its `entries.load_refusal` and
+`entries.load_cause`. An
 entry that reads `unloadable` again on the next incarnation is held: the fallback did not cover it, or the
 owner's composition does not call it. At this head the gated composition of the crate's test build alone calls
 the fallback (the production gates stay closed), so a deployed owner holds as the sections above and below state.

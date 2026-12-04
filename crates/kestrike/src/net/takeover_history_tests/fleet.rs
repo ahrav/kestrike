@@ -5093,10 +5093,14 @@ impl<'c> Fleet<'c> {
         let owner = &mut serving.owner;
         let before = self.cells[at].history(&self.store);
         let planted = (self.clock_clear == Some(at)).then_some(self.cells[at].placement.shard);
+        let decided = crate::host::fallback::decided(owner, exit);
+        let host = self.topology.members[member].host;
+        let mut recovery = self.cells[at].marked(host);
         let fallback = match self.hosts.is_empty() {
             true => {
                 let mut client = crate::storage::store_tests::client(&self.store);
-                let fallback = fall_back_owner(&gate, owner, exit, &mut client);
+                let fallen = (&mut client, &mut recovery);
+                let fallback = fall_back_owner(&gate, owner, exit, decided, fallen);
                 clear_behind_hold(fallback, &mut client, planted, target)
             }
             false => {
@@ -5105,10 +5109,12 @@ impl<'c> Fleet<'c> {
                 self.faults
                     .restart_arms
                     .extend(arm.map(|arm| (member, arm)));
-                let fallback = fall_back_owner(&gate, owner, exit, &mut client);
+                let fallen = (&mut client, &mut recovery);
+                let fallback = fall_back_owner(&gate, owner, exit, decided, fallen);
                 clear_behind_hold(fallback, &mut client, planted, target)
             }
         };
+        self.cells[at].mark(host, recovery);
         if !matches!(fallback, Fallback::Dropped(_) | Fallback::Refused(_)) {
             return;
         }
