@@ -1927,6 +1927,7 @@ fn held_load(block: Block, taken: bool) -> HeldLoad {
         custody,
         unpublished,
         verdict,
+        ..
     } = *unbrought;
     drop(release(custody, &control));
 

@@ -91,6 +91,19 @@ pub enum Fallback {
     Refused(StoreError),
 }
 
+impl Fallback {
+    /// For `Refused(Unknown)`, `Refused(Log)`, and `Refused(Regression(_))`, `settle` discards the withheld status,
+    /// as it does for `Dropped(_)`.
+    fn uncommitted(&self) -> bool {
+        match self {
+            Self::Held(_) | Self::Kept => true,
+            Self::Refused(StoreError::Unknown | StoreError::Log | StoreError::Regression(_))
+            | Self::Dropped(_) => false,
+            Self::Refused(_) => true,
+        }
+    }
+}
+
 pub fn identity(record: &ShardRecord, format: Option<FormatId>) -> bool {
     match (record.reach, record.label) {
         (Reach::Shared, _) => true,
@@ -122,7 +135,9 @@ where
     let Custody::Owner(owner) = &mut unbrought.custody else {
         return Fallback::Kept;
     };
-    fall_back_owner(gate, owner, &unbrought.exit, decided, (client, recovery))
+    let fallen = fall_back_owner(gate, owner, &unbrought.exit, decided, (client, recovery));
+    unbrought.settle(fallen.uncommitted());
+    fallen
 }
 
 /// The verdict of [`decide`] over the [`Account`] of the owner in `unbrought`'s custody. `None` for no owner in

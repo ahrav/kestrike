@@ -251,3 +251,148 @@ fn cold_entry(
     assert_eq!(decoded, Ok(entry));
     entry
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Attempt {
+    OddEpoch,
+    DeniedWrite,
+    Withdrawn,
+    Unanswered { commit: bool },
+    LogFails,
+    Commits,
+}
+
+fn attempt_behind_a_verdict_of_drop(
+    attempt: Attempt,
+) -> (
+    Fallback,
+    Option<crate::host::link::Status>,
+    crate::failover::retire::Target,
+) {
+    use crate::failover::serving::{Cause, Event};
+    use crate::failover::takeover::tests::rewrite;
+    use crate::host::recover::hand_over;
+    use crate::host::serve::Custody;
+    use crate::storage::store::Client;
+    use crate::storage::store::sim::{Arm, MemLog};
+    let gate = HostGate::qualified();
+    let registry = own_holds();
+    let (store, media) = match attempt {
+        Attempt::OddEpoch => {
+            let (store, media) = warm_volume();
+            rewrite(&store, |record| {
+                let named = record.checkpoint.expect("the record names a checkpoint");
+                let odd = crate::failover::records::NamedCheckpoint {
+                    session: named.session + 1,
+                    ..named
+                };
+                ShardRecord {
+                    checkpoint: Some(odd),
+                    ..record
+                }
+            });
+            (store, media)
+        }
+        _ => {
+            let (store, media, _) = warm_volume_with(true);
+            (store, media)
+        }
+    };
+    let link = crate::host::link::Link::default();
+    let log = MemLog::default();
+    let mut clearing = Client::open(store.clone(), log.clone()).expect("the client opens");
+    let world = (&store, &registry, &media);
+    super::tests::incarnation_linked(world, &link, &mut clearing, |brought, clearing| {
+        let Err(unbrought) = brought else {
+            panic!("{attempt:?}: the load reached Live");
+        };
+        assert_eq!(unbrought.verdict(), Some(Verdict::Drop), "{attempt:?}");
+        let ahead = (link.status.take(), unbrought.unpublished.take());
+        assert_eq!(ahead, (None, None), "{attempt:?}: nothing goes out ahead");
+        let crate::host::Exit::Held { recovery } = unbrought.exit else {
+            panic!("{attempt:?}: {:?}", unbrought.exit);
+        };
+        match attempt {
+            Attempt::DeniedWrite => rewrite(&store, |record| ShardRecord {
+                standby: None,
+                ..record
+            }),
+            Attempt::Withdrawn => {
+                let Custody::Owner(owner) = &mut unbrought.custody else {
+                    panic!("the bring-up returns its owner");
+                };
+                let _ = owner.authority_event(Event::Withdraw(Cause::RecordedHolder), 500_000);
+            }
+            Attempt::Unanswered { commit } => store.schedule(Arm::Timeout { commit }),
+            Attempt::LogFails => log.fail.set(true),
+            Attempt::OddEpoch | Attempt::Commits => {}
+        }
+        let fallen = fall_back(&gate, unbrought, clearing, &mut no_attempt());
+        // The supervisor hands over a status the incarnation returns as not handed over.
+        if let Some(status) = unbrought.unpublished.take() {
+            hand_over(&link.status, *status, 1).expect("the cell takes the status");
+        }
+        (fallen, link.status.take(), recovery)
+    })
+}
+
+/// Behind a verdict of drop the bring-up hands over no final status. Where the one fallback attempt then ends with
+/// the clear not committed (the drop writer's refusal before any request, a write the store denies, a hold behind
+/// the verdict), the held load's final status comes back as not handed over, and the status cell then holds the
+/// load's refusal and cause at the held target. A clear that commits leaves the cell empty, and so do an unanswered
+/// write and a log write that fails behind the commit, whose ends show no definite non-commit.
+#[test]
+fn a_clear_that_did_not_commit_behind_a_verdict_of_drop_puts_the_held_status_in_the_cell() {
+    use crate::failover::report::{Ended, Metadata, Phase};
+    use crate::failover::retire::Stale;
+    use crate::storage::store::{Refusal, StoreError};
+    let held = [
+        (
+            Attempt::OddEpoch,
+            Fallback::Refused(StoreError::Stale(Stale::Target)),
+        ),
+        (
+            Attempt::DeniedWrite,
+            Fallback::Refused(StoreError::Refused(Refusal::Condition)),
+        ),
+        (Attempt::Withdrawn, Fallback::Held(Held::Authority)),
+    ];
+    for (attempt, expected) in held {
+        let (fallen, status, target) = attempt_behind_a_verdict_of_drop(attempt);
+        assert_eq!(fallen, expected, "{attempt:?}");
+        let status = status.unwrap_or_else(|| panic!("{attempt:?}: the cell holds no status"));
+        assert_eq!(
+            (status.phase, status.tenure, status.target, status.ended),
+            (Phase::Held, None, Some(target), Some(Ended::Held)),
+            "{attempt:?}"
+        );
+        let entry = status.entry.expect("the final status's entry");
+        assert!(entry.held_load(), "{attempt:?}");
+        assert_eq!(
+            (entry.metadata, entry.load_refusal, entry.load_cause),
+            (
+                Some(Metadata::Unloadable),
+                Some(DROPPED.refusal),
+                Some(DROPPED.cause)
+            ),
+            "{attempt:?}"
+        );
+        assert_eq!(fired_on_entries("load-refused", &[entry]), 1, "{attempt:?}");
+    }
+    let apart = [
+        Attempt::Commits,
+        Attempt::Unanswered { commit: false },
+        Attempt::Unanswered { commit: true },
+        Attempt::LogFails,
+    ];
+    for attempt in apart {
+        let (fallen, status, _) = attempt_behind_a_verdict_of_drop(attempt);
+        let expected = match attempt {
+            Attempt::Commits => matches!(fallen, Fallback::Dropped(_)),
+            Attempt::LogFails => fallen == Fallback::Refused(StoreError::Log),
+            _ => fallen == Fallback::Refused(StoreError::Unknown),
+        };
+        assert!(expected, "{attempt:?}: {fallen:?}");
+        assert_eq!(status, None, "{attempt:?}: the cell stays empty");
+    }
+}

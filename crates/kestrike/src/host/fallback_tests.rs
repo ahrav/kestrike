@@ -250,6 +250,8 @@ struct Run<'f> {
     identity: Identity,
     faults: Faults<'f>,
     physical: Box<dyn PhysicalClock>,
+    /// The link whose status cell the bring-up hands over to; `None` for a link of the incarnation's own.
+    link: Option<&'f crate::host::link::Link>,
 }
 
 impl Run<'_> {
@@ -258,8 +260,25 @@ impl Run<'_> {
             identity: Identity::owner(),
             faults: &[],
             physical: ScriptedClock::trusted(),
+            link: None,
         }
     }
+}
+
+/// [`incarnation`] whose bring-up hands over to `link`'s status cell.
+pub(super) fn incarnation_linked<R>(
+    world: (&Shared, &Control, &Media),
+    link: &crate::host::link::Link,
+    client: &mut Client<Shared, MemLog>,
+    then: impl FnOnce(&mut Brought<'_, '_, '_>, &mut Client<Shared, MemLog>) -> R,
+) -> R {
+    let run = Run {
+        link: Some(link),
+        ..Run::owner()
+    };
+    incarnation_through(world, client, run, |brought, _, _, client| {
+        then(brought, client)
+    })
 }
 
 fn incarnation_through<S: Store, R>(
@@ -278,7 +297,10 @@ fn incarnation_through<S: Store, R>(
         identity,
         faults,
         physical,
+        link,
     } = run;
+    let own = crate::host::link::Link::default();
+    let link = link.unwrap_or(&own);
     let (disk, control) = host_over(registry, media, identity.pair);
     let tenure = tenure(restarted_through(
         identity,
@@ -330,7 +352,7 @@ fn incarnation_through<S: Store, R>(
             &mut budget,
             None,
             now_us,
-            crate::host::serve::tests::unread(&crate::host::link::Link::default()),
+            crate::host::serve::tests::unread(link),
         )
     });
     for ((unit, fault), applied) in faults.iter().zip(applied.into_inner()) {
