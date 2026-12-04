@@ -1193,11 +1193,11 @@ fn all_children_ended(case: &Case) -> bool {
         .all(|command| case.events(command, "exit").len() == case.events(command, "start").len())
 }
 
-/// `unlocked` returns `Ok(true)` when a non-blocking exclusive lock
-/// attempt on `path`, opened for reading, succeeds, or when `path` does
-/// not exist. `WouldBlock` yields `Ok(false)`. Other lock errors and open
-/// errors other than `NotFound` yield `Err` with `path`. Closing the file
-/// releases the attempt's lock.
+/// `unlocked` returns `Ok(true)` when opening `path` yields `NotFound`,
+/// and when a non-blocking exclusive lock attempt on the opened file and
+/// the unlock that follows it both succeed. It returns `Ok(false)` when
+/// the attempt yields `WouldBlock`. All remaining open, lock, and unlock
+/// failures yield `Err` with `path`.
 fn unlocked(path: &Path) -> Result<bool, String> {
     let file = match fs::File::open(path) {
         Ok(file) => file,
