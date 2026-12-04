@@ -74,26 +74,28 @@ pub fn judge(record: &mut Record<'_>, judgment: &Judgment<'_>) -> Result<Judged,
     judge_at(record, judgment, Instant::now)
 }
 
-/// `judge_at` reads `record` and then the clock `now`, parses the receipt as UTF-8 JSON and reads
-/// `now` again. If the elapsed time is at least `limit`, `judge_at` returns the timeout message
-/// before starting a worker. Otherwise it starts a thread that runs [`judge_launch`] with its own
-/// copies of the manifest's path, the receipt and the launch's identity. Each turn, `judge_at`
-/// waits at most one [`SLICE`] for the thread's next message, then reads `record`, then reads
-/// `now`:
+/// `judge_at` reads `record` and then the clock `now`. Under a `limit` of zero it returns the
+/// timeout message before starting a worker. Otherwise it starts a thread that parses its own
+/// copy of the receipt as UTF-8 JSON and runs [`judge_launch`] with its own copies of the
+/// manifest's path and the launch's identity. Each turn, `judge_at` waits at most one [`SLICE`]
+/// for the thread's next message, then reads `record`, then reads `now`:
 ///
 /// - When the thread ended with no result, `judge_at` joins it and resumes its panic.
 /// - When `now` is at least `limit` past its initial reading, `judge_at` returns
 ///   [`Judged::Unjudged`] with the hardware judge's timeout message for `limit`, whatever message
 ///   the turn took.
 /// - For the manifest's profiles, `judge_at` calls [`registry_rows_recorded`] on the calling
-///   thread with `record`, `environ`, `limit` and `top`. On refusal or fault, `judge_at` returns
-///   [`Judged::Unjudged`] with the registry's sentence; an admission lets the thread go on.
+///   thread with `record`, `environ`, `left`, `top`, and `&profiles`, where `left` is the time
+///   remaining at the turn's reading of `now`; the registry's own timeout message names `left`.
+///   On refusal or fault, `judge_at` returns [`Judged::Unjudged`] with the registry's sentence;
+///   an admission lets the thread go on.
 /// - For the thread's result, `judge_at` returns the reasons, or [`Judged::Unjudged`] with the
-///   manifest error's sentence or the fault text.
+///   parse error's sentence, the manifest error's sentence or the fault text.
 ///
-/// Parse and spawn failures return before a worker starts. After spawning the worker, `judge_at`
-/// can return while the worker is still running. The worker detects channel closure at its next
-/// message and ends. During the manifest read, the worker holds only the manifest's descriptor.
+/// After spawning the worker, `judge_at` can return while the worker is still running. The worker
+/// detects channel closure at its next message and ends. The worker owns its copies of the
+/// manifest path and identity. After parsing succeeds, the worker drops `bytes`. During the
+/// manifest read, the worker holds the parsed receipt and the manifest's descriptor.
 ///
 /// # Errors
 ///
@@ -106,29 +108,29 @@ pub fn judge_at(
 ) -> Result<Judged, Interrupted> {
     record.read()?;
     let begun = now();
-    let receipt = match parsed(judgment.receipt) {
-        Ok(receipt) => receipt,
-        Err(why) => return Ok(Judged::Unjudged(why)),
-    };
     let limit = judgment.limit;
-    let mut late = move || now().saturating_duration_since(begun) >= limit;
-    if late() {
+    if limit.is_zero() {
         return Ok(outlasted(limit));
     }
     let (steps, stepped) = mpsc::channel();
     let (admits, admitted) = mpsc::channel::<()>();
+    let bytes = judgment.receipt.to_vec();
     let manifest = judgment.hardware_manifest.to_owned();
     let identity = judgment.identity.clone();
     let judging = move || {
-        let judged = judge_launch(&manifest, &receipt, &identity, |profiles| {
-            steps.send(Step::Registry(profiles.clone())).map_err(drop)?;
-            admitted.recv().map_err(drop)
+        let judged = parsed(&bytes).map(|receipt| {
+            drop(bytes);
+            judge_launch(&manifest, &receipt, &identity, |profiles| {
+                steps.send(Step::Registry(profiles.clone())).map_err(drop)?;
+                admitted.recv().map_err(drop)
+            })
         });
         let judged = match judged {
-            Ok(reasons) => Judged::Reasons(reasons),
-            Err(LaunchError::Manifest(error)) => Judged::Unjudged(sentence(&error)),
-            Err(LaunchError::Fault(fault)) => Judged::Unjudged(fault),
-            Err(LaunchError::Registry(())) => return,
+            Err(why) => Judged::Unjudged(why),
+            Ok(Ok(reasons)) => Judged::Reasons(reasons),
+            Ok(Err(LaunchError::Manifest(error))) => Judged::Unjudged(sentence(&error)),
+            Ok(Err(LaunchError::Fault(fault))) => Judged::Unjudged(fault),
+            Ok(Err(LaunchError::Registry(()))) => return,
         };
         let _ = steps.send(Step::Judged(judged));
     };
@@ -143,7 +145,7 @@ pub fn judge_at(
     loop {
         let step = stepped.recv_timeout(SLICE);
         record.read()?;
-        let late = late();
+        let left = limit.saturating_sub(now().saturating_duration_since(begun));
         match step {
             Err(RecvTimeoutError::Disconnected) => {
                 if let Err(panic) = worker.join() {
@@ -151,11 +153,11 @@ pub fn judge_at(
                 }
                 return Ok(unjudged("the hardware judge's thread ended with no result"));
             }
-            _ if late => return Ok(outlasted(limit)),
+            _ if left.is_zero() => return Ok(outlasted(limit)),
             Ok(Step::Judged(judged)) => return Ok(judged),
             Ok(Step::Registry(profiles)) => {
                 let (environ, top) = (judgment.environ, judgment.top);
-                match registry_rows_recorded(record, environ, limit, top, &profiles) {
+                match registry_rows_recorded(record, environ, left, top, &profiles) {
                     Ok(()) => drop(admits.send(())),
                     Err(Checked::Interrupted(raised)) => return Err(raised),
                     Err(Checked::Refused(said) | Checked::Fault(said)) => {

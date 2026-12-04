@@ -1118,7 +1118,7 @@ fn a_signal_or_the_limit_ends_the_judgment_with_the_registry_s_child_killed_and_
     let limit = Duration::from_millis(1500);
     let judgment = bench.judgment(b"{}", limit);
     let begun = Instant::now();
-    let (judged, pinned, started) = bench.watched(|| judge(&mut unarmed(), &judgment));
+    let (judged, pinned, started) = bench.watched(|| judge_at(&mut unarmed(), &judgment, || begun));
     let returned = Instant::now();
     let (took, since_start) = (since(returned, begun), since(returned, started));
     let judged = judged.expect("no signal");
@@ -1373,12 +1373,7 @@ fn a_judgment_held_on_its_manifest_is_cut_at_its_limit_and_credited_inside_it() 
     fifo(&bench.manifest);
     let judgment = bench.judgment(&receipt, LIMIT);
     let inside = begun + LIMIT - Duration::from_nanos(1);
-    let mut read = false;
-    let clock = || {
-        let at = if read { inside } else { begun };
-        read = true;
-        at
-    };
+    let clock = || if bench.starts() == 0 { begun } else { inside };
     let judged = thread::scope(|scope| {
         scope.spawn(|| fed(&bench.manifest, || {}, plain.as_bytes()));
         judge_at(&mut unarmed(), &judgment, clock)
@@ -1486,4 +1481,70 @@ fn a_limit_of_zero_gives_the_timeout_s_sentence_and_starts_no_judgment() {
     bench.manifest = read;
     assert_eq!(bench.judge(&receipt), Judged::Reasons(Vec::new()));
     assert_eq!(bench.starts(), 1);
+}
+
+#[test]
+fn the_registry_s_check_runs_under_the_time_left_of_the_limit() {
+    let (plain, receipt, identity) = credited_launch();
+    let receipt = json::text(&receipt).into_bytes();
+    let mut bench = Bench::new("judge-limit-left", "never", "{}\n");
+    bench.manifest = bench.scratch.file("manifest.json", plain.as_bytes());
+    bench.identity = identity.clone();
+    let judgment = bench.judgment(&receipt, LIMIT);
+    let begun = Instant::now();
+    let mut read = false;
+    let clock = || {
+        let at = if read {
+            begun + LIMIT - Duration::from_secs(1)
+        } else {
+            begun
+        };
+        read = true;
+        at
+    };
+    let (judged, pinned, _) = bench.watched(|| judge_at(&mut unarmed(), &judgment, clock));
+    let why = unjudged(judged.expect("an unarmed record raises nothing"));
+    assert!(
+        why.starts_with("the registry's check gave no answer: timed out after 1s"),
+        "{why}"
+    );
+    assert!(pinned.reaped());
+
+    let bench = launched("judge-limit-none-left", &plain, &identity);
+    let judgment = bench.judgment(&receipt, LIMIT);
+    let mut read = false;
+    let clock = || {
+        let at = if read { begun + LIMIT } else { begun };
+        read = true;
+        at
+    };
+    let judged = judge_at(&mut unarmed(), &judgment, clock);
+    assert_eq!(judged, Ok(Judged::Unjudged(Text::from(TIMEOUT))));
+    assert_eq!(bench.starts(), 0);
+}
+
+#[test]
+fn a_receipt_s_parse_is_held_to_the_limit_and_gives_its_sentence_inside_it() {
+    let bench = Bench::new("judge-parse-limit", "answer", "{}\n");
+    let judgment = bench.judgment(b"{", LIMIT);
+    let begun = Instant::now();
+    for (behind, expected) in [
+        (begun + LIMIT - Duration::from_nanos(1), None),
+        (begun + LIMIT, Some(TIMEOUT)),
+    ] {
+        let mut read = false;
+        let clock = || {
+            let at = if read { behind } else { begun };
+            read = true;
+            at
+        };
+        let why = unjudged(
+            judge_at(&mut unarmed(), &judgment, clock).expect("an unarmed record raises nothing"),
+        );
+        match expected {
+            Some(sentence) => assert_eq!(why, sentence),
+            None => assert!(why.starts_with("the lane receipt is no JSON: "), "{why}"),
+        }
+        assert_eq!(bench.starts(), 0);
+    }
 }
