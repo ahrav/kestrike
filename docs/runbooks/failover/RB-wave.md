@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 22 |
+| Revision | 23 |
 | Status | DRAFT |
 | Outcome | The wave restarts its zone and color's hosts that own a shard in place under the deploy gate and reads `Done`, or it stands halted or held with no further admission, where an admitted action is released only on its evidence or by an approved `Abandon` (step 7) and an action with neither stands unreleased. |
 | Applies to / excludes | One wave: the shards whose owners are hosts of one zone and one deployment color. Excludes a rollback ([RB-rollback](RB-rollback.md)) and a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
@@ -16,7 +16,7 @@
 | Verification | For the `Done` ending: `gate.state` reads `Done`, the variant name `status.json` prints (`fn document` in `crates/kestrike-reconciler/src/status.rs`), and every restarted host reports the target digest and serves. A host of the color that owns no shard is outside the wave: read its digest apart. For the other ending: `gate.state` reads `Halted` or `Held` on each later tick, with the reason step 5 or step 4 diagnosed; a tick that reads either admitted no wave action and no retry (`Gate::advance` in `failover/rollout/gate.rs`). An admitted action can stand unreleased in this ending: its evidence has not arrived, and step 7 abandons it only under one of its proofs. The readback that shows each admitted action as released, on its evidence or by an `Abandon`, or as still unreleased: `TBD - BLOCKS EXECUTION` (`Gate::unreleased`, the controller's action log). Record each action that readback shows unreleased, with its id and the reason it stands. |
 | Escalation | `{escalation_owner}` |
 | Entry points | A planned release; `wave-halted` (page) through the deploy guide `RB-route-deploy`. |
-| Evidence | The `gate` field of each tick, the commands sent, the authorization, in `{evidence_store}`. |
+| Evidence | The `gate` field of each tick, the commands sent, the authorization, step 1's list of the builds that attached a device of the zone with each build's declared format set, each read of that list that step 2 made ahead of a send, in `{evidence_store}`. |
 
 ## What the code does
 
@@ -152,13 +152,18 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
 ### Step 2: Start the wave
 
 - **Effect:** REVERSIBLE, HIGH-BLAST-RADIUS; TWO-PERSON-REQUIRED when the batch carries a `Resume`
-- **Precondition:** step 1; an authorization the controller minted for this release, zone and color.
+- **Precondition:** step 1, and the action's read of its list ahead of each send; an authorization the controller
+  minted for this release, zone and color.
 - **Target proof:** the authorization names `{zone_name}` and the wave's color, its target is the release's target
   digest, its `until_us` lies above the gate's clock, on which the controller mints it, and the release's color
   order holds that color and names each color once. These are the checks of `Gate::start` in
   `failover/rollout/gate.rs`, which refuses the start `authorization` when one fails. A release names no zone
   and a color order, not one color.
-- **Action:** `TBD - BLOCKS EXECUTION`. The start is `Command::Start { release, authorization }` through
+- **Action:** before each send of a `Start`, the first included, read step 1's list again and apply its stops;
+  where the list changed, return to step 1. That read excludes no attach between it and the gate's decision on
+  the command: a controller's hold on attaches by builds that declare writes of recovery block version `0x8005`,
+  from that read to the decision, is `TBD - BLOCKS EXECUTION`. The send: `TBD - BLOCKS EXECUTION`. The start is
+  `Command::Start { release, authorization }` through
   `ZoneLoop::command`; the reconciler service never opens the deploy phase (`ZoneLoop::open_deploy` needs
   `StandbyGate`).
 - **Expected invariant:** `gate.state` moves to `Admitting`, then `Verifying`; the first admission is the canary.
@@ -166,8 +171,10 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
 - **Deviation:** the command's decision reads `Refused` with `digest` or `incompatible`: the release is refused
   before any restart; stop. `Refused` with `busy`: an unreleased action is not a restart of this release. It is a
   restart of another release or a handoff, which belongs to no release (`Action::release` in
-  `failover/rollout/gate.rs`); release it on its evidence or by step 7, then send again. `halted`: a `Start` is
-  refused while a halt is latched; clear it by step 6, or send the `Start` of another release id in the same batch
+  `failover/rollout/gate.rs`); release it on its evidence or by step 7, then send again behind the action's read of
+  the list. `halted`: a `Start` is
+  refused while a halt is latched; clear it by step 6, or send the `Start` of another release id, behind the
+  action's read of the list, in the same batch
   of commands as the `Resume`, the `Resume` first and the `Start` after it, and read both decisions: the gate
   takes a batch in order (`Gate::tick`), a `Start` ahead of the `Resume` is refused `halted`, and a `Resume`
   alone latches again in its own tick while the installed release's fault stands. That batch is a resume: it
@@ -175,11 +182,13 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   precondition, target proof and approval (TWO-PERSON-REQUIRED), where a fault of the installed release counts as
   repaired by the `Start`'s other release and every other cause is repaired first. `authorization` (the release's
   color order lacks the wave's color or repeats one, or the release id is bound to another target or descriptor,
-  as well as an expired authorization), `rebuilding`, `store` or `order`: correct the named input and send again.
+  as well as an expired authorization), `rebuilding`, `store` or `order`: correct the named input and send again
+  behind the action's read of the list.
   The state does not move: read the command's decision before a resend.
-- **Retry or reconcile:** as the lost-reply rule above; one wave per zone.
+- **Retry or reconcile:** as the lost-reply rule above, with a `Start` sent again behind the action's read of the
+  list; one wave per zone.
 - **Rollback or roll-forward:** a rollback wave ([RB-rollback](RB-rollback.md)).
-- **Evidence:** the command and the next documents.
+- **Evidence:** the command and the next documents, and the list as read ahead of each send.
 
 ### Step 3: Watch the wave
 
