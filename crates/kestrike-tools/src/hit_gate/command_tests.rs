@@ -506,12 +506,14 @@ fn object_of(pairs: Vec<(&str, Value)>) -> Value {
 }
 
 /// The recorded document's header names the SHA-256 of three scripts the recorder read:
-/// `scripts/hit-gate.py`, `scripts/hardware-lane.py` and `scripts/reproduce-test.py`. The case compares
-/// the checkout's `scripts/hit-gate.py` alone with its recorded digest and with `judge_sha256`, and
-/// requires `checked` to list all three. The header keeps the digests of the two other scripts as a
-/// record of what the recorder read. A change of either script can leave every row as recorded, and
-/// the case passes on such a checkout. When `scripts/hit-gate.py` changes, regenerate the rows from
-/// the repository root at a clean commit with Python 3.9.25 and a `TMPDIR` outside the checkout:
+/// `scripts/hit-gate.py`, `scripts/hardware-lane.py` and `scripts/reproduce-test.py`. The case
+/// requires each recorded digest to be 64 lowercase hexadecimal digits and `recorded.checked` to list
+/// each script. It compares the checkout's `scripts/hit-gate.py` alone with its recorded digest and
+/// with `recorded.judge_sha256`. The two other digests record what the recorder read, and the case
+/// passes on every change of those two scripts: such a change can leave every row as recorded, and
+/// one that moves a row shows when the rows are regenerated. When `scripts/hit-gate.py` changes,
+/// regenerate the rows from the repository root at a clean commit with Python 3.9.25 and a `TMPDIR`
+/// outside the checkout:
 /// `python3 -I -B -c "$RECORDER" "$RECORDER"`, where `RECORDER` holds the text of `recorded.command`.
 /// Save stdout to a separate file and replace the document with that file once the program exits 0.
 #[test]
@@ -529,12 +531,15 @@ fn the_checkouts_scripts_are_the_recorded_ones() {
         ]
     );
     assert!(!utf8(at(recorded, "command")).is_empty());
-    for name in &names {
-        assert!(checked.contains(name), "{checked:?}");
+    for (name, digest) in held.iter() {
+        let name = name.to_string();
+        assert!(checked.contains(&name), "{checked:?}");
+        assert!(crate::hit_gate::DIGEST.fullmatch(string(digest)), "{name}");
     }
-    let script = fs::read(top().join("scripts/hit-gate.py")).expect("the script reads");
-    let digest = at(held, "scripts/hit-gate.py");
-    assert_eq!(python::hexdigest(&script), utf8(digest));
+    let name = "scripts/hit-gate.py";
+    let script = fs::read(top().join(name)).expect("the script reads");
+    let digest = at(held, name);
+    assert_eq!(python::hexdigest(&script), utf8(digest), "{name}");
     assert_eq!(digest, at(recorded, "judge_sha256"));
 }
 
