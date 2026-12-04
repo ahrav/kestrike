@@ -3,13 +3,13 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 19 |
+| Revision | 20 |
 | Status | DRAFT |
 | Outcome | The wave restarts its zone and color's hosts that own a shard in place under the deploy gate and reads `Done`, or it stands halted or held with no further admission, where an admitted action is released only on its evidence or by an approved `Abandon` (step 7) and an action with neither stands unreleased. |
 | Applies to / excludes | One wave: the shards whose owners are hosts of one zone and one deployment color. Excludes a rollback ([RB-rollback](RB-rollback.md)) and a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
 | Entry conditions | A release with a format set for the target and every reported digest, an authorization from the controller, the zone's deploy phase open, and no emergency stop of the zone waiting at its accounts ([RB-emergency-stop](RB-emergency-stop.md) step 4). |
 | Global abort | A safety alarm pages in the zone (a page of the ownership, recovery, store or device routes), or a step would start a second wave in the zone. |
-| Required access | `{state_dir}`; `{report_viewer}`; `{ec2_read_role}` and `{store_read_role}` (step 7's proofs). The controller's command path and its authentication, and the read of each command's decision and of the gate's unreleased actions with their targets (the controller's action log), which the lost-reply rule and step 7 need: `TBD - BLOCKS EXECUTION` (O-12). The command that prints a release's and a build's declared format set, which step 1 reads, and its access: `TBD - BLOCKS EXECUTION`. |
+| Required access | `{state_dir}`; `{report_viewer}`; `{ec2_read_role}` and `{store_read_role}` (step 7's proofs). The controller's command path and its authentication, and the read of each command's decision and of the gate's unreleased actions with their targets (the controller's action log), which the lost-reply rule and step 7 need: `TBD - BLOCKS EXECUTION` (O-12). The command that prints a release's and a build's declared format set, which step 1 reads, and its access: `TBD - BLOCKS EXECUTION`. The record that holds the list of the builds that have attached a device of the zone, which step 1 reads first, and its access: `TBD - BLOCKS EXECUTION`. |
 | Decision authority | `{oncall}` starts; `{oncall}` requests and `{approver}` approves a resume and an abandon. |
 | Highest effect and overlays | IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED (step 7, an abandon); the other mutating steps REVERSIBLE, HIGH-BLAST-RADIUS, and TWO-PERSON-REQUIRED for a resume, alone (step 6) or in a batch of step 2 |
 | Execution ownership | `{oncall}` executes through the controller; `{approver}` observes a resume and an abandon. |
@@ -96,9 +96,15 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
 ### Step 1: Check the zone before the wave
 
 - **Effect:** READ-ONLY
-- **Precondition:** a release to deploy.
+- **Precondition:** a release to deploy; the list of the builds that have attached a device of the zone, each with
+  its declared format set. The record that holds the list: `TBD - BLOCKS EXECUTION`.
 - **Target proof:** the zone `{zone_name}` and the color.
-- **Action:** read `status.json` ([reading the reconciler status](README.md#reading-the-reconciler-status)):
+- **Action:** first read the list of the precondition. Where the list cannot be read, the wave ends here with the
+  current artifact in place and no start sent: a list that was not read shows no build's writes. Where a build of
+  the list declares writes of recovery block version `0x8005` and `0x8005` lies outside the recovery block read
+  range the target's set declares, the target decodes no `0x8005` root that build wrote on a device the zone
+  retains: the wave ends here the same way. Otherwise
+  read `status.json` ([reading the reconciler status](README.md#reading-the-reconciler-status)):
   `holds`, `complete`, `client`, `gate`, and the shard rows. Read the release's format set for the target and for
   each digest a fresh host of the zone reports: `TBD - BLOCKS EXECUTION` (no production command prints a
   release's or a build's format set; a build's own set is `FormatSet::current`), as
@@ -107,7 +113,10 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   `RetirementRequested` or blocked on a host hold, `gate.state` `Idle` or `Done`. The release lists one format
   set for the target and one for each reported digest, and each such set and the target's read every version the
   other writes: the gate refuses the start `digest` or `incompatible` otherwise (`Gate::start` in
-  `failover/rollout/gate.rs`).
+  `failover/rollout/gate.rs`). The target reads recovery block version `0x8005` where a build that declares writes
+  of it has attached a device of the zone: the gate reads no list of such builds, and its format check passes that
+  family for a target whose declared read range leaves `0x8005` out once every reported build's writes lie inside
+  that range and the target's writes inside each of theirs.
 - **Timeout:** none.
 - **Deviation:** any of these fails: do not start. The gate itself stops only some of them. It holds on
   `holds.warm_up`, `holds.zone_host` and an incomplete `complete.store`, `complete.instances` or
@@ -127,7 +136,7 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   `rebuilding` through another input. Where the gate does not stop a start, this step is the only stop.
 - **Retry or reconcile:** read again later.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the document.
+- **Evidence:** the document, and the list of the precondition with each build's declared format set.
 
 ### Step 2: Start the wave
 
