@@ -93,10 +93,8 @@ struct Case {
 macro_rules! cases {
     ($(case($name:expr, $run:expr $(,)?)),* $(,)?) => {
         [$(Case {
-            name: $name,
             body: stringify!($run),
-            bound: BOUND,
-            run: $run,
+            ..case($name, $run)
         }),*]
     };
 }
@@ -1557,8 +1555,7 @@ fn each_required_name_no_case_witnesses_fails_by_its_own_name() {
         };
         assert_eq!(
             payload.downcast_ref::<String>(),
-            Some(&format!("{missing} is required but no case witnessed it")),
-            "{missing}"
+            Some(&format!("{missing} is required but no case witnessed it"))
         );
     }
 }
