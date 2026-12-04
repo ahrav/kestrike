@@ -72,9 +72,9 @@
 //! command it ends the tool the same way. The tool reads the stop record at those two places alone, a
 //! pass over a running command and a write. A stop that arrives behind the tool's last write, while it
 //! removes its directory, changes nothing: the four commands have ended and their line is written, and
-//! the tool ends with the status that line names, as the reference script does. A stream that reports an error or a hang-up, a `poll` that
-//! fails, and a stream opened for reading alone do not wait: the write that follows fails, with the end
-//! stated below.
+//! the tool ends with the status that line names. A stream that reports an error or a hang-up, a `poll`
+//! that fails, and a stream opened for reading alone do not wait: the write that follows fails, with the
+//! end stated below.
 //!
 //! The one line of a refusal, of a stop, of a fault and of a failed removal is written to standard error
 //! in pieces of at most `PIPE_BUF` bytes, each where the stream takes data at once. Where it takes none,
