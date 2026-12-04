@@ -37,11 +37,11 @@ const DEPENDENCY_TABLES: [&str; 5] = [
     "build_dependencies",
 ];
 
-/// The stack of the thread that parses a manifest and drops its parsed tree: the parser descends one
-/// call for each level of nesting.
+/// The stack of the thread that parses a manifest and drops its parsed tree. The parser takes 80
+/// levels of nesting, and a dotted key of 80 parts at each of 80 nested inline tables builds a tree
+/// some 6,400 tables deep, whose drop descends one call for each table.
 const STACK: usize = 64 << 20;
 
-#[derive(Debug, PartialEq, Eq)]
 pub struct Manifest {
     /// One pair for each bench target, in the order the manifest declares them: the target's `name`
     /// and its `path`, each where it is a string.
@@ -57,13 +57,19 @@ pub struct Manifest {
 /// `read` folds each `\r\n` of `text` into `\n` and parses it as TOML on a thread of its own with a
 /// stack of [`STACK`] bytes. `read` joins that thread before it returns, and a panic of the thread
 /// resumes in the caller. The inner result is the manifest, or the parser's message for text that is
-/// no TOML document.
+/// no TOML document; a carriage return that stands in the text after the fold gives a message of its
+/// own before `read` starts the parser thread.
 ///
 /// # Errors
 ///
 /// `read` returns the error of a thread that does not start.
 pub fn read(text: &str) -> io::Result<Result<Manifest, String>> {
     let text = text.replace("\r\n", "\n");
+    if text.contains('\r') {
+        return Ok(Err(
+            "a carriage return stands outside a line break".to_owned()
+        ));
+    }
     std::thread::scope(|scope| {
         let worker = std::thread::Builder::new()
             .stack_size(STACK)

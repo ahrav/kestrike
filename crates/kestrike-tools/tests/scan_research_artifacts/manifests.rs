@@ -1,5 +1,4 @@
-use super::{HASH, Repo, TOOL, summary};
-use crate::pre_push_checks::push::Run;
+use super::{ALLOWED, HASH, Repo, TOOL, summary};
 
 const ADMISSIONS: &str = "verification/end-to-end-benchmarks.json";
 
@@ -9,13 +8,6 @@ const KEYS: &str = "is not an object with the keys manifest, name and reason alo
 
 fn bench() -> String {
     format!("{PACKAGE}\n[[bench]]\nname = \"paths\"\npath = \"src/bench.rs\"\nharness = false\n")
-}
-
-fn allowed() -> String {
-    format!(
-        "{PACKAGE}\n[lib]\nbench = false\n\n[[bin]]\nname = \"demo\"\nbench = false\n\n[[test]]\n\
-         name = \"worker\"\npath = \"src/worker.rs\"\nharness = false\n"
-    )
 }
 
 /// `quoted` writes `text` as a JSON string, escaping `"`, `\` and each control character.
@@ -66,17 +58,16 @@ fn admitted(entries: &[&[&str]]) -> String {
             object(&members)
         })
         .collect();
-    format!("{{\"admitted\": [{}]}}", entries.join(", "))
+    list_of(&entries)
 }
 
-fn commit_index(repo: &Repo, message: &str) -> String {
+fn commit_index(repo: &Repo, message: &str) {
     repo.git(&["commit", "-q", "-m", message]);
-    repo.git(&["rev-parse", "HEAD"])
 }
 
 /// `unjudged` asserts that the scan of `HEAD` exits 2 with nothing on standard output and one line
 /// on standard error that opens with `{TOOL}: ` and `message`.
-fn unjudged(repo: &Repo, message: &str) -> Run {
+fn unjudged(repo: &Repo, message: &str) {
     let run = repo.scan(&[]);
     assert_eq!(
         (run.code, run.stdout.as_str()),
@@ -92,7 +83,6 @@ fn unjudged(repo: &Repo, message: &str) -> Run {
         "{message}: {}",
         run.stderr
     );
-    run
 }
 
 #[test]
@@ -183,7 +173,7 @@ fn refusals_print_sorted_and_one_file_can_be_refused_twice() {
 fn the_head_s_tree_is_judged_and_not_the_worktree_or_the_index() {
     let repo = Repo::new("head-tree");
     let planted = repo.commit(&[("crates/demo/Cargo.toml", bench())]);
-    repo.commit(&[("crates/demo/Cargo.toml", allowed())]);
+    repo.commit(&[("crates/demo/Cargo.toml", ALLOWED.to_owned())]);
     repo.write(b"crates/demo/benches/hot.rs", b"fn main() {}\n");
     repo.write(b"staged.folded", b"\n");
     repo.git(&["add", "--", "staged.folded"]);
@@ -688,11 +678,14 @@ fn an_admissions_file_off_its_form_gives_no_verdict() {
         |at: usize| format!("{file}: entry {at} {KEYS}, or with the keys path and reason alone\n");
     let at0 = |why: &str| format!("{file}: entry 0 {why}\n");
     let whole = entry(&[]);
-    let list = |entries: &[String]| format!("{{\"admitted\": [{}]}}", entries.join(", "));
+    let list = list_of;
     let path =
         |path: &str, reason: &str| object(&[("path", quoted(path)), ("reason", quoted(reason))]);
     let mut cases: Vec<(String, String)> = vec![
-        ("not json".to_owned(), format!("{file} is not JSON: ")),
+        (
+            "not json".to_owned(),
+            format!("{file} is not JSON: expected a value at byte 0\n"),
+        ),
         (format!("[{whole}]"), shape.clone()),
         (
             format!("{{\"admitted\": [{whole}], \"note\": \"\"}}"),
@@ -837,12 +830,15 @@ fn a_target_named_across_a_carriage_return_is_refused_as_a_line_feed() {
 #[test]
 fn a_manifest_over_the_bound_gives_no_verdict_and_one_at_the_bound_is_judged() {
     let repo = Repo::new("bound");
-    let mut at_bound = format!("{PACKAGE}\n[[bench]]\nname = \"edge\"\n").into_bytes();
-    at_bound.resize(1 << 20, b' ');
+    let content = format!("{PACKAGE}\n[[bench]]\nname = \"edge\"\n");
+    let mut at_bound = vec![b'#'];
+    at_bound.resize((1 << 20) - content.len() - 1, b' ');
+    at_bound.push(b'\n');
+    at_bound.extend_from_slice(content.as_bytes());
     repo.commit(&[("crates/demo/Cargo.toml", &at_bound)]);
     repo.refused(&["bench-target:crates/demo/Cargo.toml edge"]);
-    let mut over = at_bound;
-    over.push(b' ');
+    let mut over = vec![b' '];
+    over.extend_from_slice(&at_bound);
     repo.commit(&[("crates/demo/Cargo.toml", &over)]);
     unjudged(
         &repo,
@@ -1112,12 +1108,14 @@ fn a_replaced_manifest_or_admissions_blob_is_judged_by_its_own_bytes() {
 #[test]
 fn an_admissions_file_over_the_bound_gives_no_verdict_and_one_at_the_bound_is_judged() {
     let repo = Repo::new("admissions-bound");
-    let mut at_bound = admitted(&[]).into_bytes();
-    at_bound.resize(1 << 20, b' ');
+    let mut at_bound = admitted(&[&["missing.rs", "r"]]).into_bytes();
+    at_bound.pop();
+    at_bound.resize((1 << 20) - 1, b' ');
+    at_bound.push(b'}');
     repo.commit(&[(ADMISSIONS, &at_bound)]);
-    repo.passes();
-    let mut over = at_bound;
-    over.push(b' ');
+    repo.refused(&["stale-admission:missing.rs admits no path the scan refuses"]);
+    let mut over = vec![b' '];
+    over.extend_from_slice(&at_bound);
     repo.commit(&[(ADMISSIONS, &over)]);
     unjudged(
         &repo,
@@ -1166,7 +1164,10 @@ fn an_entry_named_as_the_folded_line_feed_admits_the_target_named_across_a_carri
 fn two_entries_that_cover_one_path_are_both_used() {
     let repo = Repo::new("two-covering");
     repo.commit(&[
-        serve_target(),
+        (
+            "crates/demo/Cargo.toml",
+            format!("{PACKAGE}\n[dev-dependencies]\ncriterion = \"0.5\"\n"),
+        ),
         ("crates/demo/benches/serve.rs", "fn main() {}\n".to_owned()),
         (
             ADMISSIONS,
@@ -1177,6 +1178,11 @@ fn two_entries_that_cover_one_path_are_both_used() {
         ),
     ]);
     repo.passes();
+    repo.commit(&[(
+        ADMISSIONS,
+        admitted(&[&["crates/demo/benches/", "the whole GET's sources"]]),
+    )]);
+    repo.refused(&["bench-crate:crates/demo/Cargo.toml criterion in dev-dependencies"]);
 }
 
 /// With `autobenches = 0`, the scan admits `benches/foo.rs` by its entry. It reports the `bench`
@@ -1221,4 +1227,187 @@ fn each_value_type_reads_as_the_reference_reads_it() {
     repo.passes();
     repo.commit(&[twice("", "\npath = \"src/x.rs\"")]);
     repo.refused(&["benches-path:pkg/benches/foo.rs lies under a benches directory"]);
+}
+
+fn nested_admissions(depth: usize) -> String {
+    format!(
+        "{{\"admitted\": {}{}, \"admitted\": []}}",
+        "[".repeat(depth - 1),
+        "]".repeat(depth - 1)
+    )
+}
+
+#[test]
+fn a_value_a_repeated_key_replaces_counts_toward_the_admissions_depth() {
+    let repo = Repo::new("replaced-depth");
+    repo.commit(&[(ADMISSIONS, nested_admissions(992))]);
+    repo.passes();
+    repo.commit(&[(ADMISSIONS, nested_admissions(993))]);
+    unjudged(
+        &repo,
+        &format!("{ADMISSIONS} is not JSON: nesting deeper than 992 levels\n"),
+    );
+}
+
+#[test]
+fn a_carriage_return_the_fold_leaves_gives_no_verdict() {
+    let repo = Repo::new("cr-cr-lf");
+    repo.commit(&[
+        (
+            "crates/demo/Cargo.toml",
+            format!("{PACKAGE}\n[[bench]]\nname = \"\"\"\r\r\nserve\"\"\"\n"),
+        ),
+        (
+            ADMISSIONS,
+            admitted(&[&["crates/demo/Cargo.toml", "serve", "r"]]),
+        ),
+    ]);
+    let line =
+        "crates/demo/Cargo.toml is not TOML: a carriage return stands outside a line break\n";
+    unjudged(&repo, line);
+    repo.commit(&[(
+        "crates/demo/Cargo.toml",
+        "[package]\r\r\nname = \"demo\"\r\r\n",
+    )]);
+    unjudged(&repo, line);
+}
+
+#[test]
+fn a_bench_line_behind_a_space_outside_ascii_keeps_no_path_entry_in_use() {
+    let repo = Repo::new("credited");
+    let separated = format!("\u{1f}{HASH}[bench]\nfn hot() {{}}\n");
+    repo.commit(&[
+        ("crates/demo/src/hot.rs", separated),
+        (
+            ADMISSIONS,
+            admitted(&[&["crates/demo/src/hot.rs", "r"], &["crates/demo/src/", "r"]]),
+        ),
+    ]);
+    repo.refused(&[
+        "stale-admission:crates/demo/src/ admits no path the scan refuses",
+        "stale-admission:crates/demo/src/hot.rs admits no path the scan refuses",
+    ]);
+    let later = format!("\u{1f}{HASH}[bench]\nfn hot() {{}}\n {HASH}[bench]\nfn two() {{}}\n");
+    repo.commit(&[("crates/demo/src/hot.rs", later)]);
+    repo.passes();
+}
+
+#[test]
+fn a_manifest_the_tree_lists_twice_gives_no_verdict() {
+    let repo = Repo::new("listed-twice");
+    let id = repo.blob(PACKAGE.as_bytes());
+    let mut tree = Vec::new();
+    for _ in 0..2 {
+        tree.extend_from_slice(b"100644 Cargo.toml\0");
+        tree.extend((0..id.len()).step_by(2).map(|at| {
+            u8::from_str_radix(&id[at..at + 2], 16).expect("an object id is hexadecimal")
+        }));
+    }
+    let tree_file = repo.temp.join("tree");
+    std::fs::write(&tree_file, &tree).expect("the tree is written");
+    let tree = repo.git(&[
+        std::ffi::OsStr::new("hash-object"),
+        std::ffi::OsStr::new("-t"),
+        std::ffi::OsStr::new("tree"),
+        std::ffi::OsStr::new("--literally"),
+        std::ffi::OsStr::new("-w"),
+        tree_file.as_os_str(),
+    ]);
+    let commit = repo.git(&["commit-tree", &tree, "-m", "a tree that lists a path twice"]);
+    let run = repo.scan(&["--head", &commit]);
+    assert_eq!(
+        (run.code, run.stdout.as_str(), run.stderr.as_str()),
+        (
+            Some(2),
+            "",
+            "scan-research-artifacts: git ls-tree: the tree lists Cargo.toml twice\n"
+        )
+    );
+}
+
+#[test]
+fn the_deepest_manifest_the_parser_takes_is_judged() {
+    let repo = Repo::new("deepest");
+    let key = vec!["k"; 80].join(".");
+    let mut value = "1".to_owned();
+    for _ in 0..80 {
+        value = format!("{{ {key} = {value} }}");
+    }
+    repo.commit(&[(
+        "crates/demo/Cargo.toml",
+        format!("{PACKAGE}\n[package.metadata]\nx = {value}\n\n[[bench]]\nname = \"deep\"\n"),
+    )]);
+    repo.refused(&["bench-target:crates/demo/Cargo.toml deep"]);
+}
+
+#[test]
+fn a_table_that_holds_a_line_feed_prints_quoted_on_one_line() {
+    let repo = Repo::new("table-line-feed");
+    repo.commit(&[(
+        "crates/demo/Cargo.toml",
+        format!(
+            "{PACKAGE}\n[target.\"a\\nrefuses forged:line\".dependencies]\ncriterion = \"1\"\n"
+        ),
+    )]);
+    repo.refused(&[
+        "bench-crate:crates/demo/Cargo.toml criterion in 'target.a\\nrefuses forged:line.dependencies'",
+    ]);
+}
+
+#[test]
+fn a_path_entry_admits_no_bench_target_and_no_harness_crate_of_the_manifest_it_covers() {
+    let repo = Repo::new("path-manifest");
+    repo.commit(&[
+        (
+            "tools/bench/Cargo.toml",
+            format!("{PACKAGE}\n[[bench]]\nname = \"e2e\"\n\n[dependencies]\ncriterion = \"1\"\n"),
+        ),
+        (ADMISSIONS, admitted(&[&["tools/bench/Cargo.toml", "r"]])),
+    ]);
+    repo.refused(&[
+        "bench-crate:tools/bench/Cargo.toml criterion in dependencies",
+        "bench-target:tools/bench/Cargo.toml e2e",
+    ]);
+}
+
+#[test]
+fn a_source_outside_the_target_s_directory_admits_nothing_below_it() {
+    let repo = Repo::new("outside-source");
+    let refused = "benches-path:pkg/benches/foo/load.rs lies under a benches directory";
+    repo.commit(&[
+        (
+            "pkg/Cargo.toml",
+            format!("{PACKAGE}\n[[bench]]\nname = \"foo\"\npath = \"src/e2e.rs\"\n"),
+        ),
+        ("pkg/benches/foo/load.rs", "\n".to_owned()),
+        (
+            ADMISSIONS,
+            admitted(&[&["pkg/Cargo.toml", "foo", "drives a whole GET"]]),
+        ),
+    ]);
+    repo.refused(&[refused]);
+    repo.commit(&[(
+        "pkg/Cargo.toml",
+        format!("{PACKAGE}\n[[bench]]\nname = \"foo\"\npath = \"benches/foobar/main.rs\"\n"),
+    )]);
+    repo.refused(&[refused]);
+}
+
+#[test]
+fn a_target_table_harness_crate_of_an_admitted_manifest_passes() {
+    let repo = Repo::new("target-crate");
+    repo.commit(&[
+        (
+            "crates/demo/Cargo.toml",
+            format!(
+                "{PACKAGE}\n[[bench]]\nname = \"serve\"\n\n\
+                 [target.'cfg(unix)'.dev-dependencies]\ncriterion = \"0.5\"\n"
+            ),
+        ),
+        (
+            ADMISSIONS,
+            admitted(&[&["crates/demo/Cargo.toml", "serve", "drives a whole GET"]]),
+        ),
+    ]);
+    repo.passes();
 }

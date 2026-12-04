@@ -574,32 +574,40 @@ The admissions file is `verification/end-to-end-benchmarks.json` at the head: a 
 key `admitted` holds a list of objects, each of one of two forms, with string values. An entry with the
 keys `manifest`, `name` and `reason` admits the bench target `name` of the `Cargo.toml` at `manifest`,
 and the paths `benches/<name>.rs` and `benches/<name>/..` beside that manifest with the lines they
-hold, where Cargo builds the target from them: the manifest declares the target `name`, or declares no
-such target and holds a `[package]` whose `autobenches` is anything but `false`. A declared target with
+hold, by the spellings of the paths and of the manifest alone: the manifest declares the target `name`,
+or declares no such target and holds a `[package]` whose `autobenches` is anything but `false`; the
+scan reads no edition and checks no source file's presence. A declared target with
 a `path` narrows that: the file where the `path` is `benches/<name>.rs`, and the directory where the
 `path` is that file or a file below the directory written with no `..`. Where the entry admits a
-target or a path, it also admits the harness crates of that manifest's package tables, and of no
-`[workspace]` table. An entry with the keys `path` and `reason` admits the file at `path`, or with a `/`
-at its end each path below it, where `benches-path`, `bench-path` or `bench-line` refuses it. `name`
+target or a path, it also admits the harness crates of that manifest's package tables and of its
+`[target.X]` tables, and of no `[workspace]` table. An entry with the keys `path` and `reason` admits the file at `path`, or with a `/`
+at its end each path below it, where `benches-path`, `bench-path` or `bench-line` refuses it. An entry
+that covers a file refused by `bench-line` alone is in use only where one of the file's attribute lines
+has ASCII white space alone ahead of its `#`. `name`
 and `reason` each hold a character that is not white space. No entry admits a path that is a link or a
 submodule, a profiler's output, or a harness crate by its path. A tree without the file admits nothing.
 
 Exit 0 passes and writes nothing. Exit 1 is a refusal: the lines, sorted by class, path and detail, then
 one summary line on standard error. Exit 2 is a Git command that failed, such as a head Git cannot read,
-a refused command line, or a manifest or an admissions file the scan cannot read: a link or a
-submodule, one above 1,048,576 bytes by the size the listing gives, a blob Git cannot
-read, bytes that are not UTF-8, a manifest that is not TOML, and an admissions file that is not JSON
-or is off the form above (another top-level shape, an entry with other keys or a value that is not a
+a refused command line, or a manifest or an admissions file the scan cannot read: a path the listing
+names twice, a link or a submodule, one above 1,048,576 bytes by the size the listing gives or by the
+bytes `git cat-file` writes, a listing record with no object id, a blob Git cannot read, a reader
+thread that does not start, bytes that are not UTF-8, a manifest that is not TOML or that holds a
+carriage return outside a `\r\n`, and an admissions file that is not JSON, nests deeper than 992
+levels, or is off the form above (another top-level shape, an entry with other keys or a value that is not a
 string, a blank `name` or `reason`, a `manifest` that is no `Cargo.toml` path, a `path` that is empty,
 starts with `/` or holds an empty component, `.` or `..`, or one entry listed twice). The scan reads
 the admissions file and then each manifest in the listing's order, and the first it cannot read gives
 the line. Exit 1 with one line on standard error is also Git that cannot start or
 whose wait fails, a name of the commit that `rev-parse` gives in bytes that are no UTF-8, a work tree's
-top that cannot be entered, or a `git grep` record of no form Git writes. Exit 120 is a write that
+top that cannot be entered, or a `git grep` record of no form Git writes; Git that cannot start for a
+blob's read names the path ahead of `git: <system error>`. Exit 120 is a write that
 failed: after a failed write to standard output the tool tries one line on standard error, and after a
-failed write to standard error it writes nothing more. A path that holds a
+failed write to standard error it writes nothing more. In a refusal line, a path, a target's name, a
+crate or a table that holds a
 character Unicode 13.0 marks nonprintable prints quoted, with a byte that is no UTF-8 as its surrogate
-escape.
+escape. A line with no verdict on standard error writes a path or a value as it stands, with a byte
+that is no UTF-8 as its surrogate escape.
 
 The rules stand in the library module `crates/kestrike-tools/src/research_artifacts/`, whose function
 `scan` judges one commit and writes its lines to two descriptors it is given; the root
@@ -667,8 +675,16 @@ differs from the script:
   in a multi-line string and a dotted key that extends a header's table. Where the script ends in a
   traceback with exit 1, the tool gives exit 2: 1,100
   nested arrays, a dotted key of 2,000 parts under the later readers, and an admissions file nested 993
-  deep or more. Each `\r\n` of a manifest reads as `\n` in both. The script with no TOML reader gives no
+  deep or more, a value that a repeated key replaces counted. Each `\r\n` of a manifest reads as `\n` in
+  both; a carriage return that stands after that fold, as in `\r\r\n`, gives exit 2 where both readers
+  judge a multi-line string that holds it. The script with no TOML reader gives no
   verdict on a tree with a manifest, and the tool judges it.
+- A file refused by `bench-line` alone, whose attribute lines each have a character outside ASCII white
+  space ahead of the `#`, keeps no entry that covers it in use, so the entry is refused as
+  `stale-admission`; under a UTF-8 locale the script's `git grep` selects such a line opened by U+3000
+  or U+00A0, uses the entry and passes.
+- A tree whose listing names a manifest or the admissions file twice gives exit 2, where the script
+  reads the first record's blob for each.
 - The words behind `is not TOML: `, `is not JSON: ` and `<path>: ` are the tool's: the TOML parser's
   message, the JSON reader's reason and byte offset, and Rust's UTF-8 error. A failed blob read names
   the path and the object id where the script names `<commit>:<path>`. The listing carries `-l`, so the

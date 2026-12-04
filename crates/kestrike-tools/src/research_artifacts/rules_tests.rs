@@ -1,6 +1,6 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use super::{Entry, Finding, attribute_lines, findings, tree_entries};
+use super::{Entry, Finding, Marked, findings, marked_lines, tree_entries};
 use crate::text::Text;
 
 /// The tests assemble attributes at run time, so no source line of this file opens with one the scan
@@ -22,6 +22,10 @@ fn lines(found: &[Finding]) -> Vec<String> {
     found.iter().map(Finding::line).collect()
 }
 
+fn attribute_lines(records: &[u8], head: &str) -> Result<HashMap<Vec<u8>, String>, usize> {
+    marked_lines(records, head).map(|marked| marked.first)
+}
+
 fn judged(paths: &[Vec<u8>], marked: &HashMap<Vec<u8>, String>) -> Vec<Finding> {
     let entries: Vec<Entry> = paths
         .iter()
@@ -32,13 +36,17 @@ fn judged(paths: &[Vec<u8>], marked: &HashMap<Vec<u8>, String>) -> Vec<Finding> 
             size: None,
         })
         .collect();
-    findings(&entries, marked, &[], &[])
+    let marked = Marked {
+        first: marked.clone(),
+        credited: HashSet::new(),
+    };
+    findings(&entries, &marked, &[], &[])
 }
 
 #[test]
 fn a_listing_record_without_a_tab_names_the_empty_path_and_an_empty_record_names_none() {
     let listing = b"100644 blob 1      12\ta/b.rs\0\0no tab\x00040000 tree 2       -\tc\td\0\
-                    160000 commit 3 -\tm\x00100755 blob 4     BAD\tx\0";
+                    160000 commit 3 -\tm\x00100755 blob 4     BAD\tx\x00100664 blob 5 7\ty\0";
     let found = tree_entries(listing);
     assert_eq!(
         found
@@ -50,7 +58,8 @@ fn a_listing_record_without_a_tab_names_the_empty_path_and_an_empty_record_names
             Vec::new(),
             b"c\td".to_vec(),
             b"m".to_vec(),
-            b"x".to_vec()
+            b"x".to_vec(),
+            b"y".to_vec()
         ]
     );
     assert_eq!(
@@ -64,6 +73,7 @@ fn a_listing_record_without_a_tab_names_the_empty_path_and_an_empty_record_names
             (false, Some(b"2".to_vec()), None),
             (false, Some(b"3".to_vec()), None),
             (true, Some(b"4".to_vec()), None),
+            (true, Some(b"5".to_vec()), Some(7)),
         ]
     );
 }
@@ -160,7 +170,7 @@ fn a_line_number_past_i32_max_takes_the_sign_git_writes() {
     let marked = attribute_lines(&records, "abc").expect("the records are of Git's form");
     let paths = [b"a.rs".to_vec(), b"b.rs".to_vec(), b"perf.data".to_vec()];
     assert_eq!(
-        lines(&findings(&paths, &marked)),
+        lines(&judged(&paths, &marked)),
         [
             "refuses bench-line:a.rs line -2147483648 holds #[bench]\n",
             "refuses bench-line:b.rs line -2147483647 holds #![feature(test)]\n",

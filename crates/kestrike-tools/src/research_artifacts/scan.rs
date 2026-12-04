@@ -1,6 +1,7 @@
 //! [`scan`] reads one commit's tree and the attribute lines of its Rust files through Git, and writes
 //! the refusals the rules give.
 
+use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::os::fd::BorrowedFd;
 use std::os::unix::ffi::OsStrExt;
@@ -9,7 +10,7 @@ use std::path::Path;
 use super::TOOL;
 use super::admissions::{ADMISSIONS, MANIFEST, admissions};
 use super::manifests;
-use super::rules::{Entry, Finding, attribute_lines, findings, tree_entries};
+use super::rules::{Entry, Finding, findings, marked_lines, tree_entries};
 use crate::environ::{Environ, set};
 use crate::git;
 use crate::stream::emit;
@@ -114,6 +115,19 @@ fn judged(environ: &Environ, head: &OsStr) -> Result<(String, Vec<Finding>), Unj
         })?;
     let words = ["ls-tree", "-r", "-z", "-l", "--full-tree", &commit];
     let entries = tree_entries(&read(environ, None, &words, &[0])?);
+    let read_by_name = |entry: &&Entry| {
+        entry.path == ADMISSIONS.as_bytes()
+            || entry.path.rsplit(|&byte| byte == b'/').next() == Some(MANIFEST.as_bytes())
+    };
+    let mut listed = HashSet::new();
+    for entry in entries.iter().filter(read_by_name) {
+        if !listed.insert(&entry.path) {
+            let path = Text::from_os(OsStr::from_bytes(&entry.path));
+            return Err(Unjudged::Failed(format!(
+                "git ls-tree: the tree lists {path} twice"
+            )));
+        }
+    }
     let admitted = match entries
         .iter()
         .find(|entry| entry.path == ADMISSIONS.as_bytes())
@@ -156,7 +170,7 @@ fn judged(environ: &Environ, head: &OsStr) -> Result<(String, Vec<Finding>), Unj
     set(&mut bytewise, "LC_ALL", OsString::from("C"));
     let marked = {
         let records = read(&bytewise, top.as_deref(), &words, &[0, 1])?;
-        attribute_lines(&records, &commit).map_err(|at| {
+        marked_lines(&records, &commit).map_err(|at| {
             Unjudged::Uncaught(format!(
                 "git grep: the record at byte {at} is of no form Git writes"
             ))
@@ -165,13 +179,14 @@ fn judged(environ: &Environ, head: &OsStr) -> Result<(String, Vec<Finding>), Unj
     Ok((commit, findings(&entries, &marked, &admitted, &parsed)))
 }
 
-/// The scan accepts a manifest or an admissions file of up to this many bytes, by the size the
-/// listing gives for its object id.
+/// The scan rejects a manifest or an admissions file whose listed size or whose read exceeds this
+/// many bytes.
 const BOUND: u64 = 1 << 20;
 
 /// `blob_text` reads the blob of `entry` by its object id and returns its text. It refuses, in this
-/// order, a non-regular entry, a listed size above [`BOUND`], a missing object id, a failed read and
-/// invalid UTF-8. Each error displays the path as [`Text`]'s `Display` writes it.
+/// order, a non-regular entry, a listed size above [`BOUND`], a missing object id, a failed read,
+/// returned bytes above [`BOUND`] and invalid UTF-8. Each error displays the path using [`Text`]'s
+/// `Display` implementation.
 fn blob_text(environ: &Environ, entry: &Entry) -> Result<String, Unjudged> {
     let path = Text::from_os(OsStr::from_bytes(&entry.path));
     if !entry.regular {
@@ -180,9 +195,7 @@ fn blob_text(environ: &Environ, entry: &Entry) -> Result<String, Unjudged> {
         )));
     }
     if let Some(size) = entry.size.filter(|&size| size > BOUND) {
-        return Err(Unjudged::Failed(format!(
-            "{path} holds {size} bytes, over the {BOUND} the scan reads"
-        )));
+        return Err(over(&path, size));
     }
     let Some(id) = &entry.id else {
         return Err(Unjudged::Failed(format!(
@@ -198,8 +211,18 @@ fn blob_text(environ: &Environ, entry: &Entry) -> Result<String, Unjudged> {
         Unjudged::Uncaught(text) => Unjudged::Uncaught(format!("{path}: {text}")),
         Unjudged::Failed(text) => Unjudged::Failed(format!("{path}: {text}")),
     })?;
+    let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+    if size > BOUND {
+        return Err(over(&path, size));
+    }
     String::from_utf8(bytes)
         .map_err(|error| Unjudged::Failed(format!("{path}: {}", error.utf8_error())))
+}
+
+fn over(path: &Text, size: u64) -> Unjudged {
+    Unjudged::Failed(format!(
+        "{path} holds {size} bytes, over the {BOUND} the scan reads"
+    ))
 }
 
 /// `entered` resolves `top/.`, which needs search permission on `top`, so it fails where `git -C top`

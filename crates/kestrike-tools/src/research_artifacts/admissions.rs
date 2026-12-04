@@ -11,7 +11,7 @@ const TARGET_KEYS: [&str; 3] = ["manifest", "name", "reason"];
 
 const PATH_KEYS: [&str; 2] = ["path", "reason"];
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub enum Admission {
     /// The bench target `name` of the manifest at `manifest`, with its source files.
     Target { manifest: Text, name: Text },
@@ -38,6 +38,11 @@ pub struct Build {
 /// `admitted` holds an array, or the first invalid or repeated entry.
 pub fn admissions(text: &str) -> Result<Vec<Admission>, String> {
     let data = json::parse(text).map_err(|error| format!("{ADMISSIONS} is not JSON: {error}"))?;
+    if depth(text) > DEPTH {
+        return Err(format!(
+            "{ADMISSIONS} is not JSON: nesting deeper than {DEPTH} levels"
+        ));
+    }
     let entries = match &data {
         Value::Object(object) if object.len() == 1 => match object.get("admitted") {
             Some(Value::Array(entries)) => entries,
@@ -64,6 +69,37 @@ pub fn admissions(text: &str) -> Result<Vec<Admission>, String> {
 
 fn shape() -> String {
     format!("{ADMISSIONS} is not an object whose one key `admitted` holds a list")
+}
+
+/// `admissions` rejects array or object nesting deeper than `DEPTH`, counting the root as level one.
+/// The count includes values that repeated keys replace.
+const DEPTH: usize = 992;
+
+/// `depth` counts the deepest nesting of arrays and objects of `text`, a JSON document, by the
+/// delimiters outside JSON strings.
+fn depth(text: &str) -> usize {
+    let (mut depth, mut deepest, mut string, mut escaped) = (0_usize, 0, false, false);
+    for byte in text.bytes() {
+        if string {
+            match byte {
+                _ if escaped => escaped = false,
+                b'\\' => escaped = true,
+                b'"' => string = false,
+                _ => {}
+            }
+            continue;
+        }
+        match byte {
+            b'"' => string = true,
+            b'[' | b'{' => {
+                depth += 1;
+                deepest = deepest.max(depth);
+            }
+            b']' | b'}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    deepest
 }
 
 const KEYS: &str = "is not an object with the keys manifest, name and reason alone, or with the keys \
@@ -120,11 +156,16 @@ fn admission(entry: &Value) -> Result<Admission, &'static str> {
 }
 
 /// A path entry admits its own file, or with a `/` at its end each path below it. A target entry
-/// admits paths only where `builds` holds its manifest and that manifest declares the target or lets
-/// Cargo find it under `benches/`. Then it admits `benches/<name>.rs` beside the manifest where the
-/// target names no source or names that file, and each path below `benches/<name>/` where the target
-/// names no source, that file, or a source below that directory with no `..` component.
+/// admits paths only where `builds` holds its manifest and that manifest declares the target, or holds
+/// a `[package]` whose `autobenches` is anything but `false`. Then it admits `benches/<name>.rs`
+/// beside the manifest where the target names no source or names that file, and each path below
+/// `benches/<name>/` where the target names no source, that file, or a source below that directory
+/// with no `..` component. `covers` matches path spellings against the admission and `builds`.
 pub fn covers(admission: &Admission, path: &Text, builds: &HashMap<Text, Build>) -> bool {
+    fn after<'a>(text: &'a [u8], name: &[u8]) -> Option<&'a [u8]> {
+        text.strip_prefix(b"benches/".as_slice())?
+            .strip_prefix(name)
+    }
     let (manifest, name) = match admission {
         Admission::Path(admitted) => {
             return *path == *admitted
@@ -135,34 +176,25 @@ pub fn covers(admission: &Admission, path: &Text, builds: &HashMap<Text, Build>)
     let Some(build) = builds.get(manifest) else {
         return false;
     };
-    let key = Some(name.clone());
-    if !build.declared.contains_key(&key) && !build.finds {
+    let declared = build.declared.get(&Some(name.clone()));
+    if declared.is_none() && !build.finds {
         return false;
     }
-    let source = build.declared.get(&key).cloned().flatten();
-    let suffixed = |base: &Text, tail: &str| {
-        let mut text = base.clone();
-        text.push_str(tail);
-        text
-    };
-    let mut own = Text::from("benches/");
-    own.push_text(name);
-    let points: Vec<u32> = manifest.code_points().collect();
-    let directory = points.len().saturating_sub(MANIFEST.len());
-    let mut home = Text::from_code_points(points[..directory].iter().copied())
-        .expect("the code points of a text are each at most U+10FFFF");
-    home.push_text(&own);
-    let own_directory = suffixed(&own, "/");
-    let by_name = source
-        .as_ref()
-        .is_none_or(|source| *source == suffixed(&own, ".rs"));
-    let inside = source.as_ref().is_some_and(|source| {
-        source.starts_with(&own_directory)
-            && !source
-                .as_bytes()
-                .split(|&byte| byte == b'/')
-                .any(|part| part == b"..")
+    let name = name.as_bytes();
+    let source = declared.and_then(Option::as_ref).map(Text::as_bytes);
+    let by_name = source.is_none_or(|source| after(source, name) == Some(b".rs".as_slice()));
+    let inside = source.is_some_and(|source| {
+        after(source, name).is_some_and(|rest| rest.starts_with(b"/"))
+            && !source.split(|&byte| byte == b'/').any(|part| part == b"..")
     });
-    (by_name && *path == suffixed(&home, ".rs"))
-        || ((by_name || inside) && path.starts_with(&suffixed(&home, "/")))
+    let bytes = manifest.as_bytes();
+    let directory = &bytes[..bytes.len().saturating_sub(MANIFEST.len())];
+    let Some(rest) = path
+        .as_bytes()
+        .strip_prefix(directory)
+        .and_then(|rest| after(rest, name))
+    else {
+        return false;
+    };
+    (by_name && rest == b".rs") || ((by_name || inside) && rest.starts_with(b"/"))
 }

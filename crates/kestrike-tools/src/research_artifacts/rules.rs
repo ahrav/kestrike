@@ -82,7 +82,6 @@ fn shown(text: &Text) -> String {
 }
 
 /// One record of `git ls-tree -r -z -l`.
-#[derive(Debug, PartialEq, Eq)]
 pub struct Entry {
     /// The bytes behind the record's first tab, or no bytes where the record holds no tab.
     pub path: Vec<u8>,
@@ -124,18 +123,19 @@ pub fn tree_entries(listing: &[u8]) -> Vec<Entry> {
         .collect()
 }
 
-/// `attribute_lines` reads the output of `git grep -z -n` over the tree `head`, one record a
-/// `<head>:<path>`, a NUL, the line's number, a NUL, the line and a line feed, and returns for each path
-/// that ends in `.rs` the detail of its first record whose line, decoded with each invalid sequence
-/// replaced by U+FFFD, opens with a bench attribute or with a `feature` attribute whose list holds
-/// `test`. The path is the record's bytes from the length of `head` and a colon up to the first NUL.
+/// `marked_lines` reads the output of `git grep -z -n` over the tree `head`, one record a
+/// `<head>:<path>`, a NUL, the line's number, a NUL, the line and a line feed, and returns in
+/// [`Marked::first`] for each path that ends in `.rs` the detail of its first record whose line,
+/// decoded with each invalid sequence replaced by U+FFFD, opens with a bench attribute or with a
+/// `feature` attribute whose list holds `test`, and fills [`Marked::credited`]. The path is the
+/// record's bytes from the length of `head` and a colon up to the first NUL.
 ///
 /// # Errors
 ///
 /// A record that lacks either NUL or the line feed behind them, or whose counted line's number is no
 /// run of ASCII digits behind an optional `-` that fits `i64`, returns the offset of the record's first
 /// byte. Git writes a line's number with `%d` of an `int`, so a line past `i32::MAX` takes the `-`.
-pub fn attribute_lines(records: &[u8], head: &str) -> Result<HashMap<Vec<u8>, String>, usize> {
+pub fn marked_lines(records: &[u8], head: &str) -> Result<Marked, usize> {
     let find = |byte: u8, from: usize| {
         records[from..]
             .iter()
@@ -143,6 +143,7 @@ pub fn attribute_lines(records: &[u8], head: &str) -> Result<HashMap<Vec<u8>, St
             .map(|at| from + at)
     };
     let mut found = HashMap::new();
+    let mut credited = HashSet::new();
     let mut at = 0;
     while at < records.len() {
         let start = at;
@@ -153,13 +154,25 @@ pub fn attribute_lines(records: &[u8], head: &str) -> Result<HashMap<Vec<u8>, St
             .get(at + head.len() + 1..name_end)
             .unwrap_or_default();
         at = line_end + 1;
-        if !path.ends_with(b".rs") || found.contains_key(path) {
+        let counted = found.contains_key(path);
+        if !path.ends_with(b".rs") || (counted && credited.contains(path)) {
             continue;
         }
-        let line = String::from_utf8_lossy(&records[number_end + 1..line_end]);
+        let bytes = &records[number_end + 1..line_end];
+        let line = String::from_utf8_lossy(bytes);
         let Some(attribute) = attribute(&line) else {
             continue;
         };
+        if bytes
+            .iter()
+            .take_while(|&&byte| byte != b'#')
+            .all(|byte| b" \t\n\x0b\x0c\r".contains(byte))
+        {
+            credited.insert(path.to_vec());
+        }
+        if counted {
+            continue;
+        }
         let digits = &records[name_end + 1..number_end];
         let number = std::str::from_utf8(digits)
             .ok()
@@ -171,7 +184,20 @@ pub fn attribute_lines(records: &[u8], head: &str) -> Result<HashMap<Vec<u8>, St
             .ok_or(start)?;
         found.insert(path.to_vec(), format!("line {number} holds {attribute}"));
     }
-    Ok(found)
+    Ok(Marked {
+        first: found,
+        credited,
+    })
+}
+
+/// What [`marked_lines`] reads of the records of `git grep`.
+pub struct Marked {
+    /// The detail of each path's first attribute line.
+    pub first: HashMap<Vec<u8>, String>,
+    /// Each path with an attribute line whose bytes ahead of its first `#` are ASCII white space:
+    /// space, tab, line feed, vertical tab, form feed or carriage return, which `[[:space:]]` holds
+    /// under every locale.
+    pub credited: HashSet<Vec<u8>>,
 }
 
 /// `attribute` names the attribute `line` opens with: a bench attribute, or a `feature` attribute whose
@@ -196,7 +222,7 @@ fn attribute(line: &str) -> Option<&'static str> {
 /// stands for one admission.
 pub fn findings(
     entries: &[Entry],
-    marked: &HashMap<Vec<u8>, String>,
+    marked: &Marked,
     admitted: &[Admission],
     manifests: &[(Text, Manifest)],
 ) -> Vec<Finding> {
@@ -252,18 +278,19 @@ fn targets(
 /// `paths` splits the path of `entry` at `/` into its directories and its base name. It gives
 /// `benches-path` where a directory is `benches`; `bench-path` for `bench`, then `benchmarks`, where
 /// any component of the path equals that name; and `bench-line` with the detail `marked` holds for
-/// the path. It suppresses these three classes when an admission [`covers`] the regular file and adds
-/// each covering admission's index to `used`. It also gives `profile-output` for each row of
-/// [`PROFILE_OUTPUT`] that matches the whole base name.
+/// the path. Where one of these three refuses a regular file and an admission [`covers`] it, `paths`
+/// suppresses all three; it adds each covering admission's index to `used` where the file has a
+/// `benches-path` or `bench-path` refusal or is in [`Marked::credited`]. It also gives
+/// `profile-output` for each row of [`PROFILE_OUTPUT`] that matches the whole base name, even when an
+/// admission covers the file.
 fn paths(
     entry: &Entry,
-    marked: &HashMap<Vec<u8>, String>,
+    marked: &Marked,
     admitted: &[Admission],
     builds: &HashMap<Text, Build>,
     used: &mut HashSet<usize>,
 ) -> Vec<Finding> {
     let path = &entry.path;
-    let path_text = Text::from_os(OsStr::from_bytes(path));
     let mut components = path.rsplit(|&byte| byte == b'/');
     let base = components
         .next()
@@ -279,22 +306,32 @@ fn paths(
             refused.push(("bench-path", format!("has a component named {name}")));
         }
     }
-    if let Some(detail) = marked.get(path) {
+    let named = !refused.is_empty();
+    if let Some(detail) = marked.first.get(path) {
         refused.push(("bench-line", detail.clone()));
     }
+    let profiles: Vec<&str> = PROFILES
+        .iter()
+        .filter(|(_, pattern)| pattern.is_match(base))
+        .map(|&(kind, _)| kind)
+        .collect();
+    if refused.is_empty() && profiles.is_empty() {
+        return Vec::new();
+    }
+    let path_text = Text::from_os(OsStr::from_bytes(path));
     if !refused.is_empty() && entry.regular {
         let covering: Vec<usize> = (0..admitted.len())
             .filter(|&at| covers(&admitted[at], &path_text, builds))
             .collect();
         if !covering.is_empty() {
-            used.extend(covering);
+            if named || marked.credited.contains(path) {
+                used.extend(covering);
+            }
             refused.clear();
         }
     }
-    for (kind, pattern) in PROFILES.iter() {
-        if pattern.is_match(base) {
-            refused.push(("profile-output", format!("is named as {kind}")));
-        }
+    for kind in profiles {
+        refused.push(("profile-output", format!("is named as {kind}")));
     }
     refused
         .into_iter()
