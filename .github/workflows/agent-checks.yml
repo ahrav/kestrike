@@ -78,7 +78,6 @@ jobs:
           python3 scripts/test-scan-barriers.py
           python3 scripts/test-scan-tag-compare.py
           python3 scripts/test-guest-binder.py
-          python3 scripts/test-qualified-envelope.py
           python3 scripts/test-hit-gate.py
           python3 scripts/test-measurement-frame.py
           python3 scripts/measurement-frame.py check --base "$MEASUREMENT_BASE"
@@ -636,7 +635,8 @@ jobs:
         run: >-
           exec timeout --kill-after=60s 10m
           bash scripts/rust-lane.sh toolchains
-      # The step holds both listings' deadlines (15 minutes each) and the run's (20).
+      # The step holds both listings' deadlines (15 minutes each), the run's (20) and the qualified-envelope
+      # tool's first call (3).
       - name: Address-sanitized library tests
         run: >-
           exec timeout --kill-after=60s 55m
@@ -678,7 +678,8 @@ jobs:
         run: >-
           exec timeout --kill-after=60s 10m
           bash scripts/rust-lane.sh toolchains
-      # The step holds the host listings' and the build's deadlines (15 minutes each) and the guest run's (16).
+      # The step holds the host listings' and the build's deadlines (15 minutes each), the guest run's (16)
+      # and the qualified-envelope tool's first call (3).
       - name: Guest binder in a disposable QEMU guest
         run: >-
           exec timeout --kill-after=60s 65m

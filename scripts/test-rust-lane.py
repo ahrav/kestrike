@@ -20,6 +20,7 @@ in the script still writes `failure.txt` for the always-run upload.
 import ast
 import contextlib
 import ctypes
+import functools
 import gzip
 import hashlib
 import importlib.util
@@ -298,6 +299,35 @@ def matched(pattern, text, flags=0, message=None):
     if match is None:
         raise AssertionError(message or f"{pattern!r} matched nothing")
     return match
+
+
+def committed_record(name):
+    """The target and header digest the committed install record `name` records, and the output directory it
+    names with the generator digest its `bindings.rs` records."""
+    generated = ROOT / "crates/spdk-sys/src/generated"
+    record = (generated / "installs" / name).read_text(encoding="utf-8")
+    output = generated / "outputs" / matched(r"^Output: (\S+)$", record, re.M).group(1)
+    bindings = (output / "bindings.rs").read_text(encoding="utf-8")
+    return {
+        "target": matched(r"^Target: (\S+)\.", record, re.M).group(1),
+        "header_digest": matched(r"^Header digest: ([0-9a-f]{64})$", record, re.M).group(1),
+        "generator_digest": matched(r"^// Generator digest: ([0-9a-f]{64})$", bindings, re.M).group(1),
+        "output": output,
+    }
+
+
+# The lane's first call of the qualified-envelope tool's help runs under this bound.
+ENVELOPE_HELP_SECONDS = 180
+
+
+@functools.cache
+def built_envelope_tool():
+    """Build the qualified-envelope tool once per process through the launcher, under the lane's first call's
+    bound, so each lane run that follows starts the built binary inside the lane's own deadline."""
+    built = subprocess.run(["bash", "scripts/tool.sh", "qualified-envelope", "--help"], cwd=ROOT, capture_output=True,
+                           text=True, timeout=ENVELOPE_HELP_SECONDS, check=False)
+    if built.returncode != 0:
+        raise AssertionError(f"the qualified-envelope tool did not build: {built.stderr}")
 
 
 def default_sigint():
@@ -2663,8 +2693,10 @@ class LaneCancellation(unittest.TestCase):
         """Run the ASan lane over a stub install (its archives uninstrumented when `instrumented` is False) and stub
         cargo whose listings hold the shim `controls` (every required one by default) beside a witness of each
         required module of Kestrike's two unit-test targets and every required kestrike test, under a stub `llvm-symbolizer` that reports the pinned LLVM or, without
-        `symbolizer`, fails its version query, then credit its evidence; without `envelope`,
-        scripts/qualified-envelope.py refuses."""
+        `symbolizer`, fails its version query, then credit its evidence; without `envelope`, the runtime archive has
+        no read permission, so the lane's check of the archive passes and the qualified-envelope tool refuses at the
+        archive's digest."""
+        built_envelope_tool()
         inventory = json.loads((ROOT / "scripts/test-inventory.json").read_text())
         registry = json.loads((ROOT / "scripts/test-registry.json").read_text())
         asan = inventory["asan"]
@@ -2699,6 +2731,8 @@ class LaneCancellation(unittest.TestCase):
         if runtime:
             archive.parent.mkdir(parents=True)
             archive.write_bytes(b"!<arch>\n")
+            if not envelope:
+                archive.chmod(0)
         stubs = {
             "list": listing([(self.SPDK_HEADER, spdk), (self.CACHE_HEADER, [*witnesses, *ignored]), (self.NET_HEADER, [*net, *net_ignored])]),
             "ignored": listing([(self.SPDK_HEADER, []), (self.CACHE_HEADER, ignored), (self.NET_HEADER, net_ignored)]),
@@ -2711,15 +2745,6 @@ class LaneCancellation(unittest.TestCase):
         env = dict(self.env, STUB_LIST=str(self.dir / "stub-list.txt"), STUB_IGNORED=str(self.dir / "stub-ignored.txt"),
                    STUB_RUN=str(self.dir / "stub-run.txt"), STUB_RUN_EXIT=str(exit_code), STUB_ENV=str(calls),
                    STUB_ENV_DUMP=str(self.dir / "cargo-env.txt"), STUB_SYSROOT=str(sysroot), GITHUB_RUN_ATTEMPT="3", GITHUB_RUN_ID="70")
-        if not envelope:
-            refusing = self.dir / "refusing-python"
-            refusing.mkdir(exist_ok=True)
-            (refusing / "python3").write_text(
-                '#!/usr/bin/env bash\ncase "$1" in\n'
-                '  *qualified-envelope.py) echo "qualified-envelope: a stub refusal" >&2; exit 1 ;;\nesac\n'
-                f'exec {sys.executable} "$@"\n')
-            (refusing / "python3").chmod(0o755)
-            env["PATH"] = f"{refusing}:{env['PATH']}"
         lane = subprocess.run(["bash", "scripts/rust-lane.sh", "asan"], cwd=ROOT, env=env, capture_output=True, text=True, timeout=120)
         evidence = self.dir / "evidence"
         credit = subprocess.run([sys.executable, "scripts/verify-receipts.py", "credit", "--job", "asan", "--evidence", str(evidence)],
@@ -2807,6 +2832,8 @@ class LaneCancellation(unittest.TestCase):
              "run", {"selection-refused", "raw-failed", "unqualified", "missing-result"}),
         ):
             with self.subTest(case=name):
+                if name == "refused envelope" and os.geteuid() == 0:
+                    self.skipTest("the superuser reads a runtime archive with no read permission, so the tool writes its envelope")
                 shutil.rmtree(self.dir / "evidence", ignore_errors=True)
                 shutil.rmtree(self.dir / "install", ignore_errors=True)
                 shutil.rmtree(self.dir / "sysroot", ignore_errors=True)
@@ -2823,6 +2850,8 @@ class LaneCancellation(unittest.TestCase):
                     self.assertFalse((evidence / "list.txt").exists(), "the refusal came before any build")
                 if name == "refused envelope":
                     self.assertIn(failure, (evidence / "failure.txt").read_text())
+                    archive = self.dir / "sysroot/lib/rustlib/x86_64-unknown-linux-gnu/lib/librustc-nightly_rt.asan.a"
+                    self.assertIn(f"qualified-envelope: unreadable {archive}: Permission denied", lane.stderr)
                     self.assertFalse((evidence / "qualified.json").exists(), "a refused envelope leaves no qualified.json")
                     self.assertIsNone(json.loads((evidence / "receipt.json").read_text())["qualified"])
 
@@ -2853,7 +2882,6 @@ class LaneCancellation(unittest.TestCase):
         playing `mode`, a kernel and initrd, an artifact reference naming the committed portable install record, and
         the inputs file naming `accel` (appended to `lines` that name none); returns its path."""
         guest = load("test_guest_binder", ROOT / "scripts/test-guest-binder.py")
-        envelope = load("qualified_envelope", ROOT / "scripts/qualified-envelope.py")
         qemu = self.dir / "qemu-system-x86_64"
         qemu.write_text(guest.QEMU)
         qemu.chmod(0o755)
@@ -2862,8 +2890,7 @@ class LaneCancellation(unittest.TestCase):
         base = gzip.compress(b"base initramfs", mtime=0)
         self.assertNotEqual(len(base) % 4, 0)
         (self.dir / "initrd.img").write_bytes(base)
-        record = envelope.INSTALLS / "x86_64-unknown-linux-gnu-x86-64-v2"
-        found = envelope.recorded(record, envelope.output_bindings(record))
+        found = committed_record("x86_64-unknown-linux-gnu-x86-64-v2")
         reference = {"target": found["target"], "rustflags": "-Ctarget-cpu=x86-64-v2", "generated": "x86_64-unknown-linux-gnu-x86-64-v2",
                      "header_digest": found["header_digest"], "generator_digest": found["generator_digest"],
                      "archives": self.archives_digest(), "install": str(self.dir / "install"), "source": "ahrav/kestrike#664 build 12"}
@@ -2960,6 +2987,7 @@ class LaneCancellation(unittest.TestCase):
     def qemu_lane(self, mode="pass", measured=True, absent=False, needs_guest=True, **inputs):
         """Run the guest lane over the stub install, a stub cargo whose host listing holds the guest case among
         the ordinary ignores, and the fake QEMU playing `mode`; then credit its evidence."""
+        built_envelope_tool()
         registry = json.loads((ROOT / "scripts/test-registry.json").read_text())
         inventory = json.loads((ROOT / "scripts/test-inventory.json").read_text())
         guest = inventory["qemu"]["tests"]
@@ -3010,9 +3038,8 @@ class LaneCancellation(unittest.TestCase):
         self.assertEqual((envelope["domain"], envelope["attempt"], envelope["run"], envelope["host"]["accel"]), ("qemu", "3", "70", self.accel))
         self.assertEqual(envelope["artifact"]["generated"], "x86_64-unknown-linux-gnu-x86-64-v2")
         self.assertEqual(envelope["install"], "crates/spdk-sys/src/generated/installs/x86_64-unknown-linux-gnu-x86-64-v2")
-        qualified = load("qualified_envelope", ROOT / "scripts/qualified-envelope.py")
-        install = qualified.INSTALLS / "x86_64-unknown-linux-gnu-x86-64-v2"
-        self.assertEqual(envelope["generated"], str(qualified.output_bindings(install).parent))
+        found = committed_record("x86_64-unknown-linux-gnu-x86-64-v2")
+        self.assertEqual(envelope["generated"], str(found["output"]))
         self.assertEqual(envelope["host"]["kernel"], platform.release())
         self.assertEqual(envelope["inputs"]["sha256"], hashlib.sha256((self.dir / "guest-inputs.env").read_bytes()).hexdigest())
         self.assertEqual((record["outcome"], record["run_attempt"], record["reports"][0], record["reports"][-1]), ("qualified pass", "3", "default refused", "namespace " + json.loads((ROOT / "scripts/test-inventory.json").read_text())["qemu"]["namespace_cases"][-1]["id"] + " passed"))
@@ -3560,10 +3587,12 @@ class LaneCancellation(unittest.TestCase):
         self.assertEqual(builds, ["build", "build-net"])
         self.assertIn('\n  LIST=(deadline "${ASAN_LIST_MINUTES}m" ', lane)
         self.assertTrue(lane.endswith('\n  judge "${ASAN_RUN_MINUTES}m" --cfg asan'), lane[-80:])
-        self.assertEqual(len(re.findall(r"\bdeadline ", lane)), 3, "the lane's deadlines are its builds' and its listings'")
+        self.assertEqual(len(re.findall(r"\bdeadline ", lane)), 4, "the lane's deadlines are its builds', its listings' and the tool's first call's")
+        first = int(matched(r'\n  deadline (\d+)s bash scripts/tool\.sh qualified-envelope --help ', lane).group(1))
         nested = [minutes["BUILD"]] * len(builds) + [minutes["LIST"]] * 2 + [minutes["RUN"]]
         budgets = [int(m) for m in re.findall(r"--kill-after=\d+s (\d+)m", workflow_jobs(WORKFLOW.read_text())["asan"])]
         self.assertGreaterEqual(budgets[1] - sum(nested), 5, (budgets, nested))
+        self.assertGreaterEqual(budgets[1] * 60 - sum(nested) * 60 - first, 0, (budgets, nested, first))
 
     def test_the_contract_step_fails_a_run_that_selects_no_case(self):
         """A run whose filter selects no case exits 0, so the lane's guard on the contract case's passing line is

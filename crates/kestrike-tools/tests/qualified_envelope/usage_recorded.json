@@ -1,5 +1,5 @@
 {
- "recorded": "the usage faults of scripts/qualified-envelope.py at commit 0f4508355c18, blob sha256 fc3dfe00f40bb73fc5399f4ff53d9b5528b06496da2bb06589b889e144f9e995, under Python 3.9.25 (Unicode 13.0.0) started as python3 -I with COLUMNS=80, by a recorder of sha256 ba9635b427c93d2459c131fc7469962a7f191494b341965a081d909172e81554 that reads the blob alone",
+ "recorded": "the usage faults of scripts/qualified-envelope.py at commit 0f4508355c182629d07a3671bfc973b9f42d8bc9, blob sha256 fc3dfe00f40bb73fc5399f4ff53d9b5528b06496da2bb06589b889e144f9e995, under Python 3.9.25 (Unicode 13.0.0) started as python3 -I with COLUMNS=80, by a recorder of sha256 ba9635b427c93d2459c131fc7469962a7f191494b341965a081d909172e81554 that reads the blob alone",
  "rows": [
   {
    "row": "no domain",

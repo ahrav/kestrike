@@ -353,9 +353,16 @@ fn each_usage_fault_exits_2_with_the_script_s_words_behind_error() {
     let Some(Value::String(recording)) = recorded.get("recorded") else {
         panic!("the document names its recording");
     };
-    assert!(recording.starts_with(&Text::from(
-        "the usage faults of scripts/qualified-envelope.py at commit "
-    )));
+    for fact in [
+        "the usage faults of ",
+        " at commit 0f4508355c182629d07a3671bfc973b9f42d8bc9,",
+        " under Python 3.9.25 (Unicode 13.0.0) started as python3 -I with COLUMNS=80,",
+    ] {
+        assert!(
+            recording.contains(&Text::from(fact)),
+            "{fact} in {recording}"
+        );
+    }
     let Some(Value::Array(rows)) = recorded.get("rows") else {
         panic!("the document holds its rows");
     };
