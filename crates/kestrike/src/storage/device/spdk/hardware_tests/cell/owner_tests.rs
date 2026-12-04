@@ -6161,3 +6161,55 @@ fn a_get_beyond_the_read_operations_reads_refused_while_an_ended_get_drains() {
     drop(ops);
     stop(&mut rig, tenure).unwrap();
 }
+
+#[test]
+fn a_get_under_keep_hits_panics_at_its_start_while_another_get_drains() {
+    use crate::storage::device::sim::{Fault, Stage};
+    let tuned = wide(1);
+    let scratch = Scratch::new();
+    let arena = tuned.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::shaped(&arena, &tuned);
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, scratch.path(), &tuned, &storages, &mut || Ok(()));
+    let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+    let fill = [request(Op::Fill, 1)];
+    let acked = together(&mut rig, scratch.path(), &mut tenure, (&tuned, &fill));
+    assert_eq!(acked, [Outcome::Acked]);
+    let control = rig.control().unwrap().clone();
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &tuned.classes).unwrap();
+    ops.keep_hits = true;
+    let decided = mismatches(&ops);
+    assert_eq!(ops.start(0, request(Op::Get, 1)), None);
+    let commands = control.ready(Stage::Execute);
+    assert_eq!(commands.len(), 2, "the get's command and its command ahead");
+    control.fault(commands[0], Fault::CorruptSuccess);
+    control.hold(commands[1]);
+    let mut ended = Vec::new();
+    for _ in 0..65536 {
+        if mismatches(&ops) > decided {
+            break;
+        }
+        ops.step(&mut ended);
+    }
+    assert_eq!((ended.len(), ops.in_flight()), (0, 1), "the get drains");
+    let submitted = ops.report().reads_submitted;
+    let absent = request(Op::Get, 5);
+    let start = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ops.start(1, absent)));
+    let panic = start.expect_err("the start panics");
+    assert_eq!(
+        panic.downcast_ref::<&str>().copied(),
+        Some("a get starts under `keep_hits` while another get reads or drains")
+    );
+    let read = (ops.report().reads_submitted, ops.in_flight());
+    assert_eq!(read, (submitted, 1));
+    ops.keep_hits = false;
+    assert_eq!(ops.start(2, absent), Some(Outcome::Miss));
+    control.release(commands[1]);
+    ops.step(&mut ended);
+    assert_eq!(
+        (ended.as_slice(), ops.in_flight()),
+        (&[(0, Outcome::Error)][..], 0)
+    );
+    drop(ops);
+    stop(&mut rig, tenure).unwrap();
+}

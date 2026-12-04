@@ -253,10 +253,11 @@ pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     pub(super) staged_limit: usize,
     prepared: Option<Prepared>,
     /// With `keep_hits`, each read retains its bytes for `verified` while the bytes seen stay within the requested
-    /// class's record length; exceeding that length discards the entire retained buffer.
+    /// class's record length; exceeding that length discards the entire retained buffer. With `keep_hits`, `get` panics if another get is reading or draining.
     ///
     /// A completed read whose key matches the requested key sets `verified.bytes` to an empty buffer if its metadata length or body length differs from the requested class's.
     pub(crate) keep_hits: bool,
+    /// With `keep_hits`, a read's `Done` sets `verified` to `Some` for a complete read under the requested key and to `None` for every other end. The caller takes `verified` after the `settle` that reports that get: in the `Done` turn, or in a later turn for a get that drains. `verified` is one slot and holds the bytes of one get in flight.
     pub(crate) verified: Option<Verified>,
 }
 
@@ -339,7 +340,12 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         self.marks.retire().is_ok()
     }
 
+    /// With `keep_hits`, `get` panics if another get is reading or draining: `verified` holds one get's bytes from its read's `Done` until the `settle` that reports it.
     fn get(&mut self, id: u64, key: u64, class: Class) -> Option<Outcome> {
+        assert!(
+            !self.keep_hits || (self.reads.is_empty() && self.draining.is_empty()),
+            "a get starts under `keep_hits` while another get reads or drains"
+        );
         let lease = match self.reader.lookup(&key_bytes(key), TRIES, &mut budget()) {
             Ok(lease) => lease,
             Err(LookupError::Missing | LookupError::Expired) => return Some(Outcome::Miss),
