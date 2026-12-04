@@ -127,7 +127,11 @@ fn every_recorded_row_of_run_gives_the_lane_s_exit_lines_events_and_receipt() {
         };
         let new: Vec<&String> = made
             .iter()
-            .filter(|name| !taken.iter().any(|dir| dir.ends_with(name.as_str())))
+            .filter(|name| {
+                !taken
+                    .iter()
+                    .any(|dir| dir.rsplit('/').next() == Some(name.as_str()))
+            })
             .collect();
         let unwritten = name == "a receipt that cannot be written";
         let expected_calls: Option<&[&str]> = match failure.as_deref() {

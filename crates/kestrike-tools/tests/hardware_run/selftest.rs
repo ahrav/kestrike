@@ -942,3 +942,42 @@ fn an_artifacts_path_that_holds_a_nul_is_rejected_ahead_of_the_lane() {
         "with no NUL the registry check is called"
     );
 }
+
+#[test]
+fn controller_seconds_spelled_as_float_reads_them_pass_the_options() {
+    let state = State::new(supported());
+    let with = |seconds: &str| {
+        let mut arguments = lane_arguments("spdk-volume", "owner");
+        arguments.push(format!("--controller-seconds={seconds}"));
+        state.role(&arguments, &[])
+    };
+    for spelled in ["1_0", "\u{0661}\u{0660}"] {
+        let ended = with(spelled);
+        assert_eq!(ended.code, Some(1), "{spelled}: {}{}", ended.out, ended.err);
+        assert!(
+            ended.out.starts_with("spdk-volume/owner: not credited: "),
+            "{}",
+            ended.out
+        );
+    }
+    let ended = with("-1_0");
+    assert_eq!(ended.code, Some(2), "{}{}", ended.out, ended.err);
+    assert!(
+        ended.err.ends_with(
+            "hardware-lane.py run: error: argument --controller-seconds: '-1_0' is not a finite duration \
+             of zero or more seconds\n"
+        ),
+        "{}",
+        ended.err
+    );
+    let ended = with("1__0");
+    assert_eq!(ended.code, Some(2), "{}{}", ended.out, ended.err);
+    assert!(
+        ended.err.ends_with(
+            "hardware-lane.py run: error: argument --controller-seconds: invalid finite_seconds value: \
+             '1__0'\n"
+        ),
+        "{}",
+        ended.err
+    );
+}

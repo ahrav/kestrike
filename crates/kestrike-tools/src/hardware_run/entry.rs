@@ -595,7 +595,8 @@ fn unhandled(err: &mut dyn Write, message: &Text) -> io::Result<u8> {
 ///
 /// The caller ignores SIGXFSZ, so a write past the soft file size limit fails with `EFBIG`. The
 /// caller is the one waiter of each child `run` starts, from the Git probes through the build, until
-/// `run` returns; `started` rejects an ignored SIGCHLD and `SA_NOCLDWAIT` alone. The caller calls
+/// `run` returns, as [`supervise`](crate::test_run::supervise()) requires; `started` rejects an
+/// ignored SIGCHLD disposition. The caller calls
 /// `run` at most once in a process, from the one thread that can receive SIGTERM and SIGINT, with no
 /// handler of its own installed for either: `started` registers a handler for each signal, which
 /// calls `LANE.record(signal)` behind any handler that stands, and both stay registered.
