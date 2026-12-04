@@ -75,6 +75,7 @@ fn individual(nsid: u32) -> bool {
     nsid != 0 && nsid != BROADCAST_NSID
 }
 
+/// `recorded_geometry` enforces the NVMe format's 512-byte minimum sector size.
 /// `limits` requires the live sector size to divide `IO_UNIT` and the live capacity to span at least `IO_UNIT`
 /// bytes.
 pub(crate) fn recorded_geometry(binding: &NvmeBinding) -> bool {
