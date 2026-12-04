@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use super::{Ended, Start, Supervised};
 use crate::environ::Environ;
-use crate::hardware_host::{ObserverError, System};
+use crate::hardware_host::{Clocks, ObserverError, System};
 use crate::hardware_run::held::{Held, held};
 use crate::hardware_run::lane::failure;
 use crate::hardware_run::lane::tests::{Hooked, Place, case, entry, recorded, role, text_of};
@@ -31,7 +31,8 @@ const LIMIT: Duration = Duration::from_secs(60);
 
 /// The role sets SIGKILL as its parent-death signal and then writes `ran`, so from `ran` on it ends
 /// with the test process. `ready` and `observe` print `READY` and `observe: x y`, respectively, and
-/// `late-ready` prints `READY` after half a second; `wait`, `ready`, `late-ready` and `observe` then
+/// `late-ready` prints `READY` after half a second, and `observe-three` prints three observations;
+/// `wait`, `ready`, `late-ready`, `observe` and `observe-three` then
 /// sleep for 120 seconds unless the case first kills their group. `exit` exits 3, `ready-exit`
 /// prints the readiness line and exits 0, `observe-exit` prints one observation on each stream and
 /// exits 0, `fork` starts a sleep in its group and exits 0, `kill` raises SIGKILL on itself,
@@ -80,6 +81,7 @@ fn role_of_the_supervised_cases() {
             println!("READY");
         }
         "observe" => println!("\nobserve: x y"),
+        "observe-three" => println!("\nobserve: a 1\nobserve: b 2\nobserve: c 3"),
         "observe-exit" => {
             println!("\nobserve: out a");
             eprintln!("observe: err b");
@@ -1230,6 +1232,7 @@ fn a_leader_another_waiter_reaped_gives_echild_and_gets_nothing() {
         }),
         "the leader exited and stays unreaped"
     );
+    assert_eq!(held(reaped.0.pid()).ok(), Some(Held::Ended(3)));
     let status = reaped
         .0
         .child
@@ -1246,6 +1249,48 @@ fn a_leader_another_waiter_reaped_gives_echild_and_gets_nothing() {
         "the ending step held nothing"
     );
     assert!(lane.held().is_empty());
+}
+
+fn beside(leader: u32) -> usize {
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return 0;
+    };
+    entries
+        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<u32>().ok())
+        .filter(|&pid| pid != leader)
+        .filter(|pid| {
+            let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else {
+                return false;
+            };
+            let fields: Vec<&str> = stat
+                .rsplit_once(')')
+                .map_or(Vec::new(), |(_, rest)| rest.split_whitespace().collect());
+            fields.get(2) == Some(&leader.to_string().as_str())
+        })
+        .count()
+}
+
+fn exited_first(place: &Place) -> Hooked<'static> {
+    let custody = place.custody.clone();
+    let mut clocks = Hooked::new();
+    clocks.on_read = Box::new(move |at| {
+        if at != 0 {
+            return;
+        }
+        let pid = fs::read_dir(&custody)
+            .expect("the custody directory lists")
+            .filter_map(|entry| {
+                let name = entry.ok()?.file_name();
+                name.to_str()?.strip_suffix(".json")?.parse().ok()
+            })
+            .next()
+            .expect("the group's marker names its pid");
+        let begun = Instant::now();
+        while !matches!(held(pid), Ok(Held::Ended(_))) && begun.elapsed() < LIMIT {
+            thread::sleep(Duration::from_millis(2));
+        }
+    });
+    clocks
 }
 
 fn observer_events(place: &Place, kind: &str) -> usize {
@@ -1274,11 +1319,17 @@ fn the_kill_point_counts_from_the_readiness_and_not_from_the_start() {
     let declared = role("owner", r#"{"ready": "READY", "kill": 0.3}"#);
     let mut lane = live(&place, &place.observer, declared, &interrupt, System);
     let mut entry = entry();
-    let begun = Instant::now();
     let mut reaped = started(&mut lane, &place, &run, "60", &mut entry);
-    let elapsed = begun.elapsed();
+    let now = System.monotonic_ns().expect("the clock reads");
     assert_eq!(ended(&reaped, Held::Running), Ended::Kill);
-    assert!(elapsed >= Duration::from_millis(800), "{elapsed:?}");
+    let Some(Value::Object(ready)) = entry.get("ready") else {
+        panic!("the readiness is recorded");
+    };
+    let Some(Value::Integer(at)) = ready.get("monotonic_ns") else {
+        panic!("the readiness holds its reading");
+    };
+    let at: u64 = at.to_string().parse().expect("a reading");
+    assert!(now.saturating_sub(at) >= 300_000_000, "{now} {at}");
     held_at_the_end(&mut lane, &mut reaped, &mut entry, (&place, &run), "T");
 }
 
@@ -1319,7 +1370,7 @@ fn observations_on_both_streams_behind_the_exit_are_relayed() {
         &place.observer,
         role("owner", "{}"),
         &interrupt,
-        System,
+        exited_first(&place),
     );
     let mut entry = entry();
     let mut reaped = started(&mut lane, &place, &run, "60", &mut entry);
@@ -1342,16 +1393,26 @@ fn an_observation_is_relayed_once_across_turns() {
     let place = Place::new("run-observe-once");
     let interrupt = Interrupt::new();
     let run = Run::new(&place, "observe");
+    let log = place.observer.join("e1.jsonl");
+    let mut clocks = Hooked::new();
+    let mut seen = 0;
+    clocks.on_sleep = Box::new(|_| {
+        let observed = fs::read_to_string(&log).is_ok_and(|log| log.contains("\"observed\""));
+        seen += usize::from(observed);
+        if seen == 3 {
+            interrupt.record(libc::SIGTERM);
+        }
+    });
     let mut lane = live(
         &place,
         &place.observer,
         role("owner", "{}"),
         &interrupt,
-        System,
+        clocks,
     );
     let mut entry = entry();
-    let mut reaped = started(&mut lane, &place, &run, "0.5", &mut entry);
-    let stop = Ended::Stopped(Text::from("deadline"));
+    let mut reaped = started(&mut lane, &place, &run, "60", &mut entry);
+    let stop = Ended::Stopped(Text::from("lane signal 15"));
     assert_eq!(ended(&reaped, Held::Running), stop);
     assert_eq!(observed_names(&entry), [string("x")]);
     assert_eq!(observer_events(&place, "observed"), 1);
@@ -1397,7 +1458,8 @@ fn an_observation_that_fails_behind_the_exit_keeps_the_exit() {
     let interrupt = Interrupt::new();
     let run = Run::new(&place, "observe-exit");
     let observer = blocked.join("observer");
-    let mut lane = live(&place, &observer, role("owner", "{}"), &interrupt, System);
+    let owner = role("owner", "{}");
+    let mut lane = live(&place, &observer, owner, &interrupt, exited_first(&place));
     let mut entry = entry();
     let mut reaped = started(&mut lane, &place, &run, "60", &mut entry);
     let exited = Ended::Exited {
@@ -1449,11 +1511,7 @@ fn an_exited_leader_whose_member_cannot_be_held_is_left_unreaped_with_its_member
         "the leader stays unreaped"
     );
     assert!(lane.held().is_empty());
-    let group = libc::pid_t::try_from(pid).expect("a pid fits pid_t");
-    // SAFETY: `killpg` takes two integers and signal 0 sends nothing; the leader of `group` is held
-    // unreaped by `reaped`.
-    let alive = unsafe { libc::killpg(group, 0) };
-    assert_eq!(alive, 0, "the member is left in its group");
+    assert!(beside(pid) > 0, "the member is left in its group");
 }
 
 #[test]
@@ -1557,7 +1615,12 @@ fn a_signal_recorded_inside_the_sentinel_write_starts_no_case() {
                     {
                         thread::sleep(Duration::from_millis(2));
                     }
-                    Err(error) => panic!("the sentinel's write reads the boot identity: {error}"),
+                    Err(error) => {
+                        let file = place.scratch.0.join("boot");
+                        fs::write(&file, "").expect("a file stands in for the boot identity");
+                        fs::rename(&file, &place.boot).expect("the file replaces the pipe");
+                        panic!("the sentinel's write reads the boot identity: {error}")
+                    }
                 }
             };
             interrupt.record(libc::SIGTERM);
@@ -1597,4 +1660,40 @@ fn two_spellings_of_one_output_file_are_relayed_as_one_stream() {
     assert_eq!(spelled("/x/case.out", "/x//case.out/"), 1);
     assert_eq!(spelled("//x", "/x"), 2, "two leading slashes stay apart");
     assert_eq!(spelled("case.out", "case.err"), 2);
+}
+
+#[test]
+fn one_turn_relays_every_waiting_observation_before_it_reads_the_deadline() {
+    let place = Place::new("run-observe-three");
+    let interrupt = Interrupt::new();
+    let run = Run::new(&place, "observe-three");
+    let stdout = place.stdout().to_owned();
+    let mut clocks = Hooked::new();
+    clocks.on_read = Box::new(move |at| {
+        let begun = Instant::now();
+        while at == 0
+            && fs::read_to_string(&stdout).map_or(0, |out| out.matches("observe: ").count()) < 3
+            && begun.elapsed() < LIMIT
+        {
+            thread::sleep(Duration::from_millis(2));
+        }
+    });
+    let mut lane = live(
+        &place,
+        &place.observer,
+        role("owner", "{}"),
+        &interrupt,
+        clocks,
+    );
+    let mut entry = entry();
+    let mut reaped = started(&mut lane, &place, &run, "0.000001", &mut entry);
+    let stop = Ended::Stopped(Text::from("deadline"));
+    assert_eq!(ended(&reaped, Held::Running), stop);
+    let names = [string("a"), string("b"), string("c")];
+    assert_eq!(
+        observed_names(&entry),
+        names,
+        "the deadline waits behind the relay"
+    );
+    held_at_the_end(&mut lane, &mut reaped, &mut entry, (&place, &run), "T");
 }

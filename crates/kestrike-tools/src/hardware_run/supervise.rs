@@ -55,6 +55,7 @@ pub struct Supervised {
     started: Option<u64>,
     ended: Result<Ended, Error>,
     ending: Ending,
+    lane: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -180,6 +181,7 @@ impl<C: Clocks> Lane<'_, C> {
             started: started_at,
             ended,
             ending: Ending::Open,
+            lane: self.id,
         })
     }
 
@@ -345,6 +347,8 @@ impl<C: Clocks> Lane<'_, C> {
         stop
     }
 
+    /// `survivors` reads the process table once, with the group running, so a member that a fork
+    /// replaces during that read can be missed.
     fn survivors(&self, child: &Child, entry: &mut Object) -> Result<bool, Error> {
         let leader = Leader::new(child).map_err(Error::Custody)?;
         let alive = group_alive(&leader, &self.proc).map_err(Error::Processes)?;
@@ -378,6 +382,9 @@ impl<C: Clocks> Lane<'_, C> {
             code: REJECTED,
             reason: text!("the ending step of process group ", pid.to_string(), reason),
         };
+        if supervised.lane != self.id {
+            return Err(refused(" names a case of another lane"));
+        }
         match supervised.ending {
             Ending::Passed => return Ok(()),
             Ending::Failed => return Err(refused(" failed at its first call")),
@@ -438,7 +445,8 @@ impl<C: Clocks> Lane<'_, C> {
 
     /// `reap` reaps an exited leader whose group [`group_alive`] finds empty. Where the group holds
     /// another member or cannot be read, `reap` holds it, and reaps the leader only where that hold
-    /// finds the group gone.
+    /// finds the group gone. The census is one read of a running group, so a member that a fork
+    /// replaces during that read can be missed and reach [`process::stop_group`].
     fn reap(&mut self, child: &mut Child, entry: &mut Object) -> Result<(), Error> {
         let alive = {
             let leader = Leader::new(child).map_err(Error::Custody)?;

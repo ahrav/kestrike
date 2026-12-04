@@ -4,6 +4,7 @@ use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
@@ -22,6 +23,8 @@ use crate::text::{Text, text};
 /// this process holds. A sentinel's name holds the process's id alone, so two lanes of one process
 /// over one directory would write one sentinel.
 static CLAIMED: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
+
+static LANES: AtomicU64 = AtomicU64::new(0);
 
 /// The custody directory, the process table, the boot identity's path and the observer directory
 /// that a [`Lane`] reads and writes. An empty `observer` names no log.
@@ -134,8 +137,8 @@ impl Case {
 /// Why a lane's step ended without its result.
 #[derive(Debug)]
 pub enum Error {
-    /// The step refused its input before it started a child or wrote a group's marker: `code` is the
-    /// exit code a tool gives for the refusal and `reason` its sentence.
+    /// The step refused its input: `code` is the exit code a tool gives for the refusal and `reason`
+    /// its sentence.
     Refused { code: i32, reason: Text },
     /// The shared start refused the case's files, its command or the SIGCHLD action.
     Start(Stop),
@@ -213,6 +216,7 @@ pub struct Lane<'a, C: Clocks> {
     pub(super) running: Option<u32>,
     pub(super) guarded: Option<u32>,
     pub(super) claim: Vec<u8>,
+    pub(super) id: u64,
 }
 
 impl<C: Clocks> Drop for Lane<'_, C> {
@@ -245,9 +249,9 @@ impl<'a, C: Clocks> Lane<'a, C> {
         interrupt: &'a Interrupt,
         clocks: C,
     ) -> Result<Self, Error> {
-        if host.proc.as_os_str().is_empty() {
+        if host.proc.as_os_str().is_empty() || host.custody.as_os_str().is_empty() {
             return Err(Error::refused(Text::from(
-                "the process table's path is empty",
+                "the process table's or the custody directory's path is empty",
             )));
         }
         own_view(host.proc, std::process::id()).map_err(|error| {
@@ -300,6 +304,7 @@ impl<'a, C: Clocks> Lane<'a, C> {
             running: None,
             guarded: None,
             claim,
+            id: LANES.fetch_add(1, Ordering::Relaxed),
         })
     }
 
