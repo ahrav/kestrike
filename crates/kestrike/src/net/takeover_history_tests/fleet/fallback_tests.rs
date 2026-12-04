@@ -42,6 +42,7 @@ fn a_damaged_certified_suffix_block_drops_the_checkpoint_and_the_next_incarnatio
         };
         assert_eq!(bump.checkpoint, seed.checkpoint, "root {root}");
         assert_eq!((bump.cut, bump.ancestry), (seed.cut, seed.ancestry));
+        assert_eq!(report.duties.plain, [FAULTED as u32 + 1], "root {root}");
         let certified = bump.ancestry.as_slice()[0];
         assert!(certified.certified > certified.start, "root {root}");
         let cleared = ShardRecord {
@@ -557,10 +558,17 @@ fn a_witness_of_another_scenario_reads_its_shards_history_by_id_and_fails_withou
     let id = zone.shards[returned as usize - 1].placement.shard;
     let mut cut = zone.clone();
     cut.evidence.histories.retain(|(shard, _)| *shard != id);
-    let failed = hosts::expected(&cut);
+    let swept = (zone.shards[returned as usize - 1].recoveries.iter())
+        .rfind(|recovered| recovered.tenure == zone.zones.restarts[0].2)
+        .and_then(|recovered| recovered.sweep);
     assert!(
-        matches!(&failed, Verdict::Fail(rule, _) if *rule == hosts::COLD_RETURN),
-        "{failed:?}"
+        swept.is_some_and(|(eligible, served)| eligible > 0 && served == eligible),
+        "{swept:?}"
+    );
+    let unfiled = format!("shard {returned} holds no single history");
+    assert_eq!(
+        hosts::expected(&cut),
+        Verdict::Fail(hosts::COLD_RETURN, unfiled)
     );
 }
 
