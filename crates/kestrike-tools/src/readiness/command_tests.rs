@@ -664,7 +664,7 @@ fn dashed(donor: &str, command: &str) -> Object {
 fn dashes_role() {
     let start = std::env::current_dir().expect("the working directory reads");
     assert_eq!(fs::read("--").expect("the stale file reads"), STALE);
-    let mut opens = Opens::of(&start);
+    let mut opens = Opens::own(&start);
     for name in DASHED {
         assert!(scratch_row(row(name)), "{name}");
         replayed(row(name));
