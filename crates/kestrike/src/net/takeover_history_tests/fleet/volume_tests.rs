@@ -881,6 +881,36 @@ fn altered(report: &Report, edit: impl FnOnce(&mut Report)) -> Verdict {
     hosts::expected(&report)
 }
 
+/// `zones.restarts`, `volumes.lost` and `volumes.stalled` use one-based shard IDs to reference `report.shards`.
+#[test]
+fn a_shard_id_that_names_no_row_fails_the_rule_that_reads_the_row() {
+    let zone = passing(&Config::zone_loss(1));
+    let host = zone.zones.restarts[0].1;
+    let landed = ReplaceCell {
+        boundary: Boundary::Flip,
+        ending: reconcile::Ending::Acknowledged,
+    };
+    let flipped = passing(&Config::replace(1, landed));
+    assert_eq!(flipped.volumes.lost.len(), 1);
+    let brief = passing(&Config::impaired_brief(1));
+    assert_eq!(brief.volumes.stalled.len(), 1);
+    for id in [0, zone.shards.len() as u32 + 1] {
+        let restarted = altered(&zone, |r| r.zones.restarts[0].0 = id);
+        let at = format!("shard {id} host {host} names no shard row");
+        assert_eq!(restarted, Verdict::Fail(hosts::NO_BUMP, at));
+    }
+    for id in [0, flipped.shards.len() as u32 + 1] {
+        let lost = altered(&flipped, |r| r.volumes.lost[0] = id);
+        let at = format!("shard {id} holds no single history");
+        assert_eq!(lost, Verdict::Fail(hosts::DISPLACED_STRANDED, at));
+    }
+    for id in [0, brief.shards.len() as u32 + 1] {
+        let stalled = altered(&brief, |r| r.volumes.stalled[0] = id);
+        let at = format!("shard {id} names no shard row");
+        assert_eq!(stalled, Verdict::Fail(hosts::VOLUME_STALLED, at));
+    }
+}
+
 /// The volume counts that F2 judges excuse the lost shard alone. With s3's volume marked lost, a receipt and a
 /// generation change of s3 leave the counts at zero, and a receipt and a generation change of s0 each count.
 #[test]

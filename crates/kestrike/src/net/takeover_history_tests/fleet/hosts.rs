@@ -1761,12 +1761,16 @@ fn zone_outcome(report: &super::Report) -> Option<super::Verdict> {
         return Some(Verdict::Fail(OTHER_ZONE, at));
     }
     for &(shard, host, tenure, from) in &zones.restarts {
-        let recoveries = &report.shards[shard as usize - 1].recoveries;
+        let Some(row) = shard_row(report, shard) else {
+            let at = format!("shard {shard} host {host} names no shard row");
+            return Some(Verdict::Fail(NO_BUMP, at));
+        };
+        let recoveries = &report.shards[row].recoveries;
         let at = recoveries.iter().rposition(|r| r.tenure == tenure);
         if at.is_none() || tenure.a != (u64::from(from) + 1) * 2 {
             return Some(Verdict::Fail(NO_BUMP, format!("shard {shard} host {host}")));
         }
-        if history_at(report, shard as usize - 1).is_none() {
+        if history_at(report, row).is_none() {
             let at = format!("shard {shard} holds no single history");
             return Some(Verdict::Fail(COLD_RETURN, at));
         }
@@ -1801,7 +1805,8 @@ fn owes_a_retained_set(report: &super::Report, shard: u32, tenure: Tenure) -> bo
     let bumped = |version: &&ShardRecord| {
         version.generation.get() == tenure.g && u64::from(version.attempts) * 2 == tenure.a
     };
-    history_at(report, shard as usize - 1)
+    shard_row(report, shard)
+        .and_then(|row| history_at(report, row))
         .and_then(|versions| versions.iter().find(bumped))
         .is_none_or(|version| version.checkpoint.is_some())
 }
@@ -2448,9 +2453,16 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
     // A crash cell whose flip landed strands the volume the flip displaced, the lost shard's first active volume.
     // A completed replacement retires the volume it displaces.
     let displaced = match scenario {
-        Scenario::Replace(cell) if cell.strands() => (volumes.lost.first())
-            .and_then(|&shard| history_at(report, shard as usize - 1)?.first())
-            .map(|seeded| seeded.active),
+        Scenario::Replace(cell) if cell.strands() => match volumes.lost.first() {
+            Some(&shard) => {
+                let Some(versions) = filed(shard) else {
+                    let at = format!("shard {shard} holds no single history");
+                    return Err(Verdict::Fail(DISPLACED_STRANDED, at));
+                };
+                versions.first().map(|seeded| seeded.active)
+            }
+            None => None,
+        },
         _ => None,
     };
     let stranded = (volumes.stranded.iter()).find(|&&volume| Some(volume) != displaced);
@@ -2464,8 +2476,16 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
     // In the stall scenario one stalled volume's shard changes hands; the `MOVED_TWICE` check above bounds every
     // stalled shard at one move inside its stall.
     let stalled_taken = (volumes.stall_versions.iter()).any(|stall| in_stall(stall) == Some(1));
-    let warm = |shard: u32| {
-        let recoveries = &report.shards[shard as usize - 1].recoveries;
+    let mut stalled_rows = Vec::with_capacity(volumes.stalled.len());
+    for &shard in &volumes.stalled {
+        let Some(row) = shard_row(report, shard) else {
+            let at = format!("shard {shard} names no shard row");
+            return Err(Verdict::Fail(VOLUME_STALLED, at));
+        };
+        stalled_rows.push(row);
+    }
+    let warm = |row: usize| {
+        let recoveries = &report.shards[row].recoveries;
         let swept = |r: &Recovered| {
             r.after_crash && r.sweep.is_some_and(|(of, served)| of > 0 && of == served)
         };
@@ -2473,9 +2493,9 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
     };
     // The successor's restart after the stall: the shard's last recovery is by a host other than its first owner
     // and its sweep received every object.
-    let succeeded = |shard: u32| {
-        let versions = history_at(report, shard as usize - 1);
-        let last = report.shards[shard as usize - 1].recoveries.last();
+    let succeeded = |row: usize| {
+        let versions = history_at(report, row);
+        let last = report.shards[row].recoveries.last();
         let first = versions.and_then(|versions| versions.first());
         (first.zip(last)).is_some_and(|(first, last)| {
             last.host != first.owner
@@ -2685,7 +2705,7 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             (blocked(Blocker::VolumeImpaired) >= 1, IMPAIRED),
             (stalled_moves == Some(1), STALLED_TAKEOVER),
             (
-                volumes.stalled.iter().all(|&shard| succeeded(shard)),
+                stalled_rows.iter().all(|&row| succeeded(row)),
                 RESTART_AFTER_STALL,
             ),
         ],
@@ -2693,10 +2713,7 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             (volumes.stalled.len() == 1, VOLUME_STALLED),
             (blocked(Blocker::VolumeImpaired) >= 1, IMPAIRED),
             (stalled_moves == Some(0), NO_TAKEOVER),
-            (
-                volumes.stalled.iter().all(|&shard| warm(shard)),
-                WARM_AFTER_STALL,
-            ),
+            (stalled_rows.iter().all(|&row| warm(row)), WARM_AFTER_STALL),
         ],
         Scenario::Wave { .. } | Scenario::WaveCase(_) => super::waves::witnesses(report),
         Scenario::PlannedHandoff | Scenario::PlannedHandoffEnded => {
@@ -2708,7 +2725,7 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             (stalled_moves == Some(1), STALLED_TAKEOVER),
             (blocked(Blocker::DeviceFailureHold) >= 1, DEVICE_HOLD),
             (
-                volumes.stalled.iter().all(|&shard| succeeded(shard)),
+                stalled_rows.iter().all(|&row| succeeded(row)),
                 RESTART_AFTER_STALL,
             ),
             (
@@ -3111,6 +3128,12 @@ pub(super) fn emptied(named: &ShardRecord) -> ShardRecord {
         ancestry: Default::default(),
         ..*named
     }
+}
+
+/// `shard_row` maps one-based shard IDs to zero-based indices in `report.shards`.
+fn shard_row(report: &super::Report, shard: u32) -> Option<usize> {
+    let row = usize::try_from(shard).ok()?.checked_sub(1)?;
+    (row < report.shards.len()).then_some(row)
 }
 
 /// `history_at` returns `Some(versions)` when row `at` exists, exactly one evidence history matches the row's shard
