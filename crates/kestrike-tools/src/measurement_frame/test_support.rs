@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::ffi::{CString, OsStr};
 use std::fs::File;
 use std::io::{self, Read};
@@ -395,52 +395,81 @@ fn owners_in(records: &[u8], own: libc::pid_t) -> Vec<(String, bool)> {
 }
 
 /// `own_among` returns the entries of `names` that `events` gives to this process. `names` holds
-/// the opens of a directory's files by every process, in order. `events` holds, in order, a name
-/// with `true` for this process's opens of it, merged into one event, and the name with `false`
-/// once for each other process that opened it.
+/// the opens of a directory's files by every process, in order. `events` holds a name with `true`
+/// for this process and with `false` for another process, in the order of each process's first
+/// open of the name.
 ///
-/// `own_among` keeps only names with a `true` event. For each such name, the result holds as many
-/// entries as `names` does less one for each `false` event of that name, and at least one. The
-/// entries kept are adjacent among the entries of that name in `names`. They start behind one
-/// entry for each `false` event of that name ahead of its first `true` event, as far as the count
-/// of kept entries allows.
+/// `own_among` keeps only names with a `true` event, and every entry of a kept name without a
+/// `false` event. The first entry of such a name is this process's first open of it and fixes the
+/// place of its `true` event among the entries. For each `false` event of a kept name,
+/// `own_among` takes as candidates the remaining entries of that name between the fixed places
+/// around the event. Behind the name's `true` event it reserves the name's first remaining entry.
+/// `own_among` skips the event if fewer than two entries of the name remain or the candidate set
+/// is empty. Otherwise, it leaves out the first candidate or panics as described below.
+///
+/// # Panics
+///
+/// `own_among` panics where the order of this process's opens is undecided: behind the name's
+/// `true` event, the candidates outnumber the `false` events that remain for the name, and an
+/// entry of another kept name lies between two of them.
 fn own_among(names: Vec<String>, events: &[(String, bool)]) -> Vec<String> {
-    #[derive(Default)]
-    struct Owners {
-        own: bool,
-        others: usize,
-        ahead: usize,
-        entries: usize,
-        seen: usize,
-    }
-    let mut owners: HashMap<&str, Owners> = HashMap::new();
-    for (name, own) in events {
-        let found = owners.entry(name).or_default();
-        if *own {
-            found.own = true;
-        } else {
-            found.others += 1;
-            found.ahead += usize::from(!found.own);
+    let named = |own: bool| -> HashSet<&str> {
+        let of = events.iter().filter(|(_, mine)| *mine == own);
+        of.map(|(name, _)| name.as_str()).collect()
+    };
+    let (own, foreign) = (named(true), named(false));
+    let mut left_out: Vec<bool> = names
+        .iter()
+        .map(|name| !own.contains(name.as_str()))
+        .collect();
+    let mut fixed = HashSet::new();
+    let places: Vec<Option<usize>> = events
+        .iter()
+        .map(|(name, mine)| {
+            let first = *mine && !foreign.contains(name.as_str()) && fixed.insert(name.as_str());
+            first
+                .then(|| names.iter().position(|entry| entry == name))
+                .flatten()
+        })
+        .collect();
+    for (at, (name, mine)) in events.iter().enumerate() {
+        if *mine || !own.contains(name.as_str()) {
+            continue;
         }
-    }
-    for name in &names {
-        if let Some(found) = owners.get_mut(name.as_str()) {
-            found.entries += 1;
+        let standing: Vec<usize> = (0..names.len())
+            .filter(|&entry| names[entry] == *name && !left_out[entry])
+            .collect();
+        if standing.len() < 2 {
+            continue;
         }
-    }
-    let mut kept = Vec::new();
-    for name in names {
-        let Some(found) = owners.get_mut(name.as_str()).filter(|found| found.own) else {
+        let after = places[..at].iter().flatten().max();
+        let before = places[at + 1..].iter().flatten().min();
+        let within = |entry: &usize| {
+            after.is_none_or(|after| after < entry) && before.is_none_or(|before| entry < before)
+        };
+        let ahead = !events[..at]
+            .iter()
+            .any(|(other, mine)| *mine && other == name);
+        let first = usize::from(!ahead);
+        let candidates: Vec<usize> = standing[first..].iter().copied().filter(within).collect();
+        let Some((&entry, &last)) = candidates.first().zip(candidates.last()) else {
             continue;
         };
-        let count = found.entries.saturating_sub(found.others).max(1);
-        let first = found.ahead.min(found.entries - count);
-        found.seen += 1;
-        if (first..first + count).contains(&(found.seen - 1)) {
-            kept.push(name);
-        }
+        let remaining = events[at..]
+            .iter()
+            .filter(|(other, mine)| !*mine && other == name)
+            .count();
+        let between = (entry..last).any(|other| !left_out[other] && names[other] != *name);
+        assert!(
+            ahead || candidates.len() <= remaining || !between,
+            "another process opened {name} between this process's opens of it and of another \
+             file, so the order of this process's opens is undecided"
+        );
+        left_out[entry] = true;
     }
-    kept
+    let kept = names.into_iter().zip(left_out);
+    kept.filter_map(|(name, out)| (!out).then_some(name))
+        .collect()
 }
 
 #[cfg(test)]

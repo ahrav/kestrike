@@ -15,46 +15,60 @@ use crate::text::Text;
 /// queue holds its `IN_OPEN` and no `IN_ACCESS`.
 #[test]
 fn an_open_of_a_directory_is_left_out_and_an_open_of_a_file_of_its_name_is_returned() {
-    for watch in [Opens::of, Opens::own] {
-        let scratch = Scratch::new("opens-directories");
-        let watched = scratch.0.join("watched");
-        let (file, entry, plain) = (
-            watched.join("file"),
-            watched.join("entry"),
-            scratch.0.join("plain"),
-        );
-        fs::create_dir_all(&entry).expect("the directories are made");
-        fs::write(&file, b"read").expect("the file is written");
-        fs::write(&plain, b"read").expect("the control's file is written");
-        let mut opens = watch(&watched);
-        fs::read(&file).expect("the file reads");
-        drop(fs::read_dir(&watched).expect("the watched directory lists"));
-        drop(fs::read_dir(&entry).expect("the directory inside it lists"));
-        fs::read(&file).expect("the file reads again");
-        fs::remove_dir(&entry).expect("the directory inside is removed");
-        fs::rename(&plain, &entry).expect("the control's file takes the directory's name");
-        assert_eq!(opens.opened(), ["file", "file"]);
-        let control = fs::File::open(&entry).expect("the control's file opens");
-        assert_eq!(opens.opened(), ["entry"]);
-        drop(control);
+    let scratch = Scratch::new("opens-directories");
+    let watched = scratch.0.join("watched");
+    let (file, entry, plain) = (
+        watched.join("file"),
+        watched.join("entry"),
+        scratch.0.join("plain"),
+    );
+    fs::create_dir_all(&entry).expect("the directories are made");
+    fs::write(&file, b"read").expect("the file is written");
+    fs::write(&plain, b"read").expect("the control's file is written");
+    let mut opens = Opens::own(&watched);
+    fs::read(&file).expect("the file reads");
+    drop(fs::read_dir(&watched).expect("the watched directory lists"));
+    drop(fs::read_dir(&entry).expect("the directory inside it lists"));
+    fs::read(&file).expect("the file reads again");
+    fs::remove_dir(&entry).expect("the directory inside is removed");
+    fs::rename(&plain, &entry).expect("the control's file takes the directory's name");
+    assert_eq!(opens.opened(), ["file", "file"]);
+    let control = fs::File::open(&entry).expect("the control's file opens");
+    assert_eq!(opens.opened(), ["entry"]);
+    drop(control);
+}
+
+#[test]
+fn an_inotify_open_of_a_directory_is_left_out_and_an_open_of_a_file_of_its_name_is_returned() {
+    let mut records = inotify_event(1, libc::IN_OPEN | libc::IN_ISDIR, b"");
+    records.extend(inotify_event(
+        1,
+        libc::IN_OPEN | libc::IN_ISDIR,
+        b"entry\0\0\0",
+    ));
+    records.extend(inotify_event(1, libc::IN_ACCESS, b"file\0\0\0\0"));
+    assert_eq!(opened_in(&records), Vec::<String>::new());
+    records.extend(inotify_event(1, libc::IN_OPEN, b"entry\0\0\0"));
+    records.extend(inotify_event(2, libc::IN_OPEN, b""));
+    assert_eq!(opened_in(&records), ["entry", ""]);
+}
+
+fn inotify_event(watch: i32, mask: u32, name: &[u8]) -> Vec<u8> {
+    let length = u32::try_from(name.len()).expect("a short name");
+    let mut bytes = watch.to_ne_bytes().to_vec();
+    for word in [mask, 0, length] {
+        bytes.extend(word.to_ne_bytes());
     }
+    bytes.extend(name);
+    bytes
 }
 
 /// An overflow event carries the watch descriptor -1 and no name.
 #[test]
 fn a_read_that_holds_an_overflow_event_fails_the_case() {
-    let event = |watch: i32, mask: u32, name: &[u8]| {
-        let length = u32::try_from(name.len()).expect("a short name");
-        let mut bytes = watch.to_ne_bytes().to_vec();
-        for word in [mask, 0, length] {
-            bytes.extend(word.to_ne_bytes());
-        }
-        bytes.extend(name);
-        bytes
-    };
-    let mut records = event(1, libc::IN_OPEN, b"file\0\0\0\0");
+    let mut records = inotify_event(1, libc::IN_OPEN, b"file\0\0\0\0");
     assert_eq!(opened_in(&records), ["file"]);
-    records.extend(event(-1, libc::IN_Q_OVERFLOW, b""));
+    records.extend(inotify_event(-1, libc::IN_Q_OVERFLOW, b""));
     let refused = std::panic::catch_unwind(|| opened_in(&records));
     let message = refused.expect_err("an overflowed queue is refused");
     assert_eq!(
@@ -358,6 +372,37 @@ fn own_among_keeps_this_process_s_entries_at_their_places() {
             &[("a", false), ("a", true), ("b", true)],
             &["a", "b", "a"],
         ),
+        (
+            &["a", "a", "b", "b"],
+            &[("a", true), ("b", true)],
+            &["a", "a", "b", "b"],
+        ),
+        (
+            &["a", "a", "b", "a", "b"],
+            &[("a", true), ("a", false), ("b", true)],
+            &["a", "b", "a", "b"],
+        ),
+        (
+            &["a", "a", "b", "b", "a"],
+            &[("a", true), ("b", true), ("a", false)],
+            &["a", "a", "b", "b"],
+        ),
+        (
+            &["a", "a", "b", "a"],
+            &[("a", true), ("a", false), ("b", true), ("a", false)],
+            &["a", "b"],
+        ),
+        (&["a"], &[("a", true), ("a", false), ("a", false)], &["a"]),
+        (
+            &["a", "b", "a"],
+            &[("a", true), ("a", false), ("b", true), ("b", false)],
+            &["a", "b"],
+        ),
+        (
+            &["a", "a", "a"],
+            &[("a", false), ("a", true), ("a", true)],
+            &["a", "a"],
+        ),
     ];
     for (names, events, kept) in rows {
         let owned = names.iter().map(|name| (*name).to_owned()).collect();
@@ -367,6 +412,14 @@ fn own_among_keeps_this_process_s_entries_at_their_places() {
             .collect();
         assert_eq!(own_among(owned, &events), *kept, "{names:?} {events:?}");
     }
+    let names = ["a", "b", "a", "b", "a"].map(str::to_owned).to_vec();
+    let events = [("a", true), ("b", true), ("a", false)].map(|(name, own)| (name.to_owned(), own));
+    let undecided = std::panic::catch_unwind(|| own_among(names, &events));
+    assert_eq!(
+        message(undecided.expect_err("an order that two histories share is refused")),
+        "another process opened a between this process's opens of it and of another file, so the \
+         order of this process's opens is undecided"
+    );
 }
 
 #[test]
