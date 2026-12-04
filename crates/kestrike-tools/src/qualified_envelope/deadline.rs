@@ -35,9 +35,11 @@ fn factor(name: &str) -> u32 {
 /// `unmeasured_seconds` returns the seconds to add after scaling the measured seconds: 0 for every
 /// deadline but the guest lane's run, and for that run the sum, over the inventory entry's
 /// `namespace_cases`, of each case's `deadline_seconds` plus the entry's `member_drain_seconds`.
-/// Only the guest lane's `run` deadline calls `inventory`, which returns the `qemu` entry. The added
-/// seconds are budgets the inventory declares for each namespace member, a deadline and a drain
-/// allowance, so the caller adds them to the scaled seconds unscaled.
+/// Only the guest lane's `run` deadline calls `inventory`, which returns the `qemu` entry. The guest
+/// lane's run starts each namespace member behind the checks whose seconds the measurement holds, and
+/// the inventory declares each member's budget as a deadline and a drain allowance, so the caller adds
+/// these seconds to the scaled seconds unscaled. A negative member adds with its sign and lowers the
+/// sum.
 ///
 /// # Errors
 ///
@@ -83,7 +85,7 @@ pub fn unmeasured_seconds(
             ));
         }
     };
-    let mut members = Vec::with_capacity(2 * cases.len());
+    let mut members = Vec::new();
     for (at, case) in cases.iter().enumerate() {
         let member =
             |suffix: &str| format!("the inventory's qemu entry.namespace_cases[{at}]{suffix}");
@@ -124,7 +126,8 @@ fn exact_sum(members: Vec<&Integer>) -> Option<Integer> {
             &mut negative
         };
         let member = side.pop().expect("the loop holds a member of each sign");
-        total = Integer::sum([&total, member])?;
+        total = Integer::sum([&total, member])
+            .expect("a partial sum is no larger in magnitude than the largest member");
     }
     Integer::sum(std::iter::once(&total).chain(negative).chain(rest))
 }
@@ -210,13 +213,14 @@ pub fn deadline_gaps(
 }
 
 /// `least` returns the ceiling of the floating-point quotient `(seconds * factor + added) / 60`, or
-/// `None` if an integer sum fails or the quotient is infinite, as it is where `added` converts to an
-/// infinity in the float branch. `seconds` must be a positive integer or float below 2⁵³, as a basis
-/// holds.
+/// `None` if the exact numerator exceeds the digit capacity of [`Integer`] or the quotient is infinite,
+/// as it is where `added` converts to an infinity in the float branch. `seconds` must be a positive
+/// integer or float below 2⁵³, as a basis holds.
 fn least(seconds: &Value, factor: u32, added: &Integer) -> Option<Integer> {
     let quotient = match seconds {
         Value::Integer(seconds) => {
-            let product = Integer::sum(std::iter::repeat_n(seconds, factor as usize))?;
+            let product = Integer::sum(std::iter::repeat_n(seconds, factor as usize))
+                .expect("seconds below 2^53 times a factor of at most 10 fit an Integer");
             nearest_minutes(&Integer::sum([&product, added])?)
         }
         Value::Float(seconds) => {

@@ -1,7 +1,9 @@
 //! Whether a lane's measurement is a basis for a domain's deadlines, and the [`Basis`] that holds one.
 //!
 //! Each sentence writes a value by `python::repr` or `python::str_of` and compares values by
-//! `python::equal`, `same` and `less`, so a sentence holds the text Python writes for the JSON value.
+//! `python::equal`, `same` and `less`. A quoted text, a string inside a list or a record included,
+//! escapes the code points Python 3.9 escapes, except that [`Text::repr`] writes a code point Unicode
+//! 13.0 leaves unassigned as itself. `str_of` writes a bare text as the text itself.
 
 use crate::json::{Integer, Object, Value};
 use crate::python::{equal, less, repr, same, str_of};

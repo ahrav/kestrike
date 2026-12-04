@@ -15,7 +15,8 @@ use super::measurement::{Basis, GUEST_RESOURCES, Kinds, positive};
 /// # Errors
 ///
 /// `host_gaps` returns [`Fault::Shape`] if the basis's `host` is not a record, lacks `machine` or
-/// `accel`, or has a missing or non-list `runners` field.
+/// `accel`, or has a missing or non-list `runners` field. It checks the record, then `machine`, then
+/// `runners`, then `accel`, and returns the fault of the first that fails.
 pub fn host_gaps(basis: &Basis<'_>, host: &Object) -> Result<Vec<Text>, Fault> {
     let measured = basis.member("host");
     let Value::Object(taken) = measured else {
@@ -41,16 +42,16 @@ pub fn host_gaps(basis: &Basis<'_>, host: &Object) -> Result<Vec<Text>, Fault> {
         .ok_or_else(|| Fault::shape("the measurement's host.accel", None, "a value"))?;
     let null = Value::Null;
     let run = |key: &str| host.get(key).unwrap_or(&null);
+    let (run_machine, runner, run_accel) = (run("machine"), run("runner"), run("accel"));
     let mut gaps = Vec::new();
-    if !equal(machine, run("machine")) {
+    if !equal(machine, run_machine) {
         gaps.push(text!(
             "the measurement was taken on machine ",
             repr(machine),
             ", this run is on ",
-            repr(run("machine"))
+            repr(run_machine)
         ));
     }
-    let runner = run("runner");
     if !names.iter().any(|name| same(name, runner)) {
         gaps.push(text!(
             "the measurement was taken on runners ",
@@ -59,12 +60,12 @@ pub fn host_gaps(basis: &Basis<'_>, host: &Object) -> Result<Vec<Text>, Fault> {
             repr(runner)
         ));
     }
-    if !equal(accel, run("accel")) {
+    if !equal(accel, run_accel) {
         gaps.push(text!(
             "the measurement was taken under accelerator ",
             repr(accel),
             ", this run is under ",
-            repr(run("accel"))
+            repr(run_accel)
         ));
     }
     Ok(gaps)
@@ -72,8 +73,10 @@ pub fn host_gaps(basis: &Basis<'_>, host: &Object) -> Result<Vec<Text>, Fault> {
 
 /// `guest_resource_gaps` returns one sentence for each resource whose value in `resources` fails the
 /// positive-integer check or differs from the measured `guest` value. Sentences follow
-/// [`GUEST_RESOURCES`] order. If `measured` lacks a `guest` record or `resources` is not a record,
-/// `guest_resource_gaps` returns only `the measured or actual guest resources are missing`.
+/// [`GUEST_RESOURCES`] order. The measured seconds and memory hold for the guest's cpus, memory and
+/// backing they were measured under, so a run under other values has no basis in them. If `measured`
+/// lacks a `guest` record or `resources` is not a record, `guest_resource_gaps` returns only
+/// `the measured or actual guest resources are missing`.
 pub fn guest_resource_gaps(measured: &Value, resources: &Value) -> Vec<Text> {
     let expected = match measured {
         Value::Object(measured) => measured.get("guest"),

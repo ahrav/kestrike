@@ -91,7 +91,8 @@ fn rows() -> Vec<Row> {
 }
 
 /// `read_entry` parses the row's recorded inventory as JSON and returns its `qemu` entry. A `null`
-/// inventory yields the reason `no such file`, and a text that is no JSON the reason `no JSON`.
+/// inventory yields the reason `no such file`, and a text that is no JSON the reason `no JSON`; an
+/// inventory of any other kind is a defect of the recorded document and panics with its name.
 fn read_entry(row: &Row) -> Result<Value, Text> {
     let name = text(row.arg("inventory"), "an inventory's name");
     let inventories = object(
@@ -103,8 +104,10 @@ fn read_entry(row: &Row) -> Result<Value, Text> {
     let file = inventories
         .get_text(name)
         .unwrap_or_else(|| panic!("the row {} names a recorded inventory", row.name));
-    let Value::String(file) = file else {
-        return Err(Text::from("no such file"));
+    let file = match file {
+        Value::Null => return Err(Text::from("no such file")),
+        Value::String(file) => file,
+        other => panic!("the recorded inventory {name} is null or a text, not {other:?}"),
     };
     let parsed = json::parse(file.to_str().expect("a recorded inventory is UTF-8"))
         .map_err(|_| Text::from("no JSON"))?;
@@ -180,7 +183,7 @@ const UNBOUNDED: &str = "the computation of the run deadline's least bound overf
 
 /// Each recorded row that gives a fault, by its group and name in the document's order, with the
 /// fault's sentence formed by concatenating the third and fourth fields.
-const FAULTS: [(&str, &str, &str, &str); 44] = [
+const FAULTS: [(&str, &str, &str, &str); 52] = [
     (
         "host_gaps",
         "an asan basis with a text host",
@@ -246,6 +249,18 @@ const FAULTS: [(&str, &str, &str, &str); 44] = [
         "an asan basis whose runners are a record",
         HOST,
         ".runners holds dict, where a list is required",
+    ),
+    (
+        "host_gaps",
+        "an asan basis with no machine and runners a number",
+        HOST,
+        ".machine is absent, where a value is required",
+    ),
+    (
+        "host_gaps",
+        "an asan basis with runners a number and no accelerator",
+        HOST,
+        ".runners holds 2, where a list is required",
     ),
     ("inventory states", "absent", UNREAD, "no such file"),
     ("inventory states", "not json", UNREAD, "no JSON"),
@@ -401,6 +416,24 @@ const FAULTS: [(&str, &str, &str, &str); 44] = [
     ),
     (
         "inventory states",
+        "members of 4300 digits beside the product",
+        UNBOUNDED,
+        "",
+    ),
+    (
+        "inventory states",
+        "a numerator at the double threshold",
+        UNBOUNDED,
+        "",
+    ),
+    (
+        "inventory states",
+        "a text deadline and no drain",
+        ENTRY,
+        ".namespace_cases[0].deadline_seconds holds '30', where an integer is required",
+    ),
+    (
+        "inventory states",
         "a deadline of 400 digits under float seconds",
         UNBOUNDED,
         "",
@@ -435,6 +468,24 @@ const FAULTS: [(&str, &str, &str, &str); 44] = [
         UNBOUNDED,
         "",
     ),
+    (
+        "least bound",
+        "members of 4300 digits beside the product",
+        UNBOUNDED,
+        "",
+    ),
+    (
+        "least bound",
+        "a numerator at the double threshold",
+        UNBOUNDED,
+        "",
+    ),
+    (
+        "least bound",
+        "an addend at the double threshold under float seconds",
+        UNBOUNDED,
+        "",
+    ),
 ];
 
 /// A row gives the recorded list, or the sentence [`FAULTS`] holds for it where Python raised or a
@@ -445,18 +496,18 @@ const FAULTS: [(&str, &str, &str, &str); 44] = [
 #[test]
 fn every_recorded_row_gives_the_recorded_list_or_a_fault_where_python_raised() {
     let rows = rows();
-    assert_eq!(rows.len(), 365, "the recorded rows");
+    assert_eq!(rows.len(), 382, "the recorded rows");
     let mut faulted = Vec::new();
     for row in &rows {
         let (found, _) = outcome(row);
-        let at = format!("{} / {} / {}", row.group, row.name, row.function);
+        let at = || format!("{} / {} / {}", row.group, row.name, row.function);
         let repr_difference = row
             .difference
             .as_ref()
             .is_some_and(|difference| difference.to_string().starts_with("Text::repr"));
         match (&row.returned, &row.raised) {
             (Some(list), None) if row.difference.is_none() => {
-                assert_eq!(found.as_ref(), Ok(list), "{at}");
+                assert_eq!(found.as_ref(), Ok(list), "{}", at());
             }
             (Some(list), None) if repr_difference => {
                 let written: Vec<Text> = list
@@ -469,11 +520,14 @@ fn every_recorded_row_gives_the_recorded_list_or_a_fault_where_python_raised() {
                             })
                     })
                     .collect();
-                assert_ne!(&written, list, "{at}");
-                assert_eq!(found, Ok(written), "{at}");
+                assert_ne!(&written, list, "{}", at());
+                assert_eq!(found, Ok(written), "{}", at());
             }
             (Some(_), None) | (None, Some(_)) => {
-                let fault = found.expect_err(&at);
+                let fault = match found {
+                    Err(fault) => fault,
+                    Ok(list) => panic!("{}: {list:?}", at()),
+                };
                 let overflowed = row
                     .raised
                     .as_ref()
@@ -481,7 +535,8 @@ fn every_recorded_row_gives_the_recorded_list_or_a_fault_where_python_raised() {
                 assert_eq!(
                     matches!(fault, Fault::Unbounded { .. }),
                     overflowed,
-                    "{at}: {fault}"
+                    "{}: {fault}",
+                    at()
                 );
                 faulted.push((
                     row.group.to_string(),
@@ -489,7 +544,7 @@ fn every_recorded_row_gives_the_recorded_list_or_a_fault_where_python_raised() {
                     fault.to_string(),
                 ));
             }
-            _ => panic!("{at} holds a list or an exception"),
+            _ => panic!("{} holds a list or an exception", at()),
         }
     }
     let expected: Vec<(String, String, String)> = FAULTS
@@ -531,14 +586,16 @@ fn holds_in_order(sentence: &Text, pieces: &[&str]) -> bool {
     })
 }
 
+/// A pinned input of a named case: the row's argument, the member of that argument (the empty name
+/// pins the whole argument), and the JSON text the argument or member holds.
 type Input = (&'static str, &'static str, &'static str);
 
 /// For each expected name in `group`, the helper checks each row's recorded result and the rules the
 /// rows name: `measurement_gaps` first, `deadline_gaps` behind an empty list, and in `Domain::Qemu`
 /// `host_gaps` and `guest_resource_gaps` behind an empty list of the deadlines. The helper compares
-/// each `Input` with the first row of the name that holds its argument, checks the first sentence
-/// across all results against `First`, and requires the runs of row names to match `expected` in
-/// order.
+/// each `Input` with every row of the name that holds its argument, and with at least one, checks the
+/// first sentence across all results against `First`, and requires the runs of row names to match
+/// `expected` in order.
 fn check_writer_rows(group: &str, expected: &[(&str, &[Input], First)]) {
     let rows: Vec<Row> = rows()
         .into_iter()
@@ -551,16 +608,24 @@ fn check_writer_rows(group: &str, expected: &[(&str, &[Input], First)]) {
     for (name, inputs, first) in expected {
         let chain: Vec<&Row> = rows.iter().filter(|row| row.name == *name).collect();
         for (argument, key, written) in *inputs {
-            let held = chain
-                .iter()
-                .find_map(|row| row.args.get(argument))
-                .unwrap_or_else(|| panic!("{name} holds the argument {argument}"));
-            let held = match key {
-                &"" => Some(held),
-                key => object(held, argument).get(key),
-            };
             let written = json::parse(written).expect("an input is JSON");
-            assert_eq!(held, Some(&written), "{name}: {argument}.{key}");
+            let label = match key {
+                &"" => format!("{name}: {argument}"),
+                key => format!("{name}: {argument}.{key}"),
+            };
+            let mut holders = 0;
+            for row in &chain {
+                let Some(held) = row.args.get(argument) else {
+                    continue;
+                };
+                let held = match key {
+                    &"" => Some(held),
+                    key => object(held, argument).get(key),
+                };
+                assert_eq!(held, Some(&written), "{label} / {}", row.function);
+                holders += 1;
+            }
+            assert!(holders > 0, "{name} holds the argument {argument}");
         }
         let lists: Vec<Vec<Text>> = chain
             .iter()
@@ -753,6 +818,14 @@ fn members(row: &Row) -> (Vec<u64>, u64) {
     (deadlines, whole(qemu.get("member_drain_seconds")))
 }
 
+/// A row name can repeat across groups, so `deadline_row` matches `group` as well as `name`, and
+/// panics where no `deadline_gaps` row matches both.
+fn deadline_row<'a>(rows: &'a [Row], group: &str, name: &str) -> &'a Row {
+    rows.iter()
+        .find(|row| row.group == group && row.name == name && row.function == "deadline_gaps")
+        .unwrap_or_else(|| panic!("the row {group} / {name} is recorded"))
+}
+
 /// The run deadline's least bound is the measured binder run times 10 plus each member's deadline
 /// and drain, and the drains move it a whole minute past the bound of the deadlines alone, so the rows
 /// at the bound and one minute below distinguish the two formulas.
@@ -762,26 +835,28 @@ fn the_run_deadline_covers_the_namespace_members_after_the_measured_binder_check
         "the_run_deadline_covers_the_namespace_members_after_the_measured_binder_checks";
     const COMMITTED: Input = ("inventory", "", r#""committed""#);
     const SECONDS: Input = ("measured", "run_seconds", "30");
+    const CASES: [u64; 8] = [30, 30, 30, 30, 30, 30, 30, 310];
+    const DRAIN: u64 = 10;
     let rows = rows();
-    let deadline = |name: &str| {
-        rows.iter()
-            .find(|row| row.group == GROUP && row.name == name && row.function == "deadline_gaps")
-            .unwrap_or_else(|| panic!("the row {name} is recorded"))
-    };
-    let minutes =
-        |name: &str| whole(object(deadline(name).arg("deadlines"), name).get("run_minutes"));
-    let mut bounds = Vec::new();
-    for name in ["the least run deadline", "one minute below"] {
-        let seconds = whole(object(deadline(name).arg("measured"), name).get("run_seconds"));
-        let (deadlines, drain) = members(deadline(name));
+    for (name, below) in [("the least run deadline", 0), ("one minute below", 1)] {
+        let row = deadline_row(&rows, GROUP, name);
+        let seconds = whole(object(row.arg("measured"), name).get("run_seconds"));
+        let (deadlines, drain) = members(row);
+        assert_eq!(
+            (deadlines.as_slice(), drain),
+            (CASES.as_slice(), DRAIN),
+            "{name}"
+        );
         let sum: u64 = deadlines.iter().map(|seconds| seconds + drain).sum();
         let least = (seconds * 10 + sum).div_ceil(60);
         let without_drains = (seconds * 10 + deadlines.iter().sum::<u64>()).div_ceil(60);
-        assert!(least > without_drains, "the members' drains move the bound");
-        bounds.push(least);
+        assert!(
+            least > without_drains,
+            "{name}: the members' drains move the bound"
+        );
+        let minutes = whole(object(row.arg("deadlines"), name).get("run_minutes"));
+        assert_eq!(minutes, least - below, "{name}");
     }
-    assert_eq!(minutes("the least run deadline"), bounds[0]);
-    assert_eq!(minutes("one minute below"), bounds[1] - 1);
     check_writer_rows(
         GROUP,
         &[
@@ -830,11 +905,8 @@ fn the_inventory_is_read_once_behind_a_positive_run_deadline_of_the_guest_lane_a
         read > 10 && unread > 10,
         "{read} rows read the inventory and {unread} rows do not"
     );
-    let pair = |name: &str| {
-        let row = rows
-            .iter()
-            .find(|row| row.name == name && row.function == "deadline_gaps")
-            .unwrap_or_else(|| panic!("the row {name} is recorded"));
+    let pair = |group: &str, name: &str| {
+        let row = deadline_row(&rows, group, name);
         let Value::Object(deadlines) = row.arg("deadlines") else {
             panic!("the row {name} holds a record of deadlines");
         };
@@ -850,9 +922,28 @@ fn the_inventory_is_read_once_behind_a_positive_run_deadline_of_the_guest_lane_a
         )
     };
     let (measured, inventory, others, listed, calls) =
-        pair("qemu run minutes zero reads no inventory");
+        pair("minutes states", "qemu run minutes zero reads no inventory");
     assert_eq!((listed, calls), (true, 0));
-    assert_eq!(pair("absent"), (measured, inventory, others, false, 1));
+    assert_eq!(
+        pair("inventory states", "absent"),
+        (measured, inventory, others, false, 1)
+    );
+}
+
+#[test]
+fn the_recorded_documents_first_member_names_its_recording() {
+    const COMMIT: &str = "at commit fff95075a0f0efd6196d5fba16f411ea2696c30e,";
+    const INTERPRETER: &str = "under Python 3.9.25 (Unicode 13.0.0) started as python3 -I -B";
+    const RECORDER: &str = "dba740a540fdb16309c31abd32ebf0083d884b40ca960fba30e3bd6329b3681b";
+    let (key, value) = document()
+        .iter()
+        .next()
+        .expect("the document holds a member");
+    assert_eq!(key, &Text::from("recorded"));
+    let recorded = text(value, "the recording").to_string();
+    for fact in [COMMIT, INTERPRETER, RECORDER] {
+        assert!(recorded.contains(fact), "{fact} in {recorded}");
+    }
 }
 
 /// [`Basis::new`] gives the rule's gaps as its refusal, and a basis of its domain where the list is
