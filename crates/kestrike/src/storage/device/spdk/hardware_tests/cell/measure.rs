@@ -1116,7 +1116,7 @@ pub(crate) fn returned(host: &dyn Reads, serial: &str, whole: &Recorded) -> Opti
 }
 
 /// `kernel_read` reads only after verifying that the opened block node matches `whole`.
-fn kernel_read(host: &dyn Reads, serial: &str, whole: &Recorded) -> Option<String> {
+pub(crate) fn kernel_read(host: &dyn Reads, serial: &str, whole: &Recorded) -> Option<String> {
     let controller = returned(host, serial, whole)?;
     node_read(host, controller.namespace(), |rdev| {
         same_node(host.host().sys(), rdev, serial, whole)

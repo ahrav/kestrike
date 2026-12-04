@@ -542,6 +542,36 @@ fn a_hand_back_opens_the_window_of_its_node_wait_after_the_release() {
 }
 
 #[test]
+fn a_hand_back_reads_the_node_through_one_resolution_of_the_released_record() {
+    let _quiet = super::binding::spawn_quiet();
+    let bound = Bound::on("nvme");
+    let (base, binding) = admitted_on(&bound);
+    let binder = Told(bound.binder(), Ok(None), Default::default());
+    let now = std::cell::Cell::new(0);
+    let hand = Hand {
+        base: &base,
+        ordinal: 1,
+        serial: SERIAL,
+        binder: &binder,
+        early: false,
+        clock: &|| stepped(&now),
+    };
+    hand.back(locked(&bound.state), Some(&binding), false);
+    assert_eq!(bound.record(), None, "the release removed the record");
+    assert_eq!(
+        *binder.2.borrow(),
+        ["release_under", "resolved"],
+        "one read of the node resolves the serial once"
+    );
+    let source = include_str!("commands.rs");
+    let back = &source[source.find("    pub(crate) fn back(").unwrap()..];
+    let back = &back[..back.find("\n    }\n").unwrap()];
+    let read = "|admitted| kernel_read(self.binder, self.serial, admitted),";
+    assert_eq!(back.matches(read).count(), 1, "{back}");
+    assert!(!back.contains("unrecorded_read"), "{back}");
+}
+
+#[test]
 fn a_superseded_owner_ends_with_its_refusal_and_hands_nothing_back() {
     let source = include_str!("commands.rs");
     let tenure = &source[source.find("\nfn tenure(").unwrap()..];
@@ -2619,12 +2649,15 @@ fn the_read_behind_a_release_with_no_record_holds_the_opened_node_to_the_held_se
     );
     assert_eq!(source.matches(read).count(), 1);
     let settled = include_str!("commands.rs");
-    assert_eq!(
-        settled
-            .matches("        || unrecorded_read(binder, serial),\n")
-            .count(),
-        1
+    let fallback = concat!(
+        "        || match caller {\n",
+        "            Some(expected) => recorded(binder, serial, expected),\n",
+        "            None => unrecorded(binder, serial),\n",
+        "        },\n",
     );
+    assert_eq!(settled.matches(fallback).count(), 1);
+    let reads = "    settled_on(binder, serial, whole, timed, (kernel_read, unrecorded_read))\n";
+    assert_eq!(settled.matches(reads).count(), 1);
     let scratch = Scratch::new();
     let sys = scratch.path().join("sys");
     let rdev = libc::makedev(259, 3);
@@ -2637,6 +2670,71 @@ fn the_read_behind_a_release_with_no_record_holds_the_opened_node_to_the_held_se
     assert!(same(rdev, "vol-held"));
     assert!(!same(rdev, "vol-other"), "another volume's node");
     assert!(!same(libc::makedev(259, 4), "vol-held"), "another node");
+}
+
+/// With no current record under the lock, `settled_on` compares the node with the record its caller holds. It
+/// returns `Unopened` if the node's capacity or namespace ID or the record's address differs, and `ok` for a
+/// matching node. With no caller's record it compares the node's serial alone, including when the lock holds a
+/// record of an earlier boot.
+#[test]
+fn the_read_behind_a_release_holds_the_opened_node_to_the_record_its_caller_holds() {
+    use super::binding::{held, mappings_path, moved};
+    use super::commands::{Owner, settled_on};
+    use super::measure::{
+        Reads, node_entry, node_serial, returned as sat, same_node, shown_attribute,
+    };
+    const ELSEWHERE: &str = "0000:00:1d.0";
+    let bound = Bound::on("nvme");
+    let binder = bound.binder();
+    let (record, _) = held(&locked(&bound.state), bound.mappings.pair())
+        .unwrap()
+        .unwrap();
+    std::fs::remove_file(mappings_path(&bound.state)).unwrap();
+    let rdev = libc::makedev(259, 3);
+    let entry = node_entry(binder.host().sys(), rdev);
+    std::fs::create_dir_all(entry.join("device")).unwrap();
+    let node = |nsid: u32, bytes: u64, serial: &str| {
+        std::fs::write(entry.join("nsid"), format!("{nsid}\n")).unwrap();
+        std::fs::write(entry.join("size"), format!("{}\n", bytes / 512)).unwrap();
+        std::fs::write(entry.join("device/serial"), format!("{serial:<20}\n")).unwrap();
+    };
+    let recorded = |host: &dyn Reads, serial: &str, whole: &Recorded| {
+        let at = sat(host, serial, whole).is_some();
+        (at && same_node(host.host().sys(), rdev, serial, whole)).then(|| "ok".to_owned())
+    };
+    let unrecorded = |host: &dyn Reads, serial: &str| {
+        let sys = host.host().sys();
+        let shown = shown_attribute(sys, &node_serial(sys, rdev));
+        (host.resolved(serial).is_ok() && shown.as_deref() == Some(serial)).then(|| "ok".to_owned())
+    };
+    let settle = |binder: &dyn Owner, whole: Option<&Recorded>| {
+        let mut clock = counting();
+        let reads = (&recorded, &unrecorded);
+        let (label, settled) = settled_on(binder, SERIAL, whole, (&mut clock, 4), reads);
+        (label, settled.is_ok())
+    };
+    let (ok, unopened) = (("ok".to_owned(), true), ("Unopened".to_owned(), false));
+    let (nsid, bytes) = (record.nsid(), record.capacity());
+    node(nsid, bytes, SERIAL);
+    assert_eq!(settle(&binder, Some(&record)), ok, "the record's node");
+    let elsewhere = moved(&record, ELSEWHERE);
+    assert_eq!(settle(&binder, Some(&elsewhere)), unopened, "an address");
+    node(nsid, bytes / 2, SERIAL);
+    assert_eq!(settle(&binder, Some(&record)), unopened, "a capacity");
+    assert_eq!(settle(&binder, None), ok, "no record: the serial alone");
+    node(nsid + 1, bytes, SERIAL);
+    assert_eq!(settle(&binder, Some(&record)), unopened, "a namespace");
+    node(nsid, bytes, THIRD_SERIAL);
+    assert_eq!(settle(&binder, None), unopened, "no record: a serial");
+
+    bound.mappings.write(&bound.state);
+    let boot = binder.host().proc().join("sys/kernel/random/boot_id");
+    std::fs::write(boot, BOOT).unwrap();
+    let whole = Told(bound.binder(), Ok(None), Default::default());
+    assert!(whole.releases_whole());
+    node(nsid, bytes / 2, SERIAL);
+    assert_eq!(settle(&whole, None), ok, "a record of an earlier boot");
+    assert_eq!(*whole.2.borrow(), ["state_dir", "held", "resolved"]);
 }
 
 #[test]
@@ -4861,7 +4959,11 @@ fn stop_refuses_a_refused_caller_ahead_of_its_kind_s_factory_and_any_unit_act() 
     );
 }
 
-struct Told(super::binding::Binder, Result<Option<String>, String>);
+struct Told(
+    super::binding::Binder,
+    Result<Option<String>, String>,
+    std::rc::Rc<std::cell::RefCell<Vec<&'static str>>>,
+);
 
 impl super::measure::Reads for Told {
     fn host(&self) -> &super::binding::Host {
@@ -4873,10 +4975,12 @@ impl super::measure::Reads for Told {
         lock: &OwnerLock,
         pair: (&str, &str),
     ) -> Result<Option<(super::binding::Recorded, bool)>, String> {
+        self.2.borrow_mut().push("held");
         super::measure::Reads::held(&self.0, lock, pair)
     }
 
     fn resolved(&self, serial: &str) -> Result<super::binding::Resolved, String> {
+        self.2.borrow_mut().push("resolved");
         super::measure::Reads::resolved(&self.0, serial)
     }
 }
@@ -4887,6 +4991,7 @@ impl super::measure::Steps for Told {
     }
 
     fn state_dir(&self) -> &Path {
+        self.2.borrow_mut().push("state_dir");
         super::measure::Steps::state_dir(&self.0)
     }
 
@@ -4914,6 +5019,7 @@ impl super::measure::Steps for Told {
         serial: &str,
         whole: Option<&super::binding::Recorded>,
     ) -> Result<super::binding::Recorded, String> {
+        self.2.borrow_mut().push("release");
         super::measure::Steps::release(&self.0, serial, whole)
     }
 }
@@ -4947,6 +5053,7 @@ impl super::commands::Owner for Told {
         serial: &str,
         whole: Option<&super::binding::Recorded>,
     ) -> Result<super::binding::Recorded, String> {
+        self.2.borrow_mut().push("release_under");
         self.0.release_under(lock, serial, whole)
     }
 }
@@ -5010,7 +5117,7 @@ fn the_owner_reads_the_held_serial_through_its_kind_ahead_of_its_serve() {
             .map(|serial| serial.map(str::to_owned))
             .map_err(str::to_owned);
         move |binder: Binder, _: Option<&str>| -> Result<Box<dyn Owner>, String> {
-            Ok(Box::new(Told(binder, serial.clone())))
+            Ok(Box::new(Told(binder, serial.clone(), Default::default())))
         }
     };
     let reached = (0, vec![(1, SERIAL.to_owned())]);

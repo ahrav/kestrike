@@ -17,8 +17,8 @@ use super::ledger::{Book, Header, LEDGER, Ledger, MAX_LEDGER};
 use super::measure::{
     Admitted, IDENTITY_UNSYNCED, MARK_PAUSE, NODE_POLL, Reads, Standing, Steps, Stopped, Untenured,
     admit, bind, clock_us, collides, custody_begun, custody_ended, handed_back, handed_serial,
-    held_to, inside, mark_written, marked, placed, release, released_then,
-    returned as returned_node, state_rule, tagged, unrecorded_read,
+    held_to, inside, kernel_read, mark_written, marked, placed, release, released_then, state_rule,
+    tagged, unrecorded_read,
 };
 use super::owner::{FORM, OpenRecord, Opened, Refused, Shape, Storages, cpus, open, startable};
 use super::pattern::Pattern;
@@ -463,14 +463,31 @@ fn settled(
     whole: Option<&Recorded>,
     limit_us: u64,
 ) -> (String, Result<(), String>) {
+    let timed: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut clock_us, limit_us);
+    settled_on(binder, serial, whole, timed, (kernel_read, unrecorded_read))
+}
+
+pub(crate) fn settled_on(
+    binder: &dyn Owner,
+    serial: &str,
+    caller: Option<&Recorded>,
+    (clock, limit_us): (&mut dyn FnMut() -> Option<u64>, u64),
+    (recorded, unrecorded): (
+        impl Fn(&dyn Reads, &str, &Recorded) -> Option<String>,
+        impl Fn(&dyn Reads, &str) -> Option<String>,
+    ),
+) -> (String, Result<(), String>) {
     let dir = binder.state_dir();
     let (step, read) = settle_held(dir, serial, binder.host().instance_and_boot(), binder);
-    let whole = whole.or(read.as_ref().filter(|_| binder.releases_whole()));
+    let whole = caller.or(read.as_ref().filter(|_| binder.releases_whole()));
     settled_by(
         step,
         || release(serial, whole, binder, || limit_us),
-        || unrecorded_read(binder, serial),
-        (&mut clock_us, limit_us),
+        || match caller {
+            Some(expected) => recorded(binder, serial, expected),
+            None => unrecorded(binder, serial),
+        },
+        (clock, limit_us),
     )
 }
 
@@ -735,10 +752,7 @@ impl Hand<'_> {
             let released = released_then(
                 || self.binder.release_under(lock, self.serial, whole),
                 || window(&mut opened, self.base.limit_s).unwrap_or(0),
-                |admitted| {
-                    returned_node(self.binder, self.serial, admitted)
-                        .and_then(|_| unrecorded_read(self.binder, self.serial))
-                },
+                |admitted| kernel_read(self.binder, self.serial, admitted),
                 &mut now,
                 || std::thread::sleep(NODE_POLL),
             );
