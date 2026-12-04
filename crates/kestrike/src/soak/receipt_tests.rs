@@ -201,6 +201,29 @@ fn a_receipt_beside_a_store_entry_that_is_no_directory_is_refused_and_writes_no_
 }
 
 #[test]
+fn an_existing_receipt_beside_a_state_directory_it_cannot_list_is_refused_and_keeps_its_bytes() {
+    let state = state("receipt-state-unlisted");
+    let outside = state.with_extension("receipts");
+    fs::create_dir(&outside).unwrap();
+    let existing = outside.join("existing");
+    fs::write(&existing, b"an earlier receipt").unwrap();
+    let refusal = open_receipt(&existing, &outside.join("state")).err();
+    let kept = fs::read(&existing).unwrap();
+    fs::remove_file(&existing).unwrap();
+    fs::remove_dir(&outside).unwrap();
+    remove(&state);
+    let absent = std::io::Error::from_raw_os_error(libc::ENOENT);
+    assert_eq!(
+        (refusal, kept.as_slice()),
+        (
+            Some(format!("receipt: the state directory: {absent}")),
+            &b"an earlier receipt"[..]
+        ),
+        "the alias scan names the state directory it cannot list and leaves the receipt's bytes"
+    );
+}
+
+#[test]
 fn a_receipt_naming_an_absent_soak_store_entry_is_refused_and_creates_no_file() {
     let state = state("receipt-store-absent");
     let store = state.join(STORE_DIR);
@@ -284,6 +307,29 @@ fn a_receipt_naming_a_retained_refusal_record_is_refused_and_the_record_survives
             (refusal, kept.as_slice()),
             (Some(named), bytes),
             "the receipt at {name} is refused with the record's name and leaves its bytes"
+        );
+    }
+}
+
+#[test]
+fn a_receipt_naming_an_existing_staging_file_of_a_fixed_record_is_refused_and_the_file_survives() {
+    let state = state("receipt-fixed-staging");
+    let mut results = Vec::new();
+    for record in ["mappings", "host.key", "assignment", "authority"] {
+        let name = format!("{record}.tmp");
+        let staging = state.join(&name);
+        fs::write(&staging, RECORD).unwrap();
+        let refusal = open_receipt(&staging, &state).err();
+        results.push((name, refusal, fs::read(&staging).unwrap()));
+        fs::remove_file(&staging).unwrap();
+    }
+    remove(&state);
+    for (name, refusal, kept) in results {
+        let named = format!("KESTRIKE_SOAK_RECEIPT names the {name} record");
+        assert_eq!(
+            (refusal, kept.as_slice()),
+            (Some(named), RECORD),
+            "the receipt at {name} is refused with the staging file's name and leaves its bytes"
         );
     }
 }
