@@ -3290,9 +3290,9 @@ fn a_devices_file_reads_its_names_in_order_and_refuses_every_other_form() {
         assert_eq!(refusal.to_string(), "line 2: is above 4095 bytes");
     }
     let wide = format!("/{}", "\u{e9}".repeat(2047));
+    assert_eq!(wide.len(), 4095);
     let read = Devices::read(format!("{wide}\n").as_bytes()).expect("4095 bytes read");
-    assert_eq!(read.names()[0].len(), 4095);
-    assert_eq!(read.names()[0].chars().count(), 2048);
+    assert_eq!(read.names(), [wide.as_str()]);
     for more in ["a", "$"] {
         let text = format!("{wide}{more}\n");
         let refusal = Devices::read(text.as_bytes()).expect_err("4096 bytes are refused");
@@ -4218,6 +4218,18 @@ fn a_missing_or_mistyped_member_that_the_shape_judge_reads_is_refused_with_its_p
                 shape_judge(&made(), &shape(), &devices(), output.as_bytes()),
                 Err(Refusal::Shape(path.clone())),
                 "{path}"
+            );
+        }
+    }
+    for (at, job) in SHAPED_JOBS.into_iter().enumerate() {
+        let named = format!("      \"jobname\" : \"{job}\",\n");
+        assert_eq!(SHAPED.matches(&named).count(), 1, "{job} is named once");
+        for other in ["", "      \"jobname\" : 7,\n"] {
+            let output = SHAPED.replacen(&named, other, 1);
+            assert_eq!(
+                shape_judge(&made(), &shape(), &devices(), output.as_bytes()),
+                Err(Refusal::Shape(format!("output.jobs[{at}].jobname"))),
+                "{job}: {other:?}"
             );
         }
     }

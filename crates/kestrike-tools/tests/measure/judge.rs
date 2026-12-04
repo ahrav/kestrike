@@ -4,7 +4,7 @@ use std::process::{Command, Output};
 use kestrike_tools::measure::samples::{Op, Outcome, Phase, PhaseName, Row, Samples};
 use kestrike_tools::measure::workload::Workload;
 
-use super::{BINARY, Scratch, golden, package, read, tool};
+use super::{BINARY, Scratch, golden, hexdigest, package, read, tool};
 
 fn read_samples() -> Samples {
     Samples::read(&read(&golden("samples.jsonl"))).expect("the golden samples file reads")
@@ -955,6 +955,34 @@ fn fio_shape_job_prints_the_golden_job_file_for_two_names() {
 }
 
 #[test]
+fn each_job_of_fio_shape_job_holds_one_description_of_the_two_files_digests() {
+    let run = shape_job(
+        &path("workload.json"),
+        &path("shape.json"),
+        &path("devices.txt"),
+    );
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    let text = String::from_utf8(run.stdout).expect("UTF-8");
+    let digests = ["workload.json", "shape.json"].map(|name| hexdigest(&read(&golden(name))));
+    for digest in &digests {
+        let lower = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
+        assert!(digest.len() == 64 && digest.bytes().all(lower), "{digest}");
+    }
+    assert_ne!(digests[0], digests[1]);
+    let stamp = format!(
+        "description=workload_sha256={} shape_sha256={}",
+        digests[0], digests[1]
+    );
+    let jobs: Vec<&str> = text.split("\n\n").collect();
+    assert_eq!(jobs.len(), 6, "{text}");
+    for job in jobs {
+        let stamped = |line: &&str| line.contains("description") || line.contains("sha256");
+        let stamps: Vec<&str> = job.lines().filter(stamped).collect();
+        assert_eq!(stamps, [stamp.as_str()], "{job}");
+    }
+}
+
+#[test]
 fn fio_shape_gives_the_golden_lines_and_notes_of_the_recorded_output() {
     let run = shape_lines(
         &path("workload.json"),
@@ -1202,8 +1230,8 @@ fn a_word_that_only_begins_as_a_shape_word_is_a_usage_fault() {
 
 #[test]
 fn each_shape_word_exits_3_where_its_standard_output_takes_no_write() {
-    let scratch = Scratch::new();
-    let kept = scratch.file("kept", b"kept");
+    let kept = golden("devices.txt");
+    let before = read(&kept);
     let unwritable = || {
         let file = std::fs::File::open(&kept).expect("the file opens for reading");
         std::process::Stdio::from(file)
@@ -1242,7 +1270,7 @@ fn each_shape_word_exits_3_where_its_standard_output_takes_no_write() {
     let expected = "measure-judge: the lines are not written whole: ";
     assert!(failure.starts_with(expected), "{text}");
     assert_eq!(failure.lines().count(), 1, "{text}");
-    assert_eq!(read(Path::new(&kept)), b"kept");
+    assert_eq!(read(&kept), before);
 }
 
 #[test]
@@ -1426,6 +1454,8 @@ fn each_shape_word_s_usage_fault_exits_2_with_its_flags_and_fio_s_command() {
                 "It exits 1 for a shape or devices file refused or unread, a buffer_bytes that is 0",
                 "The devices file begins with no byte order mark and holds 1 to 64 names",
                 "of at most 4,095 bytes",
+                "each job holds filename=DEVICE and description=workload_sha256=DIGEST \
+                 shape_sha256=DIGEST, the SHA-256 of the workload file and of the shape file.",
                 "above 2,147,418,112 bytes or no divisor of the span",
             ] {
                 assert!(flat.contains(sentence), "{sentence}: {text}");
@@ -1452,14 +1482,14 @@ fn each_shape_usage_says_ahead_of_fio_s_command_that_the_run_overwrites_every_na
         (
             tool(&["fio-shape-job"]),
             "The ",
-            ". fio-shape-job and measure-judge fio-shape read",
+            ". fio-shape-job and measure-judge fio-shape read the names alone, and fio opens",
             "fio runs the job file with no --filename: ",
             "OUTPUT",
         ),
         (
             judge(&["fio-shape"]),
             "That ",
-            ", and a word whose device fio-shape leaves",
+            ", and a word whose device fio-shape leaves unchecked; fio opens",
             "The output is the file fio writes under --output, with no --filename: ",
             "FILE",
         ),
