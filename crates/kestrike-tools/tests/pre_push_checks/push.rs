@@ -33,6 +33,10 @@
 //! number, only the stand-in that writes the line of that number to `STUB_LOG.leaders` acts on
 //! `STUB_LEAVE`.
 //!
+//! A second directory of the fixture follows the stand-ins' directory on `PATH`. Its `python3` appends its
+//! arguments to `STUB_LOG.unguarded` and exits 126. Unless the thread is already panicking,
+//! [`Fixture::drop`] panics if it finds an entry at that name.
+//!
 //! [`records`] and [`cases`] supply the record and test file contents for `tests/agent_hooks.rs`.
 //! [`hunks`] returns the worktree and staged text of both files.
 //! [`split_hunks`] sets up those [`Hunks`] in a repository, adds an untracked file, and sets
@@ -390,7 +394,15 @@ pub struct Fixture {
 impl Drop for Fixture {
     fn drop(&mut self) {
         let unsent = fs::read_to_string(self.logged(".unsent")).ok();
-        let unguarded = fs::read_to_string(self.logged(".unguarded")).ok();
+        let unguarded = match fs::symlink_metadata(self.logged(".unguarded")) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Ok(status) if status.is_file() => Some(
+                String::from_utf8_lossy(&fs::read(self.logged(".unguarded")).unwrap_or_default())
+                    .into_owned(),
+            ),
+            Ok(_) => Some("the record is no regular file".to_owned()),
+            Err(error) => Some(format!("the record cannot be read: {error}")),
+        };
         let removed = fs::remove_dir_all(&self.temp);
         if std::thread::panicking() {
             return;
@@ -420,6 +432,11 @@ impl Fixture {
     pub fn with(extra: &[(&str, &str)]) -> Self {
         subreaper();
         let temp = fresh(scratch_root(), "pre-push-tool-");
+        assert!(
+            !temp.as_os_str().as_bytes().contains(&b':'),
+            "{} holds a colon, so its directories are no single PATH entries",
+            temp.display()
+        );
         own_group(&temp);
         let (repo, tmp, bin) = (temp.join("repo"), temp.join("tmp"), temp.join("bin"));
         let (top, guard) = (temp.join("top"), temp.join("guard"));
@@ -452,7 +469,14 @@ impl Fixture {
                 !key.starts_with("GIT_") && !key.starts_with("GITHUB_") && !key.starts_with("STUB_")
             })
             .collect();
-        let path = std::env::var_os("PATH").unwrap_or_default();
+        let path = extra
+            .iter()
+            .rev()
+            .find(|(key, _)| *key == "PATH")
+            .map_or_else(
+                || std::env::var_os("PATH").unwrap_or_default(),
+                |(_, value)| OsString::from(value),
+            );
         let mut searched = bin.clone().into_os_string();
         for dir in [guard.into_os_string(), path] {
             searched.push(":");
@@ -955,7 +979,9 @@ pub fn alive(pid: libc::pid_t) -> bool {
 /// `false` when a poll finds the group alive and the elapsed-time check behind it reaches [`LIMIT`]. After
 /// that timeout, the group's processes continue to the end of their stand-in-bounded waits.
 ///
-/// A caller passes the number once the tool that led the group's row is reaped. The threads of the test
+/// A caller passes the number once the tool that led the group's row is reaped. On Linux,
+/// `group_alive` returns `false` if the group contains no child of the test process, so `group_ended`
+/// can return `true` while the tool's children are still running. The threads of the test
 /// executable share the children of this process. Where the group's last process was reaped before the
 /// call and the kernel has given the number to a group that holds a child of this process, `group_ended`
 /// polls that replacement group and reaps its ended children.
@@ -971,12 +997,22 @@ pub fn group_ended(group: libc::pid_t) -> bool {
 /// process reads as a group that ended, whatever other process the kernel gave it to.
 #[cfg(target_os = "linux")]
 pub fn group_alive(group: libc::pid_t) -> bool {
+    assert!(group > 1, "{group} names no process group of a check");
     loop {
         // SAFETY: `waitpid` with a null status pointer and `WNOHANG` reaps an ended child of the group, if
         // any, and touches no memory of the caller.
         let reaped = unsafe { libc::waitpid(-group, std::ptr::null_mut(), libc::WNOHANG) };
-        if reaped <= 0 {
-            return reaped == 0;
+        if reaped == 0 {
+            return true;
+        }
+        if reaped < 0 {
+            let error = io::Error::last_os_error();
+            assert_eq!(
+                error.raw_os_error(),
+                Some(libc::ECHILD),
+                "the wait for the group {group}: {error}"
+            );
+            return false;
         }
     }
 }
@@ -986,6 +1022,7 @@ pub fn group_alive(group: libc::pid_t) -> bool {
 /// number, so it finds another group once the kernel has given the number away.
 #[cfg(not(target_os = "linux"))]
 pub fn group_alive(group: libc::pid_t) -> bool {
+    assert!(group > 1, "{group} names no process group of a check");
     // SAFETY: `waitpid` with a null status pointer and `WNOHANG` reaps an ended child of the group, if any,
     // and touches no memory of the caller; `killpg` with signal 0 sends nothing.
     unsafe {

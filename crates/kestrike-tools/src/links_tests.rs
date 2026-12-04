@@ -1407,10 +1407,13 @@ fn text_of(path: &std::path::Path) -> super::anchor::Opened {
 #[test]
 fn the_read_is_of_the_tested_file_whatever_takes_its_name() {
     use super::anchor::{Opened, Step, opened};
-    for (taken_by_fifo, ahead_of_the_test) in
-        [(true, true), (false, true), (true, false), (false, false)]
-    {
-        let arm = format!("FIFO {taken_by_fifo}, ahead of the test {ahead_of_the_test}");
+    for (taken_by_fifo, at) in [
+        (true, Step::Opened),
+        (false, Step::Opened),
+        (true, Step::Tested),
+        (false, Step::Tested),
+    ] {
+        let arm = format!("FIFO {taken_by_fifo}, at {at:?}");
         let (scratch, path) = cited_text("links-pin");
         let other = scratch.0.join("other");
         if taken_by_fifo {
@@ -1419,12 +1422,7 @@ fn the_read_is_of_the_tested_file_whatever_takes_its_name() {
             fs::write(&other, "two\n").expect("the second file is written");
         }
         let mut swap = |step: Step, _: Option<&fs::File>| {
-            let behind_the_open = match step {
-                Step::Named => false,
-                Step::Opened => ahead_of_the_test,
-                Step::Tested => !ahead_of_the_test,
-            };
-            if behind_the_open {
+            if step == at {
                 fs::rename(&other, &path).expect("the other entry takes the name");
             }
         };
@@ -1495,23 +1493,38 @@ const F_SETSIG: libc::c_int = 10;
 /// [`Lease::take`] retries `F_SETLEASE` on `EAGAIN` until this timeout expires.
 const LEASE_WAIT: Duration = Duration::from_secs(2);
 
+/// The [`Lease`] watchdog requests an unlock if its wait on `ended` times out after `LEASE_RESCUE`.
+const LEASE_RESCUE: Duration = Duration::from_secs(20);
+
 /// `Lease` owns the descriptor that holds the process's write lease. The kernel signals a lease break
-/// with `SIGURG`, which the process ignores by default. Dropping `Lease` closes the descriptor, which
-/// gives the lease up.
-struct Lease(fs::File);
+/// with `SIGURG`, which the process ignores by default. The watchdog requests an unlock if its wait on
+/// `ended` times out after [`LEASE_RESCUE`]. If the watchdog times out, `Lease::drop` panics unless
+/// the dropping thread is already panicking. Dropping `Lease` ends the watchdog and closes the
+/// descriptor.
+struct Lease {
+    file: std::sync::Arc<fs::File>,
+    done: Option<std::sync::mpsc::Sender<()>>,
+    watchdog: Option<std::thread::JoinHandle<bool>>,
+}
 
 impl Lease {
-    /// `take` is `None` where `F_SETLEASE` fails with `EINVAL`, the answer of a file system that grants
-    /// no lease. `EAGAIN` reports another open file description of the file, such as the writing one
-    /// that a child forked by another test thread holds until its `execve`, and `take` asks again for
-    /// up to [`LEASE_WAIT`].
+    /// `take` creates `path` with `text` and takes the lease through that same open file description,
+    /// so a child forked by another test thread shares the leased open file description.
+    /// `take` is `None` where `F_SETLEASE` fails with `EINVAL`, or still answers `EAGAIN` after
+    /// [`LEASE_WAIT`] for a file on NFS or SMB.
     ///
     /// # Panics
     ///
-    /// `take` panics if `File::open` or `F_SETSIG` fails, `F_SETLEASE` fails with another error, or
-    /// `F_SETLEASE` still answers `EAGAIN` after [`LEASE_WAIT`].
-    fn take(path: &std::path::Path) -> Option<Self> {
-        let file = fs::File::open(path).expect("the leased file opens");
+    /// `take` panics if the create, the write or `F_SETSIG` fails, `F_SETLEASE` fails with another
+    /// error, or `F_SETLEASE` still answers `EAGAIN` after [`LEASE_WAIT`] on another file system.
+    fn take(path: &std::path::Path, text: &str) -> Option<Self> {
+        let mut file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .expect("the leased file is created");
+        std::io::Write::write_all(&mut file, text.as_bytes()).expect("the leased file is written");
         // SAFETY: `file` keeps the descriptor open, and `F_SETSIG` takes an integer argument.
         let set = unsafe { libc::fcntl(file.as_raw_fd(), F_SETSIG, libc::SIGURG) };
         assert_eq!(set, 0, "F_SETSIG: {}", std::io::Error::last_os_error());
@@ -1519,7 +1532,7 @@ impl Lease {
         loop {
             // SAFETY: `file` keeps the descriptor open, and `F_SETLEASE` takes an integer argument.
             if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETLEASE, libc::F_WRLCK) } == 0 {
-                return Some(Self(file));
+                break;
             }
             let error = std::io::Error::last_os_error();
             match error.raw_os_error() {
@@ -1527,19 +1540,43 @@ impl Lease {
                 Some(libc::EAGAIN) if begun.elapsed() < LEASE_WAIT => {
                     std::thread::sleep(Duration::from_millis(1));
                 }
+                Some(libc::EAGAIN) if on_a_network_file_system(&file) => return None,
                 _ => panic!("{}: F_SETLEASE: {error}", path.display()),
             }
         }
+        let file = std::sync::Arc::new(file);
+        let (done, ended) = std::sync::mpsc::channel::<()>();
+        let held = std::sync::Arc::clone(&file);
+        let watchdog = std::thread::spawn(move || {
+            let late =
+                ended.recv_timeout(LEASE_RESCUE) == Err(std::sync::mpsc::RecvTimeoutError::Timeout);
+            if late {
+                // SAFETY: `held` keeps the descriptor open, and the command takes an integer argument.
+                unsafe { libc::fcntl(held.as_raw_fd(), libc::F_SETLEASE, libc::F_UNLCK) };
+            }
+            late
+        });
+        Some(Self {
+            file,
+            done: Some(done),
+            watchdog: Some(watchdog),
+        })
     }
 
+    /// # Panics
+    ///
+    /// `breaking` panics if `F_GETLEASE` fails.
     fn breaking(&self) -> bool {
         // SAFETY: the value keeps the descriptor open, and `F_GETLEASE` takes no argument.
-        unsafe { libc::fcntl(self.0.as_raw_fd(), libc::F_GETLEASE) != libc::F_WRLCK }
+        let held = unsafe { libc::fcntl(self.file.as_raw_fd(), libc::F_GETLEASE) };
+        assert!(held >= 0, "F_GETLEASE: {}", std::io::Error::last_os_error());
+        held != libc::F_WRLCK
     }
 
     fn give_up(&self) {
         // SAFETY: the value keeps the descriptor open, and the command takes an integer argument.
-        let removed = unsafe { libc::fcntl(self.0.as_raw_fd(), libc::F_SETLEASE, libc::F_UNLCK) };
+        let removed =
+            unsafe { libc::fcntl(self.file.as_raw_fd(), libc::F_SETLEASE, libc::F_UNLCK) };
         assert_eq!(
             removed,
             0,
@@ -1549,9 +1586,36 @@ impl Lease {
     }
 }
 
+impl Drop for Lease {
+    fn drop(&mut self) {
+        drop(self.done.take());
+        let late = self
+            .watchdog
+            .take()
+            .is_some_and(|watchdog| watchdog.join().unwrap_or(false));
+        if late && !std::thread::panicking() {
+            panic!("the write lease stood for {LEASE_RESCUE:?}, and its watchdog removed it");
+        }
+    }
+}
+
+/// Whether `file` stands on NFS or SMB, whose clients answer `F_SETLEASE` with `EAGAIN` where the
+/// server grants no delegation.
+fn on_a_network_file_system(file: &fs::File) -> bool {
+    // SAFETY: all-zero bytes are a valid `statfs`, which `fstatfs` overwrites for the open descriptor
+    // of `file`.
+    let kind = unsafe {
+        let mut status: libc::statfs = std::mem::zeroed();
+        assert_eq!(libc::fstatfs(file.as_raw_fd(), &mut status), 0);
+        status.f_type
+    };
+    [0x6969, 0x517b, 0xff53_4d42, 0xfe53_4d42].contains(&kind)
+}
+
 fn leased(label: &str) -> Option<(Scratch, std::path::PathBuf, Lease)> {
-    let (scratch, path) = cited_text(label);
-    let Some(lease) = Lease::take(&path) else {
+    let scratch = Scratch::new(label);
+    let path = scratch.0.join("cited.txt");
+    let Some(lease) = Lease::take(&path, "one\n") else {
         eprintln!("the filesystem refuses a write lease, so the property is not exercised");
         return None;
     };
@@ -1584,21 +1648,32 @@ fn a_text_file_under_a_write_lease_is_read_once_the_lease_breaks() {
 
 #[test]
 fn a_write_lease_that_stands_across_two_retries_is_waited_out() {
-    use super::anchor::{Opened, opened};
+    use super::anchor::{Opened, Step, opened};
     let Some((_scratch, path, lease)) = leased("links-lease-held") else {
         return;
     };
+    let opens = std::cell::Cell::new(0_usize);
     let mut broken = Vec::new();
     let mut probe = || {
-        broken.push(lease.breaking());
+        broken.push((opens.get(), lease.breaking()));
         if broken.len() == 3 {
             lease.give_up();
         }
         false
     };
-    let read = opened(&path, &mut probe, &mut |_, _| {});
+    let mut count = |step: Step, _: Option<&fs::File>| {
+        if step == Step::Named {
+            opens.set(opens.get() + 1);
+        }
+    };
+    let read = opened(&path, &mut probe, &mut count);
     assert_eq!(read, Opened::Text("one\n".to_owned()));
-    assert_eq!(broken, [true, true, true]);
+    assert_eq!(
+        broken,
+        [(1, true), (2, true), (3, true)],
+        "each ask follows an open of its own under the breaking lease"
+    );
+    assert_eq!(opens.get(), 4, "the fourth open reads the file");
 }
 
 #[test]
@@ -1638,8 +1713,7 @@ fn a_probe_that_says_stop_under_a_write_lease_stops_the_check() {
         fs::write(root.join("verification/models/links.json"), CITING).expect("written");
         fs::write(root.join("tla/Lifecycle.tla"), "Next == A\n").expect("written");
         let cited = root.join("docs/cited.txt");
-        fs::write(&cited, "one\n").expect("written");
-        let Some(lease) = Lease::take(&cited) else {
+        let Some(lease) = Lease::take(&cited, "one\n") else {
             eprintln!("the filesystem refuses a write lease, so the property is not exercised");
             return;
         };
@@ -1778,7 +1852,7 @@ fn a_fifo_at_the_name_of_a_text_file_gets_no_reading_open() {
         let reader = fs::OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NONBLOCK)
-            .open(&path)
+            .open(if taken { &path } else { &fifo })
             .expect("the FIFO opens for reading");
         drop(read_out);
         writer.join().expect("the writer's open returns");
@@ -1835,11 +1909,12 @@ const HOST_JUDGE: &str = "open(__file__ + '.started', 'w').close()\n\
      \x20   return code\n";
 
 /// `definitions` raises `RuntimeError` for `raise`; otherwise it returns entries for `Next` and `A`, with
-/// the body of `Next` naming `A`. `cases` yields three cases: one of `M.tla` that completes and covers
-/// `A` and `B`, one of `M.tla` that is expected to fail, and one of `Other.tla` that completes. The
-/// runner sets `LOADED` as its last statement.
+/// the body of `Next` naming `A`. `IDENTIFIER` matches a name that starts with a capital letter.
+/// `exit_status` returns 0 for the label `scratch` and 12 for every other label. `cases` yields three
+/// cases: `M.tla` under `scratch` covering `A` and `B`, `M.tla` under `completes`, and `Other.tla`
+/// under `scratch`. The runner sets `LOADED` as its last statement.
 const HOST_RUNNER: &str = "import re\n\
-     IDENTIFIER = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')\n\
+     IDENTIFIER = re.compile(r'[A-Z][A-Za-z0-9_]*')\n\
      def definitions(text):\n\
      \x20   if text == 'raise':\n\
      \x20       raise RuntimeError('the request as it stands')\n\
@@ -1848,11 +1923,11 @@ const HOST_RUNNER: &str = "import re\n\
      \x20   def __init__(self, target, expected, coverage):\n\
      \x20       self.target, self.expected, self.coverage = target, expected, coverage\n\
      def cases():\n\
-     \x20   yield Case('M.tla', 'completes', ('A', 'B'))\n\
-     \x20   yield Case('M.tla', 'fails', ('C',))\n\
-     \x20   yield Case('Other.tla', 'completes', ('D',))\n\
+     \x20   yield Case('M.tla', 'scratch', ('A', 'B'))\n\
+     \x20   yield Case('M.tla', 'completes', ('C',))\n\
+     \x20   yield Case('Other.tla', 'scratch', ('D',))\n\
      def exit_status(expected):\n\
-     \x20   return 0 if expected == 'completes' else 12\n\
+     \x20   return 0 if expected == 'scratch' else 12\n\
      LOADED = True\n";
 
 /// A root whose question runs under the host's `python3`: `bin`, the whole `PATH`, holds a `python3`
@@ -1917,8 +1992,8 @@ fn the_host_s_python_runs_the_question_through_one_session() {
         }))
     );
     assert_eq!(
-        links.identifiers(&texts(&["A \\/ B_2", "9 + (c)"])),
-        Ok(Ok(vec![texts(&["A", "B_2"]), texts(&["c"])]))
+        links.identifiers(&texts(&["A \\/ B_2 \\/ c", "9 + (c)"])),
+        Ok(Ok(vec![texts(&["A", "B_2"]), Vec::new()]))
     );
     assert_eq!(
         links.cases(&text("M.tla")),

@@ -31,18 +31,17 @@ pub(crate) fn script(path: &Path, text: &str) {
         .stderr(Stdio::piped())
         .spawn()
         .expect("the stand-in's writer starts");
-    writer
+    let sent = writer
         .stdin
         .take()
         .expect("the writer's standard input is a pipe")
-        .write_all(text.as_bytes())
-        .expect("the stand-in's text reaches the writer");
+        .write_all(text.as_bytes());
     let output = writer
         .wait_with_output()
         .expect("the stand-in's writer is reaped");
     assert!(
-        output.status.success(),
-        "the stand-in is written: {}: {}",
+        sent.is_ok() && output.status.success(),
+        "the stand-in is written: {sent:?}, {}: {}",
         output.status,
         String::from_utf8_lossy(&output.stderr)
     );

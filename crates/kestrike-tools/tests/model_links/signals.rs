@@ -5,12 +5,12 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::time::Duration;
 
-use super::{BINARY, PASS, text};
-use crate::links::support::{ALL, Tree, object, string};
+use super::{BINARY, PASS, REFUSED, refusing, text};
+use crate::chaos_receipt_replay::streams::{polling, sleeps_and_wakes, watchable};
+use crate::links::support::{ALL, Tree};
 use crate::pre_push_checks::push::{Run, Tool, finished, subreaper, waited};
-use crate::process_support::{Pinned, Stat, records};
+use crate::process_support::{Pinned, Stat, marker, records};
 
 fn fifo(tree: &Tree) -> Vec<String> {
     tree.write_answers();
@@ -28,7 +28,7 @@ fn fifo(tree: &Tree) -> Vec<String> {
 /// clears `O_NONBLOCK` so each write blocks until the pipe takes it.
 fn writer(path: &Path) -> File {
     let mut opened = None;
-    let read = waited(|| {
+    waited(|| {
         let open = fs::OpenOptions::new()
             .write(true)
             .custom_flags(libc::O_NONBLOCK)
@@ -40,8 +40,7 @@ fn writer(path: &Path) -> File {
         }
         opened.is_some()
     });
-    assert!(read, "the stand-in opens its answers");
-    let file = opened.expect("the open succeeded");
+    let file = opened.expect("the stand-in opens its answers");
     // SAFETY: both `fcntl` calls take the open descriptor of `file`, and `F_SETFL` takes the integer
     // flags as its third argument; neither touches memory of the caller.
     let set = unsafe {
@@ -67,11 +66,6 @@ enum Verdict {
     Refuses,
 }
 
-const REFUSED: [&str; 2] = [
-    "model-links: tla/NotEnrolled.tla action Planted: the row's model is not enrolled\n",
-    "model-links: tla/NotEnrolled.tla action Second: the row's model is not enrolled\n",
-];
-
 /// A tool that runs the check on a tree whose stand-in reads its answers from a FIFO the case feeds.
 struct Fed {
     tree: Tree,
@@ -83,13 +77,17 @@ struct Fed {
     asked: usize,
 }
 
+fn feed(answers: &mut File, rest: &mut Vec<String>, count: usize) {
+    for line in rest.drain(..count) {
+        answers
+            .write_all(line.as_bytes())
+            .expect("an answer is written");
+    }
+}
+
 impl Fed {
     fn feed(&mut self, count: usize) {
-        for line in self.rest.drain(..count) {
-            self.answers
-                .write_all(line.as_bytes())
-                .expect("an answer is written");
-        }
+        feed(&mut self.answers, &mut self.rest, count);
     }
 
     fn ended(self) -> (Tree, Pinned, Run) {
@@ -107,17 +105,10 @@ fn fed(verdict: Verdict, at: Held, errors: Stdio) -> Fed {
     subreaper();
     let mut tree = Tree::new("tool-signal");
     if verdict == Verdict::Refuses {
-        tree.change_row("Done", |rows, at| {
-            for name in ["Planted", "Second"] {
-                let mut row = rows[at].clone();
-                object(&mut row).insert("model", string("tla/NotEnrolled.tla"));
-                object(&mut row).insert("name", string(name));
-                rows.push(row);
-            }
-        });
+        refusing(&tree);
     }
     tree.models("runner", &ALL);
-    let rest = fifo(&tree);
+    let mut rest = fifo(&tree);
     let asked = match at {
         Held::First => 1,
         Held::Last => rest.len() - 1,
@@ -138,18 +129,13 @@ fn fed(verdict: Verdict, at: Held, errors: Stdio) -> Fed {
     let tool = Tool::from(child);
     let pin = tool.pinned();
     let mut answers = writer(&tree.scratch.0.join("answers"));
-    let mut rest = rest;
-    for line in rest.drain(..asked) {
-        answers
-            .write_all(line.as_bytes())
-            .expect("an answer is written");
-    }
+    feed(&mut answers, &mut rest, asked);
     assert!(
         waited(|| tree.requests().len() == asked),
         "request {asked} is read"
     );
-    let pid = fs::read_to_string(tree.scratch.0.join("pid")).expect("the stand-in's id reads");
-    let pid: libc::pid_t = pid.trim().parse().expect("a process id");
+    let pid = marker(&tree.scratch.0.join("pid")).expect("the stand-in's id reads");
+    let pid: libc::pid_t = text(&pid).trim().parse().expect("a process id");
     let stand_in = Pinned::carrying(pid, "LINKS_CASE", tree.scratch.0.as_os_str())
         .expect("the stand-in is pinned");
     let own = records(&tree.scratch.0.join("stat")).expect("the stand-in's record reads");
@@ -266,59 +252,78 @@ fn one_page() -> (io::PipeReader, io::PipeWriter, usize) {
     (reader, writer, size)
 }
 
-/// `WATCH` spans 2.5 stream polling intervals.
-const WATCH: Duration = Duration::from_millis(50);
+/// `drained` sets the reading end non-blocking and reads it to its end under the bound of `waited`.
+fn drained(reader: &mut io::PipeReader) -> Vec<u8> {
+    // SAFETY: both `fcntl` calls take the open descriptor of `reader`, and `F_SETFL` takes the integer
+    // flags as its third argument; neither touches memory of the caller.
+    let set = unsafe {
+        let flags = libc::fcntl(reader.as_raw_fd(), libc::F_GETFL);
+        flags >= 0 && libc::fcntl(reader.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) == 0
+    };
+    assert!(set, "{}", io::Error::last_os_error());
+    let mut bytes = Vec::new();
+    let ended = waited(|| {
+        let mut chunk = [0; 4096];
+        loop {
+            match reader.read(&mut chunk) {
+                Ok(0) => return true,
+                Ok(count) => bytes.extend_from_slice(&chunk[..count]),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return false,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => panic!("the pipe reads: {error}"),
+            }
+        }
+    });
+    assert!(ended, "the pipe reaches its end");
+    bytes
+}
 
-/// The tool's standard error is a pipe of one buffer slot that the case filled, so the first refusal
-/// waits. Once the case reads the filler, the tool writes that line, which takes the one slot, and the
-/// second line waits. A SIGTERM then ends the tool with exit 143 and the second line unwritten. In the
-/// control the case reads the first line, and the tool writes the second and exits 2.
+/// The tool's standard error is a pipe that the case filled, so the first refusal waits. When
+/// `watchable(tool)` succeeds, the test waits for a one-descriptor poll, which is the tool's wait for
+/// room in its stream: the wait for an answer of the child polls two. When it fails, the test waits for
+/// `sleeps_and_wakes(tool)`. A SIGTERM then ends the tool with exit 143 and the pipe holds the filler
+/// alone. In the control the case reads the filler, and the tool writes both refusals and exits 2.
 #[test]
 fn a_sigterm_while_a_line_waits_for_a_full_pipe_exits_143_with_the_line_unwritten() {
     for signalled in [true, false] {
         let (mut reader, writer, size) = one_page();
         let mut fed = fed(Verdict::Refuses, Held::Last, Stdio::from(writer));
         fed.feed(fed.rest.len());
-        assert!(
-            waited(|| fed.stand_in.reaped()),
-            "{signalled}: the check ends"
-        );
-        std::thread::sleep(WATCH);
+        let tool = u32::try_from(fed.pin.pid).expect("a process id is positive");
+        match watchable(tool) {
+            Ok(polls) => assert!(
+                waited(|| polling(tool, polls).expect("the tool's system call reads")),
+                "{signalled}: the tool polls one descriptor, as its wait for room in the pipe does"
+            ),
+            Err(reason) => {
+                eprintln!("the look at the tool's system call is passed over: {reason}");
+                assert!(
+                    waited(|| sleeps_and_wakes(tool)),
+                    "{signalled}: the tool sleeps and wakes, as its wait for room in the pipe does"
+                );
+            }
+        }
         assert_eq!(
             (fed.pin.ended(), queued(&reader)),
             (false, size),
             "{signalled}: the first line waits for the full pipe"
         );
-        let mut filler = vec![0; size];
-        reader.read_exact(&mut filler).expect("the filler reads");
-        assert!(
-            waited(|| queued(&reader) == REFUSED[0].len()),
-            "{signalled}: the first line is written once the pipe has room"
-        );
-        std::thread::sleep(WATCH);
-        assert_eq!(
-            (fed.pin.ended(), queued(&reader)),
-            (false, REFUSED[0].len()),
-            "{signalled}: the second line waits behind the first"
-        );
+        let filler = vec![b'x'; size];
         let expected = if signalled {
             assert_eq!(fed.pin.signal(libc::SIGTERM).ok(), Some(true));
             assert!(
                 waited(|| fed.pin.ended()),
-                "the signal ends the tool while its second line waits"
+                "the signal ends the tool while its first line waits"
             );
-            (128 + libc::SIGTERM, REFUSED[0].to_owned())
+            (128 + libc::SIGTERM, filler)
         } else {
-            let mut first = vec![0; REFUSED[0].len()];
-            reader.read_exact(&mut first).expect("the first line reads");
-            assert_eq!(text(&first), REFUSED[0]);
-            (2, REFUSED[1].to_owned())
+            let mut read = vec![0; size];
+            reader.read_exact(&mut read).expect("the filler reads");
+            assert_eq!(read, filler);
+            (2, REFUSED.concat().into_bytes())
         };
+        let left = drained(&mut reader);
         let (tree, _, run) = fed.ended();
-        let mut left = String::new();
-        reader
-            .read_to_string(&mut left)
-            .expect("the pipe reads to its end");
         assert_eq!(
             (run.code, left),
             (Some(expected.0), expected.1),
