@@ -160,9 +160,11 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   `failover/rollout/gate.rs`, which refuses the start `authorization` when one fails. A release names no zone
   and a color order, not one color.
 - **Action:** before each send of a `Start`, the first included, read step 1's list again and apply its stops;
-  where the list changed, return to step 1. That read excludes no attach between it and the gate's decision on
-  the command: a controller's hold on attaches by builds that declare writes of recovery block version `0x8005`,
-  from that read to the decision, is `TBD - BLOCKS EXECUTION`. The send: `TBD - BLOCKS EXECUTION`. The start is
+  where the list changed, return to step 1. That read excludes no later attach: where the target's declared
+  recovery block read range leaves `0x8005` out, a controller's hold on attaches by builds that declare writes of
+  `0x8005`, from that read until the wave reads `Done` or is stopped with every unreleased restart toward the
+  target accounted for, is `TBD - BLOCKS EXECUTION`. An `Accepted` decision does not end the hold. The send:
+  `TBD - BLOCKS EXECUTION`. The start is
   `Command::Start { release, authorization }` through
   `ZoneLoop::command`; the reconciler service never opens the deploy phase (`ZoneLoop::open_deploy` needs
   `StandbyGate`).
@@ -202,6 +204,8 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   the same values as kebab-case labels, such as `halted` and `progress-unverified` (the `gate.state` and
   `gate.reason` labels of `failover/report/status_contract.json`). This runbook writes a state as `gate.state`
   prints it and a reason as its label: `gate.reason` prints `ControlPlane` where a step reads `control-plane`.
+  This step reads the gate and the fresh reports and no list of the builds that attached a device: the hold of
+  step 2's action on attaches stands while the wave admits and delivers restarts.
 - **Expected invariant:** each admitted restart is a same-host restart that loads warm; an owner and its standby
   are never in flight together.
 - **Timeout:** `{wave_progress_us}` from its admission, per unreleased action that has not resumed in place; a

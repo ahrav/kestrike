@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 17 |
+| Revision | 18 |
 | Status | DRAFT |
 | Outcome | A compatible earlier artifact is deployed by a forward wave; or step 1 cannot read one of its two lists, or step 1's list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while the earlier artifact reads volume formats 2 to 3, or step 1's list of the builds that attached a device of the zone shows a build that declares writes of recovery block version `0x8005` while `0x8005` lies outside the earlier artifact's declared recovery block read range, or step 1's comparison fails, and the procedure ends there, with the current artifact in place and no command sent; or step 2's read of the two lists ahead of a send meets one of step 1's stops, and the procedure ends there with that send not made; or the gate refuses an incompatible format set and the procedure ends before the rollback restarts any host. Where the procedure ends with no rollback installed, a wave already in flight goes on unless [RB-emergency-stop](RB-emergency-stop.md) stops it. |
 | Applies to / excludes | A return of one zone and color to a retained earlier artifact. Excludes a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
@@ -189,9 +189,11 @@ generations only rise across it.
   can wait and one tick period more. A shorter margin can read `Refused` with `authorization`, which the deviation
   below corrects.
 - **Action:** before each send of the rollback, the first included, read step 1's two lists again and apply its
-  stops; where a list changed, return to step 1. That read excludes no attach between it and the gate's decision
-  on the command: a controller's hold on attaches by builds that declare writes of recovery block version
-  `0x8005`, from that read to the decision, is `TBD - BLOCKS EXECUTION`. The send: `TBD - BLOCKS EXECUTION`. The
+  stops; where a list changed, return to step 1. That read excludes no later attach: where the earlier artifact's
+  declared recovery block read range leaves `0x8005` out, a controller's hold on attaches by builds that declare
+  writes of `0x8005`, from that read until the wave reads `Done` or is stopped with every unreleased restart
+  toward the artifact accounted for, is `TBD - BLOCKS EXECUTION`. An `Accepted` decision does not end the hold.
+  The send: `TBD - BLOCKS EXECUTION`. The
   rollback is `Command::Rollback { release, authorization }` through
   `ZoneLoop::command`.
 - **Expected invariant:** the command's decision reads `Refused` with `digest` or `incompatible` and the rollback
@@ -211,7 +213,8 @@ generations only rise across it.
 - **Deviation:** `Accepted` with `Held` or `Halted`: the gate admits no restart while the hold or the halt
   stands. Go on to step 3 and read the state there by [RB-wave](RB-wave.md) step 4 or step 5. A hold on a zone
   input clears by itself, and the wave then admits restarts with no further command, so watch an accepted rollback
-  from this tick on. Do not send it again to move the state: a rollback sent again can clear whatever halt is
+  from this tick on. Those admissions read no attach history: the hold of this step's action on attaches stands
+  through them. Do not send it again to move the state: a rollback sent again can clear whatever halt is
   latched (`Gate::start`) before step 5 has read its cause.
   `Refused` with `digest` or `incompatible`: **the procedure ends**. The rollback restarts no host; do not
   restart hosts by hand. No refusal of this step stops a wave that was installed before the command: where the
@@ -250,7 +253,9 @@ generations only rise across it.
   TWO-PERSON-REQUIRED.
 - **Precondition:** step 2's command reads `Accepted`, whatever state the gate reads.
 - **Target proof:** as [RB-wave](RB-wave.md) step 3.
-- **Action:** follow [RB-wave](RB-wave.md) from step 3.
+- **Action:** follow [RB-wave](RB-wave.md) from step 3. Its steps read neither list of step 1 while the wave
+  admits and delivers restarts: the hold of step 2's action on attaches stands until the wave reads `Done` or is
+  stopped with every unreleased restart toward the artifact accounted for.
 - **Expected invariant:** no generation, attempt or fence goes back; no volume is created.
 - **Timeout:** as that runbook.
 - **Deviation:** as that runbook.
