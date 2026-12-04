@@ -1956,6 +1956,7 @@ fn fresh_crosses(
     use crate::bind::authority_tests::{Placement, owner_setup};
     use crate::failover::admission::AdmissionError;
     use crate::failover::records::Reach;
+    SCRIPT.take();
     let setup = owner_setup();
     let mut mappings = setup.lock.mappings().unwrap();
     let nvme = mappings.nvme.as_mut().unwrap();
@@ -1971,9 +1972,9 @@ fn fresh_crosses(
         binding,
         "the fresh admission under {other:?} over a mapped entry of {own:?} reach"
     );
-    let mapped = (admit(own).expect("the admission passes under the mapped entry's reach"))
-        .entry()
-        .clone();
+    let admission = admit(own).expect("the admission passes under the mapped entry's reach");
+    let mapped = admission.entry().clone();
+    assert_eq!((mapped.kind, mapped.pci), (kind, pci), "premise");
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let mut registration = registration_tests::ready(&env, &arena);
     let locks = setup.host().under_root(std::path::Path::new(DEVICE_LOCKS));
@@ -2116,7 +2117,7 @@ fn the_fresh_attach_refuses_another_reach_and_each_changed_field_of_the_admitted
     fresh_crosses(
         DeviceKind::Nvme,
         (0x1d0f, 0xcd01),
-        "0000:5e:12.7",
+        "0000:5e:12.8",
         (Reach::Instance, Reach::Attached),
     );
 }
