@@ -337,7 +337,6 @@ struct Stored<'a, 'b> {
     damage: Option<(usize, Damage)>,
     /// `over` sets `left` to `interrupt.1` readings before it runs the stretch of ordinal `interrupt.0`.
     interrupt: Option<(usize, u32)>,
-    /// `over` calls `retarget.1` before it runs the stretch of ordinal `retarget.0`.
     retarget: Option<(usize, &'b dyn Fn())>,
     left: &'b Cell<Option<u32>>,
     now: &'b Cell<u64>,
