@@ -1,4 +1,4 @@
-//! The seven cases of the hook's self-test that call its functions alone and start no hook.
+//! These self-test cases call the hook's functions directly.
 
 use std::fs;
 #[cfg(target_os = "linux")]
@@ -107,189 +107,6 @@ fn each_rust_source_beside_the_controls_runs_the_judges_test_of_a_tip_that_holds
     }
 }
 
-const MUTATORS: [&str; 13] = [
-    "append",
-    "extend",
-    "insert",
-    "remove",
-    "pop",
-    "clear",
-    "update",
-    "setdefault",
-    "sort",
-    "reverse",
-    "popitem",
-    "add",
-    "discard",
-];
-
-/// `literals` returns the double-quoted string literals of the one top-level assignment of `name` in
-/// `text`, the Python file `path` holds, and fails unless `text` assigns `name` exactly once. The
-/// literal runs from the `=` to the line where its brackets close, and holds brackets, double-quoted
-/// strings without escapes, commas, colons and white space alone; anything else in it, and anything but
-/// white space or a comment after it on its closing line, fails the read, so a read that passes returns
-/// every member of the table.
-fn literals(path: &str, text: &str, name: &str) -> Vec<String> {
-    let word = |c: char| c.is_alphanumeric() || c == '_';
-    let assigns = |rest: &str| {
-        let rest = rest.trim_start();
-        (rest.starts_with('=') && !rest.starts_with("=="))
-            || [
-                ":=", "+=", "-=", "*=", "/=", "%=", "@=", "&=", "|=", "^=", ">>=", "<<=",
-            ]
-            .iter()
-            .any(|operator| rest.starts_with(operator))
-    };
-    let mut values = Vec::new();
-    let mut at = 0;
-    for line in text.split('\n') {
-        let mut from = 0;
-        while let Some(found) = line[from..].find(name) {
-            let (start, end) = (from + found, from + found + name.len());
-            from = end;
-            let (before, rest) = (&line[..start], &line[end..]);
-            if before.ends_with(word) || rest.starts_with(word) {
-                continue;
-            }
-            let leads = before.trim_start().is_empty();
-            let top = leads && before.is_empty();
-            let plain = rest.trim_start().starts_with('=') && !rest.trim_start().starts_with("==");
-            if top && plain {
-                values.push(at + line.len() - rest.trim_start().len() + 1);
-            } else {
-                let behind = rest.trim_start();
-                let keyword = |keyword: &str| {
-                    before
-                        .trim_end()
-                        .strip_suffix(keyword)
-                        .is_some_and(|ahead| !ahead.ends_with(word))
-                };
-                let stored = behind
-                    .strip_prefix('[')
-                    .and_then(|inner| inner.split_once(']'))
-                    .is_some_and(|(_, after)| assigns(after));
-                let called = behind.strip_prefix('.').is_some_and(|method| {
-                    MUTATORS.iter().any(|mutator| {
-                        method
-                            .strip_prefix(mutator)
-                            .is_some_and(|after| after.trim_start().starts_with('('))
-                    })
-                });
-                let written = assigns(rest)
-                    || keyword("del")
-                    || keyword("for")
-                    || stored
-                    || called
-                    || leads && behind.starts_with(['.', '[', ',', ':']);
-                assert!(
-                    !written,
-                    "{path} writes {name} outside its one top-level assignment: {line:?}"
-                );
-            }
-        }
-        at += line.len() + 1;
-    }
-    assert_eq!(values.len(), 1, "{path} assigns {name} once");
-    let value = &text[values[0]..];
-    let mut depth = 0_i32;
-    let mut strings: Vec<String> = Vec::new();
-    let mut chars = value.chars().peekable();
-    let mut opened = false;
-    let mut adjacent = false;
-    while let Some(c) = chars.next() {
-        if opened && depth == 0 {
-            match c {
-                '\n' => break,
-                '#' => {
-                    chars.by_ref().find(|&c| c == '\n');
-                    break;
-                }
-                c if c.is_whitespace() => continue,
-                c => panic!("{path}: {name} is followed by {c:?} on its closing line"),
-            }
-        }
-        match c {
-            '(' | '[' | '{' => {
-                depth += 1;
-                opened = true;
-            }
-            ')' | ']' | '}' => depth -= 1,
-            '"' => {
-                let literal: String = chars.by_ref().take_while(|&c| c != '"').collect();
-                assert!(!literal.contains('\\'), "{literal} holds no escape");
-                assert!(
-                    chars.peek() != Some(&'"'),
-                    "{path}: {name} holds a quote directly behind the literal {literal:?}"
-                );
-                match strings.last_mut() {
-                    Some(last) if adjacent => last.push_str(&literal),
-                    _ => strings.push(literal),
-                }
-                adjacent = true;
-                continue;
-            }
-            ',' | ':' => {}
-            c if c.is_whitespace() => continue,
-            c => panic!("{path}: {name} holds {c:?}, which the read does not take"),
-        }
-        adjacent = false;
-    }
-    strings
-}
-
-#[test]
-fn the_table_read_fails_on_a_member_it_does_not_read() {
-    let read =
-        |text: &str| std::panic::catch_unwind(|| literals("t.py", text, "T")).map_err(|_| ());
-    let strings =
-        |members: &[&str]| Ok(members.iter().map(|member| (*member).to_owned()).collect());
-    assert_eq!(
-        read("T = (\"a\", \"b\",\n     \"c\")  # note\nU = 1\n"),
-        strings(&["a", "b", "c"])
-    );
-    assert_eq!(
-        read("T = {\"k\": (\"p\", \"N\"),\n     \"j\": (\"q\", \"M\")}\n"),
-        strings(&["k", "p", "N", "j", "q", "M"])
-    );
-    assert_eq!(
-        read("T = (\"a\" \"b\",\n     \"c\"\n     \"d\", \"e\")\n"),
-        strings(&["ab", "cd", "e"])
-    );
-    assert_eq!(
-        read(
-            "XT = (\"a\",\n      \"other\")\nT = (\"a\",\n     \"own\")\nif T == XT or T_X:\n    pass\n"
-        ),
-        strings(&["a", "own"])
-    );
-    assert_eq!(
-        read(
-            "\"\"\"\nT names the members.\n\"\"\"\nT = (\"a\",)  # the model T holds\nU = T.count(\"a\")\n"
-        ),
-        strings(&["a"])
-    );
-    for refused in [
-        "T = [\"a\"]\nif U: T[0] = \"b\"\n",
-        "T = [\"a\"]\nU = 1; T.append(\"b\")\n",
-        "T = (\"a\",)\nfor T in U:\n    pass\n",
-        "T = (\"a\", 'b')\n",
-        "T = (\"a\", NAME)\n",
-        "T = (\"a\",); T = ()\n",
-        "T = (\"a\",)\nT += (\"b\",)\n",
-        "T = [\"a\"]\nT.append(\"b\")\n",
-        "T = [\"a\"]\nT[0] = \"b\"\n",
-        "T = (\"a\",)\nif U:\n    T = (\"b\",)\n",
-        "T = (\"a\",)\nU = T = (\"b\",)\n",
-        "T = (\"a\",)\nU = (T := (\"b\",))\n",
-        "T = (\"a\",)\ndel T\n",
-        "T = (\"a\",)\nT = (\"b\",)\n",
-        "T: tuple = (\"a\",)\n",
-        "T = (\"\"\"a\"\"\",)\n",
-        "T = (\"a\"\"b\",)\n",
-    ] {
-        assert_eq!(read(refused), Err(()), "{refused}");
-    }
-}
-
 #[test]
 fn a_game_day_judge_input_runs_its_self_test_at_a_tip_that_holds_it() {
     assert_eq!(
@@ -297,6 +114,7 @@ fn a_game_day_judge_input_runs_its_self_test_at_a_tip_that_holds_it() {
         [
             "cargo",
             "test",
+            "--locked",
             "--package",
             "kestrike-tools",
             "--lib",
@@ -321,6 +139,10 @@ fn a_game_day_judge_input_runs_its_self_test_at_a_tip_that_holds_it() {
         "crates/kestrike-tools/src/gameday",
         "crates/kestrike-tools/src/gameday/read.rs",
         "crates/kestrike-tools/src/gameday/record_tests.rs",
+        "crates/kestrike-tools/src/restart",
+        "crates/kestrike-tools/src/restart/guard.rs",
+        "crates/kestrike-tools/tests/restart",
+        "crates/kestrike-tools/tests/restart/token.rs",
         "crates/kestrike-tools/src/host_stop/files.rs",
         "crates/kestrike-tools/src/tools/gameday_judge.rs",
         "crates/kestrike-tools/tests/gameday_judge.rs",
@@ -355,7 +177,7 @@ fn a_game_day_judge_input_runs_its_self_test_at_a_tip_that_holds_it() {
             assert!(!selected(&path, unheld).contains(&test), "{path}");
         }
     }
-    let names = ["readiness.py", "test-readiness.py", "tool.sh"];
+    let names = ["tool.sh"];
     for path in owning_paths()
         .into_iter()
         .chain(names.map(|name| format!("scripts/{name}")))
@@ -451,6 +273,7 @@ fn a_host_stop_controller_input_runs_its_self_test_at_a_tip_that_holds_it() {
         [
             "cargo",
             "test",
+            "--locked",
             "--package",
             "kestrike-tools",
             "--test",
@@ -513,6 +336,8 @@ fn a_host_stop_controller_input_runs_its_self_test_at_a_tip_that_holds_it() {
     for path in own {
         let expected: &[Check] = if path.starts_with("crates/kestrike-tools/src/") {
             &[Check::Links, Check::HostStop]
+        } else if path.starts_with("crates/kestrike-tools/tests/restart/") {
+            &[Check::LinksSelfTest, Check::HostStop]
         } else {
             &[Check::HostStop]
         };
@@ -525,7 +350,6 @@ fn a_host_stop_controller_input_runs_its_self_test_at_a_tip_that_holds_it() {
         "scripts/host-stop-controller.py",
         "scripts/test-host-stop-controller.py",
         "crates/kestrike-tools/src/tools/gameday_judge.rs",
-        "scripts/readiness.py",
         "scripts/acceptance.py",
         "scripts/hardware-lane.py",
         "scripts/reproduce-test.py",

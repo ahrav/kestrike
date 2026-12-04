@@ -656,15 +656,27 @@ The code tells a volume of another format from a damaged one by the root pair:
 - A root whose version differs and whose crc does not check, the mark a damaged version field leaves, decodes
   `Unsupported`. A cold attach refuses `MetadataOutcome::Unsupported { slot, version }`, and so does a cold attach
   that finds a whole root of another version beside a valid root of this one; the owner's entry reads `unsupported`
-  and the bring-up holds (`Exit::Held`, HOST-LOSS-KEEPS-VOLUME), with no request. A warm attach goes on to its load
+  and the bring-up holds (`Exit::Held`, HOST-LOSS-KEEPS-VOLUME), with no request. On a shard of shared reach a warm
+  attach goes on to its load
   over such a root pair, over an invalid root, and over a slot whose probe read failed beside any peer but a whole
-  root of another version, which the next item covers; so a damaged root area alone holds no warm volume.
+  root of another version, which the next item covers; so a damaged root area alone holds no warm volume of shared
+  reach. On a shard of single reach the labeled gate decides the pair (`warm_gate_under` in
+  `storage/recovery/root.rs`): under no label or a pending label the warm attach ends with the pair's validation
+  refusal, `unsupported` and `slot-unreadable` among them, or `other-device` where validation passes; under a
+  committed label it goes on to its load only beside a valid root that carries the label's format ID, reads
+  `other-device` beside a valid root of another ID, and otherwise ends with the pair's validation refusal, or
+  `blank-device` over two invalid slots.
 - A root slot whose probe read failed shows nothing about its contents. A cold attach ends
   `MetadataOutcome::SlotUnreadable { slot }` at the first slot whose read failed, slot A first, whatever the other
   slot holds: slot A's failed read ends the bootstrap before slot B is read (`apply_metadata` in
-  `storage/volume/metadata.rs`). A warm attach records the failed probe as unread and ends the same way only where
+  `storage/volume/metadata.rs`). A warm attach records the failed probe as unread. On a shard of shared reach it
+  ends the same way only where
   the other slot holds a whole root of another version (`warm_gate` in `storage/recovery/root.rs`): that pair is
-  undecided, since the unread slot may hold a valid root of this version. In both cases the attach writes nothing,
+  undecided, since the unread slot may hold a valid root of this version. On a shard of single reach it ends the
+  same way under no label or a pending label whatever the other slot holds, and under a committed label unless
+  the other slot holds a valid root: beside one that carries the label's format ID it goes on to its load, and
+  beside one of another ID it reads `other-device` (`warm_gate_under`). Where the attach ends on the unread slot, it
+  writes nothing,
   the owner's entry reads `entries.metadata` `slot-unreadable` and `entries.readiness` `withheld`, and the bring-up
   holds (`Exit::Held`): the refusal raises no request, under an authority that stands included. The next attach
   probes both slots again and decides by what it reads: it raises the request once both reads succeed over a root
@@ -772,10 +784,12 @@ The code tells a volume of another format from a damaged one by the root pair:
   attach
   (`volume::warm::read_tests::a_warm_sealed_attach_judges_a_root_of_a_longer_unit_on_the_bytes_its_one_read_holds`).
   On a shard of single reach, where both slots read invalid, the warm attach reads slot A again at the longer unit
-  its header records, where it records one, as the cold attach does, and then each slot B candidate of the cold
-  attach's scan: a whole root of a longer unit ends the
+  its header records, where it records one, as the cold attach does. Where that read finds a whole root, one
+  probe goes to slot B at that layout's offset and the gate decides the pair again; where the header records no
+  longer unit, or that read decodes invalid, the attach reads each slot B candidate of the cold attach's scan.
+  A whole root of a longer unit ends the
   attach with the code the cold attach reads for it, with no write, and a failed
-  candidate read ends it `slot-unreadable` at slot B
+  read ends it `slot-unreadable` at the slot being read
   (`volume::warm::read_tests::a_sealed_warm_attach_under_a_label_reads_the_wider_roots_before_it_reads_two_invalid_slots_as_blank`).
   These reads cover the bytes the cold attach's reads cover: they stay inside the root area for a recorded unit of
   at most 16,384 bytes, and a slot A header that records a longer unit `U` sends them past it, to slot A's pieces
@@ -1206,7 +1220,8 @@ request; the bring-up holds (`Exit::Held`, HOST-LOSS-KEEPS-VOLUME):
 - `entries.metadata` `other-device` (`MetadataOutcome::OtherDevice`): a valid root carries another format ID than
   the label, or the record holds no label and a slot holds a valid root; on a warm open it is also every pair
   under no label or a pending one that root validation passes, two invalid slots included, since only a committed
-  label admits a warm source; a validation refusal ends such an open with its own code first. Under no label or a
+  label admits a warm source; a validation refusal ends such an open with its own code first, and on a sealed area
+  the wider reads behind two invalid nominal slots can end it with theirs. Under no label or a
   pending one this is no loss evidence. Neither `other-device` nor `blank-device` shows which device stands behind
   the name, and a root of another format ID can be another shard's enrollment: on a cold open and on a warm one,
   under every label state, retain both root slots and the record. No step of this runbook clears a root slot. A

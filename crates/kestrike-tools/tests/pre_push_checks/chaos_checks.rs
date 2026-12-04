@@ -110,7 +110,7 @@ fn a_chaos_change_at_a_tip_that_holds_the_receipt_replay_runs_it_and_its_failure
 /// The line the stand-in `cargo` logs for the game-day judge's row.
 #[cfg(target_os = "linux")]
 pub const GAMEDAY_RUN: &str =
-    "cargo test --package kestrike-tools --lib --test tools -- gameday:: gameday_judge::";
+    "cargo test --locked --package kestrike-tools --lib --test tools -- gameday:: gameday_judge::";
 
 #[cfg(target_os = "linux")]
 #[test]
@@ -189,12 +189,13 @@ pub const HOST_STOP_CASES: &str = "crates/kestrike-tools/tests/host_stop_control
 
 /// The line the stand-in `cargo` logs for the host stop controller's row.
 #[cfg(target_os = "linux")]
-pub const HOST_STOP_RUN: &str = "cargo test --package kestrike-tools --test tools -- host_stop:: host_stop_checks:: host_stop_controller:: host_stop_support::";
+pub const HOST_STOP_RUN: &str = "cargo test --locked --package kestrike-tools --test tools -- host_stop:: host_stop_checks:: host_stop_controller:: host_stop_support::";
 
 /// The words the stand-in `cargo` gets for the host stop controller's row, one argument each.
 #[cfg(target_os = "linux")]
-const HOST_STOP_ARGS: [&str; 10] = [
+const HOST_STOP_ARGS: [&str; 11] = [
     "test",
+    "--locked",
     "--package",
     "kestrike-tools",
     "--test",

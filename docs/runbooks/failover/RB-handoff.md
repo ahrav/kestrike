@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 22 |
+| Revision | 23 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -271,7 +271,9 @@
      names the host standby. The controller's hold that keeps such handoffs unsent for the whole draining state,
      and its readback: `TBD - BLOCKS EXECUTION`; the gate accepts a `draining` target and refuses none
      (`ZoneLoop::gate_view` in `failover/zone_loop/deploy.rs` leaves out a retired host alone), so without that
-     hold a command sent after the checks below makes the drained host an owner.
+     hold a command sent after the checks below makes the drained host an owner. The hold is shared: the
+     controller records no claim for this drain, another drain or a host replacement can rely on the same hold,
+     and no step of this drain ends it.
   2. Take `{directory_lock}`, and keep it through checks 3 to 5, the target proof and the edit.
   3. Under the lock, every handoff command the controller sent has its decision read: a command with no decision
      read still waits in the loop's queue (`ZoneLoop::command`), and a later tick admits it toward the host after
@@ -284,10 +286,12 @@
   5. Under the lock, read the zone's shard records ([reading a store record](README.md#reading-a-store-record)) and
      record which name the host owner and which name it standby.
      Where a record the host owns states single reach (`Reach::Instance` or `Reach::Attached`), or its reach is
-     unread, make no edit: release `{directory_lock}`; end the hold that check 1 turned on for this drain and read
-     it back off (`TBD - BLOCKS EXECUTION`, as the hold itself), leaving on a hold that stood before check 1 or
-     that another operation needs, and recording who keeps it and until when; keep the records as evidence and
-     escalate to `{escalation_owner}`; such a shard has no standby to take its tenure.
+     unread, make no edit: release `{directory_lock}` and keep the controller's hold on, as check 4's wait does.
+     The controller records no claim of one operation, so a hold that another drain or a host replacement relies
+     on is this same hold, and it stays on. Keep the records as evidence and escalate to `{escalation_owner}`,
+     saying in the escalation that the hold stays on, who keeps it and until when. The release of this drain's
+     claim alone, which is no global off, reads `TBD - BLOCKS EXECUTION`. Such a shard has no standby to take its
+     tenure.
 
   The order is part of the proof. A handoff by steps 1 and 2 holds `{directory_lock}` from step 1's read of
   `{directory_file}` until step 2's decision is recorded, so the reads under the lock see every handoff admitted on
