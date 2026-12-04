@@ -620,7 +620,7 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
         let literal = literal.and_then(|rest| rest.find("\n    };\n").map(|end| &rest[..=end]));
         command.matches("install_run()").count() == 1
             && command.matches("install_run").count() == 2
-            && literal.is_some_and(|literal| literal.contains(read))
+            && literal.is_some_and(|literal| literal.contains(read) && !literal.contains("/*"))
             && !command.contains("provenance.install_run")
     };
     assert!(wired(command));
@@ -654,6 +654,8 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
     assert!(!wired(&shadowed));
     let live = "\n        /*\n        install_run: warm_cycle::install_run(),\n        */\n        install_run: 16,\n";
     assert!(!wired(&command.replacen(read, live, 1)));
+    let struck = "\n        /*\n        install_run: warm_cycle::install_run(),\n        */\n        ..fixture()\n";
+    assert!(!wired(&command.replacen(read, struck, 1)));
     let filled = "wc_manifest_sha256: (manifest.as_ref().ok()).map(|manifest| manifest.sha256().to_owned()),";
     assert_eq!(include_str!("measure.rs").matches(filled).count(), 1);
     let words = std::fs::read_to_string(scratch.path().join("words")).unwrap();
