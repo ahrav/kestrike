@@ -913,6 +913,17 @@ fn a_shard_id_that_names_no_row_fails_the_rule_that_reads_the_row() {
         let at = format!("shard {id} names no shard row");
         assert_eq!(stalled, Verdict::Fail(hosts::VOLUME_STALLED, at));
     }
+    let handoff = passing(&Config::handoff(1));
+    let served = [(true, hosts::HANDED_OFF), (true, hosts::TARGET_SERVED)];
+    assert_eq!(hosts::handed_off(&handoff), served);
+    for id in [0, handoff.shards.len() as u32 + 1] {
+        let mut unplaced = handoff.clone();
+        for handed in &mut unplaced.hosts.handoffs {
+            handed.shard = id;
+        }
+        let unserved = [(true, hosts::HANDED_OFF), (false, hosts::TARGET_SERVED)];
+        assert_eq!(hosts::handed_off(&unplaced), unserved, "shard {id}");
+    }
 }
 
 /// The volume counts that F2 judges excuse the lost shard alone. With s3's volume marked lost, a receipt and a

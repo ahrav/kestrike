@@ -3344,7 +3344,7 @@ fn stored_versions(
     (stored.len() == records && consecutive && storable).then_some(&stored[..])
 }
 
-fn handed_off(report: &super::Report) -> Vec<(bool, &'static str)> {
+pub(super) fn handed_off(report: &super::Report) -> Vec<(bool, &'static str)> {
     let log = &report.hosts;
     let ended = report.config.scenario == Scenario::HandoffEnded;
     let Some(handed) = (log.handoffs.iter()).find(|handed| {
@@ -3353,7 +3353,7 @@ fn handed_off(report: &super::Report) -> Vec<(bool, &'static str)> {
         return vec![(false, HANDED_OFF)];
     };
     let shard = handed.shard;
-    let last = report.shards[shard as usize - 1].recoveries.last();
+    let last = shard_row(report, shard).and_then(|row| report.shards[row].recoveries.last());
     // The recovery is a later tenure than the one the transfer's record names, the outgoing generation at the
     // attempt the transfer committed: the target serves from a bump of its own, and a designated host from its
     // takeover's. A row that names no committed attempt names no such tenure.
