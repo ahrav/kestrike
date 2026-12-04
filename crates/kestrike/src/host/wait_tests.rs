@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::recover::{Role, role};
 use super::recover_tests::two_reads;
-use super::serve::wait;
+use super::serve::{Surveyed, wait, wait_with};
 use super::{Exit, HostGate, Rerun};
 use crate::failover::records::Namespace;
 use crate::failover::records::{ShardRecord, VolumeId, VolumeRecord, VolumeState};
@@ -11,7 +11,7 @@ use crate::failover::takeover::tests::{b_host, c_host, holder_of, rewrite, with_
 use crate::storage::store::sim::{Arm, MemLog, Recorder, Request, Shared};
 use crate::storage::store::{
     Alarm, Client, Item, Key, Outcome, Regression, Store, StoreError, Unavailable, Version,
-    WatermarkLog, Write,
+    WatermarkLog, Write, volume_decodes,
 };
 use crate::storage::store_tests::{client as store_client, shard};
 
@@ -315,5 +315,86 @@ fn a_park_over_a_client_whose_bump_returned_regression_ends_at_its_first_role_re
             StoreError::Regression(Regression::Value(Key::Shard(shard()))),
             Alarm::Regression,
         ),
+    );
+}
+
+/// The volume record each of `periods` view periods' role reads returned to the wait of `host` over `client`
+/// ([`wait_with`], the loop [`wait`] and `stand_by` share). `script` runs at each view period, before its read, with
+/// the period's number.
+fn surveyed<S: Store, L: WatermarkLog>(
+    client: &mut Client<S, L>,
+    host: crate::failover::records::Host,
+    periods: usize,
+    mut script: impl FnMut(usize),
+) -> Vec<VolumeRecord> {
+    let stop = AtomicBool::new(false);
+    let mut period = 0;
+    let mut seen = Vec::new();
+    let ended = wait_with(
+        &HostGate::qualified(),
+        (shard(), &holder_of(host)),
+        client,
+        &stop,
+        || {
+            period += 1;
+            script(period);
+        },
+        |read: Surveyed, _: &mut Client<S, L>| {
+            let (_, volume, _) = read.expect("the role read");
+            seen.push(volume);
+            (seen.len() == periods).then_some(Ok::<(), Exit>(()))
+        },
+    );
+    assert_eq!(ended, Ok(()));
+    seen
+}
+
+/// VOLUME-MEMO: a waiting host's role reads of a volume record that no write changed between them decode its stored
+/// bytes once, and each returns the stored record.
+#[test]
+fn two_role_reads_of_an_unchanged_volume_record_decode_it_once() {
+    let store = store(shard_record(4), with_c_and_b());
+    let mut client = store_client(&store);
+    let before = volume_decodes();
+    let seen = surveyed(&mut client, owner_host(), 2, |_| {});
+    assert_eq!(seen, [with_c_and_b(), with_c_and_b()]);
+    assert_eq!(
+        volume_decodes() - before,
+        1,
+        "two role reads of an unchanged volume record decode it once"
+    );
+}
+
+/// VOLUME-MEMO: a role read behind a write of the volume record decodes the written bytes and returns the written
+/// record; the reads before the write and after it decode nothing more. The write is another client's: the record
+/// names its shard, as a flip names it.
+#[test]
+fn a_role_read_behind_a_write_returns_the_written_volume_record_from_one_more_decode() {
+    let store = store(shard_record(4), with_c_and_b());
+    let named = VolumeRecord {
+        shard: Some(shard()),
+        ..with_c_and_b()
+    };
+    let mut client = store_client(&store);
+    let before = volume_decodes();
+    let seen = surveyed(&mut client, owner_host(), 5, |period| {
+        if period == 3 {
+            let mut writer = store_client(&store);
+            let read = writer
+                .read::<VolumeRecord>(Key::Volume(named.volume))
+                .unwrap();
+            writer.replace(&read, named.clone()).unwrap();
+        }
+    });
+    assert_eq!(seen[..2], [with_c_and_b(), with_c_and_b()]);
+    assert_eq!(
+        seen[2..],
+        [named.clone(), named.clone(), named],
+        "each role read behind the write returns the written record"
+    );
+    assert_eq!(
+        volume_decodes() - before,
+        3,
+        "the wait decodes the first record and the written one, and the writer's read decodes once"
     );
 }

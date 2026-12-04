@@ -66,6 +66,7 @@ mod observer;
 #[cfg(test)]
 #[path = "probe_tests.rs"]
 mod probe;
+mod registry;
 mod reservation;
 mod start;
 #[cfg(test)]
@@ -78,4 +79,5 @@ pub use facts::{FactsError, Kernel, device_identities, host_facts, read};
 pub use launch::{RevisionError, git_revision, git_revision_until, mappings_facts};
 pub(crate) use observer::past;
 pub use observer::{EventError, NODE, Observer, ObserverError, POLL};
+pub use registry::registry_rows;
 pub use reservation::{Reservation, reserve_host};
