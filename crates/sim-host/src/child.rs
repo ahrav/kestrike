@@ -44,8 +44,8 @@ fn arm(command: &mut Command, parent: u32, death: libc::c_int) {
     //
     // The orphan ends by `_exit`, which closes its descriptors at once and
     // runs no destructor or exit handler of the parent's image. A returned
-    // error goes to the parent through a pipe; with the parent gone that
-    // write fails and the standard library aborts the child, and the
+    // error is reported to the parent; with the parent gone that report
+    // fails and the standard library aborts the child, and the
     // abort's core dump holds the child's descriptors, the lock of
     // `file::lock` among them, until the dump is written.
     unsafe {
