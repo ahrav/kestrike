@@ -707,6 +707,23 @@ every figure of spend.
   `recorded` ran one instruction a call more than it did with the rule
   written in its body. One text of the rule stays; a copy of it in
   `recorded` would be a second.
+- 2026-12-04 02:30. `RecoveryTimes::of` is compiled as a function of its
+  own (`#[inline(never)]`) and keeps its form: the retained time is the
+  start of retained readiness where that equals the live time. Reason: its
+  caller outside tests, `Owner::report_entry_at`, builds the whole entry in
+  one function, and with this body inlined there the body's shape decided
+  how the compiler assigned that function's registers. The form that dropped the
+  retained time's order test after the load ran fewer instructions on its
+  own lines and more in the entry as a whole, the added ones register
+  copies on a line of the builder that no change touched. Out of line, one
+  report entry takes fewer instructions and less time than with either form
+  inlined, and the library's machine code stays as it was: a build that
+  links the library already calls the function across the crate boundary.
+  The other form tried takes the retained time from the live time where the
+  two recorded ticks are equal. Inlined it took fewer instructions and more
+  time for one entry; out of line it took a few instructions fewer and more
+  time than the text that stands, so the conversion keeps the text its
+  tests were written against.
 - 2026-12-04 03:30. The last drop of a `blotter` pool without `close`
   keeps its workers' handles in `net::unjoined` too, and a worker that
   reads its queue disconnected drains that list as it leaves. This
