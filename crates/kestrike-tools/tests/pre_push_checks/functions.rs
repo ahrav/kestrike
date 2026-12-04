@@ -205,7 +205,7 @@ fn a_game_day_judge_input_runs_its_self_test_at_a_tip_that_holds_it() {
 /// a tip that holds them; the judge's own self-test, the lane script, a guide and a record the judge does
 /// not load never do.
 #[test]
-fn a_suite_script_input_runs_its_self_test_at_a_tip_that_holds_it() {
+fn a_suite_tool_input_runs_its_cases_at_a_tip_that_holds_them() {
     assert_eq!(
         argv(Check::Suite),
         [

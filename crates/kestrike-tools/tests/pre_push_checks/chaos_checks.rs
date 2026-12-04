@@ -198,7 +198,7 @@ const SUITE_RUN: &str =
 /// case, and the weakened-test scan blocks the removal.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_suite_script_input_push_runs_the_isolated_self_test_and_its_failure_blocks() {
+fn a_suite_tool_input_push_runs_its_cases_and_their_failure_blocks() {
     let fx = Fixture::new();
     let input = "scripts/test-inventory.json";
     let target = fx.top.join("target/tools").to_string_lossy().into_owned();

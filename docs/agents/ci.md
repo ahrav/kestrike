@@ -146,7 +146,11 @@ is nonzero, else with the status of a listing that failed, else with the
 judge's: a suite that passed is red where its build lacks a required test,
 ignores a test that has no registry row, or ran with a listed test filtered
 out. The judge's report and its line follow the suite's output, and the tool's
-last line names the four statuses. [The pre-push hook](#pre-push-checks) runs
+last line names the four statuses. The tool keeps its three files in a
+directory it makes under `TMPDIR`, or under `/tmp`, and removes at its end. It
+ends 1 with one line, having started no command, where another user owns that
+parent or can write it without the sticky bit, and where it is started with
+SIGCHLD ignored. [The pre-push hook](#pre-push-checks) runs
 the tool's cases for a push that changes the tool, its cases, the judge or a
 file the judge loads. The `workspace` lane does not call the tool: the lane
 judges its listings ahead of the suite, copies the suite's output through a
@@ -2782,7 +2786,9 @@ root directory `crates/kestrike-tools/src/tools/suite_with_selection/`, its
 cases' directory `crates/kestrike-tools/tests/suite_with_selection/` and the
 four files those cases read from the tree: the selection judge and the
 inventory, the registry and the catalog that judge loads. Its cases start the
-tool's binary and the stand-ins they write, so the lists end there. A library
+tool's binary and the stand-ins they write, so the lists end there, and they
+take their scratch root from `crates/kestrike-tools/tests/scratch_support.rs`,
+which no row names. A library
 module outside those lists that the cases compile against (`text`, `json`,
 `paths` and the like) selects no row of cases: the `workspace` job runs every
 case of the crate on a change to it once its workflow is enabled, and no CI
