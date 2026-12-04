@@ -5,7 +5,9 @@
 //!
 //! A failed manifest, episode-name or seconds check returns an [`Error`]: the read's system error, text
 //! that is no number, or a refusal with its sentence. A rule over a decoded record returns its fault as
-//! a [`Text`](crate::text::Text).
+//! a [`Text`](crate::text::Text). [`judge_launch`] returns its reasons, empty for a credit, or a
+//! [`LaunchError`] where it gives no judgment: the manifest's [`Error`], the caller's registry error
+//! unchanged, or a fault text. [`judge()`] returns an error for a failed write alone.
 //! Where several checks of a manifest fail, the refusal names the first in the check's
 //! order, which visits the platform rows, then the profiles, in document order. Inside a profile the
 //! profile's own checks run before each role and each of its cases; one of them reads the roles in order

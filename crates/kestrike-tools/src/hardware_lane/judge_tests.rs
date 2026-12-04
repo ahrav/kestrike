@@ -4,9 +4,12 @@
 //! manifest.
 
 use std::cell::{Cell, RefCell};
-use std::ffi::OsString;
+use std::error::Error as _;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, Write};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -15,7 +18,7 @@ use crate::args::Kind;
 use crate::hardware_lane::Error;
 use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
-use crate::python::repr;
+use crate::python::{hexdigest, repr};
 use crate::text::Text;
 
 const RECORDED: &str = include_str!("judge_recorded.json");
@@ -87,6 +90,13 @@ impl Written {
         }
     }
 
+    fn under(parent: &Path) -> Self {
+        Self {
+            scratch: Scratch::under(parent, "hardware-lane-judge"),
+            manifest: None,
+        }
+    }
+
     fn at(&self, name: &str) -> PathBuf {
         self.scratch.0.join(name)
     }
@@ -142,8 +152,7 @@ fn answered<'c>(
     }
 }
 
-fn ran(calls: &RefCell<Vec<Value>>, manifest: &str, name: &str) {
-    let calls = calls.borrow();
+fn ran(calls: &[Value], manifest: &str, name: &str) {
     assert_eq!(calls.len(), 1, "{name}");
     assert!(
         crate::python::equal(&calls[0], &profiles_of(manifest)),
@@ -221,11 +230,48 @@ fn differing(name: &str) -> &'static str {
     }
 }
 
+/// The script's usage of `judge`, as its parser writes it under Python 3.9.
+const USAGE: &str = concat!(
+    "usage: hardware-lane.py judge [-h] [--manifest MANIFEST] --profile PROFILE\n",
+    "                              [--revision REVISION]\n",
+    "                              receipts [receipts ...]",
+);
+
+fn refusal(said: &str) -> String {
+    format!("{USAGE}\nhardware-lane.py judge: error: {said}\n")
+}
+
+/// `at_scratch` writes each `/recorded/judged/<name>` of `line` as the path `scratch` joined with
+/// `<name>`, by [`Text::repr`] where the line quotes it between apostrophes and by `Text`'s
+/// `Display` elsewhere, as the entry writes a path.
+fn at_scratch(line: &str, scratch: &Path) -> String {
+    const MARK: &str = "/recorded/judged/";
+    let (mut placed, mut rest) = (String::new(), line);
+    while let Some(at) = rest.find(MARK) {
+        let tail = &rest[at + MARK.len()..];
+        let end = tail.find(['\'', ' ', '\n']).unwrap_or(tail.len());
+        let path = Text::from_os(scratch.join(&tail[..end]).as_os_str());
+        if rest[..at].ends_with('\'') {
+            placed.push_str(&rest[..at - 1]);
+            placed.push_str(&path.repr());
+            rest = &tail[end + 1..];
+        } else {
+            placed.push_str(&rest[..at]);
+            placed.push_str(&path.to_string());
+            rest = &tail[end..];
+        }
+    }
+    placed.push_str(rest);
+    placed
+}
+
 /// `isolated` runs `call` on a thread whose working directory is a fresh empty scratch directory,
-/// from which a relative receipt path resolves.
+/// from which a relative receipt path resolves. `call` makes its scratch files under the directory it
+/// is given, which `isolated` resolves before the thread changes its working directory.
 #[cfg(target_os = "linux")]
-fn isolated(call: impl FnOnce() + Send) {
-    let empty = Scratch::new("hardware-lane-judge-cwd");
+fn isolated(call: impl FnOnce(&Path) + Send) {
+    let root = Scratch::new("hardware-lane-judge-root");
+    let empty = Scratch::under(&root.0, "cwd");
     std::thread::scope(|scope| {
         scope
             .spawn(|| {
@@ -234,16 +280,25 @@ fn isolated(call: impl FnOnce() + Send) {
                 let unshared = unsafe { libc::unshare(libc::CLONE_FS) };
                 assert_eq!(unshared, 0, "{}", io::Error::last_os_error());
                 std::env::set_current_dir(&empty.0).expect("the thread enters its directory");
-                call();
+                call(&root.0);
             })
             .join()
             .expect("the thread's call returns");
     });
 }
 
+/// `isolated` runs `call` in the test process's working directory once that directory holds
+/// neither `--x` nor `--`, the relative paths the callers pass.
 #[cfg(not(target_os = "linux"))]
-fn isolated(call: impl FnOnce() + Send) {
-    call();
+fn isolated(call: impl FnOnce(&Path) + Send) {
+    for name in ["--x", "--"] {
+        match fs::symlink_metadata(name) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            other => panic!("the working directory holds {name}, which the case reads: {other:?}"),
+        }
+    }
+    let root = Scratch::new("hardware-lane-judge-root");
+    call(&root.0);
 }
 
 #[test]
@@ -251,11 +306,51 @@ fn each_judge_row_gives_the_script_s_exit_and_line() {
     isolated(each_judge_row);
 }
 
-fn each_judge_row() {
+#[test]
+fn each_judge_row_holds_under_a_scratch_path_that_needs_quoting() {
+    isolated(|root| {
+        let mut name = OsString::from("it's a \\ ");
+        name.push(std::ffi::OsStr::from_bytes(b"\xff"));
+        let quoted = root.join(name);
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&quoted)
+            .expect("the directory is made");
+        each_judge_row(&quoted);
+    });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn an_isolated_call_runs_in_an_empty_directory_of_its_own() {
+    let caller = std::env::current_dir().expect("the working directory reads");
+    let (tell, heard) = std::sync::mpsc::channel::<()>();
+    let (answer, answered) = std::sync::mpsc::channel::<PathBuf>();
+    let sampler = std::thread::spawn(move || {
+        heard.recv().expect("the call is inside its directory");
+        let here = std::env::current_dir().expect("the working directory reads");
+        answer.send(here).expect("the call waits for the reading");
+    });
+    let outside = caller.clone();
+    isolated(move |root| {
+        let here = std::env::current_dir().expect("the working directory reads");
+        assert_ne!(here, outside);
+        assert!(here.starts_with(root), "{}", here.display());
+        let entries = fs::read_dir(&here).expect("the directory lists").count();
+        assert_eq!(entries, 0);
+        tell.send(()).expect("the sampler waits");
+        assert_eq!(answered.recv().expect("the sampler reads"), outside);
+    });
+    sampler.join().expect("the sampler returns");
+    let after = std::env::current_dir().expect("the working directory reads");
+    assert_eq!(after, caller);
+}
+
+fn each_judge_row(root: &Path) {
     for row in rows("judge") {
         let name = string(member(row, "name"));
         let line = string(member(row, "line"));
-        let mut written = Written::new();
+        let mut written = Written::under(root);
         let recorded: Vec<&str> = array(member(row, "args")).iter().map(string).collect();
         let args: Vec<OsString> = recorded.iter().map(|token| written.token(token)).collect();
         let manifest = written.manifest.unwrap_or("plain");
@@ -268,12 +363,7 @@ fn each_judge_row() {
         let code = json::text(member(row, "exit"));
         assert_eq!(judged.code.to_string(), code, "{name}");
         let usage = judged.err.starts_with("usage: hardware-lane.py judge [-h]");
-        let scratch = written
-            .scratch
-            .0
-            .to_str()
-            .expect("the scratch path is UTF-8");
-        let placed = |stream: &str| stream.replace(scratch, "/recorded/judged");
+        let placed = |line: &str| at_scratch(line, &written.scratch.0);
         match row.get("differs") {
             None => assert_eq!(
                 (judged.out.as_str(), judged.err.as_str()),
@@ -282,17 +372,13 @@ fn each_judge_row() {
             ),
             Some(_) if usage => {
                 assert_eq!((judged.out.as_str(), line), ("", ""), "{name}");
-                let refusal = format!(
-                    "{}\nhardware-lane.py judge: error: {}\n",
-                    super::USAGE,
-                    differing(name)
-                );
-                assert_eq!(placed(&judged.err), refusal, "{name}");
+                let refused = placed(&refusal(differing(name)));
+                assert_eq!(judged.err, refused, "{name}");
             }
             Some(_) => {
                 assert_eq!(
-                    (placed(&judged.out).as_str(), judged.err.as_str()),
-                    (differing(name), ""),
+                    (judged.out.as_str(), judged.err.as_str()),
+                    (placed(differing(name)).as_str(), ""),
                     "{name}"
                 );
             }
@@ -303,7 +389,7 @@ fn each_judge_row() {
         if usage || unread || manifest == "malformed" {
             assert!(calls.borrow().is_empty(), "{name}");
         } else {
-            ran(&calls, manifest, name);
+            ran(&calls.borrow(), manifest, name);
         }
         let given = recorded
             .iter()
@@ -394,11 +480,7 @@ fn each_launch_row_gives_the_script_s_reasons_refusal_or_fault() {
         if ["malformed", "@absent"].contains(&manifest) {
             assert!(calls.is_empty(), "{name}");
         } else {
-            assert_eq!(calls.len(), 1, "{name}");
-            assert!(
-                crate::python::equal(&calls[0], &profiles_of(manifest)),
-                "{name}"
-            );
+            ran(&calls, manifest, name);
         }
         match (
             judged,
@@ -539,10 +621,7 @@ fn the_registry_check_runs_before_any_receipt_is_read() {
         args(&mut written, "@absent"),
         args(&mut written, "@receipt:paired-client"),
     );
-    let paired = string(member(
-        object(member(object(receipt("paired-owner")), "hardware")),
-        "revision",
-    ));
+    let paired = paired_revision();
     let revisions = Cell::new(0);
     let refusing = || |_: &Value| Err(Error::Refused(Text::from("the rows differ")));
     let top = Path::new("/recorded/top");
@@ -564,11 +643,13 @@ fn the_registry_check_runs_before_any_receipt_is_read() {
         (2, "rejected input: the registry's child stops\n", "")
     );
     let judged = run_judge_at(top, &absent, |_: &Value| Ok(()), Ok(paired), &revisions);
-    assert_eq!((judged.code, judged.err.as_str()), (2, ""));
-    assert!(
-        judged.out.starts_with("rejected input: the receipt "),
-        "{}",
-        judged.out
+    let line = at_scratch(
+        differing("a receipt path that names no file"),
+        &written.scratch.0,
+    );
+    assert_eq!(
+        (judged.code, judged.out.as_str(), judged.err.as_str()),
+        (2, line.as_str(), "")
     );
     assert_eq!(revisions.get(), 0);
     let (owner, client) = (
@@ -597,34 +678,34 @@ fn the_registry_check_runs_before_any_receipt_is_read() {
     assert_eq!(revisions.get(), 1);
 }
 
-/// With an unknown profile and an absent receipt, the receipt's read fails first, with no revision
-/// read.
+/// With an unknown profile and a receipt file that is missing or holds no JSON, the receipt's read
+/// fails first, with no revision read.
 #[test]
 fn the_receipts_are_read_before_the_profile_is_looked_up() {
-    let mut written = Written::new();
-    let words = [
-        "--profile",
-        "no-such-profile",
-        "--manifest",
-        "@manifest:plain",
-    ];
-    let words = words
-        .into_iter()
-        .chain(["@receipt:paired-owner", "@absent"]);
-    let args: Vec<OsString> = words.map(|token| written.token(token)).collect();
-    let revisions = Cell::new(0);
-    let top = Path::new("/recorded/top");
-    let judged = run_judge_at(top, &args, |_: &Value| Ok(()), Ok("f"), &revisions);
-    let absent = written.at("absent.json");
-    let line = format!(
-        "rejected input: the receipt '{}' cannot be read: No such file or directory (os error 2)\n",
-        absent.display()
-    );
-    assert_eq!(
-        (judged.code, judged.out.as_str(), judged.err.as_str()),
-        (2, line.as_str(), "")
-    );
-    assert_eq!(revisions.get(), 0);
+    for (last, row) in [
+        ("@absent", "a receipt path that names no file"),
+        ("@bytes:{", "a receipt that is no JSON"),
+    ] {
+        let mut written = Written::new();
+        let words = [
+            "--profile",
+            "no-such-profile",
+            "--manifest",
+            "@manifest:plain",
+        ];
+        let words = words.into_iter().chain(["@receipt:paired-owner", last]);
+        let args: Vec<OsString> = words.map(|token| written.token(token)).collect();
+        let revisions = Cell::new(0);
+        let top = Path::new("/recorded/top");
+        let judged = run_judge_at(top, &args, |_: &Value| Ok(()), Ok("f"), &revisions);
+        let line = at_scratch(differing(row), &written.scratch.0);
+        assert_eq!(
+            (judged.code, judged.out.as_str(), judged.err.as_str()),
+            (2, line.as_str(), ""),
+            "{last}"
+        );
+        assert_eq!(revisions.get(), 0);
+    }
 }
 
 /// The judge uses the reader's revision when `--revision` is absent or empty: the paired profile's
@@ -632,19 +713,13 @@ fn the_receipts_are_read_before_the_profile_is_looked_up() {
 /// revision.
 #[test]
 fn the_reader_s_revision_judges_the_receipts_without_a_given_revision() {
-    let paired = string(member(
-        object(member(object(receipt("paired-owner")), "hardware")),
-        "revision",
-    ));
+    let paired = paired_revision();
     let other = "f".repeat(40);
     for (row, revision) in [
         ("host-pair: the credited set", paired),
         ("host-pair: another revision", other.as_str()),
     ] {
-        let row = rows("judge")
-            .into_iter()
-            .find(|recorded| string(member(recorded, "name")) == row)
-            .expect("the document holds the row");
+        let row = judge_row(row);
         let recorded: Vec<&str> = array(member(row, "args")).iter().map(string).collect();
         let at = recorded
             .iter()
@@ -678,10 +753,7 @@ fn the_reader_s_revision_judges_the_receipts_without_a_given_revision() {
 #[test]
 fn the_manifest_defaults_to_the_profiles_file_under_the_top() {
     let mut written = Written::new();
-    let paired = string(member(
-        object(member(object(receipt("paired-owner")), "hardware")),
-        "revision",
-    ));
+    let paired = paired_revision();
     let words = ["--profile", "host-pair", "--revision", paired];
     let words = words
         .into_iter()
@@ -690,18 +762,14 @@ fn the_manifest_defaults_to_the_profiles_file_under_the_top() {
     let top = written.at("top");
     fs::create_dir(&top).expect("the top is made");
     let judged = run_judge_at(&top, &args, |_: &Value| Ok(()), Err(""), &Cell::new(0));
-    assert_eq!((judged.code, judged.err.as_str()), (2, ""));
-    assert!(
-        judged
-            .out
-            .starts_with("rejected input: the hardware manifest '"),
-        "{}",
-        judged.out
+    let default = Text::from_os(top.join("scripts/hardware-profiles.json").as_os_str());
+    let line = format!(
+        "rejected input: the hardware manifest {} cannot be read: No such file or directory (os error 2)\n",
+        default.repr()
     );
-    assert!(
-        judged
-            .out
-            .contains("/top/scripts/hardware-profiles.json' cannot be read: ")
+    assert_eq!(
+        (judged.code, judged.out.as_str(), judged.err.as_str()),
+        (2, line.as_str(), "")
     );
     fs::create_dir(top.join("scripts")).expect("the scripts directory is made");
     fs::write(
@@ -732,34 +800,48 @@ impl Write for Refusing {
     }
 }
 
+/// The script's help of `judge`, as its parser writes it under Python 3.9.
+const HELP: &str = concat!(
+    "usage: hardware-lane.py judge [-h] [--manifest MANIFEST] --profile PROFILE\n",
+    "                              [--revision REVISION]\n",
+    "                              receipts [receipts ...]\n\n",
+    "positional arguments:\n",
+    "  receipts\n\n",
+    "optional arguments:\n",
+    "  -h, --help           show this help message and exit\n",
+    "  --manifest MANIFEST\n",
+    "  --profile PROFILE\n",
+    "  --revision REVISION\n",
+);
+
 #[test]
 fn the_entry_writes_its_help_and_returns_a_failed_write_of_its_line() {
     let revisions = Cell::new(0);
     let help = run_judge(&[OsString::from("-h")], |_: &Value| Ok(()), "", &revisions);
-    assert_eq!((help.code, help.err.as_str()), (0, ""));
-    assert!(
-        help.out
-            .starts_with("usage: hardware-lane.py judge [-h] [--manifest MANIFEST]")
+    assert_eq!(
+        (help.code, help.out.as_str(), help.err.as_str()),
+        (0, HELP, "")
     );
-    assert!(help.out.ends_with("  --revision REVISION\n"));
     let mut written = Written::new();
     let args: Vec<OsString> = ["--profile", "host-pair", "--manifest", "@manifest:plain"]
         .into_iter()
         .chain(["--revision", "f", "@absent"])
         .map(|token| written.token(token))
         .collect();
+    let mut err = Vec::new();
     let failed = judge(
         Path::new("/recorded/top"),
         &args,
         |_: &Value| Ok::<(), Error>(()),
         || Ok::<String, Error>(String::new()),
         &mut Refusing,
-        &mut Vec::new(),
+        &mut err,
     );
     assert_eq!(
         failed.map_err(|error| error.kind()),
         Err(io::ErrorKind::BrokenPipe)
     );
+    assert!(err.is_empty());
     let mut out = Vec::new();
     let passed = judge(
         Path::new("/recorded/top"),
@@ -767,10 +849,14 @@ fn the_entry_writes_its_help_and_returns_a_failed_write_of_its_line() {
         |_: &Value| Ok::<(), Error>(()),
         || Ok::<String, Error>(String::new()),
         &mut out,
-        &mut Vec::new(),
+        &mut err,
     );
     assert_eq!(passed.map_err(|error| error.kind()), Ok(2));
-    assert!(out.starts_with(b"rejected input: the receipt "));
+    let line = at_scratch(
+        differing("a receipt path that names no file"),
+        &written.scratch.0,
+    );
+    assert_eq!((out, err), (line.into_bytes(), Vec::new()));
 }
 
 #[test]
@@ -781,44 +867,41 @@ fn a_receipt_nested_past_the_reader_s_limit_or_marked_utf8_is_rejected_input() {
         "]".repeat(json::MAX_DEPTH + 1)
     );
     let owner = json::text(receipt("paired-owner"));
+    let end = owner.len();
     for (bytes, said) in [
-        (nested, "is no JSON document"),
-        (format!("\u{feff}{owner}"), "is no JSON document"),
-        (format!("{owner}\u{0}"), "is no JSON document"),
+        (
+            nested.into_bytes(),
+            "is no JSON document: nesting deeper than the reader takes at byte 1000".to_owned(),
+        ),
+        (
+            format!("\u{feff}{owner}").into_bytes(),
+            "is no JSON document: expected a value at byte 0".to_owned(),
+        ),
+        (
+            format!("{owner}\u{0}").into_bytes(),
+            format!("is no JSON document: text after the value at byte {end}"),
+        ),
+        (b"\xff".to_vec(), "is not UTF-8 from byte 0".to_owned()),
     ] {
         let mut written = Written::new();
         let path = written.at("marked.json");
-        fs::write(&path, bytes.as_bytes()).expect("the receipt is written");
+        fs::write(&path, bytes).expect("the receipt is written");
         let mut args: Vec<OsString> = ["--profile", "host-pair", "--manifest", "@manifest:plain"]
             .into_iter()
             .chain(["--revision", "f"])
             .map(|token| written.token(token))
             .collect();
+        let line = format!(
+            "rejected input: the receipt {} {said}\n",
+            Text::from_os(path.as_os_str()).repr()
+        );
         args.push(path.into_os_string());
         let judged = run_judge(&args, |_: &Value| Ok(()), "", &Cell::new(0));
-        assert_eq!(judged.code, 2);
-        assert!(
-            judged.out.starts_with("rejected input: the receipt "),
-            "{}",
-            judged.out
+        assert_eq!(
+            (judged.code, judged.out.as_str(), judged.err.as_str()),
+            (2, line.as_str(), "")
         );
-        assert!(judged.out.contains(said), "{}", judged.out);
     }
-    let mut written = Written::new();
-    let path = written.at("latin.json");
-    fs::write(&path, b"\xff").expect("the receipt is written");
-    let mut args: Vec<OsString> = ["--profile", "host-pair", "--manifest", "@manifest:plain"]
-        .into_iter()
-        .map(|token| written.token(token))
-        .collect();
-    args.push(path.into_os_string());
-    let judged = run_judge(&args, |_: &Value| Ok(()), "", &Cell::new(0));
-    assert_eq!(judged.code, 2);
-    assert!(
-        judged.out.contains("is not UTF-8 from byte 0"),
-        "{}",
-        judged.out
-    );
 }
 
 fn judge_row(name: &str) -> &'static Object {
@@ -863,11 +946,11 @@ fn an_attached_double_dash_is_the_option_s_value() {
     assert_eq!(revisions.get(), 0);
 }
 
-/// `--manifest=--` fails to read the relative path `--` in the empty working directory, and
+/// `--manifest=--` fails to read the relative path `--` in the working directory `isolated` gives, and
 /// `--profile=--` finds no profile `--`; each gives exit 2 with no revision read.
 #[test]
 fn an_attached_double_dash_names_the_manifest_or_the_profile() {
-    isolated(|| {
+    isolated(|root| {
         let receipts = ["@receipt:paired-owner", "@receipt:paired-client"];
         let cases = [
             (
@@ -880,7 +963,7 @@ fn an_attached_double_dash_names_the_manifest_or_the_profile() {
             ),
         ];
         for (words, line) in cases {
-            let mut written = Written::new();
+            let mut written = Written::under(root);
             let words = words.into_iter().chain(receipts);
             let args: Vec<OsString> = words.map(|token| written.token(token)).collect();
             let revisions = Cell::new(0);
@@ -913,22 +996,22 @@ fn a_double_dash_behind_a_closed_run_is_unrecognized() {
         let judged = run_judge(&args, answered("plain", &calls), "", &revisions);
         if tail.is_empty() {
             let credited = "host-pair: credited on platform row x86_64-nitro-ebs\n";
-            assert_eq!((judged.code, judged.out.as_str()), (0, credited));
+            assert_eq!(
+                (judged.code, judged.out.as_str(), judged.err.as_str()),
+                (0, credited, "")
+            );
             continue;
         }
-        let client = written.at("receipt-paired-client.json");
+        let client = Text::from_os(written.at("receipt-paired-client.json").as_os_str());
         let listed = if tail.len() == 2 {
-            format!("{words}{}", client.display())
+            format!("{words}{client}")
         } else {
             words.to_owned()
         };
-        let refusal = format!(
-            "{}\nhardware-lane.py judge: error: unrecognized arguments: {listed}\n",
-            super::USAGE
-        );
+        let refused = refusal(&format!("unrecognized arguments: {listed}"));
         assert_eq!(
             (judged.code, judged.out.as_str(), judged.err.as_str()),
-            (2, "", refusal.as_str())
+            (2, "", refused.as_str())
         );
         assert!(calls.borrow().is_empty());
         assert_eq!(revisions.get(), 0);
@@ -1011,14 +1094,20 @@ fn a_receipt_nested_to_the_reader_s_limit_is_judged() {
         );
         let mut written = Written::new();
         let path = written_receipt(&written, "deep.json", &text);
+        let line = match code {
+            0 => "host-pair: credited on platform row x86_64-nitro-ebs\n".to_owned(),
+            _ => format!(
+                "rejected input: the receipt {} is no JSON document: nesting deeper than the reader takes at byte 1007\n",
+                Text::from_os(&path).repr()
+            ),
+        };
         let args = credited_args(&mut written, path);
         let judged = run_judge(&args, |_: &Value| Ok(()), "", &Cell::new(0));
-        assert_eq!((judged.code, judged.err.as_str()), (code, ""), "{depth}");
-        let line = match code {
-            0 => "host-pair: credited on platform row x86_64-nitro-ebs\n",
-            _ => "rejected input: the receipt '",
-        };
-        assert!(judged.out.starts_with(line), "{depth}: {}", judged.out);
+        assert_eq!(
+            (judged.code, judged.out.as_str(), judged.err.as_str()),
+            (code, line.as_str(), ""),
+            "{depth}"
+        );
     }
 }
 
@@ -1034,29 +1123,33 @@ fn a_line_that_holds_a_lone_surrogate_is_rejected_input() {
             2,
             "rejected input: the judgment's line holds a lone surrogate\n",
         ),
-        (Text::from("x"), 1, "role owner uncredited: x"),
+        (
+            Text::from("x"),
+            1,
+            "host-pair: not credited: role owner uncredited: x\n",
+        ),
+        (
+            Text::from("\u{e9}"),
+            1,
+            "host-pair: not credited: role owner uncredited: \u{e9}\n",
+        ),
     ] {
-        let mut owner = receipt("paired-owner").clone();
-        let Value::Object(top) = &mut owner else {
-            panic!("the receipt is an object");
-        };
-        let Some(Value::Object(section)) = top.get_mut("hardware") else {
-            panic!("the receipt holds its section");
-        };
-        section.insert("first_failure", Value::String(failure));
+        let owner = with_section("paired-owner", "first_failure", Value::String(failure));
         let mut written = Written::new();
         let path = written_receipt(&written, "failed.json", &json::text(&owner));
         let args = credited_args(&mut written, path);
         let judged = run_judge(&args, |_: &Value| Ok(()), "", &Cell::new(0));
-        assert_eq!((judged.code, judged.err.as_str()), (code, ""));
-        assert!(judged.out.contains(said), "{}", judged.out);
+        assert_eq!(
+            (judged.code, judged.out.as_str(), judged.err.as_str()),
+            (code, said, "")
+        );
     }
 }
 
 const MAPPINGS: &str = "{'address': None, 'format': '4', 'functions': ['0000:00:00.0'], 'path': '/recorded/stopped/mappings', 'sha256': '7aa901e0e96aee4abd46330e72876b1f6121d84de5b9d323a619d3025e11194c', 'volume': None}";
 
-fn stopped_with(key: &str, value: Value) -> Value {
-    let mut forged = receipt("stopped-owner").clone();
+fn with_section(name: &str, key: &str, value: Value) -> Value {
+    let mut forged = receipt(name).clone();
     let Value::Object(top) = &mut forged else {
         panic!("the receipt is an object");
     };
@@ -1098,19 +1191,28 @@ fn launch_reasons_under_an_undeclared_profile_are_the_script_s() {
     let empty = format!("the receipt records mappings [], not the launched {MAPPINGS}");
     let unmapped =
         format!("the receipt records mappings [None, None], not the launched {MAPPINGS}");
+    let mappings = member(
+        object(member(launch_row("the launched identity"), "expected")),
+        "mappings",
+    );
+    let keyed = format!(
+        "{{\"first\": {{\"mappings\": {}}}, \"second\": null}}",
+        json::text(mappings)
+    );
     for (cases, mapped) in [
         ("0", &empty),
         ("false", &empty),
         ("null", &empty),
         ("\"ab\"", &unmapped),
+        (keyed.as_str(), &unmapped),
     ] {
-        let receipt = stopped_with("cases", parsed(cases));
+        let receipt = with_section("stopped-owner", "cases", parsed(cases));
         let reasons = vec![named.to_owned(), mapped.clone(), lacks.to_owned()];
         assert_eq!(launched_over(&receipt, &undeclared), Ok(reasons), "{cases}");
     }
-    let receipt = stopped_with("cases", parsed("5"));
+    let five = with_section("stopped-owner", "cases", parsed("5"));
     let fault = "the receipt's `cases`: an integer stands where items are read";
-    assert_eq!(launched_over(&receipt, &undeclared), Err(fault.to_owned()));
+    assert_eq!(launched_over(&five, &undeclared), Err(fault.to_owned()));
     let unnamed = [
         "the receipt names profile None, not the launched 'no-such-profile'",
         "the receipt names role None, not the launched 'owner'",
@@ -1119,7 +1221,11 @@ fn launch_reasons_under_an_undeclared_profile_are_the_script_s() {
     ];
     let mut reasons: Vec<String> = unnamed.into_iter().map(str::to_owned).collect();
     reasons.extend([empty, lacks.to_owned()]);
-    assert_eq!(launched_over(&Value::Null, &undeclared), Ok(reasons));
+    let listed = Value::Array(vec![receipt("stopped-owner").clone()]);
+    for receipt in [Value::Null, listed, parsed("\"stopped\"")] {
+        let judged = launched_over(&receipt, &undeclared);
+        assert_eq!(judged, Ok(reasons.clone()), "{receipt:?}");
+    }
 }
 
 /// The receipt's first case holds the launched mappings and its second case another digest, which
@@ -1162,7 +1268,7 @@ fn a_later_case_with_other_mappings_earns_no_launch_credit() {
 #[test]
 fn the_same_integer_on_both_sides_gives_no_identity_reason() {
     for name in ["revision", "episode"] {
-        let receipt = stopped_with(name, parsed("1"));
+        let receipt = with_section("stopped-owner", name, parsed("1"));
         let expected = identity_with(name, parsed("1"));
         assert_eq!(launched_over(&receipt, &expected), Ok(Vec::new()), "{name}");
     }
@@ -1181,5 +1287,355 @@ fn an_unassigned_code_point_is_written_as_itself() {
     assert_eq!(
         launched_over(receipt("stopped-owner"), &expected),
         Ok(reasons.to_vec())
+    );
+}
+
+fn identity_without(name: &str) -> Value {
+    let mut identity = object(member(launch_row("the launched identity"), "expected")).clone();
+    identity.remove(name);
+    Value::Object(identity)
+}
+
+#[test]
+fn the_first_of_two_launch_faults_is_the_script_s() {
+    let receipt = with_section("stopped-owner", "cases", parsed("5"));
+    let walked = "the receipt's `cases`: an integer stands where items are read";
+    for (expected, fault) in [
+        (identity_without("mappings"), walked),
+        (
+            identity_with("profile", parsed("[\"spdk-volume-stop\"]")),
+            walked,
+        ),
+        (
+            identity_without("role"),
+            "the launched identity holds no `role`",
+        ),
+    ] {
+        assert_eq!(launched_over(&receipt, &expected), Err(fault.to_owned()));
+    }
+}
+
+#[derive(Debug)]
+struct Caused(Error);
+
+impl std::fmt::Display for Caused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a caused error")
+    }
+}
+
+impl std::error::Error for Caused {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
+    }
+}
+
+#[test]
+fn a_launch_error_gives_the_source_of_the_error_it_holds() {
+    let caused = || Error::System(io::Error::other(Caused(Error::NoNumber)));
+    for error in [
+        LaunchError::Manifest(caused()),
+        LaunchError::Registry(caused()),
+    ] {
+        assert_eq!(error.to_string(), "a caused error");
+        let source = error.source().map(ToString::to_string);
+        assert_eq!(source.as_deref(), Some("the text is no number"));
+    }
+    let refused = LaunchError::<Error>::Manifest(Error::Refused(Text::from("refused")));
+    assert!(refused.source().is_none());
+    let fault = LaunchError::<Error>::Fault(Text::from("a fault"));
+    assert!(fault.source().is_none());
+}
+
+#[test]
+fn a_short_help_with_a_value_is_a_usage_fault() {
+    let (calls, revisions) = (RefCell::new(Vec::new()), Cell::new(0));
+    let judged = run_judge(
+        &[OsString::from("-h=")],
+        answered("plain", &calls),
+        "",
+        &revisions,
+    );
+    let refused = refusal("argument -h/--help: ignored explicit argument ''");
+    assert_eq!(
+        (judged.code, judged.out.as_str(), judged.err.as_str()),
+        (2, "", refused.as_str())
+    );
+    assert!(calls.borrow().is_empty());
+    assert_eq!(revisions.get(), 0);
+}
+
+#[test]
+fn abbreviated_options_credit_and_an_unknown_option_ends_the_receipts() {
+    let mut written = Written::new();
+    let manifest = written.token("@manifest:plain");
+    let (owner, client) = (
+        written.token("@receipt:paired-owner"),
+        written.token("@receipt:paired-client"),
+    );
+    let words = |words: [&str; 3]| words.map(OsString::from);
+    let [profile, manifest_option, revision] = words(["--prof", "--man", "--rev"]);
+    let abbreviated = [
+        profile,
+        OsString::from("host-pair"),
+        manifest_option,
+        manifest.clone(),
+        revision,
+        OsString::from(paired_revision()),
+        owner.clone(),
+        client.clone(),
+    ];
+    let revisions = Cell::new(0);
+    let judged = run_judge(&abbreviated, |_: &Value| Ok(()), "", &revisions);
+    assert_eq!(
+        (judged.code, judged.out.as_str(), judged.err.as_str()),
+        (
+            0,
+            "host-pair: credited on platform row x86_64-nitro-ebs\n",
+            ""
+        )
+    );
+    let [profile, manifest_option, revision] = words(["--profile", "--manifest", "--revision"]);
+    let unknown = [
+        profile,
+        OsString::from("host-pair"),
+        manifest_option,
+        manifest,
+        revision,
+        OsString::from(paired_revision()),
+        owner,
+        OsString::from("--bogus"),
+        client.clone(),
+    ];
+    let calls = RefCell::new(Vec::new());
+    let judged = run_judge(&unknown, answered("plain", &calls), "", &revisions);
+    let listed = format!("unrecognized arguments: --bogus {}", Text::from_os(&client));
+    assert_eq!(
+        (judged.code, judged.out.as_str(), judged.err.as_str()),
+        (2, "", refusal(&listed).as_str())
+    );
+    assert!(calls.borrow().is_empty());
+    assert_eq!(revisions.get(), 0);
+}
+
+fn renamed(from: &str, to: &str) -> String {
+    let (from, to) = (format!("\"{from}\": {{"), format!("\"{to}\": {{"));
+    let text = manifest_text("plain");
+    assert_eq!(text.matches(&from).count(), 1, "{from}");
+    text.replacen(&from, &to, 1)
+}
+
+#[test]
+fn a_judgment_reads_the_manifest_the_check_admitted() {
+    let scratch = Scratch::new("hardware-lane-swap");
+    let path = scratch.0.join("plain.json");
+    let row = launch_row("the launched identity");
+    let (receipt, expected) = (row_receipt(row), member(row, "expected"));
+    let calls = RefCell::new(Vec::new());
+    let swaps = |gone: String| {
+        let (path, calls) = (&path, &calls);
+        move |profiles: &Value| {
+            calls.borrow_mut().push(profiles.clone());
+            fs::write(path, gone).expect("the manifest is replaced");
+            Ok::<(), Error>(())
+        }
+    };
+    fs::write(&path, manifest_text("plain")).expect("the manifest is written");
+    let swapped = swaps(renamed("spdk-volume-stop", "spdk-volume-gone"));
+    let judged = judge_launch(&path, receipt, expected, swapped);
+    assert_eq!(judged.map_err(|error| error.to_string()), Ok(Vec::new()));
+    ran(&calls.borrow(), "plain", "judge_launch");
+    let admits = |_: &Value| Ok::<(), Error>(());
+    let judged = judge_launch(&path, receipt, expected, admits).map_err(|error| error.to_string());
+    let lacks = Text::from("the manifest declares no profile 'spdk-volume-stop'");
+    assert_eq!(
+        judged.map(|reasons| reasons.last().cloned()),
+        Ok(Some(lacks))
+    );
+    calls.borrow_mut().clear();
+    let mut written = Written::new();
+    let words = ["--profile", "host-pair", "--manifest", "@manifest:plain"];
+    let mut args: Vec<OsString> = words.map(|token| written.token(token)).to_vec();
+    args.extend([
+        OsString::from("--revision"),
+        OsString::from(paired_revision()),
+    ]);
+    args.extend(
+        ["@receipt:paired-owner", "@receipt:paired-client"].map(|token| written.token(token)),
+    );
+    let manifest = PathBuf::from(&args[3]);
+    let gone = renamed("host-pair", "host-pair-gone");
+    let recorded = &calls;
+    let swapped = move |profiles: &Value| {
+        recorded.borrow_mut().push(profiles.clone());
+        fs::write(&manifest, gone).expect("the manifest is replaced");
+        Ok(())
+    };
+    let judged = run_judge(&args, swapped, "", &Cell::new(0));
+    assert_eq!(
+        (judged.code, judged.out.as_str(), judged.err.as_str()),
+        (
+            0,
+            "host-pair: credited on platform row x86_64-nitro-ebs\n",
+            ""
+        )
+    );
+    ran(&calls.borrow(), "plain", "judge");
+    let judged = run_judge(&args, |_: &Value| Ok(()), "", &Cell::new(0));
+    assert_eq!(
+        (judged.code, judged.out.as_str(), judged.err.as_str()),
+        (2, "rejected input: KeyError: 'host-pair'\n", "")
+    );
+}
+
+fn deep_manifest(depth: usize) -> String {
+    let arrays = depth - 2;
+    let top = "\"packages\": {\"interface\"";
+    let deep = format!(
+        "\"packages\": {{\"deep\": {}{}, \"interface\"",
+        "[".repeat(arrays),
+        "]".repeat(arrays)
+    );
+    let text = manifest_text("plain");
+    assert_eq!(text.matches(top).count(), 1);
+    text.replacen(top, &deep, 1)
+}
+
+#[test]
+fn a_manifest_nested_to_the_reader_s_limit_is_judged() {
+    for (depth, judged_at) in [(json::MAX_DEPTH, true), (json::MAX_DEPTH + 1, false)] {
+        let text = deep_manifest(depth);
+        let digest = Value::String(Text::from(hexdigest(text.as_bytes())));
+        let written = Written::new();
+        let manifest = written.at("deep.json");
+        fs::write(&manifest, &text).expect("the manifest is written");
+        let mut args = vec![
+            OsString::from("--profile"),
+            OsString::from("host-pair"),
+            OsString::from("--manifest"),
+            manifest.clone().into_os_string(),
+            OsString::from("--revision"),
+            OsString::from(paired_revision()),
+        ];
+        for role in ["paired-owner", "paired-client"] {
+            let forged = with_section(role, "manifest_sha256", digest.clone());
+            let name = format!("{role}.json");
+            args.push(written_receipt(&written, &name, &json::text(&forged)));
+        }
+        let calls = RefCell::new(Vec::new());
+        let judged = run_judge(&args, answered("plain", &calls), "", &Cell::new(0));
+        let refused = "malformed hardware manifest: the bytes are no JSON document: nesting deeper than the reader takes at byte 34142";
+        let line = if judged_at {
+            "host-pair: credited on platform row x86_64-nitro-ebs\n".to_owned()
+        } else {
+            format!("rejected input: {refused}\n")
+        };
+        assert_eq!(
+            (judged.code, judged.out.as_str(), judged.err.as_str()),
+            (if judged_at { 0 } else { 2 }, line.as_str(), ""),
+            "{depth}"
+        );
+        assert_eq!(calls.borrow().len(), usize::from(judged_at), "{depth}");
+        let stopped = with_section("stopped-owner", "manifest_sha256", digest);
+        let expected = member(launch_row("the launched identity"), "expected");
+        let calls = RefCell::new(Vec::new());
+        let launched = judge_launch(&manifest, &stopped, expected, answered("plain", &calls));
+        let launched = launched.map_err(|error| error.to_string());
+        let want = if judged_at {
+            Ok(Vec::new())
+        } else {
+            Err(refused.to_owned())
+        };
+        assert_eq!(launched, want, "{depth}");
+        assert_eq!(calls.borrow().len(), usize::from(judged_at), "{depth}");
+    }
+}
+
+#[test]
+fn a_receipt_integer_of_the_reader_s_digit_limit_is_judged() {
+    let owner = json::text(receipt("paired-owner"));
+    let inner = owner.strip_prefix('{').expect("the receipt is an object");
+    for (digits, code) in [
+        (json::MAX_INTEGER_DIGITS, 0),
+        (json::MAX_INTEGER_DIGITS + 1, 2),
+    ] {
+        let text = format!("{{\"big\":{},{inner}", "1".repeat(digits));
+        let mut written = Written::new();
+        let path = written_receipt(&written, "big.json", &text);
+        let line = match code {
+            0 => "host-pair: credited on platform row x86_64-nitro-ebs\n".to_owned(),
+            _ => format!(
+                "rejected input: the receipt {} is no JSON document: an integer of more digits than the reader takes at byte 7\n",
+                Text::from_os(&path).repr()
+            ),
+        };
+        let args = credited_args(&mut written, path);
+        let judged = run_judge(&args, |_: &Value| Ok(()), "", &Cell::new(0));
+        assert_eq!(
+            (judged.code, judged.out.as_str(), judged.err.as_str()),
+            (code, line.as_str(), ""),
+            "{digits}"
+        );
+    }
+}
+
+#[test]
+fn a_credited_line_that_holds_a_lone_surrogate_is_rejected_input() {
+    let mut byte = OsString::from("spdk-volume-");
+    byte.push(OsStr::from_bytes(b"\xff"));
+    for (profile, escaped, code, line) in [
+        (
+            OsString::from("spdk-volume-gone"),
+            "spdk-volume-gone",
+            0,
+            "spdk-volume-gone: credited on platform row x86_64-nitro-ebs\n",
+        ),
+        (
+            byte,
+            "spdk-volume-\\udcff",
+            2,
+            "rejected input: the judgment's line holds a lone surrogate\n",
+        ),
+    ] {
+        let text = renamed("spdk-volume-stop", escaped);
+        let digest = Value::String(Text::from(hexdigest(text.as_bytes())));
+        let named = Value::String(Text::from_os(&profile));
+        let mut forged = with_section("stopped-owner", "manifest_sha256", digest);
+        let Value::Object(top) = &mut forged else {
+            panic!("the receipt is an object");
+        };
+        let Some(Value::Object(section)) = top.get_mut("hardware") else {
+            panic!("the receipt holds its section");
+        };
+        section.insert("profile", named);
+        let revision = string(member(section, "revision")).to_owned();
+        let written = Written::new();
+        let manifest = written.at("renamed.json");
+        fs::write(&manifest, &text).expect("the manifest is written");
+        let receipt = written_receipt(&written, "renamed-owner.json", &json::text(&forged));
+        let args = [
+            OsString::from("--profile"),
+            profile,
+            OsString::from("--manifest"),
+            manifest.into_os_string(),
+            OsString::from("--revision"),
+            OsString::from(revision),
+            receipt,
+        ];
+        let judged = run_judge(&args, |_: &Value| Ok(()), "", &Cell::new(0));
+        assert_eq!(
+            (judged.code, judged.out.as_str(), judged.err.as_str()),
+            (code, line, ""),
+            "{escaped}"
+        );
+    }
+    let surrogate = Text::from_code_points([0xd800]).expect("a code point");
+    let refusing = |_: &Value| Err(Error::Refused(surrogate));
+    let mut written = Written::new();
+    let args = credited_args(&mut written, OsString::from("unread.json"));
+    let judged = run_judge(&args, refusing, "", &Cell::new(0));
+    assert_eq!(
+        (judged.code, judged.out.as_str(), judged.err.as_str()),
+        (2, "rejected input: \\ud800\n", "")
     );
 }
