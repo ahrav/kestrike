@@ -17,13 +17,14 @@ use crate::text::{Text, text};
 /// Where the kernel gives its boot identity.
 pub const BOOT_ID: &str = "/proc/sys/kernel/random/boot_id";
 
-/// Why [`held_custody`] gave no judgment.
+/// Why [`held_custody`] gave no judgment, or why a walk of the process table by the stop proof or the
+/// marker census ended.
 #[derive(Debug)]
 pub enum CustodyError {
     /// The custody directory scan encounters a metadata error, a non-directory path, or a listing
     /// error.
     Listing(io::Error),
-    /// Listing the process table failed.
+    /// The path of the process table is empty, or a listing of the table or a read in it failed.
     Processes(io::Error),
     /// A process's `stat` record is no UTF-8.
     Undecodable(PathBuf),
@@ -262,7 +263,10 @@ pub(super) fn pure(path: &Path) -> PathBuf {
 /// The whole file at `path`, read through one descriptor that is closed once before its bytes are
 /// given; a failed close fails the read.
 fn read_closed(path: &Path) -> io::Result<Vec<u8>> {
-    let mut file = File::open(path)?;
+    read_through(File::open(path)?)
+}
+
+pub(super) fn read_through(mut file: File) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     let read = file.read_to_end(&mut bytes);
     let closed = close(file);
@@ -419,19 +423,31 @@ pub(super) fn group_census(
     let names = listed(proc).map_err(CustodyError::Processes)?;
     let mut census = Vec::new();
     for name in names {
-        let text = Text::from_os(&name);
-        if !is_pid_name(&text) {
-            continue;
-        }
-        let Some(fields) = stat_fields(&proc.join(&name).join("stat"))? else {
+        let Some((text, fields)) = member(proc, &name, pgid, 20)? else {
             continue;
         };
-        if fields.len() >= 20 && number(&fields[2])? == *pgid && !ended(&fields[0]) {
+        if !ended(&fields[0]) {
             let started = number(&fields[19])?;
             census.push((pid(&text)?, started));
         }
     }
     Ok(census)
+}
+
+pub(super) fn member(
+    proc: &Path,
+    name: &OsStr,
+    pgid: &Integer,
+    least: usize,
+) -> Result<Option<(Text, Vec<Text>)>, CustodyError> {
+    let text = Text::from_os(name);
+    if !is_pid_name(&text) {
+        return Ok(None);
+    }
+    let Some(fields) = stat_fields(&proc.join(name).join("stat"))? else {
+        return Ok(None);
+    };
+    Ok((fields.len() >= least.max(3) && number(&fields[2])? == *pgid).then_some((text, fields)))
 }
 
 pub(super) fn pid(name: &Text) -> Result<Integer, CustodyError> {
@@ -461,8 +477,32 @@ pub(super) fn stat_fields(path: &Path) -> Result<Option<Vec<Text>>, CustodyError
     let Ok(bytes) = read_closed(path) else {
         return Ok(None);
     };
+    decoded_fields(path, bytes).map(Some)
+}
+
+/// `present_fields` returns the fields of the record at `path` as [`stat_fields`] splits them, and none
+/// where `read_closed` fails with `NotFound` or `ESRCH`.
+///
+/// # Errors
+///
+/// [`CustodyError::Processes`] for every other error of `read_closed`, and
+/// [`CustodyError::Undecodable`] for invalid UTF-8.
+pub(super) fn present_fields(path: &Path) -> Result<Option<Vec<Text>>, CustodyError> {
+    match read_closed(path) {
+        Ok(bytes) => decoded_fields(path, bytes).map(Some),
+        Err(error)
+            if error.kind() == io::ErrorKind::NotFound
+                || error.raw_os_error() == Some(libc::ESRCH) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(CustodyError::Processes(error)),
+    }
+}
+
+fn decoded_fields(path: &Path, bytes: Vec<u8>) -> Result<Vec<Text>, CustodyError> {
     let text = String::from_utf8(bytes).map_err(|_| CustodyError::Undecodable(path.to_owned()))?;
-    Ok(Some(Text::from(text).rpartition(b')').1.split()))
+    Ok(Text::from(text).rpartition(b')').1.split())
 }
 
 /// Whether a state field is a substring of `ZX`: a zombie or a dead task, read as holding no memory. The
@@ -472,11 +512,7 @@ pub(super) fn ended(state: &Text) -> bool {
 }
 
 pub(super) fn number(field: &Text) -> Result<Integer, CustodyError> {
-    let digits = field.to_str().map_or_else(
-        || field.clone(),
-        |text| Text::from(python::ascii_digits(text)),
-    );
-    python::int(&Value::String(digits)).map_err(|_| CustodyError::Number(field.clone()))
+    crate::args::integer(field).map_err(|_| CustodyError::Number(field.clone()))
 }
 
 #[cfg(test)]

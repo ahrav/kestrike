@@ -6,18 +6,20 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, symlink};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
 use super::{
     MarkerError, mark_dead_supervisor, unmark_custody, unmark_sentinel, write_custody_marker,
 };
-use crate::hardware_host::within::{fifo, within};
+use crate::hardware_host::held_custody;
+use crate::hardware_host::probe::{alone, chosen, finished};
+use crate::hardware_host::within::{fifo, partner, released, within};
 use crate::json::{self, Integer, Object, Value};
 use crate::paths::tests::Scratch;
 use crate::text::Text;
 
-pub(crate) const BOOT: &str = "0123abcd-0000-4000-8000-00000000beef";
+const BOOT: &str = "0123abcd-0000-4000-8000-00000000beef";
 
 pub(crate) fn recorded() -> Object {
     match json::parse(include_str!("stop_recorded.json")).expect("the recorded file is JSON") {
@@ -244,7 +246,7 @@ fn the_sweep_s_marker_for_a_dead_supervisor_takes_over_its_sentinel() {
     );
 }
 
-fn parsed(path: &Path) -> Object {
+pub(crate) fn parsed(path: &Path) -> Object {
     let text = fs::read_to_string(path).expect("the marker reads");
     match json::parse(&text).expect("the marker is JSON") {
         Value::Object(marker) => marker,
@@ -381,10 +383,14 @@ fn a_fifo_with_its_other_end_open_is_refused_by_the_opened_descriptor_s_status()
         .expect("queued");
     drop(writer);
     let (label, episode, died) = (Text::from("p/r"), Text::from("e"), Text::from("c"));
-    assert_eq!(
-        mark_dead_supervisor(&custody, &label, 5, &episode, &died, &boot),
-        None
+    let (directory, identity) = (custody.clone(), boot.clone());
+    let (named, given, ended) = (label.clone(), episode.clone(), died.clone());
+    let line = released(
+        "the dead supervisor's marker over a FIFO sentinel with no writer",
+        move || mark_dead_supervisor(&directory, &named, 5, &given, &ended, &identity),
+        || partner(&sentinel),
     );
+    assert_eq!(line, None);
     assert_eq!(parsed(&custody.join("supervisor-5.json")).get("case"), None);
     assert!(!sentinel.exists(), "the sentinel's name is removed");
     let mut left = Vec::new();
@@ -407,13 +413,18 @@ fn a_sentinel_that_is_no_regular_file_names_no_case_and_its_name_is_removed() {
     fs::copy(&target, custody.join("starting-3.json")).expect("copied");
     let (label, episode, died) = (Text::from("p/r"), Text::from("e"), Text::from("c"));
     for (supervisor, case) in [(1, None), (2, None), (3, Some(string("linked::case")))] {
-        assert_eq!(
-            mark_dead_supervisor(&custody, &label, supervisor, &episode, &died, &boot),
-            None
+        let sentinel = custody.join(format!("starting-{supervisor}.json"));
+        let (directory, identity) = (custody.clone(), boot.clone());
+        let (named, given, ended) = (label.clone(), episode.clone(), died.clone());
+        let line = released(
+            "the dead supervisor's marker over an irregular sentinel",
+            move || mark_dead_supervisor(&directory, &named, supervisor, &given, &ended, &identity),
+            || partner(&sentinel),
         );
+        assert_eq!(line, None);
         let marker = parsed(&custody.join(format!("supervisor-{supervisor}.json")));
         assert_eq!(marker.get("case").cloned(), case, "supervisor {supervisor}");
-        assert!(!custody.join(format!("starting-{supervisor}.json")).exists());
+        assert!(!sentinel.exists());
     }
     assert!(target.exists(), "the link's target stays");
 }
@@ -476,6 +487,13 @@ fn a_name_that_holds_a_slash_writes_and_removes_nothing_outside_the_directory() 
         unmark_sentinel(&custody, name);
     }
     assert!(!custody.exists(), "no directory is made");
+    let refused = write_custody_marker(&custody, "../outside", &record, &scratch.0.join("no-boot"))
+        .expect_err("refused");
+    assert!(matches!(refused, MarkerError::Boot(_)), "{refused:?}");
+    assert!(
+        !custody.exists(),
+        "the boot check stands first and makes nothing"
+    );
     write_custody_marker(&custody, "inside", &record, &boot).expect("a plain name is written");
     for name in [
         "../outside",
@@ -499,7 +517,10 @@ fn a_directory_under_a_regular_file_is_a_system_error_that_names_it() {
     assert!(matches!(error, MarkerError::System(_)), "{error:?}");
     assert_eq!(
         error.to_string(),
-        format!("[Errno 20] Not a directory: '{}'", custody.display())
+        format!(
+            "[Errno 20] Not a directory: {}",
+            Text::from_os(custody.as_os_str()).repr()
+        )
     );
     let (label, episode) = (Text::from("p/r"), Text::from("e"));
     let line = mark_dead_supervisor(&custody, &label, 3, &episode, &Text::from("c"), &boot);
@@ -545,4 +566,165 @@ fn a_sentinel_nested_within_the_parser_s_depth_names_its_case() {
     );
     let marker = parsed(&custody.join("supervisor-6.json"));
     assert_eq!(marker.get("case"), Some(&string("deep::case")));
+}
+
+#[test]
+fn an_open_the_kernel_refuses_is_a_system_error_that_names_the_marker() {
+    let scratch = Scratch::new("marker-long-name");
+    let (custody, boot) = (scratch.0.join("custody"), boot(&scratch));
+    fs::create_dir(&custody).expect("made");
+    let name = "n".repeat(252);
+    let record = held(&[("pgid", Value::Null)]);
+    let error = write_custody_marker(&custody, &name, &record, &boot).expect_err("refused");
+    assert!(matches!(error, MarkerError::System(_)), "{error:?}");
+    let path = custody.join(format!("{name}.json"));
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "[Errno 36] File name too long: {}",
+            Text::from_os(path.as_os_str()).repr()
+        )
+    );
+    assert_eq!(listing(&custody), Some(BTreeMap::new()));
+}
+
+fn nested(depth: usize) -> Value {
+    let mut value = Value::Array(Vec::new());
+    for _ in 1..depth {
+        value = Value::Array(vec![value]);
+    }
+    value
+}
+
+#[test]
+fn a_member_nested_to_the_reader_s_depth_is_refused_and_one_level_less_is_written() {
+    let scratch = Scratch::new("marker-depth");
+    let (custody, boot) = (scratch.0.join("custody"), boot(&scratch));
+    let deepest = held(&[("deep", nested(json::MAX_DEPTH - 1))]);
+    write_custody_marker(&custody, "kept", &deepest, &boot).expect("written");
+    let text = fs::read_to_string(custody.join("kept.json")).expect("read");
+    assert!(json::parse(&text).is_ok(), "the reader takes the marker");
+    let earlier = custody.join("refused.json");
+    fs::write(&earlier, "earlier\n").expect("written");
+    let deeper = held(&[("deep", nested(json::MAX_DEPTH))]);
+    let error = write_custody_marker(&custody, "refused", &deeper, &boot).expect_err("refused");
+    assert!(matches!(error, MarkerError::Depth(_)), "{error:?}");
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "'deep' nests {} levels or more, so no custody marker is written",
+            json::MAX_DEPTH
+        )
+    );
+    assert_eq!(fs::read_to_string(&earlier).expect("kept"), "earlier\n");
+    let absent = scratch.0.join("absent");
+    let error = write_custody_marker(&absent, "refused", &deeper, &boot).expect_err("refused");
+    assert!(matches!(error, MarkerError::Depth(_)), "{error:?}");
+    assert!(!absent.exists(), "no directory is made");
+}
+
+/// Runs in a child of [`an_empty_directory_names_the_working_directory`] alone, in the working
+/// directory `<probe>/cwd`, and returns at once in any other run.
+#[test]
+fn empty_directory_probe() {
+    let Some(directory) = chosen("hardware_host::marker::tests::empty_directory_probe") else {
+        return;
+    };
+    std::env::set_current_dir(directory.join("cwd")).expect("the working directory is set");
+    let (empty, boot, proc) = (
+        Path::new(""),
+        directory.join("boot_id"),
+        directory.join("proc"),
+    );
+    assert_eq!(
+        held_custody(empty, &proc, &boot).expect("judged"),
+        Vec::<Text>::new()
+    );
+    assert!(
+        !held_custody(Path::new("."), &proc, &boot)
+            .expect("judged")
+            .is_empty(),
+        "the unreadable marker holds the host by the name ."
+    );
+    let record = held(&[("pgid", number(4242))]);
+    write_custody_marker(empty, "4242", &record, &boot).expect("written");
+    assert!(
+        Path::new("4242.json").exists(),
+        "the marker stands in the working directory"
+    );
+    unmark_custody(empty, 4242);
+    assert!(
+        !Path::new("4242.json").exists(),
+        "the unmark removes it there"
+    );
+    fs::write("starting-5.json", r#"{"case": "the::case"}"#).expect("written");
+    fs::write("x.json", "{}").expect("written");
+    let (label, episode, died) = (Text::from("p/r"), Text::from("e"), Text::from("c"));
+    assert_eq!(
+        mark_dead_supervisor(empty, &label, 5, &episode, &died, &boot),
+        None
+    );
+    unmark_sentinel(empty, "x");
+    finished(&directory);
+}
+
+#[test]
+fn an_empty_directory_names_the_working_directory() {
+    let scratch = Scratch::new("marker-empty-directory");
+    boot(&scratch);
+    let cwd = scratch.0.join("cwd");
+    for made in [&cwd, &scratch.0.join("proc")] {
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(made)
+            .expect("made");
+    }
+    fs::write(cwd.join("held.json"), "no JSON").expect("written");
+    alone(
+        "hardware_host::marker::tests::empty_directory_probe",
+        &scratch.0,
+        None,
+    );
+    let names: Vec<String> = listing(&cwd).expect("listed").into_keys().collect();
+    assert_eq!(names, ["held.json", "supervisor-5.json"]);
+    let marker = parsed(&cwd.join("supervisor-5.json"));
+    assert_eq!(marker.get("case"), Some(&string("the::case")));
+}
+
+/// Runs in a child of [`a_new_marker_takes_mode_0666`] alone, under umask 0, and returns at once in
+/// any other run: it makes a control file of mode 0666 and a marker in the directory it is given.
+#[test]
+fn marker_mode_probe() {
+    let Some(directory) = chosen("hardware_host::marker::tests::marker_mode_probe") else {
+        return;
+    };
+    fs::File::options()
+        .write(true)
+        .create_new(true)
+        .mode(0o666)
+        .open(directory.join("control"))
+        .expect("the control is made");
+    let record = held(&[("pgid", Value::Null)]);
+    write_custody_marker(&directory, "made", &record, &directory.join("boot_id")).expect("written");
+    finished(&directory);
+}
+
+#[test]
+fn a_new_marker_takes_mode_0666() {
+    let scratch = Scratch::new("marker-mode");
+    boot(&scratch);
+    alone(
+        "hardware_host::marker::tests::marker_mode_probe",
+        &scratch.0,
+        Some("umask 0"),
+    );
+    let mode = |name: &str| {
+        fs::metadata(scratch.0.join(name))
+            .unwrap_or_else(|error| panic!("{name} stands: {error}"))
+            .permissions()
+            .mode()
+            & 0o777
+    };
+    assert_eq!(mode("control"), 0o666);
+    assert_eq!(mode("made.json"), 0o666);
 }

@@ -1,16 +1,17 @@
 //! The writer updates `<directory>/<name>.json` in place. It opens the path for writing with
-//! `O_NOFOLLOW` and `O_NONBLOCK`, creating the file with mode `0666` masked by the umask if needed,
-//! and checks that the descriptor refers to a regular file before truncating, writing and closing the
-//! file. A write that fails after truncation leaves the file short, and
+//! `O_NOFOLLOW`, `O_NONBLOCK` and `O_NOCTTY`, creating the file with mode `0666` masked by the umask
+//! if needed, and checks that the descriptor refers to a regular file before truncating, writing and
+//! closing the file. A write that fails after truncation leaves the file short, and
 //! [`held_custody`](super::held_custody) reads such a file as unreadable, which holds the host.
 
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use super::custody::{boot_id, pure};
+use super::custody::{boot_id, pure, read_through};
+use super::observer::nesting;
 use crate::fis_controller::SystemError;
 use crate::fixtures::close;
 use crate::json::{self, Integer, Object, Value};
@@ -23,14 +24,19 @@ pub enum MarkerError {
     /// `write_custody_marker` returns `Boot(path)` if it cannot read a boot identity in the kernel's
     /// format from `path`. The boot check precedes directory and marker creation.
     Boot(Text),
-    /// `write_custody_marker` returns `System` when directory creation fails or when the marker file
-    /// fails to open, report its status, truncate, write or close.
+    /// `write_custody_marker` returns `System` when directory creation fails, when the open fails
+    /// with an error other than `EISDIR`, `ELOOP` and `ENXIO` (`EACCES` at an entry of any type
+    /// among them), or when the marker file fails to report its status, truncate, write or close.
     System(SystemError),
-    /// The entry at this path is a link, a directory, a FIFO, a socket or a device.
+    /// The open at this path failed with `EISDIR`, `ELOOP` or `ENXIO`, or the opened entry is no
+    /// regular file.
     Irregular(Text),
     /// `write_custody_marker` refuses a `name` that holds `/` after the boot check and before it makes
     /// any directory.
     Name(Text),
+    /// `write_custody_marker` refuses a record whose member of this name nests [`json::MAX_DEPTH`]
+    /// levels or more, after the name check and before it makes any directory.
+    Depth(Text),
 }
 
 impl fmt::Display for MarkerError {
@@ -40,6 +46,8 @@ impl fmt::Display for MarkerError {
 }
 
 impl MarkerError {
+    /// The returned `Text` preserves each undecodable path byte as its surrogate code point; `Display`
+    /// writes that byte as a backslash escape.
     pub fn sentence(&self) -> Text {
         match self {
             Self::Boot(path) => text!(
@@ -56,6 +64,12 @@ impl MarkerError {
                 &name.repr(),
                 " holds a '/', so no custody marker is written under it"
             ),
+            Self::Depth(member) => text!(
+                &member.repr(),
+                " nests ",
+                &Text::from(json::MAX_DEPTH.to_string()),
+                " levels or more, so no custody marker is written"
+            ),
         }
     }
 }
@@ -65,15 +79,19 @@ impl std::error::Error for MarkerError {}
 /// Writes `record` to `<directory>/<name>.json` with a member `boot` that holds the identity read from
 /// `boot`; a member `boot` of `record` replaces the identity. The line is
 /// `json.dumps(..., sort_keys=True)` followed by a line feed. Before opening the marker, the function
-/// creates the directory and any missing parents.
+/// creates the directory and any missing parents. The function uses [`pure`] to resolve `directory`,
+/// which gives `.` for an empty one, so an empty `directory` writes in the working directory, where
+/// [`held_custody`](super::held_custody) reads an empty `directory` as no directory.
 ///
 /// # Errors
 ///
-/// The function returns [`MarkerError::Boot`] if the boot identity is unreadable and
-/// [`MarkerError::Irregular`] for a link, directory, FIFO, socket or device at the marker path.
-/// Directory creation and marker I/O failures yield [`MarkerError::System`], an open that the kernel
-/// refuses at an entry of any type among them, and a `name` that holds `/` yields
-/// [`MarkerError::Name`].
+/// The function returns [`MarkerError::Boot`] if the boot identity is unreadable, then
+/// [`MarkerError::Name`] for a `name` that holds `/` and [`MarkerError::Depth`] for a member that
+/// [`too_deep`] refuses, each before any directory is made. The open of the marker gives
+/// [`MarkerError::Irregular`] where it fails with `EISDIR`, `ELOOP` or `ENXIO` or the opened entry is
+/// no regular file, and [`MarkerError::System`] for every other failure, `EACCES` at an entry of any
+/// type among them; directory creation, truncation, the write and the close yield
+/// [`MarkerError::System`].
 pub fn write_custody_marker(
     directory: &Path,
     name: &str,
@@ -86,6 +104,9 @@ pub fn write_custody_marker(
     if name.contains('/') {
         return Err(MarkerError::Name(Text::from(name)));
     }
+    if let Some((member, _)) = record.iter().find(|(_, value)| too_deep(value)) {
+        return Err(MarkerError::Depth(member.clone()));
+    }
     let directory = pure(directory);
     fs::create_dir_all(&directory)
         .map_err(|error| MarkerError::System(SystemError::of(&error, &[&directory])))?;
@@ -96,7 +117,7 @@ pub fn write_custody_marker(
     }
     let mut line = json::line_sorted(&Value::Object(marker));
     line.push('\n');
-    let path = pure(&directory.join(format!("{name}.json")));
+    let path = marker_path(&directory, name);
     let mut file = opened(
         &path,
         OpenOptions::new().write(true).create(true).mode(0o666),
@@ -111,8 +132,8 @@ pub fn write_custody_marker(
 }
 
 /// Writes `supervisor-<supervisor>.json` under `directory` for the role `label`, `<profile>/<role>`,
-/// with `pgid` null, `supervisor`, `episode`, `profile`, `role` and `custody`, then removes the
-/// sentinel `starting-<supervisor>.json`. Where the sentinel reads as a JSON object whose `case` is a
+/// with `pgid` null, `supervisor`, `episode`, `profile`, `role` and `custody`, then attempts to remove
+/// the sentinel `starting-<supervisor>.json`. Where the sentinel reads as a JSON object whose `case` is a
 /// text, the marker holds that `case` and its custody gains `; <case> was starting`. `boot` is the path
 /// of the boot identity.
 ///
@@ -130,7 +151,7 @@ pub fn mark_dead_supervisor(
     boot: &Path,
 ) -> Option<Text> {
     let (profile, role) = label.partition(b'/');
-    let sentinel = pure(&directory.join(format!("starting-{supervisor}.json")));
+    let sentinel = marker_path(directory, &format!("starting-{supervisor}"));
     let mut record = Object::new();
     record.insert("pgid", Value::Null);
     record.insert(
@@ -167,25 +188,31 @@ pub fn mark_dead_supervisor(
 
 /// Removes `<directory>/<pgid>.json`; a removal that fails leaves the entry as it stands.
 pub fn unmark_custody(directory: &Path, pgid: u32) {
-    let _ = fs::remove_file(pure(&directory.join(format!("{pgid}.json"))));
+    let _ = fs::remove_file(marker_path(directory, &pgid.to_string()));
 }
 
 /// Removes `<directory>/<sentinel>.json`; a removal that fails leaves the entry as it stands, and a
 /// `sentinel` that holds `/` removes nothing.
 pub fn unmark_sentinel(directory: &Path, sentinel: &str) {
     if !sentinel.contains('/') {
-        let _ = fs::remove_file(pure(&directory.join(format!("{sentinel}.json"))));
+        let _ = fs::remove_file(marker_path(directory, sentinel));
     }
+}
+
+fn marker_path(directory: &Path, stem: &str) -> PathBuf {
+    pure(&directory.join(format!("{stem}.json")))
+}
+
+/// Whether `value` nests [`json::MAX_DEPTH`] levels or more: under the level of the marker's own
+/// object, such a member nests the marker past the levels that [`json::parse`] reads.
+pub(super) fn too_deep(value: &Value) -> bool {
+    nesting(value) >= json::MAX_DEPTH
 }
 
 /// The text `case` of the sentinel at `path`, or none where the sentinel cannot be read, is no regular
 /// file, is no UTF-8 or no JSON, is no object, or holds a `case` of another type.
 fn sentinel_case(path: &Path) -> Option<Text> {
-    let mut file = opened(path, OpenOptions::new().read(true)).ok()?;
-    let mut bytes = Vec::new();
-    let read = file.read_to_end(&mut bytes);
-    close(file).ok()?;
-    read.ok()?;
+    let bytes = read_through(opened(path, OpenOptions::new().read(true)).ok()?).ok()?;
     let Value::Object(record) = json::parse(&String::from_utf8(bytes).ok()?).ok()? else {
         return None;
     };
