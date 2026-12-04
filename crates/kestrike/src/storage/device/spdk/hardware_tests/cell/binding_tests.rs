@@ -20,9 +20,9 @@ use super::owner_tests::{Scratch, scripted};
 use super::record::{Binding, Provenance, Unjudged, ended};
 use super::tools::sha256_of;
 
-const SERIAL: &str = "vol0123456789abcdef0";
+pub(crate) const SERIAL: &str = "vol0123456789abcdef0";
 const OTHER_SERIAL: &str = "vol0123456789abcdef1";
-const THIRD_SERIAL: &str = "vol0123456789abcdef2";
+pub(crate) const THIRD_SERIAL: &str = "vol0123456789abcdef2";
 pub(crate) const BDF: &str = "0000:00:1f.0";
 const OTHER_BDF: &str = "0000:00:1e.0";
 const HANDOFF: &str = "cell-release";
@@ -58,7 +58,7 @@ pub(crate) fn planted(
     node(host, &format!("{name}n1"), serial);
 }
 
-fn stated(host: &Host, name: &str, serial: &str) {
+pub(crate) fn stated(host: &Host, name: &str, serial: &str) {
     let class = host.sys().join("class/nvme").join(name);
     written(class.join("serial"), &format!("{serial:<20}\n"));
 }
@@ -75,7 +75,7 @@ fn named(inputs: &Inputs, namespace: &str) -> Inputs {
     }
 }
 
-fn locked(state: &std::path::Path) -> OwnerLock {
+pub(crate) fn locked(state: &std::path::Path) -> OwnerLock {
     freed(|| OwnerLock::acquire(state).map_err(|_| "the owner lock".to_owned())).unwrap()
 }
 
@@ -1106,11 +1106,11 @@ fn a_covered_or_malformed_boot_or_instance_entry_gives_no_identity() {
 }
 
 /// A state directory whose record is approved on its host, with the recorded controller and a second EBS controller on the kernel driver, the state in which the product's release restores a device with one override write.
-struct Bound {
+pub(crate) struct Bound {
     scratch: Scratch,
-    state: PathBuf,
+    pub(crate) state: PathBuf,
     host: Host,
-    mappings: Record,
+    pub(crate) mappings: Record,
     recorded: Recorded,
     restored: PathBuf,
     untouched: PathBuf,
@@ -1128,7 +1128,7 @@ pub(crate) fn on_driver(host: &Host, bdf: &str, driver: &str) -> PathBuf {
 }
 
 impl Bound {
-    fn on(driver: &str) -> Self {
+    pub(crate) fn on(driver: &str) -> Self {
         let scratch = Scratch::new();
         let state = scratch.path().join("state");
         std::fs::create_dir(&state).unwrap();
@@ -1156,7 +1156,7 @@ impl Bound {
         }
     }
 
-    fn binder(&self) -> Binder {
+    pub(crate) fn binder(&self) -> Binder {
         Binder::new(self.host.clone(), self.state.clone())
     }
 
@@ -1168,18 +1168,18 @@ impl Bound {
         std::fs::read(mappings_path(dir)).unwrap()
     }
 
-    fn overrides(&self) -> (String, String) {
+    pub(crate) fn overrides(&self) -> (String, String) {
         let read = |path: &PathBuf| std::fs::read_to_string(path).unwrap();
         (read(&self.restored), read(&self.untouched))
     }
 
-    fn record(&self) -> Option<Vec<u8>> {
+    pub(crate) fn record(&self) -> Option<Vec<u8>> {
         std::fs::read(mappings_path(&self.state)).ok()
     }
 }
 
-const UNRESTORED: &str = "(null)\n";
-const RESTORED: &str = "\n";
+pub(crate) const UNRESTORED: &str = "(null)\n";
+pub(crate) const RESTORED: &str = "\n";
 
 fn names(entries: &[&str]) -> Vec<std::ffi::OsString> {
     entries.iter().map(std::ffi::OsString::from).collect()
@@ -1472,7 +1472,7 @@ fn the_release_of_either_form_runs_the_product_s_release_on_the_handoff_under_on
         let length = source[start..].find(to).unwrap_or_else(|| panic!("{to}"));
         &source[start..start + length + to.len()]
     }
-    let release = |source| between(source, "    pub(crate) fn release(\n", "\n    }\n");
+    let release = |source| between(source, "    pub(crate) fn release(\n", "\n    }\n}\n");
     let helpers = |source| between(source, "fn admitted_record(\n", "\npub(crate) fn reusable(");
     let (built, start) = (include_str!("binding.rs"), include_str!("binding_start.rs"));
     assert_eq!(release(built), release(start));
@@ -1483,6 +1483,8 @@ fn the_release_of_either_form_runs_the_product_s_release_on_the_handoff_under_on
     assert!(cleared(built).contains("Mappings::discard(&bind::mappings_path(lock.0.state_dir()))"));
     let order = [
         "let lock = OwnerLock::acquire(&self.state_dir)",
+        "self.release_under(lock, serial, whole)",
+        "pub(crate) fn release_under(\n        &self,\n        lock: OwnerLock,",
         "marked(&self.state_dir, &boot)",
         "admitted_record(&lock, (&instance, &boot), serial, whole)",
         "let dir = handed(&lock, &record)",

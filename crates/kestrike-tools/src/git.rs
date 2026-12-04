@@ -109,7 +109,8 @@ pub(crate) fn without_pathspec_modes(mut environ: Environ) -> Environ {
     environ
 }
 
-/// The search path of a program whose environment holds no `PATH`: the C library's default.
+/// The search path of a program whose environment holds no `PATH`: the default in glibc's source. A
+/// distribution can build glibc with another list, and musl and Apple's C library hold other lists.
 const DEFAULT_PATH: &str = "/bin:/usr/bin";
 
 /// `command` prepares `program` to start in `environ`: the child's environment holds exactly the names
@@ -117,10 +118,10 @@ const DEFAULT_PATH: &str = "/bin:/usr/bin";
 ///
 /// The start searches the child's `PATH` for a nonempty `program` without a `/`:
 ///
-/// - If this process has exactly one `PATH` entry matching the child's, or both environments omit
-///   `PATH`, the standard library searches and starts `program`. On Linux its search ends at the first
-///   candidate the kernel refuses with `ENOEXEC`, as it refuses an executable text file with no `#!`
-///   line: the start fails with `Exec format error`.
+/// - If this process's environment holds `PATH` exactly once, with the child's value, or both
+///   environments omit `PATH`, the standard library searches and starts `program`. On Linux its
+///   search ends at the first candidate the kernel refuses with `ENOEXEC`, as it refuses an
+///   executable text file with no `#!` line: the start fails with `Exec format error`.
 /// - Otherwise the command names the file [`resolved`] selects along the child's `PATH`, or along
 ///   [`DEFAULT_PATH`] if the child has none, by a path with a `/`, and passes `program` as `argv[0]`.
 ///   [`resolved`] interprets relative `PATH` entries against this process's working directory. On

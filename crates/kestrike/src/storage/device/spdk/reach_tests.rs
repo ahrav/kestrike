@@ -203,46 +203,6 @@ fn a_set_sharing_bit_in_the_scripted_namespace_page_ends_a_cd01_attach_unsupplie
 }
 
 #[test]
-fn a_restart_holds_the_admitted_record_s_pair_over_a_local_record_file_of_another_host_identifier()
-{
-    let bdf = "0000:5d:1b.1";
-    let mut setup = recorded_attach(1, Live::Recorded, bdf);
-    let admitted = admitted();
-    let filed = crate::failover::record::LocalRecord::fresh(
-        admitted.binding().clone(),
-        admitted.pair().key,
-        || Some([7; 16]),
-    )
-    .unwrap();
-    assert_ne!(filed.pair(), admitted.pair());
-    setup.lock.persist_local(&filed).unwrap();
-    let _assumed = assume_supplies(DeviceKind::Nvme);
-    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
-    let mut registration = registration_tests::ready(&env, &arena);
-    let mut disk = attach(&setup, &setup.lock, &mut registration).unwrap();
-    disk.enable_reservations(&registration).unwrap();
-    assert_eq!(disk.own(), admitted.pair());
-    assert_eq!(disk.authority_pair(), Some(admitted.pair()));
-    ready_reads(2);
-    let refused = disk
-        .single_reach()
-        .map(|reach| Fenced::single_reach(&reach, filed.pair()));
-    assert!(
-        matches!(refused, Some(None)),
-        "the statement mints no gate value for the filed record's pair"
-    );
-    disk.admit_medium(&Fenced::assumed_for(filed.pair()));
-    assert!(disk.medium_withheld());
-    let minted = disk
-        .single_reach()
-        .and_then(|reach| Fenced::single_reach(&reach, admitted.pair()));
-    disk.admit_medium(&minted.expect("the driver states single reach"));
-    assert!(!disk.medium_withheld());
-    assert_eq!(device_commands(&calls()), 0);
-    finish(disk, registration);
-}
-
-#[test]
 fn nvme_on_1d0f_cd01_attaches_with_all_four_supplies_and_a_device_other_than_the_recorded_one_is_refused()
  {
     use crate::storage::device::{LossReading, LossState};
@@ -298,6 +258,46 @@ fn nvme_on_1d0f_cd01_attaches_with_all_four_supplies_and_a_device_other_than_the
         "{refused:?}"
     );
     assert_eq!(device_commands(&calls()), 0);
+}
+
+#[test]
+fn a_restart_holds_the_admitted_record_s_pair_over_a_local_record_file_of_another_host_identifier()
+{
+    let bdf = "0000:5d:1b.1";
+    let mut setup = recorded_attach(1, Live::Recorded, bdf);
+    let admitted = admitted();
+    let filed = crate::failover::record::LocalRecord::fresh(
+        admitted.binding().clone(),
+        admitted.pair().key,
+        || Some([7; 16]),
+    )
+    .unwrap();
+    assert_ne!(filed.pair(), admitted.pair());
+    setup.lock.persist_local(&filed).unwrap();
+    let _assumed = assume_supplies(DeviceKind::Nvme);
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let mut disk = attach(&setup, &setup.lock, &mut registration).unwrap();
+    disk.enable_reservations(&registration).unwrap();
+    assert_eq!(disk.own(), admitted.pair());
+    assert_eq!(disk.authority_pair(), Some(admitted.pair()));
+    ready_reads(2);
+    let refused = disk
+        .single_reach()
+        .map(|reach| Fenced::single_reach(&reach, filed.pair()));
+    assert!(
+        matches!(refused, Some(None)),
+        "the statement mints no gate value for the filed record's pair"
+    );
+    disk.admit_medium(&Fenced::assumed_for(filed.pair()));
+    assert!(disk.medium_withheld());
+    let minted = disk
+        .single_reach()
+        .and_then(|reach| Fenced::single_reach(&reach, admitted.pair()));
+    disk.admit_medium(&minted.expect("the driver states single reach"));
+    assert!(!disk.medium_withheld());
+    assert_eq!(device_commands(&calls()), 0);
+    finish(disk, registration);
 }
 
 #[test]
