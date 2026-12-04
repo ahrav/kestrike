@@ -425,7 +425,8 @@ fn listed(folder: &Path) -> io::Result<Vec<fs::DirEntry>> {
 /// error of `EACCES` or `EPERM` ends further calls to `kind` in that directory; the walk still
 /// tests each of that directory's `.rs` names. The walk processes all pending directories,
 /// including earlier entries whose kind was a directory. If listing a directory fails
-/// with `EACCES` or `EPERM`, the walk skips that directory.
+/// with `EACCES` or `EPERM`, the walk skips that directory. The walk takes next the directory it
+/// found last, depth first, and returns the first fault it meets in that order.
 ///
 /// # Errors
 ///
