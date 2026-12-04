@@ -5651,10 +5651,8 @@ class Runbooks(unittest.TestCase):
         with self.subTest("the section narrows the entry to no one incarnation"):
             self.assertNotIn("An entry of the shard that an earlier incarnation published", section)
         with self.subTest("the entry's leaving stands between the two rows and step S1's read"):
-            marks = [section.find(mark) for mark in ("both on the telemetry route", "leaves the reports first",
-                                                     "Step S1's precondition then has no entry to read")]
-            self.assertEqual(marks, sorted(marks))
-            self.assertNotIn(-1, marks)
+            self.assertEqual(lacking(section, ("both on the telemetry route", "leaves the reports first",
+                                               "Step S1's precondition then has no entry to read")), [])
         host = ROOT / "crates/kestrike/src"
         for path, code in (("host/agent.rs", "Some(kept) => *kept = received,"),
                            ("host/agent.rs", "let older = newest.is_some_and(|at| status.incarnation < "
@@ -6294,10 +6292,9 @@ class Runbooks(unittest.TestCase):
     def test_a_committed_retirement_reads_the_shard_records_again_after_the_hosts_processes_stop(self):
         action = self.step("RB-host-replacement.md", 4).partition("**Action:**")[2].partition(
             "- **Expected invariant:**")[0]
-        order = [action.find(mark) for mark in ("stop the old host's owner and standby processes",
-                                                "read every shard record of the zone again",
-                                                "set the old host `retired`")]
-        self.assertEqual(order, sorted(set(order) - {-1}))
+        self.assertEqual(lacking(action, ("stop the old host's owner and standby processes",
+                                          "read every shard record of the zone again",
+                                          "set the old host `retired`")), [])
 
     def test_a_committed_host_change_verifies_every_host_it_starts_and_keeps_a_retired_host_stopped(self):
         retire = self.step("RB-host-replacement.md", 4)
@@ -7102,18 +7099,14 @@ class Runbooks(unittest.TestCase):
             with self.subTest("the code the step is written from", path=path, code=code):
                 self.assertIn(code, (source / path).read_text(encoding="utf-8"))
         check = report.partition("pub(crate) fn authenticated<'a>(")[2]
-        order = [check.find(code) for code in ("if found != schema {", "let writer = take_writer(", "ct_eq(tag)")]
         with self.subTest("the schema is checked ahead of the writer and the tag"):
-            self.assertEqual(order, sorted(order))
-            self.assertNotIn(-1, order)
+            self.assertEqual(lacking(check, ("if found != schema {", "let writer = take_writer(", "ct_eq(tag)")), [])
         # The start's pass skips the format check of a digest it kept, and it keeps a digest only behind that
         # digest's own check, so the step's sentence holds for the build of every host with a fresh report.
         passed = (source / "rollout/gate.rs").read_text(encoding="utf-8").partition("impl Passed {")[2]
-        order = [passed.find(code) for code in ("if self.0.contains(&Some(*digest)) {", "formats(release, digest)?;",
-                                                "self.0 = [Some(*digest), self.0[0]];")]
         with self.subTest("a pass keeps a digest only behind its format check"):
-            self.assertEqual(order, sorted(order))
-            self.assertNotIn(-1, order)
+            self.assertEqual(lacking(passed, ("if self.0.contains(&Some(*digest)) {", "formats(release, digest)?;",
+                                              "self.0 = [Some(*digest), self.0[0]];")), [])
         row = next(row for row in json.loads(committed(ALARMS))["rows"] if row["id"] == "report-schema")
         with self.subTest("the count the catalog's row reads"):
             self.assertEqual((row["signal"], row["runbook"]), ("zones.events.refused.schema", "RB-route-deploy"))
@@ -7383,6 +7376,62 @@ def packages(*edits):
 
 def package(catalog, name):
     return next(e for e in catalog["entries"] if e["id"] == name)
+
+
+def lacking(text, marks):
+    """The marks of `marks` that `text` lacks, and each one it holds ahead of a mark listed before it. `marks` stands
+    in the order the text's procedure runs, so an empty answer shows every clause, each after the ones before it."""
+    at = [text.find(mark) for mark in marks]
+    return [mark for n, mark in enumerate(marks) if at[n] == -1 or 0 <= at[n] < max(at[:n], default=-1)]
+
+
+LAPSED = "after the wave's authorization has lapsed with dispatch still stopped"
+WAVE_ABORT = (
+    "stops the reconciler's actuation",
+    "Where one counts as queued, the operator restarts the reconciler's process with its actuation still stopped",
+    "a reopened deploy phase takes the queued commands over (`ZoneLoop::open_deploy`)",
+    "The plan sends no `Handoff` command, but the gate admits one beside an installed wave",
+    "a transfer needs no authorization",
+    "an operator therefore queues its `Abandon` before actuation starts",
+    "`ZoneLoop::command` queues it while the gate does not tick",
+    "the first tick takes it before the phase sends",
+    "The loop's queue takes 64 commands (`COMMANDS_MAX`)",
+    "before any transfer's `Abandon` is queued the operator counts the transfers the readback lists",
+    "where they are more than 64, their abandons do not fit the queue",
+    "the tick that takes a part of them can send one of the rest (`ZoneLoop::deploy`)",
+    "actuation and dispatch stay stopped and the operator escalates to RB-emergency-stop's escalation owner",
+    "The gate admits a transfer only while it holds fewer than `{wave_handoffs}` in flight (`Reason::HandoffCap`)",
+    "the filled package names a `{wave_handoffs}` of at most 64",
+    "the gate's own admissions stay within the queue",
+    "every gate's rebuild, at its opening as after a restart, restores each row of the controller's action log under "
+    "no handoff cap (`Gate::rebuild`)",
+    "so the count decides",
+    "The reconciler's actuation starts again only after those reads",
+    "with no sent command left queued but such an `Abandon`",
+    LAPSED,
+    "an operator then abandons the wave's unreleased actions at the deploy gate (`Abandon`)",
+    "Where the gate is new, as after a restart of the reconciler's process or a reopened deploy phase",
+    "sends each `Abandon` only after that gate's rebuild from the controller's action log",
+    "a tick that decides an `Abandon` before the rebuild finds no action and refuses it",
+    "the rebuild then restores the action unreleased",
+    "The count of the transfers is then taken on the rebuilt gate's readback",
+    "a transfer's `Abandon` is queued after the rebuild and before actuation starts")
+HANDOFF_SENT = "the injection sends a handoff, which the abort says the plan does not"
+ABANDON_EARLY = "an abandon ahead of the authorization's lapse that is not a transfer's"
+
+
+def wave_abort_faults(entry):
+    """What keeps the abort of the wave package `entry` from its order: each clause of WAVE_ABORT it lacks or holds
+    ahead of an earlier one, ABANDON_EARLY where the text ahead of LAPSED names an abandon outside those clauses, and
+    HANDOFF_SENT where the injection names a handoff. Ahead of the lapse the clauses abandon a transfer alone, so any
+    other abandon there is one a current authorization can undo."""
+    abort = entry["restoration"]["steps"].partition("On an abort")[2]
+    ahead, lapse, _ = abort.partition(LAPSED)
+    for mark in WAVE_ABORT:
+        ahead = ahead.replace(mark, "")
+    early = bool(lapse) and "abandon" in ahead.lower()
+    sent = "handoff" in entry["injection"]["action"].lower()
+    return lacking(abort, WAVE_ABORT) + [ABANDON_EARLY] * early + [HANDOFF_SENT] * sent
 
 
 def ready(c):
@@ -9110,34 +9159,92 @@ class Gamedays(unittest.TestCase):
     def test_a_committed_wave_abort_sends_its_abandon_only_after_the_authorization_lapsed_and_actuation_started(self):
         """A restart is delivered and retried only under a current authorization of its release, so a wave's abort
         starts actuation again once the authorization has lapsed and abandons after; a handoff's abort has no such
-        guard and takes the order of the next test."""
-        stop, again, command = "stops the reconciler's actuation", "actuation starts again", "`Abandon`"
+        guard and takes the order of the next test. Two cases leave that order. A transfer has no release, so one the
+        gate admitted beside the wave is abandoned as GD-1's are, by an `Abandon` queued before actuation starts. A
+        new gate holds no action until its rebuild and refuses an `Abandon` of one, so every `Abandon` waits for the
+        rebuild. The clauses stand in the order the abort runs, and ahead of the lapse the text names no abandon but
+        the transfer's. The transfers' abandons are queued with no tick between them, so they fit the loop's queue
+        only under a handoff cap of at most its length, the number both texts state from `COMMANDS_MAX`. That cap
+        bounds what a gate admitted and not what a rebuild restores, and every gate starts with a rebuild, so on
+        every gate the operator counts the transfers and starts no actuation over more than the queue takes. A
+        command still queued is dropped by a restart of the process alone, since `open_deploy` hands a reopened
+        phase the queue, and that restart leaves actuation stopped, so the start stays behind the transfers'
+        abandons."""
         aborts = {e["id"]: e["restoration"]["steps"].partition("On an abort")[2] for e in CTX["gamedays"]["entries"]}
-        commanded = sorted(name for name, abort in aborts.items() if command in abort)
+        commanded = sorted(name for name, abort in aborts.items() if "`Abandon`" in abort)
         self.assertEqual(commanded, ["GD-1", "GD-12", "GD-13"])
+        failover = ROOT / "crates/kestrike/src/failover"
+        for code in ("pub const COMMANDS_MAX: usize = 64;",
+                     "let commands = (self.deploy.take()).map_or_else(Vec::new, |deploy| deploy.commands);"):
+            self.assertIn(code, (failover / "zone_loop/deploy.rs").read_text(encoding="utf-8"))
+        staged = (failover / "rollout/gate.rs").read_text(encoding="utf-8").partition("    fn staged(")[2]
+        staged = staged.partition("\n    }\n")[0]
+        self.assertIn("if unverified >= MAX_HOSTS {", staged)
+        self.assertNotIn("handoffs", staged)
         for name in commanded:
             if name != "GD-1":
-                order = [aborts[name].find(mark) for mark in (
-                    stop, again, "after the wave's authorization has lapsed with dispatch still stopped", command)]
-                self.assertEqual(order, sorted(set(order) - {-1}), name)
+                self.assertEqual(wave_abort_faults(package(CTX["gamedays"], name)), [], name)
             self.assertIn("is accounted for by its verification, read on the gate's record, before dispatch starts "
                           "again", aborts[name], name)
             self.assertTrue(aborts[name].endswith(
                 "Deploy dispatch in the zone stays stopped until each abandoned action is accounted for "
                 "(RB-emergency-stop step 4)."), name)
 
+    def test_a_wave_abort_that_lacks_or_misplaces_one_clause_is_named_by_that_clause(self):
+        """Each clause of the wave's abort is read by itself: the committed text without it lacks that clause alone,
+        and the text with two neighbouring clauses exchanged holds the second ahead of the first. A plan that sends a
+        handoff contradicts the abort's first sentence on handoffs. A sentence that abandons the wave's actions ahead
+        of the lapse is named where it stands ahead of the stops and where it stands ahead of the start, with the
+        command's name and without it: every clause is still there and in order."""
+        for name in ("GD-12", "GD-13"):
+            def faults(change, name=name):
+                def edit(c):
+                    steps = package(c, name)["restoration"]["steps"]
+                    package(c, name)["restoration"]["steps"] = change(steps)
+                return wave_abort_faults(package(packages(edit)["gamedays"], name))
+            for mark in WAVE_ABORT:
+                self.assertEqual(faults(lambda steps, mark=mark: steps.replace(mark, "")), [mark], name)
+            for first, second in zip(WAVE_ABORT, WAVE_ABORT[1:]):
+                def exchanged(steps, first=first, second=second):
+                    return steps.replace(first, "\0").replace(second, first).replace("\0", second)
+                self.assertEqual(faults(exchanged), [second], name)
+            sending = packages(lambda c, name=name: package(c, name)["injection"].update(
+                action=package(c, name)["injection"]["action"] + ", then a planned-handoff request for one shard"))
+            self.assertEqual(wave_abort_faults(package(sending["gamedays"], name)), [HANDOFF_SENT], name)
+            for ahead, early in (
+                    ("On an abort, an operator first stops",
+                     "On an abort, an operator abandons the wave's unreleased actions (`Abandon`) and then stops"),
+                    ("The reconciler's actuation starts again only after those reads",
+                     "An operator abandons the wave's unreleased actions. The reconciler's actuation starts again "
+                     "only after those reads")):
+                self.assertEqual(faults(lambda steps, ahead=ahead, early=early: steps.replace(ahead, early)),
+                                 [ABANDON_EARLY], (name, ahead))
+
     def test_a_committed_handoff_abort_queues_every_abandon_in_one_batch_before_actuation_starts_again(self):
         """A handoff needs no authorization, so no authorization's end stops a handoff in GD-1's abort: the gate sends
         or retries an unreleased handoff on any tick that finds it deliverable. The marks stand in the order the abort
-        runs, and the catalog holds no sentence that starts actuation before the batch is queued."""
+        runs, and the catalog holds no sentence that starts actuation before the batch is queued. The plan bounds
+        what the gate admitted and not what its rebuild restored, so the operator counts the handoffs before the
+        batch is queued. A command still queued is dropped by a restart of the process alone, and that restart
+        leaves actuation stopped: the one start stays behind the batch."""
         abort = package(CTX["gamedays"], "GD-1")["restoration"]["steps"].partition("On an abort")[2]
         marks = ("stops the reconciler's actuation",
+                 "Where one counts as queued, the operator restarts the reconciler's process with its actuation "
+                 "still stopped",
+                 "a reopened deploy phase takes the queued commands over (`ZoneLoop::open_deploy`)",
                  "an operator queues `Abandon` for every handoff the gate holds unreleased, by the ids its readback "
                  "lists (`Gate::unreleased`), in one batch",
                  "`ZoneLoop::command` queues the batch while the gate does not tick",
                  "The batch names no handoff that already verified",
                  "the loop's queue takes 64 commands (`COMMANDS_MAX`)",
                  "leaves at most two unreleased, so the batch fits the queue",
+                 "Every gate's rebuild, at its opening as after a restart, restores each row of the controller's "
+                 "action log, whatever the plan sent (`Gate::rebuild`)",
+                 "before the batch is queued the operator counts the handoffs the readback lists",
+                 "where they are more than 64, the batch does not fit the queue",
+                 "the tick that takes a part of it can send a handoff of the rest (`ZoneLoop::deploy`)",
+                 "actuation and dispatch stay stopped and the operator escalates to RB-emergency-stop's escalation "
+                 "owner",
                  "Where the gate is new, as after a restart of the reconciler's process or a reopened deploy phase",
                  "the batch is queued only after that gate's rebuild from the controller's action log",
                  "a tick that decides an `Abandon` before the rebuild finds no action and refuses it",
@@ -9147,9 +9254,7 @@ class Gamedays(unittest.TestCase):
                  "That tick grades before it takes commands and sends only after them",
                  "an `Abandon` leaves it as it is",
                  "each other handoff of the batch is abandoned on that tick, before the phase can send or retry it")
-        order = [abort.find(mark) for mark in marks]
-        self.assertNotIn(-1, order, [mark for mark, at in zip(marks, order) if at == -1])
-        self.assertEqual(order, sorted(order))
+        self.assertEqual(lacking(abort, marks), [])
         self.assertEqual(abort.count("actuation starts again"), 1)
         self.assertNotIn("then abandons", abort)
         self.assertNotIn("for every admitted handoff", abort)
@@ -9172,9 +9277,7 @@ class Gamedays(unittest.TestCase):
                  "The reconciler's actuation starts again only once the batch is queued and any such authorization "
                  "has lapsed: a handoff needs no authorization",
                  "That tick grades before it takes commands and sends only after them")
-        order = [abort.find(mark) for mark in marks]
-        self.assertNotIn(-1, order, [mark for mark, at in zip(marks, order) if at == -1])
-        self.assertEqual(order, sorted(order))
+        self.assertEqual(lacking(abort, marks), [])
         self.assertEqual(abort.count("actuation starts again"), 1)
 
     def test_a_committed_abort_stops_the_controllers_dispatch_first_and_accounts_for_each_command_sent(self):
@@ -9196,7 +9299,7 @@ class Gamedays(unittest.TestCase):
 
     def test_a_committed_abort_that_keeps_a_hold_starts_actuation_again_before_the_hold_is_cleared(self):
         abort = package(CTX["gamedays"], "GD-5")["restoration"]["steps"].partition("On an abort")[2]
-        order = [abort.find(mark) for mark in (
+        self.assertEqual(lacking(abort, (
             "reads the store's replacement receipts and shard records before any restart",
             "starts the reconciler's actuation again with the operator zone hold in place",
             "the hold the drill set while it still stands",
@@ -9204,9 +9307,7 @@ class Gamedays(unittest.TestCase):
             "the hold the operator sets by RB-zone-hold's directory edit before that start",
             "The first status after the start reads `holds.operator` true",
             "RB-control-plane's checks after a restart",
-            "RB-zone-hold's two-person step clears it", "`holds.operator` false in the next status")]
-        self.assertEqual(order, sorted(order))
-        self.assertNotIn(-1, order)
+            "RB-zone-hold's two-person step clears it", "`holds.operator` false in the next status")), [])
 
     def test_a_committed_package_whose_restoration_stops_actuation_names_the_restarts_approvals(self):
         restart = ("the effect class and the approvals of RB-control-plane step 3 for a reconciler that actuates: "
@@ -9230,9 +9331,14 @@ class Gamedays(unittest.TestCase):
 
     def test_a_committed_package_whose_abort_sends_abandon_names_each_blocked_capability_the_abort_uses(self):
         """An abort that sends `Abandon` runs a deploy phase opened under the wave values, sends a gate command, names
-        its actions by the gate's unreleased ids and reads each command's decision. The runbooks mark each of the four
-        blocked, so the package lists each among its blocked prerequisites, each in one text. GD-1's request command
-        is the handoff's, so its abort names the `Abandon` path and the controller's dispatch stop apart."""
+        its actions by the gate's unreleased ids and reads each command's decision. It starts with the stop of the
+        controller's dispatch, whose command RB-emergency-stop marks blocked. The runbooks mark each of the five
+        blocked, so the package lists each among its blocked prerequisites, each in one text. Where a sent command is
+        still queued the abort restarts the reconciler's process with its actuation still stopped; RB-control-plane
+        step 3 knows a service that actuates only as one that continues at its start, so that start is a sixth
+        blocked prerequisite. GD-1's request command is the handoff's, so its prerequisite names the `Abandon` path
+        apart; the gate's command path that GD-12 and GD-13 list for their plans' commands is the one `Abandon`
+        takes."""
         wave = ("the wave values (O-3) that open the deploy phase's gate (`rollout::Bounds::new`: `{wave_hosts}`, "
                 "`{wave_handoffs}`, `{wave_window_us}`, `{wave_progress_us}`, `{wave_hold_alarm_us}`, "
                 "`{wave_retry_us}` and `{wave_spacing_us}`), named in the filled package: " + rd.TBD)
@@ -9244,7 +9350,9 @@ class Gamedays(unittest.TestCase):
             blocked = [p for p in e["prerequisites"] if p.endswith(": " + rd.TBD)]
             self.assertIn(wave, blocked, e["id"])
             for capability in ("the deploy gate's command path", "the gate's unreleased action ids",
-                               "command's decision"):
+                               "command's decision", "the controller's dispatch stop, which the abort uses (O-12)",
+                               "a start of the reconciler's process with its actuation still stopped, which the "
+                               "abort uses where a sent command counts as queued"):
                 self.assertEqual(len([p for p in blocked if capability in p]), 1, (e["id"], capability))
         self.assertEqual(abandoning, ["GD-1", "GD-12", "GD-13"])
         handoff = package(CTX["gamedays"], "GD-1")["prerequisites"]
