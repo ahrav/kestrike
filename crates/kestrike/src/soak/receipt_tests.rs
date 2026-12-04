@@ -275,6 +275,7 @@ fn a_receipt_naming_a_retained_refusal_record_is_refused_and_the_record_survives
         fs::write(&record, bytes).unwrap();
         let refusal = open_receipt(&record, &state).err();
         results.push((name, bytes, refusal, fs::read(&record).unwrap()));
+        fs::remove_file(&record).unwrap();
     }
     remove(&state);
     for (name, bytes, refusal, kept) in results {
@@ -563,10 +564,10 @@ fn a_receipt_at_a_dangling_link_to_an_absent_reserved_name_is_refused_and_create
         let refusal = open_receipt(&link, &state).err();
         let entries = fs::read_dir(&state).unwrap().count();
         let still_link = fs::symlink_metadata(&link).map(|entry| entry.file_type().is_symlink());
-        fs::remove_file(&link).unwrap();
+        still_link.is_ok().then(|| fs::remove_file(&link).unwrap());
         results.push((name, refusal, entries, still_link.ok()));
     }
-    fs::remove_dir_all(&outside).unwrap();
+    fs::remove_dir(&outside).unwrap();
     remove(&state);
     let expected = format!("{} cannot be created", link.to_string_lossy());
     for (name, refusal, entries, still_link) in results {
