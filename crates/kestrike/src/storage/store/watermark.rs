@@ -293,7 +293,8 @@ impl Watermark {
         // Within one generation a tenure names only captures of its own session, in rising capture order, and a
         // clear precedes the next tenure's first capture. A named record above the mark therefore names a
         // checkpoint at or after the observed one, or a capture of the observed unnamed record's session
-        // `g·2^32 + 2E` or a later one.
+        // `g·2^32 + 2E` or a later one. A flip clears the checkpoint and every session of a later generation
+        // stands above `g·2^32 + 2E`, so the floor an unnamed record sets holds for its generation and each later one.
         let regressed = above
             && record.checkpoint.is_some_and(|next| match seen {
                 Seen::Named(generation, last) => {
@@ -304,7 +305,7 @@ impl Watermark {
                 }
                 Seen::Unnamed(generation, attempts) => {
                     let session = (generation.get() << 32).saturating_add(2 * u64::from(attempts));
-                    generation == record.generation && attempts != 0 && next.session < session
+                    generation <= record.generation && next.session < session
                 }
             });
         match conflicts || erased || regressed {
