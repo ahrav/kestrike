@@ -100,7 +100,9 @@ const UNHELD: &str = "the campaign's policy record is not JSON: the JSON object 
 /// records', where [`registration`] gives no reason: a refusal of the second held read of the policy
 /// record, a read returning `Ok(None)`, invalid JSON, a non-object value, or an object naming
 /// another frame or statistics. Under the records' policy: another frame or statistics pin, header
-/// keys other than those of [`HEADER`], and a refusal of the binding.
+/// keys other than those of [`HEADER`], and a refusal of the binding. The held policy record is
+/// invalid JSON where it nests past [`json::MAX_DEPTH`] levels or holds an integer of more than
+/// 4,300 digits (`json::MAX_INTEGER_DIGITS`).
 ///
 /// `report` returns the faults of its callees, with two exceptions: a fault of [`per_request`]
 /// becomes the cell's reason, and a refusal or a fault that the hit gate's judgment meets while it

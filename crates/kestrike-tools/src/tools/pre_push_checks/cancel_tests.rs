@@ -569,6 +569,48 @@ fn a_failure_line_reaches_standard_error_with_the_code_of_the_same_write_to_a_pi
     assert_eq!(written_by(name), FAILURE_LINE.repeat(2));
 }
 
+/// The probe returns `Err(143)` on call `at` (counting from 1). When `at` exceeds the malformed
+/// line's position, `formed` returns the refusal before the probe reaches call `at`.
+#[test]
+fn a_record_read_behind_a_line_s_form_check_outranks_that_line_s_refusal() {
+    use super::super::formed;
+    use crate::hook::Failure;
+    use crate::text::Text;
+
+    let valid = format!(
+        "refs/heads/x {} refs/heads/x {}",
+        "1".repeat(40),
+        "2".repeat(40)
+    );
+    let checked = |lines: &[&str], at: Option<usize>| {
+        let lines: Vec<Text> = lines.iter().map(|line| Text::from(*line)).collect();
+        let calls = Cell::new(0_usize);
+        let result = formed(&lines, || {
+            calls.set(calls.get() + 1);
+            if Some(calls.get()) == at {
+                Err(143)
+            } else {
+                Ok(())
+            }
+        });
+        let shown = match result {
+            Ok(()) => "formed".to_owned(),
+            Err(Failure::Cancelled(code)) => format!("cancelled {code}"),
+            Err(failure) => failure.to_string(),
+        };
+        (shown, calls.get())
+    };
+    let refusal = "malformed ref line: 'ref-update'".to_owned();
+    let cancelled = "cancelled 143".to_owned();
+    let mixed = [valid.as_str(), "ref-update", valid.as_str()];
+    assert_eq!(checked(&mixed, Some(2)), (cancelled.clone(), 2));
+    assert_eq!(checked(&mixed, Some(3)), (refusal.clone(), 2));
+    assert_eq!(checked(&mixed, None), (refusal, 2));
+    let whole = [valid.as_str(); 4];
+    assert_eq!(checked(&whole, Some(3)), (cancelled, 3));
+    assert_eq!(checked(&whole, None), ("formed".to_owned(), 4));
+}
+
 #[test]
 fn a_failed_batch_read_is_refused_with_exit_1() {
     if crate::restart::started_again(LINE_ROLE).is_some() {
