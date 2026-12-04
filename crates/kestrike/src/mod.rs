@@ -77,6 +77,9 @@ mod records_tests;
 mod scratch;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod seccomp;
+
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod exact_child;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]

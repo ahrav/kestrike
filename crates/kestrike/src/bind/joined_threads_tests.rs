@@ -37,7 +37,7 @@ use std::collections::VecDeque;
 use std::fs;
 use std::mem;
 use std::num::NonZero;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::OnceLock;
@@ -109,7 +109,7 @@ fn watched() -> Watch {
         k: call as u32,
     };
     // The system call's number is the first word of `seccomp_data`.
-    let mut filter = [
+    let filter = [
         statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0),
         reported(libc::SYS_exit, 3),
         reported(libc::SYS_clone3, 2),
@@ -117,30 +117,10 @@ fn watched() -> Watch {
         statement(libc::BPF_RET, libc::SECCOMP_RET_ALLOW),
         statement(libc::BPF_RET, libc::SECCOMP_RET_USER_NOTIF),
     ];
-    let program = libc::sock_fprog {
-        len: filter.len() as u16,
-        filter: filter.as_mut_ptr(),
-    };
-    // SAFETY: `PR_SET_NO_NEW_PRIVS` and `gettid` take no memory arguments,
-    // and the kernel copies the filter `program` points at during the call.
-    let (unprivileged, listener, caller) = unsafe {
-        (
-            libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0),
-            libc::syscall(
-                libc::SYS_seccomp,
-                libc::SECCOMP_SET_MODE_FILTER,
-                libc::SECCOMP_FILTER_FLAG_NEW_LISTENER,
-                &raw const program,
-            ),
-            libc::gettid(),
-        )
-    };
-    assert!(
-        unprivileged == 0 && listener >= 0,
-        "premise: this thread installs a seccomp filter with a listener"
-    );
-    // SAFETY: a nonnegative result is a descriptor this process now owns.
-    let listener = unsafe { OwnedFd::from_raw_fd(listener as i32) };
+    let listener = crate::seccomp::install(&filter, libc::SECCOMP_FILTER_FLAG_NEW_LISTENER)
+        .expect("premise: this thread installs a seccomp filter with a listener");
+    // SAFETY: `gettid` takes no memory arguments.
+    let caller = unsafe { libc::gettid() };
     (listener, caller as u32)
 }
 
