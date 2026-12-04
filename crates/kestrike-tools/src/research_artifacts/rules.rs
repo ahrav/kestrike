@@ -51,7 +51,7 @@ const BENCHES: &[u8] = b"benches";
 const BENCH_COMPONENTS: [&str; 2] = ["bench", "benchmarks"];
 
 /// One refusal. Findings order by class, then path, then detail.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
 pub struct Finding {
     pub class: &'static str,
     pub path: Text,
@@ -59,6 +59,8 @@ pub struct Finding {
 }
 
 impl Finding {
+    /// `line` is `refuses CLASS:PATH DETAIL` and a line feed, the path as [`Text::repr`] quotes it where
+    /// [`Text::is_printable`] fails, so a path that holds a line feed starts no second line.
     pub fn line(&self) -> String {
         format!(
             "refuses {}:{} {}\n",
@@ -147,11 +149,11 @@ pub fn attribute_lines(records: &[u8], head: &str) -> Result<HashMap<Vec<u8>, St
         let path = records
             .get(at + head.len() + 1..name_end)
             .unwrap_or_default();
-        let line = String::from_utf8_lossy(&records[number_end + 1..line_end]);
         at = line_end + 1;
         if !path.ends_with(b".rs") || found.contains_key(path) {
             continue;
         }
+        let line = String::from_utf8_lossy(&records[number_end + 1..line_end]);
         let Some(attribute) = attribute(&line) else {
             continue;
         };
