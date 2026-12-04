@@ -1,4 +1,5 @@
 use std::io::{BufRead, BufReader, Write};
+use std::net::Shutdown;
 use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
@@ -1125,6 +1126,7 @@ fn a_request_of_its_bound_is_served_and_one_past_it_ends_the_connection() {
         parse_reply(reply.trim_end(), 3).unwrap().replied,
         Replied::Acked
     );
+    fits.shutdown(Shutdown::Both).unwrap();
     drop(fits);
     turns(&mut server, &mut held);
     let mut over = client(scratch.path());
@@ -1142,6 +1144,8 @@ fn a_reply_for_a_client_that_left_reaches_only_that_client() {
     left.write_all(request_line(3, "run", 4, filled()).as_bytes())
         .unwrap();
     turns(&mut server, &mut held);
+    // Shutdown fails the server's write of the reply even if another process holds a copy of `left`.
+    left.shutdown(Shutdown::Both).unwrap();
     drop(left);
     let mut next = client(scratch.path());
     next.write_all(request_line(4, "run", 4, filled()).as_bytes())
@@ -1529,6 +1533,10 @@ fn a_send_to_a_peer_that_left_ends_the_remote_with_the_channel_s_end_or_its_erro
             let acked = format!("{}\n", told(0, 9, "acked"));
             (&stream).write_all(acked.as_bytes()).unwrap();
             gone.recv().unwrap();
+            if !unread {
+                // Shutdown signals EOF to the remote even if another process holds a copy of `stream`.
+                stream.shutdown(Shutdown::Both).unwrap();
+            }
             drop((stream, reader));
             tell.send(()).unwrap();
         });
@@ -1541,11 +1549,16 @@ fn a_send_to_a_peer_that_left_ends_the_remote_with_the_channel_s_end_or_its_erro
         go.send(()).unwrap();
         left.recv_timeout(Duration::from_secs(30)).unwrap();
         let sent = remote.call(asked(Op::Fill, 2, 1));
-        let ended = match unread {
-            false => "the channel ended",
-            true => "the channel: ConnectionReset",
+        // A peer that closes over an unread request resets the remote. The remote reports the reset at a read, or a broken pipe at a write after the close.
+        let ended: &[&str] = match unread {
+            false => &["the channel ended"],
+            true => &["the channel: ConnectionReset", "the channel: BrokenPipe"],
         };
-        assert_eq!(sent, Err(ended.to_owned()), "unread: {unread}");
+        let named = |error: &String| ended.contains(&error.as_str());
+        assert!(
+            sent.as_ref().is_err_and(named),
+            "unread: {unread}: {sent:?}"
+        );
         let later = remote.call(asked(Op::Fill, 3, 1));
         assert!(
             later.as_ref().is_err_and(|error| error.contains("earlier")),
