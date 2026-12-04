@@ -3726,9 +3726,12 @@ fn each_summed_line_is_the_sum_of_its_devices_rates_and_each_note_names_its_devi
         tripled = within(&tripled, &format!("{section}-2"), named, renamed);
     }
     let mut tripled = moved(&tripled, "read-rate-2", "read", 5000, 5000 * 8192);
+    tripled = moved(&tripled, "write-rate-1", "write", 2190, 2190 * 8192);
     tripled = moved(&tripled, "write-rate-2", "write", 2100, 2100 * 8192);
     for (job, side, runtime, least, greatest) in [
+        ("read-rate-1", "read", 999, 41280, 41760),
         ("read-rate-2", "read", 997, 40100, 40900),
+        ("write-rate-1", "write", 998, 17100, 17790),
         ("write-rate-2", "write", 995, 16500, 17900),
     ] {
         tripled = member(&tripled, job, side, "runtime", runtime);
@@ -3747,17 +3750,21 @@ fn each_summed_line_is_the_sum_of_its_devices_rates_and_each_note_names_its_devi
         let mut figures = Vec::new();
         for (at, device) in three.names().iter().enumerate() {
             let job = format!("{section}-{at}");
-            let figure = |key| field(&reported, &job, side, key);
-            let rate = figure("io_bytes") * 1000 / figure("runtime");
+            let own = ["io_bytes", "runtime", "bw_min", "bw_max"]
+                .map(|key| field(&reported, &job, side, key));
+            let rate = own[0] * 1000 / own[1];
             value += rate;
-            low += figure("bw_min") * 1024;
-            high += figure("bw_max") * 1024;
+            low += own[2] * 1024;
+            high += own[3] * 1024;
             notes.push(format!("job {job} on {device:?}: {rate} bytes a second"));
-            let own = ["io_bytes", "runtime", "bw_min", "bw_max"].map(figure);
             let apart = |other: &[u128; 4]| own.iter().zip(other).all(|(one, two)| one != two);
-            assert!(at < 2 || figures.iter().all(apart), "{job}: {own:?}");
+            assert!(
+                figures.iter().all(apart),
+                "{job}: {own:?} among {figures:?}"
+            );
             figures.push(own);
         }
+        assert_eq!(figures.len(), 3, "{section}");
         assert_eq!(
             (line.value(), line.low(), line.high()),
             (value, low.min(value), high.max(value)),
@@ -3771,8 +3778,8 @@ fn each_summed_line_is_the_sum_of_its_devices_rates_and_each_note_names_its_devi
         .iter()
         .map(|line| (line.value(), line.low(), line.high()));
     let summed = [
-        (125933054, 125521920, 127242240),
-        (53331174, 52463616, 54706176),
+        (126018022, 125521920, 127242240),
+        (53286843, 52190208, 54706176),
     ];
     assert_eq!(lines.collect::<Vec<(u128, u128, u128)>>(), summed);
     let note = "job read-rate-2 on \"third\": 41083249 bytes a second";
@@ -4286,6 +4293,7 @@ fn every_timed_job_of_the_recorded_output_is_held_to_the_run_time_bounds_and_its
         let longest = longest.parse::<u128>().expect("a longest sample");
         let bound = (1_000_000_000 + 10_000_000 + longest) / 1_000_000;
         let last = whole(SHAPED, job, "job_runtime", bound);
+        let last = member(&last, job, driven, "runtime", bound - 10);
         let judged = shape_judge(&made(), &shape(), &devices(), last.as_bytes());
         assert!(judged.is_ok(), "{job} at {bound} ms: {judged:?}");
         let past = whole(SHAPED, job, "job_runtime", bound + 1);
@@ -4305,7 +4313,7 @@ fn every_timed_job_of_the_recorded_output_is_held_to_the_run_time_bounds_and_its
             "{refusal:?}"
         );
     }
-    assert_eq!(bounds, [1010, 1011, 1011, 1011]);
+    assert_eq!(bounds, [1010, 1011, 1011, 1012]);
 }
 
 #[test]
@@ -4313,16 +4321,23 @@ fn the_present_mode_judges_an_output_whose_groupid_is_absent_or_mistyped_as_the_
     let made_lines = judge(&made(), OUTPUT.as_bytes()).expect("the output is judged");
     let mut absent = OUTPUT.to_owned();
     let mut mistyped = OUTPUT.to_owned();
+    let mut wrong = OUTPUT.to_owned();
     for group in 0..6 {
         let member = format!("      \"groupid\" : {group},\n");
         assert_eq!(OUTPUT.matches(&member).count(), 1, "{member}");
         absent = absent.replacen(&member, "", 1);
         let text = format!("      \"groupid\" : \"{group}\",\n");
         mistyped = mistyped.replacen(&member, &text, 1);
+        let other = format!("      \"groupid\" : {},\n", group + 7);
+        wrong = wrong.replacen(&member, &other, 1);
     }
     assert!(!absent.contains("groupid"), "{absent}");
     assert_eq!(mistyped.matches("\"groupid\" : \"").count(), 6);
-    for output in [absent, mistyped] {
+    for group in 7..13 {
+        let other = format!("      \"groupid\" : {group},\n");
+        assert_eq!(wrong.matches(&other).count(), 1, "{other}");
+    }
+    for output in [absent, mistyped, wrong] {
         let judged = judge(&made(), output.as_bytes());
         assert_eq!(judged.as_ref(), Ok(&made_lines));
     }

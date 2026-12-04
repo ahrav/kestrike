@@ -506,7 +506,7 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
             "counted up to its seconds plus 1 ms",
             "whose job_runtime is below its seconds less 1 ms",
             "a timed side whose bytes do not fit its",
-            "truncates the file it is given under --output",
+            "truncates the file it is given under --output. Each job of JOBFILE holds",
             "the four split sections of the job file hold bs_unaligned=1, and fio writes the line \
              'fio: bs_unaligned may not work with raw io' into that file once for each of them, \
              ahead of the JSON",
@@ -973,12 +973,23 @@ fn each_job_of_fio_shape_job_holds_one_description_of_the_two_files_digests() {
         "description=workload_sha256={} shape_sha256={}",
         digests[0], digests[1]
     );
-    let jobs: Vec<&str> = text.split("\n\n").collect();
+    let mut jobs: Vec<(&str, Vec<&str>)> = Vec::new();
+    for line in text.lines() {
+        let section = line
+            .strip_prefix('[')
+            .and_then(|rest| rest.strip_suffix(']'));
+        if let Some(name) = section {
+            jobs.push((name, Vec::new()));
+        } else if line.starts_with("description=") {
+            let (_, stamps) = jobs
+                .last_mut()
+                .expect("a section stands ahead of an option");
+            stamps.push(line);
+        }
+    }
     assert_eq!(jobs.len(), 6, "{text}");
-    for job in jobs {
-        let stamped = |line: &&str| line.contains("description") || line.contains("sha256");
-        let stamps: Vec<&str> = job.lines().filter(stamped).collect();
-        assert_eq!(stamps, [stamp.as_str()], "{job}");
+    for (name, stamps) in jobs {
+        assert_eq!(stamps, [stamp.as_str()], "{name}");
     }
 }
 
