@@ -801,3 +801,152 @@ fn two_ungated_units_run_one_behind_the_other_are_refused_as_not_in_step() {
     );
     assert_eq!(read(run.path(), CELL_SAMPLES), None);
 }
+
+#[test]
+fn a_run_directory_that_holds_an_identity_is_a_usage_refusal_and_keeps_its_files() {
+    let pair = Pair::golden();
+    let third = Scratch::new();
+    let record = planted(third.path(), SAMPLES, "vol0c", 4);
+    let units = [pair.units[0].path(), pair.units[1].path()];
+    let (exit, printed) = merging(third.path(), &units, None);
+    assert_eq!((exit, printed), (2, Value::Null));
+    assert_eq!(read(third.path(), RECORD), Some(format!("{record}\n")));
+    assert_eq!(read(third.path(), CELL_SAMPLES).as_deref(), Some(SAMPLES));
+}
+
+#[test]
+fn a_run_directory_whose_samples_entry_is_no_regular_file_keeps_its_record() {
+    let pair = Pair::golden();
+    let run = pair.run.path();
+    state::publish(run, RECORD, b"earlier\n").unwrap();
+    std::fs::create_dir(run.join(CELL_SAMPLES)).unwrap();
+    let (exit, printed) = pair.merged(None);
+    assert_eq!((exit, printed), (2, Value::Null));
+    assert_eq!(read(run, RECORD).as_deref(), Some("earlier\n"));
+}
+
+#[test]
+fn a_unit_with_no_record_is_refused_ahead_of_its_owner_lock() {
+    let pair = Pair::golden();
+    std::fs::remove_file(pair.units[1].path().join(RECORD)).unwrap();
+    let held = OwnerLock::acquire(pair.units[1].path()).unwrap();
+    let refusal = refused(&pair, None);
+    drop(held);
+    let named = refusal.starts_with("unit 2 ") && refusal.ends_with(": no cell-record");
+    assert!(named, "{refusal}");
+}
+
+#[test]
+fn a_samples_file_with_a_get_under_load_or_a_row_of_eight_fields_is_refused() {
+    let opening = SAMPLES.lines().nth(1).unwrap();
+    assert!(opening.starts_with("{\"phase\":\"load\""), "{opening}");
+    let rows = [
+        ("[1,1,1,\"get\",0,4096,\"hit\"]", "holds a get under load"),
+        (
+            "[1,1,1,\"fill\",0,4096,\"acked\",1]",
+            "holds no whole load in its place",
+        ),
+    ];
+    for (row, named) in rows {
+        let mut pair = Pair::golden();
+        let planted = format!("{opening}\n{row}\n");
+        let text = SAMPLES.replacen(&format!("{opening}\n"), &planted, 1);
+        let (dir, record) = pair.unit(1);
+        resampled(dir, record, &text);
+        let refusal = refused(&pair, None);
+        let unit_named = refusal.starts_with("unit 2 ") && refusal.contains(named);
+        assert!(unit_named, "{row}: {refusal}");
+    }
+}
+
+#[test]
+fn a_record_or_an_identity_that_lacks_a_key_of_the_measure_command_is_refused() {
+    for key in ["commit", "shape", "hugepages", "cpus", "seed"] {
+        let mut pair = Pair::golden();
+        for at in 0..2 {
+            let (dir, record) = pair.unit(at);
+            record.as_object_mut().unwrap().remove(key);
+            rewritten(dir, record);
+        }
+        let refusal = refused(&pair, None);
+        let named = "cell-record is not of the form the measure command writes";
+        assert!(
+            refusal.starts_with("unit 1 ") && refusal.contains(named),
+            "{key}: {refusal}"
+        );
+    }
+    let pair = Pair::golden();
+    let dir = pair.units[1].path();
+    let mut identity: Value = serde_json::from_str(&read(dir, IDENTITY).unwrap()).unwrap();
+    identity.as_object_mut().unwrap().remove("bytes");
+    state::publish(dir, IDENTITY, format!("{identity}\n").as_bytes()).unwrap();
+    let refusal = refused(&pair, None);
+    let named = "cell-identity is not of the form the measure command writes";
+    assert!(
+        refusal.starts_with("unit 2 ") && refusal.contains(named),
+        "{refusal}"
+    );
+}
+
+#[test]
+fn units_compare_by_the_six_members_of_their_shape_and_each_keeps_its_file_s_digest() {
+    let shape = |digest: &str, read_ahead: u64| {
+        json!({
+            "read_ops": 2,
+            "read_commands": 4,
+            "read_ahead": read_ahead,
+            "buffer_bytes": 16_384,
+            "table_depth": 8,
+            "metadata_commands": 1,
+            "sha256": digest.repeat(64),
+        })
+    };
+    let mut pair = Pair::golden();
+    set(&mut pair, 0, "shape", shape("a", 0));
+    set(&mut pair, 1, "shape", shape("b", 0));
+    let (exit, record) = pair.merged(None);
+    assert_eq!(exit, 0, "{record}");
+    let digests = [0, 1].map(|unit| record["units"][unit]["shape_sha256"].clone());
+    assert_eq!(digests, ["a".repeat(64), "b".repeat(64)]);
+    assert_eq!(record["shape"], shape("a", 0));
+    set(&mut pair, 1, "shape", shape("a", 1));
+    let refusal = refused(&pair, None);
+    let named = refusal.starts_with("unit 2 ") && refusal.ends_with("differs from unit 1 in shape");
+    assert!(named, "{refusal}");
+    set(&mut pair, 1, "shape", Value::Null);
+    let refusal = refused(&pair, None);
+    assert!(
+        refusal.ends_with("differs from unit 1 in shape"),
+        "{refusal}"
+    );
+}
+
+#[test]
+fn the_merge_s_entry_turns_the_file_size_signal_into_an_error_ahead_of_the_command() {
+    let entry = "fn merge() {\n    if let Err(why) = super::tools::limits_as_errors() {\n        \
+                 std::process::exit(usage(&why));\n    }\n    std::process::exit(command(";
+    assert_eq!(include_str!("merge.rs").matches(entry).count(), 1);
+}
+
+#[test]
+fn a_unit_s_directory_given_through_a_link_is_refused_by_its_unit() {
+    let (pair, side) = (Pair::golden(), Scratch::new());
+    let link = side.path().join("unit");
+    std::os::unix::fs::symlink(pair.units[1].path(), &link).unwrap();
+    let (exit, record) = merging(pair.run.path(), &[pair.units[0].path(), &link], None);
+    let refusal = record["refusal"].as_str().unwrap();
+    let named = refusal.starts_with("unit 2 ") && refusal.contains("a directory of mode 0700");
+    assert!(exit == 1 && named, "{record}");
+    assert_eq!(read(pair.run.path(), CELL_SAMPLES), None);
+}
+
+#[test]
+fn a_refused_merge_removes_the_staging_file_an_interrupted_merge_left() {
+    let mut pair = Pair::golden();
+    let staged = pair.run.path().join(format!("{CELL_SAMPLES}.tmp"));
+    std::fs::write(&staged, b"partial\n").unwrap();
+    set(&mut pair, 1, "exit", 1.into());
+    let refusal = refused(&pair, None);
+    assert!(refusal.contains("reads exit 1"), "{refusal}");
+    assert!(!staged.exists());
+}

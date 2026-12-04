@@ -5,7 +5,7 @@ use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::ops::Range;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Value, json};
@@ -29,32 +29,43 @@ the run's directory:
   <test executable> --ignored --exact storage::device::spdk::hardware_tests::cell::merge::merge --nocapture
 Required variables:
   KESTRIKE_CELL_STATE          the run's directory, an absolute path: mode 0700, owned by the command's user,
-                               outside /run and none of the units' directories; each missing level is made
-                               with mode 0700
+                               outside /run, none of the units' directories by device and inode, and holding
+                               no cell-identity, which every unit's directory holds; each missing level is
+                               made with mode 0700
   KESTRIKE_CELL_UNITS          the units' state directories, 1 to 64 absolute paths joined by ':', each once
 Optional:
   KESTRIKE_CELL_GENERATOR_PPM  the bound on each unit's generator share in parts per million, 1 to 1000000;
                                250000 where unset
-The merge removes the run directory's cell-record and cell-samples of an earlier merge first. It holds the owner
-lock of the run's directory and of each unit's, and reads each unit's cell-record, cell-identity and cell-samples
+The merge first removes every cell-record and cell-samples that stands in the run's directory, with the
+staging file an interrupted merge left beside each, behind a check
+that both are regular files or absent. The two files are published one behind the other: a merge that ends
+between them leaves a cell-samples with no cell-record, which the next merge removes. It holds the owner lock of
+the run's directory and of each unit whose
+cell-record stands, and reads each unit's cell-record, cell-identity and cell-samples
 once each, through one descriptor. A unit's samples file holds the header its record names and the five phases in
 order, and the units' files and the merged file stand in memory together: at most about 16 GiB.
-It refuses, naming the unit: a unit's directory whose owner lock is held; a record, identity or samples file
+It refuses, naming the unit: a unit's directory that is no directory of mode 0700 owned by the command's user
+or whose owner lock is held; a record, identity or samples file
 that is missing, of another form or not the form the measure command writes; a record whose exit is not 0; a
 samples file whose SHA-256 is not its record's samples_sha256, or that lacks its record's header or the five
-phases in order; a generator of null, or a share_ppm at or above the bound; units that differ in form, run,
-cycle, kind, class, seed, commit, executable_sha256, tools_sha256, workload_sha256 or shape; two units of one
+phases in order, or holds a get under load or refill; a generator of null, or a share_ppm at or above the
+bound; units that differ in form, run,
+cycle, kind, class, seed, commit, executable_sha256, tools_sha256, workload_sha256 or the six members of shape; two
+units of one
 device (a serial or a namespace in common) or of one owner CPU (cpus.owner); hugepages set in one unit and not
 another, shares that differ, or shares that sum past the most free pages a unit read; units not in step, where
 one unit begins a phase before another unit ended the phase ahead of it; and a merged file that would pass
 8 GiB.
 The merged cell-samples holds the units' common header, each phase once with the earliest begin_us, for restart
 and refill the least command_us, and the latest end_us, and each unit's rows in the order of KESTRIKE_CELL_UNITS.
-The run's cell-record holds the compared keys; each unit's state, serial, namespace, cpus, samples_sha256,
-generator and hugepages; for each phase and unit begin_us, end_us, rows, hit_bytes (gets that hit) and
+The run's cell-record holds the compared keys, shape as unit 1 read it; each unit's state, serial, namespace,
+cpus, samples_sha256, shape_sha256, generator and hugepages; for each phase and unit begin_us, end_us, rows,
+hit_bytes (gets that hit) and
 fill_bytes (fills acknowledged), with their sums; bound_ppm; the merged file's samples_sha256; refusal; and exit.
 The merge reads no boot and no device: the operator hands it the directories of one run and keeps them stable
-from the units' runs to the merge, and the merge holds no defence against a directory replaced in between. No
+from the units' runs to the merge, and the merge holds no defence against a directory replaced in between. Every
+unit ran on one host in one boot and read one monotonic clock; the operator holds the units to that, and the
+merge compares their readings as they stand. No
 judge runs on the merged file.
 Exit 0: the merged cell-samples and the run's cell-record are written and RECORD is printed. Exit 1: a refusal,
 with the record's refusal and no samples file, or a write that failed. Exit 2: this text, for a variable, the
@@ -133,10 +144,15 @@ fn quoted(text: &str) -> Option<&str> {
 
 fn row(line: &str) -> Option<(&str, &str, u64)> {
     let inner = line.strip_prefix('[')?.strip_suffix(']')?;
-    let fields: Vec<&str> = inner.split(',').collect();
-    let [intended, start, end, op, key, bytes, outcome] = fields.as_slice() else {
+    let mut split = inner.split(',');
+    let mut fields = [""; 7];
+    for field in &mut fields {
+        *field = split.next()?;
+    }
+    if split.next().is_some() {
         return None;
-    };
+    }
+    let [intended, start, end, op, key, bytes, outcome] = fields;
     [intended, start, end, key]
         .into_iter()
         .try_for_each(|field| number(field).map(drop))?;
@@ -197,6 +213,9 @@ pub(crate) fn parts(text: &str, header: &str) -> Result<Vec<Part>, String> {
             let Some((op, outcome, bytes)) = row(line) else {
                 break (at, closing(line, phase).ok_or_else(unread)?);
             };
+            if op == "get" && matches!(phase, "load" | "refill") {
+                return Err(format!("the samples file holds a get under {phase}"));
+            }
             let summed = |sum: u64| {
                 sum.checked_add(bytes)
                     .ok_or("the samples file's bytes pass u64")
@@ -299,7 +318,27 @@ fn head(dir: &Path, bound_ppm: u64) -> Result<Head, String> {
             "the generator's share of {share} ppm is at or above the bound of {bound_ppm}"
         ));
     }
+    let keyed = (COMPARED
+        .iter()
+        .chain(&["cpus", "hugepages", "samples_sha256"]))
+    .all(|key| record.get(key).is_some());
+    let texts = ["run", "kind", "class", "commit", "workload_sha256"];
+    let typed = texts.iter().all(|key| record[key].is_string())
+        && ["seed", "cycle"].iter().all(|key| record[key].is_u64());
+    if !(keyed && typed) {
+        return Err(format!(
+            "{RECORD} is not of the form the measure command writes"
+        ));
+    }
     let identity = read_json(dir, IDENTITY)?;
+    if ["run", "cycle", "bytes"]
+        .iter()
+        .any(|key| identity.get(key).is_none())
+    {
+        return Err(format!(
+            "{IDENTITY} is not of the form the measure command writes"
+        ));
+    }
     if ["run", "cycle"]
         .iter()
         .any(|key| identity[key] != record[key])
@@ -334,6 +373,10 @@ fn unit(dir: &Path, head: Head) -> Result<Unit, String> {
         len,
     } = head;
     let mut bytes = Vec::new();
+    let room = usize::try_from(len.saturating_add(1)).ok();
+    if room.is_none_or(|room| bytes.try_reserve_exact(room).is_err()) {
+        return Err(format!("{SAMPLES}: no memory for its {len} bytes"));
+    }
     let read = file.take(len.saturating_add(1)).read_to_end(&mut bytes);
     read.map_err(|error| format!("{SAMPLES}: {:?}", error.kind()))?;
     if bytes.len() as u64 != len
@@ -386,6 +429,10 @@ fn passes(limit: u64) -> String {
 pub(crate) fn read_units(given: &Given, limit: u64) -> Result<(Vec<OwnerLock>, Vec<Unit>), String> {
     let (mut locks, mut heads) = (Vec::new(), Vec::new());
     for (k, dir) in given.units.iter().enumerate() {
+        let sealed = std::fs::symlink_metadata(dir.join(RECORD));
+        if !sealed.is_ok_and(|meta| meta.is_file()) {
+            return Err(named(k, dir)(format!("no {RECORD}")));
+        }
         let lock = OwnerLock::acquire(dir);
         let lock =
             lock.map_err(|error| named(k, dir)(format!("the owner lock: {:?}", error.kind())))?;
@@ -406,13 +453,22 @@ pub(crate) fn read_units(given: &Given, limit: u64) -> Result<(Vec<OwnerLock>, V
     Ok((locks, units))
 }
 
+fn membered(shape: &Value) -> Value {
+    let mut members = shape.clone();
+    if let Some(members) = members.as_object_mut() {
+        members.remove("sha256");
+    }
+    members
+}
+
 pub(crate) fn apart(units: &[Unit]) -> Result<(), String> {
     let first = &units[0];
+    let differs = |unit: &Unit, key: &str| match key {
+        "shape" => membered(&unit.record[key]) != membered(&first.record[key]),
+        _ => unit.record[key] != first.record[key],
+    };
     for (k, unit) in units.iter().enumerate().skip(1) {
-        if let Some(key) = COMPARED
-            .iter()
-            .find(|&&key| unit.record[key] != first.record[key])
-        {
+        if let Some(key) = COMPARED.iter().find(|&&key| differs(unit, key)) {
             return Err(named(k, &unit.dir)(format!("differs from unit 1 in {key}")));
         }
     }
@@ -575,6 +631,7 @@ pub(crate) fn record(
             "namespace": unit.namespace,
             "cpus": unit.record["cpus"],
             "samples_sha256": unit.record["samples_sha256"],
+            "shape_sha256": unit.record["shape"]["sha256"],
             "generator": unit.record["generator"],
             "hugepages": unit.record["hugepages"],
         })
@@ -599,12 +656,18 @@ fn prepared(given: &Given, user: u32) -> Result<(), String> {
     let stated = |why: String| format!("KESTRIKE_CELL_STATE: {why}");
     settled(&given.state, user)?;
     state_rule(&given.state, user).map_err(stated)?;
-    let run = std::fs::canonicalize(&given.state);
-    let run = run.map_err(|error| stated(format!("{:?}", error.kind())))?;
-    let unit = |dir: &PathBuf| std::fs::canonicalize(dir).is_ok_and(|dir| dir == run);
-    match given.units.iter().any(unit) {
-        true => Err(stated("the directory of a unit".to_owned())),
-        false => Ok(()),
+    let placed = |dir: &Path| std::fs::metadata(dir).map(|meta| (meta.dev(), meta.ino()));
+    let run = placed(&given.state).map_err(|error| stated(format!("{:?}", error.kind())))?;
+    let unit = |dir: &PathBuf| placed(dir).is_ok_and(|dir| dir == run);
+    if given.units.iter().any(unit) {
+        return Err(stated("the directory of a unit".to_owned()));
+    }
+    match std::fs::symlink_metadata(given.state.join(IDENTITY)) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(stated(format!("{IDENTITY}: {:?}", error.kind()))),
+        Ok(_) => Err(stated(format!(
+            "the directory of a measure unit, which holds {IDENTITY}"
+        ))),
     }
 }
 
@@ -616,7 +679,12 @@ fn cleared(state: &Path) -> Result<(), String> {
             Ok(_) => return Err(format!("{name}: no regular file")),
             Err(error) => return Err(format!("{name}: {:?}", error.kind())),
         }
-        state::remove(state, name).map_err(|error| format!("{name}: {:?}", error.kind()))?;
+    }
+    for name in [RECORD, SAMPLES] {
+        for name in [format!("{name}.tmp"), name.to_owned()] {
+            let removed = state::remove(state, &name);
+            removed.map_err(|error| format!("{name}: {:?}", error.kind()))?;
+        }
     }
     Ok(())
 }
@@ -643,7 +711,9 @@ pub(crate) fn command(var: &dyn Fn(&str) -> Option<OsString>, out: &mut impl Wri
     if let Err(why) = cleared(&given.state) {
         return usage(&why);
     }
-    let (units, outcome) = match read_units(&given, FILE_LIMIT) {
+    let ruled = (given.units.iter().enumerate())
+        .try_for_each(|(k, dir)| state_rule(dir, user).map_err(named(k, dir)));
+    let (units, outcome) = match ruled.and_then(|()| read_units(&given, FILE_LIMIT)) {
         Ok((locks, units)) => {
             let checked = apart(&units).and_then(|()| in_step(&units));
             let outcome = checked.and_then(|()| Ok((merged(&units, FILE_LIMIT)?, summed(&units)?)));
@@ -673,6 +743,10 @@ pub(crate) fn command(var: &dyn Fn(&str) -> Option<OsString>, out: &mut impl Wri
         written["samples_sha256"] = Value::Null;
         written["refusal"] = format!("{RECORD}: {:?}", error.kind()).into();
         written["exit"] = 1.into();
+        let line = format!("{written}\n");
+        if state::publish(&given.state, RECORD, line.as_bytes()).is_err() {
+            let _ = state::remove(&given.state, RECORD);
+        }
     }
     drop(lock);
     let exit = i32::from(written["exit"] != 0);
@@ -686,6 +760,9 @@ pub(crate) fn command(var: &dyn Fn(&str) -> Option<OsString>, out: &mut impl Wri
 #[test]
 #[ignore = "needs a cell's run: the state directories of its measure units and the KESTRIKE_CELL_* variables of the merge's usage text"]
 fn merge() {
+    if let Err(why) = super::tools::limits_as_errors() {
+        std::process::exit(usage(&why));
+    }
     std::process::exit(command(
         &|name| std::env::var_os(name),
         &mut io::stdout().lock(),
