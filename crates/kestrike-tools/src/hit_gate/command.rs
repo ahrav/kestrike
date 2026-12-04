@@ -1,6 +1,7 @@
 //! One library entry serves the hit gate's commands `check`, `schedule` and `judge`. [`run`] parses its
-//! arguments before any read, reads the manifest and the catalog, then the command's own inputs, and
-//! writes the command's text once, after every read and check. [`run`] returns 0, 1, 2 or 120.
+//! arguments before any file read. A help request writes its help text and returns; any other
+//! command reads the manifest and the catalog, then the command's own inputs, and writes the
+//! command's text once, after every read and check. [`run`] returns 0, 1, 2 or 120.
 
 use std::ffi::OsString;
 use std::io::{self, Write};
