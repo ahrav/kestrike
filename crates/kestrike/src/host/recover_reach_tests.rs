@@ -1279,8 +1279,11 @@ fn a_fresh_admission_over_a_locked_mapping_of_another_reach_than_the_record_refu
         let store = fresh_store(single(fresh_tests::shard_record(0), record));
         let setup = owner_setup();
         let mut written = crate::bind::mappings_tests::sample(None);
+        let bdf = mapped_at(locked).bdf;
         written.nvme = Some(mapped_at(locked));
         written.write(&setup.state.join("mappings")).unwrap();
+        std::fs::remove_file(setup.host().pci(&bdf).join("driver")).unwrap();
+        crate::storage::device::bind_driver(setup.host(), &bdf, crate::bind::VFIO);
         let (disk, control) = disk_over(&device, Some(locked), own);
         let connected = Rc::new(std::cell::Cell::new(false));
         let called = Rc::clone(&connected);
@@ -1313,10 +1316,10 @@ fn a_fresh_admission_over_a_locked_mapping_of_another_reach_than_the_record_refu
         (Reach::Attached, Reach::Instance),
         (Reach::Instance, Reach::Attached),
     ] {
-        let (_, attempts, connected) = fresh(record, record);
+        let (refusal, attempts, connected) = fresh(record, record);
         assert_eq!(
-            (attempts, connected),
-            (1, true),
+            (refusal, attempts, connected),
+            (None, 1, true),
             "premise: the admission passes over a locked mapping of the record's reach {record:?}, and the bump and connect follow"
         );
         assert_eq!(

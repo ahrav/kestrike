@@ -212,6 +212,23 @@ fn only_an_id_of_the_active_namespace_list_is_listed() {
         !namespace_listed(0, 0, list(active)),
         "ID 0 over an empty list"
     );
+    let reserved: &'static [u32] = &[1, 3, u32::MAX];
+    for nsid in [0, u32::MAX] {
+        let mut walked = 0;
+        let listed = namespace_listed(nsid, reserved[0], |id| {
+            walked += 1;
+            list(reserved)(id)
+        });
+        assert_eq!(
+            (listed, walked),
+            (false, 0),
+            "ID {nsid:#x} names no single namespace, though the list holds it, and takes no step of the walk"
+        );
+    }
+    assert!(
+        namespace_listed(u32::MAX - 1, 1, list(&[1, u32::MAX - 1])),
+        "control: the highest individual ID is listed"
+    );
     let mut steps = 0;
     let stuck = namespace_listed(9, 2, |id| {
         steps += 1;
