@@ -20,8 +20,9 @@ the runner applies them only in its scratch worktrees.
 
 The run judges the invoking checkout's `HEAD`, and the plant store must match
 it: a plant file that differs from `HEAD` is rejected. In that checkout the
-run writes `verification/plants/score.json` and leaves the index, the refs,
-the stash, the configuration and every other file as they were. Its Git
+run writes `target/plants/score.json`, a path the repository ignores, and
+leaves the index, the refs, the stash, the configuration and every other file
+as they were. Its Git
 commands read no replacement object (`refs/replace`). Its work lies
 in `--work`, by default a new directory under `$TMPDIR`, which it keeps as
 the run's evidence. The work directory lies outside the checkout, on a mount
@@ -147,7 +148,8 @@ the head, and for a miss its `miss_cause`. A swept miss is one sample: a
 rerun at the same commit builds another archive and sweeps other seeds. The
 base archive's digest is null when no seed check built it or its build failed.
 The `campaign` digest is of the file read at the start; replacing the binary
-during a run is unsupported. A reason names the work directory as `<work>`.
+during a run is unsupported, and so is replacing `target` or `target/plants`
+of the checkout, which the run judges once, at its start. A reason names the work directory as `<work>`.
 
 Exit 0: every plant is caught or missed and every miss has its cause. Exit 1:
 a miss has no `miss_cause`. Exit 3: no miss lacks its cause, and a plant has
@@ -157,11 +159,12 @@ worktree it could not remove or could not list, could not load `scripts/red-gree
 shared-directory refusals it applies, or failed outside a plant. Exit 2:
 rejected input, found before any worktree: a plant whose record or patch is
 missing, no regular file or malformed, whose record or patch passes 1 MiB or
-differs from the regular file `HEAD` holds, whose id is `score.json`, passes 245 bytes or is one `campaign` cannot take
+differs from the regular file `HEAD` holds, whose id passes 245 bytes or is one `campaign` cannot take
 in `plant-<id>`, whose `proof` holds a NUL or is no UTF-8 text, that names a
 profile `campaign` cannot take, or whose
 patch changes other paths than its `files` or renames, copies, deletes or changes a mode; a plant store that is
 a link, differs from `HEAD` (ignored files included) or cannot be read;
+a `target` or `target/plants` of the checkout that is a link or no directory;
 an unknown `--plant`; a `--runs` below 300; a Git variable that points Git at
 another repository or index; a checkout whose `Cargo.lock` is missing, a link or no regular file; a `--campaign`
 that names no executable; a work directory inside the checkout, under an
@@ -208,7 +211,8 @@ COUNTERS = ("next", "runs", "pass", "suspects")
 HANDLED = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 FLOOR = 300
 STORE = Path("verification") / "plants"
-SCORE = "score.json"
+# The run's score, from the top of the checkout: a path under the build directory, which `.gitignore` names.
+SCORE = Path("target") / "plants" / "score.json"
 BACKLOG = "backlog holds "
 # `is_backlog_hold` and `OMITTED_REFUSALS` in crates/sim-host/src/runner.rs judge the same report the same way.
 BACKLOG_END = "; dispose findings or raise backlog"
@@ -421,7 +425,6 @@ def load_plant(top, head, directory):
         raise Rejected(f"{name}: plant.json holds exactly the fields {', '.join(FIELDS)}")
     fix = record["fix"]
     checks = (
-        (name != SCORE, f"id is another name than {SCORE}, the path of the run's score"),
         (len(name) <= ID_BOUND, f"id holds at most {ID_BOUND} bytes, so the proof's logs plant-<id>.out and "
                                 "plant-<id>.err are file names"),
         (record["id"] == name and all(" " <= c <= "~" for c in name) and name == name.strip(),
@@ -520,7 +523,7 @@ def load_plants(top, head, chosen):
     """The plants of the store, checked, and those `chosen` names, or all of them. The store holds a directory
     for each plant directory `head` holds."""
     directory = top / STORE
-    # The score is written into the store, so the store and its parent are real directories of the checkout.
+    # The store is judged against `HEAD`, so the store and its parent are real directories of the checkout.
     linked = [path for path in (top / STORE.parent, directory) if path.is_symlink()]
     if linked:
         raise Rejected(f"{linked[0]} is a link; the plant store must be a directory of the checkout")
@@ -540,8 +543,7 @@ def load_plants(top, head, chosen):
         raise Rejected(f"no plant named {', '.join(unknown)}")
     changed = [
         line[3:] for line in git(top, "status", "--porcelain", "--untracked-files=all", "--ignored", "--",
-                                 str(STORE)).stdout
-        .splitlines() if not Path(line[3:]).name.lstrip(".").startswith(SCORE)
+                                 str(STORE)).stdout.splitlines()
     ]
     if changed:
         raise Rejected(f"the plant store differs from HEAD at {', '.join(changed)}; commit the plants first")
@@ -1100,7 +1102,7 @@ def run_store(run, plants):
             settle(run, plant, record, judge, tree)
         if record["result"] == "missed":
             record["miss_cause"] = plant["miss_cause"]
-        # The score is a tracked file, so its reasons name the work directory by a placeholder.
+        # A score reads the same wherever its run worked, so its reasons name the work directory by a placeholder.
         record["reason"] = record["reason"].replace(str(run.args.work), "<work>")
         print(f"{plant['id']}: {record['result']}", file=sys.stderr, flush=True)
     return [record for _, record, _ in entries]
@@ -1364,6 +1366,12 @@ def prepare(args):
     if head.returncode != 0:
         raise Rejected("the checkout names no HEAD commit")
     plants = load_plants(top, head.stdout.strip(), args.plant)
+    # The score is written under the checkout, so each directory on its path is absent or a real directory there:
+    # a link would send the score, and the staging file beside it, to another place.
+    for place in ((top / SCORE).parent.parent, (top / SCORE).parent):
+        if place.is_symlink() or (place.exists() and not place.is_dir()):
+            raise Rejected(f"{place} is {'a link' if place.is_symlink() else 'no directory'}; the score's directory "
+                           "must be a directory of the checkout")
     try:
         if (top / "Cargo.lock").is_symlink() or not (top / "Cargo.lock").is_file():
             raise OSError(0, "no regular file")
@@ -1383,11 +1391,13 @@ def prepare(args):
     except OSError as error:
         raise Rejected(f"the campaign binary cannot be read: {error}") from error
     args.work = work_directory(args, top)
-    return top, head.stdout.strip(), plants, lock, top / STORE / SCORE
+    return top, head.stdout.strip(), plants, lock, top / SCORE
 
 
 def publish(target, written):
-    """Replaces `target` with `written` through a staging file this call creates under a fresh name beside it."""
+    """Replaces `target` with `written` through a staging file this call creates under a fresh name beside it,
+    in a directory it creates where the checkout holds none."""
+    target.parent.mkdir(parents=True, exist_ok=True)
     descriptor, staged = tempfile.mkstemp(prefix=f".{target.name}.", dir=target.parent)
     try:
         umask = os.umask(0)

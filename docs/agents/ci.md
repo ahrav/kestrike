@@ -1938,6 +1938,56 @@ One line clears every finding of that class in that file. The scanner's other
 findings print and never block. A pushed ref with no comparison base prints
 that its scan was skipped; CI still scans the pull request.
 
+The hook also runs `scripts/scan-research-artifacts.py --head TIP` on every
+pushed tip that the push sends, with or without a comparison base, from the
+copy beside `scripts/pre-push-checks.py`. The scan reads the tip's whole tree through Git
+and fails the push when the tree holds a bench target of a `Cargo.toml`, a
+benchmark crate (Criterion, Divan, Iai and their kin, by the scan's list) in
+a manifest's dependency tables, a path under a `benches` directory or with a
+component named `bench` or `benchmarks`, a Rust file with a line that starts
+with `#[bench]` or `#![feature(test)]`, or a file named as a profiler's
+output. The
+hook runs the same scan on each other commit the push sends, merges' side
+branches included: a commit the tip reaches that neither the destination, as
+this clone's remote-tracking refs and the pushed ref's remote commit show it,
+nor `origin/main` reaches. A commit that holds such a file therefore fails
+the push although a later commit removed it, since the destination would keep
+the file in its history; the failure line names the commit, and the repair
+is to rewrite the commits that are not pushed yet. Each of those commits is
+judged as a tip is, so an admission and its target enter in one commit. In a
+clone that holds neither a commit of the destination nor `origin/main`,
+nothing bounds the history, and the hook scans the tip alone. A tip that the
+destination or `origin/main` already reaches is no commit the push sends and
+is not scanned, so a new ref or tag at an old commit of `main`, whose tree
+may hold what the rule refuses today, is pushed as before. That
+is the part of [the rule on research artifacts](../../AGENTS.md#what-gets-committed)
+a program can read. `verification/end-to-end-benchmarks.json` admits an
+end-to-end benchmark with a reason, in one of two forms: its manifest and
+bench target name, which admits the target, the paths `benches/<name>.rs`
+and `benches/<name>/` beside the manifest and the manifest's benchmark
+crates, which it declares itself and does not inherit from
+`[workspace.dependencies]` of the root; or a path, a file or with a `/` at its end a directory, which admits
+what the scan refuses there by a path or a line. A target entry admits its
+paths only where Cargo builds the target from them: beside a manifest of the
+tree that declares the bench target, or that declares no such target and
+holds a `[package]` that does not turn `autobenches` off; a declared
+target's `path` narrows it to the source file and its directory, as the
+scan's header states, no entry admits a path that is a link or a
+submodule, and an entry that admits nothing the scan refuses
+fails the scan, so the file names no test cell and no path that passes the
+scan by itself: the open-loop hit gate takes no entry. The scan's header gives
+the file names, the crates, the admission's forms and its exit codes. The
+scan passes a benchmark written as a test, a module or a `[[test]]` target
+outside those paths and without those lines, a harness crate outside its
+list, and notes, logs or figures under any name; the
+rule covers them and review reads for them. In CI the `comment-policy` job's
+`Hook regression tests` step runs `scripts/test-agent-hooks.py`, which holds
+the scan's cases and scans the checkout's head, on a pull request its test
+merge. No step of its own runs the scan, and no step reads the commits
+between a pull request's base and its head: a commit that went out past the
+hook and whose file a later commit removed reaches the branch unseen by CI,
+and review reads the pull request's commits for it.
+
 ## Lane evidence and flaky tests
 
 Reviewers and authors apply these rules to CI results;

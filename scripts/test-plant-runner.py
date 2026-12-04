@@ -65,7 +65,7 @@ STAND_IN = textwrap.dedent(
         log.write(json.dumps(args) + "\n")
     # With `STANDIN_BLOCK_SCORE`, each call makes that path a directory.
     if os.environ.get("STANDIN_BLOCK_SCORE"):
-        Path(os.environ["STANDIN_BLOCK_SCORE"]).mkdir(exist_ok=True)
+        Path(os.environ["STANDIN_BLOCK_SCORE"]).mkdir(parents=True, exist_ok=True)
 
     def option(name):
         return args[args.index(name) + 1]
@@ -590,7 +590,7 @@ class Fixture(unittest.TestCase):
         self.stand_in.chmod(0o755)
         self.log = self.scratch / "calls.jsonl"
         self.log.touch()
-        self.score = self.store / "score.json"
+        self.score = self.repo / "target" / "plants" / "score.json"
         self.work = self.scratch / "work"
         self.recorded = self.scratch / "runner.pid"
 
@@ -1841,6 +1841,34 @@ class Exits(Fixture):
         self.rejected(self.run_plants("p-miss"), "is a link; the plant store must be a directory of the checkout")
         self.assertFalse((moved / "plants" / "score.json").exists())
 
+    def test_a_linked_score_directory_is_rejected_and_a_score_behind_it_stays(self):
+        elsewhere = self.scratch / "elsewhere"
+        for linked, sentinel in ((self.score.parent.parent, elsewhere / "plants" / "score.json"),
+                                 (self.score.parent, elsewhere / "score.json")):
+            with self.subTest(linked=linked.name):
+                sentinel.parent.mkdir(parents=True)
+                sentinel.write_text("another run's score\n")
+                linked.parent.mkdir(exist_ok=True)
+                linked.symlink_to(elsewhere)
+                done = self.run_plants("p-miss")
+                self.assertEqual(done.returncode, 2, done.stderr)
+                self.assertIn(f"{linked} is a link; the score's directory must be a directory of the checkout",
+                              done.stderr)
+                self.assertEqual(self.calls(), [])
+                self.assertFalse(self.work.exists())
+                self.assertEqual(sentinel.read_text(), "another run's score\n")
+                linked.unlink()
+                shutil.rmtree(elsewhere)
+
+    def test_a_file_where_the_score_s_directory_belongs_is_rejected(self):
+        self.score.parent.parent.write_text("a file named as the build directory\n")
+        done = self.run_plants("p-miss")
+        self.assertEqual(done.returncode, 2, done.stderr)
+        self.assertIn(f"{self.score.parent.parent} is no directory; the score's directory must be a directory of "
+                      "the checkout", done.stderr)
+        self.assertEqual(self.calls(), [])
+        self.assertFalse(self.work.exists())
+
     def test_a_store_with_no_plant_is_rejected(self):
         for place in self.store.iterdir():
             discard(place)
@@ -1982,15 +2010,19 @@ class Exits(Fixture):
     def test_an_unknown_plant_is_rejected(self):
         self.rejected(self.run_plants("p-none"), "no plant named p-none")
 
-    def test_a_plant_at_the_score_s_path_is_rejected_before_any_work(self):
+    def test_a_plant_named_as_the_score_s_file_is_a_plant_like_another(self):
         write_plant(self.store, "score.json", "pass", ["a"], CAUSE, "base")
-        self.commit("a plant at the score's path")
-        done = self.run_plants()
-        self.assertEqual(done.returncode, 2, done.stderr)
-        self.assertIn("score.json: id is another name than score.json", done.stderr)
-        self.assertEqual(self.calls(), [])
-        self.assertFalse(self.work.exists())
-        self.assertTrue(self.score.is_dir())
+        self.commit("a plant with the name of the score's file")
+        done = self.run_plants("score.json")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.verdict("score.json", "missed", "each expected profile reached 300 runs")
+        self.assertTrue((self.store / "score.json").is_dir())
+        self.assertTrue(self.score.is_file())
+
+    def test_a_file_at_the_score_s_old_path_in_the_store_is_rejected(self):
+        (self.store / "score.json").write_text("{}\n")
+        self.rejected(self.run_plants("p-miss"),
+                      "the plant store differs from HEAD at verification/plants/score.json; commit the plants first")
 
     def test_a_plant_whose_id_passes_245_bytes_is_rejected_and_one_of_245_keeps_its_proof_logs(self):
         longest, longer = "p-" + "x" * 243, "p-" + "x" * 244
@@ -2018,7 +2050,7 @@ class Exits(Fixture):
         self.assertIn("p-miss: missed (each expected profile reached 300 runs", done.stderr)
         self.assertNotIn("plants at commit", done.stdout)
         self.assertTrue(self.score.is_dir())
-        self.assertEqual([path.name for path in self.store.iterdir() if path.name.startswith(".score.json.")], [])
+        self.assertEqual([path.name for path in self.score.parent.iterdir() if path.name.startswith(".score.json.")], [])
 
 
 class Checkout(Fixture):
@@ -2038,10 +2070,11 @@ class Checkout(Fixture):
         self.assertIsNone(written["settings"]["plants"])
 
     def test_a_staging_file_or_link_beside_the_score_stays_as_it_was(self):
-        sentinel, target = self.store / "score.json.tmp", self.scratch / "target"
+        self.score.parent.mkdir(parents=True)
+        sentinel, target = self.score.parent / "score.json.tmp", self.scratch / "target"
         sentinel.write_text("a sentinel\n")
         target.write_text("a target\n")
-        link = self.store / ".score.json.link"
+        link = self.score.parent / ".score.json.link"
         link.symlink_to(target)
         done = self.run_plants("p-miss")
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -2054,6 +2087,7 @@ class Checkout(Fixture):
     def test_a_score_that_is_a_link_is_replaced_and_its_target_stays(self):
         target = self.scratch / "elsewhere.json"
         target.write_text("another file\n")
+        self.score.parent.mkdir(parents=True)
         self.score.symlink_to(target)
         done = self.run_plants("p-noprofile")
         self.assertEqual(done.returncode, 0, done.stderr)

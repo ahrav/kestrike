@@ -124,6 +124,25 @@ script, since the scan reads Git objects and needs no worktree. Every nonzero
 scan exit is a failed check, and the worktree checks still run after it. A ref
 line with no comparison base prints that its scan was skipped.
 
+Every pushed tip that the push sends, with or without a comparison base, also
+runs `scripts/scan-research-artifacts.py --head TIP`, the copy beside this script,
+which reads the tip's tree through Git. It refuses a tip whose tree holds a
+bench target, a benchmark crate in a dependency table, a path under a
+`benches` directory or with a component named `bench` or `benchmarks`, a Rust
+file with a `#[bench]` or `#![feature(test)]` line or a profiler's output
+file, as its header states. The same scan runs on each other commit the push sends,
+merges' side branches included, so a commit that holds such a file fails the
+push although a later commit removed it: the destination would keep the
+commit and its file in its history. A commit the push sends is one the tip
+reaches and neither the destination, as the chaos guard above knows it, nor
+`origin/main` of this clone reaches. In a clone that holds neither a commit
+of the destination nor `origin/main`, nothing bounds that history, and the
+scan reads the tip alone. A tip that the destination or `origin/main` already
+reaches is no commit the push sends and is not scanned: a ref at an old
+commit of the main branch, whose tree may hold what the rule refuses today,
+is pushed as before. Every nonzero exit is a failed check, and the worktree
+checks still run after it.
+
 The worktree checks run the pushed tip's own scripts, including a fetched
 commit pushed under a new name. A deleted ref needs no check. A ref line with
 no comparison base runs every worktree check, the links checks only at a tip
@@ -157,6 +176,8 @@ from pathlib import Path
 
 ZERO = "0" * 40
 SCANNER = Path(__file__).with_name("scan-weakened-tests.py")
+ARTIFACT_SCANNER = Path(__file__).with_name("scan-research-artifacts.py")
+UPSTREAM = "refs/remotes/origin/main"
 SELECTION_INPUTS = (
     "scripts/test-inventory.json", "scripts/test-registry.json",
     "scripts/select-tests.py", "scripts/test-select-tests.py",
@@ -509,6 +530,28 @@ def scan(base, commit):
     return []
 
 
+def artifact_scan(commit):
+    """Run the research-artifact scan over the tree of commit; return the failure, if any."""
+    print(f"pre-push: {commit[:12]}: scan-research-artifacts.py", file=sys.stderr)
+    sys.stderr.flush()
+    if subprocess.run(("python3", str(ARTIFACT_SCANNER), "--head", commit), stdout=sys.stderr).returncode != 0:
+        return [f"scripts/scan-research-artifacts.py --head {commit}"]
+    return []
+
+
+def sent_commits(local, known):
+    """Return the commits the push of local sends, local first where it is one of them.
+
+    known names the commits the destination holds, as `git rev-list` arguments.
+    `origin/main` of this clone bounds the history too: the main branch holds
+    what it reaches. Where neither names a commit, the result is local alone.
+    """
+    bounds = (*known, *git("for-each-ref", "--format=%(objectname)", UPSTREAM).split())
+    if not bounds or not git("rev-list", "--max-count=1", *bounds).strip():
+        return [local]
+    return git("rev-list", local, "--not", *bounds).split()
+
+
 def shown(path):
     """Return path as a failure line names it, quoted when it holds a control character."""
     return path if path.isprintable() else repr(path)
@@ -627,7 +670,7 @@ def main(lines, destination=""):
     os.environ["GIT_NO_REPLACE_OBJECTS"] = "1"
     for mode in PATHSPEC_MODES:
         os.environ.pop(mode, None)
-    planned, scans, guarded, pushed = {}, [], [], []
+    planned, scans, guarded, pushed, sent = {}, [], [], [], []
     tracked = destination_refs(destination, git("remote").split() if destination else ())
     for line in lines:
         if not line.strip():
@@ -690,11 +733,14 @@ def main(lines, destination=""):
         listed = git("rev-list", "--full-history", local, *(("--not", *known) if known else ()), "--",
                      *(f":(top){d}" for d in RECORD_DIRS)).split()
         pushed += [c for c in listed if c not in pushed]
+        sent += [c for c in sent_commits(local, known) if c not in sent]
         merged = planned.setdefault(local, [])
         merged += [c for c in commands if c not in merged]
     failures = []
     for base, commit in scans:
         failures += scan(base, commit)
+    for commit in sent:
+        failures += artifact_scan(commit)
     records = []
     for commit in guarded:
         found, held = tip_records(commit)

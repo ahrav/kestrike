@@ -477,6 +477,52 @@ every figure of spend.
   judges bind every tracked source of the compiled packages, gives the
   judge no kind either: the judge decides nothing of that file's own proof
   or model. Those lists stay a reader's trace.
+- 2026-12-03 21:30, the hook's reach added 22:53, the paths that stay and the
+  scan's three further clauses added 23:35. The repository takes no benchmark,
+  profiling output, research notes, experiment log or other research artifact.
+  A microbenchmark stays outside in every form, and an end-to-end benchmark
+  may live in the tree only where the product needs it there; one that is a
+  bench target, or that the scan refuses by its path or a line, is named with
+  that reason in `verification/end-to-end-benchmarks.json`. A benchmark crate
+  has no entry of its own: it is admitted only in the manifest of an admitted
+  bench target or `benches/<name>` path, and a crate under
+  `[workspace.dependencies]` has no admission.
+  Measuring harnesses, baselines and figures stay in a campaign's work
+  directory, and a pull request states its figures as text. This replaces two
+  rulings of 08:20: a benchmark that the project keeps measuring no longer
+  enters the repository with its baseline, and one that exists only to compare
+  or measure alternatives is removed, with no reason that keeps it. Reason:
+  the owner ruled so on 3 December, since benchmarks "are just going to add
+  bloat" and a microbenchmark "will pollute the repo and codebase", and asked
+  for a standing rule. `scripts/scan-research-artifacts.py` holds the part of
+  it a program can read. The pre-push hook runs it on every commit a push
+  sends and not on the tip alone. Reason: a commit that adds a profiler's
+  output and a later one that removes it leave the file in the history of
+  every clone, and a removing commit is the first repair a refused tip
+  suggests. The cost: such a push passes only after its unpushed commits are
+  rewritten. Four things that the rule's words could be read on stay, by the
+  ruling of the campaign's lead on 3 December, and the scan refuses none of
+  them, so none takes an entry of the list file. `verification/measurement/`,
+  the warm-recovery measurement frame with its scripts and their self-tests,
+  holds the predeclared outcomes, statistics and policy of an end-to-end
+  measurement, and a CI gate runs it. `verification/reach/measure.sh`, its
+  test and the reach tool's `measure` and `compare` modes write into the reach
+  register which outcome variants a run constructed, so they are a
+  verification tool for the register, which its maintainer runs. `chaos/loop/`
+  holds records the chaos contract names, and `chaos/approval-policy.md`
+  defines a stop as a file under it; the contract's run evidence under
+  `chaos/runs/` and its receipts under `chaos/receipts/` stay with it, as
+  `docs/agents/chaos.md` lays them out. The open-loop hit gate
+  (`crates/kestrike/src/net/host_pair_tests/hit_gate.rs`, judged by
+  `scripts/hit-gate.py`) is the product's acceptance measure for hit latency
+  and a test cell of the hardware lane. One file left:
+  `verification/plants/score.json` was the record of one hand run that no
+  program read, and the plant runner now writes its score to
+  `target/plants/score.json`, which the repository ignores. The scan also
+  refuses a Rust file with a `#[bench]` or `#![feature(test)]` line, a
+  benchmark crate in a manifest's dependency tables and a path with a
+  component named `bench` or `benchmarks`. Reason: a benchmark module under
+  `src/bench/` with its harness crate passed the first three clauses.
 - 2026-12-03 22:50. `Gate::canary` recognizes the retry under check by the
   position of the row it replaces, which `Gate::retry` hands to the check,
   and derives a replaced row's retry identity only for a check of another

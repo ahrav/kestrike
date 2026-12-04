@@ -184,10 +184,38 @@ Apply these rules to every commit and PR.
 
 - Commit only production code and tests that stay. Exploratory code,
   comparison arms and research plans run on a branch or in a temporary
-  campaign outside the repo. The exception is a benchmark that the project
-  keeps measuring: it enters the repository with its baseline. A PR lands the
-  selected implementation and its tests, not the candidates or the
-  measurements that chose it.
+  campaign outside the repo. A PR lands the selected implementation and its
+  tests, not the candidates or the measurements that chose it.
+- Commit no benchmark, profiling output, research notes, experiment log or
+  other research artifact. A baseline, a file of figures and a tool that
+  exists to trace or count for a measurement are research artifacts too. Keep
+  them in the campaign's work directory, outside the repository, and state a
+  change's figures as text in its pull request. A comparison of two commits
+  runs from a harness kept there and laid over both. A microbenchmark, which
+  times or counts one step or one path in isolation, stays outside whatever
+  its form: a bench target, a test or a module. An end-to-end benchmark is
+  the one kind that may live in the tree, and only where the product needs it
+  there. One that is a test cell a lane runs, as the open-loop hit gate is,
+  stays as a harness. The change that adds one as a bench target names the
+  bench target with that reason in `verification/end-to-end-benchmarks.json`,
+  and so does a change that adds one at a path or with a line the scan below
+  refuses. A test, a model, a harness that a gate or a lane runs, an expected
+  list and an intake record are verification artifacts and stay. So do the
+  chaos contract's records, which `docs/agents/chaos.md` lays out: each run's
+  evidence under `chaos/runs/`, its receipts under `chaos/receipts/` and the
+  loop's log, stop notes, findings, audit reports and final report under
+  `chaos/loop/`. The entry of 2026-12-03 21:30 in `docs/DECISIONS.md` names
+  the paths that the words on baselines, figures, measuring tools, research
+  notes and experiment logs could be read on and that stay, each with its
+  reason: `verification/measurement/`, `verification/reach/measure.sh` with
+  the reach tool's `measure` and `compare` modes, `chaos/loop/` and the hit
+  gate. The pre-push hook runs `scripts/scan-research-artifacts.py`, which
+  refuses a bench target, a benchmark crate in a manifest's dependency
+  tables, a path under a `benches` directory or with a component named
+  `bench` or `benchmarks`, a Rust file with a `#[bench]` or
+  `#![feature(test)]` line and a profiler's output file; see
+  [the pre-push checks](docs/agents/ci.md#pre-push-checks) for what the scan
+  cannot see, which this rule covers all the same.
 - The root `Cargo.lock` is tracked. A change to a manifest's dependencies
   commits the lock file lines that follow from it and no others. A crate
   update, by `cargo update` or any other change of a locked version, is a
@@ -204,8 +232,9 @@ Apply these rules to every commit and PR.
   measurement frame's PASS receipt; see
   [Hardware and FIS](docs/agents/ci.md#hardware-and-fis).
 - Before committing, check the diff for a benchmark, feature flag, or code
-  path that exists only to compare or measure alternatives. Remove it, or keep
-  it with the reason recorded in `docs/DECISIONS.md`.
+  path that exists only to compare or measure alternatives. Remove the
+  benchmark. Remove the flag or the path too, or keep it with the reason
+  recorded in `docs/DECISIONS.md`.
 
 ## Documentation
 

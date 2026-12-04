@@ -386,8 +386,12 @@ checkout, on a mount `campaign` accepts (xfs, or ext4 with a journal), under
 ancestors only you or root can write. Where `$TMPDIR` is unset or shared, as
 `/tmp` is, the bare command is rejected: pass `--work DIR` or set `TMPDIR` to
 such a directory. The runner sweeps each plant's archive
-in a scratch worktree and writes `verification/plants/score.json`, which reads
-"k of n plants at commit C". A run with `--plant` writes a score over the
+in a scratch worktree and writes `target/plants/score.json` in the checkout,
+a path the repository ignores, which reads "k of n plants at commit C". The
+score is a run's record and is not committed: a pull request that cites one
+states its sentence as text. The runner rejects a checkout whose `target` or
+`target/plants` is a link or no directory, before any work: through a link
+the score would land in another place. A run with `--plant` writes a score over the
 selected plants and names them in its `settings`. A swept miss is one
 sample: a rerun at the same commit builds another archive and sweeps other
 seeds, and the work directory the run prints holds the archives and roots

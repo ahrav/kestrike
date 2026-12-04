@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Exercise Git hooks in disposable repositories without changing this checkout."""
+"""Exercise Git hooks in disposable repositories without changing this checkout, and scan this checkout's head
+for what the research-artifact rule keeps out of the tree."""
 
 import ast
 import importlib.util
@@ -496,11 +497,11 @@ class PrePushChecks(unittest.TestCase):
         self.git("commit", "-q", "-m", message)
         return self.git("rev-parse", "HEAD")
 
-    def push(self, local, remote=ZERO, *more, cwd=None, **status):
+    def push(self, local, remote=ZERO, *more, cwd=None, to="origin", **status):
         env = dict(self.env, **{f"STUB_{k.upper()}": str(v) for k, v in status.items()})
         lines = [(local, remote), *zip(more[::2], more[1::2])]
         return subprocess.run(
-            ("bash", str(ROOT / ".githooks/pre-push"), "origin", "url"), cwd=cwd or self.repo, env=env,
+            ("bash", str(ROOT / ".githooks/pre-push"), to, "url"), cwd=cwd or self.repo, env=env,
             text=True, capture_output=True,
             input="".join(f"refs/heads/x {a} refs/heads/x {b}\n" for a, b in lines),
         )
@@ -1619,6 +1620,159 @@ class PrePushChecks(unittest.TestCase):
             "test-select-tests.py", "verify-receipts.py admit", "judge-verus.py reconcile",
         ])
 
+    def test_a_pushed_tip_that_holds_a_bench_target_fails_the_push_and_the_checks_still_run(self):
+        manifest = '[package]\nname = "demo"\n\n[[bench]]\nname = "paths"\npath = "src/bench.rs"\nharness = false\n'
+        head = self.commit({"crates/demo/Cargo.toml": manifest, "scripts/test-inventory.json": '{"rows": []}'})
+        result = self.push(head, self.base)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("refuses bench-target:crates/demo/Cargo.toml paths\n", result.stderr)
+        self.assertIn(f"failed: scripts/scan-research-artifacts.py --head {head}", result.stderr)
+        self.assertNotIn("failed: scripts/scan-weakened-tests.py", result.stderr)
+        self.assertEqual(self.ran(), ["test-select-tests.py", "verify-receipts.py admit"])
+        self.assertLess(result.stderr.index(f"pre-push: {head[:12]}: scan-research-artifacts.py"),
+                        result.stderr.index(f"pre-push: {head[:12]}: python3 scripts/test-select-tests.py"))
+
+    def test_a_tip_the_artifact_rule_allows_passes_the_push(self):
+        manifest = ('[package]\nname = "demo"\n\n[lib]\nbench = false\n\n[[test]]\nname = "worker"\n'
+                    'path = "src/worker.rs"\nharness = false\n')
+        head = self.commit({"crates/demo/Cargo.toml": manifest, "crates/demo/src/workbench.rs": "\n",
+                            "crates/demo/src/benches.rs": "\n", "docs/profile.data": "\n"})
+        result = self.push(head, self.base)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"pre-push: {head[:12]}: scan-research-artifacts.py", result.stderr)
+        self.assertNotIn("refuses", result.stderr)
+        self.assertEqual(self.ran(), [])
+
+    def test_a_tip_without_a_comparison_base_is_scanned_for_research_artifacts(self):
+        self.git("update-ref", "-d", "refs/remotes/origin/main")
+        head = self.commit({"crates/demo/benches/hot.rs": "fn main() {}\n"})
+        result = self.push(head)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("refuses benches-path:crates/demo/benches/hot.rs lies under a benches directory\n",
+                      result.stderr)
+        self.assertIn(f"failed: scripts/scan-research-artifacts.py --head {head}", result.stderr)
+        self.assertEqual(self.ran(), [
+            "test-select-tests.py", "verify-receipts.py admit", "judge-verus.py reconcile",
+        ])
+
+    def test_a_profiler_s_output_the_push_did_not_add_is_refused_in_the_pushed_tip_s_tree(self):
+        held = self.commit({"perf.data": "\n"})
+        head = self.commit({"crates/plain.rs": "edited\n"})
+        result = self.push(head, held)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("refuses profile-output:perf.data is named as perf data\n", result.stderr)
+        self.assertIn(f"failed: scripts/scan-research-artifacts.py --head {head}", result.stderr)
+        self.assertEqual(self.ran(), [])
+
+    def test_each_pushed_tip_is_scanned_for_research_artifacts_and_the_checkout_is_not(self):
+        planted = self.commit({"a.folded": "\n"})
+        self.git("checkout", "-q", "--detach", self.base)
+        clean = self.commit({"crates/plain.rs": "edited\n"})
+        result = self.push(clean, self.base, planted, self.base)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("refuses profile-output:a.folded is named as folded stacks\n", result.stderr)
+        self.assertIn(f"failed: scripts/scan-research-artifacts.py --head {planted}", result.stderr)
+        self.assertNotIn(f"failed: scripts/scan-research-artifacts.py --head {clean}", result.stderr)
+        self.assertEqual(self.push(clean, self.base).returncode, 0)
+        self.git("checkout", "-q", "--detach", planted)
+        self.assertEqual(self.push(clean, self.base).returncode, 0)
+
+    def test_a_pushed_commit_with_a_research_artifact_fails_a_push_whose_tip_removed_it(self):
+        planted = self.commit({"perf.data": "\n", "crates/demo/benches/hot.rs": "fn main() {}\n"})
+        self.git("rm", "-q", "--", "perf.data", "crates/demo/benches/hot.rs")
+        head = self.commit({"crates/plain.rs": "edited\n"})
+        result = self.push(head, self.base)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("refuses profile-output:perf.data is named as perf data\n", result.stderr)
+        self.assertIn("refuses benches-path:crates/demo/benches/hot.rs lies under a benches directory\n",
+                      result.stderr)
+        self.assertIn(f"failed: scripts/scan-research-artifacts.py --head {planted}", result.stderr)
+        self.assertNotIn(f"failed: scripts/scan-research-artifacts.py --head {head}", result.stderr)
+        self.assertEqual(self.ran(), [])
+
+    def test_a_commit_the_destination_or_main_holds_is_not_scanned_again(self):
+        planted = self.commit({"perf.data": "\n"})
+        self.git("rm", "-q", "--", "perf.data")
+        removed = self.commit({"crates/plain.rs": "edited\n"})
+        head = self.commit({"crates/plain.rs": "edited twice\n"})
+        for held in ("the pushed ref", "a remote-tracking ref", "origin/main"):
+            with self.subTest(held=held):
+                if held == "a remote-tracking ref":
+                    self.git("update-ref", "refs/remotes/origin/other", removed)
+                if held == "origin/main":
+                    self.git("update-ref", "-d", "refs/remotes/origin/other")
+                    self.git("update-ref", "refs/remotes/origin/main", removed)
+                    self.git("update-ref", "refs/remotes/fork/old", self.base)
+                # The last push goes to a remote whose one ref holds the base alone, so `origin/main` bounds it.
+                result = self.push(head, removed if held == "the pushed ref" else ZERO,
+                                   to="fork" if held == "origin/main" else "origin")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f"pre-push: {head[:12]}: scan-research-artifacts.py", result.stderr)
+                self.assertNotIn(planted[:12], result.stderr)
+                self.assertNotIn(removed[:12], result.stderr.replace(f"--base {removed[:12]}", ""))
+
+    def test_a_push_to_a_destination_whose_name_selects_no_ref_scans_the_tip_alone_without_main(self):
+        self.git("update-ref", "-d", "refs/remotes/origin/main")
+        self.git("config", "remote.team.url", "elsewhere")
+        self.git("config", "remote.team/fork.url", "elsewhere")
+        planted = self.commit({"perf.data": "\n"})
+        self.git("rm", "-q", "--", "perf.data")
+        head = self.commit({"crates/plain.rs": "edited\n"})
+        for to in ("team/fork", "https://[2001:db8::1]/blotter.git"):
+            with self.subTest(to=to):
+                result = self.push(head, to=to)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stderr.count("scan-research-artifacts.py"), 1, result.stderr)
+                self.assertIn(f"pre-push: {head[:12]}: scan-research-artifacts.py", result.stderr)
+                self.assertNotIn(planted[:12], result.stderr)
+                self.log.unlink(missing_ok=True)
+
+    def test_a_ref_at_a_commit_main_or_the_destination_holds_is_pushed_unscanned(self):
+        old = self.commit({"perf.data": "\n", "crates/demo/benches/hot.rs": "fn main() {}\n"})
+        self.git("rm", "-q", "--", "perf.data", "crates/demo/benches/hot.rs")
+        main = self.commit({"crates/plain.rs": "edited\n"})
+        self.git("update-ref", "refs/remotes/origin/main", main)
+        for held in ("origin/main", "a remote-tracking ref"):
+            with self.subTest(held=held):
+                if held == "a remote-tracking ref":
+                    self.git("update-ref", "refs/remotes/origin/main", self.base)
+                    self.git("update-ref", "refs/remotes/origin/release", main)
+                result = self.push(old)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotIn("scan-research-artifacts.py", result.stderr)
+
+    def test_a_merged_side_branch_with_a_research_artifact_fails_the_push(self):
+        planted = self.commit({"crates/demo/benches/hot.rs": "fn main() {}\n"})
+        self.git("rm", "-q", "--", "crates/demo/benches/hot.rs")
+        side = self.commit({"crates/v.rs": "edited\n"})
+        self.git("checkout", "-q", "--detach", self.base)
+        self.commit({"crates/plain.rs": "edited\n"})
+        self.git("merge", "-q", "--no-ff", "-m", "merge", side)
+        head = self.git("rev-parse", "HEAD")
+        result = self.push(head, self.base)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.stderr.count("failed: scripts/scan-research-artifacts.py"), 1, result.stderr)
+        self.assertIn(f"failed: scripts/scan-research-artifacts.py --head {planted}", result.stderr)
+
+    def test_a_clone_that_knows_no_commit_of_the_destination_or_of_main_scans_the_tip_alone(self):
+        self.git("update-ref", "-d", "refs/remotes/origin/main")
+        planted = self.commit({"perf.data": "\n"})
+        self.git("rm", "-q", "--", "perf.data")
+        head = self.commit({"crates/plain.rs": "edited\n"})
+        result = self.push(head)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr.count("scan-research-artifacts.py"), 1, result.stderr)
+        self.assertIn(f"pre-push: {head[:12]}: scan-research-artifacts.py", result.stderr)
+        self.assertNotIn(planted[:12], result.stderr)
+
+    def test_a_tip_the_artifact_scan_cannot_judge_fails_the_push(self):
+        head = self.commit({"crates/demo/Cargo.toml": "[package\n"})
+        result = self.push(head, self.base)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("scan-research-artifacts: crates/demo/Cargo.toml is not TOML", result.stderr)
+        self.assertIn(f"failed: scripts/scan-research-artifacts.py --head {head}", result.stderr)
+        self.assertEqual(self.ran(), [])
+
     def test_a_deletion_runs_no_check(self):
         result = subprocess.run(("bash", str(ROOT / ".githooks/pre-push")), cwd=self.repo,
                                 env=self.env, text=True, capture_output=True, input=DELETION)
@@ -1720,6 +1874,552 @@ class ChaosReceiptReplay(unittest.TestCase):
         if wait is None:
             self.fail("chaos/harness/run_scenario.py states no JUDGE_WAIT_S")
         self.assertEqual(module.JUDGE_WAIT_S, int(wait.group(1)))
+
+
+class ResearchArtifactScan(unittest.TestCase):
+    """The research-artifact scan over disposable Git repositories and over this checkout's head.
+
+    Each refusing clause of the scan has a tree that it alone refuses, and each has a near miss that passes.
+    """
+
+    SCANNER = ROOT / "scripts/scan-research-artifacts.py"
+    ADMISSIONS = "verification/end-to-end-benchmarks.json"
+    PACKAGE = '[package]\nname = "demo"\nversion = "0.1.0"\n'
+    # A manifest the rule allows: a test target without the harness, and a library and a binary that turn their own
+    # bench target off.
+    ALLOWED = (PACKAGE + '\n[lib]\nbench = false\n\n[[bin]]\nname = "demo"\nbench = false\n'
+               '\n[[test]]\nname = "worker"\npath = "src/worker.rs"\nharness = false\n')
+    BENCH = PACKAGE + '\n[[bench]]\nname = "paths"\npath = "src/bench.rs"\nharness = false\n'
+    HINT = ("AGENTS.md states the rule under \"What gets committed\", and verification/end-to-end-benchmarks.json "
+            "admits an end-to-end benchmark by name with its reason\n")
+    # The names each row of the scan's `PROFILE_OUTPUT` matches, with the kind the row reports; no other row matches
+    # a name of this list.
+    PROFILES = (
+        ("perf.data", "perf data"), ("perf.data.old", "perf data"),
+        ("flamegraph.svg", "a flame graph"), ("serve-flamegraph.svg", "a flame graph"),
+        ("out.folded", "folded stacks"), ("perf.script.folded", "folded stacks"),
+        ("callgrind.out", "Callgrind output"), ("callgrind.out.4242", "Callgrind output"),
+        ("cachegrind.out", "Cachegrind output"), ("cachegrind.out.4242", "Cachegrind output"),
+        ("massif.out", "Massif output"), ("massif.out.4242", "Massif output"),
+        ("dhat-heap.json", "DHAT output"), ("dhat.out", "DHAT output"), ("dhat.out.4242", "DHAT output"),
+        ("heaptrack.serve.4242.gz", "a heaptrack record"), ("heaptrack.serve.4242.zst", "a heaptrack record"),
+        ("default.profraw", "an LLVM profile"), ("merged.profdata", "an LLVM profile"),
+    )
+    # Names beside the rows that no row matches.
+    NEAR_MISSES = (
+        "perf.database", "perf.data.md", "perf_data", "xperf.data", "flamegraph.rs", "flamegraph.svg.md",
+        "folded", "folded.txt", "unfolded.txt", "callgrind.rs", "callgrind.output", "xcallgrind.out",
+        "cachegrind.rs", "cachegrind.output", "massif.rs", "massif.output", "dhat-heap.json.md", "dhat-heap.jsonl",
+        "dhat.output", "heaptrack.rs", "heaptrack.serve.4242", "heaptrack.gz", "profraw", "profdata.rs",
+        "profile.rs", "profiles.json",
+    )
+
+    def admitted(self, *entries):
+        """Return the admissions file's text for entries of (manifest, name, reason) and of (path, reason)."""
+        keys = {3: ("manifest", "name", "reason"), 2: ("path", "reason")}
+        return json.dumps({"admitted": [dict(zip(keys[len(entry)], entry)) for entry in entries]})
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="kestrike-artifacts-")
+        self.addCleanup(self.temp.cleanup)
+        self.repo = Path(self.temp.name) / "repo"
+        self.repo.mkdir()
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "GITHUB_"))}
+        self.env.update(
+            GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=str(Path(self.temp.name) / "global"),
+            GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com",
+            GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.com",
+        )
+        self.git("init", "-q", "-b", "main")
+        self.base = self.commit({"Cargo.toml": '[workspace]\nmembers = ["crates/*"]\n',
+                                 "crates/demo/Cargo.toml": self.ALLOWED, "crates/demo/src/lib.rs": "\n"})
+
+    def git(self, *args):
+        return subprocess.run(("git", *args), cwd=self.repo, env=self.env, text=True,
+                              capture_output=True, check=True).stdout.strip()
+
+    def write(self, name, content):
+        path = self.repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if isinstance(content, bytes):
+            path.write_bytes(content)
+        else:
+            path.write_text(content)
+
+    def commit(self, files, message="change"):
+        for name, content in files.items():
+            self.write(name, content)
+            self.git("add", "--", name)
+        self.git("commit", "-q", "-m", message)
+        return self.git("rev-parse", "HEAD")
+
+    def scan(self, *args, cwd=None):
+        return subprocess.run((sys.executable, str(self.SCANNER), *args), cwd=cwd or self.repo, env=self.env,
+                              text=True, capture_output=True)
+
+    def refused(self, *lines):
+        """Assert the scan of `HEAD` refuses with exactly lines on stdout, in order, and the hint on stderr."""
+        result = self.scan()
+        self.assertEqual((result.returncode, result.stdout), (1, "".join(f"refuses {line}\n" for line in lines)),
+                         result.stderr)
+        head = self.git("rev-parse", "HEAD")
+        self.assertEqual(result.stderr, f"scan-research-artifacts: {head[:12]} holds {len(lines)} refused; {self.HINT}")
+
+    def passes(self):
+        result = self.scan()
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+
+    def unjudged(self, message):
+        """Assert the scan of `HEAD` gives no verdict: status 2, nothing on stdout and message on stderr."""
+        result = self.scan()
+        self.assertEqual((result.returncode, result.stdout), (2, ""), result.stderr)
+        self.assertIn(message, result.stderr)
+
+    def test_a_tree_the_rule_allows_passes(self):
+        self.commit({
+            "crates/demo/src/worker.rs": "fn main() {}\n", "crates/demo/src/workbench.rs": "\n",
+            "crates/demo/src/benches.rs": "\n", "crates/demo/benches": "a file, not a directory\n",
+            "crates/demo/tests/bench.rs": "struct Bench;\n", "docs/benches.md/notes": "\n",
+            "crates/demo/src/quoted.rs": 'const PATH: &str = "crates/demo/benches/bench.rs";\n',
+            "docs/Cargo.toml.md": "[[bench]]\nname = \"in prose\"\n",
+            "crates/demo/fixtures/manifest.toml": "[[bench]]\nname = \"fixture\"\n",
+            "crates/demo/fixtures/NotCargo.toml": "[[bench]]\nname = \"another name\"\n",
+        })
+        self.passes()
+
+    def test_a_planted_bench_target_is_refused(self):
+        self.commit({"crates/demo/Cargo.toml": self.BENCH})
+        self.refused("bench-target:crates/demo/Cargo.toml paths")
+
+    def test_every_manifest_of_the_tree_is_read(self):
+        self.commit({"Cargo.toml": '[workspace]\n\n[[bench]]\nname = "root"\n',
+                     "tools/own/workspace/Cargo.toml": self.PACKAGE + '\n[workspace]\n\n[[bench]]\nname = "nested"\n'})
+        self.refused("bench-target:Cargo.toml root", "bench-target:tools/own/workspace/Cargo.toml nested")
+
+    def test_an_inline_array_and_a_lone_table_declare_bench_targets_too(self):
+        self.commit({"crates/demo/Cargo.toml": 'bench = [{ name = "first" }, { name = "second" }]\n' + self.PACKAGE})
+        self.refused("bench-target:crates/demo/Cargo.toml first", "bench-target:crates/demo/Cargo.toml second")
+        self.commit({"crates/demo/Cargo.toml": self.PACKAGE + '\n[bench]\nname = "lone"\n'})
+        self.refused("bench-target:crates/demo/Cargo.toml lone")
+        self.commit({"crates/demo/Cargo.toml": "bench = true\n" + self.PACKAGE})
+        self.refused("bench-target:crates/demo/Cargo.toml (unnamed)")
+
+    def test_a_bench_target_without_a_name_is_refused_unnamed(self):
+        manifest = self.PACKAGE + '\n[[bench]]\npath = "src/bench.rs"\n\n[[bench]]\nname = 7\n'
+        self.commit({"crates/demo/Cargo.toml": manifest})
+        self.refused("bench-target:crates/demo/Cargo.toml (unnamed)", "bench-target:crates/demo/Cargo.toml (unnamed)")
+
+    def test_a_name_that_holds_a_line_break_prints_quoted_on_one_line(self):
+        self.commit({"crates/demo/Cargo.toml": self.PACKAGE + '\n[[bench]]\nname = "a\\nrefuses forged:line"\n'})
+        self.refused("bench-target:crates/demo/Cargo.toml 'a\\nrefuses forged:line'")
+
+    def test_a_path_under_a_benches_directory_is_refused(self):
+        self.commit({"crates/demo/benches/hot.rs": "fn main() {}\n", "crates/demo/benches/hot/baseline.tsv": "1\n",
+                     "docs/benches/notes.md": "\n"})
+        self.refused("benches-path:crates/demo/benches/hot.rs lies under a benches directory",
+                     "benches-path:crates/demo/benches/hot/baseline.tsv lies under a benches directory",
+                     "benches-path:docs/benches/notes.md lies under a benches directory")
+
+    def test_each_profiler_output_name_is_refused_with_its_kind(self):
+        for name, kind in self.PROFILES:
+            with self.subTest(name=name):
+                self.git("checkout", "-q", "--detach", self.base)
+                self.commit({f"crates/demo/{name}": "\n"})
+                self.refused(f"profile-output:crates/demo/{name} is named as {kind}")
+        self.git("checkout", "-q", "--detach", self.base)
+        self.commit({"perf.data": "\n"})
+        self.refused("profile-output:perf.data is named as perf data")
+
+    def test_a_name_beside_a_profiler_s_passes(self):
+        self.commit({f"crates/demo/{name}": "\n" for name in self.NEAR_MISSES})
+        self.commit({f"{name}/kept.txt": "\n" for name, _ in self.PROFILES})
+        self.passes()
+
+    def test_refusals_print_sorted_and_one_file_can_be_refused_twice(self):
+        self.commit({"crates/demo/Cargo.toml": self.BENCH, "crates/demo/benches/perf.data": "\n", "a.folded": "\n"})
+        self.refused("bench-target:crates/demo/Cargo.toml paths",
+                     "benches-path:crates/demo/benches/perf.data lies under a benches directory",
+                     "profile-output:a.folded is named as folded stacks",
+                     "profile-output:crates/demo/benches/perf.data is named as perf data")
+
+    def test_the_head_s_tree_is_judged_and_not_the_worktree_or_the_index(self):
+        planted = self.commit({"crates/demo/Cargo.toml": self.BENCH})
+        self.commit({"crates/demo/Cargo.toml": self.ALLOWED})
+        self.write("crates/demo/benches/hot.rs", "fn main() {}\n")
+        self.write("staged.folded", "\n")
+        self.git("add", "--", "staged.folded")
+        self.passes()
+        result = self.scan("--head", planted)
+        self.assertEqual((result.returncode, result.stdout),
+                         (1, "refuses bench-target:crates/demo/Cargo.toml paths\n"), result.stderr)
+        self.assertIn(f"scan-research-artifacts: {planted[:12]} holds 1 refused", result.stderr)
+
+    def test_the_whole_tree_is_judged_from_a_directory_inside_the_checkout(self):
+        self.commit({"a.folded": "\n", "docs/benches/notes.md": "\n"})
+        result = self.scan(cwd=self.repo / "crates/demo")
+        self.assertEqual((result.returncode, result.stdout),
+                         (1, "refuses benches-path:docs/benches/notes.md lies under a benches directory\n"
+                             "refuses profile-output:a.folded is named as folded stacks\n"), result.stderr)
+
+    def test_a_replaced_head_is_judged_by_its_own_tree(self):
+        planted = self.commit({"crates/demo/Cargo.toml": self.BENCH})
+        self.git("replace", planted, self.base)
+        self.refused("bench-target:crates/demo/Cargo.toml paths")
+
+    def test_an_admitted_end_to_end_benchmark_passes_and_the_same_tree_without_its_admission_is_refused(self):
+        tree = {"crates/demo/Cargo.toml": self.PACKAGE + '\n[[bench]]\nname = "serve"\nharness = false\n',
+                "crates/demo/benches/serve.rs": "fn main() {}\n", "crates/demo/benches/serve/load.rs": "\n"}
+        self.commit({**tree, self.ADMISSIONS: self.admitted(("crates/demo/Cargo.toml", "serve", "drives a whole GET"))})
+        self.passes()
+        self.commit({self.ADMISSIONS: self.admitted()})
+        self.refused("bench-target:crates/demo/Cargo.toml serve",
+                     "benches-path:crates/demo/benches/serve.rs lies under a benches directory",
+                     "benches-path:crates/demo/benches/serve/load.rs lies under a benches directory")
+        self.git("rm", "-q", "--", self.ADMISSIONS)
+        self.git("commit", "-q", "-m", "no admissions file")
+        self.refused("bench-target:crates/demo/Cargo.toml serve",
+                     "benches-path:crates/demo/benches/serve.rs lies under a benches directory",
+                     "benches-path:crates/demo/benches/serve/load.rs lies under a benches directory")
+
+    def test_an_admission_admits_its_own_target_and_paths_alone(self):
+        self.commit({
+            "crates/demo/Cargo.toml": self.PACKAGE + '\n[[bench]]\nname = "serve"\n\n[[bench]]\nname = "hot"\n',
+            "crates/other/Cargo.toml": self.PACKAGE + '\n[[bench]]\nname = "serve"\n',
+            "crates/demo/benches/serve.rs": "\n", "crates/demo/benches/server.rs": "\n",
+            "crates/demo/benches/serve.tsv": "\n", "crates/demo/benches/served/x.rs": "\n",
+            "crates/other/benches/serve.rs": "\n", "crates/demo/nested/benches/serve.rs": "\n",
+            "crates/demo/benches/serve/perf.data": "\n",
+            self.ADMISSIONS: self.admitted(("crates/demo/Cargo.toml", "serve", "drives a whole GET")),
+        })
+        self.refused("bench-target:crates/demo/Cargo.toml hot",
+                     "bench-target:crates/other/Cargo.toml serve",
+                     "benches-path:crates/demo/benches/serve.tsv lies under a benches directory",
+                     "benches-path:crates/demo/benches/served/x.rs lies under a benches directory",
+                     "benches-path:crates/demo/benches/server.rs lies under a benches directory",
+                     "benches-path:crates/demo/nested/benches/serve.rs lies under a benches directory",
+                     "benches-path:crates/other/benches/serve.rs lies under a benches directory",
+                     "profile-output:crates/demo/benches/serve/perf.data is named as perf data")
+
+    def test_an_admission_of_the_root_manifest_covers_the_root_s_benches(self):
+        self.commit({"benches/serve.rs": "\n", "Cargo.toml": self.PACKAGE + '\n[workspace]\nmembers = ["crates/*"]\n',
+                     self.ADMISSIONS: self.admitted(("Cargo.toml", "serve", "drives a whole GET"))})
+        self.passes()
+
+    def test_an_admission_that_admits_nothing_is_refused(self):
+        self.commit({self.ADMISSIONS: self.admitted(("crates/demo/Cargo.toml", "serve", "drives a whole GET"),
+                                          ("crates/gone/Cargo.toml", "old", "its crate left"))})
+        self.refused("stale-admission:crates/demo/Cargo.toml serve admits no bench target and no path",
+                     "stale-admission:crates/gone/Cargo.toml old admits no bench target and no path")
+        self.commit({"crates/demo/benches/serve/load.rs": "\n"})
+        self.refused("stale-admission:crates/gone/Cargo.toml old admits no bench target and no path")
+        self.commit({"crates/gone/Cargo.toml": self.PACKAGE + '\n[[bench]]\nname = "old"\npath = "src/old.rs"\n'})
+        self.passes()
+
+    def test_an_admission_whose_manifest_the_tree_lacks_admits_no_path(self):
+        self.commit({"pkg/benches/foo.rs": "fn main() {}\n", "pkg/benches/foo/load.rs": "\n",
+                     self.ADMISSIONS: self.admitted(("pkg/Cargo.toml", "foo", "drives a whole GET"))})
+        self.refused("benches-path:pkg/benches/foo.rs lies under a benches directory",
+                     "benches-path:pkg/benches/foo/load.rs lies under a benches directory",
+                     "stale-admission:pkg/Cargo.toml foo admits no bench target and no path")
+        self.commit({"pkg/Cargo.toml": self.PACKAGE})
+        self.passes()
+
+    def test_a_manifest_or_an_admissions_file_that_is_a_link_gives_no_verdict(self):
+        entry = self.admitted(("pkg/Cargo.toml", "foo", "drives a whole GET"))
+        self.commit({"pkg/benches/foo.rs": "fn main() {}\n", self.ADMISSIONS: entry})
+        (self.repo / "pkg/Cargo.toml").symlink_to("x=1")
+        self.git("add", "--", "pkg/Cargo.toml")
+        self.git("commit", "-q", "-m", "a manifest that is a link whose text is TOML")
+        self.unjudged("scan-research-artifacts: pkg/Cargo.toml is a link or a submodule, and no regular file")
+        self.git("rm", "-q", "--", "pkg/Cargo.toml", self.ADMISSIONS)
+        self.write("elsewhere.json", entry)
+        (self.repo / self.ADMISSIONS).parent.mkdir(exist_ok=True)
+        (self.repo / self.ADMISSIONS).symlink_to('{"admitted": []}')
+        self.git("add", "--", self.ADMISSIONS, "elsewhere.json")
+        self.git("commit", "-q", "-m", "an admissions file that is a link whose text is JSON")
+        self.unjudged(f"scan-research-artifacts: {self.ADMISSIONS} is a link or a submodule, and no regular file")
+
+    def test_an_entry_admits_no_path_that_is_a_link(self):
+        self.commit({"pkg/Cargo.toml": self.PACKAGE, "pkg/benches/foo/load.rs": "\n", "tools/bench/run.sh": "\n",
+                     self.ADMISSIONS: self.admitted(("pkg/Cargo.toml", "foo", "drives a whole GET"),
+                                                    ("tools/bench/", "starts the whole GET"))})
+        self.passes()
+        for name in ("pkg/benches/foo.rs", "tools/bench/outside.rs"):
+            (self.repo / name).symlink_to("/outside/bench.rs")
+            self.git("add", "--", name)
+        self.git("commit", "-q", "-m", "links under the admitted paths")
+        self.refused("bench-path:tools/bench/outside.rs has a component named bench",
+                     "benches-path:pkg/benches/foo.rs lies under a benches directory")
+        self.git("rm", "-q", "--", "pkg/benches/foo/load.rs", "tools/bench/run.sh")
+        self.git("commit", "-q", "-m", "the links alone")
+        self.refused("bench-path:tools/bench/outside.rs has a component named bench",
+                     "benches-path:pkg/benches/foo.rs lies under a benches directory",
+                     "stale-admission:pkg/Cargo.toml foo admits no bench target and no path",
+                     "stale-admission:tools/bench/ admits no path the scan refuses")
+
+    def test_a_target_entry_admits_no_path_that_cargo_builds_no_target_from(self):
+        entry = self.admitted(("pkg/Cargo.toml", "foo", "drives a whole GET"))
+        refused = ("benches-path:pkg/benches/foo.rs lies under a benches directory",
+                   "stale-admission:pkg/Cargo.toml foo admits no bench target and no path")
+        self.commit({"pkg/benches/foo.rs": "fn main() {}\n", self.ADMISSIONS: entry,
+                     "pkg/Cargo.toml": '[workspace]\nmembers = ["crates/*"]\n'})
+        self.refused(*refused)
+        self.commit({"pkg/Cargo.toml": self.PACKAGE + "autobenches = false\n"})
+        self.refused(*refused)
+        self.commit({"pkg/Cargo.toml": self.PACKAGE + 'autobenches = false\n\n[[bench]]\nname = "other"\n'})
+        self.refused("bench-target:pkg/Cargo.toml other", *refused)
+        self.commit({"pkg/Cargo.toml": self.PACKAGE + 'autobenches = false\n\n[[bench]]\nname = "foo"\n'})
+        self.passes()
+        self.commit({"pkg/Cargo.toml": self.PACKAGE + "autobenches = true\n"})
+        self.passes()
+        # A declared target that names another source is built from that source, and Cargo then builds nothing
+        # from the file of its name under `benches/`.
+        self.commit({"pkg/Cargo.toml": self.PACKAGE + '\n[[bench]]\nname = "foo"\npath = "src/e2e.rs"\n',
+                     "pkg/src/e2e.rs": "fn main() {}\n"})
+        self.refused(refused[0])
+        self.commit({"pkg/Cargo.toml": self.PACKAGE + '\n[[bench]]\nname = "foo"\npath = "benches/foo.rs"\n',
+                     "pkg/benches/foo/load.rs": "\n"})
+        self.passes()
+        # A target built from a file of its directory leaves the file of its name unbuilt, and a source that
+        # climbs out of that directory is no file of it.
+        self.commit({"pkg/Cargo.toml": self.PACKAGE + '\n[[bench]]\nname = "foo"\npath = "benches/foo/main.rs"\n',
+                     "pkg/benches/foo/main.rs": "fn main() {}\n"})
+        self.refused(refused[0])
+        self.commit({"pkg/Cargo.toml": self.PACKAGE + '\n[[bench]]\nname = "foo"\npath = "benches/foo/../../src/e2e.rs"\n'})
+        self.refused(refused[0], "benches-path:pkg/benches/foo/load.rs lies under a benches directory",
+                     "benches-path:pkg/benches/foo/main.rs lies under a benches directory")
+        self.git("rm", "-q", "--", "pkg/benches/foo.rs")
+        self.commit({"pkg/Cargo.toml": self.PACKAGE + '\n[[bench]]\nname = "foo"\npath = "benches/foo/main.rs"\n'})
+        self.passes()
+
+    def test_a_path_with_a_component_named_bench_or_benchmarks_is_refused(self):
+        self.commit({"crates/demo/src/bench/mod.rs": "\n", "crates/demo/src/bench/baseline.tsv": "1\n",
+                     "tools/benchmarks/run.sh": "\n", "scripts/bench": "\n", "docs/benchmarks": "\n"})
+        self.refused("bench-path:crates/demo/src/bench/baseline.tsv has a component named bench",
+                     "bench-path:crates/demo/src/bench/mod.rs has a component named bench",
+                     "bench-path:docs/benchmarks has a component named benchmarks",
+                     "bench-path:scripts/bench has a component named bench",
+                     "bench-path:tools/benchmarks/run.sh has a component named benchmarks")
+
+    def test_a_name_beside_bench_and_benchmarks_passes(self):
+        self.commit({"crates/demo/src/bench.rs": "\n", "crates/demo/src/workbench/mod.rs": "\n",
+                     "crates/demo/src/bench_marks/mod.rs": "\n", "docs/benchmarks.md": "\n",
+                     "docs/benchmark/notes.md": "\n", "crates/demo/src/Bench/mod.rs": "\n",
+                     "crates/demo/src/test-bench/mod.rs": "\n"})
+        self.passes()
+
+    def test_a_rust_file_with_a_bench_attribute_or_the_test_feature_is_refused_at_its_first_line(self):
+        self.commit({
+            "crates/demo/src/hot.rs": "fn warm() {}\n\n    #[bench]\nfn hot(b: &mut Bencher) {}\n#[bench]\nfn two() {}\n",
+            "crates/demo/src/lib.rs": "#![feature(test)]\nextern crate test;\n",
+            "crates/demo/src/gated.rs": "//! Gated.\n#![feature(allocator_api, test)]\n",
+            "crates/demo/src/spaced.rs": "# [ bench ] fn spaced() {}\n",
+        })
+        self.refused("bench-line:crates/demo/src/gated.rs line 2 holds #![feature(test)]",
+                     "bench-line:crates/demo/src/hot.rs line 3 holds #[bench]",
+                     "bench-line:crates/demo/src/lib.rs line 1 holds #![feature(test)]",
+                     "bench-line:crates/demo/src/spaced.rs line 1 holds #[bench]")
+
+    def test_a_line_beside_a_bench_attribute_passes(self):
+        self.commit({
+            "crates/demo/src/lib.rs": "#![feature(allocator_api)]\n#![feature(test_2018_feature)]\n"
+                                      "#![cfg_attr(test, feature(strict_provenance))]\n",
+            "crates/demo/src/quoted.rs": '// #[bench]\n/// #![feature(test)]\nconst A: &str = "#[bench]";\n'
+                                         "#[benchmark]\n#[bench_only]\nfn f() {} #[bench]\n#[cfg(feature = \"test\")]\n"
+                                         '#[doc = "#[bench]"]\n',
+            "docs/howto.md": "#[bench]\n#![feature(test)]\n",
+            "crates/demo/src/notes.txt": "#[bench]\n",
+        })
+        self.passes()
+
+    def test_a_bench_line_is_read_from_a_directory_inside_the_checkout(self):
+        self.commit({"tools/own/src/hot.rs": "#[bench]\nfn hot() {}\n"})
+        result = self.scan(cwd=self.repo / "crates/demo")
+        self.assertEqual((result.returncode, result.stdout),
+                         (1, "refuses bench-line:tools/own/src/hot.rs line 1 holds #[bench]\n"), result.stderr)
+
+    def test_a_bench_line_is_read_whatever_the_reader_s_git_configuration_and_attributes(self):
+        self.commit({"crates/demo/src/hot.rs": "fn warm() {}\n#[bench]\nfn hot() {}\n"})
+        Path(self.env["GIT_CONFIG_GLOBAL"]).write_text(
+            "[color]\n\tui = always\n\tgrep = always\n[grep]\n\tcolumn = true\n\tfullName = true\n"
+            "\tpatternType = fixed\n")
+        self.write(".gitattributes", "*.rs -diff\n")
+        self.write(".git/info/attributes", "*.rs binary\n")
+        self.refused("bench-line:crates/demo/src/hot.rs line 2 holds #[bench]")
+
+    def test_a_benchmark_crate_in_a_dependency_table_is_refused(self):
+        self.commit({
+            "Cargo.toml": '[workspace]\nmembers = ["crates/*"]\n\n[workspace.dependencies]\ndivan = "0.1"\n',
+            "crates/demo/Cargo.toml": self.PACKAGE + '\n[dependencies]\nserde = "1"\niai_callgrind = "0.14"\n'
+                                      '\n[dev-dependencies]\ncriterion = { version = "0.5", features = ["html_reports"] }\n'
+                                      'harness = { package = "tango-bench", version = "0.6" }\n'
+                                      '\n[build-dependencies]\nbencher = "0.1"\n'
+                                      '\n[target.\'cfg(unix)\'.dev-dependencies]\nCriterion2 = "2"\n',
+        })
+        self.refused("bench-crate:Cargo.toml divan in workspace.dependencies",
+                     "bench-crate:crates/demo/Cargo.toml Criterion2 in target.cfg(unix).dev-dependencies",
+                     "bench-crate:crates/demo/Cargo.toml bencher in build-dependencies",
+                     "bench-crate:crates/demo/Cargo.toml criterion in dev-dependencies",
+                     "bench-crate:crates/demo/Cargo.toml iai_callgrind in dependencies",
+                     "bench-crate:crates/demo/Cargo.toml tango-bench in dev-dependencies")
+
+    def test_a_crate_beside_the_benchmark_crates_passes(self):
+        self.commit({
+            "crates/demo/Cargo.toml": self.PACKAGE + '\n[dependencies]\nserde = "1"\ncriterion-plot = "0.5"\n'
+                                      'workbench = { path = "../workbench" }\n'
+                                      'criterion = { package = "our-criteria", version = "1" }\n'
+                                      '\n[features]\ncriterion = []\n\n[package.metadata.divan]\ndivan = "x"\n',
+        })
+        self.passes()
+
+    def test_an_entry_admits_a_path_a_line_and_a_crate_as_it_admits_a_bench_target(self):
+        manifest = self.PACKAGE + '\n[[bench]]\nname = "serve"\nharness = false\n\n[dev-dependencies]\ncriterion = "0.5"\n'
+        tree = {"crates/demo/Cargo.toml": manifest, "crates/demo/benches/serve.rs": "#![feature(test)]\n",
+                "crates/demo/src/bench/load.rs": "#[bench]\nfn load() {}\n", "tools/bench": "\n",
+                "crates/other/Cargo.toml": self.PACKAGE + '\n[dev-dependencies]\ncriterion = "0.5"\n'}
+        self.commit({**tree, self.ADMISSIONS: self.admitted(
+            ("crates/demo/Cargo.toml", "serve", "drives a whole GET"),
+            ("crates/demo/src/bench/", "the load of the whole GET"), ("tools/bench", "starts the whole GET"))})
+        self.refused("bench-crate:crates/other/Cargo.toml criterion in dev-dependencies")
+        self.commit({self.ADMISSIONS: self.admitted(("crates/demo/src/bench", "no directory without its /"),
+                                                    ("tools/", "admits what the scan refuses below it"))})
+        self.refused("bench-crate:crates/demo/Cargo.toml criterion in dev-dependencies",
+                     "bench-crate:crates/other/Cargo.toml criterion in dev-dependencies",
+                     "bench-line:crates/demo/benches/serve.rs line 1 holds #![feature(test)]",
+                     "bench-line:crates/demo/src/bench/load.rs line 1 holds #[bench]",
+                     "bench-path:crates/demo/src/bench/load.rs has a component named bench",
+                     "bench-target:crates/demo/Cargo.toml serve",
+                     "benches-path:crates/demo/benches/serve.rs lies under a benches directory",
+                     "stale-admission:crates/demo/src/bench admits no path the scan refuses")
+
+    def test_a_path_entry_that_admits_nothing_the_scan_refuses_is_refused(self):
+        self.commit({"crates/demo/perf.data": "\n",
+                     self.ADMISSIONS: self.admitted(("crates/demo/src/lib.rs", "a file no clause refuses"),
+                                                    ("crates/gone/bench/", "its directory left"),
+                                                    ("crates/demo/perf.data", "a profiler's output has no admission"))})
+        self.refused("profile-output:crates/demo/perf.data is named as perf data",
+                     "stale-admission:crates/demo/perf.data admits no path the scan refuses",
+                     "stale-admission:crates/demo/src/lib.rs admits no path the scan refuses",
+                     "stale-admission:crates/gone/bench/ admits no path the scan refuses")
+
+    def test_a_benchmark_crate_the_workspace_declares_for_an_admitted_target_is_refused_at_the_root(self):
+        member = self.PACKAGE + '\n[[bench]]\nname = "serve"\nharness = false\n'
+        tree = {"Cargo.toml": '[workspace]\nmembers = ["crates/*"]\n\n[workspace.dependencies]\ncriterion = "0.5"\n',
+                "crates/demo/Cargo.toml": member + "\n[dev-dependencies]\ncriterion.workspace = true\n",
+                self.ADMISSIONS: self.admitted(("crates/demo/Cargo.toml", "serve", "drives a whole GET"))}
+        self.commit(tree)
+        self.refused("bench-crate:Cargo.toml criterion in workspace.dependencies")
+        self.commit({"Cargo.toml": '[workspace]\nmembers = ["crates/*"]\n',
+                     "crates/demo/Cargo.toml": member + '\n[dev-dependencies]\ncriterion = "0.5"\n'})
+        self.passes()
+
+    def test_an_entry_for_the_root_manifest_admits_no_crate_of_the_workspace_table(self):
+        root = (self.PACKAGE + '\n[[bench]]\nname = "serve"\n\n[dev-dependencies]\ndivan = "0.1"\n'
+                '\n[workspace]\nmembers = ["crates/*"]\n\n[workspace.dependencies]\ncriterion = "0.5"\n')
+        self.commit({"Cargo.toml": root, "benches/serve.rs": "fn main() {}\n",
+                     self.ADMISSIONS: self.admitted(("Cargo.toml", "serve", "drives a whole GET"))})
+        self.refused("bench-crate:Cargo.toml criterion in workspace.dependencies")
+
+    def test_a_crate_alone_keeps_no_target_entry_in_use(self):
+        self.commit({"crates/demo/Cargo.toml": self.PACKAGE + '\n[dev-dependencies]\ndivan = "0.1"\n',
+                     self.ADMISSIONS: self.admitted(("crates/demo/Cargo.toml", "serve", "drives a whole GET"))})
+        self.refused("bench-crate:crates/demo/Cargo.toml divan in dev-dependencies",
+                     "stale-admission:crates/demo/Cargo.toml serve admits no bench target and no path")
+
+    def test_an_admissions_file_off_its_form_gives_no_verdict(self):
+        entry = {"manifest": "crates/demo/Cargo.toml", "name": "serve", "reason": "drives a whole GET"}
+        file = f"scan-research-artifacts: {self.ADMISSIONS}"
+        shape = "is not an object whose one key `admitted` holds a list"
+        keys = "is not an object with the keys manifest, name and reason alone"
+        cases = (
+            ("not json", f"{file} is not JSON"),
+            (json.dumps([entry]), f"{file} {shape}"),
+            (json.dumps({"admitted": [entry], "note": ""}), f"{file} {shape}"),
+            (json.dumps({"admitted": {"serve": entry}}), f"{file} {shape}"),
+            (json.dumps({"admitted": ["serve"]}), f"{file}: entry 0 {keys}"),
+            (json.dumps({"admitted": [["manifest", "name", "reason"]]}), f"{file}: entry 0 {keys}"),
+            (json.dumps({"admitted": [entry, {k: v for k, v in entry.items() if k != "reason"}]}),
+             f"{file}: entry 1 {keys}"),
+            (json.dumps({"admitted": [dict(entry, owner="x")]}), f"{file}: entry 0 {keys}"),
+            (json.dumps({"admitted": [dict(entry, reason=["a"])]}),
+             f"{file}: entry 0 holds a value that is not a string"),
+            (json.dumps({"admitted": [dict(entry, name=" \t")]}), f"{file}: entry 0 names no target"),
+            (json.dumps({"admitted": [dict(entry, reason=" \n")]}), f"{file}: entry 0 gives no reason"),
+            (json.dumps({"admitted": [dict(entry, manifest="crates/demo")]}),
+             f"{file}: entry 0 names a manifest that is no Cargo.toml path"),
+            (json.dumps({"admitted": [dict(entry, manifest="crates/demo/NotCargo.toml")]}),
+             f"{file}: entry 0 names a manifest that is no Cargo.toml path"),
+            (json.dumps({"admitted": [entry, dict(entry, reason="again")]}),
+             f"{file}: entry 1 repeats serve of crates/demo/Cargo.toml"),
+            (json.dumps({"admitted": [dict(entry, path="crates/demo/benches/")]}), f"{file}: entry 0 {keys}"),
+            (json.dumps({"admitted": [{"path": "crates/demo/benches/"}]}), f"{file}: entry 0 {keys}"),
+            (json.dumps({"admitted": [{"path": "crates/demo/benches/", "name": "serve"}]}), f"{file}: entry 0 {keys}"),
+            (json.dumps({"admitted": [{"path": ["crates/demo/benches/"], "reason": "a"}]}),
+             f"{file}: entry 0 holds a value that is not a string"),
+            (json.dumps({"admitted": [{"path": "crates/demo/benches/", "reason": " "}]}),
+             f"{file}: entry 0 gives no reason"),
+            *((json.dumps({"admitted": [{"path": path, "reason": "a"}]}),
+               f"{file}: entry 0 names a path that is no path from the top of the tree")
+              for path in ("", "/", "/crates/demo/benches/", "crates//benches/", "crates/demo/benches//",
+                           "./crates/demo/benches/", "crates/demo/../demo/benches/")),
+            (json.dumps({"admitted": [{"path": "crates/demo/benches/", "reason": "a"},
+                                      {"path": "crates/demo/benches/", "reason": "again"}]}),
+             f"{file}: entry 1 repeats crates/demo/benches/"),
+        )
+        self.commit({"crates/demo/Cargo.toml": self.PACKAGE + '\n[[bench]]\nname = "serve"\n'})
+        for text, message in cases:
+            with self.subTest(text=text):
+                self.commit({self.ADMISSIONS: text})
+                self.unjudged(message)
+        self.commit({self.ADMISSIONS: b'{"admitted": [], "\xff": 1}'})
+        self.unjudged(f"{file}: 'utf-8' codec can't decode")
+        self.commit({self.ADMISSIONS: json.dumps({"admitted": [entry]})})
+        self.passes()
+
+    def test_a_manifest_the_scan_cannot_read_gives_no_verdict(self):
+        self.commit({"crates/demo/Cargo.toml": "[package\n"})
+        self.unjudged("scan-research-artifacts: crates/demo/Cargo.toml is not TOML")
+        self.commit({"crates/demo/Cargo.toml": b'[package]\nname = "\xff"\n'})
+        self.unjudged("scan-research-artifacts: crates/demo/Cargo.toml: 'utf-8' codec can't decode")
+
+    def test_a_head_git_cannot_read_gives_no_verdict(self):
+        for head in ("no-such-rev", f"{self.base}^{{tree}}"):
+            with self.subTest(head=head):
+                result = self.scan("--head", head)
+                self.assertEqual((result.returncode, result.stdout), (2, ""), result.stderr)
+                self.assertIn("scan-research-artifacts: git rev-parse", result.stderr)
+
+    def without_a_toml_parser(self):
+        """Run the scan of `HEAD` in an interpreter whose three TOML parsers cannot be imported."""
+        program = ("import importlib.util, sys\n"
+                   "for name in ('tomllib', 'tomli', 'pip._vendor.tomli'):\n"
+                   "    sys.modules[name] = None\n"
+                   "spec = importlib.util.spec_from_file_location('scan', sys.argv[1])\n"
+                   "scan = importlib.util.module_from_spec(spec)\n"
+                   "spec.loader.exec_module(scan)\n"
+                   "sys.exit(scan.main([]))\n")
+        return subprocess.run((sys.executable, "-B", "-c", program, str(self.SCANNER)), cwd=self.repo, env=self.env,
+                              text=True, capture_output=True)
+
+    def test_a_manifest_under_an_interpreter_with_no_toml_parser_gives_no_verdict(self):
+        result = self.without_a_toml_parser()
+        self.assertEqual((result.returncode, result.stdout), (2, ""), result.stderr)
+        self.assertIn("scan-research-artifacts: no TOML parser", result.stderr)
+        self.git("rm", "-q", "--", "Cargo.toml", "crates/demo/Cargo.toml")
+        self.git("commit", "-q", "-m", "no manifest")
+        self.write("crates/late/benches/hot.rs", "\n")
+        self.git("add", "--", "crates/late/benches/hot.rs")
+        self.git("commit", "-q", "-m", "a path alone")
+        result = self.without_a_toml_parser()
+        self.assertEqual((result.returncode, result.stdout),
+                         (1, "refuses benches-path:crates/late/benches/hot.rs lies under a benches directory\n"),
+                         result.stderr)
+
+    def test_this_checkout_s_head_passes_the_research_artifact_scan(self):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        result = subprocess.run((sys.executable, str(self.SCANNER)), cwd=ROOT,
+                                env=env, text=True, capture_output=True)
+        self.assertEqual((result.returncode, result.stdout), (0, ""), result.stderr)
 
 
 class ArtifactMap(unittest.TestCase):
