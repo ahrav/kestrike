@@ -191,14 +191,14 @@ fn witness(case: &Case) {
     Run::start(case).judge();
 }
 
-type Wait = Box<dyn FnOnce(&Receiver<()>, Duration) -> Result<(), RecvTimeoutError>>;
+type Wait<'a> = Box<dyn FnOnce(&Receiver<()>, Duration) -> Result<(), RecvTimeoutError> + 'a>;
 
 /// A replacement `wait` can observe the timeout `Run::judge` uses.
 struct Run<'a> {
     case: &'a Case,
     returned: Receiver<()>,
     worker: JoinHandle<()>,
-    wait: Wait,
+    wait: Wait<'a>,
 }
 
 impl<'a> Run<'a> {
@@ -1482,7 +1482,13 @@ fn negative_control_a_case_past_its_deadline_is_missing_evidence() {
         bound: Duration::from_millis(50),
         run: || HUNG.hold(),
     }];
+    let began = Instant::now();
     let payload = judged_while_held(&HUNG, || witness_all(&late, &["control/late"]));
+    let judged = began.elapsed();
+    assert!(
+        judged < Duration::from_secs(10),
+        "the judge waited {judged:?}"
+    );
     let text = payload.downcast_ref::<String>().map(String::as_str);
     // The assertion's message is fixed, so only the judge's resumed panic
     // meets the expected panic text.
@@ -1587,17 +1593,14 @@ fn the_judge_waits_the_bound_its_case_declares() {
         (&brief, Duration::from_millis(250)),
         (&CASES[0], Duration::from_secs(300)),
     ] {
-        let waited = Rc::new(RefCell::new(Vec::new()));
+        let mut waited = None;
         let mut run = Run::start(case);
-        run.wait = Box::new({
-            let waited = Rc::clone(&waited);
-            move |returned, bound| {
-                waited.borrow_mut().push(bound);
-                returned.recv_timeout(WATCHDOG)
-            }
+        run.wait = Box::new(|returned, bound| {
+            waited = Some(bound);
+            returned.recv_timeout(WATCHDOG)
         });
         run.judge();
-        assert_eq!(*waited.borrow(), [declared], "{}", case.name);
+        assert_eq!(waited, Some(declared), "{}", case.name);
     }
 }
 

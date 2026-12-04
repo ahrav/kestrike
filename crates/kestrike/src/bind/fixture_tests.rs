@@ -196,9 +196,15 @@ fn a_wait_whose_last_membership_ends_inside_its_bound_returns_the_guard() {
     called.recv().unwrap();
     thread::sleep(HELD);
     let waited = !waiter.is_finished();
+    let ended = Instant::now();
     drop(live);
     let (count, expired) = waiter.join().unwrap();
+    let woken = ended.elapsed();
     assert!(waited, "the wait returned while a membership lived");
+    assert!(
+        woken < QUIET / 2,
+        "the wait returned {woken:?} after the membership ended"
+    );
     assert_eq!(count, 0, "the guard holds a count of zero");
     assert!(!expired, "a wait that returned set its latch");
 }
@@ -226,7 +232,15 @@ fn a_later_wait_under_an_expired_latch_fails_at_once() {
         .expect("the later wait gave no verdict within its limit")
         .expect("the later wait returned while a membership lived");
     assert_expiry(&later, QUIET);
-    assert!(took < HELD, "the later wait failed after {took:?}");
+    assert!(took < LET_IN / 10, "the later wait failed after {took:?}");
+}
+
+#[test]
+fn an_expired_latch_returns_the_guard_where_no_membership_lives() {
+    let id = "bind::fixture_tests::an_expired_latch_returns_the_guard_where_no_membership_lives";
+    crate::exact_child::run(id, LET_IN, || {
+        assert_eq!(*quiet_within(QUIET, &AtomicBool::new(true)), 0);
+    });
 }
 
 #[test]
