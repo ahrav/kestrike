@@ -15,6 +15,7 @@ use regex::Regex;
 
 use crate::classes::compiled;
 use crate::json::{self, Object, Value};
+use crate::ownership;
 use crate::paths;
 use crate::python::{hexdigest, repr, type_name};
 use crate::text::{Text, newlines, text};
@@ -251,22 +252,13 @@ pub(super) fn is_file(path: &Text) -> Result<bool, Refusal> {
     let Some(looked_up) = os_path(&pure(path)) else {
         return Ok(false);
     };
-    match fs::metadata(looked_up) {
-        Ok(status) => Ok(status.is_file()),
-        Err(error)
-            if matches!(
-                error.raw_os_error(),
-                Some(libc::ENOENT | libc::ENOTDIR | libc::EBADF | libc::ELOOP)
-            ) =>
-        {
-            Ok(false)
-        }
-        Err(error) => Err(WriterFault::Unchecked {
+    ownership::is_file(&looked_up).map_err(|error| {
+        WriterFault::Unchecked {
             path: path.clone(),
-            error: error.to_string(),
+            error: error.error().to_string(),
         }
-        .into()),
-    }
+        .into()
+    })
 }
 
 /// The lines of [`RECORDED`] in the install record at `record` and the bindings file at `bindings`,
