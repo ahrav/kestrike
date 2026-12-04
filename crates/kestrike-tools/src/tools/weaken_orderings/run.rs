@@ -30,16 +30,18 @@ use crate::python::{hexdigest, repr, returncode, str_of, truthy};
 use crate::text::{newlines, text};
 
 /// The paths whose difference from `HEAD` refuses a run: the tools crate, which holds the judgments the
-/// run makes, the build's configuration, the launcher and the workflow whose `STABLE` pin it builds
-/// with. The launcher builds the tool from the working tree, so these are the files a report's revision
-/// must name. A lane the run starts runs in the copy, which holds the tree of `HEAD` whatever the
-/// working tree holds.
-const JUDGING: [&str; 5] = [
+/// run makes, the build's configuration, the launcher, the workflow whose `STABLE` pin it builds
+/// with, and the root `Cargo.lock`, from which the launcher's locked build resolves the tool's
+/// dependencies. The launcher builds the tool from the working tree, so these are the files a
+/// report's revision must name. Each lane runs in the copy, which holds the tree of
+/// `HEAD` whatever the working tree holds.
+const JUDGING: [&str; 6] = [
     "crates/kestrike-tools",
     "Cargo.toml",
     ".cargo/config.toml",
     "scripts/tool.sh",
     ".github/workflows/agent-checks.yml",
+    "Cargo.lock",
 ];
 
 fn texts(items: &[Text]) -> String {

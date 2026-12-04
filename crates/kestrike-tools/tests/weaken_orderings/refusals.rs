@@ -168,6 +168,42 @@ fn a_run_whose_judging_scripts_differ_from_head_is_refused() {
     }
 }
 
+/// The launcher's locked build resolves the tool's dependencies from the root `Cargo.lock`.
+/// When the working tree's `Cargo.lock` differs from `HEAD`, `run` rejects the start and lists
+/// the judging paths before it copies files or starts a lane. With the lock restored, the run
+/// of the same tree completes.
+#[test]
+fn a_run_whose_cargo_lock_differs_from_head_is_refused() {
+    let fixture = Fixture::new("differ-lock");
+    fixture.commit();
+    let lock = "Cargo.lock";
+    let mut changed = head_bytes(&fixture.repo, lock);
+    changed.push(b'\n');
+    replace_entry(&fixture.repo, lock, &changed);
+    let ran = fixture.run_with(
+        &[RUN_FENCE],
+        Opts {
+            work: Some(fixture.work("dirty-lock")),
+            ..Opts::default()
+        },
+    );
+    assert_eq!(ran.code(), Some(2), "{}", ran.stderr);
+    let refusal = "'.github/workflows/agent-checks.yml', 'Cargo.lock'] differ from HEAD, so the \
+                   report's revision would not name the code that judged it";
+    assert!(ran.stderr.contains(refusal), "{}", ran.stderr);
+    nothing_ran(&fixture, &ran);
+    restore_entry(&fixture.repo, lock);
+    let ran = fixture.run_with(
+        &[RUN_FENCE],
+        Opts {
+            work: Some(fixture.work("restored-lock")),
+            ..Opts::default()
+        },
+    );
+    assert_eq!(ran.code(), Some(0), "{}", ran.stderr);
+    assert_eq!(results(ran.report(), RUN_FENCE), ["survived"; 2]);
+}
+
 /// `declared_as` adds a case named `name` to the clone's GenMC declaration, with the declaration of
 /// `join-production`.
 fn declared_as(fixture: &Fixture, name: &str) {

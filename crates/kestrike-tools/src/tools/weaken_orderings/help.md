@@ -722,14 +722,14 @@ a `DIR` inside the checkout, a `DIR` that cannot be listed (a regular file
 among them), is not empty or cannot hold the copy, and a checkout where
 `git status` names a path under `crates/kestrike-tools`, changed or
 untracked and not ignored, or a change of the root `Cargo.toml`,
-`.cargo/config.toml`, `scripts/tool.sh` or
+`.cargo/config.toml`, `scripts/tool.sh`,
 `.github/workflows/agent-checks.yml` (whose `STABLE` pin the launcher
-builds the tool with), so the report's revision names the code that judged
+builds the tool with) or the root `Cargo.lock` (from which the
+launcher's locked build resolves the tool's dependencies), so the
+report's revision names the code that judged
 it: the launcher builds the tool, which holds the run's judgments, from the
 working tree on each call, and a lane the run starts runs in the copy. The
-check does not hold
-the working tree's `Cargo.lock`, which fixes the dependency versions; the copy holds the
-one `HEAD` tracks. Nor does it hold a source
+check does not hold a source
 restored under an older file time, which Cargo's fingerprint does not see. It copies the checkout's `HEAD` to
 `DIR/copy` with `git archive`, prints that revision on standard error,
 since uncommitted changes stay out of the copy, and refuses a copy that
