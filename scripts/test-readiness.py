@@ -7783,6 +7783,31 @@ def still_counts(rows, entries, read):
 STORE_ALARM = "zones.store.alarm"
 JOURNAL_LINE = "`ClientWithdrawn`"
 CODE_SPAN = re.compile(r"`[^`]*`")
+WATERMARK = "entries.watermark"
+READS_AFTER = ("reads `clear` on a later report", "or that a later report no longer holds")
+
+
+def read_as_ended(rows, entries, read):
+    """Each cause of a host watermark row, as (id, cause, file): a value of the condition of an alarm row that reads
+    `entries.watermark` and whose index entry is an investigation guide, where the Deviation field of that guide's
+    step G1 does not name the row and the cause in the sentence that states both later reads (READS_AFTER): the entry
+    reads `clear`, and no report holds the entry. A host owner's store client that withdrew ends with its
+    incarnation under every cause, and the next client starts admitted, so neither read shows a repair under any of
+    them, and the sentence that says so names each. `read` maps a guide's repository path to its text."""
+    guides = {e["id"]: e["file"] for e in entries if e["kind"] == "investigation"}
+    found = []
+    for row in rows:
+        path = guides.get(row["runbook"])
+        if path is None or row["signal"] != WATERMARK:
+            continue
+        step = STEP_G1.search(read(path))
+        deviation = step and STEP_DEVIATION.search(step.group())
+        rule = [part for part in sentences(" ".join(deviation.group(1).split()))
+                if all(mark in part for mark in READS_AFTER)] if deviation else []
+        named = set(NAMED_ID.findall(" ".join(rule)))
+        found += [(row["id"], cause, path) for cause in row["condition"]["values"]
+                  if not {row["id"], cause} <= named]
+    return found
 
 
 def decision_cells(text, alarm):
@@ -8034,25 +8059,116 @@ class RouteGuides(unittest.TestCase):
             self.assertEqual(journal_unread(rows, entries, lambda path, t=text: t + host),
                              [("store-instance-change-reconciler", guide)], text)
 
-    def test_the_committed_store_guide_sends_a_host_log_withdrawal_that_reads_clear_again_to_the_step_that_escalates_it(
+    def test_each_committed_guide_reads_no_end_where_a_host_watermark_cause_reads_clear_again_or_left_the_report(
             self):
-        # A host owner's client that withdrew under `log` ends with its incarnation, and the next incarnation's
-        # client starts admitted over the watermark log as it stands. So `clear` on a later report shows no repair,
-        # and step G1 sends that read to step L1 of the store runbook, whose Deviation records it and escalates.
+        catalog = json.loads(committed(ALARMS))
+        entries = json.loads(committed(f"{rd.RUNBOOKS}index.json"))["entries"]
+        self.assertEqual(read_as_ended(catalog["rows"], entries, committed), [])
+        guides = {e["id"] for e in entries if e["kind"] == "investigation"}
+        judged = {(r["id"], cause) for r in catalog["rows"] if r["signal"] == WATERMARK and r["runbook"] in guides
+                  for cause in r["condition"]["values"]}
+        self.assertLessEqual({("store-regression", "regression"), ("store-regression", "checkpoint"),
+                              ("store-regression", "log"), ("store-instance-change", "namespace")}, judged)
+
+    def test_a_guide_whose_step_g1_deviation_reads_an_end_in_a_host_watermark_cause_is_reported(self):
+        guide = f"{rd.RUNBOOKS}RB-route-store.md"
+        entries = [{"id": "RB-route-store", "file": guide, "kind": "investigation"},
+                   {"id": "RB-store-degraded", "file": f"{rd.RUNBOOKS}RB-store-degraded.md", "kind": "procedure"}]
+        rows = [{"id": a, "runbook": slug, "signal": signal, "condition": {"op": "in", "values": values}}
+                for a, slug, signal, values in (
+                    ("store-regression", "RB-route-store", WATERMARK, ["regression", "checkpoint", "log"]),
+                    ("store-instance-change", "RB-route-store", WATERMARK, ["namespace"]),
+                    ("store-regression-reconciler", "RB-route-store", STORE_ALARM, ["withdrawn"]),
+                    ("store-unknown-rate", "RB-store-degraded", WATERMARK, ["unknown"]))]
+        steps = ("### Step G1: Read\n\n- **Effect:** READ-ONLY\n- **Deviation:** {}\n- **Evidence:** {}\n\n"
+                 "### Step G2: Open\n\n- **Deviation:** {}\n")
+        rule = ("the condition ended. That holds for neither `store-regression` nor `store-instance-change`: an "
+                "entry that read `regression`, `checkpoint`, `namespace` or `log` and reads `clear` on a later "
+                "report, or that a later report no longer holds, shows no end. Open the procedure.")
+
+        def judged(deviation, evidence="the field", second="none"):
+            return read_as_ended(rows, entries, lambda path: steps.format(deviation, evidence, second))
+
+        regression, checkpoint, log = (("store-regression", cause, guide) for cause in rows[0]["condition"]["values"])
+        namespace = ("store-instance-change", "namespace", guide)
+        every = [regression, checkpoint, log, namespace]
+        self.assertEqual(judged(rule), [])
+        # The sentence wrapped over the field's lines reads as one.
+        wrapped = rule.replace(" and reads `clear` on a later ", " and reads `clear` on a\n  later ")
+        self.assertEqual(judged(wrapped), [])
+        # Each cause left out of the sentence, and each row, is reported alone.
+        for left_out, found in ((" `regression`,", [regression]), (" `checkpoint`,", [checkpoint]),
+                                (" `namespace` or", [namespace]), ("or `log` ", [log]),
+                                ("`store-regression` nor ", [regression, checkpoint, log]),
+                                (" nor `store-instance-change`", [namespace])):
+            with self.subTest(left_out=left_out):
+                self.assertIn(left_out, rule)
+                self.assertEqual(judged(rule.replace(left_out, "")), found)
+        # A sentence that excepts `log` alone and names one row leaves the other three causes read as ended.
+        self.assertEqual(judged("the condition ended; record it. One read is no end: `store-regression` on an entry "
+                                "that read `log` and reads `clear` on a later report, or that a later report no "
+                                "longer holds."), [regression, checkpoint, namespace])
+        # Either later read alone, the two reads in two sentences, a longer id, the sentence in another field or
+        # another step, and a guide with no step G1 each leave every cause read as ended.
+        for text in (rule.replace(" and reads `clear` on a later report", ""),
+                     rule.replace(", or that a later report no longer holds", ""),
+                     rule.replace(", or that a later report no longer holds, shows no end.",
+                                  " shows no end. The same holds for an entry, or that a later report no longer "
+                                  "holds."),
+                     "the condition ended."):
+            with self.subTest(text=text):
+                self.assertEqual(judged(text), every)
+        self.assertEqual(judged(rule.replace("`regression`,", "`regressions`,")), [regression])
+        self.assertEqual(judged("the condition ended.", evidence=rule), every)
+        self.assertEqual(judged("the condition ended.", second=rule), every)
+        self.assertEqual(read_as_ended(rows, entries, lambda path: f"- **Deviation:** {rule}\n"), every)
+
+    def test_the_committed_store_guide_sends_each_host_watermark_cause_to_the_step_that_reads_the_store(self):
+        # A host owner's client that withdrew ends with its incarnation under each of its four causes, and the next
+        # incarnation's client starts admitted over the watermark log as it stands. So `clear` on a later report
+        # and an entry that left the report show no repair, and step G1 sends each cause to the step that reads
+        # the store: the restore section for a regression, a checkpoint and a namespace, step L1 for a log.
         step = STEP_G1.search(committed(f"{rd.RUNBOOKS}RB-route-store.md"))
         deviation = step and STEP_DEVIATION.search(step.group())
         assert deviation is not None
         text = " ".join(deviation.group(1).split())
-        with self.subTest("the read that is no end of the condition"):
-            self.assertIn("`store-regression` on an entry that read `log` and reads `clear` on a later report", text)
-        with self.subTest("the entry that left the report is no end of the condition either"):
-            self.assertIn("or that a later report no longer holds", text)
+        for mark in ("`client_withdrawn` in `host/duties.rs`", "`transfer_done` in `host/duties_roll.rs`"):
+            with self.subTest("the code that ends the incarnation under each cause", mark=mark):
+                self.assertIn(mark, text)
         with self.subTest("the code that starts the next client admitted"):
             self.assertIn("`Client::open` in `storage/store/client.rs`", text)
-        sent = [part for part in sentences(text)
-                if ("RB-store-degraded.md", "step-l1-read-the-withdrawal") in GUIDE_LINK.findall(part)]
-        with self.subTest("the step that records the entry and escalates"):
-            self.assertEqual(["shows no repair of the log" in part for part in sent], [True])
+        for mark in ("`role` in `host/recover.rs`", "`Rerun` in `host/exit.rs`",
+                     "its one status, `Starting`, holds no entry"):
+            with self.subTest("a rerun that withdraws again at its role read leaves no entry", mark=mark):
+                self.assertIn(mark, text)
+        for mark in ("a later report holds no entry for the volume while each rerun ends so",
+                     "an entry that reads `unavailable` and then `clear` once a rerun serves",
+                     "Neither read shows a repair of the store or of the log"):
+            with self.subTest("neither later read shows a repair", mark=mark):
+                self.assertIn(mark, text)
+        opened = {"store-restore": {"regression", "checkpoint", "namespace"}, "step-l1-read-the-withdrawal": {"log"}}
+        for anchor, causes in opened.items():
+            sent = [part for part in sentences(text) if ("RB-store-degraded.md", anchor) in GUIDE_LINK.findall(part)]
+            with self.subTest("the step each cause opens", anchor=anchor):
+                self.assertEqual([set(NAMED_ID.findall(part)) for part in sent], [causes])
+        rows = {row["id"]: row for row in json.loads(committed(ALARMS))["rows"]}
+        for alarm in ("store-regression", "store-instance-change"):
+            with self.subTest("the row ends on a report that holds no entry", alarm=alarm):
+                self.assertEqual((rows[alarm]["signal"], rows[alarm]["missing"]), (WATERMARK, "quiet"))
+        host = ROOT / "crates/kestrike/src"
+        for path, code in (("host/duties.rs", "StoreError::Regression(_)\n                | StoreError::Namespace\n"
+                            "                | StoreError::Log\n                | StoreError::Withdrawn\n        );\n"
+                            "    }\n    withdrawn\n}"),
+                           ("host/duties_roll.rs", "StoreError::Log\n                | StoreError::Regression(_)\n"
+                            "                | StoreError::Namespace\n                | StoreError::Withdrawn,\n"
+                            "            ) => return Some(Exit::Rerun(Rerun::Withdrawn)),"),
+                           ("storage/store/client.rs", "let mark = log.reload()?;\n        Ok(Self {\n"
+                            "            store,\n            log,\n            mark,\n"
+                            "            alarm: Alarm::Clear,"),
+                           ("host/recover.rs", "let record = client.read::<ShardRecord>(Key::Shard(shard))?;\n"
+                            "    let role = classify(holder, record.value(), volume.value());")):
+            with self.subTest("the code the rule is written from", path=path, code=code):
+                self.assertEqual((host / path).read_text(encoding="utf-8").count(code), 1)
 
     def test_each_committed_guide_says_what_a_row_under_the_warm_up_hold_does_on_this_tree_and_names_the_hold(self):
         catalog = json.loads(committed(ALARMS))

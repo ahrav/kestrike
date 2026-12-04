@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 5 |
+| Revision | 6 |
 | Status | DRAFT |
 | Outcome | The operator knows whether the store regressed, changed instance, or holds a record that does not decode, and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `store` and whose `runbook` is this guide. `hold-store` names `RB-hold-store` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)); `store-unknown-rate`, `store-unknown-rate-reconciler` and `mutation-backlog-full` name [RB-store-degraded](RB-store-degraded.md). |
@@ -41,13 +41,25 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   [reading the reconciler status](README.md#reading-the-reconciler-status)).
 - **Expected invariant:** the field reads the value the row's condition names.
 - **Timeout:** none.
-- **Deviation:** the field no longer reads it: the condition ended; record it. One read is no end:
-  `store-regression` on an entry that read `log` and reads `clear` on a later report, or that a later report no
-  longer holds. The client that withdrew ended with its incarnation, as the section of RB-store-degraded's step
-  L1 states: where the log reloads, the next incarnation's client starts admitted over the watermark log as it
-  stands (`Client::open` in `storage/store/client.rs`), and an ended process that nothing reran leaves the
-  report with no entry. Either read shows no repair of the log: open
-  [RB-store-degraded](RB-store-degraded.md#step-l1-read-the-withdrawal) step L1, whose Deviation records it and
+- **Deviation:** the field no longer reads it: the condition ended; record it. That holds for neither
+  `store-regression` nor `store-instance-change`: an entry that read `regression`, `checkpoint`, `namespace` or
+  `log` and reads `clear` on a later report, or that a later report no longer holds, shows no end. Under each
+  of the four causes the client that withdrew ended with its incarnation (`client_withdrawn` in
+  `host/duties.rs`, `transfer_done` in `host/duties_roll.rs`), and nothing on that path reads the store again.
+  Where the log reloads, the next incarnation's client starts admitted over the watermark log as it stands
+  (`Client::open` in `storage/store/client.rs`), and its role read reads the shard record (`role` in
+  `host/recover.rs`). A shard record that still reads below the watermark, or that names another store
+  instance than the table that client opened, withdraws it at that read: the incarnation ends `Rerun::Records`
+  before any sequence runs (`Rerun` in `host/exit.rs`), and its one status, `Starting`, holds no entry. A
+  restart that holds on the store error at a later step ends with no entry either
+  ([the store hold](RB-blocker.md#a-restart-held-on-a-store-error)). So a later report holds no entry for the
+  volume while each rerun ends so, or where nothing reran the process, and it holds an entry that reads
+  `unavailable` and then `clear` once a rerun serves, whose client has checked only the records it read since
+  it opened. Neither read shows a repair of the store or of the log, and neither names the cause: take the
+  cause from the report that fired the alarm. `regression`, `checkpoint` or `namespace`: open
+  [RB-store-degraded](RB-store-degraded.md#store-restore), whose step R1 reads the table from the provider.
+  `log`: open [RB-store-degraded](RB-store-degraded.md#step-l1-read-the-withdrawal) step L1, whose Deviation
+  records the entry, or the last report that held it, with the shard record's version, and
   escalates. For the two reconciler rows the journal line decides. The service replaces `status.sealed`, which
   the alarm reads, before `status.json` (`publish` in `crates/kestrike-reconciler/src/status.rs`), and a
   publish that fails between the two on the withdrawing tick still exits 3. So a `status.json` that reads
