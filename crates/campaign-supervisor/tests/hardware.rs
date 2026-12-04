@@ -20,7 +20,7 @@ mod review;
 
 const FAKE: &str = r#"import ctypes, json, os, pathlib, signal, subprocess, sys, time
 def flag(name): return sys.argv[sys.argv.index(name) + 1]
-root = pathlib.Path(flag('--episode-manifest') if sys.argv[1] == 'fleet' else flag('--artifacts')).parent
+root = pathlib.Path(flag('--artifacts')).parent
 assert json.loads((root / 'intent').read_text())['record']['phase'] == 'intent'
 assert json.loads((root / 'started').read_text())['record']['phase'] == 'started'
 assert not (root / 'finished').exists()
@@ -84,13 +84,6 @@ elif mode == 'controller-records':
     (artifacts / 'receipt.json').write_bytes(b'{"controller":"authoritative"}\n')
 elif mode == 'signal':
     os.kill(os.getpid(), signal.SIGUSR1)
-if sys.argv[1] == 'fleet':
-    state = pathlib.Path(flag('--state'))
-    state.mkdir(exist_ok=True)
-    if (state / 'held').exists(): sys.exit(4)
-    if os.environ.get('FAKE_FLEET_HELD'): (state / 'held').write_text('controller custody')
-    (state / 'verdict.json').write_bytes(b'{"verdict":"inconclusive","credit":false}\n')
-    (root / 'admitted-manifest').write_bytes(pathlib.Path(flag('--episode-manifest')).read_bytes())
 sys.exit(int(os.environ.get('FAKE_EXIT', '0')))
 "#;
 
@@ -514,46 +507,4 @@ fn damaged_run_and_disposition_stay_as_found() {
     );
     assert_eq!(case.run("exit", 0).status.code(), Some(4));
     assert_eq!(case.report()["hardware"][0]["disposed"], false);
-}
-
-#[test]
-fn fleet_preserves_verdict_records_and_admitted_manifest() {
-    let case = Case::alone("fleet");
-    let manifest = case.root.join("fleet.json");
-    let bytes = b"{\"workload\":{\"profile\":\"profile\"},\"hosts\":{\"host\":{}},\"deadlines\":{\"grace_seconds\":3}}\n";
-    fs::write(&manifest, bytes).unwrap();
-    let output = case
-        .command()
-        .arg("--fleet")
-        .arg(&manifest)
-        .env("FAKE_EXIT", "1")
-        .output()
-        .unwrap();
-    let row = result(&output, 0);
-    assert_eq!(row["kind"], "fleet");
-    assert_eq!(row["exit"], 1);
-    assert_eq!(row["class"], "uncredited");
-    assert_eq!(row["custody_directory"], Value::Null);
-    assert_eq!(
-        fs::read(case.dir(1).join("admitted-manifest")).unwrap(),
-        bytes
-    );
-    assert_eq!(
-        fs::read(case.state.join("hardware/fleet/verdict.json")).unwrap(),
-        b"{\"verdict\":\"inconclusive\",\"credit\":false}\n"
-    );
-    let store = Store::open(&case.state.join("hardware")).unwrap();
-    let hardware = store
-        .open_dir(store.root(), &Name::new("runs").unwrap())
-        .unwrap()
-        .unwrap();
-    let run = store
-        .open_dir(&hardware, &Name::new("0001").unwrap())
-        .unwrap()
-        .unwrap();
-    let record = store
-        .read_record::<Hardware>(&run, &Name::new("finished").unwrap())
-        .unwrap()
-        .unwrap();
-    assert_eq!(record.record().exit, Some(1));
 }

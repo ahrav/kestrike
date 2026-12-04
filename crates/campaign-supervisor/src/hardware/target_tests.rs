@@ -92,40 +92,6 @@ fn fis_defaults_to_900_seconds_and_accepts_override() {
 }
 
 #[test]
-fn fleet_close_bound_uses_the_admitted_manifest_and_rejects_bad_fields() {
-    let case = Case::new();
-    let mut args = args(&case);
-    let manifest = case.root.join("fleet.json");
-    args.values
-        .insert("--fleet".into(), manifest.to_str().unwrap().into());
-    let bytes = br#"{"workload":{"profile":"profile"},"hosts":{"a":{},"b":{}},"deadlines":{"grace_seconds":4}}"#;
-    std::fs::write(&manifest, bytes).unwrap();
-    let target = Target::parse(&args).unwrap();
-    assert_eq!(target.grace, Duration::from_secs(68));
-    assert_eq!(target.fleet.as_deref(), Some(bytes.as_slice()));
-    for (hosts, expected) in [(1, 38), (3, 98)] {
-        let hosts: serde_json::Map<String, serde_json::Value> = (0..hosts)
-            .map(|n| (n.to_string(), serde_json::json!({})))
-            .collect();
-        std::fs::write(&manifest, serde_json::json!({"workload": {"profile": "profile"}, "hosts": hosts, "deadlines": {"grace_seconds": 4}}).to_string()).unwrap();
-        assert_eq!(
-            Target::parse(&args).unwrap().grace,
-            Duration::from_secs(expected)
-        );
-    }
-    for document in [
-        r#"{"workload":{"profile":"profile"},"hosts":{},"deadlines":{"grace_seconds":4}}"#,
-        r#"{"workload":{"profile":"profile"},"hosts":[],"deadlines":{"grace_seconds":4}}"#,
-        r#"{"workload":{"profile":"profile"},"hosts":{"a":{}},"deadlines":{}}"#,
-        r#"{"workload":{"profile":"profile"},"hosts":{"a":{}},"deadlines":{"grace_seconds":-1}}"#,
-        r#"{"workload":{"profile":"profile"},"hosts":{"a":{}},"deadlines":{"grace_seconds":"4"}}"#,
-    ] {
-        std::fs::write(&manifest, document).unwrap();
-        assert!(Target::parse(&args).is_err());
-    }
-}
-
-#[test]
 fn catalog_read_fault_remains_a_host_fault() {
     use crate::step::{Outcome, Step};
     use crate::store::fixture::scripted;
