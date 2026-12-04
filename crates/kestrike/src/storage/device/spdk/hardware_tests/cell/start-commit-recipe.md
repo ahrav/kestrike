@@ -119,8 +119,7 @@ sha256sum "$kind/Cargo.lock" Cargo.lock "$kind/closure.txt"
   and the function are then taken by hand.
 - `git status --short` in the start checkout lists the two modified files, `cell/` and
   `crates/kestrike-tools/tests/measure/` as the whole difference from the start commit.
-- The start commit tracks no `Cargo.lock`; a later tree tracks one, which the kind's lock file replaces, so
-  `git status` there lists it as modified. A kind's measured runs are built from one resolved set of the packages
+- The repository tracks no `Cargo.lock`. A kind's measured runs are built from one resolved set of the packages
   the executable links. The start checkout resolves that set: `test ! -e Cargo.lock` fails where a lock file
   stands ahead of its first build. A later build copies the kind's lock file and lets `cargo metadata` adapt
   it once without `--locked`: Cargo keeps every locked version and adds or removes only the packages that
