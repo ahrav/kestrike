@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 40 |
+| Revision | 41 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) whose root version step M1 read, other than `0x8005`, is retired to the spare through [RB-retirement](RB-retirement.md) exit B under step M1's rollback check; a `foreign-format` entry whose root version reads `0x8005`, this build's sealed encoding, or cannot be read is held and escalated, and every other refusal is escalated, with the volume retained and unchanged. For a held single-reach open that ends `other-device` or `blank-device`, the operator retains both root slots and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item. Reading the record's label and a root's format ID waits for their commands (`TBD - BLOCKS EXECUTION`), as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a held single-reach open whose owner entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). No alarm row reads the label; at `E > 0` a held owner entry at the record's tenure on a fresh owner report classes its shard blocked, so `shard-blocked` can ticket it through step 1. |
@@ -878,13 +878,16 @@ While the remedy is open, the operator does not:
   sealed roots its read range declares. Step 1's comparison reads the ranges of the builds the hosts report and no
   device. For the `recovery block` family alone, it passes a rollback from a
   build that reads `0x8004` and writes within `0x8004` to `0x8005` to this build, and refuses a rollback from such
-  a build that writes `0x8005` to a build that reads `0x8004` alone; the rollback still needs every other family
+  a build that writes `0x8005` to a build whose declared read range leaves `0x8005` out; the rollback still needs
+  every other family
   and the rest of step 1 to pass. A rollback that passes to this build leaves each `nvme` or `hdd` device the
   other build attached refused as above, retained and unwritten, until a build that attaches its kind runs. A
   device of the zone that a build declaring writes of `0x8005` attached may hold a `0x8005` root after that build
-  has left the reports, and the comparison then passes a build that reads `0x8004` alone: step 1 reads the list of
+  has left the reports, and the comparison can then pass a build whose declared read range leaves `0x8005` out:
+  step 1 reads the list of
   the builds that attached a device of the zone ahead of its comparison and ends the rollback there. Do not roll
-  the zone back to a build that reads `0x8004` alone while such a device is retained, and escalate to
+  the zone back to a build whose declared read range leaves `0x8005` out while such a device is retained, and
+  escalate to
   `{escalation_owner}`. A build that meets volumes a newer
   build formatted raises the same request, which names the newer version: do not serve it while a rollback is
   being undone.
