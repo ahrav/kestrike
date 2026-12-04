@@ -234,21 +234,22 @@ fn a_missing_lockfile_refuses_the_build_and_resolves_none() {
     );
 }
 
-/// A relative workspace manifest path fails the build with
-/// `Error::Build` and exit status `Sim::BuildFailure` before Cargo builds.
+/// Workspace discovery requires one absolute manifest path.
 #[test]
-fn a_relative_workspace_manifest_refuses_the_build() {
+fn a_malformed_workspace_location_refuses_the_build() {
     let _processes = processes();
-    let case = Case::new();
-    let dir = checkout(&case, true);
-    fs::write(dir.join(".git/relative-manifest"), "").expect("the flag is set");
-    let failed = built_in(&dir).expect_err("a relative manifest is refused");
-    assert!(
-        matches!(&failed, Error::Build(why) if why.contains("no absolute path")),
-        "{failed}"
-    );
-    assert_eq!(failed.exit(), Sim::BuildFailure, "{failed}");
-    assert!(calls(&dir).is_empty(), "{:?}", calls(&dir));
+    for flag in ["relative-manifest", "two-manifests"] {
+        let case = Case::new();
+        let dir = checkout(&case, true);
+        fs::write(dir.join(".git").join(flag), "").expect("the flag is set");
+        let failed = built_in(&dir).expect_err(flag);
+        assert!(
+            matches!(&failed, Error::Build(why) if why.contains("no absolute path")),
+            "{flag}: {failed}"
+        );
+        assert_eq!(failed.exit(), Sim::BuildFailure, "{flag}: {failed}");
+        assert!(calls(&dir).is_empty(), "{flag}: {:?}", calls(&dir));
+    }
 }
 
 /// A changed lockfile or checkout status row, including a clean file edited in an already dirty checkout, a

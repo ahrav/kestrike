@@ -11,15 +11,25 @@
 # build messages; two-installs, one message exporting the install twice;
 # contract, a build that compiles the supervisor; no-worker and
 # two-workers, a build reporting no or two worker executables; no-exe, a
-# reported worker that is missing; malformed, a truncated message; and
-# binary, output that is not UTF-8; and relative-manifest, a workspace
-# manifest named by a relative path. The generate-lockfile arm records a
+# reported worker that is missing; malformed, a truncated message;
+# binary, output that is not UTF-8; relative-manifest, a workspace
+# manifest named by a relative path; and two-manifests, a location reply
+# of two lines. The location reply takes the requested message format.
+# The generate-lockfile arm records a
 # call the archive build never makes, so a case can show that none came.
 flag() { [ -e ".git/$1" ]; }
 case "$1" in
 -V) echo "cargo 1.0.0 (fake)" ;;
 locate-project)
-  if flag relative-manifest; then echo Cargo.toml; else echo "$PWD/Cargo.toml"; fi
+  if [ "$4" != json ]; then
+    echo "$PWD/Cargo.toml"
+  elif flag relative-manifest; then
+    echo '{"root":"Cargo.toml"}'
+  elif flag two-manifests; then
+    printf '{"root":"%s/Cargo.toml"}\n{"root":"%s/Cargo.toml"}\n' "$PWD" "$PWD"
+  else
+    printf '{"root":"%s/Cargo.toml"}\n' "$PWD"
+  fi
   ;;
 generate-lockfile)
   echo generate-lockfile >> .git/calls

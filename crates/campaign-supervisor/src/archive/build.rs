@@ -111,19 +111,22 @@ pub(super) fn build_archiving(
         .filter(|target| target != "host-tuple")
         .unwrap_or_else(|| host.to_owned());
     let version = probe(context, cargo, &["-V"]).map_err(Error::Build)?;
-    let manifest = probe(
+    let location = probe(
         context,
         cargo,
-        &["locate-project", "--workspace", "--message-format", "plain"],
+        &["locate-project", "--workspace", "--message-format", "json"],
     )
     .map_err(Error::Build)?;
-    let manifest = PathBuf::from(manifest);
-    if !manifest.is_absolute() || manifest.file_name() != Some("Cargo.toml".as_ref()) {
-        return Err(Error::Build(format!(
-            "cargo locate-project printed {:?}, which is no absolute path of a Cargo.toml",
-            manifest
-        )));
-    }
+    let manifest = serde_json::from_str::<Location>(&location)
+        .map(|location| location.root)
+        .ok()
+        .filter(|root| root.is_absolute() && root.file_name() == Some("Cargo.toml".as_ref()))
+        .ok_or_else(|| {
+            Error::Build(format!(
+                "cargo locate-project printed {location:?}, which names no absolute path of a \
+                 Cargo.toml"
+            ))
+        })?;
     let lockfile = manifest.with_file_name("Cargo.lock");
     let before = lock(&lockfile)?.ok_or_else(|| {
         Error::Build(format!(
@@ -344,6 +347,12 @@ struct Target {
 #[derive(Deserialize)]
 struct Profile {
     test: bool,
+}
+
+/// The reply of `cargo locate-project --message-format json`.
+#[derive(Deserialize)]
+struct Location {
+    root: PathBuf,
 }
 
 fn executable(messages: &[Message]) -> Result<PathBuf, Error> {
