@@ -1240,6 +1240,68 @@ fn a_flip_writes_the_displaced_record_for_an_earlier_state_or_a_missing_shard_an
     }
 }
 
+/// The flip judges the displaced record's write by two fields, its state and its shard. For a displaced record in
+/// each state, naming the flip's shard or none, that judgment equals the comparison of the whole record with its
+/// next value, the record marked active from any earlier state and naming the shard: the flip commits one write of
+/// exactly that value where the two differ and no write where they are equal.
+#[test]
+fn a_flip_writes_the_displaced_record_exactly_where_its_next_value_differs_in_every_state() {
+    let active = record().active;
+    let states = [
+        VolumeState::Provisioning,
+        VolumeState::Fresh,
+        VolumeState::Active,
+        VolumeState::Retired,
+        VolumeState::Deleted,
+    ];
+    let mut differing = 0;
+    for state in states {
+        for shard in [None, Some(sid())] {
+            let store = Shared::new();
+            provisioner(&store).create_shard(empty()).unwrap();
+            let mut steps = reconciler(&store);
+            steps.provision(active, layout()).unwrap();
+            let spare = attach(&mut steps, vol("vol-0b"), SPARE);
+            steps
+                .add_spare(sid(), Target::of(&empty()), &spare)
+                .unwrap();
+            if (state, shard) != (VolumeState::Provisioning, None) {
+                edit_volume(&store, active, |held| VolumeRecord {
+                    state,
+                    shard,
+                    ..held.clone()
+                });
+            }
+            let before = stored_volume(&store, active);
+            assert_eq!((before.state, before.shard), (state, shard));
+            let written = commits(&store, Key::Volume(active));
+            let next = VolumeRecord {
+                state: state.max(VolumeState::Active),
+                shard: Some(sid()),
+                ..before.clone()
+            };
+            let differs = next != before;
+            differing += usize::from(differs);
+            let flipped = steps.flip(&StandbyGate::qualified(), sid(), Target::of(&empty()));
+            assert!(
+                matches!(flipped, Ok(Flip::Flipped(_))),
+                "{state:?}, {shard:?}: {flipped:?}"
+            );
+            assert_eq!(
+                stored_volume(&store, active),
+                next,
+                "{state:?}, {shard:?}: the stored record"
+            );
+            assert_eq!(
+                commits(&store, Key::Volume(active)),
+                written + usize::from(differs),
+                "{state:?}, {shard:?}: one write where the next value differs"
+            );
+        }
+    }
+    assert_eq!(differing, 7, "the cases with a write and the three without");
+}
+
 /// A flip of a shard's tenure over a client that counts its requests; `Ok(true)` for a flip that committed.
 type FlipAttempt = fn(
     Client<crate::storage::store::sim::Counting<Shared>, MemLog>,
@@ -2035,6 +2097,36 @@ fn retirement_reads_the_volume_before_the_shard() {
             VolumeState::Fresh
         );
     }
+}
+
+/// A retirement step whose volume read fails returns that failure with one request sent: the step sends its shard
+/// read only after the volume read returned a record, so a failed read is followed by no second request.
+fn a_retirement_whose_volume_read_fails_sends_no_shard_read(step: RetireStep) {
+    let store = world();
+    store.schedule(Arm::Unavailable);
+    let (result, requests) = retirement(step, &store, sid(), record().active);
+    assert_eq!(
+        result,
+        Err(ReconcileError::Store(StoreError::Unavailable)),
+        "the step's result"
+    );
+    assert_eq!(
+        requests,
+        (1, 0),
+        "the failed volume read and no other request"
+    );
+}
+
+/// [`Reconciler::retire`] sends no shard read after a failed volume read.
+#[test]
+fn retire_sends_no_shard_read_after_a_failed_volume_read() {
+    a_retirement_whose_volume_read_fails_sends_no_shard_read(RETIRE);
+}
+
+/// [`Reconciler::retire_spare`] sends no shard read after a failed volume read.
+#[test]
+fn retire_spare_sends_no_shard_read_after_a_failed_volume_read() {
+    a_retirement_whose_volume_read_fails_sends_no_shard_read(RETIRE_SPARE);
 }
 
 /// A retry whose first read is stale, after a committed unknown write, refuses on its condition with nothing
@@ -6643,6 +6735,88 @@ fn a_hold_latches_over_a_created_volume_until_the_release() {
         "an abandon under the hold"
     );
     assert_eq!(stored_receipt(&store), held);
+}
+
+/// CORRELATED-HOLD stops the spare naming and the flip only over the volume the held receipt's create returned. Under
+/// a held receipt at `Open`, which records no volume, and under one at `Created` with another volume, `add_spare`
+/// names a replacement of the shard, and `flip` activates a spare named before the hold latched; the receipt keeps
+/// its value.
+#[test]
+fn a_held_receipt_stops_a_naming_and_a_flip_only_over_the_volume_it_records() {
+    for created in [false, true] {
+        let lost = || {
+            let store = world();
+            bump(&store);
+            if created {
+                receipt_after(&store, 0);
+                create(&store, &mut Provisioner::default()).unwrap();
+            }
+            store
+        };
+        let latched = |store: &Shared| {
+            let held = receipt_after(store, 1).value().clone();
+            assert!(held.held, "{created}");
+            assert_eq!(matches!(held.phase, Phase::Created(_)), created);
+            assert_ne!(held.phase, Phase::Created(vol("vol-0b")));
+            held
+        };
+        let name = |store: &Shared| {
+            let mut reconciler = reconciler(store);
+            let spare = attach(&mut reconciler, vol("vol-0b"), SPARE);
+            let target = Target::of(&shard_held(store));
+            reconciler.add_spare(sid(), target, &spare).map(drop)
+        };
+
+        let naming = lost();
+        let held = latched(&naming);
+        let named = name(&naming);
+        assert_eq!(stored_receipt(&naming), held, "{created}");
+
+        let flipping = lost();
+        name(&flipping).unwrap();
+        let held = latched(&flipping);
+        let target = Target::of(&shard_held(&flipping));
+        let flipped = reconciler(&flipping)
+            .flip(&StandbyGate::qualified(), sid(), target)
+            .map(|flip| matches!(flip, Flip::Flipped(_)));
+        assert_eq!(stored_receipt(&flipping), held, "{created}");
+
+        assert_eq!((named, flipped), (Ok(()), Ok(true)), "{created}");
+        assert_eq!(
+            shard_held(&naming).spare,
+            Some((vol("vol-0b"), host(SPARE))),
+            "{created}"
+        );
+        assert_eq!(shard_held(&flipping).active, vol("vol-0b"), "{created}");
+    }
+}
+
+/// The spare naming and the flip pass the hold check only on a receipt they read or on the store's word that the
+/// shard has none. A receipt read that returns no value ends each step with the store's error, before the naming
+/// write and before the flip write.
+#[test]
+fn a_failed_receipt_read_ends_a_naming_and_a_flip_before_their_next_write() {
+    let naming = world();
+    let mut namer = reconciler(&naming);
+    let spare = attach(&mut namer, vol("vol-0b"), SPARE);
+    let unnamed = shard_held(&naming);
+    park(&naming, NAMING_WRITE - 1, Arm::Unavailable);
+    let named = namer
+        .add_spare(sid(), Target::of(&empty()), &spare)
+        .map(drop);
+
+    let (flipping, _) = spared();
+    let unflipped = shard_held(&flipping);
+    park(&flipping, FLIP_WRITE - 1, Arm::Unavailable);
+    let flipped = reconciler(&flipping)
+        .flip(&StandbyGate::qualified(), sid(), Target::of(&empty()))
+        .map(drop);
+
+    let unavailable = Err(ReconcileError::Store(StoreError::Unavailable));
+    assert_eq!((named, flipped), (unavailable, unavailable));
+    assert_eq!(shard_held(&naming), unnamed);
+    assert_eq!(shard_held(&flipping), unflipped);
+    assert!(flipping.0.borrow().flips.is_empty());
 }
 
 /// CREATE-AFTER-ISSUE: a reconciler reads an open receipt, and another latches a hold before its issue write. The

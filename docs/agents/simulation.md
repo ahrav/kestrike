@@ -493,7 +493,10 @@ profile gives a catch. Classify each such suspect by
 
 `net::takeover_history_tests::fleet` runs several shards on several hosts
 over the production host agent, owner processes, serving duties and zone
-loop, with doubles for the store, the devices and the control plane. A
+loop, with doubles for the store, the devices and the control plane. Every
+tenure's serving duties hold a capture policy and a roll cap, as a deployed
+owner's do (`Fleet::duties_of`); a case that needs an owner with neither
+names its cell in `Fleet::plain`. A
 scenario is a fault script and the outcome it requires, and
 `fleet::catalog` lists, with that outcome, the scenarios `catalog::catalog`
 names and each cell of the crash, replacement, unknown-reply, restart,
@@ -799,11 +802,15 @@ After a change under `crates/kestrike/src/net/world_tests/`, run these
 with the checks `AGENTS.md` lists for Rust changes:
 
 ```sh
-cargo test -p kestrike --lib -- net::world_tests
+cargo test -p kestrike --test net_unit -- net::world_tests
 cargo test -p kestrike --test sim_worker -- --exact histories::each_history_replays_in_a_fresh_process
 python3 scripts/test-select-tests.py
 python3 scripts/verify-receipts.py admit
 ```
+
+The tests of `net::world_tests` build in the `net_unit` test target, with
+the other tests of `net`, and the library's test target lists none of them.
+A frame of one in a backtrace reads `net_unit::net::world_tests::`.
 
 After a change to `KNOWN` or to a history a row pins, also run the
 protocol contract case. It compiles only under its own cfg, so build it in

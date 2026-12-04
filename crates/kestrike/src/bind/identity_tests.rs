@@ -17,6 +17,7 @@ use super::fixture::{
 };
 use super::host::Host;
 use super::identity::{Controller, ControllerIdentity, IdentityError};
+use super::joined_threads::joined;
 use super::kind::{DeviceKind, DeviceRequest};
 use super::rings::Kernel;
 use super::walk::Node;
@@ -2313,18 +2314,13 @@ fn a_ring_pass_beside_exiting_threads_completes() {
     symlink("/proc/self", own).unwrap();
     let stop = AtomicBool::new(false);
     std::thread::scope(|scope| {
+        // Each of these handles drops at its spawn, which detaches a thread
+        // that runs until `stop`. This thread sets `stop` behind the pass,
+        // so no detach here runs beside its thread's exit.
         for _ in 0..4 {
             scope.spawn(|| {
                 while !stop.load(Ordering::Relaxed) {
-                    std::thread::scope(|short| {
-                        let short: Vec<_> = (0..8)
-                            .map(|_| short.spawn(|| drop(fs::File::open("/proc/self/stat"))))
-                            .collect();
-                        // Joining waits for every worker in the batch to finish exiting before the next batch starts.
-                        for thread in short {
-                            thread.join().unwrap();
-                        }
-                    });
+                    burst();
                 }
             });
         }
@@ -2343,6 +2339,28 @@ fn a_ring_pass_beside_exiting_threads_completes() {
             (0..2000).all(|_| reads()) && (0..16).all(|_| fixture.host.registered(every).is_some());
         stop.store(true, Ordering::Relaxed);
         assert!(complete, "a pass beside exiting threads completes");
+    });
+}
+
+/// The threads one [`burst`] starts.
+pub(super) const BURST: usize = 8;
+
+/// Starts [`BURST`] threads that each open a procfs file of this process
+/// and exit, and returns once each of them has exited.
+///
+/// Each handle is kept and joined through [`joined`], so no handle goes
+/// before its thread has exited. A handle that drops unjoined detaches its
+/// thread, and the C library's detach reads the thread's descriptor after
+/// it has published the detached state, while a thread that is exiting
+/// frees that descriptor with its stack. A burst that left its handles to
+/// the scope would make that call on each of its threads as the thread
+/// exits.
+pub(super) fn burst() {
+    thread::scope(|short| {
+        let started = (0..BURST)
+            .map(|_| short.spawn(|| drop(fs::File::open("/proc/self/stat"))))
+            .collect();
+        joined(started, || ());
     });
 }
 

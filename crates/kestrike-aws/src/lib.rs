@@ -12,6 +12,8 @@ mod client;
 mod clock;
 mod config;
 mod credentials;
+#[cfg(test)]
+mod detaches;
 mod dial;
 mod dynamo;
 #[cfg(test)]
@@ -20,9 +22,12 @@ mod fake_table;
 mod loopback;
 mod sign;
 #[cfg(test)]
+mod starts;
+#[cfg(test)]
 #[path = "store_record_tests.rs"]
 mod store_record;
 mod wire;
+mod workers;
 
 pub mod ec2;
 
