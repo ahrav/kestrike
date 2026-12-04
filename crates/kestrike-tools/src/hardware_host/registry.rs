@@ -1,5 +1,11 @@
 //! One Python child checks the hardware lane's registry rows against a manifest's profiles. The child
 //! loads `scripts/hardware-lane.py`.
+//!
+//! The child runs in `root` and takes `root` joined with `scripts/hardware-lane.py` as its argument,
+//! so a caller of `registry_rows` passes an absolute `root`. The call is the child's one waiter: until
+//! the child is reaped, its caller keeps SIGCHLD at its default disposition or at a handler with
+//! `SA_NOCLDWAIT` clear, and keeps SIGPIPE ignored while the profiles are written. The child runs the
+//! checkout's own lane file with the caller's authority.
 
 use std::ffi::OsStr;
 use std::io;

@@ -21,7 +21,7 @@
 //! after `malformed hardware manifest: `.
 //!
 //! The module's I/O acts on the paths and streams its caller supplies. [`read_manifest`],
-//! [`judge_launch`] and [`judge`] read the manifest. [`judge`] also reads receipts and writes to the
+//! [`judge_launch`] and [`judge()`] read the manifest. [`judge()`] also reads receipts and writes to the
 //! streams its caller passes.
 
 mod arguments;
