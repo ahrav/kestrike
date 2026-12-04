@@ -1067,6 +1067,7 @@ fn the_zone_scenarios_pass_on_their_scheduled_roots() {
         HandoffFault::TransferRefused,
         HandoffFault::Crash(Boundary::Published),
         HandoffFault::TargetDies,
+        HandoffFault::UnreadTakeover,
     ];
     let unarmed = "witness handoff-fault-met missing";
     for fault in controls {

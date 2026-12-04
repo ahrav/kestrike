@@ -264,6 +264,27 @@ pub(crate) struct WaveLog {
     pub(crate) down_rounds: u64,
     /// The binding each tenure's ledger gave a request its intake decoded, in order over the run.
     pub(crate) bound: Vec<crate::failover::planned::Binding>,
+    /// Each change of the owner and attempt count a zone's loop read in the shard record of a transfer's shard: the
+    /// round, the shard, the owner and the attempt count of the record the tick's survey read. A tick whose survey
+    /// read no record of the shard adds no row, so two adjacent rows of a shard are two successive reads of its
+    /// zone's loop.
+    pub(crate) owners: Vec<(u64, u32, u64, u32)>,
+    /// Each transfer a deploy phase released, in the order its gate released them.
+    pub(crate) released: Vec<Released>,
+}
+
+/// A transfer a deploy phase released: the gate of `zone` listed an unreleased transfer of `shard` to host `to` from
+/// the tick of round `admitted` on, listed none after the tick of round `round`, and the zone's controller had sent
+/// no `Abandon` by then. A gate lists an action it admitted until it grades the action verified, a retry on the same
+/// shard replaces it or an `Abandon` ends it, so such a transfer left flight on the gate's own grade. The rows hold
+/// while a zone's loop keeps its gate: no scenario whose duties take planned requests replaces a loop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Released {
+    pub(crate) round: u64,
+    pub(crate) zone: u16,
+    pub(crate) shard: u32,
+    pub(crate) to: u64,
+    pub(crate) admitted: u64,
 }
 
 /// One admitted restart that no retry replaced: its zone and release, the admitted host with its place in the
@@ -313,12 +334,21 @@ pub(crate) struct Waves {
     halted: std::collections::BTreeSet<u16>,
     /// The transfer whose target's attach the duty stores end, in the planned handoff's ended form.
     pub(super) ends: EndAt,
+    /// The transfers each zone's gate listed unreleased after its loop's last tick, by shard: the transfer's target
+    /// and the round of the tick that first listed it.
+    flying: BTreeMap<u16, BTreeMap<u32, (u64, u64)>>,
     /// The handoff fault cell's hook, which the duty stores share.
     pub(super) fault: super::handoff_faults::FaultHook,
     log: Rc<RefCell<WaveLog>>,
 }
 
 impl Waves {
+    /// Whether a report a zone's loop read showed `status` as the exit status of a transfer's shard on its outgoing
+    /// host.
+    pub(super) fn exit_read(&self, status: crate::failover::report::ExitStatus) -> bool {
+        (self.log.borrow().exits.iter()).any(|(.., read)| *read == status)
+    }
+
     /// The waves of a run that starts. The intake's bindings are a record of the thread, so the ones an earlier run
     /// of the thread left are dropped here.
     pub(crate) fn start() -> Self {
@@ -1185,6 +1215,49 @@ impl<'c> Fleet<'c> {
                 ));
             }
         }
+        // What the tick read of each transfer's shard record, the tick's own admission included: the owner and the
+        // attempt count of the record its survey read.
+        for index in 0..log.transfers.len() {
+            let shard = log.transfers[index].shard;
+            let read = (survey.observation.zone.as_ref().ok())
+                .and_then(|view| view.shards.iter().find(|seen| seen.shard.get() == shard))
+                .and_then(|seen| seen.records.as_ref().ok()?.as_ref())
+                .map(|records| (records.record.owner.get(), records.record.attempts));
+            let last = (log.owners.iter().rev())
+                .find(|(_, of, ..)| *of == shard)
+                .map(|&(_, _, owner, attempts)| (owner, attempts));
+            if let Some((owner, attempts)) = read.filter(|read| Some(*read) != last) {
+                log.owners.push((round, shard, owner, attempts));
+            }
+        }
+        // The transfers the zone's gate lists unreleased after this tick, each with its target and the round of the
+        // tick that first listed it. A transfer the tick before listed and this one does not left flight.
+        let gate = (self.reconcilers[r].zone_loop.as_ref()).and_then(|zone_loop| zone_loop.gate());
+        let before = self.waves.flying.remove(&zone.0).unwrap_or_default();
+        let flying: BTreeMap<u32, (u64, u64)> = (gate.into_iter())
+            .flat_map(|gate| gate.unreleased())
+            .filter_map(|action| match action.kind {
+                crate::failover::rollout::ActionKind::Transfer { target } => {
+                    let shard = action.shard.0.get();
+                    let listed = before.get(&shard).map_or(round, |&(_, listed)| listed);
+                    Some((shard, (target.get(), listed)))
+                }
+                crate::failover::rollout::ActionKind::Restart { .. } => None,
+            })
+            .collect();
+        let abandoned = (self.waves.controllers.get(&zone.0)).is_some_and(|c| c.abandoned);
+        for (&shard, &(to, admitted)) in &before {
+            if !flying.contains_key(&shard) && !abandoned {
+                log.released.push(Released {
+                    round,
+                    zone: zone.0,
+                    shard,
+                    to,
+                    admitted,
+                });
+            }
+        }
+        self.waves.flying.insert(zone.0, flying);
         let reason = outcome.reason.map(|reason| format!("{reason:?}"));
         let last = (log.states.iter().rev()).find(|(_, of, ..)| *of == zone.0);
         let changed =
@@ -1235,8 +1308,11 @@ impl<'c> Fleet<'c> {
 /// ([`WAVE_APART`](super::oracles::WAVE_APART)), an admission of a host that owned a shard with no live standby
 /// holding an enrolled pair ([`WAVE_UNPROTECTED`](super::oracles::WAVE_UNPROTECTED)), a deploy phase that read an
 /// admitted restart held or refused while its gate did not halt
-/// ([`WAVE_REFUSAL_UNHALTED`](super::oracles::WAVE_REFUSAL_UNHALTED)), and an admitted restart before the checkpoint
-/// of a new tenure it waits for ([`WAVE_EARLY`](super::oracles::WAVE_EARLY)). The log is that of any scenario whose
+/// ([`WAVE_REFUSAL_UNHALTED`](super::oracles::WAVE_REFUSAL_UNHALTED)), an admitted restart before the checkpoint
+/// of a new tenure it waits for ([`WAVE_EARLY`](super::oracles::WAVE_EARLY)), and a released transfer whose target
+/// took its shard over ([`WAVE_RELEASED_TAKEOVER`](super::oracles::WAVE_RELEASED_TAKEOVER)): the hosts' takeover
+/// log holds a takeover of the shard by the transfer's target that acquired its tenure, logged after the round of
+/// the transfer's admission and no later than the round of its release. The log is that of any scenario whose
 /// duties take planned requests, the deploy waves and the planned handoffs alike.
 pub(crate) fn checked(report: &super::Report) -> Option<super::Verdict> {
     use super::oracles::{WAVE_APART, WAVE_ONE_LOAD, WAVE_UNRESTARTED};
@@ -1267,6 +1343,28 @@ pub(crate) fn checked(report: &super::Report) -> Option<super::Verdict> {
     if let Some((round, zone, shard, earlier)) = log.early.first() {
         let at = format!("round {round} zone {zone} shard {shard} before shard {earlier}");
         return Some(super::Verdict::Fail(super::oracles::WAVE_EARLY, at));
+    }
+    let taken = log.released.iter().find_map(|released| {
+        let attempt = (report.hosts.takeovers.iter()).find(|attempt| {
+            attempt.shard == released.shard
+                && attempt.host == released.to
+                && attempt.refused.is_none()
+                && attempt.round > released.admitted
+                && attempt.round <= released.round
+        })?;
+        let Released {
+            round, zone, shard, ..
+        } = released;
+        let (host, taken) = (attempt.host, attempt.round);
+        Some(format!(
+            "round {round} zone {zone} shard {shard} taken over by host {host} at round {taken}"
+        ))
+    });
+    if let Some(at) = taken {
+        return Some(super::Verdict::Fail(
+            super::oracles::WAVE_RELEASED_TAKEOVER,
+            at,
+        ));
     }
     None
 }
@@ -1667,7 +1765,8 @@ pub(crate) fn fault_witnesses(
     use super::handoff_faults::{Boundary, HandoffFault};
     use super::hosts::{
         DESIGNATED_RECOVERED, FAULT_MET, FRESH_DESIGNATED, HANDOFF_RESUMED, HANDOFF_TARGET_SERVED,
-        OUTGOING_CRASHED, REQUEST_REFUSED, RESTART_AFTER_WITHDRAWAL, TARGET_DIED,
+        OUTGOING_CRASHED, OUTGOING_LOST, REQUEST_REFUSED, RESTART_AFTER_WITHDRAWAL,
+        TAKEOVER_UNREAD, TARGET_DIED,
     };
     use crate::failover::report::ExitStatus;
     let log = &report.waves;
@@ -1719,6 +1818,24 @@ pub(crate) fn fault_witnesses(
                 *of == shard && *exit == crate::host::Exit::Rerun(crate::host::Rerun::Planned)
             });
             witnesses.push((restarted && served_by(from), RESTART_AFTER_WITHDRAWAL));
+        }
+        HandoffFault::UnreadTakeover => {
+            // The crash fires once the tenure of the outgoing owner's restart in place serves
+            // (`handoff_faults::restarted_serves`). The target then took the shard over, the loop read the owner's
+            // exit withdrawn, and its two first reads of the record name the outgoing host and then the target two
+            // attempts higher: no tick read the tenure of the restart between them.
+            witnesses.push((report.crashes > 0, OUTGOING_LOST));
+            let taken = (report.hosts.takeovers.iter()).any(|attempt| {
+                attempt.shard == shard && attempt.host == to && attempt.refused.is_none()
+            });
+            let withdrawn = statuses().any(|status| status == ExitStatus::Withdrawn);
+            let mut owners = (log.owners.iter())
+                .filter(|(_, of, ..)| *of == shard)
+                .map(|&(_, _, owner, attempts)| (owner, attempts));
+            let unread = (owners.next().zip(owners.next())).is_some_and(|(admitted, next)| {
+                admitted.0 == from && next == (to, admitted.1.saturating_add(2))
+            });
+            witnesses.push((withdrawn && taken && unread, TAKEOVER_UNREAD));
         }
         HandoffFault::TransferUnknown | HandoffFault::Crash(Boundary::TransferSent) => {
             if fault != HandoffFault::TransferUnknown {

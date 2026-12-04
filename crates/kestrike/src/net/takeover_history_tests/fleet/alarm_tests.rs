@@ -569,7 +569,7 @@ fn every_scenario_fires_its_expected_alarm_set_on_its_scheduled_root() {
         Verdict::Unrun(alarms::INCOMPLETE)
     );
     assert_eq!(alarms::fleet_verdict(&passed), Verdict::Pass);
-    assert_eq!((passed.len(), not_run, not_judged), (122, 1, 24));
+    assert_eq!((passed.len(), not_run, not_judged), (123, 1, 24));
     // A wrong expected set fails by the rule text: a fault scenario's set with a row its run does not fire, and the
     // clean scenario's empty set over a settle whose census cap lies below its shard count.
     let text = "the fired alarm rows differ from the scenario's expected set";
@@ -1272,7 +1272,7 @@ fn a_due_report_a_hosts_writer_refuses_in_a_run_fails_the_alarm_verdict() {
 
 /// The catalog rows, in catalog order, that no judged scenario's expected set holds: the fleet's alarm oracle
 /// judges each of them by its absence alone, as an extra row of a run that fires it.
-const UNJUDGED: [&str; 35] = [
+const UNJUDGED: [&str; 34] = [
     "hold-recorded-holder",
     "hold-no-holder",
     "hold-store",
@@ -1295,7 +1295,6 @@ const UNJUDGED: [&str; 35] = [
     "replacement-exhausted",
     "report-schema",
     "stale-serving",
-    "store-unread",
     "sources-unread",
     "attach-failed",
     "status-absent",

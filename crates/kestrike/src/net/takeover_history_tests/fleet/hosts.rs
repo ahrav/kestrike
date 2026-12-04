@@ -795,6 +795,20 @@ impl Scenario {
                     Trigger::When(super::handoff_faults::target_named),
                 )]
             }
+            Self::HandoffFault(super::handoff_faults::HandoffFault::UnreadTakeover) if !planted => {
+                vec![
+                    Episode {
+                        trigger: Trigger::When(super::handoff_faults::withdrawal_read),
+                        scope: vec![reconciler],
+                        action: Action::Outage,
+                        heal: Some(super::handoff_faults::UNREAD_ROUNDS),
+                    },
+                    crash(
+                        vec![0],
+                        Trigger::When(super::handoff_faults::restarted_serves),
+                    ),
+                ]
+            }
             Self::HandoffFault(_) => Vec::new(),
             Self::WaveCase(WaveCase::Apart) => Vec::new(),
             Self::WaveCase(WaveCase::Unenrolled | WaveCase::Retried) => Vec::new(),
@@ -1881,6 +1895,8 @@ pub(crate) const REQUEST_REFUSED: &str = "witness handoff-request-refused missin
 pub(crate) const RESTART_AFTER_WITHDRAWAL: &str = "witness restart-after-withdrawal missing";
 pub(crate) const OUTGOING_CRASHED: &str = "witness outgoing-process-crashed missing";
 pub(crate) const TARGET_DIED: &str = "witness handoff-target-died missing";
+pub(crate) const OUTGOING_LOST: &str = "witness outgoing-host-lost-after-its-restart missing";
+pub(crate) const TAKEOVER_UNREAD: &str = "witness target-takeover-unread-by-the-loop missing";
 pub(crate) const HIT_DURING_OUTAGE: &str = "witness hit-during-store-outage missing";
 pub(crate) const LATENCY_ACK: &str = "witness latency-deferred-ack missing";
 pub(crate) const UNKNOWN_COMMIT: &str = "witness unknown-page-commit missing";

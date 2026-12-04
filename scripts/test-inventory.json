@@ -980,11 +980,13 @@
             "zone handoff-crash-after-certify root 1",
             "zone handoff-crash-after-withdrawal root 1",
             "zone handoff-crash-after-transfer-request root 1",
+            "zone handoff-unread-takeover root 1",
             "zone control handoff-refused-unarmed root 1",
             "zone control handoff-deadline-unarmed root 1",
             "zone control handoff-transfer-refused-unarmed root 1",
             "zone control handoff-crash-after-publish-unarmed root 1",
             "zone control handoff-target-dies-unarmed root 1",
+            "zone control handoff-unread-takeover-unarmed root 1",
             "repair-and-host settle root 2",
             "repair-and-host reenroll root 2",
             "repair-and-host standby-loss root 2",
@@ -1181,6 +1183,7 @@
             "alarms-handoff-crash-after-certify root 1",
             "alarms-handoff-crash-after-withdrawal root 1",
             "alarms-handoff-crash-after-transfer-request root 1",
+            "alarms-handoff-unread-takeover root 1",
             "alarms-unknown-confirm-committed root 1",
             "alarms-unknown-confirm-lost root 1",
             "alarms-unknown-reserve-committed root 1",
@@ -1245,10 +1248,10 @@
           ],
           "witnesses": [
             "^fleet: scheduled volume: 12 checks and 21 crash cells passed$",
-            "^fleet: scheduled zone: 39 checks passed$",
+            "^fleet: scheduled zone: 41 checks passed$",
             "^fleet: scheduled repair-and-host: 90 checks and 25 crash cells passed$",
             "^fleet: scheduled roots-and-replays: 7 checks passed$",
-            "^fleet: scheduled alarms: 122 sets passed, 1 not run, 24 not judged, 4 controls failed by the rule$"
+            "^fleet: scheduled alarms: 123 sets passed, 1 not run, 24 not judged, 4 controls failed by the rule$"
           ]
         }
       ]
