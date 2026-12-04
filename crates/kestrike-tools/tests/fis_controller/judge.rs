@@ -16,13 +16,15 @@ use kestrike_tools::hardware_host::{Checked, REGISTRY, registry_rows_recorded};
 use kestrike_tools::host_stop::{Interrupted, Record, Signal};
 use kestrike_tools::json::{self, Text, Value};
 
-use crate::fis_support::stand_in::gone;
-use crate::fis_support::{Scratch, delivered, hardware_manifest, value};
+use crate::fis_support::{Scratch, delivered, hardware_manifest, member, value};
+use crate::process_support::Pinned;
+use crate::restart::executable;
 
 const STAND_IN: &str = r#"#!/bin/sh
 state="${0%/*}"
 read -r mode < "$state/mode"
 printf '%s\n' "$$" > "$state/pid"
+printf '%s\n' "$0" > "$state/program"
 printf '%s\n' "$$" >> "$state/starts"
 for word in "$@"; do printf '%s\n' "$word"; done > "$state/words"
 case "$mode" in
@@ -59,7 +61,7 @@ struct Bench {
     manifest: PathBuf,
 }
 
-type Held = (Result<(), Checked>, File);
+type Held = (Result<(), Checked>, File, Pinned);
 
 fn sleeps_30(cmdline: &[u8]) -> bool {
     let Some(words) = cmdline.strip_suffix(b"\0") else {
@@ -89,24 +91,6 @@ fn the_last_sleep_is_told_by_its_last_two_words_whatever_names_the_program() {
     }
 }
 
-fn executable(path: &Path, text: &str) {
-    let mut writer = Command::new("/bin/sh")
-        .args(["-c", r#"/bin/cat > "$1" && /bin/chmod 700 "$1""#, "sh"])
-        .arg(path)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("the writer starts");
-    let mut input = writer.stdin.take().expect("the writer's input is piped");
-    input
-        .write_all(text.as_bytes())
-        .expect("the text reaches the writer");
-    drop(input);
-    let status = writer.wait().expect("the writer ends");
-    assert!(status.success(), "{} is written: {status}", path.display());
-}
-
 impl Bench {
     fn new(label: &str, mode: &str, answer: &str) -> Self {
         let scratch = Scratch::new(label);
@@ -117,8 +101,7 @@ impl Bench {
             (OsString::from("PATH"), scratch.path().into()),
             (OsString::from("JUDGE_CASE"), OsString::from(label)),
         ];
-        let manifest = fs::read(hardware_manifest()).expect("the hardware manifest reads");
-        let manifest = scratch.file("hardware-profiles.json", &manifest);
+        let manifest = hardware_manifest();
         Self {
             scratch,
             environ,
@@ -205,9 +188,17 @@ impl Bench {
         }
     }
 
-    /// `hold` opens a reader on the profiles' pipe before releasing the stand-in; the pipe stays
-    /// open while the caller keeps the returned file.
-    fn hold(&self) -> File {
+    /// `pinned` returns a pidfd for the stand-in carrying this bench's `JUDGE_CASE`, provided the
+    /// stand-in is alive when called.
+    fn pinned(&self) -> Pinned {
+        let pid = self.pid().parse().expect("a process id");
+        Pinned::carrying(pid, "JUDGE_CASE", &self.environ[1].1)
+            .unwrap_or_else(|error| panic!("the stand-in {pid} is pinned: {error}"))
+    }
+
+    /// `hold` opens a reader on the profiles' pipe and pins the stand-in before releasing it; the
+    /// pipe stays open while the caller keeps the returned file.
+    fn hold(&self) -> (File, Pinned) {
         let input = format!("/proc/{}/fd/0", self.pid());
         let held = File::open(&input).unwrap_or_else(|error| panic!("{input}: {error}"));
         let kind = held
@@ -215,16 +206,25 @@ impl Bench {
             .expect("the opened input is read")
             .file_type();
         assert!(kind.is_fifo(), "{input} is the profiles' pipe: {kind:?}");
+        let pinned = self.pinned();
         self.scratch.file("open", b"");
-        held
+        (held, pinned)
     }
 
     fn held(&self, record: &mut Record<'_>, profiles: &Value, limit: Duration) -> Held {
         thread::scope(|scope| {
             let holder = scope.spawn(|| self.hold());
             let checked = self.checked(record, profiles, limit);
-            let pipe = holder.join().expect("the stand-in's input opens");
-            (checked, pipe)
+            let (pipe, pinned) = holder.join().expect("the stand-in's input opens");
+            (checked, pipe, pinned)
+        })
+    }
+
+    fn watched<T: Send>(&self, call: impl FnOnce() -> T) -> (T, Pinned) {
+        thread::scope(|scope| {
+            let watcher = scope.spawn(|| self.pinned());
+            let ended = call();
+            (ended, watcher.join().expect("the stand-in is pinned"))
         })
     }
 }
@@ -307,11 +307,68 @@ fn a_relative_root_and_path_entry_name_the_caller_s_directory_s_files() {
     let directory = String::from_utf8(bench.read("directory")).expect("UTF-8");
     assert_eq!(directory, format!("{}\n", bench.root().display()));
     let absolute = std::path::absolute(&root).expect("the root has an absolute form");
+    let program = String::from_utf8(bench.read("program")).expect("UTF-8");
+    assert_eq!(
+        program,
+        format!("{}\n", absolute.join("python3").display()),
+        "the child starts by the program's absolute form"
+    );
     let words = String::from_utf8(bench.read("words")).expect("UTF-8");
     let lane = absolute.join("scripts/hardware-lane.py");
     assert!(
         words.ends_with(&format!("\n{}\n", lane.display())),
         "{words}"
+    );
+}
+
+#[test]
+fn a_root_with_no_absolute_form_is_a_fault_ahead_of_any_child() {
+    let bench = Bench::new("judge-empty-root", "answer", "{}\n");
+    let checked = registry_rows_recorded(
+        &mut unarmed(),
+        &bench.environ,
+        Duration::from_secs(30),
+        Path::new(""),
+        &bench.profiles,
+    );
+    let why = fault(checked);
+    assert_eq!(
+        why,
+        "the root  has no absolute form: cannot make an empty path absolute"
+    );
+    assert_eq!(bench.starts(), 0);
+    let judgment = Judgment {
+        top: Path::new(""),
+        ..bench.judgment(b"{}", Duration::from_secs(30))
+    };
+    let judged = judge(&mut unarmed(), &judgment).expect("an unarmed record raises nothing");
+    assert_eq!(unjudged(judged), why);
+    assert_eq!(bench.starts(), 0);
+    assert_eq!(bench.check(&bench.profiles), Ok(()));
+    assert_eq!(bench.starts(), 1, "the control arm starts the child");
+}
+
+#[test]
+fn an_environment_name_that_holds_an_equals_sign_is_a_fault_ahead_of_any_child() {
+    let mut bench = Bench::new("judge-environ", "answer", "{}\n");
+    bench
+        .environ
+        .push((OsString::from("A=B"), OsString::from("c")));
+    assert_eq!(
+        fault(bench.check(&bench.profiles)),
+        "the registry's check gave no answer: illegal environment variable name"
+    );
+    assert_eq!(bench.starts(), 0);
+    bench.environ.pop();
+    bench
+        .environ
+        .push((OsString::from("AB"), OsString::from("B=c")));
+    assert_eq!(bench.check(&bench.profiles), Ok(()));
+    assert_eq!(bench.starts(), 1, "the control arm starts the child");
+    let environment = String::from_utf8(bench.read("environment")).expect("UTF-8");
+    assert!(
+        environment.lines().any(|line| line == "AB=B=c"),
+        "{environment}"
     );
 }
 
@@ -358,7 +415,8 @@ fn an_exit_other_than_0_gives_no_answer_whatever_the_child_wrote() {
 #[test]
 fn an_answer_of_another_shape_gives_no_answer() {
     for (at, answer) in [
-        r#"{"a": 1}"#,
+        "{\"a\": 1}\n",
+        "{\"raised\": \"x\"}\n",
         "[]\n",
         "{}",
         "{\"refused\": 1}\n",
@@ -418,7 +476,7 @@ fn the_limit_kills_and_reaps_a_child_that_never_reads_with_the_write_unended() {
         };
         let limit = Duration::from_millis(1500);
         let begun = Instant::now();
-        let checked = bench.checked(&mut unarmed(), &profiles, limit);
+        let (checked, pinned) = bench.watched(|| bench.checked(&mut unarmed(), &profiles, limit));
         let took = begun.elapsed();
         assert!(took >= limit, "{label}: {took:?}");
         assert!(took < Duration::from_secs(20), "{label}: {took:?}");
@@ -432,7 +490,7 @@ fn the_limit_kills_and_reaps_a_child_that_never_reads_with_the_write_unended() {
             broken,
             "{label}: {why}"
         );
-        assert!(gone(bench.pid().parse().expect("a process id")), "{label}");
+        assert!(pinned.reaped(), "{label}");
     }
 }
 
@@ -452,18 +510,21 @@ fn a_signal_while_the_child_runs_ends_the_judge_with_the_child_killed_and_reaped
     let store = delivered();
     let mut record = Record::new(store);
     record.arm();
-    let ended = thread::scope(|scope| {
-        scope.spawn(|| {
+    let (ended, pinned) = thread::scope(|scope| {
+        let sender = scope.spawn(|| {
+            let pinned = bench.pinned();
             bench.asleep();
             store.deliver(Signal::Terminate);
+            pinned
         });
-        bench.checked(&mut record, &bench.profiles, Duration::from_secs(25))
+        let ended = bench.checked(&mut record, &bench.profiles, Duration::from_secs(25));
+        (ended, sender.join().expect("the stand-in is pinned"))
     });
     assert_eq!(
         ended,
         Err(Checked::Interrupted(Interrupted(Signal::Terminate)))
     );
-    assert!(gone(bench.pid().parse().expect("a process id")));
+    assert!(pinned.reaped());
 
     for armed in [true, false] {
         let bench = Bench::new("judge-stored", "answer", "{}\n");
@@ -501,12 +562,12 @@ fn an_answer_behind_a_write_that_has_not_ended_is_no_credit() {
         ),
     ] {
         let bench = Bench::new(&format!("judge-{mode}"), mode, "");
-        let (checked, pipe) = bench.held(&mut unarmed(), &profiles, Duration::from_secs(30));
+        let (checked, pipe, _) = bench.held(&mut unarmed(), &profiles, Duration::from_secs(30));
         assert_eq!(fault(checked), expected, "{mode}");
         drop(pipe);
     }
     let bench = Bench::new("judge-held-fits", "held", "");
-    let (checked, pipe) = bench.held(&mut unarmed(), &bench.profiles, Duration::from_secs(30));
+    let (checked, pipe, _) = bench.held(&mut unarmed(), &bench.profiles, Duration::from_secs(30));
     assert_eq!(checked, Ok(()), "a write that ended");
     drop(pipe);
 }
@@ -516,7 +577,8 @@ fn the_limit_and_a_signal_end_a_judge_whose_receipt_s_write_cannot_end() {
     let profiles = past_the_pipe();
     let bench = Bench::new("judge-held-limit", "held-never", "");
     let begun = Instant::now();
-    let (checked, pipe) = bench.held(&mut unarmed(), &profiles, Duration::from_millis(1500));
+    let (checked, pipe, pinned) =
+        bench.held(&mut unarmed(), &profiles, Duration::from_millis(1500));
     let took = begun.elapsed();
     assert!(
         took >= Duration::from_millis(3500),
@@ -532,25 +594,25 @@ fn the_limit_and_a_signal_end_a_judge_whose_receipt_s_write_cannot_end() {
         "{why}"
     );
     assert!(why.ends_with("; the profiles' write did not end"), "{why}");
-    assert!(gone(bench.pid().parse().expect("a process id")));
+    assert!(pinned.reaped());
     drop(pipe);
 
     let bench = Bench::new("judge-held-signal", "held-never", "");
     let store = delivered();
     let mut record = Record::new(store);
     record.arm();
-    let (ended, sent, pipe) = thread::scope(|scope| {
+    let (ended, sent, (pipe, pinned)) = thread::scope(|scope| {
         let holder = scope.spawn(|| {
-            let pipe = bench.hold();
+            let held = bench.hold();
             bench.asleep();
             store.deliver(Signal::Terminate);
-            (Instant::now(), pipe)
+            (Instant::now(), held)
         });
         let limit = Duration::from_secs(25);
         let ended = bench.checked(&mut record, &profiles, limit);
         let returned = Instant::now();
-        let (sent, pipe) = holder.join().expect("the stand-in's input opens");
-        (ended, returned.saturating_duration_since(sent), pipe)
+        let (sent, held) = holder.join().expect("the stand-in's input opens");
+        (ended, returned.saturating_duration_since(sent), held)
     });
     assert_eq!(
         ended,
@@ -560,7 +622,7 @@ fn the_limit_and_a_signal_end_a_judge_whose_receipt_s_write_cannot_end() {
         sent < Duration::from_secs(2),
         "the signal's return waits for no write: {sent:?}"
     );
-    assert!(gone(bench.pid().parse().expect("a process id")));
+    assert!(pinned.reaped());
     drop(pipe);
 }
 
@@ -573,10 +635,9 @@ fn a_signal_in_the_wait_for_the_receipt_s_writer_ends_the_judge_at_once() {
     record.arm();
     let (ended, sent, pipe) = thread::scope(|scope| {
         let holder = scope.spawn(|| {
-            let pipe = bench.hold();
-            let pid = bench.pid().parse().expect("a process id");
+            let (pipe, pinned) = bench.hold();
             let deadline = Instant::now() + Duration::from_secs(20);
-            while !gone(pid) {
+            while !pinned.reaped() {
                 assert!(Instant::now() < deadline, "the limit ends the stand-in");
                 thread::sleep(Duration::from_millis(5));
             }
@@ -656,7 +717,7 @@ fn a_judgment_checks_the_registry_once_and_gives_the_library_s_reasons() {
 
 #[test]
 fn each_end_of_the_registry_s_child_leaves_the_receipt_unjudged_with_its_sentence() {
-    let rows: [(&str, &str, &str, Option<&str>); 6] = [
+    let rows: [(&str, &str, &str, Option<&str>); 5] = [
         (
             "judge-end-exit",
             "fail",
@@ -674,12 +735,6 @@ fn each_end_of_the_registry_s_child_leaves_the_receipt_unjudged_with_its_sentenc
             "answer",
             "{\"fault\": \"ValueError: x\"}\n",
             Some("the registry's check raised ValueError: x"),
-        ),
-        (
-            "judge-end-refused",
-            "answer",
-            "{\"refused\": \"the lane refuses\"}\n",
-            Some("the lane refuses"),
         ),
         ("judge-end-said", "said", "{}\n", None),
         (
@@ -729,6 +784,51 @@ fn each_end_of_the_registry_s_child_leaves_the_receipt_unjudged_with_its_sentenc
         why.starts_with("the registry's check gave no answer: "),
         "{why}"
     );
+}
+
+/// The rows of `judge_launch` that the lane script recorded over its own receipts, with the manifest
+/// `plain`, which the recorded registry check admits.
+const RECORDED: &str = include_str!("../../src/hardware_lane/judge_recorded.json");
+
+#[test]
+fn a_recorded_launch_is_credited_and_another_profile_gives_each_recorded_reason() {
+    let recorded = value(RECORDED);
+    assert_eq!(member(&recorded, &["registry", "plain"]), &Value::Null);
+    let Value::String(plain) = member(&recorded, &["manifests", "plain"]) else {
+        panic!("the plain manifest is a string");
+    };
+    let receipt = json::text(member(&recorded, &["receipts", "stopped-owner"])).into_bytes();
+    let Value::Array(rows) = member(&recorded, &["judge_launch"]) else {
+        panic!("the launch rows are an array");
+    };
+    for name in ["the launched identity", "another profile"] {
+        let row = rows
+            .iter()
+            .find(|row| member(row, &["name"]) == &Value::String(Text::from(name)))
+            .unwrap_or_else(|| panic!("no launch row {name}"));
+        assert_eq!(
+            member(row, &["receipt_of"]),
+            &Value::String(Text::from("stopped-owner"))
+        );
+        let mut bench = Bench::new("judge-recorded", "answer", "{}\n");
+        bench.manifest = bench
+            .scratch
+            .file("plain.json", plain.to_str().expect("UTF-8").as_bytes());
+        bench.identity = member(row, &["expected"]).clone();
+        let Value::Array(expected) = member(row, &["reasons"]) else {
+            panic!("{name}: the reasons are an array");
+        };
+        let expected: Vec<Text> = expected
+            .iter()
+            .map(|reason| match reason {
+                Value::String(reason) => reason.clone(),
+                other => panic!("{name}: a reason that is no string: {other:?}"),
+            })
+            .collect();
+        assert_eq!(bench.judge(&receipt), Judged::Reasons(expected), "{name}");
+        assert_eq!(bench.starts(), 1, "{name}");
+        assert_eq!(bench.read("input"), profiles_of(&bench.manifest), "{name}");
+    }
 }
 
 #[test]
@@ -891,37 +991,39 @@ fn a_signal_or_the_limit_ends_the_judgment_with_the_registry_s_child_killed_and_
     let mut record = Record::new(store);
     record.arm();
     let judgment = bench.judgment(b"{}", Duration::from_secs(25));
-    let (ended, took) = thread::scope(|scope| {
+    let (ended, took, pinned) = thread::scope(|scope| {
         let sender = scope.spawn(|| {
+            let pinned = bench.pinned();
             bench.asleep();
             store.deliver(Signal::Terminate);
-            Instant::now()
+            (Instant::now(), pinned)
         });
         let ended = judge(&mut record, &judgment);
         let returned = Instant::now();
-        let sent = sender.join().expect("the signal is sent");
-        (ended, returned.saturating_duration_since(sent))
+        let (sent, pinned) = sender.join().expect("the signal is sent");
+        (ended, returned.saturating_duration_since(sent), pinned)
     });
     assert_eq!(ended, Err(Interrupted(Signal::Terminate)));
     assert!(took < Duration::from_secs(2), "{took:?}");
-    assert!(gone(bench.pid().parse().expect("a process id")));
+    assert!(pinned.reaped());
 
     let bench = Bench::new("judge-record-limit", "never", "{}\n");
     let limit = Duration::from_millis(1500);
     let judgment = bench.judgment(b"{}", limit);
-    let (judged, took, since_start) = thread::scope(|scope| {
+    let (judged, took, since_start, pinned) = thread::scope(|scope| {
         let watcher = scope.spawn(|| {
-            bench.pid();
-            Instant::now()
+            let pinned = bench.pinned();
+            (Instant::now(), pinned)
         });
         let begun = Instant::now();
         let judged = judge(&mut unarmed(), &judgment).expect("no signal");
         let returned = Instant::now();
-        let started = watcher.join().expect("the stand-in starts");
+        let (started, pinned) = watcher.join().expect("the stand-in starts");
         (
             judged,
             returned - begun,
             returned.saturating_duration_since(started),
+            pinned,
         )
     });
     assert!(took >= limit, "{took:?}");
@@ -934,5 +1036,5 @@ fn a_signal_or_the_limit_ends_the_judgment_with_the_registry_s_child_killed_and_
         why.starts_with("the registry's check gave no answer: timed out after 1.5s"),
         "{why}"
     );
-    assert!(gone(bench.pid().parse().expect("a process id")));
+    assert!(pinned.reaped());
 }

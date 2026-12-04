@@ -30,6 +30,7 @@ fn host_program(name: &str) -> PathBuf {
             fs::metadata(program)
                 .is_ok_and(|status| status.is_file() && status.permissions().mode() & 0o111 != 0)
         })
+        .map(|program| std::path::absolute(&program).expect("the program has an absolute form"))
         .unwrap_or_else(|| panic!("{name} stands on this host's PATH"))
 }
 
@@ -210,7 +211,7 @@ fn lane_plan(changes: Vec<(&str, Value)>) -> Value {
     observe_with(&["timeout", "restored"], changes)
 }
 
-fn unjudged(fixture: &mut Fixture, name: &str, checks: usize, parts: &[&str]) {
+fn unjudged(fixture: &mut Fixture, name: &str, checks: usize, parts: &[&str]) -> String {
     let ran = run_checked(fixture, checks);
     assert_eq!(
         verdict(&ran),
@@ -232,6 +233,7 @@ fn unjudged(fixture: &mut Fixture, name: &str, checks: usize, parts: &[&str]) {
         .filter(|key| ran.get(key).is_some())
         .collect();
     assert_eq!(named, Vec::<&str>::new(), "{name}: no binding of a credit");
+    failure
 }
 
 #[ignore = "a process case of the FIS controller: it starts the controller and its stand-ins as processes under time limits a loaded gate runner can exceed, so the job fis-controller runs it on the schedule and on dispatch, with --ignored"]
@@ -306,17 +308,25 @@ fn a_credited_lane_receipt_holds_only_when_the_judge_validates_it_under_the_laun
         unjudged(&mut fixture, name, 1, &[rejects, &reason]);
     }
     let valid = fs::read(&fixture.hardware_manifest).expect("the hardware manifest reads");
-    for (name, text) in [("unparsed", "{"), ("malformed", "{}")] {
+    for (name, text, why) in [
+        (
+            "unparsed",
+            "{",
+            "the bytes are no JSON document: expected a key at byte 1",
+        ),
+        ("malformed", "{}", "top-level keys"),
+    ] {
         fs::write(&fixture.hardware_manifest, &valid).expect("the manifest is restored");
         fixture.plan(
             None,
             Some(lane_plan(vec![("corrupt_manifest", string(text))])),
         );
-        let part = format!(
-            "cannot be judged against the hardware manifest {}: malformed hardware manifest: ",
+        let whole = format!(
+            "the hardware judge rejects the case's lane receipt: the case's lane receipt cannot be judged against the hardware manifest {}: malformed hardware manifest: {why}",
             fixture.hardware_manifest.display()
         );
-        unjudged(&mut fixture, name, 0, &[&part]);
+        let failure = unjudged(&mut fixture, name, 0, &[&whole]);
+        assert_eq!(failure, whole, "{name}");
     }
 }
 

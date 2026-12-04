@@ -2,7 +2,8 @@
 //! loads `scripts/hardware-lane.py`.
 //!
 //! The child runs in `root` and takes `root` joined with `scripts/hardware-lane.py` as its argument,
-//! so a caller of `registry_rows` or `registry_rows_recorded` passes an absolute `root`. The call is
+//! so a caller of `registry_rows` passes an absolute `root`; `registry_rows_recorded` resolves its
+//! `root` against the caller's working directory. The call is
 //! the child's one waiter: until the child is reaped, its caller keeps SIGCHLD at its default
 //! disposition or at a handler, with `SA_NOCLDWAIT` clear in both cases, and keeps SIGPIPE ignored
 //! while the profiles are written. `profiles` nests at most [`json::MAX_DEPTH`] levels deep:
@@ -233,9 +234,8 @@ fn fault(words: impl fmt::Display) -> Checked {
 /// `python3` that the `PATH` of `environ` names runs [`REGISTRY`] in `root` with `environ` alone, a
 /// writer thread writes `profiles` to its standard input through a pipe, and
 /// [`host_stop::output`] waits for the child under `record` and `limit`. At the limit or a raised
-/// signal `output` sends SIGKILL to the child and reaps it. The wait for the writer behind `output`
-/// lasts at most `WRITER_GRACE`, and each receive of its result waits at most one [`SLICE`] behind
-/// a read of `record`. `root` and the path that the `PATH` search gives take their absolute form
+/// signal `output` sends SIGKILL to the child and reaps it. `root` and the path that the `PATH`
+/// search gives take their absolute form
 /// against the caller's working directory ahead of the spawn, since the child runs in `root`. The
 /// reply that `registry_rows_recorded` reads is the reply text `output` returns, with `\r\n` and
 /// `\r` read as `\n`.
@@ -247,7 +247,8 @@ fn fault(words: impl fmt::Display) -> Checked {
 /// # Errors
 ///
 /// [`Checked::Interrupted`] for a signal a read of `record` raised, [`Checked::Refused`] with the
-/// text of a `refused` reply, and [`Checked::Fault`] for a `fault` or malformed reply, no `python3`
+/// text of a `refused` reply, and [`Checked::Fault`] for a `fault` or malformed reply, an
+/// environment name holding `=` past its first byte, no `python3`
 /// on the `PATH`, a `root` or program path with no absolute form, a pipe or writer that fails to
 /// start, a [`host_stop::Ended::Failed`] error from `output`, and
 /// a reply behind a write of the profiles that failed or did not end in the grace.
@@ -259,6 +260,8 @@ pub fn registry_rows_recorded(
     profiles: &Value,
 ) -> Result<(), Checked> {
     record.read().map_err(Checked::Interrupted)?;
+    environ::check(environ)
+        .map_err(|error| fault(format_args!("the registry's check gave no answer: {error}")))?;
     let Some(program) = host_stop::find(environ, PYTHON) else {
         return Err(fault("no directory of PATH holds an executable python3"));
     };
