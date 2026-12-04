@@ -3,8 +3,8 @@
 //! action and standard output opened for append on a file of `LIMIT` bytes. The limited arm sets the
 //! child's soft file size limit to `LIMIT`: once the root has ignored SIGXFSZ, the help's write returns
 //! `EFBIG` and the binary exits 120 with the failed write's line. The control arm keeps the test
-//! process's soft file size limit of at least `2 * LIMIT` bytes: the binary exits 0 and appends the
-//! help text.
+//! process's soft file size limit, with at least 64 KiB above `LIMIT`: the binary exits 0 and appends
+//! the help text.
 
 use std::fs::{self, File};
 use std::io;
@@ -118,10 +118,10 @@ fn help_past_the_file_size_limit_exits_120_and_without_a_limit_exits_0() {
     let read = unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &mut bounds) };
     assert_eq!(read, 0, "{}", io::Error::last_os_error());
     assert!(
-        bounds.rlim_cur == libc::RLIM_INFINITY || bounds.rlim_cur >= 2 * LIMIT,
+        bounds.rlim_cur == libc::RLIM_INFINITY || bounds.rlim_cur >= LIMIT + (1 << 16),
         "the soft file size limit of {} bytes is below the {} bytes of the control arm",
         bounds.rlim_cur,
-        2 * LIMIT
+        LIMIT + (1 << 16)
     );
     let scratch = Scratch::new();
     let limited = scratch.0.join("limited");
@@ -143,7 +143,7 @@ fn help_past_the_file_size_limit_exits_120_and_without_a_limit_exits_0() {
     assert!(written.len() > at, "the control arm appended nothing");
     let (zeros, help) = written.split_at(at);
     assert!(zeros.iter().all(|&byte| byte == 0));
-    let help = String::from_utf8_lossy(help);
+    let help = std::str::from_utf8(help).expect("the help text is UTF-8");
     assert!(
         help.starts_with("usage: recovery-packages [-h] {check,judge} ...\n"),
         "{help}"
