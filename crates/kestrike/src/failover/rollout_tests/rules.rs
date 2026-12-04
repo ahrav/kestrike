@@ -2911,6 +2911,72 @@ fn a_canary_whose_shard_moved_before_full_evidence_holds_the_wave_as_moved() {
     );
 }
 
+/// [`Gate::watchable`] names the shard of each unreleased action and of each restart that holds basic evidence
+/// without full evidence. A restart that read full evidence names none, and neither does a verified transfer,
+/// with full evidence or without: its row stays for the gate's life as its command's receipt. The iterator's upper
+/// size bound counts that row too: it is the number of rows the gate holds.
+#[test]
+fn the_watchable_shards_are_those_of_unreleased_actions_and_of_restarts_short_of_full_evidence() {
+    let watchable = |gate: &Gate| -> Vec<u32> { gate.watchable().map(|at| at.get()).collect() };
+    let mut world = solo();
+    let mut gate = gate();
+    assert!(watchable(&gate).is_empty(), "a gate that holds no action");
+    let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    assert_eq!(admitted_pairs(&first), [(1, 1)]);
+    assert_eq!(watchable(&gate), [1], "an unreleased restart");
+    world.later(20);
+    world.complete(&first.admitted[0]);
+    world.records.get_mut(&shard(1)).unwrap().checkpoint = None;
+    tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(gate.unreleased().count(), 0);
+    assert_eq!(
+        watchable(&gate),
+        [1],
+        "a restart that holds basic evidence without full evidence"
+    );
+    world.later(20);
+    let command = handoff(&world, 1, 7);
+    let moved = tick(&mut gate, &mut world, vec![command]);
+    assert_eq!(admitted_pairs(&moved), [(1, 1)]);
+    assert_eq!(
+        watchable(&gate),
+        [1, 1],
+        "that restart and an unreleased transfer of its shard"
+    );
+    world.later(20);
+    world.complete(&moved.admitted[0]);
+    let record = world.records.get_mut(&shard(1)).unwrap();
+    (record.standby, record.checkpoint) = (Some(host(2)), None);
+    tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(gate.unreleased().count(), 0);
+    assert_eq!(
+        watchable(&gate),
+        [1],
+        "a transfer verified without full evidence names no shard"
+    );
+    assert_eq!(
+        gate.watchable().size_hint().1,
+        Some(2),
+        "the set's upper bound is the gate's two rows, which the deploy phase reads (PASS-SHARE)"
+    );
+
+    let mut world = solo();
+    let mut gate = super::gate();
+    let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    world.later(20);
+    world.complete(&first.admitted[0]);
+    let full = tick(&mut gate, &mut world, Vec::new());
+    let next: Vec<u32> = (full.admitted.iter())
+        .map(|action| action.shard.0.get())
+        .collect();
+    assert!(!next.contains(&1), "{full:?}");
+    assert_eq!(
+        watchable(&gate),
+        next,
+        "a restart that read full evidence names no shard"
+    );
+}
+
 /// The canary check reads a canary whose shard has no record on a tick with whole store reads as moved, as a
 /// delivery and a retry read an absent record: the wave holds `Moved`, with its hold alarm running, where a canary
 /// that stands waits. The record is absent as a listed shard with no record and as a shard the view does not list.

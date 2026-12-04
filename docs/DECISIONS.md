@@ -1211,6 +1211,30 @@ every figure of spend.
   definitions; it clears Miri and leaves the sanitizer lanes as they were.
   The four crates that read a count or hold a start keep `test-support`.
   Review of pull request #2958 raised it.
+- 2026-12-04 09:20. The deploy phase names the owner's hold on the gate's view for the shards on
+  which the gate can watch an action on the tick (`Gate::watchable`: an
+  unreleased action, or a restart that holds basic evidence without full
+  evidence), through `name_owner_holds` of `zone_loop::deploy`, and every other
+  shard carries the survey's blocker while the gate's rows stay within the
+  share that the entry in
+  `docs/decisions/2026-12-04-1530-the-gate-s-view-reads-the-owner-s-hold-in-its-own-pass-above-a-share-of-its-shards.md`
+  sets. The view read `plan::owner_hold` for every
+  shard of the directory on every tick of an open deploy phase, the cost the
+  entry of 2026-12-03 22:00 names in its last sentence, which this entry
+  corrects. Reason: the gate reads the three labels of an owner's hold on the
+  shard of a watched action alone, and the survey names a correlated hold only
+  beside the state the gate reads by itself, so the narrower reading gives the
+  gate the same answers at a cost that follows the gate's actions and not the
+  zone's shards: a phase whose gate holds no action calls no reading. The step
+  stands out of line and behind one test, since a walk of the shards inside
+  `ZoneLoop::gate_view` moved the compiler's code for the loop's actuation
+  also where it read nothing. Two options were set aside. A list that also
+  holds the shard of each queued `Handoff` reads a shard whose `Protected` row
+  already names the owner's hold, since the gate admits a handoff only under a
+  fresh report of the owner, so the clause could fail no run. The gate reading
+  the hold itself, through a field of its fact, adds a read to each gate tick,
+  as that entry states. The zone-loop tests' tick helpers hold the equal
+  answers on every tick they drive (`ZoneLoop::gate_answers`).
 - 2026-12-04 09:40. The lanes and tools that make a release build of a test target holding the
   `kestrike` module tree build it at 16 codegen units, where the release
   profile builds one: the `loom` lane and the tag comparison, which build the
@@ -1414,6 +1438,34 @@ every figure of spend.
   move. The README asks two persons for destructive cleanup and for an
   irreversible hold release; a bind is neither, and an approver on every
   bind, a lane host's included, is the owner's to add.
+- 2026-12-04 15:30. The gate's view names the owner's hold in one of two ways (PASS-SHARE in
+  `zone_loop::deploy`). While the gate holds at most a sixty-fourth of the
+  view's shards in rows, rounded up, the pass of `ZoneLoop::gate_view` reads no
+  owner's hold and `name_owner_holds` finds each shard of `Gate::watchable` by
+  two searches behind it, as the entry in
+  `docs/decisions/2026-12-04-0920-the-deploy-phase-names-the-owner-s-hold-on-watchable-shards.md`
+  states. Above that share the pass itself reads the owner's hold of every
+  shard, with the lines the view held before that entry, and no step follows
+  it, so the tick makes one pass of the view. The view takes the most shards
+  the set can hold from the iterator's upper size bound, which for
+  `Gate::watchable` is the gate's row count, and counts no shard. Reason:
+  `Gate::watchable` grows through a wave, the search for one shard costs what
+  the pass's reads of 35 to 50 shards' holds cost, and a fix may make no tick
+  slower than `main`. One deploy phase over a view of 4096 shards on an
+  m8g.4xlarge reads 390 microseconds on `main` and 376 here with 64 rows in the
+  gate, where its view reads 181 on `main` and 177 here; from 65 rows on the
+  view reads what `main`'s reads, 181, and the phase reads under `main`'s at
+  every count measured up to 4096 rows. Two earlier forms of this change are
+  withdrawn. With the searches kept up to an eighth of the view, and the pass
+  as it stands now, the phase read 444 microseconds at 512 rows against 423 on
+  `main`. With the hold named above the share in a second pass behind the
+  view's own, the tick held two passes where `main`'s holds one; that form was
+  not measured as a phase. Both ways give
+  the gate the same answers (WATCHED-SHARDS), which the zone-loop tests' tick
+  helpers hold on every tick, so the share moves cost alone: it is one
+  mechanism at two costs, with no second backend and no switch a caller sets.
+  A count of the watchable shards was set aside: it walks the gate's rows once
+  more, where the upper bound costs nothing and errs toward the pass.
 - 2026-12-04 17:31. A `bind` unit test whose fixture builds on a property of the host that the
   test process cannot set reads the property first and states it in a comment,
   and the export fixture of `bind::identity_tests` takes the first base

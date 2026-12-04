@@ -538,9 +538,12 @@ pub struct HostFact<'a> {
     pub fresh: bool,
 }
 
-/// One directory shard: its record, when read, the survey's state for it, and a blocker: a hold of the shard that
-/// the survey read, ahead of any other label, else the survey's blocker. `enrolled` holds when the active volume
-/// record shows a live attach of the record's named standby with an enrolled pair.
+/// One directory shard: its record, when read, the survey's state for it, and a blocker: the survey's blocker, or
+/// ahead of it a hold the survey read, which is the shard's correlated hold on the tick it comes due and, on a
+/// shard of [`Gate::watchable`], a hold of the shard's owner. The caller may name the owner's hold on every other
+/// shard as well (PASS-SHARE in `zone_loop::deploy`); the gate reads it on a watched action's shard alone.
+/// `enrolled` holds when the active volume record shows a live attach of the record's named standby with an
+/// enrolled pair.
 #[derive(Debug, Clone, Copy)]
 pub struct ShardFact<'a> {
     pub shard: Shard,
@@ -996,6 +999,23 @@ impl Gate {
             .map(|admitted| &admitted.action)
     }
 
+    /// The shard of each action a tick of this gate can read as watched: an unreleased action, and a restart that
+    /// holds basic evidence without full evidence. [`Gate::watched`] narrows the restarts by the installed release
+    /// and the shard's record. Ahead of a tick's last halt reading no row enters this set but the transfer of a
+    /// `Handoff` the tick admits: grading and the commands only take rows out of it, a `Start` installs a release
+    /// and adds no row, and [`Gate::advance`] admits after that reading. The iterator's upper size bound is the
+    /// number of rows the gate holds, which the deploy phase reads as the most shards the set can hold (PASS-SHARE
+    /// in `zone_loop::deploy`).
+    pub fn watchable(&self) -> impl Iterator<Item = Shard> + '_ {
+        (self.actions.iter())
+            .filter(|admitted| match admitted.progress {
+                Progress::Unverified => true,
+                Progress::Verified { full: false } => admitted.action.release().is_some(),
+                _ => false,
+            })
+            .map(|admitted| admitted.action.shard.0)
+    }
+
     /// The latched halt reason.
     pub fn halt(&self) -> Option<Reason> {
         self.halt
@@ -1195,7 +1215,7 @@ impl Gate {
     /// alarm, a withdrawal other than the planned one at the target digest, or a reported digest the release lacks or
     /// finds incompatible. The observation's blocker is the one reading of the owner's held restart for a transfer,
     /// whose grade reads its target's report, and for a restart whose host's report is stale, so the caller names
-    /// the owner's hold there ahead of every other label of the shard.
+    /// the owner's hold there ahead of every other label of the shard, on each shard of [`Gate::watchable`].
     fn halt_input(&self, observation: &Observation<'_>) -> Option<Reason> {
         let acted = |shard: Shard| {
             (self.watched(observation)).any(|admitted| admitted.action.shard.0 == shard)
