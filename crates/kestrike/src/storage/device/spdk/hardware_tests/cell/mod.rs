@@ -30,6 +30,8 @@ mod record;
 mod rules;
 mod rules_tests;
 mod samples;
+mod shape;
+mod shape_tests;
 mod sim;
 mod state;
 mod state_tests;

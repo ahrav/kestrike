@@ -277,12 +277,13 @@ struct Kept {
     sent_at: Option<u64>,
 }
 
-/// The counts of the last status of a volume's incarnation that added to the progress totals.
+/// The counts of the last status of a volume's incarnation that added to the progress totals, and the tenure that
+/// status named.
 #[derive(Debug, Clone, Copy)]
 struct Baseline {
     volume: VolumeId,
     incarnation: Incarnation,
-    tenure: Option<(ShardGeneration, ActivatedEpoch)>,
+    tenure: (ShardGeneration, ActivatedEpoch),
     io: u64,
     completions: u64,
 }
@@ -763,7 +764,8 @@ impl Agent {
     /// status latches, replacing its volume's latch, and every other status of the volume, a `Starting` one
     /// included, clears the volume's latch. A final held status that no record of the last sync supports
     /// ([`Agent::stands`]) sets no latch and clears the volume's, as that sync would have cleared it; before the first
-    /// sync every final held status the agent takes latches.
+    /// sync every final held status the agent takes latches. `receive` calls this for a status that names no tenure
+    /// and [`Agent::unlatch`] for a status that names one, which is no final held status.
     fn latch(&mut self, status: &Status) {
         let at = (self.latched.iter()).position(|held| held.volume == status.volume);
         let stands = |view: &Vec<Listed>| view.iter().any(|listed| Self::stands(status, listed));
@@ -775,6 +777,13 @@ impl Agent {
                 self.latched.swap_remove(at);
             }
             (false, None) => {}
+        }
+    }
+
+    /// Clears the latch of `volume`, as [`Agent::latch`] does for a status that is no final held status.
+    fn unlatch(&mut self, volume: VolumeId) {
+        if let Some(at) = (self.latched.iter()).position(|held| held.volume == volume) {
+            self.latched.swap_remove(at);
         }
     }
 
@@ -793,11 +802,6 @@ impl Agent {
 
     fn receive(&mut self, statuses: &[Status], now: u64) {
         for status in statuses {
-            let received = Received {
-                status: *status,
-                at: now,
-                published_after: self.turned_at,
-            };
             // INCARNATION-ORDER: a status of an incarnation below the volume's newest is a predecessor's late one.
             let newest = (self.newest.iter()).position(|&(volume, _)| volume == status.volume);
             let older = newest.is_some_and(|at| status.incarnation < self.newest[at].1);
@@ -806,16 +810,19 @@ impl Agent {
             if older {
                 continue;
             }
-            let baseline = (self.baselines.iter()).position(|kept| kept.volume == status.volume);
+            // Every baseline holds a tenure, so the replay checks read the volume's baseline for a status that names
+            // a tenure and pass a status that names none.
+            let baseline = (status.tenure).and_then(|_| {
+                (self.baselines.iter()).position(|kept| kept.volume == status.volume)
+            });
             let previous = baseline
                 .map(|at| self.baselines[at])
                 .filter(|last| last.incarnation == status.incarnation);
             // A status of an earlier tenure than its incarnation's baseline, or a same-tenure sample whose counts
             // fell, is a replay or a reordering: it changes neither the row, the baseline nor the progress totals.
-            let earlier = previous.is_some_and(|last| {
-                matches!((last.tenure, status.tenure), (Some(kept), Some(new)) if new < kept)
-            });
-            let same = previous.filter(|last| last.tenure == status.tenure);
+            let earlier =
+                previous.is_some_and(|last| status.tenure.is_some_and(|new| new < last.tenure));
+            let same = previous.filter(|last| status.tenure == Some(last.tenure));
             let fell = same
                 .is_some_and(|last| status.io < last.io || status.completions < last.completions);
             if earlier || fell {
@@ -825,28 +832,41 @@ impl Agent {
                 Some(at) => self.newest[at].1 = status.incarnation,
                 None => self.newest.push((status.volume, status.incarnation)),
             }
-            self.latch(status);
-            // A status without a tenure and a `Standby` status count no tenure's progress, so each leaves the
-            // baseline and the totals to the last tenure's status: a replay of that status then reads as the same
-            // sample.
-            let tenured = status.tenure.is_some() && status.phase != Phase::Standby;
-            let (io, completions) = same.map_or((0, 0), |last| (last.io, last.completions));
-            if tenured {
-                self.progress.0 = (self.progress.0).saturating_add(status.io - io);
-                self.progress.1 =
-                    (self.progress.1).saturating_add(status.completions - completions);
-                let next = Baseline {
-                    volume: status.volume,
-                    incarnation: status.incarnation,
-                    tenure: status.tenure,
-                    io: status.io,
-                    completions: status.completions,
-                };
-                match baseline {
-                    Some(at) => self.baselines[at] = next,
-                    None => self.baselines.push(next),
+            match status.tenure {
+                // A status without a tenure counts no tenure's progress and leaves the baseline and the totals to
+                // the last tenure's status: a replay of that status then reads as the same sample. It alone can
+                // be a final held status.
+                None => self.latch(status),
+                // A status that names a tenure clears its volume's latch. A `Standby` one counts no progress
+                // either and leaves the baseline and the totals the same way.
+                Some(tenure) => {
+                    self.unlatch(status.volume);
+                    if status.phase != Phase::Standby {
+                        let (io, completions) =
+                            same.map_or((0, 0), |last| (last.io, last.completions));
+                        self.progress.0 = (self.progress.0).saturating_add(status.io - io);
+                        self.progress.1 =
+                            (self.progress.1).saturating_add(status.completions - completions);
+                        let next = Baseline {
+                            volume: status.volume,
+                            incarnation: status.incarnation,
+                            tenure,
+                            io: status.io,
+                            completions: status.completions,
+                        };
+                        match baseline {
+                            Some(at) => self.baselines[at] = next,
+                            None => self.baselines.push(next),
+                        }
+                    }
                 }
             }
+            // The row is built behind the checks, so a status they drop is copied nowhere.
+            let received = Received {
+                status: *status,
+                at: now,
+                published_after: self.turned_at,
+            };
             match (self.statuses.iter_mut()).find(|kept| kept.status.volume == status.volume) {
                 Some(kept) => *kept = received,
                 None => self.statuses.push(received),
