@@ -77,7 +77,7 @@ use super::whole::{episode_file, is_symlink, make_directory};
 use crate::environ;
 use crate::fixtures::close;
 use crate::hardware_host::{
-    Clocks, EventError, ObserverError, RevisionError, git_revision, mappings_facts, past,
+    Clocks, EventError, ObserverError, RevisionError, git_revision_until, mappings_facts, past,
 };
 use crate::host_stop::{Files, Record};
 use crate::json::{self, Integer, Object, Value};
@@ -106,6 +106,11 @@ impl<C: Case> Episode<'_, C> {
     /// revision's `git`, the case's start or a look at its end, a `--lane` the shell cannot split,
     /// the case log's open or close, and the marker's write. A mappings file that cannot be read is
     /// a refusal the target check records in the section and null in the launch identity.
+    ///
+    /// `run` returns [`Failure::Unreadable`] for a lane `role` that is no string when it builds
+    /// the case's words, after it removes the marks and splits `--lane`, and before it starts the
+    /// revision's `git`. `run` returns [`Failure::Interrupted`] when the record raises a signal
+    /// while that `git` runs.
     pub fn run<S: Seam<Case = C>>(
         &mut self,
         seam: &mut S,
@@ -236,8 +241,9 @@ impl<C: Case> Episode<'_, C> {
         identity.insert("profile", Value::String(lane_profile));
         identity.insert("role", Value::String(lane_role));
         identity.insert("episode", Value::String(Text::from_os(invocation.episode)));
-        let revision =
-            git_revision(invocation.top, invocation.environ).map_err(revision_failure)?;
+        let revision = git_revision_until(invocation.top, invocation.environ, || record.read())
+            .map_err(Failure::Interrupted)?
+            .map_err(revision_failure)?;
         identity.insert("revision", Value::String(Text::from(revision)));
         identity.insert(
             "mappings",
@@ -711,16 +717,24 @@ fn variable(name: &str, value: OsString) -> (OsString, OsString) {
     (OsString::from(name), value)
 }
 
-/// `seconds` rounded up to a whole number, in decimal digits.
-fn ceiling(seconds: f64) -> Result<OsString, Failure> {
-    // Adding zero turns the `-0.0` a bound in (-1, 0] rounds up to into `0.0`, which prints `0`.
-    if !seconds.is_finite() {
-        return Err(Failure::Refused(text!(
+/// `ceiling` rounds `seconds` up to a whole number and writes its decimal digits.
+///
+/// # Errors
+///
+/// [`Stopped::Bound`] with [`Error::Overflow`] for either infinity, and [`Failure::Refused`] for
+/// `nan`.
+fn ceiling(seconds: f64) -> Result<OsString, Stopped> {
+    if seconds.is_infinite() {
+        return Err(Stopped::Bound(Error::Overflow));
+    }
+    if seconds.is_nan() {
+        return Err(Stopped::Failed(Failure::Refused(text!(
             "the phase bound ",
             crate::python::repr_float(seconds),
             " s rounds up to no whole number"
-        )));
+        ))));
     }
+    // Adding zero turns the `-0.0` a bound in (-1, 0] rounds up to into `0.0`, which prints `0`.
     Ok(OsString::from(format!("{:.0}", seconds.ceil() + 0.0)))
 }
 
