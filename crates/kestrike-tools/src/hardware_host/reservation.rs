@@ -13,11 +13,13 @@ use std::process::{Child, Command};
 
 use crate::{fixtures, paths};
 
-/// The reservation's descriptor, open with its lock until the value drops. A child started through
+/// Dropping `Reservation` closes its descriptor. The kernel releases the lock when it releases the
+/// open file description, which follows the close of the last descriptor and of every other
+/// reference to it, or at a successful unlock through any descriptor of it. A child started through
 /// [`Reservation::spawn_holding`] starts with a copy of the descriptor; the lock then lasts while any
 /// copy of the open file description stays open, in the child or in a process that inherits it, so a
-/// child that relies on the reservation keeps its copy open. An unlock through any copy frees the lock
-/// for every copy.
+/// child that relies on the reservation keeps its copy open. A successful unlock through any copy
+/// frees the lock for every copy.
 #[derive(Debug)]
 #[must_use = "the reservation frees when the value drops and no child holds it"]
 pub struct Reservation {
@@ -45,7 +47,10 @@ pub struct Reservation {
 ///
 /// `reserve_host` returns the open's error, and the close's error after a refused attempt. With the
 /// lock taken on descriptor 0, 1 or 2, it returns the duplication's error or the error of closing the
-/// low descriptor, and drops the reservation's remaining descriptor, which frees the lock.
+/// low descriptor. Before returning either error, `reserve_host` calls `unlock` on the descriptor it
+/// still holds and ignores the result. A successful unlock releases the lock even if a child forked
+/// by another thread still holds an inherited descriptor before its exec. `reserve_host` then drops
+/// its descriptor.
 pub fn reserve_host(directory: &Path) -> io::Result<Option<Reservation>> {
     let joined = directory.join("fis.lock");
     let file = OpenOptions::new()
@@ -98,10 +103,13 @@ impl Reservation {
     /// Every other descriptor the parent holds without close-on-exec reaches the child as well.
     ///
     /// `spawn_holding` returns an error before the spawn when descriptor 0, 1 or 2 of the caller is
-    /// closed or close-on-exec, or when the caller ignores `SIGCHLD` or sets `SA_NOCLDWAIT` on it. A
-    /// `pre_exec` closure the caller registered on `command` earlier runs in the child before the
-    /// closure `spawn_holding` registers, so the caller's closures must leave the reservation's file
-    /// open at its number. The child starts with `SIGXFSZ` ignored where the caller ignores it.
+    /// closed or close-on-exec, or when the caller ignores `SIGCHLD` or sets `SA_NOCLDWAIT` on it.
+    /// The caller passes `command` with an empty list of `pre_exec` closures. Closures registered
+    /// on `command` earlier run in the child before the closure `spawn_holding` registers, which
+    /// acts on whatever stands on the reservation's number once they have returned: a vacant
+    /// number fails the start with `EBADF`, and another file on that number gets its
+    /// close-on-exec flag cleared in place of the reservation's. The child starts with `SIGXFSZ`
+    /// ignored where the caller ignores it.
     ///
     /// # Errors
     ///
