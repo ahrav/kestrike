@@ -761,34 +761,39 @@ fn later_cold_tenure(late: bool) -> (History, OpId) {
     (s.finish(), hit)
 }
 
-/// A publication of `A` explains the `T1_THIRD` hit when `T1_SECOND` invokes the publication before the hit
-/// responds. When `T1_SECOND` invokes the publication after that response, the hit is a restart violation.
+/// A cold tenure holds no entry of the tenures before it. A publication of `A` in `T1_SECOND` explains no hit in
+/// `T1_THIRD`, whether `T1_SECOND` invokes the publication before the hit or after the hit responds.
 #[test]
-fn a_publication_of_an_earlier_cold_tenure_explains_a_hit_only_when_invoked_before_the_hit_responds()
- {
-    let explained = check(&later_cold_tenure(false).0);
-    assert!(matches!(explained, Verdict::Pass(_)), "{explained:?}");
-    let (unexplained, hit) = later_cold_tenure(true);
-    let publication = (unexplained.rows().iter())
-        .rfind(|row| row.kind == ActionKind::Publish)
-        .expect("the late publication");
-    let served = (unexplained.rows().iter())
-        .find(|row| row.kind == ActionKind::Lookup && row.op == hit)
-        .expect("the hit");
-    assert_eq!(publication.tenure, Some(T1_SECOND));
-    assert_eq!(publication.outcome, Some(Outcome::Acknowledged));
-    assert!(publication.invoked > served.responded);
-    let Verdict::Violation(failed) = check(&unexplained) else {
-        panic!("{:?}", check(&unexplained));
-    };
-    assert_eq!(
-        (failed.obligation, failed.rule, failed.op),
-        (
-            Obligation::Restart,
-            "a recovery-safe exclusion was revived after restart",
-            hit
-        )
-    );
+fn a_publication_of_an_earlier_cold_tenure_explains_no_hit_of_a_later_cold_tenure() {
+    for late in [false, true] {
+        let (unexplained, hit) = later_cold_tenure(late);
+        let publication = (unexplained.rows().iter())
+            .rfind(|row| row.kind == ActionKind::Publish)
+            .expect("the second publication");
+        let served = (unexplained.rows().iter())
+            .find(|row| row.kind == ActionKind::Lookup && row.op == hit)
+            .expect("the hit");
+        assert_eq!(publication.outcome, Some(Outcome::Acknowledged));
+        match late {
+            true => {
+                assert_eq!(publication.tenure, Some(T1_SECOND));
+                assert!(publication.invoked > served.responded);
+            }
+            false => assert!(publication.responded < served.invoked),
+        }
+        let Verdict::Violation(failed) = check(&unexplained) else {
+            panic!("{late}: {:?}", check(&unexplained));
+        };
+        assert_eq!(
+            (failed.obligation, failed.rule, failed.op),
+            (
+                Obligation::Restart,
+                "a recovery-safe exclusion was revived after restart",
+                hit
+            ),
+            "{late}"
+        );
+    }
 }
 
 const S1: Tenure = Tenure { g: 3, a: 10 };

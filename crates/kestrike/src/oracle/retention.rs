@@ -584,11 +584,10 @@ fn behind_drop<'l>(
 /// `revived` reports `REVIVED` for the first unexplained live hit in
 /// `activation`'s tenure whose acquired key and label are a mapping
 /// `dropped`'s cut captured. A publication of that key and label explains
-/// the hit when it may take hold in a tenure above `dropped`'s and before
-/// the hit. Only live evidence can explain the hit. When the publication's
-/// earliest possible tenure equals the hit's tenure, the publication
-/// explains the hit unless real time or that tenure's clock orders the hit
-/// first.
+/// the hit when it may take hold in the hit's own tenure, above `dropped`'s,
+/// and before the hit. Only live evidence can explain the hit. The
+/// publication explains the hit unless real time or that tenure's clock
+/// orders the hit first.
 fn revived(
     rows: &[&Row],
     log: &ActivationLog,
@@ -619,11 +618,9 @@ fn revived(
                 && of_hit(publication)
                 && !landed(publication)
                 && segments(&live, publication, log).is_some_and(|(low, high)| {
-                    let first = match low == tenure {
-                        true => !precedes(&live, hit, publication, tenure, log),
-                        false => publication.interval().0 < hit.interval().1,
-                    };
-                    high > dropped.tenure && low <= tenure && first
+                    high > dropped.tenure
+                        && low == tenure
+                        && !precedes(&live, hit, publication, tenure, log)
                 })
         };
         served
