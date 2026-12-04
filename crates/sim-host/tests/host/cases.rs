@@ -1201,7 +1201,10 @@ fn unlocked(path: &Path) -> Result<bool, String> {
         Err(error) => return Err(format!("{} does not open: {error}", path.display())),
     };
     match file.try_lock() {
-        Ok(()) => Ok(true),
+        Ok(()) => file
+            .unlock()
+            .map(|()| true)
+            .map_err(|error| format!("{} does not unlock: {error}", path.display())),
         Err(fs::TryLockError::WouldBlock) => Ok(false),
         Err(fs::TryLockError::Error(error)) => {
             Err(format!("{} takes no lock attempt: {error}", path.display()))
