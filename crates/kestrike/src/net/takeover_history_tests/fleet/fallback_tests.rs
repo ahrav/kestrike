@@ -863,6 +863,7 @@ enum Then {
     Recut,
     Release,
     ReleasedLast,
+    DelayedLast,
     Outrun,
     Altered,
     ArmKept,
@@ -870,6 +871,8 @@ enum Then {
 
 /// `drop_steps` asserts that the faulted cell's ownership steps hold one `Dropped` step for each recorded drop, in
 /// the drops' order, and returns their count.
+const TWIN: u32 = (FAULTED as u32 + 1) % 6;
+
 fn drop_steps(fleet: &Fleet<'_>) -> usize {
     use crate::oracle::ownership::Step;
     let world = &fleet.cells[FAULTED].world;
@@ -890,7 +893,10 @@ fn drop_steps(fleet: &Fleet<'_>) -> usize {
 
 fn hosted_drop(arm: Arm, then: Then, passes: u32) -> Report {
     use crate::storage::warm_sim::{block_unit, region};
-    let config = Config::cold_fallback(1, false);
+    let config = match then {
+        Then::DelayedLast => Config::cold_fallback(1, false).hostile(Plant::TwinTenure, TWIN),
+        _ => Config::cold_fallback(1, false),
+    };
     let mut draws = Draws::record(config.root);
     let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
     let mut fleet = seeded.expect("a recorded topology");
@@ -923,6 +929,20 @@ fn hosted_drop(arm: Arm, then: Then, passes: u32) -> Report {
         if matches!(then, Then::ReleasedLast) {
             assert_eq!((fleet.attempts.len(), fleet.drops.len()), (1, 0));
             assert_eq!(fleet.store.release().len(), 1, "the parked drop");
+            return Ok(());
+        }
+        if matches!(then, Then::DelayedLast) {
+            assert_eq!((fleet.attempts.len(), fleet.drops.len()), (1, 0));
+            let parked: Vec<_> = fleet.store.0.borrow().parked().iter().cloned().collect();
+            let [(key, write)] = &parked[..] else {
+                panic!("one parked write: {parked:?}");
+            };
+            fleet.store.schedule(Arm::Delay);
+            let mut raw = fleet.store.clone();
+            let delayed = crate::storage::store::Store::write(&mut raw, key, write);
+            assert!(matches!(delayed, crate::storage::store::Outcome::Unknown));
+            fleet.settle_attempts();
+            assert_eq!((fleet.attempts.len(), fleet.drops.len()), (1, 0));
             return Ok(());
         }
         if matches!(then, Then::Outrun) {
@@ -1003,6 +1023,7 @@ fn hosted_drop(arm: Arm, then: Then, passes: u32) -> Report {
             Then::End
             | Then::Release
             | Then::ReleasedLast
+            | Then::DelayedLast
             | Then::Outrun
             | Then::Altered
             | Then::ArmKept
@@ -1154,6 +1175,35 @@ fn a_parked_drop_released_as_the_script_ends_is_recorded_in_the_report() {
     assert_eq!(report.shards[FAULTED].recoveries, [boot]);
     let judged = report.evidence.retention[FAULTED].judged;
     assert_eq!(judged, Judged::Passed);
+}
+
+#[test]
+fn a_drop_that_a_plants_write_commits_behind_the_scripts_end_is_recorded_in_the_report() {
+    let (passes, unanswered) = drop_write();
+    let boot = unanswered.shards[FAULTED].recoveries[0];
+    let report = hosted_drop(Arm::Hold, Then::DelayedLast, passes);
+    assert!(report.planted, "the plant's write committed");
+    let twin = &report.evidence.histories[TWIN as usize].1;
+    let [.., before, planted] = &twin[..] else {
+        panic!("{twin:?}");
+    };
+    assert_ne!(before.owner, planted.owner);
+    let records = versions(&report);
+    let stored = &report.evidence.shard_versions[FAULTED].1;
+    let at = (records.iter())
+        .position(|record| record.checkpoint.is_none())
+        .expect("a cleared version");
+    let (named, cleared) = (&records[at - 1], &records[at]);
+    assert_eq!(*cleared, hosts::emptied(named));
+    let recorded = Dropped {
+        shard: report.shards[FAULTED].placement.shard,
+        tenure: tenure_of(cleared),
+        checkpoint: named.checkpoint.expect("the seeded checkpoint"),
+        version: stored[at],
+        cause: crate::oracle::LoadCause::Saved,
+    };
+    assert_eq!(report.evidence.drops, [recorded]);
+    assert_eq!(report.shards[FAULTED].recoveries, [boot]);
 }
 
 #[test]

@@ -4181,6 +4181,7 @@ impl<'c> Fleet<'c> {
             .collect();
         fleet.plant_records();
         fleet.plant_admission();
+        fleet.settle_attempts();
         // A tenure whose exit still awaits its teardown, on a host that stayed paused, is one whose duties named an
         // exit: the close leaves it uncounted. A tenure whose bring-up is in progress has not served, so its close
         // counts no withdrawal.
