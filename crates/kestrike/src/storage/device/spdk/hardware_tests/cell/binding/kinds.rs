@@ -1,4 +1,4 @@
-//! With `KESTRIKE_CELL_SERIAL` set, the binder selects `nvme`, uses the stated serial, and reads `KESTRIKE_CELL_VOLUME` as the cache's name. With `KESTRIKE_CELL_SERIAL` unset, the binder selects `hdd` and reads `KESTRIKE_CELL_VOLUME` as an `st1` volume ID. The matching `IDENTITIES` row supplies the PCI pair.
+//! With `KESTRIKE_CELL_SERIAL` set, the binder selects `nvme`, uses the stated serial, and reads `KESTRIKE_CELL_VOLUME` as the cache's name. With `KESTRIKE_CELL_SERIAL` unset, the binder selects `hdd` and reads `KESTRIKE_CELL_VOLUME` as an `st1` volume ID. The binder's host supplies the PCI pair from its identity row of the selected kind.
 
 use std::cell::Cell;
 use std::fs::{self, File};

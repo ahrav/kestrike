@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use super::super::super::binding_tests::{BDF, EBS, on_driver, planted, rebooted};
-use super::super::super::commands::{Owner, Settle, owner_by, settle_by, stop_by};
+use super::super::super::commands::{Owner, Settle, owner_by, ruled_by, settle_by, stop_by};
 use super::super::super::inputs::{Inputs, Reader};
 use super::super::super::measure::{
     Reads, Standing, Steps, Stopped, bind, concluded, custody_ended, device as probed, returned,
@@ -37,6 +37,7 @@ const DAMAGED_BOOTS: [&str; 4] = [
 ];
 const EARLIER_BOOT: &str = "6f2a9a1c-0000-4000-8000-000000000009";
 const OTHER_INSTANCE: &str = "i-0123456789abcdef1";
+const DAMAGED_INSTANCES: [&str; 2] = ["", "i-xyz"];
 
 impl Record {
     fn local() -> Self {
@@ -1049,12 +1050,7 @@ fn private_scratch() -> Scratch {
         return scratch;
     }
     let executable = std::env::current_exe().unwrap();
-    let scratch = Scratch::under(executable.parent().unwrap());
-    assert!(
-        private(&scratch),
-        "no private scratch directory under the temporary directory or beside the test executable"
-    );
-    scratch
+    Scratch::under(executable.parent().unwrap())
 }
 
 impl Cycle {
@@ -1071,12 +1067,6 @@ impl Cycle {
             super::super::INSTANCE,
             super::super::BOOT,
         );
-        let guarded = Host::system().in_initial_pid_namespace().ok() == Some(true);
-        if !guarded {
-            eprintln!(
-                "skipped: the rows through the commands' guard need the host's PID namespace"
-            );
-        }
         let workload = include_str!("../fixtures/workload.json");
         let workload = workload.replacen("\"made-warm\"", &format!("\"{word}\""), 1);
         assert!(
@@ -1097,6 +1087,15 @@ impl Cycle {
         let base = Reader(&|name| vars.get(name).map(std::ffi::OsString::from))
             .base()
             .unwrap();
+        let in_host = Host::system().in_initial_pid_namespace().ok() == Some(true);
+        let ruled = ruled_by(&base, euid());
+        let guarded = in_host && ruled.is_ok();
+        if !guarded {
+            eprintln!(
+                "skipped: the rows through the commands' guard need the host's PID namespace and a state path the \
+                 commands admit (host's namespace {in_host}, the state path {ruled:?})"
+            );
+        }
         let identity = record::identity(&base, serial, "nvme1n1");
         files::publish(&state, record::IDENTITY, identity.as_bytes()).unwrap();
         let boot = super::super::BOOT;
@@ -1152,6 +1151,19 @@ fn of_instance(record: &Record, instance: &str) -> Record {
         instance: instance.to_owned(),
         ..record.clone().0
     })
+}
+
+fn reinstanced(state: &Path, instance: &str) {
+    let path = mappings_path(state);
+    let text = std::fs::read_to_string(&path).unwrap();
+    let lines: Vec<String> = (text.lines())
+        .map(|line| match line.starts_with("instance=") {
+            true => format!("instance={instance}"),
+            false => line.to_owned(),
+        })
+        .collect();
+    assert_ne!(lines.join("\n"), text.trim_end(), "{instance:?}");
+    std::fs::write(&path, format!("{}\n", lines.join("\n"))).unwrap();
 }
 
 #[test]
@@ -1226,6 +1238,11 @@ fn the_owner_s_rows_on_low_cpus() {
             own.write(&cycle.state);
             rebooted(&cycle.state, boot);
             refused("the mappings record: Boot", boot);
+        }
+        for instance in DAMAGED_INSTANCES {
+            own.write(&cycle.state);
+            reinstanced(&cycle.state, instance);
+            refused("the mappings record: Instance", instance);
         }
         let foreign = Cycle::of(word, pairs, SPARE_SERIAL);
         if serves(&foreign) {
@@ -1307,16 +1324,23 @@ fn a_stop_refuses_a_record_of_another_kind_or_stated_part_ahead_of_any_unit_s_st
         (Box::new(|_| {}), VOLUME_SERIAL, None),
     ];
     rows.extend(DAMAGED_BOOTS.map(|boot| (booted(boot), VOLUME_SERIAL, damaged.clone())));
+    let instanced = |instance: &'static str| -> Plant {
+        Box::new(move |state| {
+            Record::st1().write(state);
+            reinstanced(state, instance);
+        })
+    };
+    let foreign = Some("the mappings record: Instance".to_owned());
+    rows.extend(DAMAGED_INSTANCES.map(|text| (instanced(text), VOLUME_SERIAL, foreign.clone())));
     for (at, (plant, serial, refusal)) in rows.into_iter().enumerate() {
         let cycle = Cycle::of("hdd", &hdd_pairs, serial);
         plant(&cycle.state);
-        let workload = Reader::name("WORKLOAD");
-        let var = |name: &str| {
-            cycle
-                .vars
-                .get(name)
+        let (workload, limit) = (Reader::name("WORKLOAD"), Reader::name("LIMIT_S"));
+        let var = |name: &str| match name {
+            name if name == limit => Some(std::ffi::OsString::from("1")),
+            name => (cycle.vars.get(name))
                 .filter(|_| name != workload)
-                .map(std::ffi::OsString::from)
+                .map(std::ffi::OsString::from),
         };
         let made = stopping(&var, cycle.binder());
         assert_eq!(made.err(), refusal, "row {at}");
@@ -1482,12 +1506,13 @@ fn a_handoff_copy_replaced_or_removed_ahead_of_the_product_s_read_keeps_the_reco
     let unshown =
         "release: override failed: the recorded address does not show the recorded device";
     type Change = fn(&mut NvmeBinding);
-    let rows: [(&str, Option<Change>, &str); 4] = [
-        ("removed", None, "release: Mappings("),
+    let rows: [(&str, Option<Change>, &str, &str); 5] = [
+        ("removed", None, "release: Mappings(", "nvme"),
         (
             "another address",
             Some(|nvme| nvme.bdf = OTHER_BDF.to_owned()),
             elsewhere,
+            "nvme",
         ),
         (
             "another address under the recorded address as its override",
@@ -1496,16 +1521,30 @@ fn a_handoff_copy_replaced_or_removed_ahead_of_the_product_s_read_keeps_the_reco
                 nvme.original_override = Some(BDF.to_owned());
             }),
             elsewhere,
+            "nvme",
         ),
         (
             "another override",
-            Some(|nvme| nvme.original_override = Some("vfio-pci".to_owned())),
+            Some(|nvme| nvme.original_override = Some("pci-stub".to_owned())),
             unshown,
+            "nvme",
+        ),
+        (
+            "another original driver, which holds the function",
+            Some(|nvme| nvme.original_driver = "uio_pci_generic".to_owned()),
+            unshown,
+            "uio_pci_generic",
         ),
     ];
-    for (row, change, why) in rows {
+    for (row, change, why, driver) in rows {
         let handed = Handed::new();
         let (state, host) = (&handed.cell.state, &handed.cell.host);
+        let link = handed.attribute.with_file_name("driver");
+        let relinked = |driver: &str| {
+            std::fs::remove_file(&link).unwrap();
+            on_driver(host, BDF, driver);
+        };
+        relinked(driver);
         planted(host, "nvme2", OTHER_BDF, SPARE_SERIAL, INSTANCE_STORAGE);
         let other = on_driver(host, OTHER_BDF, "nvme");
         let aside = state.with_file_name("aside");
@@ -1535,6 +1574,7 @@ fn a_handoff_copy_replaced_or_removed_ahead_of_the_product_s_read_keeps_the_reco
         let refused = released.expect_err(row);
         assert!(refused.starts_with(why), "{row}: {refused}");
         assert_eq!(stood(), before, "{row}");
+        relinked("nvme");
         drop(handed.cell.lock());
         let lock = handed.cell.lock();
         let forward =
@@ -1547,7 +1587,7 @@ fn a_handoff_copy_replaced_or_removed_ahead_of_the_product_s_read_keeps_the_reco
 }
 
 #[test]
-fn the_release_s_writes_pass_the_override_of_a_controller_the_release_itself_bound() {
+fn an_override_write_behind_the_release_s_own_bind_needs_the_recorded_device_shown() {
     use crate::bind::Kernel;
     let others = [
         ("class/nvme/nvme1/serial", format!("{SPARE_SERIAL:<20}\n")),
@@ -1585,6 +1625,7 @@ fn the_release_s_writes_pass_the_override_of_a_controller_the_release_itself_bou
         }
         assert_eq!(read(&other), "(null)\n");
         found.write(&bind, BDF).unwrap();
+        assert_eq!(read(&bind), BDF, "{row}");
         for value in ["\n", "nvme"] {
             let unlinked = found.write(&handed.attribute, value).unwrap_err();
             assert_eq!(unlinked.kind(), std::io::ErrorKind::InvalidData, "{row}");
@@ -1697,6 +1738,7 @@ fn the_stated_pci_pair_is_the_one_of_the_binder_s_own_host() {
 #[test]
 fn an_exit_2_of_each_entry_ends_with_its_own_case_path_and_its_two_variables() {
     let _quiet = spawn_quiet();
+    assert_eq!(super::super::super::tools::children_awaited(), Ok(()));
     let cases = OWNER_CASE.strip_suffix("owner").unwrap();
     let entry = |case: &str| {
         let mut entry = std::process::Command::new(std::env::current_exe().unwrap());
