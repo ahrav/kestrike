@@ -596,8 +596,8 @@ pub(crate) struct EndFaults {
 
 impl EndFaults {
     /// The faults in force at the end of `report`'s run. The script is the one the report's configuration declares,
-    /// drawn anew under `Scenario::Cycles` ([`episodes`]); an episode's cell reads as the shard of that cell's
-    /// history. No round the report states as its end is read ([`impaired_at`]).
+    /// drawn anew under `Scenario::Cycles` ([`episodes`]); an episode's cell reads as the shard that the report's
+    /// shard row of that cell places (`Report::shards`), whatever the place of the shard's history row. No round the report states as its end is read ([`impaired_at`]).
     ///
     /// An impairment counts at the round its firing is bound to ([`bound_firing`]), and a cell with an impairment
     /// whose firing is unbound reads as not impaired ([`impaired_at`]).
@@ -623,7 +623,8 @@ impl EndFaults {
             }
         }
         let evidence = &report.evidence;
-        let shard = |cell: usize| evidence.histories.get(cell).map(|(shard, _)| shard.get());
+        let placed = |cell: usize| report.shards.get(cell);
+        let shard = |cell: usize| placed(cell).map(|row| row.placement.shard.get());
         let impaired = impaired_at(&impairments).into_iter();
         let receipts = evidence.receipts.iter().enumerate();
         let held = receipts.filter_map(|(cell, receipt)| {
@@ -897,6 +898,13 @@ pub(crate) const WAVE_UNRESTARTED: &str =
 pub(crate) const WAVE_UNPROTECTED: &str = "an admission restarted a host that owned a shard with no live standby holding an enrolled pair";
 pub(crate) const WAVE_REFUSAL_UNHALTED: &str =
     "a deploy phase read an admitted restart held or refused and its gate did not halt for it";
+/// The release check's rule. POSITIVE-RELEASE of `failover::rollout::gate` lets an action leave flight only on its own
+/// verified evidence or on an abandonment, and a transfer's evidence is its target serving from the bump of its own
+/// restart. A target that took the shard over holds it by the takeover's write: the outgoing owner kept the shard,
+/// restarted in place and was lost. The check reads the release from the gate's unreleased actions and the takeover
+/// from the hosts' takeover log (`WaveLog::released`), and no field of a report the gate grades.
+pub(crate) const WAVE_RELEASED_TAKEOVER: &str =
+    "a deploy phase released a transfer whose shard its target took over";
 pub(crate) const ALARM_SET: &str = "the fired alarm rows differ from the scenario's expected set";
 pub(crate) const ALARM_UNREAD: &str = "the alarm oracle's reader refused a sealed report or status";
 pub(crate) const ALARM_UNSEALED: &str =
