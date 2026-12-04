@@ -298,9 +298,9 @@ generations only rise across it.
 GD-13 submits two rollbacks: first one whose artifact cannot read the present formats, then a compatible one.
 Both artifacts first pass step 1's reads of its two lists, the list of the builds that ran against
 `{store_table}` and the list of the builds that attached a device of the zone, each with every build's declared
-format set (step 1's precondition; the record that holds either list reads `TBD - BLOCKS EXECUTION`). An artifact
-that one of step 1's stops on those lists ends, or a list that cannot be read, ends the drill at step 1 with
-nothing submitted: the exception of step 1's deviation covers a failed comparison alone. For
+format set (step 1's precondition; the record that holds either list reads `TBD - BLOCKS EXECUTION`). Where one
+of step 1's stops on those lists holds for an artifact, or a list cannot be read, stop the drill at step 1 and
+submit nothing: the exception of step 1's deviation covers a failed comparison alone. For
 the first, step 1's comparison is the drill's reach: it shows the family and the direction that fail. The drill
 then goes on to step 2 on purpose, under step 2's approvals and its read of the two lists, to observe the gate's
 own decision,
