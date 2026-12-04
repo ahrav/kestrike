@@ -885,8 +885,9 @@ While the remedy is open, the operator does not:
   as sealed blocks, and outside the crate's test build no attach of an `nvme` or `hdd` device reaches a root read.
   A mapped kind this build attaches no device of refuses where the fencer is built
   (`SingleReachCheck::Unsupplied`), the driver's single-reach attaches refuse it as `AdmissionError::Binding` ahead
-  of the device lock, and every other attach of the driver ends at the device acceptance record with
-  `SpdkAttachError::Unsupplied`. So no production attach of this build reaches that encoder, or the decoder of
+  of the device lock, and every other attach of the driver that reaches the device acceptance record with such a
+  kind ends there with `SpdkAttachError::Unsupplied`, ahead of the allocation of the I/O queue pair. So no
+  production attach of this build reaches that encoder, or the decoder of
   sealed roots its read range declares. Step 1's comparison reads the ranges of the builds the hosts report and no
   device. For the `recovery block` family alone, it passes a rollback from a
   build that reads `0x8004` and writes within `0x8004` to `0x8005` to this build, and refuses a rollback from such
