@@ -2386,6 +2386,21 @@ fn a_substitute_refuses_a_device_holding_a_command_it_has_not_delivered() {
             vec![0x5a; LEN as usize],
             "control, {stage}: once the write is delivered, the substitute takes the replacement"
         );
+        let read = arena.acquire(PoolKind::ReadResponse).unwrap();
+        control.write_host(read.offset(), &[0xe7; LEN as usize]);
+        submit(&mut disk, Operation::Read, 2, block(0), &read).unwrap();
+        control.tick(1);
+        let (done, _) = pick(&mut disk, 1);
+        assert_eq!(
+            (
+                done.len(),
+                done[0].status.classify(LEN),
+                control.host(read.offset(), LEN as usize)
+            ),
+            (1, Classification::Success, vec![0x5a; LEN as usize]),
+            "control, {stage}: a read through the disk returns the substitute's bytes"
+        );
+        drop(read);
         stop(&mut disk, &control);
         drop(write);
     }

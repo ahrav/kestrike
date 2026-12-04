@@ -842,6 +842,22 @@ fn a_turn_handed_a_fresh_handle_under_a_label_holds_before_any_device_write() {
             "a handle whose enrolled read names a later tenure",
             one_turn(&mut owner, &control, &gate, Some(&mut elsewhere), &world),
         );
+        let moved = ShardRecord {
+            active: crate::failover::records::VolumeId::new("vol-0fedcba9876543210").unwrap(),
+            ..named
+        };
+        let planted = crate::storage::store_tests::planted(&moved);
+        let mut fourth = world.client();
+        let mut misbound = Renewal::new(&mut fourth);
+        misbound.enroll(Some(crate::host::recover::Enrollment::planted(
+            crate::storage::store_tests::client(&planted)
+                .read::<ShardRecord>(crate::storage::store::Key::Shard(moved.shard))
+                .expect("the read of the tenure on another active volume"),
+        )));
+        unwritten(
+            "a handle whose enrolled read names the tenure on another active volume",
+            one_turn(&mut owner, &control, &gate, Some(&mut misbound), &world),
+        );
         let run = inline(|| rise_to_end(&mut owner, &control, &gate, &mut renewal, (&world, 0)));
         assert_eq!(
             (run.rising, run.label.map(|label| label.state)),
