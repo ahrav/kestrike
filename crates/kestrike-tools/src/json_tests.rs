@@ -1370,6 +1370,21 @@ fn the_reader_returns_a_refused_reservation_of_a_container() {
 }
 
 #[test]
+fn a_long_float_token_returns_a_refused_reservation_of_its_folded_text() {
+    let long = format!("1.{}", "0".repeat(200_000));
+    for read in [try_parse, |text: &str| {
+        try_parse_unique(text).map(|read| read.map_err(|_| unreachable!("no repeat")))
+    }] {
+        let refused = limited(LIMIT, || read(&long).map(|read| read.is_ok()));
+        assert_eq!(refused.map_err(Unfit::bytes), Err(long.len()));
+        assert_eq!(read(&long), Ok(Ok(Value::Float(1.0))));
+    }
+    let short = format!("-12.{}e3", "5".repeat(100));
+    let read = limited(LIMIT, || try_parse(&short));
+    assert_eq!(read, Ok(Ok(Value::Float(-12555.555555555555))));
+}
+
+#[test]
 fn the_reader_returns_a_refused_reservation_of_a_text() {
     let plain = format!("\"{}\"", "a".repeat(200_000));
     let escaped = format!("\"{}\"", "\\n".repeat(100_000));

@@ -33,7 +33,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::{self, Write as _};
 use std::ops::Range;
 
-use crate::decimal::{nearest_double, spells_shortest};
+use crate::decimal::{spells_shortest, try_nearest_double};
 use crate::python::repr_float;
 pub use crate::text::Text;
 
@@ -987,7 +987,7 @@ impl<'a> Reader<'a> {
         }
         let text = std::str::from_utf8(&self.text[start..self.at]).expect("a number is ASCII");
         if self.at > integer {
-            let value = nearest_double(text);
+            let value = try_nearest_double(text).map_err(|_| Unfit { bytes: text.len() })?;
             if self.mode == Mode::Strict {
                 double(text, value)?;
             }
