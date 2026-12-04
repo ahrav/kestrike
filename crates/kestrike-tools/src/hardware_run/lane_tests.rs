@@ -256,12 +256,12 @@ fn seen(events: &[Value]) -> Vec<Value> {
 fn a_readiness_published_just_before_the_end_still_acknowledges() {
     let place = Place::new("lane-snapshot");
     let log = place.observer.join("e1.jsonl");
+    fs::create_dir_all(&place.observer).expect("the observer directory is made");
+    fs::write(&log, "").expect("the log is made");
     let mut clocks = Hooked::new();
     clocks.sleeps = false;
-    let directory = place.observer.clone();
-    clocks.on_sleep = Box::new(move |slept| {
-        if slept == 0 {
-            fs::create_dir_all(&directory).expect("the observer directory is made");
+    clocks.on_read = Box::new(move |at| {
+        if at == 3 {
             let ready =
                 r#"{"profile": "host-pair", "role": "owner", "kind": "ready", "ordinal": 1}"#;
             let end = r#"{"profile": "host-pair", "role": "owner", "kind": "end", "ordinal": 2}"#;
@@ -294,7 +294,9 @@ fn every_recorded_wait_after_row_gives_the_script_s_acknowledgement_or_its_fault
         let interrupt = Interrupt::new();
         let waiter = role("client", r#"{"after": "owner"}"#);
         let mut lane = lane_in(&place, waiter, &interrupt, Hooked::new());
+        let begun = std::time::Instant::now();
         let waited = lane.wait_after(&case("5"), Duration::from_millis(300));
+        let elapsed = begun.elapsed();
         match (waited, row.get("result"), row.get("text")) {
             (Ok(None), Some(Value::Null), _) => {}
             (Ok(Some(ack)), Some(expected), _) => assert_eq!(stable(&ack), *expected, "{name}"),
@@ -308,7 +310,8 @@ fn every_recorded_wait_after_row_gives_the_script_s_acknowledgement_or_its_fault
             }
         }
         if row.get("snapshots") == Some(&Value::Null) {
-            assert!(lane.clocks.slept >= 2, "{name}: the wait runs to its limit");
+            let limit = Duration::from_millis(300);
+            assert!(elapsed >= limit, "{name}: the wait runs to its limit");
         }
         if let Some(Value::Integer(snapshots)) = row.get("snapshots") {
             let read = Value::Integer((lane.clocks.slept + 1).into());
@@ -380,11 +383,12 @@ fn invalid_bytes_and_a_line_written_in_pieces_relay_each_observation_once_whole(
     let mut lane = lane_in(&place, role("owner", "{}"), &interrupt, System);
     let mut relayed = vec![(out.clone(), 0), (err, 0)];
     let mut entry = entry();
-    let pieces: [&[u8]; 4] = [
+    let pieces: [&[u8]; 5] = [
         b"\xff\xfe diagnostic\n",
         b"observe: torn \xc2",
         b"\xb5s whole\n",
         b"observe: after the pieces\n",
+        b"\xfe diagnostic\nobserve: bad \xff byte\n",
     ];
     for piece in pieces {
         append(&out, piece);
@@ -399,6 +403,7 @@ fn invalid_bytes_and_a_line_written_in_pieces_relay_each_observation_once_whole(
                 panic!("an event is an object");
             };
             let member = |name: &str| event.get(name).cloned().expect("a member");
+            assert_eq!(member("kind"), Value::String(Text::from("observed")));
             (member("name"), member("detail"))
         })
         .collect();
@@ -407,7 +412,8 @@ fn invalid_bytes_and_a_line_written_in_pieces_relay_each_observation_once_whole(
         pairs,
         [
             (text("torn"), text("\u{b5}s whole")),
-            (text("after"), text("the pieces"))
+            (text("after"), text("the pieces")),
+            (text("bad"), text("\u{fffd} byte"))
         ]
     );
 }
@@ -451,6 +457,7 @@ fn a_declaration_or_a_case_of_another_shape_is_refused() {
         r#"{"after": 3}"#,
         r#"{"kill": 1}"#,
         r#"{"ready": "R", "kill": -1}"#,
+        r#"{"ready": "R", "kill": 1e999}"#,
     ] {
         let Value::Object(declaration) = json::parse(declaration).expect("JSON") else {
             panic!("an object");
@@ -478,6 +485,7 @@ fn a_declaration_or_a_case_of_another_shape_is_refused() {
         r#"{"id": "c", "deadline": true}"#,
         r#"{"id": "c", "deadline": 0}"#,
         r#"{"id": "c", "deadline": -1.5}"#,
+        r#"{"id": "c", "deadline": 1e999}"#,
     ] {
         let Value::Object(case) = json::parse(case).expect("JSON") else {
             panic!("an object");
@@ -537,4 +545,204 @@ fn each_kind_of_observer_error_is_a_recorded_failure_or_an_error_of_the_case() {
     for (error, recorded) in kinds {
         assert_eq!(super::failure(&error), recorded, "{error:?}");
     }
+}
+
+fn refusal<C: Clocks>(made: Result<Lane<'_, C>, Error>) -> String {
+    match made {
+        Err(Error::Refused { code, reason }) => {
+            assert_eq!(code, REJECTED);
+            reason.to_string()
+        }
+        Err(error) => panic!("the lane is refused, not failed: {error}"),
+        Ok(_) => panic!("the lane is refused"),
+    }
+}
+
+#[test]
+fn an_empty_process_table_path_is_refused_before_any_file() {
+    let place = Place::new("lane-unnamed-table");
+    let interrupt = Interrupt::new();
+    let host = place.host(Path::new(""), place.observer.as_os_str());
+    let reason = refusal(Lane::new(&host, role("owner", "{}"), &interrupt, System));
+    assert!(reason.contains("process table's path is empty"), "{reason}");
+    assert!(!place.custody.exists(), "the refusal writes no marker");
+}
+
+#[test]
+fn two_lanes_of_one_process_over_one_custody_directory_are_refused() {
+    let place = Place::new("lane-claimed");
+    let interrupt = Interrupt::new();
+    let first = lane_in(&place, role("owner", "{}"), &interrupt, System);
+    let host = place.host(&place.proc, place.observer.as_os_str());
+    let spelled = place.custody.join(".");
+    let again = Host {
+        custody: &spelled,
+        ..host
+    };
+    let reason = refusal(Lane::new(&again, role("client", "{}"), &interrupt, System));
+    assert!(reason.contains("held by another lane"), "{reason}");
+    drop(first);
+    assert!(
+        Lane::new(&host, role("client", "{}"), &interrupt, System).is_ok(),
+        "the claim goes with the lane that held it"
+    );
+}
+
+#[test]
+fn an_episode_that_names_a_path_is_refused() {
+    for episode in ["../x", "/x", "a/b", ""] {
+        let made = Role::new(
+            OsStr::new(episode),
+            Text::from("p"),
+            Text::from("r"),
+            &Object::new(),
+        );
+        assert!(
+            matches!(made, Err(Error::Refused { code: REJECTED, .. })),
+            "{episode:?}: {made:?}"
+        );
+    }
+}
+
+#[test]
+fn the_first_failure_stays_behind_a_later_one() {
+    let place = Place::new("lane-failures");
+    let interrupt = Interrupt::new();
+    let mut lane = lane_in(&place, role("owner", "{}"), &interrupt, System);
+    lane.fail(Text::from("first"));
+    lane.fail(Text::from("second"));
+    assert_eq!(lane.first_failure(), Some(&Text::from("first")));
+}
+
+#[test]
+fn an_entry_whose_observed_is_no_list_ends_the_relay_behind_the_append() {
+    let place = Place::new("lane-entry");
+    let out = place.scratch.0.join("case.stdout");
+    fs::write(&out, "observe: x y\n").expect("the stream is written");
+    let interrupt = Interrupt::new();
+    let mut lane = lane_in(&place, role("owner", "{}"), &interrupt, System);
+    let mut relayed = vec![(out, 0)];
+    let mut entry = entry();
+    entry.insert("observed", Value::String(Text::from("x")));
+    let relay = lane.relay(&case("5"), &mut entry, &mut relayed);
+    assert!(matches!(relay, Err(Error::Entry)), "{relay:?}");
+    assert_eq!(relayed[0].1, 13, "the offset moved past the line");
+    let log = fs::read_to_string(place.observer.join("e1.jsonl")).expect("the log reads");
+    assert_eq!(log.matches("\"kind\": \"observed\"").count(), 1, "{log}");
+    assert_eq!(entry.get("observed"), Some(&Value::String(Text::from("x"))));
+}
+
+#[test]
+fn a_relayed_observation_carries_the_other_roles_last_ordinals() {
+    let place = Place::new("lane-frontier");
+    fs::create_dir_all(&place.observer).expect("the observer directory is made");
+    let peer = r#"{"profile": "host-pair", "role": "peer", "kind": "ready", "ordinal": 1}"#;
+    let other = r#"{"profile": "other", "role": "far", "kind": "ready", "ordinal": 2}"#;
+    let log = place.observer.join("e1.jsonl");
+    fs::write(&log, format!("{peer}\n{other}\n")).expect("the log is written");
+    let out = place.scratch.0.join("case.stdout");
+    fs::write(&out, "observe: x y\n").expect("the stream is written");
+    let interrupt = Interrupt::new();
+    let mut lane = lane_in(&place, role("owner", "{}"), &interrupt, System);
+    let mut relayed = vec![(out, 0)];
+    let mut entry = entry();
+    if let Err(error) = lane.relay(&case("5"), &mut entry, &mut relayed) {
+        panic!("the relay records the observation: {error}");
+    }
+    let mut after = Object::new();
+    after.insert("peer", Value::Integer(1_u64.into()));
+    let events = observed(&entry);
+    let Some(Value::Object(event)) = events.first() else {
+        panic!("one observation is relayed");
+    };
+    assert_eq!(event.get("after"), Some(&Value::Object(after)));
+    assert_eq!(event.get("ordinal"), Some(&Value::Integer(3_u64.into())));
+}
+
+#[test]
+fn a_recorded_signal_ends_the_wait_before_any_snapshot() {
+    let place = Place::new("lane-wait-signal");
+    fs::create_dir_all(&place.observer).expect("the observer directory is made");
+    let ready = r#"{"profile": "host-pair", "role": "owner", "kind": "ready", "ordinal": 1}"#;
+    let log = place.observer.join("e1.jsonl");
+    fs::write(&log, format!("{ready}\n")).expect("the log is written");
+    let interrupt = Interrupt::new();
+    interrupt.record(libc::SIGTERM);
+    let waiter = role("client", r#"{"after": "owner"}"#);
+    let mut lane = lane_in(&place, waiter, &interrupt, Hooked::new());
+    let waited = lane.wait_after(&case("5"), Duration::from_secs(5));
+    assert!(matches!(waited, Ok(None)), "{waited:?}");
+    assert_eq!(lane.clocks.slept, 0);
+    let after = fs::read_to_string(&log).expect("the log reads");
+    assert_eq!(
+        after,
+        format!("{ready}\n"),
+        "no acknowledgement is appended"
+    );
+    drop(lane);
+    let unsignalled = Interrupt::new();
+    let waiter = role("client", r#"{"after": "owner"}"#);
+    let mut lane = lane_in(&place, waiter, &unsignalled, System);
+    let waited = lane.wait_after(&case("5"), Duration::from_secs(5));
+    assert!(
+        matches!(waited, Ok(Some(_))),
+        "with no signal the readiness is acknowledged"
+    );
+}
+
+#[test]
+fn with_no_log_the_wait_runs_to_its_limit() {
+    let place = Place::new("lane-wait-unlogged");
+    let interrupt = Interrupt::new();
+    let waiter = role("client", r#"{"after": "owner"}"#);
+    let host = place.host(&place.proc, OsStr::new(""));
+    let mut lane = match Lane::new(&host, waiter, &interrupt, Hooked::new()) {
+        Ok(lane) => lane,
+        Err(error) => panic!("the lane is made: {error}"),
+    };
+    let begun = std::time::Instant::now();
+    let waited = lane.wait_after(&case("5"), Duration::from_millis(300));
+    assert!(matches!(waited, Ok(None)), "{waited:?}");
+    assert!(begun.elapsed() >= Duration::from_millis(300));
+    assert!(lane.clocks.slept >= 2);
+}
+
+#[test]
+fn a_role_with_no_after_waits_for_nothing() {
+    let place = Place::new("lane-wait-none");
+    let interrupt = Interrupt::new();
+    let mut lane = lane_in(&place, role("client", "{}"), &interrupt, Hooked::new());
+    let waited = lane.wait_after(&case("5"), Duration::from_secs(5));
+    assert!(matches!(waited, Ok(None)), "{waited:?}");
+    assert_eq!((lane.clocks.reads.get(), lane.clocks.slept), (0, 0));
+}
+
+#[test]
+fn role_events_refuses_a_line_that_is_no_object_and_an_event_of_this_profile_with_no_role() {
+    let place = Place::new("lane-role-events");
+    let interrupt = Interrupt::new();
+    let lane = lane_in(&place, role("client", "{}"), &interrupt, System);
+    let owner = Text::from("owner");
+    let parsed = |line: &str| json::parse(line).expect("JSON");
+    let scalar = [parsed("[1]")];
+    let not_object = lane.observer.role_events(&scalar, &owner);
+    assert!(
+        matches!(
+            not_object,
+            Err(ObserverError::Event(EventError::NotObject(_)))
+        ),
+        "{not_object:?}"
+    );
+    let roleless = [parsed(r#"{"profile": "host-pair", "kind": "ready"}"#)];
+    let missing = lane.observer.role_events(&roleless, &owner);
+    assert!(
+        matches!(
+            missing,
+            Err(ObserverError::Event(EventError::Missing("role")))
+        ),
+        "{missing:?}"
+    );
+    let elsewhere = [parsed(r#"{"profile": "other", "kind": "ready"}"#)];
+    let kept = lane.observer.role_events(&elsewhere, &owner);
+    assert!(kept.is_ok_and(|kept| kept.is_empty()));
 }

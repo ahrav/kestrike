@@ -175,7 +175,7 @@ impl<C: Clocks> Lane<'_, C> {
     /// `contain_or_hold` sends SIGSTOP and proves the stop for up to [`STOP_SECONDS`]. Where a member
     /// still runs, `stopped` lists the running members, `containment.requested` is null, and
     /// `contain_or_hold` calls [`Lane::hold`]. Where every member stopped, `containment` holds
-    /// [`Lane::contain`]'s record. On acknowledgement, `contain_or_hold` sends SIGKILL to the group
+    /// [`Lane::containment`]'s record. On acknowledgement, `contain_or_hold` sends SIGKILL to the group
     /// and waits up to [`KILLED`] on the lane's clock for the leader's end and an empty group, and the
     /// ending step reaps or holds what is left; an unacknowledged containment goes to [`Lane::hold`].
     ///
@@ -218,7 +218,7 @@ impl<C: Clocks> Lane<'_, C> {
         }
         let every = Text::from("every member stopped before the controller was asked");
         entry.insert("stopped", Value::String(every));
-        let containment = self.contain(case, closing, pid)?;
+        let containment = self.containment(case, closing, pid)?;
         let acknowledged = containment.get("acknowledged") == Some(&Value::Bool(true));
         entry.insert("containment", Value::Object(containment));
         if !acknowledged {
@@ -245,7 +245,7 @@ impl<C: Clocks> Lane<'_, C> {
         }
     }
 
-    /// `contain` builds the request `episode`, `profile`, `role`, `case`, `pid` and `restoration`, in
+    /// `containment` builds the request `episode`, `profile`, `role`, `case`, `pid` and `restoration`, in
     /// that order, and returns `requested`, `acknowledged` and `answer`: `no controller` where the lane
     /// has none, the reason [`ask`] gave no answer, or `exit <code>: <output, stripped>`, acknowledged
     /// for code 0 and the output `contained <id>` alone.
@@ -253,7 +253,7 @@ impl<C: Clocks> Lane<'_, C> {
     /// # Errors
     ///
     /// [`ask`] fails.
-    fn contain(&mut self, case: &Case, closing: &Closing, pid: u32) -> Result<Object, Error> {
+    fn containment(&mut self, case: &Case, closing: &Closing, pid: u32) -> Result<Object, Error> {
         let mut request = Object::new();
         let episode = Text::from_os(&self.role.episode);
         request.insert("episode", Value::String(episode));

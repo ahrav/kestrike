@@ -308,8 +308,10 @@ impl Observer {
         kind: &str,
         mut fields: Object,
     ) -> Result<Option<Object>, ObserverError> {
-        if fields.get("after").is_some() {
-            fields.insert("after", Value::Null);
+        if let Some(after) = fields.get_mut("after") {
+            let mut replaced = Object::new();
+            replaced.insert("after", std::mem::replace(after, Value::Null));
+            discard(replaced);
         }
         self.appended(
             clocks,
@@ -329,7 +331,11 @@ impl Observer {
     /// [`ObserverError::Event`] with [`EventError::NotObject`] at the first event that is a JSON
     /// scalar or array, and with [`EventError::Missing`] for `role` at the first event of this profile
     /// that lacks it.
-    pub fn role_events(&self, events: &[Value], role: &Text) -> Result<Vec<Object>, ObserverError> {
+    pub fn role_events<'e>(
+        &self,
+        events: &'e [Value],
+        role: &Text,
+    ) -> Result<Vec<&'e Object>, ObserverError> {
         let profile = Value::String(self.profile.clone());
         let role = Value::String(role.clone());
         let mut ours = Vec::new();
@@ -338,7 +344,7 @@ impl Observer {
                 return Err(ObserverError::Event(EventError::NotObject(event.clone())));
             };
             if event.get("profile") == Some(&profile) && member(event, "role")? == &role {
-                ours.push(event.clone());
+                ours.push(event);
             }
         }
         Ok(ours)

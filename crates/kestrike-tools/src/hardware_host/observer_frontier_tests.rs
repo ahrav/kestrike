@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use super::{EventError, Observer, ObserverError};
 use crate::hardware_host::System;
+use crate::hardware_host::marker::tests::{rows as named_rows, text};
 use crate::host_stop::{Delivered, Record};
 use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
@@ -21,22 +22,7 @@ fn rows() -> Vec<Object> {
     let Value::Object(document) = document else {
         panic!("the recorded file is an object");
     };
-    let Some(Value::Array(rows)) = document.get("frontier") else {
-        panic!("the recorded file holds the frontier rows");
-    };
-    rows.iter()
-        .map(|row| match row {
-            Value::Object(row) => row.clone(),
-            other => panic!("a row is an object, not {other:?}"),
-        })
-        .collect()
-}
-
-fn text(row: &Object, name: &str) -> String {
-    match row.get(name) {
-        Some(Value::String(text)) => text.to_str().expect("a recorded text is UTF-8").to_owned(),
-        other => panic!("the row's {name} is a text, not {other:?}"),
-    }
+    named_rows(&document, "frontier")
 }
 
 fn stable(event: &Object) -> Object {
@@ -129,4 +115,61 @@ fn every_recorded_frontier_row_gives_the_script_s_event_or_its_fault() {
             (appended, expected) => panic!("{name}: {appended:?} where the row gives {expected:?}"),
         }
     }
+}
+
+const DEEP_AFTER: &str = "hardware_host::observer::frontier::deep_after_probe";
+
+#[test]
+fn deep_after_probe() {
+    use crate::hardware_host::probe::{chosen, finished};
+    let Some(directory) = chosen(DEEP_AFTER) else {
+        return;
+    };
+    let log = directory.clone();
+    let appends = move || {
+        let fields = || {
+            let mut fields = Object::new();
+            let deep = (0..100_000).fold(Value::Null, |value, _| Value::Array(vec![value]));
+            fields.insert("after", deep);
+            fields.insert("name", Value::String(Text::from("n")));
+            fields
+        };
+        let observer = |directory: &OsStr| {
+            Observer::new(
+                directory,
+                OsStr::new("e1"),
+                Text::from("host-pair"),
+                Text::from("client"),
+                Duration::from_secs(5),
+            )
+        };
+        let delivered = Delivered::new();
+        let mut record = Record::new(&delivered);
+        let logged =
+            observer(log.as_os_str()).append_after(&mut System, &mut record, "observed", fields());
+        let unlogged =
+            observer(OsStr::new("")).append_after(&mut System, &mut record, "observed", fields());
+        let after = match logged {
+            Ok(Some(event)) => format!("{:?}", event.get("after")),
+            other => format!("{other:?}"),
+        };
+        format!("{after}\nno log: {}", matches!(unlogged, Ok(None)))
+    };
+    let outcome = std::thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(appends)
+        .expect("the thread starts")
+        .join()
+        .expect("the appends return");
+    fs::write(directory.join("outcome"), outcome).expect("the outcome is written");
+    finished(&directory);
+}
+
+#[test]
+fn a_deep_after_of_the_caller_is_replaced_without_recursion() {
+    let scratch = Scratch::new("observer-deep-after");
+    crate::hardware_host::probe::alone(DEEP_AFTER, &scratch.0, None);
+    let outcome = fs::read_to_string(scratch.0.join("outcome")).expect("the probe ran");
+    let empty = Value::Object(Object::new());
+    assert_eq!(outcome, format!("{:?}\nno log: true", Some(&empty)));
 }

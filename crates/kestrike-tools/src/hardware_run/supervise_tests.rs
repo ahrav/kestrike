@@ -5,7 +5,8 @@
 //! a child still held unreaped and reaps it within [`LIMIT`], on return and on unwinding.
 
 use std::ffi::OsString;
-use std::fs;
+use std::fs::{self, File};
+use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -28,11 +29,13 @@ const ROLE: &str = "KESTRIKE_TOOLS_HARDWARE_RUN_ROLE";
 const CASE: &str = "hardware_run::supervise::tests::role_of_the_supervised_cases";
 const LIMIT: Duration = Duration::from_secs(60);
 
-/// The role sets SIGKILL as its parent-death signal, so it ends with the test process. `ready` and
-/// `observe` print `READY` and `observe: x y`, respectively; `wait`, `ready` and `observe` then sleep
-/// for 120 seconds unless the case first kills their group. `exit` exits 3, `ready-exit` prints the
-/// readiness line and exits 0, `fork` starts a sleep in its group and exits 0, `term` raises SIGTERM
-/// on itself, `fsize` runs [`past_the_size_limit`], and `pass` returns.
+/// The role sets SIGKILL as its parent-death signal and then writes `ran`, so from `ran` on it ends
+/// with the test process. `ready` and `observe` print `READY` and `observe: x y`, respectively, and
+/// `late-ready` prints `READY` after half a second; `wait`, `ready`, `late-ready` and `observe` then
+/// sleep for 120 seconds unless the case first kills their group. `exit` exits 3, `ready-exit`
+/// prints the readiness line and exits 0, `observe-exit` prints one observation on each stream and
+/// exits 0, `fork` starts a sleep in its group and exits 0, `kill` raises SIGKILL on itself,
+/// `fsize` runs [`past_the_size_limit`], and `pass` returns.
 #[test]
 fn role_of_the_supervised_cases() {
     if started_again(STARTED).is_none() {
@@ -40,8 +43,18 @@ fn role_of_the_supervised_cases() {
     }
     let directory = PathBuf::from(std::env::var_os(ROLE).expect("the role is given a directory"));
     let mode = fs::read_to_string(directory.join("mode")).expect("the mode is read");
-    // SAFETY: `prctl` takes integer arguments and reads no memory of the caller.
-    let set = unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong) };
+    let zero: libc::c_ulong = 0;
+    // SAFETY: `prctl` reads its four `c_ulong` operands after the option and no memory of the
+    // caller.
+    let set = unsafe {
+        libc::prctl(
+            libc::PR_SET_PDEATHSIG,
+            libc::SIGKILL as libc::c_ulong,
+            zero,
+            zero,
+            zero,
+        )
+    };
     assert_eq!(set, 0, "the parent-death signal is set");
     fs::write(directory.join("ran"), "").expect("the role records its run");
     match mode.as_str() {
@@ -62,12 +75,21 @@ fn role_of_the_supervised_cases() {
             std::process::exit(0);
         }
         "ready" => println!("READY"),
+        "late-ready" => {
+            thread::sleep(Duration::from_millis(500));
+            println!("READY");
+        }
         "observe" => println!("\nobserve: x y"),
+        "observe-exit" => {
+            println!("\nobserve: out a");
+            eprintln!("observe: err b");
+            std::process::exit(0);
+        }
         "wait" => {}
-        "term" => {
-            // SAFETY: `raise` takes a signal number and reads no memory of the caller. SIGTERM starts
-            // at its default action in the case's child, so the role ends by it.
-            unsafe { libc::raise(libc::SIGTERM) };
+        "kill" => {
+            // SAFETY: `raise` takes a signal number and reads no memory of the caller; SIGKILL ends
+            // the role whatever disposition it inherited.
+            unsafe { libc::raise(libc::SIGKILL) };
         }
         "fsize" => past_the_size_limit(&directory),
         other => panic!("no mode {other}"),
@@ -131,20 +153,33 @@ fn the_supervised_role_runs_only_with_the_token_of_its_start() {
     );
 }
 
-/// `Reaped` holds a started case. On drop, a child that `held` still finds unreaped gets SIGKILL to
-/// its group, which also ends a stopped member. `drop` polls `try_wait` until it reaps the child,
-/// meets an error, or observes that [`LIMIT`] has elapsed.
-struct Reaped(Supervised);
+/// `Reaped` holds a started case with the `/proc/<pid>/stat` record of its leader, opened while the
+/// leader is unreaped, so the record names that one process whatever process takes its id later.
+/// On drop, a leader whose record still reads gets SIGKILL to its group, which also ends a stopped
+/// member. `drop` polls `try_wait` until it reaps the child, meets an error, or observes that
+/// [`LIMIT`] has elapsed.
+struct Reaped(Supervised, File);
+
+impl Reaped {
+    fn new(supervised: Supervised) -> Self {
+        let pid = libc::pid_t::try_from(supervised.pid()).expect("a pid fits pid_t");
+        Self(supervised, crate::process::tests::open_record(pid))
+    }
+
+    fn gone(&self) -> bool {
+        crate::process::tests::released(&self.1)
+    }
+}
 
 impl Drop for Reaped {
     fn drop(&mut self) {
-        let child = &mut self.0.child;
-        if held(child.id()).is_ok_and(|state| state == Held::Gone) {
+        if self.1.read_at(&mut [0], 0).is_err() {
             return;
         }
+        let child = &mut self.0.child;
         let group = libc::pid_t::try_from(child.id()).expect("a pid fits pid_t");
-        // SAFETY: `killpg` takes two integers. `group` is the PID of the child this value holds
-        // unreaped, so it names that child's group.
+        // SAFETY: `killpg` takes two integers. The record of `group` read just now, so the process
+        // this value holds is unreaped and `group` names its group; only this thread waits on it.
         unsafe { libc::killpg(group, libc::SIGKILL) };
         let begun = Instant::now();
         while matches!(child.try_wait(), Ok(None)) && begun.elapsed() < LIMIT {
@@ -194,6 +229,16 @@ impl Run {
         self.directory.join("ran").exists()
     }
 
+    /// `armed` waits up to [`LIMIT`] for `ran`, which the role writes once its parent-death signal
+    /// is set.
+    fn armed(&self) -> bool {
+        let begun = Instant::now();
+        while !self.ran() && begun.elapsed() < LIMIT {
+            thread::sleep(Duration::from_millis(5));
+        }
+        self.ran()
+    }
+
     fn start<'r>(&'r self, place: &'r Place) -> Start<'r> {
         Start {
             argv: &self.argv,
@@ -213,7 +258,7 @@ fn started<C: crate::hardware_host::Clocks>(
     entry: &mut Object,
 ) -> Reaped {
     match lane.supervise(&case(deadline), entry, &run.start(place)) {
-        Ok(supervised) => Reaped(supervised),
+        Ok(supervised) => Reaped::new(supervised),
         Err(error) => panic!("the case starts: {error}"),
     }
 }
@@ -259,15 +304,17 @@ fn live<'a, C: crate::hardware_host::Clocks>(
     }
 }
 
-/// `held_at_the_end` runs the ending step and checks that it left the group stopped under its
-/// marker with the leader in the `/proc` state `leader`, the sentinel gone, and `seconds` recorded.
+/// `held_at_the_end` asserts that `run.armed()` is true, calls `lane.end`, and checks that it left
+/// the group stopped under its marker with the leader in the `/proc` state `leader`, the sentinel
+/// gone, and `seconds` recorded.
 fn held_at_the_end<C: crate::hardware_host::Clocks>(
     lane: &mut Lane<'_, C>,
     reaped: &mut Reaped,
     entry: &mut Object,
-    place: &Place,
+    (place, run): (&Place, &Run),
     leader: &str,
 ) {
+    assert!(run.armed(), "the role arms its parent-death signal");
     if let Err(error) = lane.end(&mut reaped.0, entry) {
         panic!("the ending step holds the group: {error}");
     }
@@ -308,7 +355,7 @@ fn a_case_past_its_deadline_ends_with_its_leader_running_and_the_ending_step_hol
         Ended::Stopped(Text::from("deadline"))
     );
     assert_eq!(member(&entry, "stop"), string("deadline"));
-    held_at_the_end(&mut lane, &mut reaped, &mut entry, &place, "T");
+    held_at_the_end(&mut lane, &mut reaped, &mut entry, (&place, &run), "T");
     let Some(Value::Float(seconds)) = entry.get("seconds") else {
         panic!("the seconds are a float");
     };
@@ -324,14 +371,15 @@ fn a_case_past_its_deadline_ends_with_its_leader_running_and_the_ending_step_hol
 fn a_recorded_signal_stops_the_case_and_the_first_of_two_is_kept() {
     let place = Place::new("run-signal");
     let interrupt = Interrupt::new();
+    let run = Run::new(&place, "wait");
     let mut clocks = Hooked::new();
     clocks.on_read = Box::new(|at| {
         if at == 1 {
+            assert!(run.armed(), "the role arms its parent-death signal");
             interrupt.record(libc::SIGTERM);
             interrupt.record(libc::SIGINT);
         }
     });
-    let run = Run::new(&place, "wait");
     let mut lane = live(
         &place,
         &place.observer,
@@ -344,7 +392,7 @@ fn a_recorded_signal_stops_the_case_and_the_first_of_two_is_kept() {
     let stop = Text::from("lane signal 15");
     assert_eq!(ended(&reaped, Held::Running), Ended::Stopped(stop.clone()));
     assert_eq!(member(&entry, "stop"), Value::String(stop));
-    held_at_the_end(&mut lane, &mut reaped, &mut entry, &place, "T");
+    held_at_the_end(&mut lane, &mut reaped, &mut entry, (&place, &run), "T");
 }
 
 #[test]
@@ -370,7 +418,8 @@ fn a_failed_observer_stops_the_case_with_its_leader_running() {
     let failure = lane.first_failure().expect("a first failure").to_string();
     let recorded = format!("the::case could not record an observation: {made}");
     assert!(failure.starts_with(&recorded), "{failure}");
-    held_at_the_end(&mut lane, &mut reaped, &mut entry, &place, "T");
+    assert_eq!(member(&entry, "stop"), Value::String(stop));
+    held_at_the_end(&mut lane, &mut reaped, &mut entry, (&place, &run), "T");
 }
 
 #[test]
@@ -388,7 +437,7 @@ fn the_kill_point_ends_the_case_behind_its_readiness_with_its_leader_running() {
     };
     assert_eq!(member(ready, "kind"), string("ready"));
     assert_eq!(member(ready, "case"), string("the::case"));
-    held_at_the_end(&mut lane, &mut reaped, &mut entry, &place, "T");
+    held_at_the_end(&mut lane, &mut reaped, &mut entry, (&place, &run), "T");
     assert_eq!(member(&entry, "stop"), string("lane error"));
 }
 
@@ -415,11 +464,7 @@ fn a_case_that_exits_leaves_no_process_and_no_sentinel() {
         panic!("the ending step reaps the case: {error}");
     }
     let pid = reaped.0.pid();
-    assert_eq!(
-        held(pid).ok(),
-        Some(Held::Gone),
-        "the ending step reaped the leader"
-    );
+    assert!(reaped.gone(), "the ending step reaped the leader");
     assert_eq!(
         place.markers(),
         [format!("{pid}.json")],
@@ -458,7 +503,7 @@ fn a_readiness_with_no_log_records_a_null_event() {
     if let Err(error) = lane.end(&mut reaped.0, &mut entry) {
         panic!("the ending step reaps the case: {error}");
     }
-    assert_eq!(held(reaped.0.pid()).ok(), Some(Held::Gone));
+    assert!(reaped.gone(), "the ending step reaped the leader");
 }
 
 #[test]
@@ -484,7 +529,7 @@ fn an_exited_leader_whose_member_is_left_is_held_with_its_descendants() {
         member(&entry, "descendants"),
         string("left running after the case exited")
     );
-    held_at_the_end(&mut lane, &mut reaped, &mut entry, &place, "Z");
+    held_at_the_end(&mut lane, &mut reaped, &mut entry, (&place, &run), "Z");
     assert_eq!(member(&entry, "stop"), Value::Null, "an exit is no stop");
 }
 
@@ -518,7 +563,7 @@ fn an_observer_line_that_is_no_json_leaves_the_case_to_the_ending_step() {
         None,
         "an error is no recorded failure"
     );
-    held_at_the_end(&mut lane, &mut reaped, &mut entry, &place, "T");
+    held_at_the_end(&mut lane, &mut reaped, &mut entry, (&place, &run), "T");
     assert_eq!(member(&entry, "stop"), string("lane error"));
 }
 
@@ -565,7 +610,7 @@ fn a_group_marker_that_cannot_be_written_keeps_the_sentinel() {
     if let Err(error) = lane.end(&mut reaped.0, &mut entry) {
         panic!("the ending step reaps the case: {error}");
     }
-    assert_eq!(held(reaped.0.pid()).ok(), Some(Held::Gone));
+    assert!(reaped.gone(), "the ending step reaped the leader");
     assert_eq!(
         place.markers(),
         [sentinel],
@@ -594,7 +639,7 @@ fn refused(
     let mut entry = entry();
     let outcome = match lane.supervise(&case("60"), &mut entry, &run.start(&place)) {
         Ok(supervised) => {
-            let mut reaped = Reaped(supervised);
+            let mut reaped = Reaped::new(supervised);
             let ended = lane.end(&mut reaped.0, &mut entry);
             assert!(ended.is_ok(), "the ending step reaps the case: {ended:?}");
             Ok(())
@@ -714,7 +759,7 @@ fn left(argv: &[&str], mut entry: Object, arrange: &dyn Fn(&Place, &Interrupt)) 
     );
     let (outcome, pgid) = match lane.supervise(&case("30"), &mut entry, &start) {
         Ok(supervised) => {
-            let mut reaped = Reaped(supervised);
+            let mut reaped = Reaped::new(supervised);
             let outcome = reaped
                 .0
                 .ended
@@ -809,6 +854,27 @@ fn custody_of(entry: &Object) -> String {
     text_of(entry, "custody")
 }
 
+/// `basics` compares a start with its recorded row: whether the command ran, a first failure where
+/// the row records none, and a refusal's code.
+fn basics(run: &Left, row: &Object) {
+    let name = text_of(row, "name");
+    assert_eq!(Some(&Value::Bool(run.ran)), row.get("ran"), "{name}: ran");
+    if row.get("first_failure") == Some(&Value::Null) {
+        assert_eq!(run.failure, None, "{name}: the first failure");
+    }
+    if let Some(Value::Object(result)) = row.get("result") {
+        let Err(Error::Refused { code, .. }) = &run.outcome else {
+            panic!("{name}: the start is refused, not {:?}", run.outcome);
+        };
+        let code = Value::Integer(
+            u64::try_from(*code)
+                .expect("a refusal code is positive")
+                .into(),
+        );
+        assert_eq!(Some(&code), result.get("code"), "{name}: the code");
+    }
+}
+
 /// The sentences of the recorded rows end in the error's own text, which Python and the Rust
 /// module phrase differently. `ahead_of` returns the prefix through the first `error_from` match.
 fn ahead_of(sentence: &str, error_from: &str) -> String {
@@ -825,6 +891,7 @@ fn every_recorded_start_row_gives_the_script_s_markers_and_sentences() {
     let run = left(&sh, entry(), &|_, interrupt| {
         interrupt.record(libc::SIGTERM)
     });
+    basics(&run, &row);
     match &run.outcome {
         Err(Error::Refused { code, reason }) => {
             assert_eq!(*code, INTERRUPTED);
@@ -838,6 +905,7 @@ fn every_recorded_start_row_gives_the_script_s_markers_and_sentences() {
     let run = left(&sh, entry(), &|place, _| {
         fs::write(&place.custody, "").expect("a file takes the directory's name");
     });
+    basics(&run, &row);
     let under = "could not be written under <custody>: ";
     match &run.outcome {
         Err(Error::Refused { code, reason }) => {
@@ -851,6 +919,7 @@ fn every_recorded_start_row_gives_the_script_s_markers_and_sentences() {
 
     let row = row_named("a case that exits");
     let run = left(&sh, entry(), &|_, _| {});
+    basics(&run, &row);
     let exited = Ended::Exited {
         status: 0,
         descendants: false,
@@ -878,6 +947,7 @@ fn every_recorded_start_row_gives_the_script_s_markers_and_sentences() {
     held.insert("id", deep());
     held.insert("custody", string("held: earlier"));
     let run = left(&["/bin/true"], held, &|_, _| {});
+    basics(&run, &row);
     assert!(matches!(run.outcome, Ok(Ended::Exited { status: 0, .. })));
     let Some(Value::Object(recorded_entry)) = row.get("entry") else {
         panic!("the row holds its entry");
@@ -900,6 +970,7 @@ fn every_recorded_start_row_gives_the_script_s_markers_and_sentences() {
     let mut failed = Object::new();
     failed.insert("id", deep());
     let run = left(&["/bin/true"], failed, &|_, _| {});
+    basics(&run, &row);
     assert!(matches!(run.outcome, Ok(Ended::Exited { status: 0, .. })));
     let failure = run.failure.expect("a first failure");
     let recorded_failure = text_of(&row, "first_failure");
@@ -918,6 +989,7 @@ fn every_recorded_start_row_gives_the_script_s_markers_and_sentences() {
     fs::set_permissions(&program, mode).expect("the program takes its mode");
     let path = program.display().to_string();
     let run = left(&[path.as_str()], entry(), &|_, _| {});
+    basics(&run, &row);
     assert_eq!(text_of(&row, "raises"), "PermissionError");
     match &run.outcome {
         Err(Error::Unstarted(error)) => {
@@ -932,7 +1004,7 @@ fn every_recorded_start_row_gives_the_script_s_markers_and_sentences() {
 fn an_exit_by_a_signal_is_the_signal_s_negated_number() {
     let place = Place::new("run-term");
     let interrupt = Interrupt::new();
-    let run = Run::new(&place, "term");
+    let run = Run::new(&place, "kill");
     let mut lane = live(
         &place,
         &place.observer,
@@ -943,14 +1015,14 @@ fn an_exit_by_a_signal_is_the_signal_s_negated_number() {
     let mut entry = entry();
     let mut reaped = started(&mut lane, &place, &run, "60", &mut entry);
     let exited = Ended::Exited {
-        status: -libc::SIGTERM,
+        status: -libc::SIGKILL,
         descendants: false,
     };
-    assert_eq!(ended(&reaped, Held::Ended(-libc::SIGTERM)), exited);
+    assert_eq!(ended(&reaped, Held::Ended(-libc::SIGKILL)), exited);
     if let Err(error) = lane.end(&mut reaped.0, &mut entry) {
         panic!("the ending step reaps the case: {error}");
     }
-    assert_eq!(held(reaped.0.pid()).ok(), Some(Held::Gone));
+    assert!(reaped.gone(), "the ending step reaped the leader");
 }
 
 #[test]
@@ -1007,6 +1079,7 @@ fn a_marker_that_fails_by_another_error_leaves_the_case_to_the_ending_step() {
         std::slice::from_ref(&sentinel),
         "the sentinel stays"
     );
+    assert!(run.armed(), "the role arms its parent-death signal");
     let ending = lane.end(&mut reaped.0, &mut entry);
     assert!(matches!(ending, Err(Error::Custody(_))), "{ending:?}");
     let pid = reaped.0.pid();
@@ -1061,15 +1134,25 @@ fn the_readiness_is_appended_once_across_turns() {
     let place = Place::new("run-ready-once");
     let interrupt = Interrupt::new();
     let run = Run::new(&place, "ready");
+    let log = place.observer.join("e1.jsonl");
+    let mut clocks = Hooked::new();
+    let mut seen = 0;
+    clocks.on_sleep = Box::new(|_| {
+        let ready = fs::read_to_string(&log).is_ok_and(|log| log.contains("\"kind\": \"ready\""));
+        seen += usize::from(ready);
+        if seen == 3 {
+            interrupt.record(libc::SIGTERM);
+        }
+    });
     let declared = role("owner", r#"{"ready": "READY"}"#);
-    let mut lane = live(&place, &place.observer, declared, &interrupt, System);
+    let mut lane = live(&place, &place.observer, declared, &interrupt, clocks);
     let mut entry = entry();
-    let mut reaped = started(&mut lane, &place, &run, "1", &mut entry);
-    let stop = Ended::Stopped(Text::from("deadline"));
+    let mut reaped = started(&mut lane, &place, &run, "60", &mut entry);
+    let stop = Ended::Stopped(Text::from("lane signal 15"));
     assert_eq!(ended(&reaped, Held::Running), stop);
     let log = fs::read_to_string(place.observer.join("e1.jsonl")).expect("the log reads");
     assert_eq!(log.matches("\"kind\": \"ready\"").count(), 1, "{log}");
-    held_at_the_end(&mut lane, &mut reaped, &mut entry, &place, "T");
+    held_at_the_end(&mut lane, &mut reaped, &mut entry, (&place, &run), "T");
 }
 
 #[test]
@@ -1083,7 +1166,7 @@ fn the_kill_point_waits_for_the_readiness() {
     let mut reaped = started(&mut lane, &place, &run, "0.3", &mut entry);
     let stop = Ended::Stopped(Text::from("deadline"));
     assert_eq!(ended(&reaped, Held::Running), stop, "no readiness, no kill");
-    held_at_the_end(&mut lane, &mut reaped, &mut entry, &place, "T");
+    held_at_the_end(&mut lane, &mut reaped, &mut entry, (&place, &run), "T");
 }
 
 #[test]
@@ -1139,6 +1222,14 @@ fn a_leader_another_waiter_reaped_gives_echild_and_gets_nothing() {
     );
     let mut entry = entry();
     let mut reaped = started(&mut lane, &place, &run, "60", &mut entry);
+    assert_eq!(
+        reaped.0.ended().ok(),
+        Some(&Ended::Exited {
+            status: 3,
+            descendants: false
+        }),
+        "the leader exited and stays unreaped"
+    );
     let status = reaped
         .0
         .child
@@ -1155,4 +1246,355 @@ fn a_leader_another_waiter_reaped_gives_echild_and_gets_nothing() {
         "the ending step held nothing"
     );
     assert!(lane.held().is_empty());
+}
+
+fn observer_events(place: &Place, kind: &str) -> usize {
+    let log = fs::read_to_string(place.observer.join("e1.jsonl")).unwrap_or_default();
+    log.matches(&format!("\"kind\": \"{kind}\"")).count()
+}
+
+fn observed_names(entry: &Object) -> Vec<Value> {
+    let Some(Value::Array(events)) = entry.get("observed") else {
+        return Vec::new();
+    };
+    events
+        .iter()
+        .map(|event| match event {
+            Value::Object(event) => member(event, "name"),
+            other => panic!("an observed event is an object, not {other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn the_kill_point_counts_from_the_readiness_and_not_from_the_start() {
+    let place = Place::new("run-kill-late");
+    let interrupt = Interrupt::new();
+    let run = Run::new(&place, "late-ready");
+    let declared = role("owner", r#"{"ready": "READY", "kill": 0.3}"#);
+    let mut lane = live(&place, &place.observer, declared, &interrupt, System);
+    let mut entry = entry();
+    let begun = Instant::now();
+    let mut reaped = started(&mut lane, &place, &run, "60", &mut entry);
+    let elapsed = begun.elapsed();
+    assert_eq!(ended(&reaped, Held::Running), Ended::Kill);
+    assert!(elapsed >= Duration::from_millis(800), "{elapsed:?}");
+    held_at_the_end(&mut lane, &mut reaped, &mut entry, (&place, &run), "T");
+}
+
+#[test]
+fn a_passed_deadline_outranks_a_signal_recorded_in_the_same_turn() {
+    let place = Place::new("run-deadline-first");
+    let interrupt = Interrupt::new();
+    let run = Run::new(&place, "wait");
+    let mut clocks = Hooked::new();
+    clocks.on_read = Box::new(|at| {
+        if at == 1 {
+            assert!(run.armed(), "the role arms its parent-death signal");
+            interrupt.record(libc::SIGTERM);
+        }
+    });
+    let mut lane = live(
+        &place,
+        &place.observer,
+        role("owner", "{}"),
+        &interrupt,
+        clocks,
+    );
+    let mut entry = entry();
+    let mut reaped = started(&mut lane, &place, &run, "0.000001", &mut entry);
+    let stop = Text::from("deadline");
+    assert_eq!(ended(&reaped, Held::Running), Ended::Stopped(stop.clone()));
+    assert_eq!(member(&entry, "stop"), Value::String(stop));
+    held_at_the_end(&mut lane, &mut reaped, &mut entry, (&place, &run), "T");
+}
+
+#[test]
+fn observations_on_both_streams_behind_the_exit_are_relayed() {
+    let place = Place::new("run-observe-exit");
+    let interrupt = Interrupt::new();
+    let run = Run::new(&place, "observe-exit");
+    let mut lane = live(
+        &place,
+        &place.observer,
+        role("owner", "{}"),
+        &interrupt,
+        System,
+    );
+    let mut entry = entry();
+    let mut reaped = started(&mut lane, &place, &run, "60", &mut entry);
+    let exited = Ended::Exited {
+        status: 0,
+        descendants: false,
+    };
+    assert_eq!(ended(&reaped, Held::Ended(0)), exited);
+    let mut names = observed_names(&entry);
+    names.sort_by_key(|name| format!("{name:?}"));
+    assert_eq!(names, [string("err"), string("out")]);
+    assert_eq!(observer_events(&place, "observed"), 2);
+    if let Err(error) = lane.end(&mut reaped.0, &mut entry) {
+        panic!("the ending step reaps the case: {error}");
+    }
+}
+
+#[test]
+fn an_observation_is_relayed_once_across_turns() {
+    let place = Place::new("run-observe-once");
+    let interrupt = Interrupt::new();
+    let run = Run::new(&place, "observe");
+    let mut lane = live(
+        &place,
+        &place.observer,
+        role("owner", "{}"),
+        &interrupt,
+        System,
+    );
+    let mut entry = entry();
+    let mut reaped = started(&mut lane, &place, &run, "0.5", &mut entry);
+    let stop = Ended::Stopped(Text::from("deadline"));
+    assert_eq!(ended(&reaped, Held::Running), stop);
+    assert_eq!(observed_names(&entry), [string("x")]);
+    assert_eq!(observer_events(&place, "observed"), 1);
+    held_at_the_end(&mut lane, &mut reaped, &mut entry, (&place, &run), "T");
+}
+
+#[test]
+fn a_readiness_that_cannot_be_recorded_stops_the_case() {
+    let place = Place::new("run-ready-blocked");
+    let blocked = place.scratch.0.join("file");
+    fs::write(&blocked, "").expect("the file is written");
+    let interrupt = Interrupt::new();
+    let run = Run::new(&place, "ready");
+    let declared = role("owner", r#"{"ready": "READY"}"#);
+    let mut lane = live(
+        &place,
+        &blocked.join("observer"),
+        declared,
+        &interrupt,
+        System,
+    );
+    let mut entry = entry();
+    let mut reaped = started(&mut lane, &place, &run, "60", &mut entry);
+    let Ended::Stopped(stop) = ended(&reaped, Held::Running) else {
+        panic!("the readiness's failure stops the case");
+    };
+    assert!(stop.to_string().starts_with("observer failure: "), "{stop}");
+    assert_eq!(member(&entry, "stop"), Value::String(stop));
+    assert_eq!(entry.get("ready"), None, "no readiness stands");
+    let failure = lane.first_failure().expect("a first failure").to_string();
+    assert!(
+        failure.starts_with("the::case could not record its readiness: "),
+        "{failure}"
+    );
+    held_at_the_end(&mut lane, &mut reaped, &mut entry, (&place, &run), "T");
+}
+
+#[test]
+fn an_observation_that_fails_behind_the_exit_keeps_the_exit() {
+    let place = Place::new("run-exit-blocked");
+    let blocked = place.scratch.0.join("file");
+    fs::write(&blocked, "").expect("the file is written");
+    let interrupt = Interrupt::new();
+    let run = Run::new(&place, "observe-exit");
+    let observer = blocked.join("observer");
+    let mut lane = live(&place, &observer, role("owner", "{}"), &interrupt, System);
+    let mut entry = entry();
+    let mut reaped = started(&mut lane, &place, &run, "60", &mut entry);
+    let exited = Ended::Exited {
+        status: 0,
+        descendants: false,
+    };
+    assert_eq!(ended(&reaped, Held::Ended(0)), exited);
+    let Some(Value::String(stop)) = entry.get("stop") else {
+        panic!("the failure stands as the entry's stop");
+    };
+    assert!(stop.to_string().starts_with("observer failure: "), "{stop}");
+    let failure = lane.first_failure().expect("a first failure").to_string();
+    assert!(
+        failure.starts_with("the::case could not record an observation: "),
+        "{failure}"
+    );
+    if let Err(error) = lane.end(&mut reaped.0, &mut entry) {
+        panic!("the ending step reaps the case: {error}");
+    }
+    assert!(reaped.gone());
+}
+
+#[test]
+fn an_exited_leader_whose_member_cannot_be_held_is_left_unreaped_with_its_member() {
+    let place = Place::new("run-member-unheld");
+    let interrupt = Interrupt::new();
+    let run = Run::new(&place, "fork");
+    let mut lane = live(
+        &place,
+        &place.observer,
+        role("owner", "{}"),
+        &interrupt,
+        System,
+    );
+    let mut entry = Object::new();
+    let mut reaped = started(&mut lane, &place, &run, "60", &mut entry);
+    assert!(reaped.0.ended().is_err(), "{:?}", reaped.0.ended());
+    let pid = reaped.0.pid();
+    let begun = Instant::now();
+    while held(pid).ok() != Some(Held::Ended(0)) && begun.elapsed() < LIMIT {
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(held(pid).ok(), Some(Held::Ended(0)), "the leader exited");
+    let ending = lane.end(&mut reaped.0, &mut entry);
+    assert!(matches!(ending, Err(Error::Custody(_))), "{ending:?}");
+    assert_eq!(
+        held(pid).ok(),
+        Some(Held::Ended(0)),
+        "the leader stays unreaped"
+    );
+    assert!(lane.held().is_empty());
+    let group = libc::pid_t::try_from(pid).expect("a pid fits pid_t");
+    // SAFETY: `killpg` takes two integers and signal 0 sends nothing; the leader of `group` is held
+    // unreaped by `reaped`.
+    let alive = unsafe { libc::killpg(group, 0) };
+    assert_eq!(alive, 0, "the member is left in its group");
+}
+
+#[test]
+fn a_second_ending_step_behind_a_failed_one_is_refused_and_the_guarded_lane_starts_no_case() {
+    let place = Place::new("run-guarded");
+    let interrupt = Interrupt::new();
+    let run = Run::new(&place, "wait");
+    let mut lane = live(
+        &place,
+        &place.observer,
+        role("owner", "{}"),
+        &interrupt,
+        System,
+    );
+    let mut entry = Object::new();
+    let mut reaped = started(&mut lane, &place, &run, "60", &mut entry);
+    assert!(run.armed(), "the role arms its parent-death signal");
+    let ending = lane.end(&mut reaped.0, &mut entry);
+    assert!(matches!(ending, Err(Error::Custody(_))), "{ending:?}");
+    let after = entry.clone();
+    match lane.end(&mut reaped.0, &mut entry) {
+        Err(Error::Refused { code, .. }) => assert_eq!(code, REJECTED),
+        other => panic!("a second ending step is refused, not {other:?}"),
+    }
+    assert_eq!(entry, after, "the refused step changes no entry");
+    let sentinel = place
+        .custody
+        .join(format!("starting-{}.json", std::process::id()));
+    let bytes = fs::read(&sentinel).expect("the sentinel stands");
+    let next = Run::new(&place, "exit");
+    match lane.supervise(&case("60"), &mut self::entry(), &next.start(&place)) {
+        Err(Error::Refused { code, reason }) => {
+            assert_eq!(code, REJECTED);
+            assert!(
+                reason.to_string().contains("custody sentinel guards"),
+                "{reason}"
+            );
+        }
+        Err(error) => panic!("the next case is refused, not {error}"),
+        Ok(supervised) => panic!("the next case is refused, not {}", supervised.pid()),
+    }
+    assert_eq!(
+        fs::read(&sentinel).ok(),
+        Some(bytes),
+        "the sentinel is unchanged"
+    );
+    assert_eq!(state(reaped.0.pid()), "T", "the first group stays");
+}
+
+#[test]
+fn an_ending_step_of_another_lane_s_case_is_refused() {
+    let (first, second) = (Place::new("run-lane-a"), Place::new("run-lane-b"));
+    let interrupt = Interrupt::new();
+    let run = Run::new(&first, "wait");
+    let owner = || role("owner", "{}");
+    let mut lane = live(&first, &first.observer, owner(), &interrupt, System);
+    let mut other = live(&second, &second.observer, owner(), &interrupt, System);
+    let mut entry = entry();
+    let mut reaped = started(&mut lane, &first, &run, "0.3", &mut entry);
+    let after = entry.clone();
+    match other.end(&mut reaped.0, &mut entry) {
+        Err(Error::Refused { code, .. }) => assert_eq!(code, REJECTED),
+        other => panic!("another lane's case is refused, not {other:?}"),
+    }
+    assert_eq!(entry, after);
+    assert!(other.held().is_empty() && second.markers().is_empty());
+    assert_eq!(held(reaped.0.pid()).ok(), Some(Held::Running));
+    held_at_the_end(&mut lane, &mut reaped, &mut entry, (&first, &run), "T");
+}
+
+#[test]
+fn a_signal_recorded_inside_the_sentinel_write_starts_no_case() {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let place = Place::new("run-signal-writing");
+    fs::remove_file(&place.boot).expect("the boot identity file goes");
+    let fifo = std::ffi::CString::new(place.boot.as_os_str().as_encoded_bytes()).expect("a path");
+    // SAFETY: `mkfifo` reads the NUL-terminated path `fifo`, which outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+    let interrupt = Interrupt::new();
+    let run = Run::new(&place, "exit");
+    let mut lane = live(
+        &place,
+        &place.observer,
+        role("owner", "{}"),
+        &interrupt,
+        System,
+    );
+    let outcome = thread::scope(|scope| {
+        let writer = scope.spawn(|| {
+            let begun = Instant::now();
+            let mut boot = loop {
+                let opened = fs::OpenOptions::new()
+                    .write(true)
+                    .custom_flags(libc::O_NONBLOCK)
+                    .open(&place.boot);
+                match opened {
+                    Ok(boot) => break boot,
+                    Err(error)
+                        if error.raw_os_error() == Some(libc::ENXIO) && begun.elapsed() < LIMIT =>
+                    {
+                        thread::sleep(Duration::from_millis(2));
+                    }
+                    Err(error) => panic!("the sentinel's write reads the boot identity: {error}"),
+                }
+            };
+            interrupt.record(libc::SIGTERM);
+            boot.write_all(format!("{}\n", crate::hardware_run::lane::tests::BOOT).as_bytes())
+                .expect("the boot identity is written");
+        });
+        let outcome = lane.supervise(&case("60"), &mut entry(), &run.start(&place));
+        writer.join().expect("the writer ends");
+        outcome.map(Reaped::new)
+    });
+    match outcome {
+        Err(Error::Refused { code, reason }) => {
+            assert_eq!(code, INTERRUPTED);
+            assert_eq!(reason, "interrupted by signal 15 before the::case started");
+        }
+        Err(error) => panic!("the case is refused, not {error}"),
+        Ok(reaped) => panic!("the case is refused, not {}", reaped.0.pid()),
+    }
+    assert!(!run.ran(), "no case ran");
+    assert!(place.markers().is_empty(), "the sentinel went");
+}
+
+#[test]
+fn two_spellings_of_one_output_file_are_relayed_as_one_stream() {
+    let environ = Environ::new();
+    let spelled = |stdout: &str, stderr: &str| {
+        let start = Start {
+            argv: &[],
+            environ: &environ,
+            cwd: None,
+            stdout: Path::new(stdout),
+            stderr: Path::new(stderr),
+        };
+        super::streams(&start).len()
+    };
+    assert_eq!(spelled("case.out", "./case.out"), 1);
+    assert_eq!(spelled("/x/case.out", "/x//case.out/"), 1);
+    assert_eq!(spelled("//x", "/x"), 2, "two leading slashes stay apart");
+    assert_eq!(spelled("case.out", "case.err"), 2);
 }
