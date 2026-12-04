@@ -6,7 +6,7 @@
 //! [`Channel::end`] stops and joins the thread, closes both ends, removes both FIFOs and writes the
 //! exchanges into the case's entry.
 
-use std::ffi::CString;
+use std::ffi::{CString, OsStr};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, IntoRawFd};
@@ -46,10 +46,19 @@ pub struct Files<'f> {
 #[must_use = "the channel's thread, ends and FIFOs stay until its end"]
 #[derive(Debug)]
 pub struct Channel {
-    /// The requests end first.
-    ends: [Option<End>; 2],
+    requests: Option<End>,
+    acks: Option<End>,
     done: Arc<AtomicBool>,
     thread: Option<JoinHandle<Bridged>>,
+}
+
+/// `relay` holds the error that ended the thread, if any, and `closing` the first close or removal
+/// that failed.
+#[must_use = "an error of the relay or of the close goes unreported"]
+#[derive(Debug)]
+pub struct Closed {
+    pub relay: Option<Error>,
+    pub closing: Option<Error>,
 }
 
 #[derive(Debug)]
@@ -109,27 +118,17 @@ impl Channel {
             .to_os()
             .ok_or_else(|| fault("the case's id names no file"))?;
         let mut channel = Self {
-            ends: [None, None],
+            requests: None,
+            acks: None,
             done: Arc::new(AtomicBool::new(false)),
             thread: None,
         };
-        for (slot, suffix) in channel.ends.iter_mut().zip(["requests", "acks"]) {
-            let mut name = stem.clone();
-            name.push(".");
-            name.push(suffix);
-            let path = files.directory.join(name);
-            made(&path).map_err(|error| Error::Channel(named(&path, &error)))?;
-            let file = opened(&path).map_err(|error| {
-                let _ = fs::remove_file(&path);
-                Error::Channel(named(&path, &error))
-            })?;
-            let file = Arc::new(file);
-            *slot = Some(End { path, file });
-        }
-        let [Some(requests), Some(acks)] = &channel.ends else {
-            unreachable!("each slot holds the end the loop opened");
-        };
-        let (requests, acks) = (Arc::clone(&requests.file), Arc::clone(&acks.file));
+        let requests = fifo(files.directory, &stem, "requests")?;
+        let (reading, requests_path) = (Arc::clone(&requests.file), requests.path.clone());
+        channel.requests = Some(requests);
+        let acks = fifo(files.directory, &stem, "acks")?;
+        let (writing, acks_path) = (Arc::clone(&acks.file), acks.path.clone());
+        channel.acks = Some(acks);
         let done = Arc::clone(&channel.done);
         let bridge = Bridge {
             role: role.clone(),
@@ -141,21 +140,25 @@ impl Channel {
         };
         let spawned = thread::Builder::new()
             .name(String::from("containment channel"))
-            .spawn(move || bridge.run(&requests, &acks, &done))
+            .spawn(move || bridge.run(&reading, &writing, &done))
             .map_err(Error::Channel)?;
         channel.thread = Some(spawned);
-        let mut paths = Object::new();
-        for (name, end) in CHANNEL.into_iter().zip(channel.ends.iter().flatten()) {
-            environ::set(environ, name, end.path.clone().into_os_string());
-            paths.insert(name, Value::String(Text::from_os(end.path.as_os_str())));
-        }
-        match entry.get_mut("inputs") {
-            Some(Value::Object(inputs)) => {
-                for (name, path) in paths.iter() {
-                    inputs.insert(name.clone(), path.clone());
-                }
+        let paths = [(CHANNEL[0], requests_path), (CHANNEL[1], acks_path)];
+        let fill = |inputs: &mut Object| {
+            for (name, path) in &paths {
+                inputs.insert(*name, Value::String(Text::from_os(path.as_os_str())));
             }
-            _ => entry.insert("inputs", Value::Object(paths)),
+        };
+        match entry.get_mut("inputs") {
+            Some(Value::Object(inputs)) => fill(inputs),
+            _ => {
+                let mut inputs = Object::new();
+                fill(&mut inputs);
+                entry.insert("inputs", Value::Object(inputs));
+            }
+        }
+        for (name, path) in paths {
+            environ::set(environ, name, path.into_os_string());
         }
         entry.insert("channel", Value::Array(Vec::new()));
         Ok(channel)
@@ -164,14 +167,9 @@ impl Channel {
     /// `end` sets the stop flag, joins the thread with no limit of its own, closes the acks end and
     /// removes its FIFO, then closes the requests end and removes its FIFO, and sets the entry's
     /// `channel` to the thread's exchanges. A call of [`ask`] in flight holds the join for up to the
-    /// controller's window and its reap's bound. `Ok` carries the error that ended the thread, if one
-    /// did; a panic of the thread resumes behind the closes.
-    ///
-    /// # Errors
-    ///
-    /// `end` returns [`Error::Channel`] for the first close or removal that failed. It runs all four,
-    /// and sets `channel`, before it returns.
-    pub fn end(mut self, entry: &mut Object) -> Result<Option<Error>, Error> {
+    /// controller's window and its reap's bound. `end` runs all four closes and removals whatever
+    /// fails; a panic of the thread resumes behind them, ahead of the write of `channel`.
+    pub fn end(mut self, entry: &mut Object) -> Closed {
         let (joined, closed) = self.shut();
         let bridged = match joined {
             Some(Ok(bridged)) => bridged,
@@ -182,16 +180,21 @@ impl Channel {
             },
         };
         entry.insert("channel", Value::Array(bridged.exchanges));
-        closed.map_err(Error::Channel)?;
-        Ok(bridged.error)
+        Closed {
+            relay: bridged.error,
+            closing: closed.err().map(Error::Channel),
+        }
     }
 
-    /// A second `shut` finds `thread` and `ends` empty and returns `(None, Ok(()))`.
+    /// A second `shut` finds `thread`, `acks` and `requests` empty and returns `(None, Ok(()))`.
     fn shut(&mut self) -> (Option<thread::Result<Bridged>>, io::Result<()>) {
         self.done.store(true, Ordering::Release);
         let joined = self.thread.take().map(JoinHandle::join);
         let mut closed = Ok(());
-        for end in self.ends.iter_mut().rev().filter_map(Option::take) {
+        for end in [self.acks.take(), self.requests.take()]
+            .into_iter()
+            .flatten()
+        {
             let shut = close(end.file);
             let removed = fs::remove_file(&end.path);
             if closed.is_ok() {
@@ -211,6 +214,8 @@ impl Drop for Channel {
 }
 
 const PAST: &str = "not relayed: frame past 4096 bytes";
+const _: () = assert!(FRAME == 4096);
+const _: () = assert!(FRAME == 4096);
 const SECOND: &str = "not relayed: a second exchange";
 const SKIPPED: &str = "not relayed";
 const OTHER: &str = "not relayed: endpoint is not KESTRIKE_MAPPINGS";
@@ -240,7 +245,7 @@ impl<K: Clocks> Bridge<K> {
                 pending.extend_from_slice(&chunk[..read]);
             } else if stopping {
                 if !pending.is_empty() {
-                    let mut exchange = asked_of(Text::from(decoded(&pending)), Vec::new());
+                    let mut exchange = exchange_of(Text::from(decoded(&pending)), Vec::new());
                     exchange.insert("answer", Value::String(Text::from(UNTERMINATED)));
                     exchanges.push(Value::Object(exchange));
                 }
@@ -274,32 +279,29 @@ impl<K: Clocks> Bridge<K> {
     ) -> Result<bool, Error> {
         let text = decoded(&line[..line.len().min(FRAME)]);
         let census = self.census();
-        let mut exchange = asked_of(Text::from(text.as_str()), census.clone());
+        let mut exchange = exchange_of(Text::from(text.as_str()), census.clone());
         let named = text
             .strip_prefix("contain ")
             .filter(|named| !named.is_empty());
-        let (answer, reads_on) = match named {
-            _ if line.len() >= FRAME => (PAST, false),
-            _ if !exchanges.is_empty() => (SECOND, false),
-            None => (SKIPPED, true),
-            Some(_) if stopping => (SKIPPED, true),
+        let reads_on = match named {
+            _ if line.len() >= FRAME => answered_with(&mut exchange, PAST, false),
+            _ if !exchanges.is_empty() => answered_with(&mut exchange, SECOND, false),
+            None => answered_with(&mut exchange, SKIPPED, true),
+            Some(_) if stopping => answered_with(&mut exchange, SKIPPED, true),
             Some(named)
                 if self
                     .endpoint
                     .as_ref()
                     .is_none_or(|endpoint| *endpoint != named) =>
             {
-                (OTHER, true)
+                answered_with(&mut exchange, OTHER, true)
             }
-            Some(named) => {
-                let contained = self.contained(named, census, acks, &mut exchange);
-                exchanges.push(Value::Object(exchange));
-                return contained.map(|()| true);
-            }
+            Some(named) => self
+                .contained(named, census, acks, &mut exchange)
+                .map(|()| true),
         };
-        exchange.insert("answer", Value::String(Text::from(answer)));
         exchanges.push(Value::Object(exchange));
-        Ok(reads_on)
+        reads_on
     }
 
     /// `contained` asks the controller to contain `endpoint` and sets the exchange's `answer`. It
@@ -371,7 +373,7 @@ impl<K: Clocks> Bridge<K> {
     }
 }
 
-fn asked_of(request: Text, census: Vec<Text>) -> Object {
+fn exchange_of(request: Text, census: Vec<Text>) -> Object {
     let mut exchange = Object::new();
     exchange.insert("request", Value::String(request));
     let census = census.into_iter().map(Value::String).collect();
@@ -382,6 +384,31 @@ fn asked_of(request: Text, census: Vec<Text>) -> Object {
 
 fn decoded(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
+}
+
+fn answered_with(exchange: &mut Object, answer: &str, reads_on: bool) -> Result<bool, Error> {
+    exchange.insert("answer", Value::String(Text::from(answer)));
+    Ok(reads_on)
+}
+
+/// `fifo` creates and opens `<stem>.<suffix>` in `directory`. If the open fails, `fifo` attempts to
+/// remove the FIFO and returns the open error.
+fn fifo(directory: &Path, stem: &OsStr, suffix: &str) -> Result<End, Error> {
+    let mut name = stem.to_owned();
+    name.push(".");
+    name.push(suffix);
+    let path = directory.join(name);
+    made(&path).map_err(|error| Error::Channel(named(&path, &error)))?;
+    match opened(&path) {
+        Ok(file) => Ok(End {
+            path,
+            file: Arc::new(file),
+        }),
+        Err(error) => {
+            let _ = fs::remove_file(&path);
+            Err(Error::Channel(named(&path, &error)))
+        }
+    }
 }
 
 fn fault(reason: &str) -> Error {
@@ -420,9 +447,7 @@ fn opened(path: &Path) -> io::Result<File> {
 }
 
 fn close(file: Arc<File>) -> io::Result<()> {
-    let Ok(file) = Arc::try_unwrap(file) else {
-        return Ok(());
-    };
+    let file = Arc::try_unwrap(file).map_err(|_| io::Error::other("the end is still shared"))?;
     let fd = file.into_raw_fd();
     // SAFETY: `fd` is the descriptor `into_raw_fd` released, which nothing else owns or closes.
     if unsafe { libc::close(fd) } == 0 {

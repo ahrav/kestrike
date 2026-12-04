@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use super::{Bridge, Channel, Files, made, opened};
 use crate::environ::{self, Environ};
 use crate::hardware_host::{Clocks, System};
+use crate::hardware_lane::CHANNEL;
 use crate::hardware_run::close::tests::{Asking, agrees, asking, until};
 use crate::hardware_run::lane::tests::role;
 use crate::hardware_run::{Case, Controller, Error, Role};
@@ -39,11 +40,11 @@ fn case() -> Case {
     Case::new(&case).expect("the case is admitted")
 }
 
-fn proof(end: &str, left_out: &str) -> String {
+fn proof(endpoint: &str, end: &str, left_out: &str) -> String {
     ["fenced", "device contained", "host contained", "contained"]
         .into_iter()
         .filter(|word| *word != left_out)
-        .map(|word| format!("{word} {ENDPOINT}{end}"))
+        .map(|word| format!("{word} {endpoint}{end}"))
         .collect()
 }
 
@@ -51,15 +52,18 @@ fn proof(end: &str, left_out: &str) -> String {
 /// stand-in `mode`, through the files `answer` and `code` of the role's directory.
 fn controller(scratch: &Path, mode: &str, seconds: f64) -> (Controller, Option<Asking>) {
     let answer = match mode {
-        "proves" => Some((proof("\n", ""), 0)),
-        "short" => Some((proof("\n", "host contained"), 0)),
-        "exit-3" => Some((proof("\n", ""), 3)),
-        "crlf" => Some((proof("\r\n", ""), 0)),
+        "proves" => Some((proof(ENDPOINT, "\n", ""), 0)),
+        "short" => Some((proof(ENDPOINT, "\n", "host contained"), 0)),
+        "no-bare" => Some((proof(ENDPOINT, "\n", "contained"), 0)),
+        "other-endpoint" => Some((proof("/srv/other.json", "\n", ""), 0)),
+        "exit-3" => Some((proof(ENDPOINT, "\n", ""), 3)),
+        "crlf" => Some((proof(ENDPOINT, "\r\n", ""), 0)),
         "silent" => None,
-        path => {
+        path if path.starts_with('/') => {
             let controller = Controller::new(&Text::from(path), seconds).expect("the words");
             return (controller, None);
         }
+        other => panic!("no controller stand-in {other}"),
     };
     let asked = asking(
         scratch,
@@ -88,10 +92,60 @@ fn text_of(value: &Value) -> Option<String> {
 
 fn unread(file: &impl AsRawFd) -> usize {
     let mut count: libc::c_int = 0;
-    // SAFETY: `FIONREAD` writes one `c_int` through the pointer, which `count` outlives.
+    // SAFETY: `FIONREAD` writes one `c_int` into `count`, which lives past the call; the descriptor
+    // is borrowed from `file` for the call.
     let got = unsafe { libc::ioctl(file.as_raw_fd(), libc::FIONREAD, &raw mut count) };
     assert_eq!(got, 0, "FIONREAD: {}", io::Error::last_os_error());
     usize::try_from(count).expect("a count of 0 or more")
+}
+
+/// `keys` lists each exchange's member names in their order, which a receipt's bytes follow.
+fn keys(exchanges: &Value) -> Vec<Vec<String>> {
+    let Value::Array(exchanges) = exchanges else {
+        panic!("the exchanges are a list: {exchanges:?}");
+    };
+    exchanges
+        .iter()
+        .map(|exchange| match exchange {
+            Value::Object(exchange) => exchange.iter().map(|(key, _)| key.to_string()).collect(),
+            other => panic!("an exchange is an object: {other:?}"),
+        })
+        .collect()
+}
+
+/// `strays` lists the children of this process whose environment names `directory` as the
+/// controller role's directory. It finds a live child before the child's first write by matching
+/// the role in `/proc/<pid>/environ`.
+fn strays(directory: &Path) -> Vec<String> {
+    let own = std::process::id().to_string();
+    let mut role = b"KESTRIKE_TOOLS_HARDWARE_CLOSE_ROLE=".to_vec();
+    role.extend_from_slice(directory.as_os_str().as_encoded_bytes());
+    role.push(0);
+    let Ok(listed) = fs::read_dir("/proc") else {
+        panic!("the process table lists");
+    };
+    listed
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter(|pid| pid.bytes().all(|byte| byte.is_ascii_digit()))
+        .filter(|pid| {
+            let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+            let parent = stat
+                .rsplit_once(") ")
+                .and_then(|(_, rest)| rest.split(' ').nth(1));
+            let environ = fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
+            parent == Some(own.as_str()) && environ.windows(role.len()).any(|window| window == role)
+        })
+        .collect()
+}
+
+fn only_exchange(entry: &Object) -> Object {
+    match entry.get("channel") {
+        Some(Value::Array(exchanges)) => match exchanges.as_slice() {
+            [Value::Object(exchange)] => exchange.clone(),
+            other => panic!("one exchange: {other:?}"),
+        },
+        other => panic!("the entry holds its channel: {other:?}"),
+    }
 }
 
 fn rows() -> Vec<Object> {
@@ -183,6 +237,7 @@ fn every_recorded_row_gives_the_script_s_exchanges_and_acks_bytes() {
             agrees(&exchanges, &member("exchanges")),
             "{name}: {exchanges:?}"
         );
+        assert_eq!(keys(&exchanges), keys(&member("exchanges")), "{name}");
         let Value::String(recorded) = member("acks") else {
             panic!("{name}: a row holds its acks bytes");
         };
@@ -265,8 +320,8 @@ impl Open {
         fs::read_to_string(asked.directory.join("pid")).ok()
     }
 
-    /// `left` asserts that both FIFOs are gone, that no descriptor of this process names either,
-    /// and, when `controller_pid` returns `Some(pid)`, that `/proc/<pid>` is absent.
+    /// `left` asserts that both FIFOs are gone, that no descriptor of this process names either, and,
+    /// when `self.asked` is `Some(asked)`, that `strays(&asked.directory)` returns an empty vector.
     fn left(&self) {
         for suffix in ["requests", "acks"] {
             let path = self.fifo(suffix);
@@ -274,9 +329,8 @@ impl Open {
             assert!(status.is_err(), "{} stands: {status:?}", path.display());
             assert_eq!(descriptors(&path), 0, "{}", path.display());
         }
-        if let Some(pid) = self.controller_pid() {
-            let process = PathBuf::from(format!("/proc/{pid}"));
-            assert!(!process.exists(), "the controller {pid} stands");
+        if let Some(asked) = &self.asked {
+            assert_eq!(strays(&asked.directory), Vec::<String>::new());
         }
     }
 }
@@ -299,12 +353,8 @@ fn a_request_through_the_fifo_is_acknowledged_and_the_end_leaves_nothing() {
     for path in [&requests, &acks] {
         let status = fs::symlink_metadata(path).expect("the FIFO stands");
         assert!(status.file_type().is_fifo(), "{}", path.display());
-        assert_eq!(
-            status.permissions().mode() & 0o7177,
-            0,
-            "{}",
-            path.display()
-        );
+        let mode = status.permissions().mode() & 0o7777;
+        assert_eq!(mode, 0o600, "{}", path.display());
         assert_eq!(descriptors(path), 1, "{}", path.display());
     }
     let named = |name: &str| environ::get(&open.environ, name).map(PathBuf::from);
@@ -345,14 +395,12 @@ fn a_request_through_the_fifo_is_acknowledged_and_the_end_leaves_nothing() {
     );
     drop(reader);
 
-    let error = channel.end(&mut open.entry).expect("the channel ends");
-    assert!(error.is_none(), "{error:?}");
-    let Some(Value::Array(exchanges)) = open.entry.get("channel") else {
-        panic!("the entry holds its channel");
-    };
-    let [Value::Object(exchange)] = exchanges.as_slice() else {
-        panic!("one exchange: {exchanges:?}");
-    };
+    let closed = channel.end(&mut open.entry);
+    assert!(
+        closed.relay.is_none() && closed.closing.is_none(),
+        "{closed:?}"
+    );
+    let exchange = only_exchange(&open.entry);
     assert_eq!(
         exchange.get("request").and_then(text_of),
         Some(REQUEST.trim_end().to_owned())
@@ -364,44 +412,65 @@ fn a_request_through_the_fifo_is_acknowledged_and_the_end_leaves_nothing() {
     open.left();
 }
 
-/// `open` returns `EEXIST` and keeps the planted file's contents when either FIFO's path holds a
-/// regular file. If the acks path is taken, `open` removes the requests FIFO it made.
+/// `open` returns `EEXIST` and keeps the plant when either FIFO's path holds a regular file or a
+/// link to a missing target, which stays missing. If the acks path is taken, `open` removes the
+/// requests FIFO it created earlier.
 #[test]
 fn a_taken_name_of_either_fifo_ends_the_open_with_a_fault() {
-    for taken in [Some("requests"), Some("acks"), None] {
+    let plants = [
+        Some(("requests", false)),
+        Some(("acks", false)),
+        Some(("requests", true)),
+        Some(("acks", true)),
+        None,
+    ];
+    for plant in plants {
         let mut open = Open::new("/nonexistent/controller", 30.0);
-        if let Some(suffix) = taken {
-            fs::write(open.fifo(suffix), "planted").expect("the name is planted");
+        let target = open.scratch.0.join("target");
+        if let Some((suffix, link)) = plant {
+            if link {
+                std::os::unix::fs::symlink(&target, open.fifo(suffix)).expect("the link");
+            } else {
+                fs::write(open.fifo(suffix), "planted").expect("the name is planted");
+            }
         }
         let (environ, entry) = (open.environ.clone(), open.entry.clone());
-        match (taken, open.open(System)) {
-            (Some(suffix), Err(Error::Channel(error))) => {
+        match (plant, open.open(System)) {
+            (Some((suffix, link)), Err(Error::Channel(error))) => {
+                let kind = error.kind();
+                assert_eq!(kind, io::ErrorKind::AlreadyExists, "{plant:?}: {error}");
+                let planted = fs::symlink_metadata(open.fifo(suffix)).expect("the plant");
+                assert_eq!(planted.file_type().is_symlink(), link, "{plant:?}");
+                if !link {
+                    let text = fs::read_to_string(open.fifo(suffix)).expect("the plant reads");
+                    assert_eq!(text, "planted", "{plant:?}");
+                }
+                assert!(fs::symlink_metadata(&target).is_err(), "{plant:?}");
+                let other = [("requests", "acks"), ("acks", "requests")]
+                    .into_iter()
+                    .find_map(|(taken, other)| (taken == suffix).then_some(other))
+                    .expect("a suffix");
+                assert!(fs::symlink_metadata(open.fifo(other)).is_err(), "{plant:?}");
+                assert_eq!(descriptors(&open.fifo(other)), 0, "{plant:?}");
                 assert_eq!(
-                    error.kind(),
-                    io::ErrorKind::AlreadyExists,
-                    "{suffix}: {error}"
+                    (&open.environ, &open.entry),
+                    (&environ, &entry),
+                    "{plant:?}"
                 );
-                let planted = fs::read_to_string(open.fifo(suffix)).expect("the plant reads");
-                assert_eq!(planted, "planted", "{suffix}");
-                let other = if suffix == "requests" {
-                    "acks"
-                } else {
-                    "requests"
-                };
-                assert!(fs::symlink_metadata(open.fifo(other)).is_err(), "{suffix}");
-                assert_eq!(descriptors(&open.fifo(other)), 0, "{suffix}");
-                assert_eq!((&open.environ, &open.entry), (&environ, &entry), "{suffix}");
             }
             (None, Ok(channel)) => {
                 for suffix in ["requests", "acks"] {
                     let status = fs::symlink_metadata(open.fifo(suffix)).expect("a FIFO");
                     assert!(status.file_type().is_fifo(), "{suffix}");
                 }
-                let error = channel.end(&mut open.entry).expect("the channel ends");
-                assert!(error.is_none(), "{error:?}");
+                let closed = channel.end(&mut open.entry);
+                assert!(
+                    closed.relay.is_none() && closed.closing.is_none(),
+                    "{closed:?}"
+                );
                 open.left();
             }
-            (taken, opened) => panic!("{taken:?}: {opened:?}"),
+            (plant, opened) => panic!("{plant:?}: {opened:?}"),
         }
     }
 }
@@ -422,23 +491,44 @@ fn a_descriptor_whose_status_names_another_kind_of_file_is_refused() {
 
 #[test]
 fn an_entry_whose_inputs_is_no_object_is_refused_before_any_fifo() {
-    for inputs in [Value::Array(Vec::new()), Value::Object(Object::new())] {
+    let arms = [
+        Some(Value::Array(Vec::new())),
+        Some(Value::Object(Object::new())),
+        None,
+    ];
+    for inputs in arms {
         let mut open = Open::new("/nonexistent/controller", 30.0);
-        open.entry.insert("inputs", inputs.clone());
+        match &inputs {
+            Some(inputs) => open.entry.insert("inputs", inputs.clone()),
+            None => drop(open.entry.remove("inputs")),
+        }
         let opened = open.open(System);
         let made =
             ["requests", "acks"].map(|suffix| fs::symlink_metadata(open.fifo(suffix)).is_ok());
-        match opened {
-            Err(Error::Channel(error)) if matches!(inputs, Value::Array(_)) => {
+        match (&inputs, opened) {
+            (Some(Value::Array(_)), Err(Error::Channel(error))) => {
                 assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{error}");
                 assert_eq!(made, [false, false]);
             }
-            Ok(channel) if matches!(inputs, Value::Object(_)) => {
-                assert_eq!(made, [true, true]);
-                drop(channel);
+            (Some(Value::Object(_)) | None, Ok(channel)) => {
+                assert_eq!(made, [true, true], "{inputs:?}");
+                open.sent(REQUEST.as_bytes());
+                let closed = channel.end(&mut open.entry);
+                assert!(
+                    closed.relay.is_none() && closed.closing.is_none(),
+                    "{closed:?}"
+                );
+                let answer = only_exchange(&open.entry).get("answer").and_then(text_of);
+                let other = "not relayed: endpoint is not KESTRIKE_MAPPINGS";
+                assert_eq!(answer.as_deref(), Some(other), "{inputs:?}");
+                let Some(Value::Object(given)) = open.entry.get("inputs") else {
+                    panic!("{inputs:?}: the entry holds its inputs");
+                };
+                let names: Vec<String> = given.iter().map(|(name, _)| name.to_string()).collect();
+                assert_eq!(names, CHANNEL, "{inputs:?}");
                 open.left();
             }
-            other => panic!("{inputs:?}: {other:?}"),
+            (inputs, opened) => panic!("{inputs:?}: {opened:?}"),
         }
     }
 }
@@ -471,25 +561,19 @@ fn an_error_on_the_thread_ends_the_relay_with_its_exchange_unanswered() {
         let mut open = Open::new("proves", 30.0);
         let channel = open.open(clocks).expect("the channel opens");
         open.sent(REQUEST.as_bytes());
-        let error = channel.end(&mut open.entry).expect("the channel ends");
+        let closed = channel.end(&mut open.entry);
+        assert!(closed.closing.is_none(), "{closed:?}");
         open.left();
-        (open, error)
+        (open, closed.relay)
     }
-    let exchange = |open: &Open| match open.entry.get("channel") {
-        Some(Value::Array(exchanges)) => match exchanges.as_slice() {
-            [Value::Object(exchange)] => exchange.clone(),
-            other => panic!("one exchange: {other:?}"),
-        },
-        other => panic!("the entry holds its channel: {other:?}"),
-    };
     let (broken, error) = ended(Broken);
     assert!(matches!(error, Some(Error::Clock(_))), "{error:?}");
-    let unanswered = exchange(&broken);
+    let unanswered = only_exchange(&broken.entry);
     assert_eq!(unanswered.get("answer"), None, "{unanswered:?}");
     assert_eq!(unanswered.get("acknowledged"), Some(&Value::Bool(false)));
     let (system, error) = ended(System);
     assert!(error.is_none(), "{error:?}");
-    let answered = exchange(&system);
+    let answered = only_exchange(&system.entry);
     assert!(answered.get("answer").is_some(), "{answered:?}");
     assert_eq!(answered.get("acknowledged"), Some(&Value::Bool(true)));
 }
@@ -505,8 +589,8 @@ fn an_early_return_and_an_unwinding_close_the_channel_with_a_call_in_flight() {
             let _channel = open.open(System)?;
             open.sent(REQUEST.as_bytes());
             until("the controller started", || open.controller_pid().is_some());
-            let pid = open.controller_pid().expect("the controller's PID");
-            assert!(Path::new(&format!("/proc/{pid}")).exists(), "{pid}");
+            let asked = open.asked.as_ref().expect("the controller's role");
+            assert_eq!(strays(&asked.directory).len(), 1, "the controller runs");
             for suffix in ["requests", "acks"] {
                 assert_eq!(descriptors(&open.fifo(suffix)), 1, "{suffix}");
             }
@@ -523,7 +607,7 @@ fn an_early_return_and_an_unwinding_close_the_channel_with_a_call_in_flight() {
     }
 }
 
-/// When the controller stays silent, `end` returns `Ok(None)` and records `no answer within 1.0 s`
+/// When the controller stays silent, `end` returns no error and records `no answer within 1.0 s`
 /// in the exchange; it finishes in less than 12 s with a 1 s window.
 #[test]
 fn the_end_waits_out_a_call_in_flight_within_the_window() {
@@ -532,17 +616,42 @@ fn the_end_waits_out_a_call_in_flight_within_the_window() {
     open.sent(REQUEST.as_bytes());
     until("the controller started", || open.controller_pid().is_some());
     let begun = Instant::now();
-    let error = channel.end(&mut open.entry).expect("the channel ends");
+    let closed = channel.end(&mut open.entry);
     let waited = begun.elapsed();
-    assert!(error.is_none(), "{error:?}");
+    assert!(
+        closed.relay.is_none() && closed.closing.is_none(),
+        "{closed:?}"
+    );
     assert!(waited < Duration::from_secs(12), "{waited:?}");
-    let Some(Value::Array(exchanges)) = open.entry.get("channel") else {
-        panic!("the entry holds its channel");
-    };
-    let [Value::Object(exchange)] = exchanges.as_slice() else {
-        panic!("one exchange: {exchanges:?}");
-    };
-    let answer = exchange.get("answer").and_then(text_of);
+    let answer = only_exchange(&open.entry).get("answer").and_then(text_of);
     assert_eq!(answer.as_deref(), Some("no answer within 1.0 s"));
     open.left();
+}
+
+#[test]
+fn a_failed_removal_is_reported_behind_every_close_and_the_record() {
+    for removed in [true, false] {
+        let mut open = Open::new("proves", 30.0);
+        let channel = open.open(System).expect("the channel opens");
+        open.sent(REQUEST.as_bytes());
+        if removed {
+            for suffix in ["requests", "acks"] {
+                fs::remove_file(open.fifo(suffix)).expect("the FIFO is removed");
+            }
+        }
+        let closed = channel.end(&mut open.entry);
+        assert!(closed.relay.is_none(), "{closed:?}");
+        match (removed, closed.closing) {
+            (true, Some(Error::Channel(error))) => {
+                assert_eq!(error.kind(), io::ErrorKind::NotFound, "{error}");
+                let acks = open.fifo("acks").display().to_string();
+                assert!(error.to_string().starts_with(&acks), "{error}");
+            }
+            (false, None) => {}
+            (removed, closing) => panic!("{removed}: {closing:?}"),
+        }
+        let acknowledged = only_exchange(&open.entry).get("acknowledged").cloned();
+        assert_eq!(acknowledged, Some(Value::Bool(true)));
+        open.left();
+    }
 }
