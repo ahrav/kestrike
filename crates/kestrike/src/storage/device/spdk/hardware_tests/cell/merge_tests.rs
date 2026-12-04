@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use super::binding::OwnerLock;
 use super::measure::{PATTERN_BYTES, generator, published, sealed};
 use super::measure_tests::{inputs, provenance};
-use super::merge::{BOUND_PPM, Given, Part, command, merged, parts, read_units};
+use super::merge::{BOUND_PPM, Given, Part, command, merged, parts, prepared, read_units};
 use super::owner::{Shape, cpus, cpus_of};
 use super::owner_tests::Scratch;
 use super::phases::{Plan, Ran, Step, WORDS, gated};
@@ -83,6 +83,17 @@ fn resampled(dir: &Path, record: &mut Value, text: &str) {
 }
 
 fn merging(run: &Path, units: &[&Path], bound: Option<&str>) -> (i32, Value) {
+    merging_through(run, units, bound, &mut state::publish)
+}
+
+type Publish<'p> = dyn FnMut(&Path, &str, &[u8]) -> std::io::Result<()> + 'p;
+
+fn merging_through(
+    run: &Path,
+    units: &[&Path],
+    bound: Option<&str>,
+    publish: &mut Publish<'_>,
+) -> (i32, Value) {
     let joined: Vec<&str> = units.iter().map(|unit| unit.to_str().unwrap()).collect();
     let mut variables = HashMap::from([
         ("KESTRIKE_CELL_STATE", run.to_str().unwrap().to_owned()),
@@ -95,6 +106,7 @@ fn merging(run: &Path, units: &[&Path], bound: Option<&str>) -> (i32, Value) {
     let exit = command(
         &|name| variables.get(name).cloned().map(Into::into),
         &mut out,
+        publish,
     );
     let printed = String::from_utf8(out).unwrap();
     let record = (printed
@@ -526,6 +538,7 @@ fn a_malformed_variable_or_a_run_directory_of_a_unit_is_a_usage_refusal_with_no_
         let exit = command(
             &|name| variables.get(name).cloned().map(Into::into),
             &mut out,
+            &mut state::publish,
         );
         (exit, out.is_empty())
     };
@@ -816,13 +829,15 @@ fn a_run_directory_that_holds_an_identity_is_a_usage_refusal_and_keeps_its_files
 
 #[test]
 fn a_run_directory_whose_samples_entry_is_no_regular_file_keeps_its_record() {
-    let pair = Pair::golden();
-    let run = pair.run.path();
-    state::publish(run, RECORD, b"earlier\n").unwrap();
-    std::fs::create_dir(run.join(CELL_SAMPLES)).unwrap();
-    let (exit, printed) = pair.merged(None);
-    assert_eq!((exit, printed), (2, Value::Null));
-    assert_eq!(read(run, RECORD).as_deref(), Some("earlier\n"));
+    for entry in [CELL_SAMPLES.to_owned(), format!("{CELL_SAMPLES}.tmp")] {
+        let pair = Pair::golden();
+        let run = pair.run.path();
+        state::publish(run, RECORD, b"earlier\n").unwrap();
+        std::fs::create_dir(run.join(&entry)).unwrap();
+        let (exit, printed) = pair.merged(None);
+        assert_eq!((exit, printed), (2, Value::Null), "{entry}");
+        assert_eq!(read(run, RECORD).as_deref(), Some("earlier\n"), "{entry}");
+    }
 }
 
 #[test]
@@ -833,6 +848,11 @@ fn a_unit_with_no_record_is_refused_ahead_of_its_owner_lock() {
     let refusal = refused(&pair, None);
     drop(held);
     let named = refusal.starts_with("unit 2 ") && refusal.ends_with(": no cell-record");
+    assert!(named, "{refusal}");
+    std::fs::create_dir(pair.units[1].path().join(RECORD)).unwrap();
+    let refusal = refused(&pair, None);
+    let named =
+        refusal.starts_with("unit 2 ") && refusal.ends_with(": cell-record is no regular file");
     assert!(named, "{refusal}");
 }
 
@@ -949,4 +969,66 @@ fn a_refused_merge_removes_the_staging_file_an_interrupted_merge_left() {
     let refusal = refused(&pair, None);
     assert!(refusal.contains("reads exit 1"), "{refusal}");
     assert!(!staged.exists());
+}
+
+#[test]
+fn a_run_directory_that_is_a_unit_s_by_device_and_inode_under_another_path_is_refused() {
+    let pair = Pair::golden();
+    let given = Given {
+        state: pair.run.path().to_owned(),
+        units: vec![pair.units[0].path().to_owned()],
+        bound_ppm: BOUND_PPM,
+    };
+    let user = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(&given.state).unwrap());
+    assert_eq!(prepared(&given, user, &super::merge::identity), Ok(()));
+    let paths = [&given.state, &given.units[0]].map(|dir| std::fs::canonicalize(dir).unwrap());
+    assert_ne!(paths[0], paths[1]);
+    let aliased = prepared(&given, user, &|_| Ok((7, 9)));
+    let refused = "KESTRIKE_CELL_STATE: the directory of a unit".to_owned();
+    assert_eq!(aliased, Err(refused));
+}
+
+#[test]
+fn a_record_whose_publication_fails_reads_exit_1_or_stands_no_longer() {
+    for again in [true, false] {
+        let pair = Pair::golden();
+        let (run, units) = (
+            pair.run.path(),
+            [pair.units[0].path(), pair.units[1].path()],
+        );
+        let mut records = 0;
+        let mut failing = |dir: &Path, name: &str, bytes: &[u8]| {
+            if name != RECORD {
+                return state::publish(dir, name, bytes);
+            }
+            records += 1;
+            match (records, again) {
+                (1, _) => state::publish(dir, name, bytes)
+                    .and_then(|()| Err(std::io::Error::other("behind the rename"))),
+                (_, true) => state::publish(dir, name, bytes),
+                (_, false) => Err(std::io::Error::other("again")),
+            }
+        };
+        let (exit, printed) = merging_through(run, &units, None, &mut failing);
+        assert_eq!((exit, records), (1, 2), "{printed}");
+        assert_eq!(printed["exit"], 1);
+        assert!(printed["samples_sha256"].is_null());
+        let refusal = printed["refusal"].as_str().unwrap();
+        assert!(refusal.starts_with("cell-record: "), "{refusal}");
+        assert_eq!(read(run, CELL_SAMPLES), None);
+        let stored = read(run, RECORD).map(|line| serde_json::from_str::<Value>(&line).unwrap());
+        assert_eq!(stored, again.then_some(printed));
+    }
+}
+
+#[test]
+fn the_read_refuses_a_list_of_no_unit() {
+    let run = Scratch::new();
+    let given = Given {
+        state: run.path().to_owned(),
+        units: Vec::new(),
+        bound_ppm: BOUND_PPM,
+    };
+    let read = read_units(&given, FILE_LIMIT).map(|(_, units)| units.len());
+    assert_eq!(read, Err("KESTRIKE_CELL_UNITS names no unit".to_owned()));
 }

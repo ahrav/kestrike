@@ -427,11 +427,20 @@ fn passes(limit: u64) -> String {
 }
 
 pub(crate) fn read_units(given: &Given, limit: u64) -> Result<(Vec<OwnerLock>, Vec<Unit>), String> {
+    if given.units.is_empty() {
+        return Err("KESTRIKE_CELL_UNITS names no unit".to_owned());
+    }
     let (mut locks, mut heads) = (Vec::new(), Vec::new());
     for (k, dir) in given.units.iter().enumerate() {
         let sealed = std::fs::symlink_metadata(dir.join(RECORD));
-        if !sealed.is_ok_and(|meta| meta.is_file()) {
-            return Err(named(k, dir)(format!("no {RECORD}")));
+        let unsealed = match sealed {
+            Ok(meta) if meta.is_file() => None,
+            Ok(_) => Some(format!("{RECORD} is no regular file")),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Some(format!("no {RECORD}")),
+            Err(error) => Some(format!("{RECORD}: {:?}", error.kind())),
+        };
+        if let Some(why) = unsealed {
+            return Err(named(k, dir)(why));
         }
         let lock = OwnerLock::acquire(dir);
         let lock =
@@ -514,12 +523,8 @@ pub(crate) fn in_step(units: &[Unit]) -> Result<(), String> {
     for (k, pair) in WORDS.windows(2).enumerate() {
         let ended = |unit: &&Unit| unit.parts[k].end_us;
         let begun = |unit: &&Unit| unit.parts[k + 1].begin_us;
-        let (Some(late), Some(early)) = (
-            units.iter().max_by_key(ended),
-            units.iter().min_by_key(begun),
-        ) else {
-            continue;
-        };
+        let late = units.iter().max_by_key(ended).unwrap_or(&units[0]);
+        let early = units.iter().min_by_key(begun).unwrap_or(&units[0]);
         let (end_us, begin_us) = (ended(&late), begun(&early));
         if begin_us < end_us {
             return Err(format!(
@@ -536,10 +541,15 @@ pub(crate) fn in_step(units: &[Unit]) -> Result<(), String> {
 
 fn span(units: &[Unit], k: usize) -> (u64, Option<u64>, u64) {
     let parts = || units.iter().map(|unit| &unit.parts[k]);
-    let begin_us = parts().map(|part| part.begin_us).min().unwrap_or(0);
+    let first = &units[0].parts[k];
+    let begin_us = parts().map(|part| part.begin_us).min();
     let command_us = parts().filter_map(|part| part.command_us).min();
-    let end_us = parts().map(|part| part.end_us).max().unwrap_or(0);
-    (begin_us, command_us, end_us)
+    let end_us = parts().map(|part| part.end_us).max();
+    (
+        begin_us.unwrap_or(first.begin_us),
+        command_us,
+        end_us.unwrap_or(first.end_us),
+    )
 }
 
 pub(crate) fn merged(units: &[Unit], limit: u64) -> Result<String, String> {
@@ -652,11 +662,18 @@ fn usage(why: &str) -> i32 {
     2
 }
 
-fn prepared(given: &Given, user: u32) -> Result<(), String> {
+pub(crate) fn identity(dir: &Path) -> io::Result<(u64, u64)> {
+    std::fs::metadata(dir).map(|meta| (meta.dev(), meta.ino()))
+}
+
+pub(crate) fn prepared(
+    given: &Given,
+    user: u32,
+    placed: &dyn Fn(&Path) -> io::Result<(u64, u64)>,
+) -> Result<(), String> {
     let stated = |why: String| format!("KESTRIKE_CELL_STATE: {why}");
     settled(&given.state, user)?;
     state_rule(&given.state, user).map_err(stated)?;
-    let placed = |dir: &Path| std::fs::metadata(dir).map(|meta| (meta.dev(), meta.ino()));
     let run = placed(&given.state).map_err(|error| stated(format!("{:?}", error.kind())))?;
     let unit = |dir: &PathBuf| placed(dir).is_ok_and(|dir| dir == run);
     if given.units.iter().any(unit) {
@@ -672,7 +689,8 @@ fn prepared(given: &Given, user: u32) -> Result<(), String> {
 }
 
 fn cleared(state: &Path) -> Result<(), String> {
-    for name in [RECORD, SAMPLES] {
+    let names = [RECORD, SAMPLES].map(|name| [format!("{name}.tmp"), name.to_owned()]);
+    for name in names.as_flattened() {
         match std::fs::symlink_metadata(state.join(name)) {
             Ok(meta) if meta.is_file() => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -680,23 +698,24 @@ fn cleared(state: &Path) -> Result<(), String> {
             Err(error) => return Err(format!("{name}: {:?}", error.kind())),
         }
     }
-    for name in [RECORD, SAMPLES] {
-        for name in [format!("{name}.tmp"), name.to_owned()] {
-            let removed = state::remove(state, &name);
-            removed.map_err(|error| format!("{name}: {:?}", error.kind()))?;
-        }
+    for name in names.as_flattened() {
+        state::remove(state, name).map_err(|error| format!("{name}: {:?}", error.kind()))?;
     }
     Ok(())
 }
 
-pub(crate) fn command(var: &dyn Fn(&str) -> Option<OsString>, out: &mut impl Write) -> i32 {
+pub(crate) fn command(
+    var: &dyn Fn(&str) -> Option<OsString>,
+    out: &mut impl Write,
+    publish: &mut dyn FnMut(&Path, &str, &[u8]) -> io::Result<()>,
+) -> i32 {
     let given = match given(var) {
         Ok(given) => given,
         Err(why) => return usage(&why),
     };
     // SAFETY: The `geteuid` contract permits an unconditional call.
     let user = unsafe { libc::geteuid() };
-    if let Err(why) = prepared(&given, user) {
+    if let Err(why) = prepared(&given, user, &identity) {
         return usage(&why);
     }
     let lock = match OwnerLock::acquire(&given.state) {
@@ -724,7 +743,7 @@ pub(crate) fn command(var: &dyn Fn(&str) -> Option<OsString>, out: &mut impl Wri
     };
     let (phases, ended) = match outcome {
         Ok((text, phases)) => {
-            let published = state::publish(&given.state, SAMPLES, text.as_bytes());
+            let published = publish(&given.state, SAMPLES, text.as_bytes());
             let ended = match published {
                 Ok(()) => (Some(sha256_of(text.as_bytes())), None),
                 Err(error) => {
@@ -738,13 +757,13 @@ pub(crate) fn command(var: &dyn Fn(&str) -> Option<OsString>, out: &mut impl Wri
     };
     let mut written = record(&given, &units, phases, ended);
     let line = format!("{written}\n");
-    if let Err(error) = state::publish(&given.state, RECORD, line.as_bytes()) {
+    if let Err(error) = publish(&given.state, RECORD, line.as_bytes()) {
         let _ = state::remove(&given.state, SAMPLES);
         written["samples_sha256"] = Value::Null;
         written["refusal"] = format!("{RECORD}: {:?}", error.kind()).into();
         written["exit"] = 1.into();
         let line = format!("{written}\n");
-        if state::publish(&given.state, RECORD, line.as_bytes()).is_err() {
+        if publish(&given.state, RECORD, line.as_bytes()).is_err() {
             let _ = state::remove(&given.state, RECORD);
         }
     }
@@ -766,5 +785,6 @@ fn merge() {
     std::process::exit(command(
         &|name| std::env::var_os(name),
         &mut io::stdout().lock(),
+        &mut state::publish,
     ));
 }
