@@ -50,6 +50,7 @@ pub(crate) fn planned(large: usize) -> Plan {
                 },
             ],
             concurrency: 2,
+            record: None,
             cpus: None,
         },
         run: "made-run-1".to_owned(),

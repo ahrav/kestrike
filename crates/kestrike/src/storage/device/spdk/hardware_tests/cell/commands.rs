@@ -906,6 +906,7 @@ fn tenure(
         authorities,
         serial: serial.to_owned(),
         bytes: shape.bytes,
+        depth: shape.values().table_depth,
         unstopped: false,
         io: None,
         started: Vec::new(),
