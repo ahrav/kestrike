@@ -8229,7 +8229,8 @@ class RouteGuides(unittest.TestCase):
         # with the lost volume.
         text = committed(f"{rd.RUNBOOKS}RB-route-device.md")
         shown = [line for _, line in rd.visible(text)]
-        rows = [at for at, line in enumerate(shown) if (lead := GUIDE_LINE.match(line)) and lead.group(1) == "volume-lost"]
+        rows = [at for at, line in enumerate(shown)
+                if (lead := GUIDE_LINE.match(line)) and lead.group(1) == "volume-lost"]
         self.assertEqual(len(rows), 1, "one decision row leads with `volume-lost`")
         header = next(cells for line in reversed(shown[:rows[0]]) if (cells := cells_of(line))[0] == "Alarm")
         row = cells_of(shown[rows[0]])
@@ -8239,6 +8240,9 @@ class RouteGuides(unittest.TestCase):
         for state in ("`StandbyUnknown`", "`Initial`"):
             with self.subTest("Read first", state=state):
                 self.assertIn(state, cells["Read first"])
+        with self.subTest("Read first, the two states on a single-reach shard"):
+            self.assertIn("or `StandbyUnknown` or `Initial` on a shard whose record states single reach",
+                          cells["Read first"])
         single = cells["Procedure"].partition("A row that reads `RetirementRequested`:")[0]
         with self.subTest("Procedure, no reach read from the row's state"):
             self.assertNotIn("A row that reads `StandbyUnknown` beside a lost volume is a shard whose record states "
@@ -8254,16 +8258,185 @@ class RouteGuides(unittest.TestCase):
         with self.subTest("Procedure, the single-reach stop and the escalation"):
             self.assertEqual([GUIDE_LINK.findall(part) for part in sentences(single) if "{escalation_provider}" in part],
                              [[("RB-blocker.md", "a-single-reach-device-that-is-not-the-recorded-one")]])
+        predicate = ("for a record of single reach whose active volume the listing holds in state `error`, and for an "
+                     "unread match, follow")
+
+        def misrouted(procedure):
+            escalation = [part for part in sentences(procedure) if "{escalation_provider}" in part]
+            if len(escalation) != 1:
+                return "not one sentence escalates to the provider"
+            branch, link = escalation[0].find(predicate), escalation[0].find("(RB-blocker.md#")
+            if not -1 < branch < link:
+                return "the branch's condition does not stand ahead of the RB-blocker link in the escalation's sentence"
+            if "record the match as unread" not in escalation[0][:branch]:
+                return "the sentence does not record an unread match ahead of the branch"
+            return None
+
+        with self.subTest("Procedure, the condition of the single-reach branch"):
+            self.assertIsNone(misrouted(single))
+        for control in (single.replace("for a record of single reach whose", "for a record of shared reach whose"),
+                        single.replace(" whose active volume the listing holds in state `error`", ""),
+                        single.replace(", and for an unread match, follow", ", follow"),
+                        single.replace("record the match as unread; for a record", "go on; for a record")):
+            with self.subTest("control: a changed condition fails the check", control=control[-400:]):
+                self.assertNotEqual(control, single)
+                self.assertIsNotNone(misrouted(control))
         ended = step_field(text, "G1", "Deviation")
-        kept = ("a status does not show the end either where a row reads `StandbyUnknown`, or `Initial` at "
-                "`E = 0`")
-        for mark in (kept, "`assess` in `failover/zone_loop/plan.rs`", "record the match as unread"):
+        kept = ("With both true, a volume in state `error` and no such row, a status does not show the end either "
+                "where a row reads `StandbyUnknown`, or `Initial` at `E = 0`: the loop retains the lost active volume "
+                "of a shard whose record states single reach")
+        for mark in (kept, "`assess` in `failover/zone_loop/plan.rs`",
+                     "Go to step G2 with the rows in either state and record the match as unread."):
             with self.subTest("step G1", mark=mark):
                 self.assertIn(mark, ended)
         with self.subTest("step G1, the single-reach rows ahead of the end"):
             self.assertLess(-1, ended.find(kept))
             self.assertLess(ended.find(kept), ended.find("On a status that reads none of these, record the condition "
                                                          "as ended."))
+
+    def test_each_committed_single_reach_stop_stands_in_its_own_step(self):
+        reach = "for a shard whose record states single reach (`Reach::Instance` or `Reach::Attached`), "
+        stop = ("stop and escalate as [RB-blocker's single-reach stop]"
+                "(RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one) states.")
+        for name, step in (("RB-retirement", r"6 \(exit B\)"), ("RB-handoff", "2"), ("RB-host-replacement", "2"),
+                           ("RB-host-replacement", "3"), ("RB-correlated-hold", "5"), ("RB-correlated-hold", "A1"),
+                           ("RB-route-standby-capacity", "G2")):
+            field = step_field(committed(f"{rd.RUNBOOKS}{name}.md"), step, "Precondition")
+            with self.subTest(name, step=step):
+                self.assertIn("is for a shard of shared reach (`Reach::Shared`); " + reach, field)
+                self.assertLess(field.find(reach), field.find(stop))
+        handoff = committed(f"{rd.RUNBOOKS}RB-handoff.md")
+        anchor = "(RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)"
+        pins = (
+            ("RB-handoff step 1", step_field(handoff, "1", "Deviation"),
+             ("a shard record that states single reach (`Reach::Instance` or `Reach::Attached`), or whose reach this "
+              "read did not show: stop here, before any later step of this guide, release `{directory_lock}`",
+              "escalate to `{escalation_owner}` with the shard row ([RB-blocker]" + anchor + ")")),
+            ("RB-handoff step 2", step_field(handoff, "2", "Precondition"),
+             (reach + "send no request, release `{directory_lock}` with no decision to record, " + stop,)),
+            ("RB-handoff step 5", step_field(handoff, "5", "Precondition"),
+             ("Where a record the host owns states single reach (`Reach::Instance` or `Reach::Attached`), or its "
+              "reach is unread, make no edit: release `{directory_lock}`; end the hold that check 1 turned on for "
+              "this drain and read it back off (`TBD - BLOCKS EXECUTION`, as the hold itself)",
+              "recording who keeps it and until when; keep the records as evidence and escalate to "
+              "`{escalation_owner}`",
+              "release the lock, keep the hold, wait for that handoff's release and start again at check 2")),
+        )
+        hold = committed(f"{rd.RUNBOOKS}RB-hold-device.md")
+        pins += (
+            ("RB-hold-device step D1", step_field(hold, "D1", "Action"),
+             ("An `entries.metadata` label `other-device` or `blank-device`: a single-reach open found a root pair "
+              "its record's label does not admit; open [RB-blocker]" + anchor + " and open no provider case by "
+              "step D2 for it.",)),
+            ("RB-hold-device step V2", step_field(hold, "V2", "Deviation"),
+             ("`entries.metadata` reads `other-device` or `blank-device` with `entries.ended` `held`: a single-reach "
+              "open found a root pair its record's label does not admit, and the bring-up holds with no retirement "
+              "request; open [RB-blocker]" + anchor + ".",
+              "`entries.metadata` reads `unsupported`, `format-mismatch`, `slot-unreadable` or `unloadable`, or "
+              "`foreign-format` with no retirement request, or `entries.ended` reads `fault`, with the entry held",
+              "Route the entry by [RB-blocker step 3](RB-blocker.md#step-3-open-the-section-of-the-check)",
+              "and not by RB-blocker step 1, which sends a `VolumeImpaired` row back to step V1",
+              "Retain the root slots, the shard record and the volume, and stop this path before step V4.")),
+        )
+        for where, field, marks in pins:
+            for mark in marks:
+                with self.subTest(where, mark=mark):
+                    self.assertIn(mark, field)
+        table = step_field(committed(f"{rd.RUNBOOKS}RB-blocker.md"), "3", "Action")
+        with self.subTest("RB-blocker step 3, the two labels ahead of the device hold's row"):
+            routed = table.find("| none, with `entries.metadata` `other-device` or `blank-device` | | [A single-reach "
+                                "device that is not the recorded one](#a-single-reach-device-that-is-not-the-recorded-"
+                                "one) |")
+            self.assertLess(-1, routed)
+            held = table.find("| none, with `entries.phase` held and the blocker `DeviceFailureHold` ")
+            self.assertLess(routed, held)
+
+    def test_the_committed_blocker_runbook_retains_the_roots_of_a_single_reach_device_and_escalates(self):
+        def section(name, heading):
+            body = committed(f"{rd.RUNBOOKS}{name}.md").partition(f"\n{heading}\n")[2].partition("\n## ")[0]
+            return " ".join(body.split())
+
+        def unretained(text):
+            lacks = [mark for mark in (
+                "Neither `other-device` nor `blank-device` shows which device stands behind the name",
+                "on a cold open and on a warm one, under every label state, retain both root slots and the record",
+                "No step of this runbook clears a root slot.",
+                "Escalate to `{escalation_owner}` with the owner entry, which carries the open's reason in "
+                "`entries.metadata`, and the shard record item, which carries the record's label.",
+                "Decoding the label and reading a root's format ID wait for their commands (`TBD - BLOCKS "
+                "EXECUTION`",
+                "The open found no root it accepts, which damage to both roots on the recorded device also produces",
+                "Retain both root slots and the record, and escalate to `{escalation_owner}` with the owner entry and "
+                "the shard record item",
+            ) if mark not in text]
+            kept = [mark for mark in ("the remedy is to clear", "can enroll the device as blank", "gone or was wiped",
+                                      "are evidence for a new generation") if mark in text]
+            return lacks + kept
+
+        own = section("RB-blocker", "## A single-reach device that is not the recorded one")
+        with self.subTest("the section retains the roots and the record"):
+            self.assertEqual(unretained(own), [])
+        earlier = ("the device holds roots of another enrollment, and the remedy is to clear the device's two root "
+                   "slots, after which the next cold attempt can enroll the device as blank")
+        with self.subTest("control: the section with the clear-roots remedy fails the check"):
+            self.assertIn("the remedy is to clear", unretained(own + " " + earlier))
+            self.assertIn("No step of this runbook clears a root slot.",
+                          unretained(own.replace("No step of this runbook clears a root slot.", "")))
+        for mark in ("is for a shard of shared reach and stops on a shard whose record states single reach "
+                     "(`Reach::Instance` or `Reach::Attached`)",
+                     "Escalate to `{escalation_owner}` with the shard row and the shard record's reach and label"):
+            with self.subTest("the stop every single-reach step names", mark=mark):
+                self.assertIn(mark, own)
+        header = committed(f"{rd.RUNBOOKS}RB-blocker.md")
+        for row, marks in (("Outcome", ("the operator retains both root slots and the shard record and escalates to "
+                                        "`{escalation_owner}` with the owner entry and the shard record item",)),
+                           ("Applies to / excludes", ("No alarm row reads the label; at `E > 0` a held owner entry at "
+                                                      "the record's tenure on a fresh owner report classes its "
+                                                      "shard blocked, so `shard-blocked` can ticket it through "
+                                                      "step 1.",)),
+                           ("Entry points", ("`volume-lost` (page, through the device guide)",
+                                             "held at `E > 0`, it can count in `shard-blocked`, which enters at step "
+                                             "1, and step 3 routes it to that section"))):
+            line = next(line for line in header.splitlines() if line.startswith(f"| {row} |"))
+            for mark in marks:
+                with self.subTest("the header", row=row, mark=mark):
+                    self.assertIn(mark, line)
+            with self.subTest("the header promises no reading of the label", row=row):
+                self.assertNotIn("the operator knows which device the record's label binds", line)
+                self.assertNotIn("on a host report with no alarm", line)
+        found = step_field(header, "1", "Deviation")
+        for mark in ("A shard whose record states single reach (`Reach::Instance` or `Reach::Attached`) can read "
+                     "`StandbyUnknown` with the blocker `LossUnconfirmed` too",
+                     "so the row shows no host verdict to collect",
+                     "For a record of single reach, and where the reach is unread, record that and go on to step 2",
+                     "A shard of shared reach keeps the host-verdict handling above."):
+            with self.subTest("step 1", mark=mark):
+                self.assertIn(mark, found)
+        route = section("RB-route-recovery", "## An owner entry that reads `entries.metadata` `other-device` or "
+                                             "`blank-device`")
+        for mark in ("No row reads either label.",
+                     "At `E > 0` the shard counts in `shard-blocked` while the entry reads `entries.phase` held on a "
+                     "fresh owner report: open RB-blocker at step 1 for the shard",
+                     "[its single-reach section](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)",
+                     "Neither label alone shows which device stands behind the name: retain the root slots and the "
+                     "record."):
+            with self.subTest("the recovery guide's section", mark=mark):
+                self.assertIn(mark, route)
+
+    def test_the_committed_device_guide_declares_the_store_read_role_of_its_shard_record_read(self):
+        text = committed(f"{rd.RUNBOOKS}RB-route-device.md")
+        with self.subTest("the guide's access row holds the role"):
+            self.assertIn("`{store_read_role}` for the shard records that the `volume-lost` row reads",
+                          access_row(text))
+            self.assertEqual(undeclared(text), [])
+        with self.subTest("step G1 names the read the row makes"):
+            self.assertIn("is a read of that shard's record ([reading a store record]"
+                          "(README.md#reading-a-store-record)), under `{store_read_role}`",
+                          step_field(text, "G1", "Action"))
+        bare = text.replace("; `{store_read_role}` for the shard records that the `volume-lost` row reads", "", 1)
+        with self.subTest("control: without the role the read is undeclared"):
+            self.assertNotEqual(bare, text)
+            self.assertEqual(undeclared(bare), ["{store_read_role}"])
 
     def test_the_committed_ownership_guide_routes_a_foreign_enumeration_by_the_flip_request(self):
         # The entry carries the listing's check whatever the poll decided, and the alarm reads no `entries.flip`. A
