@@ -114,6 +114,7 @@ fn a_game_day_judge_input_runs_its_self_test_at_a_tip_that_holds_it() {
         [
             "cargo",
             "test",
+            "--locked",
             "--package",
             "kestrike-tools",
             "--lib",
@@ -176,7 +177,7 @@ fn a_game_day_judge_input_runs_its_self_test_at_a_tip_that_holds_it() {
             assert!(!selected(&path, unheld).contains(&test), "{path}");
         }
     }
-    let names = ["readiness.py", "test-readiness.py", "tool.sh"];
+    let names = ["tool.sh"];
     for path in owning_paths()
         .into_iter()
         .chain(names.map(|name| format!("scripts/{name}")))
@@ -369,6 +370,7 @@ fn a_host_stop_controller_input_runs_its_self_test_at_a_tip_that_holds_it() {
         [
             "cargo",
             "test",
+            "--locked",
             "--package",
             "kestrike-tools",
             "--test",
@@ -445,7 +447,6 @@ fn a_host_stop_controller_input_runs_its_self_test_at_a_tip_that_holds_it() {
         "scripts/host-stop-controller.py",
         "scripts/test-host-stop-controller.py",
         "crates/kestrike-tools/src/tools/gameday_judge.rs",
-        "scripts/readiness.py",
         "scripts/acceptance.py",
         "scripts/hardware-lane.py",
         "scripts/reproduce-test.py",
