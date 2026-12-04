@@ -275,7 +275,7 @@ fn unjudged(fixture: &mut Fixture, name: &str, parts: &[&str]) {
     assert_eq!(named, Vec::<&str>::new(), "{name}: no binding of a credit");
 }
 
-#[ignore = "a process case of the FIS controller; run it with --ignored"]
+#[ignore = "a process case of the FIS controller: it starts the controller and its stand-ins as processes under time limits a loaded gate runner can exceed, so the job fis-controller runs it on the schedule and on dispatch, with --ignored"]
 #[test]
 fn a_credited_lane_receipt_holds_only_when_the_judge_validates_it_under_the_launched_identity() {
     let mut fixture = judged("judged-identity");
@@ -372,7 +372,7 @@ fn graded(grade: &str, reason: &str) -> (String, String) {
     (grade.to_owned(), reason.to_owned())
 }
 
-#[ignore = "a process case of the FIS controller; run it with --ignored"]
+#[ignore = "a process case of the FIS controller: it starts the controller and its stand-ins as processes under time limits a loaded gate runner can exceed, so the job fis-controller runs it on the schedule and on dispatch, with --ignored"]
 #[test]
 fn an_episode_with_its_timeout_restoration_and_credited_case_holds() {
     let mut fixture = judged("judged-held");
@@ -509,7 +509,7 @@ fn an_episode_with_its_timeout_restoration_and_credited_case_holds() {
     );
 }
 
-#[ignore = "a process case of the FIS controller; run it with --ignored"]
+#[ignore = "a process case of the FIS controller: it starts the controller and its stand-ins as processes under time limits a loaded gate runner can exceed, so the job fis-controller runs it on the schedule and on dispatch, with --ignored"]
 #[test]
 fn an_inconclusive_episode_rewritten_to_held_earns_no_readiness_credit() {
     let mut fixture = judged("judged-rewritten");

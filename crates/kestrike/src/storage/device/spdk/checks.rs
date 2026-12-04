@@ -5,7 +5,7 @@ use super::super::acceptance::AcceptedIdentity;
 use super::super::disk::{QuiesceStatus, RefusalReason};
 use super::super::identify::identify_text;
 use crate::bind::{
-    IDENTITIES, NvmeBinding, SerialRule, format_pci, identity_reach, is_serial, serial_of,
+    NvmeBinding, SerialRule, format_pci, identity_reach, identity_row, is_serial, serial_of,
 };
 use crate::failover::records::Reach;
 
@@ -68,8 +68,8 @@ pub(crate) fn recorded_namespace(binding: &NvmeBinding) -> Result<(), IdentityPa
     Ok(())
 }
 
-/// Validates `binding` against [`IDENTITIES`] and takes the model from the
-/// matching row.
+/// Validates `binding` against the identity table's row for its kind and PCI
+/// pair ([`identity_row`]) and takes the model from that row.
 ///
 /// # Errors
 ///
@@ -79,10 +79,7 @@ pub(crate) fn recorded_namespace(binding: &NvmeBinding) -> Result<(), IdentityPa
 /// `binding.serial`, or the row uses [`SerialRule::Stated`] and
 /// [`is_serial`] refuses `binding.serial`.
 pub(crate) fn recorded_identity(binding: &NvmeBinding) -> Result<AcceptedIdentity, IdentityPart> {
-    let row = IDENTITIES
-        .iter()
-        .find(|row| row.kind == binding.kind && row.identity.pci == binding.pci)
-        .ok_or(IdentityPart::Row)?;
+    let row = identity_row(binding.kind, binding.pci).ok_or(IdentityPart::Row)?;
     let broken = match row.serial {
         SerialRule::VolumeId => {
             serial_of(&binding.volume).as_deref() != Some(binding.serial.as_str())

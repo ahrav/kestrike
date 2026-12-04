@@ -13,7 +13,8 @@ Pull requests and pushes to `main` run, in dependency order:
    file, including the Verus, GenMC, and fuzz sources outside the workspace.
 2. The small RC11 checker after step 1. Native preflight starts independently
    on the build runners.
-3. The workspace after native preflight: format, check, clippy, the ordinary
+3. The workspace after native preflight: format, check, clippy, the build of
+   the test binaries, their two listings, the ordinary
    test suite, the atomic-site census self-test
    `scripts/test-classify-atomics.py`, which runs
    here because the `mc-atomic-classification` record's credit needs the
@@ -63,6 +64,32 @@ Pull requests and pushes to `main` run, in dependency order:
    or a home directory that is `EVIDENCE` or below it, and a held lane
    makes `~/.tmp` before the suite, under which the bind, SPDK connect
    and soak tests keep their state.
+
+   Check and clippy link no test binary, so the lane's step `build`,
+   `cargo test --workspace --no-run`, is its first command that compiles
+   and links the test binaries, every one of them on a runner whose
+   target directory holds none. The step has a 50-minute deadline and
+   writes `build.txt` in the evidence. The two listings behind it name
+   the same selection, so Cargo compiles no crate in them. Each listing
+   still compiles the workspace's doctests: rustdoc builds them every
+   time it lists them and keeps none, so no build step can do that ahead
+   of a listing. In a hand run on an m8g.4xlarge aarch64 host (Neoverse
+   V2, 16 CPUs) a listing took 5.3 seconds with the workspace's 168
+   doctests and 0.5 seconds without them, 5.3 seconds again pinned to
+   one CPU, at a peak under 0.5 GiB resident. The listings have 2
+   minutes each, 22 times that, so a listing that reaches its deadline
+   hung. Check has 9 minutes and clippy 15. The lane's deadlines, the
+   60 seconds of the unheld case's step and the 30 seconds of the probe
+   of the suite's hold among them, sum to 159.5 of the 165 minutes the
+   workflow gives the lane's step.
+
+   The protocol contract case's target directory holds nothing the
+   `build` step built, so where that directory is empty the `contract`
+   step compiles the worker's dependencies, the library and the worker.
+   In a hand run on the same host, from an empty directory at two Cargo
+   jobs, the step took 275 seconds, 264 of them its compile, at a peak
+   of 5.1 GiB resident in its largest process. Its 10 minutes hold
+   twice that, as the build's 50 minutes hold twice the build.
 4. Three shallow qualified lanes: `campaigns` and `search` after the
    workspace, reusing its target cache on the same registration, and
    `fuzz-smoke` after preflight.
@@ -77,6 +104,56 @@ harness's mappings, host-fact, readiness, and stop-proof smoke checks; the
 full fault matrix runs on schedule and manual events and on changes to its
 scripts, inputs, or workflow. An unavailable or uncertain change comparison
 selects the full suite.
+
+### A landing gate outside the workflow
+
+A gate that lands branches on `main` from outside this workflow takes its
+verdict on a joined tree from `cargo test --workspace --no-fail-fast` and from
+the script commands of the `comment-policy` and `lane-script` jobs. The
+`rust-format`, `preflight`, `workspace`, `campaigns`, `search`, `fuzz-smoke`,
+`rc11` and `rust-gate` jobs then stand outside that verdict. The table names,
+for each judgment those jobs make beyond the suite's pass, the cover it has
+today: a command the gate runs at every landing, from the checkout's root with
+the workflow's pins in its environment; a whole run of the lane on `main`'s
+tip every two hours; or the workflow's own runs alone. An entry the gate does
+not run yet is named as one, with the commands it takes.
+
+| Job | Judgment | Cover |
+| --- | --- | --- |
+| `workspace` | the atomic-site census self-test | every landing: `python3 scripts/test-classify-atomics.py` |
+| `rust-gate` | the Verus trust inventory | every landing: `python3 scripts/judge-verus.py reconcile` |
+| `rust-format` | the pinned stable rustfmt over every tracked Rust file, the Verus, GenMC and fuzz sources outside the workspace among them | every landing: `rustup run "$STABLE" rustfmt --check` over the files `git ls-files -z '*.rs'` lists |
+| `workspace` | format, check and clippy, the peak bound, the protocol contract case, the receipt and its credit | every two hours: `bash scripts/rust-lane.sh workspace`, then the job's credit command |
+| `campaigns`, `search` | each row's witness, member and bound lines, the receipt and its credit | every two hours: `bash scripts/rust-lane.sh campaigns` and `bash scripts/rust-lane.sh search`, each followed by its job's credit command |
+| `workspace` | the selection judge's listing and execution checks | every two hours, as a step of the workspace lane's run. Not run at a landing today: the gate takes that entry next, through one script that wraps the suite, as `python3 scripts/select-tests.py run --cfg ordinary --arch ARCH` over the suite's two listings, its kept output and its exit status |
+| `rc11` | the pinned herd7, each litmus outcome, the receipt and its credit | the workflow's own runs alone. Not run by the gate today: it takes this entry next, once its host has run the lane green and red with its herd7, as `bash scripts/rust-lane.sh herdtools`, `bash scripts/rust-lane.sh rc11`, then the job's credit command |
+| `preflight` | the native pins, the install's identity and the count of the registry tests listed and passed | the workflow's own runs alone |
+| `fuzz-smoke` | the pinned cargo-fuzz, the instrumented build, each target's seeds and timed run, the planted control, the receipt and its credit | the workflow's own runs alone |
+| `rust-gate` | the job results and the receipts of one run | the workflow's own runs alone: `gate` and `aggregate` read what only a workflow run holds |
+
+The selection entry at a landing reads three files, each holding both streams
+of its command: the listings `cargo test --workspace -- --list` and
+`cargo test --workspace -- --list --ignored`, taken in the target directory
+and profile the suite ran in so that they build nothing, and the suite's
+output. `ARCH` is the gate host's `uname -m`, `x86_64` or `aarch64`. With
+`--arch` the judge requires no control of a module that
+`scripts/test-inventory.json` declares under `unbuilt` for that architecture,
+no runnable test of a required module at or below it and no ignored test of
+the registry under it, and refuses a listing that holds a test of one; the
+lanes pass no `--arch` and require every control, module and ignore. The
+inventory declares no module unbuilt, so the
+two judgments ask the same of a host of either architecture, as
+[the lane evidence rules](#lane-evidence-and-flaky-tests) state with the
+rule for such a declaration. The
+workspace lane's `cargo fmt --all -- --check` reads the workspace's packages
+alone, so the `rust-format` entry is the one cover of the Rust sources outside
+them. The peak bound is stated for four test threads, the workflow's
+`RUST_TEST_THREADS`, so a suite run on more threads is no input for
+it. The gate's suite runs outside the lane's hold, so
+its own run of `MOUNT_CASE` stands for the lane's run of that case outside
+the hold, and the selection entry requires the case's `ok`. A gate command's
+pass is no lane evidence: only a lane's receipt credits a record, as
+[the lane evidence rules](#lane-evidence-and-flaky-tests) state.
 
 ## Scheduled and manual tier
 
@@ -401,6 +478,11 @@ when the step's test selection or the nightly pin changes.
   a shared 16-vCPU Graviton4 host under Quint 0.33.0 and that host's aarch64
   build of Node.js v24.22.3, after the build, 36.81 to 36.88 seconds in the
   same three runs as the case with cargo's start,
+  the `tenure-replay` case, whose test regenerated its 22 traces eight Quint
+  runs at a time and replayed them in 21.1 to 21.7 seconds in three runs on an
+  8-vCPU aarch64 host under Quint 0.33.0 and that host's aarch64 build of
+  Node.js v24.22.3, after the build, 21.2 to 21.8 seconds in two of those
+  runs as the case with cargo's start,
   the 19 declared-hold detect cases, which took 87 seconds at eight workers
   on a 96-vCPU Graviton4 (Neoverse V2) host under Quint 0.33.0 and Apalache
   0.62.1 with that host's aarch64 builds of Node.js v24.22.0 and Temurin
@@ -564,9 +646,12 @@ the runner, classify it under the
 [simulation guide's class table](simulation.md#classify-every-result) before
 any change. A race on guarded cache memory breaks that site's invariant, a
 race in a test fixture is a minor bug, and a report whose exclusion the
-sanitizer cannot see is a harness result. Change no code until the owner
-answers: a stand-in and a named skip beside the filters each need the
-owner's approval. Every invocation of the step, a refused one included,
+sanitizer cannot see is a harness result. Change no code ahead of the
+decision on a stand-in or a named skip beside the filters: decide each
+yourself, as the section "Ownership and autonomy" of `AGENTS.md` gives you
+to, and add the decision and its reason to `docs/DECISIONS.md` in the pull
+request that first rests on it, where the reviewers of "Landing" read it
+before it lands. Every invocation of the step, a refused one included,
 first clears `tsan-run/`, `tsan-control/` and the step's record files in its
 evidence directory, so copy a hand run's evidence directory aside before
 running the step again there. Give a hand run its own `EVIDENCE`, as the job
@@ -574,7 +659,8 @@ does: the step's record names are the names every lane writes.
 
 A stand-in is a stronger ordering compiled only under the sanitizer so that
 it can see an order a fence provides. A stand-in enters production code only
-for a classified report that needs it, with the owner's approval.
+for a classified report that needs it, with that decision and its reason
+added to `docs/DECISIONS.md` in the pull request that brings the stand-in.
 
 ## Hardware and FIS
 
@@ -1707,7 +1793,8 @@ cases, its fixtures, the held fixture or a file they read, as
 
 Put expensive formal verification, model checking, fuzzing, and long-running
 tests on schedule and manual events after the workspace. Add nothing long to
-the pull-request or push path without explicit user approval. Keep the small
+the pull-request or push path without a specific reason recorded in
+`docs/DECISIONS.md` in the same change. Keep the small
 RC11 lane in the fast tier. Preserve pinned tools, negative controls,
 deadlines, receipts, and artifacts when changing a lane's schedule.
 
@@ -3097,6 +3184,56 @@ pull request that cites a mutation report, follow
   a `policy gap`; report it without blocking the pull request. The nightly
   quarantine job over that registry is the one repeat path for an ignored
   test.
+- The selection judge asks a host of either architecture for the same rows:
+  x86-64, the architecture of the workflow's runners, and aarch64, which
+  the production build targets. A control the ordinary cfg requires, one that
+  `scripts/test-inventory.json` lists for a target or a `workspace` record
+  of the catalog cites, compiles in the lane's test build on both, and a
+  host's listing that omits one is refused on both. A test of code both
+  compile, behind an entry that differs by architecture, compiles on both
+  and answers each entry in its own form, as the entropy script answers
+  `libc::getrandom` and the aarch64 `svc`. A control of code that one
+  architecture alone compiles is the exception, and the inventory names
+  it: the target's witnesses declare its module under `unbuilt` for the
+  other architecture. `scripts/select-tests.py` with `--arch ARCH` then
+  asks an ARCH listing for no control of that module, no runnable test
+  of a required module at or below it and no ignored test of the registry
+  under it, and refuses one that holds a test of it. It refuses a
+  declaration under which no cited test of a record of the target's
+  catalog job is a runnable control of that architecture, each being under
+  the declared modules or ignored by the registry, since nothing would
+  hold that record there; a
+  record whose every test one architecture alone compiles is a record of
+  that architecture's `isa` lane, whose inventory entry names its `arch`.
+  The lanes and the receipts pass no `--arch` and require every control,
+  so the workspace lane refuses on an architecture a module is declared
+  unbuilt for, and only a command that names `--arch` judges a listing
+  there. The inventory declares no module unbuilt.
+  `scripts/test-select-tests.py` holds the declarations to the sources:
+  for each libtest target whose witnesses the inventory declares, it
+  reads the `cfg` attributes on the way to each required control and each
+  test the registry ignores for that target, on each `mod` declaration
+  above it, in each module scope's inner attributes and on the test,
+  builds the listing each architecture's build compiles and has the
+  judge credit it under `--arch`. For a required module that listing
+  names a `#[test]` fn the sources declare at or below the module and the
+  build compiles, and no name where they hold none. A module declared
+  unbuilt is borne out by a `cfg` on the way to the module, which keeps
+  every test under it from the build. Where the build compiles the module,
+  the listing names such a fn under it and the judge refuses the listing
+  for it, and where the self-test finds none it fails, since it cannot
+  tell that from tests a macro declares. A `cfg` that excludes an architecture
+  with no declaration, and a declaration the sources do not bear out, each
+  fail that case. Those targets are a crate's library and its
+  `tests/*.rs` roots. It refuses a `cfg` option it holds no value for and
+  a `cfg_attr` that applies a `cfg`. It does not read the case table of a
+  custom-harness target such as `sim_worker`, an ignored test of a target
+  that declares no witnesses, such as `campaign_supervisor`, a `cfg` a
+  macro applies, or a test a macro declares, as `include!` does; for those
+  the lane's listing judgment on each host is the check. The values it
+  holds for `target_os`, `target_pointer_width` and `target_has_atomic` on
+  each architecture are compared with those `rustc --print cfg` prints for
+  that architecture's Linux target.
 
 ### Intake
 
@@ -3323,7 +3460,8 @@ records with `"outcome": "timeout"`, without a class:
   in it takes its class from the table; a file compiled only under a gate
   takes one exclusion with its reason.
 - A triage rerun replaces the test selection with `--tests=ARGS`, for example
-  `--tests="--test sim_worker"`, and uses Miri only with the owner's approval.
+  `--tests="--test sim_worker"`, and uses Miri only under the conditions
+  `AGENTS.md` gives for a Miri run.
 - A pull request that cites sharded runs (`--shard K/N`) cites all N reports,
   one for each K from 0 to N-1, the tool's shard index range. The N reports
   hold one `base`, one `head`, one N, one `tests` selection, one
@@ -3401,13 +3539,41 @@ refuses every other mount configuration and umask.
 Each Linux VM has eight vCPUs, 32 GiB RAM, and a 256 GiB disk. Each of its two
 runner services uses a separate non-admin account and work directory, a
 four-CPU quota, and a 12 GiB memory maximum, with autostart enabled. Each job
-uses four Cargo workers and four Rust test threads, except the qualified lanes
+uses four Cargo workers and four Rust test threads, except the workspace
+lane's step, which the workflow gives two Cargo workers, and the qualified lanes
 of a libtest target, which `rust-lane.sh` runs on one test thread so libtest
 prints each case's start line. Miri runs single-threaded;
 Loom admits at most two matrix jobs at once; TLC and Quint's TLC runs declare
 eight workers and a 4 GiB Java heap within the same limits. Measure TLC,
 Quint, and Kani against their deadlines under these limits before activating
-routing.
+routing. In a hand run of the workspace lane's build on an m8g.2xlarge aarch64
+host (Neoverse V2, 8 CPUs), the `rustc` process that compiles the
+`kestrike` library test target peaked at 13.6 GiB resident at two Cargo
+jobs and 16.1 GiB at eight, and in a cgroup with a 12 GiB memory maximum and a
+four-CPU quota the kernel killed it at two jobs, which Cargo reports as
+`signal: 9, SIGKILL: kill`; those figures are observations of one host and one
+revision.
+
+No workspace build was measured on an x64 registration, so no figure here says
+whether that compile fits a runner service's 12 GiB maximum. The runners' own
+jobs say it does not. On 29 and 30 November and on 2 and 3 December 2026, three
+scheduled workspace jobs on `kestrike-ci-heavy` registrations and one push job
+on a `kestrike-vm-build` registration ended with that Cargo line for the
+`kestrike` library test target and with no deadline line, three at four
+Cargo workers and one at two. Expect that end whenever the target compiles on
+such a registration: the workspace lane then fails at its `build` step with
+`build failed` and the compiler's line in `build.txt`, and the jobs that need
+`workspace` are skipped. The `build` step's deadline does not change this; it
+bounds a compile that the memory maximum lets finish.
+
+The same build compiles the simulation worker, `sim_worker`, from the same
+module tree. In a second hand run, at two Cargo workers from an empty target
+directory on an m8g.4xlarge aarch64 host (Neoverse V2, 16 CPUs), the build took
+1410 seconds. The worker's `rustc` peaked at 4.9 GiB resident and ran beside
+the library test target's for 148 of its 247 seconds, and the two held at most
+11.8 GiB together. The library test target's `rustc` reached its own peak,
+14.0 GiB in that run, after the worker's had ended, so the worker's compile
+did not raise the build's peak there.
 
 Separate registrations reserve job slots without guaranteeing resource
 fairness.

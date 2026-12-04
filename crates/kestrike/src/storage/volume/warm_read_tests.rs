@@ -2606,6 +2606,176 @@ fn a_sealed_warm_attach_under_a_label_reads_the_wider_roots_before_it_reads_two_
     }
 }
 
+/// On a sealed area, a root whose version field is damaged reads invalid. Under a committed label of the medium's own
+/// format ID, a sealed warm attach over one damaged slot and one valid root opens after the two nominal reads. Under
+/// `Labeled::Pending`, `Labeled::Unlabeled` or a committed label of another ID, that pair ends
+/// `MetadataOutcome::OtherDevice`. Under `Labeled::Committed(own)`, `Labeled::Pending(own)` or `Labeled::Unlabeled`,
+/// a failed read of the valid slot yields `MetadataOutcome::SlotUnreadable` for that slot. Over two damaged slots, the
+/// attach reads bytes 8192, 12288 and 16384 and ends `MetadataOutcome::BlankDevice` under `Labeled::Committed(own)`
+/// and `MetadataOutcome::OtherDevice` under `Labeled::Pending` or `Labeled::Unlabeled`. A whole 8192-byte root of
+/// another version at byte 8192 ends that scan `MetadataOutcome::ForeignFormat` at slot B, and a failed candidate read
+/// ends it `MetadataOutcome::SlotUnreadable` at slot B. Under `Labeled::Shared`, each damaged pair takes the two
+/// nominal reads. Each attach keeps the write count at zero.
+#[test]
+fn a_sealed_warm_attach_under_a_label_reads_a_damaged_version_slot_as_invalid_and_loads_only_beside_its_label_s_root()
+ {
+    use super::super::super::device::BlockWrite;
+    use super::super::super::recovery::{FormatId, Labeled, Slot};
+    use super::super::super::volume_fixture::OneBlock;
+    use super::super::sealed_sim_tests::{refusals, wide_root};
+    let _facts = OneBlock::hold(BlockWrite::Sealed);
+    let (store, _, named, layout, _, _) = checkpointed(3);
+    let own = relaunch_sourced(
+        &store,
+        1,
+        naming(named, layout, Vec::new()),
+        |_, volume, control| {
+            load(volume, control);
+            assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
+            volume.format_id().expect("the medium's format")
+        },
+    );
+    let other = FormatId([!own.0[0]; 16]);
+    assert_ne!(other, own, "premise: another format ID");
+    let planted = |slots: &[usize]| {
+        let medium = media(super::super::super::volume_fixture::MEDIA);
+        medium.borrow_mut().copy_from_slice(&store.borrow());
+        for &at in slots {
+            medium.borrow_mut()[at + 8] ^= 0x01;
+        }
+        medium
+    };
+    let attach = |medium: &Media, label: Labeled, fault: Option<u64>| {
+        labeled_attach(medium, label, (named, layout), fault.map(|at| (at, 0)))
+    };
+    let nominal = vec![(0, 4096), (4096, 4096)];
+    let unread_attach = |medium: &Media, label: Labeled, fault: u64| {
+        relaunched_under(
+            sourced(),
+            (medium, 1, false),
+            label,
+            naming(named, layout, Vec::new()),
+            |storage, volume, control| {
+                use super::super::super::device::DeviceStatus;
+                use super::super::super::device::sim::Fault;
+                let mut faulted = false;
+                for _ in 0..64 {
+                    let _ = volume.poll_storage(0, &mut Vec::with_capacity(16));
+                    let reads = submitted(control, Operation::Read);
+                    if let Some(&(token, _)) = reads.iter().find(|(_, start)| *start == fault) {
+                        control.fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
+                        faulted = true;
+                        break;
+                    }
+                    control.tick(64);
+                }
+                assert!(faulted, "{label:?}: the read at byte {fault} was faulted");
+                load(volume, control);
+                (
+                    volume.metadata_outcome(),
+                    root_reads(control),
+                    prefix_reads(control),
+                    resident(storage),
+                    writes(control),
+                )
+            },
+        )
+    };
+    let at_a = planted(&[0]);
+    let at_b = planted(&[IO_UNIT]);
+    let both = planted(&[0, IO_UNIT]);
+    for (medium, peer, name) in [(&at_a, Slot::B, "slot A"), (&at_b, Slot::A, "slot B")] {
+        let before = medium.borrow().clone();
+        assert_eq!(
+            attach(medium, Labeled::Committed(own), None),
+            (MetadataOutcome::Open, nominal.clone()),
+            "a damaged {name} beside a valid root carrying the committed label"
+        );
+        for label in [
+            Labeled::Unlabeled,
+            Labeled::Pending(own),
+            Labeled::Committed(other),
+        ] {
+            assert_eq!(
+                attach(medium, label, None),
+                (MetadataOutcome::OtherDevice, nominal.clone()),
+                "{label:?}: a damaged {name} beside a valid root"
+            );
+        }
+        let unread = match peer {
+            Slot::A => 0,
+            Slot::B => IO_UNIT as u64,
+        };
+        for label in [
+            Labeled::Committed(own),
+            Labeled::Unlabeled,
+            Labeled::Pending(own),
+        ] {
+            assert_eq!(
+                unread_attach(medium, label, unread),
+                (
+                    MetadataOutcome::SlotUnreadable { slot: peer },
+                    nominal.clone(),
+                    Vec::new(),
+                    0,
+                    0
+                ),
+                "{label:?}: a damaged {name} beside an unreadable slot"
+            );
+        }
+        assert_eq!(
+            attach(medium, Labeled::Shared, None),
+            (MetadataOutcome::Open, nominal.clone()),
+            "the shared label: a damaged {name} goes on to its load"
+        );
+        assert!(
+            *medium.borrow() == before,
+            "{name}: the medium is unchanged"
+        );
+    }
+    let scanned: Vec<(u64, u32)> = [0, 4096, 8192, 12_288, 16_384].map(|at| (at, 4096)).into();
+    let wider = planted(&[0, IO_UNIT]);
+    wider.borrow_mut()[8192..16_384].copy_from_slice(&wide_root(8192, true, Slot::B));
+    let before = (both.borrow().clone(), wider.borrow().clone());
+    for label in [
+        Labeled::Committed(own),
+        Labeled::Pending(own),
+        Labeled::Unlabeled,
+    ] {
+        let ended = match label {
+            Labeled::Committed(_) => MetadataOutcome::BlankDevice,
+            _ => MetadataOutcome::OtherDevice,
+        };
+        assert_eq!(
+            attach(&both, label, None),
+            (ended, scanned.clone()),
+            "{label:?}: two damaged slots and no wider root"
+        );
+        assert_eq!(
+            attach(&both, label, Some(12_288)),
+            (
+                MetadataOutcome::SlotUnreadable { slot: Slot::B },
+                scanned[..4].to_vec()
+            ),
+            "{label:?}: two damaged slots and a failed candidate read"
+        );
+        assert_eq!(
+            attach(&wider, label, None),
+            (refusals(true, Slot::B), scanned[..4].to_vec()),
+            "{label:?}: two damaged slots and a whole root of another version at byte 8192"
+        );
+    }
+    assert_eq!(
+        attach(&both, Labeled::Shared, None).1,
+        nominal,
+        "the shared label: two damaged slots take the two nominal reads"
+    );
+    assert!(
+        (both.borrow().clone(), wider.borrow().clone()) == before,
+        "the media are unchanged"
+    );
+}
+
 #[test]
 fn a_sealed_warm_attach_under_a_label_reads_an_older_root_above_the_cap_where_the_cold_attach_reads_it()
  {

@@ -1,9 +1,9 @@
 //! The receipt verifier runs as a child under a time limit, and its report counts only if the
 //! receipt, both pinned files and the verifier contain the same bytes after the child as before it.
 //!
-//! [`LaneAdapter::lane`] trusts the evidence directory, the interpreter, the verifier and the two
-//! pinned files its caller names, and acts on them with the caller's authority. `judge_sha256` is the
-//! digest of the verifier's bytes alone.
+//! [`LaneAdapter::lane`] trusts the evidence directory, the interpreter, the verifier, the two
+//! pinned files, the child's directory `top` and the variables `environ` its caller names, and acts
+//! on them with the caller's authority. `judge_sha256` is the digest of the verifier's bytes alone.
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;
@@ -107,9 +107,12 @@ impl LaneAdapter {
     /// `limit` counts on [`std::time::Instant`] from the return of the spawn over the end of both
     /// output streams and the child's exit, so a descendant that holds a stream holds the call to the
     /// limit; the call has no deadline where adding `limit` to the first reading overflows `Instant`.
-    /// At the deadline, `lane` sends SIGKILL only to the child's PID and waits for the child without a
-    /// timeout. The caller therefore keeps SIGCHLD at its default disposition, or at a handler without
-    /// `SA_NOCLDWAIT`, and is the child's one waiter from its spawn until `lane` returns.
+    /// At the deadline, or after a pipe fault, `lane` attempts SIGKILL to the child's PID alone if it
+    /// has yet to observe the child's exit, including when the status check returns an error other
+    /// than `ECHILD`, and waits for
+    /// the child without a timeout. The caller therefore keeps SIGCHLD at its default disposition, or
+    /// at a handler without `SA_NOCLDWAIT`, and is the child's one waiter from its spawn until `lane`
+    /// returns.
     ///
     /// # Errors
     ///

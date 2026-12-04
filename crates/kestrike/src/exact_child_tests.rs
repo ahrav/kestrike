@@ -3,6 +3,7 @@
 //! the child ends.
 
 use std::fs;
+use std::io::Write;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -33,6 +34,10 @@ fn a_control_child() {
     exact_child::report(&entered(CONTROL));
     match std::env::var(SCENARIO).as_deref() {
         Ok("pass") => exact_child::report("passing"),
+        Ok("fill") => {
+            fill();
+            exact_child::report("passing");
+        }
         Ok("diagnostic") => eprintln!("passing child diagnostic"),
         Ok("exit") => std::process::exit(3),
         Ok("panic") => panic!("the control child's test fails"),
@@ -64,6 +69,24 @@ fn a_control_child() {
         Ok("lead") => lead(),
         other => panic!("unknown scenario {other:?}"),
     }
+}
+
+/// `fill` writes one byte more than its stderr pipe holds. The supervisor
+/// reads that pipe only after `ExactChild::spawn` has made its first wait, so
+/// a `fill` child is still running at that wait.
+fn fill() {
+    // SAFETY: `fcntl` with `F_GETPIPE_SZ` takes a descriptor and touches no
+    // memory.
+    let capacity = unsafe { libc::fcntl(libc::STDERR_FILENO, libc::F_GETPIPE_SZ) };
+    let Ok(capacity) = usize::try_from(capacity) else {
+        panic!(
+            "read the capacity of the stderr pipe: {}",
+            std::io::Error::last_os_error()
+        );
+    };
+    let mut line = vec![b' '; capacity];
+    line.push(b'\n');
+    std::io::stderr().write_all(&line).unwrap();
 }
 
 /// `lead` makes its process the leader of a new process group, reports, and
@@ -111,6 +134,44 @@ fn reaped(pid: u32) -> bool {
         .unwrap_or_else(|error| panic!("look up /proc/{pid}: {error}"))
 }
 
+/// Once the kernel releases a child's process ID, another process can take
+/// that number. `released` returns `true` when `/proc/<pid>/stat` is absent
+/// or vanishes during the read, or when its fourth field, the parent's
+/// process ID, names another process than this one. An entry whose parent
+/// is this process reads as the polled child, so a caller polls only while
+/// this process has no other child.
+fn released(pid: u32) -> bool {
+    released_in(pid, fs::read(format!("/proc/{pid}/stat")))
+}
+
+fn released_in(pid: u32, read: std::io::Result<Vec<u8>>) -> bool {
+    let stat = match read {
+        Ok(stat) => stat,
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound
+                || error.raw_os_error() == Some(libc::ESRCH) =>
+        {
+            return true;
+        }
+        Err(error) => panic!("look up /proc/{pid}/stat: {error}"),
+    };
+    let parent = parent_in(&stat).unwrap_or_else(|| {
+        panic!(
+            "read the parent in /proc/{pid}/stat: {:?}",
+            String::from_utf8_lossy(&stat)
+        )
+    });
+    parent != std::process::id()
+}
+
+/// The command name in `/proc/<pid>/stat` can contain non-UTF-8 bytes,
+/// spaces and `)`, so the final `)` marks the end of the name.
+fn parent_in(stat: &[u8]) -> Option<u32> {
+    let close = stat.iter().rposition(|byte| *byte == b')')?;
+    let fields = std::str::from_utf8(&stat[close + 1..]).ok()?;
+    fields.split_ascii_whitespace().nth(1)?.parse().ok()
+}
+
 fn within(until: Instant, done: impl Fn() -> bool) -> bool {
     loop {
         let done = done();
@@ -122,16 +183,6 @@ fn within(until: Instant, done: impl Fn() -> bool) -> bool {
     }
 }
 
-fn finished_once(
-    child: ExactChild,
-    until: Instant,
-    gone: impl Fn() -> bool,
-) -> (bool, std::thread::Result<Outcome>) {
-    let seen = within(until, gone);
-    let end = panic::catch_unwind(AssertUnwindSafe(|| child.finish(until)));
-    (seen, end)
-}
-
 fn panic_text(payload: &(dyn std::any::Any + Send)) -> &str {
     payload
         .downcast_ref::<String>()
@@ -141,16 +192,19 @@ fn panic_text(payload: &(dyn std::any::Any + Send)) -> &str {
 }
 
 /// The control child runs only this case, with `SIGCHLD` ignored, so the
-/// kernel reaps each supervised child that ends and releases its process ID.
+/// kernel reaps each supervised child that ends. It releases the child's
+/// process ID unless a process group of that number still has a member.
 /// The poll and the `kill` wait each fail with `ECHILD`, as the case
 /// asserts, and the deadline reap's wait fails the same way while `SIGCHLD`
 /// stays ignored. After
 /// the failed poll of a released child the supervisor's count of `SIGKILL`
 /// attempts reads zero. After each of the other two failed waits it reads
 /// one, the kill of the running child, so a drop after a failed wait adds
-/// none. The case asserts the release after `finish` has polled the child,
-/// so a release that misses the deadline drops a supervisor that has
-/// already attempted to wait for its child. When the `pass` child that
+/// none. A `finish` called after its deadline polls the released child
+/// before it would kill it, so that poll fails with `ECHILD` and the count
+/// reads zero. The case asserts the release after `finish` has polled the
+/// child, so a release that misses the deadline drops a supervisor that has
+/// already attempted to wait for its child. When the `fill` child that
 /// `stalling` starts reports `passing` and ends, `stalling` panics after its
 /// `finish` call fails with `ECHILD`, and the count for that failed setup
 /// reads zero.
@@ -165,19 +219,26 @@ fn signals_behind_a_failed_wait() {
     // for children.
     let previous = unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
     assert_ne!(previous, libc::SIG_ERR, "ignore SIGCHLD");
-    let child = control("pass");
+    let child = control("fill");
     let until = Instant::now() + DEADLINE;
     let pid = child.id();
-    let (first, poll) = attempts(|| finished_once(child, until, || reaped(pid)));
+    let (first, poll) = attempts(|| {
+        let seen = within(until, || released(pid));
+        let end = panic::catch_unwind(AssertUnwindSafe(|| child.finish(until)));
+        (seen, end)
+    });
     let (released_in_time, polled) = first.expect("the release wait and the poll return");
     assert!(
         released_in_time,
         "the kernel kept child {pid} past {DEADLINE:?}"
     );
-    let late = control("pass");
+    let late = control("fill");
     let late_pid = late.id();
-    let late_released = within(until, || reaped(late_pid));
-    let (late, unseen) = attempts(|| finished_once(late, Instant::now() + STALL, || false));
+    let late_released = within(until, || released(late_pid));
+    let (late, unseen) = attempts(|| {
+        let expired = Instant::now();
+        late.finish(expired)
+    });
     assert!(
         late_released,
         "the kernel kept child {late_pid} past {DEADLINE:?}"
@@ -188,7 +249,7 @@ fn signals_behind_a_failed_wait() {
     let own = group();
     let pinned = reports == [Some(entered(CONTROL)), Some("leading".into())]
         && libc::pid_t::try_from(ended_pid).is_ok_and(|leader| {
-            join(leader) && within(until, || reaped(ended_pid)) && group() == leader
+            join(leader) && within(until, || released(ended_pid)) && group() == leader
         });
     let (ended, refused) = attempts(|| {
         if pinned {
@@ -201,7 +262,7 @@ fn signals_behind_a_failed_wait() {
     assert!(back, "this process stands in group {own} again");
     assert!(
         pinned,
-        "child {ended_pid} reported {reports:?} and is released by {DEADLINE:?} with this process in its group"
+        "child {ended_pid} reported {reports:?} and is reaped by {DEADLINE:?} with this process in its group"
     );
     let killed = stalling("stall", until);
     let killed_pid = killed.id();
@@ -212,14 +273,14 @@ fn signals_behind_a_failed_wait() {
         ignores_sigchld(),
         "SIGCHLD stays ignored through the wait of the deadline leg"
     );
-    let (unready, setup) = attempts(|| stalling("pass", until));
-    let unwaited = control("pass");
+    let (unready, setup) = attempts(|| stalling("fill", until));
+    let unwaited = control("fill");
     let unwaited_pid = unwaited.id();
-    let unwaited_released = within(until, || reaped(unwaited_pid));
+    let unwaited_released = within(until, || released(unwaited_pid));
     let (unwaited, drop_ahead) = attempts(|| drop(unwaited));
     assert!(
         unwaited_released,
-        "the kernel kept child {unwaited_pid} past {DEADLINE:?}, or another process holds its number"
+        "the kernel kept child {unwaited_pid} past {DEADLINE:?}"
     );
     unwaited.expect("a drop ahead of any wait returns");
     assert!(
@@ -247,15 +308,13 @@ fn signals_behind_a_failed_wait() {
         panic_text(&*polled),
         format!("wait for child {pid}: {echild}")
     );
-    let (seen, late) = late.expect("a release wait that runs out returns");
-    assert!(!seen, "a probe that reads no release runs out");
     let late = late.expect_err("the poll of a released child fails");
     assert_eq!(
         panic_text(&*late),
         format!("wait for child {late_pid}: {echild}")
     );
     let esrch = std::io::Error::from_raw_os_error(libc::ESRCH);
-    let ended = ended.expect_err("the kill of a released child fails");
+    let ended = ended.expect_err("the kill of a reaped child fails");
     assert_eq!(
         panic_text(&*ended),
         format!("kill child {ended_pid}: {esrch}")
@@ -423,7 +482,7 @@ fn signals_under_filters() {
 
     let until = Instant::now() + DEADLINE;
     let [killed, stalled, dropped] = [(); 3].map(|()| stalling("stall", until));
-    let [eperm_drop, eperm_kill, esrch_drop, esrch_kill] = [(); 4].map(|()| control("pass"));
+    let [eperm_drop, eperm_kill, esrch_drop, esrch_kill] = [(); 4].map(|()| control("fill"));
     let running = [killed.id(), stalled.id(), dropped.id()];
     let refused = [eperm_drop.id(), eperm_kill.id()];
     let kept = [esrch_drop.id(), esrch_kill.id()];
@@ -707,6 +766,80 @@ fn a_dropped_supervisor_kills_and_reaps_its_running_child() {
     assert!(!reaped(pid), "the stalled child is still running");
     drop(child);
     assert!(reaped(pid));
+}
+
+#[test]
+fn released_reads_a_running_child_as_held_and_any_other_entry_or_none_as_released() {
+    assert!(
+        released(std::process::id()),
+        "this process's entry names another parent"
+    );
+    let child = stalling("stall", Instant::now() + DEADLINE);
+    let pid = child.id();
+    let held = !released(pid);
+    let outcome = child.kill();
+    assert!(held, "the stalled child {pid} runs as this process's child");
+    assert!(
+        matches!(
+            outcome,
+            Outcome::Crashed {
+                signal: libc::SIGKILL,
+                ..
+            }
+        ),
+        "{outcome:?}"
+    );
+    assert!(released(pid), "the killed child {pid} is reaped");
+}
+
+#[test]
+fn the_parent_is_read_behind_the_last_parenthesis_of_the_command_name() {
+    assert_eq!(parent_in(b"7 (a) b\xff c) S 42 7 7 0"), Some(42));
+    assert_eq!(parent_in(b"7 (a) S"), None);
+    assert_eq!(parent_in(b"7 42 S 42"), None);
+    fs::write("/proc/thread-self/comm", b"a) b\xff c").unwrap();
+    let thread = fs::read_link("/proc/thread-self").unwrap();
+    let thread = thread.to_str().unwrap().rsplit('/').next().unwrap();
+    let thread = thread.parse().unwrap();
+    assert!(released(thread), "this thread's entry names another parent");
+}
+
+#[test]
+fn released_reads_each_lookup_outcome_and_parent() {
+    let own = std::process::id();
+    let parent = std::os::unix::process::parent_id();
+    let line = |state: char, parent: u32| {
+        let mut stat = b"7 (a) b\xff c) ".to_vec();
+        stat.extend(format!("{state} {parent} 7 7 0").bytes());
+        Ok(stat)
+    };
+    let held = ['S', 'Z'].map(|state| released_in(7, line(state, own)));
+    assert_eq!(held, [false; 2], "this process's child holds 7");
+    let others = (1..=3)
+        .map(|n| own.wrapping_add(n))
+        .filter(|p| *p != parent);
+    for other in others.take(2) {
+        assert!(released_in(7, line('S', other)), "parent {other} holds 7");
+    }
+    for gone in [libc::ENOENT, libc::ESRCH] {
+        let error = std::io::Error::from_raw_os_error(gone);
+        assert!(released_in(7, Err(error)), "errno {gone}");
+    }
+    let refused = panic::catch_unwind(|| {
+        released_in(7, Err(std::io::Error::from_raw_os_error(libc::EACCES)))
+    })
+    .expect_err("a refused lookup panics");
+    let eacces = std::io::Error::from_raw_os_error(libc::EACCES);
+    assert_eq!(
+        panic_text(&*refused),
+        format!("look up /proc/7/stat: {eacces}")
+    );
+    let malformed = panic::catch_unwind(|| released_in(7, Ok(b"7 (a) S".to_vec())))
+        .expect_err("a line with no parent panics");
+    assert_eq!(
+        panic_text(&*malformed),
+        "read the parent in /proc/7/stat: \"7 (a) S\""
+    );
 }
 
 #[test]

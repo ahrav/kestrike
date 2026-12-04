@@ -11,11 +11,11 @@
 //! - CUSTODY-RETURNS: a bring-up that ends short of `Live` returns the transport and the value that holds the
 //!   driver, in [`Custody`], so the caller can stop the driver.
 //! - HOST-LOSS-KEEPS-VOLUME: a bring-up that ends short of `Live` requests a flip only where the tenure's authority
-//!   withdrew with one or the volume shows another build's format. When the bootstrap or the replay ends short of
-//!   `Live`, a withdrawal that requested a flip yields [`Exit::Retire`] at its target, a volume of another build's
-//!   format yields [`Exit::Retire`] under STORED-FORMAT-RETIRES, and every other outcome yields [`Exit::Held`] at
-//!   the tenure's `(g, owner, E)`. A refused setup step yields [`Exit::Fault`], and a turn that unwinds yields
-//!   [`Rerun::Unwound`].
+//!   withdrew with one or the volume shows another build's format to a tenure of shared reach. When the bootstrap
+//!   or the replay ends short of `Live`, a withdrawal that requested a flip yields [`Exit::Retire`] at its target, a
+//!   volume of another build's format yields the exit STORED-FORMAT-RETIRES gives it, and every other outcome
+//!   yields [`Exit::Held`] at the tenure's `(g, owner, E)`. A refused setup step yields [`Exit::Fault`], and a turn
+//!   that unwinds yields [`Rerun::Unwound`].
 //! - HELD-LOAD: a bring-up that ends [`Exit::Held`] over a warm load that ended refused returns the owner, which
 //!   holds the refusal, the retention account and the read count. [`bring_up`] reads them
 //!   ([`Unbrought::refused_load`]), builds the incarnation's one final status from them and from the volume's
@@ -25,11 +25,13 @@
 //! - STORED-FORMAT-RETIRES: a bootstrap that ends `MetadataOutcome::ForeignFormat`, a root pair whose whole root
 //!   another encoding version wrote, under an authority that stands yields [`Exit::Retire`] at the tenure's
 //!   `(g, owner, E)`, the request a restart refused on `restart::Check::Volume` raises: no retry changes a stored
-//!   format, and the remedy is the volume's retirement to the spare. An authority that withdrew with no flip request,
-//!   or closed, holds, and the tenure that next attaches the volume raises the request. A root whose version field
-//!   is damaged reads `Unsupported`, a root slot whose read failed reads `SlotUnreadable`, beside a whole root of
-//!   another version included, and a slot that fails its identity reads `Unloadable`; each holds, since none shows
-//!   the format.
+//!   format, and the remedy is the volume's retirement to the spare. Where that authority's basis is the record (a
+//!   single-reach tenure, whatever its label), the same end yields [`Exit::Fault`] with [`SINGLE_REACH_FOREIGN`]
+//!   in place of the retirement request, and the process ends. An authority that withdrew with no flip request, or
+//!   closed, holds, and the next tenure of shared reach that attaches the volume raises the request. A root whose
+//!   version field is damaged reads `Unsupported`, a root slot whose read failed reads `SlotUnreadable`, beside a
+//!   whole root of another version included, and a slot that fails its identity reads `Unloadable`; each holds,
+//!   since none shows the format.
 //! - ONE-ARENA: the volume attaches over the arena the tenure's fencer built its table over, the one whose memory
 //!   the recovered driver registered.
 //! - ONE-EXIT, NoPredecessorEffectAfterFB: [`serve`] ends its tenure through one [`Exit`], then closes the owner
@@ -144,43 +146,6 @@ pub struct Handover<'w> {
 pub type BringUp<'s, 'a, 'm, P, D, T> =
     Result<Owner<'s, 'a, 'm, P, D, T>, Box<Unbrought<'s, 'a, 'm, P, D, T>>>;
 
-/// Brings `tenure` to a `Live` owner over the tenure's arena. Each poll runs at `now_us()`: microseconds on one
-/// clock that never decreases and advances as time passes, which is also the volume's tick value and the clock the
-/// caller keeps polling the returned owner on: the one timeline that [`serve`] and [`teardown`] continue, a
-/// teardown of an owner this function returned short of `Live` included. Successive turns may read the same value, but paced recovery reads
-/// drain the host's recovery I/O share only as ticks elapse, and every owner under one share polls at the same unit
-/// and rate. The turn clock is distinct from the tenure's serving clock and from the attachment's physical clock.
-///
-/// `bring_up` sets no deadline of its own: the loop ends when the bootstrap leaves its initializing states, which a
-/// completed load, a refused load and an authority withdrawal each do. A caller ends a stalled bring-up by calling
-/// [`Storage::withdraw`] on the attachment's storage, from `now_us` or another thread; the loop then ends with the
-/// owner in custody. A clock advance alone does not complete a bootstrap, which also needs device and authority
-/// progress.
-///
-/// A tenure whose record names no checkpoint starts cold.
-///
-/// The host has no invalidation-feed client. A loaded volume begins replay at position 0 of the storage's own feed
-/// contract and reports it complete at once, so a `Live` warm tenure honors the invalidations its fenced coverage
-/// and its certified suffixes carry.
-///
-/// A bring-up that ends [`Exit::Held`] with an owner whose warm load ended refused hands over the incarnation's
-/// final status to `held.status` before it returns (HELD-LOAD): the status [`held_load_status`] builds for
-/// `held`'s holder, shard and run from that owner's refused load and from what `held.recovery` reads at the
-/// bring-up's last reading of `now_us()`. The status confers nothing: no step of the bring-up reads it, and the exit and the custody
-/// are the ones the bring-up returns without it (`ReportsConferNoAuthority`). Every other end leaves `held.status`
-/// as it found it.
-///
-/// # Errors
-///
-/// [`Exit::Fault`] when the storage's facade is already issued, or [`Volume::attach`], the facade, its registration,
-/// [`Owner::start`] or [`Owner::install_coverage`] refuses; none requests a flip. A refused attach and an issued
-/// facade return the driver and leave the storage's facade and attach untouched. When the bootstrap or the replay
-/// ends short of `Live`, a withdrawal that requested the flip parks as [`Exit::Retire`] at its target, a bootstrap
-/// that ended `MetadataOutcome::ForeignFormat` under an authority that stands parks as [`Exit::Retire`] at the
-/// tenure's `(g, owner, E)` (STORED-FORMAT-RETIRES), and every other end is [`Exit::Held`] at that tenure. A turn
-/// that unwinds ends [`Rerun::Unwound`] with the owner, in builds whose panics unwind; [`Volume::attach`] and
-/// [`Owner::start`] take the driver by value and run outside that boundary. [`Unbrought::unpublished`] holds the
-/// final status of HELD-LOAD when its hand-over failed on each of `held.tries` tries.
 #[expect(clippy::too_many_arguments)]
 pub fn bring_up<'s, 'a, 'm, P, D, T>(
     gate: &HostGate,
@@ -257,17 +222,6 @@ pub(crate) enum Rising {
     Short(Exit),
 }
 
-/// One turn of [`bring_up`]'s loop over `owner`, which [`start_up`] returned. While the bootstrap initializes, the
-/// turn formats the volume once when it reads `Unformatted`, then polls the owner once at `now_us()`, the one clock
-/// read of the turn. A turn whose poll leaves the bootstrap still initializing returns [`Rising::Initializing`].
-/// Once the bootstrap has left its initializing states, after the turn's poll or a refused format, the same turn
-/// begins and completes the replay of a loaded volume and returns [`Rising::Live`], or the exit of a bring-up that
-/// ended short of `Live`: [`Exit::Retire`] at a withdrawal's flip request, [`Exit::Retire`] at the `(g, owner, E)`
-/// of the owner's tenure over a volume another build formatted while the authority stands, and otherwise
-/// [`Exit::Held`] at that tenure. The replay begins under the feed contract of the storage the owner's volume
-/// attached over. `now_us` follows the timeline [`bring_up`] states for its own clock. A caller that drives a
-/// bring-up through `turn_up` keeps the owner between turns and polls it only through `turn_up` until a turn returns
-/// `Live` or `Short`. [`bring_up`] retains the owner across `turn_up` calls until a turn returns `Live` or `Short`.
 pub(crate) fn turn_up<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     _gate: &HostGate,
     owner: &mut Owner<'_, 'a, '_, P, D, T>,
@@ -475,15 +429,6 @@ fn planted(plant: Plant) -> bool {
     PLANT.with(std::cell::Cell::get) == Some(plant)
 }
 
-/// The exit of a bring-up that ended short of `Live` under the tenure's `target`, from the owner's `authority`
-/// report and the volume's `metadata` outcome: a withdrawal's flip request parks as `Retire`, a volume another build
-/// formatted (`MetadataOutcome::ForeignFormat`) parks as `Retire` at `target` while the authority stands
-/// (STORED-FORMAT-RETIRES), and every other end holds (HOST-LOSS-KEEPS-VOLUME). An authority that withdrew with no
-/// flip request, or closed, holds over such a volume as over any other, and the tenure that next attaches the volume
-/// raises the request. A deposing status withdraws with no successor named, and the Report that judges its holder
-/// runs in the next incarnation's sequence, so it holds as well. A lapsed deferral's withdrawal
-/// (`Cause::Unverified`) requests no flip and holds the same way: no owner poll of this incarnation judges the pair,
-/// and the next incarnation's sequence does.
 fn short_of_live(authority: &AuthorityReport, metadata: MetadataOutcome, target: Target) -> Exit {
     let stands = !matches!(authority.state, State::Withdrawn | State::Closed);
     let single_reach = authority.basis == Some(crate::storage::Basis::Record);
