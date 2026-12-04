@@ -184,10 +184,8 @@ pub fn admit_fresh(
         .prepare_authority(host, metadata)
         .map_err(SpdkAttachError::Authority)?;
     let mapped = authority.mapped();
-    if crate::bind::identity_reach(mapped.kind, mapped.pci) != reach {
-        return Err(SpdkAttachError::Authority(AdmissionError::Binding));
-    }
-    super::checks::recorded_namespace(mapped).map_err(SpdkAttachError::Identity)?;
+    super::disk::single_entry(mapped, reach)?;
+    super::checks::recorded_identity(mapped).map_err(SpdkAttachError::Identity)?;
     Ok(FreshAdmission { authority, config })
 }
 

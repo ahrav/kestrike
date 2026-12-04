@@ -4749,6 +4749,91 @@ fn a_root_read_dated_inside_the_window_a_clock_fault_closed_is_refused_on_the_re
     }
 }
 
+#[test]
+fn a_root_read_dated_before_a_recorded_clock_fault_stays_refused_on_later_passes_of_the_report_basis()
+ {
+    use super::gate_fixture::{arena, attach_reserving, ticks};
+    use crate::failover::serving::{MetadataKind, Outcome};
+    for fault in [None, Some(1_040)] {
+        let arena = arena();
+        let storage = super::gate_fixture::storage();
+        let authority = super::ServingAuthority::fixture();
+        let (mut volume, control, _registry) = attach_reserving(&storage, &arena, authority);
+        let time = Rc::new(Cell::new(Some(0)));
+        volume.set_serving_clock(Box::new(Faulty(Rc::clone(&time))));
+        ticks(&mut volume, &control, 64);
+        assert_eq!(
+            volume.window_basis(),
+            Some(crate::storage::Basis::Report),
+            "premise: the volume crossed on the Report basis"
+        );
+        let token = volume.serving_token().expect("a serving token");
+        let root = |now| Event::Metadata {
+            token,
+            now,
+            kind: MetadataKind::CheckpointRoot,
+        };
+        let admitted = |outcome: Outcome| matches!(outcome, Outcome::Admitted(_));
+        time.set(Some(1_000));
+        ticks(&mut volume, &control, 8);
+        time.set(Some(1_060));
+        assert!(
+            admitted(volume.authority_event(root(1_055))),
+            "{fault:?}: premise: a root read inside the window is admitted"
+        );
+        time.set(fault);
+        assert!(
+            volume.authority_deadlines(),
+            "{fault:?}: a pass of its own records the fault"
+        );
+        let (start, end, _) = volume.serving_window();
+        assert_eq!(
+            (start <= Some(1_055), end),
+            (true, Some(1_060)),
+            "{fault:?}: premise: the fault cut the window's end and kept its start"
+        );
+        time.set(Some(1_061));
+        assert!(
+            !volume.authority_deadlines(),
+            "{fault:?}: premise: the next pass reads a healthy clock"
+        );
+        let stale: Vec<u64> = [1_055, 1_057, 1_059, 1_060, 1_061]
+            .into_iter()
+            .filter(|now| admitted(volume.authority_event(root(*now))))
+            .collect();
+        assert_eq!(
+            stale,
+            Vec::<u64>::new(),
+            "{fault:?}: a healthy later pass admits no root read before a new Report"
+        );
+        let due = 1_061 + volume.authority.bounds.report_period();
+        time.set(Some(due));
+        ticks(&mut volume, &control, 8);
+        assert_eq!(
+            volume
+                .poll_report()
+                .map(|polled| polled.report().submitted_at),
+            Ok(due),
+            "{fault:?}: premise: a Report submitted behind the fault is the poll's evidence"
+        );
+        let (_, end, _) = volume.serving_window();
+        let end = end.expect("the new Report's window");
+        assert!(
+            admitted(volume.authority_event(root(due))),
+            "{fault:?}: the new Report's window admits a root read dated inside it"
+        );
+        let outside: Vec<u64> = [1_055, 1_057, 1_060, end, u64::MAX]
+            .into_iter()
+            .filter(|now| admitted(volume.authority_event(root(*now))))
+            .collect();
+        assert_eq!(
+            outside,
+            Vec::<u64>::new(),
+            "{fault:?}: a root read dated before the fault or at the new window's end stays outside it"
+        );
+    }
+}
+
 /// A closed machine keeps the refusal it closed with through a clock fault, a failed reading or one below the
 /// latest deadline sample, whether the close recorded a refusal (a failed Report's `ReportMalformed`) or none, while
 /// the open machine records `Clock`. The fault still retires every earlier Report from the poll, closed or open.

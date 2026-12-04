@@ -2655,29 +2655,50 @@ fn the_fresh_records_persist_refuses_a_mapped_kind_the_driver_does_not_attach_be
     }
 }
 
-fn mapped_with_serial(serial: &str) -> Setup {
+fn mapped_with_serial(kind: super::DeviceKind, pci: (u16, u16), serial: &str) -> Setup {
     let setup = Setup::new();
     let mut written = mappings_tests::sample(None);
-    written.nvme.as_mut().unwrap().serial = serial.into();
+    let nvme = written.nvme.as_mut().unwrap();
+    (nvme.kind, nvme.pci, nvme.serial) = (kind, pci, serial.into());
     written.write(&setup.state.join("mappings")).unwrap();
     setup
 }
 
 #[test]
 fn each_writer_refuses_a_mapped_serial_of_another_volume_before_its_write_and_bump() {
+    const OTHER: &str = "vol0fedcba9876543210";
+    const HDD: (super::DeviceKind, (u16, u16)) = (super::DeviceKind::Hdd, (0x1d0f, 0x8061));
+    for (kind, pci) in [EBS, HDD] {
+        let _assumed =
+            (kind != super::DeviceKind::Ebs).then(|| crate::storage::device::assume_supplies(kind));
+        let setup = mapped_with_serial(kind, pci, OTHER);
+        assert_eq!(
+            crate::storage::device::recorded_identity(
+                setup.lock.mappings().unwrap().nvme.as_ref().unwrap()
+            ),
+            Err(crate::storage::device::IdentityPart::SerialRule),
+            "{kind} on {pci:04x?}: premise: the driver refuses the recorded serial"
+        );
+        assert_eq!(
+            writers_that_admit(|| mapped_with_serial(kind, pci, OTHER)),
+            Vec::<String>::new(),
+            "{kind} on {pci:04x?}"
+        );
+        let mut control = mapped_with_serial(kind, pci, "vol0123456789abcdef0");
+        let (result, order, _) = control.fresh(0);
+        assert_eq!(
+            (result, order),
+            (Ok(()), vec!["record", "cas"]),
+            "{kind} on {pci:04x?}: the mapping's own serial"
+        );
+    }
+}
+
+fn writers_that_admit(mapped: impl Fn() -> Setup) -> Vec<String> {
     use crate::failover::fresh::LocalRecords;
     use crate::failover::fresh::tests::holder;
-    const OTHER: &str = "vol0fedcba9876543210";
-    let setup = mapped_with_serial(OTHER);
-    assert_eq!(
-        crate::storage::device::recorded_identity(
-            setup.lock.mappings().unwrap().nvme.as_ref().unwrap()
-        ),
-        Err(crate::storage::device::IdentityPart::SerialRule),
-        "premise: the driver refuses the recorded serial"
-    );
     let mut wrong = Vec::new();
-    let mut fresh = mapped_with_serial(OTHER);
+    let mut fresh = mapped();
     let before = snapshot(&fresh);
     let (result, order, steps) = fresh.fresh(0);
     if result != Err(FreshError::Admission(AdmissionError::Unattached))
@@ -2686,7 +2707,7 @@ fn each_writer_refuses_a_mapped_serial_of_another_volume_before_its_write_and_bu
     {
         wrong.push(format!("fresh: {result:?} {order:?} {steps:?}"));
     }
-    let standby = mapped_with_serial(OTHER);
+    let standby = mapped();
     let before = snapshot(&standby);
     let mut persisted = None;
     let steps = reached(|| {
@@ -2702,7 +2723,7 @@ fn each_writer_refuses_a_mapped_serial_of_another_volume_before_its_write_and_bu
     {
         wrong.push(format!("standby: {persisted:?} {steps:?}"));
     }
-    let records = mapped_with_serial(OTHER);
+    let records = mapped();
     let before = snapshot(&records);
     let mut persisted = None;
     let steps = reached(|| {
@@ -2714,76 +2735,71 @@ fn each_writer_refuses_a_mapped_serial_of_another_volume_before_its_write_and_bu
     {
         wrong.push(format!("fresh records: {persisted:?} {steps:?}"));
     }
-    assert_eq!(wrong, Vec::<String>::new());
-    let mut control = mapped_with_serial("vol0123456789abcdef0");
-    let (result, order, _) = control.fresh(0);
-    assert_eq!(
-        (result, order),
-        (Ok(()), vec!["record", "cas"]),
-        "the mapping's own serial"
-    );
+    wrong
+}
+
+const EBS: (super::DeviceKind, (u16, u16)) = (super::DeviceKind::Ebs, (0x1d0f, 0x8061));
+
+#[test]
+fn each_writer_refuses_a_mapping_of_namespace_zero_or_the_all_namespaces_id_before_its_write_and_bump()
+ {
+    for (kind, pci) in ATTACHED.into_iter().chain([EBS]) {
+        let _assumed =
+            (kind != super::DeviceKind::Ebs).then(|| crate::storage::device::assume_supplies(kind));
+        for nsid in [0, u32::MAX] {
+            assert_eq!(
+                writers_that_admit(|| mapped_at(kind, pci, nsid)),
+                Vec::<String>::new(),
+                "{kind} on {pci:04x?} at namespace ID {nsid:#x}"
+            );
+        }
+        for nsid in [1, u32::MAX - 1] {
+            let mut control = mapped_at(kind, pci, nsid);
+            let (result, order, _) = control.fresh(0);
+            assert_eq!(
+                (result, order),
+                (Ok(()), vec!["record", "cas"]),
+                "{kind} on {pci:04x?}: the same row at namespace ID {nsid:#x} writes"
+            );
+        }
+    }
+}
+
+fn mapped_with_geometry(sector_size: u32, capacity: u64) -> Setup {
+    let setup = Setup::new();
+    let mut written = mappings_tests::sample(None);
+    let nvme = written.nvme.as_mut().unwrap();
+    (nvme.sector_size, nvme.capacity) = (sector_size, capacity);
+    written.write(&setup.state.join("mappings")).unwrap();
+    setup
 }
 
 #[test]
-fn each_writer_refuses_a_single_reach_mapping_of_namespace_zero_before_its_write_and_bump() {
-    use crate::failover::fresh::LocalRecords;
-    use crate::failover::fresh::tests::holder;
-    for (kind, pci) in ATTACHED {
-        let _assumed = crate::storage::device::assume_supplies(kind);
-        let mut wrong = Vec::new();
-        let mut fresh = mapped_at(kind, pci, 0);
-        let before = snapshot(&fresh);
-        let (result, order, steps) = fresh.fresh(0);
-        if result != Err(FreshError::Admission(AdmissionError::Unattached))
-            || (order.clone(), steps.clone()) != (vec![], vec![])
-            || snapshot(&fresh) != before
-        {
-            wrong.push(format!("fresh: {result:?} {order:?} {steps:?}"));
-        }
-        let standby = mapped_at(kind, pci, 0);
-        let before = snapshot(&standby);
-        let mut persisted = None;
-        let steps = reached(|| {
-            persisted = Some((standby.lock).persist_standby(
-                &standby.host.host,
-                &Placement,
-                record().pair().key,
-            ));
-        });
-        if persisted != Some(Err(AdmissionError::Unattached))
-            || !steps.is_empty()
-            || snapshot(&standby) != before
-        {
-            wrong.push(format!("standby: {persisted:?} {steps:?}"));
-        }
-        let records = mapped_at(kind, pci, 0);
-        let before = snapshot(&records);
-        let mut persisted = None;
-        let steps = reached(|| {
-            persisted = Some(fresh_records(&records).persist(&holder(), 0, record().pair().key));
-        });
-        if persisted != Some(Err(AdmissionError::Unattached))
-            || !steps.is_empty()
-            || snapshot(&records) != before
-        {
-            wrong.push(format!("fresh records: {persisted:?} {steps:?}"));
-        }
-        assert_eq!(wrong, Vec::<String>::new(), "{kind} on {pci:04x?}");
-        let mut control = mapped_at(kind, pci, 1);
+fn each_writer_refuses_a_recorded_geometry_no_attach_accepts_before_its_write_and_bump() {
+    for (sector_size, capacity) in [
+        (0, 64 << 30),
+        (512, 0),
+        (512, 4097),
+        (512, 2048),
+        (4096, (64 << 30) + 512),
+        (8192, 64 << 30),
+        (3072, 64 << 30),
+    ] {
+        assert_eq!(
+            writers_that_admit(|| mapped_with_geometry(sector_size, capacity)),
+            Vec::<String>::new(),
+            "sector size {sector_size} with capacity {capacity}"
+        );
+    }
+    for (sector_size, capacity) in [(512, 4096), (512, 4608), (4096, 4096), (4096, 64 << 30)] {
+        let mut control = mapped_with_geometry(sector_size, capacity);
         let (result, order, _) = control.fresh(0);
         assert_eq!(
             (result, order),
             (Ok(()), vec!["record", "cas"]),
-            "{kind} on {pci:04x?}: the same row at namespace ID 1 writes"
+            "sector size {sector_size} with capacity {capacity} writes"
         );
     }
-    let mut shared = mapped_at(super::DeviceKind::Ebs, (0x1d0f, 0x8061), 0);
-    let (result, order, _) = shared.fresh(0);
-    assert_eq!(
-        (result, order),
-        (Ok(()), vec!["record", "cas"]),
-        "the refusal is the single-reach rows' alone: ebs at namespace ID 0 writes"
-    );
 }
 
 pub(crate) fn hold_path(setup: &Setup, record: &LocalRecord) -> PathBuf {

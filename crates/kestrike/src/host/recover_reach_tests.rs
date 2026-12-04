@@ -1299,6 +1299,7 @@ fn a_fresh_admission_over_a_locked_mapping_of_another_reach_than_the_record_refu
             &arena,
         )
         .expect("a single-reach mapping");
+        let _assumed = crate::storage::device::assume_supplies(mapped_at(locked).kind);
         let refused = fresh_for(record)
             .run(&mut client(&store), &mut Locals::default(), &mut fencer)
             .map(drop)

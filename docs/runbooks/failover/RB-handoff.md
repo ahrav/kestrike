@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 21 |
+| Revision | 22 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -57,8 +57,9 @@
 - **Expected invariant:** the record leaves room for two attempt bumps: `E + 2` at most `ATTEMPTS_MAX`.
 - **Timeout:** none.
 - **Deviation:** a shard record that states single reach (`Reach::Instance` or `Reach::Attached`), or whose reach
-  this read did not show: stop here, before any later step of this guide, and escalate to `{escalation_owner}` with
-  the shard row ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)).
+  this read did not show: stop here, before any later step of this guide, release `{directory_lock}`, which this
+  step holds from its read of `{directory_file}`, with no edit made under it, and escalate to `{escalation_owner}`
+  with the shard row ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)).
   On a shard of shared reach, no standby, or the target's entry reads ended or unenrolled: the owner would resume
   `standby`; wait for enrollment and stop.
 - **Retry or reconcile:** none.
@@ -72,7 +73,8 @@
   until this step's decision and its admitted target are recorded, so no drain edit lands between the target's
   proof and its admission.
   Single reach: this handoff step is for a shard of shared reach (`Reach::Shared`); for a shard whose record states
-  single reach (`Reach::Instance` or `Reach::Attached`), stop and escalate as [RB-blocker's single-reach
+  single reach (`Reach::Instance` or `Reach::Attached`), send no request, release `{directory_lock}` with no
+  decision to record, stop and escalate as [RB-blocker's single-reach
   stop](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one) states.
 - **Target proof:** the request names the shard and the `(g, E)` of step 1's read.
 - **Action:** `TBD - BLOCKS EXECUTION`. The request is the deploy gate's
@@ -282,8 +284,10 @@
   5. Under the lock, read the zone's shard records ([reading a store record](README.md#reading-a-store-record)) and
      record which name the host owner and which name it standby.
      Where a record the host owns states single reach (`Reach::Instance` or `Reach::Attached`), or its reach is
-     unread, make no edit: release `{directory_lock}`, keep the records as evidence and escalate to
-     `{escalation_owner}`; such a shard has no standby to take its tenure.
+     unread, make no edit: release `{directory_lock}`; end the hold that check 1 turned on for this drain and read
+     it back off (`TBD - BLOCKS EXECUTION`, as the hold itself), leaving on a hold that stood before check 1 or
+     that another operation needs, and recording who keeps it and until when; keep the records as evidence and
+     escalate to `{escalation_owner}`; such a shard has no standby to take its tenure.
 
   The order is part of the proof. A handoff by steps 1 and 2 holds `{directory_lock}` from step 1's read of
   `{directory_file}` until step 2's decision is recorded, so the reads under the lock see every handoff admitted on
