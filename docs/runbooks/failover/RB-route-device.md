@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 2 |
+| Revision | 3 |
 | Status | DRAFT |
 | Outcome | The operator knows whether the volume is lost or its reads fail checks, and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `device` and whose `runbook` is this guide. `hold-device` and `hold-recorded-holder` name [RB-hold-device](RB-hold-device.md) directly. |
@@ -64,7 +64,17 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   volume out (`Builder::shard`), so a lost volume behind that row is not counted. The listings behind a tick
   with no whole listing start the volume's run in `error` again, and the volume reads impaired, and its row
   `VolumeImpaired`, until `loss_ticks` complete listings in a row show it in `error` (`volume_health` in
-  `failover/zone_loop/evidence.rs`). On a status that reads none of these, record the condition as ended.
+  `failover/zone_loop/evidence.rs`). Nor does a status show the end while a volume the listing shows in state
+  `error` has no status value, where its status checks read `insufficient-data` in the `describe-volume-status`
+  reply of this step's Action or that reply leaves the volume out: keep the page open and read the next status.
+  The loop reads no health for such a volume (`volume_health`) and starts its run in `error` again (`error_run`
+  in the same file). Where it is a shard's active volume, the count takes it as unknown, not as lost
+  (`Builder::shard`), and the plan passes a volume with no health as it passes an available one (`assess` in
+  `failover/zone_loop/plan.rs`), so the shard's row reads none of the states this step names while the volume
+  stands in `error`. When a status value returns, the volume reads impaired again, as behind a tick with no whole
+  listing, until the run is whole. On a status that reads none of these, where that reply holds status checks
+  other than `insufficient-data` for each volume the listing shows in state `error`, record the condition as
+  ended.
   `read-defect` fires on a rise of its count: a count that stands still shows no new defect, and the defects it
   counted stand; go to step G2.
 - **Retry or reconcile:** read the next report.

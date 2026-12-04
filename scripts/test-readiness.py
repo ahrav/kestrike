@@ -771,6 +771,10 @@ class Context(unittest.TestCase):
             self.assertIn(message, str(caught.exception))
 
 ANCHOR = {"path": "scripts/readiness.py", "symbol": "def check"}
+# An anchor in test code, for the cases that read one refused. The check reads an action source of at most
+# INPUT_LIMIT bytes ahead of its anchor, and this file stands near that bound, so the cases name a small test file:
+# they hold at any size of this one.
+TEST_ANCHOR = {"path": "scripts/test-run-receipt-selftests.py", "symbol": "class ReceiptRunner", "sha256": None}
 RUNBOOK = "docs/runbooks/failover/hold-device.md"
 SLUG = "RB-hold-device"
 
@@ -2021,7 +2025,7 @@ class Runbooks(unittest.TestCase):
         self.assertGreater(len(looks), 1)
         # The path names test code when the check opens it and a production file when the anchor is resolved, as a
         # link put in its place afterwards would. The anchor is judged at the place of the file the check opened.
-        test_code = {"path": "scripts/test-readiness.py", "symbol": "def state", "sha256": None}
+        test_code = TEST_ANCHOR
         del looks[:]
 
         def moved(path):
@@ -2030,7 +2034,7 @@ class Runbooks(unittest.TestCase):
 
         with mock.patch.object(mf, "repository_path", moved):
             self.refuse(f"runbook {SLUG} is STALE: its action anchor {test_code['path']} {test_code['symbol']!r} does "
-                        "not resolve as production code: producer scripts/test-readiness.py is test code",
+                        f"not resolve as production code: producer {test_code['path']} is test code",
                         entry(actions=[test_code]))
         # A directory at the path is no source to open, whatever stands there when the anchor is resolved.
         self.refuse(f"runbook {SLUG} action source scripts is no file in its own spelling",
@@ -2529,10 +2533,13 @@ class Runbooks(unittest.TestCase):
                     "'def release_hold' does not resolve", entry(actions=[anchor]))
 
     def test_an_action_anchor_in_test_code_reads_stale(self):
-        anchor = {"path": "scripts/test-readiness.py", "symbol": "def state", "sha256": None}
-        self.refuse(f"runbook {SLUG} is STALE: its action anchor scripts/test-readiness.py 'def "
-                    "state' does not resolve as production code: producer scripts/test-readiness.py is test code",
-                    entry(actions=[anchor]))
+        path, symbol = TEST_ANCHOR["path"], TEST_ANCHOR["symbol"]
+        # The source is small and declares the symbol, so the refusal is the placement's and no other.
+        source = (ROOT / path).read_bytes()
+        self.assertLess(len(source), rd.INPUT_LIMIT // 8)
+        self.assertIn(symbol, mf.python_declarations(source.decode()))
+        self.refuse(f"runbook {SLUG} is STALE: its action anchor {path} {symbol!r} does not resolve as production "
+                    f"code: producer {path} is test code", entry(actions=[TEST_ANCHOR]))
 
     def test_a_rehearsal_names_its_executor_and_author(self):
         for blank in ({"executor": "  "}, {"author": "\t"}):
@@ -9575,26 +9582,58 @@ class RouteGuides(unittest.TestCase):
                      # RB-correlated-hold stops at its step 2 where no receipt stands behind the row, so the
                      # diagnosis of that case is step 3's own: the provider's case and the escalation.
                      "Where that procedure stops at its step 2 short of step 3, it reaches no diagnosis",
-                     'with no receipt ("No item", the case on this tree)', "a receipt that reads `held: false`",
-                     "one whose request's generation is not one above the shard record's",
+                     'with no receipt ("No item", the case on this tree)',
+                     "with a receipt whose request's generation is one above the shard record's and that reads "
+                     "`held: false`",
+                     "with one whose request's generation is at or below the shard record's, an earlier "
+                     "replacement's",
                      "Make the diagnosis here in each of the three",
                      "open a case with `{escalation_provider}` that names every impaired or lost volume of the list",
                      "escalate to `{escalation_owner}` with the list, the request and the case id",
                      "Take exit B once the provider's diagnosis and `{approver}` find this volume lost"):
             with self.subTest("RB-retirement step 3, a lost active volume", mark=mark):
                 self.assertIn(mark, exit_of)
+        # A diagnosis can find the volume not lost on its own evidence, as step 3 of RB-correlated-hold states for
+        # a held volume. The loss then names no exit: the list is read again, and a request whose volume it no
+        # longer shows in `error` goes by its cause, while one it still shows there stands.
+        unlost = "finds this volume not lost on its own evidence"
+        recovered = "as when its status checks read `ok` again and its state reads `in-use` or `available`"
+        for mark in (f"Where the diagnosis, here or in step 3 of RB-correlated-hold, {unlost}, {recovered}, take no "
+                     "exit on the loss: record the diagnosis and read the list again.",
+                     "A request whose volume the list no longer shows in state `error` takes the rules above by its "
+                     "cause", "while the list still shows it there the request stands and the escalation carries the "
+                     "finding"):
+            with self.subTest("RB-retirement step 3, a volume the diagnosis finds not lost", mark=mark):
+                self.assertIn(mark, exit_of)
+        with self.subTest("RB-correlated-hold step 3 names the same finding"):
+            self.assertIn(f"The held volume is not lost on its own evidence, {recovered}",
+                          step_field(hold, "3", "Deviation"))
+        evidence = (ROOT / "crates/kestrike/src/failover/zone_loop/evidence.rs").read_text(encoding="utf-8")
+        for code in ("VolumeStatus::Ok => Some(true),",
+                     "ListedVolumeState::Available | ListedVolumeState::InUse if ok => Health::Available,"):
+            with self.subTest("the code the finding's example is written from", code=code):
+                self.assertEqual(evidence.count(code), 1)
         # Exit B's flip passes every receipt but a held one at `Created` with its target, and a later replacement
         # refuses over a receipt left at `Issued` or at `Created` with a volume the record does not name. So
-        # exit B is gated on the receipt's phase.
+        # exit B is gated on the receipt's phase. `prior` refuses only a volume record short of retired, and a
+        # volume's states order deleted behind retired, so the gate admits a record that reads either.
         for mark in ("`unheld` in `failover/reconcile.rs`", "`prior` in the same file",
                      "take exit B only with no receipt, with one at `Open`, or with one at `Created` whose volume "
-                     "the shard record names active or spare or whose volume's record reads retired",
+                     "the shard record names active or spare or whose volume's record reads retired or deleted. "
+                     "With a receipt at `Issued`",
                      "With a receipt at `Issued`, or at `Created` with another volume whose record is short of "
                      "retired, take neither exit and escalate to `{escalation_owner}` with the receipt",
-                     "A held receipt at `Created` with the spare makes the flip refuse `Held` until",
+                     "A held receipt at `Created` with the spare makes the flip refuse `Held`.",
                      "exit B follows the release"):
             with self.subTest("RB-retirement step 3, the receipt behind the row", mark=mark):
                 self.assertIn(mark, exit_of)
+        failover = ROOT / "crates/kestrike/src/failover"
+        for path, code in (("reconcile.rs", "Ok(if volume.value().state < VolumeState::Retired {\n            "
+                            "Prior::Unresolved\n        } else {\n            Prior::Settled\n        })"),
+                           ("records.rs", "pub enum VolumeState {\n    Provisioning,\n    Fresh,\n    Active,\n    "
+                            "Retired,\n    Deleted,\n}")):
+            with self.subTest("the code the receipt's gate is written from", path=path, code=code):
+                self.assertEqual((failover / path).read_text(encoding="utf-8").count(code), 1)
         with self.subTest("RB-correlated-hold step 2 stops where no receipt stands"):
             self.assertIn("No item: no receipt exists", step_field(hold, "2", "Deviation"))
         for mark in ("the receipt reads `held: false`: nothing to release; stop",
@@ -9618,22 +9657,448 @@ class RouteGuides(unittest.TestCase):
             self.assertEqual(step_field(text, "G2", "Deviation"),
                              'the row reads "Observation": record the reading and escalate as it says.')
 
+    def test_the_committed_retirement_procedure_takes_no_exit_over_a_receipt_more_than_one_above_its_record(self):
+        # Exit B's flip reads the receipt's hold and phase and no generation of it, and raises the shard record by
+        # one. A receipt whose request's generation is more than one above the record's stays above the flipped
+        # record, so the plan reads it as pending ahead of the new active volume's health. RB-correlated-hold stops
+        # and escalates on such a receipt, and step 3 of RB-retirement does too, ahead of its rule by phase. Step 4
+        # of RB-correlated-hold releases a held receipt at `Created` with the spare only one above the record:
+        # its step 2 releases nothing at or below it, so step 3 escalates that receipt as well.
+        exit_of = step_field(committed(f"{rd.RUNBOOKS}RB-retirement.md"), "3", "Action")
+        both = ("For a volume lost alone and for a loss behind the diagnosis alike, exit B also waits on the receipt "
+                "that step 1 of RB-correlated-hold read behind the row, `replacement#<shard>`.")
+        first = "Read its request's generation against the shard record's before `held` and the phase."
+        above = ("A receipt whose request's generation is more than one above the shard record's takes neither exit, "
+                 "at any phase, whatever `held` reads and whatever a diagnosis finds")
+        escalated = ("stop and escalate to `{escalation_owner}` with the receipt and the shard record, as step 2 of "
+                     "RB-correlated-hold does")
+        by_phase = "For every other receipt the phase decides."
+        exits = "So take exit B only with no receipt, with one at `Open`"
+        for mark in (both, first, above, escalated, "No loop step writes such a receipt.",
+                     "Exit B's flip reads no generation of the receipt (`unheld` in `failover/reconcile.rs`) and "
+                     "raises the record by one", "so the receipt would stay above the flipped record and pending",
+                     "would read `Replacing` or `ReplacementHeld` ahead of that volume's health (`pending` and "
+                     "`assess` in `failover/zone_loop/plan.rs`)", by_phase, exits):
+            with self.subTest("a receipt more than one above the record", mark=mark):
+                self.assertIn(mark, exit_of)
+        with self.subTest("the generation ahead of the phase, in the step's order"):
+            places = [exit_of.find(mark) for mark in (both, first, above, escalated, by_phase, exits)]
+            self.assertEqual(places, sorted(places))
+            self.assertLess(-1, places[0])
+        with self.subTest("no diagnosis and no exit by the phase for every receipt that is not one above"):
+            self.assertNotIn("not one above the shard record's", exit_of)
+        released = ("Where its request's generation is one above the shard record's, [RB-correlated-hold step 4]"
+                    "(RB-correlated-hold.md#step-4-release-the-hold) releases it, behind that procedure's diagnosis: "
+                    "exit B follows the release.")
+        for mark in ("A held receipt at `Created` with the spare makes the flip refuse `Held`.", released,
+                     "Where its request's generation is at or below the record's, step 2 of that procedure releases "
+                     "nothing and no step of either procedure clears the hold: take neither exit and escalate to "
+                     "`{escalation_owner}` with the receipt and the shard record."):
+            with self.subTest("a held receipt at `Created` with the spare", mark=mark):
+                self.assertIn(mark, exit_of)
+        with self.subTest("no release named for a held receipt at every generation"):
+            self.assertNotIn("makes the flip refuse `Held` until", exit_of)
+        hold = step_field(committed(f"{rd.RUNBOOKS}RB-correlated-hold.md"), "2", "Deviation")
+        for mark in ("The request's generation is more than one above the record's: the loop's replace step refuses "
+                     "such a receipt as a conflict, and no step writes one; stop and escalate to `{escalation_owner}` "
+                     "with the receipt and the record.",
+                     "The request's generation is at or below the shard record's, whatever `held` reads",
+                     "Release nothing: `release_hold` reads the receipt alone and would write it."):
+            with self.subTest("the stops of RB-correlated-hold step 2 the rule follows", mark=mark):
+                self.assertIn(mark, hold)
+        failover = ROOT / "crates/kestrike/src/failover"
+        for path, code in (("reconcile.rs", "let receipt = self.receipt(shard)?;\n        if let Some(receipt) = "
+                            "&receipt {\n            let current = receipt.value();\n            if current.held && "
+                            "current.phase == Phase::Created(volume) {\n                return "
+                            "Err(ReconcileError::Held);\n            }\n        }\n        Ok(receipt)\n    }"),
+                           ("reconcile.rs", "let receipt = self.unheld(after.shard, after.active)?;\n        "
+                            "self.fence(receipt.as_ref(), read.value().active)?;\n        "
+                            "Ok(Flip::Flipped(self.client.flip(&read)?))"),
+                           ("flip.rs", "let generation = ShardGeneration::new(read.generation.get() + 1)\n"),
+                           ("zone_loop/plan.rs", "(records.receipt.as_ref())\n        .filter(|receipt| "
+                            "receipt.request.generation > records.record.generation)"),
+                           ("zone_loop/plan.rs", "if let Some(receipt) = pending(records) {\n            return match "
+                            "receipt.held {\n                true => done(ShardState::ReplacementHeld, "
+                            "Some(Blocker::CorrelatedHold)),\n                false => done(\n                    "
+                            "ShardState::Replacing {")):
+            with self.subTest("the code the rule is written from", path=path, code=code):
+                self.assertEqual((failover / path).read_text(encoding="utf-8").count(code), 1)
+
+    def test_the_committed_retirement_procedure_holds_an_exit_by_the_cause_to_the_receipt_behind_the_row(self):
+        # Step 3 sends a request whose volume the list does not show in state `error`, or no longer shows there
+        # behind a diagnosis that found it not lost, to its rules by the cause, and those rules can choose exit B.
+        # Step 1 of RB-correlated-hold read `replacement#<shard>` behind the row, and the flip reads that receipt
+        # and no listing: it passes a receipt at `Issued`, over which a later replacement refuses as a conflict on
+        # every tick, and refuses `Held` over a held one at `Created` with the spare. So the receipt's rule stands
+        # ahead of such an exit B too. RB-correlated-hold releases only a volume its diagnosis found lost, so a
+        # held receipt at `Created` with the spare has no release behind any other diagnosis, and step 3 escalates.
+        # A request that enters on `retirement-requested` with no volume in `error` never meets the loss rule, and
+        # its exit B can stand in a rule below the receipt's: the plan reads the request ahead of the receipt, so a
+        # receipt at `Issued` can stand behind its row unseen. So the rule holds every exit B of the step, and the
+        # step reads the receipt itself where step 1 of RB-correlated-hold did not.
+        exit_of = step_field(committed(f"{rd.RUNBOOKS}RB-retirement.md"), "3", "Action")
+        sent = ("A request whose volume the list no longer shows in state `error` takes the rules above by its "
+                "cause, with the receipt's rule below ahead of an exit B among them")
+        both = ("For a volume lost alone and for a loss behind the diagnosis alike, exit B also waits on the receipt "
+                "that step 1 of RB-correlated-hold read behind the row, `replacement#<shard>`.")
+        also = ("So does every other exit B this step chooses, by a rule above or below and whatever sent the "
+                "request here, a request that no `volume-lost` page sent included")
+        why = ("exit B's flip reads the receipt and no listing (step 6), so what follows it over each receipt below "
+               "is the same over a volume that is not lost.")
+        read = ("Where step 1 of RB-correlated-hold read no receipt for the request's shard, read "
+                "`replacement#<shard>` and the shard record now, as [RB-correlated-hold step 2]"
+                "(RB-correlated-hold.md#step-2-read-the-held-receipt) reads them")
+        unseen = ("the row reads `RetirementRequested` ahead of the receipt, so the row shows none (`assess` in "
+                  "`failover/zone_loop/plan.rs`).")
+        first = "Read its request's generation against the shard record's before `held` and the phase."
+        for mark in (sent, both, also, why, read, unseen, first):
+            with self.subTest("an exit B the rules by the cause choose", mark=mark):
+                self.assertIn(mark, exit_of)
+        with self.subTest("the receipt's rule ahead of the generation and the phase, in the step's order"):
+            places = [exit_of.find(mark) for mark in (sent, both, also, why, read, unseen, first)]
+            self.assertEqual(places, sorted(places))
+            self.assertLess(-1, places[0])
+        with self.subTest("no route to the rules by the cause that names no receipt"):
+            self.assertNotIn("takes the rules above by its cause, and while", exit_of)
+        with self.subTest("no rule on the receipt for the requests of the loss rule alone"):
+            self.assertNotIn("for a request this rule sends to them", exit_of)
+        with self.subTest("an exit B the step names below the receipt's rule"):
+            self.assertLess(exit_of.find(first), exit_of.find("Exit B is the one exit that serves it."))
+        with self.subTest("the read of RB-correlated-hold step 2 the step follows"):
+            self.assertIn("read and decode the receipt ([reading a store record](README.md#reading-a-store-record)): "
+                          "its `request` (namespace, shard, generation), `attempt`, `phase`, `held` and `released`. "
+                          "Read the shard record `shard#<shard>` beside it, for its generation.",
+                          step_field(committed(f"{rd.RUNBOOKS}RB-correlated-hold.md"), "2", "Action"))
+        released = ("releases it, behind that procedure's diagnosis: exit B follows the release.")
+        only = "That step releases only a volume the diagnosis found lost."
+        kept = ("Where no diagnosis found this volume lost, that procedure keeps the hold (its step 3) and no step of "
+                "either procedure clears it: take neither exit and escalate to `{escalation_owner}` with the receipt "
+                "and the shard record.")
+        below = "Where its request's generation is at or below the record's"
+        for mark in (released, only, kept, below):
+            with self.subTest("a held receipt at `Created` with the spare, behind no finding of a loss", mark=mark):
+                self.assertIn(mark, exit_of)
+        with self.subTest("the release ahead of the hold that stays, in the step's order"):
+            places = [exit_of.find(mark) for mark in (released, only, kept, below)]
+            self.assertEqual(places, sorted(places))
+            self.assertLess(-1, places[0])
+        hold = committed(f"{rd.RUNBOOKS}RB-correlated-hold.md")
+        diagnosis = step_field(hold, "3", "Deviation")
+        for mark in ("the provider reports a zone event that can return the volumes: keep the hold",
+                     "`{diagnosis_wait}` ends with no diagnosis: keep the hold",
+                     "The held volume is not lost on its own evidence",
+                     "a latched receipt stays held until a release, and this procedure releases only a volume step 3 "
+                     "found lost", "The exit of a held receipt whose volume recovered: `TBD - BLOCKS EXECUTION`."):
+            with self.subTest("the hold RB-correlated-hold step 3 keeps", mark=mark):
+                self.assertIn(mark, diagnosis)
+        with self.subTest("the release RB-correlated-hold step 4 gives"):
+            self.assertIn("step 3 concluded the volume is lost", step_field(hold, "4", "Precondition"))
+        with self.subTest("the read step 1 of RB-correlated-hold makes behind the row"):
+            self.assertIn("Read `replacement#<shard>` of each shard whose row reads `RetirementRequested`",
+                          step_field(hold, "1", "Action"))
+        with self.subTest("the flip's reads, as step 6 states them"):
+            self.assertIn("`flip_for` reads no listing",
+                          step_field(committed(f"{rd.RUNBOOKS}RB-retirement.md"), r"6 \(exit B\)", "Retry or reconcile"))
+        reconcile = (ROOT / "crates/kestrike/src/failover/reconcile.rs").read_text(encoding="utf-8")
+        for code in ("Phase::Issued => return Ok(Prior::Unresolved),",
+                     "Prior::Unresolved => return Err(ReconcileError::Conflict),",
+                     "self.client.replace(&active, displaced)?;\n        }\n        let receipt = "
+                     "self.unheld(after.shard, after.active)?;"):
+            with self.subTest("the code the rule is written from", code=code):
+                self.assertEqual(reconcile.count(code), 1)
+        plan = (ROOT / "crates/kestrike/src/failover/zone_loop/plan.rs").read_text(encoding="utf-8")
+        request = ("if owner.is_some_and(requests_retirement) {\n            return done(\n                "
+                   "ShardState::RetirementRequested,")
+        receipt = "if let Some(receipt) = pending(records) {"
+        with self.subTest("the plan reads the request ahead of the receipt"):
+            self.assertEqual((plan.count(request), plan.count(receipt)), (1, 1))
+            self.assertLess(plan.find(request), plan.find(receipt))
+
+    def test_the_committed_retirement_procedure_reads_the_receipt_and_the_loss_again_ahead_of_the_flip(self):
+        # Step 3 reads the receipt and, for a loss, the zone's list, and a diagnosis can stand between that read and
+        # step 6's flip. The flip reads the receipt at call time and stops only over a held one at `Created` with
+        # its target, so a receipt that moved to `Issued` behind step 3's read passes it, and it reads no listing,
+        # so a volume that lists `in-use` again is flipped and retired all the same. Step 6's Target proof takes
+        # both reads again right before the attempt and before every retry, as step 4 of RB-correlated-hold does
+        # for its release, and returns to step 3 where either moved. The repeated list takes step 3's rule on the
+        # loss whole: step 3 takes neither exit beside another impaired or lost volume, and step 1 of
+        # RB-correlated-hold reads a later tick where its list is incomplete, so a loss taken alone must still
+        # stand alone in a whole list. The reread binds nothing: the flip writes the receipt back by an exact-version
+        # write only where it records the displaced volume, and the replace step moves `Open` to `Issued` by a
+        # write of the receipt alone, so a receipt can move between the proof's read and the flip's shard write.
+        # The Action states what the release command must carry of the receipt, beside the approved spare. The
+        # flip repeats its round on a lost version condition and its own `fence` can have raised the receipt's
+        # version, so a retry is compared with what that write left. `fence` fails only a receipt write that rests
+        # on a read from before it, and the shard write conditions the shard record alone, so the Action states the
+        # window that stays open up to the shard write. That window stands over a receipt at `Open` alone: `fence`
+        # writes only a receipt at `Created` with the displaced volume, over which the replace step writes no
+        # `Issued` and a later replacement writes the shard record ahead of its receipt.
+        retirement = committed(f"{rd.RUNBOOKS}RB-retirement.md")
+        proof = step_field(retirement, r"6 \(exit B\)", "Target proof")
+        issued = "a shard-record read issued now holds the request's `(g, owner, E)`"
+        again = ("Read now as well, right before this attempt and before every retry of it, `replacement#<shard>` "
+                 "beside that shard record, and apply step 3's rule on the receipt to this read, the request's "
+                 "generation first and then `held` and the phase")
+        why = ("the flip reads the receipt at call time and stops only over a held one at `Created` with its target "
+               "(`unheld` in `failover/reconcile.rs`), so a receipt that moved behind step 3's read, as from `Open` "
+               "to `Issued`, passes it.")
+        loss = ("For an exit B that step 3 chose on a loss, repeat now as well the list of [RB-correlated-hold step 1]"
+                "(RB-correlated-hold.md#step-1-list-the-zones-impaired-and-lost-volumes) and apply step 3's rule on "
+                "the loss to it.")
+        whole = ("The list is whole, with a value for every volume of its set and a count in `unnamed_volumes`, and "
+                 "it still reads the request's volume lost.")
+        alone = ("Where step 3 took the loss alone, the volume still stands alone in it, with no other volume "
+                 "impaired or lost; and where a diagnosis stood behind the choice, both persons confirm that it "
+                 "still applies to the same shard, volume and request.")
+        unread = ("`flip_for` reads no listing, so it flips and retires a volume that lists `in-use` or `available` "
+                  "again all the same, and it flips over a second volume that turned impaired behind step 3's read, "
+                  "where step 3 takes neither exit yet.")
+        other = ("An exit B on another ground, as on a retained refusal or a foreign format, says nothing of the "
+                 "volume's health and repeats no list.")
+        back = ("If the receipt's read no longer admits exit B by that rule, the list is incomplete, it no longer "
+                "reads the volume lost, it reads another impaired or lost volume beside a loss step 3 took alone, or "
+                "the diagnosis changed, do not run the Action: return to step 3.")
+        unbound = ("This read is the operator's check and binds nothing: the Action states what the release command "
+                   "must carry of it.")
+        for mark in (issued, again, why, unbound, loss, whole, alone, unread, other, back):
+            with self.subTest("step 6's Target proof", mark=mark):
+                self.assertIn(mark, proof)
+        with self.subTest("the reads ahead of the return to step 3, in the proof's order"):
+            places = [proof.find(mark)
+                      for mark in (issued, again, why, unbound, loss, whole, alone, unread, other, back)]
+            self.assertEqual(places, sorted(places))
+            self.assertLess(-1, places[0])
+        with self.subTest("no reread that asks the lost reading alone"):
+            self.assertNotIn("it still reads the request's volume lost, and where a diagnosis stood", proof)
+        choice = step_field(retirement, "3", "Action")
+        for mark in ("With that volume alone in the list and no held receipt behind the row: exit B",
+                     "With another impaired or lost volume in the list, or a held receipt: take neither exit yet, "
+                     "since a zone event can return the volumes and exit B flips the record to the spare for good"):
+            with self.subTest("the rule of step 3 on the loss the proof applies again", mark=mark):
+                self.assertIn(mark, choice)
+        listed = step_field(committed(f"{rd.RUNBOOKS}RB-correlated-hold.md"), "1", "Deviation")
+        for mark in ("a volume of the set reads no value: its health is unknown.",
+                     "do not count it, and read a later tick before any further step.",
+                     "`unnamed_volumes` reads null: the tick's count is incomplete; read a later tick before any "
+                     "further step."):
+            with self.subTest("the list RB-correlated-hold step 1 reads as incomplete", mark=mark):
+                self.assertIn(mark, listed)
+        with self.subTest("the reads before every repeat"):
+            self.assertIn("The Target proof's reads of the receipt and, for a loss, of the zone's list are taken "
+                          "again with them.", step_field(retirement, r"6 \(exit B\)", "Retry or reconcile"))
+        with self.subTest("the rule of step 3 the proof applies again"):
+            self.assertIn("Read its request's generation against the shard record's before `held` and the phase.",
+                          step_field(retirement, "3", "Action"))
+        release = step_field(committed(f"{rd.RUNBOOKS}RB-correlated-hold.md"), "4", "Target proof")
+        for mark in ("read now, right before this attempt and before every retry of it",
+                     "step 1's reads repeated now still show the held volume lost",
+                     "If any read moved, is incomplete, or the diagnosis changed, keep the hold and return to step 3.",
+                     "both persons confirm that step 3's diagnosis still applies to the same namespace, shard, "
+                     "active volume and request"):
+            with self.subTest("the proof of RB-correlated-hold step 4 the reads follow", mark=mark):
+                self.assertIn(mark, release)
+        act = step_field(retirement, r"6 \(exit B\)", "Action")
+        spare = ("The release command must carry the approved spare (volume and host) and refuse, before any write, a "
+                 "shard read that names another spare, on the first round and on every retry")
+        window = ("So a receipt that moves between the Target proof's read and the flip's shard write stops neither "
+                  "the flip nor the replace step, and no read of an operator closes that window.")
+        carried = ("The release command must carry the receipt the Target proof read as well, its version and phase "
+                   "or the fact that no item stood, and compare the receipt with it before the first write of a "
+                   "round, of the receipt or of the shard record.")
+        retried = ("Where an earlier round's `fence` wrote the receipt, as over one at `Created` with the active "
+                   "volume, which step 3 admits, a retry compares the receipt with the version that write left, not "
+                   "with the carried one.")
+        open_still = ("The comparison narrows the window and does not close it. The write of `fence` fails only a "
+                      "receipt write that rests on a read from before that write, and the flip's shard write is an "
+                      "exact-version write of the shard record alone (`Client::flip` in `storage/store/client.rs`).")
+        moved = ("A replace step that reads a receipt at `Open`, which `fence` does not write, behind the comparison "
+                 "and ahead of the shard write still moves it to `Issued`, and the flip commits over it.")
+        fenced = ("Over a receipt `fence` wrote, one at `Created` with the volume the flip displaces, no such step "
+                  "stands: `create_at` writes no `Issued` over a receipt at `Created`, and a later replacement, "
+                  "which finds that volume named in the shard record, writes the shard record by an exact-version "
+                  "write ahead of its receipt (`replacement` in `failover/reconcile.rs`), so that write or the "
+                  "flip's loses its version condition and a round the flip repeats compares the receipt again.")
+        closing = ("Closing the window over a receipt at `Open` takes a shard write that is conditioned on the "
+                   "receipt as well, which `Client::flip` is not.")
+        for mark in ("TBD - BLOCKS EXECUTION", spare,
+                     "The Target proof's reread of the receipt does not bind the flip either.",
+                     "`flip_for` reads the receipt at call time (`unheld`) and writes it back, by an exact-version "
+                     "write, only where it records the volume the flip displaces (`fence` in "
+                     "`failover/reconcile.rs`)",
+                     "the replace step moves a receipt from `Open` to `Issued` by an exact-version write of the "
+                     "receipt alone (`create_at` in the same file)", window, carried,
+                     "`flip_for` repeats its round where the shard write loses its version condition, and each "
+                     "round reads the receipt again.", retried,
+                     "A receipt that reads otherwise is refused, and the mismatch needs the Target proof again.",
+                     open_still, moved,
+                     "The plan gives a `RetirementRequested` row no work (`assess` in "
+                     "`failover/zone_loop/plan.rs`), so such a step comes from a plan made before the request "
+                     "appeared.", fenced, closing):
+            with self.subTest("what the release command must carry of the receipt", mark=mark):
+                self.assertIn(mark, act)
+        with self.subTest("the receipt's requirement behind the spare's, in the Action's order"):
+            places = [act.find(mark)
+                      for mark in (spare, window, carried, retried, open_still, moved, fenced, closing)]
+            self.assertEqual(places, sorted(places))
+            self.assertLess(-1, places[0])
+        for mark in ("refuse, before the shard write, a receipt that reads otherwise, on the first round and on "
+                     "every retry", "a read from before the flip fail", "or behind `fence`'s write",
+                     "Closing the window takes"):
+            with self.subTest("no refusal of the flip's own retry and no claim past the write of `fence`", mark=mark):
+                self.assertNotIn(mark, act)
+        with self.subTest("the receipt step 3 admits and the flip's `fence` writes"):
+            self.assertIn("with one at `Created` whose volume the shard record names active or spare",
+                          step_field(retirement, "3", "Action"))
+        reconcile = (ROOT / "crates/kestrike/src/failover/reconcile.rs").read_text(encoding="utf-8")
+        for code in ("if current.held && current.phase == Phase::Created(volume) {\n                return "
+                     "Err(ReconcileError::Held);",
+                     "if let Some(receipt) = receipt\n            && receipt.value().phase == Phase::Created(volume)"
+                     "\n        {\n            self.client.replace(receipt, receipt.value().clone())?;\n        }",
+                     "let next = Receipt {\n                    phase: Phase::Issued,\n                    "
+                     "..current.clone()\n                };\n                self.client.replace(&read, next)?",
+                     "Prior::Named => {\n                                match self.client.replace(&record, "
+                     "*record.value()) {\n                                    "
+                     "Err(StoreError::Refused(Refusal::Condition)) => continue,\n                                    "
+                     "fenced => fenced?,\n                                };\n                            }",
+                     "if named(record, made) {\n            return Ok(Prior::Named);\n        }",
+                     "if let Phase::Created(volume) = current.phase {\n            if !due {\n                "
+                     "return Err(ReconcileError::Stale);\n            }\n            "
+                     "return Ok(self.client.read(Key::Volume(volume))?);\n        }",
+                     "match self.flip_read(read) {\n                "
+                     "Err(ReconcileError::Store(StoreError::Refused(Refusal::Condition))) => {}\n                "
+                     "result => return result,\n            }",
+                     "let receipt = self.unheld(after.shard, after.active)?;\n        "
+                     "self.fence(receipt.as_ref(), read.value().active)?;\n        "
+                     "Ok(Flip::Flipped(self.client.flip(&read)?))",
+                     "Phase::Issued => return Ok(Prior::Unresolved),"):
+            with self.subTest("the code the proof is written from", code=code):
+                self.assertEqual(reconcile.count(code), 1)
+        client = (ROOT / "crates/kestrike/src/storage/store/client.rs").read_text(encoding="utf-8")
+        for code in ("let next = flipped(&read.value).map_err(StoreError::Flip)?;\n        "
+                     "self.shard_write(read, &next)?;",
+                     "let written = self.exact_one(read, *next);\n        self.settle_one(written)"):
+            with self.subTest("the shard write the window is written from", code=code):
+                self.assertEqual(client.count(code), 1)
+
+    def test_the_committed_retirement_procedure_takes_no_exit_over_a_held_receipt_one_above_its_record(self):
+        # The loop writes a receipt at `Open` with the hold set for a loss beside another impaired or lost volume,
+        # and latches an unreleased one held. The flip stops only over a held receipt at `Created` with its
+        # target, so over a held one at `Open` it commits, the record reaches the receipt's generation and the
+        # plan reads the hold no longer. Step 3's rule by phase admits a receipt at `Open`, so the step reads
+        # `held` between the generation and the phase: a held receipt one above the record takes neither exit, for
+        # every cause, until RB-correlated-hold has released it behind its diagnosis.
+        exit_of = step_field(committed(f"{rd.RUNBOOKS}RB-retirement.md"), "3", "Action")
+        first = "Read its request's generation against the shard record's before `held` and the phase."
+        above = "A receipt whose request's generation is more than one above the shard record's takes neither exit"
+        held = ("A receipt whose request's generation is one above the shard record's and that reads `held: true` is "
+                "a correlated hold of the shard's replacement, and it takes neither exit at any phase, for every "
+                "cause that chose exit B, until [RB-correlated-hold step 4]"
+                "(RB-correlated-hold.md#step-4-release-the-hold) has released it behind that procedure's diagnosis; "
+                "the phase decides behind the release.")
+        stays = ("That step releases only a volume its diagnosis found lost: where none did, the hold stays and the "
+                 "request goes to `{escalation_owner}` with the receipt and the shard record, as below for a held "
+                 "receipt at `Created` with the spare.")
+        why = ("The loop writes such a receipt at `Open` for a loss beside another impaired or lost volume "
+               "(`replacement` in `failover/reconcile.rs`), and the flip stops only over a held one at `Created` "
+               "with its target: over a held one at `Open` it commits, the record reaches the receipt's generation, "
+               "and the plan reads the hold no longer (`pending`), with no diagnosis made and no release.")
+        by_phase = "For every other receipt the phase decides."
+        exits = "So take exit B only with no receipt, with one at `Open`"
+        for mark in (first, above, held, stays, why, by_phase, exits):
+            with self.subTest("a held receipt one above the record", mark=mark):
+                self.assertIn(mark, exit_of)
+        with self.subTest("the hold between the generation and the phase, in the step's order"):
+            places = [exit_of.find(mark) for mark in (first, above, held, stays, why, by_phase, exits)]
+            self.assertEqual(places, sorted(places))
+            self.assertLess(-1, places[0])
+        with self.subTest("the same hold on the route of a loss"):
+            self.assertIn("With another impaired or lost volume in the list, or a held receipt: take neither exit "
+                          "yet", exit_of)
+        hold = committed(f"{rd.RUNBOOKS}RB-correlated-hold.md")
+        with self.subTest("the receipt RB-correlated-hold step 2 takes to its diagnosis"):
+            self.assertIn("`held: true`, `released: false`, and the request's generation is one above the shard "
+                          "record's.", step_field(hold, "2", "Expected invariant"))
+        with self.subTest("the release RB-correlated-hold step 4 gives"):
+            self.assertIn("step 3 concluded the volume is lost", step_field(hold, "4", "Precondition"))
+        failover = ROOT / "crates/kestrike/src/failover"
+        for path, code in (("reconcile.rs", "Decision::Hold(Some(request)) => (request, true),"),
+                           ("reconcile.rs", "let latch = hold && !current.released && !current.held;"),
+                           ("reconcile.rs", "phase: Phase::Open,\n                        held: hold,"),
+                           ("loss.rs", "Some(request) if others == 0 => Decision::Provision(request),\n        "
+                            "request => Decision::Hold(request),"),
+                           ("reconcile.rs", "if current.held && current.phase == Phase::Created(volume) {"),
+                           ("zone_loop/plan.rs", ".filter(|receipt| receipt.request.generation > "
+                            "records.record.generation)")):
+            with self.subTest("the code the rule is written from", path=path, code=code):
+                self.assertEqual((failover / path).read_text(encoding="utf-8").count(code), 1)
+
     def test_the_committed_device_guide_records_no_end_of_a_lost_volume_on_a_status_that_can_leave_it_uncounted(self):
         # The count leaves out the active volume of a shard the tick did not read, whose row reads `Unobserved`, and
         # the alarm row's guard holds a record whose store read was incomplete and whose count is not above 0. A
         # tick with no whole volume listing judges no volume's health, and the run of `error` listings starts again
         # behind it, so the volume reads impaired until the run is whole. So step G1 records no end on such a
-        # status while the listing shows a volume in state `error`.
-        ended = step_field(committed(f"{rd.RUNBOOKS}RB-route-device.md"), "G1", "Deviation")
+        # status while the listing shows a volume in state `error`. A volume in `error` with no status value, which
+        # reads `insufficient-data` or which the status listing leaves out, has no health on a whole listing: its
+        # run starts again, the count takes it as unknown and its row reads no state the step names. The step
+        # keeps the page open on that status too. EC2 names `insufficient-data` among the values of a volume's status
+        # checks, so the closing sentence asks of every such volume status checks the reply holds and that read
+        # another value: a reading of "a status value" by EC2's term would end the page on the status the step keeps.
+        text = committed(f"{rd.RUNBOOKS}RB-route-device.md")
+        ended = step_field(text, "G1", "Deviation")
         with self.subTest("no end on the absence of a retirement request alone"):
             self.assertNotIn("With no such row, or with no volume in state `error`", ended)
+        closing = ("On a status that reads none of these, where that reply holds status checks other than "
+                   "`insufficient-data` for each volume the listing shows in state `error`, record the condition as "
+                   "ended.")
         for mark in ("a status does not show the end where a row reads `Unobserved` or `VolumeImpaired`",
                      "keep the page open and read the next status", "`plan` in `failover/zone_loop/plan.rs`",
                      "`Builder::shard`", "guard on `zones.flags.store`", "`failover/report/alarms.json`",
-                     "`VolumeMemory::health` in `failover/zone_loop/evidence.rs`", "`volume_health`",
-                     "On a status that reads none of these, record the condition as ended."):
+                     "`VolumeMemory::health` in `failover/zone_loop/evidence.rs`", "`volume_health`", closing):
             with self.subTest(mark=mark):
                 self.assertIn(mark, ended)
+        with self.subTest("no end on the rows' states alone"):
+            self.assertNotIn("On a status that reads none of these, record the condition as ended.", ended)
+        with self.subTest("no end on a status value that can read `insufficient-data`"):
+            self.assertNotIn("with a status value for each volume", ended)
+        unvalued = ("Nor does a status show the end while a volume the listing shows in state `error` has no status "
+                    "value")
+        kept = "or that reply leaves the volume out: keep the page open and read the next status"
+        for mark in (unvalued,
+                     "where its status checks read `insufficient-data` in the `describe-volume-status` reply of this "
+                     "step's Action", kept, "`error_run` in the same file",
+                     "Where it is a shard's active volume, the count takes it as unknown, not as lost "
+                     "(`Builder::shard`)", "`assess` in `failover/zone_loop/plan.rs`",
+                     "so the shard's row reads none of the states this step names while the volume stands in `error`"):
+            with self.subTest("a volume in `error` with no status value", mark=mark):
+                self.assertIn(mark, ended)
+        with self.subTest("a volume in `error` with no status value, in the step's order"):
+            self.assertLess(-1, ended.find(unvalued))
+            self.assertLess(ended.find(unvalued), ended.find(kept))
+            self.assertLess(ended.find(kept), ended.find(closing))
+        with self.subTest("the reply the step reads the status value in"):
+            self.assertIn("their status checks with `describe-volume-status` under the same zone filter",
+                          step_field(text, "G1", "Action"))
+        crates = ROOT / "crates"
+        for path, code in (("kestrike-aws/src/ec2/volumes.rs",
+                            "status: status.unwrap_or(VolumeStatus::InsufficientData),"),
+                           ("kestrike-aws/src/ec2/volumes.rs",
+                            '"insufficient-data" => VolumeStatus::InsufficientData,'),
+                           ("kestrike/src/failover/zone_loop/evidence.rs",
+                            "VolumeStatus::InsufficientData => None,"),
+                           ("kestrike/src/failover/zone_loop/evidence.rs",
+                            "VolumeStatus::Ok => Some(true),\n        VolumeStatus::Warning | VolumeStatus::Impaired "
+                            "=> Some(false),"),
+                           ("kestrike/src/failover/zone_loop/evidence.rs",
+                            "let condition = condition?;\n    let ok = status_ok(condition.status)?;\n"),
+                           ("kestrike/src/failover/zone_loop/evidence.rs",
+                            "if condition.state != ListedVolumeState::Error || status_ok(condition.status).is_none() "
+                            "{\n        return 0;\n    }"),
+                           ("kestrike/src/failover/zone_loop/plan.rs", "Some(Health::Available) | None => {}"),
+                           ("kestrike/src/failover/report/status/build.rs",
+                            "count_one(&mut self.part.volumes[health_at(records.judgement.health)]);"),
+                           ("kestrike/src/failover/report/status/part.rs", "None => unjudged,")):
+            with self.subTest("the code the case is written from", path=path, code=code):
+                self.assertEqual((crates / path).read_text(encoding="utf-8").count(code), 1)
         # The guard holds a record whose store read was incomplete, so the alarm stands whatever EC2 lists, and a
         # tick with no whole volume listing judges no health, so its count says nothing of the volume: the step
         # reads both flags ahead of the listing, and its exit on a listing with no volume in `error` follows them.
