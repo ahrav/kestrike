@@ -21,8 +21,8 @@ const UTF8_MARK: &[u8] = b"\xef\xbb\xbf";
 /// A [`Refusal::refused`] `<what> is not JSON: <reason>`: for bytes that are no UTF-8, the reason
 /// `the bytes are not UTF-8 from byte <offset>`; for text that is no JSON value, the reader's reason and
 /// its offset, nesting past [`json::MAX_DEPTH`] and an integer of more than
-/// [`json::MAX_INTEGER_DIGITS`] digits included. [`Refusal::unfit`] where a reservation for a container
-/// or a text of the value fails.
+/// [`json::MAX_INTEGER_DIGITS`] digits included. [`Refusal::unfit`] where a reservation fails that
+/// [`json::try_parse`] lists under its errors.
 pub fn parse(data: &[u8], what: &Text) -> Result<Value, Refusal> {
     let refused = |reason: Text| Refusal::refused(text!(what, " is not JSON: ", reason));
     let (skipped, decoded) = decoded(data, what)?;

@@ -407,8 +407,9 @@ pub fn parse(text: &str) -> Result<Value, Error> {
 ///
 /// # Errors
 ///
-/// The outer error stands for a container, a text, an integer's digits or the folded text of a float
-/// token longer than 64 bytes that found no room. The reader drops the values it has already read.
+/// The outer error stands for a container, a text, an integer's digits, the folded text of a float
+/// token longer than 64 bytes or the index of an object's keys, which the reader reserves once the
+/// object holds 64 members, that found no room. The reader drops the values it has already read.
 pub fn try_parse(text: &str) -> Result<Result<Value, Error>, Unfit> {
     match Reader::new(text, Mode::Keep).document() {
         Ok(value) => Ok(Ok(value)),
