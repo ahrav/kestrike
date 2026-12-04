@@ -1108,6 +1108,16 @@ pub(crate) fn same_node(sys: &Path, rdev: u64, serial: &str, expected: &Recorded
     shown_attribute(sys, &node_serial(sys, rdev)).as_deref() == Some(serial)
         && read("nsid") == Some(expected.nsid().to_string())
         && sectors.and_then(|sectors| sectors.checked_mul(512)) == Some(expected.capacity())
+        && node_function(sys, rdev).as_deref() == Some(expected.bdf())
+}
+
+/// `node_function` returns the controller's PCI address when the PCI function's `uevent` for `rdev` contains exactly
+/// one `PCI_SLOT_NAME=` line.
+pub(crate) fn node_function(sys: &Path, rdev: u64) -> Option<String> {
+    let uevent = shown_attribute(sys, &node_entry(sys, rdev).join("device/device/uevent"))?;
+    let mut stated = (uevent.lines()).filter_map(|line| line.strip_prefix("PCI_SLOT_NAME="));
+    let function = stated.next()?;
+    stated.next().is_none().then(|| function.to_owned())
 }
 
 pub(crate) fn returned(host: &dyn Reads, serial: &str, whole: &Recorded) -> Option<Resolved> {

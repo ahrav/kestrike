@@ -2693,7 +2693,12 @@ fn the_read_behind_a_release_holds_the_opened_node_to_the_record_its_caller_hold
     std::fs::remove_file(mappings_path(&bound.state)).unwrap();
     let rdev = libc::makedev(259, 3);
     let entry = node_entry(binder.host().sys(), rdev);
-    std::fs::create_dir_all(entry.join("device")).unwrap();
+    std::fs::create_dir_all(entry.join("device/device")).unwrap();
+    let at = |bdf: &str| {
+        let function = format!("DRIVER=nvme\nPCI_SLOT_NAME={bdf}\n");
+        std::fs::write(entry.join("device/device/uevent"), function).unwrap();
+    };
+    at(record.bdf());
     let node = |nsid: u32, bytes: u64, serial: &str| {
         std::fs::write(entry.join("nsid"), format!("{nsid}\n")).unwrap();
         std::fs::write(entry.join("size"), format!("{}\n", bytes / 512)).unwrap();
@@ -2720,6 +2725,9 @@ fn the_read_behind_a_release_holds_the_opened_node_to_the_record_its_caller_hold
     assert_eq!(settle(&binder, Some(&record)), ok, "the record's node");
     let elsewhere = moved(&record, ELSEWHERE);
     assert_eq!(settle(&binder, Some(&elsewhere)), unopened, "an address");
+    at(ELSEWHERE);
+    assert_eq!(settle(&binder, Some(&record)), unopened, "a node's address");
+    at(record.bdf());
     node(nsid, bytes / 2, SERIAL);
     assert_eq!(settle(&binder, Some(&record)), unopened, "a capacity");
     assert_eq!(settle(&binder, None), ok, "no record: the serial alone");

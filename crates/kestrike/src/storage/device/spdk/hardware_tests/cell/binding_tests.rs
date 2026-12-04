@@ -2069,6 +2069,8 @@ fn the_kernel_read_takes_the_volume_at_the_released_record_s_address_and_namespa
     let (nsid, sectors) = (bound.recorded.nsid(), bound.recorded.capacity() / 512);
     written(entry.join("nsid"), &format!("{nsid}\n"));
     written(entry.join("size"), &format!("{sectors}\n"));
+    let function = format!("PCI_SLOT_NAME={}\n", bound.recorded.bdf());
+    written(entry.join("device/device/uevent"), &function);
     let shows = |serial: &str| {
         written(entry.join("device/serial"), &format!("{serial:<20}\n"));
         super::measure::same_node(bound.host.sys(), rdev, SERIAL, &bound.recorded)
