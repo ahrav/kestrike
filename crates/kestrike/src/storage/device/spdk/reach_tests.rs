@@ -1917,7 +1917,8 @@ fn a_restart_over_a_mapping_that_differs_from_the_entry_its_fencer_was_built_fro
         Err(SpdkAttachError::DeviceLock(std::io::ErrorKind::WouldBlock)),
         "premise: under the mapped entry the attach reaches the device lock the test holds"
     );
-    let rows: [FieldChange; 8] = [
+    let rows: [FieldChange; 9] = [
+        ("volume", |entry| entry.volume.push('x')),
         ("bdf", |entry| entry.bdf = "0000:5e:12.4".into()),
         ("nsid", |entry| entry.nsid += 1),
         ("sector_size", |entry| entry.sector_size *= 2),
