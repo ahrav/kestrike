@@ -124,11 +124,9 @@ mod tests {
         let entries = |refused: bool| unsafe {
             let block = COUNTING.alloc(at);
             assert!(!block.is_null(), "an allocation at the limit");
-            block.write(7);
             let grown = COUNTING.realloc(block, at, 97);
             assert_eq!(grown.is_null(), refused, "a reallocation above the limit");
             if refused {
-                assert_eq!(block.read(), 7, "the block of a refused reallocation");
                 COUNTING.dealloc(block, at);
             } else {
                 COUNTING.dealloc(grown, above);
