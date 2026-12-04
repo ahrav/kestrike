@@ -434,11 +434,11 @@ fn an_incomplete_or_interleaved_store_history_earns_no_fallback_witness() {
         let records = &mut report.evidence.histories[FAULTED].1;
         let named = records[at - 1];
         let next = crate::net::ownership::ShardGeneration::new(named.generation.get() + 1);
-        let other = ShardRecord {
+        let flipped = hosts::emptied(&ShardRecord {
             generation: next.expect("a generation"),
             ..named
-        };
-        records.insert(at, other);
+        });
+        records.insert(at, flipped);
         let stored = &mut report.evidence.shard_versions[FAULTED].1;
         let last = *stored.last().expect("a stored version");
         stored.push(last + 1);
@@ -447,7 +447,7 @@ fn an_incomplete_or_interleaved_store_history_earns_no_fallback_witness() {
     assert_eq!(
         judged(&damaged, &interleaved).rule(),
         checkpoint,
-        "a record of another generation between the named record and the clear"
+        "a flip's record between the named record and the clear"
     );
     // The warm run's report gains a later tenure that the checkpoint rule admits as a drop: a bump, its clear, the
     // tenure's activation with no recovery and one receipt.
