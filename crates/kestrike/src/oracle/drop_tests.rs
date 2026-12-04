@@ -1263,6 +1263,83 @@ fn a_capture_behind_the_drop_carries_the_member_only_while_the_capturing_tenure_
     assert!(unexpected.is_empty(), "{unexpected:#?}");
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Miss {
+    BehindTheCapture,
+    AheadOfTheCapture,
+    Absent,
+    AtThePublicationsSecond,
+    InTheFirstTenure,
+}
+
+fn published_around_the_capture(miss: Miss) -> (History, OpId) {
+    let mut s = Script::new();
+    let first = s.begin_publish(K, A, BODY, None);
+    s.close_custody(first, Outcome::NoInformation(NoInformation::TimedOut));
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), None);
+    let mut second = s.begin_publish(K, A, BODY, None);
+    second.set_clock(ClockSample::Seconds(5));
+    let mut missed = |s: &mut Script, second: u64| {
+        let open = s.begin_lookup(K, ClockSample::Seconds(second));
+        s.end_lookup(open, MISSING, None);
+    };
+    if miss == Miss::AheadOfTheCapture {
+        missed(&mut s, 1);
+    }
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    match miss {
+        Miss::BehindTheCapture => missed(&mut s, 1),
+        Miss::AtThePublicationsSecond => missed(&mut s, 5),
+        Miss::InTheFirstTenure => {
+            s.in_tenure(Some(Tenure::INITIAL));
+            missed(&mut s, 1);
+            s.in_tenure(None);
+        }
+        Miss::AheadOfTheCapture | Miss::Absent => {}
+    }
+    s.close(second, Some(Outcome::Acknowledged));
+    s.activate(RECOVERED, Some(T1_THIRD), Some(OTHER_CUT));
+    s.restore(K, A, OTHER_CUT);
+    let hit = s.lookup(K, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    (s.finish(), hit)
+}
+
+#[test]
+fn a_publication_that_every_legal_order_places_behind_the_capture_does_not_vouch_for_it() {
+    let (served, hit) = published_around_the_capture(Miss::BehindTheCapture);
+    let publication = (served.rows().iter())
+        .rfind(|row| row.kind == ActionKind::Publish)
+        .expect("the cold tenure's publication");
+    let capture = (served.rows().iter())
+        .rfind(|row| row.kind == ActionKind::Captured)
+        .expect("the capture behind the drop");
+    let miss = (served.rows().iter())
+        .find(|row| row.kind == ActionKind::Lookup && row.outcome == Some(MISSING))
+        .expect("the miss");
+    assert!(publication.invoked < capture.responded && capture.responded < miss.invoked);
+    assert!(miss.responded < publication.responded);
+    assert_eq!((miss.sample(), publication.sample()), (Some(1), Some(5)));
+    assert_eq!(publication.outcome, Some(Outcome::Acknowledged));
+    assert!(revived_at(&served, hit), "{:?}", check(&served));
+    let mut unexpected = Vec::new();
+    for miss in [
+        Miss::AheadOfTheCapture,
+        Miss::Absent,
+        Miss::AtThePublicationsSecond,
+        Miss::InTheFirstTenure,
+    ] {
+        let vouched = check(&published_around_the_capture(miss).0);
+        if !matches!(vouched, Verdict::Pass(_)) {
+            unexpected.push(format!("{miss:?}: {vouched:?}"));
+        }
+    }
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
+}
+
 fn restored_through(tenures: u64) -> (History, OpId) {
     let mut s = Script::new();
     s.publish(K, A, BODY);

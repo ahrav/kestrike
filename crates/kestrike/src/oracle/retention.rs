@@ -706,7 +706,7 @@ impl Member<'_> {
                 && recorder.at.0 < until
                 && self.held_while(
                     recorder,
-                    &|publication| until < publication.interval().0,
+                    &|held| precedes(self.live, capture, held, tenure, self.log),
                     until,
                     &kept,
                 )
