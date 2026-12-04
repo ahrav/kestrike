@@ -747,7 +747,7 @@ fn the_device_rig_takes_the_shape_s_depth_for_its_queue_its_attach_and_io() {
         (measure, "        depth: of.shape.values().table_depth,\n"),
         (
             measure,
-            "        shape,\n        cpus,\n        generator: serde_json::Value::Null,\n        hugepages,\n    };\n    let binder",
+            "        shape,\n        cpus,\n        generator: serde_json::Value::Null,\n        hugepages,\n    };\n    let mut now",
         ),
         (device, "            depth: self.depth,\n"),
         (device, "            requested(self.depth),\n"),

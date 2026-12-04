@@ -212,7 +212,7 @@ fn a_variable_that_is_present_and_undecodable_is_refused_by_its_name() {
     );
     let source = include_str!("measure.rs");
     assert!(
-        source.contains("command(&|name| std::env::var_os(name))")
+        source.contains("command(&|name| std::env::var_os(name), &ebs)")
             && !source.contains("std::env::var("),
         "the measure command reads the process environment through `var_os` alone"
     );

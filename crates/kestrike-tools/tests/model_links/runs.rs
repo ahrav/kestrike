@@ -434,9 +434,6 @@ fn a_pipe_with_a_copy_of_its_reading_end_left_is_not_unread() {
     assert_eq!(unwritten, Err(io::ErrorKind::BrokenPipe));
 }
 
-/// When `model-links` writes to `/dev/full`, a pipe with no reader or a descriptor opened read-only, it
-/// exits with status 120 for checks, usage errors and help. Writing to `/dev/null` keeps status 0 for a
-/// passing check or help and 2 for a failed check or usage error.
 /// The tool's stream that an arm gives its sink. The arm pipes the other stream.
 #[derive(Clone, Copy)]
 enum Stream {
@@ -466,6 +463,9 @@ fn unregistered(tree: &Tree) {
     fs::remove_file(tree.path(REGISTRY)).expect("the registry is removed");
 }
 
+/// When `model-links` writes to `/dev/full`, a pipe with no reader or a descriptor opened read-only, it
+/// exits with status 120 for checks, usage errors and help. Writing to `/dev/null` keeps status 0 for a
+/// passing check or help and 2 for a failed check or usage error.
 #[test]
 fn a_line_that_cannot_be_written_exits_120() {
     let check = |root: &OsStr| vec![os("check"), os("--root"), root.to_owned()];

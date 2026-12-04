@@ -957,7 +957,8 @@ fn control_a_planned_run_whose_record_returns_to_an_earlier_checkpoint_or_alters
     let order = |named: NamedCheckpoint| (named.session, named.capture);
     // `report` with one version more of cell `at`'s record for each listed checkpoint, each a copy of the last
     // version but for the checkpoint it names, under the store version after the one before it, and with a
-    // recorded capture of each that the added version publishes. A checkpoint the run recorded keeps its own row.
+    // recorded capture of each that the added version publishes, landed at the store version before that one. A
+    // checkpoint the run recorded keeps its own row.
     let with = |report: &Report, at: usize, named: &[NamedCheckpoint]| {
         let mut edited = report.clone();
         let stored = &mut edited.evidence.shard_versions[at].1;
@@ -969,7 +970,7 @@ fn control_a_planned_run_whose_record_returns_to_an_earlier_checkpoint_or_alters
             named
                 .iter()
                 .zip(added)
-                .map(|(&named, at)| (named, 0, Some(at))),
+                .map(|(&named, at)| (named, 0, Some(at - 1))),
         );
         let versions = &mut edited.evidence.histories[at].1;
         let last = *versions.last().unwrap();
