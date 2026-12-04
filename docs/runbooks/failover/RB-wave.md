@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 20 |
+| Revision | 21 |
 | Status | DRAFT |
 | Outcome | The wave restarts its zone and color's hosts that own a shard in place under the deploy gate and reads `Done`, or it stands halted or held with no further admission, where an admitted action is released only on its evidence or by an approved `Abandon` (step 7) and an action with neither stands unreleased. |
 | Applies to / excludes | One wave: the shards whose owners are hosts of one zone and one deployment color. Excludes a rollback ([RB-rollback](RB-rollback.md)) and a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
@@ -251,8 +251,13 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   watched action's shard to find it. Where that other blocker is `OwnerNotReady`, or is `SelfSuspect` or
   `QuorumUnreachable` in state `Protected`, the owner no longer reads live, and the hold is a recorded-holder
   hold or a device-failure hold of the last report the loop holds for that host),
-  `withdrawal`, `load-damage`, `takeover` (a shard record changed owner with no transfer of the gate behind it, or
-  a handoff's target holds the shard by a takeover: [RB-handoff](RB-handoff.md) step 4's Deviation),
+  `withdrawal`, `load-damage`, `takeover` (a shard record changed owner with no transfer of the gate behind it, a
+  handoff's target holds the shard by a takeover: [RB-handoff](RB-handoff.md) step 4's Deviation, or a watched
+  restart's own host does: its entry at the record's tenure reads `entries.recovery.kind` `takeover` while the
+  record names it owner at the restart's generation and above the attempt counter the restart was admitted at, so
+  the host took the shard back after another host held it; a restart the gate had not released keeps its slot,
+  and an entry that reads `restart`, `lineage` or no kind there is graded on its evidence (`took_over` in
+  `failover/rollout/grade.rs`); escalate),
   `replacement-held` ([RB-correlated-hold](RB-correlated-hold.md); the gate latches this reason from the survey on
   the tick a `Replacing` shard's correlated hold comes due, ahead of the hold's write. Where that write did not
   commit and the other volume recovered, the row still reads `Replacing` and the receipt `held: false`:
