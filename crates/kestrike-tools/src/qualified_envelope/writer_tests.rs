@@ -5,20 +5,25 @@
 //! directory, and compares the outcome with each directory written back as its marker.
 
 use std::ffi::OsStr;
-use std::fs::{self, DirBuilder, OpenOptions, Permissions};
+use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
+use crate::fixtures::close;
+use crate::heap;
 use crate::json::{self, Integer, Object, Value};
 use crate::paths::tests::Scratch as Owned;
 use crate::python::{hexdigest, truthy};
-use crate::qualified_envelope::records::{checkout_path, exhausted};
+use crate::qualified_envelope::records::{
+    Unread, checkout_path, exhausted, pure, read_closed, read_json, sha256,
+};
 use crate::qualified_envelope::{
-    ACCELERATORS, Accel, Args, AsanArgs, Basis, Domain, QemuArgs, Refusal, Run, deadline_gaps,
-    envelope, envelope_text, measurement_gaps,
+    ACCELERATORS, Accel, Args, AsanArgs, Basis, Domain, QemuArgs, Refusal, Run, WriterFault,
+    deadline_gaps, envelope, envelope_text, measurement_gaps,
 };
 use crate::text::Text;
 
@@ -137,6 +142,124 @@ struct Scratch {
     _owned: Owned,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Root {
+    Top,
+    Case,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Action {
+    Text { written: Text, placed: bool },
+    Hex(Vec<u8>),
+    Remove,
+    Directory,
+    Link(Text),
+    Mode(u32),
+}
+
+/// The runner decodes every `Plant` in a row before any plant acts.
+#[derive(Debug)]
+struct Plant {
+    root: Root,
+    names: Vec<Text>,
+    action: Action,
+}
+
+const ACTIONS: [&str; 6] = ["text", "hex", "remove", "directory", "link", "mode"];
+
+fn components(written: &Text) -> Vec<Text> {
+    let mut names = vec![Text::new()];
+    for code in written.code_points() {
+        if code == u32::from(b'/') {
+            names.push(Text::new());
+        } else if let Some(name) = names.last_mut() {
+            name.push_code_point(code)
+                .expect("a code point of a text lies at or below U+10FFFF");
+        }
+    }
+    names
+}
+
+/// `decoded` requires a path starting with `<top>/` or `<case>/` followed by one or more names, and
+/// panics for a name that is empty, equals `.` or `..`, or contains NUL. It accepts only `path`,
+/// `placed` and keys from `ACTIONS`, and requires exactly one action key and the value `true` for each
+/// supplied flag.
+fn decoded(plant: &Value) -> Plant {
+    let plant = object(plant, "a plant");
+    let written = text(plant.get("path").expect("a plant names its path"), "a path");
+    let mut names = components(written);
+    let root = match names.remove(0) {
+        marker if marker == "<top>" => Root::Top,
+        marker if marker == "<case>" => Root::Case,
+        _ => panic!("a plant's path starts with <top>/ or <case>/: {written}"),
+    };
+    let single = |name: &Text| {
+        !name.is_empty()
+            && *name != "."
+            && *name != ".."
+            && name.code_points().all(|code| code != 0)
+    };
+    assert!(
+        !names.is_empty() && names.iter().all(single),
+        "a plant names one or more single names below its directory: {written}"
+    );
+    for (key, _) in plant.iter() {
+        let known =
+            *key == "path" || *key == "placed" || ACTIONS.iter().any(|action| key == action);
+        assert!(known, "a plant holds no key {key}: {plant:?}");
+    }
+    let actions: Vec<&str> = ACTIONS
+        .into_iter()
+        .filter(|action| plant.get(action).is_some())
+        .collect();
+    let [action] = actions[..] else {
+        panic!("a plant names one action: {plant:?}");
+    };
+    let flag = |key: &str| match plant.get(key) {
+        Some(Value::Bool(true)) => true,
+        None if key == "placed" => false,
+        other => panic!("the plant's {key} is true, not {other:?}"),
+    };
+    let placed = flag("placed");
+    assert!(
+        !placed || action == "text",
+        "a placed plant writes a text: {plant:?}"
+    );
+    let value = plant.get(action).expect("the plant holds its action");
+    let action = match action {
+        "text" => Action::Text {
+            written: text(value, "a planted text").clone(),
+            placed,
+        },
+        "hex" => Action::Hex(unhex(text(value, "hex"))),
+        "remove" => {
+            flag("remove");
+            Action::Remove
+        }
+        "directory" => {
+            flag("directory");
+            Action::Directory
+        }
+        "link" => Action::Link(text(value, "a link's target").clone()),
+        _ => match value {
+            Value::Integer(mode) => {
+                Action::Mode(mode.to_string().parse().expect("a mode fits a u32"))
+            }
+            other => panic!("a mode is an integer, not {other:?}"),
+        },
+    };
+    Plant {
+        root,
+        names,
+        action,
+    }
+}
+
+fn is_link(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|status| status.file_type().is_symlink())
+}
+
 impl Scratch {
     fn new() -> Self {
         Self::within(Owned::new("envelope"))
@@ -159,26 +282,35 @@ impl Scratch {
         }
     }
 
+    /// `place` writes each marker of `written` as its directory in one pass, so the text a directory's
+    /// name brings remains literal.
     fn place(&self, written: &Text) -> Text {
-        written
-            .replace(&Text::from("<top>"), &Text::from_os(self.top.as_os_str()))
-            .replace(&Text::from("<case>"), &Text::from_os(self.case.as_os_str()))
-    }
-
-    /// `path` panics for a planted path outside the two directories or with a `..` step.
-    fn path(&self, written: &Text) -> PathBuf {
-        let inside = ["<top>/", "<case>/"]
-            .iter()
-            .any(|marker| written.as_bytes().starts_with(marker.as_bytes()));
-        let stepped = written
-            .as_bytes()
-            .split(|&byte| byte == b'/')
-            .any(|name| name == b"..");
-        assert!(
-            inside && !stepped,
-            "a plant stays in its directories: {written}"
-        );
-        self.target(written)
+        let codes: Vec<u32> = written.code_points().collect();
+        let markers = [("<top>", &self.top), ("<case>", &self.case)];
+        let mut placed = Text::new();
+        let mut at = 0;
+        while at < codes.len() {
+            let marked = markers.iter().find(|(marker, _)| {
+                codes[at..]
+                    .iter()
+                    .copied()
+                    .take(marker.len())
+                    .eq(marker.bytes().map(u32::from))
+            });
+            match marked {
+                Some((marker, directory)) => {
+                    placed.push_text(&Text::from_os(directory.as_os_str()));
+                    at += marker.len();
+                }
+                None => {
+                    placed
+                        .push_code_point(codes[at])
+                        .expect("a code point of a text lies at or below U+10FFFF");
+                    at += 1;
+                }
+            }
+        }
+        placed
     }
 
     fn target(&self, written: &Text) -> PathBuf {
@@ -189,14 +321,71 @@ impl Scratch {
         )
     }
 
-    /// `mark` writes each directory back as its marker in a sentence or a returned path. A fault that
-    /// writes its path through `repr` matches the raw spelling where the directories' names hold no
-    /// quote and no backslash.
-    fn mark(&self, written: &Text) -> String {
+    /// `inside` joins the plant's names to its directory and panics where a directory above the plant's
+    /// own entry is a symlink, whose target can lie outside the plant's root.
+    fn inside(&self, plant: &Plant) -> PathBuf {
+        let mut path = match plant.root {
+            Root::Top => self.top.clone(),
+            Root::Case => self.case.clone(),
+        };
+        let (leaf, parents) = plant.names.split_last().expect("a plant names a name");
+        for name in parents {
+            path.push(name.to_os().expect("a planted name is encodable"));
+            match fs::symlink_metadata(&path) {
+                Ok(status) => assert!(
+                    !status.file_type().is_symlink(),
+                    "a plant's parent {} is no link",
+                    path.display()
+                ),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => panic!("the status of {} is read: {error}", path.display()),
+            }
+        }
+        path.push(leaf.to_os().expect("a planted name is encodable"));
+        path
+    }
+
+    fn marked(&self, written: &Text) -> Text {
         written
             .replace(&Text::from_os(self.top.as_os_str()), &Text::from("<top>"))
             .replace(&Text::from_os(self.case.as_os_str()), &Text::from("<case>"))
-            .to_string()
+    }
+
+    /// `mark` writes each directory back as its marker in a sentence or a returned path.
+    fn mark(&self, written: &Text) -> String {
+        self.marked(written).to_string()
+    }
+
+    fn mark_shown(&self, shown: &str) -> String {
+        let spelled = |path: &Path| Text::from_os(path.as_os_str()).to_string();
+        shown
+            .replace(&spelled(&self.top), "<top>")
+            .replace(&spelled(&self.case), "<case>")
+    }
+
+    /// `mark_fault` writes each directory back as its marker in the fault's paths ahead of its display,
+    /// which escapes a path's characters by its own rules.
+    fn mark_fault(&self, fault: WriterFault) -> String {
+        let path = |path: Text| self.marked(&path);
+        let marked = match fault {
+            WriterFault::Gap(fault) => WriterFault::Gap(fault),
+            WriterFault::Undecoded { path: at } => WriterFault::Undecoded { path: path(at) },
+            WriterFault::Unencodable { path: at } => WriterFault::Unencodable { path: path(at) },
+            WriterFault::Exhausted { path: at } => WriterFault::Exhausted { path: path(at) },
+            WriterFault::Unchecked { path: at, error } => WriterFault::Unchecked {
+                path: path(at),
+                error: self.mark_shown(&error),
+            },
+            WriterFault::Unresolved { path: at, error } => WriterFault::Unresolved {
+                path: path(at),
+                error: self.mark_shown(&error),
+            },
+            WriterFault::Reference { path: at, found } => WriterFault::Reference {
+                path: path(at),
+                found,
+            },
+        };
+        marked.to_string()
     }
 
     /// `mark_json` writes each directory back as its marker in an envelope's text, which spells the
@@ -211,12 +400,8 @@ impl Scratch {
             .replace(&escaped(&self.case), "<case>")
     }
 
-    fn plant(&mut self, plant: &Value) {
-        let plant = object(plant, "a plant");
-        let path = self.path(text(
-            plant.get("path").expect("a plant names its path"),
-            "a path",
-        ));
+    fn plant(&mut self, plant: &Plant) {
+        let path = self.inside(plant);
         let parent = path.parent().expect("a planted path has a parent");
         let directories = || {
             DirBuilder::new()
@@ -225,16 +410,7 @@ impl Scratch {
                 .create(parent)
                 .expect("a plant's parent is made");
         };
-        let set = |key: &str| match plant.get(key) {
-            None => false,
-            Some(Value::Bool(true)) => true,
-            Some(other) => panic!("the plant's {key} is true, not {other:?}"),
-        };
-        if let Some(bytes) = plant
-            .get("text")
-            .map(|written| utf8(text(written, "a planted text")).as_bytes().to_vec())
-            .or_else(|| plant.get("hex").map(|written| unhex(text(written, "hex"))))
-        {
+        let write = |bytes: &[u8]| {
             directories();
             if fs::symlink_metadata(&path).is_ok() {
                 fs::remove_file(&path).expect("the layout's file is removed");
@@ -244,30 +420,55 @@ impl Scratch {
                 .create_new(true)
                 .mode(0o600)
                 .open(&path)
-                .and_then(|mut file| file.write_all(&bytes))
+                .and_then(|mut file| file.write_all(bytes))
                 .expect("a planted file is written");
-        } else if set("remove") {
-            let status = fs::symlink_metadata(&path).expect("a removed entry stands");
-            if status.is_dir() {
-                fs::remove_dir_all(&path).expect("a directory is removed");
-            } else {
-                fs::remove_file(&path).expect("a file is removed");
+        };
+        match &plant.action {
+            Action::Text { written, placed } => {
+                let placed = placed.then(|| self.place(written));
+                match placed {
+                    Some(placed) => write(
+                        placed
+                            .to_os()
+                            .expect("a placed text is encodable")
+                            .as_bytes(),
+                    ),
+                    None => write(utf8(written).as_bytes()),
+                }
             }
-        } else if set("directory") {
-            DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(&path)
-                .expect("a planted directory is made");
-        } else if let Some(target) = plant.get("link") {
-            directories();
-            symlink(self.target(text(target, "a link's target")), &path).expect("a link is made");
-        } else if let Some(Value::Integer(mode)) = plant.get("mode") {
-            let mode = mode.to_string().parse().expect("a mode fits a u32");
-            fs::set_permissions(&path, Permissions::from_mode(mode)).expect("a mode is set");
-            self.locked.push(path);
-        } else {
-            panic!("a plant names one action: {plant:?}");
+            Action::Hex(bytes) => write(bytes),
+            Action::Remove => {
+                let status = fs::symlink_metadata(&path).expect("a removed entry stands");
+                if status.is_dir() {
+                    fs::remove_dir_all(&path).expect("a directory is removed");
+                } else {
+                    fs::remove_file(&path).expect("a file is removed");
+                }
+            }
+            Action::Directory => {
+                DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(&path)
+                    .expect("a planted directory is made");
+            }
+            Action::Link(target) => {
+                directories();
+                symlink(self.target(target), &path).expect("a link is made");
+            }
+            Action::Mode(mode) => {
+                assert!(!is_link(&path), "a mode plant names no link");
+                fs::set_permissions(&path, Permissions::from_mode(*mode)).expect("a mode is set");
+                self.locked.push(path);
+            }
+        }
+    }
+
+    /// If decoding any plant panics, `planted` leaves the scratch directories unchanged.
+    fn planted<'a>(&mut self, plants: impl IntoIterator<Item = &'a Value>) {
+        let plants: Vec<Plant> = plants.into_iter().map(decoded).collect();
+        for plant in &plants {
+            self.plant(plant);
         }
     }
 }
@@ -275,7 +476,9 @@ impl Scratch {
 impl Drop for Scratch {
     fn drop(&mut self) {
         for path in &self.locked {
-            let _ = fs::set_permissions(path, Permissions::from_mode(0o700));
+            if !is_link(path) {
+                let _ = fs::set_permissions(path, Permissions::from_mode(0o700));
+            }
         }
     }
 }
@@ -292,12 +495,12 @@ fn unhex(written: &Text) -> Vec<u8> {
         .collect()
 }
 
-/// `locks` flags a row with a plant of a `mode` key, so `found` skips it where the effective user id
-/// is 0, whose reads ignore the mode.
+/// `locks` flags a row with a plant of a mode, so `found` skips it where the effective user id is 0,
+/// whose reads ignore the mode.
 fn locks(row: &Row) -> bool {
     row.plants
         .iter()
-        .any(|plant| object(plant, "a plant").get("mode").is_some())
+        .any(|plant| matches!(decoded(plant).action, Action::Mode(_)))
 }
 
 fn superuser() -> bool {
@@ -367,23 +570,14 @@ fn arguments(row: &Row, scratch: &Scratch) -> Args {
 /// The writer's outcome on `row` over its own scratch directories, or `None` for a row that `locks`
 /// where the effective user is the superuser.
 fn found(row: &Row) -> Option<Found> {
-    if locks(row) && superuser() {
-        eprintln!(
-            "the row {} plants an unreadable entry and is skipped for the superuser",
-            row.name
-        );
-        return None;
-    }
-    Some(found_in(row, Scratch::new()))
+    (!(locks(row) && superuser())).then(|| found_in(row, Scratch::new()))
 }
 
 fn found_in(row: &Row, mut scratch: Scratch) -> Found {
     let layout = document()
         .get("layout")
         .expect("the document holds its layout");
-    for plant in list(layout, "the layout").iter().chain(row.plants) {
-        scratch.plant(plant);
-    }
+    scratch.planted(list(layout, "the layout").iter().chain(row.plants));
     let variable = |name: &str| row.environ.get(name).map(|value| text(value, name).clone());
     let run = Run {
         attempt: variable("GITHUB_RUN_ATTEMPT"),
@@ -398,19 +592,17 @@ fn found_in(row: &Row, mut scratch: Scratch) -> Found {
     match outcome {
         Ok(written) => Found::Envelope(scratch.mark_json(&envelope_text(&written))),
         Err(Refusal::Sentence(sentence)) => Found::Sentence(scratch.mark(&sentence)),
-        Err(Refusal::Fault(fault)) => {
-            Found::Fault(scratch.mark(&Text::from(fault.to_string().as_str())))
-        }
+        Err(Refusal::Fault(fault)) => Found::Fault(scratch.mark_fault(fault)),
     }
 }
 
-const LONG_NAME: &str = concat!(
-    "the status of <case>/",
+/// The 256 bytes of the last name of the runtime in the row `a runtime path whose last name is 256
+/// bytes`.
+const LONG: &str = concat!(
     "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
     "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
     "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
     "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
-    " is unread: File name too long (os error 36)"
 );
 
 /// The rows on which the writer's outcome differs from the script's, each with the writer's outcome: a
@@ -435,7 +627,7 @@ const OTHERWISE: [(&str, &str, Expected); 35] = [
     (
         "a runtime path whose last name is 256 bytes",
         "OSError: ",
-        Expected::Fault(LONG_NAME),
+        Expected::TooLong,
     ),
     (
         "an installs directory that cannot be searched",
@@ -665,9 +857,13 @@ const OTHERWISE: [(&str, &str, Expected); 35] = [
 enum Expected {
     Fault(&'static str),
     Sentence(&'static str),
+    /// The status fault of the runtime `<case>/` and [`LONG`], with the target's text of
+    /// `ENAMETOOLONG`.
+    TooLong,
 }
 
-/// `TAILS` maps row names to the text the writer places behind the colon: the JSON reader's error.
+/// `TAILS` maps row names to the text the writer places behind the colon: the JSON reader's error, or
+/// the writer's own text for a path the file system cannot encode.
 const TAILS: [(&str, &str); 5] = [
     (
         "a measurement path holding a NUL",
@@ -723,6 +919,13 @@ fn judged(row: &Row, found: Found) -> Result<Found, String> {
             script(recorded).starts_with(start)
                 && match (expected, found) {
                     (Expected::Fault(fault), Found::Fault(written)) => written == fault,
+                    (Expected::TooLong, Found::Fault(written)) => {
+                        *written
+                            == format!(
+                                "the status of <case>/{LONG} is unread: {}",
+                                io::Error::from_raw_os_error(libc::ENAMETOOLONG)
+                            )
+                    }
                     (Expected::Sentence(sentence), Found::Sentence(written)) => written == sentence,
                     _ => false,
                 }
@@ -778,22 +981,68 @@ fn group(group: &str) -> Vec<(&'static str, Option<Found>)> {
         .collect()
 }
 
+fn row_named<'a>(rows: &'a [Row], name: &str) -> &'a Row {
+    rows.iter()
+        .find(|row| row.name == name)
+        .unwrap_or_else(|| panic!("the document holds the row {name}"))
+}
+
+/// The rows that plant a mode, which the superuser reads past.
+const LOCKING: [&str; 19] = [
+    "an unreadable measurement",
+    "a runtime under a directory that cannot be searched",
+    "an unreadable record",
+    "unreadable bindings",
+    "an unreadable runtime",
+    "an unreadable artifact reference",
+    "an unreadable committed record",
+    "unreadable committed bindings",
+    "an unreadable initrd",
+    "a runtime under a directory that cannot be searched and an absent record",
+    "a measurement gap and a runtime under a directory that cannot be searched",
+    "a deadline gap and an unreadable runtime",
+    "a parent directory and an unreadable committed record",
+    "an unreadable committed record and another digest",
+    "an unreadable inventory",
+    "an installs directory that cannot be searched",
+    "a missing field and an installs directory that cannot be searched",
+    "an outputs directory that cannot be searched",
+    "no output line and an outputs directory that cannot be searched",
+];
+
 #[test]
 fn every_recorded_row_gives_the_script_s_outcome_or_its_stated_difference() {
     let rows = rows();
     let outcomes: Vec<Option<Result<Found, String>>> = rows.iter().map(checked).collect();
-    let skipped = outcomes.iter().filter(|outcome| outcome.is_none()).count();
+    let skipped: Vec<&str> = rows
+        .iter()
+        .zip(&outcomes)
+        .filter(|(_, outcome)| outcome.is_none())
+        .map(|(row, _)| row.name)
+        .collect();
     let differences: Vec<String> = outcomes
         .into_iter()
         .flatten()
         .filter_map(Result::err)
         .collect();
     assert!(differences.is_empty(), "{}", differences.join("\n"));
+    let mut locking: Vec<&str> = rows
+        .iter()
+        .filter(|row| locks(row))
+        .map(|row| row.name)
+        .collect();
+    locking.sort_unstable();
+    let mut listed = LOCKING.to_vec();
+    listed.sort_unstable();
+    assert_eq!(locking, listed, "the rows that plant a mode are LOCKING");
     if superuser() {
-        assert_eq!(skipped, rows.iter().filter(|row| locks(row)).count());
+        let mut skipped = skipped;
+        skipped.sort_unstable();
+        assert_eq!(skipped, listed, "the superuser skips the rows of LOCKING");
     } else {
         assert_eq!(
-            skipped, 0,
+            skipped,
+            Vec::<&str>::new(),
             "every row runs for a user other than the superuser"
         );
     }
@@ -812,34 +1061,44 @@ fn every_recorded_row_gives_the_script_s_outcome_or_its_stated_difference() {
     );
 }
 
-/// A row run under a scratch parent whose name JSON escapes, or whose name is no UTF-8, gives the
-/// script's outcome with each directory written back as its marker.
+/// A row run under a scratch parent whose name JSON and `repr` escape, or whose name is no UTF-8, gives
+/// the script's outcome with each directory written back as its marker.
 #[test]
 fn the_markers_stand_for_directories_whose_names_need_escapes() {
     let rows = rows();
-    let row = |name: &str| {
-        rows.iter()
-            .find(|row| row.name == name)
-            .unwrap_or_else(|| panic!("the document holds the row {name}"))
-    };
     let undecoded = Owned::new("envelope-undecoded");
     let parent = undecoded.0.join(OsStr::from_bytes(b"n\xff"));
     DirBuilder::new()
         .mode(0o700)
         .create(&parent)
         .expect("the parent is made");
+    let owners = || {
+        [
+            Owned::new("envelope-\"quoted\\back'\u{e9}"),
+            Owned::under(&parent, "envelope"),
+        ]
+    };
     for name in [
         "the asan envelope",
         "the qemu envelope",
         "a missing runtime",
+        "a record that is no UTF-8",
+        "a record path holding a NUL",
     ] {
-        for owned in [
-            Owned::new("envelope-\"quoted\\back\u{e9}"),
-            Owned::under(&parent, "envelope"),
-        ] {
+        for owned in owners() {
             let shown = owned.0.display().to_string();
-            let found = found_in(row(name), Scratch::within(owned));
-            judged(row(name), found).unwrap_or_else(|difference| panic!("{shown}: {difference}"));
+            let found = found_in(row_named(&rows, name), Scratch::within(owned));
+            judged(row_named(&rows, name), found)
+                .unwrap_or_else(|difference| panic!("{shown}: {difference}"));
+        }
+    }
+    for name in ["a loop of links", "a path holding a lone surrogate"] {
+        let row = resolved()
+            .into_iter()
+            .find(|row| resolved_member(row, "row") == Some(name))
+            .unwrap_or_else(|| panic!("the document holds the resolved row {name}"));
+        for owned in owners() {
+            resolved_agrees(row, resolved_in(row, Scratch::within(owned)));
         }
     }
 }
@@ -850,6 +1109,185 @@ fn a_read_buffer_that_cannot_be_allocated_is_told_from_the_system_s_enomem() {
     assert!(exhausted(&io::Error::from(io::ErrorKind::OutOfMemory)));
     assert!(!exhausted(&io::Error::from_raw_os_error(libc::ENOMEM)));
     assert!(!exhausted(&io::Error::from_raw_os_error(libc::EIO)));
+    assert!(!exhausted(&io::Error::from(io::ErrorKind::Other)));
+    let path = Text::from("<case>/record");
+    let refusal = |error: io::Error| Unread::of(error).refusal(&path, Some("record"));
+    assert_eq!(
+        refusal(io::Error::from(io::ErrorKind::OutOfMemory)),
+        Refusal::Fault(WriterFault::Exhausted { path: path.clone() })
+    );
+    let enomem = io::Error::from_raw_os_error(libc::ENOMEM).to_string();
+    assert_eq!(
+        refusal(io::Error::from_raw_os_error(libc::ENOMEM)),
+        Refusal::Sentence(Text::from(format!(
+            "unreadable record <case>/record: {enomem}"
+        )))
+    );
+}
+
+fn written_file(path: &Path, bytes: &[u8]) {
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .and_then(|mut file| file.write_all(bytes))
+        .expect("a case's file is written");
+}
+
+/// Under the 16 KiB heap limit, the JSON file holding 64 KiB of `a` bytes exhausts its read buffer,
+/// and the 4,000-element list exhausts the heap during parsing. All three reads succeed when the limit
+/// lifts.
+#[test]
+fn a_read_or_a_parse_that_finds_no_room_is_the_exhausted_fault() {
+    let owned = Owned::new("envelope-exhausted");
+    let (large, wide) = (owned.0.join("large.json"), owned.0.join("wide.json"));
+    written_file(
+        &large,
+        format!(r#"{{"pad": "{}"}}"#, "a".repeat(64 * 1024)).as_bytes(),
+    );
+    written_file(&wide, format!("[{}1]", "1,".repeat(3999)).as_bytes());
+    let (large, wide) = (
+        Text::from_os(large.as_os_str()),
+        Text::from_os(wide.as_os_str()),
+    );
+    let reads = || {
+        (
+            read_json(&large, "measurement"),
+            sha256(&large),
+            read_json(&wide, "measurement"),
+        )
+    };
+    let (unread, undigested, unparsed) = heap::limited(16 * 1024, reads);
+    let fault = |path: &Text| Refusal::Fault(WriterFault::Exhausted { path: path.clone() });
+    assert_eq!(unread, Err(fault(&large)));
+    assert_eq!(undigested.map(|_| ()), Err(fault(&large)));
+    assert_eq!(unparsed, Err(fault(&wide)));
+    let (read, digested, parsed) = reads();
+    assert!(read.is_ok() && digested.is_ok() && parsed.is_ok());
+}
+
+/// A close error overrides either read outcome; a successful close preserves each read's own outcome.
+#[test]
+fn a_failed_close_takes_the_place_of_the_read_s_outcome() {
+    let owned = Owned::new("envelope-close");
+    let file = owned.0.join("file");
+    written_file(&file, b"bytes");
+    let failing = |file: File| {
+        close(file)?;
+        Err(io::Error::from_raw_os_error(libc::EIO))
+    };
+    let code = |outcome: io::Result<Vec<u8>>| outcome.map_err(|error| error.raw_os_error());
+    assert_eq!(code(read_closed(&file, close)), Ok(b"bytes".to_vec()));
+    assert_eq!(code(read_closed(&file, failing)), Err(Some(libc::EIO)));
+    assert_eq!(code(read_closed(&owned.0, close)), Err(Some(libc::EISDIR)));
+    assert_eq!(code(read_closed(&owned.0, failing)), Err(Some(libc::EIO)));
+}
+
+/// `decoded` panics on every `REFUSED` input. Attempting to remove `<top>/` leaves the top directory in
+/// place.
+#[test]
+fn a_plant_outside_its_directories_or_of_no_single_action_is_refused() {
+    const REFUSED: [&str; 14] = [
+        r#"{"path": "/elsewhere", "text": "x"}"#,
+        r#"{"path": "<case>/../x", "text": "x"}"#,
+        r#"{"path": "<top>/", "remove": true}"#,
+        r#"{"path": "<case>/", "text": "x"}"#,
+        r#"{"path": "<top>/.", "text": "x"}"#,
+        r#"{"path": "<top>//x", "text": "x"}"#,
+        r#"{"path": "<case>/./x", "text": "x"}"#,
+        r#"{"path": "<case>/x", "text": "x", "remove": true}"#,
+        r#"{"path": "<case>/x", "text": "x", "colour": 1}"#,
+        r#"{"path": "<case>/x", "remove": false}"#,
+        r#"{"path": "<case>/x", "remove": null}"#,
+        r#"{"path": "<case>/x", "directory": false}"#,
+        r#"{"path": "<case>/x", "hex": "00", "placed": true}"#,
+        r#"{"path": "<case>/x"}"#,
+    ];
+    for plant in REFUSED {
+        let plant = parsed(plant);
+        assert!(catch_unwind(|| decoded(&plant)).is_err(), "{plant:?}");
+    }
+    let mut scratch = Scratch::new();
+    let root = parsed(REFUSED[2]);
+    let outcome = catch_unwind(AssertUnwindSafe(|| scratch.planted([&root])));
+    assert!(outcome.is_err() && scratch.top.is_dir());
+    let accepted = parsed(r#"{"path": "<case>/x", "text": "x", "placed": true}"#);
+    scratch.planted([&accepted]);
+    assert_eq!(fs::read(scratch.case.join("x")).ok(), Some(b"x".to_vec()));
+}
+
+/// `scratch.planted` panics on a write below a planted link or a mode change on the link. The target
+/// directory retains its entries, file contents and mode. The write succeeds below a real directory.
+#[test]
+fn a_plant_through_a_planted_link_is_refused() {
+    let owned = Owned::new("envelope-guard");
+    let sentinel = owned.0.join("sentinel");
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&sentinel)
+        .expect("the sentinel is made");
+    written_file(&sentinel.join("kept"), b"kept");
+    let target = json::text(&Value::String(Text::from_os(sentinel.as_os_str())));
+    let mut scratch = Scratch::within(owned);
+    let link = parsed(&format!(r#"{{"path": "<case>/out", "link": {target}}}"#));
+    scratch.planted([&link]);
+    for plant in [
+        r#"{"path": "<case>/out/planted", "text": "x"}"#,
+        r#"{"path": "<case>/out", "mode": 0}"#,
+    ] {
+        let plant = parsed(plant);
+        let outcome = catch_unwind(AssertUnwindSafe(|| scratch.planted([&plant])));
+        assert!(outcome.is_err(), "{plant:?}");
+    }
+    let entries: Vec<_> = fs::read_dir(&sentinel)
+        .expect("the sentinel is listed")
+        .map(|entry| entry.expect("an entry is read").file_name())
+        .collect();
+    assert_eq!(entries, [OsStr::new("kept")]);
+    assert_eq!(fs::read(sentinel.join("kept")).ok(), Some(b"kept".to_vec()));
+    let mode = fs::metadata(&sentinel).map(|status| status.permissions().mode() & 0o7777);
+    assert_eq!(mode.ok(), Some(0o700));
+    scratch.planted([&parsed(r#"{"path": "<case>/real/planted", "text": "x"}"#)]);
+    assert!(scratch.case.join("real/planted").is_file());
+}
+
+/// `checkout_path` returns `x` when the path's top prefix matches `scratch.top` code point for code
+/// point. Replacing `é` with two surrogate escapes preserves the OS bytes but changes the code points,
+/// so `checkout_path` returns the path as given.
+#[test]
+fn the_top_is_compared_with_the_resolution_code_point_for_code_point() {
+    let scratch = Scratch::within(Owned::new("envelope-\u{e9}"));
+    let decoded = Text::from_os(scratch.top.as_os_str());
+    let escaped = Text::from_code_points(decoded.code_points().flat_map(|code| {
+        if code == 0xe9 {
+            vec![0xdcc3, 0xdca9]
+        } else {
+            vec![code]
+        }
+    }))
+    .expect("the escapes are code points");
+    assert_ne!(escaped, decoded);
+    assert_eq!(escaped.to_os(), decoded.to_os());
+    let below = |top: &Text| {
+        let mut path = top.clone();
+        path.push_str("/x");
+        path
+    };
+    assert_eq!(
+        checkout_path(&below(&decoded), &scratch.top),
+        Ok(Text::from("x"))
+    );
+    assert_eq!(
+        checkout_path(&below(&escaped), &scratch.top),
+        Ok(below(&escaped))
+    );
+}
+
+/// An empty path's pure form is `.`, which the sentence of a missing runtime writes for it.
+#[test]
+fn an_empty_path_s_pure_form_is_the_current_directory() {
+    assert_eq!(pure(&Text::new()), Text::from("."));
 }
 
 const HEADER: &str = "0000000000000000000000000000000000000000000000000000000000000001";
@@ -1265,14 +1703,9 @@ fn a_measured_figure_at_or_past_its_bound_is_refused_and_the_largest_below_it_is
 #[test]
 fn the_inventory_is_read_behind_a_positive_run_deadline_of_the_guest_lane_alone() {
     let rows = rows();
-    let row = |name: &str| {
-        rows.iter()
-            .find(|row| row.name == name)
-            .unwrap_or_else(|| panic!("the document holds the row {name}"))
-    };
     let (read, unread) = (
-        row("an absent inventory"),
-        row("an absent inventory under a zero run deadline"),
+        row_named(&rows, "an absent inventory"),
+        row_named(&rows, "an absent inventory under a zero run deadline"),
     );
     assert_eq!(read.plants, unread.plants);
     assert_eq!(
@@ -1305,50 +1738,73 @@ const UNRESOLVED: [(&str, &str, &str); 2] = [
     ),
 ];
 
-#[test]
-fn the_install_record_is_named_relative_to_the_top_where_it_resolves_under_it() {
+fn resolved() -> Vec<&'static Object> {
     let resolved = document()
         .get("resolved")
         .expect("the document holds its resolved rows");
-    let mut faults = 0;
-    for row in list(resolved, "the resolved rows") {
-        let row = object(row, "a resolved row");
-        let member = |key: &str| row.get(key).map(|value| utf8(text(value, key)));
-        let name = member("row").expect("a resolved row names itself");
-        let mut scratch = Scratch::new();
-        let plants = row.get("plants").expect("a resolved row holds its plants");
-        for plant in list(plants, "a resolved row's plants") {
-            scratch.plant(plant);
+    list(resolved, "the resolved rows")
+        .iter()
+        .map(|row| object(row, "a resolved row"))
+        .collect()
+}
+
+fn resolved_member(row: &'static Object, key: &str) -> Option<&'static str> {
+    row.get(key).map(|value| utf8(text(value, key)))
+}
+
+fn resolved_in(row: &'static Object, mut scratch: Scratch) -> Result<String, String> {
+    let plants = row.get("plants").expect("a resolved row holds its plants");
+    scratch.planted(list(plants, "a resolved row's plants"));
+    let path = text(
+        row.get("path").expect("a resolved row holds its path"),
+        "a path",
+    );
+    checkout_path(&scratch.place(path), &scratch.top)
+        .map(|resolved| scratch.mark(&resolved))
+        .map_err(|refusal| match refusal {
+            Refusal::Fault(fault) => scratch.mark_fault(fault),
+            Refusal::Sentence(sentence) => panic!("a resolution gives no sentence: {sentence}"),
+        })
+}
+
+/// `resolved_agrees` panics unless `found` is the row's recorded return, or the fault that
+/// [`UNRESOLVED`] pairs with the row's recorded exception. It returns whether the row is a fault.
+fn resolved_agrees(row: &'static Object, found: Result<String, String>) -> bool {
+    let name = resolved_member(row, "row").expect("a resolved row names itself");
+    match (
+        resolved_member(row, "returns"),
+        resolved_member(row, "raises"),
+    ) {
+        (Some(returned), None) => {
+            assert_eq!(found.as_ref().map(String::as_str), Ok(returned), "{name}");
+            false
         }
-        let path = text(
-            row.get("path").expect("a resolved row holds its path"),
-            "a path",
-        );
-        let found = checkout_path(&scratch.place(path), &scratch.top)
-            .map(|resolved| scratch.mark(&resolved))
-            .map_err(|refusal| scratch.mark(&Text::from(refusal.to_string().as_str())));
-        match (member("returns"), member("raises")) {
-            (Some(returned), None) => {
-                assert_eq!(found.as_ref().map(String::as_str), Ok(returned), "{name}")
-            }
-            (None, Some(raised)) => {
-                let (_, start, fault) = UNRESOLVED
-                    .iter()
-                    .find(|(row, _, _)| *row == name)
-                    .unwrap_or_else(|| panic!("the row {name} stands in UNRESOLVED"));
-                assert!(raised.starts_with(start), "{name}: {raised}");
-                assert_eq!(
-                    found.as_ref().map_err(String::as_str),
-                    Err(*fault),
-                    "{name}"
-                );
-                faults += 1;
-            }
-            _ => panic!("the resolved row {name} holds one outcome"),
+        (None, Some(raised)) => {
+            let (_, start, fault) = UNRESOLVED
+                .iter()
+                .find(|(row, _, _)| *row == name)
+                .unwrap_or_else(|| panic!("the row {name} stands in UNRESOLVED"));
+            assert!(raised.starts_with(start), "{name}: {raised}");
+            assert_eq!(
+                found.as_ref().map_err(String::as_str),
+                Err(*fault),
+                "{name}"
+            );
+            true
         }
+        _ => panic!("the resolved row {name} holds one outcome"),
     }
+}
+
+#[test]
+fn the_install_record_is_named_relative_to_the_top_where_it_resolves_under_it() {
+    let rows = resolved();
+    let faults = rows
+        .iter()
+        .filter(|row| resolved_agrees(row, resolved_in(row, Scratch::new())))
+        .count();
     assert_eq!(faults, UNRESOLVED.len());
-    assert_eq!(list(resolved, "the resolved rows").len(), 7);
+    assert_eq!(rows.len(), 7);
 }
 
 #[test]

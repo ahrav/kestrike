@@ -24,7 +24,8 @@ pub enum WriterFault {
     Undecoded { path: Text },
     /// A NUL or a surrogate outside U+DC80 to U+DCFF makes `path` invalid as a file system path.
     Unencodable { path: Text },
-    /// The reader lacks enough memory to buffer the file at `path`.
+    /// The reader lacks the memory to buffer the file at `path` or to hold the JSON value it parses
+    /// from the file.
     Exhausted { path: Text },
     /// A status lookup of `path` failed with an error other than `ENOENT`, `ENOTDIR`, `EBADF` and
     /// `ELOOP`.
