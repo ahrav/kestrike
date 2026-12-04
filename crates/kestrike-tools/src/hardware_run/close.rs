@@ -85,8 +85,8 @@ impl<C: Clocks> Lane<'_, C> {
     /// # Errors
     ///
     /// `finish` calls [`Lane::end`] even if the selected step fails. It returns the first error. If
-    /// `self.running` differs from `Some(supervised.pid())`, `finish` returns `REJECTED` before it
-    /// sends a signal.
+    /// `supervised.open_in(self.id)` is false or `self.running` differs from
+    /// `Some(supervised.pid())`, `finish` returns `REJECTED` before it sends a signal.
     pub fn finish(
         &mut self,
         case: &Case,

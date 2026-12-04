@@ -237,9 +237,8 @@ fn a_killed_event_that_a_malformed_log_refuses_is_an_error_behind_the_marker_and
     );
     assert_eq!(entry.get("killed"), None);
     assert!(place.markers().contains(&"killed-e1.json".to_owned()));
-    let held_by_lane = lane.held().iter().any(|(group, _)| *group == pid);
-    assert!(
-        held_by_lane || held(pid).ok() == Some(Held::Gone),
-        "the ending step held the group or reaped the leader"
-    );
+    crate::hardware_run::close::tests::until("the SIGKILL ended the leader", || {
+        matches!(held(pid), Ok(Held::Gone | Held::Ended(-9)))
+    });
+    assert_eq!(lane.running, None, "the ending step ran");
 }

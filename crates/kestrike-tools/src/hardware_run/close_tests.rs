@@ -159,9 +159,13 @@ fn controlled(directory: &Path, mode: &str) -> ! {
             error.write_all(&[b'b'; 70_000]).expect("written");
             0
         }
-        "gated" => {
+        "gated" | "gated-other" => {
             until("the release", || directory.join("release").exists());
-            said(b"contained the::case\n");
+            said(if mode == "gated" {
+                b"contained the::case\n"
+            } else {
+                b"nope\n"
+            });
             0
         }
         "other" => {
@@ -352,12 +356,12 @@ pub(crate) fn asking(scratch: &Path, mode: &str, seconds: f64) -> Asking {
 }
 
 /// `Fast` reads the system's monotonic clock plus one second for each earlier reading, and sleeps
-/// one millisecond for each sleep. A reading past `cap` readings panics. Each sleep that finds
-/// `watched` ended by SIGKILL adds one to `behind_kill`.
+/// one millisecond for each sleep. A reading past `cap` readings panics. Each sleep that finds the
+/// PID in the file `watched` reaped adds one to `behind_kill`.
 pub(crate) struct Fast {
     reads: std::cell::Cell<u64>,
     pub(crate) cap: u64,
-    pub(crate) watched: Option<u32>,
+    pub(crate) watched: Option<PathBuf>,
     pub(crate) behind_kill: u32,
 }
 
@@ -385,11 +389,12 @@ impl Clocks for Fast {
     }
 
     fn sleep(&mut self, _: &mut Record<'_>, _: Duration) -> Result<(), Interrupted> {
-        let killed = Held::Ended(-libc::SIGKILL);
-        if self
+        let asked = self
             .watched
-            .is_some_and(|pid| held(pid).is_ok_and(|state| state == killed))
-        {
+            .as_ref()
+            .and_then(|pid| fs::read_to_string(pid).ok());
+        let asked = asked.and_then(|pid| pid.parse().ok());
+        if asked.is_some_and(|pid| held(pid).is_ok_and(|state| state == Held::Gone)) {
             self.behind_kill += 1;
         }
         thread::sleep(Duration::from_millis(1));
@@ -397,8 +402,6 @@ impl Clocks for Fast {
     }
 }
 
-/// `record` writes a 23-field `stat` record of `pid` in the group `pgid` with the start time 7,
-/// and the same record as its one task.
 pub(crate) struct Guarded(pub(crate) Supervised);
 
 impl Drop for Guarded {
@@ -483,6 +486,8 @@ impl Clocks for Gated {
     }
 }
 
+/// `record` writes a 23-field `stat` record of `pid` in the group `pgid` with the start time 7,
+/// and the same record as its one task.
 pub(crate) fn record(proc: &Path, pid: u32, state: &str, pgid: u32) {
     let mut fields = vec![state.to_owned(), "1".to_owned(), pgid.to_string()];
     fields.extend(std::iter::repeat_n("0".to_owned(), 16));
@@ -1028,7 +1033,7 @@ fn an_acknowledged_kill_waits_to_its_bound_and_leaves_the_group_to_the_ending_st
     let host = place.host(&place.proc, OsStr::new(""));
     let role = role("owner", "{}");
     let clocks = Fast {
-        watched: Some(pid),
+        watched: Some(asking.directory.join("pid")),
         ..Fast::default()
     };
     let mut lane = Lane::new(&host, role, &interrupt, clocks).expect("a lane");
@@ -1036,10 +1041,9 @@ fn an_acknowledged_kill_waits_to_its_bound_and_leaves_the_group_to_the_ending_st
     let case = crate::hardware_run::lane::tests::case("30");
     lane.contain_or_hold(&case, &closing, &kept.child, &mut entry)
         .expect("the containment ends");
-    assert!(
-        (5..=9).contains(&lane.clocks.behind_kill),
-        "the wait behind the kill runs to its bound of ten readings: {}",
-        lane.clocks.behind_kill
+    assert_eq!(
+        lane.clocks.behind_kill, 9,
+        "the wait behind the kill sleeps between its ten readings"
     );
     let Some(Value::Object(containment)) = entry.get("containment") else {
         panic!("the containment is recorded");
@@ -1142,6 +1146,26 @@ fn a_close_that_fails_still_runs_the_ending_step_and_returns_its_own_error() {
     assert_eq!(state(pid), "T", "the ending step stopped the group");
     let again = lane.finish(&case, &closes("5"), &mut guarded.0, &mut entry);
     assert!(matches!(&again, Err(Error::Refused { .. })), "{again:?}");
+    lane.running = Some(pid);
+    let before = entry.clone();
+    let spent = lane.finish(&case, &closes("5"), &mut guarded.0, &mut entry);
+    assert!(matches!(&spent, Err(Error::Refused { .. })), "{spent:?}");
+    assert_eq!(entry, before, "a spent case is refused ahead of any step");
+    lane.running = None;
+    let other = Place::new("close-foreign");
+    let host = other.host(Path::new("/proc"), OsStr::new(""));
+    let mut foreign = Lane::new(&host, role("owner", "{}"), &interrupt, System).expect("a lane");
+    foreign.running = Some(pid);
+    let refused = foreign.finish(&case, &closes("5"), &mut guarded.0, &mut entry);
+    assert!(
+        matches!(&refused, Err(Error::Refused { .. })),
+        "{refused:?}"
+    );
+    assert!(
+        foreign.held().is_empty(),
+        "a foreign case is refused ahead of any step"
+    );
+    assert_eq!(entry, before);
 }
 
 #[test]

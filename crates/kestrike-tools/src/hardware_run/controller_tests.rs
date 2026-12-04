@@ -58,8 +58,8 @@ fn every_recorded_end_of_ask_gives_the_script_s_code_and_output() {
 #[test]
 fn two_threads_ask_their_own_controllers_at_once() {
     let (first, second) = (Scratch::new("ask-first"), Scratch::new("ask-second"));
-    let asked = [(&first, 1), (&second, 2)].map(|(scratch, pid)| {
-        let asking = asking(&scratch.0, "gated", 60.0);
+    let asked = [(&first, "gated", 1), (&second, "gated-other", 2)].map(|(scratch, mode, pid)| {
+        let asking = asking(&scratch.0, mode, 60.0);
         let directory = asking.directory.clone();
         let handle = thread::spawn(move || {
             let asked = ask(&asking.controller, "contain", &request(pid), &mut System);
@@ -79,9 +79,14 @@ fn two_threads_ask_their_own_controllers_at_once() {
     for ((asking, asked), pid) in joined {
         let request = std::fs::read_to_string(asking.directory.join("asked")).expect("asked");
         assert!(request.contains(&format!("\"pid\": {pid},")), "{request}");
+        let said = if pid == 1 {
+            "contained the::case\n"
+        } else {
+            "nope\n"
+        };
         let answer = Asked::Answer {
             code: 0,
-            output: Text::from("contained the::case\n"),
+            output: Text::from(said),
         };
         assert_eq!(asked.ok(), Some(answer));
     }
