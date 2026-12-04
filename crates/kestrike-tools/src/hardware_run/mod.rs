@@ -10,9 +10,15 @@
 //! may signal the child and every member of its group, and ignores `SIGXFSZ`, so that a write of the
 //! observer log past the soft file size limit fails as an observer failure.
 //!
-//! The lane takes its clocks and pauses from its [`Clocks`](crate::hardware_host::Clocks) value. Its
-//! sleeps and the observer's lock waits use a disarmed signal record, and the lane checks its own
+//! The lane takes its clocks and pauses from its [`Clocks`](crate::hardware_host::Clocks) value,
+//! apart from the reap of an exited leader by the ending step, whose graces and reap wait on the
+//! system's monotonic clock and read the live `/proc`. The lane's sleeps and the observer's lock
+//! waits use a disarmed signal record, and the lane checks its own
 //! [`Interrupt`](crate::process::Interrupt) between steps.
+//!
+//! The caller runs [`Lane::end`] for every started case, and removes the group's marker
+//! `<pgid>.json` only where [`Supervised::ended`] is `Ok`, that ending step passed and
+//! [`Lane::held`] holds no row for the group.
 //!
 //! The module writes the custody markers, the observer log and the case's output files in the
 //! directories and paths its caller names, with the caller's authority, whoever owns them.

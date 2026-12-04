@@ -4,6 +4,7 @@
 //! and the observer directory stand in the case's scratch directory. [`Reaped`] kills the group of
 //! a child still held unreaped and reaps it within [`LIMIT`], on return and on unwinding.
 
+use std::cell::Cell;
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -34,15 +35,19 @@ const LIMIT: Duration = Duration::from_secs(60);
 
 /// The role sets SIGKILL as its parent-death signal and then writes `ran`, so from `ran` on it ends
 /// with the test process. `ready` and `observe` print `READY` and `observe: x y`, respectively, and
-/// `late-ready` prints `READY` after half a second, and `observe-three` prints three observations;
-/// `wait`, `ready`, `late-ready`, `observe` and `observe-three` then
+/// `ready-err` prints `READY` on standard error, `late-ready` prints `READY` after half a second,
+/// and `observe-three` prints three observations; `wait`, `ready`, `ready-err`, `late-ready`,
+/// `observe` and `observe-three` then
 /// sleep for 120 seconds unless the case first kills their group. `exit` exits 3, `ready-exit`
 /// prints the readiness line and exits 0, `observe-exit` prints one observation on each stream and
-/// exits 0, `fork` runs [`fork_a_watched_member`], `kill` raises SIGKILL on itself,
+/// exits 0, `observe-out-exit` prints one observation on standard output and exits 0,
+/// `ready-observe-exit` prints `READY` and one observation and exits 0, `fork` runs
+/// [`fork_a_watched_member`], `kill` raises SIGKILL on itself,
 /// `fsize` runs [`past_the_size_limit`], and `pass` returns. `watch` runs [`watch`] ahead of the
 /// parent-death signal, since its parent is the `fork` role, which exits.
 #[test]
 fn role_of_the_supervised_cases() {
+    let tester = std::os::unix::process::parent_id();
     if started_again(STARTED).is_none() {
         return;
     }
@@ -64,6 +69,11 @@ fn role_of_the_supervised_cases() {
         )
     };
     assert_eq!(set, 0, "the parent-death signal is set");
+    // A parent that died between the token's claim and `prctl` never sends the signal, so the role
+    // exits with status 1 where its parent's id differs from `tester`, read before `started_again`.
+    if std::os::unix::process::parent_id() != tester {
+        std::process::exit(1);
+    }
     fs::write(directory.join("ran"), "").expect("the role records its run");
     match mode.as_str() {
         "pass" => return,
@@ -72,8 +82,17 @@ fn role_of_the_supervised_cases() {
             println!("READY");
             std::process::exit(0);
         }
-        "fork" => fork_a_watched_member(&directory),
+        "fork" => fork_a_watched_member(&directory, tester),
         "ready" => println!("READY"),
+        "ready-err" => eprintln!("READY"),
+        "observe-out-exit" => {
+            println!("\nobserve: one 1");
+            std::process::exit(0);
+        }
+        "ready-observe-exit" => {
+            println!("READY\nobserve: x y");
+            std::process::exit(0);
+        }
         "late-ready" => {
             thread::sleep(Duration::from_millis(500));
             println!("READY");
@@ -116,8 +135,7 @@ fn pidfd_open(pid: u32) -> OwnedFd {
 /// as descriptor 3 and a pidfd of the sleep as descriptor 4. The test process holds the role
 /// unreaped; the role reads its parent's id again behind `pidfd_open` to check that `testers`
 /// refers to the test process. The role exits 0 once `watch` has written `ran`.
-fn fork_a_watched_member(directory: &Path) -> ! {
-    let tester = std::os::unix::process::parent_id();
+fn fork_a_watched_member(directory: &Path, tester: u32) -> ! {
     let member = std::process::Command::new("/usr/bin/sleep")
         .arg("120")
         .stdin(Stdio::null())
@@ -148,8 +166,8 @@ fn fork_a_watched_member(directory: &Path) -> ! {
         .stderr(Stdio::null());
     let (from_testers, from_members) = (testers.as_raw_fd(), members.as_raw_fd());
     // SAFETY: the closure calls `setsid` and `dup2`, which are async-signal-safe, and reads `errno`
-    // where one fails. `from_testers` and `from_members` are 10 or above, so neither is a target of
-    // `dup2`, and `testers` and `members` keep them open until `spawn` returns.
+    // where one fails. `from_testers` and `from_members` are 10 or above, so neither is the target 3
+    // or 4 of `dup2`, and `testers` and `members` keep them open until `spawn` returns.
     unsafe {
         command.pre_exec(move || {
             if libc::setsid() < 0
@@ -192,6 +210,18 @@ fn high(fd: &OwnedFd) -> OwnedFd {
 /// `fork` role's member, with a timeout of twice [`LIMIT`]. Where `revents` of descriptor 4 is zero
 /// at the end of the poll, `watch` asks for SIGKILL through that pidfd; it then exits 0.
 fn watch(directory: &Path) -> ! {
+    // SAFETY: `pidfd_send_signal` takes a descriptor, the signal number 0, which checks the right to
+    // signal and sends nothing, a `siginfo_t` pointer that is null and a flag word.
+    let probed = unsafe {
+        libc::syscall(
+            libc::SYS_pidfd_send_signal,
+            4,
+            0,
+            std::ptr::null::<libc::siginfo_t>(),
+            0,
+        )
+    };
+    assert_eq!(probed, 0, "the watch may signal the member");
     fs::write(directory.join("ran"), "").expect("the watch records its run");
     let mut fds = [3, 4].map(|fd| libc::pollfd {
         fd,
@@ -342,6 +372,7 @@ impl Run {
         .to_vec();
         let environ = vec![
             ("PATH".into(), "/usr/bin:/bin".into()),
+            ("TMPDIR".into(), place.scratch.0.clone().into_os_string()),
             (STARTED.into(), token.place().as_os_str().to_owned()),
             (ROLE.into(), directory.clone().into_os_string()),
         ];
@@ -746,9 +777,21 @@ fn a_group_marker_that_cannot_be_written_keeps_the_sentinel() {
     assert!(reaped.gone(), "the ending step reaped the leader");
     assert_eq!(
         place.markers(),
-        [sentinel],
+        std::slice::from_ref(&sentinel),
         "the ending step leaves the sentinel"
     );
+    let next = Run::new(&place, "exit");
+    let mut entry = crate::hardware_run::lane::tests::entry();
+    let mut reaped = started(&mut lane, &place, &next, "60", &mut entry);
+    let pid = reaped.0.pid();
+    assert_eq!(
+        place.markers(),
+        [format!("{pid}.json")],
+        "the reap released the guard, and the next case's marker took the sentinel's place"
+    );
+    if let Err(error) = lane.end(&mut reaped.0, &mut entry) {
+        panic!("the ending step reaps the next case: {error}");
+    }
 }
 
 /// `refused` prepares the `exit` role in a fresh `Place` and calls `arrange` with the `Place`,
@@ -1343,6 +1386,20 @@ fn a_lane_runs_one_case_until_its_ending_step() {
 
 #[test]
 fn a_leader_another_waiter_reaped_gives_echild_and_gets_nothing() {
+    crate::restart::passes_under(
+        module_path!(),
+        "reaped_elsewhere_alone",
+        &[&format!("{ALONE}=1")],
+    );
+}
+
+const ALONE: &str = "KESTRIKE_TOOLS_HARDWARE_RUN_ALONE";
+
+#[test]
+fn reaped_elsewhere_alone() {
+    if std::env::var_os(ALONE).is_none() {
+        return;
+    }
     let place = Place::new("run-reaped");
     let interrupt = Interrupt::new();
     let run = Run::new(&place, "exit");
@@ -1557,11 +1614,12 @@ fn the_kill_point_passes_at_its_last_second() {
     held_at_the_end(&mut lane, &mut reaped, &mut entry, (&place, &run), "T");
 }
 
-/// Each `step` places the turn behind the first sleep 0.0005 seconds past the deadline, a decimal tie
-/// at the third place: Python's `round` of 1.0005 gives 1.0 and of 2.0005 gives 2.001.
+/// Each `step` places the turn behind the 20th or the 40th sleep 0.0005 seconds past the deadline, a
+/// decimal tie at the third place: Python's `round` of 1.0005 gives 1.0 and of 2.0005 gives 2.001.
+/// Each sleep is near one poll, so the hold's stop proof keeps its count of polls.
 #[test]
 fn the_seconds_round_a_tie_as_python_rounds_the_same_float() {
-    for (step, deadline, rounded) in [(1_000_500_000, "1", 1.0), (2_000_500_000, "2", 2.001)] {
+    for (step, deadline, rounded) in [(50_025_000, "1", 1.0), (50_012_500, "2", 2.001)] {
         let place = Place::new("run-seconds-tie");
         let interrupt = Interrupt::new();
         let run = Run::new(&place, "wait");
@@ -1628,10 +1686,21 @@ fn observations_on_both_streams_behind_the_exit_are_relayed() {
         descendants: false,
     };
     assert_eq!(ended(&reaped, Held::Ended(0)), exited);
-    let mut names = observed_names(&entry);
-    names.sort_by_key(|name| format!("{name:?}"));
-    assert_eq!(names, [string("err"), string("out")]);
-    assert_eq!(observer_events(&place, "observed"), 2);
+    assert_eq!(observed_names(&entry), [string("out"), string("err")]);
+    let log = fs::read_to_string(place.observer.join("e1.jsonl")).expect("the log reads");
+    let ordinals: Vec<(Value, Value)> = log
+        .lines()
+        .map(|line| match json::parse(line).expect("a line is JSON") {
+            Value::Object(event) => (member(&event, "name"), member(&event, "ordinal")),
+            other => panic!("a line is an object, not {other:?}"),
+        })
+        .collect();
+    let ordinal = |at: u64| Value::Integer(at.into());
+    assert_eq!(
+        ordinals,
+        [(string("out"), ordinal(1)), (string("err"), ordinal(2))],
+        "standard output relays ahead of standard error"
+    );
     if let Err(error) = lane.end(&mut reaped.0, &mut entry) {
         panic!("the ending step reaps the case: {error}");
     }
@@ -1760,7 +1829,11 @@ fn an_exited_leader_whose_member_cannot_be_held_is_left_unreaped_with_its_member
         "the leader stays unreaped"
     );
     assert!(lane.held().is_empty());
-    assert!(!beside(pid).is_empty(), "the member is left in its group");
+    assert_eq!(
+        beside(pid),
+        ["T"],
+        "the member is left stopped in its group"
+    );
 }
 
 #[test]
@@ -1821,14 +1894,29 @@ fn an_ending_step_of_another_lane_s_case_is_refused() {
     let mut entry = entry();
     let mut reaped = started(&mut lane, &first, &run, "0.3", &mut entry);
     let after = entry.clone();
-    match other.end(&mut reaped.0, &mut entry) {
-        Err(Error::Refused { code, .. }) => assert_eq!(code, REJECTED),
+    let refusal = " names a case of another lane";
+    let foreign = |ending: Result<(), Error>| match ending {
+        Err(Error::Refused { code, reason }) => {
+            assert_eq!(code, REJECTED);
+            assert!(reason.to_string().ends_with(refusal), "{reason}");
+        }
         other => panic!("another lane's case is refused, not {other:?}"),
-    }
+    };
+    foreign(other.end(&mut reaped.0, &mut entry));
     assert_eq!(entry, after);
     assert!(other.held().is_empty() && second.markers().is_empty());
     assert_eq!(held(reaped.0.pid()).ok(), Some(Held::Running));
     held_at_the_end(&mut lane, &mut reaped, &mut entry, (&first, &run), "T");
+    let held_here = entry.clone();
+    foreign(other.end(&mut reaped.0, &mut entry));
+    assert_eq!(
+        entry, held_here,
+        "a passed case of another lane is refused too"
+    );
+    assert!(
+        lane.end(&mut reaped.0, &mut entry).is_ok(),
+        "its own lane repeats at no cost"
+    );
 }
 
 #[test]
@@ -1865,9 +1953,13 @@ fn a_signal_recorded_inside_the_sentinel_write_starts_no_case() {
                         thread::sleep(Duration::from_millis(2));
                     }
                     Err(error) => {
-                        let file = place.scratch.0.join("boot");
-                        fs::write(&file, "").expect("a file stands in for the boot identity");
-                        fs::rename(&file, &place.boot).expect("the file replaces the pipe");
+                        let released = fs::OpenOptions::new()
+                            .read(true)
+                            .write(true)
+                            .custom_flags(libc::O_NONBLOCK)
+                            .open(&place.boot);
+                        replace_the_pipe(&place);
+                        drop(released);
                         panic!("the sentinel's write reads the boot identity: {error}")
                     }
                 }
@@ -1875,6 +1967,8 @@ fn a_signal_recorded_inside_the_sentinel_write_starts_no_case() {
             interrupt.record(libc::SIGTERM);
             boot.write_all(format!("{}\n", crate::hardware_run::lane::tests::BOOT).as_bytes())
                 .expect("the boot identity is written");
+            replace_the_pipe(&place);
+            drop(boot);
         });
         let outcome = lane.supervise(&case("60"), &mut entry(), &run.start(&place));
         writer.join().expect("the writer ends");
@@ -1890,6 +1984,13 @@ fn a_signal_recorded_inside_the_sentinel_write_starts_no_case() {
     }
     assert!(!run.ran(), "no case ran");
     assert!(place.markers().is_empty(), "the sentinel went");
+}
+
+fn replace_the_pipe(place: &Place) {
+    let file = place.scratch.0.join("boot");
+    let identity = format!("{}\n", crate::hardware_run::lane::tests::BOOT);
+    fs::write(&file, identity).expect("a file stands in for the boot identity");
+    fs::rename(&file, &place.boot).expect("the file replaces the pipe");
 }
 
 #[test]
@@ -1911,6 +2012,8 @@ fn two_spellings_of_one_output_file_are_relayed_as_one_stream() {
     assert_eq!(spelled("case.out", "case.err"), 2);
 }
 
+/// The script's turn relays every waiting observation before it reads the deadline, so a case past
+/// its deadline still records the observations its output holds; the lane keeps that order.
 #[test]
 fn one_turn_relays_every_waiting_observation_before_it_reads_the_deadline() {
     let place = Place::new("run-observe-three");
@@ -1945,4 +2048,713 @@ fn one_turn_relays_every_waiting_observation_before_it_reads_the_deadline() {
         "the deadline waits behind the relay"
     );
     held_at_the_end(&mut lane, &mut reaped, &mut entry, (&place, &run), "T");
+}
+
+/// `gated` holds the clock's first reading until `ready` holds or [`LIMIT`] passes, then asserts
+/// `ready`; `Lane::supervise` returns the assertion's panic as `Error::Panicked` with the leader held.
+fn gated<'h>(clocks: &mut Hooked<'h>, ready: impl Fn() -> bool + 'h) {
+    clocks.on_read = Box::new(move |at| {
+        if at != 0 {
+            return;
+        }
+        let begun = Instant::now();
+        while !ready() && begun.elapsed() < LIMIT {
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert!(ready(), "the first turn's gate opens within its limit");
+    });
+}
+
+fn printed(path: &Path, needle: &'static str) -> impl Fn() -> bool + 'static {
+    let path = path.to_owned();
+    move || fs::read_to_string(&path).is_ok_and(|out| out.contains(needle))
+}
+
+fn kill_edge<'h>(place: &Place, mode: &str, deadline: &str, clocks: Hooked<'h>) -> Ended {
+    let interrupt = Interrupt::new();
+    let run = Run::new(place, mode);
+    let declared = role("owner", r#"{"ready": "READY", "kill": 0.1}"#);
+    let mut lane = live(place, &place.observer, declared, &interrupt, clocks);
+    let mut entry = entry();
+    let mut reaped = started(&mut lane, place, &run, deadline, &mut entry);
+    let ended = ended(&reaped, Held::Running);
+    assert_eq!(
+        lane.clocks.slept, 2,
+        "the kill point falls due on the third turn"
+    );
+    held_at_the_end(&mut lane, &mut reaped, &mut entry, (place, &run), "T");
+    ended
+}
+
+/// The jump moves every reading behind the ready event's append 0.06 seconds on, so the kill point
+/// counted from the event's own stamp would fall due a turn earlier.
+#[test]
+fn the_kill_point_counts_from_the_reading_behind_the_ready_append() {
+    let place = Place::new("run-kill-base");
+    let mut clocks = stepped(&place, 50_000_000);
+    gated(&mut clocks, printed(place.stdout(), "READY"));
+    let appended = printed(&place.observer.join("e1.jsonl"), "\"kind\": \"ready\"");
+    clocks.jump = Box::new(move || if appended() { 60_000_000 } else { 0 });
+    assert_eq!(kill_edge(&place, "ready", "60", clocks), Ended::Kill);
+    let log = fs::read_to_string(place.observer.join("e1.jsonl")).expect("the log reads");
+    assert!(
+        log.contains("\"monotonic_ns\": 0,"),
+        "the ready event is stamped at 0: {log}"
+    );
+}
+
+#[test]
+fn a_signal_on_the_turn_the_kill_point_falls_due_stops_the_case_as_a_lane_signal() {
+    let place = Place::new("run-kill-signal");
+    let interrupt = Interrupt::new();
+    let run = Run::new(&place, "ready");
+    let mut clocks = stepped(&place, 50_000_000);
+    gated(&mut clocks, printed(place.stdout(), "READY"));
+    clocks.on_sleep = Box::new(|earlier| {
+        if earlier == 1 {
+            interrupt.record(libc::SIGTERM);
+        }
+    });
+    let declared = role("owner", r#"{"ready": "READY", "kill": 0.1}"#);
+    let mut lane = live(&place, &place.observer, declared, &interrupt, clocks);
+    let mut entry = entry();
+    let mut reaped = started(&mut lane, &place, &run, "60", &mut entry);
+    let stop = Text::from("lane signal 15");
+    assert_eq!(ended(&reaped, Held::Running), Ended::Stopped(stop.clone()));
+    assert_eq!(member(&entry, "stop"), Value::String(stop));
+    assert_eq!(lane.clocks.slept, 2);
+    held_at_the_end(&mut lane, &mut reaped, &mut entry, (&place, &run), "T");
+}
+
+#[test]
+fn a_deadline_passed_on_the_turn_the_kill_point_falls_due_stops_the_case_as_a_deadline() {
+    let place = Place::new("run-kill-deadline");
+    let mut clocks = stepped(&place, 50_000_000);
+    gated(&mut clocks, printed(place.stdout(), "READY"));
+    let stop = Ended::Stopped(Text::from("deadline"));
+    assert_eq!(kill_edge(&place, "ready", "0.05", clocks), stop);
+}
+
+#[test]
+fn the_ending_step_reads_its_seconds_before_the_cleanup() {
+    let place = Place::new("run-seconds-first");
+    let interrupt = Interrupt::new();
+    let run = Run::new(&place, "wait");
+    let armed = Cell::new(false);
+    let ending_reads = Cell::new(0_usize);
+    let mut clocks = stepped(&place, 50_000_000);
+    clocks.jump = Box::new(|| {
+        if !armed.get() {
+            return 0;
+        }
+        ending_reads.set(ending_reads.get() + 1);
+        if ending_reads.get() > 1 {
+            1_000_000_000
+        } else {
+            0
+        }
+    });
+    let mut lane = live(
+        &place,
+        &place.observer,
+        role("owner", "{}"),
+        &interrupt,
+        clocks,
+    );
+    let mut entry = entry();
+    let mut reaped = started(&mut lane, &place, &run, "0.1", &mut entry);
+    assert_eq!(
+        ended(&reaped, Held::Running),
+        Ended::Stopped(Text::from("deadline"))
+    );
+    armed.set(true);
+    held_at_the_end(&mut lane, &mut reaped, &mut entry, (&place, &run), "T");
+    assert!(
+        ending_reads.get() > 1,
+        "the hold reads the clock behind the seconds"
+    );
+    assert_eq!(seconds_at(&entry), 0.15);
+}
+
+#[test]
+fn one_turn_appends_the_readiness_ahead_of_the_observation_beside_it() {
+    let place = Place::new("run-ready-then-observe");
+    let interrupt = Interrupt::new();
+    let run = Run::new(&place, "observe");
+    let mut clocks = stepped(&place, 50_000_000);
+    gated(&mut clocks, printed(place.stdout(), "observe: x y"));
+    clocks.on_sleep = Box::new(|_| interrupt.record(libc::SIGTERM));
+    let declared = role("owner", r#"{"ready": "observe: x y"}"#);
+    let mut lane = live(&place, &place.observer, declared, &interrupt, clocks);
+    let mut entry = entry();
+    let mut reaped = started(&mut lane, &place, &run, "60", &mut entry);
+    let stop = Ended::Stopped(Text::from("lane signal 15"));
+    assert_eq!(ended(&reaped, Held::Running), stop);
+    let log = fs::read_to_string(place.observer.join("e1.jsonl")).expect("the log reads");
+    let kinds: Vec<(Value, Value)> = log
+        .lines()
+        .map(|line| match json::parse(line).expect("a line is JSON") {
+            Value::Object(event) => (member(&event, "kind"), member(&event, "ordinal")),
+            other => panic!("a line is an object, not {other:?}"),
+        })
+        .collect();
+    let ordinal = |at: u64| Value::Integer(at.into());
+    assert_eq!(
+        kinds,
+        [
+            (string("ready"), ordinal(1)),
+            (string("observed"), ordinal(2))
+        ]
+    );
+    held_at_the_end(&mut lane, &mut reaped, &mut entry, (&place, &run), "T");
+}
+
+#[test]
+fn a_failed_readiness_ends_the_turn_ahead_of_the_relay() {
+    let place = Place::new("run-ready-fails-first");
+    let interrupt = Interrupt::new();
+    let run = Run::new(&place, "observe");
+    let mut clocks = stepped(&place, 50_000_000);
+    gated(&mut clocks, printed(place.stdout(), "observe: x y"));
+    clocks.fault = Box::new(|at| (at == 1).then(|| std::io::Error::other("the readiness's clock")));
+    let declared = role("owner", r#"{"ready": "observe: x y"}"#);
+    let mut lane = live(&place, &place.observer, declared, &interrupt, clocks);
+    let mut entry = entry();
+    let mut reaped = started(&mut lane, &place, &run, "60", &mut entry);
+    let Ended::Stopped(stop) = ended(&reaped, Held::Running) else {
+        panic!("the readiness's failure stops the case");
+    };
+    assert!(stop.to_string().contains("the readiness's clock"), "{stop}");
+    let failure = lane.first_failure().expect("a first failure").to_string();
+    assert!(
+        failure.starts_with("the::case could not record its readiness: "),
+        "{failure}"
+    );
+    assert_eq!(lane.clocks.reads.get(), 2, "the relay read no clock");
+    assert_eq!(entry.get("observed"), None);
+    held_at_the_end(&mut lane, &mut reaped, &mut entry, (&place, &run), "T");
+}
+
+#[test]
+fn behind_the_exit_both_notes_run_and_the_readiness_failure_stays_first() {
+    let place = Place::new("run-exit-two-faults");
+    let interrupt = Interrupt::new();
+    let run = Run::new(&place, "ready-observe-exit");
+    let mut clocks = exited_first(&place);
+    clocks.fault = Box::new(|at| match at {
+        1 => Some(std::io::Error::other("fault one")),
+        2 => Some(std::io::Error::other("fault two")),
+        _ => None,
+    });
+    let declared = role("owner", r#"{"ready": "READY"}"#);
+    let mut lane = live(&place, &place.observer, declared, &interrupt, clocks);
+    let mut entry = entry();
+    let mut reaped = started(&mut lane, &place, &run, "60", &mut entry);
+    let exited = Ended::Exited {
+        status: 0,
+        descendants: false,
+    };
+    assert_eq!(ended(&reaped, Held::Ended(0)), exited);
+    let failure = lane.first_failure().expect("a first failure").to_string();
+    assert!(
+        failure.starts_with("the::case could not record its readiness: ")
+            && failure.contains("fault one"),
+        "{failure}"
+    );
+    let stop = member(&entry, "stop");
+    assert!(format!("{stop:?}").contains("fault two"), "{stop:?}");
+    assert_eq!(entry.get("ready"), None);
+    if let Err(error) = lane.end(&mut reaped.0, &mut entry) {
+        panic!("the ending step reaps the case: {error}");
+    }
+}
+
+#[test]
+fn a_readiness_line_on_standard_error_is_noted() {
+    let place = Place::new("run-ready-err");
+    let interrupt = Interrupt::new();
+    let run = Run::new(&place, "ready-err");
+    let mut clocks = stepped(&place, 50_000_000);
+    gated(&mut clocks, printed(place.stderr(), "READY"));
+    clocks.on_sleep = Box::new(|_| interrupt.record(libc::SIGTERM));
+    let declared = role("owner", r#"{"ready": "READY"}"#);
+    let mut lane = live(&place, &place.observer, declared, &interrupt, clocks);
+    let mut entry = entry();
+    let mut reaped = started(&mut lane, &place, &run, "60", &mut entry);
+    let stop = Ended::Stopped(Text::from("lane signal 15"));
+    assert_eq!(ended(&reaped, Held::Running), stop);
+    let Some(Value::Object(ready)) = entry.get("ready") else {
+        panic!("the readiness on standard error is recorded");
+    };
+    assert_eq!(member(ready, "kind"), string("ready"));
+    held_at_the_end(&mut lane, &mut reaped, &mut entry, (&place, &run), "T");
+}
+
+#[test]
+fn one_file_for_both_streams_relays_its_observation_once() {
+    let place = Place::new("run-one-stream");
+    let interrupt = Interrupt::new();
+    let run = Run::new(&place, "observe-out-exit");
+    let both = place.stdout().to_owned();
+    let start = Start {
+        stderr: &both,
+        ..run.start(&place)
+    };
+    let mut lane = live(
+        &place,
+        &place.observer,
+        role("owner", "{}"),
+        &interrupt,
+        exited_first(&place),
+    );
+    let mut entry = entry();
+    let supervised = match lane.supervise(&case("60"), &mut entry, &start) {
+        Ok(supervised) => supervised,
+        Err(error) => panic!("the case starts: {error}"),
+    };
+    let mut reaped = Reaped::new(supervised);
+    let exited = Ended::Exited {
+        status: 0,
+        descendants: false,
+    };
+    assert_eq!(ended(&reaped, Held::Ended(0)), exited);
+    assert_eq!(observed_names(&entry), [string("one")]);
+    assert_eq!(observer_events(&place, "observed"), 1);
+    if let Err(error) = lane.end(&mut reaped.0, &mut entry) {
+        panic!("the ending step reaps the case: {error}");
+    }
+}
+
+/// `end_the_group` sends SIGKILL to the group of `pid` and waits within [`LIMIT`] until the leader
+/// has exited and no member stands beside it.
+fn end_the_group(pid: u32) {
+    let group = libc::pid_t::try_from(pid).expect("a pid fits pid_t");
+    // SAFETY: `killpg` takes two integers. The case holds the leader `pid` unreaped, so `group`
+    // names its group.
+    unsafe { libc::killpg(group, libc::SIGKILL) };
+    let begun = Instant::now();
+    let gone = || matches!(held(pid), Ok(Held::Ended(_))) && beside(pid).is_empty();
+    while !gone() && begun.elapsed() < LIMIT {
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert!(gone(), "the group ends");
+}
+
+/// The hook ends the group at the second reading behind `target`'s setting, the first of the hold's
+/// stop proof, which `end`'s own reading precedes.
+fn ended_in_the_hold<'h>(target: &'h Cell<Option<u32>>, seen: &'h Cell<usize>) -> Hooked<'h> {
+    let mut clocks = Hooked::new();
+    clocks.on_read = Box::new(move |_| {
+        let Some(pid) = target.get() else {
+            return;
+        };
+        seen.set(seen.get() + 1);
+        if seen.get() == 2 {
+            end_the_group(pid);
+        }
+    });
+    clocks
+}
+
+#[test]
+fn a_hold_that_finds_a_running_leader_s_group_gone_lets_the_ending_step_reap_it() {
+    let place = Place::new("run-hold-gone");
+    let interrupt = Interrupt::new();
+    let run = Run::new(&place, "wait");
+    let (target, seen) = (Cell::new(None), Cell::new(0));
+    let clocks = ended_in_the_hold(&target, &seen);
+    let mut lane = live(
+        &place,
+        &place.observer,
+        role("owner", "{}"),
+        &interrupt,
+        clocks,
+    );
+    let mut entry = entry();
+    let mut reaped = started(&mut lane, &place, &run, "0.3", &mut entry);
+    let stop = Ended::Stopped(Text::from("deadline"));
+    assert_eq!(ended(&reaped, Held::Running), stop);
+    assert!(run.armed(), "the role arms its parent-death signal");
+    target.set(Some(reaped.0.pid()));
+    let ending = lane.end(&mut reaped.0, &mut entry);
+    assert!(ending.is_ok(), "{ending:?}");
+    assert!(seen.get() >= 2, "the hold read the clock");
+    assert!(reaped.gone(), "the ending step reaped the leader");
+    assert!(lane.held().is_empty());
+    assert_eq!(entry.get("custody"), None);
+}
+
+#[test]
+fn a_hold_that_finds_an_exited_leader_s_member_gone_lets_the_ending_step_reap_it() {
+    let place = Place::new("run-member-gone");
+    let interrupt = Interrupt::new();
+    let run = Run::new(&place, "fork");
+    let (target, seen) = (Cell::new(None), Cell::new(0));
+    let clocks = ended_in_the_hold(&target, &seen);
+    let mut lane = live(
+        &place,
+        &place.observer,
+        role("owner", "{}"),
+        &interrupt,
+        clocks,
+    );
+    let mut entry = entry();
+    let mut reaped = started(&mut lane, &place, &run, "60", &mut entry);
+    let exited = Ended::Exited {
+        status: 0,
+        descendants: true,
+    };
+    assert_eq!(ended(&reaped, Held::Ended(0)), exited);
+    target.set(Some(reaped.0.pid()));
+    let ending = lane.end(&mut reaped.0, &mut entry);
+    assert!(ending.is_ok(), "{ending:?}");
+    assert!(reaped.gone(), "the ending step reaped the leader");
+    assert!(lane.held().is_empty());
+}
+
+#[test]
+fn a_census_that_fails_outranks_the_hold_that_fails_behind_it() {
+    let place = Place::new("run-census-fails");
+    let interrupt = Interrupt::new();
+    let run = Run::new(&place, "exit");
+    let host = place.host(&place.proc, place.observer.as_os_str());
+    let mut lane = match Lane::new(&host, role("owner", "{}"), &interrupt, Hooked::new()) {
+        Ok(lane) => lane,
+        Err(error) => panic!("the lane is made: {error}"),
+    };
+    let mut entry = entry();
+    let mut reaped = started(&mut lane, &place, &run, "60", &mut entry);
+    let exited = Ended::Exited {
+        status: 3,
+        descendants: false,
+    };
+    assert_eq!(ended(&reaped, Held::Ended(3)), exited);
+    let pid = reaped.0.pid();
+    fs::create_dir_all(place.proc.join(format!("{pid}/stat"))).expect("a record that is no file");
+    let before = lane.clocks.reads.get();
+    let ending = lane.end(&mut reaped.0, &mut entry);
+    assert!(matches!(ending, Err(Error::Processes(_))), "{ending:?}");
+    assert!(
+        lane.clocks.reads.get() > before + 1,
+        "the hold ran behind the census"
+    );
+    assert_eq!(
+        held(pid).ok(),
+        Some(Held::Ended(3)),
+        "the leader stays unreaped"
+    );
+    assert!(lane.held().is_empty());
+}
+
+#[test]
+fn a_noted_marker_guards_the_lane_through_a_passing_hold_and_keeps_its_claim() {
+    let place = Place::new("run-noted");
+    let interrupt = Interrupt::new();
+    let run = Run::new(&place, "wait");
+    let mut lane = live(
+        &place,
+        &place.observer,
+        role("owner", "{}"),
+        &interrupt,
+        System,
+    );
+    let mut entry = Object::new();
+    entry.insert("id", deep());
+    entry.insert("custody", string("held: earlier"));
+    let mut reaped = started(&mut lane, &place, &run, "0.3", &mut entry);
+    let stop = Ended::Stopped(Text::from("deadline"));
+    assert_eq!(ended(&reaped, Held::Running), stop);
+    let sentinel = place
+        .custody
+        .join(format!("starting-{}.json", std::process::id()));
+    let written = fs::read(&sentinel).expect("the sentinel stays beside a noted marker");
+    assert!(run.armed(), "the role arms its parent-death signal");
+    if let Err(error) = lane.end(&mut reaped.0, &mut entry) {
+        panic!("the ending step holds the group: {error}");
+    }
+    assert_eq!(lane.held().len(), 1, "the hold passed");
+    interrupt.record(libc::SIGTERM);
+    let next = Run::new(&place, "exit");
+    match lane.supervise(
+        &case("60"),
+        &mut crate::hardware_run::lane::tests::entry(),
+        &next.start(&place),
+    ) {
+        Err(Error::Refused { code, reason }) => {
+            assert_eq!(code, REJECTED);
+            assert!(
+                reason.to_string().contains("custody sentinel guards"),
+                "{reason}"
+            );
+        }
+        Err(error) => panic!("the next case is refused, not {error}"),
+        Ok(next) => panic!("the next case is refused, not started as {}", next.pid()),
+    }
+    assert_eq!(
+        fs::read(&sentinel).ok(),
+        Some(written),
+        "the sentinel's bytes stand"
+    );
+    assert_eq!(state(reaped.0.pid()), "T", "the first group stays stopped");
+    drop(lane);
+    let host = place.host(Path::new("/proc"), place.observer.as_os_str());
+    match Lane::new(&host, role("owner", "{}"), &interrupt, System) {
+        Err(Error::Refused { reason, .. }) => {
+            assert!(
+                reason.to_string().contains("held by another lane"),
+                "{reason}"
+            );
+        }
+        Err(error) => panic!("the claim stands, not {error}"),
+        Ok(_) => panic!("a guarded lane keeps its claim behind its drop"),
+    }
+}
+
+#[test]
+fn a_lane_dropped_with_its_case_open_keeps_its_custody_directory_claimed() {
+    let place = Place::new("run-dropped-open");
+    let interrupt = Interrupt::new();
+    let run = Run::new(&place, "wait");
+    let mut lane = live(
+        &place,
+        &place.observer,
+        role("owner", "{}"),
+        &interrupt,
+        System,
+    );
+    let mut entry = entry();
+    let reaped = started(&mut lane, &place, &run, "0.3", &mut entry);
+    let stop = Ended::Stopped(Text::from("deadline"));
+    assert_eq!(ended(&reaped, Held::Running), stop);
+    drop(lane);
+    let host = place.host(Path::new("/proc"), place.observer.as_os_str());
+    match Lane::new(&host, role("owner", "{}"), &interrupt, System) {
+        Err(Error::Refused { reason, .. }) => {
+            assert!(
+                reason.to_string().contains("held by another lane"),
+                "{reason}"
+            );
+        }
+        Err(error) => panic!("the claim stands, not {error}"),
+        Ok(_) => panic!("a lane with an open case keeps its claim behind its drop"),
+    }
+}
+
+#[test]
+fn the_stop_s_answers_map_to_the_ending_step_s_results() {
+    use std::os::unix::process::ExitStatusExt;
+    let reaped = crate::process::GroupStopped::Reaped(std::process::ExitStatus::from_raw(0));
+    assert!(super::stopped(Ok(reaped)).is_ok());
+    match super::stopped(Ok(crate::process::GroupStopped::ReapedElsewhere)) {
+        Err(Error::Process(error)) => assert_eq!(error.raw_os_error(), Some(libc::ECHILD)),
+        other => panic!("a reap elsewhere is ECHILD, not {other:?}"),
+    }
+    match super::stopped(Ok(crate::process::GroupStopped::Running)) {
+        Err(Error::Process(error)) => assert!(error.to_string().contains("outlived")),
+        other => panic!("a leader that outlived the stop is an error, not {other:?}"),
+    }
+    let failed = std::io::Error::from_raw_os_error(libc::EPERM);
+    match super::stopped(Err(failed)) {
+        Err(Error::Process(error)) => assert_eq!(error.raw_os_error(), Some(libc::EPERM)),
+        other => panic!("a failed stop is its error, not {other:?}"),
+    }
+}
+
+#[test]
+fn a_panic_behind_the_start_returns_the_case_held_for_its_ending_step() {
+    let place = Place::new("run-panic-start");
+    let interrupt = Interrupt::new();
+    let run = Run::new(&place, "wait");
+    let mut clocks = Hooked::new();
+    clocks.on_read = Box::new(|at| assert!(at != 0, "the start's reading panics"));
+    let mut lane = live(
+        &place,
+        &place.observer,
+        role("owner", "{}"),
+        &interrupt,
+        clocks,
+    );
+    let mut entry = entry();
+    let mut reaped = started(&mut lane, &place, &run, "60", &mut entry);
+    match reaped.0.ended() {
+        Err(Error::Panicked(message)) => {
+            assert!(
+                message.to_string().contains("the start's reading panics"),
+                "{message}"
+            );
+        }
+        other => panic!("the panic returns as the case's error, not {other:?}"),
+    }
+    assert_eq!(held(reaped.0.pid()).ok(), Some(Held::Running));
+    let next = Run::new(&place, "exit");
+    match lane.supervise(
+        &case("60"),
+        &mut crate::hardware_run::lane::tests::entry(),
+        &next.start(&place),
+    ) {
+        Err(Error::Refused { code, .. }) => assert_eq!(code, REJECTED),
+        Err(error) => panic!("the next case is refused, not {error}"),
+        Ok(next) => panic!("the next case is refused, not started as {}", next.pid()),
+    }
+    assert!(run.armed(), "the role arms its parent-death signal");
+    if let Err(error) = lane.end(&mut reaped.0, &mut entry) {
+        panic!("the ending step holds the group: {error}");
+    }
+    assert_eq!(lane.held().len(), 1);
+    assert_eq!(state(reaped.0.pid()), "T");
+}
+
+#[test]
+fn a_panic_in_the_ending_step_leaves_the_case_open_for_a_second_call() {
+    let place = Place::new("run-panic-end");
+    let interrupt = Interrupt::new();
+    let run = Run::new(&place, "wait");
+    let armed = Cell::new(false);
+    let mut clocks = Hooked::new();
+    clocks.on_read =
+        Box::new(|_| assert!(!armed.replace(false), "the ending step's reading panics"));
+    let mut lane = live(
+        &place,
+        &place.observer,
+        role("owner", "{}"),
+        &interrupt,
+        clocks,
+    );
+    let mut entry = entry();
+    let mut reaped = started(&mut lane, &place, &run, "0.3", &mut entry);
+    let stop = Ended::Stopped(Text::from("deadline"));
+    assert_eq!(ended(&reaped, Held::Running), stop);
+    armed.set(true);
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        lane.end(&mut reaped.0, &mut entry)
+    }));
+    assert!(unwound.is_err(), "the first ending step unwinds");
+    held_at_the_end(&mut lane, &mut reaped, &mut entry, (&place, &run), "T");
+}
+
+const DRIVER: &str = "KESTRIKE_TOOLS_HARDWARE_RUN_DRIVER";
+const DRIVER_CASE: &str = "hardware_run::supervise::tests::driver_of_an_abrupt_end";
+
+fn members_of(leader: u32) -> Vec<u32> {
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<u32>().ok())
+        .filter(|&pid| pid != leader)
+        .filter(|pid| {
+            fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+                let fields: Vec<&str> = stat
+                    .rsplit_once(')')
+                    .map_or(Vec::new(), |(_, rest)| rest.split_whitespace().collect());
+                fields.get(2) == Some(&leader.to_string().as_str())
+            })
+        })
+        .collect()
+}
+
+/// The driver runs the `fork` case to its hold, writes the member's id to `member` in its start
+/// directory, waits within [`LIMIT`] for `pinned` there, and then raises SIGKILL, so it ends with
+/// the member stopped, bypassing `Reaped::drop`.
+#[test]
+fn driver_of_an_abrupt_end() {
+    let Some(directory) = started_again(DRIVER) else {
+        return;
+    };
+    let place = Place::new("run-driver");
+    let interrupt = Interrupt::new();
+    let run = Run::new(&place, "fork");
+    let mut lane = live(
+        &place,
+        &place.observer,
+        role("owner", "{}"),
+        &interrupt,
+        System,
+    );
+    let mut entry = entry();
+    let mut reaped = started(&mut lane, &place, &run, "60", &mut entry);
+    if let Err(error) = lane.end(&mut reaped.0, &mut entry) {
+        panic!("the ending step holds the group: {error}");
+    }
+    let [member] = members_of(reaped.0.pid())[..] else {
+        panic!("one member stands beside the leader");
+    };
+    let naming = directory.join("member.new");
+    fs::write(&naming, member.to_string()).expect("the member is named");
+    fs::rename(&naming, directory.join("member")).expect("the name is published");
+    let begun = Instant::now();
+    while !directory.join("pinned").exists() && begun.elapsed() < LIMIT {
+        thread::sleep(Duration::from_millis(2));
+    }
+    // SAFETY: `raise` takes a signal number and reads no memory of the caller; SIGKILL ends the
+    // driver immediately, bypassing the `killpg` call in `Reaped::drop`.
+    unsafe { libc::raise(libc::SIGKILL) };
+}
+
+#[test]
+fn a_held_member_ends_when_its_test_process_dies_abruptly() {
+    use std::os::unix::process::ExitStatusExt;
+    let scratch = crate::paths::tests::Scratch::new("run-abrupt");
+    let token = Token::new(DRIVER);
+    let mut driver =
+        std::process::Command::new(std::env::current_exe().expect("the test executable is named"))
+            .args(["--exact", DRIVER_CASE, "--test-threads=1"])
+            .env(DRIVER, token.place())
+            .env("TMPDIR", &scratch.0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("the driver starts");
+    let named = token.place().join("member");
+    let begun = Instant::now();
+    while !named.exists() && begun.elapsed() < LIMIT {
+        if let Ok(Some(status)) = driver.try_wait() {
+            panic!("the driver ended ahead of its hold: {status}");
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    let member: u32 = fs::read_to_string(&named)
+        .expect("the driver names the member")
+        .parse()
+        .expect("a pid");
+    let pinned = pidfd_open(member);
+    let command = fs::read(format!("/proc/{member}/cmdline")).expect("the member's command reads");
+    assert_eq!(command, b"/usr/bin/sleep\x00120\x00");
+    assert_eq!(
+        state(member),
+        "T",
+        "the member stands stopped under the hold"
+    );
+    fs::write(token.place().join("pinned"), "").expect("the driver is told");
+    let begun = Instant::now();
+    let status = loop {
+        match driver.try_wait().expect("the driver's state reads") {
+            Some(status) => break status,
+            None if begun.elapsed() < LIMIT => thread::sleep(Duration::from_millis(5)),
+            None => panic!("the driver ends"),
+        }
+    };
+    assert_eq!(status.signal(), Some(libc::SIGKILL), "{status}");
+    let mut watched = libc::pollfd {
+        fd: pinned.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: `watched` is one live `pollfd`, the count `poll` is given.
+    let ended = unsafe { libc::poll(&mut watched, 1, 10_000) } == 1;
+    if !ended {
+        // SAFETY: `pidfd_send_signal` takes the pidfd `pinned` of the member, a signal number, a
+        // `siginfo_t` pointer that is null and a flag word.
+        unsafe {
+            libc::syscall(
+                libc::SYS_pidfd_send_signal,
+                pinned.as_raw_fd(),
+                libc::SIGKILL,
+                std::ptr::null::<libc::siginfo_t>(),
+                0,
+            );
+        }
+    }
+    assert!(ended, "the watch ended the stopped member");
 }

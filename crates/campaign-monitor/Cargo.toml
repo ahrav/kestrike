@@ -8,6 +8,7 @@ repository = "https://github.com/ahrav/kestrike"
 publish = false
 
 [dependencies]
+kept-threads = { path = "../kept-threads" }
 libc = "0.2.189"
 # `unstable-rendered-line-info` gives `Paragraph::line_count`, which the
 # detail panes use to budget their rows after word wrapping. The feature is
@@ -26,6 +27,7 @@ serde_json = { version = "1.0.140", features = ["raw_value"] }
 # The PTY tests run the binary in a pseudo-terminal and read the screen it
 # draws.
 [dev-dependencies]
+kept-threads = { path = "../kept-threads", features = ["test-support"] }
 portable-pty = "=0.9.0"
 vt100 = "=0.18.1"
 

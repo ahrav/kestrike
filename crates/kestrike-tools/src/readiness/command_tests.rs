@@ -908,8 +908,9 @@ fn library(twin: &mut Twin) -> String {
 }
 
 /// `check` prints the report with an indent of one and its members in the base row's order, then
-/// `NOT READY`. The report matches the base row's recorded values outside the three members of
-/// `open` in [`COMPUTED`], and the whole text equals the library's over the same tree.
+/// `NOT READY`. The report matches the base row's recorded values, each member of `open` as
+/// [`check::tests::spoken`] words it, outside the three members of `open` in [`COMPUTED`], and the
+/// whole text equals the library's over the same tree.
 #[test]
 fn check_prints_the_open_gates_and_the_line_not_ready() {
     let mut twin = twin();
@@ -960,7 +961,7 @@ fn check_prints_the_open_gates_and_the_line_not_ready() {
     for (key, value) in opened.iter() {
         let name = key.to_string();
         if !COMPUTED.contains(&name.as_str()) {
-            assert_eq!(member(open, &name), value, "{name}");
+            assert_eq!(member(open, &name), &check::tests::spoken(value), "{name}");
         }
     }
 }
@@ -3549,4 +3550,31 @@ fn the_real_acceptance_and_hit_gate_judges_grade_a_bare_input() {
     );
     assert_eq!(member(latency, "identity"), &Value::Object(gate.clone()));
     assert_eq!(gate.len(), 2);
+}
+
+#[test]
+fn a_record_whose_value_finds_no_room_is_refused_with_an_empty_sentence() {
+    let scratch = Scratch::new("readiness-unfit");
+    let mut sources = bare(&scratch.0, &scratch.0);
+    let path = scratch.0.join("failover.json");
+    let record = format!("{{\"pad\": [{}]}}", vec!["0"; 500_000].join(","));
+    assert!(u64::try_from(record.len()).expect("a length") < RECORD_LIMIT);
+    written(&path, record.as_bytes());
+    let args = ["check", "--record", path.to_str().expect("UTF-8")];
+    let limit = 2 * usize::try_from(RECORD_LIMIT).expect("the limit fits");
+    let small = scratch.0.join("small.json");
+    written(&small, b"{\"pad\": [0]}");
+    let unpadded = ["check", "--record", small.to_str().expect("UTF-8")];
+    let fitting = crate::heap::limited(limit, || ran(&unpadded, &mut sources));
+    let refused = crate::heap::limited(limit, || ran(&args, &mut sources));
+    assert_eq!(refused, (2, String::new(), refusal("")));
+    let (code, out, err) = ran(&args, &mut sources);
+    assert_eq!(
+        fitting,
+        (code, out.clone(), err.clone()),
+        "a record of one item under the limit"
+    );
+    assert_eq!((code, out.as_str()), (2, ""));
+    assert!(err.starts_with(&refusal("").replace('\n', "")), "{err}");
+    assert!(err.contains("is unreadable: "), "{err}");
 }

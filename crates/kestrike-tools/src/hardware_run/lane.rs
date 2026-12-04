@@ -157,6 +157,8 @@ pub enum Error {
     Clock(io::Error),
     /// A sleep returned a signal.
     Sleep(Interrupted),
+    /// A step of `Lane::supervise` behind the start panicked with this message.
+    Panicked(Text),
     /// The entry's `observed` holds a value other than an array.
     Entry,
 }
@@ -184,6 +186,7 @@ impl fmt::Display for Error {
             }
             Self::Clock(error) => write!(f, "the monotonic clock cannot be read: {error}"),
             Self::Sleep(signal) => write!(f, "the lane's sleep ended by {signal}"),
+            Self::Panicked(message) => write!(f, "the case's supervision panicked: {message}"),
             Self::Entry => write!(f, "the case's entry holds no list observed"),
         }
     }
@@ -197,7 +200,7 @@ impl std::error::Error for Error {
             Self::Observer(error) => Some(error),
             Self::Custody(error) => Some(error),
             Self::Processes(error) => Some(error),
-            Self::Refused { .. } | Self::Sleep(_) | Self::Entry => None,
+            Self::Refused { .. } | Self::Sleep(_) | Self::Panicked(_) | Self::Entry => None,
         }
     }
 }
@@ -231,20 +234,35 @@ impl<C: Clocks> Drop for Lane<'_, C> {
 }
 
 impl<'a, C: Clocks> Lane<'a, C> {
-    /// `new` checks that `host.proc` is the process table of this process's PID namespace and claims
-    /// `host.custody` for this lane, then makes the role's custody over `host`'s paths and its
-    /// observer log under `host.observer`, whose lock waits last [`OBSERVER_SECONDS`]. The claim is
-    /// [`pure_bytes`] of the path that `std::path::absolute` gives, or of `host.custody` where that
-    /// call fails, so two spellings that reach one directory through a link hold two claims.
+    /// `new` checks that `host.proc` and the live `/proc` are each the process table of this
+    /// process's PID namespace, resolves `host.custody` and claims it for this lane, then makes the
+    /// role's custody over `host`'s paths, with the resolved custody directory, and its observer log
+    /// under `host.observer`, whose lock waits last [`OBSERVER_SECONDS`]. The ending step reaps an
+    /// exited leader through a stop that reads the live `/proc`, which the second check admits. The
+    /// resolved directory is the longest leading part of `std::path::absolute(host.custody)` that
+    /// exists, resolved through its links by `fs::canonicalize`, with the names behind it appended;
+    /// the claim is `pure_bytes` of it, and every marker the lane writes or removes stands in it.
     ///
     /// # Errors
     ///
-    /// `new` returns a [`REJECTED`] refusal before it writes any file: for an empty `host.proc`; one
-    /// that names `host.proc` where [`own_view`] refuses its `self/status` (unreadable, with no
-    /// `NStgid` line, or with a line other than this process's one id); and one that names
-    /// `host.custody` where another lane of this process holds it.
+    /// `new` returns a [`REJECTED`] refusal before it writes any file: for an empty `host.proc` or
+    /// `host.custody`; one that names `host.proc`, or `/proc`, where `own_view` refuses its
+    /// `self/status` (unreadable, with no `NStgid` line, or with a line other than this process's one
+    /// id); one that names `host.custody` where it cannot be resolved, a `..` among the names behind
+    /// its existing part included; and one that names `host.custody` where another lane of this
+    /// process holds the resolved directory.
     pub fn new(
         host: &Host<'_>,
+        role: Role,
+        interrupt: &'a Interrupt,
+        clocks: C,
+    ) -> Result<Self, Error> {
+        Self::new_over(host, Path::new("/proc"), role, interrupt, clocks)
+    }
+
+    pub(super) fn new_over(
+        host: &Host<'_>,
+        live: &Path,
         role: Role,
         interrupt: &'a Interrupt,
         clocks: C,
@@ -254,16 +272,25 @@ impl<'a, C: Clocks> Lane<'a, C> {
                 "the process table's or the custody directory's path is empty",
             )));
         }
-        own_view(host.proc, std::process::id()).map_err(|error| {
+        for table in [host.proc, live] {
+            own_view(table, std::process::id()).map_err(|error| {
+                Error::refused(text!(
+                    "the process table ",
+                    table,
+                    " is refused: ",
+                    error.to_string()
+                ))
+            })?;
+        }
+        let directory = resolved(host.custody).map_err(|error| {
             Error::refused(text!(
-                "the process table ",
-                host.proc,
-                " is refused: ",
+                "the custody directory ",
+                host.custody,
+                " cannot be resolved: ",
                 error.to_string()
             ))
         })?;
-        let absolute = std::path::absolute(host.custody).unwrap_or_else(|_| host.custody.into());
-        let claim = pure_bytes(absolute.as_os_str().as_bytes());
+        let claim = pure_bytes(directory.as_os_str().as_bytes());
         {
             let mut claimed = CLAIMED.lock().unwrap_or_else(PoisonError::into_inner);
             if claimed.contains(&claim) {
@@ -276,7 +303,7 @@ impl<'a, C: Clocks> Lane<'a, C> {
             claimed.push(claim.clone());
         }
         let custody = Custody::new(
-            host.custody,
+            &directory,
             host.proc,
             host.boot,
             Text::from_os(&role.episode),
@@ -292,7 +319,7 @@ impl<'a, C: Clocks> Lane<'a, C> {
         );
         Ok(Self {
             custody,
-            directory: host.custody.to_owned(),
+            directory,
             proc: host.proc.to_owned(),
             boot: host.boot.to_owned(),
             role,
@@ -476,6 +503,36 @@ fn past(stream: &Path, offset: u64) -> Option<Vec<u8>> {
     let mut data = Vec::new();
     file.read_to_end(&mut data).ok()?;
     Some(data)
+}
+
+/// `resolved` canonicalizes the longest existing leading part of the absolute `custody` and appends
+/// the remaining names; it returns `InvalidInput` where one of those names is `..` or a root.
+fn resolved(custody: &Path) -> io::Result<PathBuf> {
+    let absolute = std::path::absolute(custody)?;
+    let mut behind = Vec::new();
+    let mut existing = absolute.as_path();
+    loop {
+        match std::fs::canonicalize(existing) {
+            Ok(mut real) => {
+                real.extend(behind.iter().rev());
+                return Ok(real);
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                if std::fs::symlink_metadata(existing).is_ok() {
+                    return Err(error);
+                }
+                let (Some(name), Some(parent)) = (existing.file_name(), existing.parent()) else {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "a name behind the existing directories is no plain name",
+                    ));
+                };
+                behind.push(name);
+                existing = parent;
+            }
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 fn seconds_of(value: &Value) -> Option<f64> {

@@ -126,6 +126,9 @@ fn deep_after_probe() {
         return;
     };
     let log = directory.clone();
+    // SAFETY: `mallopt` takes two integers; the probe runs alone in its process, so every thread's
+    // allocations stand in the main arena that `mallinfo2` reads.
+    unsafe { libc::mallopt(libc::M_ARENA_MAX, 1) };
     let appends = move || {
         let fields = || {
             let mut fields = Object::new();
@@ -134,6 +137,19 @@ fn deep_after_probe() {
             fields.insert("name", Value::String(Text::from("n")));
             fields
         };
+        let surrogate = || {
+            let key = Text::from_code_points([0xdc80]).expect("a code point");
+            let mut after = Object::new();
+            after.insert(
+                key,
+                (0..100_000).fold(Value::Null, |value, _| Value::Array(vec![value])),
+            );
+            let mut fields = Object::new();
+            fields.insert("after", Value::Object(after));
+            fields
+        };
+        // SAFETY: `mallinfo2` reads the allocator's counters and takes no argument.
+        let used = || unsafe { libc::mallinfo2() }.uordblks;
         let observer = |directory: &OsStr| {
             Observer::new(
                 directory,
@@ -153,7 +169,20 @@ fn deep_after_probe() {
             Ok(Some(event)) => format!("{:?}", event.get("after")),
             other => format!("{other:?}"),
         };
-        format!("{after}\nno log: {}", matches!(unlogged, Ok(None)))
+        let before = used();
+        let replaced = observer(OsStr::new("")).append_after(
+            &mut System,
+            &mut record,
+            "observed",
+            surrogate(),
+        );
+        let kept = used().saturating_sub(before);
+        format!(
+            "{after}\nno log: {}\nsurrogate: {} {}",
+            matches!(unlogged, Ok(None)),
+            matches!(replaced, Ok(None)),
+            kept < 1 << 20
+        )
     };
     let outcome = std::thread::Builder::new()
         .stack_size(256 * 1024)
@@ -171,5 +200,8 @@ fn a_deep_after_of_the_caller_is_replaced_without_recursion() {
     crate::hardware_host::probe::alone(DEEP_AFTER, &scratch.0, None);
     let outcome = fs::read_to_string(scratch.0.join("outcome")).expect("the probe ran");
     let empty = Value::Object(Object::new());
-    assert_eq!(outcome, format!("{:?}\nno log: true", Some(&empty)));
+    assert_eq!(
+        outcome,
+        format!("{:?}\nno log: true\nsurrogate: true true", Some(&empty))
+    );
 }
