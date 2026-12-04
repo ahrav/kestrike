@@ -237,6 +237,76 @@ fn only_an_id_of_the_active_namespace_list_is_listed() {
     assert_eq!((stuck, steps), (false, 1), "a step that fails to ascend");
 }
 
+fn mapping(nsid: u32, sector_size: u32, capacity: u64) -> crate::bind::NvmeBinding {
+    crate::bind::NvmeBinding {
+        nsid,
+        sector_size,
+        capacity,
+        ..crate::bind::mappings_tests::sample(None).nvme.unwrap()
+    }
+}
+
+#[test]
+fn the_writers_gate_admits_a_recorded_geometry_and_namespace_only_where_the_attach_s_own_rules_accept_them()
+ {
+    use super::checks::{recorded_geometry, recorded_namespace};
+    use super::limits::NamespaceFacts;
+    let sectors = [0, 1, 255, 256, 511, 512, 513, 1024, 1536, 2048, 4096, 8192];
+    let capacities = [
+        0,
+        2048,
+        4095,
+        4096,
+        4097,
+        4608,
+        8192,
+        1536 << 20,
+        64 << 30,
+        (64 << 30) + 512,
+    ];
+    let mut compared = 0;
+    for sector_size in sectors {
+        for capacity in capacities {
+            let whole = sector_size != 0 && capacity % u64::from(sector_size) == 0;
+            let live = NamespaceFacts {
+                active: true,
+                sector_size,
+                sectors: if whole {
+                    capacity / u64::from(sector_size)
+                } else {
+                    0
+                },
+                metadata_size: 0,
+                protection_type: 0,
+                max_transfer: 128 << 10,
+                boundary: 0,
+                max_queue_size: 256,
+            };
+            let attach = whole
+                && live
+                    .limits(8)
+                    .is_ok_and(|limits| limits.sector_size == sector_size)
+                && live.sectors.checked_mul(u64::from(sector_size)) == Some(capacity);
+            let gate = recorded_geometry(&mapping(1, sector_size, capacity));
+            assert_eq!(
+                gate,
+                attach && sector_size >= 512,
+                "sector size {sector_size} with capacity {capacity}: the gate against the attach's limits and equality"
+            );
+            compared += 1;
+        }
+    }
+    assert_eq!(compared, sectors.len() * capacities.len());
+    for nsid in [0, 1, 2, u32::MAX - 1, u32::MAX] {
+        let lookup = namespace_listed(nsid, nsid, |_| 0);
+        assert_eq!(
+            recorded_namespace(&mapping(nsid, 512, 4096)).is_ok(),
+            lookup,
+            "namespace ID {nsid:#x}: the gate against the attach's walk over a controller that lists the ID"
+        );
+    }
+}
+
 #[test]
 fn submit_errors_map_to_refusals_and_only_enxio_makes_the_driver_gone() {
     assert_eq!(

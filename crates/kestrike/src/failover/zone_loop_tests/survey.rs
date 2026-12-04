@@ -1270,10 +1270,15 @@ fn a_foreign_format_owner_entry_of_a_single_reach_shard_requests_no_retirement()
                 })];
                 let plan = scene.plan();
                 let state = state_of(&plan, 1);
+                let requested = (reach == Reach::Shared && stands) || flip;
+                let signals = (
+                    state.0 == ShardState::RetirementRequested,
+                    state.1 == Some(Blocker::RetirementRequested),
+                );
                 assert_eq!(
-                    state == retirement,
-                    (reach == Reach::Shared && stands) || flip,
-                    "{reach:?} {serving:?} flip {flip}: {state:?}"
+                    signals,
+                    (requested, requested),
+                    "{reach:?} {serving:?} flip {flip}: the state and the blocker both read the request or neither does: {state:?}"
                 );
                 if state == retirement {
                     assert!(plan.steps.is_empty(), "{reach:?} {serving:?} flip {flip}");

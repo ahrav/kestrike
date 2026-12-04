@@ -301,10 +301,10 @@ fn a_restart_holds_the_admitted_record_s_pair_over_a_local_record_file_of_anothe
 }
 
 #[test]
-fn a_shared_restart_over_a_mapping_at_the_all_namespaces_id_refuses_behind_its_connect_with_no_namespace_lookup()
+fn a_shared_restart_over_a_mapping_at_a_reserved_namespace_id_refuses_behind_its_connect_with_no_namespace_lookup()
  {
     use super::checks::IdentityPart;
-    for (index, (nsid, refused)) in [(u32::MAX, true), (u32::MAX - 1, false)]
+    for (index, (nsid, refused)) in [(u32::MAX, true), (u32::MAX - 1, false), (0, true)]
         .into_iter()
         .enumerate()
     {
@@ -2411,6 +2411,27 @@ fn entry_points_refuse_namespace(nsid: u32, supplied: bool, [restart_bdf, fresh_
     );
     drop(held);
     assert_eq!(relocked(&setup, bdf), Ok(()), "no device lock was taken");
+}
+
+#[test]
+fn the_fresh_admission_refuses_a_shared_reach_before_it_reads_the_assignment_s_admission() {
+    use super::connect::admit_fresh;
+    use crate::bind::authority_tests::owner_setup;
+    use crate::failover::admission::AdmissionError;
+    use crate::failover::records::Reach;
+    struct Unread;
+    impl crate::bind::Metadata for Unread {
+        fn get(&self, path: &str) -> std::io::Result<String> {
+            panic!("a refused admission reached the instance metadata at {path}")
+        }
+    }
+    let setup = owner_setup();
+    let _assumed = assume_supplies(DeviceKind::Hdd);
+    assert_eq!(
+        admit_fresh(setup.host(), &setup.lock, &Unread, CONFIG, Reach::Shared).map(drop),
+        Err(SpdkAttachError::Authority(AdmissionError::Binding)),
+        "a shared reach is refused ahead of the admission's metadata reads"
+    );
 }
 
 #[test]
