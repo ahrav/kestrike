@@ -5,9 +5,11 @@
 
 use std::cell::Cell;
 use std::ffi::OsStr;
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::thread;
 use std::time::Duration;
 
 use super::{Case, Error, Host, Lane, Role};
@@ -120,11 +122,18 @@ pub(crate) fn entry() -> Object {
 /// `Hooked` reads the system's clocks. Before each `System.monotonic_ns()` call, `Hooked` passes the
 /// zero-based monotonic read index to `on_read`, and before each sleep the count of earlier sleeps to
 /// `on_sleep`; the sleep runs on the system's clock where `sleeps` holds and returns at once
-/// elsewhere.
+/// elsewhere. Where `step` is set, each reading of the monotonic clock is `step` nanoseconds times the
+/// count in `slept`, so a case scripts the time a turn sees. Where `log` is set and this process holds
+/// a descriptor of that file, the sleep is the
+/// observer's wait for its lock: it runs on the system's clock, adds one to `waited` and leaves
+/// `slept` and `on_sleep` alone, so `slept` counts the lane's polls whoever holds the lock.
 pub(crate) struct Hooked<'h> {
     pub(crate) reads: Cell<usize>,
     pub(crate) slept: usize,
+    pub(crate) waited: usize,
     pub(crate) sleeps: bool,
+    pub(crate) step: Option<u64>,
+    pub(crate) log: Option<PathBuf>,
     pub(crate) on_read: Box<dyn Fn(usize) + 'h>,
     pub(crate) on_sleep: Box<dyn FnMut(usize) + 'h>,
 }
@@ -134,11 +143,25 @@ impl Hooked<'_> {
         Self {
             reads: Cell::new(0),
             slept: 0,
+            waited: 0,
             sleeps: true,
+            step: None,
+            log: None,
             on_read: Box::new(|_| {}),
             on_sleep: Box::new(|_| {}),
         }
     }
+}
+
+fn open_in_this_process(log: &Path) -> bool {
+    let Ok(wanted) = fs::metadata(log) else {
+        return false;
+    };
+    let entries = fs::read_dir("/proc/self/fd").expect("this process's descriptors list");
+    entries.filter_map(Result::ok).any(|entry| {
+        fs::metadata(entry.path())
+            .is_ok_and(|open| (open.dev(), open.ino()) == (wanted.dev(), wanted.ino()))
+    })
 }
 
 impl Clocks for Hooked<'_> {
@@ -146,7 +169,10 @@ impl Clocks for Hooked<'_> {
         let at = self.reads.get();
         self.reads.set(at + 1);
         (self.on_read)(at);
-        System.monotonic_ns()
+        match self.step {
+            Some(step) => Ok(step * u64::try_from(self.slept).expect("a count fits u64")),
+            None => System.monotonic_ns(),
+        }
     }
 
     fn wall(&self) -> f64 {
@@ -154,6 +180,10 @@ impl Clocks for Hooked<'_> {
     }
 
     fn sleep(&mut self, record: &mut Record<'_>, length: Duration) -> Result<(), Interrupted> {
+        if self.log.as_deref().is_some_and(open_in_this_process) {
+            self.waited += 1;
+            return System.sleep(record, length);
+        }
         (self.on_sleep)(self.slept);
         self.slept += 1;
         if self.sleeps {
@@ -260,12 +290,19 @@ fn a_readiness_published_just_before_the_end_still_acknowledges() {
     fs::write(&log, "").expect("the log is made");
     let mut clocks = Hooked::new();
     clocks.sleeps = false;
+    clocks.log = Some(log.clone());
     clocks.on_read = Box::new(move |at| {
         if at == 3 {
             let ready =
                 r#"{"profile": "host-pair", "role": "owner", "kind": "ready", "ordinal": 1}"#;
             let end = r#"{"profile": "host-pair", "role": "owner", "kind": "end", "ordinal": 2}"#;
             fs::write(&log, format!("{ready}\n{end}\n")).expect("the log is written");
+            let holder = File::open(&log).expect("the holder opens the log");
+            holder.lock().expect("the holder locks the log");
+            thread::spawn(move || {
+                thread::sleep(Duration::from_millis(150));
+                drop(holder);
+            });
         }
     });
     let interrupt = Interrupt::new();
@@ -277,6 +314,10 @@ fn a_readiness_published_just_before_the_end_still_acknowledges() {
     };
     assert_eq!(ack.get("acknowledges"), Some(&Value::Integer(1_u64.into())));
     assert_eq!(ack.get("kind"), Some(&Value::String(Text::from("ack"))));
+    assert!(
+        lane.clocks.waited >= 1,
+        "the second snapshot waits for the holder's lock"
+    );
     assert_eq!(
         lane.clocks.slept, 1,
         "the first snapshot is empty and the second holds the readiness and the end"
@@ -293,7 +334,9 @@ fn every_recorded_wait_after_row_gives_the_script_s_acknowledgement_or_its_fault
         fs::write(&log, text_of(&row, "log")).expect("the log is written");
         let interrupt = Interrupt::new();
         let waiter = role("client", r#"{"after": "owner"}"#);
-        let mut lane = lane_in(&place, waiter, &interrupt, Hooked::new());
+        let mut clocks = Hooked::new();
+        clocks.log = Some(log.clone());
+        let mut lane = lane_in(&place, waiter, &interrupt, clocks);
         let begun = std::time::Instant::now();
         let waited = lane.wait_after(&case("5"), Duration::from_millis(300));
         let elapsed = begun.elapsed();
@@ -305,6 +348,13 @@ fn every_recorded_wait_after_row_gives_the_script_s_acknowledgement_or_its_fault
                 None,
                 Some(Value::String(said)),
             ) => assert_eq!(*said, format!("'{member}'").as_str(), "{name}"),
+            (Err(Error::Observer(ObserverError::Event(EventError::NotObject(line)))), None, _) => {
+                assert_eq!(
+                    row.get("raises"),
+                    Some(&Value::String(Text::from("AttributeError"))),
+                    "{name}: {line:?}"
+                );
+            }
             (waited, result, said) => {
                 panic!("{name}: {waited:?} where the row gives {result:?} and {said:?}")
             }
@@ -336,6 +386,9 @@ fn every_recorded_relay_row_gives_the_script_s_offsets_and_observations() {
         for stream in &streams {
             fs::write(stream, "").expect("the stream is made");
         }
+        if name == "an append that fails" {
+            fs::write(&place.observer, "").expect("a file stands at the observer's directory");
+        }
         let interrupt = Interrupt::new();
         let mut lane = lane_in(&place, role("owner", "{}"), &interrupt, System);
         let mut relayed: Vec<(PathBuf, u64)> =
@@ -358,8 +411,15 @@ fn every_recorded_relay_row_gives_the_script_s_offsets_and_observations() {
                 append(stream, &bytes(piece.to_str().expect("hex")));
             }
             let before = observed(&entry).len();
-            if let Err(error) = lane.relay(&case("5"), &mut entry, &mut relayed) {
-                panic!("{name}: the relay records each observation: {error}");
+            match (
+                lane.relay(&case("5"), &mut entry, &mut relayed),
+                poll.get("raises"),
+            ) {
+                (Ok(()), None) => {}
+                (Err(Error::Observer(error @ ObserverError::Directory(_))), Some(_)) => {
+                    assert!(super::failure(&error), "{name}: {error}");
+                }
+                (relayed, raised) => panic!("{name}: {relayed:?} where the row gives {raised:?}"),
             }
             let offsets: Vec<Value> = relayed
                 .iter()
@@ -630,6 +690,29 @@ fn an_entry_whose_observed_is_no_list_ends_the_relay_behind_the_append() {
     let log = fs::read_to_string(place.observer.join("e1.jsonl")).expect("the log reads");
     assert_eq!(log.matches("\"kind\": \"observed\"").count(), 1, "{log}");
     assert_eq!(entry.get("observed"), Some(&Value::String(Text::from("x"))));
+}
+
+#[test]
+fn a_stream_that_cannot_be_opened_is_skipped_and_the_next_one_relays() {
+    let place = Place::new("lane-missing");
+    let missing = place.scratch.0.join("case.stdout");
+    let err = place.scratch.0.join("case.stderr");
+    fs::write(&err, "observe: x y\n").expect("the stream is written");
+    let interrupt = Interrupt::new();
+    let mut lane = lane_in(&place, role("owner", "{}"), &interrupt, System);
+    let mut relayed = vec![(missing.clone(), 0), (err, 0)];
+    let mut entry = entry();
+    if let Err(error) = lane.relay(&case("5"), &mut entry, &mut relayed) {
+        panic!("the relay skips the stream it cannot open: {error}");
+    }
+    assert_eq!((relayed[0].1, relayed[1].1), (0, 13));
+    assert_eq!(seen(&observed(&entry)).len(), 1);
+    fs::write(&missing, "observe: a b\n").expect("the stream is made");
+    if let Err(error) = lane.relay(&case("5"), &mut entry, &mut relayed) {
+        panic!("the relay reads the stream once it opens: {error}");
+    }
+    assert_eq!((relayed[0].1, relayed[1].1), (13, 13));
+    assert_eq!(seen(&observed(&entry)).len(), 2);
 }
 
 #[test]
