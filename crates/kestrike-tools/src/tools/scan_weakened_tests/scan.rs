@@ -9,7 +9,7 @@ use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, any};
 use crate::environ::Environ;
 use crate::git::{blob_texts, caller_environ, git, git_text, merge_base};
 use crate::json::Integer;
-use crate::stream::{catch_file_size_signal, emit};
+use crate::stream::{block_file_size_signal, catch_file_size_signal, emit};
 use crate::text::{escaped, strip_str};
 
 use super::cases::{CASES, removed};
@@ -381,11 +381,27 @@ fn fail(text: &str, code: u8) -> u8 {
     complain(text).map_or(STREAM_FAILED, |()| code)
 }
 
+/// When [`catch_file_size_signal`] fails with `error`, `uncaught` blocks SIGXFSZ in the calling thread
+/// through [`block_file_size_signal`], then writes the diagnostic
+/// `scan-weakened-tests: the SIGXFSZ handler: <error>` to standard error. It returns 2, or 120 where
+/// that write fails. If the block fails as well, the write runs under the action SIGXFSZ had at the
+/// tool's start.
+fn uncaught(error: &io::Error) -> u8 {
+    let _ = block_file_size_signal();
+    fail(&format!("{TOOL}: the SIGXFSZ handler: {error}\n"), 2)
+}
+
 /// `run` calls [`catch_file_size_signal`] before it starts a thread or a child. If the installation
-/// fails, `run` returns 2 when its diagnostic write succeeds and 120 when that write fails.
+/// fails, `run` returns the exit code of [`uncaught`].
 pub fn run(_top: &Path, args: &[OsString]) -> u8 {
-    if let Err(error) = catch_file_size_signal() {
-        return fail(&format!("{TOOL}: the SIGXFSZ handler: {error}\n"), 2);
+    entered(args, catch_file_size_signal)
+}
+
+/// `entered` is [`run`] with `catch` as the step that installs the SIGXFSZ handler. Where `catch`
+/// fails, `entered` returns the exit code of [`uncaught`] ahead of the argument read.
+pub(crate) fn entered(args: &[OsString], catch: fn() -> io::Result<()>) -> u8 {
+    if let Err(error) = catch() {
+        return uncaught(&error);
     }
     let reader = Reader::new(TOOL, USAGE, HELP, Prefixes::Select, &OPTIONS);
     let values = match reader.parse(args) {
