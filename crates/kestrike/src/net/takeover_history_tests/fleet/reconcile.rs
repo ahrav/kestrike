@@ -65,6 +65,14 @@ pub(crate) const SILENT_PERIODS: u32 = 3;
 /// The rounds of twice the loops' silence window, which the standby-silence scenario's witness requires H5 to stay
 /// silent past.
 pub(crate) const SILENT_ROUNDS: u64 = 2 * SILENT_PERIODS as u64 * REPORT_ROUNDS;
+/// The rounds behind a host's crash within which a zone loop that ran before the crash reads the host lost, the bound
+/// of its loss detection: twice the loops' silence window. A loop reads a crashed host lost on the first tick that
+/// finds the host's reports silent past the silence window beside an instance listed stopped for the stopped dwell,
+/// which is shorter than the window. It counts the silence from its last stamped advance of the host's reports, and
+/// a crashed host seals no report behind its crash. A loop incarnation that started behind the crash counts the
+/// silence from its own baseline, which a stale first read postpones by up to one window, and the settle phase waits
+/// [`AGE_ROUNDS`], the same two windows, for every incarnation.
+pub(crate) const LOSS_ROUNDS: u64 = SILENT_ROUNDS;
 /// A settled run may end when the fixpoint count reaches `FIXPOINT_TICKS`, ticks that span more than one report period,
 /// so every running host seals a newer report inside the count.
 pub(crate) const FIXPOINT_TICKS: u32 = 6;

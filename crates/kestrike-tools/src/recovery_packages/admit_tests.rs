@@ -2769,7 +2769,7 @@ fn an_admission_opens_each_of_its_three_files_once() {
     let case_id = text(spec.get("case").expect("the package names its case"));
     let recorded = format!("artifact_name/{}", json::line(&string(case_id)));
     let stem = text(member(row(&recorded), "value").expect("the row holds the name"));
-    let mut opens = Opens::of(&scratch.0);
+    let mut opens = Opens::own(&scratch.0);
     let outcome = admit(
         &stand_in,
         &MANIFEST,

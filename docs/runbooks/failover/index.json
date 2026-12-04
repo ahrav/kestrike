@@ -3,24 +3,6 @@
  "version": 2,
  "sections": [
   {
-   "anchor": "failover-runbooks",
-   "sources": [
-    {
-     "path": "scripts/readiness.py",
-     "symbol": "def check"
-    }
-   ]
-  },
-  {
-   "anchor": "rehearsal",
-   "sources": [
-    {
-     "path": "scripts/readiness.py",
-     "symbol": "def entry_digest"
-    }
-   ]
-  },
-  {
    "anchor": "changing-a-runbook-or-the-rows-it-answers",
    "sources": [
     {
@@ -160,8 +142,8 @@
      "sha256": null
     },
     {
-     "path": "scripts/readiness.py",
-     "symbol": "def judge",
+     "path": "crates/kestrike-tools/src/readiness/receipt.rs",
+     "symbol": "pub fn judge",
      "sha256": null
     },
     {
@@ -1767,6 +1749,16 @@
      "path": "crates/kestrike/src/failover/rollout/gate.rs",
      "symbol": "fn owner_ready",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/plan.rs",
+     "symbol": "fn protected",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/recover.rs",
+     "symbol": "pub(crate) fn standing",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -3204,6 +3196,11 @@
     {
      "path": "crates/kestrike/src/storage/store/client.rs",
      "symbol": "pub struct Client",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/evidence.rs",
+     "symbol": "pub fn volume_health",
      "sha256": null
     }
    ],

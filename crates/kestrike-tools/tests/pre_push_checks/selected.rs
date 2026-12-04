@@ -3,7 +3,9 @@
 
 use std::fs;
 
-use super::push::{Fixture, STUB, ZERO};
+#[cfg(target_os = "linux")]
+use super::push::STUB;
+use super::push::{Fixture, ZERO};
 #[cfg(target_os = "linux")]
 use super::push::{LINKS_ANSWERS, LINKS_REGISTRY};
 
@@ -17,6 +19,127 @@ const EVERY: [&str; 3] = [
 
 fn strings(lines: &[&str]) -> Vec<String> {
     lines.iter().map(|line| (*line).to_owned()).collect()
+}
+
+/// A `python3` that marks its start stands first in the part of `PATH` behind the fixture's two
+/// directories. With the stand-in gone the search ends at the guard, which records each check's
+/// arguments and fails the check. With the guard gone too the search reaches the later `python3`. The
+/// fixture's drop then panics over the guard's record.
+#[test]
+fn a_push_without_the_stand_in_starts_the_guard_in_place_of_a_later_python3() {
+    use super::push::{executable, fresh, scratch_root};
+    let later = fresh(scratch_root(), "later-python3-");
+    executable(
+        &later.join("python3"),
+        "#!/bin/sh\n: > \"$0.ran\"\nexit 0\n",
+    );
+    let ran = later.join("python3.ran");
+    let host = std::env::var_os("PATH").unwrap_or_default();
+    let path = format!("{}:{}", later.display(), host.to_string_lossy());
+    let fx = Fixture::with(&[("PATH", &path)]);
+    let head = fx.commit(&[("scripts/test-inventory.json", r#"{"rows": []}"#)]);
+    let run = fx.push(&[(&head, &fx.base)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(fx.ran(), strings(&SELECTION));
+    assert!(!fx.logged(".unguarded").exists() && !ran.exists());
+    fx.clear();
+    fs::remove_file(fx.bin.join("python3")).expect("the stand-in is removed");
+    let run = fx.push(&[(&head, &fx.base)]);
+    let guarded = fs::read_to_string(fx.logged(".unguarded")).expect("the guard's record reads");
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert_eq!(
+        guarded,
+        "scripts/test-select-tests.py\nscripts/verify-receipts.py admit\n"
+    );
+    assert!(fx.ran().is_empty(), "{:?}", fx.ran());
+    assert!(!ran.exists(), "the guard stands ahead of the later python3");
+    fs::remove_file(fx.temp.join("guard/python3")).expect("the guard is removed");
+    let run = fx.push(&[(&head, &fx.base)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert!(ran.exists(), "the search reaches the later python3");
+    let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(fx)));
+    fs::remove_dir_all(&later).expect("the later directory is removed");
+    let message = dropped.expect_err("the drop refuses the guard's record");
+    assert_eq!(
+        message.downcast_ref::<String>().map(String::as_str),
+        Some(
+            "python3 started with no stand-in first on PATH: scripts/test-select-tests.py\n\
+             scripts/verify-receipts.py admit\n"
+        )
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_group_reads_alive_by_an_adopted_member_and_ended_once_the_member_is_reaped() {
+    use super::push::{group_alive, group_ended, process_id};
+    use crate::process_support::Pinned;
+    use std::os::unix::process::CommandExt;
+    use std::process::Stdio;
+    let fx = Fixture::new();
+    let body = "( n=0; while [ ! -e \"$STUB_LOG.release\" ] && [ \"$n\" -lt 6000 ]; do sleep 0.01; \
+                n=$((n + 1)); done ) > /dev/null 2>&1 < /dev/null &\n\
+                printf '%s\\n' \"$!\" > \"$STUB_LOG.member.tmp\" && \
+                mv \"$STUB_LOG.member.tmp\" \"$STUB_LOG.member\"\n";
+    let mut leader = fx
+        .command("/bin/sh")
+        .args(["-c", body])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .expect("the leader starts");
+    let group = libc::pid_t::try_from(leader.id()).expect("a process id fits pid_t");
+    let status = leader.wait().expect("the leader is reaped");
+    let member = process_id(&fx.logged(".member"));
+    let pinned =
+        Pinned::carrying(member, "STUB_LOG", fx.log.as_os_str()).expect("the member is pinned");
+    let alive = group_alive(group);
+    let running = !pinned.ended();
+    fs::write(fx.logged(".release"), "").expect("the member is released");
+    let ended = group_ended(group);
+    let reaped = pinned.reaped();
+    assert!(status.success(), "the leader ended with {status}");
+    assert_ne!(
+        member, group,
+        "the member is another process than the leader"
+    );
+    assert!(running, "the member runs while the group is read");
+    assert!(alive, "the group reads alive by its adopted member");
+    assert!(ended, "the group reads ended once the member ends");
+    assert!(reaped, "the helper reaped the member");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_tip_without_a_base_asks_git_once_whether_it_holds_the_registry() {
+    let fx = Fixture::new();
+    let base = links(&fx);
+    let head = fx.commit(&[("crates/cited.rs", "fn a() { 3; }\n")]);
+    fx.wrap_git_around("printf '%s\\n' \"$*\" >> \"$STUB_LOG.git\"");
+    let asked = |verb: &str| {
+        fx.lines(".git")
+            .iter()
+            .filter(|line| line.starts_with(verb) && line.ends_with(&format!(":{REGISTRY}")))
+            .count()
+    };
+    let run = fx.push(&[(&head, &base)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(
+        (asked("show "), asked("cat-file -e ")),
+        (1, 0),
+        "with a base"
+    );
+    fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+    fx.clear();
+    let run = fx.push(&[(&head, ZERO)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(
+        (asked("show "), asked("cat-file -e ")),
+        (0, 1),
+        "without a base"
+    );
 }
 
 /// A changed test inventory runs the selection and the admission, and the selection's failure fails the
@@ -108,7 +231,7 @@ const REGISTRY: &str = "verification/models/links.json";
 const LINKS: [&str; 1] = ["links child"];
 #[cfg(target_os = "linux")]
 const LINKS_RUN: &str =
-    "cargo test --package kestrike-tools --lib --test tools -- links:: model_links::";
+    "cargo test --locked --package kestrike-tools --lib --test tools -- links:: model_links::";
 #[cfg(target_os = "linux")]
 const LINKS_FAILED: &str = "failed: bash scripts/tool.sh model-links check";
 #[cfg(target_os = "linux")]
@@ -372,8 +495,8 @@ fn a_new_branch_without_origin_main_runs_the_links_checks_of_a_tip_that_keeps_on
 #[cfg(target_os = "linux")]
 #[test]
 fn a_sigterm_to_the_hook_while_the_links_child_holds_ends_the_row_s_group_and_the_child() {
-    use super::push::{finished, group_ended, signal, waited};
-    use crate::process_support::{Pinned, Stat, records};
+    use super::push::{LIMIT, finished, group_ended, signal, waited};
+    use crate::process_support::{Pinned, Stat, marker, records};
     let mut fx = Fixture::new();
     let base = links(&fx);
     fx.set("STUB_LINKS_HOLD", "1");
@@ -383,10 +506,15 @@ fn a_sigterm_to_the_hook_while_the_links_child_holds_ends_the_row_s_group_and_th
         waited(|| fx.logged(".links").exists()),
         "the child publishes its id"
     );
-    let pid = fs::read_to_string(fx.logged(".links")).expect("the child's id reads");
+    let pid = marker(&fx.logged(".links")).expect("the child's id reads");
+    let pid = String::from_utf8(pid).expect("the child's id is text");
     let pid: libc::pid_t = pid.trim().parse().expect("a process id");
     let child = Pinned::carrying(pid, "STUB_LOG", fx.log.as_os_str()).expect("the child is pinned");
     let own = records(&fx.logged(".links-stat")).expect("the child's record reads");
+    assert!(
+        child.wrote(&own[0]).expect("the child's record is read"),
+        "the stat record is the pinned child's own"
+    );
     let group = own[0].group;
     assert_ne!(group, pid, "the child stays in the row's process group");
     assert_eq!(own[0].parent, group, "the child's parent leads the group");
@@ -398,9 +526,15 @@ fn a_sigterm_to_the_hook_while_the_links_child_holds_ends_the_row_s_group_and_th
         Some(tool.id()),
         "the row's parent is the hook"
     );
+    let sent = std::time::Instant::now();
     signal(tool.id(), libc::SIGTERM);
     let run = finished(tool);
+    let elapsed = sent.elapsed();
     assert_eq!(run.code, Some(143), "{}", run.stderr);
+    assert!(
+        elapsed < LIMIT,
+        "the hook and the holders of its streams end {elapsed:?} after the signal"
+    );
     assert!(group_ended(group), "the row's group {group} ends");
     assert!(waited(|| child.reaped()), "the child {pid} is gone");
 }

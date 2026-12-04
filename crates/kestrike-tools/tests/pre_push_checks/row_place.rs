@@ -902,8 +902,8 @@ fn a_tip_whose_lockfile_is_a_link_fails_the_row_before_cargo_starts() {
         &fx,
         &linked,
         &held,
-        "the tip's Cargo.lock is a link, and Cargo would write the file the link names in place \
-         of a lockfile in the tip's worktree",
+        "the tip's Cargo.lock is a link, and Cargo would read the file the link names in place \
+         of a lockfile the tip holds",
     );
     assert!(!fx.logged(".relocked").exists());
     assert_eq!(
@@ -915,8 +915,8 @@ fn a_tip_whose_lockfile_is_a_link_fails_the_row_before_cargo_starts() {
         &fx,
         &dangling,
         &held,
-        "the tip's Cargo.lock is a link, and Cargo would write the file the link names in place \
-         of a lockfile in the tip's worktree",
+        "the tip's Cargo.lock is a link, and Cargo would read the file the link names in place \
+         of a lockfile the tip holds",
     );
     assert!(!fx.logged(".relocked").exists());
     assert!(

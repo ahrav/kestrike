@@ -835,7 +835,7 @@ fn opened_by(label: &str) -> Vec<String> {
         panic!("a row of a label, hosts, a family and admissions");
     };
     let outcomes = Outcomes::new();
-    let mut opens = Opens::of(outcomes.path());
+    let mut opens = Opens::own(outcomes.path());
     let found = outcomes.admit(hosts, family);
     outcomes.check(&found, expected);
     opens.opened()
@@ -895,7 +895,7 @@ fn a_host_off_the_shape_is_a_fault_before_any_outcome_file_is_opened() {
             carried += 1;
         }
         let outcomes = Outcomes::new();
-        let mut opens = Opens::of(outcomes.path());
+        let mut opens = Opens::own(outcomes.path());
         let fault = outcomes
             .admit(hosts, family)
             .expect_err("a host off the shape is a fault");
