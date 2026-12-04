@@ -6,8 +6,11 @@
 
 use std::ffi::OsString;
 use std::fs::{self, File};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::FileExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -35,8 +38,9 @@ const LIMIT: Duration = Duration::from_secs(60);
 /// `wait`, `ready`, `late-ready`, `observe` and `observe-three` then
 /// sleep for 120 seconds unless the case first kills their group. `exit` exits 3, `ready-exit`
 /// prints the readiness line and exits 0, `observe-exit` prints one observation on each stream and
-/// exits 0, `fork` starts a sleep in its group and exits 0, `kill` raises SIGKILL on itself,
-/// `fsize` runs [`past_the_size_limit`], and `pass` returns.
+/// exits 0, `fork` runs [`fork_a_watched_member`], `kill` raises SIGKILL on itself,
+/// `fsize` runs [`past_the_size_limit`], and `pass` returns. `watch` runs [`watch`] ahead of the
+/// parent-death signal, since its parent is the `fork` role, which exits.
 #[test]
 fn role_of_the_supervised_cases() {
     if started_again(STARTED).is_none() {
@@ -44,6 +48,9 @@ fn role_of_the_supervised_cases() {
     }
     let directory = PathBuf::from(std::env::var_os(ROLE).expect("the role is given a directory"));
     let mode = fs::read_to_string(directory.join("mode")).expect("the mode is read");
+    if mode == "watch" {
+        watch(&directory);
+    }
     let zero: libc::c_ulong = 0;
     // SAFETY: `prctl` reads its four `c_ulong` operands after the option and no memory of the
     // caller.
@@ -65,16 +72,7 @@ fn role_of_the_supervised_cases() {
             println!("READY");
             std::process::exit(0);
         }
-        "fork" => {
-            std::process::Command::new("/usr/bin/sleep")
-                .arg("120")
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-                .expect("the member starts");
-            std::process::exit(0);
-        }
+        "fork" => fork_a_watched_member(&directory),
         "ready" => println!("READY"),
         "late-ready" => {
             thread::sleep(Duration::from_millis(500));
@@ -97,6 +95,134 @@ fn role_of_the_supervised_cases() {
         other => panic!("no mode {other}"),
     }
     thread::sleep(Duration::from_secs(120));
+}
+
+fn pidfd_open(pid: u32) -> OwnedFd {
+    let pid = libc::pid_t::try_from(pid).expect("a pid fits pid_t");
+    // SAFETY: `pidfd_open` takes a pid and a flag word and reads no memory of the caller.
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+    let fd = i32::try_from(fd).expect("a descriptor fits i32");
+    assert!(
+        fd >= 0,
+        "pidfd_open({pid}): {}",
+        std::io::Error::last_os_error()
+    );
+    // SAFETY: `fd` is the descriptor `pidfd_open` returned, owned by no other value.
+    unsafe { OwnedFd::from_raw_fd(fd) }
+}
+
+/// `fork_a_watched_member` starts `/usr/bin/sleep 120` in the role's group and then the test
+/// executable again in the mode `watch`, in a session of its own, with a pidfd of the test process
+/// as descriptor 3 and a pidfd of the sleep as descriptor 4. The test process holds the role
+/// unreaped; the role reads its parent's id again behind `pidfd_open` to check that `testers`
+/// refers to the test process. The role exits 0 once `watch` has written `ran`.
+fn fork_a_watched_member(directory: &Path) -> ! {
+    let tester = std::os::unix::process::parent_id();
+    let member = std::process::Command::new("/usr/bin/sleep")
+        .arg("120")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("the member starts");
+    let members = pidfd_open(member.id());
+    let testers = pidfd_open(tester);
+    assert_eq!(
+        std::os::unix::process::parent_id(),
+        tester,
+        "the test process holds the role"
+    );
+    let watched = directory.join("watch");
+    fs::create_dir(&watched).expect("the watch's directory is made");
+    fs::write(watched.join("mode"), "watch").expect("the watch's mode is written");
+    let token = Token::new(STARTED);
+    let (testers, members) = (high(&testers), high(&members));
+    let mut command =
+        std::process::Command::new(std::env::current_exe().expect("the test executable is named"));
+    command
+        .args(["--exact", CASE, "--test-threads=1", "--nocapture"])
+        .env(STARTED, token.place())
+        .env(ROLE, &watched)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let (from_testers, from_members) = (testers.as_raw_fd(), members.as_raw_fd());
+    // SAFETY: the closure calls `setsid` and `dup2`, which are async-signal-safe, and reads `errno`
+    // where one fails. `from_testers` and `from_members` are 10 or above, so neither is a target of
+    // `dup2`, and `testers` and `members` keep them open until `spawn` returns.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::setsid() < 0
+                || libc::dup2(from_testers, 3) < 0
+                || libc::dup2(from_members, 4) < 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    command.spawn().expect("the watch starts");
+    let begun = Instant::now();
+    while !watched.join("ran").exists() && begun.elapsed() < LIMIT {
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        watched.join("ran").exists(),
+        "the watch holds its descriptors"
+    );
+    drop(token);
+    std::process::exit(0);
+}
+
+/// `high` keeps a copy of `fd` clear of the targets 3 and 4 of `dup2`.
+fn high(fd: &OwnedFd) -> OwnedFd {
+    // SAFETY: `fcntl` with `F_DUPFD_CLOEXEC` takes a descriptor and a lower bound and reads no memory
+    // of the caller.
+    let copy = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 10) };
+    assert!(
+        copy >= 10,
+        "the descriptor is copied: {}",
+        std::io::Error::last_os_error()
+    );
+    // SAFETY: `copy` is the descriptor `fcntl` returned, owned by no other value.
+    unsafe { OwnedFd::from_raw_fd(copy) }
+}
+
+/// `watch` writes `ran` and polls descriptors 3 and 4, the pidfds of the test process and of the
+/// `fork` role's member, with a timeout of twice [`LIMIT`]. Where `revents` of descriptor 4 is zero
+/// at the end of the poll, `watch` asks for SIGKILL through that pidfd; it then exits 0.
+fn watch(directory: &Path) -> ! {
+    fs::write(directory.join("ran"), "").expect("the watch records its run");
+    let mut fds = [3, 4].map(|fd| libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    });
+    let begun = Instant::now();
+    loop {
+        let left = LIMIT.mul_f64(2.0).saturating_sub(begun.elapsed());
+        let timeout = i32::try_from(left.as_millis()).unwrap_or(i32::MAX);
+        // SAFETY: `fds` is a live array of two `pollfd`, the count `poll` is given.
+        let ready = unsafe { libc::poll(fds.as_mut_ptr(), 2, timeout) };
+        let interrupted = std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted;
+        if ready >= 0 || !interrupted {
+            break;
+        }
+    }
+    if fds[1].revents == 0 {
+        // SAFETY: `pidfd_send_signal` takes a descriptor, a signal number, a `siginfo_t` pointer that
+        // is null and a flag word; descriptor 4 is the pidfd of the member.
+        unsafe {
+            libc::syscall(
+                libc::SYS_pidfd_send_signal,
+                4,
+                libc::SIGKILL,
+                std::ptr::null::<libc::siginfo_t>(),
+                0,
+            );
+        }
+    }
+    std::process::exit(0);
 }
 
 /// `past_the_size_limit` writes a log longer than 64 bytes, then ignores SIGXFSZ, sets the soft
@@ -532,6 +658,11 @@ fn an_exited_leader_whose_member_is_left_is_held_with_its_descendants() {
         string("left running after the case exited")
     );
     held_at_the_end(&mut lane, &mut reaped, &mut entry, (&place, &run), "Z");
+    assert_eq!(
+        beside(reaped.0.pid()),
+        ["T"],
+        "the member is stopped under the hold"
+    );
     assert_eq!(member(&entry, "stop"), Value::Null, "an exit is no stop");
 }
 
@@ -1251,23 +1382,22 @@ fn a_leader_another_waiter_reaped_gives_echild_and_gets_nothing() {
     assert!(lane.held().is_empty());
 }
 
-fn beside(leader: u32) -> usize {
+fn beside(leader: u32) -> Vec<String> {
     let Ok(entries) = fs::read_dir("/proc") else {
-        return 0;
+        return Vec::new();
     };
     entries
         .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<u32>().ok())
         .filter(|&pid| pid != leader)
-        .filter(|pid| {
-            let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else {
-                return false;
-            };
+        .filter_map(|pid| {
+            let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
             let fields: Vec<&str> = stat
                 .rsplit_once(')')
                 .map_or(Vec::new(), |(_, rest)| rest.split_whitespace().collect());
-            fields.get(2) == Some(&leader.to_string().as_str())
+            let state = fields.first()?.to_string();
+            (fields.get(2) == Some(&leader.to_string().as_str())).then_some(state)
         })
-        .count()
+        .collect()
 }
 
 fn exited_first(place: &Place) -> Hooked<'static> {
@@ -1332,6 +1462,124 @@ fn the_kill_point_counts_from_the_readiness_and_not_from_the_start() {
     let at: u64 = at.to_string().parse().expect("a reading");
     assert!(now.saturating_sub(at) >= 300_000_000, "{now} {at}");
     held_at_the_end(&mut lane, &mut reaped, &mut entry, (&place, &run), "T");
+}
+
+/// `stepped` gives a [`Hooked`] clock that advances `step` nanoseconds for each sleep of the lane,
+/// with `log` named so that the observer's lock waits leave its time alone.
+fn stepped(place: &Place, step: u64) -> Hooked<'static> {
+    let mut clocks = Hooked::new();
+    clocks.step = Some(step);
+    clocks.log = Some(place.observer.join("e1.jsonl"));
+    clocks
+}
+
+fn seconds_at(entry: &Object) -> f64 {
+    match entry.get("seconds") {
+        Some(Value::Float(seconds)) => *seconds,
+        other => panic!("the seconds are a float, not {other:?}"),
+    }
+}
+
+#[test]
+fn the_deadline_passes_only_past_its_last_second() {
+    let place = Place::new("run-deadline-edge");
+    let interrupt = Interrupt::new();
+    let run = Run::new(&place, "wait");
+    let clocks = stepped(&place, 50_000_000);
+    let mut lane = live(
+        &place,
+        &place.observer,
+        role("owner", "{}"),
+        &interrupt,
+        clocks,
+    );
+    let mut entry = entry();
+    let mut reaped = started(&mut lane, &place, &run, "0.1", &mut entry);
+    let stop = Ended::Stopped(Text::from("deadline"));
+    assert_eq!(ended(&reaped, Held::Running), stop);
+    assert_eq!(lane.clocks.slept, 3, "the turn at 0.1 seconds runs on");
+    held_at_the_end(&mut lane, &mut reaped, &mut entry, (&place, &run), "T");
+    assert_eq!(seconds_at(&entry), 0.15);
+}
+
+#[test]
+fn a_signal_recorded_on_the_turn_at_the_deadline_itself_stops_the_case_as_a_lane_signal() {
+    let place = Place::new("run-deadline-signal-edge");
+    let interrupt = Interrupt::new();
+    let run = Run::new(&place, "wait");
+    let mut clocks = stepped(&place, 50_000_000);
+    clocks.on_sleep = Box::new(|earlier| {
+        if earlier == 1 {
+            interrupt.record(libc::SIGTERM);
+        }
+    });
+    let mut lane = live(
+        &place,
+        &place.observer,
+        role("owner", "{}"),
+        &interrupt,
+        clocks,
+    );
+    let mut entry = entry();
+    let mut reaped = started(&mut lane, &place, &run, "0.1", &mut entry);
+    let stop = Text::from("lane signal 15");
+    assert_eq!(ended(&reaped, Held::Running), Ended::Stopped(stop.clone()));
+    assert_eq!(member(&entry, "stop"), Value::String(stop));
+    assert_eq!(lane.clocks.slept, 2);
+    held_at_the_end(&mut lane, &mut reaped, &mut entry, (&place, &run), "T");
+}
+
+#[test]
+fn the_kill_point_passes_at_its_last_second() {
+    let place = Place::new("run-kill-edge");
+    let interrupt = Interrupt::new();
+    let run = Run::new(&place, "ready");
+    let stdout = place.stdout().to_owned();
+    let mut clocks = stepped(&place, 50_000_000);
+    clocks.on_read = Box::new(move |at| {
+        let begun = Instant::now();
+        while at == 0
+            && !fs::read_to_string(&stdout).is_ok_and(|out| out.contains("READY"))
+            && begun.elapsed() < LIMIT
+        {
+            thread::sleep(Duration::from_millis(2));
+        }
+    });
+    let declared = role("owner", r#"{"ready": "READY", "kill": 0.1}"#);
+    let mut lane = live(&place, &place.observer, declared, &interrupt, clocks);
+    let mut entry = entry();
+    let mut reaped = started(&mut lane, &place, &run, "60", &mut entry);
+    assert_eq!(ended(&reaped, Held::Running), Ended::Kill);
+    assert_eq!(
+        lane.clocks.slept, 2,
+        "the kill point counts from the first turn's readiness"
+    );
+    held_at_the_end(&mut lane, &mut reaped, &mut entry, (&place, &run), "T");
+}
+
+/// Each `step` places the turn behind the first sleep 0.0005 seconds past the deadline, a decimal tie
+/// at the third place: Python's `round` of 1.0005 gives 1.0 and of 2.0005 gives 2.001.
+#[test]
+fn the_seconds_round_a_tie_as_python_rounds_the_same_float() {
+    for (step, deadline, rounded) in [(1_000_500_000, "1", 1.0), (2_000_500_000, "2", 2.001)] {
+        let place = Place::new("run-seconds-tie");
+        let interrupt = Interrupt::new();
+        let run = Run::new(&place, "wait");
+        let clocks = stepped(&place, step);
+        let mut lane = live(
+            &place,
+            &place.observer,
+            role("owner", "{}"),
+            &interrupt,
+            clocks,
+        );
+        let mut entry = entry();
+        let mut reaped = started(&mut lane, &place, &run, deadline, &mut entry);
+        let stop = Ended::Stopped(Text::from("deadline"));
+        assert_eq!(ended(&reaped, Held::Running), stop);
+        held_at_the_end(&mut lane, &mut reaped, &mut entry, (&place, &run), "T");
+        assert_eq!(seconds_at(&entry), rounded, "{deadline}");
+    }
 }
 
 #[test]
@@ -1512,7 +1760,7 @@ fn an_exited_leader_whose_member_cannot_be_held_is_left_unreaped_with_its_member
         "the leader stays unreaped"
     );
     assert!(lane.held().is_empty());
-    assert!(beside(pid) > 0, "the member is left in its group");
+    assert!(!beside(pid).is_empty(), "the member is left in its group");
 }
 
 #[test]
