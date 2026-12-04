@@ -73,7 +73,7 @@ fn run_with(plan: &Plan, tape: &str, scratch: &Scratch, step_us: u64) -> (Ran, V
     let tape = Tape::parse(tape).unwrap();
     let arena = plan.shape.arena(TestPlatform::heap(4096));
     let now = Cell::new(FIRST_US);
-    let mut rig = Watched::new(&arena, plan.shape.bytes, &now);
+    let mut rig = Watched::new(&arena, &plan.shape, &now);
     let cap = plan.shape.bytes as usize;
     rig.sim.media.borrow_mut()[cap..].fill(MARKER);
     let ran = five_phases(&mut rig, scratch.path(), plan, &tape, || {
@@ -108,9 +108,9 @@ struct Watched<'a, 'c> {
 }
 
 impl<'a, 'c> Watched<'a, 'c> {
-    fn new(arena: &'a BufferArena<TestPlatform>, bytes: u64, now: &'c Cell<u64>) -> Self {
+    fn new(arena: &'a BufferArena<TestPlatform>, shape: &Shape, now: &'c Cell<u64>) -> Self {
         Self {
-            sim: Sim::new(arena, bytes),
+            sim: Sim::shaped(arena, shape),
             now,
             starts: 0,
             refused_attach: None,
@@ -279,7 +279,7 @@ fn watched(plan: &Plan, tape: &str, scratch: &Scratch, faults: Faults) -> Watch 
     let tape = Tape::parse(tape).unwrap();
     let arena = plan.shape.arena(TestPlatform::heap(4096));
     let now = Cell::new(FIRST_US);
-    let mut rig = Watched::new(&arena, plan.shape.bytes, &now);
+    let mut rig = Watched::new(&arena, &plan.shape, &now);
     (rig.sim.stop_refused_at, rig.refused_attach) = (refused_stop, refused_attach);
     (rig.gone_from_us, rig.unproven_from_us) = (gone_from_us, unproven_from_us);
     (rig.refusal_unproven, rig.other_cap_at) = (refusal_unproven, other_cap_at);
@@ -2297,7 +2297,7 @@ fn a_reading_under_the_one_before_it_cuts_the_run_with_clock_and_writes_no_insta
 
 /// The baseline run supplies the saturation start time for the second run's [`Exchange`]. The second run reports the first saturation get from the draining state: a hit when `lends` is true, an error when `lends` is false.
 pub(crate) fn drained_in_saturation(scratch: &Scratch, lends: bool) -> (Watch, Watch) {
-    let text = r#"{"read_ops":2,"read_commands":4,"read_ahead":1,"buffer_bytes":16384,"table_depth":8,"metadata_commands":1}"#;
+    let text = r#"{"read_ops":2,"read_commands":8,"read_ahead":1,"buffer_bytes":16384,"table_depth":12,"metadata_commands":1}"#;
     let mut plan = planned(20_000);
     plan.shape.record = Some(super::shape::Record::parse(text.as_bytes()).unwrap());
     let (ahead, _) = WARM_TAPE.split_once("{\"section\":\"saturation\"").unwrap();

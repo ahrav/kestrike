@@ -7,7 +7,9 @@ use sha2::{Digest, Sha256};
 
 use super::device::io_shape;
 use super::inputs::{Inputs, USAGE, Workload};
-use super::measure::{checked, finished, guarded, load_figures, published, sealed, sealed_by};
+use super::measure::{
+    checked, finished, guarded, load_figures, published, sealed, sealed_by, shed,
+};
 use super::owner::{Cut, Opened, Shape, cpus_of, startable};
 use super::owner_tests::Scratch;
 use super::phases::{Plan, Ran, five_phases};
@@ -1747,6 +1749,10 @@ fn a_hit_reported_from_the_draining_state_ends_the_run_with_exit_1_its_phase_s_c
         .1
         .ran;
     assert!(ran.samples.whole(), "every begun phase is closed");
+    let (sealing, stored) = published(scratch.path(), ran.samples.text(), None);
+    assert!(sealing.is_some() && stored.is_some());
+    let ran = shed(ran);
+    assert!(ran.samples.text().is_empty());
     let started = std::cell::Cell::new(false);
     let judge = || {
         started.set(true);
@@ -1755,10 +1761,8 @@ fn a_hit_reported_from_the_draining_state_ends_the_run_with_exit_1_its_phase_s_c
     let end = ended((&inputs, "made"), Ok(&ran), released(), judge, provenance());
     assert_eq!((end.exit, end.measures.len(), started.get()), (1, 0, false));
     let record = &end.record;
-    assert_eq!(
-        record["cut"],
-        "saturation: 1 of its hits reported from the draining state"
-    );
+    let cut = "saturation: 1 of its hits reported from the draining state";
+    assert_eq!(record["cut"], cut);
     let counted = serde_json::json!({
         "load": {"hit": 0, "other": 0},
         "steady": {"hit": 0, "other": 0},
@@ -1774,7 +1778,52 @@ fn a_hit_reported_from_the_draining_state_ends_the_run_with_exit_1_its_phase_s_c
     let mut printed = Vec::new();
     assert_eq!(finished(&inputs, end, true, &mut printed), 1);
     let printed = String::from_utf8(printed).unwrap();
-    assert!(printed.starts_with("\nRECORD {") && !printed.contains("MEASURE"));
+    assert!(!printed.contains("MEASURE"));
+    let last = printed.strip_prefix("\nRECORD ").unwrap();
+    let saved = state::read(scratch.path(), "cell-record").unwrap().unwrap();
+    assert_eq!(saved, last);
+    let saved: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    assert_eq!(saved["gets_reported_from_draining"], counted);
+    assert_eq!((&saved["exit"], &saved["cut"]), (&1.into(), &cut.into()));
+}
+
+#[test]
+fn a_whole_run_whose_counts_hold_a_hit_reported_from_the_draining_state_starts_no_judge() {
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let mut ran = whole(&scratch);
+    assert!(ran.cut.is_none() && ran.samples.whole());
+    let two = super::ops::Drained { hit: 2, other: 1 };
+    ran.drained = vec![
+        ("steady", super::ops::Drained::default()),
+        ("saturation", two),
+    ];
+    let started = std::cell::Cell::new(false);
+    let judge = || {
+        started.set(true);
+        Ok::<_, Unjudged>(vec!["MEASURE {}".to_owned()])
+    };
+    let end = ended((&inputs, "made"), Ok(&ran), released(), judge, provenance());
+    assert_eq!((end.exit, end.measures.len(), started.get()), (1, 0, false));
+    assert_eq!(
+        end.record["cut"],
+        "saturation: 2 of its hits reported from the draining state"
+    );
+    assert_eq!(
+        (&end.record["exit"], &end.record["measures"]),
+        (&1.into(), &0.into())
+    );
+
+    ran.cut = Some(Cut::new("limit"));
+    let unstarted = || -> Result<Vec<String>, Unjudged> { panic!("the judge started") };
+    let end = ended(
+        (&inputs, "made"),
+        Ok(&ran),
+        released(),
+        unstarted,
+        provenance(),
+    );
+    assert_eq!((end.exit, &end.record["cut"]), (1, &"limit".into()));
 }
 
 #[test]
@@ -1784,6 +1833,10 @@ fn a_get_in_error_reported_from_the_draining_state_is_counted_in_the_record_of_a
     let ran = super::phases_tests::drained_in_saturation(&scratch, false)
         .1
         .ran;
+    let (sealing, stored) = published(scratch.path(), ran.samples.text(), None);
+    assert!(sealing.is_some() && stored.is_some());
+    let ran = shed(ran);
+    assert!(ran.samples.text().is_empty());
     let line = r#"MEASURE {"target": "made.steady-p99", "value": 2, "low": 1, "high": 3}"#;
     let judge = || Ok::<_, Unjudged>(vec![line.to_owned()]);
     let end = ended((&inputs, "made"), Ok(&ran), released(), judge, provenance());
@@ -1805,6 +1858,15 @@ fn a_get_in_error_reported_from_the_draining_state_is_counted_in_the_record_of_a
         (&record["exit"], &record["measures"]),
         (&0.into(), &1.into())
     );
+    let mut printed = Vec::new();
+    assert_eq!(finished(&inputs, end, true, &mut printed), 0);
+    let printed = String::from_utf8(printed).unwrap();
+    let (relayed, last) = printed.split_once("\nRECORD ").unwrap();
+    assert_eq!(relayed, format!("\n{line}\n"));
+    let saved = state::read(scratch.path(), "cell-record").unwrap().unwrap();
+    assert_eq!(saved, last);
+    let saved: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    assert_eq!(saved["gets_reported_from_draining"], counted);
 }
 
 #[test]
@@ -1820,7 +1882,18 @@ fn the_record_line_stays_within_4096_bytes_with_every_count_of_the_draining_stat
     };
     ran.drained = super::phases::PHASES.map(|phase| (phase, most)).to_vec();
     let long = "\u{e9}".repeat(40_000);
+    ran.cut = Some(Cut::new(long.clone()));
+    let shape = serde_json::json!({
+        "sha256": "a".repeat(64),
+        "read_ops": u32::MAX,
+        "read_commands": u32::MAX,
+        "read_ahead": u8::MAX,
+        "buffer_bytes": u32::MAX,
+        "table_depth": u16::MAX,
+        "metadata_commands": u32::MAX,
+    });
     let noted = Provenance {
+        shape: Some(shape),
         io: io_shape(&storage, &arena, TABLE_DEPTH).ok(),
         limit_reached: true,
         unstopped: true,
@@ -1835,6 +1908,9 @@ fn the_record_line_stays_within_4096_bytes_with_every_count_of_the_draining_stat
         let pair = (&counted[phase]["hit"], &counted[phase]["other"]);
         assert_eq!(pair, (&u64::MAX.into(), &u64::MAX.into()), "{phase}");
     }
+    let cut = end.record["cut"].as_str().unwrap();
+    assert!(long.starts_with(cut) && (255..=256).contains(&cut.len()));
+    assert!(end.record["shape"].is_object());
     assert_eq!(end.record["opens"].as_array().unwrap().len(), 3);
     let failing = |_: &[u8]| Err(std::io::Error::other("the directory's sync"));
     let amended = sealed_by(end, failing, || {});

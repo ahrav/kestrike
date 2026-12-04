@@ -104,10 +104,10 @@ pub(crate) fn ended(
 ) -> Ended {
     let cut = match &ran {
         Err(refused) => Some(refused.clone()),
-        Ok(ran) => ran.cut.as_ref().map(|cut| cut.what.clone()),
+        Ok(ran) => (ran.cut.clone().or_else(|| ran.drained_hit())).map(|cut| cut.what),
     };
     let ran = ran.ok();
-    let whole = ran.filter(|ran| ran.cut.is_none() && ran.samples.whole());
+    let whole = ran.filter(|ran| cut.is_none() && ran.samples.whole());
     let verdict = match (whole, &released) {
         (Some(_), Ok(_))
             if !provenance.limit_reached

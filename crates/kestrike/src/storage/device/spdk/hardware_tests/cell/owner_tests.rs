@@ -5994,6 +5994,7 @@ fn a_get_that_ends_in_error_is_reported_in_the_turn_its_read_drains() {
             assert_eq!(read, (0, 1, 1), "held at turn {turn}");
             ops.step(&mut ended);
         }
+        assert_eq!(ops.drained(), Drained::default(), "at {ahead}");
         if let Some(&held) = commands.get(1) {
             assert_eq!(
                 (ended.len(), ops.in_flight()),
@@ -6007,6 +6008,11 @@ fn a_get_that_ends_in_error_is_reported_in_the_turn_its_read_drains() {
             (ended.as_slice(), ops.in_flight()),
             (&[(0, Outcome::Error)][..], 0)
         );
+        let read = Drained {
+            hit: 0,
+            other: u64::from(ahead),
+        };
+        assert_eq!(ops.drained(), read, "at {ahead}");
         drop(ops);
         stop(&mut rig, tenure).unwrap();
     }
@@ -6243,8 +6249,11 @@ fn two_gets_that_end_in_error_are_each_reported_in_the_turn_their_own_read_drain
         assert_eq!(read, (0, 2, 2), "both held at turn {turn}");
         ops.step(&mut ended);
     }
+    let others = |other| Drained { hit: 0, other };
+    assert_eq!(ops.drained(), others(0));
     control.release(held[1]);
     ops.step(&mut ended);
+    assert_eq!(ops.drained(), others(1));
     for turn in 0..64 {
         let read = (ended.as_slice(), ops.in_flight(), control.pending());
         assert_eq!(read, (&[(1, Outcome::Error)][..], 1, 1), "at turn {turn}");
@@ -6256,6 +6265,7 @@ fn two_gets_that_end_in_error_are_each_reported_in_the_turn_their_own_read_drain
         (ended.as_slice(), ops.in_flight()),
         (&[(1, Outcome::Error), (0, Outcome::Error)][..], 0)
     );
+    assert_eq!(ops.drained(), others(2));
     drop(ops);
     stop(&mut rig, tenure).unwrap();
 }
@@ -6528,9 +6538,7 @@ impl<'a> Exchange<'a> {
         volume: &mut RigVolume<'_, 'a, Capped<SimDisk>>,
         out: &mut Vec<ReadEvent<'a>>,
     ) {
-        let Some(control) = sim.control().cloned() else {
-            return sim.step(volume, out);
-        };
+        let control = sim.control().cloned().expect("an attached disk");
         self.ahead_of_step(&control);
         let from = out.len();
         sim.step(volume, out);
@@ -6643,56 +6651,4 @@ fn a_hit_reported_from_the_draining_state_is_counted_and_a_get_reported_at_its_d
     drop(ops);
     assert!(exchanged.exchange.released());
     stop(&mut rig, tenure).unwrap();
-}
-
-#[test]
-fn a_get_in_error_reported_from_the_draining_state_is_counted_as_other_and_one_at_its_done_is_not()
-{
-    use crate::storage::device::sim::{Fault, Stage};
-    for (ahead, counted) in [(1u8, 1u64), (0, 0)] {
-        let tuned = wide(ahead);
-        let scratch = Scratch::new();
-        let arena = tuned.arena(TestPlatform::heap(4096));
-        let mut rig = Sim::shaped(&arena, &tuned);
-        let storages = Storages::default();
-        let (record, tenure) = open(&mut rig, scratch.path(), &tuned, &storages, &mut || Ok(()));
-        let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
-        let fill = [request(Op::Fill, 1)];
-        let acked = together(&mut rig, scratch.path(), &mut tenure, (&tuned, &fill));
-        assert_eq!(acked, [Outcome::Acked]);
-        let control = rig.control().unwrap().clone();
-        let mut ops = Local::new(&mut rig, &mut tenure, SEED, &tuned.classes).unwrap();
-        let decided = mismatches(&ops);
-        assert_eq!(ops.start(0, request(Op::Get, 1)), None);
-        let commands = control.ready(Stage::Execute);
-        assert_eq!(commands.len(), 1 + usize::from(ahead), "at {ahead}");
-        control.fault(commands[0], Fault::CorruptSuccess);
-        if let Some(&held) = commands.get(1) {
-            control.hold(held);
-        }
-        let mut ended = Vec::new();
-        for _ in 0..65536 {
-            if mismatches(&ops) > decided {
-                break;
-            }
-            ops.step(&mut ended);
-        }
-        assert_eq!(ended.len(), usize::from(ahead == 0), "at {ahead}");
-        assert_eq!(ops.drained(), Drained::default(), "at {ahead}");
-        if let Some(&held) = commands.get(1) {
-            control.release(held);
-            ops.step(&mut ended);
-        }
-        assert_eq!(
-            (ended.as_slice(), ops.in_flight()),
-            (&[(0, Outcome::Error)][..], 0)
-        );
-        let read = Drained {
-            hit: 0,
-            other: counted,
-        };
-        assert_eq!(ops.drained(), read, "at {ahead}");
-        drop(ops);
-        stop(&mut rig, tenure).unwrap();
-    }
 }

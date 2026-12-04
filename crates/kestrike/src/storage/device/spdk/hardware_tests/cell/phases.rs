@@ -44,6 +44,11 @@ impl Ran {
         let ran = self.drained.iter().find(|(name, _)| *name == phase);
         ran.map_or(Drained::default(), |&(_, drained)| drained)
     }
+
+    pub(crate) fn drained_hit(&self) -> Option<Cut> {
+        let cut = |&(phase, drained): &(&str, Drained)| hits_reported_at_done(phase, drained).err();
+        self.drained.iter().find_map(cut)
+    }
 }
 
 #[derive(Clone, Copy)]
