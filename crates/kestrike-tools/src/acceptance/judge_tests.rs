@@ -82,14 +82,15 @@ fn stand_in_among(results: &[Value], at: &Value) -> Result<Value, Refusal> {
         panic!("a result is named by its place, not {at:?}");
     };
     let at: usize = at.to_string().parse().expect("a place is an index");
-    let result = object(&results[at]);
+    let result = results.get(at).map(object);
+    let result = result.unwrap_or_else(|| panic!("no result stands at the place {at}"));
     if let Some(of) = result.get("of") {
         let Value::Integer(base) = of else {
             panic!("the result at {at} names its base by a place, not {of:?}");
         };
         let base: usize = base.to_string().parse().expect("a place is an index");
-        let whole = match results.get(base) {
-            Some(Value::Object(whole)) if base < at && whole.len() == 1 => whole.get("result"),
+        let whole = match results[..at].get(base) {
+            Some(Value::Object(whole)) if whole.len() == 1 => whole.get("result"),
             _ => None,
         };
         let edits = result.get("edits").filter(|_| result.len() == 2);
@@ -388,7 +389,7 @@ fn each_row_gives_the_recorded_receipt_identities_sentence_or_fault() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    assert!(count > 250, "{count} rows");
+    assert_eq!(count, 296, "the count of recorded rows");
     let mut names: Vec<&str> = rows().map(name).collect();
     names.sort_unstable();
     assert!(names.windows(2).all(|pair| pair[0] != pair[1]));
@@ -1542,6 +1543,11 @@ fn a_result_that_edits_no_earlier_whole_value_is_refused_by_its_place() {
             "{message}"
         );
     }
+    let past = read(vec![whole], 3).expect_err("a place past the end is refused");
+    assert_eq!(
+        past.downcast_ref::<String>().map(String::as_str),
+        Some("no result stands at the place 3")
+    );
 }
 
 #[test]
@@ -2157,8 +2163,12 @@ fn an_accepted_power_with_a_null_value_adds_no_quantitative_reason() {
     assert_eq!(verdict(&accepted), "pass");
     assert!(reasons(&accepted, &["reasons"]).is_empty());
     let provisional = progress_under("provisional");
+    assert_eq!(verdict(&provisional), "inconclusive");
     assert_eq!(
         reasons(&provisional, &["reasons"]),
         ["power None is provisional"]
     );
 }
+
+#[path = "judge_calls_tests.rs"]
+mod calls;

@@ -27,7 +27,8 @@ pub(crate) struct Sim<'a> {
     control: Option<SimControl>,
     pub(crate) bytes: u64,
     pub(crate) cap: Option<u64>,
-    attempts: u32,
+    pub(crate) attempts: u32,
+    pub(crate) generation: u64,
     pub(crate) serial: String,
     pub(crate) store_refuses: bool,
     /// While set, `authority` takes the front of this queue and refuses with `store` once it is empty.
@@ -57,6 +58,7 @@ impl<'a> Sim<'a> {
             bytes,
             cap: None,
             attempts: 1,
+            generation: 3,
             serial: SERIAL.to_owned(),
             store_refuses: false,
             drawn: None,
@@ -176,7 +178,7 @@ impl<'a> CellRig<'a> for Sim<'a> {
         }
         self.attempts += 1;
         Ok(ServingAuthority::fixture_under(session_at(
-            3,
+            self.generation,
             self.attempts,
         )))
     }
