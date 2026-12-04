@@ -1287,6 +1287,12 @@ fn a_bench_line_behind_a_space_outside_ascii_keeps_no_path_entry_in_use() {
         "stale-admission:crates/demo/src/ admits no path the scan refuses",
         "stale-admission:crates/demo/src/hot.rs admits no path the scan refuses",
     ]);
+    let wide = format!("\u{3000}{HASH}[bench]\nfn hot() {{}}\n");
+    repo.commit(&[("crates/demo/src/hot.rs", wide)]);
+    repo.refused(&[
+        "stale-admission:crates/demo/src/ admits no path the scan refuses",
+        "stale-admission:crates/demo/src/hot.rs admits no path the scan refuses",
+    ]);
     let later = format!("\u{1f}{HASH}[bench]\nfn hot() {{}}\n {HASH}[bench]\nfn two() {{}}\n");
     repo.commit(&[("crates/demo/src/hot.rs", later)]);
     repo.passes();

@@ -675,14 +675,15 @@ differs from the script:
   in a multi-line string and a dotted key that extends a header's table. Where the script ends in a
   traceback with exit 1, the tool gives exit 2: 1,100
   nested arrays, a dotted key of 2,000 parts under the later readers, and an admissions file nested 993
-  deep or more, a value that a repeated key replaces counted. Each `\r\n` of a manifest reads as `\n` in
+  deep or more, a value that a repeated key replaces counted; 993 is the depth at which the script,
+  run by Python 3.9.25 as the self-test runs it, ends in a traceback. Each `\r\n` of a manifest reads as `\n` in
   both; a carriage return that stands after that fold, as in `\r\r\n`, gives exit 2 where both readers
   judge a multi-line string that holds it. The script with no TOML reader gives no
   verdict on a tree with a manifest, and the tool judges it.
 - A file refused by `bench-line` alone, whose attribute lines each have a character outside ASCII white
   space ahead of the `#`, keeps no entry that covers it in use, so the entry is refused as
-  `stale-admission`; under a UTF-8 locale the script's `git grep` selects such a line opened by U+3000
-  or U+00A0, uses the entry and passes.
+  `stale-admission`; under a UTF-8 locale whose `[[:space:]]` holds U+3000, the script's `git grep`
+  selects such a line opened by U+3000, uses the entry and passes.
 - A tree whose listing names a manifest or the admissions file twice gives exit 2, where the script
   reads the first record's blob for each.
 - The words behind `is not TOML: `, `is not JSON: ` and `<path>: ` are the tool's: the TOML parser's

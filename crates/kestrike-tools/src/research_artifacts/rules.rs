@@ -163,14 +163,11 @@ pub fn marked_lines(records: &[u8], head: &str) -> Result<Marked, usize> {
         let Some(attribute) = attribute(&line) else {
             continue;
         };
-        if bytes
+        let visible = bytes
             .iter()
             .take_while(|&&byte| byte != b'#')
-            .all(|byte| b" \t\n\x0b\x0c\r".contains(byte))
-        {
-            credited.insert(path.to_vec());
-        }
-        if counted {
+            .all(|byte| b" \t\n\x0b\x0c\r".contains(byte));
+        if counted && !visible {
             continue;
         }
         let digits = &records[name_end + 1..number_end];
@@ -182,7 +179,12 @@ pub fn marked_lines(records: &[u8], head: &str) -> Result<Marked, usize> {
             })
             .and_then(|text| text.parse::<i64>().ok())
             .ok_or(start)?;
-        found.insert(path.to_vec(), format!("line {number} holds {attribute}"));
+        if visible {
+            credited.insert(path.to_vec());
+        }
+        if !counted {
+            found.insert(path.to_vec(), format!("line {number} holds {attribute}"));
+        }
     }
     Ok(Marked {
         first: found,
@@ -228,8 +230,14 @@ pub fn findings(
 ) -> Vec<Finding> {
     let mut used = HashSet::new();
     let (mut found, builds) = targets(manifests, admitted, &mut used);
+    let regular: HashSet<&[u8]> = entries
+        .iter()
+        .filter(|entry| entry.regular)
+        .map(|entry| entry.path.as_slice())
+        .collect();
     for entry in entries {
-        found.extend(paths(entry, marked, admitted, &builds, &mut used));
+        let file = regular.contains(entry.path.as_slice());
+        found.extend(paths(entry, file, marked, admitted, &builds, &mut used));
     }
     found.extend(harness_crates(manifests, admitted, &used));
     found.extend(stale(admitted, &used));
@@ -285,6 +293,7 @@ fn targets(
 /// admission covers the file.
 fn paths(
     entry: &Entry,
+    file: bool,
     marked: &Marked,
     admitted: &[Admission],
     builds: &HashMap<Text, Build>,
@@ -319,7 +328,7 @@ fn paths(
         return Vec::new();
     }
     let path_text = Text::from_os(OsStr::from_bytes(path));
-    if !refused.is_empty() && entry.regular {
+    if !refused.is_empty() && file {
         let covering: Vec<usize> = (0..admitted.len())
             .filter(|&at| covers(&admitted[at], &path_text, builds))
             .collect();

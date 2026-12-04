@@ -115,30 +115,26 @@ fn judged(environ: &Environ, head: &OsStr) -> Result<(String, Vec<Finding>), Unj
         })?;
     let words = ["ls-tree", "-r", "-z", "-l", "--full-tree", &commit];
     let entries = tree_entries(&read(environ, None, &words, &[0])?);
-    let read_by_name = |entry: &&Entry| {
-        entry.path == ADMISSIONS.as_bytes()
-            || entry.path.rsplit(|&byte| byte == b'/').next() == Some(MANIFEST.as_bytes())
+    let twice = |path: &[u8]| {
+        let path = Text::from_os(OsStr::from_bytes(path));
+        Unjudged::Failed(format!("git ls-tree: the tree lists {path} twice"))
+    };
+    let mut admissions_records = entries
+        .iter()
+        .filter(|entry| entry.path == ADMISSIONS.as_bytes());
+    let admitted = match (admissions_records.next(), admissions_records.next()) {
+        (Some(_), Some(_)) => return Err(twice(ADMISSIONS.as_bytes())),
+        (Some(entry), None) => admissions(&blob_text(environ, entry)?).map_err(Unjudged::Failed)?,
+        (None, _) => Vec::new(),
     };
     let mut listed = HashSet::new();
-    for entry in entries.iter().filter(read_by_name) {
-        if !listed.insert(&entry.path) {
-            let path = Text::from_os(OsStr::from_bytes(&entry.path));
-            return Err(Unjudged::Failed(format!(
-                "git ls-tree: the tree lists {path} twice"
-            )));
-        }
-    }
-    let admitted = match entries
-        .iter()
-        .find(|entry| entry.path == ADMISSIONS.as_bytes())
-    {
-        Some(entry) => admissions(&blob_text(environ, entry)?).map_err(Unjudged::Failed)?,
-        None => Vec::new(),
-    };
     let mut parsed = Vec::new();
     for entry in &entries {
         if entry.path.rsplit(|&byte| byte == b'/').next() != Some(MANIFEST.as_bytes()) {
             continue;
+        }
+        if !listed.insert(&entry.path) {
+            return Err(twice(&entry.path));
         }
         let path = Text::from_os(OsStr::from_bytes(&entry.path));
         let manifest = manifests::read(&blob_text(environ, entry)?)
