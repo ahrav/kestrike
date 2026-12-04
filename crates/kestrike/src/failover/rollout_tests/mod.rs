@@ -23,6 +23,7 @@ use crate::net::ownership::{ActivatedEpoch, Shard, session_of};
 mod changed;
 mod gate;
 mod rules;
+mod unknown_build;
 
 pub(crate) use self::gate::{admitted_pairs, solo, tick};
 

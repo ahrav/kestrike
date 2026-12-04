@@ -58,23 +58,29 @@ pub(crate) fn attaches_binding(binding: &NvmeBinding) -> bool {
         && recorded_geometry(binding)
 }
 
-/// The NVMe base specification reserves this namespace ID as the broadcast value that addresses every namespace of
-/// a controller.
+/// The NVMe broadcast namespace ID addresses all namespaces.
 const BROADCAST_NSID: u32 = 0xFFFF_FFFF;
+
+const SMALLEST_SECTOR: u32 = 512;
 
 /// An individual NVMe namespace has an `nsid` from 1 through `0xFFFFFFFE`.
 pub(crate) fn recorded_namespace(binding: &NvmeBinding) -> Result<(), IdentityPart> {
-    if binding.nsid == 0 || binding.nsid == BROADCAST_NSID {
+    if !individual(binding.nsid) {
         return Err(IdentityPart::Namespace);
     }
     Ok(())
 }
 
+fn individual(nsid: u32) -> bool {
+    nsid != 0 && nsid != BROADCAST_NSID
+}
+
+/// `recorded_geometry` enforces the NVMe format's 512-byte minimum sector size.
 /// `limits` requires the live sector size to divide `IO_UNIT` and the live capacity to span at least `IO_UNIT`
 /// bytes.
 pub(crate) fn recorded_geometry(binding: &NvmeBinding) -> bool {
     let unit = IO_UNIT as u32;
-    binding.sector_size != 0
+    binding.sector_size >= SMALLEST_SECTOR
         && unit.is_multiple_of(binding.sector_size)
         && binding.capacity >= u64::from(unit)
         && binding
@@ -147,6 +153,9 @@ pub(crate) fn identity_matches(
 /// SPDK enumerates active namespace IDs in ascending order, ending at `0`. A
 /// step that fails to ascend ends the walk as unlisted, which bounds it.
 pub(crate) fn namespace_listed(nsid: u32, first: u32, mut next: impl FnMut(u32) -> u32) -> bool {
+    if !individual(nsid) {
+        return false;
+    }
     let mut id = first;
     while id != 0 && id < nsid {
         let following = next(id);
@@ -155,7 +164,7 @@ pub(crate) fn namespace_listed(nsid: u32, first: u32, mut next: impl FnMut(u32) 
         }
         id = following;
     }
-    nsid != 0 && id == nsid
+    id == nsid
 }
 
 /// The refusal for a nonzero `spdk_nvme_ns_cmd_*` result, and whether it

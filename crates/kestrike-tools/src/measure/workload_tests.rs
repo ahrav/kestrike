@@ -1,5 +1,6 @@
 use super::{
-    CLASSES_MAX, DURATION_MAX_S, POPULATION_MAX, Problem, SEED_LIMIT, WEIGHT_SUM_MAX, Workload,
+    CLASSES_MAX, DURATION_MAX_S, POPULATION_MAX, Problem, SEED_LIMIT, Shape, WEIGHT_SUM_MAX,
+    Workload,
 };
 use crate::measure::sha256;
 
@@ -339,4 +340,104 @@ fn a_kind_reads_as_1_to_32_bytes_of_lower_case_letters_digits_and_hyphens() {
             "{kind:?}"
         );
     }
+}
+
+const SHAPE: &str = r#"{"read_ops": 8, "read_commands": 3, "read_ahead": 0, "buffer_bytes": 8192, "table_depth": 5, "metadata_commands": 1}"#;
+
+fn shape_refused(text: &str) -> (String, Problem) {
+    let refusal = Shape::read(text.as_bytes()).expect_err("the shape record is refused");
+    (refusal.path().to_owned(), refusal.problem().clone())
+}
+
+fn shape_with(from: &str, to: &str) -> String {
+    assert_eq!(SHAPE.matches(from).count(), 1, "{from:?} stands once");
+    SHAPE.replacen(from, to, 1)
+}
+
+#[test]
+fn a_shape_record_reads_its_six_members_and_the_digest_of_its_bytes() {
+    let shape = Shape::read(SHAPE.as_bytes()).expect("the record reads");
+    let read = (
+        shape.read_ops(),
+        shape.read_commands(),
+        shape.read_ahead(),
+        shape.buffer_bytes(),
+        shape.table_depth(),
+        shape.metadata_commands(),
+    );
+    assert_eq!(read, (8, 3, 0, 8192, 5, 1));
+    assert_eq!(shape.sha256(), sha256::hex(SHAPE.as_bytes()));
+    let spaced = format!("{SHAPE}\n");
+    let other = Shape::read(spaced.as_bytes()).expect("white space behind the object reads");
+    assert_ne!(other.sha256(), shape.sha256());
+    let most = concat!(
+        r#"{"read_ops": 4294967295, "read_commands": 4294967295, "read_ahead": 255, "#,
+        r#""buffer_bytes": 4294967295, "table_depth": 65535, "metadata_commands": 4294967295}"#
+    );
+    let most = Shape::read(most.as_bytes()).expect("each type's largest value reads");
+    assert_eq!((most.read_ahead(), most.table_depth()), (255, 65535));
+    assert_eq!(most.metadata_commands(), u32::MAX);
+}
+
+#[test]
+fn a_shape_record_of_another_form_is_refused_by_its_member() {
+    let range = |high: u64| Problem::Range { low: 0, high };
+    let cases: [(String, &str, Problem); 10] = [
+        (shape_with("8,", "8.0,"), "read_ops", range(u32::MAX.into())),
+        (shape_with("8,", "-8,"), "read_ops", range(u32::MAX.into())),
+        (
+            shape_with("8,", "\"8\","),
+            "read_ops",
+            range(u32::MAX.into()),
+        ),
+        (
+            shape_with("3,", "1e0,"),
+            "read_commands",
+            range(u32::MAX.into()),
+        ),
+        (
+            shape_with("\"read_ahead\": 0", "\"read_ahead\": 256"),
+            "read_ahead",
+            range(255),
+        ),
+        (
+            shape_with("8192", "4294967296"),
+            "buffer_bytes",
+            range(u32::MAX.into()),
+        ),
+        (shape_with("5,", "65536,"), "table_depth", range(65535)),
+        (
+            shape_with("1}", "4294967296}"),
+            "metadata_commands",
+            range(u32::MAX.into()),
+        ),
+        (shape_with("1}", "1, \"cap\": 4}"), "cap", Problem::Unknown),
+        (
+            shape_with("\"read_ahead\": 0, ", ""),
+            "read_ahead",
+            Problem::Missing,
+        ),
+    ];
+    for (text, path, problem) in cases {
+        assert_eq!(shape_refused(&text), (path.to_owned(), problem), "{text}");
+    }
+    assert_eq!(
+        shape_refused("[]"),
+        (String::new(), Problem::Type("an object"))
+    );
+    for text in [
+        "",
+        "{",
+        "{\"read_ops\": 8, \"read_ops\": 8}",
+        "{} {}",
+        "\u{feff}{}",
+    ] {
+        let (path, problem) = shape_refused(text);
+        assert!(
+            path.is_empty() && matches!(problem, Problem::Unreadable(_)),
+            "{text:?}"
+        );
+    }
+    let repeated = shape_with("1}", "1, \"read_ops\": 8}");
+    assert!(matches!(shape_refused(&repeated).1, Problem::Unreadable(_)));
 }

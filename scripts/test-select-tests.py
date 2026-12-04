@@ -68,10 +68,12 @@ WORKER_CASES = WORKER_REQUIRED["tests"] + ["worker::the_protocol_reports_failure
 WORKER_IGNORED = INVENTORY["ordinary"]["kestrike"]["ignored"]["sim_worker"]
 ORDINARY_IGNORED = INVENTORY["ordinary"]["kestrike"]["ignored"]["kestrike"]
 ASAN_IGNORED = INVENTORY["asan"]["ignored"]["kestrike"]
-QUALIFIED_HEADERS = {"campaigns": WORKER_HEADER, "long-run": WORKER_HEADER, "search": ORDINARY_HEADER, "search-nightly": ORDINARY_HEADER,
+ASAN_NET_IGNORED = INVENTORY["asan"]["ignored"]["net_unit"]
+NET_UNIT_HEADER = "     Running src/net_unit.rs (target/debug/deps/net_unit-89abcdef)"
+QUALIFIED_HEADERS = {"campaigns": WORKER_HEADER, "long-run": WORKER_HEADER, "search": NET_UNIT_HEADER, "search-nightly": NET_UNIT_HEADER,
                      "isa-x86-64": ORDINARY_HEADER, "isa-aarch64": ORDINARY_HEADER}
 SEARCH_LISTED = UNRELATED + ["net::serve_search_tests::the_shallow_search_exhausts_its_bound"]
-SEARCH_IGNORED = INVENTORY["ordinary"]["kestrike"]["ignored"]["kestrike"]
+SEARCH_IGNORED = INVENTORY["ordinary"]["kestrike"]["ignored"]["net_unit"]
 CAMPAIGNS = select_tests.selection_of(INVENTORY["qualified"]["campaigns"])
 QUALIFIED_LISTED = {
     "campaigns": CAMPAIGNS + WORKER_IGNORED, "long-run": WORKER_CASES + WORKER_IGNORED,
@@ -397,10 +399,10 @@ ROW_LINES = {
                                                                "control planned-handoff-request-removed root 1",
                                                                "planned-handoff-ended root 2")),
         *(f"fleet: scheduled zone handoff-{cell} root 1: pass"
-          for cell in ("refused", "deadline", "unpublished", "standby-changed", "store-down", "transfer-refused", "transfer-lost", "transfer-unknown", "target-dies", "crash-after-fills-stop", "crash-after-publish", "crash-after-certify", "crash-after-withdrawal", "crash-after-transfer-request")),
+          for cell in ("refused", "deadline", "unpublished", "standby-changed", "store-down", "transfer-refused", "transfer-lost", "transfer-unknown", "target-dies", "crash-after-fills-stop", "crash-after-publish", "crash-after-certify", "crash-after-withdrawal", "crash-after-transfer-request", "unread-takeover")),
         *(f"fleet: scheduled zone control handoff-{cell}-unarmed root 1: pass"
-          for cell in ("refused", "deadline", "transfer-refused", "crash-after-publish", "target-dies")),
-        "fleet: scheduled zone: 39 checks passed",
+          for cell in ("refused", "deadline", "transfer-refused", "crash-after-publish", "target-dies", "unread-takeover")),
+        "fleet: scheduled zone: 41 checks passed",
         *(f"fleet: scheduled repair-and-host {check} root 2: pass"
           for check in ("settle", "reenroll", "standby-loss", "double-loss", "partition-repair", "census-full", "attach-cap", "foreign",
                         "racing", "partition-loss", "false-suspicion", "deposed-owner", "dense",
@@ -452,7 +454,7 @@ ROW_LINES = {
                            "shared-stall", "wave", "wave-wide", "wave-apart", "wave-unenrolled", "wave-refused", "wave-retried",
                            "planned-handoff", "planned-handoff-ended")),
         *(f"fleet: scheduled alarms-handoff-{cell} root 1: pass"
-          for cell in ("refused", "deadline", "unpublished", "standby-changed", "store-down", "transfer-refused", "transfer-lost", "transfer-unknown", "target-dies", "crash-after-fills-stop", "crash-after-publish", "crash-after-certify", "crash-after-withdrawal", "crash-after-transfer-request")),
+          for cell in ("refused", "deadline", "unpublished", "standby-changed", "store-down", "transfer-refused", "transfer-lost", "transfer-unknown", "target-dies", "crash-after-fills-stop", "crash-after-publish", "crash-after-certify", "crash-after-withdrawal", "crash-after-transfer-request", "unread-takeover")),
         *(f"fleet: scheduled alarms-unknown-{write}-{ending} root 1: pass"
           for write in ("confirm", "reserve", "page") for ending in ("committed", "lost")),
         *(f"fleet: scheduled alarms-{kind}-{call}-{ending} root 1: pass"
@@ -463,7 +465,7 @@ ROW_LINES = {
           for boundary in ("replacement", "createopen", "createissued", "createcreated", "recordattach", "addspare", "flip")
           for ending in ("acknowledged", "committed", "lost")),
         *(f"fleet: scheduled alarms-control-{control}-row root 1: pass" for control in ("missing", "extra", "past-target", "quorum-unreachable")),
-        "fleet: scheduled alarms: 122 sets passed, 1 not run, 24 not judged, 4 controls failed by the rule",
+        "fleet: scheduled alarms: 123 sets passed, 1 not run, 24 not judged, 4 controls failed by the rule",
     ],
     "slot-reuse-cycles": [
         *(f"cycles: seed {seed} cycles 24: safety pass; containment pass; retention pass; progress pass; quiescent conservation pass; "
@@ -646,9 +648,17 @@ def lane_compiles(root, directory, test, arch, module=False):
     return True
 
 
+def tree_targets(crate):
+    """The `[[test]]` targets of `crate`'s manifest whose root is a file of the library's sources, `src/NAME.rs`:
+    such a target compiles the library's module tree under its own root, as Kestrike's `net_unit` does."""
+    manifest = (ROOT / "crates" / crate / "Cargo.toml").read_text(encoding="utf-8")
+    return set(re.findall(r'(?m)^name = "(\w+)"\npath = "src/\w+\.rs"$', manifest))
+
+
 def libtest_roots():
     """Yield `(crate, target, root text, module directory)` for each ordinary target that requires witnesses and
-    runs libtest: the crate's library, read as `crate_roots` reads it, or the integration test `tests/TARGET.rs`.
+    runs libtest: the crate's library, read as `crate_roots` reads it, a target of `tree_targets`, whose modules
+    are the library's, read the same way, or the integration test `tests/TARGET.rs`.
     A custom-harness target names its cases in a table of its own, which `lane_compiles` does not read."""
     for crate, declared in INVENTORY["ordinary"].items():
         custom = select_tests.custom_harnesses(crate)
@@ -656,7 +666,7 @@ def libtest_roots():
             source = ROOT / "crates" / crate
             if target in custom:
                 continue
-            if target == crate.replace("-", "_"):
+            if target == crate.replace("-", "_") or target in tree_targets(crate):
                 yield (crate, target, *RECEIPTS.crate_roots(source / "src")[0])
             else:
                 yield crate, target, (source / "tests" / f"{target}.rs").read_text(encoding="utf-8"), source / "tests"
@@ -1123,7 +1133,8 @@ class SelectTests(unittest.TestCase):
     def lane_judgment(self, crate, target, names, ignored, arch, inventory=None):
         """The judge's exit code and report, under `--arch` when `arch` names one, for a listing of `target` that
         holds `names` beside the ignored tests `ignored`, against `inventory` when given."""
-        source = "unittests src/lib.rs" if target == crate.replace("-", "_") else f"tests/{target}.rs"
+        source = ("unittests src/lib.rs" if target == crate.replace("-", "_")
+                  else f"src/{target}.rs" if target in tree_targets(crate) else f"tests/{target}.rs")
         header = f"     Running {source} (target/debug/deps/{target}-0123abcd)"
         return self.judged(
             "listing", "--cfg", "ordinary", "--crate", crate, "--target", target, *(["--arch", arch] if arch else []),
@@ -1870,13 +1881,17 @@ class SelectTests(unittest.TestCase):
         )
 
     def test_the_cell_commands_rows_take_the_class_cell_privileged(self):
-        measure = "storage::device::spdk::hardware_tests::cell::measure::measure"
+        cell_path = "storage::device::spdk::hardware_tests::cell::"
+        measure = f"{cell_path}measure::measure"
+        cases = [measure] + [f"{cell_path}commands::{case}" for case in ("owner", "start", "stop", "fill", "check")]
+        required = {(cfg, "kestrike", case) for case in cases for cfg in ("miri", "ordinary")}
+        cell = [row for row in REGISTRY["rows"] if "::hardware_tests::cell::" in row["id"]]
+        self.assertEqual({(row["cfg"], row["target"], row["id"]) for row in cell}, required)
 
         def held(rows):
             cell = [row for row in rows if "::hardware_tests::cell::" in row["id"]]
             listed = {(row["cfg"], row["target"], row["id"]) for row in cell}
-            both = {("miri", "kestrike", measure), ("ordinary", "kestrike", measure)}
-            return both <= listed and {row["class"] for row in cell} == {"cell-privileged"}
+            return required <= listed and {row["class"] for row in cell} == {"cell-privileged"}
 
         rows = REGISTRY["rows"]
         second = [dict(row, id=row["id"].replace("measure::measure", "exercise::stop")) for row in rows if row["id"] == measure]
@@ -1885,6 +1900,8 @@ class SelectTests(unittest.TestCase):
         self.assertTrue(held(rows + second))
         self.assertFalse(held([row for row in rows if (row["cfg"], row["id"]) != ("ordinary", measure)]))
         self.assertFalse(held([row for row in rows if (row["cfg"], row["id"]) != ("miri", measure)]))
+        moved = [dict(row, id=row["id"].replace("commands::stop", "units::stop")) for row in rows]
+        self.assertFalse(held(moved))
         self.assertFalse(held(rows + [dict(second[0], **{"class": "hardware-privileged"})]))
         self.assertEqual(self.with_registry(self.registry(lambda rows: None))[0], 0)
 
@@ -2420,42 +2437,56 @@ class SelectTests(unittest.TestCase):
 
     ASAN_SPDK_HEADER = "     Running unittests src/lib.rs (/tmp/asan/x86_64-unknown-linux-gnu/debug/deps/spdk_sys-b25a6d8b23b3044e)"
     ASAN_CACHE_HEADER = "     Running unittests src/lib.rs (/tmp/asan/x86_64-unknown-linux-gnu/debug/deps/kestrike-9182b89a273caa7d)"
+    ASAN_NET_HEADER = "     Running src/net_unit.rs (/tmp/asan/x86_64-unknown-linux-gnu/debug/deps/net_unit-64f1c9a2e07b35d8)"
+    # A runnable test of `net_unit` in the sanitized build: one of the module the asan entry requires of that target.
+    ASAN_NET = ["net::put_tests::a_sanitized_witness"]
 
-    def asan(self, controls=None, witnesses=None, ignored=None, output=None, exit_code=0):
-        """Judge the sanitized lane's listings of its two targets: the spdk-sys shim `controls` (every required one
-        by default) and the kestrike `witnesses` (one per required module and every required test by default)
-        beside the lane's ignores."""
+    def asan(self, controls=None, witnesses=None, ignored=None, output=None, exit_code=0, net=None):
+        """Judge the sanitized lane's listings of its three targets: the spdk-sys shim `controls` (every required one
+        by default), the kestrike `witnesses` (one per required module and every required test by default)
+        beside the lane's ignores, and the runnable tests `net` of `net_unit` (`ASAN_NET` by default) beside that
+        target's ignores; with `net` empty, the listings hold no section of `net_unit`."""
         required = INVENTORY["asan"]["required"]
         controls = required["spdk_sys"]["tests"] if controls is None else controls
         witnesses = [*[f"{m}::a_sanitized_witness" for m in required["kestrike"]["modules"]], *required["kestrike"]["tests"]] if witnesses is None else witnesses
         ignored = ASAN_IGNORED if ignored is None else ignored
+        net = self.ASAN_NET if net is None else net
         spdk = [*controls, "registry_tests::a_registry_probe"]
         cache = [*witnesses, *UNRELATED]
         args = [
             "run" if output is not None else "listing", "--cfg", "asan",
-            "--list", self.file("list", listing(spdk, self.ASAN_SPDK_HEADER) + listing(cache + ignored, self.ASAN_CACHE_HEADER)),
-            "--ignored", self.file("ignored", listing([], self.ASAN_SPDK_HEADER) + listing(ignored, self.ASAN_CACHE_HEADER)),
+            "--list", self.file("list", listing(spdk, self.ASAN_SPDK_HEADER) + listing(cache + ignored, self.ASAN_CACHE_HEADER)
+                                + (listing(net + ASAN_NET_IGNORED, self.ASAN_NET_HEADER) if net else "")),
+            "--ignored", self.file("ignored", listing([], self.ASAN_SPDK_HEADER) + listing(ignored, self.ASAN_CACHE_HEADER)
+                                   + (listing(ASAN_NET_IGNORED, self.ASAN_NET_HEADER) if net else "")),
         ]
         if output is not None:
             args += ["--output", self.file("output", output), "--exit", str(exit_code)]
         return self.select(*args), spdk, cache
 
-    def asan_output(self, spdk, cache, ignored=None, failed=(), spdk_filtered=0):
+    def asan_output(self, spdk, cache, ignored=None, failed=(), spdk_filtered=0, net=None):
         ignored = ASAN_IGNORED if ignored is None else ignored
+        net = self.ASAN_NET if net is None else net
         text = f"{self.ASAN_SPDK_HEADER}\n{outcomes(spdk, failed=failed)}{summary(len(spdk) - len(set(spdk) & set(failed)), len(set(spdk) & set(failed)), 0, spdk_filtered)}\n"
         text += f"{self.ASAN_CACHE_HEADER}\n{outcomes(cache, ignored, failed)}{summary(len(cache) - len(set(cache) & set(failed)), len(set(cache) & set(failed)), len(ignored))}\n"
+        if net:
+            text += f"{self.ASAN_NET_HEADER}\n{outcomes(net, ASAN_NET_IGNORED)}{summary(len(net), 0, len(ASAN_NET_IGNORED))}\n"
         return text
 
-    def test_the_asan_entry_names_the_lanes_two_targets_their_controls_and_the_attributed_modules(self):
+    def test_the_asan_entry_names_the_lanes_three_targets_their_controls_and_the_attributed_modules(self):
         asan = INVENTORY["asan"]
-        self.assertEqual(asan["targets"], ["spdk_sys", "kestrike"])
+        self.assertEqual(asan["targets"], ["spdk_sys", "kestrike", "net_unit"])
         self.assertEqual(asan["required"]["kestrike"]["modules"], ["bind", "native", "index"])
+        self.assertEqual(asan["required"]["net_unit"], {"modules": ["net"], "tests": []})
+        self.assertEqual(sorted(asan["targets"][1:]), sorted(target for target, required in INVENTORY["ordinary"]["kestrike"]["required"].items()
+                                                             if target in ("kestrike", "net_unit")),
+                         "the sanitized lane runs both unit-test targets of Kestrike")
         self.assertEqual(asan["required"]["spdk_sys"]["tests"], [
             "shim_tests::a_one_byte_header_read_is_reported_at_the_shim_frame",
             "shim_tests::the_golden_header_checksums_to_its_published_value",
         ])
         sanitized = [row["id"] for row in REGISTRY["rows"] if row["cfg"] == "asan" and row["target"] == "kestrike"]
-        self.assertEqual(asan["ignored"], {"spdk_sys": [], "kestrike": ORDINARY_IGNORED + sanitized},
+        self.assertEqual(asan["ignored"], {"spdk_sys": [], "kestrike": ORDINARY_IGNORED + sanitized, "net_unit": SEARCH_IGNORED},
                          "the sanitized build ignores what the ordinary and asan registry rows ignore")
         declarations = (ROOT / "crates/kestrike/src/mod.rs").read_text()
         for module in asan["required"]["kestrike"]["modules"]:
@@ -2524,9 +2555,13 @@ class SelectTests(unittest.TestCase):
         native = 1 + len(INVENTORY["asan"]["required"]["kestrike"]["tests"])
         self.assertEqual(report["targets"]["kestrike"]["witnesses"]["runnable_modules"], {"bind": 2, "native": native, "index": 1})
         self.assertEqual(report["targets"]["kestrike"]["declared_ignored"], len(ASAN_IGNORED))
+        self.assertEqual(report["targets"]["net_unit"]["witnesses"]["runnable_modules"], {"net": 1})
+        self.assertEqual(report["targets"]["net_unit"]["declared_ignored"], len(ASAN_NET_IGNORED))
         (code, report), _, _ = self.asan(output=self.asan_output(spdk, cache))
         self.assertEqual(code, 0, report)
         self.assertEqual(report["targets"]["kestrike"]["witnesses"]["executed_modules"], {"bind": 2, "native": native, "index": 1})
+        self.assertEqual((report["targets"]["net_unit"]["witnesses"]["executed_modules"], report["targets"]["net_unit"]["executed"]),
+                         ({"net": 1}, 1))
         self.assertEqual(report["targets"]["spdk_sys"]["witnesses"]["executed_modules"], {"shim_tests": 2})
         self.assertEqual((report["targets"]["spdk_sys"]["executed"], report["targets"]["kestrike"]["executed"]), (len(spdk), len(cache)))
 
@@ -2541,7 +2576,18 @@ class SelectTests(unittest.TestCase):
         (code, report), _, _ = self.asan(ignored=ASAN_IGNORED[1:])
         self.assertEqual(code, 1, report)
         self.assertIn("declares ignores absent from the --ignored listing", report["reason"])
+        # A lane that lists the library's target alone leaves the tests of `net_unit` unrun, and so does a listing of
+        # `net_unit` whose runnable tests are none of `net`.
+        (code, report), _, _ = self.asan(net=[])
+        self.assertEqual(code, 1, report)
+        self.assertIn("declared targets absent from the --list listing ['net_unit']", report["reason"])
+        (code, report), _, _ = self.asan(net=["storage::a_sanitized_witness"])
+        self.assertEqual(code, 1, report)
+        self.assertIn("net_unit lists no runnable test of required modules ['net']", report["reason"])
         (code, report), spdk, cache = self.asan()
+        (code, report), _, _ = self.asan(output=self.asan_output(spdk, cache, net=[]))
+        self.assertEqual(code, 4, report)
+        self.assertIn("net_unit produced no summary", report["reason"])
         for name, output, exit_code, reason in (
             ("a filtered run", self.asan_output(spdk, cache, spdk_filtered=1), 0, "spdk_sys filtered out 1 tests"),
             ("a failed control", self.asan_output(spdk, cache, failed=spdk[:1]), 101, "spdk_sys failed 1 tests"),
@@ -2604,6 +2650,59 @@ class SelectTests(unittest.TestCase):
                 (code, report), _, _ = self.asan(output=bad)
                 self.assertEqual(code, 4, report)
                 self.assertFalse(report["credited"])
+
+    def test_each_test_of_net_unit_that_the_workspace_job_cites_stands_in_its_inventory_entry(self):
+        """The listing judge requires the tests that records of the catalog's `workspace` job cite of the library's
+        target, which names the job, less those `net_unit`'s entry holds by name. A cited test that builds in
+        `net_unit` and is missing from that entry is therefore required of a target that does not list it, and
+        the workspace lane fails at its listing on a full build, which no other case of this script makes. The
+        tests of `net` build in `net_unit` but those of the modules `net/mod.rs` declares above its `unit_test!`
+        and those of a module of `net` that defines its own, as the lane-script case of the roots' macros holds
+        them; each cited test among the rest stands in `net_unit`'s entry."""
+        source = ROOT / "crates/kestrike/src/net"
+        above, macro, _ = (source / "mod.rs").read_text(encoding="utf-8").partition("macro_rules! unit_test {")
+        self.assertTrue(macro, "net/mod.rs defines the `unit_test!` of the modules declared below it")
+        library = {f"net::{name}::" for name in re.findall(r"(?m)^(?:pub(?:\([^)]*\))? )?mod (\w+);", above)}
+        library |= {f"net::{path.stem}::" for path in source.glob("*.rs")
+                    if path.name != "mod.rs" and "macro_rules! unit_test {" in path.read_text(encoding="utf-8")}
+        self.assertIn("net::client::", library)
+        cited = {test for record in CATALOG["records"] if record.get("job") == "workspace" for test in select_tests.cited_tests(record)}
+        moved = sorted(test for test in cited if test.startswith("net::") and not test.startswith(tuple(library)))
+        declared = COMMITTED["ordinary"]["kestrike"]["required"]["net_unit"]["tests"]
+        self.assertGreater(len(moved), 0)
+        self.assertEqual([test for test in moved if test not in declared], [],
+                         "a test of net_unit that a record of the workspace job cites is missing from net_unit's tests "
+                         "in scripts/test-inventory.json")
+
+    def test_a_unit_test_listed_by_two_targets_of_one_module_tree_is_refused(self):
+        """Kestrike's unit tests build in the library's target and in `net_unit` from one module tree, each
+        test in one of the two, and the inventory names the two as the crate's `unit_tests`. A listing in which both
+        hold one name comes from a build that compiled the test into both, as a test whose attribute goes around
+        the tree's `#[test]` is compiled, and the judge refuses it under the test's name and both targets, in the
+        ordinary cfg and in the sanitized lane's. The same name in a target outside `unit_tests` is another test and
+        is not refused for it. A `unit_tests` list of one target, or with a target the crate does not declare, is a
+        malformed inventory."""
+        self.assertEqual(COMMITTED["ordinary"]["kestrike"]["unit_tests"], ["kestrike", "net_unit"])
+        shared = "net::put_tests::a_test_that_both_targets_compiled"
+        targets = {"kestrike": [*ORDINARY_RUNNABLE, shared], "net_unit": ["net::put_tests::a_case", shared]}
+        with self.assertRaises(select_tests.Refusal) as refused:
+            select_tests.check_one_target(INVENTORY, ["kestrike"], targets, {})
+        self.assertEqual(refused.exception.code, 1)
+        self.assertIn(f"1 unit tests of kestrike are listed by more than one target, {shared} by ['kestrike', 'net_unit']: "
+                      "a unit test builds in one target", str(refused.exception))
+        select_tests.check_one_target(INVENTORY, ["kestrike"], {**targets, "net_unit": ["net::put_tests::a_case"]}, {})
+        select_tests.check_one_target(INVENTORY, ["kestrike"], {"kestrike": [shared], "sim_worker": [shared], "bind_cli": [shared]}, {})
+        (code, report), _, _ = self.asan(net=[*self.ASAN_NET, "native::a_sanitized_witness"])
+        self.assertEqual(code, 1, report)
+        self.assertIn("1 unit tests of kestrike are listed by more than one target, native::a_sanitized_witness by "
+                      "['kestrike', 'net_unit']", report["reason"])
+        for name, unit_tests in (("one target", ["kestrike"]), ("an undeclared target", ["kestrike", "another_target"]),
+                                 ("a repeated target", ["kestrike", "kestrike"]), ("no list", "kestrike")):
+            with self.subTest(name):
+                inventory = copy.deepcopy(COMMITTED)
+                inventory["ordinary"]["kestrike"]["unit_tests"] = unit_tests
+                self.assertEqual(select_tests.check_inventory(inventory),
+                                 "crate kestrike needs two or more of its targets as the unit_tests that share its module tree")
 
     def test_the_qualified_cfg_refuses_a_fuzz_or_unknown_lane(self):
         for lane in ("fuzz-smoke", "absent"):
@@ -2771,7 +2870,7 @@ class SelectTests(unittest.TestCase):
         rows = INVENTORY["qualified"]["search-nightly"]["rows"]
         others = [line for row in rows if row["id"] != "fleet-scheduled-roots" for line in ROW_LINES[row["id"]]]
         scheduled = ROW_LINES["fleet-scheduled-roots"]
-        self.assertEqual(len(scheduled), 334)
+        self.assertEqual(len(scheduled), 337)
         witnesses = next(row for row in rows if row["id"] == "fleet-scheduled-roots")["witnesses"]
         code, report, blocked = self.blocked("search-nightly", lines=others + scheduled)
         self.assertEqual((code, blocked), (0, {}), report)
@@ -2785,7 +2884,7 @@ class SelectTests(unittest.TestCase):
             ("a skipped zone check", [line for line in scheduled if " zone loss-replay " not in line], "skipped members ['zone loss-replay root 1']"),
             ("a skipped repair check", [line for line in scheduled if " census-full " not in line],
              "skipped members ['repair-and-host census-full root 2']"),
-            ("a short zone count", [line.replace("zone: 39 checks", "zone: 38 checks") for line in scheduled], f"missing witness {witnesses[1]!r}"),
+            ("a short zone count", [line.replace("zone: 41 checks", "zone: 40 checks") for line in scheduled], f"missing witness {witnesses[1]!r}"),
             ("a skipped enrollment cell", [line for line in scheduled if " fresh-designate-committed " not in line],
              "skipped members ['repair-and-host fresh-designate-committed root 1']"),
             ("a short repair count", [line.replace("host: 90 checks", "host: 89 checks") for line in scheduled],
@@ -2801,7 +2900,7 @@ class SelectTests(unittest.TestCase):
              "skipped members ['alarms-census-full root 1']"),
             ("a skipped alarm control", [line for line in scheduled if " alarms-control-extra-row " not in line],
              "skipped members ['alarms-control-extra-row root 1']"),
-            ("a short alarm count", [line.replace("alarms: 122 sets", "alarms: 121 sets") for line in scheduled],
+            ("a short alarm count", [line.replace("alarms: 123 sets", "alarms: 122 sets") for line in scheduled],
              f"missing witness {witnesses[4]!r}"),
         ):
             with self.subTest(edit=name):

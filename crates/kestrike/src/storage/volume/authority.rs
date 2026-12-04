@@ -636,7 +636,8 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
     }
 
     /// The authority's report at one serving-clock reading: the two ages, the read gate's refusal and the withhold
-    /// are all judged at that reading, so the report describes one instant and costs one clock reading.
+    /// are all judged at that reading, so the report describes one instant and costs one clock reading and one
+    /// gate evaluation.
     pub fn authority_report(&self) -> AuthorityReport {
         self.authority_report_on(self.authority.reading())
     }
@@ -658,6 +659,9 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
     fn authority_report_on(&self, now: Option<u64>) -> AuthorityReport {
         let a = &self.authority;
         let basis = a.machine.basis();
+        // A GET runs the read gate's checks in the read gate's order and then the withhold, so one GET gate gives
+        // both fields: its denial is the read gate's, except `Withheld`, which a read passes.
+        let get = a.admit_on(Operation::Get, a.machine.token(), now);
         AuthorityReport {
             state: a.machine.state(),
             tenure: a.machine.tenure(),
@@ -670,12 +674,11 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             freshness_age_us: now.and_then(|now| a.machine.read_age(now)),
             withdrawal: a.machine.cause(),
             flip: a.machine.flip_request(),
-            refusal: a
-                .admit_on(Operation::Read, a.machine.token(), now)
-                .err()
-                .map(|denial| a.refusal.unwrap_or(AuthorityRefusal::Admission(denial))),
-            withheld: a.admit_on(Operation::Get, a.machine.token(), now)
-                == Err(serving::Denial::Withheld),
+            refusal: match get {
+                Ok(_) | Err(serving::Denial::Withheld) => None,
+                Err(denial) => Some(a.refusal.unwrap_or(AuthorityRefusal::Admission(denial))),
+            },
+            withheld: get == Err(serving::Denial::Withheld),
             own_records: a.own_records,
             pending: !a.pending.is_empty(),
             registrants: a.registrants,
@@ -1250,7 +1253,6 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
     pub fn authority_event(&mut self, event: Event) -> Outcome {
         let faulted = self.authority_deadlines();
         let own = self.authority.now;
-        let cutoff = self.authority.faulted_at;
         let event = match event {
             Event::Metadata { token, now, kind } if faulted || self.record_basis() => {
                 Event::Metadata {
@@ -1259,11 +1261,20 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
                     kind,
                 }
             }
-            Event::Metadata { token, now, kind } => Event::Metadata {
-                token,
-                now: cutoff.map_or(now, |cut| now.max(cut)),
-                kind,
-            },
+            Event::Metadata { token, now, kind } => {
+                let closed = (self.authority.machine.expired_at()).max(self.authority.faulted_at);
+                let live = self.authority.machine.metadata(&token, own, kind);
+                if !matches!(live, Outcome::Admitted(_)) {
+                    return live;
+                }
+                Event::Metadata {
+                    token,
+                    // A Report-basis `Expire` can record a close ahead of `own`; raising `now` to `closed` refuses a
+                    // stamp from before that close.
+                    now: closed.map_or(now, |at| now.max(at)),
+                    kind,
+                }
+            }
             _ if !self.record_basis() => event,
             Event::Refresh { at } => Event::Refresh { at: at.min(own) },
             Event::Expire { now } => Event::Expire { now: now.min(own) },

@@ -11,6 +11,12 @@
 //! changed: at once after input, and at most one frame per [`MIN_FRAME`]
 //! for snapshots. Its one timer is the age tick, a draw when the shown
 //! snapshot age next changes.
+//!
+//! The handles of those three threads are kept in the late list of
+//! [`crate::source`], which joins a thread once it has finished. None is
+//! dropped at its start: a dropped handle detaches its thread, which is
+//! unsafe beside the thread's exit in glibc 2.34 to 2.42, and the input
+//! thread ends at once when a read fails.
 
 use std::io;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
@@ -22,7 +28,7 @@ use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, Ke
 use crate::cli::Options;
 use crate::history::History;
 use crate::poll::{self, Fetch};
-use crate::source::InFlight;
+use crate::source::{InFlight, keep_late};
 use crate::state::{App, Effect, Level};
 use crate::tui::keymap::{Action, Context, Dispatch, Keymap, key_label};
 use crate::tui::term::Session;
@@ -56,7 +62,7 @@ fn spawn_signal_listener(
     use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
     let mut signals = signal_hook::iterator::Signals::new([SIGTERM, SIGHUP, SIGINT])?;
     let handle = signals.handle();
-    thread::Builder::new()
+    let listener = thread::Builder::new()
         .name("signals".into())
         .spawn(move || {
             let mut first = FirstSignal::default();
@@ -65,6 +71,7 @@ fn spawn_signal_listener(
                 std::process::exit(code);
             }
         })?;
+    keep_late([listener]);
     Ok(handle)
 }
 
@@ -151,8 +158,11 @@ impl FirstSignal {
     }
 }
 
+/// Starts the thread that reads the terminal's events into the queue and
+/// keeps its handle. The thread ends when a read fails or the queue has
+/// closed.
 fn spawn_input_reader(tx: SyncSender<Msg>) -> io::Result<()> {
-    thread::Builder::new().name("input".into()).spawn(move || {
+    let reader = thread::Builder::new().name("input".into()).spawn(move || {
         loop {
             let msg = match event::read() {
                 Ok(event) => Msg::Input(event),
@@ -164,6 +174,7 @@ fn spawn_input_reader(tx: SyncSender<Msg>) -> io::Result<()> {
             }
         }
     })?;
+    keep_late([reader]);
     Ok(())
 }
 
@@ -203,7 +214,7 @@ fn start(
     let (interval, limits) = (options.interval, options.limits);
     let fetching = running.clone();
     let results = tx.clone();
-    thread::Builder::new()
+    let poller = thread::Builder::new()
         .name("snapshot poller".into())
         .spawn(move || {
             poll::poll(
@@ -215,6 +226,7 @@ fn start(
                 interval,
             )
         })?;
+    keep_late([poller]);
     spawn_input_reader(tx)?;
     let glyphs = if options.ascii {
         Glyphs::Ascii

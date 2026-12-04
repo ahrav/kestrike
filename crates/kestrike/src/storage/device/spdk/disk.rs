@@ -73,7 +73,7 @@ pub(super) fn attached() -> std::sync::MutexGuard<'static, BTreeSet<String>> {
 }
 
 /// Whether a driver in this process holds the controller at `bdf`.
-fn address_attached(bdf: &str) -> bool {
+pub(super) fn address_attached(bdf: &str) -> bool {
     attached().contains(bdf)
 }
 

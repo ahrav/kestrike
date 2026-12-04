@@ -1,6 +1,6 @@
 {
   "sources": {
-    "crates/kestrike/src/storage/volume/authority.rs": "98f7eed8448e243e32d8f2ae47b113958284532445df4886c0663aec0f304775",
+    "crates/kestrike/src/storage/volume/authority.rs": "506f885e95fe3e3a24447b45350c1bb066b6d93cfa2c6a0e8ece46b9ca72afaa",
     "crates/kestrike/src/failover/window.rs": "8883948aac246a955c102b7fd537cbb583806c39140a6c8aae23b0f4eba3dc0a",
     "crates/kestrike/src/failover/assignment.rs": "0b49c34d4b81297da03cc8675802d07d48d26e8c7722e8b9504c082fdd518d18",
     "crates/kestrike/src/failover/record.rs": "a00f796b3f67735881b13f7ec40155c81cb1ec5178bbd6914c660ddeabbb9fd6",
@@ -35,7 +35,7 @@
     "crates/kestrike/src/storage/device/nic_tests.rs": "dae73944d6f20d2fd10b96b5b1856a281e660f8a255cebc5b01d9c319dde3b30",
     "crates/kestrike/src/net/upload_tests.rs": "38966aa3ebebf0d253108e57077d6e0491c73fe590296ae616b91570243e489f",
     "crates/kestrike/src/storage/device/spdk/staging.rs": "68d4f30bf253f3f71d314149fca13baef4bde0595c1dbf60c67f0fd7a817d3b7",
-    "crates/kestrike/src/storage/device/spdk/disk.rs": "33d07e5882fc18af55e654db685e59e51ee02ee27d365a442d6f797c44f4f629",
+    "crates/kestrike/src/storage/device/spdk/disk.rs": "3520142c4854a884b73835135e911a88be5931120d07089181bc247e596dcef1",
     "crates/kestrike/src/storage/device/spdk/native.rs": "f424e3321ed26730a44e30252270c18a6b9def20ac187d6bd4bd6a73be3ac524",
     "crates/kestrike/src/storage/device/spdk/stop_tests.rs": "653109c91e1ae71197a804702a94cbc37c1b60641721795c1a1dd9a9fc762eb3",
     "crates/kestrike/src/storage/extent/plan.rs": "27f59651fe19a30b9e76a2f8d6d530f3132581c301267ed62f3a03e490209c97",
@@ -52,7 +52,7 @@
     "crates/kestrike/src/storage/extent/partition.rs": "ed17938377fe70fec853142119127c4a82e47a907624e3bb84d75d8c08b09a37",
     "crates/kestrike/src/storage/image.rs": "c01e3c0a8b4dec005fe5a8d00385479bd61662201590dbf5e48aab0b5802102a",
     "crates/kestrike/src/storage/volume/write.rs": "1ccaa07b1040bdc29510cac2a0752eecc1980bc90f2c7225522a4b7457d794f3",
-    "crates/kestrike/src/storage/volume/attach.rs": "7f12dfd3645ad3e348cbc97185f6a36bb0c8203d54120b99511006d1d60898bd",
+    "crates/kestrike/src/storage/volume/attach.rs": "8d90f23d4fc8779a69c049f964b83f1e1893d689d48862bcaf67b1f6c3cf5101",
     "crates/kestrike/src/storage/recovery/layout.rs": "67a59fea5141024ea9b2edf25c15a0996127871bef98b5d9eedbb5e1dd31a614",
     "crates/kestrike/src/storage/volume/metadata.rs": "01d7971ab0efd630cbe8691c1be763c59d5d6be3d84f955f29d6d27b0b8989ff",
     "crates/kestrike/src/storage/recovery/root.rs": "f6ed1c92ceafd4be8292fae4b7dd030ad1f53b3ff54ad1829457b85c9bf019fb",
