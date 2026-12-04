@@ -4,7 +4,7 @@
 //! `supervise_recorded.json` were recorded from `scripts/hardware-lane.py`.
 
 use std::cell::{Cell, RefCell};
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::MetadataExt;
@@ -697,7 +697,9 @@ fn spellings_and_links_of_one_custody_directory_hold_one_claim() {
     let interrupt = Interrupt::new();
     let first = lane_in(&place, role("owner", "{}"), &interrupt, System);
     assert!(first.directory.is_absolute());
-    let doubled = PathBuf::from(format!("/{}", place.custody.display()));
+    let mut doubled = OsString::from("/");
+    doubled.push(place.custody.as_os_str());
+    let doubled = PathBuf::from(doubled);
     for spelled in [
         place.scratch.0.join("spare/../custody"),
         doubled,
@@ -747,7 +749,9 @@ fn spellings_and_links_of_one_custody_directory_hold_one_claim() {
         System,
     ));
     assert!(reason.contains("cannot be resolved"), "{reason}");
-    let slashed = PathBuf::from(format!("{}/", dangling.display()));
+    let mut slashed = dangling.clone().into_os_string();
+    slashed.push("/");
+    let slashed = PathBuf::from(slashed);
     let host = Host {
         custody: &slashed,
         ..place.host(place.observer.as_os_str())

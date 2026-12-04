@@ -151,16 +151,29 @@ fn a_frontier_at_the_reader_s_depth_is_refused_and_one_level_less_is_appended() 
     }
     assert_eq!(written, before, "a refused append writes nothing");
     let (appended, before, written) = over_an_ordinal_of(json::MAX_DEPTH - 2);
-    assert!(
-        matches!(appended, Ok(Some(_))),
-        "one level less is appended"
-    );
+    let event = match appended {
+        Ok(Some(event)) => event,
+        other => panic!("one level less is appended, not {other:?}"),
+    };
+    let Ok(Value::Object(earlier)) = json::parse(before.trim_end_matches('\n')) else {
+        panic!("the earlier line is an object");
+    };
+    let ordinal = earlier.get("ordinal").expect("the earlier line's ordinal");
+    let owner = |event: &Object| match event.get("after") {
+        Some(Value::Object(after)) => after.get("owner").cloned(),
+        _ => None,
+    };
+    assert_eq!(owner(&event).as_ref(), Some(ordinal), "the returned event");
     let line = written
         .strip_prefix(before.as_str())
         .expect("the earlier line stands");
-    assert!(
-        json::parse(line.trim_end_matches('\n')).is_ok(),
-        "the appended line reads again"
+    let Ok(Value::Object(appended)) = json::parse(line.trim_end_matches('\n')) else {
+        panic!("the appended line reads again as an object");
+    };
+    assert_eq!(
+        owner(&appended).as_ref(),
+        Some(ordinal),
+        "the appended line"
     );
 }
 
