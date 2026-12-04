@@ -59,6 +59,7 @@ pub struct Supervised {
     ending: Ending,
     lane: u64,
     pub(super) relayed: Vec<(PathBuf, u64)>,
+    pub(super) stepped: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -186,6 +187,7 @@ impl<C: Clocks> Lane<'_, C> {
             ending: Ending::Open,
             lane: self.id,
             relayed,
+            stepped: false,
         })
     }
 

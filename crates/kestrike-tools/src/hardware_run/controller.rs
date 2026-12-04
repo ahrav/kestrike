@@ -124,8 +124,23 @@ pub fn ask(
     let mut started = Started { child, armed: true };
     let answer = answered(&mut started.child, controller, clocks);
     started.armed = false;
+    let answer = match answer {
+        Ok(Capture::Gone) => {
+            return Err(Error::Process(io::Error::from_raw_os_error(libc::ECHILD)));
+        }
+        Ok(Capture::Asked(asked)) => Ok(asked),
+        Err(error) => Err(error),
+    };
     let ended = ended(&mut started.child);
     answer.and_then(|answer| ended.map(|()| answer))
+}
+
+/// `answered` gives `Gone` where `held` reads the controller as reaped by another waiter; `ask` then
+/// returns `ECHILD` at once, since the kernel can give the reaped controller's PID to another
+/// process.
+enum Capture {
+    Asked(Asked),
+    Gone,
 }
 
 /// While `armed`, dropping `Started` calls [`ended`] even if the caller's clock unwinds. `ended`
@@ -163,7 +178,7 @@ fn answered(
     child: &mut Child,
     controller: &Controller,
     clocks: &mut impl Clocks,
-) -> Result<Asked, Error> {
+) -> Result<Capture, Error> {
     let start = clocks.monotonic_ns().map_err(Error::Clock)?;
     let deadline = u128::from(start).saturating_add(controller.window.as_nanos());
     let delivered = Delivered::new();
@@ -178,7 +193,7 @@ fn answered(
     }
     let unanswered = || {
         let seconds = repr_float(controller.seconds);
-        Asked::Unanswered(text!("no answer within ", seconds, " s"))
+        Capture::Asked(Asked::Unanswered(text!("no answer within ", seconds, " s")))
     };
     let mut output = Vec::new();
     loop {
@@ -187,11 +202,9 @@ fn answered(
             match held(child.id()).map_err(Error::Process)? {
                 Held::Ended(code) => {
                     let output = Text::from(String::from_utf8_lossy(&output).into_owned());
-                    return Ok(Asked::Answer { code, output });
+                    return Ok(Capture::Asked(Asked::Answer { code, output }));
                 }
-                Held::Gone => {
-                    return Err(Error::Process(io::Error::from_raw_os_error(libc::ECHILD)));
-                }
+                Held::Gone => return Ok(Capture::Gone),
                 Held::Running => {}
             }
         }

@@ -297,3 +297,64 @@ fn words_that_no_shell_splits_and_a_window_that_is_no_duration_are_refused() {
         );
     }
 }
+
+struct Reaping {
+    pid: std::path::PathBuf,
+    reaped: std::cell::Cell<bool>,
+}
+
+impl Clocks for Reaping {
+    fn monotonic_ns(&self) -> std::io::Result<u64> {
+        if !self.reaped.replace(true) {
+            let pid = || {
+                let pid = std::fs::read_to_string(&self.pid).ok()?;
+                pid.parse::<u32>().ok()
+            };
+            until("the controller exits", || {
+                pid().is_some_and(|pid| matches!(held(pid), Ok(Held::Ended(_))))
+            });
+            let pid = libc::pid_t::try_from(pid().expect("a pid")).expect("a pid_t");
+            let mut status = 0;
+            // SAFETY: `waitpid` writes the exit status through `status`, a local that outlives the
+            // call; `pid` is an exited child of this process, so the call returns at once.
+            let reaped = unsafe { libc::waitpid(pid, &mut status, 0) };
+            assert_eq!(reaped, pid, "the case reaps the controller");
+        }
+        System.monotonic_ns()
+    }
+
+    fn wall(&self) -> f64 {
+        System.wall()
+    }
+
+    fn sleep(&mut self, record: &mut Record<'_>, length: Duration) -> Result<(), Interrupted> {
+        System.sleep(record, length)
+    }
+}
+
+#[test]
+fn a_controller_another_waiter_reaped_gives_echild() {
+    let scratch = Scratch::new("ask-reaped");
+    let reaped = asking(&scratch.0, "ack", 30.0);
+    let mut clocks = Reaping {
+        pid: reaped.directory.join("pid"),
+        reaped: std::cell::Cell::new(false),
+    };
+    let asked = ask(&reaped.controller, "contain", &request(1), &mut clocks);
+    assert!(
+        matches!(&asked, Err(Error::Process(error)) if error.raw_os_error() == Some(libc::ECHILD)),
+        "{asked:?}"
+    );
+    let scratch = Scratch::new("ask-not-reaped");
+    let control = asking(&scratch.0, "ack", 30.0);
+    let mut clocks = Reaping {
+        pid: control.directory.join("pid"),
+        reaped: std::cell::Cell::new(true),
+    };
+    let asked = ask(&control.controller, "contain", &request(1), &mut clocks);
+    let answer = Asked::Answer {
+        code: 0,
+        output: Text::from("contained the::case\n"),
+    };
+    assert_eq!(asked.ok(), Some(answer));
+}

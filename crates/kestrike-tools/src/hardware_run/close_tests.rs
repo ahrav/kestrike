@@ -167,7 +167,14 @@ fn controlled(directory: &Path, mode: &str) -> ! {
     let [.., verb, request] = words.as_slice() else {
         panic!("the controller is given a verb and a request");
     };
-    fs::write(directory.join("asked"), format!("{verb}\n{request}\n")).expect("asked");
+    let mut asked = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(directory.join("asked"))
+        .expect("asked opens");
+    asked
+        .write_all(format!("{verb}\n{request}\n").as_bytes())
+        .expect("asked");
     fs::write(directory.join("pid"), std::process::id().to_string()).expect("pid");
     let open = |path: &str| {
         fs::OpenOptions::new()
@@ -923,12 +930,12 @@ pub(crate) fn replay<C: Clocks>(
     }
     if let Some(asking) = &asking {
         let started = fs::read_to_string(asking.directory.join("pid"));
+        let started = started.ok().and_then(|pid| pid.parse::<u32>().ok());
         assert!(
-            started.is_ok() || member(row, "asked") == &Value::Null,
+            started.is_some() || member(row, "asked") == &Value::Null,
             "{name}: the asked controller wrote its pid"
         );
-        if let Ok(pid) = started {
-            let pid = pid.parse().expect("the controller's pid");
+        if let Some(pid) = started {
             assert_eq!(
                 held(pid).ok(),
                 Some(Held::Gone),
@@ -1443,4 +1450,132 @@ fn the_comparator_takes_an_error_by_its_number_inside_the_script_s_frame() {
     assert!(agrees(&ours, &framed));
     let cut = string("under d (File exists (os error 17))");
     assert!(!agrees(&cut, &framed), "the frame's end is missing");
+}
+
+struct Panicking(std::cell::Cell<bool>);
+
+impl Clocks for Panicking {
+    fn monotonic_ns(&self) -> std::io::Result<u64> {
+        assert!(!self.0.replace(false), "the armed clock panics");
+        System.monotonic_ns()
+    }
+
+    fn wall(&self) -> f64 {
+        System.wall()
+    }
+
+    fn sleep(&mut self, record: &mut Record<'_>, length: Duration) -> Result<(), Interrupted> {
+        System.sleep(record, length)
+    }
+}
+
+#[test]
+fn a_step_that_panics_runs_the_ending_step_and_the_panic_resumes() {
+    let place = Place::new("close-panics");
+    let interrupt = Interrupt::new();
+    let host = place.host(OsStr::new(""));
+    let clocks = Panicking(std::cell::Cell::new(false));
+    let mut lane = Lane::new(&host, role("owner", "{}"), &interrupt, clocks).expect("a lane");
+    let mut entry = crate::hardware_run::lane::tests::entry();
+    let mut guarded = supervised(&mut lane, &place, "wait", "0.3", &mut entry);
+    let pid = guarded.0.pid();
+    until("the supervision stops the case", || {
+        guarded.0.ended().is_ok()
+    });
+    entry.insert("ready", Value::Null);
+    let case = crate::hardware_run::lane::tests::case("0.3");
+    lane.clocks.0.set(true);
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        lane.finish(&case, &closes("5"), &mut guarded.0, &mut entry)
+    }));
+    assert!(unwound.is_err(), "the step's panic resumes");
+    assert_eq!(entry.get("close_requested"), None);
+    assert!(entry.get("seconds").is_some(), "the ending step ran");
+    assert!(lane.held().iter().any(|(group, _)| *group == pid));
+    assert_eq!(state(pid), "T", "the ending step stopped the group");
+    let again = lane.finish(&case, &closes("5"), &mut guarded.0, &mut entry);
+    assert!(matches!(&again, Err(Error::Refused { .. })), "{again:?}");
+}
+
+struct Tripped<'t> {
+    trips: Box<dyn Fn() -> bool + 't>,
+    tripped: std::cell::Cell<bool>,
+}
+
+impl Clocks for Tripped<'_> {
+    fn monotonic_ns(&self) -> std::io::Result<u64> {
+        if !self.tripped.get() && (self.trips)() {
+            self.tripped.set(true);
+            panic!("the clock trips");
+        }
+        System.monotonic_ns()
+    }
+
+    fn wall(&self) -> f64 {
+        System.wall()
+    }
+
+    fn sleep(&mut self, record: &mut Record<'_>, length: Duration) -> Result<(), Interrupted> {
+        System.sleep(record, length)
+    }
+}
+
+#[test]
+fn a_second_finish_behind_a_panic_of_the_ending_step_runs_the_ending_step_alone() {
+    let place = Place::new("close-twice");
+    let asking = asking(&place.scratch.0, "other", 30.0);
+    let declared = r#"{"grace": 5, "closes_on_sigterm": false, "restoration": null}"#;
+    let Value::Object(declared) = json::parse(declared).expect("JSON") else {
+        panic!("an object");
+    };
+    let closing = Closing::new(&declared, Some(asking.controller.clone())).expect("admitted");
+    let custody = place.custody.clone();
+    let held_marker = move || {
+        let entries = fs::read_dir(&custody).into_iter().flatten().flatten();
+        entries
+            .map(|entry| fs::read_to_string(entry.path()).unwrap_or_default())
+            .any(|marker| marker.contains("held: process group"))
+    };
+    let clocks = Tripped {
+        trips: Box::new(held_marker),
+        tripped: std::cell::Cell::new(false),
+    };
+    let interrupt = Interrupt::new();
+    let host = place.host(OsStr::new(""));
+    let mut lane = Lane::new(&host, role("owner", "{}"), &interrupt, clocks).expect("a lane");
+    let mut entry = crate::hardware_run::lane::tests::entry();
+    let mut guarded = supervised(&mut lane, &place, "wait", "0.3", &mut entry);
+    let pid = guarded.0.pid();
+    until("the supervision stops the case", || {
+        guarded.0.ended().is_ok()
+    });
+    let case = crate::hardware_run::lane::tests::case("0.3");
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        lane.finish(&case, &closing, &mut guarded.0, &mut entry)
+    }));
+    assert!(
+        unwound.is_err(),
+        "the ending step's panic passes through finish"
+    );
+    assert_eq!(
+        entry.get("seconds"),
+        None,
+        "the ending step panicked at its first reading"
+    );
+    assert_eq!(lane.held().len(), 1);
+    let again = lane.finish(&case, &closing, &mut guarded.0, &mut entry);
+    assert!(matches!(&again, Ok(None)), "{again:?}");
+    assert!(
+        entry.get("seconds").is_some(),
+        "the second call ran the ending step"
+    );
+    assert_eq!(lane.held().len(), 1, "one held row");
+    assert!(lane.held().iter().any(|(group, _)| *group == pid));
+    let asked = fs::read_to_string(asking.directory.join("asked")).expect("asked");
+    assert_eq!(
+        asked.matches("contain\n").count(),
+        1,
+        "the controller was asked once"
+    );
+    assert_eq!(state(pid), "T");
 }

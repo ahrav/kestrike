@@ -109,6 +109,10 @@ impl<C: Clocks> Lane<'_, C> {
             let open = " names no open case of this lane";
             return Err(Error::refused(text!("process group ", pid, open)));
         }
+        if supervised.stepped {
+            return self.end(supervised, entry).map(|()| None);
+        }
+        supervised.stepped = true;
         let stepped = std::panic::catch_unwind(AssertUnwindSafe(|| {
             self.step(case, closing, supervised, entry)
         }));
