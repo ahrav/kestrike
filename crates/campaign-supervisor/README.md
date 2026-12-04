@@ -91,7 +91,7 @@ A sweep is the way to explore: it runs seeds for as long as you let it and
 writes nothing for a run that passes.
 
 ```sh
-cargo build --release -p campaign-supervisor
+cargo build --locked --release -p campaign-supervisor
 export PATH="$PWD/target/release:$PATH"
 ROOT=/data/dst/sweep        # meets the state directory requirements above
 ARCHIVE=/data/dst/archive-1 # must not exist yet
@@ -1303,7 +1303,7 @@ it holds every finding and the missed control's `control/`.
 Set up the paths once:
 
 ```sh
-cargo build --release -p campaign-supervisor -p campaign-monitor
+cargo build --locked --release -p campaign-supervisor -p campaign-monitor
 export PATH="$PWD/target/release:$PATH"
 STATE=/data/dst/state       # on xfs or ext4
 ARCHIVE=/data/dst/archive-1 # must not exist yet

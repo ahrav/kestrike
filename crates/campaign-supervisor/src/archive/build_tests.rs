@@ -142,6 +142,13 @@ fn rooted(reply: &[u8], root: &[u8]) -> Vec<u8> {
     rooted
 }
 
+fn shown(reply: &[u8]) -> String {
+    let reply = String::from_utf8_lossy(reply);
+    let kept: String = reply.chars().take(256).collect();
+    let mark = if kept.len() < reply.len() { "..." } else { "" };
+    format!("{kept:?}{mark}")
+}
+
 fn unlocated(printed: &str) -> String {
     format!(
         "cargo locate-project printed {printed}, and the archive build takes one JSON object \
@@ -324,7 +331,7 @@ fn a_malformed_workspace_location_refuses_the_build() {
             .current_dir(&dir)
             .output()
             .expect("the stand-in runs");
-        let printed = format!("{:?}", String::from_utf8_lossy(&reply.stdout));
+        let printed = shown(&reply.stdout);
         let failed = built_in(&dir).expect_err(flag);
         assert!(
             matches!(&failed, Error::Build(why) if *why == unlocated(&printed)),
@@ -348,7 +355,7 @@ fn a_malformed_workspace_location_refuses_the_build() {
         let case = Case::new();
         let dir = checkout(&case, true);
         let reply = rooted(reply, dir.as_os_str().as_bytes());
-        let printed = format!("{:?}", String::from_utf8_lossy(&reply));
+        let printed = shown(&reply);
         let lossy = dir.join("\u{fffd}");
         fs::create_dir(&lossy).expect("it is made");
         fs::write(lossy.join("Cargo.lock"), "version = 4\n").expect("it is written");
