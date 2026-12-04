@@ -8,11 +8,9 @@
 //! machine, the interpreter the executable requests and its digest, and
 //! the interpreter's resolution of every library into the archive, all
 //! between two readings of the files' [identities](Identity), which must
-//! agree. The file checks are cached by those identities: a later
-//! `verify` whose files keep them skips the digests, and any changed
-//! identity, a restored modification time included, runs the full check
-//! again. The interpreter's resolution also reads host files outside the
-//! archive. System preload entries are refused on every `verify`.
+//! agree. Every `verify` runs the full check, whatever identities the
+//! files keep, and refuses system preload entries. The interpreter's
+//! resolution also reads host files outside the archive.
 //! Every reading of the identities also requires the archive's path to
 //! name the directory the archive was loaded from, whose own identity is
 //! among them, since a use runs the files at that path. The view checks
@@ -121,9 +119,9 @@ impl Archive {
         }
     }
 
-    /// Verifies the archive for one use. The file checks run unless every
-    /// file keeps the identity the latest verification approved; the
-    /// interpreter's resolution runs every time. The caller gives this
+    /// Verifies the archive for one use. Every call runs the full check,
+    /// each file's digest and the interpreter's resolution included. The
+    /// caller gives this
     /// method ownership of the process's SIGCHLD disposition, as the
     /// [module doc](super#sigchld) states.
     ///
@@ -134,17 +132,10 @@ impl Archive {
     /// or after a worker ran.
     pub fn verify(&mut self) -> Result<Approved<'_>, Invalid> {
         let current = self.identities()?;
-        if self.approved.as_ref() == Some(&current) {
-            self.resolution()?;
-            if self.identities()? != current {
-                return Err(Invalid::Changed);
-            }
-        } else {
-            // A failed check leaves no approval cached, so the next use
-            // runs the full check.
-            self.approved = None;
-            self.approved = Some(self.check(current)?);
-        }
+        // Clearing `approved` first ensures that a `check` error leaves
+        // the archive unapproved.
+        self.approved = None;
+        self.approved = Some(self.check(current)?);
         Ok(Approved { archive: self })
     }
 
@@ -336,7 +327,8 @@ impl Approved<'_> {
     /// [`Unfinished`] holding [`Invalid::Changed`] when a file's identity
     /// differs from the one the use began with, even when its bytes match
     /// the record again, or any other [`Invalid`] reason. A failure
-    /// leaves no approval cached, so the next use runs the full check.
+    /// clears the approval, and the next use's `verify` runs the full
+    /// check.
     pub fn finish(self) -> Result<(), Unfinished> {
         let began = self.archive.approved.take();
         let now = self

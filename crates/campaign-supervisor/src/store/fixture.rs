@@ -71,6 +71,21 @@ pub(crate) fn bounded<T>(bound: usize, op: impl FnOnce() -> T) -> (T, Vec<Step>)
     }
 }
 
+/// `stamped` runs `op` with `changed` as this thread's status-change time
+/// override and returns `op`'s result and trace.
+pub(crate) fn stamped<T>(changed: (i64, i64), op: impl FnOnce() -> T) -> (T, Vec<Step>) {
+    let prior = step::install(Some(Script {
+        changed: Some(changed),
+        ..Script::default()
+    }));
+    let result = catch_unwind(AssertUnwindSafe(op));
+    let script = step::install(prior).expect("the script stays installed");
+    match result {
+        Ok(value) => (value, script.reached),
+        Err(payload) => std::panic::resume_unwind(payload),
+    }
+}
+
 static CASES: AtomicUsize = AtomicUsize::new(0);
 
 /// Held shared by each [`Case`] and exclusively by a test that starts

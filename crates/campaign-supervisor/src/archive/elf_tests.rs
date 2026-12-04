@@ -11,8 +11,13 @@ use super::elf::interpreter;
 use super::publish_tests::{built_from, flip_keeping_mtime};
 use super::{Archive, Error, Invalid, publish};
 use crate::step::Step;
-use crate::store::fixture::{Case, processes, scripted};
+use crate::store::fixture::{Case, processes, scripted, stamped};
 use crate::store::open_host;
+
+/// Under [`stamped`], every identity reports `STAMP` as its status-change
+/// time, so a rewrite that keeps a file's device, inode, size and
+/// modification time keeps its whole identity.
+const STAMP: (i64, i64) = (1, 0);
 
 const PT_INTERP: u32 = 3;
 const PT_DYNAMIC: u32 = 2;
@@ -283,11 +288,11 @@ fn scripted_worker(case: &Case, script: &str) -> (PathBuf, PathBuf) {
     (loader, worker)
 }
 
-/// The host interpreter is part of the cache key: after a cache hit, a
-/// same-size rewrite of the interpreter with its modification time
-/// restored makes the next verification check its digest and refuse it.
+/// Each verification rereads the archive's files. If a same-size rewrite
+/// preserves the host interpreter's identity under [`stamped`], `verify`
+/// returns `Invalid::Digest` with the interpreter's path.
 #[test]
-fn a_changed_interpreter_breaks_a_cache_hit() {
+fn every_verification_reads_the_files_and_refuses_a_changed_interpreter() {
     let _processes = processes();
     let case = Case::new();
     let (loader, worker) = scripted_worker(&case, "#!/bin/sh\nexit 0\n");
@@ -295,19 +300,61 @@ fn a_changed_interpreter_breaks_a_cache_hit() {
     publish(&output, &built_from(&worker)).expect("it publishes");
     let mut archive = Archive::load(&output).expect("it loads");
     archive.verify().map(drop).expect("it verifies");
-    let (hit, reached) = scripted([], || archive.verify().map(drop));
-    hit.expect("nothing is scripted").expect("it verifies");
+    let (second, reached) = scripted([], || archive.verify().map(drop));
+    second.expect("nothing is scripted").expect("it verifies");
     assert!(
-        !reached.contains(&Step::Read),
-        "the second verification is a cache hit"
+        reached.contains(&Step::Read),
+        "the second verification reads the files"
     );
-    flip_keeping_mtime(&loader);
-    let refused = archive.verify().map(drop);
+    let ((held, refused), _) = stamped(STAMP, || {
+        archive.verify().map(drop).expect("it verifies");
+        let before = open_host(&loader).expect("it opens").identity();
+        flip_keeping_mtime(&loader);
+        let after = open_host(&loader).expect("it opens").identity();
+        (before == after, archive.verify().map(drop))
+    });
+    assert!(held, "the rewrite keeps the interpreter's identity");
     let named = loader.display().to_string();
     assert!(
         matches!(&refused, Err(Invalid::Digest(entry)) if *entry == named),
         "{refused:?}"
     );
+}
+
+/// If a same-size rewrite preserves the file's whole identity under
+/// [`stamped`], `verify` returns `Invalid::Digest` with the entry's name:
+/// one row rewrites the host interpreter, one the archived executable. An
+/// identity mismatch stops the test at that row. If both identities hold,
+/// the final assertion lists every row whose result differs from the
+/// expected error.
+#[test]
+fn a_rewrite_that_keeps_every_identity_is_refused_by_its_digest() {
+    let _processes = processes();
+    let wrong: Vec<String> = ["interpreter", "executable"]
+        .into_iter()
+        .filter_map(|row| {
+            let case = Case::new();
+            let (loader, worker) = scripted_worker(&case, "#!/bin/sh\nexit 0\n");
+            let output = case.root.join("archive");
+            publish(&output, &built_from(&worker)).expect("it publishes");
+            let (rewritten, named) = match row {
+                "interpreter" => (loader.clone(), loader.display().to_string()),
+                _ => (output.join("worker"), "worker".to_owned()),
+            };
+            let mut archive = Archive::load(&output).expect("it loads");
+            let ((held, refused), _) = stamped(STAMP, || {
+                archive.verify().map(drop).expect("it verifies");
+                let before = open_host(&rewritten).expect("it opens").identity();
+                flip_keeping_mtime(&rewritten);
+                let after = open_host(&rewritten).expect("it opens").identity();
+                (before == after, archive.verify().map(drop))
+            });
+            assert!(held, "{row}: the rewrite keeps the file's identity");
+            let digest = matches!(&refused, Err(Invalid::Digest(entry)) if *entry == named);
+            (!digest).then(|| format!("{row}: {refused:?}"))
+        })
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:?}");
 }
 
 /// An interpreter whose listing exits 0 but writes a diagnostic, such as a
@@ -328,15 +375,12 @@ fn a_listing_with_a_diagnostic_is_refused() {
     assert!(!output.exists());
 }
 
-/// An archive of two libraries, which a test interpreter lists from the
-/// archive's library directory when that is the search path and from the
-/// source directory otherwise: both are archived and recorded; after a
-/// cache hit, a row the interpreter adds from a file outside the archive
-/// refuses the next verification, since the resolution runs on every
-/// verification; and a rewrite of the second library with its
-/// modification time restored breaks the cache and refuses its digest.
+/// The test interpreter lists both libraries from the archive's library
+/// directory when that directory is the search path and from the source
+/// directory otherwise. Publication archives and records both libraries,
+/// and each verification rereads the files and runs the resolution.
 #[test]
-fn every_library_is_archived_and_the_resolution_reruns_on_a_cache_hit() {
+fn every_library_is_archived_and_every_verification_reads_the_files_and_resolves() {
     let _processes = processes();
     let case = Case::new();
     let root = case.root.canonicalize().expect("it resolves");
@@ -372,18 +416,18 @@ fn every_library_is_archived_and_the_resolution_reruns_on_a_cache_hit() {
         assert_eq!(copied, elf(&[dynamic(&[0])]));
     }
     archive.verify().map(drop).expect("it verifies");
-    let (hit, reached) = scripted([], || archive.verify().map(drop));
-    hit.expect("nothing is scripted").expect("it verifies");
+    let (second, reached) = scripted([], || archive.verify().map(drop));
+    second.expect("nothing is scripted").expect("it verifies");
     assert!(
-        !reached.contains(&Step::Read),
-        "the second verification is a cache hit"
+        reached.contains(&Step::Read),
+        "the second verification reads the files"
     );
     fs::write(&side, "\t/elsewhere/libpre.so (0x3)\n").expect("it is written");
     let (refused, reached) = scripted([], || archive.verify().map(drop));
     let refused = refused.expect("nothing is scripted");
     assert!(
-        !reached.contains(&Step::Read),
-        "the refused verification is a cache hit"
+        reached.contains(&Step::Read),
+        "the refused verification reads the files"
     );
     assert!(
         matches!(&refused, Err(Invalid::Resolution(why)) if why.contains("libpre.so")),

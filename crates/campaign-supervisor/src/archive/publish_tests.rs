@@ -1,7 +1,7 @@
 //! Publication and verification of archives of a small dynamically linked
 //! host executable, on the checkout's filesystem: what a published record
-//! names, the identity cache, refusals before a use, changes during and
-//! after a use, and kills at every step of a publication.
+//! names, every verification's reads, refusals before a use, changes
+//! during and after a use, and kills at every step of a publication.
 
 use std::fs::{self, File, FileTimes};
 use std::os::unix::fs::{PermissionsExt, symlink};
@@ -124,7 +124,7 @@ fn verified(output: &Path) -> Result<(), Invalid> {
 /// dirty state included; its `build` pin is the record's SHA-256, a view
 /// lists the archive's entries without the store's own, and the approved
 /// command runs the archived executable on the archived libraries, after
-/// which the next verification is a cache hit.
+/// which the next verification reads every file again.
 #[test]
 fn a_published_record_names_every_file_and_the_archive_verifies() {
     let _processes = processes();
@@ -189,6 +189,8 @@ fn a_published_record_names_every_file_and_the_archive_verifies() {
         format!("{}-linux", std::env::consts::ARCH)
     );
     assert_eq!(pins.toolchain.as_str(), "rustc 1.0.0 (fake)");
+    let (first, full) = reads(|| archive.verify().map(drop));
+    first.expect("it verifies");
     let approved = archive.verify().expect("it verifies");
     let canonical = output.canonicalize().expect("it resolves");
     let mut command = approved.command();
@@ -199,19 +201,20 @@ fn a_published_record_names_every_file_and_the_archive_verifies() {
     let ran = command.status().expect("the archived executable runs");
     assert!(ran.success(), "{ran}");
     approved.finish().expect("it verifies after the use");
-    let (again, cached) = reads(|| archive.verify().map(drop));
+    let (again, after) = reads(|| archive.verify().map(drop));
     again.expect("it verifies again");
-    assert_eq!(cached, 0, "the verification after a finish is a cache hit");
+    assert_eq!(
+        after, full,
+        "the verification after a finish reads every file"
+    );
 }
 
-/// A second verification in one process is a cache hit that digests no
-/// archive file; only the interpreter's listing runs again. A same-size rewrite of the record, the
-/// executable, the lockfile or a library with its modification time
-/// restored still changes the file's status-change time, and a new file in
-/// the library directory changes the directory's; each breaks the cache,
-/// so the full check refuses the archive.
+/// A second verification in one process reads as many times as the first.
+/// A same-size rewrite of the record, the executable, the lockfile or a
+/// library with its modification time restored fails the file's digest,
+/// and a new file in the library directory fails the library listing.
 #[test]
-fn a_cache_hit_is_witnessed_and_a_restored_mtime_still_breaks_it() {
+fn a_second_verification_reads_as_the_first_and_a_restored_mtime_is_refused() {
     let _processes = processes();
     for entry in [
         "build",
@@ -226,9 +229,9 @@ fn a_cache_hit_is_witnessed_and_a_restored_mtime_still_breaks_it() {
         let (first, full) = reads(|| archive.verify().map(drop));
         first.expect("the first verification passes");
         assert!(full > 0, "the first verification reads the files");
-        let (second, cached) = reads(|| archive.verify().map(drop));
+        let (second, again) = reads(|| archive.verify().map(drop));
         second.expect("the second verification passes");
-        assert_eq!(cached, 0, "the second verification is a cache hit");
+        assert_eq!(again, full, "the second verification reads as the first");
         let path = output.join(entry);
         if path.exists() {
             flip_keeping_mtime(&path);
@@ -342,9 +345,8 @@ fn every_altered_archive_is_refused_before_a_use() {
 }
 
 /// An archive valid before a use that changes during it fails the check
-/// after the use, exit 4, even when its bytes are restored; the failed
-/// check leaves no cached approval, so the next use runs the full check
-/// again.
+/// after the use, exit 4, even when its bytes are restored; the next use
+/// runs the full check again.
 #[test]
 fn a_change_during_a_use_makes_the_use_incomplete_even_when_restored() {
     let _processes = processes();
@@ -645,8 +647,7 @@ fn a_failed_closing_verification_makes_the_publication_incomplete() {
 }
 
 /// An archive directory replaced at its path after it was loaded fails the
-/// next verification, cached or not, since a use runs the files the path
-/// names.
+/// next verification, since a use runs the files the path names.
 #[test]
 fn an_archive_replaced_at_its_path_is_refused() {
     let _processes = processes();
@@ -781,7 +782,7 @@ fn a_refused_output_directory_is_removed() {
 }
 
 /// An archive directory whose mode widens after its load fails the next
-/// verification, cached or not, and a directory on another filesystem
+/// verification, and a directory on another filesystem
 /// type than ext4 or xfs is refused at its load.
 #[test]
 fn a_widened_or_foreign_directory_is_refused() {
