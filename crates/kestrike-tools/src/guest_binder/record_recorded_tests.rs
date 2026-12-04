@@ -253,11 +253,11 @@ fn the_record_document_names_what_it_recorded_the_commit_the_interpreter_and_the
     };
     let text = |key: &str| text_of(recorded.get(key).expect("the member stands"));
     assert!(text("of").starts_with("the inputs, the directory and the record of a run of "));
-    assert_eq!(text("commit"), "dce2c7822fa48e9941999c8201aa0371cbcfecdd");
+    assert_eq!(text("commit"), "46ab082061e17f4c2d36588d745190b0aae6109c");
     assert_eq!((text("python"), text("unicode")), ("3.9.25", "13.0.0"));
     assert_eq!(
         text("command"),
-        "python3 -I -B recorder.py dce2c7822fa48e9941999c8201aa0371cbcfecdd record_recorded.json"
+        "python3 -I -B recorder.py 46ab082061e17f4c2d36588d745190b0aae6109c record_recorded.json"
     );
     assert_eq!(
         text("recorder_sha256"),
