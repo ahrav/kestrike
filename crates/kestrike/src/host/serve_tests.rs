@@ -1690,9 +1690,10 @@ fn an_ebs_first_format_and_a_blank_restart_send_the_baseline_s_store_requests_wi
 {
     for restart in [false, true] {
         let baseline = ebs_open_requests(restart, false);
-        assert!(
-            baseline.iter().any(|(write, _)| *write),
-            "restart {restart}: premise: the recovery's bump is traced"
+        assert_eq!(
+            baseline,
+            expected_ebs_open_requests(restart),
+            "restart {restart}: the open sends the baseline's store requests"
         );
         assert_eq!(
             ebs_open_requests(restart, true),
@@ -1700,6 +1701,35 @@ fn an_ebs_first_format_and_a_blank_restart_send_the_baseline_s_store_requests_wi
             "restart {restart}: the handle adds no store request"
         );
     }
+}
+
+/// Each `(write, key)` pair is one expected store request of a blank-volume `ebs` open, in issue order; `true`
+/// denotes a write.
+fn expected_ebs_open_requests(restart: bool) -> Vec<(bool, crate::storage::store::Key)> {
+    use crate::storage::store::Key;
+    let shard = fresh_tests::shard_record(0).shard;
+    let (record, volume) = (Key::Shard(shard), Key::Volume(fresh_tests::holder().volume));
+    let recovery = match restart {
+        false => [
+            (false, volume),
+            (false, record),
+            (true, volume),
+            (true, record),
+            (true, record),
+        ],
+        true => [
+            (false, volume),
+            (false, record),
+            (false, volume),
+            (true, record),
+            (false, volume),
+        ],
+    };
+    let pages = [false, false, true, true]
+        .into_iter()
+        .zip([0, 1, 0, 1])
+        .map(|(write, page)| (write, Key::Page(shard, page)));
+    recovery.into_iter().chain(pages).collect()
 }
 
 /// What the suffix block of a held bring-up's volume holds: bytes that fail their check, or a read that fails.
