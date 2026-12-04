@@ -90,7 +90,7 @@ impl Repo {
             env,
             base: String::new(),
         };
-        repo.git(&["init", "-q", "-b", "main"]);
+        repo.git(&["init", "-q", "-b", "main", "--template="]);
         repo.base = repo.commit(&[
             ("Cargo.toml", "[workspace]\nmembers = [\"crates/*\"]\n"),
             ("crates/demo/Cargo.toml", ALLOWED),

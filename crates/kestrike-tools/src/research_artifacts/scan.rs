@@ -4,6 +4,7 @@
 use std::ffi::{OsStr, OsString};
 use std::os::fd::BorrowedFd;
 use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
 
 use super::TOOL;
 use super::rules::{Finding, attribute_lines, findings, tree_paths};
@@ -16,39 +17,45 @@ const HINT: &str = "AGENTS.md states the rule under \"What gets committed\", and
                     verification/end-to-end-benchmarks.json admits an end-to-end benchmark by name with \
                     its reason";
 
-/// What `git grep` selects under `LC_ALL=C`: a line where `bench` or `feature` follows a `#` with no
-/// NUL or line feed between them, whatever bytes stand before the `#`. [`attribute_lines`] then judges
-/// each selected line from its first byte.
-const ATTRIBUTE_LINES: &str = "#.*(bench|feature)";
+/// What `git grep` selects under `LC_ALL=C`: a line whose bytes ahead of its first `#` are ASCII
+/// spaces, ASCII control bytes or bytes from 0x80 up, with `bench` or `feature` behind that `#`. Each
+/// character of Python's `\s` encodes in UTF-8 to such bytes, so the selection holds every line the
+/// attribute patterns can refuse. The `^` gives each line one match attempt, so the search time grows
+/// with a line's length alone.
+const ATTRIBUTE_LINES: &str = "^[^[:graph:]]*#.*(bench|feature)";
 
 /// Why a scan ends with no verdict: the variant gives the exit code, and the text the line [`scan`]
 /// writes to `summary` as `{TOOL}: {text}`.
 enum Unjudged {
-    /// Exit 1: Git that cannot start, or a `git grep` record of no form Git writes.
+    /// Exit 1: Git that cannot start, a name of the commit that is no UTF-8, a work tree's top that
+    /// cannot be entered, or a `git grep` record of no form Git writes.
     Uncaught(String),
     /// Exit 2: a Git command that exits with a status the step does not pass.
     Failed(String),
 }
 
 /// `scan` judges the tree of the commit `head` names and returns 0 for no refusal, 1 for a refusal, 2
-/// for a Git command that failed, 1 for Git that cannot start or a `git grep` record of no form Git
-/// writes, and 120 for a write that failed. When the tree holds no refusal, `scan` returns 0 without
-/// writing. Otherwise it joins the refusal lines, writes them to `refusals`, then writes the summary
-/// to `summary`. The line of a scan with no verdict goes to `summary`, and so does the error of a
-/// failed write to `refusals`.
+/// for a Git command that exits with a status its step rejects, 1 for the conditions that
+/// [`Unjudged::Uncaught`] lists, and 120 for a write that failed. When the tree holds no refusal,
+/// `scan` returns 0 without writing. Otherwise it joins the refusal lines, writes them to `refusals`,
+/// then writes the summary to `summary`. The line of a scan with no verdict goes to `summary`, and so
+/// does the error of a failed write to `refusals`.
 ///
-/// Git starts in `environ` and the process's working directory, with `--no-replace-objects`; the
-/// `git grep` child alone takes a copy of `environ` with `LC_ALL=C`, so it matches
-/// [`ATTRIBUTE_LINES`] byte by byte, and [`attribute_lines`] then judges each selected line from the
-/// line's first byte. `head` peels to a commit even when it names a tag. The scan holds the tree's
-/// whole listing and the whole output of `git grep` in memory, with no size limit. It judges every tree
-/// by the four classes regardless of manifest or admissions file presence. Where `git grep` exits 0 or
-/// 1 beside an error for a blob Git cannot read, the scan judges that file by its path alone. An entry
-/// of the work tree's top named as the commit's id makes the revision of `git grep` ambiguous, and
-/// `scan` returns 2.
+/// Git starts in `environ` and the process's working directory, with `--no-replace-objects`. The
+/// `git grep` child alone takes a copy of `environ` with `LC_ALL=C`, so its pattern reads bytes: it
+/// selects lines with `bench` or `feature` after the first `#` when the bytes before `#` are ASCII
+/// spaces, ASCII control bytes or bytes from 0x80 up, and `scan` then judges each selected line from
+/// its first byte by the attribute patterns. `head` resolves to a commit, directly or through a tag.
+/// The scan holds the tree's whole listing and the whole output of `git grep` in memory, with no size
+/// limit. It judges every tree by the four classes regardless of manifest or admissions file presence.
+/// Where `git grep` exits 0 or 1 beside an error for a blob Git cannot read, the scan judges that file
+/// by its path alone. An entry of the work tree's top named as the commit's id makes the revision of
+/// `git grep` ambiguous, and `scan` returns 2.
 ///
 /// The caller catches or ignores SIGXFSZ and ignores SIGPIPE, so a write past the soft file size limit
-/// fails with `EFBIG`, a write to a pipe with no reader fails with `EPIPE`, and `scan` returns 120.
+/// fails with `EFBIG`, a write to a pipe with no reader fails with `EPIPE`, and `scan` returns 120. The
+/// caller also leaves SIGCHLD at a disposition that keeps a child's status, without `SA_NOCLDWAIT`, and
+/// reaps no Git child of the scan itself: otherwise the wait for Git fails and `scan` returns 1.
 pub fn scan(
     environ: &Environ,
     head: &OsStr,
@@ -78,11 +85,13 @@ pub fn scan(
     emit(summary, &line).map_or(120, |()| 1)
 }
 
-/// `judged` returns the commit `head` names and the findings of its tree. `git grep` runs at the work
-/// tree's top, passed as `-C` where `--show-cdup` answers a path, because a tree search from a
-/// subdirectory covers that subtree alone. Its options hold the record's layout and the pattern's
-/// syntax whatever `color.*`, `grep.column` and `grep.patternType` set, and `--text` searches a file an
-/// attribute marks as binary.
+/// `judged` returns the commit `head` names and the findings of its tree. `--end-of-options` keeps a
+/// `head` that opens with `-` a revision. `ls-tree` takes `--full-tree` because from a subdirectory it
+/// lists that subtree alone, with paths relative to it, and `-z` so that each path stands as its bytes,
+/// unquoted. `git grep` runs at the work tree's top, passed as `-C` where `--show-cdup` answers a path,
+/// because a tree search from a subdirectory covers that subtree alone. Its options hold the record's
+/// layout and the pattern's syntax whatever `color.*`, `grep.column` and `grep.patternType` set, and
+/// `--text` searches a file an attribute marks as binary.
 fn judged(environ: &Environ, head: &OsStr) -> Result<(String, Vec<Finding>), Unjudged> {
     let mut revision = head.to_os_string();
     revision.push("^{commit}");
@@ -93,10 +102,17 @@ fn judged(environ: &Environ, head: &OsStr) -> Result<(String, Vec<Finding>), Unj
         &revision,
     ];
     let named = read(environ, None, &words, &[0])?;
-    let commit = strip_str(&String::from_utf8_lossy(&named)).to_owned();
+    let commit = std::str::from_utf8(&named)
+        .map(|named| strip_str(named).to_owned())
+        .map_err(|_| {
+            Unjudged::Uncaught("git rev-parse: the commit's name is no UTF-8".to_owned())
+        })?;
     let words = ["ls-tree", "-r", "-z", "--full-tree", &commit];
     let paths = tree_paths(&read(environ, None, &words, &[0])?);
     let top = top(&read(environ, None, &["rev-parse", "--show-cdup"], &[0])?);
+    if let Some(top) = &top {
+        entered(top)?;
+    }
     let words = [
         "grep",
         "--no-color",
@@ -111,13 +127,32 @@ fn judged(environ: &Environ, head: &OsStr) -> Result<(String, Vec<Finding>), Unj
     ];
     let mut bytewise = environ.clone();
     set(&mut bytewise, "LC_ALL", OsString::from("C"));
-    let records = read(&bytewise, top.as_deref(), &words, &[0, 1])?;
-    let marked = attribute_lines(&records, &commit).map_err(|at| {
-        Unjudged::Uncaught(format!(
-            "git grep: the record at byte {at} is of no form Git writes"
-        ))
-    })?;
+    let marked = {
+        let records = read(&bytewise, top.as_deref(), &words, &[0, 1])?;
+        attribute_lines(&records, &commit).map_err(|at| {
+            Unjudged::Uncaught(format!(
+                "git grep: the record at byte {at} is of no form Git writes"
+            ))
+        })?
+    };
     Ok((commit, findings(&paths, &marked)))
+}
+
+/// `entered` resolves `top/.`, which needs search permission on `top`, so it fails where `git -C top`
+/// cannot change to `top`: a missing path, an entry that is no directory, or a directory this process
+/// may not search.
+fn entered(top: &OsStr) -> Result<(), Unjudged> {
+    std::fs::metadata(Path::new(top).join("."))
+        .map(|_| ())
+        .map_err(|error| {
+            let top = Text::from_os(top);
+            let shown = if top.is_printable() {
+                top.to_string()
+            } else {
+                top.repr()
+            };
+            Unjudged::Uncaught(format!("the work tree's top {shown}: {error}"))
+        })
 }
 
 /// `top` strips the answer of `git rev-parse --show-cdup` as `str.strip` strips its `surrogateescape`
@@ -131,8 +166,10 @@ fn top(cdup: &[u8]) -> Option<OsString> {
 }
 
 /// `read` returns the standard output of `git --no-replace-objects [-C top] <words>` where Git exits
-/// with a code in `passing`. Git that cannot start is [`Unjudged::Uncaught`] with the start's error; any
-/// other exit is [`Unjudged::Failed`] with the command named by `words` and Git's standard error.
+/// with a code in `passing`. `--no-replace-objects` reads each object as stored whatever the
+/// environment and the configuration set. Git that cannot start is [`Unjudged::Uncaught`] with the
+/// start's error; any other exit is [`Unjudged::Failed`] with the command named by `words` and Git's
+/// standard error.
 fn read<S: AsRef<OsStr>>(
     environ: &Environ,
     top: Option<&OsStr>,

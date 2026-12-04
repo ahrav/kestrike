@@ -57,6 +57,16 @@ fn a_refused_command_line_exits_2_with_the_usage_and_the_help_exits_0() {
             )
         )
     );
+    let read_only = fs::File::open("/dev/null").expect("the null device opens");
+    let child = repo
+        .tool(&["--bogus"], &repo.repo)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(read_only)
+        .spawn()
+        .expect("the tool starts");
+    let run = finished(Tool::from(child));
+    assert_eq!((run.code, run.stdout.as_str()), (Some(120), ""));
 }
 
 /// `appending` starts the scan with `args`, its standard output appending to a file of [`LIMIT`]
