@@ -118,8 +118,9 @@ pub(super) fn build_archiving(
     )
     .map_err(Error::Build)?;
     let manifest = serde_json::from_str::<Location>(&location)
-        .map(|location| location.root)
         .ok()
+        .filter(|_| location.starts_with('{'))
+        .map(|location| location.root)
         .filter(|root| root.is_absolute() && root.file_name() == Some("Cargo.toml".as_ref()))
         .ok_or_else(|| {
             Error::Build(format!(

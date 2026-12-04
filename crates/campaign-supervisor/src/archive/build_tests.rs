@@ -238,7 +238,7 @@ fn a_missing_lockfile_refuses_the_build_and_resolves_none() {
 #[test]
 fn a_malformed_workspace_location_refuses_the_build() {
     let _processes = processes();
-    for flag in ["relative-manifest", "two-manifests"] {
+    for flag in ["relative-manifest", "two-manifests", "array-manifest"] {
         let case = Case::new();
         let dir = checkout(&case, true);
         fs::write(dir.join(".git").join(flag), "").expect("the flag is set");
