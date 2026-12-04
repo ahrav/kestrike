@@ -309,9 +309,7 @@ impl Observer {
         mut fields: Object,
     ) -> Result<Option<Object>, ObserverError> {
         if let Some(after) = fields.get_mut("after") {
-            let mut replaced = Object::new();
-            replaced.insert("after", std::mem::replace(after, Value::Null));
-            discard(replaced);
+            discard(std::mem::replace(after, Value::Null));
         }
         self.appended(
             clocks,
@@ -324,14 +322,16 @@ impl Observer {
     }
 
     /// `role_events` returns, in order, the events of `events` whose `profile` is this observer's
-    /// text profile and whose `role` equals the text `role`. It reads only the given `events`.
+    /// text profile and whose `role` equals the text `role`. It reads only the given `events`, which
+    /// the caller takes from [`Observer::events`]: that parse bounds each event's nesting, and so the
+    /// depth of the copy an error holds.
     ///
     /// # Errors
     ///
     /// [`ObserverError::Event`] with [`EventError::NotObject`] at the first event that is a JSON
     /// scalar or array, and with [`EventError::Missing`] for `role` at the first event of this profile
     /// that lacks it.
-    pub fn role_events<'e>(
+    pub(crate) fn role_events<'e>(
         &self,
         events: &'e [Value],
         role: &Text,
@@ -375,7 +375,7 @@ impl Observer {
             .find(|(_, value)| nesting(value) >= json::MAX_DEPTH)
             .map(|(key, _)| key.clone());
         if let Some(key) = deep {
-            discard(fields);
+            discard(Value::Object(fields));
             return match self.log {
                 Some(_) => Err(ObserverError::Depth { key }),
                 None => Ok(None),
@@ -595,12 +595,11 @@ pub(super) fn nesting(value: &Value) -> usize {
     deepest
 }
 
-/// `discard` uses `pending` to bound recursive drop depth. [`Object`] gives mutable access to a
-/// member by a `str` key alone, so `discard` moves out the array and object members under `str`
-/// keys. An object that holds, under a key with a surrogate, a member nested [`json::MAX_DEPTH`]
-/// levels or deeper stays allocated: `discard` calls [`std::mem::forget`] on it.
-fn discard(fields: Object) {
-    let mut pending = vec![Value::Object(fields)];
+/// `discard` drops `value` iteratively through `pending`, so a value nested past the stack's reach
+/// is freed: [`Object::into_members`] moves out each member, the members under keys with a
+/// surrogate included.
+fn discard(value: Value) {
+    let mut pending = vec![value];
     while let Some(value) = pending.pop() {
         match value {
             Value::Array(items) => pending.extend(
@@ -608,27 +607,12 @@ fn discard(fields: Object) {
                     .into_iter()
                     .filter(|item| matches!(item, Value::Array(_) | Value::Object(_))),
             ),
-            Value::Object(mut members) => {
-                let mut keys = Vec::new();
-                let mut kept_deep = false;
-                for (key, member) in members.iter() {
-                    if !matches!(member, Value::Array(_) | Value::Object(_)) {
-                        continue;
-                    }
-                    match key.to_str() {
-                        Some(key) => keys.push(key.to_owned()),
-                        None => kept_deep |= nesting(member) >= json::MAX_DEPTH,
-                    }
-                }
-                for key in keys {
-                    if let Some(member) = members.get_mut(&key) {
-                        pending.push(std::mem::replace(member, Value::Null));
-                    }
-                }
-                if kept_deep {
-                    std::mem::forget(members);
-                }
-            }
+            Value::Object(members) => pending.extend(
+                members
+                    .into_members()
+                    .map(|(_, member)| member)
+                    .filter(|member| matches!(member, Value::Array(_) | Value::Object(_))),
+            ),
             _ => {}
         }
     }
