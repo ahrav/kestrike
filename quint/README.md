@@ -5356,13 +5356,22 @@ Abstractions:
   a clear whose version rose above the mark by no more than its value did.
   The second is a named record above the mark behind an observed unnamed
   one, in that record's generation or a later one, whose capturing value
-  lies below the observed record's value. The model leaves out three terms
+  lies below the observed record's value. The model leaves out five terms
   of that check. A named record above the mark behind an observed named one
   that names an earlier capture is refused in the model through the adopted
   floor alone. A named record at the marked version behind an observed
   unnamed one follows from no store event of the model. The client clears
   only a capture of a session that a tenure activated, and the model clears
-  a capture of value 0 or of the flip's value as any other. A
+  a capture of value 0 or of the flip's value as any other. The client holds
+  a named record of a later generation than the observed one to its own
+  generation's base, behind a named and behind an unnamed observation; behind
+  an unnamed observation the model holds it to that record's value, and
+  behind a named one of an earlier generation the model admits it. Above an
+  observed unnamed record the client asks of a first name a version gain
+  above the gain of `E` in the record's generation, and more than one
+  version in a later one; the model asks no version gain of a name, and its
+  lost-write arm reaches a later generation's name one version above the
+  mark, which the model admits and the client refuses. A
   checkpoint is its capturing value and capture number, so the adopted
   checkpoint under another slot or unit count and a cleared record's cut and
   suffix are outside the model. The drop's own conditions on the tenure
