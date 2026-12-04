@@ -409,7 +409,7 @@ impl Observer {
     /// tries again. The deadline is read after refusals alone, so a sleep that starts just below it
     /// runs whole and the attempt after it can take the lock past the deadline. On signal
     /// interruption, the loop retries `flock` directly. The lock belongs to `file`'s open file
-    /// description, of which a child that another thread forks holds a copy until its exec;
+    /// description, and a child that another thread forks holds a copy of `file` until its exec;
     /// [`Observer::events`] and [`Observer::append`] end the lock for every copy by an unlock through
     /// `file` before they close it.
     fn lock(

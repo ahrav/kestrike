@@ -41,8 +41,8 @@ struct Scripted {
 }
 
 impl Scripted {
-    /// Clocks that read `reading` at every read, so an attempt refused by a fork's brief copy of an
-    /// earlier descriptor waits under a deadline that never comes.
+    /// Clocks that read `reading` at every read, so an attempt that another holder refuses waits under
+    /// a deadline that never comes.
     fn constant(reading: u64) -> Self {
         let clocks = Self::new(&[]);
         *clocks.beyond.borrow_mut() = Some(reading);
