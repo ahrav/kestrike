@@ -47,13 +47,25 @@ impl<'a> Leader<'a> {
     /// # Errors
     ///
     /// [`StopError::Refused`] where SIGCHLD is ignored or carries `SA_NOCLDWAIT`, under which the
-    /// kernel reaps each child as it ends, where the child's process group cannot be read, and where
+    /// kernel reaps each child as it ends, where `waitid` with `WNOWAIT` reports `ECHILD` for the
+    /// child, which a wait has reaped, where the child's process group cannot be read, and where
     /// that group's ID differs from the child's PID.
     pub fn new(child: &'a Child) -> Result<Self, StopError> {
         crate::process::refuse_ignored_sigchld().map_err(StopError::Refused)?;
         let id = child.id();
         let pid = libc::pid_t::try_from(id)
             .map_err(|_| StopError::Refused(format!("the pid {id} is out of range")))?;
+        // SAFETY: all-zero bytes are a valid `siginfo_t`; `waitid` writes only `info`, which outlives
+        // the call, and `WNOWAIT` leaves the child waitable.
+        let probed = unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+            libc::waitid(libc::P_PID, libc::id_t::from(id), &mut info, options)
+        };
+        if probed != 0 && io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD) {
+            let reaped = format!("the child {id} is reaped, so its pid names no group of its own");
+            return Err(StopError::Refused(reaped));
+        }
         // SAFETY: `getpgid` takes `pid` by value and reads no memory of the caller.
         let group = unsafe { libc::getpgid(pid) };
         if group == pid {
