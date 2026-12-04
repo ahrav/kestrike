@@ -272,13 +272,9 @@ fn the_environment_s_initializer_receives_the_owner_cpu_of_its_pair() {
     let set = CpuSet::from_cpus(&[3, 5, 9]).unwrap();
     for owner in [5, 9] {
         let pair = cpus_of(Ok(set), Ok(owner)).unwrap();
-        let mut cores = Vec::new();
-        let record = |config: &EnvConfig<'_>| {
-            cores.push(config.core);
-            Ok::<_, ()>(())
-        };
-        assert_eq!(initialized(Some(pair), record)(&held), Ok(()));
-        assert_eq!(cores, [owner], "the pair of owner {owner}");
+        let record = |config: &EnvConfig<'_>| Ok::<_, ()>(config.core);
+        let handed = initialized(Some(pair), record)(&held);
+        assert_eq!(handed, Ok(owner), "the pair of owner {owner}");
     }
 }
 

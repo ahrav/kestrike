@@ -527,24 +527,21 @@ fn the_soak_s_recovery_cpus_equal_the_cell_rig_s_for_one_mask() {
         let mask = CpuSet::current().unwrap();
         let first = mask.cpus().next().expect("the thread may use a CPU");
         let last = mask.cpus().last().unwrap();
-        let mut refused = 0;
-        for owner in [first, last] {
+        let outside = (0..).find(|&cpu| !mask.contains(cpu)).unwrap();
+        for owner in [first, last, outside] {
             let core = u32::try_from(owner).unwrap();
-            let soak = recovery(core).map(|limits| limits.cpus);
-            let rig = cell_cpus_of(Ok(mask), Ok(core)).map(|pair| pair.recovery());
-            match (soak, rig) {
-                (Ok(soak), Ok(rig)) => assert_eq!(soak, rig, "owner {owner} of {mask:?}"),
-                (Err(soak), Err(rig)) => {
-                    assert_eq!(mask.len(), 1, "{soak}; {rig}");
-                    refused += 1;
-                }
-                (soak, rig) => panic!("owner {owner} of {mask:?}: {soak:?} against {rig:?}"),
-            }
+            let soak = recovery(core).map(|limits| limits.cpus).ok();
+            let rig = cell_cpus_of(Ok(mask), Ok(core))
+                .map(|pair| pair.recovery())
+                .ok();
+            let mut rest = mask;
+            rest.remove(owner);
+            let held = (!rest.is_empty()).then_some(rest);
+            assert_eq!((soak, rig), (held, held), "owner {owner} of {mask:?}");
         }
-        (mask.len(), refused)
+        mask
     };
-    let (held, refused) = compared();
-    assert_eq!(refused, if held == 1 { 2 } else { 0 }, "{held} CPUs");
+    compared();
     let lowest = CpuSet::current().unwrap().cpus().next().unwrap();
     let lone = CpuSet::from_cpus(&[lowest]).unwrap();
     let alone = || {
@@ -552,7 +549,7 @@ fn the_soak_s_recovery_cpus_equal_the_cell_rig_s_for_one_mask() {
         compared()
     };
     let one = std::thread::scope(|scope| scope.spawn(alone).join().unwrap());
-    assert_eq!(one, (1, 2), "both rules refuse the owner's CPU alone");
+    assert_eq!(one, lone, "both rules refuse the owner's CPU alone");
 }
 
 /// What the scripted driver's quiesce saw just before it read the registers

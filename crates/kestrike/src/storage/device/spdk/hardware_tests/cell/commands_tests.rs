@@ -27,7 +27,7 @@ use super::exercise::{
 use super::exercise_tests::base;
 use super::ledger::{Book, Header, LEDGER};
 use super::measure::{Device, Standing};
-use super::measure_tests::{low_cpus, on_low_cpus};
+use super::measure_tests::{on_low_cpus, on_two_low_cpus};
 use super::ops::{Op, Ops, Outcome, Request};
 use super::owner::{OpenRecord, Opened, Refused};
 use super::owner_tests::Scratch;
@@ -1192,15 +1192,13 @@ fn the_owner_s_input_check_refuses_a_thread_that_may_use_one_cpu_alone() {
     let alone = "recovery-cpus: the thread may use the owner's CPU ";
     assert!(why.starts_with(alone), "{why}");
     assert_eq!(refused, (2, Vec::new()), "one CPU serves nothing");
-    let bound = usize::try_from(spdk_sys::RTE_MAX_LCORE).unwrap();
-    let low = low_cpus(&CpuSet::current().unwrap(), bound);
-    if low.len() < 2 {
-        eprintln!(
-            "skipped: the control arm needs two permitted CPUs below the driver's lcore bound {bound}: {low:?}"
-        );
-        return;
-    }
-    let (exit, pairs) = on_low_cpus(owner);
+    let (exit, pairs) = match on_two_low_cpus(owner) {
+        Ok(ran) => ran,
+        Err(premise) => {
+            eprintln!("skipped: the control arm: {premise}");
+            return;
+        }
+    };
     assert_eq!(exit, 0, "the same inputs on the low CPUs");
     let [Some(pair)] = pairs[..] else {
         panic!("the served shape holds the pair the read returned: {pairs:?}");
@@ -4311,20 +4309,44 @@ fn succeeding(cell: &mut Cell, header: &Header, fills: &[(u64, u64)]) {
     let (open_dir, ledger_dir) = (root.join("peer-open"), root.join("peer-ledger"));
     std::fs::create_dir(&open_dir).unwrap();
     std::fs::create_dir(&ledger_dir).unwrap();
-    let peer_base = cell.exercise.base.clone();
-    let record = OpenRecord {
-        generation: Some(PEER >> 32),
-        session: Some(PEER),
-        ..opened(Opened::Warm)
-    };
-    let line = open_record(&peer_base, 1, &record);
-    state::publish(&open_dir, "open", line.as_bytes()).unwrap();
+    peer_open(&open_dir, &cell.exercise.base, PEER);
     let mut book = Book::create(&ledger_dir, header).unwrap();
     for &(key, version) in fills {
         book.append(Op::Fill, key, version, PEER).unwrap();
     }
     cell.exercise.event = Event::Successor;
     cell.exercise.peer = Some((open_dir.join("open"), ledger_dir.join(LEDGER)));
+}
+
+fn peer_open(dir: &Path, base: &super::inputs::Base, session: u64) {
+    let record = OpenRecord {
+        generation: Some(session >> 32),
+        session: Some(session),
+        ..opened(Opened::Warm)
+    };
+    let line = open_record(base, 1, &record);
+    state::publish(dir, "open", line.as_bytes()).unwrap();
+}
+
+#[test]
+fn fill_and_check_refuse_a_consistent_peer_of_another_run_or_cycle_than_the_cell_s() {
+    for (run, cycle) in [("other-run", 4), ("made-run-1", 9)] {
+        let header = Header::new(run, cycle, SEED, KEYS);
+        let mut cell = Cell::new(Opened::Warm);
+        succeeding(&mut cell, &header, &[(0, 1)]);
+        let (open, _) = cell.exercise.peer.clone().unwrap();
+        let mut theirs = cell.exercise.base.clone();
+        (theirs.run, theirs.cycle) = (run.to_owned(), cycle);
+        peer_open(open.parent().unwrap(), &theirs, PEER);
+        assert!(peer(&cell.exercise).is_ok(), "{header:?}");
+        let mut mem = Mem::new();
+        assert_eq!((cell.fill(&mut mem), mem.asked), (2, 0), "{header:?}");
+        let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+        assert_eq!((exit, out.as_str(), mem.asked), (2, "", 0), "{header:?}");
+        for written in [LEDGER, "cell-pattern"] {
+            assert!(!cell.dir().join(written).exists(), "{header:?}: {written}");
+        }
+    }
 }
 
 /// `check` validates the peer pair before creating the local ledger. A run mismatch or an out-of-pattern fill yields exit 2 and empty output. After a successful local fill with a matching pair, `check` reports `reason_code` `check:6`.
@@ -4391,13 +4413,7 @@ fn the_peer_reader_takes_the_cycle_of_the_peer_open_record_and_reads_a_long_ledg
     let (open, _) = cell.exercise.peer.clone().unwrap();
     let mut other = cell.exercise.base.clone();
     other.cycle = 9;
-    let record = OpenRecord {
-        generation: Some(PEER >> 32),
-        session: Some(PEER),
-        ..opened(Opened::Warm)
-    };
-    let line = open_record(&other, 1, &record);
-    state::publish(open.parent().unwrap(), "open", line.as_bytes()).unwrap();
+    peer_open(open.parent().unwrap(), &other, PEER);
     let refused = peer(&cell.exercise).unwrap_err();
     assert!(
         refused.starts_with("KESTRIKE_CELL_PEER_LEDGER: "),
@@ -4490,14 +4506,7 @@ fn preceded(cell: &mut Cell) -> u64 {
     let header = Header::new("made-run-1", 4, SEED, KEYS);
     succeeding(cell, &header, &[]);
     let (open, ledger) = cell.exercise.peer.clone().unwrap();
-    let former = cell.exercise.base.clone();
-    let record = OpenRecord {
-        generation: Some(FORMER >> 32),
-        session: Some(FORMER),
-        ..opened(Opened::Warm)
-    };
-    let line = open_record(&former, 1, &record);
-    state::publish(open.parent().unwrap(), "open", line.as_bytes()).unwrap();
+    peer_open(open.parent().unwrap(), &cell.exercise.base, FORMER);
     let (_, mut book) = Book::open(ledger.parent().unwrap(), &header)
         .unwrap()
         .unwrap();
@@ -5289,17 +5298,9 @@ impl super::commands::Owner for Told {
 /// `owner_by` passes `serve` the identity record's serial. It returns exit 2 when the kind's `recorded_serial` fails or names another serial, and when the identity record names another device leaf than the command's.
 #[test]
 fn the_owner_reads_the_held_serial_through_its_kind_ahead_of_its_serve() {
-    use crate::storage::CpuSet;
-    let bound = usize::try_from(spdk_sys::RTE_MAX_LCORE).unwrap();
-    let permitted = CpuSet::current().unwrap();
-    let low = low_cpus(&permitted, bound);
-    if low.len() < 2 {
-        eprintln!(
-            "skipped: the owner's rows need two permitted CPUs below the driver's lcore bound {bound}: {low:?}"
-        );
-        return;
+    if let Err(premise) = on_two_low_cpus(the_owner_s_read_through_its_kind_on_low_cpus) {
+        eprintln!("skipped: the owner's rows: {premise}");
     }
-    on_low_cpus(the_owner_s_read_through_its_kind_on_low_cpus);
 }
 
 fn the_owner_s_read_through_its_kind_on_low_cpus() {

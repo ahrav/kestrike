@@ -722,9 +722,13 @@ impl Shift {
         held[2]
     }
 
+    fn readings(&self) -> u64 {
+        self.0.lock().unwrap()[2]
+    }
+
     fn read_past(&self, seen: u64) {
         let end = std::time::Instant::now() + Duration::from_secs(30);
-        while self.0.lock().unwrap()[2] <= seen {
+        while self.readings() <= seen {
             assert!(std::time::Instant::now() < end, "the client read no clock");
             std::thread::yield_now();
         }
@@ -854,9 +858,9 @@ fn a_send_that_ends_part_written_ends_the_remote() {
     let mut remote = Remote::connect(scratch.path(), (&run, 4, 9), 8, (clock, LIMIT)).unwrap();
     shift.stride(u64::try_from(LIMIT.as_micros()).unwrap() / 2);
     let line = request_line(0, &run, 4, asked(Op::Fill, 1, 1));
-    let before = shift.add(0);
+    let before = shift.readings();
     assert_eq!(remote.start(0, asked(Op::Fill, 1, 1)), Some(Outcome::Error));
-    let readings = shift.add(0) - before;
+    let readings = shift.readings() - before;
     assert_eq!(readings, 3, "the send's start, its one write and its end");
     let later = remote.call(asked(Op::Fill, 2, 1));
     assert!(
