@@ -18,14 +18,33 @@ pub struct Child {
     exit: Option<i32>,
 }
 
+/// The exit status of a child whose parent died before the child's exec.
+/// It marks a child that ran no program, as a shell's 127 does. The
+/// process that adopts the orphan reaps it and discards the status.
+const ORPHANED: libc::c_int = 127;
+
 /// Arms `command` so its child gets the signal `death` when the thread
 /// that started it ends. SIGTERM returns to its default disposition
 /// before the death signal is armed, so a SIGTERM that arrives before exec
-/// ends the child.
+/// ends the child. A child that finds its parent gone once the signal is
+/// armed exits with [`ORPHANED`] before its exec, which closes every
+/// descriptor it shares with the parent. A failed `signal` or `prctl`
+/// fails the spawn with its error.
 pub fn die_with_parent(command: &mut Command, death: libc::c_int) {
     let parent = std::process::id();
-    // SAFETY: between fork and exec the hook calls `signal`, `prctl` and
-    // `getppid` and builds errors from raw codes, all async-signal-safe.
+    // SAFETY: the hook runs in the forked child before exec, where only
+    // async-signal-safe calls are sound. It calls `signal`, `prctl`,
+    // `getppid` and `_exit`, each a system call that takes no lock and
+    // allocates nothing, and `io::Error::last_os_error`, which copies
+    // `errno` into a value that owns no heap memory. The closure captures
+    // two integers by value.
+    //
+    // The orphan ends by `_exit`, which closes its descriptors at once and
+    // runs no destructor or exit handler of the parent's image. A returned
+    // error goes to the parent through a pipe; with the parent gone that
+    // write fails and the standard library aborts the child, and the
+    // abort's core dump holds the child's descriptors, the lock of
+    // `file::lock` among them, until the dump is written.
     unsafe {
         command.pre_exec(move || {
             if libc::signal(libc::SIGTERM, libc::SIG_DFL) == libc::SIG_ERR {
@@ -37,7 +56,7 @@ pub fn die_with_parent(command: &mut Command, death: libc::c_int) {
             }
             // The parent may have died before the death signal was armed.
             if libc::getppid().cast_unsigned() != parent {
-                return Err(io::Error::from_raw_os_error(libc::ESRCH));
+                libc::_exit(ORPHANED);
             }
             Ok(())
         });
