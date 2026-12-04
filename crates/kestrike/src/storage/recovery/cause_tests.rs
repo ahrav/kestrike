@@ -6,15 +6,16 @@ use super::LoadCause::{Limit, Saved};
 use super::checkpoint::{
     Counted, ROW_LEN, SlotLoad, UNIT_LEN, UnitDamage, encode, encode_counted, layout,
 };
-use super::checkpoint_tests::{Fed, checkpoint, entries, limits, reseal};
+use super::checkpoint_tests::{Fed, SESSION, checkpoint, entries, limits, reseal};
 use super::delta::Record;
 use super::delta_tests::wide;
+use super::sector::{WriteId, stamp, stamped};
 use super::{CaptureEntry, LoadCause, LoadLimits, LoadRefusal};
 use crate::storage::IO_UNIT;
 use crate::storage::device::BlockWrite;
 use crate::storage::extent::ExtentLocator;
 use crate::storage::geometry::DIRECT_UNITS;
-use crate::storage::record::Crc32c;
+use crate::storage::record::{Crc32c, ExtentPosition, RecordIdentity, encode_header};
 
 type Verdict = (Result<(), LoadRefusal>, Option<LoadCause>);
 
@@ -250,24 +251,31 @@ fn failed_units_that_leave_no_entry_read_limit_only_when_each_verifies_under_the
         )
         .unwrap()
     };
-    let read = |by: BlockWrite, units: &[Box<[u8; UNIT_LEN]>]| {
-        let reader = match by {
-            BlockWrite::Atomic => Fed::new(units.len(), 4),
-            BlockWrite::Sealed => Fed::of_sectored(units.len(), 5),
-        };
-        let load = loaded(reader, units);
+    let reader = |by: BlockWrite, units: usize| match by {
+        BlockWrite::Atomic => Fed::new(units, 4),
+        BlockWrite::Sealed => Fed::of_sectored(units, 5),
+    };
+    let outcome = |by: BlockWrite, load: SlotLoad| {
         assert_eq!((load.verdict, load.cause), (Ok(()), None), "{by:?}");
         let damage = load
             .damage
             .map(|damage| (damage.failed.clone(), damage.cause()));
         (load.slot_found, damage)
     };
+    let read = |by: BlockWrite, units: &[Box<[u8; UNIT_LEN]>]| {
+        outcome(by, loaded(reader(by, units.len()), units))
+    };
+    let read_window = |by: BlockWrite, units: &[Box<[u8; UNIT_LEN]>]| {
+        let mut fed = reader(by, units.len());
+        fed.land_window(0, units);
+        outcome(by, fed.finish())
+    };
     for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
         let units = slot(write, 5);
         assert!(units.len() > 2, "premise: {write:?} fills two data units");
         let all: Vec<u32> = (0..units.len() as u32).collect();
         let mut flipped = units.clone();
-        flipped[2][UNIT_LEN - 1] ^= 0x01;
+        flipped[1][UNIT_LEN - 1] ^= 0x01;
         assert_eq!(read(write, &units), (60, None), "{write:?}: its own reader");
         assert_eq!(
             read(write.other(), &units),
@@ -275,9 +283,9 @@ fn failed_units_that_leave_no_entry_read_limit_only_when_each_verifies_under_the
             "{write:?}: whole units under the other reader"
         );
         assert_eq!(
-            read(write.other(), &flipped),
+            read_window(write.other(), &flipped),
             (0, Some((all.clone(), Saved))),
-            "{write:?}: one unit fails its chunk crc under both encodings"
+            "{write:?}: one window whose unit 1 fails its chunk crc under both encodings ahead of a whole unit 2"
         );
         assert_eq!(
             read(write.other(), &slot(write, 6)),
@@ -354,6 +362,68 @@ fn a_unit_whose_content_fails_the_other_encodings_decoder_reads_saved() {
             "{write:?}: unit 0 of a longer slot records another unit count than the store names"
         );
     }
+}
+
+/// A Sealed unit whose header and chunk crc hold over the sector stamps of another capture fails the Sealed unit
+/// decoder at its stamps, so an Atomic reader records the damage `Saved`.
+#[test]
+fn a_sealed_unit_stamped_by_another_capture_reads_saved_under_the_atomic_reader() {
+    let crc = Crc32c::detect();
+    let entries = entries(60);
+    let members = (&entries[..], Counted::of(&entries));
+    let seal = (crc, BlockWrite::Sealed);
+    let mut units =
+        encode_counted(seal, checkpoint(5), members, u32::MAX, &mut Vec::new()).unwrap();
+    assert!(units.len() > 2, "premise: two data units");
+    let all: Vec<u32> = (0..units.len() as u32).collect();
+    let read = |by: BlockWrite, units: &[Box<[u8; UNIT_LEN]>]| {
+        let reader = match by {
+            BlockWrite::Atomic => Fed::new(units.len(), 4),
+            BlockWrite::Sealed => Fed::of_sectored(units.len(), 5),
+        };
+        let damage = loaded(reader, units).damage.expect("a unit failed");
+        (damage.first, damage.failed.clone(), damage.cause())
+    };
+    let (_, failed, cause) = read(BlockWrite::Atomic, &units);
+    assert_eq!((failed, cause), (all.clone(), Limit), "whole Sealed units");
+    let write = |capture: u64| WriteId {
+        session: SESSION,
+        sequence: capture << 32 | 1,
+    };
+    assert!(
+        stamped(&units[1][..], write(5)),
+        "premise: capture 5 stamped unit 1"
+    );
+    stamp(&mut units[1][..], write(6));
+    let identity = RecordIdentity {
+        key: units[1][16..48].try_into().unwrap(),
+        allocation: write(5).sequence,
+        session: SESSION,
+        version: 5,
+    };
+    let layout = layout().1;
+    encode_header(
+        crc,
+        &layout,
+        &identity,
+        ExtentPosition::FIRST,
+        &mut units[1][..],
+    )
+    .unwrap();
+    assert!(stamped(&units[1][..], write(6)) && !stamped(&units[1][..], write(5)));
+    let start = layout.header_bytes();
+    assert_eq!(
+        u32::from_le_bytes(units[1][start - 8..start - 4].try_into().unwrap()),
+        crc.checksum(&units[1][start..]),
+        "premise: the header carries the crc of the restamped payload"
+    );
+    assert_eq!(
+        read(BlockWrite::Sealed, &units),
+        (UnitDamage::Chunk { unit: 1 }, vec![1], Saved),
+        "premise: the Sealed reader passes the unit's header and refuses it behind its crc"
+    );
+    let (_, failed, cause) = read(BlockWrite::Atomic, &units);
+    assert_eq!((failed, cause), (all, Saved), "the restamped unit");
 }
 
 #[test]
