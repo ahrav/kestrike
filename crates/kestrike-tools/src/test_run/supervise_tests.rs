@@ -116,6 +116,8 @@ fn supervise_sweeps_the_group_while_the_child_is_still_registered() {
     assert!(leader.reaped(), "supervise reaped the leader");
 }
 
+/// The hook records SIGTERM once it holds the running child. The refusal returns within [`LIMIT`] of the
+/// record, a tenth of the child's sleep, so the stop ends the child ahead of its own exit.
 #[test]
 fn an_interruption_during_the_spawn_still_stops_the_command() {
     let scratch = Scratch::new("test-run-spawn");
@@ -130,6 +132,40 @@ fn an_interruption_during_the_spawn_still_stops_the_command() {
             assert!(!held.ended(), "the child runs once it is held");
             assert_eq!(interrupt.recorded(), None, "no signal stands at the spawn");
             interrupt.record(libc::SIGTERM);
+            pinned = Some((held, Instant::now()));
+        },
+    );
+    assert_eq!(
+        outcome.map(drop),
+        Err(Stop::Refused {
+            code: 5,
+            reason: Text::from("interrupted by signal 15")
+        })
+    );
+    let (held, recorded) = pinned.expect("the hook ran");
+    assert!(
+        recorded.elapsed() < LIMIT,
+        "the refusal returns within {LIMIT:?} of the record"
+    );
+    assert!(held.reaped(), "the stop ended and reaped the child");
+}
+
+/// The record holds SIGTERM when the call begins. The child starts, the hook holds it running, and the
+/// refusal returns within [`LIMIT`] of the record, a tenth of the child's sleep, with the child reaped.
+#[test]
+fn a_signal_recorded_ahead_of_the_call_starts_the_child_and_stops_it() {
+    let scratch = Scratch::new("test-run-ahead");
+    let interrupt = Interrupt::new();
+    interrupt.record(libc::SIGTERM);
+    let recorded = Instant::now();
+    let mut pinned = None;
+    let outcome = supervise_in(
+        &scratch,
+        &interrupt,
+        &words(&["/usr/bin/sleep", "600"]),
+        &mut |child| {
+            let held = Pinned::child(child);
+            assert!(!held.ended(), "the child runs once it is held");
             pinned = Some(held);
         },
     );
@@ -139,6 +175,10 @@ fn an_interruption_during_the_spawn_still_stops_the_command() {
             code: 5,
             reason: Text::from("interrupted by signal 15")
         })
+    );
+    assert!(
+        recorded.elapsed() < LIMIT,
+        "the refusal returns within {LIMIT:?} of the record"
     );
     let held = pinned.expect("the hook ran");
     assert!(held.reaped(), "the stop ended and reaped the child");
@@ -184,15 +224,20 @@ fn an_environment_name_that_holds_an_equals_sign_starts_nothing() {
     }
 }
 
+/// Blocking SIGINT, SIGTERM and SIGHUP in the spawning thread lets the case tell a child mask cleared at
+/// the spawn from an inherited mask.
 #[test]
 fn the_child_leads_a_session_with_the_three_signals_unblocked() {
     let scratch = Scratch::new("test-run-session");
-    let outcome = supervise_in(
-        &scratch,
-        &Interrupt::new(),
-        &words(&["/usr/bin/cat", "/proc/self/stat", "/proc/self/status"]),
-        &mut |_| (),
-    );
+    let outcome = crate::process::blocked(|| {
+        supervise_in(
+            &scratch,
+            &Interrupt::new(),
+            &words(&["/usr/bin/cat", "/proc/self/stat", "/proc/self/status"]),
+            &mut |_| (),
+        )
+    })
+    .expect("the spawning thread's mask changes and is set back");
     assert_eq!(exited(outcome), 0);
     let out = fs::read_to_string(scratch.0.join("out")).expect("out is read");
     let stat = out.lines().next().expect("the stat record stands first");

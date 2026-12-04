@@ -31,7 +31,9 @@ pub enum Supervised {
 ///
 /// The caller must remain the child's sole waiter until `supervise` returns and use `SIG_DFL` or a
 /// handler for SIGCHLD with `SA_NOCLDWAIT` clear. The leader's PID then identifies its group throughout
-/// shutdown.
+/// shutdown. The caller's process must be permitted to signal the child and every member of its group.
+/// Where the kernel refuses a signal, as for a member under another user ID, the reap of the leader
+/// waits with no bound and that member can outlive the call.
 ///
 /// A spawn that fails, or an environment name that holds `=` after its first byte, gives
 /// `Ok(Supervised::Unstarted(error))` with both files truncated and no child started.

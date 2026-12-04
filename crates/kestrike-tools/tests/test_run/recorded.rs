@@ -7,6 +7,7 @@
 //! stand-ins replay the output bytes recorded for that row. The test holds the library to the row's
 //! outcomes, bytes, name and files.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -29,8 +30,13 @@ const LIMITED: &str = "TEST_RUN_LIMITED_STATE";
 const LIMITED_STARTED: &str = "TEST_RUN_LIMITED_STARTED";
 const ROLE_LIMIT: Duration = Duration::from_secs(120);
 const STEP_LIMIT: Duration = Duration::from_secs(120);
+/// The pause between two rounds of the watchdog's write-opens.
+const RELEASE_PAUSE: Duration = Duration::from_millis(50);
 /// `role_of_the_limited_open` uses `FILE_SIZE` as its file-size limit in bytes.
 const FILE_SIZE: libc::rlim_t = 64;
+/// The name of the executable of more than one read block, which the recorded document's `large`
+/// member describes.
+const LARGE: &str = "other_suite";
 
 static DOCUMENT: LazyLock<Object> = LazyLock::new(|| {
     match json::parse(include_str!("test_run_recorded.json")).expect("the document is JSON") {
@@ -83,22 +89,23 @@ fn host() -> kestrike_tools::test_run::Host {
     )
 }
 
+/// `state_of` makes the row's state with the two small executables, and with the large one where the
+/// row's serialized text holds [`LARGE`].
 pub(super) fn state_of(row: &Object) -> State {
     let executable = string(recorded().get("executable")).into_bytes();
-    let large = object(recorded().get("large"));
-    let count = match large.get("count") {
-        Some(Value::Integer(count)) => count.to_string().parse().expect("a count fits usize"),
-        other => panic!("the large executable's count is an integer, not {other:?}"),
-    };
-    let other = string(large.get("piece")).repeat(count).into_bytes();
-    State::new(
-        row,
-        &[
-            ("kestrike", executable.clone()),
-            ("store_history", executable),
-            ("other_suite", other),
-        ],
-    )
+    let mut executables = vec![
+        ("kestrike", executable.clone()),
+        ("store_history", executable),
+    ];
+    if json::text(&Value::Object(row.clone())).contains(LARGE) {
+        let large = object(recorded().get("large"));
+        let count = match large.get("count") {
+            Some(Value::Integer(count)) => count.to_string().parse().expect("a count fits usize"),
+            other => panic!("the large executable's count is an integer, not {other:?}"),
+        };
+        executables.push((LARGE, string(large.get("piece")).repeat(count).into_bytes()));
+    }
+    State::new(row, &executables)
 }
 
 pub(super) fn step(run: &mut Run<'_>, name: &str) -> Result<Option<PathBuf>, Stop> {
@@ -111,8 +118,9 @@ pub(super) fn step(run: &mut Run<'_>, name: &str) -> Result<Option<PathBuf>, Sto
 }
 
 /// `bounded_step` runs the step `name` beside a watchdog. Where the step runs past [`STEP_LIMIT`], the
-/// watchdog records SIGTERM in `interrupt` and attempts a nonblocking write-open on each FIFO it finds in
-/// `state` to release blocked readers, and the case fails.
+/// watchdog records SIGTERM in `interrupt` and, every [`RELEASE_PAUSE`] until the step ends, attempts a
+/// nonblocking write-open on each FIFO it finds in `state`. A successful write-open releases a reader
+/// blocked in its open. After the step ends, `bounded_step` panics.
 pub(super) fn bounded_step(
     run: &mut Run<'_>,
     interrupt: &Interrupt,
@@ -126,21 +134,25 @@ pub(super) fn bounded_step(
                 return false;
             };
             interrupt.record(libc::SIGTERM);
-            let held: Vec<fs::File> = fs::read_dir(state)
-                .into_iter()
-                .flatten()
-                .flatten()
-                .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_fifo()))
-                .filter_map(|entry| {
-                    fs::OpenOptions::new()
-                        .write(true)
-                        .custom_flags(libc::O_NONBLOCK)
-                        .open(entry.path())
-                        .ok()
-                })
-                .collect();
-            drop(held);
-            true
+            loop {
+                let held: Vec<fs::File> = fs::read_dir(state)
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_fifo()))
+                    .filter_map(|entry| {
+                        fs::OpenOptions::new()
+                            .write(true)
+                            .custom_flags(libc::O_NONBLOCK)
+                            .open(entry.path())
+                            .ok()
+                    })
+                    .collect();
+                drop(held);
+                let Err(RecvTimeoutError::Timeout) = finished.recv_timeout(RELEASE_PAUSE) else {
+                    return true;
+                };
+            }
         });
         let outcome = step(run, name);
         drop(done);
@@ -168,6 +180,14 @@ fn wanted(state: &State, outcome: &Value) -> Result<Option<PathBuf>, Stop> {
         }),
         _ => panic!("the outcome {outcome:?} needs the library's outcome"),
     }
+}
+
+/// `spelled` borrows the returned path as `&OsStr`. `PathBuf` equality treats a repeated separator as
+/// one, and `OsStr` equality compares the bytes.
+fn spelled(outcome: &Result<Option<PathBuf>, Stop>) -> Result<Option<&OsStr>, &Stop> {
+    outcome
+        .as_ref()
+        .map(|path| path.as_deref().map(Path::as_os_str))
 }
 
 pub(super) fn artifact(run: &Run<'_>) -> Option<String> {
@@ -234,9 +254,10 @@ fn replayed(row: &Object, state: &State) {
                 _ => recorded_step.get("outcome"),
             };
             let recorded_outcome = recorded_outcome.expect("a step records its outcome");
+            let wanted = wanted(state, recorded_outcome);
             assert_eq!(
-                outcome,
-                wanted(state, recorded_outcome),
+                spelled(&outcome),
+                spelled(&wanted),
                 "{name}: run {index}, {step_name}"
             );
             let after = recorded_step
@@ -275,17 +296,17 @@ fn replayed(row: &Object, state: &State) {
         let artifacts = state.path.join("artifacts");
         match recorded_run.get("dir") {
             Some(Value::String(dir)) => {
-                let dir = PathBuf::from(state.marked(&dir.to_string()));
-                assert_eq!(run.dir(), Some(artifacts.join(&dir).as_path()), "{name}");
+                let dir = artifacts.join(state.marked(&dir.to_string()));
+                assert_eq!(
+                    run.dir().map(Path::as_os_str),
+                    Some(dir.as_os_str()),
+                    "{name}"
+                );
                 let files: Vec<String> = array(recorded_run.get("files"))
                     .iter()
                     .map(|file| string(Some(file)))
                     .collect();
-                assert_eq!(
-                    names_in(&artifacts.join(&dir)),
-                    files,
-                    "{name}: run {index}"
-                );
+                assert_eq!(names_in(&dir), files, "{name}: run {index}");
                 let replay = object(recorded_run.get("replay"));
                 for (call, stem) in [
                     ("version", "cargo"),
@@ -297,7 +318,7 @@ fn replayed(row: &Object, state: &State) {
                         continue;
                     };
                     for stream in ["stdout", "stderr"] {
-                        let file = artifacts.join(&dir).join(format!("{stem}.{stream}"));
+                        let file = dir.join(format!("{stem}.{stream}"));
                         let written = fs::read(&file).expect("a child's file is read");
                         let recorded = answer.get(stream).expect("a stream is recorded");
                         assert_eq!(

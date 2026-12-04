@@ -6,6 +6,7 @@
 
 use std::ffi::OsString;
 use std::fs;
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -35,17 +36,19 @@ pub struct State {
 
 impl State {
     /// `new` makes the state a row's `tree`, `links`, `fifos`, `sockets` and `artifacts` members name,
-    /// with `executables` as the name and the bytes of each executable the build can name.
+    /// with `executables` as the name and the bytes of each executable the build can name. It binds each
+    /// socket through the opened state directory, at `/proc/self/fd/<descriptor>/<name>`, an address
+    /// whose length is independent of the scratch path's; a socket's address holds 107 bytes of path.
     pub fn new(row: &Object, executables: &[(&str, Vec<u8>)]) -> Self {
         let path = fresh(scratch_root(), "test-run-");
         let plain = path.to_str().is_some_and(|path| {
             path.bytes()
-                .all(|byte| byte.is_ascii_graphic() && !b"\"\\:".contains(&byte))
+                .all(|byte| (byte == b' ' || byte.is_ascii_graphic()) && !b"\"'\\:".contains(&byte))
         });
         assert!(
             plain,
-            "the scratch path {} holds a byte outside printable ASCII, a quote, a backslash or a colon, \
-             which the recorded texts and PATH cannot carry as they are",
+            "the scratch path {} holds a byte outside printable ASCII, a quote, an apostrophe, a \
+             backslash or a colon, which the recorded texts and PATH cannot carry as they are",
             path.display()
         );
         standins::install(&path);
@@ -76,12 +79,13 @@ impl State {
             }
         }
         if let Some(Value::Array(sockets)) = row.get("sockets") {
+            let directory = fs::File::open(&path).expect("the state directory opens");
             for name in sockets {
                 let Value::String(name) = name else {
                     panic!("a socket is named by a text");
                 };
-                std::os::unix::net::UnixListener::bind(path.join(name.to_string()))
-                    .expect("the socket is bound");
+                let short = format!("/proc/self/fd/{}/{name}", directory.as_raw_fd());
+                std::os::unix::net::UnixListener::bind(short).expect("the socket is bound");
             }
         }
         let kind = match row.get("tree") {
