@@ -996,6 +996,29 @@ every figure of spend.
   the shared deadline. Giving every case its own count of waits was
   weighed and left: no other case waits more than a quarter of the shared
   deadline.
+- 2026-12-04 05:05. `Layout` is four-byte aligned
+  (`#[repr(Rust, packed(4))]`), and a compile-time assertion holds
+  `VolumeRecord` at 112 bytes. Reason: the
+  record's shard, four bytes, took the record from 112 to 120 bytes, since
+  `Layout` ended in four bytes of padding that no neighboring field can use.
+  A zone observation holds three records a shard and the store client moves
+  a record for each read, so every tick and every recovery paid for the
+  eight bytes. Three other forms were weighed. A `VolumeId` without its
+  `vol-` prefix saves four bytes and can no longer lend its name as a
+  `&str`. One field for the record's four one-byte enums and its force mark
+  changes every literal of the record. Boxed slices for the pairs and the
+  events save sixteen bytes and take `push` from every writer. The cost that
+  stays: code reads a field of a `Layout` by value, since a reference to
+  `units` may be unaligned and the compiler refuses it.
+- 2026-12-04 05:05. `Zone::choose` builds its two candidate lists through
+  `presized`, which allocates once, at the first candidate, for the count that
+  bounds the list. Reason: a list collected from a filter starts at four
+  entries and doubles, so a choice among 32 hosts reallocated five times.
+  The bound is the zone's host count for the eligible hosts, one where the
+  caller fixes the host, and the count of eligible hosts for the attachable
+  ones. The cost that stays: a zone where few of many hosts are eligible
+  asks for more bytes in its one allocation than the collected list did,
+  eight bytes a listed host against 32 bytes for up to four candidates.
 - 2026-12-04 05:10. A retry that another unreleased action of the gate
   refuses `Busy` holds the zone. `Gate::retry` reads `Held` with `Busy` where
   another unreleased action holds the retry's host, or its transfer's target,
@@ -1062,6 +1085,15 @@ every figure of spend.
   one after another. The walk forgets its array behind the join, where every
   slot is empty, which spares the drop's look at 32 slots. The cost that
   stays is the join itself in place of the detach it replaces.
+- 2026-12-04 07:35. `Directory::new` sorts a listing's hosts and shards with
+  an unstable sort, and `ShardEntry` states an alignment of eight. Reason:
+  with `Layout` four-byte aligned a shard entry's fields end at 28 bytes,
+  and the stable sort's insertion step kept the entry it moves on the stack
+  where it kept the wider entry in registers, a few instructions more for
+  each entry moved. The order of equal keys decides nothing: a listing with
+  two entries of one host or one shard is refused whatever their order. The
+  entry's fields in another order under `repr(C)` were weighed and left the
+  stable sort two instructions an entry moved above its former count.
 - 2026-12-04 08:05. `scripts/fold-decisions.py` refuses an entry text that holds no `Reason:`, no
   decision ahead of it or no reason behind it, and one whose first line opens
   with a time. A rule of `AGENTS.md` or of a guide that has a change record
