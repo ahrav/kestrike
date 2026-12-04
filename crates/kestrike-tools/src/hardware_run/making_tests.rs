@@ -10,6 +10,7 @@ use std::sync::LazyLock;
 use super::{
     OBSERVER_OPERATIONS, Supplied, environment_digest, overlaid, readiness_wait, role_environment,
 };
+use crate::gameday::test_support::within_deadline;
 use crate::hardware_lane::{OBSERVER_SECONDS, manifest_path, read_checked};
 use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
@@ -103,6 +104,7 @@ fn arranged(scratch: &Path, row: &Object) -> String {
 #[test]
 fn every_recorded_role_environment_row_gives_the_lane_s_pairs_or_refusal() {
     let mut differing = Vec::new();
+    let mut skipped = Vec::new();
     for row in array(DOCUMENT.get("environment_rows")) {
         let row = object(Some(row));
         let name = string(row.get("name"));
@@ -110,9 +112,7 @@ fn every_recorded_role_environment_row_gives_the_lane_s_pairs_or_refusal() {
             .get("file")
             .and_then(|file| object(Some(file)).get("mode"));
         if mode.is_some() && superuser() {
-            eprintln!(
-                "{name}: skipped under the superuser, for whom the read of a file of mode 0 passes"
-            );
+            skipped.push(name);
             continue;
         }
         let scratch = Scratch::new("hardware-run-environment");
@@ -137,19 +137,15 @@ fn every_recorded_role_environment_row_gives_the_lane_s_pairs_or_refusal() {
             )),
             other => panic!("a result holds pairs or a refusal, not {other:?}"),
         };
-        let (sent, received) = std::sync::mpsc::channel();
         let (read, role) = (path.clone(), row.get("role").cloned());
         let read_label = label.clone();
-        std::thread::spawn(move || {
+        let got = within_deadline(&format!("{name}: the read of {path}"), move || {
             let supplied = match (&role, &read_label) {
                 (Some(Value::Object(role)), Some(label)) => Some(Supplied { role, label }),
                 _ => None,
             };
-            let _ = sent.send(role_environment(std::ffi::OsStr::new(&read), supplied));
+            role_environment(std::ffi::OsStr::new(&read), supplied)
         });
-        let got = received
-            .recv_timeout(std::time::Duration::from_secs(60))
-            .unwrap_or_else(|_| panic!("{name}: the read of {path} returns within its bound"));
         if let Some(Value::Object(file)) = row.get("file")
             && file.get("mode").is_some()
         {
@@ -165,6 +161,15 @@ fn every_recorded_role_environment_row_gives_the_lane_s_pairs_or_refusal() {
         differing.is_empty(),
         "rows differ:\n{}",
         differing.join("\n")
+    );
+    let unreadable: &[&str] = if superuser() {
+        &["an unreadable file"]
+    } else {
+        &[]
+    };
+    assert_eq!(
+        skipped, unreadable,
+        "the rows a missing permission holds are skipped under the superuser alone"
     );
 }
 
@@ -278,6 +283,15 @@ fn a_pair_of_the_file_wins_over_the_process_s_value_and_a_name_it_lacks_keeps_th
             (os("KESTRIKE_KEPT"), os("process")),
             (os("KESTRIKE_NEW"), os("1")),
         ]
+    );
+    let escaped = Text::from_os(std::ffi::OsStr::from_bytes(b"\x80"));
+    assert_eq!(
+        overlaid(&Vec::new(), vec![(Text::from("KESTRIKE_A"), escaped)]),
+        vec![(
+            os("KESTRIKE_A"),
+            std::ffi::OsStr::from_bytes(b"\x80").to_os_string()
+        )],
+        "a value's escaped byte is written as the byte"
     );
     assert_eq!(
         overlaid(&environ, Vec::new()),

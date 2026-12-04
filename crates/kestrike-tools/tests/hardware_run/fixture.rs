@@ -22,26 +22,37 @@ pub const STANDIN: &str = "HARDWARE_RUN_STANDIN";
 pub const HELD: &str = "HARDWARE_RUN_HELD";
 pub const RAISE: &str = "HARDWARE_RUN_RAISE";
 pub const NUL: &str = "HARDWARE_RUN_NUL";
+pub const PENDING: &str = "HARDWARE_RUN_PENDING";
+pub const STALE: &str = "HARDWARE_RUN_STALE";
 pub const ROLE_TEST: &str = "hardware_run::roles::role";
 pub const STANDIN_TEST: &str = "hardware_run::roles::standin";
 const GIT_LIMIT: Duration = Duration::from_secs(60);
 /// The longest run of one role, its stand-ins included.
 pub const ROLE_LIMIT: Duration = Duration::from_secs(120);
 
-pub static DOCUMENT: LazyLock<Object> = LazyLock::new(|| {
-    let document =
+static COMMITTED: LazyLock<Value> = LazyLock::new(|| {
+    let manifest = fs::read(top().join("scripts/hardware-profiles.json"))
+        .expect("the committed manifest reads");
+    let recorded =
         match json::parse(include_str!("run_recorded.json")).expect("the document is JSON") {
             Value::Object(document) => document,
             other => panic!("the document is an object, not {other:?}"),
         };
-    let manifest = fs::read(top().join("scripts/hardware-profiles.json"))
-        .expect("the committed manifest reads");
     assert_eq!(
         kestrike_tools::python::hexdigest(&manifest),
-        string(object(document.get("recorded")).get("manifest_sha256")),
-        "the committed manifest moved since the recording; run the recorder that the document's member `recorded` names once more at the base"
+        string(object(recorded.get("recorded")).get("manifest_sha256")),
+        "the committed manifest moved since the recording; run the recorder that the document's member `recorded` names against a checkout that holds the moved manifest"
     );
-    document
+    json::parse(std::str::from_utf8(&manifest).expect("the committed manifest is UTF-8"))
+        .expect("the committed manifest is JSON")
+});
+
+pub static DOCUMENT: LazyLock<Object> = LazyLock::new(|| {
+    LazyLock::force(&COMMITTED);
+    match json::parse(include_str!("run_recorded.json")).expect("the document is JSON") {
+        Value::Object(document) => document,
+        other => panic!("the document is an object, not {other:?}"),
+    }
 });
 
 pub fn object(value: Option<&Value>) -> &Object {
@@ -100,10 +111,8 @@ fn top() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-fn committed() -> Value {
-    let text = fs::read_to_string(top().join("scripts/hardware-profiles.json"))
-        .expect("the committed manifest reads");
-    json::parse(&text).expect("the committed manifest is JSON")
+pub fn committed() -> Value {
+    COMMITTED.clone()
 }
 
 fn step<'a>(target: &'a mut Value, key: &Value) -> &'a mut Value {
@@ -122,9 +131,8 @@ fn at<'a>(document: &'a mut Value, path: &[Value]) -> &'a mut Value {
     path.iter().fold(document, |target, key| step(target, key))
 }
 
-/// `edited` is the committed manifest with each op of `ops` applied in order: `set`, `del`,
-/// `append`, `copy` from another path, and `keys`, which replaces an object with the list of its
-/// keys.
+/// `edited` is the committed manifest with each op of `ops` applied in order: `set` of an object's
+/// key and `del` of one.
 pub fn edited(ops: &[Value]) -> Value {
     let mut document = committed();
     for op in ops {
@@ -132,41 +140,20 @@ pub fn edited(ops: &[Value]) -> Value {
         let name = string(op.first());
         let path = array(op.get(1));
         let (last, parents) = path.split_last().expect("an edit names a key");
-        let value = match name.as_str() {
-            "copy" => Some(at(&mut document, array(op.get(2))).clone()),
-            _ => op.get(2).cloned(),
+        let Value::String(key) = last else {
+            panic!("an object's key is a text");
         };
-        let target = at(&mut document, parents);
-        match (name.as_str(), target) {
-            ("set" | "copy", Value::Object(object)) => {
-                let Value::String(key) = last else {
-                    panic!("an object's key is a text");
-                };
-                object.insert(key.clone(), value.expect("the edit holds a value"));
-            }
-            ("set", Value::Array(items)) => {
-                let at: usize = match last {
-                    Value::Integer(at) => at.to_string().parse().expect("an index"),
-                    other => panic!("an index, not {other:?}"),
-                };
-                items[at] = value.expect("the edit holds a value");
+        match (name.as_str(), at(&mut document, parents)) {
+            ("set", Value::Object(object)) => {
+                object.insert(
+                    key.clone(),
+                    op.get(2).cloned().expect("the edit holds a value"),
+                );
             }
             ("del", Value::Object(object)) => {
                 object
-                    .remove(&string(Some(last)))
+                    .remove(&key.to_string())
                     .expect("the deleted key stands");
-            }
-            ("append", target) => match step(target, last) {
-                Value::Array(items) => items.push(value.expect("the edit holds a value")),
-                other => panic!("an array, not {other:?}"),
-            },
-            ("keys", target) => {
-                let keyed = step(target, last);
-                let keys = object(Some(keyed))
-                    .iter()
-                    .map(|(key, _)| Value::String(key.clone()))
-                    .collect();
-                *keyed = Value::Array(keys);
             }
             (name, target) => panic!("no op {name} on {target:?}"),
         }
@@ -180,7 +167,7 @@ pub fn edited(ops: &[Value]) -> Value {
 fn repository(tree: &Path, kind: &str) -> String {
     fs::create_dir(tree).expect("the tree is made");
     fs::write(tree.join("tracked.txt"), "one\n").expect("the tracked file is written");
-    git(tree, &["init", "-q"]);
+    git(tree, &["init", "-q", "--template="]);
     git(tree, &["add", "tracked.txt"]);
     git(tree, &["commit", "-q", "-m", "init"]);
     let head = git(tree, &["rev-parse", "HEAD"]);
@@ -208,6 +195,8 @@ fn git(tree: &Path, args: &[&str]) -> Vec<u8> {
             "user.email=t@t",
             "-c",
             "init.defaultBranch=main",
+            "-c",
+            "core.hooksPath=/dev/null",
             "-C",
         ])
         .arg(tree)
@@ -260,6 +249,7 @@ impl State {
             fs::create_dir(path.join(directory)).expect("the directory is made");
         }
         executable(&path.join("cargo"), &wrapper("cargo"));
+        executable(&path.join("bin/cargo"), &wrapper("cargo"));
         executable(&path.join("bin/rustc"), &wrapper("rustc"));
         let kind = match row.get("tree") {
             Some(Value::String(kind)) => kind.to_string(),
@@ -278,23 +268,47 @@ impl State {
             fs::write(path.join("manifest.json"), json::line(&edited(ops)))
                 .expect("the manifest is written");
         }
-        if let Some(Value::Array(dirs)) = row.get("dirs") {
-            for name in dirs {
-                fs::create_dir_all(path.join(string(Some(name))))
-                    .expect("the row's directory is made");
-            }
+        let dirs: Vec<String> = match row.get("dirs") {
+            Some(Value::Array(dirs)) => dirs.iter().map(|name| string(Some(name))).collect(),
+            _ => Vec::new(),
+        };
+        let files: Vec<(String, String)> = match row.get("files") {
+            Some(Value::Object(files)) => files
+                .iter()
+                .map(|(name, text)| (name.to_string(), string(Some(text))))
+                .collect(),
+            _ => Vec::new(),
+        };
+        let links: Vec<(String, String)> = match row.get("links") {
+            Some(Value::Object(links)) => links
+                .iter()
+                .map(|(name, target)| (name.to_string(), string(Some(target))))
+                .collect(),
+            _ => Vec::new(),
+        };
+        let names = dirs
+            .iter()
+            .chain(files.iter().map(|(name, _)| name))
+            .chain(links.iter().map(|(name, _)| name));
+        for name in names {
+            assert!(
+                !name.is_empty()
+                    && Path::new(name)
+                        .components()
+                        .all(|part| matches!(part, std::path::Component::Normal(_))),
+                "the row's name {name:?} stands inside the state"
+            );
         }
-        if let Some(Value::Object(files)) = row.get("files") {
-            for (name, text) in files.iter() {
-                fs::write(path.join(name.to_string()), string(Some(text)))
-                    .expect("the row's file is written");
-            }
+        for name in &dirs {
+            fs::create_dir_all(path.join(name)).expect("the row's directory is made");
         }
-        if let Some(Value::Object(links)) = row.get("links") {
-            for (name, target) in links.iter() {
-                std::os::unix::fs::symlink(string(Some(target)), path.join(name.to_string()))
-                    .expect("the row's link is made");
-            }
+        for (name, text) in &files {
+            fs::write(path.join(name), text).expect("the row's file is written");
+        }
+        let root = path.to_str().expect("the scratch path is UTF-8");
+        for (name, target) in &links {
+            std::os::unix::fs::symlink(target.replace("<state>", root), path.join(name))
+                .expect("the row's link is made");
         }
         Self { path, revision }
     }
@@ -307,25 +321,15 @@ impl State {
         .replace("<revision>", &self.revision)
     }
 
-    /// `command` configures `/bin/sh` to run the role in `tree` with the marked `arguments` after
-    /// the shell text `ahead`, with `redirects` on the role's own `exec`. The role's environment is
-    /// the state's `PATH` and Git settings, `RUSTFLAGS`, `KESTRIKE_PEER`, the variables of the
-    /// stand-ins and each pair of `extra`.
+    /// `command` configures `/bin/sh` to run the role in `tree` with the marked `arguments`, through
+    /// the shell words `via` ahead of the role, with `redirects` on the role's own `exec`. The
+    /// role's environment includes `HOME` (the state directory), the state's `PATH` and Git
+    /// settings, `RUSTFLAGS`, `KESTRIKE_PEER`, the variables of the stand-ins and each pair of
+    /// `extra`.
     pub fn command(
         &self,
         arguments: &[String],
         extra: &[(String, String)],
-        ahead: &str,
-        redirects: &str,
-    ) -> Command {
-        self.command_via(arguments, extra, ahead, "", redirects)
-    }
-
-    pub fn command_via(
-        &self,
-        arguments: &[String],
-        extra: &[(String, String)],
-        ahead: &str,
         via: &str,
         redirects: &str,
     ) -> Command {
@@ -335,7 +339,7 @@ impl State {
         command
             .arg("-c")
             .arg(format!(
-                "{ahead}{}exec {via}\"$0\" \"$@\" 3>&1 4>&2 1>/dev/null 2>/dev/null{redirects}",
+                "{}exec {via}\"$0\" \"$@\" 3>&1 4>&2 1>/dev/null 2>/dev/null{redirects}",
                 shell_token(STARTS)
             ))
             .arg(&exe)
@@ -362,14 +366,7 @@ impl State {
     /// `role` runs the role to its end within [`ROLE_LIMIT`].
     pub fn role(&self, arguments: &[String], extra: &[(String, String)]) -> Ended {
         let output = bounded(self.command(arguments, extra, "", ""), ROLE_LIMIT);
-        for name in ["role.failed", "standin.failed"] {
-            let failed = self.path.join(name);
-            assert!(
-                !failed.exists(),
-                "{name}: {}",
-                fs::read_to_string(&failed).unwrap_or_default()
-            );
-        }
+        self.checked();
         Ended {
             code: output.status.code(),
             out: String::from_utf8(output.stdout).expect("the role writes UTF-8"),
@@ -421,11 +418,59 @@ impl State {
     }
 
     pub fn calls(&self) -> Vec<String> {
-        fs::read_to_string(self.path.join("calls.txt"))
-            .unwrap_or_default()
-            .lines()
-            .map(str::to_owned)
-            .collect()
+        let text = match fs::read_to_string(self.path.join("calls.txt")) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(error) => panic!("the stand-ins' calls read: {error}"),
+        };
+        text.lines().map(str::to_owned).collect()
+    }
+
+    /// `checked` panics with the text of a panic of the role or of a stand-in.
+    pub fn checked(&self) {
+        for name in ["role.failed", "standin.failed"] {
+            let failed = self.path.join(name);
+            assert!(
+                !failed.exists(),
+                "{name}: {}",
+                fs::read_to_string(&failed).unwrap_or_default()
+            );
+        }
+    }
+
+    /// `run_directories` lists each entry of the state's two artifacts directories; a missing
+    /// directory contributes zero entries, and any other listing error causes a panic.
+    pub fn run_directories(&self) -> Vec<PathBuf> {
+        let mut found = Vec::new();
+        for root in [
+            self.path.join("artifacts"),
+            self.path.join("tree/target/hardware"),
+        ] {
+            let entries = match fs::read_dir(&root) {
+                Ok(entries) => entries,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => panic!("{}: {error}", root.display()),
+            };
+            for entry in entries {
+                found.push(entry.expect("the artifacts list").path());
+            }
+        }
+        found
+    }
+
+    /// `untouched` asserts that the role called no stand-in, made no run directory and reached no
+    /// registry check.
+    pub fn untouched(&self) {
+        assert_eq!(self.calls(), Vec::<String>::new(), "no stand-in runs");
+        assert_eq!(
+            self.run_directories(),
+            Vec::<PathBuf>::new(),
+            "no run directory is made"
+        );
+        assert!(
+            !self.path.join("registry.seen").exists(),
+            "the registry check is not called"
+        );
     }
 }
 
@@ -481,11 +526,13 @@ const REAP: Duration = Duration::from_secs(10);
 pub fn killed(child: &mut Child) -> bool {
     let _ = child.kill();
     let begun = Instant::now();
-    while begun.elapsed() < REAP {
+    loop {
         if matches!(child.try_wait(), Ok(Some(_))) {
             return true;
         }
-        thread::sleep(Duration::from_millis(10));
+        let Some(left) = REAP.checked_sub(begun.elapsed()) else {
+            return false;
+        };
+        thread::sleep(left.min(Duration::from_millis(10)));
     }
-    false
 }

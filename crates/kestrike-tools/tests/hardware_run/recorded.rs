@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use kestrike_tools::json::{self, Value};
 
-use super::fixture::{DOCUMENT, State, array, object, string};
+use super::fixture::{DOCUMENT, State, array, committed, edited, object, string};
 
 const PREFIX: &str = "spdk-volume/owner: not credited: ";
 
@@ -37,6 +37,15 @@ fn every_recorded_row_of_run_gives_the_lane_s_exit_lines_events_and_receipt() {
             .iter()
             .map(|arg| string(Some(arg)))
             .collect();
+        if let Some(Value::Object(env)) = row.get("env") {
+            for (name, _) in env.iter() {
+                assert_eq!(
+                    name.to_string(),
+                    "KESTRIKE_HARDWARE_PLATFORM",
+                    "{name}: a row sets the platform's variable alone"
+                );
+            }
+        }
         let environment: Vec<(String, String)> = match row.get("env") {
             Some(Value::Object(env)) => env
                 .iter()
@@ -120,20 +129,42 @@ fn every_recorded_row_of_run_gives_the_lane_s_exit_lines_events_and_receipt() {
             .iter()
             .map(|call| call.split(' ').next().unwrap_or_default().to_owned())
             .collect();
-        let made = run_directories(&state);
-        let taken: Vec<String> = match row.get("dirs") {
-            Some(Value::Array(dirs)) => dirs.iter().map(|dir| string(Some(dir))).collect(),
+        let made = state.run_directories();
+        let taken: Vec<PathBuf> = match row.get("dirs") {
+            Some(Value::Array(dirs)) => dirs
+                .iter()
+                .map(|dir| state.path.join(string(Some(dir))))
+                .collect(),
             _ => Vec::new(),
         };
-        let new: Vec<&String> = made
-            .iter()
-            .filter(|name| {
-                !taken
-                    .iter()
-                    .any(|dir| dir.rsplit('/').next() == Some(name.as_str()))
-            })
-            .collect();
+        let new: Vec<&PathBuf> = made.iter().filter(|path| !taken.contains(path)).collect();
         let unwritten = name == "a receipt that cannot be written";
+        let refused =
+            matches!(row.get("registry"), Some(Value::String(kind)) if *kind == "refused");
+        let reached = result.get("receipt").is_some() || unwritten || refused;
+        match fs::read_to_string(state.path.join("registry.seen")) {
+            Ok(seen) if reached => {
+                let wanted = if arguments
+                    .iter()
+                    .any(|argument| argument == "<state>/manifest.json")
+                {
+                    edited(array(row.get("manifest")))
+                } else {
+                    committed()
+                };
+                let seen = json::parse(&seen).expect("the seen profiles are JSON");
+                if Some(&seen) != object(Some(&wanted)).get("profiles") {
+                    found.push(
+                        "the registry check took other profiles than the manifest's".to_owned(),
+                    );
+                }
+            }
+            Ok(_) => {
+                found.push("the registry check ran ahead of a refusal of the making".to_owned())
+            }
+            Err(_) if reached => found.push("the registry check did not run".to_owned()),
+            Err(_) => {}
+        }
         let expected_calls: Option<&[&str]> = match failure.as_deref() {
             None if unwritten => Some(&["metadata", "rustc", "version", "build"]),
             None => Some(&[]),
@@ -176,40 +207,10 @@ fn every_recorded_row_of_run_gives_the_lane_s_exit_lines_events_and_receipt() {
 
 /// `receipts` lists each `receipt.json` one level under the state's two artifacts directories.
 fn receipts(state: &State) -> Vec<PathBuf> {
-    let mut found = Vec::new();
-    for root in [
-        state.path.join("artifacts"),
-        state.path.join("tree/target/hardware"),
-    ] {
-        let Ok(entries) = fs::read_dir(&root) else {
-            continue;
-        };
-        for entry in entries {
-            let receipt = entry
-                .expect("the artifacts list")
-                .path()
-                .join("receipt.json");
-            if receipt.is_file() {
-                found.push(receipt);
-            }
-        }
-    }
-    found
-}
-
-fn run_directories(state: &State) -> Vec<String> {
-    let mut found = Vec::new();
-    for root in [
-        state.path.join("artifacts"),
-        state.path.join("tree/target/hardware"),
-    ] {
-        let Ok(entries) = fs::read_dir(&root) else {
-            continue;
-        };
-        for entry in entries {
-            let name = entry.expect("the artifacts list").file_name();
-            found.push(name.to_string_lossy().into_owned());
-        }
-    }
-    found
+    state
+        .run_directories()
+        .into_iter()
+        .map(|run| run.join("receipt.json"))
+        .filter(|receipt| receipt.is_file())
+        .collect()
 }

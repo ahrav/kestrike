@@ -14,7 +14,8 @@ use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::text::Text;
 
 use super::fixture::{
-    HELD, NUL, RAISE, ROLE_TEST, STANDIN, STANDIN_STARTS, STANDIN_TEST, STARTS, STATE,
+    HELD, NUL, PENDING, RAISE, ROLE_TEST, STALE, STANDIN, STANDIN_STARTS, STANDIN_TEST, STARTS,
+    STATE,
 };
 use crate::restart::{role_needs_its_token, started_by_shell};
 
@@ -109,9 +110,40 @@ fn role() {
     let sources = FactSources::new(&proc, &sys, &kernel, &boot);
     report("held.before");
     let mut arguments = passed_arguments();
-    if std::env::var_os(NUL).is_some() {
+    if let Ok(spelled) = std::env::var(NUL) {
         arguments.push(OsString::from("--artifacts"));
-        arguments.push(OsString::from("x\0y/../a"));
+        arguments.push(OsString::from(spelled.replace("%00", "\0")));
+    }
+    fs::write(state.join("role.pid"), format!("{}\n", std::process::id()))
+        .expect("the role's id is written");
+    if let Ok(stale) = std::env::var(STALE) {
+        let (signal, disposition) = match stale.as_str() {
+            "15" => (libc::SIGTERM, libc::SIG_DFL),
+            "2" => (libc::SIGINT, libc::SIG_IGN),
+            other => panic!("no stale registration for {other}"),
+        };
+        // SAFETY: the registered action is an empty closure, which is async-signal-safe.
+        let id = unsafe { signal_hook::low_level::register(signal, || {}) }
+            .expect("the earlier registration stands");
+        assert!(
+            signal_hook::low_level::unregister(id),
+            "the earlier registration is removed"
+        );
+        // SAFETY: `signal` sets the disposition of `signal` and reads no memory of the caller.
+        assert_ne!(unsafe { libc::signal(signal, disposition) }, libc::SIG_ERR);
+    }
+    if let Ok(pending) = std::env::var(PENDING) {
+        let signal: libc::c_int = pending.parse().expect("a signal is a number");
+        // SAFETY: `raise` sends `signal` to the calling thread and reads no memory of the caller.
+        assert_eq!(unsafe { libc::raise(signal) }, 0, "the signal is raised");
+        // SAFETY: `sigpending` writes the pending set into `set`, a zeroed `sigset_t` this frame
+        // owns, and `sigismember` reads it.
+        let held = unsafe {
+            let mut set: libc::sigset_t = std::mem::zeroed();
+            assert_eq!(libc::sigpending(&mut set), 0, "the pending set reads");
+            libc::sigismember(&set, signal)
+        };
+        assert_eq!(held, 1, "signal {signal} is pending ahead of run");
     }
     let code = run(&top, &arguments, sources, registry, &mut out, &mut err)
         .expect("the streams take the role's lines");
@@ -130,7 +162,8 @@ fn the_role_acts_only_where_it_claims_its_token() {
 }
 
 /// `standin` appends its call to `calls.txt`, writes the targets of its open descriptors to
-/// `fds.<call>`, and then writes the bytes and exits with the status that `replay.json` gives the
+/// `fds.<call>` and its `KESTRIKE_MAPPINGS` to `env.<call>`, and then writes the bytes and exits with
+/// the status that `replay.json` gives the
 /// call. Where the file `hang` names the call, it publishes its process id in `<call>.pid` and
 /// sleeps for [`HANG`] first.
 #[test]
@@ -191,6 +224,8 @@ fn standin() {
         }
     }
     fs::write(state.join(format!("fds.{call}")), targets).expect("the descriptors are written");
+    let mappings = std::env::var("KESTRIKE_MAPPINGS").unwrap_or_default();
+    fs::write(state.join(format!("env.{call}")), mappings).expect("the mapping is written");
     if fs::read_to_string(state.join("hang")).is_ok_and(|hang| hang.trim() == call) {
         let staged = state.join(format!("{call}.staged"));
         fs::write(&staged, format!("{}\n", std::process::id())).expect("the id is staged");

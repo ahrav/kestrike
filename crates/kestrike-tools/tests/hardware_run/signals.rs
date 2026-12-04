@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 use kestrike_tools::json::{self, Object, Value};
 
 use super::fixture::{
-    DOCUMENT, Ended, RAISE, ROLE_LIMIT, STANDIN_STARTS, STATE, State, array, killed, object,
-    published, string, waited,
+    DOCUMENT, Ended, PENDING, RAISE, ROLE_LIMIT, STALE, STANDIN_STARTS, STATE, State, array,
+    killed, object, published, string, waited,
 };
 use crate::process_support::Pinned;
 use crate::restart::bounded;
@@ -70,6 +70,7 @@ fn interrupted_during(call: &str) {
         "the hung stand-in is found among the role's processes"
     );
     let status = signalled(role, libc::SIGTERM);
+    state.checked();
     assert_eq!(status.code(), Some(5), "{status:?}");
     let section = section(&state);
     assert_eq!(
@@ -91,6 +92,18 @@ struct Role(Option<Child>);
 impl Drop for Role {
     fn drop(&mut self) {
         if let Some(mut child) = self.0.take() {
+            if let Ok(pid) = libc::pid_t::try_from(child.id()) {
+                // SAFETY: `kill` sends SIGTERM to the role, which this guard holds unreaped, and
+                // reads no memory.
+                unsafe { libc::kill(pid, libc::SIGTERM) };
+                let begun = Instant::now();
+                while begun.elapsed() < Duration::from_secs(10) {
+                    if matches!(child.try_wait(), Ok(Some(_))) {
+                        return;
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                }
+            }
             let _ = killed(&mut child);
         }
     }
@@ -98,7 +111,7 @@ impl Drop for Role {
 
 fn hung(state: &State, call: &str, via: &str) -> (Role, Pinned, libc::pid_t) {
     fs::write(state.path.join("hang"), call).expect("the hang is written");
-    let mut command = state.command_via(&arguments(), &[], "", via, "");
+    let mut command = state.command(&arguments(), &[], via, "");
     command.stdout(Stdio::null()).stderr(Stdio::null());
     let role = Role(Some(command.spawn().expect("the role starts")));
     let pid = published(&state.path.join(format!("{call}.pid")));
@@ -133,6 +146,7 @@ fn a_hangup_takes_its_default_action_and_leaves_no_end_event() {
     let state = State::new(clean());
     let (role, standin, _) = hung(&state, "build", "/usr/bin/env --default-signal=HUP ");
     let status = signalled(role, libc::SIGHUP);
+    state.checked();
     assert_eq!(status.signal(), Some(libc::SIGHUP), "{status:?}");
     assert!(
         state.events("ep-1").is_empty(),
@@ -142,6 +156,7 @@ fn a_hangup_takes_its_default_action_and_leaves_no_end_event() {
     let control = State::new(clean());
     let (role, standin, _) = hung(&control, "build", "/usr/bin/env --default-signal=HUP ");
     let status = signalled(role, libc::SIGTERM);
+    control.checked();
     assert_eq!(status.code(), Some(5), "{status:?}");
     assert_eq!(statuses(&control), [("end".to_owned(), "5".to_owned())]);
     ends(&standin);
@@ -206,15 +221,10 @@ fn the_role_keeps_the_first_of_two_signals() {
 fn a_start_with_sigchld_ignored_is_refused_ahead_of_the_first_child() {
     let state = State::new(clean());
     let output = bounded(
-        state.command_via(
-            &arguments(),
-            &[],
-            "",
-            "/usr/bin/env --ignore-signal=CHLD ",
-            "",
-        ),
+        state.command(&arguments(), &[], "/usr/bin/env --ignore-signal=CHLD ", ""),
         ROLE_LIMIT,
     );
+    state.checked();
     let out = String::from_utf8(output.stdout).expect("the role writes UTF-8");
     assert_eq!(output.status.code(), Some(2), "{out}");
     assert_eq!(
@@ -222,22 +232,32 @@ fn a_start_with_sigchld_ignored_is_refused_ahead_of_the_first_child() {
         "rejected input: SIGCHLD is ignored, so the child's exit cannot be read\n"
     );
     assert_eq!(statuses(&state), [("end".to_owned(), "2".to_owned())]);
-    assert_eq!(state.calls(), Vec::<String>::new(), "no stand-in runs");
-    assert!(
-        !state.path.join("artifacts").exists(),
-        "no run directory is made"
-    );
-    let control = State::new(clean());
+    state.untouched();
+    let mut nobody = arguments();
+    let at = nobody
+        .iter()
+        .position(|argument| argument == "owner")
+        .expect("the arguments name the role");
+    nobody[at] = "nobody".to_owned();
+    let refused = State::new(clean());
     let output = bounded(
-        control.command_via(
-            &arguments(),
-            &[],
-            "",
-            "/usr/bin/env --default-signal=CHLD ",
-            "",
-        ),
+        refused.command(&nobody, &[], "/usr/bin/env --ignore-signal=CHLD ", ""),
         ROLE_LIMIT,
     );
+    refused.checked();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert_eq!(
+        String::from_utf8(output.stdout).expect("the role writes UTF-8"),
+        "rejected input: no role 'nobody' in profile 'spdk-volume'\n",
+        "the making refuses the role ahead of the SIGCHLD check"
+    );
+    refused.untouched();
+    let control = State::new(clean());
+    let output = bounded(
+        control.command(&arguments(), &[], "/usr/bin/env --default-signal=CHLD ", ""),
+        ROLE_LIMIT,
+    );
+    control.checked();
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     assert!(
         !control.calls().is_empty(),
@@ -265,9 +285,10 @@ fn holders(state: &State) -> Vec<String> {
 fn no_child_of_the_role_holds_a_descriptor_the_role_inherited() {
     let state = State::new(clean());
     fs::write(state.path.join("held"), "").expect("the held file is written");
-    let held = [(super::fixture::HELD.to_owned(), "5,6,9".to_owned())];
+    let held = [(super::fixture::HELD.to_owned(), "3,4,5,6,9".to_owned())];
     let opened = " 5<\"$HARDWARE_RUN_STATE/held\" 6<\"$HARDWARE_RUN_STATE/held\" 9<\"$HARDWARE_RUN_STATE/held\"";
     let output = bounded(state.command(&arguments(), &held, "", opened), ROLE_LIMIT);
+    state.checked();
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     for call in ["version", "metadata", "rustc", "build"] {
         assert!(
@@ -283,7 +304,7 @@ fn no_child_of_the_role_holds_a_descriptor_the_role_inherited() {
     let report = |name: &str| {
         fs::read_to_string(state.path.join(name)).expect("the role reports its descriptor")
     };
-    let each = |state: &str| format!("5 {state}\n6 {state}\n9 {state}\n");
+    let each = |state: &str| format!("3 {state}\n4 {state}\n5 {state}\n6 {state}\n9 {state}\n");
     assert_eq!(report("held.before"), each("open inherited by children"));
     assert_eq!(report("held.registry"), each("open close-on-exec"));
     assert_eq!(report("held.report"), each("open close-on-exec"));
@@ -310,6 +331,7 @@ fn no_child_of_the_role_holds_a_descriptor_the_role_inherited() {
 fn under_one_pipe_the_receipt_line_stands_ahead_of_the_verdict() {
     let state = State::new(clean());
     let output = bounded(state.command(&arguments(), &[], "", " 4>&3"), ROLE_LIMIT);
+    state.checked();
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     let out = String::from_utf8(output.stdout).expect("the role writes UTF-8");
     let lines: Vec<&str> = out.lines().collect();
@@ -327,10 +349,8 @@ fn a_signal_the_role_started_with_ignored_is_recorded_all_the_same() {
         let state = State::new(clean());
         let via = format!("/usr/bin/env --ignore-signal={trap} ");
         let raise = [(RAISE.to_owned(), signal.to_owned())];
-        let output = bounded(
-            state.command_via(&arguments(), &raise, "", &via, ""),
-            ROLE_LIMIT,
-        );
+        let output = bounded(state.command(&arguments(), &raise, &via, ""), ROLE_LIMIT);
+        state.checked();
         assert_eq!(output.status.code(), Some(5), "{trap}: {output:?}");
         assert_eq!(
             string(section(&state).get("first_failure")),
@@ -342,17 +362,78 @@ fn a_signal_the_role_started_with_ignored_is_recorded_all_the_same() {
 
 #[test]
 fn a_signal_blocked_at_the_start_is_recorded_once_the_handlers_stand() {
-    let state = State::new(clean());
-    let raise = [(RAISE.to_owned(), "15".to_owned())];
-    let blocked = "/usr/bin/env --block-signal=TERM ";
-    let output = bounded(
-        state.command_via(&arguments(), &raise, "", blocked, ""),
-        ROLE_LIMIT,
-    );
-    assert_eq!(output.status.code(), Some(5), "{output:?}");
-    assert_eq!(
-        string(section(&state).get("first_failure")),
-        "interrupted by signal 15"
+    for (trap, signal) in [("TERM", "15"), ("INT", "2")] {
+        let state = State::new(clean());
+        let raise = [(RAISE.to_owned(), signal.to_owned())];
+        let blocked = format!("/usr/bin/env --block-signal={trap} ");
+        let output = bounded(
+            state.command(&arguments(), &raise, &blocked, ""),
+            ROLE_LIMIT,
+        );
+        state.checked();
+        assert_eq!(output.status.code(), Some(5), "{trap}: {output:?}");
+        assert_eq!(
+            string(section(&state).get("first_failure")),
+            format!("interrupted by signal {signal}")
+        );
+        assert_eq!(statuses(&state), [("end".to_owned(), "5".to_owned())]);
+    }
+}
+
+#[test]
+fn a_signal_pending_ahead_of_run_arrives_once_the_handlers_stand() {
+    for (trap, signal) in [("TERM", "15"), ("INT", "2")] {
+        let state = State::new(clean());
+        let pending = [(PENDING.to_owned(), signal.to_owned())];
+        let blocked = format!("/usr/bin/env --default-signal={trap} --block-signal={trap} ");
+        let output = bounded(
+            state.command(&arguments(), &pending, &blocked, ""),
+            ROLE_LIMIT,
+        );
+        state.checked();
+        assert_eq!(output.status.code(), Some(5), "{trap}: {output:?}");
+        let section = section(&state);
+        assert_eq!(
+            string(section.get("first_failure")),
+            format!("interrupted by signal {signal}")
+        );
+        assert_eq!(section.get("credited"), Some(&Value::Bool(false)));
+        assert_eq!(statuses(&state), [("end".to_owned(), "5".to_owned())]);
+        assert_eq!(
+            state.calls(),
+            Vec::<String>::new(),
+            "{trap}: no stand-in runs"
+        );
+        assert_eq!(
+            state.left(),
+            Vec::<String>::new(),
+            "{trap}: no process is left"
+        );
+    }
+}
+
+#[test]
+fn a_registration_left_from_earlier_in_the_process_is_refused_ahead_of_the_first_child() {
+    for signal in ["15", "2"] {
+        let state = State::new(clean());
+        let stale = [(STALE.to_owned(), signal.to_owned())];
+        let ended = state.role(&arguments(), &stale);
+        assert_eq!(ended.code, Some(2), "{signal}: {}{}", ended.out, ended.err);
+        assert_eq!(
+            ended.out,
+            format!(
+                "rejected input: the signal handlers cannot be installed: signal {signal} keeps its \
+                 default or ignored disposition behind its registration\n"
+            )
+        );
+        assert_eq!(statuses(&state), [("end".to_owned(), "2".to_owned())]);
+        state.untouched();
+    }
+    let (control, ended) = raised("");
+    assert_eq!(ended.code, Some(2), "{}{}", ended.out, ended.err);
+    assert!(
+        !control.calls().is_empty(),
+        "with no earlier registration the stand-ins run"
     );
 }
 

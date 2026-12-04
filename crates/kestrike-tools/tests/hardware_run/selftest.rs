@@ -4,7 +4,7 @@ use kestrike_tools::hardware_lane::judge;
 use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::text::Text;
 
-use super::fixture::{DOCUMENT, State, array, edited, object, string};
+use super::fixture::{DOCUMENT, NUL, State, array, edited, object, string};
 
 /// `supported` is the recorded row of the modified tree: its manifest edits make the platform row
 /// `x86_64-nitro-ebs` the scratch host's.
@@ -84,11 +84,19 @@ fn write(state: &State, manifest: &Value) {
         .expect("the manifest is written");
 }
 
-fn receipt_section(err: &str) -> Object {
+fn receipt_section(state: &State, err: &str) -> Object {
     let path = err
         .strip_prefix("receipt: ")
         .and_then(|rest| rest.strip_suffix('\n'))
         .expect("the run names its receipt");
+    let run = std::path::Path::new(path)
+        .parent()
+        .expect("the receipt stands in its run directory");
+    assert_eq!(
+        run.parent(),
+        Some(state.path.join("artifacts").as_path()),
+        "the receipt {path} stands in a run directory of the case's artifacts"
+    );
     let receipt = json::parse(&fs::read_to_string(path).expect("the receipt reads")).expect("JSON");
     object(object(Some(&receipt)).get("hardware")).clone()
 }
@@ -100,7 +108,7 @@ fn a_modified_tree_builds_and_runs_nothing() {
     let state = State::new(&row);
     let ended = state.role(&lane_arguments("spdk-volume", "owner"), &[]);
     assert_eq!(ended.code, Some(1), "{}{}", ended.out, ended.err);
-    let section = receipt_section(&ended.err);
+    let section = receipt_section(&state, &ended.err);
     assert_eq!(section.get("dirty"), Some(&Value::Bool(true)));
     assert!(string(section.get("first_failure")).contains("modified tree"));
     let built = |state: &State| state.calls().iter().any(|call| call.starts_with("build"));
@@ -151,6 +159,7 @@ fn a_refused_role_file_still_records_the_role_s_end() {
         seen,
         [("owner".to_owned(), "end".to_owned(), "2".to_owned())]
     );
+    state.untouched();
 }
 
 #[test]
@@ -179,6 +188,7 @@ fn a_case_naming_half_a_channel_is_rejected() {
     let ended = state.role(&lane_arguments("spdk-containment", "owner"), &[]);
     assert_eq!(ended.code, Some(2), "{}{}", ended.out, ended.err);
     assert!(format!("{}{}", ended.out, ended.err).contains("names half a channel"));
+    state.untouched();
 }
 
 type Edit = fn(&mut Value);
@@ -555,8 +565,26 @@ fn a_malformed_manifest_or_uncovered_registry_row_is_rejected() {
                 ended.code, ended.out, ended.err
             ));
         }
+        if !state.calls().is_empty()
+            || !state.run_directories().is_empty()
+            || state.path.join("registry.seen").exists()
+        {
+            wrong.push(format!("edit {at}: a stage behind the making ran"));
+        }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    let (retries, reason) = MALFORMED[0];
+    let mut manifest = base();
+    retries(&mut manifest);
+    write(&state, &manifest);
+    let ended = state.role(&lane_arguments("spdk-volume", "nobody"), &[]);
+    assert_eq!(ended.code, Some(2), "{}{}", ended.out, ended.err);
+    assert!(
+        ended.out.contains(reason) && !ended.out.contains("no role"),
+        "the manifest's check comes ahead of the role's lookup: {}",
+        ended.out
+    );
+    state.untouched();
     let state = State::new(supported());
     let mut manifest = base();
     removed(&mut manifest, &["profiles", "prerequisites"]);
@@ -582,6 +610,12 @@ fn a_malformed_manifest_or_uncovered_registry_row_is_rejected() {
         "the check takes the manifest's profiles"
     );
     assert!(object(Some(&seen)).get("prerequisites").is_none());
+    assert_eq!(state.calls(), Vec::<String>::new(), "no stand-in runs");
+    assert!(
+        state.run_directories().is_empty(),
+        "a refused registry makes no run directory"
+    );
+    let profiles = node(&mut manifest, &["profiles"]).clone();
     let top = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let arguments = ["--profile", "spdk-volume", "--manifest"].map(std::ffi::OsString::from);
     let mut arguments = arguments.to_vec();
@@ -591,7 +625,10 @@ fn a_malformed_manifest_or_uncovered_registry_row_is_rejected() {
     let code = judge(
         &top,
         &arguments,
-        |_| Err(uncovered.clone()),
+        |given: &Value| {
+            assert_eq!(given, &profiles, "judge takes the manifest's profiles");
+            Err(uncovered.clone())
+        },
         || Ok::<_, String>("revision".to_owned()),
         &mut out,
         &mut err,
@@ -621,7 +658,7 @@ fn a_role_whose_build_succeeds_ends_uncredited_with_no_case_run() {
         "spdk-volume/owner: not credited: no case of spdk-volume/owner ran: this library does not run a \
          role's cases yet\n"
     );
-    let section = receipt_section(&ended.err);
+    let section = receipt_section(&state, &ended.err);
     let executable = object(section.get("executable"));
     let fake = state.path.join("pkg/kestrike-fake");
     assert_eq!(
@@ -736,11 +773,29 @@ fn a_host_fact_the_lane_handles_is_the_first_failure_with_exit_2() {
         ended.out,
         format!("spdk-volume/owner: not credited: {failure}\n")
     );
-    let section = receipt_section(&ended.err);
+    let section = receipt_section(&state, &ended.err);
     assert_eq!(string(section.get("first_failure")), failure);
     assert_eq!(section.get("credited"), Some(&Value::Bool(false)));
-    assert!(section.get("host").is_none(), "the receipt holds no host");
+    let mut members: Vec<String> = section.iter().map(|(key, _)| key.to_string()).collect();
+    members.sort();
+    assert_eq!(
+        members,
+        [
+            "attempts_allowed",
+            "cases",
+            "credited",
+            "environment_file",
+            "episode",
+            "first_failure",
+            "manifest_sha256",
+            "profile",
+            "retries",
+            "role"
+        ],
+        "the receipt holds the making's ten members alone"
+    );
     assert_eq!(end_statuses(&state), ["2"]);
+    assert_eq!(state.calls(), Vec::<String>::new(), "no stand-in runs");
 }
 
 fn end_statuses(state: &State) -> Vec<String> {
@@ -768,6 +823,11 @@ fn a_cpuinfo_that_is_no_utf_8_ends_the_role_ahead_of_its_run_directory() {
     assert!(
         !state.path.join("artifacts").exists(),
         "no run directory is made"
+    );
+    assert_eq!(state.calls(), Vec::<String>::new(), "no stand-in runs");
+    assert!(
+        state.path.join("registry.seen").exists(),
+        "the registry check ran ahead of the run's steps"
     );
 }
 
@@ -804,7 +864,7 @@ fn a_cargo_that_cannot_start_is_the_first_failure_with_exit_2() {
              or directory (os error 2)\n"
         )
     );
-    let section = receipt_section(&ended.err);
+    let section = receipt_section(&state, &ended.err);
     for member in ["revision", "host", "dirty", "platform"] {
         assert!(section.get(member).is_some(), "the receipt holds {member}");
     }
@@ -832,17 +892,47 @@ fn the_run_record_loses_each_kestrike_name_and_the_receipt_keeps_the_build_names
         .expect("the row");
     arguments[at] = "aarch64-r8gb-8xlarge-ebs".to_owned();
     let state = State::new(&clean_supported());
-    let job = [("GITHUB_JOB".to_owned(), "lane".to_owned())];
+    let mut job = vec![
+        ("GITHUB_JOB".to_owned(), "lane".to_owned()),
+        ("CARGO_TERM_COLOR".to_owned(), "never".to_owned()),
+    ];
+    let built = [
+        "RUSTFLAGS",
+        "CARGO_ENCODED_RUSTFLAGS",
+        "CARGO_BUILD_TARGET",
+        "CARGO_PROFILE_DEV_OPT_LEVEL",
+        "CARGO_PROFILE_DEV_DEBUG",
+        "RUSTC",
+        "RUSTC_WRAPPER",
+        "RUSTC_WORKSPACE_WRAPPER",
+        "SPDK_PKG_CONFIG_PATH",
+    ];
+    job.extend(
+        built
+            .iter()
+            .map(|name| (name.to_string(), format!("value-of-{name}"))),
+    );
+    let wall = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("the clock reads past 1970")
+            .as_secs()
+    };
+    let before = wall();
     let ended = state.role(&arguments, &job);
+    let after = wall();
     assert_eq!(ended.code, Some(1), "{}{}", ended.out, ended.err);
-    let section = receipt_section(&ended.err);
+    let section = receipt_section(&state, &ended.err);
+    let mut wanted = Object::new();
+    let mut sorted = built;
+    sorted.sort_unstable();
+    for name in sorted {
+        wanted.insert(name, Value::String(Text::from(format!("value-of-{name}"))));
+    }
     assert_eq!(
-        json::text(
-            section
-                .get("build_environment")
-                .expect("the build environment")
-        ),
-        r#"{"RUSTFLAGS":"-C debuginfo=1"}"#
+        section.get("build_environment"),
+        Some(&Value::Object(wanted)),
+        "the receipt keeps each of the nine build names and no other"
     );
     let receipt = ended
         .err
@@ -862,11 +952,13 @@ fn the_run_record_loses_each_kestrike_name_and_the_receipt_keeps_the_build_names
         .and_then(|rest| rest.strip_suffix("-1-hardware-spdk-volume-owner"))
         .expect("the fallback run id names the run directory");
     let (seconds, pid) = middle.split_once('-').expect("seconds and a process id");
-    let digits = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    let seconds: u64 = seconds.parse().expect("the seconds are a number");
     assert!(
-        digits(seconds) && digits(pid) && seconds.len() >= 10,
-        "{name}"
+        (before..=after).contains(&seconds),
+        "{name}: the seconds stand between {before} and {after}"
     );
+    let role = fs::read_to_string(state.path.join("role.pid")).expect("the role's id reads");
+    assert_eq!(pid, role.trim(), "{name}: the process id is the role's");
     let artifact = fs::read_to_string(run.join("artifact.json")).expect("the record reads");
     let artifact = json::parse(&artifact).expect("the record is JSON");
     let record = object(Some(&artifact));
@@ -876,9 +968,11 @@ fn the_run_record_loses_each_kestrike_name_and_the_receipt_keeps_the_build_names
         .map(|(name, _)| name.to_string())
         .collect();
     names.sort();
+    let mut recorded: Vec<String> = built.iter().map(|name| name.to_string()).collect();
+    recorded.push("GITHUB_JOB".to_owned());
+    recorded.sort();
     assert_eq!(
-        names,
-        ["GITHUB_JOB", "RUSTFLAGS"],
+        names, recorded,
         "the saved record keeps the recorded names and no KESTRIKE_ name"
     );
     let host = object(record.get("host"));
@@ -915,25 +1009,60 @@ fn the_help_is_written_to_standard_output_with_exit_0() {
     );
 }
 
-#[test]
-fn an_artifacts_path_that_holds_a_nul_is_rejected_ahead_of_the_lane() {
+fn with_nul(spelled: &str, extra: &[&str]) -> (State, super::fixture::Ended) {
     let state = State::new(supported());
-    let nul = [(super::fixture::NUL.to_owned(), "1".to_owned())];
-    let ended = state.role(&lane_arguments("spdk-volume", "owner"), &nul);
+    std::os::unix::fs::symlink("loop", state.path.join("loop")).expect("the link is made");
+    let nul = [(NUL.to_owned(), spelled.to_owned())];
+    let mut arguments = lane_arguments("spdk-volume", "owner");
+    arguments.extend(extra.iter().map(|argument| argument.to_string()));
+    let ended = state.role(&arguments, &nul);
+    (state, ended)
+}
+
+#[test]
+fn an_artifacts_path_that_holds_a_nul_is_rejected_where_the_resolve_reaches_it() {
+    for spelled in ["x%00y/../a", "<state>/loop/x%00y", "<state>/x%00y/loop"] {
+        let (state, ended) = with_nul(spelled, &[]);
+        assert_eq!(ended.code, Some(2), "{spelled}: {}{}", ended.out, ended.err);
+        assert_eq!(
+            ended.out, "rejected input: ValueError: embedded null byte\n",
+            "{spelled}"
+        );
+        assert_eq!(end_statuses(&state), ["2"], "{spelled}");
+        state.untouched();
+        assert!(
+            !state.path.join("tree/a").exists(),
+            "no directory is made under the resolved tail"
+        );
+    }
+    let (state, ended) = with_nul("<state>/loop/x%00y/..", &[]);
+    assert_eq!(ended.code, Some(1), "{}{}", ended.out, ended.err);
+    assert_eq!(ended.out, "");
+    assert_eq!(
+        ended.err,
+        state.marked("hardware-lane: symlink loop from <state>/loop\n"),
+        "a loop ahead of the NUL ends the walk, and the normalized path still loops"
+    );
+    assert!(state.events("ep-1").is_empty(), "no end event is appended");
+    state.untouched();
+    let (state, ended) = with_nul("<state>/loop/x%00y/../../b", &[]);
+    assert_eq!(ended.code, Some(1), "{}{}", ended.out, ended.err);
+    assert!(
+        state.path.join("registry.seen").exists(),
+        "a NUL that the walk never reaches and normalization drops passes"
+    );
+    let runs: Vec<_> = fs::read_dir(state.path.join("b"))
+        .expect("the run's root is the normalized path")
+        .map(|entry| entry.expect("the root lists").file_name())
+        .collect();
+    assert_eq!(runs, ["ci-7-1-hardware-spdk-volume-owner"]);
+    let (state, ended) = with_nul("x%00y/../a", &["--environment", "owner.env"]);
     assert_eq!(ended.code, Some(2), "{}{}", ended.out, ended.err);
     assert_eq!(
-        ended.out,
-        "rejected input: ValueError: embedded null byte\n"
+        ended.out, "rejected input: role environment owner.env is not an absolute path\n",
+        "the environment file's refusal comes ahead of the artifacts path's"
     );
-    assert_eq!(end_statuses(&state), ["2"]);
-    assert!(
-        !state.path.join("registry.seen").exists(),
-        "the registry check is not called"
-    );
-    assert!(
-        !state.path.join("tree/a").exists(),
-        "no directory is made under the resolved tail"
-    );
+    state.untouched();
     let control = State::new(supported());
     let ended = control.role(&lane_arguments("spdk-volume", "owner"), &[]);
     assert_eq!(ended.code, Some(1), "{}{}", ended.out, ended.err);
@@ -941,6 +1070,72 @@ fn an_artifacts_path_that_holds_a_nul_is_rejected_ahead_of_the_lane() {
         control.path.join("registry.seen").exists(),
         "with no NUL the registry check is called"
     );
+}
+
+#[test]
+fn a_failed_save_behind_an_uncredited_role_exits_2_and_keeps_the_event_s_status() {
+    let mut row = supported().clone();
+    let mut version = object(object(DOCUMENT.get("replay")).get("version")).clone();
+    version.insert("block_receipt", Value::Bool(true));
+    let mut replay = Object::new();
+    replay.insert("version", Value::Object(version));
+    row.insert("replay", Value::Object(replay));
+    let state = State::new(&row);
+    let ended = state.role(&lane_arguments("spdk-volume", "owner"), &[]);
+    assert_eq!(ended.code, Some(2), "{}{}", ended.out, ended.err);
+    assert!(
+        ended
+            .out
+            .starts_with("rejected input: receipt.json could not be written (")
+            && ended.out.lines().count() == 1,
+        "{}",
+        ended.out
+    );
+    assert_eq!(ended.err, "", "no receipt is named");
+    assert_eq!(
+        end_statuses(&state),
+        ["1"],
+        "the event keeps the uncredited code"
+    );
+    let runs = state.run_directories();
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert!(
+        !runs[0].join("receipt.json").is_file(),
+        "no receipt is written"
+    );
+}
+
+#[test]
+fn the_build_s_children_take_the_process_s_environment_and_the_file_alone_supplies_the_role() {
+    let state = State::new(&clean_supported());
+    fs::write(state.path.join("owner.env"), "KESTRIKE_MAPPINGS=/file\n")
+        .expect("the file is written");
+    let mut arguments = lane_arguments("spdk-volume", "owner");
+    arguments.extend(["--environment", "<state>/owner.env"].map(str::to_owned));
+    let process = [("KESTRIKE_MAPPINGS".to_owned(), "/process".to_owned())];
+    let ended = state.role(&arguments, &process);
+    assert_eq!(ended.code, Some(1), "{}{}", ended.out, ended.err);
+    for call in ["metadata", "rustc", "version", "build"] {
+        assert_eq!(
+            fs::read_to_string(state.path.join(format!("env.{call}")))
+                .expect("the stand-in records its environment"),
+            "/process",
+            "{call} takes the process's value"
+        );
+    }
+    let lacking = State::new(&clean_supported());
+    fs::write(lacking.path.join("owner.env"), "KESTRIKE_OTHER=1\n").expect("the file is written");
+    let ended = lacking.role(&arguments, &process);
+    assert_eq!(ended.code, Some(2), "{}{}", ended.out, ended.err);
+    assert_eq!(
+        ended.out,
+        lacking.marked(
+            "rejected input: role environment <state>/owner.env lacks ['KESTRIKE_MAPPINGS'] for \
+             spdk-volume/owner\n"
+        ),
+        "the process's value supplies no name the file lacks"
+    );
+    lacking.untouched();
 }
 
 #[test]
