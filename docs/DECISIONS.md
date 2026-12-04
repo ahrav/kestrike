@@ -831,6 +831,14 @@ every figure of spend.
   line, with the shared test left to the waiting pass and to a start past
   the in-flight limit, spares three fifths of them and states the rule in
   two places. The plan is the same for every input.
+- 2026-12-04 04:25. A volume counts the free commands of its read share,
+  `read_free`, and no longer the held ones. Reason: the terminals call tests
+  the share for full ahead of the terminals it takes, as the tick does, and a
+  count that reaches zero reads one field where the comparison of the held
+  count with the share's size read two. The turn's two tests then cost what
+  the tick's one test cost, and each read submit's test costs less. The write
+  share keeps its held count, which `write_room` adds to the metadata slots
+  no command claims.
 - 2026-12-04 05:05. The fleet model's capture bound reads the store version of
   the Publish and of no later version that names the checkpoint
   (`hosts::captured_by`). The other option was to keep the refusal of a
