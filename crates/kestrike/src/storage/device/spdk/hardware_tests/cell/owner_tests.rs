@@ -5791,16 +5791,21 @@ fn behind_an_ended_get(ahead: usize, renewed: bool) {
     if let Some(&held) = commands.get(1) {
         control.hold(held);
     }
+    let decided = mismatches(&ops);
     let mut ended = Vec::new();
     for _ in 0..65536 {
-        if !ended.is_empty() {
+        if mismatches(&ops) > decided {
             break;
         }
         ops.step(&mut ended);
     }
-    assert_eq!(ended, [(0, Outcome::Error)]);
     assert_eq!(control.pending(), ahead, "the command ahead is held");
-    if renewed {
+    let reported: &[(u64, Outcome)] = match ahead {
+        0 => &[(0, Outcome::Error)],
+        _ => &[],
+    };
+    assert_eq!((ended.as_slice(), ops.in_flight()), (reported, ahead));
+    if renewed || ahead > 0 {
         drop(ops);
         ops = Local::new(&mut rig, &mut tenure, SEED, &tuned.classes).unwrap();
     }
@@ -5820,7 +5825,7 @@ fn behind_an_ended_get(ahead: usize, renewed: bool) {
     stop(&mut rig, tenure).unwrap();
 }
 
-/// A get that ends in error while its command ahead is held keeps its read record. The next get stays in flight until that command's terminal and then hits. With a read-ahead of 0 the next get submits its first command at its start.
+/// After `Done` reads an error, a held command ahead keeps the get's read record alive across `Local` replacement. The next get stays in flight until the held command drains, then hits. With read-ahead 0, the first get ends at `Done` and the next submits its first command at start.
 #[test]
 fn a_get_due_behind_an_ended_get_starts_once_the_held_command_ahead_drains() {
     behind_an_ended_get(1, false);
@@ -5833,7 +5838,7 @@ fn a_get_through_a_new_local_waits_for_the_record_an_earlier_local_left_undraine
     behind_an_ended_get(1, true);
 }
 
-/// Three gets end in error while the command ahead of each is held, so their read records fill the three read operations. Two further gets are kept. Once the first held command drains, the get that started first reads and ends first.
+/// Three gets reach `Done` with an error while the command ahead of each is held, so their read records fill the three read operations across `Local` replacement. The new `Local` keeps two further gets. Once the first held command drains, the get that started first reads and ends first.
 #[test]
 fn kept_gets_start_in_the_order_they_were_asked_once_a_read_operation_frees() {
     use crate::storage::device::sim::{Fault, Stage};
@@ -5858,6 +5863,7 @@ fn kept_gets_start_in_the_order_they_were_asked_once_a_read_operation_frees() {
     let mut ops = Local::new(&mut rig, &mut tenure, SEED, &tuned.classes).unwrap();
     let (mut ended, mut held) = (Vec::new(), Vec::new());
     for (id, key) in [(0, 1), (1, 3), (2, 5)] {
+        let decided = mismatches(&ops);
         assert_eq!(ops.start(id, request(Op::Get, key)), None);
         let commands = control.ready(Stage::Execute);
         assert_eq!(commands.len(), 2, "the get's command and its command ahead");
@@ -5865,15 +5871,16 @@ fn kept_gets_start_in_the_order_they_were_asked_once_a_read_operation_frees() {
         control.hold(commands[1]);
         held.push(commands[1]);
         for _ in 0..65536 {
-            if !ended.is_empty() {
+            if mismatches(&ops) > decided {
                 break;
             }
             ops.step(&mut ended);
         }
-        assert_eq!(ended, [(id, Outcome::Error)]);
-        ended.clear();
     }
     assert_eq!(control.pending(), 3, "each command ahead is held");
+    assert_eq!((ended.len(), ops.in_flight()), (0, 3), "the gets drain");
+    drop(ops);
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &tuned.classes).unwrap();
     let submitted = ops.report().reads_submitted;
     assert_eq!(ops.start(3, request(Op::Get, 7)), None);
     assert_eq!(ops.start(4, request(Op::Get, 9)), None);
