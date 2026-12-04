@@ -796,6 +796,26 @@ fn a_start_time_or_an_entry_name_that_reads_as_no_integer_ends_the_read() {
     }
 }
 
+/// A group field and a start time in the Arabic-Indic digits U+0660 to U+0669 read as the numbers
+/// Python's `int` gives them: the recorded member 800 lives at the start time 7 and holds the marker.
+#[test]
+fn a_group_field_and_a_start_time_of_unicode_decimal_digits_read_as_their_numbers() {
+    let one = One::new("custody-unicode-fields", &group(800, r#""800": 7"#));
+    let mut fields = vec![
+        "S".to_owned(),
+        "1".to_owned(),
+        "\u{668}\u{660}\u{660}".to_owned(),
+    ];
+    fields.extend(std::iter::repeat_n("0".to_owned(), 16));
+    fields.extend(["\u{667}".to_owned(), "0".to_owned(), "0".to_owned()]);
+    fs::create_dir_all(one.proc().join("800")).expect("made");
+    let record = format!("800 (x) {}\n", fields.join(" "));
+    fs::write(one.proc().join("800/stat"), record).expect("written");
+    let held = Text::from("process group 800 of p/r (episode e): c");
+    assert_eq!(one.judged().expect("judged"), vec![held]);
+    assert!(one.stands());
+}
+
 /// A `stat` record holds a live process from 20 fields after the command on, the start time at the
 /// 20th: one of 20 fields in state `S` holds the marker and one of 19 fields leaves it removed, as one
 /// of 20 fields in state `X`, a dead task, does. Each row runs through the read of a recorded member 800
