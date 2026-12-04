@@ -2544,7 +2544,19 @@ impl Drop for IgnoredShare {
 /// `RETAIN_ABSENT` and `OVER_RESERVE`, the suffix's `NO_QUEUE` and `FLOORLESS`, the delta replay's `PLANT`, and the
 /// checkpoint jobs' `PER_WINDOW`, `KEEP_SUPERSEDED`, `SKIP_UNCLASSIFIED`, `PANIC`, `WINDOW_PANIC`, `REPLAY_PANIC`,
 /// `ROOM_REFUSED`, `CHUNKS_REFUSED` and `SEAL_REFUSED`.
+/// A fleet run panics if `host::fallback::PLANT` or `failover::flip::plant::BREAK` holds `Some(_)` on the calling
+/// thread.
 fn refuse_armed_controls() {
+    let fallback = crate::host::fallback::PLANT.with(std::cell::Cell::get);
+    assert!(
+        fallback.is_none(),
+        "the fallback's PLANT is armed: {fallback:?}"
+    );
+    let broken = crate::failover::flip::plant::BREAK.with(std::cell::Cell::get);
+    assert!(
+        broken.is_none(),
+        "the tenure writers' BREAK is armed: {broken:?}"
+    );
     let plant = crate::storage::checkpoint::PLANT.with(std::cell::Cell::get);
     assert!(plant.is_none(), "checkpoint::PLANT is armed: {plant:?}");
     let replay = crate::storage::DELTA_REPLAY_PLANT.with(std::cell::Cell::get);

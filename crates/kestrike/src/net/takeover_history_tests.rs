@@ -3177,7 +3177,20 @@ fn a_drop_behind_a_restore_or_a_read_in_another_key_group_keeps_every_groups_ret
     };
     // An untagged invalidation belongs to the tenure active when it runs, here the refusing tenure.
     let untagged = Event::Invalidate { n: 1, tenure: None };
-    for used in [restore, missed(1, tenure), invalidated, untagged] {
+    let published = |tenure| Event::Publish {
+        n: 200,
+        label: first(200),
+        tenure,
+    };
+    let uses = [
+        restore,
+        missed(1, tenure),
+        invalidated,
+        untagged,
+        published(Some(tenure)),
+        published(None),
+    ];
+    for used in uses {
         let mut world = refused();
         world.events.push(used);
         world.events.push(Event::Dropped {

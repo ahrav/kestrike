@@ -2013,6 +2013,21 @@ fn a_run_refuses_an_armed_fault_control_by_name_and_restores_inline_recovery() {
         refused.contains("the recovery share's NO_RESERVE is armed"),
         "{refused}"
     );
+    use crate::failover::flip::plant::{BREAK, Break};
+    use crate::host::fallback::{PLANT as FALLBACK, Plant as Decision};
+    let decision =
+        |on: bool| FALLBACK.with(|plant| plant.set(on.then_some(Decision::IgnoresUnread)));
+    let refused = refused_under(&decision, &undrawn("fallback plant"));
+    assert!(
+        refused.contains("the fallback's PLANT is armed"),
+        "{refused}"
+    );
+    let broken = |on: bool| BREAK.with(|plant| plant.set(on.then_some(Break::KeepsCheckpoint)));
+    let refused = refused_under(&broken, &undrawn("flip break"));
+    assert!(
+        refused.contains("the tenure writers' BREAK is armed"),
+        "{refused}"
+    );
     use crate::storage::page_coverage::SHRINKS;
     use crate::storage::warm_sim::{
         FLOORLESS, HOLD_SKIPS_RESTORE, NO_QUEUE, OVER_RESERVE, REFUSE_ABSENT, RETAIN_ABSENT,

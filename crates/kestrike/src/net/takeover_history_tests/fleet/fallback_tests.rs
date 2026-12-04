@@ -646,6 +646,26 @@ enum Then {
     ArmKept,
 }
 
+/// `drop_steps` asserts that the faulted cell's ownership steps hold one `Dropped` step for each recorded drop, in
+/// the drops' order, and returns their count.
+fn drop_steps(fleet: &Fleet<'_>) -> usize {
+    use crate::oracle::ownership::Step;
+    let world = &fleet.cells[FAULTED].world;
+    let recorded: Vec<Step> = (fleet.drops.iter())
+        .map(|drop| Step::Dropped {
+            tenure: drop.tenure,
+            cut: world.cut_of(drop.checkpoint),
+            cause: drop.cause,
+        })
+        .collect();
+    let steps: Vec<Step> = (world.steps.borrow().list.iter())
+        .filter(|step| matches!(step, Step::Dropped { .. }))
+        .cloned()
+        .collect();
+    assert_eq!(steps, recorded);
+    steps.len()
+}
+
 fn hosted_drop(arm: Arm, then: Then, passes: u32) -> Report {
     use crate::storage::warm_sim::{block_unit, region};
     let config = Config::cold_fallback(1, false);
@@ -675,6 +695,7 @@ fn hosted_drop(arm: Arm, then: Then, passes: u32) -> Report {
         serving.duty_exit = Some(crate::host::Exit::Rerun(crate::host::Rerun::Withdrawn));
         fleet.run_hosts(live, slots)?;
         if matches!(then, Then::End) {
+            drop_steps(fleet);
             return Ok(());
         }
         if matches!(then, Then::ReleasedLast) {
@@ -729,16 +750,11 @@ fn hosted_drop(arm: Arm, then: Then, passes: u32) -> Report {
                 "no incarnation follows a pending drop"
             );
             assert_eq!(fleet.store.release().len(), 1, "the parked drop");
-            return fleet.run_hosts(live, slots);
+            fleet.run_hosts(live, slots)?;
+            assert_eq!(drop_steps(fleet), 1, "the released drop's step");
+            return Ok(());
         }
-        let recorded = fleet.drops[0];
-        let world = &fleet.cells[FAULTED].world;
-        let step = crate::oracle::ownership::Step::Dropped {
-            tenure: recorded.tenure,
-            cut: world.cut_of(recorded.checkpoint),
-            cause: recorded.cause,
-        };
-        assert!(world.steps.borrow().list.contains(&step), "{step:?}");
+        assert_eq!(drop_steps(fleet), 1, "the drop's step");
         if matches!(then, Then::ArmKept) {
             let member = fleet.cells[FAULTED].holder;
             fleet.faults.restart_arms.insert(member, UNCOMMITTED);
