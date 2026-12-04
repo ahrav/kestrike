@@ -1136,7 +1136,18 @@ fn each_clause_of_the_statement_rule_decides_whether_a_return_leaves_its_functio
     let held = |plants: &[(&str, &str)]| {
         class_words(&plant(&live, plants), CATCH_CLASSES, PANIC, REPLAY_DIFFERS)
     };
-    let passing: [(&str, &[Plant]); 4] = [
+    let passing: [(&str, &[Plant]); 5] = [
+        (
+            "a group behind a ! that follows a sign is the operand of a unary !",
+            &[
+                (SUMMARY, "let summary = !(match &self.run {"),
+                (
+                    SUMMARY_END,
+                    "None => return Ending::Suspect(\"no terminal\".into()),\n        })\n        \
+                     .counts;",
+                ),
+            ],
+        ),
         (
             "a group behind a ! that follows a keyword is the operand of a unary !",
             &[
@@ -1182,7 +1193,45 @@ fn each_clause_of_the_statement_rule_decides_whether_a_return_leaves_its_functio
     for (clause, plants) in passing {
         assert_eq!(held(plants), Ok(()), "{clause}");
     }
-    let refused: [(&str, &[Plant], &str); 13] = [
+    let refused: [(&str, &[Plant], &str); 17] = [
+        (
+            "an fn right behind a cut is read in its statement",
+            &[
+                (
+                    SUMMARY,
+                    "let keep = 0;\n        fn run(seed: &Seed) -> &Summary { match &seed.run {",
+                ),
+                (SUMMARY_END, NESTED),
+            ],
+            LEFT_ENDING,
+        ),
+        (
+            "an async ahead of move is read",
+            &[
+                (SUMMARY, "let summary = async move { match &self.run {"),
+                (SUMMARY_END, CLOSED),
+            ],
+            LEFT_ENDING,
+        ),
+        (
+            "a closure that takes a parameter is read by its one bar",
+            &[
+                (SUMMARY, "let summary = (|seed: &Seed| match &seed.run {"),
+                (
+                    SUMMARY_END,
+                    "None => return Ending::Suspect(\"no terminal\".into()),\n        })(self);",
+                ),
+            ],
+            LEFT_ENDING,
+        ),
+        (
+            "a bracket group followed by an identifier starts no statement",
+            &[(
+                SUMMARY,
+                "let summary = || #[allow(unused)] match &self.run {",
+            )],
+            LEFT_ENDING,
+        ),
         (
             "a brace group followed by in starts no statement",
             &[
