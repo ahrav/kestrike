@@ -937,19 +937,23 @@ performance change.
 sizing worksheet. It pins the frame and statistics versions it reads and
 defines its inputs, resource rows and conditional scenarios: the named
 standby's takeover, the fresh-host recovery after owner and standby loss, and
-the actual-volume-loss control. `python3 scripts/sizing-worksheet.py check`
-validates the records as `measurement-frame.py check` does, then the
+the actual-volume-loss control. `bash scripts/tool.sh sizing-worksheet check`
+validates the records as the measurement frame's check does, then the
 worksheet, and lists the open inputs: unrecorded owner inputs and quantiles,
 null envelope keys and inputs with no measured source. It resolves Rust
 anchors as the frame check does, so it also runs `cargo`, and it compares each
 structural input with the value of the Rust constant it names.
-CI runs `check`. `python3 scripts/sizing-worksheet.py evaluate --inputs F`
+CI runs `check`. `bash scripts/tool.sh sizing-worksheet evaluate --inputs F`
 reads an inputs file that cites a comparison receipt and writes, per
 scenario, each step's per-host L_h and shared L_S, the binding row, resource
-and path, elasticities and occupancy rows. Every scenario reads conditional
+and path, elasticities and occupancy rows. The receipt must state the build-time
+digest of the measurement frame's Rust judge, so a receipt that
+`python3 scripts/measurement-frame.py report` wrote is a receipt problem, and
+the rows that read its measured and calibrated inputs read unscored. Every
+scenario reads conditional
 with its probability not identified, a row with a missing input reads
-unscored and names it, and `scripts/sizing-worksheet.py`'s header states the
-rules.
+unscored and names it, and the module documentation of
+`crates/kestrike-tools/src/sizing_worksheet/mod.rs` states the rules.
 
 `verification/measurement/acceptance.json` is the warm-recovery acceptance
 record. It pins the frame, statistics, policy and sizing worksheet and names
