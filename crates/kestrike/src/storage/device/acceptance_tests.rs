@@ -28,6 +28,16 @@ const IDENTITIES: [(DeviceKind, (u16, u16)); 4] = {
     ]
 };
 
+fn fields_of(kind: DeviceKind, pci: (u16, u16)) -> Fields {
+    match (kind, pci) {
+        (DeviceKind::Ebs, EBS_PCI) => EBS,
+        (DeviceKind::Nvme, CD01) => NVME_CD01,
+        (DeviceKind::Hdd, EBS_PCI) => HDD_8061,
+        (DeviceKind::Hdd, CD02) => HDD_CD02,
+        row => panic!("the identity row {row:?} has no Identify fixture"),
+    }
+}
+
 const fn pci(kind: DeviceKind) -> (u16, u16) {
     match kind {
         DeviceKind::Ebs => EBS_PCI,
@@ -221,10 +231,12 @@ fn a_kind_attaches_exactly_when_its_record_is_supplied() {
     }
     assert_eq!(
         IDENTITIES.map(|(kind, pci)| attaches_kind(kind, pci)),
-        [true, false, false, false],
+        IDENTITIES.map(|(kind, _)| kind == DeviceKind::Ebs),
         "outside the assumed supplies no single-reach row attaches"
     );
-    for (kind, pci) in &IDENTITIES[1..] {
+    let single = |(kind, _): &&(DeviceKind, (u16, u16))| *kind != DeviceKind::Ebs;
+    assert_eq!(IDENTITIES.iter().filter(single).count(), 3);
+    for (kind, pci) in IDENTITIES.iter().filter(single) {
         let _assumed = super::acceptance::assume_supplies(*kind);
         let record = record_at(*kind, *pci, &facts(EBS), true);
         assert_eq!(attaches_kind(*kind, *pci), !record.unsupplied(), "{kind}");
@@ -1420,10 +1432,8 @@ fn sharing(fields: Fields, shared: bool) -> AttachFacts {
 #[test]
 fn a_set_sharing_bit_refuses_s3_of_every_single_reach_row_and_ends_the_attach_unsupplied() {
     let shared_namespace = SupplyVerdict::Refused(SupplyRefusal::SharedNamespace);
-    for ((kind, pci), fields) in IDENTITIES
-        .into_iter()
-        .zip([EBS, NVME_CD01, HDD_8061, HDD_CD02])
-    {
+    for (kind, pci) in IDENTITIES {
+        let fields = fields_of(kind, pci);
         let at = format!("{kind} on {}", crate::bind::format_pci(pci));
         let _assumed = (kind != DeviceKind::Ebs).then(|| super::acceptance::assume_supplies(kind));
         let clear = record_at(kind, pci, &sharing(fields, false), true);
