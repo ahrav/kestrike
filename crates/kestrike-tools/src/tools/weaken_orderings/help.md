@@ -705,7 +705,8 @@ builds the tool with), so the report's revision names the code that judged
 it: the launcher builds the tool, which holds the run's judgments, from the
 working tree on each call, and a lane the run starts runs in the copy. The
 check does not hold
-the ignored `Cargo.lock`, which fixes the dependency versions, or a source
+the working tree's `Cargo.lock`, which fixes the dependency versions; the copy holds the
+one `HEAD` tracks. Nor does it hold a source
 restored under an older file time, which Cargo's fingerprint does not see. It copies the checkout's `HEAD` to
 `DIR/copy` with `git archive`, prints that revision on standard error,
 since uncommitted changes stay out of the copy, and refuses a copy that
@@ -848,8 +849,9 @@ record of a run that stops after its configuration checks. `report.json`
 holds `revision`, the copy's; `pins`, the toolchain pins with the `rustc`
 version, the host architecture, the CPU count, `CARGO_BUILD_JOBS`, the
 loom version the copy resolved (`loom resolved`) and the digest of the
-workspace lock file that resolution wrote in the copy (`Cargo.lock
-sha256`, null when it wrote none); `baseline` and, per row
+workspace lock file the copy's builds use, the one the revision tracks or, where it
+tracks none, the one that resolution wrote (`Cargo.lock
+sha256`, null when the copy holds none); `baseline` and, per row
 under `rows`, the plant, `expected`, `results`, `seconds` and `agrees`, or
 for a skipped row `result` and `reason`; `mismatched`; `no verdict`, the
 rows with a test that no entry judged `killed` or `survived`; and the

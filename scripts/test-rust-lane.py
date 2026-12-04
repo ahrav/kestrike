@@ -4748,8 +4748,8 @@ class LaneCancellation(unittest.TestCase):
         (stub / "cargo").chmod(0o755)
         log = self.dir / "kani-runs.txt"
         log.unlink(missing_ok=True)
-        # The lane copies the workspace lock file, which a fresh clone lacks. A planted one is removed afterwards while
-        # it is still the file and the bytes this helper wrote; a lock file written in its place stays.
+        # The lane copies the workspace Cargo.lock. The helper supplies one where the checkout holds none and removes
+        # its copy only while it is still the file and the bytes this helper wrote; a lock file written in its place stays.
         lock, text = ROOT / "Cargo.lock", '[[package]]\nname = "kestrike"\nversion = "0.1.0"\n'
         planted = plant_lock(lock, text)
         try:

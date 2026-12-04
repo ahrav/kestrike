@@ -1252,8 +1252,7 @@ kani() {
     [ "$code" -ne 130 ] && [ "$code" -ne 143 ] || break
   done
   python3 scripts/judge-kani.py record complete --evidence "$EVIDENCE"
-  # The workspace lock file is ignored, so the build resolves the dependency
-  # graph it proves against; the receipt binds that resolution.
+  # The receipt binds the workspace lock file the proofs built against.
   cp Cargo.lock "$EVIDENCE/Cargo.lock"
   code=0
   python3 scripts/judge-kani.py judge --profile "$profile" --kani-home "$KANI_HOME" --cargo-kani "$root/bin/cargo-kani" \
