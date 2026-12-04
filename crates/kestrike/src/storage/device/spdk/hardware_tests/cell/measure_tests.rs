@@ -1707,10 +1707,12 @@ fn a_refill_whose_fills_fail_ends_with_exit_0_and_the_judge_s_other_lines() {
 }
 
 #[test]
-fn the_generator_s_share_is_the_stated_quotient_of_its_other_four_members() {
+fn the_generator_s_share_is_the_stated_quotient_of_its_other_five_members() {
     use super::measure::{PATTERN_BYTES, generator};
-    let (ran, _) = ran(&plan(), &Scratch::new());
+    let (plan, tape) = (plan(), Tape::parse(TAPE).unwrap());
+    let (ran, _) = ran(&plan, &Scratch::new());
     let (mut within, mut hit_bytes, mut begin_us, mut end_us) = (false, 0, 0, 0);
+    let mut compared_bytes = 0;
     for line in ran.samples.text().lines() {
         let value: serde_json::Value = serde_json::from_str(line).unwrap();
         match (&value["phase"], &value[3], &value[6]) {
@@ -1720,6 +1722,9 @@ fn the_generator_s_share_is_the_stated_quotient_of_its_other_four_members() {
             },
             (_, op, outcome) if within && op == "get" && outcome == "hit" => {
                 hit_bytes += value[5].as_u64().unwrap();
+                let loaded = tape.load()[value[4].as_u64().unwrap() as usize];
+                let class = plan.shape.classes[loaded.request.class];
+                compared_bytes += (class.metadata + class.body) as u64;
             }
             _ => {}
         }
@@ -1729,49 +1734,77 @@ fn the_generator_s_share_is_the_stated_quotient_of_its_other_four_members() {
         begin_us,
         end_us,
         hit_bytes,
+        compared_bytes: Some(compared_bytes),
     };
-    assert!(saturation.hit_bytes > 0);
+    assert!(saturation.hit_bytes > 0 && compared_bytes > hit_bytes);
     assert_eq!(ran.samples.spanned("saturation"), Some(&saturation));
     let mut readings = [Some(100), Some(400)].into_iter();
     let figures = generator(&ran.samples, 16_384, 6, &mut || readings.next().flatten());
     let span_us = saturation.end_us - saturation.begin_us;
-    let share = u128::from(saturation.hit_bytes) * 300 * 1_000_000
-        / (PATTERN_BYTES as u128 * u128::from(span_us));
+    let share = u128::from(compared_bytes) * 300 * 1_000_000 / (67_108_864 * u128::from(span_us));
     let stated = serde_json::json!({
-        "pattern_bytes": PATTERN_BYTES,
+        "pattern_bytes": 67_108_864,
         "pattern_us": 300,
         "hit_bytes": saturation.hit_bytes,
+        "compared_bytes": compared_bytes,
         "span_us": span_us,
         "share_ppm": share as u64,
     });
-    assert_eq!(figures, stated);
+    assert_eq!((figures, PATTERN_BYTES), (stated, 67_108_864));
 
     let failed = generator(&ran.samples, 16_384, 6, &mut || None);
     assert!(failed.is_null());
     let unclosed = generator(&Samples::bounded(0), 16_384, 6, &mut || Some(1));
     assert!(unclosed.is_null());
-    let header = Tape::parse(TAPE).unwrap().header().clone();
-    let spanned = |span_us: u64, bytes: u64| {
+    let header = tape.header().clone();
+    let spanned = |span_us: u64, hits: &[u64], metadata: u64, readings: [Option<u64>; 2]| {
         let mut samples = Samples::bounded(FILE_LIMIT);
+        samples.sized(hits.iter().map(|body| body + metadata).collect());
         samples.header(&header, "made-run-1").unwrap();
         samples.begin("saturation", 10, None).unwrap();
-        let row = super::timed::Sample {
-            intended_us: 10,
-            start_us: 10,
-            end_us: 10,
-            op: super::ops::Op::Get,
-            key: 0,
-            bytes,
-            outcome: super::ops::Outcome::Hit,
-        };
-        samples.take(row).unwrap();
+        for (key, &bytes) in (0..).zip(hits) {
+            let row = super::timed::Sample {
+                intended_us: 10,
+                start_us: 10,
+                end_us: 10,
+                op: super::ops::Op::Get,
+                key,
+                bytes,
+                outcome: super::ops::Outcome::Hit,
+            };
+            samples.take(row).unwrap();
+        }
         samples.end(10 + span_us).unwrap();
-        let mut readings = [Some(0), Some(u64::MAX)].into_iter();
+        let mut readings = readings.into_iter();
         generator(&samples, 16_384, 6, &mut || readings.next().flatten())
     };
-    assert!(spanned(0, 1).is_null());
-    assert!(spanned(1, u64::MAX).is_null());
-    assert_eq!(spanned(1, 1)["hit_bytes"], 1);
+    let wide = [Some(0), Some(u64::MAX)];
+    assert!(spanned(0, &[1], 0, wide).is_null());
+    assert!(spanned(1, &[u64::MAX - 1], 0, wide).is_null());
+    assert_eq!(spanned(1, &[1], 0, wide)["hit_bytes"], 1);
+    for unordered in [[Some(500), Some(400)], [Some(500), Some(500)]] {
+        assert!(spanned(1, &[1], 0, unordered).is_null(), "{unordered:?}");
+    }
+    for unread in [[Some(500), None], [None, Some(500)]] {
+        assert!(spanned(1, &[1], 0, unread).is_null(), "{unread:?}");
+    }
+    assert_eq!(spanned(1, &[0], 0, [Some(500), Some(501)])["share_ppm"], 0);
+    let exact = spanned(1 << 48, &[1 << 63], 0, [Some(0), Some(1 << 48)]);
+    assert_eq!(exact["share_ppm"], 137_438_953_472_000_000_u64);
+    assert!(spanned(1, &[u64::MAX, 1], 0, [Some(0), Some(1)]).is_null());
+    let members = |figures: serde_json::Value| {
+        let member = |name: &str| figures[name].as_u64().unwrap();
+        (
+            member("hit_bytes"),
+            member("compared_bytes"),
+            member("share_ppm"),
+        )
+    };
+    let timed = [Some(0), Some(1 << 26)];
+    let bare = members(spanned(1, &[4096, 4096], 0, timed));
+    assert_eq!(bare, (8192, 8192, 8_192_000_000));
+    let headed = members(spanned(1, &[4096, 4096], 64, timed));
+    assert_eq!(headed, (8192, 8320, 8_320_000_000));
 }
 
 #[test]

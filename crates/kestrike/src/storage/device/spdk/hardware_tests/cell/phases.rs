@@ -2,11 +2,13 @@
 
 use std::io::{self, PipeReader, PipeWriter, Read, Write};
 use std::num::NonZeroUsize;
+use std::os::fd::AsRawFd;
 use std::path::Path;
 
 use super::ops::{Local, STAGED_LIMIT, overstaged};
 use super::owner::{
-    Attach, CellRig, Cut, OpenRecord, Shape, Storages, Tenure, clean_stop, idle, open, stop, zero,
+    Attach, CellRig, Cut, EVENTS, OpenRecord, Shape, Storages, Tenure, clean_stop, idle, open,
+    stop, zero,
 };
 use super::samples::{Samples, unwritten};
 use super::tape::Tape;
@@ -108,12 +110,25 @@ pub(crate) struct Step {
 pub(crate) const WORDS: [&str; 5] = ["load", "steady", "saturation", "restart", "refill"];
 
 impl Step {
-    pub(crate) fn new(go: PipeReader, ready: PipeWriter) -> Self {
-        Self { go, ready }
+    /// `new` enables `O_NONBLOCK` on both pipes and preserves their other status flags. Each `WORDS` line fits within `PIPE_BUF`, so a single write to `ready` sends the whole line or fails. If `readable` reports `go` ready but the read returns `WouldBlock`, `released` calls `turn`.
+    pub(crate) fn new(go: PipeReader, ready: PipeWriter) -> io::Result<Self> {
+        for fd in [go.as_raw_fd(), ready.as_raw_fd()] {
+            // SAFETY: `go` and `ready` hold `fd` open across both calls, and `fcntl` with these commands reads and sets the descriptor's status flags and touches no memory of this process.
+            let set = unsafe {
+                match libc::fcntl(fd, libc::F_GETFL) {
+                    flags if flags < 0 => flags,
+                    flags => libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK),
+                }
+            };
+            if set < 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        Ok(Self { go, ready })
     }
 }
 
-/// `released` writes `word` and a line feed to `ready` and returns `Ok(())` when `go` supplies the exact `word\n` line, leaving later bytes for the next phase. Each turn takes a clock reading, and `turn` runs between turns. A failed clock reading yields `clock`; a reading at or above `limit_us` yields `limit`. Write errors, `readable` errors, EOF and mismatched bytes yield `step`. An interrupted read reaches `turn`; other read errors yield `step`.
+/// `released` writes `word` and a line feed to `ready` and returns `Ok(())` when `go` supplies the exact `word\n` line, leaving later bytes for the next phase. Each turn takes a clock reading, and `turn` runs between turns. A failed clock reading yields `clock`; a reading at or above `limit_us` yields `limit`. Write errors, including a full `ready` pipe, `readable` errors, EOF and mismatched bytes yield `step`. A read that returns `Interrupted` or `WouldBlock` reaches `turn`; other read errors yield `step`.
 pub(crate) fn released(
     step: &mut Step,
     word: &str,
@@ -135,6 +150,7 @@ pub(crate) fn released(
                 Ok(got) if read[..got] == left[..got] => heard += got,
                 Ok(_) => return Err(Cut::new("step")),
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
                 Err(error) => return Err(cut(error)),
             }
             if heard == line.len() {
@@ -217,7 +233,10 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         mut tenure: Tenure<'s, 'a, R::Disk>,
         word: &str,
     ) -> Result<Tenure<'s, 'a, R::Disk>, Cut> {
-        let mut out = Vec::new();
+        if self.step.is_none() {
+            return Ok(tenure);
+        }
+        let mut out = Vec::with_capacity(EVENTS);
         let (volume, _) = tenure.parts();
         let waited = self.waited(word, &mut || idle(rig, volume, &mut out));
         live(rig, tenure, waited).map(|(tenure, ())| tenure)
@@ -512,7 +531,12 @@ pub(crate) fn gated<'a, B: Bench<'a>>(
     clock: impl FnMut() -> Option<u64>,
     step: Option<&mut Step>,
 ) -> Ran {
-    let samples = Samples::bounded(plan.samples_limit);
+    let mut samples = Samples::bounded(plan.samples_limit);
+    let staged = |row: &Row| {
+        let class = plan.shape.classes.get(row.request.class);
+        class.map_or(u64::MAX, |class| class.staged() as u64)
+    };
+    samples.sized(tape.load().iter().map(staged).collect());
     let opens = Vec::new();
     let Some(slots) = NonZeroUsize::new(plan.shape.concurrency as usize) else {
         return Ran {

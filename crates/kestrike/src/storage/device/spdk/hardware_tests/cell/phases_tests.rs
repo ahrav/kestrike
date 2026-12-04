@@ -5,8 +5,11 @@ use sha2::{Digest, Sha256};
 
 use std::cell::{Cell, RefCell};
 use std::io::{BufRead, BufReader, PipeReader, PipeWriter, Read, Write};
+use std::os::fd::AsRawFd;
 use std::rc::Rc;
-use std::time::Duration;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::time::{Duration, Instant};
 
 use super::ops::Class;
 use super::owner::{CellRig, Cut, Opened, Refused, Shape};
@@ -17,6 +20,7 @@ use super::sim::Sim;
 use super::state;
 use super::tape::{Header, Tape};
 use super::timed::Sample;
+use super::tools::readable;
 use crate::storage::device::sim::{QuiesceMode, SimControl};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
@@ -105,7 +109,8 @@ struct Watched<'a, 'c> {
     attached_at: Vec<u64>,
     caps: Cell<u32>,
     other_cap_at: Option<u32>,
-    stepped: Vec<u64>,
+    stepped: Vec<(u64, usize)>,
+    steps: Arc<AtomicUsize>,
 }
 
 impl<'a, 'c> Watched<'a, 'c> {
@@ -122,6 +127,7 @@ impl<'a, 'c> Watched<'a, 'c> {
             caps: Cell::new(0),
             other_cap_at: None,
             stepped: Vec::new(),
+            steps: Arc::default(),
         }
     }
 }
@@ -146,7 +152,9 @@ impl<'a> Rig<'a> for Watched<'a, '_> {
         {
             control.set_gone();
         }
-        self.stepped.push(self.now.get());
+        let room = out.capacity() - out.len();
+        self.stepped.push((self.now.get(), room));
+        self.steps.fetch_add(1, Relaxed);
         self.sim.step(volume, out);
         if let (Some(from_us), Some(control)) = (self.unproven_from_us, self.sim.control())
             && self.now.get() >= from_us
@@ -2289,7 +2297,7 @@ fn a_reading_under_the_one_before_it_cuts_the_run_with_clock_and_writes_no_insta
 pub(crate) fn gate() -> ((PipeWriter, PipeReader), Step) {
     let (go, release) = std::io::pipe().unwrap();
     let (word, ready) = std::io::pipe().unwrap();
-    ((release, word), Step::new(go, ready))
+    ((release, word), Step::new(go, ready).unwrap())
 }
 
 fn ticks(step_us: u64) -> impl FnMut() -> Option<u64> {
@@ -2306,10 +2314,11 @@ fn a_wait_writes_its_word_ends_at_the_same_line_and_leaves_the_next_bytes_unread
     release.write_all(b"steady\nload\n").unwrap();
     let (mut clock, mut turns) = (ticks(1), 0);
     let mut turn = || turns += 1;
-    let waited = released(&mut step, "steady", (&mut clock, u64::MAX), &mut turn);
+    let waited = released(&mut step, "steady", (&mut clock, 8), &mut turn);
     assert_eq!(waited, Ok(()));
-    let waited = released(&mut step, "load", (&mut clock, u64::MAX), &mut turn);
+    let waited = released(&mut step, "load", (&mut clock, 8), &mut turn);
     assert_eq!((waited, turns), (Ok(()), 0));
+    drop(step);
     let mut written = [0u8; 12];
     word.read_exact(&mut written).unwrap();
     assert_eq!(&written, b"steady\nload\n");
@@ -2336,7 +2345,7 @@ fn a_wait_ends_with_step_at_another_word_the_channel_s_end_or_a_refused_write() 
         let (mut release, mut word) = (Some(release), Some(word));
         act(&mut release, &mut word);
         let mut clock = ticks(1);
-        let waited = released(&mut step, "steady", (&mut clock, u64::MAX), &mut || {});
+        let waited = released(&mut step, "steady", (&mut clock, 40), &mut || {});
         assert_eq!(
             waited.map_err(|cut| cut.what),
             Err("step".to_owned()),
@@ -2349,41 +2358,90 @@ fn a_wait_ends_with_step_at_another_word_the_channel_s_end_or_a_refused_write() 
 fn a_wait_ends_with_limit_at_the_limit_and_with_clock_at_a_failed_reading() {
     let ((_release, _word), mut step) = gate();
     let (mut clock, mut turns) = (ticks(10), 0);
-    let waited = released(&mut step, "refill", (&mut clock, 30), &mut || turns += 1);
+    let waited = released(&mut step, "refill", (&mut clock, 30), &mut || {
+        turns += 1;
+        assert!(turns <= 2, "a wait turned past its limit");
+    });
     assert_eq!(
         (waited.map_err(|cut| cut.what), turns),
         (Err("limit".to_owned()), 2)
     );
     let mut failed = || None;
-    let waited = released(&mut step, "refill", (&mut failed, u64::MAX), &mut || {});
+    let waited = released(&mut step, "refill", (&mut failed, u64::MAX), &mut || {
+        panic!("a wait turned behind a failed reading")
+    });
     assert_eq!(waited.map_err(|cut| cut.what), Err("clock".to_owned()));
 }
 
 #[test]
-fn a_wait_on_an_empty_pipe_turns_until_its_word_arrives() {
-    let ((mut release, _word), mut step) = gate();
-    let late = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(40));
-        release.write_all(b"restart\n").unwrap();
-        release
+fn a_wait_on_an_empty_pipe_turns_until_its_word_arrives_whole_or_in_two_parts() {
+    for (ahead, late) in [("", "restart\n"), ("rest", "art\n")] {
+        let ((mut release, _word), mut step) = gate();
+        release.write_all(ahead.as_bytes()).unwrap();
+        let (mut clock, mut turns) = (ticks(1), 0);
+        let waited = released(&mut step, "restart", (&mut clock, 8), &mut || {
+            turns += 1;
+            if turns == 1 {
+                release.write_all(late.as_bytes()).unwrap();
+            }
+        });
+        assert_eq!((waited, turns), (Ok(()), 1), "{ahead:?}");
+    }
+}
+
+fn within<T: Send + 'static>(run: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (done, ended) = std::sync::mpsc::channel();
+    std::thread::spawn(move || done.send(run()));
+    ended.recv_timeout(Duration::from_secs(20)).ok()
+}
+
+#[test]
+fn a_wait_whose_ready_holds_no_room_for_its_word_is_cut_with_step_and_does_not_sleep_in_its_write()
+{
+    let (go, _release) = std::io::pipe().unwrap();
+    let (word, mut ready) = std::io::pipe().unwrap();
+    // SAFETY: `F_GETPIPE_SZ` takes only the descriptor and command arguments, and `ready` holds the descriptor open.
+    let room = unsafe { libc::fcntl(ready.as_raw_fd(), libc::F_GETPIPE_SZ) };
+    ready.write_all(&vec![0u8; room as usize]).unwrap();
+    let mut step = Step::new(go, ready).unwrap();
+    let waited = within(move || {
+        let mut clock = ticks(1);
+        released(&mut step, "steady", (&mut clock, 8), &mut || {})
     });
-    let (mut clock, mut turns) = (ticks(1), 0);
-    let waited = released(&mut step, "restart", (&mut clock, u64::MAX), &mut || {
-        turns += 1
+    drop(word);
+    let waited = waited.map(|waited| waited.map_err(|cut| cut.what));
+    assert_eq!(waited, Some(Err("step".to_owned())));
+}
+
+#[test]
+fn a_wait_whose_go_reads_ready_and_holds_no_byte_turns_to_its_limit_and_does_not_sleep_in_its_read()
+{
+    let (go, release) = std::io::pipe().unwrap();
+    let (_word, ready) = std::io::pipe().unwrap();
+    let look = go.try_clone().unwrap();
+    let mut step = Step::new(go, ready).unwrap();
+    // SAFETY: The kernel rejects the null source address before copying any bytes. `libc::write` returns `-1` and sets `errno` to `EFAULT`.
+    let faulted = unsafe { libc::write(release.as_raw_fd(), std::ptr::null(), 4096) };
+    assert_eq!((faulted, readable(&look).ok()), (-1, Some(true)));
+    let waited = within(move || {
+        let (mut clock, mut turns) = (ticks(1), 0);
+        let waited = released(&mut step, "steady", (&mut clock, 4), &mut || turns += 1);
+        (waited.map_err(|cut| cut.what), turns)
     });
-    drop(late.join().unwrap());
-    assert_eq!(waited, Ok(()));
-    assert!(turns >= 1, "{turns}");
+    drop(release);
+    assert_eq!(waited, Some((Err("limit".to_owned()), 3)));
 }
 
 #[derive(Clone, Copy)]
 pub(crate) enum Release {
-    After(Duration),
+    Now,
+    Stepped,
     Closed,
 }
 
 fn starter(
     (mut release, word): (PipeWriter, PipeReader),
+    steps: &AtomicUsize,
     act: impl Fn(&str) -> Release,
 ) -> Vec<String> {
     let (mut word, mut heard) = (BufReader::new(word), Vec::new());
@@ -2393,35 +2451,49 @@ fn starter(
             break;
         }
         heard.push(line.clone());
-        match act(line.trim_end()) {
-            Release::After(pause) => {
-                std::thread::sleep(pause);
-                release.write_all(line.as_bytes()).unwrap();
+        let act = act(line.trim_end());
+        let (before, until) = (steps.load(Relaxed), Instant::now() + WALL);
+        while matches!(act, Release::Stepped) && steps.load(Relaxed) == before {
+            if Instant::now() > until {
+                return heard;
             }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        match act {
+            Release::Now | Release::Stepped => release.write_all(line.as_bytes()).unwrap(),
             Release::Closed => break,
         }
     }
     heard
 }
 
-fn gated_run(plan: &Plan, act: impl Fn(&str) -> Release + Send) -> (Ran, Vec<u64>, Vec<String>) {
+const WALL: Duration = Duration::from_secs(60);
+
+fn walled<'c>(now: &'c Cell<u64>) -> impl FnMut() -> Option<u64> + 'c {
+    let until = Instant::now() + WALL;
+    move || {
+        now.set(now.get() + STEP_US);
+        (Instant::now() < until).then(|| now.get())
+    }
+}
+
+type Stepped = Vec<(u64, usize)>;
+
+fn gated_run(plan: &Plan, act: impl Fn(&str) -> Release + Send) -> (Ran, Stepped, Vec<String>) {
     let (scratch, tape) = (Scratch::new(), Tape::parse(TAPE).unwrap());
     let arena = plan.shape.arena(TestPlatform::heap(4096));
     let now = Cell::new(FIRST_US);
     let mut rig = Watched::new(&arena, plan.shape.bytes, &now);
+    let steps = rig.steps.clone();
     let (ends, mut step) = gate();
     std::thread::scope(|scope| {
-        let heard = scope.spawn(|| starter(ends, act));
-        let clock = || {
-            now.set(now.get() + STEP_US);
-            Some(now.get())
-        };
+        let heard = scope.spawn(|| starter(ends, &steps, act));
         let ran = gated(
             &mut rig,
             scratch.path(),
             plan,
             &tape,
-            clock,
+            walled(&now),
             Some(&mut step),
         );
         drop(step);
@@ -2430,19 +2502,32 @@ fn gated_run(plan: &Plan, act: impl Fn(&str) -> Release + Send) -> (Ran, Vec<u64
     })
 }
 
-fn steps_between(stepped: &[u64], from_us: u64, to_us: u64) -> usize {
-    stepped
+fn released_ahead(plan: &Plan, lines: &str) -> Ran {
+    let (scratch, tape) = (Scratch::new(), Tape::parse(TAPE).unwrap());
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let now = Cell::new(FIRST_US);
+    let mut rig = Watched::new(&arena, plan.shape.bytes, &now);
+    let ((mut release, _word), mut step) = gate();
+    release.write_all(lines.as_bytes()).unwrap();
+    let (dir, clock) = (scratch.path(), walled(&now));
+    let ran = gated(&mut rig, dir, plan, &tape, clock, Some(&mut step));
+    assert_eq!(rig.starts, rig.sim.stops, "every driver started is stopped");
+    ran
+}
+
+fn steps_between(stepped: &[(u64, usize)], from_us: u64, to_us: u64) -> Vec<usize> {
+    let between = stepped
         .iter()
-        .filter(|&&at| from_us < at && at < to_us)
-        .count()
+        .filter(|(at, _)| from_us < *at && *at < to_us);
+    between.map(|(_, room)| *room).collect()
 }
 
 #[test]
 fn a_gated_run_waits_at_each_word_and_steps_its_open_tenure_between_looks() {
     let plan = plan();
     let pause = |word: &str| match word {
-        "steady" | "saturation" => Release::After(Duration::from_millis(30)),
-        _ => Release::After(Duration::ZERO),
+        "steady" | "saturation" => Release::Stepped,
+        _ => Release::Now,
     };
     let (ran, stepped, heard) = gated_run(&plan, pause);
     assert_eq!(ran.cut, None);
@@ -2454,7 +2539,9 @@ fn a_gated_run_waits_at_each_word_and_steps_its_open_tenure_between_looks() {
     let open = [(load, steady), (steady, saturation)];
     for (before, after) in open {
         let waited = steps_between(&stepped, before.end_us.unwrap(), after.begin_us);
-        assert!(waited > 0, "{} {waited}", after.name);
+        assert!(!waited.is_empty(), "{}", after.name);
+        let roomy = waited.iter().all(|room| *room >= 2);
+        assert!(roomy, "{} {waited:?}", after.name);
     }
     let (ungated, _) = run_with(&plan, TAPE, &Scratch::new(), STEP_US);
     let (_, _, phases) = form(ungated.samples.text());
@@ -2462,11 +2549,48 @@ fn a_gated_run_waits_at_each_word_and_steps_its_open_tenure_between_looks() {
 }
 
 #[test]
+fn a_gated_run_released_ahead_makes_one_reading_a_wait_ahead_of_each_phase_s_first_reading() {
+    let plan = plan();
+    let lines = WORDS.map(|word| format!("{word}\n")).concat();
+    let ran = released_ahead(&plan, &lines);
+    assert_eq!(ran.cut, None);
+    let (_, _, gated) = form(ran.samples.text());
+    let (ungated, _) = run_with(&plan, TAPE, &Scratch::new(), STEP_US);
+    let (_, _, ungated) = form(ungated.samples.text());
+    assert_eq!(names(&gated), WORDS);
+    for (waits, (gated, ungated)) in (1..).zip(gated.iter().zip(&ungated)) {
+        let moved = |at: u64| at + waits * STEP_US;
+        let read = (gated.begin_us, gated.command_us, gated.end_us);
+        let stated = (
+            moved(ungated.begin_us),
+            ungated.command_us.map(moved),
+            ungated.end_us.map(moved),
+        );
+        assert_eq!(read, stated, "{}", gated.name);
+    }
+}
+
+#[test]
+fn a_gated_run_never_released_at_steady_is_cut_with_limit_inside_the_wait_and_stops_its_tenure() {
+    let (ungated, _) = run_with(&plan(), TAPE, &Scratch::new(), STEP_US);
+    let (_, _, phases) = form(ungated.samples.text());
+    let plan = Plan {
+        limit_us: phases[0].end_us.unwrap() + 40 * STEP_US,
+        ..plan()
+    };
+    let ran = released_ahead(&plan, "load\n");
+    assert_eq!(ran.cut.map(|cut| cut.what), Some("limit".to_owned()));
+    let (_, _, phases) = form(ran.samples.text());
+    assert_eq!(names(&phases), ["load"]);
+    assert!(ran.samples.whole());
+}
+
+#[test]
 fn a_gated_run_whose_go_closes_at_saturation_is_cut_with_step_and_stops_its_tenure() {
     let plan = plan();
     let close = |word: &str| match word {
         "saturation" => Release::Closed,
-        _ => Release::After(Duration::ZERO),
+        _ => Release::Now,
     };
     let (ran, _, heard) = gated_run(&plan, close);
     assert_eq!(ran.cut.map(|cut| cut.what), Some("step".to_owned()));

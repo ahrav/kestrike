@@ -33,14 +33,17 @@ pub(crate) struct Samples {
     limit: u64,
     begun: Spanned,
     spans: Vec<Spanned>,
+    sizes: Vec<u64>,
 }
 
+/// For get hits in the phase, `hit_bytes` sums `sample.bytes`, saturating at `u64::MAX`. `compared_bytes` sums `sizes[sample.key]`; an out-of-range key or `u64` overflow makes the total `None`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Spanned {
     pub(crate) phase: &'static str,
     pub(crate) begin_us: u64,
     pub(crate) end_us: u64,
     pub(crate) hit_bytes: u64,
+    pub(crate) compared_bytes: Option<u64>,
 }
 
 fn listed(phase: Option<&str>, op: Op, outcome: Outcome) -> bool {
@@ -103,9 +106,16 @@ impl Samples {
                 begin_us: 0,
                 end_us: 0,
                 hit_bytes: 0,
+                compared_bytes: Some(0),
             },
             spans: Vec::new(),
+            sizes: Vec::new(),
         }
+    }
+
+    /// For get hits, `sizes[sample.key]` supplies the byte count for `compared_bytes`.
+    pub(crate) fn sized(&mut self, sizes: Vec<u64>) {
+        self.sizes = sizes;
     }
 
     fn fits(&self, bytes: u64) -> Result<u64, Cut> {
@@ -169,6 +179,7 @@ impl Samples {
             begin_us,
             end_us: begin_us,
             hit_bytes: 0,
+            compared_bytes: Some(0),
         };
         Ok(())
     }
@@ -210,6 +221,10 @@ impl Samples {
         for sample in std::mem::take(&mut self.staged) {
             if (sample.op, sample.outcome) == (Op::Get, Outcome::Hit) {
                 self.begun.hit_bytes = self.begun.hit_bytes.saturating_add(sample.bytes);
+                let size = usize::try_from(sample.key).ok();
+                let size = size.and_then(|key| self.sizes.get(key));
+                let compared = self.begun.compared_bytes.zip(size);
+                self.begun.compared_bytes = compared.and_then(|(sum, size)| sum.checked_add(*size));
             }
             let _ = writeln!(
                 self.text,

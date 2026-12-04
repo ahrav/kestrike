@@ -110,19 +110,23 @@ ends it with exit 1, its cut and that open's entry.
 Optional: KESTRIKE_CELL_STEP, the gate of a unit. A unit is one measure command of N on one host, each with a
 device, a state directory and a CPU set of its own, stepped by one starter. The value is <go>,<ready>: two
 distinct descriptor numbers of 3 or above that the starter left open, go the read end of a pipe and ready the
-write end of a pipe. Another form, or a descriptor that is not open or not such a pipe end, is refused at the
-input check, ahead of the state directory's creation. The command marks both close-on-exec. At each of five
+write end of another pipe. Another form, a descriptor that is not open or not such a pipe end (one opened with
+O_PATH among them), or the two ends of one pipe is refused at the input check, ahead of the state directory's
+creation. The command marks both close-on-exec and works through close-on-exec copies of them, which it sets
+non-blocking; the two numbers stay open until the process ends. At each of five
 points it writes a word and a line feed to ready and waits until go holds the same line: load behind the first
 zeroing and ahead of the load's open; steady and saturation ahead of their opening readings, with the tenure
 open and the rig stepped between looks; restart behind the clean stop and ahead of its first reading; refill
 behind the second zeroing and ahead of its first reading. No wait stands inside a timed span. Each turn of a
 wait reads the run's clock and looks at go: on an empty pipe whose writer stands open the look waits up to
 5 ms, and it returns at once where the pipe holds a byte or its writer has closed. A wait ends with the cut
-step at other bytes, at the end of go, or at a refused write or read; with clock at a failed reading; and with
-limit at the command's limit. A cut with the tenure open stops the tenure. The starter keeps one pipe pair a
-unit, releases a phase by writing its word to every unit's go once every unit's word stands on its ready, and
-closes every go where one ready ends early; the rig signals no unit. Unset, the run makes no wait and writes
-to no descriptor.
+step at other bytes, at the end of go, or at a refused write or read, a ready with no room for the word among
+them; with clock at a failed reading; and with limit at the command's limit. A cut with the tenure open stops
+the tenure. The starter keeps one pipe pair a unit: it holds the write end of each unit's go and the read end
+of its ready, and no other process holds a copy of a unit's go reader or ready writer, so that a closed go and
+a unit's end each end their pipe. It releases a phase by writing its word to every unit's go once every
+unit's word stands on its ready, and closes every go where one ready ends early; the rig signals no unit.
+Unset, the run makes no wait and writes to no descriptor.
 Optional: KESTRIKE_CELL_HUGEPAGES, the unit's share of the host's 2 MiB hugepages, a whole number of 1 or more.
 At the input check, ahead of the CPU read, the command takes the arena's pages from the pools' validated
 configuration and reads the kernel's count of free 2 MiB pages once
@@ -132,10 +136,13 @@ share, arena and free under hugepages, and null where the variable is unset. The
 the driver's own allocations draw on the same pool.
 Behind its last phase, while its environment stands, the owner's thread compares 67108864 pattern bytes that it
 made first, in pieces of the shape's buffer_bytes, between two readings of the clock. RECORD states under
-generator pattern_bytes, pattern_us, hit_bytes (the bytes of the saturation's gets that hit), span_us (the
+generator pattern_bytes, pattern_us, hit_bytes (the bytes of the saturation's gets that hit, each hit's body),
+compared_bytes (the bytes the read path compares for those hits, each hit's metadata and body), span_us (the
 saturation's end_us less its begin_us) and share_ppm, the floor of
-hit_bytes * pattern_us * 1000000 / (pattern_bytes * span_us); generator is null where the saturation did not
-close or its span is 0. The merge case refuses a unit whose share is at or above its bound.
+compared_bytes * pattern_us * 1000000 / (pattern_bytes * span_us); generator is null where the saturation did
+not close, its span is 0, the pattern's bytes were not made, a reading failed, the second reading is not above
+the first, the compare found other bytes, the hit bytes reach the largest 64-bit count, or the compared bytes
+or the share pass it. The merge case refuses a unit whose share is at or above its bound.
 Optional: KESTRIKE_ALLOW_NO_IOMMU=1 on a host with no guest IOMMU. A run the controller ends at its limit
 there is a killed owner: reboot the host before the next bind. A run whose RECORD holds `unstopped` ended with a
 driver's stop unproven, or found the stop mark of such a run of this boot, and the device is still bound: reboot

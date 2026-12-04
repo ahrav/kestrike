@@ -30,7 +30,7 @@ use crate::storage::{
 
 pub(crate) const FORM: u64 = 1;
 const DELTA_UNITS: u64 = 32;
-const EVENTS: usize = 16;
+pub(crate) const EVENTS: usize = 16;
 const GUARD_LIMIT: usize = 1 << 26;
 pub(crate) const ENGINE_BUDGET: usize = 1 << 28;
 pub(crate) const BUFFER_BYTES: u32 = 16_384;
