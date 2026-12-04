@@ -5,6 +5,9 @@
 ///
 /// Each `*` and `+` is a separately rounded `f64` operation in the nesting written here; a fused
 /// multiply-add rounds once and can give a different result.
+///
+/// The two tail branches take the logarithm from `f64::ln`, the C library's `log` on a `linux-gnu`
+/// target, whose last bit can differ on another C library.
 #[expect(
     clippy::excessive_precision,
     reason = "the coefficients carry the digits of the published algorithm"
