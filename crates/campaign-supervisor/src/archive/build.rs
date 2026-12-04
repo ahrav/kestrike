@@ -72,12 +72,14 @@ const LOCK_BOUND: u64 = 16 << 20;
 /// # Errors
 ///
 /// [`Error::Build`] when the checkout names no revision, a probe before the build or the
-/// build fails, reading the workspace root's `Cargo.lock` before the build returns
-/// `NotFound` or another read error, Cargo prints a message that fails to
+/// build fails, `cargo locate-project` names no absolute `Cargo.toml`, the workspace root's
+/// `Cargo.lock` before the build is absent, a dangling link or unreadable, Cargo prints a
+/// message that fails to
 /// parse, or the build reports no single worker executable or native
 /// build identity, or compiles the supervisor;
-/// [`Error::Incomplete`] when the lockfile, the revision or the checkout's
-/// status changes during the build, a closing checkout probe fails, or the lockfile, the executable,
+/// [`Error::Incomplete`] when, after a successful build, the lockfile, the revision or the
+/// checkout's status differs from before the build, a closing checkout probe fails, or the
+/// lockfile, the executable,
 /// the native install record or the link plan is unreadable after it.
 pub fn build(cargo: &Path) -> Result<Built, Error> {
     build_with(cargo, std::env::vars_os().collect())
@@ -115,13 +117,20 @@ pub(super) fn build_archiving(
         &["locate-project", "--workspace", "--message-format", "plain"],
     )
     .map_err(Error::Build)?;
-    let lockfile = Path::new(&manifest).with_file_name("Cargo.lock");
+    let manifest = PathBuf::from(manifest);
+    if !manifest.is_absolute() || manifest.file_name() != Some("Cargo.toml".as_ref()) {
+        return Err(Error::Build(format!(
+            "cargo locate-project printed {:?}, which is no absolute path of a Cargo.toml",
+            manifest
+        )));
+    }
+    let lockfile = manifest.with_file_name("Cargo.lock");
     let before = lock(&lockfile)?.ok_or_else(|| {
         Error::Build(format!(
             "the workspace lockfile {} is absent or a dangling link, and the archive build \
-             resolves none: in a tree of commit c60699f84 or later, restore the tracked \
-             `Cargo.lock`; in a tree of an earlier commit, put in place the lockfile of the \
-             build this archive is compared with",
+             resolves none: where the tree's commit tracks `Cargo.lock`, as commits from \
+             c60699f84 on do, restore the tracked file; otherwise put in place the lockfile \
+             of the build this archive is compared with",
             lockfile.display()
         ))
     })?;
@@ -129,7 +138,7 @@ pub(super) fn build_archiving(
     let mut command = Command::new(cargo);
     command
         .env_clear()
-        .envs(vars.iter().cloned())
+        .envs(vars)
         .env("RUSTC", &rustc)
         .env("CARGO_BUILD_TARGET", &target)
         .env("CARGO_RESOLVER_LOCKFILE_PATH", &lockfile)
@@ -243,13 +252,11 @@ fn probe(
     program: impl AsRef<std::ffi::OsStr>,
     args: &[&str],
 ) -> Result<String, String> {
-    probed(context, Command::new(program).args(args))
-}
-
-fn probed(context: &Context, command: &mut Command) -> Result<String, String> {
+    let mut command = Command::new(program);
+    command.args(args);
     let label = format!("{:?}", command.get_program());
     let ran = context
-        .run(command, Stderr::Inherit, None)
+        .run(&mut command, Stderr::Inherit, None)
         .map_err(|failure| format!("{label}: {failure}"))?;
     if !ran.status.success() {
         return Err(format!("{label} exited {}", ran.status));

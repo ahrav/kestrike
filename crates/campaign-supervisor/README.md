@@ -1315,9 +1315,9 @@ SIM=/data/dst/sim           # run artifacts of sim commands
    `Cargo.lock` that stands at the workspace root and resolves none of its
    own: where that path holds no file, or a link whose target is absent, it
    names the path and exits 3, and the remedy is to restore the tracked
-   `Cargo.lock` in a tree of commit `c60699f84` or later, or, in a tree of an
-   earlier commit, to put in place the lockfile of the build this archive is
-   compared with.
+   `Cargo.lock` where the tree's commit tracks it, as commits from
+   `c60699f84` on do, or otherwise to put in place the lockfile of the build
+   this archive is compared with.
 
    ```sh
    campaign sim archive --output "$ARCHIVE"

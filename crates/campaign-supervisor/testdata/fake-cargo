@@ -12,15 +12,17 @@
 # contract, a build that compiles the supervisor; no-worker and
 # two-workers, a build reporting no or two worker executables; no-exe, a
 # reported worker that is missing; malformed, a truncated message; and
-# binary, output that is not UTF-8. The generate-lockfile arm records a
+# binary, output that is not UTF-8; and relative-manifest, a workspace
+# manifest named by a relative path. The generate-lockfile arm records a
 # call the archive build never makes, so a case can show that none came.
 flag() { [ -e ".git/$1" ]; }
 case "$1" in
 -V) echo "cargo 1.0.0 (fake)" ;;
-locate-project) echo "$PWD/Cargo.toml" ;;
+locate-project)
+  if flag relative-manifest; then echo Cargo.toml; else echo "$PWD/Cargo.toml"; fi
+  ;;
 generate-lockfile)
   echo generate-lockfile >> .git/calls
-  printf '%s\n' "$CARGO_RESOLVER_LOCKFILE_PATH" >> .git/lockfile
   printf 'version = 4\n' > "${CARGO_RESOLVER_LOCKFILE_PATH:-Cargo.lock}"
   ;;
 test)

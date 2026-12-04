@@ -1,5 +1,6 @@
 //! The worker build against a test checkout whose Cargo is
-//! `testdata/fake-cargo`, which the tests use to check build provenance.
+//! `testdata/fake-cargo`: build provenance, lockfile pinning, the refusal
+//! of a missing lockfile, and the exit code of each build failure.
 
 use std::ffi::OsString;
 use std::fs;
@@ -197,7 +198,8 @@ fn a_build_records_its_revision_dirty_state_lockfile_and_native_identity() {
 
 /// The build requires `Cargo.lock` at the workspace root. On violation, the
 /// build returns `Error::Build`, exit 3, with the lockfile's path in the
-/// reason.
+/// reason. The refusal comes before Cargo generates `Cargo.lock` or
+/// compiles the workspace.
 #[test]
 fn a_missing_lockfile_refuses_the_build_and_resolves_none() {
     let _processes = processes();
@@ -210,7 +212,7 @@ fn a_missing_lockfile_refuses_the_build_and_resolves_none() {
         panic!("the build returns Error::Build: {refused:?}");
     };
     assert!(
-        reason.contains(lockfile.to_str().expect("UTF-8")),
+        reason.contains(lockfile.to_str().expect("UTF-8")) && reason.contains("resolves none"),
         "{reason}"
     );
     assert_eq!(Exit::Sim(error.exit()).code(), 3, "{error}");
@@ -230,6 +232,23 @@ fn a_missing_lockfile_refuses_the_build_and_resolves_none() {
         "an entry stands at {}",
         lockfile.display()
     );
+}
+
+/// A relative workspace manifest path fails the build with
+/// `Error::Build` and exit status `Sim::BuildFailure` before Cargo builds.
+#[test]
+fn a_relative_workspace_manifest_refuses_the_build() {
+    let _processes = processes();
+    let case = Case::new();
+    let dir = checkout(&case, true);
+    fs::write(dir.join(".git/relative-manifest"), "").expect("the flag is set");
+    let failed = built_in(&dir).expect_err("a relative manifest is refused");
+    assert!(
+        matches!(&failed, Error::Build(why) if why.contains("no absolute path")),
+        "{failed}"
+    );
+    assert_eq!(failed.exit(), Sim::BuildFailure, "{failed}");
+    assert!(calls(&dir).is_empty(), "{:?}", calls(&dir));
 }
 
 /// A changed lockfile or checkout status row, including a clean file edited in an already dirty checkout, a
