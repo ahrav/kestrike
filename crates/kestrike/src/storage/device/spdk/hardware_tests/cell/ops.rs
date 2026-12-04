@@ -215,6 +215,7 @@ struct Reading {
     seen: usize,
     pattern: Option<(u64, Pattern)>,
     matched: bool,
+    kept: Vec<u8>,
 }
 
 /// [`Ops`] over an open volume. A tenure that opened warm removes the owner file, synced, before its first fill or invalidation starts; a fill or an invalidation is acknowledged once its call returned and the journal settled while the volume is live and its metadata is open, and once the volume is lost, its readiness leaves `Live` or the metadata ends, each pending fill and invalidation reads `Error`. A get is a hit only on `Done { Complete }` with the pattern's bytes under the verified key.
@@ -234,6 +235,18 @@ pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     staged: usize,
     pub(super) staged_limit: usize,
     prepared: Option<Prepared>,
+    /// With `keep_hits`, each read retains its bytes for `verified` while the bytes seen stay within the requested
+    /// class's record length; exceeding that length discards the entire retained buffer.
+    ///
+    /// A completed read whose key matches the requested key sets `verified.bytes` to an empty buffer if its metadata length or body length differs from the requested class's.
+    pub(crate) keep_hits: bool,
+    pub(crate) verified: Option<Verified>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Verified {
+    pub(crate) version: u64,
+    pub(crate) bytes: Vec<u8>,
 }
 
 impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
@@ -246,7 +259,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         let storage = tenure.volume().storage();
         let fits = |class: &Class| {
             let decision = storage.decide_admission(Some(class.metadata), Some(class.body));
-            !matches!(decision, Decision::Ineligible(_))
+            class.staged() > 0 && !matches!(decision, Decision::Ineligible(_))
         };
         classes.iter().all(fits).then_some(())?;
         let reader = storage.register().ok()?;
@@ -267,6 +280,8 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             staged: 0,
             staged_limit: STAGED_LIMIT,
             prepared: None,
+            keep_hits: false,
+            verified: None,
         })
     }
 
@@ -320,6 +335,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                     seen: 0,
                     pattern: None,
                     matched: true,
+                    kept: Vec::new(),
                 });
                 None
             }
@@ -445,7 +461,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
     }
 
     fn deliver(&mut self, ended: &mut Vec<(u64, Outcome)>) {
-        let seed = self.seed;
+        let (seed, keep) = (self.seed, self.keep_hits);
         let mut events = std::mem::take(&mut self.events);
         for event in events.drain(..) {
             match event {
@@ -459,6 +475,14 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                         });
                         reading.matched &= pattern.matches(chunk.bytes());
                         reading.seen += chunk.bytes().len();
+                        if keep {
+                            let length = reading.class.metadata + reading.class.body;
+                            if reading.seen > length {
+                                reading.kept = Vec::new();
+                            } else {
+                                reading.kept.extend_from_slice(chunk.bytes());
+                            }
+                        }
                     }
                     let _ = self.volume.grant_read(op);
                 }
@@ -466,8 +490,26 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                     let Some(at) = self.reads.iter().position(|reading| reading.op == op) else {
                         continue;
                     };
-                    let reading = self.reads.swap_remove(at);
-                    ended.push((reading.id, judge(&reading, info, status)));
+                    let mut reading = self.reads.swap_remove(at);
+                    let outcome = judge(&reading, info, status);
+                    if keep {
+                        let read = info.filter(|info| {
+                            status == ReadStatus::Complete
+                                && info.identity().key == key_bytes(reading.key)
+                        });
+                        let Class { metadata, body } = reading.class;
+                        self.verified = read.map(|info| {
+                            let split = (info.metadata_len() as usize, info.body_len() as usize);
+                            Verified {
+                                version: info.identity().version,
+                                bytes: match split == (metadata, body) {
+                                    true => std::mem::take(&mut reading.kept),
+                                    false => Vec::new(),
+                                },
+                            }
+                        });
+                    }
+                    ended.push((reading.id, outcome));
                 }
             }
         }
