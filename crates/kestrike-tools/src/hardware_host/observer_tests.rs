@@ -11,7 +11,7 @@ use std::fs::{self, File, TryLockError};
 use std::io::{self, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
 use std::os::unix::process::CommandExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -1699,21 +1699,19 @@ fn free(log: &Path) -> bool {
     }
 }
 
-/// The descriptors [`heir`]'s child looks at, from 3 up.
-const TABLE: libc::c_int = 1024;
-
-/// Starts a child that holds a copy of each descriptor through which this process has `log` open at
-/// the child's fork: between its fork and its exec the child clears the close-on-exec flag of each
-/// descriptor from 3 up to [`TABLE`] whose device and inode are the log's. Its three standard streams
-/// are the null device. The child sleeps 300 s, which is longer than a probe may run, and is killed
-/// and reaped when the returned value drops.
+/// Starts a child that holds a copy of the one descriptor through which this process has `log` open:
+/// between its fork and its exec the child clears that descriptor's close-on-exec flag. The
+/// descriptor is found by the links of `/proc/self/fd` that name the log's canonical path, so no other
+/// descriptor's file is looked at. The child's three standard streams are the null device. It sleeps
+/// 300 s, which is longer than a probe may run, and is killed and reaped when the returned value
+/// drops.
 ///
 /// # Panics
 ///
-/// `heir` panics outside a probe process, since a child forked beside other cases would take
-/// its copies beside theirs; where `SIGCHLD` is ignored or carries `SA_NOCLDWAIT`, since the kill at
-/// the drop names the child by its process id, which stands only while the child is unreaped; and
-/// unless the started child holds exactly one descriptor that names the log.
+/// `heir` panics outside a probe process, since a child forked beside other cases is forked with
+/// their descriptors too; where `SIGCHLD` is ignored or carries `SA_NOCLDWAIT`, since the kill at the
+/// drop names the child by its process id, which stands only while the child is unreaped; unless
+/// exactly one descriptor of the process names the log; and unless the started child holds that one.
 fn heir(log: &Path) -> Reaped {
     let mut arguments = std::env::args().skip(1);
     let alone = arguments.next().as_deref() == Some("--exact")
@@ -1725,38 +1723,46 @@ fn heir(log: &Path) -> Reaped {
     if let Err(reason) = crate::process::refuse_ignored_sigchld() {
         panic!("the child is not started: {reason}");
     }
-    let named = fs::metadata(log).expect("the log stands");
-    let (device, inode) = (named.dev(), named.ino());
+    let named = fs::canonicalize(log).expect("the log stands");
+    let numbers = |process: String| -> Vec<libc::c_int> {
+        fs::read_dir(format!("/proc/{process}/fd"))
+            .expect("the descriptors list")
+            .filter_map(|entry| {
+                let entry = entry.ok()?;
+                if fs::read_link(entry.path()).ok()? != named {
+                    return None;
+                }
+                entry.file_name().to_str()?.parse().ok()
+            })
+            .collect()
+    };
+    let [number] = numbers("self".to_owned())[..] else {
+        panic!("one descriptor of the process names the log");
+    };
     let mut command = Command::new("/usr/bin/sleep");
     command
         .arg("300")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    // SAFETY: the closure runs in the forked child before its exec and calls `fstat` and `fcntl`
-    // alone, which are async-signal-safe and allocate nothing. All-zero bytes are a valid `stat` that
-    // `fstat` fills. A number with no open descriptor fails `fstat` with `EBADF` and is passed over.
+    // SAFETY: the closure runs in the forked child before its exec and calls `fcntl` alone, which is
+    // async-signal-safe and allocates nothing; its error path reads `errno`. `number` names the log
+    // in this process, which runs this one case on this thread, so the same number names it in the
+    // child, whose descriptors are those of this process at the fork.
     unsafe {
         command.pre_exec(move || {
-            for number in 3..TABLE {
-                let mut status: libc::stat = std::mem::zeroed();
-                let named = libc::fstat(number, &raw mut status) == 0
-                    && status.st_dev == device
-                    && status.st_ino == inode;
-                if named && libc::fcntl(number, libc::F_SETFD, 0) == -1 {
-                    return Err(io::Error::last_os_error());
-                }
+            if libc::fcntl(number, libc::F_SETFD, 0) == -1 {
+                return Err(io::Error::last_os_error());
             }
             Ok(())
         });
     }
     let child = Reaped(command.spawn().expect("the child starts"));
-    let held = fs::read_dir(format!("/proc/{}/fd", child.0.id()))
-        .expect("the child's descriptors list")
-        .filter_map(|entry| fs::metadata(entry.ok()?.path()).ok())
-        .filter(|open| open.dev() == device && open.ino() == inode)
-        .count();
-    assert_eq!(held, 1, "the child holds one descriptor of the log");
+    assert_eq!(
+        numbers(child.0.id().to_string()),
+        [number],
+        "the child holds the descriptor of the log"
+    );
     child
 }
 
@@ -2069,23 +2075,39 @@ fn refused_child_probe() {
     };
     let log = directory.join("e.jsonl");
     fs::write(&log, "").expect("written");
-    let held = opened(&log);
-    drop(heir(&log));
-    for mode in ["ignored", "nocldwait"] {
-        sigchld(mode);
+    let refused = || {
         let refused = catch_unwind(|| heir(&log))
             .err()
             .expect("the start is refused");
-        let reason = refused.downcast_ref::<String>().expect("a sentence");
-        assert!(reason.starts_with("the child is not started: "), "{reason}");
-        assert!(childless(), "{mode}: no child was started");
+        assert!(childless(), "no child was started");
+        let sentence = refused.downcast_ref::<String>().map(String::as_str);
+        sentence
+            .or(refused.downcast_ref::<&str>().copied())
+            .expect("a sentence")
+            .to_owned()
+    };
+    let count = "one descriptor of the process names the log";
+    assert_eq!(refused(), count, "no descriptor names the log");
+    let held = opened(&log);
+    let second = opened(&log);
+    assert_eq!(refused(), count, "two descriptors name the log");
+    drop(second);
+    drop(heir(&log));
+    for mode in ["ignored", "nocldwait"] {
+        sigchld(mode);
+        let reason = refused();
+        assert!(
+            reason.starts_with("the child is not started: "),
+            "{mode}: {reason}"
+        );
     }
     drop(held);
     finished(&directory);
 }
 
-/// [`heir`] starts its child under a `SIGCHLD` that waits, and under an ignored `SIGCHLD` and under
-/// `SA_NOCLDWAIT` it refuses with the reason and starts no child.
+/// [`heir`] starts its child where one descriptor names the log and `SIGCHLD` waits. It refuses and
+/// starts no child where no descriptor or two name the log, and under an ignored `SIGCHLD` and under
+/// `SA_NOCLDWAIT`, with the reason.
 #[test]
 fn a_child_copy_is_not_started_where_its_exit_cannot_be_read() {
     let scratch = Scratch::new("observer-child-refused");
