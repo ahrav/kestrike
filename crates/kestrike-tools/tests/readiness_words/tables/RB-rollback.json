@@ -301,7 +301,7 @@
   {"case": "a_committed_rollback_ends_ahead_of_an_artifact_that_reads_atomic_roots_alone_once_a_writer_of_sealed_roots_attached_a_device",
    "document": "docs/runbooks/failover/RB-rollback.md",
    "region": [{"step": "1"}, {"after": "**Action:**"}, {"before": "- **Expected invariant:**"}],
-   "starts": " first read the two lists of the precondition. Where either list cannot be read, the procedure ends here with the current artifact in place"},
+   "starts": " first read the two lists of the precondition. Where either list cannot be read, the procedure ends here with the current artifact in place: a list that was not read shows no build's writes. Where a build of the first list"},
   {"case": "a_committed_rollback_ends_ahead_of_an_artifact_that_reads_atomic_roots_alone_once_a_writer_of_sealed_roots_attached_a_device",
    "document": "docs/runbooks/failover/RB-rollback.md",
    "region": [{"row": "Outcome"}],
