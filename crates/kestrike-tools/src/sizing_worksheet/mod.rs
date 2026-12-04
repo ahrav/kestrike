@@ -140,7 +140,8 @@
 //! step's binding row ties, and absent while the time is unbounded or withheld. Each scored capacity
 //! row holds `fits`, true at a finite ratio up to 1; the largest row is the tightest, with rows tied
 //! for it as `tied`, and `unfit` lists each scored or unbounded capacity row above 1; a scenario's
-//! time and binding describe its recovery where `unfit` is empty. A scenario
+//! time and binding describe its recovery where `unfit` is empty and its capacity holds no
+//! `withheld`. A scenario
 //! whose step holds an unscored row or a missing ratio holds a null `binding` and `withheld`, those
 //! rows and the ratio's reasons, in place of its time and sensitivity, and a capacity with an
 //! unscored row holds `withheld`, those rows, in place of `tightest`. Every scenario reads
@@ -167,7 +168,8 @@
 //! and refuses a longer text. The command refuses the read if it cannot reserve the file buffer.
 //! Where a parsed document, an evaluation or a text cannot be allocated, the standard library
 //! writes `memory allocation of N bytes failed` on standard error and ends the process with
-//! `SIGABRT`.
+//! `SIGABRT`, apart from the limbs of a measured input's exceedance count, whose refused
+//! reservation is a refusal with exit 2.
 
 use crate::hit_gate::Refusal;
 use crate::text::{Text, text};

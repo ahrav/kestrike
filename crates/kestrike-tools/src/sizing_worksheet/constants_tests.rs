@@ -1608,11 +1608,11 @@ fn of_two_faults_in_sibling_directories_the_walk_returns_that_of_the_one_it_foun
     for side in ["a", "b"] {
         written(&root.join(side).join("x"), b"");
     }
-    let fault_of = |faulting: &[&str]| {
+    let fault_of = |list: fn(&Path) -> io::Result<Vec<fs::DirEntry>>, faulting: &[&str]| {
         let faulting: Vec<PathBuf> = faulting.iter().map(|side| root.join(side)).collect();
         walked(
             &root,
-            sorted,
+            list,
             |entry| {
                 let parent = entry.path().parent().map(Path::to_path_buf);
                 if entry.file_name() == "x"
@@ -1633,8 +1633,9 @@ fn of_two_faults_in_sibling_directories_the_walk_returns_that_of_the_one_it_foun
             io::Error::from_raw_os_error(libc::EIO).to_string()
         )
     };
-    assert_eq!(fault_of(&["a", "b"]).sentence(), &sentence("b"));
-    assert_eq!(fault_of(&["a"]).sentence(), &sentence("a"));
+    assert_eq!(fault_of(sorted, &["a", "b"]).sentence(), &sentence("b"));
+    assert_eq!(fault_of(reversed, &["a", "b"]).sentence(), &sentence("a"));
+    assert_eq!(fault_of(sorted, &["a"]).sentence(), &sentence("a"));
 }
 
 #[test]
