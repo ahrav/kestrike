@@ -9,8 +9,8 @@ use super::channel::{Call, Remote, SOCKET, dial};
 use super::device::{Spdk, arena, authorities, finish, no_iommu_allowed, reported, unbound};
 use super::exercise::{
     Ended, Exercise, Scene, USAGE, blank_book, clean, end_record, end_status, identity_serial,
-    in_host_time, last_start, open_record, opening, record_name, serial_held, serial_named, serve,
-    start_reading, start_record, started, successor_pattern, tenure_record,
+    in_host_time, last_start, open_record, opening, pending_end_record, record_name, serial_held,
+    serial_named, serve, start_reading, start_record, started, successor_pattern, tenure_record,
 };
 use super::inputs::{Base, Reader};
 use super::ledger::{Book, Header, LEDGER, Ledger, MAX_LEDGER};
@@ -27,8 +27,8 @@ use super::rules::{Case, Event, Opening, Peer};
 use super::state;
 use super::tools::{children_awaited, limits_as_errors, sha256_of};
 use super::units::{
-    OWNER_CASE, POLL, Systemd, Units, Unlaunched, awaited, cased_words, ended, none_above, prefix,
-    ready_digest, ready_name, ready_record, stop_exit, unit_name,
+    OWNER_CASE, POLL, Systemd, Units, Unlaunched, awaited, cased_words, ended, none_above,
+    pending_ready_record, prefix, ready_digest, ready_name, ready_record, stop_exit, unit_name,
 };
 use crate::net::serving::Serving;
 use crate::storage::os::clock_ticks;
@@ -52,7 +52,7 @@ type Var<'v> = &'v dyn Fn(&str) -> Option<std::ffi::OsString>;
 pub(crate) type Publish<'p> = &'p mut dyn FnMut(&Path, &str, &[u8]) -> std::io::Result<()>;
 
 fn usage(why: &str) -> i32 {
-    eprintln!("cell: {why}\n{USAGE}");
+    told(format_args!("{why}\n{USAGE}"));
     2
 }
 
@@ -1172,7 +1172,8 @@ fn served(
     exit
 }
 
-/// `end_published` returns exit status 1 if publication fails or `ended` equals `Ended::Failed`; otherwise it returns 0.
+/// `end_published` returns 0 when `ended` equals `Ended::Clean` and either the clean line's publication succeeds or a
+/// call to `state::read` after a publication error returns the clean line. Otherwise, `end_published` returns 1.
 pub(crate) fn end_published(base: &Base, ordinal: u64, ended: Ended) -> i32 {
     end_published_by(base, ordinal, ended, &mut state::publish)
 }
@@ -1183,19 +1184,30 @@ pub(crate) fn end_published_by(
     ended: Ended,
     publish: Publish<'_>,
 ) -> i32 {
-    let (line, spare) = (
-        end_record(base, ordinal, ended),
-        end_record(base, ordinal, Ended::Failed),
-    );
-    match published(
-        &base.state,
-        &record_name("end", ordinal),
-        (&line, &spare),
-        publish,
-    ) {
-        Ok(()) => i32::from(ended == Ended::Failed),
-        Err(error) => {
-            eprintln!("cell: the end record: {:?}", error.kind());
+    let (dir, name) = (&base.state, record_name("end", ordinal));
+    let spare = end_record(base, ordinal, Ended::Failed);
+    let first = match ended {
+        Ended::Clean => pending_end_record(base, ordinal),
+        Ended::Failed => spare.clone(),
+    };
+    if let Err(error) = published(dir, &name, (&first, &spare), publish) {
+        eprintln!("cell: the end record: {:?}", error.kind());
+        return 1;
+    }
+    if ended == Ended::Failed {
+        return 1;
+    }
+    let line = end_record(base, ordinal, Ended::Clean);
+    let Err(error) = publish(dir, &name, line.as_bytes()) else {
+        return 0;
+    };
+    told(format_args!("the clean end record: {:?}", error.kind()));
+    match state::read(dir, &name) {
+        Ok(Some(text)) if text == line => 0,
+        Ok(Some(text)) if text == first => 1,
+        read => {
+            let held = (read.map(|text| text.map(|_| "other text"))).map_err(|error| error.kind());
+            told(format_args!("{name} behind the failure: {held:?}"));
             1
         }
     }
@@ -1674,17 +1686,30 @@ pub(crate) fn announced(
     if !open_published(base, ordinal, record, &mut state::publish) {
         return false;
     }
-    match readied(base, ordinal, workload_sha256) {
-        Ok(()) => true,
-        Err(error) => {
-            told(format_args!("the ready record: {:?}", error.kind()));
-            if let Err(kept) = state::remove(&base.state, &ready_name(ordinal)) {
-                told(format_args!(
-                    "the ready record's removal: {:?}",
-                    kept.kind()
-                ));
-            }
-            false
+    let (dir, name) = (&base.state, ready_name(ordinal));
+    let pending = pending_ready_record(base, ordinal, workload_sha256);
+    if let Err(error) = state::publish(dir, &name, pending.as_bytes()) {
+        told(format_args!("the ready record: {:?}", error.kind()));
+        if let Err(kept) = state::remove(dir, &name) {
+            told(format_args!(
+                "the ready record's removal: {:?}",
+                kept.kind()
+            ));
+        }
+        return false;
+    }
+    let Err(error) = readied(base, ordinal, workload_sha256) else {
+        return true;
+    };
+    told(format_args!(
+        "the ready record's confirmation: {:?}",
+        error.kind()
+    ));
+    match state::read(dir, &name) {
+        Ok(read) => read == Some(ready_record(base, ordinal, workload_sha256)),
+        Err(unread) => {
+            told(format_args!("the ready record: {:?}", unread.kind()));
+            true
         }
     }
 }
@@ -2058,7 +2083,12 @@ pub(crate) fn checked<C: Call>(
         let (last, opening) = last_open(exercise, &workload)?;
         let start = started(dir, last, base)?;
         let clean = clean(dir, last, &opening, base)?;
-        patterned(exercise, &workload)?;
+        let (_, stands) = patterned(exercise, &workload)?;
+        if !stands && opening.open != Opened::Refused {
+            return Err(format!(
+                "the owner of start {last} opened and no pattern record stands"
+            ));
+        }
         let peer = peer(exercise)?;
         let pattern = successor_pattern(pattern, &opening, peer.as_ref().map(beside))?;
         Ok((pattern, opening, start, clean, peer, last))

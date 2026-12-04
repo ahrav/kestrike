@@ -22,7 +22,8 @@ use super::commands::{
     stopped, taken, unit_env, untaken, unwound, within, within_state, yielded,
 };
 use super::exercise::{
-    Ended, Exercise, SNAPSHOTS, end_record, end_status, open_record, record_name, start_record,
+    Ended, Exercise, SNAPSHOTS, end_record, end_status, open_record, pending_end_record,
+    record_name, start_record,
 };
 use super::exercise_tests::base;
 use super::ledger::{Book, Header, LEDGER};
@@ -36,7 +37,9 @@ use super::record::{Binding, Released};
 use super::rules::{Event, Opening, superseded};
 use super::rules_tests::{KEYS, SEED, pattern};
 use super::state;
-use super::units::{Live, Stopped, Units, Unlaunched, own_unit, ready_digest, ready_record};
+use super::units::{
+    Live, Stopped, Units, Unlaunched, own_unit, pending_ready_record, ready_digest, ready_record,
+};
 use super::units_tests::{Listed, Unlisted};
 use super::workload::{STEPS, Step};
 
@@ -866,6 +869,97 @@ fn a_record_whose_publication_fails_behind_its_rename_reads_failed_or_is_removed
     assert!(open_published(&base, 3, &warm, &mut state::publish));
     let (opening, _) = super::exercise::opening(dir, 3, &base).unwrap().unwrap();
     assert_eq!(opening.open, Opened::Warm);
+
+    use super::binding::{RecordStep, Scripted};
+    let pass = |step| (step, Scripted::Pass);
+    let fail = |step| (step, Scripted::Errno(libc::EIO));
+    let (create, rename, sync) = (
+        RecordStep::Create,
+        RecordStep::Rename,
+        RecordStep::DirectorySync,
+    );
+    let (pending, clean) = (
+        pending_end_record(&base, 1),
+        end_record(&base, 1, Ended::Clean),
+    );
+    let compound = vec![
+        fail(sync),
+        pass(create),
+        fail(create),
+        fail(RecordStep::Unlink),
+    ];
+    for (outcomes, exit, text, what) in [
+        (
+            compound,
+            1,
+            &pending,
+            "the pending text, its spare and its removal fail",
+        ),
+        (
+            vec![pass(rename), fail(rename)],
+            1,
+            &pending,
+            "the clean line's rename fails",
+        ),
+        (
+            vec![pass(sync), fail(sync)],
+            0,
+            &clean,
+            "the clean line's sync fails",
+        ),
+    ] {
+        let scratch = Scratch::new();
+        let (dir, base) = (scratch.path(), super::exercise_tests::base(scratch.path()));
+        started(dir, 1);
+        state::publish(dir, &record_name("open", 1), open.as_bytes()).unwrap();
+        let end = || end_published(&base, 1, Ended::Clean);
+        let (ended, reached) = super::owner_tests::scripted(outcomes, Box::new(|_| {}), end);
+        assert_eq!(ended, exit, "{what}: {reached:?}");
+        let held = std::fs::read_to_string(dir.join(record_name("end", 1))).unwrap();
+        assert_eq!(&held, text, "{what}");
+        assert_eq!(
+            end_status(dir, 1, &base),
+            Ok(Some(i64::from(exit))),
+            "{what}"
+        );
+        assert_eq!(
+            super::units::stop_exit(dir, &base, false),
+            Ok(exit),
+            "{what}"
+        );
+        let creates = reached.iter().filter(|(step, _)| *step == create).count();
+        assert_eq!(
+            creates, 2,
+            "{what}: the first text and one other, with no spare behind the clean line"
+        );
+    }
+
+    let effects: [(&str, fn(&Path)); 3] = [
+        ("other text", |path| std::fs::write(path, b"1\n").unwrap()),
+        ("no record", |path| std::fs::remove_file(path).unwrap()),
+        ("an unreadable record", |path| {
+            std::fs::remove_file(path).unwrap();
+            std::fs::create_dir(path).unwrap();
+        }),
+    ];
+    for (what, effect) in effects {
+        let scratch = Scratch::new();
+        let (dir, base) = (scratch.path(), super::exercise_tests::base(scratch.path()));
+        let (mut calls, mut left) = (0, None);
+        let mut failing = |dir: &Path, name: &str, bytes: &[u8]| {
+            calls += 1;
+            if calls == 1 {
+                return state::publish(dir, name, bytes);
+            }
+            effect(&dir.join(name));
+            left = Some(tree(dir));
+            Err(std::io::Error::other("the clean line"))
+        };
+        let exit = end_published_by(&base, 1, Ended::Clean, &mut failing);
+        assert_eq!(exit, 1, "{what}");
+        assert_eq!(calls, 2, "{what}: no spare behind the clean line");
+        assert_eq!(left, Some(tree(dir)), "{what}: no write behind the read");
+    }
 }
 
 #[test]
@@ -2067,13 +2161,14 @@ fn each_command_exits_2_ahead_of_any_unit_act_or_write_for_each_refused_caller_o
         vars.insert("KESTRIKE_CELL_ORDINAL".to_owned(), "1".to_owned());
         vars
     };
-    let header = {
+    let exercise = {
         let vars = set(&state);
-        Exercise::read(&|name| vars.get(name).map(std::ffi::OsString::from))
-            .unwrap()
-            .header()
+        Exercise::read(&|name| vars.get(name).map(std::ffi::OsString::from)).unwrap()
     };
+    let header = exercise.header();
+    let (pattern, _) = patterned(&exercise, &exercise.snapshot().unwrap()).unwrap();
     for dir in &stocked {
+        state::publish(dir, "cell-pattern", pattern.as_bytes()).unwrap();
         drop(Book::create(dir, &header).unwrap());
         drop(lifecycle(dir).unwrap());
     }
@@ -3151,6 +3246,37 @@ fn an_owner_whose_error_stream_is_a_full_device_reaches_its_hold_behind_an_unpro
     }
 }
 
+/// `--nocapture` lets stderr writes reach `/dev/full`; a panic on a failed write gives the child exit code 101.
+#[test]
+fn a_refused_input_exits_2_where_the_error_stream_is_a_full_device() {
+    let _quiet = super::binding::spawn_quiet();
+    let executable = std::env::current_exe().unwrap();
+    let stop = "storage::device::spdk::hardware_tests::cell::commands::stop";
+    for case in [super::units::OWNER_CASE, stop] {
+        let words = super::units::cased_words("unit", 1, &[], &executable, case);
+        let named = executable.display().to_string();
+        let lane = &words[words.iter().position(|word| *word == named).unwrap() + 1..];
+        assert!(lane.iter().any(|word| word == "--nocapture"), "{lane:?}");
+        let full = std::fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap();
+        let mut command = std::process::Command::new(&executable);
+        command.args(lane);
+        for (name, _) in std::env::vars_os() {
+            if name.to_string_lossy().starts_with("KESTRIKE_CELL_") {
+                command.env_remove(name);
+            }
+        }
+        let ended = (command.stdin(std::process::Stdio::null()))
+            .stdout(std::process::Stdio::null())
+            .stderr(full)
+            .status()
+            .unwrap();
+        assert_eq!(ended.code(), Some(2), "{case}: {ended}");
+    }
+}
+
 /// After a proven driver stop, `yielded` removes the took record and the mark, frees the owner lock and calls
 /// `release`. It returns true only when the teardown finished, the mark is cleared and `release` succeeded.
 #[test]
@@ -3561,12 +3687,45 @@ fn fill_then_check_of_a_warm_owner_exit_0_and_time_only_on_the_hosts_clock() {
     }
 }
 
+/// After a warm or cold open, a missing pattern record makes `check` exit 2 before socket access and leaves the state
+/// directory as it was.
+#[test]
+fn check_behind_an_opened_owner_with_no_pattern_record_exits_2_and_writes_nothing() {
+    for open in [Opened::Warm, Opened::Cold] {
+        for blank in [false, true] {
+            let cell = Cell::new(open);
+            if blank {
+                drop(Book::create(cell.dir(), &cell.exercise.header()).unwrap());
+            }
+            let before = tree(cell.dir());
+            let probed = |_: &Path| -> Result<bool, String> { panic!("check probed the socket") };
+            let dialled = |_: &Exercise, _: &Pattern, _: &Opening| -> Result<&mut Mem, String> {
+                panic!("check dialled the owner")
+            };
+            let (mut out, mut clock) = (Vec::new(), || Some(3_000_000));
+            let seen = seen("b1", true);
+            let exit = checked(
+                &cell.exercise,
+                &seen,
+                (probed, dialled),
+                &mut clock,
+                &mut out,
+            );
+            let what = format!("{open:?}, a blank ledger: {blank}");
+            assert_eq!((exit, out.as_slice()), (2, &b""[..]), "{what}");
+            assert_eq!(tree(cell.dir()), before, "{what}");
+        }
+    }
+}
+
 /// An end record makes check and fill exit 1 before socket access.
 #[test]
 fn check_and_fill_behind_an_ended_owner_exit_1_without_reaching_the_socket() {
     let cell = Cell::new(Opened::Warm);
     let end = end_record(&cell.exercise.base, 1, super::exercise::Ended::Clean);
     state::publish(cell.dir(), &record_name("end", 1), end.as_bytes()).unwrap();
+    let (pattern, _) = patterned(&cell.exercise, &cell.exercise.snapshot().unwrap()).unwrap();
+    state::publish(cell.dir(), "cell-pattern", pattern.as_bytes()).unwrap();
     let refused = |_: &Exercise, _: &Pattern, _: &Opening| -> Result<&mut Mem, String> {
         panic!("a command connected behind an ended owner")
     };
@@ -3913,6 +4072,14 @@ fn fill_and_check_refuse_a_workload_of_another_split_than_the_owner_loaded() {
             ready_record(&cell.exercise.base, 1, &digest(first).to_uppercase()),
             "an uppercase digest",
         ),
+        (
+            pending_ready_record(&cell.exercise.base, 1, &digest(first)),
+            "a pending record",
+        ),
+        (
+            pending_ready_record(&foreign, 1, &digest(first)),
+            "a pending record of another cycle",
+        ),
     ] {
         let third = Cell::beside(Opened::Warm);
         std::fs::write(third.dir().join("cell-ready.1"), record).unwrap();
@@ -3980,13 +4147,10 @@ fn a_ready_record_whose_directory_sync_fails_is_removed_and_start_reads_no_ready
         assert_eq!(failures, 1 + usize::from(stays), "{reached:?}");
         let (opening, _) = super::exercise::opening(dir, 1, base).unwrap().unwrap();
         assert_eq!(opening.open, Opened::Warm, "the open record stands");
-        if stays {
-            let ready = ready_digest(dir, 1, base);
-            assert_eq!(ready, Ok(Some(loaded_digest())), "an unlink that fails");
-            continue;
-        }
-        assert_eq!(ready_digest(dir, 1, base), Ok(None));
-        assert!(!dir.join("cell-ready.1").exists());
+        assert_eq!(ready_digest(dir, 1, base), Ok(None), "{reached:?}");
+        let held = std::fs::read_to_string(dir.join("cell-ready.1")).ok();
+        let pending = pending_ready_record(base, 1, &loaded_digest());
+        assert_eq!(held, stays.then_some(pending), "an unlink that fails");
         let mut units = Fake {
             live: Vec::new(),
             stopped: Vec::new(),
@@ -3997,6 +4161,123 @@ fn a_ready_record_whose_directory_sync_fails_is_removed_and_start_reads_no_ready
         assert!(
             why.contains("left no ready record behind its open"),
             "{why}"
+        );
+    }
+}
+
+/// While the unit is live, `start` waits until its deadline at the pending record's directory sync and at the
+/// confirmation's rename.
+#[test]
+fn start_waits_across_a_pending_ready_record_until_its_deadline() {
+    use super::binding::RecordStep;
+    let cell = Cell::new(Opened::Warm);
+    let (base, dir) = (&cell.exercise.base, cell.dir());
+    for kind in ["open", "ready"] {
+        std::fs::remove_file(dir.join(record_name(kind, 1))).unwrap();
+    }
+    let live = || Fake {
+        live: vec![super::units::unit_name(base, 1)],
+        stopped: Vec::new(),
+        lingering: 0,
+    };
+    let waits = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let (paused, at) = (std::rc::Rc::clone(&waits), (dir.to_owned(), base.clone()));
+    let mut counts = (0, 0);
+    let observe = Box::new(move |step: RecordStep| {
+        let pause = match step {
+            RecordStep::DirectorySync => (counts.0 += 1, counts.0 == 2).1,
+            RecordStep::Rename => (counts.1 += 1, counts.1 == 3).1,
+            _ => false,
+        };
+        if !pause {
+            return;
+        }
+        let (dir, base) = (at.0.as_path(), &at.1);
+        let held = std::fs::read_to_string(dir.join("cell-ready.1")).unwrap();
+        let mut units = Fake {
+            live: vec![super::units::unit_name(base, 1)],
+            stopped: Vec::new(),
+            lingering: 0,
+        };
+        let waited = super::units::awaited((dir, base, 1), &mut units, (&mut counting(), 9));
+        paused.borrow_mut().push((step, held, waited));
+    });
+    let announce = || announced(base, 1, &opened(Opened::Warm), &loaded_digest());
+    let (announced, reached) = super::owner_tests::scripted(Vec::new(), observe, announce);
+    assert!(announced, "{reached:?}");
+    let pending = pending_ready_record(base, 1, &loaded_digest());
+    let late = Err("the open record did not stand inside the limit".to_owned());
+    let unsynced = (RecordStep::DirectorySync, pending.clone(), late.clone());
+    assert_eq!(
+        *waits.borrow(),
+        [unsynced, (RecordStep::Rename, pending, late)]
+    );
+    let waited = super::units::awaited((dir, base, 1), &mut live(), (&mut counting(), 9));
+    let (opening, _) = waited.unwrap().expect("start accepts the confirmed record");
+    assert_eq!(opening.open, Opened::Warm);
+}
+
+/// Behind a failed confirmation the owner ends over the pending text or no record, and serves over the confirmed text
+/// or a record it cannot read.
+#[test]
+fn a_ready_record_whose_confirmation_fails_ends_the_owner_unless_the_confirmed_text_may_stand() {
+    use super::binding::{RecordStep, Scripted};
+    let pass = |step| (step, Scripted::Pass);
+    let fail = |step| (step, Scripted::Errno(libc::EIO));
+    let (rename, sync) = (RecordStep::Rename, RecordStep::DirectorySync);
+    for (outcomes, serves) in [
+        (vec![pass(rename), pass(rename), fail(rename)], false),
+        (vec![pass(sync), pass(sync), fail(sync)], true),
+    ] {
+        let cell = Cell::new(Opened::Warm);
+        let (base, dir) = (&cell.exercise.base, cell.dir());
+        for kind in ["open", "ready"] {
+            std::fs::remove_file(dir.join(record_name(kind, 1))).unwrap();
+        }
+        let announce = || announced(base, 1, &opened(Opened::Warm), &loaded_digest());
+        let (announced, reached) =
+            super::owner_tests::scripted(outcomes, Box::new(|_| {}), announce);
+        assert_eq!(announced, serves, "{reached:?}");
+        let (text, digest) = match serves {
+            true => (
+                ready_record(base, 1, &loaded_digest()),
+                Some(loaded_digest()),
+            ),
+            false => (pending_ready_record(base, 1, &loaded_digest()), None),
+        };
+        let held = std::fs::read_to_string(dir.join("cell-ready.1")).unwrap();
+        assert_eq!(held, text, "{reached:?}");
+        assert_eq!(ready_digest(dir, 1, base), Ok(digest));
+    }
+
+    for (unreadable, serves) in [(false, false), (true, true)] {
+        let cell = Cell::new(Opened::Warm);
+        let (base, dir) = (&cell.exercise.base, cell.dir());
+        for kind in ["open", "ready"] {
+            std::fs::remove_file(dir.join(record_name(kind, 1))).unwrap();
+        }
+        let (ready, mut renames) = (dir.join("cell-ready.1"), 0);
+        let taken = ready.clone();
+        let observe = Box::new(move |step: RecordStep| {
+            renames += usize::from(step == RecordStep::Rename);
+            if renames == 3 && step == RecordStep::Rename {
+                std::fs::remove_file(&taken).unwrap();
+                if unreadable {
+                    std::fs::create_dir(&taken).unwrap();
+                }
+            }
+        });
+        let outcomes = vec![pass(rename), pass(rename), fail(rename)];
+        let announce = || announced(base, 1, &opened(Opened::Warm), &loaded_digest());
+        let (announced, reached) = super::owner_tests::scripted(outcomes, observe, announce);
+        assert_eq!(
+            announced, serves,
+            "an unreadable record: {unreadable}: {reached:?}"
+        );
+        assert_eq!(
+            ready.is_dir(),
+            unreadable,
+            "the owner writes nothing behind its read"
         );
     }
 }

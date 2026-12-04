@@ -4,8 +4,8 @@ use std::process::ExitStatus;
 use std::time::{Duration, Instant};
 
 use super::exercise::{
-    Ended, end_record, end_status, open_record, opening, record_name, start_record, started,
-    tenure_record,
+    Ended, end_record, end_status, open_record, opening, pending_end_record, record_name,
+    start_record, started, tenure_record,
 };
 use super::exercise_tests::base;
 use super::measure::clock_us;
@@ -17,9 +17,9 @@ use super::tools::Watched;
 use super::units::{
     LISTING_BYTES, Listing, Live, OWNER_CASE, Ran, Stopped, Systemd, TOOL_PATH, Units, Unlaunched,
     Waited, awaited, census, closed, ended, jobs_words, launched, list_words, live_units, named,
-    none_above, over_budget, own_unit, queued_units, ran, ready_record, reaped, run_words,
-    show_words, stop_exit, stop_status, stop_timeout_ms, stop_words, system_tool, unit_name,
-    waited,
+    none_above, over_budget, own_unit, pending_ready_record, queued_units, ran, ready_digest,
+    ready_record, reaped, run_words, show_words, stop_exit, stop_status, stop_timeout_ms,
+    stop_words, system_tool, unit_name, waited,
 };
 
 #[derive(Default)]
@@ -119,6 +119,13 @@ fn stop_exits_0_only_behind_a_clean_stop_on_record() {
     publish(dir, "end", 1, &end_record(&base, 1, Ended::Failed));
     assert_eq!(stop_exit(dir, &base, false), Ok(1));
     assert_eq!(stop_exit(dir, &base, true), Ok(1));
+    publish(dir, "end", 1, &pending_end_record(&base, 1));
+    assert_eq!(
+        stop_exit(dir, &base, false),
+        Ok(1),
+        "a pending clean record"
+    );
+    assert_eq!(stop_exit(dir, &base, true), Ok(1), "a pending clean record");
     publish(dir, "end", 1, &end_record(&base, 1, Ended::Clean));
     assert_eq!(stop_exit(dir, &base, true), Ok(0));
     assert_eq!(stop_exit(dir, &base, false), Ok(0));
@@ -452,6 +459,34 @@ fn the_pinned_record_lines_read_back() {
     );
     assert_eq!(end_status(dir, 1, &base), Ok(Some(1)));
     assert_eq!(stop_exit(dir, &base, false), Ok(1));
+    let pending = "{\"cycle\":4,\"form\":1,\"ordinal\":1,\"pending\":true,\"run\":\"made-run-1\",\"status\":0}\n";
+    assert_eq!(pending_end_record(&base, 1), pending);
+    std::fs::write(dir.join(record_name("end", 1)), pending).unwrap();
+    assert_eq!(
+        end_status(dir, 1, &base),
+        Ok(Some(1)),
+        "the pending clean text"
+    );
+    assert_eq!(
+        stop_exit(dir, &base, false),
+        Ok(1),
+        "the pending clean text"
+    );
+    let digest = "0".repeat(64);
+    let ready = format!(
+        "{{\"cycle\":4,\"form\":1,\"ordinal\":1,\"pending\":true,\"run\":\"made-run-1\",\"workload_sha256\":\"{digest}\"}}\n"
+    );
+    assert_eq!(pending_ready_record(&base, 1, &digest), ready);
+    std::fs::write(dir.join(record_name("ready", 1)), &ready).unwrap();
+    assert_eq!(
+        ready_digest(dir, 1, &base),
+        Ok(None),
+        "the pending ready text"
+    );
+    let confirmed = ready.replace("\"pending\":true,", "");
+    assert_eq!(ready_record(&base, 1, &digest), confirmed);
+    std::fs::write(dir.join(record_name("ready", 1)), confirmed).unwrap();
+    assert_eq!(ready_digest(dir, 1, &base), Ok(Some(digest)));
 }
 
 #[test]
@@ -493,6 +528,18 @@ fn the_waits_on_a_unit_end_with_the_record_the_units_end_or_the_limit() {
             "an uppercase digest",
         ),
         (ready_record(&base, 1, &digest[..62]), "a short digest"),
+        (
+            pending_ready_record(&foreign, 1, &digest),
+            "another cycle's pending record",
+        ),
+        (
+            pending_ready_record(&base, 2, &digest),
+            "another ordinal's pending record",
+        ),
+        (
+            pending_ready_record(&base, 1, &"AB".repeat(32)),
+            "a pending record of an uppercase digest",
+        ),
     ] {
         publish(dir, "ready", 1, &text);
         for units in [&mut units, &mut *ended_unit] {
@@ -500,6 +547,23 @@ fn the_waits_on_a_unit_end_with_the_record_the_units_end_or_the_limit() {
             assert!(refused.contains("cell-ready.1"), "{what}: {refused}");
         }
     }
+    let ready = dir.join(record_name("ready", 1));
+    std::fs::remove_file(&ready).unwrap();
+    std::fs::create_dir(&ready).unwrap();
+    for units in [&mut units, &mut *ended_unit] {
+        let refused = awaited((dir, &base, 1), units, (&mut clock(), u64::MAX)).unwrap_err();
+        assert!(
+            refused.contains("cell-ready.1"),
+            "an unreadable record: {refused}"
+        );
+    }
+    std::fs::remove_dir(&ready).unwrap();
+    publish(dir, "ready", 1, &pending_ready_record(&base, 1, &digest));
+    let waited = awaited((dir, &base, 1), &mut units, (&mut clock(), 3));
+    assert!(waited.unwrap_err().contains("limit"), "a pending record");
+    let waited = awaited((dir, &base, 1), ended_unit, (&mut clock(), u64::MAX));
+    let unready = waited.unwrap_err();
+    assert!(unready.contains("left no ready record"), "{unready}");
     publish(dir, "ready", 1, &ready_record(&base, 1, &digest));
     for units in [&mut units, ended_unit] {
         let waited = awaited((dir, &base, 1), units, (&mut clock(), u64::MAX));
@@ -825,6 +889,46 @@ loaded inactive dead
 }
 
 pub(crate) struct Listed(pub(crate) Vec<Live>, pub(crate) Vec<String>);
+
+/// The stop error reports unnamed rows and failed stops in census order.
+#[test]
+fn a_stop_reports_each_row_that_names_no_unit_and_each_failed_stop() {
+    struct Refusing(Vec<Live>, Vec<String>);
+    impl Units for Refusing {
+        fn active(&mut self, _: &str, _: u64) -> Result<Vec<Live>, String> {
+            Ok(self.0.clone())
+        }
+
+        fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, String> {
+            self.1.push(unit.to_owned());
+            Err(format!("systemctl stop {unit}: exit status: 1"))
+        }
+    }
+    let scratch = Scratch::new();
+    let base = base(scratch.path());
+    let named = Live {
+        unit: "made-run-1-4-1".to_owned(),
+        state: Some("active".to_owned()),
+        named: true,
+    };
+    let unnamed = Live {
+        unit: "loaded inactive dead".to_owned(),
+        state: None,
+        named: false,
+    };
+    let texts = [
+        "systemctl stop made-run-1-4-1: exit status: 1",
+        "names no unit of the cycle: loaded inactive dead",
+    ];
+    for rows in [[named.clone(), unnamed.clone()], [unnamed, named]] {
+        let order = [rows[0].named, rows[1].named];
+        let mut units = Refusing(rows.to_vec(), Vec::new());
+        let refused = ended(&base, &mut units, (&mut clock(), 20)).unwrap_err();
+        let at = texts.map(|text| refused.find(text).unwrap_or_else(|| panic!("{refused}")));
+        assert_eq!(at[0] < at[1], order[0], "{refused}");
+        assert_eq!(units.1, ["made-run-1-4-1"], "{refused}");
+    }
+}
 
 impl Units for Listed {
     fn active(&mut self, _: &str, _: u64) -> Result<Vec<Live>, String> {

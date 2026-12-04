@@ -103,17 +103,25 @@ pub(crate) fn ready_name(ordinal: u64) -> String {
 }
 
 pub(crate) fn ready_record(base: &Base, ordinal: u64, workload_sha256: &str) -> String {
-    let value = serde_json::json!({
+    format!("{}\n", ready_value(base, ordinal, workload_sha256))
+}
+
+pub(crate) fn pending_ready_record(base: &Base, ordinal: u64, workload_sha256: &str) -> String {
+    super::exercise::pending(ready_value(base, ordinal, workload_sha256))
+}
+
+fn ready_value(base: &Base, ordinal: u64, workload_sha256: &str) -> serde_json::Value {
+    serde_json::json!({
         "form": FORM,
         "run": base.run,
         "cycle": base.cycle,
         "ordinal": ordinal,
         "workload_sha256": workload_sha256,
-    });
-    format!("{value}\n")
+    })
 }
 
-/// `ready_digest` returns the workload digest for `ordinal`, or `Ok(None)` if the ready record is missing.
+/// `ready_digest` returns the workload digest of the confirmed ready record for `ordinal`, and `Ok(None)` where the
+/// record is missing or holds the pending text of this run, cycle and ordinal.
 pub(crate) fn ready_digest(
     dir: &Path,
     ordinal: u64,
@@ -128,15 +136,16 @@ pub(crate) fn ready_digest(
         serde_json::from_str(&text).map_err(|_| format!("{name} is no record"))?;
     let digest = value["workload_sha256"].as_str().unwrap_or("");
     let hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
-    match digest.len() == 64
-        && digest.bytes().all(hex)
-        && ready_record(base, ordinal, digest) == text
-    {
-        true => Ok(Some(digest.to_owned())),
-        false => Err(format!(
-            "{name} is no ready record of this run, cycle and ordinal"
-        )),
+    let formed = digest.len() == 64 && digest.bytes().all(hex);
+    if formed && ready_record(base, ordinal, digest) == text {
+        return Ok(Some(digest.to_owned()));
     }
+    if formed && pending_ready_record(base, ordinal, digest) == text {
+        return Ok(None);
+    }
+    Err(format!(
+        "{name} is no ready record of this run, cycle and ordinal"
+    ))
 }
 
 fn cycle_unit<'n>(name: &'n str, prefix: &str) -> Option<&'n str> {
@@ -712,14 +721,13 @@ pub(crate) fn ended(
         if live.is_empty() {
             return Ok(ended_now);
         }
-        let mut refused = None;
+        let mut refused = Vec::new();
         for live in live {
             if !live.named {
-                let unnamed = format!(
+                refused.push(format!(
                     "the units' listing holds a row that names no unit of the cycle: {}",
                     live.unit
-                );
-                let _ = refused.get_or_insert(unnamed);
+                ));
                 continue;
             }
             if asked.contains(&live.unit) {
@@ -727,12 +735,12 @@ pub(crate) fn ended(
             }
             match units.stop(&live.unit, limit_us) {
                 Ok(stopped) => ended_now |= stopped == Stopped::Ended,
-                Err(error) => drop(refused.get_or_insert(error)),
+                Err(error) => refused.push(error),
             }
             asked.push(live.unit);
         }
-        if let Some(error) = refused {
-            return Err(error);
+        if !refused.is_empty() {
+            return Err(refused.join("; "));
         }
         std::thread::sleep(POLL);
     }

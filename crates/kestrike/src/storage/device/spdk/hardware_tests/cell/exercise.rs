@@ -364,18 +364,31 @@ pub(crate) enum Ended {
 }
 
 pub(crate) fn end_record(base: &Base, ordinal: u64, ended: Ended) -> String {
+    format!("{}\n", end_value(base, ordinal, ended))
+}
+
+/// `end_status` reads the pending clean end record as status 1.
+pub(crate) fn pending_end_record(base: &Base, ordinal: u64) -> String {
+    pending(end_value(base, ordinal, Ended::Clean))
+}
+
+pub(crate) fn pending(mut value: Value) -> String {
+    value["pending"] = true.into();
+    format!("{value}\n")
+}
+
+fn end_value(base: &Base, ordinal: u64, ended: Ended) -> Value {
     let status = match ended {
         Ended::Clean => 0,
         Ended::Failed => 1,
     };
-    let value = json!({
+    json!({
         "form": FORM,
         "run": base.run,
         "cycle": base.cycle,
         "ordinal": ordinal,
         "status": status,
-    });
-    format!("{value}\n")
+    })
 }
 
 pub(crate) fn tenure_record(base: &Base, ordinal: u64) -> String {
@@ -420,11 +433,15 @@ fn one_of(dir: &Path, name: &str, lines: &[String]) -> Result<Option<usize>, Str
         ))
 }
 
-/// `end_status` accepts only the two lines `end_record` writes for `base` and `ordinal`, so an end record of another run, cycle or ordinal is an error.
+/// `end_status` accepts only the three lines `end_record` and `pending_end_record` write for `base` and `ordinal`, so an end record of another run, cycle or ordinal is an error. The pending clean text reads as status 1.
 pub(crate) fn end_status(dir: &Path, ordinal: u64, base: &Base) -> Result<Option<i64>, String> {
-    let lines = [Ended::Clean, Ended::Failed].map(|ended| end_record(base, ordinal, ended));
+    let lines = [
+        end_record(base, ordinal, Ended::Clean),
+        end_record(base, ordinal, Ended::Failed),
+        pending_end_record(base, ordinal),
+    ];
     let status = one_of(dir, &record_name("end", ordinal), &lines)?;
-    Ok(status.map(|status| status as i64))
+    Ok(status.map(|index| i64::from(index != 0)))
 }
 
 pub(crate) fn opening(
