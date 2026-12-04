@@ -1311,7 +1311,7 @@ fn attached_values_of_two_dashes(directory: &Path) {
         let inputs = Inputs::of(row);
         let args = recorded_args(row, &inputs.path(), "");
         written(&dashes, staged.as_bytes());
-        let mut opens = Opens::of(directory);
+        let mut opens = Opens::own(directory);
         assert_eq!(ran(&args, &mut sources), derived, "{name}");
         assert_eq!(opens.opened(), ["--"], "{name}");
         std::fs::remove_file(&dashes).expect("the staged file is removed");
@@ -1691,7 +1691,7 @@ fn a_malformed_head_or_receipt_path_is_refused_before_the_campaign_is_reported()
     let malformed = twin.ticket_args(&twin.receipt(), "HEAD");
     let unreadable = twin.ticket_args(&absent, COMMIT);
     let accepted = twin.ticket_args(&twin.receipt(), COMMIT);
-    let mut opens = Opens::of(&twin.scratch.0);
+    let mut opens = Opens::own(&twin.scratch.0);
     let found = ran_by(&malformed, &mut twin.tree.sources(), &mut *counting);
     refused_with(&found, "gate head 'HEAD' is no 40-hex commit");
     assert_eq!(opens.opened(), Vec::<String>::new());
@@ -2076,7 +2076,7 @@ fn ticket_compares_and_digests_the_bytes_of_its_one_read_of_the_receipt() {
     assert_eq!(twin.report(&mut standing).exit, 1);
     let read = std::fs::read(twin.receipt()).expect("the receipt reads");
     let args = twin.ticket_args(&twin.receipt(), COMMIT);
-    let mut opens = Opens::of(&twin.scratch.0);
+    let mut opens = Opens::own(&twin.scratch.0);
     let control = ran_by(&args, &mut twin.tree.sources(), &mut standing);
     assert_eq!(opens.opened(), ["receipt.json", "campaign.json"]);
     assert_eq!((control.exit, control.err.as_str()), (1, ""));
@@ -2089,7 +2089,8 @@ fn ticket_compares_and_digests_the_bytes_of_its_one_read_of_the_receipt() {
     assert!(found.out.contains(&line), "{}", found.out);
     let sibling = twin.scratch.0.join("derived.json");
     written(&sibling, &read);
-    let mut opens = Opens::of(&twin.scratch.0);
+    drop(opens);
+    let mut opens = Opens::own(&twin.scratch.0);
     let mut restoring = observed(|_, _, _, _, _| {
         std::fs::rename(&sibling, &path).expect("the derived receipt is put in place");
     });
