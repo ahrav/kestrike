@@ -487,7 +487,6 @@ fn the_merge_refuses_a_share_at_its_bound_and_takes_one_below_it_at_the_default_
 fn the_merge_refuses_a_unit_under_its_bound_by_body_bytes_and_at_it_by_the_compared_bytes() {
     let header = Tape::parse(TAPE).unwrap().header().clone();
     let mut samples = Samples::bounded(FILE_LIMIT);
-    samples.sized(vec![200, 200]);
     samples.header(&header, "made-run-1").unwrap();
     samples.begin("saturation", 10, None).unwrap();
     for key in 0..2 {
@@ -502,7 +501,7 @@ fn the_merge_refuses_a_unit_under_its_bound_by_body_bytes_and_at_it_by_the_compa
         };
         samples.take(row).unwrap();
     }
-    samples.end(11).unwrap();
+    samples.end_compared(11, &|_| Some(200)).unwrap();
     let mut readings = [Some(0), Some(200)].into_iter();
     let figures = generator(&samples, 16_384, 6, &mut || readings.next().flatten());
     let member = |name: &str| figures[name].as_u64().unwrap();
