@@ -3654,9 +3654,18 @@ fn a_record_whose_value_finds_no_room_is_refused_with_an_empty_sentence() {
     written(&path, record.as_bytes());
     let args = ["check", "--record", path.to_str().expect("UTF-8")];
     let limit = 2 * usize::try_from(RECORD_LIMIT).expect("the limit fits");
+    let small = scratch.0.join("small.json");
+    written(&small, b"{\"pad\": [0]}");
+    let unpadded = ["check", "--record", small.to_str().expect("UTF-8")];
+    let fitting = crate::heap::limited(limit, || ran(&unpadded, &mut sources));
     let refused = crate::heap::limited(limit, || ran(&args, &mut sources));
     assert_eq!(refused, (2, String::new(), refusal("")));
     let (code, out, err) = ran(&args, &mut sources);
+    assert_eq!(
+        fitting,
+        (code, out.clone(), err.clone()),
+        "a record of one item under the limit"
+    );
     assert_eq!((code, out.as_str()), (2, ""));
     assert!(err.starts_with(&refusal("").replace('\n', "")), "{err}");
     assert!(err.contains("is unreadable: "), "{err}");
