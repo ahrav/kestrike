@@ -185,28 +185,32 @@ fn a_wait_past_its_bound_fails_with_the_live_count_and_the_bound() {
 
 #[test]
 fn a_wait_whose_last_membership_ends_inside_its_bound_returns_the_guard() {
-    let live = Live::enter();
-    let (calling, called) = mpsc::channel();
-    let waiter = thread::spawn(move || {
-        let expired = AtomicBool::new(false);
-        calling.send(()).unwrap();
-        let count = *quiet_within(QUIET, &expired);
-        (count, expired.into_inner())
+    let id =
+        "bind::fixture_tests::a_wait_whose_last_membership_ends_inside_its_bound_returns_the_guard";
+    crate::exact_child::run(id, Duration::from_secs(60), || {
+        let live = Live::enter();
+        let (calling, called) = mpsc::channel();
+        let waiter = thread::spawn(move || {
+            let expired = AtomicBool::new(false);
+            calling.send(()).unwrap();
+            let count = *quiet_within(QUIET, &expired);
+            (count, expired.into_inner())
+        });
+        called.recv().unwrap();
+        thread::sleep(HELD);
+        let waited = !waiter.is_finished();
+        let ended = Instant::now();
+        drop(live);
+        let (count, expired) = waiter.join().unwrap();
+        let woken = ended.elapsed();
+        assert!(waited, "the wait returned while a membership lived");
+        assert!(
+            woken < LET_IN,
+            "the wait returned {woken:?} after the membership ended"
+        );
+        assert_eq!(count, 0, "the guard holds a count of zero");
+        assert!(!expired, "a wait that returned set its latch");
     });
-    called.recv().unwrap();
-    thread::sleep(HELD);
-    let waited = !waiter.is_finished();
-    let ended = Instant::now();
-    drop(live);
-    let (count, expired) = waiter.join().unwrap();
-    let woken = ended.elapsed();
-    assert!(waited, "the wait returned while a membership lived");
-    assert!(
-        woken < QUIET / 2,
-        "the wait returned {woken:?} after the membership ended"
-    );
-    assert_eq!(count, 0, "the guard holds a count of zero");
-    assert!(!expired, "a wait that returned set its latch");
 }
 
 #[test]
@@ -253,4 +257,48 @@ fn the_inotify_premise_names_the_errno_and_the_instance_limit() {
             limit.trim()
         )
     );
+}
+
+/// `Fixture::drop` keeps its thread's panic where `RLIMIT_NOFILE` is zero
+/// and every write to standard error fails.
+#[test]
+fn a_fixture_dropped_in_a_panic_under_a_refusing_stderr_keeps_the_panic() {
+    let id =
+        "bind::fixture_tests::a_fixture_dropped_in_a_panic_under_a_refusing_stderr_keeps_the_panic";
+    crate::exact_child::run(id, Duration::from_secs(60), || {
+        let fixture = super::fixture::Fixture::new(512);
+        let root = fixture.root.clone();
+        let full = fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap();
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: each call takes descriptors this process holds or a valid `rlimit`.
+        let saved = unsafe {
+            let saved = libc::dup(2);
+            assert!(saved > 2 && libc::dup2(full.as_raw_fd(), 2) == 2);
+            assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit), 0);
+            let none = libc::rlimit {
+                rlim_cur: 0,
+                ..limit
+            };
+            assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &none), 0);
+            saved
+        };
+        let caught = std::panic::catch_unwind(AssertUnwindSafe(move || {
+            let _fixture = fixture;
+            panic!("the case's own panic")
+        }));
+        // SAFETY: `limit` holds what `getrlimit` returned, and `saved` is open.
+        unsafe {
+            assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &limit), 0);
+            assert_eq!(libc::dup2(saved, 2), 2);
+        }
+        fs::remove_dir_all(root).unwrap();
+        let payload = caught.unwrap_err();
+        assert_eq!(payload.downcast_ref(), Some(&"the case's own panic"));
+    });
 }

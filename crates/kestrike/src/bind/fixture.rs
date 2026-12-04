@@ -7,7 +7,7 @@ use std::ffi::CString;
 use std::fs::{self, File};
 use std::io;
 use std::net::Ipv4Addr;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, symlink};
 use std::path::{Path, PathBuf};
@@ -553,10 +553,12 @@ pub(super) fn host_at(root: &Path) -> Host {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
+        use std::io::Write;
         if std::thread::panicking()
-            && let Some(premise) = inotify_refused()
+            && let Err(refused) = super::changes::Changes::new()
         {
-            eprintln!("{premise}");
+            let premise = inotify_premise(refused);
+            let _ = writeln!(io::stderr(), "at the fixture's drop, {premise}");
         }
         let _ = fs::remove_dir_all(&self.root);
     }
@@ -572,18 +574,6 @@ pub(crate) fn inotify_premise(error: io::Error) -> String {
     format!(
         "premise: the kernel grants an inotify instance; it refused one with errno {errno} ({error}) under fs.inotify.max_user_instances {limit}"
     )
-}
-
-fn inotify_refused() -> Option<String> {
-    // SAFETY: the call takes flags only.
-    let watch = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
-    if watch < 0 {
-        return Some(inotify_premise(io::Error::last_os_error()));
-    }
-    // SAFETY: `inotify_init1` transferred exclusive ownership of the open
-    // descriptor `watch` to the caller.
-    drop(unsafe { OwnedFd::from_raw_fd(watch) });
-    None
 }
 
 #[derive(Clone, Copy)]
