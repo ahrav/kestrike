@@ -164,9 +164,10 @@
 //! [`catch_file_size_signal`](crate::stream::catch_file_size_signal), as the tool's root does ahead
 //! of `run`, a write to a standard stream past the soft file size limit returns `EFBIG` and the
 //! command exits 120; the `--output` write compares its text with that limit before its first byte
-//! and refuses a longer text. The command refuses the read if it cannot reserve the file buffer; a
-//! parsed document, an evaluation or a text that cannot be allocated ends the process with no
-//! refusal line.
+//! and refuses a longer text. The command refuses the read if it cannot reserve the file buffer.
+//! Where a parsed document, an evaluation or a text cannot be allocated, the standard library
+//! writes `memory allocation of N bytes failed` on standard error and ends the process with
+//! `SIGABRT`.
 
 use crate::hit_gate::Refusal;
 use crate::text::{Text, text};
