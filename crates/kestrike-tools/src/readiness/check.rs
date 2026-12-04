@@ -239,7 +239,7 @@ pub fn contradictions(
         add(
             &mut found,
             "store-qualification",
-            text!("acceptance.py check lists the store gate ", store.repr()),
+            text!("acceptance check lists the store gate ", store.repr()),
         )?;
     }
     let qualification = member(document, "qualification", "the hardware manifest")?;
@@ -255,7 +255,7 @@ pub fn contradictions(
             &mut found,
             "acceptance",
             text!(
-                "acceptance.py check lists ",
+                "acceptance check lists ",
                 open_gates.len(),
                 " open gates, so no receipt is accepted"
             ),
