@@ -107,14 +107,15 @@ const UNDER_ROOT: [&str; 4] = [
 ];
 
 fn skipped(row: &Object) -> bool {
-    let skip = effective_user() == 0 && UNDER_ROOT.contains(&name(row));
-    if skip {
-        eprintln!(
-            "the superuser reads and makes what the row withholds: {}",
-            name(row)
-        );
+    effective_user() == 0 && UNDER_ROOT.contains(&name(row))
+}
+
+fn under_root(names: [&'static str; 2]) -> Vec<&'static str> {
+    if effective_user() == 0 {
+        names.to_vec()
+    } else {
+        Vec::new()
     }
-    skip
 }
 
 struct Bench {
@@ -303,12 +304,14 @@ fn stream_of(row: &str) -> &'static str {
 fn every_recorded_check_gives_the_recorded_refusal_or_version_and_words() {
     let bench = Bench::new();
     let kvm = super::check::access(Path::new("/dev/kvm"), libc::R_OK | libc::W_OK);
+    let (mut by_root, mut by_kvm) = (Vec::new(), Vec::new());
     for row in rows("checks") {
         if skipped(&row) {
+            by_root.push(name(&row).to_owned());
             continue;
         }
         if name(&row) == "kvm" && kvm {
-            eprintln!("this host gives read and write access to /dev/kvm: kvm");
+            by_kvm.push(name(&row).to_owned());
             continue;
         }
         let args = bench.args(&row);
@@ -367,6 +370,12 @@ fn every_recorded_check_gives_the_recorded_refusal_or_version_and_words() {
             (got, _, _) => panic!("{}: {got:?}", name(&row)),
         }
     }
+    assert_eq!(
+        by_root,
+        under_root(["kernel unreadable", "initrd unreadable"])
+    );
+    let kvm_rows: &[&str] = if kvm { &["kvm"] } else { &[] };
+    assert_eq!(by_kvm, kvm_rows);
     let pid = fs::read_to_string(bench.scratch.0.join("in/qemu-slow.pid")).expect("the pid");
     assert!(!alive(pid.trim().parse().expect("a pid")));
 }
@@ -480,8 +489,10 @@ fn raised_by_supervision(row: &Object) -> Option<(usize, String)> {
 fn every_recorded_run_ends_with_the_recorded_lines_and_guest_json() {
     let bench = Bench::new();
     let ids = ids();
+    let mut by_root = Vec::new();
     for row in rows("runs") {
         if skipped(&row) {
+            by_root.push(name(&row).to_owned());
             continue;
         }
         let label = name(&row).to_owned();
@@ -583,4 +594,8 @@ fn every_recorded_run_ends_with_the_recorded_lines_and_guest_json() {
             assert_eq!(*handed.borrow(), words, "{label}");
         }
     }
+    assert_eq!(
+        by_root,
+        under_root(["a private directory refused", "an unreadable qemu"])
+    );
 }
