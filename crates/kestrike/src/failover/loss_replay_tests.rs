@@ -52,7 +52,7 @@ macro_rules! fixtures {
     };
 }
 
-const FIXTURES: [(&str, &str); 115] = fixtures![
+const FIXTURES: [(&str, &str); 118] = fixtures![
     "replay_abandonHeld",
     "replay_abandonNamedSpare",
     "replay_abandonOpensHeld",
@@ -95,6 +95,8 @@ const FIXTURES: [(&str, &str); 115] = fixtures![
     "replay_spareAndFenceRefused",
     "replay_spareOfRetired",
     "replay_startRacesStart",
+    "replay_typedFlipBesideSpare",
+    "replay_typedFlipOverOtherSpare",
     "replay_typedNamedAndAbsent",
     "replay_unknownCreates",
     "replay_unknownFlips",
@@ -108,6 +110,7 @@ const FIXTURES: [(&str, &str); 115] = fixtures![
     "run_retirement",
     "run_stale_token",
     "run_typed_shard",
+    "run_unused_first_volume",
     "step_covered_7900",
     "step_covered_7901",
     "step_covered_7902",
@@ -153,9 +156,9 @@ const FIXTURES: [(&str, &str); 115] = fixtures![
     "step_opened_7902",
     "step_opened_7903",
     "step_racing_7900",
-    "step_racing_7901",
     "step_racing_7902",
     "step_racing_7903",
+    "step_racing_7904",
     "step_released_7900",
     "step_released_7901",
     "step_released_7902",
@@ -240,11 +243,12 @@ fn token_key(v: &Value, what: &str) -> Result<(u64, u64), String> {
     }
 }
 
-const RESULTS: [(&str, &str, &str); 94] = [
+const RESULTS: [(&str, &str, &str); 96] = [
     ("abandon", "current", "crash"),
     ("abandon", "current", "held"),
     ("abandon", "current", "replayed"),
     ("abandon", "current", "stale"),
+    ("abandon", "due", "crash"),
     ("abandon", "named", "named"),
     ("abandon", "observe", "crash"),
     ("abandon", "observe", "nothing"),
@@ -296,6 +300,7 @@ const RESULTS: [(&str, &str, &str); 94] = [
     ("flip", "recheck", "held"),
     ("flip", "reread", "crash"),
     ("flip", "reread", "past"),
+    ("flip", "shard", "conflict"),
     ("flip", "shard", "crash"),
     ("flip", "shard", "past"),
     ("flip", "spare", "condition"),
@@ -581,7 +586,7 @@ fn agrees(name: &str, result: &str, wrote: bool, pc: &str, modeled: &str) -> boo
         ("flip", "stale", _) if pc == "shard" => &["past"],
         ("flip", "past", _) if pc == "reread" => &["past"],
         ("flip", "attach conflict", _) if pc == "volume" => &["conflict"],
-        ("flip", "attach conflict", _) if pc == "shard" => &["past"],
+        ("flip", "attach conflict", _) if pc == "shard" => &["past", "conflict"],
         ("flip", "conflict" | "noSpare", _) => &["conflict"],
         ("flip", "held", _) => &["held"],
         ("flip", "flip", _) => &["flip"],
@@ -666,11 +671,20 @@ impl Replay {
         }
     }
 
+    /// Stores each shard's record and the record of its first volume, which names no shard. Volume 1's is the
+    /// record `Reconciler::provision` creates, the model's `PROVISIONED`; volume 2's reads active.
     fn seed(&self) -> Result<(), String> {
         for s in SHARDS {
             self.put(Key::Shard(shard_of(s)?), first(s)?.encode())?;
+            let volume = volume_of(s)?;
+            if s == 1 {
+                Reconciler::new(open(AsReconciler(self.store.clone())))
+                    .provision(volume, layout())
+                    .map_err(|error| format!("the driver's provision of volume {s}: {error:?}"))?;
+                continue;
+            }
             let held = VolumeRecord {
-                volume: volume_of(s)?,
+                volume,
                 state: VolumeState::Active,
                 source: CreationSource::Provisioned,
                 lineage: Lineage::None,
@@ -975,7 +989,8 @@ impl Replay {
 
     /// `attach` serves the caller's `record_attach` read of volume `v`, and its attach write when the stored record
     /// is `Provisioning` with no events. A create may end there with `ok`, or with `ok attach conflict` over a
-    /// `Retired` record; a flip may end there with `attach conflict` over a `Retired` record.
+    /// `Retired` record; a flip may end there with `attach conflict` over a `Retired` record, or over an `Active`
+    /// one, a first volume in use that a typed flip names.
     fn attach(&mut self, run: &mut Running, v: u64) -> Result<(), String> {
         let key = Key::Volume(volume_of(v)?);
         let due = self.current::<VolumeRecord>(key)?.is_some_and(|record| {
@@ -988,13 +1003,16 @@ impl Replay {
         let Some(result) = run.ended() else {
             return Ok(());
         };
-        let refusal = match run.name.as_str() {
-            "flip" => "attach conflict",
+        let (refusal, refusing): (&str, &[VolumeState]) = match run.name.as_str() {
+            "flip" => (
+                "attach conflict",
+                &[VolumeState::Active, VolumeState::Retired],
+            ),
             _ if result == "ok" => return Ok(()),
-            _ => "ok attach conflict",
+            _ => ("ok attach conflict", &[VolumeState::Retired]),
         };
         match self.current::<VolumeRecord>(key)? {
-            Some(record) if result == refusal && record.state == VolumeState::Retired => Ok(()),
+            Some(record) if result == refusal && refusing.contains(&record.state) => Ok(()),
             held => Err(format!("the {} ended {result} over {held:?}", run.name)),
         }
     }
@@ -1656,6 +1674,79 @@ fn a_step_under_a_typed_shard_writes_only_where_the_volume_record_names_that_sha
     );
 }
 
+/// The spare naming's refusal of an unused volume whose record names no shard, the record `Reconciler::provision`
+/// leaves, lies on a committed trace: a flip step of the model ends `foreign` at its volume read over a provisioned
+/// record that names none, and the trace replays, so `add_spare` returned `ForeignVolume` at that read. Of the
+/// directed traces `run_unused_first_volume` holds that step, at state 3, so the refusal is reached whatever the
+/// seeded traces draw.
+#[test]
+fn a_committed_trace_reaches_add_spare_s_refusal_of_an_unused_volume_that_names_no_shard() {
+    let mut reached = Vec::new();
+    for (name, json) in FIXTURES {
+        let (states, _) = states(json, MODEL, "loss").unwrap();
+        let refused = states.iter().position(|state| {
+            let st = &state[ST];
+            let ev = &st["ev"];
+            let step = (ev["op"].as_str(), ev["pc"].as_str(), ev["res"].as_str());
+            let record = ev["vol"]
+                .as_u64()
+                .and_then(|vol| at(&st["vrecs"], vol, "volume").ok());
+            step == (Some("flip"), Some("volume"), Some("foreign"))
+                && record.is_some_and(|held| {
+                    (held["state"].as_u64(), held["shard"].as_u64()) == (Some(1), Some(0))
+                })
+        });
+        if let Some(at) = refused {
+            replay(json, Driver::Faithful).unwrap_or_else(|error| panic!("{name}: {error}"));
+            reached.push((name, at));
+        }
+    }
+    assert!(
+        !reached.is_empty(),
+        "no committed trace holds a flip refused foreign over an unused record that names no shard"
+    );
+    reached.retain(|(name, _)| !name.starts_with("step_"));
+    assert_eq!(reached, [("run_unused_first_volume", 3)]);
+}
+
+/// run_unused_first_volume: the operator's flip steps under shard 2 for volume 1, shard 1's first volume, whose
+/// record `Reconciler::provision` left unused and naming no shard. The typed step at state 1 answers the caller's
+/// attach read and write, `add_spare` reads shard 2's record at state 2 and the volume record at state 3, and ends
+/// `foreign` there: it reads no receipt and writes no shard record. Shard 1's flip names shard 1 on volume 1 and
+/// leaves it active by its write at state 25. The same typed steps then end at the attach read at state 28, which
+/// refuses a volume in use, and the model's shard read and volume read at states 29 and 30 make no request.
+#[test]
+fn add_spare_refuses_an_unused_first_volume_under_another_shard_before_any_write() {
+    let replayed = replay(fixture("run_unused_first_volume"), Driver::Faithful).unwrap();
+    let shard = |s| Key::Shard(shard_of(s).unwrap());
+    let volume = |v| Key::Volume(volume_of(v).unwrap());
+    let typed: Vec<_> = replayed
+        .requests
+        .iter()
+        .copied()
+        .filter(|&(at, ..)| at <= 3 || at == 25 || at >= 28)
+        .collect();
+    assert_eq!(
+        typed,
+        [
+            (1, "read", volume(1)),
+            (1, "write", volume(1)),
+            (2, "read", shard(2)),
+            (3, "read", volume(1)),
+            (25, "write", volume(1)),
+            (28, "read", volume(1)),
+        ]
+    );
+    let ended: Vec<_> = replayed
+        .reached
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, _, op, pc, res))| op == "flip" && pc == "volume" && !res.is_empty())
+        .map(|(at, (.., res))| (at, res.as_str()))
+        .collect();
+    assert_eq!(ended, [(3, "foreign"), (30, "conflict")]);
+}
+
 /// replay_impairedRetained: the replacement that begins at state 2 over the impaired volume 1 receives `Impaired`
 /// evidence, reads the shard record at state 3 and retains: it reads no receipt and writes nothing.
 #[test]
@@ -1979,6 +2070,14 @@ fn negative_control_an_altered_loss_trace_fails_at_the_altered_state() {
             state[ST]["ev"]["proc"] = number(1)
         }),
         "begin at 19: the process already runs an operation"
+    );
+    // replay_typedFlipBesideSpare: the typed flip of volume 2, an active first volume, ends at its attach at state
+    // 18, and the model's shard read at state 19 ends it `conflict` beside the spare shard 1 names.
+    assert_eq!(
+        other("replay_typedFlipBesideSpare", 19, &|state| {
+            state[ST]["ev"]["res"] = "foreign".into()
+        }),
+        "read at 19: result attach conflict, modeled foreign"
     );
     // replay_latchAndRelease: the replacement's receipt read at state 8 returns the receipt with no write.
     assert_eq!(

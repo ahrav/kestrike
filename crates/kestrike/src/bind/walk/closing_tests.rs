@@ -117,6 +117,8 @@ enum Read {
     Table(u32),
     /// The start tick of this thread has been read.
     Tick(u32),
+    /// The wait behind a closing pass has ended.
+    Waited,
 }
 
 /// What the host does at one read.
@@ -139,6 +141,10 @@ enum Change {
     /// table when that call began, which holds the device. Each thread on
     /// the table the leader leaves keeps it.
     Install(u32),
+    /// The thread under this ID installs a table of its own, as its
+    /// `unshare(CLONE_FILES)` ends: the copy the host took of its leader's
+    /// table when that call began, which holds the device.
+    Unshare(u32),
 }
 
 /// A read of the process table that fails, by its number among the reads
@@ -255,6 +261,11 @@ impl State {
                 (task.tid, task.started) = (pid, started);
             }
             Change::Give(id) => self.last = id,
+            Change::Unshare(tid) => {
+                self.trace.push(format!("unshare {tid}"));
+                let task = self.tasks.iter_mut().find(|task| task.tid == tid).unwrap();
+                task.table = Task::thread(task.pid, tid, 0, Some(true)).table;
+            }
             Change::Install(pid) => {
                 self.trace.push(format!("install {pid}"));
                 let left = self.task(pid).unwrap().table.clone();
@@ -491,8 +502,12 @@ impl History {
             state.trace.push("count".to_owned());
             Some(state.entered)
         };
-        let wait = || table.state.lock().unwrap().trace.push("wait".to_owned());
-        let walked = ended(&table, &matches, facts, &found, round, count, wait);
+        let wait = || {
+            let mut state = table.state.lock().unwrap();
+            state.trace.push("wait".to_owned());
+            state.at(Read::Waited);
+        };
+        let walked = ended(&table, &matches, facts, &found, round, Some((count, wait)));
         Walked {
             answer: answer(found, walked),
             trace: table.state.into_inner().unwrap().trace,
@@ -958,6 +973,50 @@ fn a_copy_a_lone_leader_installs_behind_the_rounds_is_read_for_want_of_a_witness
         ["count", "list [100, 200]", "wait", "count"]
     );
     assert!(walked.closing_read("table 100"), "{:?}", walked.trace);
+}
+
+/// A use the walk does not show, as the module documentation names it. A
+/// leader and a thread that started before the walk share a table that
+/// holds the device. The host has copied that table for the thread's
+/// `unshare(CLONE_FILES)`, and the leader closes the device as the walk
+/// opens the table. The thread installs the copy during the wait behind
+/// the closing pass, whose comparison placed it on the leader's table. The
+/// call enters no task, so the count stands across the pass and its wait,
+/// and the walk reads nothing behind the wait: its answer lacks the
+/// device, which some table held at every instant. A walk that compared
+/// the thread again behind its wait would read the copy, and this test
+/// would then state that answer.
+#[test]
+fn a_copy_a_thread_s_unshare_installs_behind_the_last_pass_is_not_in_the_answer() {
+    let walked = History {
+        tasks: vec![
+            Task::leader(100, 800, true),
+            Task::thread(100, 101, 900, None),
+        ],
+        last: 101,
+        script: vec![
+            (Read::Table(100), 1, vec![Change::Close(100)]),
+            (Read::Waited, 1, vec![Change::Unshare(101)]),
+        ],
+        fault: None,
+    }
+    .walk();
+    assert_eq!(
+        walked.closing(),
+        ["count", "list [100]", "wait", "unshare 101", "count"],
+        "premise: one closing pass, and the thread installed its copy behind it"
+    );
+    assert!(
+        !walked.closing_read("table 100/101"),
+        "premise: the pass's comparison placed the thread on its leader's table: {:?}",
+        walked.trace
+    );
+    assert_eq!(
+        walked.answer,
+        Some(vec![FILE]),
+        "the limit the module documentation names: {:?}",
+        walked.trace
+    );
 }
 
 /// The host enters a new process behind each of [`ROUNDS`] listings, so

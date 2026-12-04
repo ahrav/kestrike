@@ -2,8 +2,9 @@
 //! script's self-test made, or one new judgment beside its control, each as steps over the passing
 //! arguments, the stand-in judges' results, the calls the judges received and the outcome the
 //! script's `judge` returned. Every judgment runs over the runbooks' scratch tree, whose root is the
-//! context's root, with the stand-ins for Cargo, the lister and the Python command. A case that
-//! builds a judgment of its own beside a row states that judgment's outcome in its assertions.
+//! context's root, with the stand-ins for Cargo, the lister and the Python command. A recorded
+//! receipt is compared as [`spoken`] words it. A case that builds a judgment of its own beside a row
+//! states that judgment's outcome in its assertions.
 
 use std::fs;
 use std::path::Path;
@@ -17,7 +18,7 @@ use crate::measurement_frame::COMMIT;
 use crate::measurement_frame::edits_support::{apply, string};
 use crate::measurement_frame::test_support::{items, members};
 use crate::python;
-use crate::readiness::check::tests::{rows as check_rows, world};
+use crate::readiness::check::tests::{rows as check_rows, spoken, world};
 use crate::readiness::inputs_support::{self, arranged, passing_context};
 use crate::readiness::judges_support::{
     IMAGE, NONE_KEY, Rerunning, StandIn, doubting, neither, refusing,
@@ -541,7 +542,7 @@ fn outcome_holds(name: &str, got: &Result<Value, Refusal>, judgment: &Object, fu
     let outcome = judgment.get("outcome").expect("an outcome");
     match (outcome, got) {
         (Value::String(word), Ok(receipt)) if *word == "receipt" => {
-            let expected = faulted(full.get("receipt").expect("a receipt"), full);
+            let expected = spoken(&faulted(full.get("receipt").expect("a receipt"), full));
             if let Some(at) = first_difference(receipt, &expected, "") {
                 panic!("{name}: the receipt differs at {at}");
             }
