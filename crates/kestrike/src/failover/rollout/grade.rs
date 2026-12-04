@@ -79,16 +79,16 @@ pub fn grade(action: &Action, observation: &Observation<'_>, bounds: &Bounds) ->
     };
     let moved =
         record.generation == generation && floor.is_some_and(|floor| record.attempts >= floor);
-    if let Some(reason) = unhealthy(entry, moved && at_record(entry, record)) {
+    let renewed = moved && at_record(entry, record);
+    if let Some(reason) = unhealthy(entry, renewed) {
         return Grade::Unhealthy(reason);
     }
     let later = action
         .seen
         .is_some_and(|(boot, sequence)| report.writer.boot != boot || report.sequence > sequence);
-    let basic = moved
+    let basic = renewed
         && later
         && record.owner == serving
-        && at_record(entry, record)
         && built(report, action)
         && entry.role == Some(RecordedRole::Owner)
         && entry.serving == Some(Serving::Serving)
@@ -216,22 +216,28 @@ fn at_record(entry: &VolumeEntry, record: &ShardRecord) -> bool {
     })
 }
 
+/// The reason a serving host's entry grades unhealthy, by precedence: a refused restart or a hold; a withdrawal other
+/// than the planned one; then, on a `renewed` tenure, load damage, which is a retention account with slot damage, a
+/// damaged suffix or omitted entries, or a warm load that ended refused.
 fn unhealthy(entry: &VolumeEntry, renewed: bool) -> Option<Reason> {
     let refused =
         entry.recovery.outcome == Some(RecoveryOutcome::Refused) || entry.hold == Some(Hold::Held);
     let withdrawn = entry
         .withdrawal
         .is_some_and(|cause| cause != Withdrawal::Planned);
+    if refused {
+        return Some(Reason::RestartRefused);
+    }
+    if withdrawn {
+        return Some(Reason::Withdrawal);
+    }
     let damaged = renewed
-        && (entry.load_refusal.is_some()
-            || (entry.retention).is_some_and(|kept| {
-                kept.first_damage.is_some() || kept.suffix_damage > 0 || kept.omitted > 0
-            }));
-    match (refused, withdrawn, damaged) {
-        (true, _, _) => Some(Reason::RestartRefused),
-        (_, true, _) => Some(Reason::Withdrawal),
-        (_, _, true) => Some(Reason::LoadDamage),
-        _ => None,
+        && ((entry.retention).is_some_and(|kept| {
+            kept.first_damage.is_some() || kept.suffix_damage > 0 || kept.omitted > 0
+        }) || entry.load_refusal.is_some());
+    match damaged {
+        true => Some(Reason::LoadDamage),
+        false => None,
     }
 }
 
