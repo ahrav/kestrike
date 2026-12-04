@@ -585,7 +585,10 @@ fn behind_drop<'l>(
 /// `activation`'s tenure whose acquired key and label are a mapping
 /// `dropped`'s cut captured. A publication of that key and label explains
 /// the hit when it may take hold in a tenure above `dropped`'s and before
-/// the hit. Only live evidence can explain the hit.
+/// the hit. Only live evidence can explain the hit. When the publication's
+/// earliest possible tenure equals the hit's tenure, the publication
+/// explains the hit unless real time or that tenure's clock orders the hit
+/// first.
 fn revived(
     rows: &[&Row],
     log: &ActivationLog,
@@ -602,13 +605,25 @@ fn revived(
     let hit = live.iter().find(|hit| {
         let served = hit.kind == ActionKind::Lookup && hit.outcome == Some(Outcome::Hit);
         let of_hit = |row: &Row| row.key() == hit.acquired_key() && row.label == hit.label;
+        let landed = |publication: &Row| {
+            live.iter().any(|earlier| {
+                earlier.kind == ActionKind::Lookup
+                    && earlier.outcome == Some(Outcome::Hit)
+                    && earlier.acquired_key() == hit.acquired_key()
+                    && earlier.label == hit.label
+                    && earlier.interval().1 < publication.interval().0
+            })
+        };
         let explained = |publication: &&Row| {
             matches!(publication.kind, ActionKind::Publish | ActionKind::Replace)
                 && of_hit(publication)
+                && !landed(publication)
                 && segments(&live, publication, log).is_some_and(|(low, high)| {
-                    high > dropped.tenure
-                        && low <= tenure
-                        && publication.interval().0 < hit.interval().1
+                    let first = match low == tenure {
+                        true => !precedes(&live, hit, publication, tenure, log),
+                        false => publication.interval().0 < hit.interval().1,
+                    };
+                    high > dropped.tenure && low <= tenure && first
                 })
         };
         served

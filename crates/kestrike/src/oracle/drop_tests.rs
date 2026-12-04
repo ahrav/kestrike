@@ -6,7 +6,7 @@ use super::action::ActionKind;
 use super::checker::check;
 use super::golden::*;
 use super::history::History;
-use super::ids::{CutId, OpId, Tenure};
+use super::ids::{ClockSample, CutId, OpId, Tenure};
 use super::obligation::Obligation;
 use super::outcome::{LoadCause, NoInformation, Outcome, VisibilityCause};
 use super::ownership::{O3, Step, judge};
@@ -607,6 +607,96 @@ fn a_cold_tenure_behind_a_drop_that_serves_a_member_of_the_dropped_cut_fails_at_
 fn a_cold_tenure_with_no_drop_that_reads_an_older_uncovered_label_passes() {
     let undropped = check(&cold_tenure(Behind::NoDrop, Cold::Old).0);
     assert!(matches!(undropped, Verdict::Pass(_)), "{undropped:?}");
+}
+
+/// `Retry` places the cold tenure's timed-out publication of `A` against that tenure's hit on `(K, A)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Retry {
+    /// The publication's custody ends before the lookup begins.
+    Before,
+    /// The publication begins after the hit responds.
+    After,
+    /// The publication overlaps the hit and samples second 5, later than the hit's clock sample.
+    SampledLater,
+    /// `Before`, in a history whose first tenure served `(K, A)` before the capture.
+    BehindAnEarlierHit,
+}
+
+fn retried(retry: Retry) -> (History, OpId) {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let mut s = Script::new();
+    let first = s.begin_publish(K, A, BODY, None);
+    s.close_custody(first, timed_out);
+    if retry == Retry::BehindAnEarlierHit {
+        let early = s.lookup(K, HIT, Some(A));
+        let payload = bytes(K, A, BODY);
+        s.deliver(early, K, A, BODY, Outcome::Complete, payload);
+    }
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), None);
+    let payload = bytes(K, A, BODY);
+    let hit = match retry {
+        Retry::Before | Retry::BehindAnEarlierHit => {
+            let second = s.begin_publish(K, A, BODY, None);
+            s.close_custody(second, timed_out);
+            let hit = s.lookup(K, HIT, Some(A));
+            s.deliver(hit, K, A, BODY, Outcome::Complete, payload);
+            hit
+        }
+        Retry::After => {
+            let hit = s.lookup(K, HIT, Some(A));
+            s.deliver(hit, K, A, BODY, Outcome::Complete, payload);
+            let second = s.begin_publish(K, A, BODY, None);
+            s.close_custody(second, timed_out);
+            hit
+        }
+        Retry::SampledLater => {
+            let mut second = s.begin_publish(K, A, BODY, None);
+            second.set_clock(ClockSample::Seconds(5));
+            let hit = s.lookup(K, HIT, Some(A));
+            s.deliver(hit, K, A, BODY, Outcome::Complete, payload);
+            s.close_custody(second, timed_out);
+            hit
+        }
+    };
+    (s.finish(), hit)
+}
+
+#[test]
+fn a_publication_of_the_hits_tenure_explains_the_hit_only_in_a_legal_order_before_it() {
+    let explained = check(&retried(Retry::Before).0);
+    assert!(matches!(explained, Verdict::Pass(_)), "{explained:?}");
+    for retry in [Retry::After, Retry::SampledLater, Retry::BehindAnEarlierHit] {
+        let (served, hit) = retried(retry);
+        let second = (served.rows().iter())
+            .rfind(|row| row.kind == ActionKind::Publish)
+            .expect("the cold tenure's publication");
+        let lookup = (served.rows().iter())
+            .find(|row| row.kind == ActionKind::Lookup && row.op == hit)
+            .expect("the cold hit");
+        match retry {
+            Retry::After => assert!(second.invoked > lookup.responded),
+            Retry::SampledLater => {
+                assert!(second.invoked < lookup.invoked);
+                assert!(second.sample() > lookup.sample() && lookup.sample().is_some());
+            }
+            _ => assert!(second.custody_end < lookup.invoked),
+        }
+        let Verdict::Violation(failed) = check(&served) else {
+            panic!("{retry:?}: {:?}", check(&served));
+        };
+        assert_eq!(
+            (failed.obligation, failed.rule, failed.op),
+            (
+                Obligation::Restart,
+                "a recovery-safe exclusion was revived after restart",
+                hit
+            ),
+            "{retry:?}"
+        );
+    }
 }
 
 /// A live publication of `A` in the cold tenure explains the cold hit on `(K, A)`. The same fill and publication
