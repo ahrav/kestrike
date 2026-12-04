@@ -6,8 +6,8 @@
 //! - The owner holds the root cell, the journal cell and the read cells starting at [`READS`], counted by [`cells`]. Each cell holds at most one staged or outstanding command, so each block has at most one outstanding command. Attach reserves table slots for up to `metadata_commands` outstanding metadata commands alongside reads and fills; a fill write holds a reserved slot only while no cell claims it, and a staged command waits for such writes to end (WRITE-ROOM, the `write` module). Each metadata step submits at most the tick's `submit_burst` commands, root and journal cells first. The bootstrap probes and RESETs through the root cell; a warm bootstrap probes through the root cell and then reads through every free cell, at most `metadata_commands` outstanding.
 //! - EVIDENCE-ORDER: a RESET's second write is staged only after the first write's [`Persisted`], and the outcome becomes `Open` only after the second's.
 //! - A `Failed` write terminal stages the same buffer, with its bytes unchanged, for the next metadata step, at most `metadata_retries` times; a table or device queue refusing the submit as full leaves the command staged and spends no retry. A write whose `Failed` terminals exceed `metadata_retries`, or that the table refuses for good while the device stays live, records `MetadataFailed`. A checkpoint-unit command runs once: its failed terminal, a refusal for good, or the volume's end, stop, close, loss or withdrawal yields `UnitDone::Failed`; a failed terminal and a refusal for good leave the metadata open, and the capture retires its checkpoint. A suffix block write's refusal for good or any terminal other than `Written` parks a failed result and leaves the metadata open: the log keeps the block's bytes, the next delta stage stages them again in a new buffer, and more than `metadata_retries` failures of one block record `MetadataFailed`.
-//! - The probe reads slot A and then slot B and writes nothing before both reads ended; on a cold bootstrap a read that ends in a failure or a refusal for good while the device stays live, or that a stop ends within a tick, refuses `SlotUnreadable`, and so does a warm bootstrap's read of a wider root or of a slot B candidate ahead of its gate's outcome; a failed read among the cold root reads behind the gate stores a false `WarmReport::cold_root`, and the warm load follows it; a submit refused `DeviceLost` or `DeviceGone` loses the volume and keeps the outcome.
-//! - ROOT-GATE: a warm bootstrap probes slot A and then slot B the same way before its first slot or delta read. A root pair that FOREIGN-FORMAT reads as another format ends it `ForeignFormat` with no other read, and a whole root of another version beside an unreadable slot, a pair no read decided, ends it `SlotUnreadable` at that slot (`warm_gate` in `recovery::root`); any other pair, an unreadable or invalid slot and a root whose version field was damaged included, goes on to the warm load under `Labeled::Shared`, so a damaged root area holds no warm volume; under another label `warm_gate_under` decides the pair, which admits a warm load only under a committed label that a valid root carries. On a sealed area under such a label, two invalid nominal slots send the warm bootstrap to read slot A at its recorded unit and each slot B candidate of the cold bootstrap's scan before it ends with the gate's outcome; a pair with a valid root takes the two nominal reads alone. On a sealed area, a pair that passed the gate and that the cold decision would write under, or whose slot A records a longer unit beside a slot B whose read returned a block, is then read as a cold bootstrap reads it: slot A at its recorded length, slot B and each slot B candidate. Those reads store `WarmReport::cold_root`, and the warm load follows each of them.
+//! - The probe reads slot A and then slot B and writes nothing before both reads ended; on a cold bootstrap a read that ends in a failure or a refusal for good while the device stays live, or that a stop ends within a tick, refuses `SlotUnreadable`, and so does a warm bootstrap's read of a wider root or of a slot B candidate ahead of its gate's outcome; a failed read among the cold root reads behind a refused load stores a false `WarmReport::cold_root`, and the bootstrap ends with the load's refusal; a submit refused `DeviceLost` or `DeviceGone` loses the volume and keeps the outcome.
+//! - ROOT-GATE: a warm bootstrap probes slot A and then slot B the same way before its first slot or delta read. A root pair that FOREIGN-FORMAT reads as another format ends it `ForeignFormat` with no other read, and a whole root of another version beside an unreadable slot, a pair no read decided, ends it `SlotUnreadable` at that slot (`warm_gate` in `recovery::root`); any other pair, an unreadable or invalid slot and a root whose version field was damaged included, goes on to the warm load under `Labeled::Shared`, so a damaged root area holds no warm volume; under another label `warm_gate_under` decides the pair, which admits a warm load only under a committed label that a valid root carries. On a sealed area under such a label, two invalid nominal slots send the warm bootstrap to read slot A at its recorded unit and each slot B candidate of the cold bootstrap's scan before it ends with the gate's outcome; a pair with a valid root takes the two nominal reads alone. On a sealed area, a warm load that ends refused with the cause `Saved` or `Limit` and no unread unit or block, over a pair that passed the gate and that the cold decision would write under, or whose slot A records a longer unit beside a slot B whose read returned a block, waits while the bootstrap reads the pair as a cold bootstrap reads it: slot A at its recorded length, slot B and each slot B candidate, each charged to the recovery I/O share. Those reads store `WarmReport::cold_root`, and the bootstrap then ends with the load's refusal. A load that opens makes the gate's two root reads alone.
 //! - Every bootstrap that ends without opening closes the storage's admission through [`Storage::close`](super::super::Storage::close), so fills refuse `Closed`: a refusal names its cause in the outcome, and a RESET write that a stop ends, a volume close or the volume's loss keeps the outcome it had, `Bootstrapping` or `Unformatted`, because an interrupted write's persistence remains uncertain.
 
 use std::sync::atomic::Ordering;
@@ -20,9 +20,9 @@ use super::super::device::{
 use super::super::os::Platform;
 use super::super::readiness::{Event, ReadinessError};
 use super::super::recovery::{
-    Area, Decision, FormatId, IoClass, Labeled, MetadataOutcome, Persisted, Probe, Probed,
-    Recorded, Root, Slot, Undecodable, Wide, beside, candidates, decide, decide_under, encode_in,
-    probe, warm_gate_under,
+    Area, Decision, FormatId, IoClass, Labeled, LoadRefusal, MetadataOutcome, Persisted, Probe,
+    Probed, Recorded, Root, Slot, Undecodable, Wide, beside, candidates, decide, decide_under,
+    encode_in, probe, warm_gate_under,
 };
 use super::attach::{Owner, Volume, map_token};
 use super::fence::{Fenced, GateStep};
@@ -55,8 +55,9 @@ pub(super) struct Metadata<'a> {
     pub(super) wider: Option<Wide>,
     /// When a cold probe begins a longer read of slot A, `wide_a` records the longer layout's slot B area block.
     pub(super) wide_a: Option<u64>,
-    /// `cold_reads` marks the warm bootstrap's use of cold root reads after it passes its root gate.
     pub(super) cold_reads: bool,
+    pub(super) cold_owed: bool,
+    pub(super) refused: Option<LoadRefusal>,
     /// On a sealed area, the warm gate read only the first block of slot A's recorded unit.
     pub(super) wide_gate: bool,
     /// `held` stores the longer slot A read deferred by a warm probe.
@@ -245,6 +246,8 @@ impl<'a> Metadata<'a> {
             wider: None,
             wide_a: None,
             cold_reads: false,
+            cold_owed: false,
+            refused: None,
             wide_gate: false,
             held: None,
             gate_since: 0,
@@ -497,7 +500,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         // Device rejection releases the charge.
         let charged = match target {
             Target::Slot | Target::UnitWrite { .. } | Target::UnitRead { .. } => true,
-            Target::Probe(_) => metadata.wider.is_some(),
+            Target::Probe(_) => metadata.wider.is_some() || metadata.cold_reads,
             Target::Root | Target::Delta(_) => false,
         }
         .then(|| u64::from(command.recorded.range.byte_len()));
@@ -815,12 +818,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                         .find_map(|probed| Some(probed.as_ref()?.as_ref().ok()?.0));
                     // A cold probe reads slot A at its recorded length, so the cold pair decides the stored answer.
                     let wider = self.metadata.wide_gate && probed.is_some();
-                    if sealed && (writes || wider) {
-                        self.metadata.cold_reads = true;
-                        self.metadata.phase = Phase::ProbeA;
-                    } else {
-                        self.rooted(writes);
-                    }
+                    self.metadata.cold_owed = sealed && (writes || wider);
+                    self.rooted(!sealed && writes);
                 }
             }
             return;
@@ -841,13 +840,28 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     /// `cold_root` records the cold attach's decision, which can be false even when the warm root gate passes.
     fn rooted(&mut self, cold_root: bool) {
-        self.recovery.warm_rooted(cold_root);
         self.metadata.cold_reads = false;
         self.metadata.wide_gate = false;
         self.metadata.wider = None;
         self.metadata.wide_a = None;
         self.metadata.held = None;
-        self.metadata.phase = Phase::Rooted;
+        self.recovery.warm_rooted(cold_root);
+        match self.metadata.refused.take() {
+            Some(refusal) => self.end(MetadataOutcome::Unloadable(refusal)),
+            None => self.metadata.phase = Phase::Rooted,
+        }
+    }
+
+    pub(super) fn await_cold_root(&mut self, refusal: LoadRefusal) {
+        self.shed();
+        self.metadata.cold_owed = false;
+        self.metadata.refused = Some(refusal);
+        self.metadata.cold_reads = true;
+        self.metadata.phase = Phase::ProbeA;
+    }
+
+    pub(super) fn cold_root_owed(&self) -> bool {
+        self.metadata.cold_owed && self.recovery.warm_droppable()
     }
 
     /// `scan` stages a read of the next slot B candidate above area block `after`. When candidates run out, `cold_reads` takes precedence over `warm`: `scan` calls `rooted(true)`. Otherwise, `scan` ends with the pending `warm` outcome or decides `pair` if `warm` is `None`. Slot A's wider read identifies the last candidate only when its crc32c check fails and `pair.0` is invalid.
@@ -1039,12 +1053,18 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         ) {
             self.recovery.warm_refused();
         }
-        self.cancel_helpers();
         let metadata = &mut self.metadata;
         if !metadata.is_open() {
             metadata.phase = Phase::Ended;
         }
         metadata.outcome = outcome;
+        self.shed();
+        self.storage.close();
+    }
+
+    fn shed(&mut self) {
+        self.cancel_helpers();
+        let metadata = &mut self.metadata;
         for cell in &mut metadata.commands {
             let staged = cell
                 .as_ref()
@@ -1058,7 +1078,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             }
         }
         metadata.staged = 0;
-        self.storage.close();
     }
 }
 

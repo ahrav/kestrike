@@ -228,6 +228,12 @@ impl Recorder {
         self.report.warm.cold_root = cold;
     }
 
+    pub(super) fn warm_droppable(&self) -> bool {
+        let warm = &self.report.warm;
+        let caused = matches!(warm.cause, Some(LoadCause::Saved | LoadCause::Limit));
+        caused && warm.unread_units == 0 && warm.suffix_missed == 0
+    }
+
     pub(super) fn warm_converted(&mut self, omitted: u64) {
         self.report.warm.omitted = omitted;
     }

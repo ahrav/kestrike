@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 12 |
+| Revision | 13 |
 | Status | DRAFT |
 | Outcome | Every condition of activation that no code enforces is confirmed and recorded before the change that opens the production gate, or that gives an ungated pairing write a caller outside the zone loop's actuation (step 8), ships; or the gate stays closed and no such caller ships. |
 | Applies to / excludes | The change that gives `HostGate`, `StandbyGate` and `OperatorRelease` a production constructor, ships an owner process and its supervisor, and lets the reconciler service actuate; and a change that gives an ungated pairing write a caller outside the zone loop's actuation, an operator's retire command among them. The ungated pairing writes are the four that take no gate and take a volume and a shard from their caller as separate inputs: `Reconciler::retire`, `Reconciler::retire_spare`, `Reconciler::add_spare` and `Reconciler::create_shard` (step 8). Excludes the readiness gates of `verification/readiness/failover.json`, which `bash scripts/tool.sh readiness judge` judges through `judge` of `crates/kestrike-tools/src/readiness/receipt.rs`. |
@@ -350,9 +350,9 @@ and approvals.
     watermark holds that presence in the process alone (`Presence`, `storage/store/watermark.rs`), and a client
     that opens takes its first observation of each shard record as given: `TBD - BLOCKS EXECUTION`.
   - On a kind whose metadata area is admitted as sealed blocks, each root read of the bootstrap ends by a
-    deadline. On this tree the cold root reads a warm bootstrap makes ahead of its load carry none
-    (`storage/volume/metadata.rs`), so one read that never completes holds the warm open of a healthy device:
-    `TBD - BLOCKS EXECUTION`.
+    deadline. On this tree the bootstrap's root reads carry none (`storage/volume/metadata.rs`), so a read of the
+    root gate that never completes holds the warm open of a healthy device, and a cold root read behind a
+    refused load that never completes holds that refusal's end: `TBD - BLOCKS EXECUTION`.
   - The caller hands the fallback the checkpoint its load refused as a value of its own. On this tree
     `fall_back_owner` takes the refused checkpoint from the read the drop conditions on, so the comparison of
     the two holds by construction: `TBD - BLOCKS EXECUTION`.
