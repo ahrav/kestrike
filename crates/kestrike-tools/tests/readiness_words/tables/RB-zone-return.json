@@ -449,5 +449,15 @@
   {"case": "a_committed_return_stops_on_a_provider_recovery_of_an_instance_records_owner",
    "document": "docs/runbooks/failover/RB-zone-return.md",
    "region": [{"row": "Verification"}],
-   "in": ["So is one whose owner's instance the provider recovered automatically since that read, by an event of the Health Dashboard, or whose events cannot be read."]}
+   "in": ["So is one whose owner's instance the provider recovered automatically since that read, by an event of the Health Dashboard, or whose events cannot be read."]},
+  {"case": "a_committed_return_names_the_access_of_its_health_events_read",
+   "document": "docs/runbooks/failover/RB-zone-return.md",
+   "region": [{"row": "Required access"}],
+   "in": ["`{ec2_read_role}` (steps 2 and 4)",
+          "The read of the account's Health events for the owner's instance (step 2): `TBD - BLOCKS EXECUTION`."]},
+  {"case": "a_committed_return_names_the_access_of_its_health_events_read",
+   "document": "docs/runbooks/failover/RB-zone-return.md",
+   "region": [{"step": "2", "field": "Action"}],
+   "in": ["The provider documents that its Health API answers an account enrolled in a Business Support+, Enterprise Support or Unified Operations plan, or, where the account has not moved to those plans, a Business, Enterprise On-Ramp or Enterprise Support plan, and that a call from any other account returns `SubscriptionRequiredException`: such a reply is an event history that cannot be read."],
+   "count": {"Health Dashboard": 1, "AUTO_RECOVERY": 4}}
 ]}
