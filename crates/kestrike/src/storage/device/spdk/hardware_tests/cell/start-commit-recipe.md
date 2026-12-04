@@ -148,6 +148,6 @@ sha256sum "$kind/Cargo.lock" Cargo.lock "$kind/closure.txt"
   is the one whose plain cases run with the checks on. The executable's SHA-256 identifies the build in a
   run's record.
 - The `cell::` cases pass in both builds of the start checkout, and the listing of the ignored cases names
-  six: `commands::check`, `commands::fill`, `commands::owner`, `commands::start`, `commands::stop` and
-  `measure::measure`. The test files of `cell/` name the binding file's own items, so the same text
+  seven: `commands::check`, `commands::fill`, `commands::owner`, `commands::start`, `commands::stop`,
+  `measure::measure` and `merge::merge`. The test files of `cell/` name the binding file's own items, so the same text
   runs over either form.

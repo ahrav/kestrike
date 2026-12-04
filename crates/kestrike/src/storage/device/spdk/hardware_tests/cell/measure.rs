@@ -1,8 +1,8 @@
 //! The ignored case `measure`: inputs, identity and bind, the tape, five phases, release, the judge and `RECORD`.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
-use std::os::fd::AsRawFd;
+use std::io::{self, PipeReader, PipeWriter, Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::{FileExt, FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -14,8 +14,9 @@ use super::device::{
     Bound, Sessions, arena, bound, drawn, finish, no_iommu_allowed, reported, unbound,
 };
 use super::inputs::{Base, Inputs, USAGE, Workload};
+use super::ops::Pattern;
 use super::owner::{Cpus, Shape, cpus, recover_store, startable};
-use super::phases::{Plan, Ran, five_phases};
+use super::phases::{Plan, Ran, Step, gated};
 use super::record::{Binding, Ended, JUDGE_LATE, Provenance, Released, Unjudged, ended, identity};
 use super::samples::Samples;
 use super::shape::Record;
@@ -1253,6 +1254,8 @@ pub(crate) struct Checked {
     pub(crate) tools: Result<Tools, String>,
     pub(crate) shape: Option<serde_json::Value>,
     pub(crate) cpus: Cpus,
+    pub(crate) step: Option<Step>,
+    pub(crate) hugepages: Option<serde_json::Value>,
     bytes: Vec<u8>,
     limit_us: u64,
 }
@@ -1314,6 +1317,9 @@ pub(crate) fn checked(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Resul
         return Err("KESTRIKE_CELL_STATE".to_owned());
     }
     let state = located(&inputs.state).map_err(|_| "KESTRIKE_CELL_STATE")?;
+    if let Some(pair) = inputs.step {
+        stepping(pair)?;
+    }
     let given = [
         ("WC_MANIFEST", Some(&inputs.wc_manifest)),
         ("WORKLOAD", Some(&inputs.workload)),
@@ -1352,6 +1358,8 @@ pub(crate) fn checked(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Resul
         .and_then(|file| sha256_through(&file))
         .map_err(|error| format!("the test executable: {:?}", error.kind()))?;
     let shape = (plan.shape.record.as_ref()).map(Record::json);
+    let step = inputs.step.map(taken).transpose()?;
+    let hugepages = hugepaged(inputs.hugepages, &plan.shape, free_pages)?;
     let cpus = cpus()?;
     startable(&cpus)?;
     plan.shape.cpus = Some(cpus);
@@ -1363,9 +1371,132 @@ pub(crate) fn checked(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Resul
         tools,
         shape,
         cpus,
+        step,
+        hugepages,
         bytes,
         limit_us,
     })
+}
+
+/// `stepping` checks that `go` is an open read-only pipe end and `ready` an open write-only pipe end.
+pub(crate) fn stepping((go, ready): (i32, i32)) -> Result<(), String> {
+    let piped = |fd: i32, mode: libc::c_int| {
+        let mut found = std::mem::MaybeUninit::<libc::stat>::uninit();
+        // SAFETY: `found` is writable for one `stat` record.
+        if unsafe { libc::fstat(fd, found.as_mut_ptr()) } != 0 {
+            return false;
+        }
+        // SAFETY: a zero result means the kernel filled the whole record.
+        let found = unsafe { found.assume_init() };
+        // SAFETY: `F_GETFL` takes only the descriptor and command arguments.
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        found.st_mode & libc::S_IFMT == libc::S_IFIFO
+            && flags >= 0
+            && flags & libc::O_ACCMODE == mode
+    };
+    match piped(go, libc::O_RDONLY) && piped(ready, libc::O_WRONLY) {
+        true => Ok(()),
+        false => {
+            Err("KESTRIKE_CELL_STEP: a descriptor that is no open pipe end of its side".to_owned())
+        }
+    }
+}
+
+/// `taken` transfers `go` and `ready` to a [`Step`]; the kernel closes both descriptors at a child's successful exec.
+fn taken((go, ready): (i32, i32)) -> Result<Step, String> {
+    stepping((go, ready))?;
+    // SAFETY: `stepping` found both descriptors open, and the starter hands them to this command alone.
+    let (go, ready) = unsafe { (OwnedFd::from_raw_fd(go), OwnedFd::from_raw_fd(ready)) };
+    for fd in [&go, &ready] {
+        // SAFETY: `F_SETFD` takes only the descriptor, command and flag arguments.
+        if unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } != 0 {
+            return Err("KESTRIKE_CELL_STEP: close-on-exec".to_owned());
+        }
+    }
+    Ok(Step::new(PipeReader::from(go), PipeWriter::from(ready)))
+}
+
+pub(crate) const FREE_PAGES: &str = "/sys/kernel/mm/hugepages/hugepages-2048kB/free_hugepages";
+const HUGEPAGE_BYTES: usize = 2 << 20;
+
+fn free_pages() -> Option<u64> {
+    let count = shown_attribute(Path::new("/sys"), Path::new(FREE_PAGES))?;
+    let canonical = count == "0" || !count.starts_with('0');
+    let digits = !count.is_empty() && count.bytes().all(|byte| byte.is_ascii_digit());
+    (canonical && digits).then(|| count.parse().ok()).flatten()
+}
+
+/// `share` counts 2 MiB pages. `hugepaged` rounds the arena size up to whole pages and rejects the arena if its page count exceeds `share`.
+pub(crate) fn hugepaged(
+    share: Option<u64>,
+    shape: &Shape,
+    free: impl FnOnce() -> Option<u64>,
+) -> Result<Option<serde_json::Value>, String> {
+    let Some(share) = share else {
+        return Ok(None);
+    };
+    let pools = shape.pools().map_err(|why| format!("hugepages: {why}"))?;
+    let arena = pools.backing_len().div_ceil(HUGEPAGE_BYTES) as u64;
+    if arena > share {
+        return Err(format!(
+            "hugepages: the arena takes {arena} pages of 2 MiB, above the share of {share}"
+        ));
+    }
+    let free = free().ok_or("hugepages: the count of free pages of 2 MiB is unread")?;
+    if free < share {
+        return Err(format!(
+            "hugepages: {free} free pages of 2 MiB, fewer than the share of {share}"
+        ));
+    }
+    let figures = serde_json::json!({"share": share, "arena": arena, "free": free});
+    Ok(Some(figures))
+}
+
+pub(crate) const PATTERN_BYTES: usize = 1 << 26;
+
+pub(crate) fn generator(
+    samples: &Samples,
+    buffer_bytes: u32,
+    seed: u64,
+    clock: &mut dyn FnMut() -> Option<u64>,
+) -> serde_json::Value {
+    let null = serde_json::Value::Null;
+    let Some(saturation) = samples.spanned("saturation") else {
+        return null;
+    };
+    let span_us = saturation.end_us.saturating_sub(saturation.begin_us);
+    let piece = usize::try_from(buffer_bytes).unwrap_or(usize::MAX).max(1);
+    let Some(bytes) = super::ops::try_content(seed, 0, 1, PATTERN_BYTES).filter(|_| span_us > 0)
+    else {
+        return null;
+    };
+    let first = clock();
+    let mut pattern = Pattern::new(seed, 0, 1);
+    let mut matched = true;
+    for piece in bytes.chunks(piece) {
+        matched &= pattern.matches(piece);
+    }
+    let last = clock();
+    let (Some(first), Some(last), true) = (first, last, std::hint::black_box(matched)) else {
+        return null;
+    };
+    let pattern_us = last.saturating_sub(first);
+    let hit_bytes = saturation.hit_bytes;
+    let wide = |value: u64| u128::from(value);
+    let share = (wide(hit_bytes).checked_mul(wide(pattern_us)))
+        .and_then(|cost| cost.checked_mul(1_000_000))
+        .and_then(|cost| cost.checked_div(wide(PATTERN_BYTES as u64) * wide(span_us)))
+        .and_then(|share| u64::try_from(share).ok());
+    match share {
+        Some(share_ppm) => serde_json::json!({
+            "pattern_bytes": PATTERN_BYTES,
+            "pattern_us": pattern_us,
+            "hit_bytes": hit_bytes,
+            "span_us": span_us,
+            "share_ppm": share_ppm,
+        }),
+        None => null,
+    }
 }
 
 pub(crate) fn parted(sealing: Option<OwnerLock>, unstopped: bool) {
@@ -1387,6 +1518,8 @@ fn command(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
         tools,
         shape,
         cpus,
+        mut step,
+        hugepages,
         bytes,
         limit_us,
     } = match checked(var) {
@@ -1427,6 +1560,8 @@ fn command(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
         io: None,
         shape,
         cpus,
+        generator: serde_json::Value::Null,
+        hugepages,
     };
     let binder = Binder::new(host, inputs.state.clone());
     let mut now = clock_us;
@@ -1473,8 +1608,12 @@ fn command(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
                     limit_us: plan.limit_us,
                     boot: &device.boot,
                 };
+                let generated = &mut provenance.generator;
                 let run = |bench: &mut Bound<'_, '_>| {
-                    five_phases(bench, &inputs.state, &plan, tape, clock_us)
+                    let ran = gated(bench, &inputs.state, &plan, tape, clock_us, step.as_mut());
+                    let (buffer, seed) = (plan.shape.values().buffer_bytes, tape.header().seed);
+                    *generated = generator(&ran.samples, buffer, seed, &mut clock_us);
+                    ran
                 };
                 let last = |ran: &Ran| ran.opens.iter().filter_map(|open| open.session).max();
                 tenures(&of, &mut provenance.io, &mut custody, run, last)

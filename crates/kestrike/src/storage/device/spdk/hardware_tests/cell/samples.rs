@@ -31,6 +31,16 @@ pub(crate) struct Samples {
     staged: Vec<Sample>,
     bytes: u64,
     limit: u64,
+    begun: Spanned,
+    spans: Vec<Spanned>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Spanned {
+    pub(crate) phase: &'static str,
+    pub(crate) begin_us: u64,
+    pub(crate) end_us: u64,
+    pub(crate) hit_bytes: u64,
 }
 
 fn listed(phase: Option<&str>, op: Op, outcome: Outcome) -> bool {
@@ -41,6 +51,16 @@ fn listed(phase: Option<&str>, op: Op, outcome: Outcome) -> bool {
         (_, Op::Fill, Acked | Refused | Error) => true,
         _ => false,
     }
+}
+
+pub(crate) fn header_line(header: &Header, run: &str) -> String {
+    format!(
+        "{{\"form\":{SAMPLES_FORM},\"kind\":{},\"seed\":{},\"workload_sha256\":{},\"run\":{}}}",
+        Value::from(header.kind.as_str()),
+        header.seed,
+        Value::from(header.workload_sha256.as_str()),
+        Value::from(run)
+    )
 }
 
 pub(crate) fn unwritten(cut: Cut, written: Result<(), Cut>) -> Cut {
@@ -78,6 +98,13 @@ impl Samples {
             staged: Vec::new(),
             bytes: 0,
             limit,
+            begun: Spanned {
+                phase: "",
+                begin_us: 0,
+                end_us: 0,
+                hit_bytes: 0,
+            },
+            spans: Vec::new(),
         }
     }
 
@@ -119,13 +146,7 @@ impl Samples {
                 "samples: a line above {LINE_LIMIT} bytes"
             )));
         }
-        self.line(&format!(
-            "{{\"form\":{SAMPLES_FORM},\"kind\":{},\"seed\":{},\"workload_sha256\":{},\"run\":{}}}",
-            Value::from(header.kind.as_str()),
-            header.seed,
-            Value::from(header.workload_sha256.as_str()),
-            Value::from(run)
-        ))
+        self.line(&header_line(header, run))
     }
 
     /// The caller must keep at most one phase open at a time.
@@ -143,6 +164,12 @@ impl Samples {
         line.push('}');
         self.line(&line)?;
         self.open = Some(phase);
+        self.begun = Spanned {
+            phase,
+            begin_us,
+            end_us: begin_us,
+            hit_bytes: 0,
+        };
         Ok(())
     }
 
@@ -181,6 +208,9 @@ impl Samples {
         let reserved = owed.saturating_add(closing);
         self.text.try_reserve(reserved).map_err(short)?;
         for sample in std::mem::take(&mut self.staged) {
+            if (sample.op, sample.outcome) == (Op::Get, Outcome::Hit) {
+                self.begun.hit_bytes = self.begun.hit_bytes.saturating_add(sample.bytes);
+            }
             let _ = writeln!(
                 self.text,
                 "[{},{},{},\"{}\",{},{},\"{}\"]",
@@ -208,7 +238,15 @@ impl Samples {
         self.rows_and(line.len() + 1 + OPENING_MAX)?;
         self.line(&line)?;
         self.open = None;
+        self.spans.push(Spanned {
+            end_us,
+            ..self.begun
+        });
         Ok(())
+    }
+
+    pub(crate) fn spanned(&self, phase: &str) -> Option<&Spanned> {
+        self.spans.iter().find(|span| span.phase == phase)
     }
 
     pub(crate) fn whole(&self) -> bool {

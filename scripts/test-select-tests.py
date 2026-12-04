@@ -1872,7 +1872,7 @@ class SelectTests(unittest.TestCase):
     def test_the_cell_commands_rows_take_the_class_cell_privileged(self):
         cell_path = "storage::device::spdk::hardware_tests::cell::"
         measure = f"{cell_path}measure::measure"
-        cases = [measure] + [f"{cell_path}commands::{case}" for case in ("owner", "start", "stop", "fill", "check")]
+        cases = [measure, f"{cell_path}merge::merge"] + [f"{cell_path}commands::{case}" for case in ("owner", "start", "stop", "fill", "check")]
         required = {(cfg, "kestrike", case) for case in cases for cfg in ("miri", "ordinary")}
         cell = [row for row in REGISTRY["rows"] if "::hardware_tests::cell::" in row["id"]]
         self.assertEqual({(row["cfg"], row["target"], row["id"]) for row in cell}, required)
