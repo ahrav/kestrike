@@ -1266,8 +1266,8 @@ kani() {
     [ "$code" -ne 130 ] && [ "$code" -ne 143 ] || break
   done
   python3 scripts/judge-kani.py record complete --evidence "$EVIDENCE"
-  cp Cargo.lock "$EVIDENCE/Cargo.lock"
   lock_check
+  cp Cargo.lock "$EVIDENCE/Cargo.lock"
   code=0
   python3 scripts/judge-kani.py judge --profile "$profile" --kani-home "$KANI_HOME" --cargo-kani "$root/bin/cargo-kani" \
     --evidence "$EVIDENCE" > /dev/null || code=$?
@@ -1819,6 +1819,7 @@ barriers() {
   python3 scripts/scan-barriers.py identity --cargo-json "$EVIDENCE/build.json" --target-features "$features" \
     --pins "$EVIDENCE/pins.txt" --output "$EVIDENCE/identity.json" 2> "$EVIDENCE/identity.txt" \
     || fail "the build identity was refused; see identity.txt"
+  lock_check
   code=0
   python3 scripts/scan-barriers.py scan --executable "$exe" --output "$EVIDENCE/report.json" \
     --demangler "$DEMANGLER" --identity "$EVIDENCE/identity.json" --extents "$EVIDENCE/extents.json" \
@@ -1885,6 +1886,7 @@ tag_compare() {
   python3 scripts/scan-tag-compare.py identity --cargo-json "$EVIDENCE/build.json" --target-features "$features" \
     --pins "$EVIDENCE/pins.txt" --output "$EVIDENCE/identity.json" 2> "$EVIDENCE/identity.txt" \
     || fail "the build identity was refused; see identity.txt"
+  lock_check
   code=0
   python3 scripts/scan-tag-compare.py scan --executable "$exe" --evidence "$EVIDENCE" --objdump "$objdump" \
     --demangler "$DEMANGLER" 2> "$EVIDENCE/scan.txt" || code=$?
