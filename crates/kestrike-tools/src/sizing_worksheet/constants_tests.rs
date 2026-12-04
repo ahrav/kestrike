@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::ffi::{CString, OsString};
+use std::ffi::{CString, OsStr, OsString};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
@@ -1479,16 +1479,22 @@ fn a_document_without_its_recorder_is_refused_beside_the_recorded_one() {
 }
 
 fn sorted(folder: &Path) -> io::Result<Vec<fs::DirEntry>> {
-    let mut entries = fs::read_dir(folder)?.collect::<io::Result<Vec<_>>>()?;
+    let mut entries = super::listed(folder)?;
     entries.sort_by_key(fs::DirEntry::file_name);
+    Ok(entries)
+}
+
+fn reversed(folder: &Path) -> io::Result<Vec<fs::DirEntry>> {
+    let mut entries = sorted(folder)?;
+    entries.reverse();
     Ok(entries)
 }
 
 /// `spied` walks `root`, each directory's entries sorted by name, with a kind query that returns
 /// the error `code` at the `at`th entry
 /// it is asked for in `target`, counted from 0, and the entry's own kind everywhere else. It
-/// returns the sorted names below `root` of the files found, or the walk's fault, beside the
-/// names the walk asked for in `target`, in the order of its asks.
+/// returns the names below `root` of the files found, in the walk's order, or the walk's fault,
+/// beside the names the walk asked for in `target`, in the order of its asks.
 fn spied(
     root: &Path,
     target: &Path,
@@ -1512,12 +1518,10 @@ fn spied(
 
 fn named(found: Result<Vec<(Vec<Text>, PathBuf)>, Refusal>) -> Result<Vec<String>, Refusal> {
     found.map(|found| {
-        let mut files: Vec<String> = found
+        found
             .iter()
             .map(|(names, _)| Text::join("/", names).to_string())
-            .collect();
-        files.sort();
-        files
+            .collect()
     })
 }
 
@@ -1603,90 +1607,42 @@ fn a_rust_name_behind_a_refused_kind_query_is_still_tested_beside_the_tree_witho
     let (found, asked) = spied(&root, &root, Some((0, libc::EACCES)));
     assert_eq!(asked, ["a_dir"]);
     assert_eq!(found, Ok(vec!["lib.rs".to_owned()]));
-    symlink("x".repeat(300), root.join("long.rs")).expect("the link is made");
+    let own = unnamed(&root.join("long.rs"));
     let (found, asked) = spied(&root, &root, Some((0, libc::EACCES)));
-    assert!(asked.is_empty(), "{asked:?}");
-    let fault = found.expect_err("the status of a name behind the refusal is read");
-    let sentence = text!(
-        Text::from_os(root.join("long.rs").as_os_str()),
-        ": ",
-        io::Error::from_raw_os_error(libc::ENAMETOOLONG).to_string()
-    );
-    assert_eq!((fault.kind(), fault.sentence()), (Kind::Fault, &sentence));
+    assert_eq!(asked, ["a_dir"]);
+    assert_eq!(faulted(found), own);
 }
 
 fn unnamed(link: &Path) -> (Kind, Text) {
     symlink("x".repeat(300), link).expect("the link is made");
-    let sentence = text!(
+    let status = fs::metadata(link)
+        .map(drop)
+        .map_err(|error| error.raw_os_error());
+    assert_eq!(
+        status,
+        Err(Some(libc::ENAMETOOLONG)),
+        "the file system of the temporary directory refuses a name of 300 bytes"
+    );
+    let sentence = format!(
+        "{}: {}",
         Text::from_os(link.as_os_str()),
+        io::Error::from_raw_os_error(libc::ENAMETOOLONG)
+    );
+    (Kind::Fault, Text::from(sentence))
+}
+
+fn queried(path: &Path, code: i32) -> (Kind, Text) {
+    let sentence = text!(
+        Text::from_os(path.as_os_str()).repr(),
         ": ",
-        io::Error::from_raw_os_error(libc::ENAMETOOLONG).to_string()
+        io::Error::from_raw_os_error(code).to_string()
     );
     (Kind::Fault, sentence)
 }
 
-fn faulted(found: Result<Vec<String>, Refusal>) -> (Kind, Text) {
+fn faulted<T: std::fmt::Debug>(found: Result<T, Refusal>) -> (Kind, Text) {
     let fault = found.expect_err("the walk returns a fault");
     (fault.kind(), fault.sentence().clone())
-}
-
-#[test]
-fn the_fault_of_the_directory_listed_first_is_returned_beside_the_tree_whose_one_fault_stands_in_a_later_one()
- {
-    let scratch = Scratch::new("constants-walk");
-    let root = scratch.0.join("crate");
-    for file in ["a/deep/inner.rs", "a/inner.rs", "b/inner.rs", "lib.rs"] {
-        written(&root.join(file), b"");
-    }
-    let later = unnamed(&root.join("b/long.rs"));
-    let (found, asked) = spied(&root, &root, None);
-    assert_eq!(asked, ["a", "b"]);
-    assert_eq!(faulted(found), later);
-    let below = unnamed(&root.join("a/deep/long.rs"));
-    let (found, asked) = spied(&root, &root, None);
-    assert_eq!(asked, ["a"]);
-    assert_eq!(faulted(found), below);
-    let (found, asked) = spied(&root, &root.join("a"), None);
-    assert_eq!(asked, ["deep"]);
-    assert_eq!(faulted(found), below);
-    let own = unnamed(&root.join("a/long.rs"));
-    let (found, asked) = spied(&root, &root.join("a"), None);
-    assert!(asked.is_empty(), "{asked:?}");
-    assert_eq!(faulted(found), own);
-    let listed_first = unnamed(&root.join("a/also.rs"));
-    let (found, asked) = spied(&root, &root.join("a"), None);
-    assert!(asked.is_empty(), "{asked:?}");
-    assert_eq!(faulted(found), listed_first);
-}
-
-#[test]
-fn a_fault_below_an_earlier_directory_is_returned_ahead_of_a_later_entry_s_kind_query_beside_the_tree_without_it()
- {
-    let scratch = Scratch::new("constants-walk");
-    let root = scratch.0.join("crate");
-    for file in ["a/inner.rs", "b/inner.rs", "c/inner.rs", "lib.rs"] {
-        written(&root.join(file), b"");
-    }
-    for code in [libc::EACCES, libc::EPERM] {
-        let (found, asked) = spied(&root, &root, Some((1, code)));
-        assert_eq!(asked, ["a", "b"], "{code}");
-        let files = vec!["a/inner.rs".to_owned(), "lib.rs".to_owned()];
-        assert_eq!(found, Ok(files), "{code}");
-    }
-    let (found, asked) = spied(&root, &root, Some((1, libc::EIO)));
-    assert_eq!(asked, ["a", "b"]);
-    let queried = text!(
-        Text::from_os(root.join("b").as_os_str()).repr(),
-        ": ",
-        io::Error::from_raw_os_error(libc::EIO).to_string()
-    );
-    assert_eq!(faulted(found), (Kind::Fault, queried));
-    let earlier = unnamed(&root.join("a/long.rs"));
-    for code in [libc::EACCES, libc::EPERM, libc::EIO] {
-        let (found, asked) = spied(&root, &root, Some((1, code)));
-        assert_eq!(asked, ["a"], "{code}");
-        assert_eq!(faulted(found), earlier, "{code}");
-    }
 }
 
 #[test]
@@ -1723,12 +1679,7 @@ fn a_refused_listing_skips_its_directory_beside_a_listing_that_faults_and_one_th
     }
     for target in [root.join("b"), root.clone()] {
         for code in [libc::ENOENT, libc::ENOTDIR, libc::EIO] {
-            let sentence = text!(
-                Text::from_os(target.as_os_str()).repr(),
-                ": ",
-                io::Error::from_raw_os_error(code).to_string()
-            );
-            assert_eq!(faulted(run(&target, Some(code))), (Kind::Fault, sentence));
+            assert_eq!(faulted(run(&target, Some(code))), queried(&target, code));
         }
     }
 }
@@ -1738,67 +1689,145 @@ fn a_link_whose_target_s_status_is_refused_ends_its_directory_s_descent_beside_a
  {
     let scratch = Scratch::new("constants-walk");
     let root = scratch.0.join("crate");
-    let every = [
+    for file in [
         "lib.rs",
         "mid/one/d.rs",
         "mid/two/b.rs",
         "mid/zz_own.rs",
         "next/after.rs",
-    ]
-    .map(str::to_owned);
-    for file in &every {
+    ] {
         written(&root.join(file), b"");
     }
+    symlink("zz_own.rs", root.join("mid/alias.rs")).expect("the link is made");
     symlink("one", root.join("mid/side")).expect("the link is made");
-    let run = |code: Option<i32>| {
-        let kinds = RefCell::new(Vec::new());
-        let statuses = RefCell::new(Vec::new());
+    symlink("one", root.join("mid/tail")).expect("the link is made");
+    let run = |turned: bool, target: &str, code: Option<i32>| {
+        let trace = RefCell::new(Vec::new());
+        let note = |what: &str, path: &Path| {
+            let below = path
+                .strip_prefix(&root)
+                .expect("the walk asks below its root");
+            trace
+                .borrow_mut()
+                .push(format!("{what} {}", below.display()));
+        };
+        let list = |folder: &Path| {
+            note("list", folder);
+            if turned && folder == root.join("mid") {
+                reversed(folder)
+            } else {
+                sorted(folder)
+            }
+        };
         let kind = |entry: &fs::DirEntry| {
-            kinds.borrow_mut().push(entry.file_name());
+            note("kind", &entry.path());
             entry.file_type()
         };
         let status = |path: PathBuf| {
-            statuses.borrow_mut().push(path.clone());
-            code.map_or_else(
-                || fs::metadata(&path),
-                |code| Err(io::Error::from_raw_os_error(code)),
-            )
+            note("status", &path);
+            match code {
+                Some(code) if path == root.join(target) => Err(io::Error::from_raw_os_error(code)),
+                _ => fs::metadata(&path),
+            }
         };
-        let found = named(walked(&root, sorted, kind, status));
-        (found, kinds.into_inner(), statuses.into_inner())
+        let found = named(walked(&root, list, kind, status));
+        (found, trace.into_inner())
     };
-    let ahead = ["lib.rs", "mid/one/d.rs", "mid/zz_own.rs", "next/after.rs"].map(str::to_owned);
-    let order = ["lib.rs", "mid", "one", "d.rs", "side"];
-    let behind = ["two", "b.rs", "zz_own.rs"];
-    let above = ["next", "after.rs"];
-    let link = [root.join("mid/side")];
-    let (found, kinds, statuses) = run(None);
-    assert!(fs::metadata(&link[0]).is_ok_and(|status| status.is_dir()));
-    assert_eq!(found, Ok(every.to_vec()));
-    assert_eq!(kinds, [&order[..], &behind, &above].concat());
-    assert_eq!(statuses, link);
+    let files =
+        |names: &[&str]| -> Vec<String> { names.iter().map(|name| (*name).to_owned()).collect() };
+    let every = files(&[
+        "lib.rs",
+        "mid/alias.rs",
+        "mid/one/d.rs",
+        "mid/two/b.rs",
+        "mid/zz_own.rs",
+        "next/after.rs",
+    ]);
+    let above = [
+        "list ",
+        "kind lib.rs",
+        "kind mid",
+        "kind next",
+        "list next",
+        "kind next/after.rs",
+        "list mid",
+    ];
+    let first = ["kind mid/alias.rs", "status mid/alias.rs"];
+    let ahead = ["kind mid/one", "kind mid/side", "status mid/side"];
+    let behind = [
+        "kind mid/tail",
+        "status mid/tail",
+        "kind mid/two",
+        "kind mid/zz_own.rs",
+        "list mid/two",
+        "kind mid/two/b.rs",
+    ];
+    let entered = ["list mid/one", "kind mid/one/d.rs"];
+    let whole = files(&[&above[..], &first, &ahead, &behind, &entered].concat());
+    assert!(fs::metadata(root.join("mid/side")).is_ok_and(|status| status.is_dir()));
+    assert_eq!(
+        run(false, "mid/side", None),
+        (Ok(every.clone()), whole.clone())
+    );
     for code in [libc::EACCES, libc::EPERM] {
-        let (found, kinds, statuses) = run(Some(code));
-        assert_eq!(found, Ok(ahead.to_vec()), "{code}");
-        assert_eq!(kinds, [&order[..], &above].concat(), "{code}");
-        assert_eq!(statuses, link, "{code}");
+        let found = files(&[
+            "lib.rs",
+            "mid/alias.rs",
+            "mid/one/d.rs",
+            "mid/zz_own.rs",
+            "next/after.rs",
+        ]);
+        let trace = files(&[&above[..], &first, &ahead, &entered].concat());
+        assert_eq!(
+            run(false, "mid/side", Some(code)),
+            (Ok(found), trace),
+            "{code}"
+        );
+        let found = files(&["lib.rs", "mid/alias.rs", "mid/zz_own.rs", "next/after.rs"]);
+        let trace = files(&[&above[..], &first].concat());
+        assert_eq!(
+            run(false, "mid/alias.rs", Some(code)),
+            (Ok(found), trace),
+            "{code}"
+        );
+        let found = files(&[
+            "lib.rs",
+            "mid/alias.rs",
+            "mid/two/b.rs",
+            "mid/zz_own.rs",
+            "next/after.rs",
+        ]);
+        let turned = [
+            "kind mid/zz_own.rs",
+            "kind mid/two",
+            "kind mid/tail",
+            "status mid/tail",
+            "kind mid/side",
+            "status mid/side",
+            "list mid/two",
+            "kind mid/two/b.rs",
+        ];
+        let trace = files(&[&above[..], &turned].concat());
+        assert_eq!(
+            run(true, "mid/side", Some(code)),
+            (Ok(found), trace),
+            "{code}"
+        );
     }
     for code in [libc::ENOENT, libc::ENOTDIR, libc::EBADF, libc::ELOOP] {
-        let (found, kinds, statuses) = run(Some(code));
-        assert_eq!(found, Ok(every.to_vec()), "{code}");
-        assert_eq!(kinds, [&order[..], &behind, &above].concat(), "{code}");
-        assert_eq!(statuses, link, "{code}");
+        assert_eq!(
+            run(false, "mid/side", Some(code)),
+            (Ok(every.clone()), whole.clone()),
+            "{code}"
+        );
     }
     for code in [libc::EIO, libc::ENAMETOOLONG] {
-        let (found, kinds, statuses) = run(Some(code));
-        let sentence = text!(
-            Text::from_os(link[0].as_os_str()).repr(),
-            ": ",
-            io::Error::from_raw_os_error(code).to_string()
-        );
-        assert_eq!(faulted(found), (Kind::Fault, sentence), "{code}");
-        assert_eq!(kinds, order, "{code}");
-        assert_eq!(statuses, link, "{code}");
+        let (found, trace) = run(false, "mid/side", Some(code));
+        assert_eq!(faulted(found), queried(&root.join("mid/side"), code));
+        assert_eq!(trace, [&above[..], &first, &ahead].concat(), "{code}");
+        let (found, trace) = run(false, "mid/alias.rs", Some(code));
+        assert_eq!(faulted(found), queried(&root.join("mid/alias.rs"), code));
+        assert_eq!(trace, [&above[..], &first].concat(), "{code}");
     }
 }
 
@@ -1807,39 +1836,96 @@ fn a_link_into_a_directory_that_cannot_be_searched_ends_its_directory_s_descent_
  {
     let scratch = Scratch::new("constants-walk");
     let root = scratch.0.join("crate");
-    let every = ["lib.rs", "mid/one/d.rs", "mid/two/b.rs", "next/after.rs"].map(str::to_owned);
-    for file in &every {
+    let every = [
+        "lib.rs",
+        "mid/one/d.rs",
+        "mid/shut/in.rs",
+        "mid/two/b.rs",
+        "next/after.rs",
+    ];
+    for file in every {
         written(&root.join(file), b"");
     }
+    written(&root.join("Cargo.toml"), b"");
     let locked = scratch.0.join("locked");
     written(&locked.join("inside/in.rs"), b"");
     let link = root.join("mid/side");
-    symlink(locked.join("inside"), &link).expect("the link is made");
+    symlink("../../locked/inside", &link).expect("the link is made");
+    for (name, target, code) in [
+        ("below", "../lib.rs/x", libc::ENOTDIR),
+        ("loop", "loop", libc::ELOOP),
+    ] {
+        let passed = root.join("mid").join(name);
+        symlink(target, &passed).expect("the link is made");
+        let status = fs::metadata(&passed).map(drop);
+        assert_eq!(
+            status.map_err(|error| error.raw_os_error()),
+            Err(Some(code))
+        );
+    }
     let walk = || named(walked(&root, sorted, fs::DirEntry::file_type, fs::metadata));
+    let table = || {
+        let path = Text::from_os(root.join("lib.rs").as_os_str());
+        crate_constants(&mut sources(&scratch.0), &mut Constants::new(), &path)
+    };
     assert!(fs::metadata(&link).is_ok_and(|status| status.is_dir()));
-    assert_eq!(walk(), Ok(every.to_vec()));
+    assert_eq!(walk(), Ok(every.map(str::to_owned).to_vec()));
+    let shut = root.join("mid/shut");
     let mode = |mode| {
-        fs::set_permissions(&locked, fs::Permissions::from_mode(mode)).expect("the mode is set");
+        for folder in [&locked, &shut] {
+            fs::set_permissions(folder, fs::Permissions::from_mode(mode)).expect("the mode is set");
+        }
     };
     mode(0o000);
-    let refused =
-        fs::metadata(&link).is_err_and(|error| error.kind() == io::ErrorKind::PermissionDenied);
+    let refused = |error: io::Error| error.kind() == io::ErrorKind::PermissionDenied;
+    let unsearched = fs::metadata(&link).is_err_and(refused);
+    let unlisted = fs::read_dir(&shut).is_err_and(refused);
     let found = walk();
     mode(0o700);
-    if refused {
-        let ahead = ["lib.rs", "mid/one/d.rs", "next/after.rs"].map(str::to_owned);
-        assert_eq!(found, Ok(ahead.to_vec()));
-    } else {
-        assert_eq!(found, Ok(every.to_vec()));
+    if !(unsearched && unlisted) {
+        eprintln!(
+            "a_link_into_a_directory_that_cannot_be_searched_ends_its_directory_s_descent_beside_the_directory_opened: this process searches or lists a mode-000 directory; the refusal is not checked"
+        );
     }
+    let expected: Vec<String> = every
+        .into_iter()
+        .filter(|file| !(unlisted && *file == "mid/shut/in.rs"))
+        .filter(|file| !(unsearched && *file == "mid/two/b.rs"))
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(found, Ok(expected));
+    assert!(table().is_ok());
     let long = root.join("next/long");
     symlink("x".repeat(300), &long).expect("the link is made");
-    let sentence = text!(
-        Text::from_os(long.as_os_str()).repr(),
-        ": ",
-        io::Error::from_raw_os_error(libc::ENAMETOOLONG).to_string()
+    let status = fs::metadata(&long).map(drop);
+    assert_eq!(
+        status.map_err(|error| error.raw_os_error()),
+        Err(Some(libc::ENAMETOOLONG)),
+        "the file system of the temporary directory refuses a name of 300 bytes"
     );
-    assert_eq!(faulted(walk()), (Kind::Fault, sentence));
+    assert_eq!(faulted(walk()), queried(&long, libc::ENAMETOOLONG));
+    assert_eq!(faulted(table()), queried(&long, libc::ENAMETOOLONG));
+}
+
+#[test]
+fn a_name_outside_utf_8_is_returned_by_its_components_and_named_in_a_fault_beside_the_tree_without_the_fault()
+ {
+    let scratch = Scratch::new("constants-walk");
+    let root = scratch.0.join("crate");
+    let odd = OsStr::from_bytes(b"d\xff");
+    let folder = root.join(odd).join("deep");
+    written(&folder.join("inner.rs"), b"");
+    let walk = || walked(&root, sorted, fs::DirEntry::file_type, fs::metadata);
+    let names = vec![
+        Text::from_os(odd),
+        Text::from("deep"),
+        Text::from("inner.rs"),
+    ];
+    assert_eq!(walk(), Ok(vec![(names, folder.join("inner.rs"))]));
+    let fault = unnamed(&folder.join("long.rs"));
+    let (found, asked) = spied(&root, &folder, Some((0, libc::EACCES)));
+    assert_eq!(asked, ["inner.rs"]);
+    assert_eq!(faulted(found), fault);
 }
 
 #[test]
