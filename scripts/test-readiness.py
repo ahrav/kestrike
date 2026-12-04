@@ -6487,7 +6487,7 @@ class Runbooks(unittest.TestCase):
                      "if record.value().active == volume || (!retired && named(record.value(), volume)) { return "
                      "Err(ReconcileError::Named); } belongs(read.value(), shard)?; "
                      "self.unissued(shard, read.value())?; if !retired { "
-                     "self.write_retired(&read)?; } self.settle_on(&record, volume) }",
+                     "self.write_retired(read)?; } self.settle_on(record, volume) }",
                      "(false, _) => { belongs(read.value(), shard)?; self.unissued(shard, read.value())?; "
                      "record } }; if !retired { "
                      "self.write_retired(&read)?; } self.settle_on(&record, volume) }",

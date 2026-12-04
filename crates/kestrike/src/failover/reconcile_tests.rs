@@ -2097,6 +2097,36 @@ fn retirement_reads_the_volume_before_the_shard() {
     }
 }
 
+/// A retirement step whose volume read fails returns that failure with one request sent: the step sends its shard
+/// read only after the volume read returned a record, so a failed read is followed by no second request.
+fn a_retirement_whose_volume_read_fails_sends_no_shard_read(step: RetireStep) {
+    let store = world();
+    store.schedule(Arm::Unavailable);
+    let (result, requests) = retirement(step, &store, sid(), record().active);
+    assert_eq!(
+        result,
+        Err(ReconcileError::Store(StoreError::Unavailable)),
+        "the step's result"
+    );
+    assert_eq!(
+        requests,
+        (1, 0),
+        "the failed volume read and no other request"
+    );
+}
+
+/// [`Reconciler::retire`] sends no shard read after a failed volume read.
+#[test]
+fn retire_sends_no_shard_read_after_a_failed_volume_read() {
+    a_retirement_whose_volume_read_fails_sends_no_shard_read(RETIRE);
+}
+
+/// [`Reconciler::retire_spare`] sends no shard read after a failed volume read.
+#[test]
+fn retire_spare_sends_no_shard_read_after_a_failed_volume_read() {
+    a_retirement_whose_volume_read_fails_sends_no_shard_read(RETIRE_SPARE);
+}
+
 /// A retry whose first read is stale, after a committed unknown write, refuses on its condition with nothing
 /// written to the record the stale read showed, and the next retry finds the committed write.
 #[test]
