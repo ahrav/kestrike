@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 23 |
+| Revision | 24 |
 | Status | DRAFT |
 | Outcome | The operator knows what the recovery alarm means and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `replacement-held` and `volume-unnamed` name their procedures directly. An owner entry that reads `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch` or `slot-unreadable` fires no row of this guide; [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported) routes it. An owner entry that reads `other-device` or `blank-device` fires no row either; [its section below](#an-owner-entry-that-reads-entriesmetadata-other-device-or-blank-device) routes it. |
@@ -130,9 +130,9 @@ RB-blocker describes), so the entry reads the same label cold and warm, and neit
 unit on a sealed area that the paragraph above names: a cold attach reads it whole and refuses, a warm attach on a
 shard of shared reach reads it as invalid, and a warm attach on a shard of single reach whose two nominal slots read
 invalid reads it whole and refuses as the cold attach does. On a shard of single reach (`Instance` or `Attached`) a bring-up whose authority stands ends as a fault
-with no retirement request, since the record names no spare. The report holds no `entries.ended` for that fault,
-and it holds an entry of the bring-up's last turn only where the host built and published one: such an entry reads
-`entries.metadata` `foreign-format`, `entries.serving` `recovering` and `entries.flip` false, and a report with no
+with no retirement request, since the record names no spare. Which entry of that bring-up reaches the host report is the supervisor's, which
+ships on no tree, as RB-blocker's section states for every bring-up that parked, held or faulted: where its end is
+published the entry reads `entries.ended` `fault` beside the label with `entries.flip` false, and a report with no
 such entry shows nothing either way. Open RB-blocker at step 1 the same way. On a shard of
 shared reach a bring-up whose serving machine stands parks with a retirement request:
 `entries.serving` reads a state other than `withdrawn` or `closed`, and the shard's row reads `RetirementRequested`. On

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 22 |
+| Revision | 23 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -36,8 +36,9 @@ Alarm `hold-device`: a restart refused at a device check (`driver`, `ready`, `ho
 no flip, retains the volume and ends by one of these events: a rerun after the fault cleared, the named standby's
 takeover (the host's health bit reads false while the restart holds and the record names a standby on another
 host), the fresh-host attach to the retained volume, or a replacement on control-plane evidence of actual volume
-loss (`failover/restart.rs`, DEVICE-FAILURE-HOLD). On a shard whose record states single reach, a `driver` hold that
-the device acceptance record refused ends by none of these events: step D1 routes it.
+loss (`failover/restart.rs`, DEVICE-FAILURE-HOLD). On a shard whose record states single reach, a `driver` hold is an
+attach error of the single-reach sequence, which step D1 reads. Outside the crate's test build no sequence reaches
+the device acceptance record, so no hold stands on that record's refusal.
 
 ### Step D1: Read the hold
 
@@ -490,6 +491,11 @@ volume of the zone holds that volume's replacement (CORRELATED-HOLD, `failover/l
   (`short_of_live` in `host/serve.rs`). RB-blocker's step M1 reads the root version first: it holds a root of this
   build's sealed encoding (`0x8005`) on a device whose attach now admits it as atomic, and a root whose version is
   unread, with the request standing and the volume retained, and sends no such entry to retirement.
+  `entries.metadata` reads `foreign-format` beside an `entries.serving` state other than `withdrawn` or `closed`
+  on a shard whose record states single reach, with `entries.flip` false: the bring-up ended as a fault and
+  raised no request, and the zone loop reads none on single reach. It is no impairment hold: route it by
+  [RB-blocker step 3](RB-blocker.md#step-3-open-the-section-of-the-check), retain the volume, and stop this path
+  before step V4.
   `entries.metadata` reads `other-device` or `blank-device` with
   `entries.ended` `held`: a single-reach open found a root pair its record's label does not admit, and the
   bring-up holds with no retirement request; open [RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)
