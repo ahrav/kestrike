@@ -95,7 +95,7 @@ fn a_receipt_whose_guard_cannot_look_up_the_state_or_store_directory_is_refused_
     let mut results = Vec::new();
     for (case, receipt, state, expected) in [
         (
-            "a store path that is a link to itself",
+            "a store path that resolves in a loop",
             outside.join("receipt"),
             &state,
             no_store_directory(),
@@ -121,25 +121,18 @@ fn a_receipt_whose_guard_cannot_look_up_the_state_or_store_directory_is_refused_
     fs::remove_dir_all(&outside).unwrap();
     fs::remove_file(&looped).unwrap();
     remove(&state);
-    let wanted: Vec<_> = results
-        .iter()
-        .map(|(case, _, expected, _, _)| {
-            (
-                *case,
-                Some(expected.clone()),
-                true,
-                Some(std::io::ErrorKind::NotFound),
-            )
-        })
-        .collect();
-    let observed: Vec<_> = results
-        .into_iter()
-        .map(|(case, refusal, _, hook_kept, entry)| (case, refusal, hook_kept, entry))
-        .collect();
-    assert_eq!(
-        observed, wanted,
-        "each refusal names the failed lookup, the cleanup of a created entry never runs, and no entry appears"
-    );
+    for (case, refusal, expected, hook_kept, entry) in results {
+        assert_eq!(refusal, Some(expected), "{case}");
+        assert!(
+            hook_kept,
+            "{case}: the cleanup of a created entry ran, so the open created one"
+        );
+        assert_eq!(
+            entry,
+            Some(std::io::ErrorKind::NotFound),
+            "{case}: the refused open created no entry"
+        );
+    }
 }
 
 fn no_store_directory() -> String {
@@ -184,24 +177,27 @@ fn a_receipt_beside_a_store_entry_that_is_no_directory_is_refused_and_writes_no_
         remove(&state);
         results.push((case, created, hook_kept, entry, opened, kept));
     }
-    let wanted: Vec<_> = results
-        .iter()
-        .map(|(case, ..)| {
-            (
-                *case,
-                Some(no_store_directory()),
-                true,
-                Some(std::io::ErrorKind::NotFound),
-                Some(no_store_directory()),
-                b"an earlier receipt".to_vec(),
-            )
-        })
-        .collect();
-    assert_eq!(
-        results, wanted,
-        "an absent receipt and an existing one are refused with the store lookup's text, the cleanup of a created \
-         entry never runs, no entry appears, and the existing receipt keeps its bytes"
-    );
+    for (case, created, hook_kept, entry, opened, kept) in results {
+        assert_eq!(created, Some(no_store_directory()), "{case}");
+        assert!(
+            hook_kept,
+            "{case}: the cleanup of a created entry ran, so the open created one"
+        );
+        assert_eq!(
+            entry,
+            Some(std::io::ErrorKind::NotFound),
+            "{case}: the refused open created no entry"
+        );
+        assert_eq!(
+            opened,
+            Some(no_store_directory()),
+            "{case}: an existing receipt reads the absent receipt's text"
+        );
+        assert_eq!(
+            kept, b"an earlier receipt",
+            "{case}: the refused open leaves the existing receipt's bytes"
+        );
+    }
 }
 
 #[test]
@@ -276,27 +272,17 @@ fn a_receipt_naming_a_retained_refusal_record_is_refused_and_the_record_survives
         ),
     ] {
         let record = state.join(&name);
-        std::io::Write::write_all(
-            &mut fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&record)
-                .expect("the scratch directory folds no case, so each spelling is a new file"),
-            bytes,
-        )
-        .unwrap();
+        fs::write(&record, bytes).unwrap();
         let refusal = open_receipt(&record, &state).err();
         results.push((name, bytes, refusal, fs::read(&record).unwrap()));
     }
     remove(&state);
     for (name, bytes, refusal, kept) in results {
-        let named = refusal
-            .as_deref()
-            .is_some_and(|refusal| refusal.contains(&format!("{name} record")));
+        let named = format!("KESTRIKE_SOAK_RECEIPT names the {name} record");
         assert_eq!(
-            (named, kept.as_slice()),
-            (true, bytes),
-            "the receipt at {name} is refused with the record's name and leaves its bytes: {refusal:?}"
+            (refusal, kept.as_slice()),
+            (Some(named), bytes),
+            "the receipt at {name} is refused with the record's name and leaves its bytes"
         );
     }
 }
