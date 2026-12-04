@@ -1,0 +1,2 @@
+MEASURE {"target": "made.raw-shape-read-rate", "value": 84849805, "low": 84459520, "high": 85360640}
+MEASURE {"target": "made.raw-shape-write-rate", "value": 36041526, "low": 35567616, "high": 36376576}

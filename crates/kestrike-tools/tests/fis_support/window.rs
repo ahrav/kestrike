@@ -244,7 +244,7 @@ pub(crate) fn child_ended(seen: usize) -> (i32, i32) {
     )
 }
 
-const PARENTS: [&str; 18] = [
+const PARENTS: [&str; 17] = [
     "fis_controller::aws::a_call_gives_the_stand_in_its_words_and_the_caller_s_environment",
     "fis_controller::aws::an_ignored_sigchld_gives_no_reply_before_the_stand_in_runs",
     "fis_controller::aws::a_sigchld_action_with_sa_nocldwait_gives_no_reply_before_the_stand_in_runs",
@@ -258,8 +258,7 @@ const PARENTS: [&str; 18] = [
     "fis_controller::run::a_new_case_log_takes_mode_0644",
     "fis_controller::lane_case::the_real_case_runs_under_the_start_s_environment_alone",
     "fis_controller::aws::a_limit_past_the_call_s_range_starts_the_child_and_reaps_it_ahead_of_the_overflow",
-    "fis_controller::cleanup::cleanup_abandons_a_case_whose_log_failed_to_close_behind_its_start",
-    "fis_controller::close_out::a_case_whose_log_failed_to_close_is_ended_by_cleanup_and_one_in_doubt_holds_the_host",
+    "fis_controller::run::the_seam_s_own_close_leaves_the_number_of_the_case_s_log_vacant",
     "fis_controller::tool::the_tool_s_root_leaves_sigterm_and_sigint_caught_and_sigxfsz_ignored",
     "fis_controller::entry_lines::a_controller_that_cannot_start_or_reap_a_child_starts_no_lane_and_reads_no_revision",
     OWN,

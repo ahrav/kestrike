@@ -30,6 +30,8 @@ pub enum Check {
 /// checkout's top level in place of the worktree's own target directory.
 /// Where the plan names a base for `Check::Admit`, `--base` and that commit follow the row's argument
 /// vector.
+/// A row with `image` set starts the hook's own running image with the worktree's path and the words
+/// that follow [`LAUNCHER`] in its argument vector.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Row {
     pub check: Check,
@@ -240,7 +242,7 @@ pub(super) const LINKS_SCRIPTS: [&str; 3] = [
 ];
 
 /// The directories of the links module, its tool root and their cases, a change at or under which runs
-/// the links cases at any tip, beside [`LINKS_UNIT_CASES`].
+/// the links cases at any tip, beside [`LINKS_UNIT_CASES`] and [`RESTART`].
 const LINKS_OWN: [&str; 5] = [
     "crates/kestrike-tools/src/links/",
     "crates/kestrike-tools/src/tools/model_links/",
@@ -251,6 +253,14 @@ const LINKS_OWN: [&str; 5] = [
 
 /// The file of the links module's unit cases, which the links cases' row runs with `--lib`.
 const LINKS_UNIT_CASES: &str = "crates/kestrike-tools/src/links_tests.rs";
+
+/// The `tools` tests use the helper in this directory to restart their test executable.
+const RESTART_CASES: &str = "crates/kestrike-tools/tests/restart/";
+
+/// The directories of the helper through which the library's unit cases start their test executable
+/// again: its module, and the helper of the `tools` test executable, six files of which the module
+/// takes by path. A row that runs unit cases which start through the helper names both.
+const RESTART: [&str; 2] = ["crates/kestrike-tools/src/restart/", RESTART_CASES];
 
 /// The directory of the tools crate's library sources, which holds the links module, its tool root and
 /// every crate module they call. A change at or under it runs the links check on the tip's tree.
@@ -300,7 +310,7 @@ const HOST_STOP_OWN: [&str; 9] = [
     "crates/kestrike-tools/tests/host_stop_checks/",
     "crates/kestrike-tools/tests/host_stop_controller/",
     "crates/kestrike-tools/tests/host_stop_support/",
-    "crates/kestrike-tools/tests/restart/",
+    RESTART_CASES,
 ];
 
 /// The files of the tree the host stop controller's cases read: its fixtures, the held fixture, the
@@ -314,6 +324,7 @@ const HOST_STOP_READS: [&str; 3] = [
 
 pub(super) fn gameday_input(path: &str) -> bool {
     at_or_under(&JUDGE_DIRS, path)
+        || at_or_under(&RESTART, path)
         || JUDGE_READS.contains(&path)
         || path.starts_with(GAMEDAY_FIXTURES)
 }
@@ -326,7 +337,7 @@ pub(super) fn host_stop_own(path: &str) -> bool {
 
 /// A change to a path for which `links_own` holds runs the links cases at any tip.
 fn links_own(path: &str) -> bool {
-    at_or_under(&LINKS_OWN, path) || path == LINKS_UNIT_CASES
+    at_or_under(&LINKS_OWN, path) || at_or_under(&RESTART, path) || path == LINKS_UNIT_CASES
 }
 
 /// `at_or_under` holds for `path` where it names one of `dirs`, each written with its final `/`, or an
