@@ -141,10 +141,19 @@ pub fn run(
         .stderr(Stdio::piped())
         .process_group(0);
     crate::child::die_with_parent(command, libc::SIGKILL);
+    crate::trace::line(&format!(
+        "spawning capture [{name}] {:?} {:?}",
+        std::thread::current().id(),
+        command.get_args().collect::<Vec<_>>()
+    ));
     let mut child = command
         .spawn()
         .map_err(|error| format!("{name} did not start: {error}"))?;
     let pid = child.id();
+    crate::trace::line(&format!(
+        "spawned capture [{name}] {:?} child={pid}",
+        std::thread::current().id()
+    ));
     let out = reader(child.stdout.take().expect("stdout is piped"), bound);
     let err = reader(child.stderr.take().expect("stderr is piped"), bound);
     let deadline = Instant::now().checked_add(wait);

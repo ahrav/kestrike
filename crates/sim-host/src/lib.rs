@@ -23,4 +23,5 @@ pub mod snapshot;
 pub mod state;
 pub mod status;
 pub mod store;
+pub mod trace;
 pub mod watch;

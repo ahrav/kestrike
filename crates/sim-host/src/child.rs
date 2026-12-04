@@ -24,10 +24,12 @@ pub struct Child {
 /// ends the child.
 pub fn die_with_parent(command: &mut Command, death: libc::c_int) {
     let parent = std::process::id();
+    let trace = crate::trace::hook_file();
     // SAFETY: between fork and exec the hook calls `signal`, `prctl` and
     // `getppid` and builds errors from raw codes, all async-signal-safe.
     unsafe {
         command.pre_exec(move || {
+            crate::trace::hook_line(trace.as_ref(), b"hook-enter");
             if libc::signal(libc::SIGTERM, libc::SIG_DFL) == libc::SIG_ERR {
                 return Err(io::Error::last_os_error());
             }
@@ -37,8 +39,10 @@ pub fn die_with_parent(command: &mut Command, death: libc::c_int) {
             }
             // The parent may have died before the death signal was armed.
             if libc::getppid().cast_unsigned() != parent {
+                crate::trace::hook_line(trace.as_ref(), b"hook-parent-gone");
                 return Err(io::Error::from_raw_os_error(libc::ESRCH));
             }
+            crate::trace::hook_line(trace.as_ref(), b"hook-leave");
             Ok(())
         });
     }
@@ -60,7 +64,9 @@ pub fn spawn(name: &str, program: &Path, args: &[String], logs: &Path) -> io::Re
         .stdout(crate::file::create_fresh(&out)?)
         .stderr(crate::file::create_fresh(&err)?);
     die_with_parent(&mut command, libc::SIGTERM);
+    crate::trace::line(&format!("spawning child [{name}] {args:?}"));
     let process = command.spawn()?;
+    crate::trace::line(&format!("spawned child [{name}] child={}", process.id()));
     Ok(Child {
         process,
         out,

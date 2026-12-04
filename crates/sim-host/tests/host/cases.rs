@@ -1799,21 +1799,73 @@ fn a_sweep_that_cannot_start_publishes_no_stint_share() {
     assert!(health["stint_cpu_usec"].is_null(), "{health:#}");
 }
 
+fn trace_line(trace: &Path, text: &str) {
+    let mut file = fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(trace)
+        .expect("the trace file opens");
+    file.write_all(format!("{text}\n").as_bytes())
+        .expect("the trace line is written");
+}
+
 fn a_restart_keeps_the_wait_after_a_failed_sweep() {
     let case = Case::new("restart-wait");
+    let trace = case.dir.join("trace");
     let build = case.build("one");
     case.assign(&build, &["a"], 4);
     case.script("sweep.codes", "4 0");
-    let runner = case.start();
+    let traced = || {
+        let mut command = case.run_command();
+        command.env(sim_host::trace::FILE, &trace);
+        Running(Some(command.spawn().expect("sim-host starts")))
+    };
+    let runner = traced();
     case.wait_for("a recorded failure", |case| {
         case.current()["retry"]["until_ms"]
             .as_u64()
             .is_some_and(|until| until > 0)
     });
+    let first = runner.id();
     runner.kill();
-    let runner = case.start();
-    case.wait_for("the retry", |case| case.events("sweep", "start").len() >= 2);
+    let killed = sim_host::trace::now_ns();
+    let mut runner = traced();
+    let started = sim_host::trace::now_ns();
+    trace_line(
+        &trace,
+        &format!("{killed} test: the wait for the killed runner {first} returned"),
+    );
+    trace_line(
+        &trace,
+        &format!(
+            "{started} test: the second runner {} was spawned",
+            runner.id()
+        ),
+    );
+    let until = Instant::now() + WAIT;
+    while case.events("sweep", "start").len() < 2 {
+        let child = runner.0.as_mut().expect("a running child");
+        if let Some(status) = child.try_wait().expect("the runner's status") {
+            let output = runner.take().wait_with_output().expect("its output");
+            panic!(
+                "the second runner exited: {status:?}\nits stderr: {:?}\nits stdout: {:?}\nthe trace:\n{}",
+                String::from_utf8_lossy(&output.stderr),
+                String::from_utf8_lossy(&output.stdout),
+                fs::read_to_string(&trace).unwrap_or_default()
+            );
+        }
+        assert!(
+            Instant::now() < until,
+            "timed out waiting for the retry: {:#?}",
+            case.log()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
     stop(runner);
+    println!(
+        "the trace:\n{}",
+        fs::read_to_string(&trace).unwrap_or_default()
+    );
     let starts = case.events("sweep", "start");
     let exits = case.events("sweep", "exit");
     let gap = time(&starts[1]) - time(&exits[0]);

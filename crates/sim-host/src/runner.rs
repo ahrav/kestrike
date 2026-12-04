@@ -265,6 +265,7 @@ pub struct Runner {
 }
 
 pub fn run(options: Run) -> u8 {
+    crate::trace::line("run entered");
     if let Err(error) = file::private_dir(&options.state) {
         eprintln!("sim-host run: {error}");
         return 2;
@@ -277,6 +278,7 @@ pub fn run(options: Run) -> u8 {
                 "sim-host run: another runner holds {}",
                 options.state.display()
             );
+            crate::trace::refused(&lock_path);
             return 2;
         }
         Err(error) => {
@@ -284,6 +286,7 @@ pub fn run(options: Run) -> u8 {
             return 2;
         }
     };
+    crate::trace::line("lock taken");
     let state_dir = options.state.clone();
     match start(options) {
         Ok(mut runner) => runner.serve(),
