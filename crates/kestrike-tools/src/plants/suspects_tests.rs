@@ -1419,7 +1419,7 @@ fn a_watched_function_behind_a_macro_or_a_nested_fn_fails_the_class_word_reading
     for (clause, plants) in passing {
         assert_eq!(held(plants), Ok(()), "{clause}");
     }
-    let refused: [(&str, &[Plant], &str, &str); 5] = [
+    let refused: [(&str, &[Plant], &str, &str); 6] = [
         (
             "a braced macro's input in the return type is read as no body",
             &[
@@ -1467,6 +1467,20 @@ fn a_watched_function_behind_a_macro_or_a_nested_fn_fails_the_class_word_reading
                     MATCHED,
                     "return inner(&mut rest).map(|(_, block)| (\"other class\", block));\n    \
                      fn inner(rest: &mut &[u8]) -> replay_result! {} {\n    \
+                     match self::block(rest, seed, listing) {",
+                ),
+                (COMPARED_END, INNER_END),
+            ],
+            TAIL,
+            OTHERS,
+        ),
+        (
+            "a nested fn whose generic list holds lifetimes holds no tail of its outer fn",
+            &[
+                (
+                    MATCHED,
+                    "return inner(&mut rest).map(|(_, block)| (\"other class\", block));\n    \
+                     fn inner<'a, 'b>(rest: &'a mut &'b [u8]) -> Option<(&'static str, Option<Block>)> {\n    \
                      match self::block(rest, seed, listing) {",
                 ),
                 (COMPARED_END, INNER_END),
