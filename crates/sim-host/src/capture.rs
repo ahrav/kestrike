@@ -29,9 +29,11 @@
 use std::io::Read;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Mutex, PoisonError, mpsc};
+use std::sync::mpsc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+
+use kept_threads::Kept;
 
 const POLL: Duration = Duration::from_millis(20);
 const DRAIN: Duration = Duration::from_secs(5);
@@ -83,19 +85,12 @@ impl Output {
 /// The readers of calls that returned while a process still held a pipe
 /// open. Such a reader ends when the pipe closes, which a process that left
 /// the child's group can put off for as long as it lives.
-static LATE: Mutex<Vec<JoinHandle<()>>> = Mutex::new(Vec::new());
+static LATE: Kept<()> = Kept::new();
 
 /// Keeps `readers` for a later join and joins the kept readers whose
 /// threads have finished. Such a join waits only for a thread's exit.
 fn keep_late(readers: impl IntoIterator<Item = JoinHandle<()>>) {
-    let finished: Vec<JoinHandle<()>> = {
-        let mut late = LATE.lock().unwrap_or_else(PoisonError::into_inner);
-        late.extend(readers);
-        late.extract_if(.., |reader| reader.is_finished()).collect()
-    };
-    for reader in finished {
-        let _ = reader.join();
-    }
+    LATE.keep_and_join_finished(readers, drop);
 }
 
 /// Starts a thread that reads `pipe` to its end and sends the first
@@ -274,7 +269,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::{Halt, LATE, keep_late, run};
-    use crate::detaches::detaches;
+    use kept_threads::detaches::detaches;
 
     fn shell(script: &str) -> Command {
         let mut command = Command::new("sh");
@@ -310,17 +305,22 @@ mod tests {
         assert_eq!(detaches() - before, 0);
     }
 
+    /// The counter the cases of this executable read counts here: a handle
+    /// that drops unjoined counts once for the thread that drops it, and a
+    /// joined one for none. Without this, a count of zero would also be
+    /// what an executable reads whose calls reach the C library directly.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn a_dropped_handle_counts_once_for_its_dropper_and_a_joined_one_never() {
+        kept_threads::detaches::assert_counts_a_thread();
+    }
+
     /// `keep_late` keeps the reader that still runs and joins the kept
     /// reader that has finished: the calling thread detaches neither, the
     /// list holds the first, and it no longer holds the second.
     #[test]
     fn a_kept_reader_stays_while_it_runs_and_is_joined_once_it_has_finished() {
-        let held = |thread: std::thread::ThreadId| {
-            LATE.lock()
-                .unwrap()
-                .iter()
-                .any(|reader| reader.thread().id() == thread)
-        };
+        let held = |thread: std::thread::ThreadId| LATE.holds(thread);
         let (release, holds) = std::sync::mpsc::channel::<()>();
         let running = std::thread::spawn(move || {
             let _ = holds.recv_timeout(Duration::from_secs(10));
@@ -338,6 +338,17 @@ mod tests {
         assert!(held(runs));
         assert!(!held(done));
         drop(release);
+    }
+
+    /// This executable refuses a thread start: an armed refusal lets the
+    /// starts before it pass and refuses one start of the arming thread.
+    /// Without this, a case that refuses a start would read a start that
+    /// succeeded in an executable whose starts reach the C library
+    /// directly.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn an_armed_refusal_refuses_one_start_of_the_arming_thread() {
+        kept_threads::starts::assert_refuses_a_start();
     }
 
     /// A reader thread that the operating system refuses ends the call
@@ -361,7 +372,7 @@ mod tests {
             // The refusal waits for the child's pid, so the child is
             // running when the call learns that it has no reader.
             let awaited = pid.clone();
-            crate::starts::refuse_start_after(passed, move || {
+            kept_threads::starts::refuse_start_after(passed, move || {
                 let until = Instant::now() + Duration::from_secs(10);
                 while !awaited().ends_with('\n') && Instant::now() < until {
                     std::thread::sleep(Duration::from_millis(1));

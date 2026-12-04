@@ -40,7 +40,10 @@
 //! production steps from a seeded queue. The walk shares tables and
 //! leaders through `std::sync::Arc` here as in production, so loom
 //! schedules the walk's atomics, lane locks and `listed` cells, and the
-//! reference counts of tables and leaders stay outside its checks. The
+//! reference counts of tables and leaders stay outside its checks. So
+//! does a leader's `sharer`, a `std` atomic here as in production:
+//! it is stored before `listed` is set and loaded behind a read of the set
+//! cell, so the cell orders it and the model schedules no step for it. The
 //! ledger, the reads and the stall state are `std` thread-locals that
 //! every model thread shares, since loom runs its threads on one OS
 //! thread.
@@ -917,6 +920,7 @@ fn a_last_share_read_ahead_queues_the_next_step_uncounted() {
             last: Some(0),
             unread: Word::new(0),
             listed: Once::new(),
+            sharer: 0.into(),
         });
         let mut names = vec![CString::new(SHARE.to_string()).unwrap()];
         let listing = std::sync::Arc::new(FirstListing {
