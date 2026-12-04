@@ -107,6 +107,33 @@ pub enum Custody<'s, 'a, 'm, P: Platform, D: Disk, T> {
 }
 
 /// A bring-up that ended short of `Live`: the incarnation's [`Exit`] and the custody it holds.
+///
+/// [`Unbrought::verdict`] returns the stored verdict to every holder:
+///
+/// ```
+/// use kestrike::host::fallback::Verdict;
+/// use kestrike::host::serve::Unbrought;
+/// use kestrike::net::Datagrams;
+/// use kestrike::storage::{Disk, Platform};
+/// fn read<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+///     unbrought: &Unbrought<'_, 'a, '_, P, D, T>,
+/// ) -> Option<Verdict> {
+///     unbrought.verdict()
+/// }
+/// ```
+///
+/// Only code in this module or its descendants can assign directly to the `verdict` field:
+///
+/// ```compile_fail,E0616
+/// use kestrike::host::serve::Unbrought;
+/// use kestrike::net::Datagrams;
+/// use kestrike::storage::{Disk, Platform};
+/// fn assign<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+///     unbrought: &mut Unbrought<'_, 'a, '_, P, D, T>,
+/// ) {
+///     unbrought.verdict = None;
+/// }
+/// ```
 pub struct Unbrought<'s, 'a, 'm, P: Platform, D: Disk, T> {
     pub exit: Exit,
     pub custody: Custody<'s, 'a, 'm, P, D, T>,
@@ -117,7 +144,7 @@ pub struct Unbrought<'s, 'a, 'm, P: Platform, D: Disk, T> {
     /// The cold fallback's verdict ([`fallback::verdict`](super::fallback::verdict)) for a bring-up that ended
     /// [`Exit::Held`] at its tenure with a stored read naming a checkpoint (DECIDE-BEFORE-HAND-OVER), which
     /// [`fall_back`](super::fallback::fall_back) acts on; `None` for every other end.
-    pub verdict: Option<Decided>,
+    verdict: Option<Decided>,
 }
 
 impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Unbrought<'_, 'a, '_, P, D, T> {
@@ -173,6 +200,21 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Unbrought<'_, 'a, '_, P, D, T> 
         if let Custody::Owner(owner) = &mut self.custody {
             *owner.warm_read(&Keeper(())) = Some(read);
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn decide(&mut self, decided: Decided) {
+        self.verdict = Some(decided);
+    }
+}
+
+impl<P: Platform, D: Disk, T> Unbrought<'_, '_, '_, P, D, T> {
+    pub fn verdict(&self) -> Option<Verdict> {
+        self.verdict.as_ref().map(Decided::verdict)
+    }
+
+    pub(super) fn decided(&self) -> Option<Decided> {
+        self.verdict.clone()
     }
 }
 
@@ -236,8 +278,7 @@ where
     // verdict comes first, and a verdict of drop builds no final status.
     let held_exit = matches!(unbrought.exit, Exit::Held { .. });
     unbrought.verdict = held_exit.then(|| verdict(&mut unbrought)).flatten();
-    let falls_back =
-        (unbrought.verdict.as_ref()).is_some_and(|decided| decided.verdict == Verdict::Drop);
+    let falls_back = unbrought.verdict() == Some(Verdict::Drop);
     let load = (held_exit && !falls_back)
         .then(|| unbrought.refused_load())
         .flatten();

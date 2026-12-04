@@ -1948,7 +1948,7 @@ fn held_load(block: Block, taken: bool) -> HeldLoad {
         load,
         last,
         unpublished: unpublished.map(|status| *status),
-        verdict: verdict.map(|decided| decided.verdict),
+        verdict: verdict.map(|decided| decided.verdict()),
         recovery: attempts.recovery(at.get()),
         reports,
         unhealthy_from,

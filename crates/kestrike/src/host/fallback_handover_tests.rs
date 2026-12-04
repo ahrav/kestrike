@@ -40,9 +40,9 @@ fn planted_verdicts() -> Result<(), String> {
         let Err(unbrought) = brought else {
             panic!("the damaged load reached Live");
         };
-        let decided = unbrought.verdict.clone().expect("the bring-up's verdict");
+        let decided = unbrought.decided().expect("the bring-up's verdict");
         assert_eq!(decided.verdict, Verdict::Drop, "the load's own account");
-        unbrought.verdict = Some(Decided {
+        unbrought.decide(Decided {
             verdict: Verdict::Hold(Held::Root),
             ..decided
         });
@@ -62,13 +62,13 @@ fn planted_verdicts() -> Result<(), String> {
         };
         let reason = owner(unbrought).open_reason().to_string();
         assert_eq!(reason, "LoadRefusal::Unrestorable cause=Clock");
-        let decided = unbrought.verdict.clone().expect("the bring-up's verdict");
+        let decided = unbrought.decided().expect("the bring-up's verdict");
         assert_eq!(
             decided.verdict,
             Verdict::Hold(Held::Cause),
             "the load's own account"
         );
-        unbrought.verdict = Some(Decided {
+        unbrought.decide(Decided {
             verdict: Verdict::Drop,
             ..decided
         });
@@ -104,7 +104,7 @@ fn reports_beside_the_verdict() -> Result<(), String> {
         let Err(unbrought) = brought else {
             panic!("the damaged load reached Live");
         };
-        let stored = unbrought.verdict.clone().expect("the bring-up's verdict");
+        let stored = unbrought.decided().expect("the bring-up's verdict");
         assert_eq!(stored.verdict, Verdict::Drop);
         let load = unbrought.refused_load().expect("the refused load");
         assert_eq!(load.cause, Some(LoadCause::Saved));

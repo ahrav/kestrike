@@ -73,8 +73,14 @@ pub fn decide(account: &Account) -> Verdict {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Decided {
-    pub verdict: Verdict,
+    verdict: Verdict,
     read: Read<ShardRecord>,
+}
+
+impl Decided {
+    pub fn verdict(&self) -> Verdict {
+        self.verdict
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -112,10 +118,10 @@ where
     S: Store,
     L: WatermarkLog,
 {
+    let decided = unbrought.decided();
     let Custody::Owner(owner) = &mut unbrought.custody else {
         return Fallback::Kept;
     };
-    let decided = unbrought.verdict.clone();
     fall_back_owner(gate, owner, &unbrought.exit, decided, (client, recovery))
 }
 
