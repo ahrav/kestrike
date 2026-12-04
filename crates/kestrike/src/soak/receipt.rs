@@ -119,13 +119,12 @@ impl Entry {
         let within =
             |directory: &Metadata| (own.dev(), own.ino()) == (directory.dev(), directory.ino());
         let name = self.name.to_string_lossy();
-        let root = std::fs::metadata(state)
-            .map_err(|error| format!("receipt: the state directory: {error}"))?;
+        let root = std::fs::metadata(state).map_err(state_lookup)?;
         if reserved(self.name.to_bytes()) && within(&root) {
             return Ok(Some(name.into_owned()));
         }
         Ok(store(state)
-            .map_err(|error| format!("receipt: the {STORE_DIR} directory: {error}"))?
+            .map_err(store_lookup)?
             .filter(within)
             .map(|_| format!("{STORE_DIR}/{name}")))
     }
@@ -207,10 +206,9 @@ fn alias(state: &Path, own: &Metadata) -> Result<(), String> {
     }
     // A retained refusal record, a hold file and their staging files carry a digest in their names, so a prefix
     // finds them.
-    let records = std::fs::read_dir(state)
-        .map_err(|error| format!("receipt: the state directory: {error}"))?;
+    let records = std::fs::read_dir(state).map_err(state_lookup)?;
     for entry in records {
-        let entry = entry.map_err(|error| format!("receipt: the state directory: {error}"))?;
+        let entry = entry.map_err(state_lookup)?;
         let name = entry.file_name();
         if digested(name.as_bytes()) && same(&entry.path())? {
             return Err(format!(
@@ -219,12 +217,11 @@ fn alias(state: &Path, own: &Metadata) -> Result<(), String> {
             ));
         }
     }
-    let listing = |error: io::Error| format!("receipt: the {STORE_DIR} directory: {error}");
-    if store(state).map_err(listing)?.is_none() {
+    if store(state).map_err(store_lookup)?.is_none() {
         return Ok(());
     }
-    for entry in std::fs::read_dir(state.join(STORE_DIR)).map_err(listing)? {
-        let entry = entry.map_err(listing)?;
+    for entry in std::fs::read_dir(state.join(STORE_DIR)).map_err(store_lookup)? {
+        let entry = entry.map_err(store_lookup)?;
         if same(&entry.path())? {
             return Err(format!(
                 "KESTRIKE_SOAK_RECEIPT names the {STORE_DIR}/{} record",
@@ -233,6 +230,14 @@ fn alias(state: &Path, own: &Metadata) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+fn state_lookup(error: io::Error) -> String {
+    format!("receipt: the state directory: {error}")
+}
+
+fn store_lookup(error: io::Error) -> String {
+    format!("receipt: the {STORE_DIR} directory: {error}")
 }
 
 const FIXED: [&str; 4] = [

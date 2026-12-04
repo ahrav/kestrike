@@ -287,7 +287,7 @@ fn a_receipt_inside_the_soak_store_is_refused_before_it_is_created() {
         assert!(stderr.contains("soak-store"), "{stderr}");
         assert!(
             !receipt.exists(),
-            "{name}: the refused receipt is never created"
+            "{name}: no receipt stands after the refusal"
         );
         assert_eq!(fs::read(&record).unwrap(), b"soak store bytes");
     }
@@ -352,7 +352,7 @@ fn a_receipt_at_a_staging_name_is_refused_before_it_is_created() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(2), "{stderr}");
     assert!(stderr.contains("authority.tmp"), "{stderr}");
-    assert!(!staging.exists(), "the refused receipt is never created");
+    assert!(!staging.exists(), "no receipt stands after the refusal");
 }
 
 #[test]
