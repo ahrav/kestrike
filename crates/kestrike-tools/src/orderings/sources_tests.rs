@@ -10359,6 +10359,11 @@ fn a_source_whose_name_is_no_utf8_is_read_from_the_tree_and_stops_by_its_constru
 /// `other/spare.rs`, which the survey skips: the classification refuses the included file as
 /// declared by no module file, and the stop names the link. With `other/spare.rs` a regular
 /// file of the same text, the refusal names a declaration outside the file's module files.
+/// In the leaf fixture, `other/mod.rs` declares `other/spare.rs`, whose link target names
+/// `other/x.rs` by a path
+/// attribute, and `x.rs` declares the included leaf. The survey stops at the link and the
+/// classification reports the leaf as undeclared. When `other/spare.rs` is a regular file, the
+/// classification lists the leaf as production.
 #[test]
 fn a_file_that_only_a_skipped_links_text_declares_is_refused_as_undeclared() {
     let target = "crates/kestrike/src/real/target.rs";
@@ -10393,6 +10398,37 @@ fn a_file_that_only_a_skipped_links_text_declares_is_refused_as_undeclared() {
     assert_eq!(
         stopped(&root, target),
         (vec![], vec![], vec![elsewhere], None)
+    );
+
+    let leaf = "crates/kestrike/src/other/leaf.rs";
+    let naming = "#[path = \"x.rs\"]\nmod x;\n";
+    let files = [
+        ("mod.rs", "mod other;\n"),
+        ("other/mod.rs", "mod spare;\n"),
+        ("other/x.rs", "mod leaf;\n"),
+        ("other/leaf.rs", ""),
+        ("../named.inc", naming),
+    ];
+    let (_scratch, root, crate_dir) = scratch_crate("sources-link-names");
+    written(&crate_dir, &files);
+    symlink("../../named.inc", crate_dir.join("other/spare.rs")).expect("the link is made");
+    let undeclared = format!(
+        "the kernel package includes {leaf} and no module file declares it through \
+         declarations that reach the crate root; searched ['crates/kestrike/src/other/mod.rs', \
+         'crates/kestrike/src/other.rs', 'crates/kestrike/src/mod.rs', \
+         'crates/kestrike/src/lib.rs'] and the crate's path attributes"
+    );
+    let stop = line_of_stop("crates/kestrike/src/other/spare.rs", super::LINK);
+    assert_eq!(
+        stopped(&root, leaf),
+        (vec![], vec![], vec![undeclared], Some(stop))
+    );
+    let (_scratch, root, crate_dir) = scratch_crate("sources-link-names");
+    written(&crate_dir, &files);
+    written(&crate_dir, &[("other/spare.rs", naming)]);
+    assert_eq!(
+        stopped(&root, leaf),
+        (vec![leaf.to_owned()], vec![], vec![], None)
     );
 }
 

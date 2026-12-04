@@ -412,7 +412,8 @@ ends it where more searches than that, counted over all the files the
 package includes, used such an empty answer; a search of a file below
 module files that declare each other counts too. FILE is the file whose
 search passed the bound and need not be one of those that declare each
-other. For either, take out a declaration that closes a circle among
+other. For the first, shorten the chain of module files that declare
+FILE; for the second, take out a declaration that closes a circle among
 the module files that declare FILE, such as a path attribute of one
 file that names a file declaring it. A path attribute
 counts in a root, in a module file whose bare declarations load from the
