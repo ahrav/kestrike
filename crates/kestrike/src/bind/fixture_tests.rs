@@ -285,9 +285,13 @@ fn a_fixture_dropped_in_a_panic_under_a_refusing_stderr_keeps_the_panic() {
         }));
         // SAFETY: `saved` is open.
         unsafe { assert_eq!(libc::dup2(saved, 2), 2) };
-        let left = fs::symlink_metadata(&root).is_ok();
+        let left = fs::symlink_metadata(&root).map_err(|error| error.kind());
         let _ = fs::remove_dir_all(&root);
-        assert!(!left, "the fixture's drop left its tree");
+        assert_eq!(
+            left.err(),
+            Some(io::ErrorKind::NotFound),
+            "the fixture's drop left its tree"
+        );
         assert_eq!(*quiet_within(BRIEF, &AtomicBool::new(false)), 0);
         let payload = caught.unwrap_err();
         assert_eq!(payload.downcast_ref(), Some(&"the case's own panic"));
