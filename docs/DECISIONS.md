@@ -616,6 +616,38 @@ every figure of spend.
   a zone of eight shards with four enrolling it saved 24 instructions a tick
   more, for a field and two branches more in the builder and a compare more
   for each shard that holds no run.
+- 2026-12-04 01:25. The rollout gate keeps its reading of a zone host that
+  holds an unreleased restart: the host is exempt from the unknown-build hold
+  whatever its report reads, a fresh report that names no build as well as a
+  missing one (`Gate::unknown_build`). A late review proposed the other
+  reading, under which only a missing report is exempt, so a fresh report
+  with no build on a restarting host holds the wave's next admission, a retry
+  and every other restart's delivery `Stale`. A change that built the second
+  reading stays unmerged. Three readers compared the two over the states in
+  which they differ, each a host that holds an unreleased restart while its
+  fresh report names no build. They found no state in which the second
+  reading is safe and the first is not: under the first a restart's request
+  still reaches a host only while that host names a build, the wave goes on
+  inside the host cap, and a restart that cannot verify halts the gate
+  `ProgressUnverified` on the same tick under both. They found states in
+  which the second reading stops a wave the first finishes. A restart of a
+  healthy host, admitted one tick ahead of the report while the reporting
+  host's own restart had resumed in place, is never sent and halts the gate
+  `ProgressUnverified`. A wait that outlasts the authorization leaves the
+  wave to a new `Start`. And a host that stops reporting ends the wait with
+  no build named. Reason: the second reading adds a halt on a healthy host
+  and holds that end only by the controller's or an operator's act, and it
+  takes no unsafe step away. The doc of `Gate::unknown_build` states the
+  first reading's bounds and `rollout_tests/unknown_build.rs` holds them.
+  Where the restart of a host that never names a build resumed in place,
+  neither reading finishes the wave: the gate holds `Stale` under the hold
+  alarm until a report of that host names a build. Unverified: that a shipped
+  host process reports one build identity for one process life.
+  `Agent::new` takes its `BuildIdentity` once and seals it into every report,
+  and the workspace holds no production caller of `BuildIdentity::running`,
+  so no code shows which process's executable a host's report names or when
+  it is read. The comparison assumed that a process which names no build
+  names none until another process replaces it.
 - 2026-12-04 03:30. The last drop of a `blotter` pool without `close`
   keeps its workers' handles in `net::unjoined` too, and a worker that
   reads its queue disconnected drains that list as it leaves. This
