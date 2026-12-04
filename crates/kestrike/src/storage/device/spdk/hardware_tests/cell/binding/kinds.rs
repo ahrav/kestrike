@@ -431,6 +431,10 @@ impl<'r> Restoring<'r> {
 impl Kernel for Restoring<'_> {
     fn write(&self, path: &Path, value: &str) -> io::Result<()> {
         let (host, bdf) = (self.local.host(), self.record.bdf());
+        if !(path.starts_with(host.0.pci(bdf)) || value == bdf) {
+            let why = "the write names another address than the record's";
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
+        }
         let overrides = path == host.0.pci(bdf).join("driver_override");
         let standing = overrides && !self.bound.get() && host.on_kernel(bdf);
         if standing && !self.local.holds(self.record) {

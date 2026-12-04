@@ -10,10 +10,11 @@ use super::super::super::measure::{
 use super::super::super::measure_steps_tests::{freed, made_host};
 use super::super::super::measure_tests::{clock, inputs, provenance, variables};
 use super::super::super::owner::Refused;
-use super::super::super::owner_tests::Scratch;
+use super::super::super::owner_tests::{Scratch, scripted};
 use super::super::super::record::{Binding, Unjudged, ended};
 use super::super::{
-    Binder, Host, Manifest, OwnerLock, Record, Recorded, held, mappings_path, moved, spawn_quiet,
+    Binder, HANDOFF, Host, Manifest, OwnerLock, Record, RecordStep, Recorded, held, mappings_path,
+    moved, spawn_quiet,
 };
 use super::{Local, OWNER_CASE, SERIAL, Stated, VOLUME, owned, stopping};
 use crate::bind::{DeviceKind, DeviceRequest, NvmeBinding};
@@ -1356,6 +1357,53 @@ fn a_release_under_the_owner_lock_of_another_state_directory_is_refused_with_bot
 }
 
 #[test]
+fn a_handoff_copy_replaced_or_removed_ahead_of_the_product_s_read_keeps_the_record_and_every_device()
+ {
+    let _quiet = spawn_quiet();
+    for replace in [false, true] {
+        let handed = Handed::new();
+        let (state, host) = (&handed.cell.state, &handed.cell.host);
+        planted(host, "nvme2", OTHER_BDF, SPARE_SERIAL, INSTANCE_STORAGE);
+        let other = on_driver(host, OTHER_BDF, "nvme");
+        let aside = state.with_file_name("aside");
+        std::fs::create_dir(&aside).unwrap();
+        let record = Record::local().approved_on(host);
+        changed(&record, |nvme| nvme.bdf = OTHER_BDF.to_owned()).write(&aside);
+        let (staged, copy) = (mappings_path(&aside), mappings_path(&state.join(HANDOFF)));
+        let stood = || {
+            let elsewhere = std::fs::read_to_string(&other).unwrap();
+            (handed.device(), listing(state), elsewhere)
+        };
+        let before = stood();
+        let mut pending = true;
+        let swap = move |step: RecordStep| {
+            if pending && step == RecordStep::DirectorySync && copy.exists() {
+                match replace {
+                    true => std::fs::rename(&staged, &copy).unwrap(),
+                    false => std::fs::remove_file(&copy).unwrap(),
+                }
+                pending = false;
+            }
+        };
+        let release = || freed(|| handed.local.release(LOCAL_SERIAL, Some(&handed.recorded)));
+        let (released, _) = scripted(Vec::new(), Box::new(swap), release);
+        let row = if replace { "replaced" } else { "removed" };
+        let refused = released.expect_err(row);
+        let why = match replace {
+            true => "release: override failed: the write names another address than the record's",
+            false => "release: Mappings(",
+        };
+        assert!(refused.starts_with(why), "{replace}: {refused}");
+        assert_eq!(stood(), before, "{replace}");
+        drop(handed.cell.lock());
+        assert_eq!(release().as_ref(), Ok(&handed.recorded), "{replace}");
+        let back = stood();
+        assert_eq!((back.0.0, back.0.2.as_str()), (None, "\n"), "{replace}");
+        assert_eq!(back.2, before.2, "{replace}");
+    }
+}
+
+#[test]
 fn the_release_s_writes_pass_the_override_of_a_controller_the_release_itself_bound() {
     use crate::bind::Kernel;
     let handed = Handed::new();
@@ -1367,13 +1415,15 @@ fn the_release_s_writes_pass_the_override_of_a_controller_the_release_itself_bou
     let found = super::Restoring::of(&handed.local, &handed.recorded);
     let refused = found.write(&handed.attribute, "\n").unwrap_err();
     assert_eq!(refused.kind(), std::io::ErrorKind::InvalidData);
-    found.write(&other, "\n").unwrap();
-    found.write(&bind, OTHER_BDF).unwrap();
+    for (path, value) in [(&other, "\n"), (&bind, OTHER_BDF)] {
+        let refused = found.write(path, value).unwrap_err();
+        assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput);
+    }
     assert!(found.write(&handed.attribute, "\n").is_err());
     let read = |path: &PathBuf| std::fs::read_to_string(path).unwrap();
     assert_eq!(
         (read(&handed.attribute).as_str(), read(&other).as_str()),
-        ("(null)\n", "\n")
+        ("(null)\n", "(null)\n")
     );
     found.write(&bind, BDF).unwrap();
     found.write(&handed.attribute, "\n").unwrap();
@@ -1583,7 +1633,9 @@ fn the_release_its_guard_the_admission_and_the_read_follow_the_binding_file_s_in
         &[
             (
                 "letbdf=self.record.bdf();",
-                "let(host,bdf)=(self.local.host(),self.record.bdf());",
+                "let(host,bdf)=(self.local.host(),self.record.bdf());\
+                 if!(path.starts_with(host.0.pci(bdf))||value==bdf)\
+                 {letwhy=\"\";returnErr(io::Error::new(io::ErrorKind::InvalidInput,why));}",
             ),
             ("self.host.0.pci(bdf)", "host.0.pci(bdf)"),
             ("self.host.on_kernel(bdf)", "host.on_kernel(bdf)"),
