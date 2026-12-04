@@ -1674,4 +1674,19 @@ every figure of spend.
   of them, a ring that is submitting and prints its count alone,
   `kestrike-bind` reads the listing again up to 8 times and binds
   nothing where it stays short.
+- 2026-12-04 21:10. `oracles::successive_verdict` of the fleet's test oracles keeps its three
+  reads of the taken shard's row by index, and `oracles::successive_witnesses`
+  alone reads that row with `get`. The other option was a guard at each read
+  of the judgment that fails the seeded rule where the row is absent. Reason:
+  no report reaches such a guard, so no control could fail it. The judgment's
+  seeded rule holds each shard row to the placement its layout gives its
+  index, so a row of the taken shard stands at that shard's place or nowhere,
+  and its minted rule returns ahead of the first read where `seeded_boot`
+  finds no row of the shard. The witnesses are built ahead of the judgment
+  (`hosts::outcome`) with no rule in front of them, so their read is the one a
+  report of two shards and two rows reached, and a panic is no verdict. The
+  test
+  `a_successive_report_that_places_no_taken_shard_fails_the_minted_rule_ahead_of_that_shard_s_row`
+  holds the order: with the minted rule's return taken out it panics at the
+  judgment's first read.
 <!-- fold: lines 1 to 920 stand as written (SHA-256 70b77ce7e2858621e3f3c57ce6d4dd5637bc4dc298829e9984594be0899f7c13). scripts/fold-decisions.py writes every line after them from the files under docs/decisions/: add an entry as a file there and leave this file as it is. -->
