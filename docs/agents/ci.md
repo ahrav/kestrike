@@ -124,6 +124,22 @@ Pull requests and pushes to `main` run, in dependency order:
    of the suite's hold among them, sum to 159.5 of the 165 minutes the
    workflow gives the lane's step.
 
+   Each step of a lane writes one line to the lane's output behind its
+   command: its name, the whole seconds the command took and the
+   deadline it ran under, as `build took 897 s of its 31m deadline`. A
+   step's own output stays in its evidence file, so these lines are what
+   a job's log holds of a step's time on the runner that ran it. Only
+   `step` writes the line. The suite runs from `judge` under its
+   60-minute watchdog, and the probe of the suite's hold runs in
+   `suite_hold` under its 30 seconds, neither through `step`, so a
+   job's log holds no line for those 60.5 of the lane's 159.5 minutes
+   of deadlines. The figures above are an aarch64 host's under a runner
+   service's limits. Judge a step's deadline, and change one, against
+   the lines of the runner class that runs the job: for this lane
+   `kestrike-vm-build` on a push or a pull request and
+   `kestrike-ci-heavy` on the schedule and a dispatch, as
+   [Runner roles](#runner-roles) lists them.
+
    The protocol contract case's target directory holds nothing the
    build steps built, so where that directory is empty the `contract`
    step compiles the worker's dependencies, the library and the worker.
