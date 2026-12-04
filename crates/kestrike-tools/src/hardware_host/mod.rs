@@ -90,4 +90,7 @@ pub use marker::{
 pub(crate) use observer::past;
 pub use observer::{EventError, NODE, Observer, ObserverError, POLL};
 pub use reservation::{Reservation, reserve_host};
-pub use stop::{Custody, Leader, Marked, StopError, group_alive, group_running, stopped};
+pub(crate) use stop::send;
+pub use stop::{
+    Custody, GroupSignal, Leader, Marked, StopError, group_alive, group_running, stopped,
+};

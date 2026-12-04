@@ -1,0 +1,1550 @@
+{
+ "recorded": {
+  "commit": "26edd06c53467e683a394e2d849d94cb11a62ddd",
+  "python": "3.9.25",
+  "command": "python3 -I -B recorder.py 26edd06c53467e683a394e2d849d94cb11a62ddd <checkout> close_recorded.json"
+ },
+ "close": [
+  {
+   "name": "closes on SIGTERM and exits 0 within its grace",
+   "mode": "term-0",
+   "case": {
+    "id": "the::case",
+    "grace": 5,
+    "closes_on_sigterm": true,
+    "restoration": {
+     "by": "operator"
+    }
+   },
+   "entry_given": {
+    "id": "the::case",
+    "ready": null
+   },
+   "controller": null,
+   "seconds": 30.0,
+   "observer": null,
+   "custody_file": false,
+   "streams": null,
+   "patched": [],
+   "returned": null,
+   "entry": {
+    "id": "the::case",
+    "ready": null,
+    "close_requested": "<monotonic>",
+    "grace": "exited within grace"
+   },
+   "first_failure": null,
+   "held": [],
+   "markers": null,
+   "asked": null
+  },
+  {
+   "name": "closes on SIGTERM and exits 1 within its grace",
+   "mode": "term-1",
+   "case": {
+    "id": "the::case",
+    "grace": 5,
+    "closes_on_sigterm": true,
+    "restoration": {
+     "by": "operator"
+    }
+   },
+   "entry_given": {
+    "id": "the::case",
+    "ready": null
+   },
+   "controller": null,
+   "seconds": 30.0,
+   "observer": null,
+   "custody_file": false,
+   "streams": null,
+   "patched": [],
+   "returned": null,
+   "entry": {
+    "id": "the::case",
+    "ready": null,
+    "close_requested": "<monotonic>",
+    "grace": "exited within grace",
+    "stopped": "every member stopped before the controller was asked",
+    "containment": {
+     "requested": {
+      "episode": "e1",
+      "profile": "host-pair",
+      "role": "owner",
+      "case": "the::case",
+      "pid": "<pgid>",
+      "restoration": {
+       "by": "operator"
+      }
+     },
+     "acknowledged": false,
+     "answer": "no controller"
+    }
+   },
+   "first_failure": null,
+   "held": [],
+   "markers": null,
+   "asked": null
+  },
+  {
+   "name": "closes on SIGTERM and leaves a member",
+   "mode": "term-fork",
+   "case": {
+    "id": "the::case",
+    "grace": 5,
+    "closes_on_sigterm": true,
+    "restoration": {
+     "by": "operator"
+    }
+   },
+   "entry_given": {
+    "id": "the::case",
+    "ready": null
+   },
+   "controller": null,
+   "seconds": 30.0,
+   "observer": null,
+   "custody_file": false,
+   "streams": null,
+   "patched": [],
+   "returned": null,
+   "entry": {
+    "id": "the::case",
+    "ready": null,
+    "close_requested": "<monotonic>",
+    "grace": "exited within grace",
+    "descendants": "left running after the case exited",
+    "stopped": "every member stopped before the controller was asked",
+    "containment": {
+     "requested": {
+      "episode": "e1",
+      "profile": "host-pair",
+      "role": "owner",
+      "case": "the::case",
+      "pid": "<pgid>",
+      "restoration": {
+       "by": "operator"
+      }
+     },
+     "acknowledged": false,
+     "answer": "no controller"
+    },
+    "custody": "held: process group <pgid> stopped until an operator contains it"
+   },
+   "first_failure": null,
+   "held": [
+    [
+     "<pgid>",
+     "held: process group <pgid> stopped until an operator contains it"
+    ]
+   ],
+   "markers": {
+    "<pgid>.json": {
+     "boot": "0123abcd-0000-4000-8000-00000000beef",
+     "case": "the::case",
+     "custody": "held: process group <pgid> stopped until an operator contains it",
+     "episode": "e1",
+     "members": [
+      "<member>"
+     ],
+     "pgid": "<pgid>",
+     "profile": "host-pair",
+     "role": "owner"
+    }
+   },
+   "asked": null
+  },
+  {
+   "name": "is alive after its grace",
+   "mode": "ignore-term",
+   "case": {
+    "id": "the::case",
+    "grace": 0.3,
+    "closes_on_sigterm": true,
+    "restoration": {
+     "by": "operator"
+    }
+   },
+   "entry_given": {
+    "id": "the::case",
+    "ready": null
+   },
+   "controller": null,
+   "seconds": 30.0,
+   "observer": null,
+   "custody_file": false,
+   "streams": null,
+   "patched": [],
+   "returned": null,
+   "entry": {
+    "id": "the::case",
+    "ready": null,
+    "close_requested": "<monotonic>",
+    "grace": "alive after grace",
+    "stopped": "every member stopped before the controller was asked",
+    "containment": {
+     "requested": {
+      "episode": "e1",
+      "profile": "host-pair",
+      "role": "owner",
+      "case": "the::case",
+      "pid": "<pgid>",
+      "restoration": {
+       "by": "operator"
+      }
+     },
+     "acknowledged": false,
+     "answer": "no controller"
+    },
+    "custody": "held: process group <pgid> stopped until an operator contains it"
+   },
+   "first_failure": null,
+   "held": [
+    [
+     "<pgid>",
+     "held: process group <pgid> stopped until an operator contains it"
+    ]
+   ],
+   "markers": {
+    "<pgid>.json": {
+     "boot": "0123abcd-0000-4000-8000-00000000beef",
+     "case": "the::case",
+     "custody": "held: process group <pgid> stopped until an operator contains it",
+     "episode": "e1",
+     "members": [
+      "<pgid>"
+     ],
+     "pgid": "<pgid>",
+     "profile": "host-pair",
+     "role": "owner"
+    }
+   },
+   "asked": null
+  },
+  {
+   "name": "does not close on SIGTERM",
+   "mode": "wait",
+   "case": {
+    "id": "the::case",
+    "grace": 5,
+    "closes_on_sigterm": false,
+    "restoration": {
+     "by": "operator"
+    }
+   },
+   "entry_given": {
+    "id": "the::case",
+    "ready": null
+   },
+   "controller": null,
+   "seconds": 30.0,
+   "observer": null,
+   "custody_file": false,
+   "streams": null,
+   "patched": [],
+   "returned": null,
+   "entry": {
+    "id": "the::case",
+    "ready": null,
+    "grace": "not requested: the case does not close on SIGTERM",
+    "stopped": "every member stopped before the controller was asked",
+    "containment": {
+     "requested": {
+      "episode": "e1",
+      "profile": "host-pair",
+      "role": "owner",
+      "case": "the::case",
+      "pid": "<pgid>",
+      "restoration": {
+       "by": "operator"
+      }
+     },
+     "acknowledged": false,
+     "answer": "no controller"
+    },
+    "custody": "held: process group <pgid> stopped until an operator contains it"
+   },
+   "first_failure": null,
+   "held": [
+    [
+     "<pgid>",
+     "held: process group <pgid> stopped until an operator contains it"
+    ]
+   ],
+   "markers": {
+    "<pgid>.json": {
+     "boot": "0123abcd-0000-4000-8000-00000000beef",
+     "case": "the::case",
+     "custody": "held: process group <pgid> stopped until an operator contains it",
+     "episode": "e1",
+     "members": [
+      "<pgid>"
+     ],
+     "pgid": "<pgid>",
+     "profile": "host-pair",
+     "role": "owner"
+    }
+   },
+   "asked": null
+  },
+  {
+   "name": "has not reported its readiness",
+   "mode": "wait",
+   "case": {
+    "id": "the::case",
+    "grace": 5,
+    "closes_on_sigterm": true,
+    "restoration": {
+     "by": "operator"
+    }
+   },
+   "entry_given": {
+    "id": "the::case"
+   },
+   "controller": null,
+   "seconds": 30.0,
+   "observer": null,
+   "custody_file": false,
+   "streams": null,
+   "patched": [],
+   "returned": null,
+   "entry": {
+    "id": "the::case",
+    "grace": "not requested: the case had not reported the readiness its close handler prints",
+    "stopped": "every member stopped before the controller was asked",
+    "containment": {
+     "requested": {
+      "episode": "e1",
+      "profile": "host-pair",
+      "role": "owner",
+      "case": "the::case",
+      "pid": "<pgid>",
+      "restoration": {
+       "by": "operator"
+      }
+     },
+     "acknowledged": false,
+     "answer": "no controller"
+    },
+    "custody": "held: process group <pgid> stopped until an operator contains it"
+   },
+   "first_failure": null,
+   "held": [
+    [
+     "<pgid>",
+     "held: process group <pgid> stopped until an operator contains it"
+    ]
+   ],
+   "markers": {
+    "<pgid>.json": {
+     "boot": "0123abcd-0000-4000-8000-00000000beef",
+     "case": "the::case",
+     "custody": "held: process group <pgid> stopped until an operator contains it",
+     "episode": "e1",
+     "members": [
+      "<pgid>"
+     ],
+     "pgid": "<pgid>",
+     "profile": "host-pair",
+     "role": "owner"
+    }
+   },
+   "asked": null
+  }
+ ],
+ "contain_or_hold": [
+  {
+   "name": "a member runs past the proof",
+   "mode": "wait",
+   "case": {
+    "id": "the::case",
+    "grace": 5,
+    "closes_on_sigterm": false,
+    "restoration": {
+     "by": "operator"
+    }
+   },
+   "entry_given": {
+    "id": "the::case"
+   },
+   "controller": "ack",
+   "seconds": 30.0,
+   "observer": null,
+   "custody_file": false,
+   "streams": null,
+   "patched": [
+    "stopped"
+   ],
+   "returned": null,
+   "entry": {
+    "id": "the::case",
+    "stopped": "members [4194303] still running 10.0 s after SIGSTOP",
+    "containment": {
+     "requested": null,
+     "acknowledged": false,
+     "answer": "not asked: the group had not stopped"
+    },
+    "custody": "unknown: members [4194303] of process group <pgid> still ran after SIGSTOP; the group is left for an operator"
+   },
+   "first_failure": null,
+   "held": [
+    [
+     "<pgid>",
+     "unknown: members [4194303] of process group <pgid> still ran after SIGSTOP; the group is left for an operator"
+    ]
+   ],
+   "markers": {
+    "<pgid>.json": {
+     "boot": "0123abcd-0000-4000-8000-00000000beef",
+     "case": "the::case",
+     "custody": "unknown: members [4194303] of process group <pgid> still ran after SIGSTOP; the group is left for an operator",
+     "episode": "e1",
+     "members": [
+      "<pgid>"
+     ],
+     "pgid": "<pgid>",
+     "profile": "host-pair",
+     "role": "owner"
+    }
+   },
+   "asked": null
+  },
+  {
+   "name": "nobody but the exited leader",
+   "mode": "exit-0",
+   "case": {
+    "id": "the::case",
+    "grace": 5,
+    "closes_on_sigterm": false,
+    "restoration": {
+     "by": "operator"
+    }
+   },
+   "entry_given": {
+    "id": "the::case"
+   },
+   "controller": null,
+   "seconds": 30.0,
+   "observer": null,
+   "custody_file": false,
+   "streams": null,
+   "patched": [],
+   "returned": null,
+   "entry": {
+    "id": "the::case",
+    "stopped": "every member stopped before the controller was asked",
+    "containment": {
+     "requested": {
+      "episode": "e1",
+      "profile": "host-pair",
+      "role": "owner",
+      "case": "the::case",
+      "pid": "<pgid>",
+      "restoration": {
+       "by": "operator"
+      }
+     },
+     "acknowledged": false,
+     "answer": "no controller"
+    }
+   },
+   "first_failure": null,
+   "held": [],
+   "markers": null,
+   "asked": null
+  },
+  {
+   "name": "no controller",
+   "mode": "wait",
+   "case": {
+    "id": "the::case",
+    "grace": 5,
+    "closes_on_sigterm": false,
+    "restoration": {
+     "by": "operator"
+    }
+   },
+   "entry_given": {
+    "id": "the::case"
+   },
+   "controller": null,
+   "seconds": 30.0,
+   "observer": null,
+   "custody_file": false,
+   "streams": null,
+   "patched": [],
+   "returned": null,
+   "entry": {
+    "id": "the::case",
+    "stopped": "every member stopped before the controller was asked",
+    "containment": {
+     "requested": {
+      "episode": "e1",
+      "profile": "host-pair",
+      "role": "owner",
+      "case": "the::case",
+      "pid": "<pgid>",
+      "restoration": {
+       "by": "operator"
+      }
+     },
+     "acknowledged": false,
+     "answer": "no controller"
+    },
+    "custody": "held: process group <pgid> stopped until an operator contains it"
+   },
+   "first_failure": null,
+   "held": [
+    [
+     "<pgid>",
+     "held: process group <pgid> stopped until an operator contains it"
+    ]
+   ],
+   "markers": {
+    "<pgid>.json": {
+     "boot": "0123abcd-0000-4000-8000-00000000beef",
+     "case": "the::case",
+     "custody": "held: process group <pgid> stopped until an operator contains it",
+     "episode": "e1",
+     "members": [
+      "<pgid>"
+     ],
+     "pgid": "<pgid>",
+     "profile": "host-pair",
+     "role": "owner"
+    }
+   },
+   "asked": null
+  },
+  {
+   "name": "an acknowledgement",
+   "mode": "wait",
+   "case": {
+    "id": "the::case",
+    "grace": 5,
+    "closes_on_sigterm": false,
+    "restoration": {
+     "by": "operator"
+    }
+   },
+   "entry_given": {
+    "id": "the::case"
+   },
+   "controller": "ack",
+   "seconds": 30.0,
+   "observer": null,
+   "custody_file": false,
+   "streams": null,
+   "patched": [],
+   "returned": null,
+   "entry": {
+    "id": "the::case",
+    "stopped": "every member stopped before the controller was asked",
+    "containment": {
+     "requested": {
+      "episode": "e1",
+      "profile": "host-pair",
+      "role": "owner",
+      "case": "the::case",
+      "pid": "<pgid>",
+      "restoration": {
+       "by": "operator"
+      }
+     },
+     "acknowledged": true,
+     "answer": "exit 0: contained the::case"
+    }
+   },
+   "first_failure": null,
+   "held": [],
+   "markers": null,
+   "asked": "contain\n{\"episode\": \"e1\", \"profile\": \"host-pair\", \"role\": \"owner\", \"case\": \"the::case\", \"pid\": <pgid>, \"restoration\": {\"by\": \"operator\"}}\n"
+  },
+  {
+   "name": "a padded acknowledgement",
+   "mode": "wait",
+   "case": {
+    "id": "the::case",
+    "grace": 5,
+    "closes_on_sigterm": false,
+    "restoration": {
+     "by": "operator"
+    }
+   },
+   "entry_given": {
+    "id": "the::case"
+   },
+   "controller": "padded",
+   "seconds": 30.0,
+   "observer": null,
+   "custody_file": false,
+   "streams": null,
+   "patched": [],
+   "returned": null,
+   "entry": {
+    "id": "the::case",
+    "stopped": "every member stopped before the controller was asked",
+    "containment": {
+     "requested": {
+      "episode": "e1",
+      "profile": "host-pair",
+      "role": "owner",
+      "case": "the::case",
+      "pid": "<pgid>",
+      "restoration": {
+       "by": "operator"
+      }
+     },
+     "acknowledged": true,
+     "answer": "exit 0: contained the::case"
+    }
+   },
+   "first_failure": null,
+   "held": [],
+   "markers": null,
+   "asked": "contain\n{\"episode\": \"e1\", \"profile\": \"host-pair\", \"role\": \"owner\", \"case\": \"the::case\", \"pid\": <pgid>, \"restoration\": {\"by\": \"operator\"}}\n"
+  },
+  {
+   "name": "another line",
+   "mode": "wait",
+   "case": {
+    "id": "the::case",
+    "grace": 5,
+    "closes_on_sigterm": false,
+    "restoration": {
+     "by": "operator"
+    }
+   },
+   "entry_given": {
+    "id": "the::case"
+   },
+   "controller": "other",
+   "seconds": 30.0,
+   "observer": null,
+   "custody_file": false,
+   "streams": null,
+   "patched": [],
+   "returned": null,
+   "entry": {
+    "id": "the::case",
+    "stopped": "every member stopped before the controller was asked",
+    "containment": {
+     "requested": {
+      "episode": "e1",
+      "profile": "host-pair",
+      "role": "owner",
+      "case": "the::case",
+      "pid": "<pgid>",
+      "restoration": {
+       "by": "operator"
+      }
+     },
+     "acknowledged": false,
+     "answer": "exit 0: nope"
+    },
+    "custody": "held: process group <pgid> stopped until an operator contains it"
+   },
+   "first_failure": null,
+   "held": [
+    [
+     "<pgid>",
+     "held: process group <pgid> stopped until an operator contains it"
+    ]
+   ],
+   "markers": {
+    "<pgid>.json": {
+     "boot": "0123abcd-0000-4000-8000-00000000beef",
+     "case": "the::case",
+     "custody": "held: process group <pgid> stopped until an operator contains it",
+     "episode": "e1",
+     "members": [
+      "<pgid>"
+     ],
+     "pgid": "<pgid>",
+     "profile": "host-pair",
+     "role": "owner"
+    }
+   },
+   "asked": "contain\n{\"episode\": \"e1\", \"profile\": \"host-pair\", \"role\": \"owner\", \"case\": \"the::case\", \"pid\": <pgid>, \"restoration\": {\"by\": \"operator\"}}\n"
+  },
+  {
+   "name": "an exit other than 0",
+   "mode": "wait",
+   "case": {
+    "id": "the::case",
+    "grace": 5,
+    "closes_on_sigterm": false,
+    "restoration": {
+     "by": "operator"
+    }
+   },
+   "entry_given": {
+    "id": "the::case"
+   },
+   "controller": "exit-3",
+   "seconds": 30.0,
+   "observer": null,
+   "custody_file": false,
+   "streams": null,
+   "patched": [],
+   "returned": null,
+   "entry": {
+    "id": "the::case",
+    "stopped": "every member stopped before the controller was asked",
+    "containment": {
+     "requested": {
+      "episode": "e1",
+      "profile": "host-pair",
+      "role": "owner",
+      "case": "the::case",
+      "pid": "<pgid>",
+      "restoration": {
+       "by": "operator"
+      }
+     },
+     "acknowledged": false,
+     "answer": "exit 3: contained the::case"
+    },
+    "custody": "held: process group <pgid> stopped until an operator contains it"
+   },
+   "first_failure": null,
+   "held": [
+    [
+     "<pgid>",
+     "held: process group <pgid> stopped until an operator contains it"
+    ]
+   ],
+   "markers": {
+    "<pgid>.json": {
+     "boot": "0123abcd-0000-4000-8000-00000000beef",
+     "case": "the::case",
+     "custody": "held: process group <pgid> stopped until an operator contains it",
+     "episode": "e1",
+     "members": [
+      "<pgid>"
+     ],
+     "pgid": "<pgid>",
+     "profile": "host-pair",
+     "role": "owner"
+    }
+   },
+   "asked": "contain\n{\"episode\": \"e1\", \"profile\": \"host-pair\", \"role\": \"owner\", \"case\": \"the::case\", \"pid\": <pgid>, \"restoration\": {\"by\": \"operator\"}}\n"
+  },
+  {
+   "name": "silent past its window",
+   "mode": "wait",
+   "case": {
+    "id": "the::case",
+    "grace": 5,
+    "closes_on_sigterm": false,
+    "restoration": {
+     "by": "operator"
+    }
+   },
+   "entry_given": {
+    "id": "the::case"
+   },
+   "controller": "silent",
+   "seconds": 0.5,
+   "observer": null,
+   "custody_file": false,
+   "streams": null,
+   "patched": [],
+   "returned": null,
+   "entry": {
+    "id": "the::case",
+    "stopped": "every member stopped before the controller was asked",
+    "containment": {
+     "requested": {
+      "episode": "e1",
+      "profile": "host-pair",
+      "role": "owner",
+      "case": "the::case",
+      "pid": "<pgid>",
+      "restoration": {
+       "by": "operator"
+      }
+     },
+     "acknowledged": false,
+     "answer": "no answer within 0.5 s"
+    },
+    "custody": "held: process group <pgid> stopped until an operator contains it"
+   },
+   "first_failure": null,
+   "held": [
+    [
+     "<pgid>",
+     "held: process group <pgid> stopped until an operator contains it"
+    ]
+   ],
+   "markers": {
+    "<pgid>.json": {
+     "boot": "0123abcd-0000-4000-8000-00000000beef",
+     "case": "the::case",
+     "custody": "held: process group <pgid> stopped until an operator contains it",
+     "episode": "e1",
+     "members": [
+      "<pgid>"
+     ],
+     "pgid": "<pgid>",
+     "profile": "host-pair",
+     "role": "owner"
+    }
+   },
+   "asked": "contain\n{\"episode\": \"e1\", \"profile\": \"host-pair\", \"role\": \"owner\", \"case\": \"the::case\", \"pid\": <pgid>, \"restoration\": {\"by\": \"operator\"}}\n"
+  },
+  {
+   "name": "not startable",
+   "mode": "wait",
+   "case": {
+    "id": "the::case",
+    "grace": 5,
+    "closes_on_sigterm": false,
+    "restoration": {
+     "by": "operator"
+    }
+   },
+   "entry_given": {
+    "id": "the::case"
+   },
+   "controller": "/nonexistent/controller",
+   "seconds": 30.0,
+   "observer": null,
+   "custody_file": false,
+   "streams": null,
+   "patched": [],
+   "returned": null,
+   "entry": {
+    "id": "the::case",
+    "stopped": "every member stopped before the controller was asked",
+    "containment": {
+     "requested": {
+      "episode": "e1",
+      "profile": "host-pair",
+      "role": "owner",
+      "case": "the::case",
+      "pid": "<pgid>",
+      "restoration": {
+       "by": "operator"
+      }
+     },
+     "acknowledged": false,
+     "answer": "unavailable: [Errno 2] No such file or directory: '/nonexistent/controller'"
+    },
+    "custody": "held: process group <pgid> stopped until an operator contains it"
+   },
+   "first_failure": null,
+   "held": [
+    [
+     "<pgid>",
+     "held: process group <pgid> stopped until an operator contains it"
+    ]
+   ],
+   "markers": {
+    "<pgid>.json": {
+     "boot": "0123abcd-0000-4000-8000-00000000beef",
+     "case": "the::case",
+     "custody": "held: process group <pgid> stopped until an operator contains it",
+     "episode": "e1",
+     "members": [
+      "<pgid>"
+     ],
+     "pgid": "<pgid>",
+     "profile": "host-pair",
+     "role": "owner"
+    }
+   },
+   "asked": null
+  }
+ ],
+ "ask": [
+  {
+   "name": "an answer",
+   "mode": null,
+   "case": {
+    "id": "the::case",
+    "grace": 5,
+    "closes_on_sigterm": false,
+    "restoration": {
+     "by": "operator"
+    }
+   },
+   "entry_given": {
+    "id": "the::case"
+   },
+   "controller": "ack",
+   "seconds": 30.0,
+   "observer": null,
+   "custody_file": false,
+   "streams": null,
+   "patched": [],
+   "returned": {
+    "code": 0,
+    "out": "contained the::case\n"
+   },
+   "entry": {
+    "id": "the::case"
+   },
+   "first_failure": null,
+   "held": [],
+   "markers": null,
+   "asked": "contain\n{\"episode\": \"e1\", \"profile\": \"host-pair\", \"role\": \"owner\", \"case\": \"the::case\", \"pid\": 1234, \"restoration\": {\"by\": \"operator\"}}\n"
+  },
+  {
+   "name": "invalid bytes",
+   "mode": null,
+   "case": {
+    "id": "the::case",
+    "grace": 5,
+    "closes_on_sigterm": false,
+    "restoration": {
+     "by": "operator"
+    }
+   },
+   "entry_given": {
+    "id": "the::case"
+   },
+   "controller": "invalid",
+   "seconds": 30.0,
+   "observer": null,
+   "custody_file": false,
+   "streams": null,
+   "patched": [],
+   "returned": {
+    "code": 0,
+    "out": "�contained\n"
+   },
+   "entry": {
+    "id": "the::case"
+   },
+   "first_failure": null,
+   "held": [],
+   "markers": null,
+   "asked": "contain\n{\"episode\": \"e1\", \"profile\": \"host-pair\", \"role\": \"owner\", \"case\": \"the::case\", \"pid\": 1234, \"restoration\": {\"by\": \"operator\"}}\n"
+  },
+  {
+   "name": "standard error alone",
+   "mode": null,
+   "case": {
+    "id": "the::case",
+    "grace": 5,
+    "closes_on_sigterm": false,
+    "restoration": {
+     "by": "operator"
+    }
+   },
+   "entry_given": {
+    "id": "the::case"
+   },
+   "controller": "stderr",
+   "seconds": 30.0,
+   "observer": null,
+   "custody_file": false,
+   "streams": null,
+   "patched": [],
+   "returned": {
+    "code": 0,
+    "out": ""
+   },
+   "entry": {
+    "id": "the::case"
+   },
+   "first_failure": null,
+   "held": [],
+   "markers": null,
+   "asked": "contain\n{\"episode\": \"e1\", \"profile\": \"host-pair\", \"role\": \"owner\", \"case\": \"the::case\", \"pid\": 1234, \"restoration\": {\"by\": \"operator\"}}\n"
+  },
+  {
+   "name": "ended by a signal",
+   "mode": null,
+   "case": {
+    "id": "the::case",
+    "grace": 5,
+    "closes_on_sigterm": false,
+    "restoration": {
+     "by": "operator"
+    }
+   },
+   "entry_given": {
+    "id": "the::case"
+   },
+   "controller": "signal",
+   "seconds": 30.0,
+   "observer": null,
+   "custody_file": false,
+   "streams": null,
+   "patched": [],
+   "returned": {
+    "code": -15,
+    "out": ""
+   },
+   "entry": {
+    "id": "the::case"
+   },
+   "first_failure": null,
+   "held": [],
+   "markers": null,
+   "asked": "contain\n{\"episode\": \"e1\", \"profile\": \"host-pair\", \"role\": \"owner\", \"case\": \"the::case\", \"pid\": 1234, \"restoration\": {\"by\": \"operator\"}}\n"
+  },
+  {
+   "name": "a helper holding a pipe",
+   "mode": null,
+   "case": {
+    "id": "the::case",
+    "grace": 5,
+    "closes_on_sigterm": false,
+    "restoration": {
+     "by": "operator"
+    }
+   },
+   "entry_given": {
+    "id": "the::case"
+   },
+   "controller": "helper",
+   "seconds": 0.5,
+   "observer": null,
+   "custody_file": false,
+   "streams": null,
+   "patched": [],
+   "returned": {
+    "code": null,
+    "out": "no answer within 0.5 s"
+   },
+   "entry": {
+    "id": "the::case"
+   },
+   "first_failure": null,
+   "held": [],
+   "markers": null,
+   "asked": "contain\n{\"episode\": \"e1\", \"profile\": \"host-pair\", \"role\": \"owner\", \"case\": \"the::case\", \"pid\": 1234, \"restoration\": {\"by\": \"operator\"}}\n"
+  },
+  {
+   "name": "silent past its window",
+   "mode": null,
+   "case": {
+    "id": "the::case",
+    "grace": 5,
+    "closes_on_sigterm": false,
+    "restoration": {
+     "by": "operator"
+    }
+   },
+   "entry_given": {
+    "id": "the::case"
+   },
+   "controller": "silent",
+   "seconds": 0.5,
+   "observer": null,
+   "custody_file": false,
+   "streams": null,
+   "patched": [],
+   "returned": {
+    "code": null,
+    "out": "no answer within 0.5 s"
+   },
+   "entry": {
+    "id": "the::case"
+   },
+   "first_failure": null,
+   "held": [],
+   "markers": null,
+   "asked": "contain\n{\"episode\": \"e1\", \"profile\": \"host-pair\", \"role\": \"owner\", \"case\": \"the::case\", \"pid\": 1234, \"restoration\": {\"by\": \"operator\"}}\n"
+  },
+  {
+   "name": "not startable",
+   "mode": null,
+   "case": {
+    "id": "the::case",
+    "grace": 5,
+    "closes_on_sigterm": false,
+    "restoration": {
+     "by": "operator"
+    }
+   },
+   "entry_given": {
+    "id": "the::case"
+   },
+   "controller": "/nonexistent/controller",
+   "seconds": 30.0,
+   "observer": null,
+   "custody_file": false,
+   "streams": null,
+   "patched": [],
+   "returned": {
+    "code": null,
+    "out": "unavailable: [Errno 2] No such file or directory: '/nonexistent/controller'"
+   },
+   "entry": {
+    "id": "the::case"
+   },
+   "first_failure": null,
+   "held": [],
+   "markers": null,
+   "asked": null
+  }
+ ],
+ "kill": [
+  {
+   "name": "a group that already ended",
+   "mode": "exit-0",
+   "case": {
+    "id": "the::case",
+    "grace": 1,
+    "closes_on_sigterm": false,
+    "restoration": {
+     "by": "operator"
+    }
+   },
+   "entry_given": {
+    "id": "the::case"
+   },
+   "controller": null,
+   "seconds": 30.0,
+   "observer": null,
+   "custody_file": false,
+   "streams": null,
+   "patched": [],
+   "returned": 0,
+   "entry": {
+    "id": "the::case"
+   },
+   "first_failure": null,
+   "held": [],
+   "markers": null,
+   "asked": null
+  },
+  {
+   "name": "a member left beside an exited leader",
+   "mode": "fork-exit",
+   "case": {
+    "id": "the::case",
+    "grace": 5,
+    "closes_on_sigterm": false,
+    "restoration": {
+     "by": "operator"
+    }
+   },
+   "entry_given": {
+    "id": "the::case"
+   },
+   "controller": null,
+   "seconds": 30.0,
+   "observer": null,
+   "custody_file": false,
+   "streams": null,
+   "patched": [],
+   "returned": 0,
+   "entry": {
+    "id": "the::case",
+    "killed": null
+   },
+   "first_failure": null,
+   "held": [],
+   "markers": {
+    "killed-e1.json": {
+     "boot": "0123abcd-0000-4000-8000-00000000beef",
+     "case": "the::case",
+     "custody": "the killed owner's host awaits the deployment owner's containment",
+     "episode": "e1",
+     "pgid": null,
+     "profile": "host-pair",
+     "role": "owner"
+    }
+   },
+   "asked": null
+  },
+  {
+   "name": "a running leader with no log",
+   "mode": "wait",
+   "case": {
+    "id": "the::case",
+    "grace": 5,
+    "closes_on_sigterm": false,
+    "restoration": {
+     "by": "operator"
+    }
+   },
+   "entry_given": {
+    "id": "the::case"
+   },
+   "controller": null,
+   "seconds": 30.0,
+   "observer": null,
+   "custody_file": false,
+   "streams": null,
+   "patched": [],
+   "returned": -9,
+   "entry": {
+    "id": "the::case",
+    "killed": null
+   },
+   "first_failure": null,
+   "held": [],
+   "markers": {
+    "killed-e1.json": {
+     "boot": "0123abcd-0000-4000-8000-00000000beef",
+     "case": "the::case",
+     "custody": "the killed owner's host awaits the deployment owner's containment",
+     "episode": "e1",
+     "pgid": null,
+     "profile": "host-pair",
+     "role": "owner"
+    }
+   },
+   "asked": null
+  },
+  {
+   "name": "a running leader with a log",
+   "mode": "wait",
+   "case": {
+    "id": "the::case",
+    "grace": 5,
+    "closes_on_sigterm": false,
+    "restoration": {
+     "by": "operator"
+    }
+   },
+   "entry_given": {
+    "id": "the::case"
+   },
+   "controller": null,
+   "seconds": 30.0,
+   "observer": "log",
+   "custody_file": false,
+   "streams": null,
+   "patched": [],
+   "returned": -9,
+   "entry": {
+    "id": "the::case",
+    "killed": {
+     "episode": "e1",
+     "ordinal": 1,
+     "profile": "host-pair",
+     "role": "owner",
+     "kind": "killed",
+     "case": "the::case"
+    }
+   },
+   "first_failure": null,
+   "held": [],
+   "markers": {
+    "killed-e1.json": {
+     "boot": "0123abcd-0000-4000-8000-00000000beef",
+     "case": "the::case",
+     "custody": "the killed owner's host awaits the deployment owner's containment",
+     "episode": "e1",
+     "pgid": null,
+     "profile": "host-pair",
+     "role": "owner"
+    }
+   },
+   "asked": null
+  },
+  {
+   "name": "a marker that cannot be written",
+   "mode": "wait",
+   "case": {
+    "id": "the::case",
+    "grace": 5,
+    "closes_on_sigterm": false,
+    "restoration": {
+     "by": "operator"
+    }
+   },
+   "entry_given": {
+    "id": "the::case",
+    "ready": null
+   },
+   "controller": null,
+   "seconds": 30.0,
+   "observer": null,
+   "custody_file": true,
+   "streams": null,
+   "patched": [],
+   "returned": null,
+   "entry": {
+    "id": "the::case",
+    "ready": null,
+    "stop": "kill withheld: its marker could not be written",
+    "grace": "not requested: the case does not close on SIGTERM",
+    "stopped": "every member stopped before the controller was asked",
+    "containment": {
+     "requested": {
+      "episode": "e1",
+      "profile": "host-pair",
+      "role": "owner",
+      "case": "the::case",
+      "pid": "<pgid>",
+      "restoration": {
+       "by": "operator"
+      }
+     },
+     "acknowledged": false,
+     "answer": "no controller"
+    },
+    "custody": "held: process group <pgid> stopped until an operator contains it; its marker could not be written under <scratch>/custody ([Errno 17] File exists: '<scratch>/custody'), so take this host offline"
+   },
+   "first_failure": "the::case was not killed: its kill marker could not be written under <scratch>/custody: [Errno 17] File exists: '<scratch>/custody'",
+   "held": [
+    [
+     "<pgid>",
+     "held: process group <pgid> stopped until an operator contains it; its marker could not be written under <scratch>/custody ([Errno 17] File exists: '<scratch>/custody'), so take this host offline"
+    ]
+   ],
+   "markers": null,
+   "asked": null
+  },
+  {
+   "name": "an append that fails",
+   "mode": "wait",
+   "case": {
+    "id": "the::case",
+    "grace": 5,
+    "closes_on_sigterm": false,
+    "restoration": {
+     "by": "operator"
+    }
+   },
+   "entry_given": {
+    "id": "the::case"
+   },
+   "controller": null,
+   "seconds": 30.0,
+   "observer": "blocked",
+   "custody_file": false,
+   "streams": null,
+   "patched": [],
+   "returned": -9,
+   "entry": {
+    "id": "the::case",
+    "killed": {
+     "unrecorded": "[Errno 20] Not a directory: '<scratch>/file/observer'"
+    }
+   },
+   "first_failure": "the::case could not record its kill: [Errno 20] Not a directory: '<scratch>/file/observer'",
+   "held": [],
+   "markers": {
+    "killed-e1.json": {
+     "boot": "0123abcd-0000-4000-8000-00000000beef",
+     "case": "the::case",
+     "custody": "the killed owner's host awaits the deployment owner's containment",
+     "episode": "e1",
+     "pgid": null,
+     "profile": "host-pair",
+     "role": "owner"
+    }
+   },
+   "asked": null
+  },
+  {
+   "name": "a group that outlives the grace",
+   "mode": "wait",
+   "case": {
+    "id": "the::case",
+    "grace": 0.3,
+    "closes_on_sigterm": false,
+    "restoration": {
+     "by": "operator"
+    }
+   },
+   "entry_given": {
+    "id": "the::case"
+   },
+   "controller": null,
+   "seconds": 30.0,
+   "observer": null,
+   "custody_file": false,
+   "streams": null,
+   "patched": [
+    "group_alive"
+   ],
+   "returned": -9,
+   "entry": {
+    "id": "the::case",
+    "killed": null,
+    "stopped": "every member stopped before custody was reported",
+    "custody": "held: process group <pgid> stopped until an operator contains it"
+   },
+   "first_failure": null,
+   "held": [
+    [
+     "<pgid>",
+     "held: process group <pgid> stopped until an operator contains it"
+    ]
+   ],
+   "markers": {
+    "<pgid>.json": {
+     "boot": "0123abcd-0000-4000-8000-00000000beef",
+     "case": "the::case",
+     "custody": "held: process group <pgid> stopped until an operator contains it",
+     "episode": "e1",
+     "members": [],
+     "pgid": "<pgid>",
+     "profile": "host-pair",
+     "role": "owner"
+    },
+    "killed-e1.json": {
+     "boot": "0123abcd-0000-4000-8000-00000000beef",
+     "case": "the::case",
+     "custody": "the killed owner's host awaits the deployment owner's containment",
+     "episode": "e1",
+     "pgid": null,
+     "profile": "host-pair",
+     "role": "owner"
+    }
+   },
+   "asked": null
+  },
+  {
+   "name": "relays past the supervision's offsets",
+   "mode": "wait",
+   "case": {
+    "id": "the::case",
+    "grace": 5,
+    "closes_on_sigterm": false,
+    "restoration": {
+     "by": "operator"
+    }
+   },
+   "entry_given": {
+    "id": "the::case"
+   },
+   "controller": null,
+   "seconds": 30.0,
+   "observer": "log",
+   "custody_file": false,
+   "streams": {
+    "out": [
+     "observe: a 1\nobserve: b 2\n",
+     13
+    ],
+    "err": [
+     "observe: c 3\n",
+     0
+    ]
+   },
+   "patched": [],
+   "returned": -9,
+   "entry": {
+    "id": "the::case",
+    "killed": {
+     "episode": "e1",
+     "ordinal": 1,
+     "profile": "host-pair",
+     "role": "owner",
+     "kind": "killed",
+     "case": "the::case"
+    },
+    "observed": [
+     {
+      "episode": "e1",
+      "ordinal": 2,
+      "profile": "host-pair",
+      "role": "owner",
+      "kind": "observed",
+      "name": "b",
+      "detail": "2",
+      "case": "the::case",
+      "after": {}
+     },
+     {
+      "episode": "e1",
+      "ordinal": 3,
+      "profile": "host-pair",
+      "role": "owner",
+      "kind": "observed",
+      "name": "c",
+      "detail": "3",
+      "case": "the::case",
+      "after": {}
+     }
+    ]
+   },
+   "first_failure": null,
+   "held": [],
+   "markers": {
+    "killed-e1.json": {
+     "boot": "0123abcd-0000-4000-8000-00000000beef",
+     "case": "the::case",
+     "custody": "the killed owner's host awaits the deployment owner's containment",
+     "episode": "e1",
+     "pgid": null,
+     "profile": "host-pair",
+     "role": "owner"
+    }
+   },
+   "asked": null
+  }
+ ],
+ "verdicts": [
+  {
+   "name": "an entry with custody",
+   "entry": {
+    "id": "the::case",
+    "custody": "held: x",
+    "killed": null,
+    "missing_witnesses": []
+   },
+   "status": -9,
+   "returned": null,
+   "first_failure": "the::case's process group outlived its scheduled SIGKILL"
+  },
+  {
+   "name": "no killed",
+   "entry": {
+    "id": "the::case",
+    "missing_witnesses": []
+   },
+   "status": -9,
+   "returned": null,
+   "first_failure": "the::case was not killed at its declared point; exit -9"
+  },
+  {
+   "name": "another status",
+   "entry": {
+    "id": "the::case",
+    "killed": null,
+    "missing_witnesses": []
+   },
+   "status": -15,
+   "returned": null,
+   "first_failure": "the::case was not killed at its declared point; exit -15"
+  },
+  {
+   "name": "no status",
+   "entry": {
+    "id": "the::case",
+    "killed": null,
+    "missing_witnesses": []
+   },
+   "status": null,
+   "returned": null,
+   "first_failure": "the::case was not killed at its declared point; exit None"
+  },
+  {
+   "name": "missing witnesses",
+   "entry": {
+    "id": "the::case",
+    "killed": null,
+    "missing_witnesses": [
+     "w-one",
+     "w-two"
+    ]
+   },
+   "status": -9,
+   "returned": null,
+   "first_failure": "the::case lacks witnesses ['w-one', 'w-two']"
+  },
+  {
+   "name": "a credit",
+   "entry": {
+    "id": "the::case",
+    "killed": null,
+    "missing_witnesses": []
+   },
+   "status": -9,
+   "returned": null,
+   "first_failure": null
+  }
+ ]
+}

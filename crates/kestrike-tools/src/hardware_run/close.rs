@@ -1,0 +1,288 @@
+//! [`Lane::finish`] ends a case that [`Lane::supervise`] returned: [`Lane::close`] for a case the
+//! supervision stopped, [`Lane::kill`] at the role's kill point and [`Lane::contain_or_hold`] for a
+//! member left beside an exited leader, then [`Lane::end`]. Each signal goes through
+//! [`send`] to the group of the case's child, which stays unreaped until the ending step, so its
+//! PID names its group at each send.
+//!
+//! [`Lane::close`] sends SIGTERM where the case declares `closes_on_sigterm` and its entry holds
+//! `ready`. [`Lane::contain_or_hold`] sends SIGSTOP, proves the stop with
+//! [`stopped`](crate::hardware_host::stopped), asks the controller to contain the stopped group,
+//! and sends SIGKILL only after an acknowledgement; otherwise, it calls [`Lane::hold`].
+
+use std::io;
+use std::process::Child;
+use std::time::Duration;
+
+use super::controller::{Asked, Controller, ask};
+use super::held::{Held, held};
+use super::lane::{Case, Error, Lane};
+use super::supervise::{Ended, Supervised};
+use crate::hardware_host::{Clocks, GroupSignal, Leader, POLL, group_alive, send, stopped};
+use crate::hardware_lane::STOP_SECONDS;
+use crate::host_stop::{Delivered, Record};
+use crate::json::{Integer, Object, Value};
+use crate::process;
+use crate::python::{self, repr_float};
+use crate::text::{Text, text};
+
+/// The bound on the wait for the group's end behind the SIGKILL of an acknowledged containment.
+const KILLED: Duration = Duration::from_secs(10);
+
+/// A case's close declaration from its manifest object, and the lane's controller.
+#[derive(Clone, Debug)]
+pub struct Closing {
+    pub(super) grace: Duration,
+    closes_on_sigterm: bool,
+    restoration: Value,
+    pub(super) controller: Option<Controller>,
+}
+
+impl Closing {
+    /// `new` reads `grace`, `closes_on_sigterm` and `restoration` from the case's manifest object.
+    ///
+    /// # Errors
+    ///
+    /// `new` returns a `REJECTED` refusal unless `grace` is a finite number above 0 that a
+    /// [`Duration`] holds, `closes_on_sigterm` is a boolean, and `restoration` is present.
+    pub fn new(case: &Object, controller: Option<Controller>) -> Result<Self, Error> {
+        let id = case.get("id").map_or_else(Text::new, python::str_of);
+        let grace = match case.get("grace") {
+            Some(Value::Integer(integer)) => integer.to_string().parse().ok(),
+            Some(Value::Float(float)) => Some(*float),
+            _ => None,
+        }
+        .filter(|grace: &f64| *grace > 0.0)
+        .and_then(|grace| Duration::try_from_secs_f64(grace).ok())
+        .ok_or_else(|| Error::refused(text!(&id, "'s grace is no count of seconds above 0")))?;
+        let Some(Value::Bool(closes_on_sigterm)) = case.get("closes_on_sigterm") else {
+            return Err(Error::refused(text!(
+                &id,
+                "'s closes_on_sigterm is no boolean"
+            )));
+        };
+        let restoration = case
+            .get("restoration")
+            .cloned()
+            .ok_or_else(|| Error::refused(text!(&id, " names no restoration")))?;
+        Ok(Self {
+            grace,
+            closes_on_sigterm: *closes_on_sigterm,
+            restoration,
+            controller,
+        })
+    }
+}
+
+impl<C: Clocks> Lane<'_, C> {
+    /// `finish` runs the step that `supervised`'s end calls for, then [`Lane::end`]: [`Lane::close`]
+    /// for [`Ended::Stopped`], [`Lane::kill`] for [`Ended::Kill`], [`Lane::contain_or_hold`] for
+    /// [`Ended::Exited`] with `descendants`. It returns the leader's status for an exited case and
+    /// the status of [`Lane::kill`], and `None` for a closed case and for a supervision that ended
+    /// by an error, which [`Supervised::ended`] keeps.
+    ///
+    /// # Errors
+    ///
+    /// `finish` calls [`Lane::end`] even if the selected step fails. It returns the first error.
+    pub fn finish(
+        &mut self,
+        case: &Case,
+        closing: &Closing,
+        supervised: &mut Supervised,
+        entry: &mut Object,
+    ) -> Result<Option<i32>, Error> {
+        let status = match supervised.ended().ok().cloned() {
+            Some(Ended::Exited {
+                status,
+                descendants,
+            }) => {
+                let contained = if descendants {
+                    self.contain_or_hold(case, closing, &supervised.child, entry)
+                } else {
+                    Ok(())
+                };
+                contained.map(|()| Some(status))
+            }
+            Some(Ended::Stopped(_)) => self
+                .close(case, closing, &supervised.child, entry)
+                .map(|()| None),
+            Some(Ended::Kill) => {
+                let child = &supervised.child;
+                self.kill(case, closing, child, &mut supervised.relayed, entry)
+            }
+            None => Ok(None),
+        };
+        let ended = self.end(supervised, entry);
+        status.and_then(|status| ended.map(|()| status))
+    }
+
+    /// Where `closing` declares `closes_on_sigterm` and `entry` holds `ready`, `close` records
+    /// `close_requested`, the monotonic clock in seconds, sends SIGTERM and waits up to the grace
+    /// for the leader to leave the running state, preserving its wait status; `grace` records
+    /// `exited within grace` or `alive after grace`. A leader that exited with status 0 then goes
+    /// to [`Lane::survivors`]; `close` returns if the group is empty. If either SIGTERM
+    /// prerequisite is missing, `grace` names the missing prerequisite. A missing prerequisite, a
+    /// running leader, a nonzero exit status, or surviving members cause `close` to call
+    /// [`Lane::contain_or_hold`].
+    ///
+    /// # Errors
+    ///
+    /// A clock reading, the admission of the leader, a signal, a read of the leader's state or the
+    /// containment fails, or another waiter reaped the leader (`ECHILD`).
+    pub(super) fn close(
+        &mut self,
+        case: &Case,
+        closing: &Closing,
+        child: &Child,
+        entry: &mut Object,
+    ) -> Result<(), Error> {
+        if closing.closes_on_sigterm && entry.get("ready").is_some() {
+            let now = self.clocks.monotonic_ns().map_err(Error::Clock)?;
+            let requested = Duration::from_nanos(now).as_secs_f64();
+            entry.insert("close_requested", Value::Float(requested));
+            let leader = Leader::new(child).map_err(Error::Custody)?;
+            send(&leader, GroupSignal::Terminate).map_err(Error::Custody)?;
+            let left = process::leader_left_within(child.id(), closing.grace, POLL, &|| false)
+                .map_err(Error::Process)?;
+            let grace = if left == process::Leader::Running {
+                "alive after grace"
+            } else {
+                "exited within grace"
+            };
+            entry.insert("grace", Value::String(Text::from(grace)));
+            match held(child.id()).map_err(Error::Process)? {
+                Held::Gone => {
+                    return Err(Error::Process(io::Error::from_raw_os_error(libc::ECHILD)));
+                }
+                Held::Ended(0) => {
+                    if self.survivors(child, entry)? {
+                        self.contain_or_hold(case, closing, child, entry)?;
+                    }
+                    return Ok(());
+                }
+                Held::Ended(_) | Held::Running => {}
+            }
+        } else {
+            let grace = if closing.closes_on_sigterm {
+                "not requested: the case had not reported the readiness its close handler prints"
+            } else {
+                "not requested: the case does not close on SIGTERM"
+            };
+            entry.insert("grace", Value::String(Text::from(grace)));
+        }
+        self.contain_or_hold(case, closing, child, entry)
+    }
+
+    /// `contain_or_hold` sends SIGSTOP and proves the stop for up to [`STOP_SECONDS`]. Where a member
+    /// still runs, `stopped` lists the running members, `containment.requested` is null, and
+    /// `contain_or_hold` calls [`Lane::hold`]. Where every member stopped, `containment` holds
+    /// [`Lane::contain`]'s record. On acknowledgement, `contain_or_hold` sends SIGKILL to the group
+    /// and waits up to [`KILLED`] on the lane's clock for the leader's end and an empty group, and the
+    /// ending step reaps or holds what is left; an unacknowledged containment goes to [`Lane::hold`].
+    ///
+    /// # Errors
+    ///
+    /// The admission of the leader, a signal, the stop proof, the containment, the hold, a clock
+    /// reading, a sleep or a read of the group fails, or another waiter reaped the leader (`ECHILD`).
+    pub(super) fn contain_or_hold(
+        &mut self,
+        case: &Case,
+        closing: &Closing,
+        child: &Child,
+        entry: &mut Object,
+    ) -> Result<(), Error> {
+        let pid = child.id();
+        let leader = Leader::new(child).map_err(Error::Custody)?;
+        send(&leader, GroupSignal::Stop).map_err(Error::Custody)?;
+        let limit = Duration::from_secs_f64(STOP_SECONDS);
+        let running = stopped(pid, limit, &self.proc, &mut self.clocks).map_err(Error::Custody)?;
+        if !running.is_empty() {
+            let members = python::repr(&Value::Array(
+                running.into_iter().map(Value::Integer).collect(),
+            ));
+            let seconds = repr_float(STOP_SECONDS);
+            let line = text!(
+                "members ",
+                members,
+                " still running ",
+                seconds,
+                " s after SIGSTOP"
+            );
+            entry.insert("stopped", Value::String(line));
+            let mut containment = Object::new();
+            containment.insert("requested", Value::Null);
+            containment.insert("acknowledged", Value::Bool(false));
+            let unasked = Text::from("not asked: the group had not stopped");
+            containment.insert("answer", Value::String(unasked));
+            entry.insert("containment", Value::Object(containment));
+            return self.hold(child, entry);
+        }
+        let every = Text::from("every member stopped before the controller was asked");
+        entry.insert("stopped", Value::String(every));
+        let containment = self.contain(case, closing, pid)?;
+        let acknowledged = containment.get("acknowledged") == Some(&Value::Bool(true));
+        entry.insert("containment", Value::Object(containment));
+        if !acknowledged {
+            return self.hold(child, entry);
+        }
+        send(&leader, GroupSignal::Kill).map_err(Error::Custody)?;
+        let start = self.clocks.monotonic_ns().map_err(Error::Clock)?;
+        let deadline = u128::from(start).saturating_add(KILLED.as_nanos());
+        let delivered = Delivered::new();
+        let mut record = Record::new(&delivered);
+        loop {
+            let ended = match held(pid).map_err(Error::Process)? {
+                Held::Gone => {
+                    return Err(Error::Process(io::Error::from_raw_os_error(libc::ECHILD)));
+                }
+                Held::Running => false,
+                Held::Ended(_) => !group_alive(&leader, &self.proc).map_err(Error::Processes)?,
+            };
+            let now = self.clocks.monotonic_ns().map_err(Error::Clock)?;
+            if ended || u128::from(now) >= deadline {
+                return Ok(());
+            }
+            self.clocks.sleep(&mut record, POLL).map_err(Error::Sleep)?;
+        }
+    }
+
+    /// `contain` builds the request `episode`, `profile`, `role`, `case`, `pid` and `restoration`, in
+    /// that order, and returns `requested`, `acknowledged` and `answer`: `no controller` where the lane
+    /// has none, the reason [`ask`] gave no answer, or `exit <code>: <output, stripped>`, acknowledged
+    /// for code 0 and the output `contained <id>` alone.
+    ///
+    /// # Errors
+    ///
+    /// [`ask`] fails.
+    fn contain(&mut self, case: &Case, closing: &Closing, pid: u32) -> Result<Object, Error> {
+        let mut request = Object::new();
+        let episode = Text::from_os(&self.role.episode);
+        request.insert("episode", Value::String(episode));
+        request.insert("profile", Value::String(self.role.profile.clone()));
+        request.insert("role", Value::String(self.role.name.clone()));
+        request.insert("case", Value::String(case.id.clone()));
+        request.insert("pid", Value::Integer(Integer::from(u64::from(pid))));
+        request.insert("restoration", closing.restoration.clone());
+        let request = Value::Object(request);
+        let mut containment = Object::new();
+        containment.insert("requested", request.clone());
+        containment.insert("acknowledged", Value::Bool(false));
+        let answer = match &closing.controller {
+            None => Text::from("no controller"),
+            Some(controller) => match ask(controller, "contain", &request, &mut self.clocks)? {
+                Asked::Unanswered(reason) => reason,
+                Asked::Answer { code, output } => {
+                    let answer = output.strip();
+                    let acknowledged = code == 0 && answer == text!("contained ", &case.id);
+                    containment.insert("acknowledged", Value::Bool(acknowledged));
+                    text!("exit ", code.to_string(), ": ", &answer)
+                }
+            },
+        };
+        containment.insert("answer", Value::String(answer));
+        Ok(containment)
+    }
+}
+
+#[cfg(test)]
+#[path = "close_tests.rs"]
+pub(super) mod tests;

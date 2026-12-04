@@ -1,0 +1,767 @@
+//! Each case starts its child, and each controller, as the test executable again under the role
+//! `role_of_the_closed_cases`, which reads its mode from the directory `ROLE` names. A case's child
+//! leads a group of its own and sets SIGKILL as its parent-death signal; [`Kept`] kills that group
+//! and reaps the child within [`LIMIT`] on return and on unwinding while the child is unreaped. The
+//! rows of `close_recorded.json` capture results from `scripts/hardware-lane.py` for children its
+//! recorder started; each case here replays one section of them on the live `/proc`, or on a
+//! written process table where the recorder replaced the script's stop proof or group check.
+
+use std::fs;
+use std::io::Write;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use super::Closing;
+use crate::hardware_host::{Clocks, System};
+use crate::hardware_run::Controller;
+use crate::hardware_run::held::{Held, held};
+use crate::hardware_run::lane::tests::{Place, role};
+use crate::hardware_run::{Case, Lane};
+use crate::host_stop::{Interrupted, Record};
+use crate::json::{self, Object, Value};
+use crate::process::Interrupt;
+use crate::restart::{Start as Token, started_again};
+use crate::text::Text;
+
+const STARTED: &str = "KESTRIKE_TOOLS_HARDWARE_CLOSE_STARTED";
+const ROLE: &str = "KESTRIKE_TOOLS_HARDWARE_CLOSE_ROLE";
+const CASE: &str = "hardware_run::close::tests::role_of_the_closed_cases";
+pub(crate) const LIMIT: Duration = Duration::from_secs(60);
+/// A PID above every PID a process of this host takes, for a member of a written table.
+pub(crate) const OUTSIDE: u32 = 4_194_303;
+const VOLATILE: [&str; 3] = ["monotonic_ns", "wall_diagnostic", "host"];
+
+extern "C" fn exit_0(_: libc::c_int) {
+    // SAFETY: `_exit` is async-signal-safe and ends the process at once.
+    unsafe { libc::_exit(0) }
+}
+
+extern "C" fn exit_1(_: libc::c_int) {
+    // SAFETY: `_exit` is async-signal-safe and ends the process at once.
+    unsafe { libc::_exit(1) }
+}
+
+fn on_sigterm(action: libc::sighandler_t) {
+    // SAFETY: `signal` takes a signal number and a disposition: `SIG_IGN` or a handler that calls
+    // `_exit` alone.
+    let previous = unsafe { libc::signal(libc::SIGTERM, action) };
+    assert_ne!(previous, libc::SIG_ERR, "the SIGTERM action is set");
+}
+
+fn start_member(ignoring: bool) -> Child {
+    let mut command = if ignoring {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "trap '' TERM; exec /usr/bin/sleep 120"]);
+        command
+    } else {
+        let mut command = Command::new("/usr/bin/sleep");
+        command.arg("120");
+        command
+    };
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("the member starts")
+}
+
+/// The role receives SIGKILL when its parent dies. On SIGTERM, `term-0` exits with status 0 and
+/// `term-1` with status 1. `term-fork` starts a member that ignores SIGTERM, then installs a handler
+/// that exits the role with status 0 on SIGTERM. `ignore-term` ignores SIGTERM and `wait` keeps its
+/// default. Modes that return from the match write `ran` and sleep for 120 seconds. `exit-0` and
+/// `fork-exit` write `ran` and exit 0; before writing `ran`, `fork-exit` starts a member.
+/// `observe-ready` prints an observation and the readiness line `READY`. Every other mode runs
+/// [`controlled`].
+#[test]
+fn role_of_the_closed_cases() {
+    if started_again(STARTED).is_none() {
+        return;
+    }
+    let directory = PathBuf::from(std::env::var_os(ROLE).expect("the role is given a directory"));
+    let mode = fs::read_to_string(directory.join("mode")).expect("the mode is read");
+    // SAFETY: `prctl` takes integer arguments and reads no memory of the caller.
+    let set = unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong) };
+    assert_eq!(set, 0, "the parent-death signal is set");
+    let ran = || fs::write(directory.join("ran"), "").expect("the role records its run");
+    match mode.as_str() {
+        "term-0" => on_sigterm(exit_0 as *const () as libc::sighandler_t),
+        "term-1" => on_sigterm(exit_1 as *const () as libc::sighandler_t),
+        "term-fork" => {
+            std::mem::forget(start_member(true));
+            on_sigterm(exit_0 as *const () as libc::sighandler_t);
+        }
+        "ignore-term" => on_sigterm(libc::SIG_IGN),
+        "wait" => {}
+        "pass" => {
+            ran();
+            return;
+        }
+        "exit-0" | "fork-exit" => {
+            if mode == "fork-exit" {
+                std::mem::forget(start_member(false));
+            }
+            ran();
+            std::process::exit(0);
+        }
+        "observe-ready" => println!("\nobserve: a 1\nREADY"),
+        controller => controlled(&directory, controller),
+    }
+    ran();
+    thread::sleep(Duration::from_secs(120));
+}
+
+fn controlled(directory: &Path, mode: &str) -> ! {
+    let words: Vec<String> = std::env::args().collect();
+    let [.., verb, request] = words.as_slice() else {
+        panic!("the controller is given a verb and a request");
+    };
+    fs::write(directory.join("asked"), format!("{verb}\n{request}\n")).expect("asked");
+    fs::write(directory.join("pid"), std::process::id().to_string()).expect("pid");
+    let open = |path: &str| {
+        fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .expect("the controller's output opens")
+    };
+    let mut answer = open("/proc/self/fd/3");
+    let mut said = |bytes: &[u8]| answer.write_all(bytes).expect("the answer is written");
+    let code = match mode {
+        "ack" => {
+            said(b"contained the::case\n");
+            0
+        }
+        "padded" => {
+            said(b"  contained the::case \n\n");
+            0
+        }
+        "other" => {
+            said(b"nope\n");
+            0
+        }
+        "invalid" => {
+            said(b"\xffcontained\n");
+            0
+        }
+        "exit-3" => {
+            said(b"contained the::case\n");
+            3
+        }
+        "stderr" => {
+            let mut error = open("/proc/self/fd/2");
+            error.write_all(b"contained the::case\n").expect("written");
+            0
+        }
+        "silent" => {
+            thread::sleep(Duration::from_secs(120));
+            0
+        }
+        "helper" => {
+            std::mem::forget(helper(open("/proc/self/fd/3")));
+            0
+        }
+        "signal" => {
+            // SAFETY: `raise` takes a signal number and reads no memory of the caller; SIGTERM keeps
+            // its default action in the controller, so the role ends by it.
+            unsafe { libc::raise(libc::SIGTERM) };
+            thread::sleep(Duration::from_secs(120));
+            0
+        }
+        other => panic!("no mode {other}"),
+    };
+    std::process::exit(code)
+}
+
+fn helper(output: fs::File) -> Child {
+    Command::new("/usr/bin/sleep")
+        .arg("120")
+        .stdin(Stdio::null())
+        .stdout(output)
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("the helper starts")
+}
+
+#[test]
+fn the_closed_role_runs_only_with_the_token_of_its_start() {
+    crate::restart::role_needs_its_token(
+        module_path!(),
+        "role_of_the_closed_cases",
+        STARTED,
+        &[ROLE],
+        &|directory| fs::write(directory.join("mode"), "pass").expect("the mode is written"),
+        "the mode is read",
+    );
+}
+
+/// On drop, a child that `held` still finds unreaped gets SIGKILL to its group, which also ends a
+/// stopped member, and `Kept` polls `try_wait` until it reaps the child, meets an error, or
+/// reaches [`LIMIT`].
+pub(crate) struct Kept {
+    pub(crate) child: Child,
+    pub(crate) directory: PathBuf,
+    _token: Token,
+}
+
+impl Drop for Kept {
+    fn drop(&mut self) {
+        if held(self.child.id()).is_ok_and(|state| state == Held::Gone) {
+            return;
+        }
+        let group = libc::pid_t::try_from(self.child.id()).expect("a pid fits pid_t");
+        // SAFETY: `group` is the PID of the child this value holds unreaped, so it names that
+        // child's group.
+        unsafe { libc::killpg(group, libc::SIGKILL) };
+        let begun = Instant::now();
+        while matches!(self.child.try_wait(), Ok(None)) && begun.elapsed() < LIMIT {
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+fn role_words() -> Vec<std::ffi::OsString> {
+    let executable = std::env::current_exe().expect("the test executable is named");
+    let mut words = vec![executable.into_os_string()];
+    words.extend(["--exact", CASE, "--test-threads=1", "--nocapture"].map(Into::into));
+    words
+}
+
+fn directory(scratch: &Path, name: &str, mode: &str) -> PathBuf {
+    let directory = scratch.join(name);
+    fs::create_dir(&directory).expect("the role directory is made");
+    fs::write(directory.join("mode"), mode).expect("the mode is written");
+    directory
+}
+
+pub(crate) fn until(what: &str, condition: impl Fn() -> bool) {
+    let begun = Instant::now();
+    while !condition() {
+        assert!(begun.elapsed() < LIMIT, "{what} within {LIMIT:?}");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// `started` starts the role in `mode` as the leader of a group of its own with its streams on the
+/// null device, and returns once it wrote `ran` and, for `exit-0` and `fork-exit`, once it exited.
+pub(crate) fn started(place: &Place, mode: &str) -> Kept {
+    let directory = directory(&place.scratch.0, "case", mode);
+    let token = Token::new(STARTED);
+    let words = role_words();
+    let child = Command::new(&words[0])
+        .args(&words[1..])
+        .env(STARTED, token.place())
+        .env(ROLE, &directory)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .expect("the role starts");
+    let kept = Kept {
+        child,
+        directory,
+        _token: token,
+    };
+    until("the role ran", || kept.directory.join("ran").exists());
+    if mode == "exit-0" || mode == "fork-exit" {
+        until("the role exited", || {
+            matches!(held(kept.child.id()), Ok(Held::Ended(_)))
+        });
+    }
+    kept
+}
+
+/// The command and the environment of one start of the role in `mode` through
+/// [`Lane::supervise`], with the token the child claims.
+pub(crate) struct Supervisable {
+    pub(crate) argv: Vec<std::ffi::OsString>,
+    pub(crate) environ: crate::environ::Environ,
+    _token: Token,
+}
+
+pub(crate) fn supervisable(place: &Place, mode: &str) -> Supervisable {
+    let directory = directory(&place.scratch.0, "case", mode);
+    let token = Token::new(STARTED);
+    let environ = vec![
+        ("PATH".into(), "/usr/bin:/bin".into()),
+        (STARTED.into(), token.place().as_os_str().to_owned()),
+        (ROLE.into(), directory.into_os_string()),
+    ];
+    Supervisable {
+        argv: role_words(),
+        environ,
+        _token: token,
+    }
+}
+
+/// The controller claims the start token that `Asking` holds.
+pub(crate) struct Asking {
+    pub(crate) directory: PathBuf,
+    pub(crate) controller: Controller,
+    _token: Token,
+}
+
+/// `asking` names the role in `mode` as a controller with a window of `seconds`: `env` sets
+/// `STARTED` to the token's path and `ROLE` to the role directory, and `sh` points descriptor 3 at
+/// the controller's standard output and the test executable's own standard output at the null
+/// device.
+pub(crate) fn asking(scratch: &Path, mode: &str, seconds: f64) -> Asking {
+    let directory = directory(scratch, "controller", mode);
+    let token = Token::new(STARTED);
+    let assigned = |name: &str, path: &Path| Text::from(format!("{name}={}", path.display()));
+    let mut words = vec![
+        Text::from("/usr/bin/env"),
+        assigned(STARTED, token.place()),
+        assigned(ROLE, &directory),
+        Text::from("/bin/sh"),
+        Text::from("-c"),
+        Text::from("exec \"$0\" \"$@\" 3>&1 >/dev/null"),
+    ];
+    words.extend(role_words().iter().map(|word| Text::from_os(word)));
+    let command = crate::shell::join(&words);
+    let controller = Controller::new(&command, seconds).expect("the controller's words");
+    Asking {
+        directory,
+        controller,
+        _token: token,
+    }
+}
+
+/// `Fast` reads the system's monotonic clock plus one second for each earlier reading, and returns
+/// from each sleep at once.
+#[derive(Default)]
+pub(crate) struct Fast(std::cell::Cell<u64>);
+
+impl Clocks for Fast {
+    fn monotonic_ns(&self) -> std::io::Result<u64> {
+        let reads = self.0.get();
+        self.0.set(reads + 1);
+        Ok(System.monotonic_ns()? + reads * 1_000_000_000)
+    }
+
+    fn wall(&self) -> f64 {
+        System.wall()
+    }
+
+    fn sleep(&mut self, _: &mut Record<'_>, _: Duration) -> Result<(), Interrupted> {
+        Ok(())
+    }
+}
+
+/// `record` writes a 23-field `stat` record of `pid` in the group `pgid` with the start time 7,
+/// and the same record as its one task.
+pub(crate) fn record(proc: &Path, pid: u32, state: &str, pgid: u32) {
+    let mut fields = vec![state.to_owned(), "1".to_owned(), pgid.to_string()];
+    fields.extend(std::iter::repeat_n("0".to_owned(), 16));
+    fields.extend(["7".to_owned(), "0".to_owned()]);
+    let line = format!("{pid} (case) {}\n", fields.join(" "));
+    let task = proc
+        .join(pid.to_string())
+        .join("task")
+        .join(pid.to_string());
+    fs::create_dir_all(&task).expect("the task directory is made");
+    fs::write(task.join("stat"), &line).expect("the task record is written");
+    fs::write(proc.join(pid.to_string()).join("stat"), line).expect("the record is written");
+}
+
+pub(crate) fn rows(section: &str) -> Vec<Object> {
+    let document = json::parse(include_str!("close_recorded.json")).expect("the rows are JSON");
+    let Value::Object(document) = document else {
+        panic!("the recorded file is an object");
+    };
+    let Some(Value::Array(rows)) = document.get(section) else {
+        panic!("the recorded file holds {section}");
+    };
+    rows.iter()
+        .map(|row| match row {
+            Value::Object(row) => row.clone(),
+            other => panic!("a row of {section} is an object, not {other:?}"),
+        })
+        .collect()
+}
+
+fn string(text: &str) -> Value {
+    Value::String(Text::from(text))
+}
+
+/// `digits_masked` writes `<pgid>` in place of each run of digits that equals `pid`.
+fn digits_masked(text: &str, pid: &str) -> String {
+    let mut masked = String::new();
+    let bytes = text.as_bytes();
+    let mut at = 0;
+    while let Some(code) = text[at..].chars().next() {
+        let before = at > 0 && bytes[at - 1].is_ascii_digit();
+        let after = bytes.get(at + pid.len()).is_some_and(u8::is_ascii_digit);
+        if !pid.is_empty() && text[at..].starts_with(pid) && !before && !after {
+            masked.push_str("<pgid>");
+            at += pid.len();
+        } else {
+            masked.push(code);
+            at += code.len_utf8();
+        }
+    }
+    masked
+}
+
+/// `masked` writes `<pgid>` in place of each integer equal to `pid` and each such run of digits in
+/// a text, and `<scratch>` in place of the scratch directory's path in a text.
+pub(crate) fn masked(value: &Value, pid: &str, scratch: &str) -> Value {
+    match value {
+        Value::Integer(integer) if integer.to_string() == pid => string("<pgid>"),
+        Value::String(text) => match text.to_str() {
+            Some(text) => string(&digits_masked(&text.replace(scratch, "<scratch>"), pid)),
+            None => value.clone(),
+        },
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|item| masked(item, pid, scratch))
+                .collect(),
+        ),
+        Value::Object(members) => {
+            let mut object = Object::new();
+            for (key, member) in members.iter() {
+                let key = digits_masked(&key.to_string(), pid);
+                object.insert(key.as_str(), masked(member, pid, scratch));
+            }
+            Value::Object(object)
+        }
+        other => other.clone(),
+    }
+}
+
+/// `agrees` compares objects by their members in any order, and a recorded text that holds
+/// `[Errno`, the text of a Python `OSError`, by the part ahead of it, which `ours` must begin with.
+pub(crate) fn agrees(ours: &Value, script: &Value) -> bool {
+    match (ours, script) {
+        (Value::String(ours), Value::String(script)) => {
+            let (ours, script) = (ours.to_string(), script.to_string());
+            match script.split_once("[Errno") {
+                Some((ahead, _)) => ours.starts_with(ahead),
+                None => ours == script,
+            }
+        }
+        (Value::Array(ours), Value::Array(script)) => {
+            ours.len() == script.len() && ours.iter().zip(script).all(|(a, b)| agrees(a, b))
+        }
+        (Value::Object(ours), Value::Object(script)) => {
+            ours.len() == script.len()
+                && script.iter().all(|(key, value)| {
+                    let key = key.to_string();
+                    ours.get(&key).is_some_and(|ours| agrees(ours, value))
+                })
+        }
+        (ours, script) => ours == script,
+    }
+}
+
+pub(crate) fn stable(value: &Value) -> Value {
+    match value {
+        Value::Object(event) => {
+            let mut kept = Object::new();
+            for (key, member) in event.iter() {
+                if !VOLATILE.iter().any(|volatile| *key == *volatile) {
+                    kept.insert(key.clone(), member.clone());
+                }
+            }
+            Value::Object(kept)
+        }
+        other => other.clone(),
+    }
+}
+
+pub(crate) struct Inputs<'i> {
+    pub(crate) case: &'i Case,
+    pub(crate) closing: &'i Closing,
+    pub(crate) child: Option<&'i Child>,
+    pub(crate) relayed: &'i mut Vec<(PathBuf, u64)>,
+    pub(crate) entry: &'i mut Object,
+}
+
+fn member<'r>(row: &'r Object, name: &str) -> &'r Value {
+    row.get(name).unwrap_or(&Value::Null)
+}
+
+fn text_member(row: &Object, name: &str) -> Option<String> {
+    match member(row, name) {
+        Value::String(text) => Some(text.to_string()),
+        _ => None,
+    }
+}
+
+/// `markers` reads each marker of `custody` and writes, for its `members`, the sorted list of
+/// `<pgid>` for the member `pid` and `<member>` for each other.
+fn markers(custody: &Path, pid: &str) -> Value {
+    let Ok(listed) = fs::read_dir(custody) else {
+        return Value::Null;
+    };
+    let mut names: Vec<String> = listed
+        .map(|entry| {
+            entry
+                .expect("an entry lists")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .filter(|name| name.ends_with(".json"))
+        .collect();
+    names.sort();
+    let mut files = Object::new();
+    for name in names {
+        let text = fs::read_to_string(custody.join(&name)).expect("a marker reads");
+        let Value::Object(mut marker) = json::parse(&text).expect("a marker is JSON") else {
+            panic!("a marker is an object");
+        };
+        if let Some(Value::Object(members)) = marker.get("members") {
+            let mut labels: Vec<&str> = members
+                .iter()
+                .map(|(key, _)| if *key == pid { "<pgid>" } else { "<member>" })
+                .collect();
+            labels.sort_unstable();
+            let labels = labels.into_iter().map(string).collect();
+            marker.insert("members", Value::Array(labels));
+        }
+        files.insert(name.as_str(), Value::Object(marker));
+    }
+    Value::Object(files)
+}
+
+/// `custody_alone` keeps the custody of each group marker and the whole kill marker.
+fn custody_alone(markers: &Value) -> Value {
+    let Value::Object(files) = markers else {
+        return markers.clone();
+    };
+    let mut kept = Object::new();
+    for (name, marker) in files.iter() {
+        match marker {
+            Value::Object(marker) if !name.to_string().starts_with("killed-") => {
+                let mut custody = Object::new();
+                custody.insert("custody", member(marker, "custody").clone());
+                kept.insert(name.clone(), Value::Object(custody));
+            }
+            other => kept.insert(name.clone(), other.clone()),
+        }
+    }
+    Value::Object(kept)
+}
+
+/// `replay` creates the place and entry, configures a controller if the row names `controller`,
+/// starts a child if the row names `mode`, and runs `call` on a lane over the live `/proc`, or over
+/// a written table where the recorder replaced `stopped` or `group_alive`. It asserts that the
+/// returned value, the entry, the first failure, the held list, the markers and any recorded
+/// controller request agree with the row. For a case with a child, `replay` then checks that the
+/// case's group is held under its marker or contains at most its leader, and that any controller
+/// process it started was reaped.
+pub(crate) fn replay<C: Clocks>(
+    row: &Object,
+    clocks: C,
+    call: impl FnOnce(&mut Lane<'_, C>, Inputs<'_>) -> Value,
+) {
+    let name = text_member(row, "name").expect("a row has a name");
+    let place = Place::new("close-row");
+    if member(row, "custody_file") == &Value::Bool(true) {
+        fs::write(&place.custody, "").expect("the custody path is a file");
+    }
+    let observer = match text_member(row, "observer").as_deref() {
+        Some("log") => place.observer.clone(),
+        Some("blocked") => {
+            fs::write(place.scratch.0.join("file"), "").expect("the file is written");
+            place.scratch.0.join("file/observer")
+        }
+        _ => PathBuf::new(),
+    };
+    let seconds = match member(row, "seconds") {
+        Value::Float(seconds) => *seconds,
+        other => panic!("{name}: the window is a float, not {other:?}"),
+    };
+    let asking = match text_member(row, "controller") {
+        Some(mode) if !mode.starts_with('/') => Some(asking(&place.scratch.0, &mode, seconds)),
+        _ => None,
+    };
+    let controller = match (&asking, text_member(row, "controller")) {
+        (Some(asking), _) => Some(asking.controller.clone()),
+        (None, Some(path)) => Some(Controller::new(&Text::from(path), seconds).expect("words")),
+        (None, None) => None,
+    };
+    let Value::Object(declared) = member(row, "case") else {
+        panic!("{name}: the row holds its case");
+    };
+    let closing = Closing::new(declared, controller).expect("the case's close is admitted");
+    let case = crate::hardware_run::lane::tests::case("30");
+    let kept = text_member(row, "mode").map(|mode| started(&place, &mode));
+    let pid = kept.as_ref().map_or(0, |kept| kept.child.id());
+    let patched = member(row, "patched").clone();
+    let table = patched != Value::Array(Vec::new());
+    if patched == Value::Array(vec![string("stopped")]) {
+        record(&place.proc, pid, "T", pid);
+        record(&place.proc, OUTSIDE, "R", pid);
+    } else if table {
+        record(&place.proc, pid, "Z", pid);
+        record(&place.proc, OUTSIDE, "T", pid);
+    }
+    let proc = if table {
+        place.proc.clone()
+    } else {
+        PathBuf::from("/proc")
+    };
+    let interrupt = Interrupt::new();
+    let host = place.host(&proc, observer.as_os_str());
+    let mut lane = Lane::new(&host, role("owner", "{}"), &interrupt, clocks).expect("a lane");
+    let Value::Object(mut entry) = member(row, "entry_given").clone() else {
+        panic!("{name}: the row holds its entry");
+    };
+    let mut relayed = Vec::new();
+    if let Value::Object(streams) = member(row, "streams") {
+        for (stream, written) in streams.iter() {
+            let Value::Array(written) = written else {
+                panic!("{name}: a stream is its text and offset");
+            };
+            let (Value::String(text), Value::Integer(offset)) = (&written[0], &written[1]) else {
+                panic!("{name}: a stream is its text and offset");
+            };
+            let path = place.scratch.0.join(stream.to_string());
+            fs::write(&path, text.to_string()).expect("the stream is written");
+            relayed.push((path, offset.to_string().parse().expect("an offset")));
+        }
+    }
+    let inputs = Inputs {
+        case: &case,
+        closing: &closing,
+        child: kept.as_ref().map(|kept| &kept.child),
+        relayed: &mut relayed,
+        entry: &mut entry,
+    };
+    let returned = call(&mut lane, inputs);
+    agreed(row, &name, &lane, &place, table, pid, returned, entry);
+    if let Some(kept) = &kept {
+        let marked = place.custody.join(format!("{pid}.json")).exists();
+        let held = lane.held().iter().any(|(group, _)| *group == pid);
+        let leader = crate::hardware_host::Leader::new(&kept.child).expect("the leader");
+        let alive = crate::hardware_host::group_alive(&leader, Path::new("/proc")).expect("read");
+        assert!(
+            (held && (marked || !place.custody.is_dir())) || (!held && (table || !alive)),
+            "{name}: the group is held under its marker or has ended"
+        );
+    }
+    if let Some(asking) = &asking
+        && let Ok(pid) = fs::read_to_string(asking.directory.join("pid"))
+    {
+        let pid = pid.parse().expect("the controller's pid");
+        assert_eq!(
+            held(pid).ok(),
+            Some(Held::Gone),
+            "{name}: the controller is reaped"
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn agreed<C: Clocks>(
+    row: &Object,
+    name: &str,
+    lane: &Lane<'_, C>,
+    place: &Place,
+    table: bool,
+    pid: u32,
+    returned: Value,
+    mut entry: Object,
+) {
+    if let Some(requested) = entry.get("close_requested") {
+        assert!(
+            matches!(requested, Value::Float(_)),
+            "{name}: {requested:?}"
+        );
+        entry.insert("close_requested", string("<monotonic>"));
+    }
+    if let Some(killed) = entry.get("killed") {
+        let killed = stable(killed);
+        entry.insert("killed", killed);
+    }
+    if let Some(Value::Array(events)) = entry.get("observed") {
+        let events = events.iter().map(stable).collect();
+        entry.insert("observed", Value::Array(events));
+    }
+    let held = lane
+        .held()
+        .iter()
+        .map(|(group, custody)| {
+            let group = Value::Integer(crate::json::Integer::from(u64::from(*group)));
+            Value::Array(vec![group, Value::String(custody.clone())])
+        })
+        .collect();
+    let first = lane
+        .first_failure()
+        .cloned()
+        .map_or(Value::Null, Value::String);
+    let asked = fs::read_to_string(place.scratch.0.join("controller/asked"))
+        .map_or(Value::Null, |asked| string(&asked));
+    let pid = if pid == 0 {
+        String::new()
+    } else {
+        pid.to_string()
+    };
+    let scratch = place.scratch.0.display().to_string();
+    let mut ours = markers(&place.custody, &pid);
+    let mut script = member(row, "markers").clone();
+    if table {
+        ours = custody_alone(&ours);
+        script = custody_alone(&script);
+    }
+    let compared = [
+        ("returned", returned, member(row, "returned").clone()),
+        ("entry", Value::Object(entry), member(row, "entry").clone()),
+        ("first_failure", first, member(row, "first_failure").clone()),
+        ("held", Value::Array(held), member(row, "held").clone()),
+        ("markers", ours, script),
+        ("asked", asked, member(row, "asked").clone()),
+    ];
+    for (what, ours, script) in compared {
+        let ours = masked(&ours, &pid, &scratch);
+        assert!(
+            agrees(&ours, &script),
+            "{name}: the {what} differ\nours:   {}\nscript: {}",
+            json::line(&ours),
+            json::line(&script)
+        );
+    }
+}
+
+fn closed<C: Clocks>(lane: &mut Lane<'_, C>, inputs: Inputs<'_>) -> Value {
+    let child = inputs.child.expect("a case's child");
+    if let Err(error) = lane.close(inputs.case, inputs.closing, child, inputs.entry) {
+        panic!("the close ends: {error}");
+    }
+    Value::Null
+}
+
+fn contained<C: Clocks>(lane: &mut Lane<'_, C>, inputs: Inputs<'_>) -> Value {
+    let child = inputs.child.expect("a case's child");
+    if let Err(error) = lane.contain_or_hold(inputs.case, inputs.closing, child, inputs.entry) {
+        panic!("the containment ends: {error}");
+    }
+    Value::Null
+}
+
+#[test]
+fn every_recorded_close_sets_the_script_s_members_and_sentences() {
+    for row in rows("close") {
+        replay(&row, System, closed);
+    }
+}
+
+/// In `nobody but the exited leader`, `contain_or_hold` finds the group empty, asks the controller,
+/// and the hold returns at its group check. In `a member runs past the proof`, a written table shows
+/// a member that still runs, on a clock that passes the stop proof's limit.
+#[test]
+fn every_recorded_containment_sets_the_script_s_members_and_sentences() {
+    for row in rows("contain_or_hold") {
+        if member(&row, "patched") == &Value::Array(Vec::new()) {
+            replay(&row, System, contained);
+        } else {
+            replay(&row, Fast::default(), contained);
+        }
+    }
+}

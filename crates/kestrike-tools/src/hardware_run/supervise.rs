@@ -46,10 +46,11 @@ pub enum Ended {
 #[must_use = "the case's group stays unheld until the ending step runs"]
 #[derive(Debug)]
 pub struct Supervised {
-    child: Child,
+    pub(super) child: Child,
     started: Option<u64>,
     ended: Result<Ended, Error>,
     closed: bool,
+    pub(super) relayed: Vec<(std::path::PathBuf, u64)>,
 }
 
 impl Supervised {
@@ -173,16 +174,21 @@ impl<C: Clocks> Lane<'_, C> {
         }
         let started = self.clocks.monotonic_ns().map_err(Error::Clock);
         let at = started.as_ref().ok().copied();
+        let mut relayed = vec![(start.stdout.to_owned(), 0)];
+        if start.stderr != start.stdout {
+            relayed.push((start.stderr.to_owned(), 0));
+        }
         let ended = match (marked, started) {
             (Err(error), _) => Err(Error::Custody(error)),
             (Ok(_), Err(error)) => Err(error),
-            (Ok(_), Ok(started)) => self.watch(case, entry, &child, start, started),
+            (Ok(_), Ok(started)) => self.watch(case, entry, &child, start, started, &mut relayed),
         };
         Ok(Supervised {
             child,
             started: at,
             ended,
             closed: false,
+            relayed,
         })
     }
 
@@ -193,11 +199,8 @@ impl<C: Clocks> Lane<'_, C> {
         child: &Child,
         start: &Start<'_>,
         started: u64,
+        relayed: &mut [(std::path::PathBuf, u64)],
     ) -> Result<Ended, Error> {
-        let mut relayed = vec![(start.stdout.to_owned(), 0)];
-        if start.stderr != start.stdout {
-            relayed.push((start.stderr.to_owned(), 0));
-        }
         let mut ready_at = None;
         let delivered = Delivered::new();
         let mut record = Record::new(&delivered);
@@ -206,7 +209,7 @@ impl<C: Clocks> Lane<'_, C> {
                 Held::Running => {}
                 Held::Ended(status) => {
                     self.note_ready(case, entry, start, &mut ready_at)?;
-                    self.note_observations(case, entry, &mut relayed)?;
+                    self.note_observations(case, entry, relayed)?;
                     let descendants = self.survivors(child, entry)?;
                     return Ok(Ended::Exited {
                         status,
@@ -219,7 +222,7 @@ impl<C: Clocks> Lane<'_, C> {
             }
             let stop = match self.note_ready(case, entry, start, &mut ready_at)? {
                 Some(stop) => Some(stop),
-                None => self.note_observations(case, entry, &mut relayed)?,
+                None => self.note_observations(case, entry, relayed)?,
             };
             if let Some(stop) = stop {
                 return Ok(Ended::Stopped(stop));
@@ -325,7 +328,7 @@ impl<C: Clocks> Lane<'_, C> {
         stop
     }
 
-    fn survivors(&self, child: &Child, entry: &mut Object) -> Result<bool, Error> {
+    pub(super) fn survivors(&self, child: &Child, entry: &mut Object) -> Result<bool, Error> {
         let leader = Leader::new(child).map_err(Error::Custody)?;
         let alive = group_alive(&leader, &self.proc).map_err(Error::Processes)?;
         if alive {
@@ -387,11 +390,11 @@ impl<C: Clocks> Lane<'_, C> {
         now.map(drop).and(ended)
     }
 
-    fn holds(&self, pid: u32) -> bool {
+    pub(super) fn holds(&self, pid: u32) -> bool {
         self.held.iter().any(|(group, _)| *group == pid)
     }
 
-    fn hold(&mut self, child: &Child, entry: &mut Object) -> Result<(), Error> {
+    pub(super) fn hold(&mut self, child: &Child, entry: &mut Object) -> Result<(), Error> {
         let leader = Leader::new(child).map_err(Error::Custody)?;
         self.custody
             .hold(&leader, entry, &mut self.held, &mut self.clocks)
