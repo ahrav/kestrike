@@ -2,6 +2,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -12,7 +13,7 @@ use super::exercise::{
     started, tenure_record,
 };
 use super::inputs::Base;
-use super::ledger::{Book, Header, LEDGER, Ledger};
+use super::ledger::{Book, Header, LEDGER, Ledger, lock_refusal};
 use super::ops::{Local, Op, Ops, Outcome, Request};
 use super::owner::{Opened, Shape, Storages, clean_stop, open, stop};
 use super::owner_tests::Scratch;
@@ -73,6 +74,21 @@ fn beside<'p>(open: &'p Opening, ledger: &'p Ledger) -> Option<Peer<'p>> {
 
 fn header(base: &Base) -> Header {
     Header::new(&base.run, base.cycle, SEED, KEYS)
+}
+
+const HELD: Duration = Duration::from_secs(2);
+
+fn unheld<T>(mut step: impl FnMut() -> Result<T, String>) -> Result<T, String> {
+    let held = lock_refusal(std::fs::TryLockError::WouldBlock);
+    let began = Instant::now();
+    loop {
+        match step() {
+            Err(refused) if refused == held && began.elapsed() < HELD => {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            done => return done,
+        }
+    }
 }
 
 struct Direct<'d, 't, 's, 'a> {
@@ -245,7 +261,7 @@ impl Cycle {
     }
 
     fn ledger(&self) -> (Ledger, Book) {
-        Book::open(self.dir(), &header(&self.base))
+        unheld(|| Book::open(self.dir(), &header(&self.base)))
             .unwrap()
             .unwrap()
     }
@@ -875,16 +891,20 @@ fn fill_ends_where_the_owner_refuses_and_check_where_no_owner_answers() {
     let pattern = pattern();
     let (warm, refused) = cycle.tenure(&mut rig, End::Clean, |call| {
         let call = call.unwrap();
-        let again = fill(
-            call,
-            cycle.dir(),
-            (&header(&cycle.base), cycle.session()),
-            &pattern,
-        );
+        let again = unheld(|| {
+            fill(
+                &mut *call,
+                cycle.dir(),
+                (&header(&cycle.base), cycle.session()),
+                &pattern,
+            )
+        });
         assert!(again.unwrap_err().contains("written once"));
         let mut other = cycle.base.clone();
         other.run = "made-run-2".to_owned();
-        assert!(Book::open(cycle.dir(), &header(&other)).is_err());
+        let another = unheld(|| Book::open(cycle.dir(), &header(&other)).map(drop));
+        let form = "the ledger is of another form, run, cycle, seed or key count";
+        assert_eq!(another, Err(form.to_owned()));
         let held = std::fs::read(cycle.dir().join(LEDGER)).unwrap();
         std::fs::remove_file(cycle.dir().join(LEDGER)).unwrap();
         let refused = fill(
