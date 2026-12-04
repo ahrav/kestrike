@@ -678,6 +678,119 @@ fn the_lane_judges_receipts_under_the_revision_the_gate_names() {
     );
 }
 
+static LANE_RUN: LazyLock<Object> = LazyLock::new(|| {
+    match json::parse_unique(include_str!("lane_recorded.json")).expect("the recorded run is JSON")
+    {
+        Value::Object(document) => document,
+        other => panic!("the recorded run is an object, not {other:?}"),
+    }
+});
+
+fn lane_receipts(dir: &Path, label: &str, instances: [&str; 2]) -> Value {
+    let place = dir.to_str().expect("the scratch path is UTF-8");
+    let mut paths = Vec::new();
+    for ((role, receipt), instance) in ["owner", "client"]
+        .into_iter()
+        .zip(items(at(&LANE_RUN, "receipts")))
+        .zip(instances)
+    {
+        let placed = json::line(receipt).replace("@scratch@", place);
+        let mut receipt = json::parse_unique(&placed).expect("the placed receipt is JSON");
+        let Value::Object(members) = &mut receipt else {
+            panic!("a receipt is an object");
+        };
+        let Some(Value::Object(hardware)) = members.get_mut("hardware") else {
+            panic!("a receipt holds its hardware section");
+        };
+        let Some(Value::Object(host)) = hardware.get_mut("host") else {
+            panic!("a hardware section holds its host");
+        };
+        host.insert("instance", text(instance));
+        let path = dir.join(format!("{label}-{role}.json"));
+        file(&path, json::line(&receipt).as_bytes());
+        paths.push(text(path.to_str().expect("the scratch path is UTF-8")));
+    }
+    Value::Array(paths)
+}
+
+#[test]
+fn the_real_lane_admits_two_receipts_the_hardware_lane_wrote_once_its_roles_name_two_hosts() {
+    let manifest = utf8(at(&LANE_RUN, "manifest"));
+    let digest = python::hexdigest(manifest.as_bytes());
+    let receipts = items(at(&LANE_RUN, "receipts"));
+    for receipt in receipts {
+        let hardware = members(at(members(receipt), "hardware"));
+        assert_eq!(utf8(at(hardware, "manifest_sha256")), digest);
+    }
+    let document = json::parse_unique(&manifest).expect("the recorded manifest is JSON");
+    let row = string(at(
+        members(at(
+            members(at(members(&receipts[0]), "hardware")),
+            "platform",
+        )),
+        "row",
+    ));
+    let devices = members(at(
+        members(at(
+            members(at(
+                members(at(members(&document), "platforms")),
+                &row.to_string(),
+            )),
+            "envelope",
+        )),
+        "devices",
+    ));
+    let [(function, _)] = devices.iter().collect::<Vec<_>>()[..] else {
+        panic!("the recorded row's envelope names one device");
+    };
+    let functions = Value::Array(vec![Value::Array(vec![Value::String(function.clone())])]);
+    let scratch = Scratch::new("hit-gate-lane");
+    let samples = utf8(at(&LANE_RUN, "samples"));
+    file(&scratch.0.join("run.samples"), samples.as_bytes());
+    let revision = string(at(&LANE_RUN, "revision"));
+    let admitted = |label: &str, instances: [&str; 2]| {
+        let run = object_of(vec![
+            ("receipts", lane_receipts(&scratch.0, label, instances)),
+            ("workload", text("request-weighted")),
+        ]);
+        admit(
+            &lane,
+            &document,
+            &Text::from(digest.as_str()),
+            members(&run),
+            &Text::from("gate-1"),
+            revision,
+            7,
+        )
+    };
+    let refusal = admitted("shared", ["i-one", "i-one"])
+        .expect_err("roles on one instance give no run of a remote client");
+    assert_eq!(refusal.kind(), Kind::Refused, "{refusal}");
+    let sentence = refusal.sentence().to_string();
+    assert!(
+        sentence.contains("roles share the host 'i-one'"),
+        "{sentence}"
+    );
+    let run = admitted("apart", ["i-owner", "i-client"]).expect("the lane's run is admitted");
+    assert_eq!(
+        run.file(),
+        &Text::from(python::hexdigest(samples.as_bytes()))
+    );
+    assert_eq!(run.samples().len(), 5);
+    for (role, instance, volumes, address) in [
+        ("owner", "i-owner", text("vol-0abc"), "10.0.1.5"),
+        ("client", "i-client", Value::Null, "10.0.1.7"),
+    ] {
+        let expected = object_of(vec![
+            ("instance", text(instance)),
+            ("functions", functions.clone()),
+            ("volumes", Value::Array(vec![volumes])),
+            ("address", text(address)),
+        ]);
+        assert_eq!(run.identity_of(&text(role)), Some(&expected), "{role}");
+    }
+}
+
 /// The declared publish cell of the same manifest is the control.
 #[test]
 fn an_undeclared_cell_is_refused_beside_a_declared_one() {
