@@ -1858,13 +1858,14 @@ fn a_volume_of_an_earlier_format_ends_in_a_retirement_request_and_a_fresh_start_
             &["ForeignFormat { slot: A, version: 32771 }"],
             "warm {warm}"
         );
-        // The seeded capture is recorded with the store version of the record's first version where that version
-        // names the boot checkpoint, and with none where the record names no checkpoint.
+        // The seeded capture landed at zero, below the record's first store version, whether that version names
+        // the boot checkpoint or none.
         let seeded = report.evidence.captures[FAULTED].first();
         let first = report.evidence.shard_versions[FAULTED].1[0];
+        assert!(first > 0, "warm {warm}");
         assert_eq!(
-            seeded.map(|&(.., published)| published),
-            Some(warm.then_some(first)),
+            seeded.map(|&(.., landed)| landed),
+            Some(Some(0)),
             "warm {warm}"
         );
         assert_eq!(

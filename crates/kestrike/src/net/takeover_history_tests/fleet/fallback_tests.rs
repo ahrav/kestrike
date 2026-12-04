@@ -584,9 +584,21 @@ fn a_witness_of_another_scenario_reads_its_shards_history_by_id_and_fails_withou
         swept.is_some_and(|(eligible, served)| eligible > 0 && served == eligible),
         "{swept:?}"
     );
-    let unfiled = format!("shard {returned} holds no single history");
+    let host = zone.zones.restarts[0].1;
+    let unbumped = format!("shard {returned} host {host}");
     assert_eq!(
         hosts::expected(&cut),
+        Verdict::Fail(hosts::NO_BUMP, unbumped)
+    );
+    let mut doubled = zone.clone();
+    let again = (doubled.evidence.histories.iter())
+        .find(|(shard, _)| *shard == id)
+        .cloned()
+        .expect("the returning shard's history");
+    doubled.evidence.histories.push(again);
+    let unfiled = format!("shard {returned} holds no single history");
+    assert_eq!(
+        hosts::expected(&doubled),
         Verdict::Fail(hosts::COLD_RETURN, unfiled)
     );
 }
@@ -642,9 +654,10 @@ fn an_empty_history_earns_no_witness_and_fails_each_rule_that_reads_it() {
     );
     let zone = run_shared(&Config::zone_loss(1)).expect("a run that ends");
     let returned = zone.zones.restarts[0].0;
+    let host = zone.zones.restarts[0].1;
     assert_eq!(
         emptied(&zone, returned),
-        failed(hosts::COLD_RETURN, returned)
+        Verdict::Fail(hosts::NO_BUMP, format!("shard {returned} host {host}"))
     );
 }
 

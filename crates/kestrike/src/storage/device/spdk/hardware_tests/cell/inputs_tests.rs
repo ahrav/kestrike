@@ -24,7 +24,7 @@ pub(crate) fn fifo(path: &Path) {
     assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
 }
 
-fn admitted(scratch: &Scratch) -> HashMap<String, String> {
+pub(crate) fn admitted(scratch: &Scratch) -> HashMap<String, String> {
     let mut whole = variables(&scratch.path().join("state"));
     let workload = scratch.path().join("workload.json");
     std::fs::write(&workload, WORKLOAD).unwrap();
@@ -41,7 +41,7 @@ fn given(whole: &HashMap<String, String>, changes: &[(&str, &str)]) -> HashMap<S
     changed
 }
 
-fn refusal(whole: &HashMap<String, String>, changes: &[(&str, &str)]) -> Option<String> {
+pub(crate) fn refusal(whole: &HashMap<String, String>, changes: &[(&str, &str)]) -> Option<String> {
     let changed = given(whole, changes);
     on_low_cpus(|| checked(&|name| changed.get(name).cloned().map(Into::into)).err())
 }
@@ -126,6 +126,7 @@ fn each_variable_is_read_once() {
     let mut whole = variables(scratch.path());
     whole.insert("KESTRIKE_CELL_CLASS".to_owned(), "candidate".to_owned());
     whole.insert("KESTRIKE_CELL_TARGETS".to_owned(), "/t.json".to_owned());
+    whole.insert("KESTRIKE_CELL_SHAPE".to_owned(), "/s.json".to_owned());
     let lookups = RefCell::new(HashMap::<String, u32>::new());
     let counted = |name: &str| {
         *lookups.borrow_mut().entry(name.to_owned()).or_default() += 1;
@@ -134,6 +135,7 @@ fn each_variable_is_read_once() {
     let read = Inputs::read(&counted).unwrap();
     assert_eq!(read.device.to_str(), Some("/dev/nvme1n1"));
     assert_eq!(read.targets, Some("/t.json".into()));
+    assert_eq!(read.shape, Some("/s.json".into()));
     let lookups = lookups.into_inner();
     assert_eq!(lookups.len(), whole.len());
     assert!(lookups.values().all(|&count| count == 1), "{lookups:?}");
@@ -141,6 +143,7 @@ fn each_variable_is_read_once() {
     for (name, first) in [
         ("KESTRIKE_CELL_DEVICE", "/dev/../etc/passwd"),
         ("KESTRIKE_CELL_TARGETS", "relative.json"),
+        ("KESTRIKE_CELL_SHAPE", "relative.json"),
     ] {
         let asked = RefCell::new(0);
         let changing = |asked_name: &str| {
@@ -206,7 +209,7 @@ fn a_variable_that_is_present_and_undecodable_is_refused_by_its_name() {
     );
     let source = include_str!("measure.rs");
     assert!(
-        source.contains("command(&|name| std::env::var_os(name))")
+        source.contains("command(&|name| std::env::var_os(name), &ebs)")
             && !source.contains("std::env::var("),
         "the measure command reads the process environment through `var_os` alone"
     );

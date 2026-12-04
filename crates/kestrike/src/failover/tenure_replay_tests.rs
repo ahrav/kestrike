@@ -22,14 +22,15 @@
 //! After every step the stored shard record's owner, `E` and standby equal the model's, each attempt stands at the
 //! request or device call its phase names or ended with the result its phase names, the device events of each
 //! attempt are the ones the steps so far name, the attempts whose fencer connected are the model's `deviceActs`,
-//! an attempt issued a Register, an Acquire or a preempt only if the model's `fencing` holds it, and
+//! the attempts that issued a Register, an Acquire or a preempt are the ones the model's `fencing` holds, and
 //! `ServingAuthority::admit` answers `Ok` for exactly the attempts the model has `active` past their fencing
 //! boundary. A first acquisition is compared from its first `freshWrite`, the step at which `Fresh::run` returns
-//! its boundary value; the model's boundary is `freshReport`. Where `fencing` holds an attempt that has issued no
-//! fencing command, the steps of `BEHIND`, the registrant table the attempt's driver double holds equals the
-//! model's. Each step must be one that the trace's recipe entry for it records, by its event and by the entry's
-//! arguments. The section "Replay against the fencer and the serving authority" of `quint/README.md` lists the
-//! requests with no model step of their own.
+//! its boundary value; the model's boundary is `freshReport`. A restart on the lineage arm stands, after its
+//! bump's reply, at its Register where the model's process holds `registered` false and at its volume reread
+//! where it holds it true: the model and `Restart::run` both register only where Report #1 listed no registration
+//! of the own key. Each step must be one that the trace's recipe entry for it records, by its event and by the
+//! entry's arguments. The section "Replay against the fencer and the serving authority" of `quint/README.md` lists
+//! the requests with no model step of their own.
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -264,12 +265,14 @@ fn host_of(name: &str) -> Result<usize, String> {
         ))
 }
 
-/// One model process: its host, its phase and the key it captured for its preempt.
+/// One model process: its host, its phase, the key it captured for its preempt, and for a restart on the lineage
+/// arm whether its Report #1 listed a registration of its own key.
 #[derive(Debug, Clone)]
 struct Proc {
     host: usize,
     phase: String,
     prkey: String,
+    registered: bool,
 }
 
 fn procs(st: &Value) -> Result<BTreeMap<u64, Proc>, String> {
@@ -280,12 +283,14 @@ fn procs(st: &Value) -> Result<BTreeMap<u64, Proc>, String> {
         .map(|row| {
             let (id, q) = (row[0].as_u64().ok_or("a process number")?, &row[1]);
             let text = |field: &str| q[field].as_str().ok_or(format!("process {id}'s {field}"));
+            let registered = q["registered"].as_bool();
             Ok((
                 id,
                 Proc {
                     host: host_of(text("host")?)?,
                     phase: text("phase")?.to_owned(),
                     prkey: text("prkey")?.to_owned(),
+                    registered: registered.ok_or(format!("process {id}'s registered"))?,
                 },
             ))
         })
@@ -362,13 +367,10 @@ fn events(table: &Control, connected: bool, pairs: [Pair; 3]) -> Vec<String> {
     log
 }
 
-/// The device wait `call` of an attempt: its device events, and the registrant table and reservation type its
-/// driver double holds, the table the attempt's commands left.
+/// The device wait `call` of an attempt, with its device events.
 fn asked(call: &'static str, table: &Control, connected: bool, pairs: [Pair; 3]) -> Asked {
     let log = events(table, connected, pairs);
-    let held = table.borrow();
-    let table = (held.entries.clone(), held.rtype);
-    Asked { call, log, table }
+    Asked { call, log }
 }
 
 /// The status a device call the model fails completes with.
@@ -705,11 +707,9 @@ struct Attempt {
     /// sequence ended or its process stopped.
     op: Option<Op>,
     fb: Receiver<Fb>,
-    /// The device events the steps so far name, and the events and the registrant table the attempt's driver
-    /// double sent last.
+    /// The device events the steps so far name, and the events the attempt's driver double sent last.
     expect: Vec<String>,
     seen: Vec<String>,
-    table: (Vec<Registrant>, u8),
     /// The keys of the sequence's reads the replay answered.
     read: BTreeSet<Key>,
     /// The shard write the model holds as this attempt's request, and the store's outcome once it decided it.
@@ -733,7 +733,6 @@ impl Attempt {
             fb,
             expect: Vec::new(),
             seen: Vec::new(),
-            table: (Vec::new(), 0),
             read: BTreeSet::new(),
             write: None,
             outcome: None,
@@ -909,7 +908,6 @@ impl Replay {
                 Message::Write(key, write) => Reply::Write(self.store.clone().write(key, write)),
                 Message::Device(asked) => {
                     attempt.seen.clone_from(&asked.log);
-                    attempt.table.clone_from(&asked.table);
                     match asked.call {
                         "done" => {}
                         call @ ("driver" | "outstanding" | "unconnected") => {
@@ -1206,7 +1204,8 @@ impl Replay {
             (_, "withdrawn") => &["fb", "serving"],
             (Kind::Fresh, "active") | (Kind::Takeover, "bumped") | (_, "records") => &["start"],
             (_, "ready" | "preempted") => &["report"],
-            (Kind::Restart, "bumped") if attempt.arm => &["register", "read"],
+            (Kind::Restart, "bumped") if attempt.arm && q.registered => &["read"],
+            (Kind::Restart, "bumped") if attempt.arm => &["register"],
             (Kind::Restart, "bumped") => &["preempt"],
             (_, "registered") => &["read"],
             (_, "refused") => &["refused"],
@@ -1219,10 +1218,8 @@ impl Replay {
     }
 
     /// Compares the Rust with the model state `st`: the stored record, and for every process where its attempt
-    /// stands, its device events, whether its fencer connected and fenced, and what `admit` answers it. Returns
-    /// the attempts the model's `fencing` holds before the code issued their first fencing command; for each of
-    /// them the registrant table its driver double holds must equal the model's.
-    fn compare(&self, st: &Value) -> Result<Vec<u64>, String> {
+    /// stands, its device events, whether its fencer connected and fenced, and what `admit` answers it.
+    fn compare(&self, st: &Value) -> Result<(), String> {
         let (stored, (owner, e, standby)) = (self.stored()?, record(st)?);
         let named = (stored.owner, u64::from(stored.attempts)) == (host(owner), e)
             && (self.fresh || stored.standby == standby.map(host));
@@ -1239,7 +1236,6 @@ impl Replay {
                 "the model's processes are {model:?}, the attempts {replay:?}"
             ));
         }
-        let mut behind = Vec::new();
         for (id, q) in &procs {
             let attempt = &self.attempts[id];
             let fb = at(var(st, "fb"), *id, "fb")?.is_some();
@@ -1282,14 +1278,9 @@ impl Replay {
                     ));
                 }
                 (false, true) => {
-                    let (mut code, model) = (attempt.table.clone(), self.table(st)?);
-                    code.0.sort_by_key(|entry| entry.cntlid);
-                    if code != model {
-                        return Err(format!(
-                            "attempt {id}'s device table is {code:?} where the model alone fenced, the model's {model:?}"
-                        ));
-                    }
-                    behind.push(*id);
+                    return Err(format!(
+                        "the model's fencing holds attempt {id}, which issued no fencing command"
+                    ));
                 }
                 _ => {}
             }
@@ -1310,7 +1301,7 @@ impl Replay {
                 }
             }
         }
-        Ok(behind)
+        Ok(())
     }
 }
 
@@ -1347,15 +1338,12 @@ fn closed(answers: &Answers) -> Result<(), String> {
     }
 }
 
-/// What one replayed trace reached: its root, the event of each step, the action its recipe names for it, and
-/// each `(step, attempt)` at which the model's `fencing` held an attempt whose fencer had issued no fencing
-/// command yet.
+/// What one replayed trace reached: its root, the event of each step and the action its recipe names for it.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Replayed {
     root: String,
     acts: Vec<String>,
     recipe: Vec<String>,
-    behind: Vec<(usize, u64)>,
 }
 
 /// Replays the trace `json` under `driver`. A step that is not one the recipe's entry for it records, by its event
@@ -1376,27 +1364,21 @@ fn replay(json: &str, driver: Driver) -> Result<Replayed, String> {
     for (step, pair) in states.windows(2).enumerate() {
         let step = step + 1;
         let act = var(&pair[1], "ev")["act"].as_str().ok_or("ev.act")?;
-        let recorded = |behind: Vec<u64>| {
+        let recorded = |()| {
             let entry = recipe.get(step - 1).and_then(Value::as_str);
             let entry = entry.ok_or("fixture recipe")?;
             let action = named(entry, &pair[0], &pair[1]);
-            Ok((
-                behind,
-                action
-                    .ok_or(format!("the recipe names {entry}"))?
-                    .to_owned(),
-            ))
+            Ok(action
+                .ok_or(format!("the recipe names {entry}"))?
+                .to_owned())
         };
-        let (behind, action) = replay
+        let action = replay
             .step(&pair[0], &pair[1])
             .and_then(|()| replay.compare(&pair[1]))
             .and_then(recorded)
             .map_err(|error| format!("{act} at {step}: {error}"))?;
         replayed.acts.push(act.to_owned());
         replayed.recipe.push(action);
-        replayed
-            .behind
-            .extend(behind.into_iter().map(|id| (step, id)));
     }
     if recipe.len() != replayed.recipe.len() {
         return Err("fixture recipe".into());
@@ -1412,35 +1394,19 @@ fn fixture(name: &str) -> &'static str {
         .1
 }
 
-/// The steps at which the model's `fencing` holds an attempt whose fencer has issued no fencing command: the
-/// model's `restartRegister` always registers, and `Restart::run` registers only where its Report #1 listed no
-/// record of the own pair. Here the restart's own pair was registered by its host's stopped takeover, so the
-/// restart's first fencing command is its preempt, two steps later. At each of these steps the table the
-/// attempt's driver double holds equals the model's (`Replay::compare`).
-const BEHIND: [(&str, usize, u64); 2] = [
-    ("takeover_crash_registered_then_arm", 12, 3),
-    ("takeover_crash_registered_then_arm", 13, 3),
-];
-
 /// Every committed trace replays. Together the traces start from both roots, their recipes name every action the
 /// generator admits in a recipe, each decision action by its own name, and they reach every event those actions
-/// record. The model's `fencing` runs ahead of the code's fencing commands at the steps of `BEHIND` alone.
+/// record.
 #[test]
 fn committed_tenure_traces_replay_and_reach_every_mapped_action() {
     let (mut roots, mut reached, mut named) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
-    let (mut behind, mut failed) = (Vec::new(), Vec::new());
+    let mut failed = Vec::new();
     for (name, trace) in FIXTURES {
         match replay(trace, Driver::Faithful) {
             Ok(replayed) => {
                 roots.insert(replayed.root);
                 reached.extend(replayed.acts);
                 named.extend(replayed.recipe);
-                behind.extend(
-                    replayed
-                        .behind
-                        .into_iter()
-                        .map(|(step, id)| (name, step, id)),
-                );
             }
             Err(error) => failed.push(format!("{name}: {error}")),
         }
@@ -1451,7 +1417,6 @@ fn committed_tenure_traces_replay_and_reach_every_mapped_action() {
     assert_eq!(roots, set(&["fresh", "serving"]));
     assert_eq!(named, set(&ACTIONS));
     assert_eq!(reached, set(&EVENTS));
-    assert_eq!(behind, BEHIND);
 }
 
 #[test]
@@ -1510,6 +1475,10 @@ fn row(map: &mut Value, key: u64) -> &mut Value {
 fn without(set: &mut Value, key: u64) {
     let members = set["#set"].as_array_mut().unwrap();
     members.retain(|member| *member != number(key));
+}
+
+fn with(set: &mut Value, key: u64) {
+    set["#set"].as_array_mut().unwrap().push(number(key));
 }
 
 /// The committed trace `name` after `edit`, replayed faithfully.
@@ -1691,18 +1660,36 @@ fn negative_control_an_altered_tenure_trace_fails_at_the_altered_state() {
     );
 }
 
-/// At a step where the model's `fencing` runs ahead of the code, a model table that differs from the table the
-/// code's commands left fails the replay: here the model's table without the key the code found registered.
+/// The arm's Register falls where the model's `restartRegister` issues it, and nowhere else. On the trace whose
+/// restart finds its own key registered by its host's stopped takeover the model issues none, and on the trace
+/// whose takeover stopped before its Register it issues one. Each of the two, with the other's reading written
+/// into its states, fails: at the bump's reply where the process's `registered` alone is altered, since the
+/// sequence stands at the call the Report it took decides, and at the Register's step where `fencing` alone is.
 #[test]
-fn negative_control_a_pinned_step_whose_tables_differ_fails_the_tenure_replay() {
-    let (name, step, _) = BEHIND[0];
-    let differs = altered(name, |trace| {
-        let regs = &mut state(trace, step, "rc")["regs"]["#set"];
-        regs.as_array_mut().unwrap().retain(|key| key != "h2");
-    });
-    let error = differs.unwrap_err();
-    let expected = "restartRegister at 12: attempt 3's device table is ";
-    assert!(error.starts_with(expected), "{error}");
+fn negative_control_a_register_the_model_places_elsewhere_fails_the_tenure_replay() {
+    let (listed, unlisted) = (
+        "takeover_crash_registered_then_arm",
+        "takeover_crash_then_arm",
+    );
+    let registered = |trace: &mut Value, index: usize, value: bool| {
+        row(state(trace, index, "procs"), 3)["registered"] = value.into();
+    };
+    assert_eq!(
+        altered(listed, |trace| registered(trace, 11, false)).unwrap_err(),
+        "reply at 11: attempt 3 stands at read, the model's bumped at [\"register\"]"
+    );
+    assert_eq!(
+        altered(unlisted, |trace| registered(trace, 10, true)).unwrap_err(),
+        "reply at 10: attempt 3 stands at register, the model's bumped at [\"read\"]"
+    );
+    assert_eq!(
+        altered(listed, |trace| with(state(trace, 12, "fencing"), 3)).unwrap_err(),
+        "restartRegister at 12: the model's fencing holds attempt 3, which issued no fencing command"
+    );
+    assert_eq!(
+        altered(unlisted, |trace| without(state(trace, 11, "fencing"), 3)).unwrap_err(),
+        "restartRegister at 11: attempt 3 issued a fencing command the model's fencing lacks"
+    );
 }
 
 /// A fencer that connects before its sequence starts fails where the attempt's first device events reach the
