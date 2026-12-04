@@ -695,13 +695,19 @@ fn each_wait_of_a_remote_ends_at_its_limit() {
 }
 
 fn shifted() -> (impl FnMut() -> Option<u64> + Send + 'static, Shift) {
+    shifted_over(clock_us)
+}
+
+fn shifted_over(
+    mut base: impl FnMut() -> Option<u64> + Send + 'static,
+) -> (impl FnMut() -> Option<u64> + Send + 'static, Shift) {
     let shift = Shift(Arc::new(std::sync::Mutex::new([0; 3])));
     let read = shift.clone();
     let clock = move || {
         let mut held = read.0.lock().unwrap();
         let [offset, stride, readings] = &mut *held;
         *readings += 1;
-        let reading = clock_us()? + *offset;
+        let reading = base()? + *offset;
         *offset += *stride;
         Some(reading)
     };
@@ -835,11 +841,13 @@ fn a_reply_of_its_own_id_past_the_limit_ends_the_remote() {
     assert_eq!(peer.join().unwrap().len(), 2);
 }
 
-/// The owner pauses reads after the probe, so the oversized request fills the socket buffers. When the send times out mid-line, `Remote` rejects the next call locally.
-#[test]
-fn a_send_that_ends_part_written_ends_the_remote() {
-    let scratch = Scratch::new();
-    let listener = UnixListener::bind(scratch.path().join(SOCKET)).unwrap();
+type Unread = (
+    std::sync::mpsc::Sender<()>,
+    std::thread::JoinHandle<Vec<u8>>,
+);
+
+fn unread_behind_the_probe(dir: &Path) -> Unread {
+    let listener = UnixListener::bind(dir.join(SOCKET)).unwrap();
     let (hold, held) = std::sync::mpsc::channel::<()>();
     let peer = std::thread::spawn(move || {
         let (stream, _) = listener.accept().unwrap();
@@ -853,6 +861,14 @@ fn a_send_that_ends_part_written_ends_the_remote() {
         std::io::Read::read_to_end(&mut reader, &mut rest).unwrap();
         rest
     });
+    (hold, peer)
+}
+
+/// The owner pauses reads after the probe, so the oversized request fills the socket buffers. When the send times out mid-line, `Remote` rejects the next call locally.
+#[test]
+fn a_send_that_ends_part_written_ends_the_remote() {
+    let scratch = Scratch::new();
+    let (hold, peer) = unread_behind_the_probe(scratch.path());
     let run = "r".repeat(4 << 20);
     let (clock, shift) = shifted();
     let mut remote = Remote::connect(scratch.path(), (&run, 4, 9), 8, (clock, LIMIT)).unwrap();
@@ -876,6 +892,29 @@ fn a_send_that_ends_part_written_ends_the_remote() {
         rest.len()
     );
     assert!(line.as_bytes().starts_with(&rest));
+}
+
+#[test]
+fn a_send_to_a_full_socket_writes_again_behind_a_timed_out_write_and_the_reading_at_its_end_ends_it()
+ {
+    let scratch = Scratch::new();
+    let (hold, peer) = unread_behind_the_probe(scratch.path());
+    let run = "r".repeat(4 << 20);
+    let limit = u64::try_from(LIMIT.as_micros()).unwrap();
+    let (clock, shift) = shifted_over(|| Some(0));
+    shift.stride(limit / 3000);
+    let mut remote = Remote::connect(scratch.path(), (&run, 4, 9), 8, (clock, LIMIT)).unwrap();
+    shift.stride(limit / 4);
+    let before = shift.readings();
+    assert_eq!(remote.start(0, asked(Op::Fill, 1, 1)), Some(Outcome::Error));
+    let readings = shift.readings() - before;
+    assert_eq!(
+        readings, 5,
+        "the send's start, its three writes and the reading at its end"
+    );
+    drop(remote);
+    drop(hold);
+    assert!(!peer.join().unwrap().is_empty(), "the first write's bytes");
 }
 
 /// The owner answers the session check and then stays connected and silent. The clock passes the span after the first send, so the step ends at the operation's own limit; a send whose second clock reading is past its end writes nothing.

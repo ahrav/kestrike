@@ -1158,6 +1158,18 @@ fn a_parent_swap_on_low_cpus() {
 #[test]
 fn the_owner_s_input_check_refuses_a_thread_that_may_use_one_cpu_alone() {
     use crate::storage::CpuSet;
+    let source = include_str!("commands.rs");
+    let from = source.find("pub(crate) fn owner_by(").unwrap();
+    let body = &source[from..];
+    let body = &body[..body.find("\n}\n").unwrap()];
+    let read_at = body.find("let pair = cpus()?;").unwrap();
+    let held: Vec<&str> = body[read_at..].lines().take(3).map(str::trim).collect();
+    let set = [
+        "let pair = cpus()?;",
+        "startable(&pair)?;",
+        "shape.cpus = Some(pair);",
+    ];
+    assert_eq!((&held[..], body.matches("cpus()").count()), (&set[..], 1));
     let _quiet = super::binding::spawn_quiet();
     let host = super::binding::Host::system();
     let (scratch, mut vars) = launchable_in(private_scratch());
@@ -4347,6 +4359,9 @@ fn fill_and_check_refuse_a_consistent_peer_of_another_run_or_cycle_than_the_cell
             assert!(!cell.dir().join(written).exists(), "{header:?}: {written}");
         }
     }
+    let usage: Vec<&str> = super::exercise::USAGE.split_whitespace().collect();
+    let stated = "fill and check refuse a peer whose open record names another run or cycle than this cell's open record;";
+    assert!(usage.join(" ").contains(stated), "the usage's peer lines");
 }
 
 /// `check` validates the peer pair before creating the local ledger. A run mismatch or an out-of-pattern fill yields exit 2 and empty output. After a successful local fill with a matching pair, `check` reports `reason_code` `check:6`.

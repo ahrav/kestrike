@@ -3245,11 +3245,12 @@ fn a_successor_whose_two_cells_name_two_runs_or_cycles_is_refused_from_either_ce
     let former = ledger_of(lines(&pattern.acts()[..3], &[old; 3]));
     let own = ledger_of(lines(&based.acts()[..3], &[new; 3]));
     let (before, after) = (opening(Opened::Cold, old), opening(Opened::Cold, new));
-    let boundary = Some(Boundary {
-        last_seq: Some(2),
-        replies: &[],
-    });
+    let blank = ledger_of(Vec::new());
     let histories = |(before, former): (&Opening, &Ledger), (after, own): (&Opening, &Ledger)| {
+        let boundary = Some(Boundary {
+            last_seq: former.lines.last().map(|line| line.seq),
+            replies: &[],
+        });
         let case = |pattern, (open, ledger), peer: (&Opening, &Ledger)| {
             let case = Case {
                 pattern,
@@ -3268,7 +3269,6 @@ fn a_successor_whose_two_cells_name_two_runs_or_cycles_is_refused_from_either_ce
         (successor, predecessor)
     };
     let named = (Ok(()), Ok(()));
-    assert_eq!(histories((&before, &former), (&after, &own)), named);
     let renamed = |open: &Opening, ledger: &Ledger, run: &str, cycle: u64| {
         let (mut open, mut ledger) = (open.clone(), ledger.clone());
         (open.run, open.cycle) = (run.to_owned(), cycle);
@@ -3277,16 +3277,37 @@ fn a_successor_whose_two_cells_name_two_runs_or_cycles_is_refused_from_either_ce
     };
     let refused = "the peer's open record is of another run or cycle than this cell's";
     let refusal = (Err(refused.to_owned()), Err(refused.to_owned()));
-    for (run, cycle) in [("made-run-2", 4), ("made-run-1", 5)] {
-        let (moved, theirs) = renamed(&before, &former, run, cycle);
-        let of_former = histories((&moved, &theirs), (&after, &own));
-        assert_eq!(of_former, refusal, "the former's cell names {run} {cycle}");
-        let (moved, mine) = renamed(&after, &own, run, cycle);
-        let of_successor = histories((&before, &former), (&moved, &mine));
-        assert_eq!(
-            of_successor, refusal,
-            "the successor's cell names {run} {cycle}"
-        );
+    let own_two = Err("the open record and ledger are of two runs or cycles".to_owned());
+    let peers_two = Err("the peer's open record and ledger are of two runs or cycles".to_owned());
+    for (former, own) in [(&former, &own), (&blank, &blank)] {
+        let held = (former.lines.len(), own.lines.len());
+        assert_eq!(histories((&before, former), (&after, own)), named);
+        for (run, cycle) in [("made-run-2", 4), ("made-run-1", 5), ("MADE-RUN-1", 4)] {
+            let (moved, theirs) = renamed(&before, former, run, cycle);
+            let of_former = histories((&moved, &theirs), (&after, own));
+            assert_eq!(
+                of_former, refusal,
+                "the former's cell names {run} {cycle}, over {held:?} lines"
+            );
+            let of_its_open = histories((&moved, former), (&after, own));
+            assert_eq!(
+                of_its_open,
+                (peers_two.clone(), own_two.clone()),
+                "the former's open record alone names {run} {cycle}, over {held:?} lines"
+            );
+            let (moved, mine) = renamed(&after, own, run, cycle);
+            let of_successor = histories((&before, former), (&moved, &mine));
+            assert_eq!(
+                of_successor, refusal,
+                "the successor's cell names {run} {cycle}, over {held:?} lines"
+            );
+            let of_its_open = histories((&before, former), (&moved, own));
+            assert_eq!(
+                of_its_open,
+                (own_two.clone(), peers_two.clone()),
+                "the successor's open record alone names {run} {cycle}, over {held:?} lines"
+            );
+        }
     }
 }
 
