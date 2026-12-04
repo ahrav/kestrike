@@ -4,7 +4,7 @@
 
 use kestrike_tools::json::{self, Value};
 
-use super::fixture::{CAUSE, Fixture, patch_of, shown, text_of, write_plant};
+use super::fixture::{CAUSE, Fixture, patch_of, quoted, shown, text_of, write_plant};
 
 const OTHER_PROOF: [(&str, &str); 1] = [("proof", "\"b::test\"")];
 const CHECKOUT_LOCK: &str = "# the checkout's resolution\n";
@@ -712,6 +712,7 @@ fn a_tracked_lockfile_of_the_run_s_bytes_is_taken_in_the_proof_s_worktree_and_bo
     };
     let mut fx = Fixture::new();
     std::fs::write(fx.repo.join(".gitignore"), "").expect("written");
+    fx.git(&["add", "--force", "Cargo.lock"]);
     fx.commit("a head that tracks its Cargo.lock");
     assert_eq!(fx.git(&["ls-files", "Cargo.lock"]), "Cargo.lock\n");
     assert_eq!(judged(&mut fx), judged(&mut Fixture::new()));
@@ -750,11 +751,18 @@ fn a_tracked_lockfile_of_the_run_s_bytes_is_taken_in_the_proof_s_worktree_and_bo
 /// added once and removed.
 #[test]
 fn a_failed_proof_setup_is_kept_and_every_plant_reports_its_first_cause() {
+    const REASON: &str = "the proof's worktree holds a Cargo.lock that is no regular file equal to \
+                          the checkout's Cargo.lock";
+    let past = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1);
     for row in ["other bytes", "a link", "a directory"] {
         let mut fx = Fixture::new();
         std::fs::write(fx.repo.join(".gitignore"), "").expect("written");
         let (lock, target) = (fx.repo.join("Cargo.lock"), fx.scratch.join("outside.lock"));
         std::fs::write(&target, CHECKOUT_LOCK).expect("written");
+        let opened = std::fs::File::options().write(true).open(&target);
+        opened
+            .and_then(|file| file.set_modified(past))
+            .expect("the time is set");
         if row == "a link" {
             std::fs::remove_file(&lock).expect("removed");
             std::os::unix::fs::symlink(&target, &lock).expect("linked");
@@ -763,6 +771,7 @@ fn a_failed_proof_setup_is_kept_and_every_plant_reports_its_first_cause() {
             std::fs::create_dir(&lock).expect("made");
             std::fs::write(lock.join("member"), "").expect("written");
         }
+        fx.git(&["add", "--force", "Cargo.lock"]);
         fx.commit("a head that tracks Cargo.lock");
         let working = if row == "other bytes" {
             "# another resolution\n"
@@ -775,27 +784,41 @@ fn a_failed_proof_setup_is_kept_and_every_plant_reports_its_first_cause() {
             std::fs::remove_file(&lock).expect("removed");
         }
         std::fs::write(&lock, working).expect("written");
-        let added = fx.scratch.join("added");
-        let (name, path) = fx.git_shim("add", &format!("echo \"$*\" >> {}", added.display()));
+        let proof_tree = fx.work.join("proof/tree");
+        let (added, kept) = (fx.scratch.join("added"), fx.scratch.join("kept"));
+        let action = format!(
+            "verb=\n    for arg in \"$@\"; do\n      case \"$arg\" in add|remove) verb=$arg ;; esac\n      \
+             if [ \"$arg\" = {tree} ] && [ \"$verb\" = add ]; then\n        echo added >> {added}\n      \
+             elif [ \"$arg\" = {tree} ] && [ ! -e {kept} ] && [ ! -L {kept} ]; then\n        \
+             cp -RP {tree}/Cargo.lock {kept}\n      fi\n    done",
+            tree = quoted(&proof_tree),
+            added = quoted(&added),
+            kept = quoted(&kept),
+        );
+        let (name, path) = fx.git_shim("worktree", &action);
         let done = fx.run(&["p-miss", "p-catch"], &[(name, &path)]);
         assert_eq!(done.code, 3, "{row}: {}", done.stderr);
         for name in ["p-miss", "p-catch"] {
-            fx.verdict(
-                name,
-                "no verdict",
-                "the proof's worktree holds a Cargo.lock that is no regular file equal to the \
-                 checkout's Cargo.lock",
-            );
+            let plant = fx.verdict(name, "no verdict", REASON);
+            let reason = text_of(plant.get("reason").expect("a reason"));
+            assert_eq!(reason, REASON, "{row}");
         }
-        let proof_tree = fx.work.join("proof/tree").display().to_string();
-        let lines = std::fs::read_to_string(&added).expect("the adds are logged");
-        let adds = lines
-            .lines()
-            .filter(|line| line.split_whitespace().any(|word| word == proof_tree))
-            .count();
-        assert_eq!(adds, 1);
+        let adds = std::fs::read_to_string(&added).expect("the adds are logged");
+        assert_eq!(adds, "added\n", "{row}");
+        if row == "other bytes" {
+            let found = std::fs::symlink_metadata(&kept).expect("the entry was kept");
+            assert!(found.is_file(), "{row}");
+            let read = std::fs::read_to_string(&kept).expect("reads");
+            assert_eq!(read, CHECKOUT_LOCK, "{row}");
+        } else if row == "a link" {
+            let destination = std::fs::read_link(&kept).expect("the link was kept");
+            assert_eq!(destination, target, "{row}");
+        } else {
+            let member = std::fs::read_to_string(kept.join("member"));
+            assert_eq!(member.expect("the directory was kept"), "", "{row}");
+        }
         assert!(fx.proof_log().is_empty());
-        assert!(!fx.work.join("proof/tree").exists());
+        assert!(!proof_tree.exists());
         assert_eq!(
             std::fs::read_to_string(&lock).expect("reads"),
             working,
@@ -803,6 +826,8 @@ fn a_failed_proof_setup_is_kept_and_every_plant_reports_its_first_cause() {
         );
         let kept = std::fs::read_to_string(&target).expect("the link's target reads");
         assert_eq!(kept, CHECKOUT_LOCK, "{row}");
+        let modified = std::fs::metadata(&target).and_then(|found| found.modified());
+        assert_eq!(modified.expect("a time"), past, "{row}");
     }
 }
 
