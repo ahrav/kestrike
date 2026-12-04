@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 17 |
+| Revision | 18 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -473,8 +473,10 @@ volume of the zone holds that volume's replacement (CORRELATED-HOLD, `failover/l
   `entries.metadata` reads `unsupported`, `format-mismatch`, `slot-unreadable` or `unloadable`, or
   `foreign-format` with no retirement request, or `entries.ended` reads `fault`, with the entry held: the attach
   refused the volume's stored roots or its load, and the hold is no impairment hold. Route the entry by
-  [RB-blocker step 3](RB-blocker.md#step-3-open-the-section-of-the-check), which sends it to step M1 and its
-  escalation, and not by RB-blocker step 1, which sends a `VolumeImpaired` row back to step V1. Retain the root
+  [RB-blocker step 3](RB-blocker.md#step-3-open-the-section-of-the-check), which sends a root refusal, a `fault`
+  and an `unloadable` entry beside `entries.load_refusal` `stale-write` to step M1 and its escalation, and every
+  other `unloadable` entry to the recovery guide's `load-refused` row and its escalation, and not by RB-blocker
+  step 1, which sends a `VolumeImpaired` row back to step V1. Retain the root
   slots, the shard record and the volume, and stop this path before step V4. A provider case for the impairment
   (step V3) is a separate act: it resolves no root refusal and licenses no format, retirement or I/O enable.
 - **Retry or reconcile:** none.
