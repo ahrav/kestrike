@@ -93,6 +93,9 @@ fn a_receipt_whose_guard_cannot_look_up_the_state_or_store_directory_is_refused_
         fs::metadata(&missing).unwrap_err()
     );
     let mut results = Vec::new();
+    let mode = <fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode;
+    let (lookup_only, owner_all) = (mode(0o500), mode(0o700));
+    fs::set_permissions(&outside, lookup_only).unwrap();
     for (case, receipt, state, expected) in [
         (
             "a store path that resolves in a loop",
@@ -118,6 +121,7 @@ fn a_receipt_whose_guard_cannot_look_up_the_state_or_store_directory_is_refused_
         let hook_kept = BEFORE_REMOVAL.take().is_some();
         results.push((case, refusal, expected, hook_kept, lookup(&receipt)));
     }
+    fs::set_permissions(&outside, owner_all).unwrap();
     fs::remove_dir_all(&outside).unwrap();
     fs::remove_file(&looped).unwrap();
     remove(&state);
@@ -220,6 +224,34 @@ fn an_existing_receipt_beside_a_state_directory_it_cannot_list_is_refused_and_ke
             &b"an earlier receipt"[..]
         ),
         "the alias scan names the state directory it cannot list and leaves the receipt's bytes"
+    );
+}
+
+#[test]
+fn an_existing_receipt_beside_a_soak_store_it_cannot_list_is_refused_and_keeps_its_bytes() {
+    // Root lists a directory whatever its mode, so only another user reaches the refusal.
+    if fs::metadata("/proc/self").unwrap().uid() == 0 {
+        return;
+    }
+    let state = state("receipt-store-unlisted");
+    let store = state.join(STORE_DIR);
+    fs::create_dir(&store).unwrap();
+    let mode = <fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode;
+    fs::set_permissions(&store, mode(0o300)).unwrap();
+    let existing = state.join("receipt");
+    fs::write(&existing, b"an earlier receipt").unwrap();
+    let refusal = open_receipt(&existing, &state).err();
+    let kept = fs::read(&existing).unwrap();
+    fs::set_permissions(&store, mode(0o700)).unwrap();
+    remove(&state);
+    let denied = std::io::Error::from_raw_os_error(libc::EACCES);
+    assert_eq!(
+        (refusal, kept.as_slice()),
+        (
+            Some(format!("receipt: the soak-store directory: {denied}")),
+            &b"an earlier receipt"[..]
+        ),
+        "the alias scan names the soak store it cannot list and leaves the receipt's bytes"
     );
 }
 
