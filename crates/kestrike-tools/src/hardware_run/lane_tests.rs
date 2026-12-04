@@ -3,17 +3,16 @@
 //! scratch directory; the table's `self/status` holds the `NStgid` line of this process. The rows of
 //! `supervise_recorded.json` were recorded from `scripts/hardware-lane.py`.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::thread;
 use std::time::Duration;
 
 use super::{Case, Error, Host, Lane, Role};
-use crate::hardware_host::{Clocks, EventError, ObserverError, System};
+use crate::hardware_host::{Clocks, EventError, ObserverError, POLL, System};
 use crate::host_stop::{Interrupted, Record};
 use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
@@ -120,13 +119,15 @@ pub(crate) fn entry() -> Object {
 }
 
 /// `Hooked` reads the system's clocks. Before each `System.monotonic_ns()` call, `Hooked` passes the
-/// zero-based monotonic read index to `on_read`, and before each sleep the count of earlier sleeps to
-/// `on_sleep`; the sleep runs on the system's clock where `sleeps` holds and returns at once
-/// elsewhere. Where `step` is set, each reading of the monotonic clock is `step` nanoseconds times the
-/// count in `slept`, so a case scripts the time a turn sees. Where `log` is set and this process holds
-/// a descriptor of that file, the sleep is the
-/// observer's wait for its lock: it runs on the system's clock, adds one to `waited` and leaves
-/// `slept` and `on_sleep` alone, so `slept` counts the lane's polls whoever holds the lock.
+/// zero-based monotonic read index to `on_read`, and before each lane sleep the count of earlier lane
+/// sleeps to `on_sleep`. `sleep` panics unless `length` equals `POLL`, and runs on the system's clock
+/// where `sleeps` holds and returns at once elsewhere. Where `step` is set, `monotonic_ns` returns
+/// `step * slept + poll_ns() * waited` plus what `jump` gives, so a case scripts the time a turn
+/// sees. Where `fault` gives an error for a read index, that read returns it in place of a reading.
+/// Where `log` is set
+/// and this process holds a descriptor of that file, the sleep is the observer's wait for its lock:
+/// it adds one to `waited` and leaves `slept` and `on_sleep` alone, so `slept` counts the lane's
+/// polls whoever holds the lock.
 pub(crate) struct Hooked<'h> {
     pub(crate) reads: Cell<usize>,
     pub(crate) slept: usize,
@@ -136,6 +137,8 @@ pub(crate) struct Hooked<'h> {
     pub(crate) log: Option<PathBuf>,
     pub(crate) on_read: Box<dyn Fn(usize) + 'h>,
     pub(crate) on_sleep: Box<dyn FnMut(usize) + 'h>,
+    pub(crate) jump: Box<dyn Fn() -> u64 + 'h>,
+    pub(crate) fault: Box<dyn Fn(usize) -> Option<io::Error> + 'h>,
 }
 
 impl Hooked<'_> {
@@ -149,6 +152,8 @@ impl Hooked<'_> {
             log: None,
             on_read: Box::new(|_| {}),
             on_sleep: Box::new(|_| {}),
+            jump: Box::new(|| 0),
+            fault: Box::new(|_| None),
         }
     }
 }
@@ -169,8 +174,14 @@ impl Clocks for Hooked<'_> {
         let at = self.reads.get();
         self.reads.set(at + 1);
         (self.on_read)(at);
+        if let Some(error) = (self.fault)(at) {
+            return Err(error);
+        }
+        let count = |count: usize| u64::try_from(count).expect("a count fits u64");
         match self.step {
-            Some(step) => Ok(step * u64::try_from(self.slept).expect("a count fits u64")),
+            Some(step) => {
+                Ok(step * count(self.slept) + poll_ns() * count(self.waited) + (self.jump)())
+            }
             None => System.monotonic_ns(),
         }
     }
@@ -180,18 +191,26 @@ impl Clocks for Hooked<'_> {
     }
 
     fn sleep(&mut self, record: &mut Record<'_>, length: Duration) -> Result<(), Interrupted> {
+        assert_eq!(
+            length, POLL,
+            "every sleep of the lane and the observer is one poll"
+        );
         if self.log.as_deref().is_some_and(open_in_this_process) {
             self.waited += 1;
-            return System.sleep(record, length);
+        } else {
+            (self.on_sleep)(self.slept);
+            self.slept += 1;
         }
-        (self.on_sleep)(self.slept);
-        self.slept += 1;
         if self.sleeps {
             System.sleep(record, length)
         } else {
             Ok(())
         }
     }
+}
+
+fn poll_ns() -> u64 {
+    u64::try_from(POLL.as_nanos()).expect("the poll fits u64")
 }
 
 pub(crate) fn lane_in<'a, C: Clocks>(
@@ -291,18 +310,22 @@ fn a_readiness_published_just_before_the_end_still_acknowledges() {
     let mut clocks = Hooked::new();
     clocks.sleeps = false;
     clocks.log = Some(log.clone());
+    let holder = RefCell::new(None);
     clocks.on_read = Box::new(move |at| {
         if at == 3 {
             let ready =
                 r#"{"profile": "host-pair", "role": "owner", "kind": "ready", "ordinal": 1}"#;
             let end = r#"{"profile": "host-pair", "role": "owner", "kind": "end", "ordinal": 2}"#;
             fs::write(&log, format!("{ready}\n{end}\n")).expect("the log is written");
-            let holder = File::open(&log).expect("the holder opens the log");
-            holder.lock().expect("the holder locks the log");
-            thread::spawn(move || {
-                thread::sleep(Duration::from_millis(150));
-                drop(holder);
-            });
+            let file = File::open(&log).expect("the holder opens the log");
+            assert!(file.try_lock().is_ok(), "the holder locks the log");
+            holder.replace(Some(file));
+        }
+        if at == 5 {
+            assert!(
+                holder.take().is_some(),
+                "the snapshot's first attempt was refused"
+            );
         }
     });
     let interrupt = Interrupt::new();
@@ -336,10 +359,11 @@ fn every_recorded_wait_after_row_gives_the_script_s_acknowledgement_or_its_fault
         let waiter = role("client", r#"{"after": "owner"}"#);
         let mut clocks = Hooked::new();
         clocks.log = Some(log.clone());
+        clocks.step = Some(poll_ns());
+        clocks.sleeps = false;
         let mut lane = lane_in(&place, waiter, &interrupt, clocks);
-        let begun = std::time::Instant::now();
         let waited = lane.wait_after(&case("5"), Duration::from_millis(300));
-        let elapsed = begun.elapsed();
+        let acknowledged = matches!(waited, Ok(Some(_)));
         match (waited, row.get("result"), row.get("text")) {
             (Ok(None), Some(Value::Null), _) => {}
             (Ok(Some(ack)), Some(expected), _) => assert_eq!(stable(&ack), *expected, "{name}"),
@@ -359,17 +383,29 @@ fn every_recorded_wait_after_row_gives_the_script_s_acknowledgement_or_its_fault
                 panic!("{name}: {waited:?} where the row gives {result:?} and {said:?}")
             }
         }
+        let (slept, reads, waited) = (
+            lane.clocks.slept,
+            lane.clocks.reads.get(),
+            lane.clocks.waited,
+        );
         if row.get("snapshots") == Some(&Value::Null) {
-            let limit = Duration::from_millis(300);
-            assert!(elapsed >= limit, "{name}: the wait runs to its limit");
+            assert_eq!(slept, 6, "{name}: the wait runs to its limit of six polls");
+            assert_eq!(reads, 2 + 2 * slept + waited, "{name}: one snapshot a turn");
         }
         if let Some(Value::Integer(snapshots)) = row.get("snapshots") {
-            let read = Value::Integer((lane.clocks.slept + 1).into());
+            let read = Value::Integer((slept + 1).into());
             assert_eq!(
                 read,
                 Value::Integer(snapshots.clone()),
                 "{name}: the snapshots"
             );
+            if !acknowledged {
+                assert_eq!(
+                    reads,
+                    1 + 2 * (slept + 1) + waited,
+                    "{name}: one snapshot a turn"
+                );
+            }
         }
     }
 }
@@ -629,6 +665,87 @@ fn an_empty_process_table_path_is_refused_before_any_file() {
 }
 
 #[test]
+fn an_empty_custody_path_is_refused_beside_a_valid_table() {
+    let place = Place::new("lane-unnamed-custody");
+    let interrupt = Interrupt::new();
+    let host = Host {
+        custody: Path::new(""),
+        ..place.host(&place.proc, place.observer.as_os_str())
+    };
+    match Lane::new(&host, role("owner", "{}"), &interrupt, System) {
+        Err(Error::Refused { code, reason }) => {
+            assert_eq!(code, REJECTED);
+            assert!(reason.to_string().contains("path is empty"), "{reason}");
+        }
+        Err(error) => panic!("the empty custody path is refused, not failed: {error}"),
+        Ok(_) => panic!("an empty custody path is refused"),
+    }
+}
+
+#[test]
+fn a_live_table_of_another_pid_namespace_is_refused_beside_a_valid_supplied_one() {
+    let place = Place::new("lane-live-view");
+    let live = place.scratch.0.join("live");
+    fs::create_dir_all(live.join("self")).expect("the table is made");
+    let status = format!("NStgid:\t{}\t1\n", std::process::id());
+    fs::write(live.join("self/status"), status).expect("the status is written");
+    let interrupt = Interrupt::new();
+    let host = place.host(&place.proc, OsStr::new(""));
+    let made = Lane::new_over(&host, &live, role("owner", "{}"), &interrupt, System);
+    let reason = refusal(made);
+    assert!(reason.contains(&live.display().to_string()), "{reason}");
+    assert!(!place.custody.exists(), "the refusal writes no marker");
+    let own = Lane::new_over(&host, &place.proc, role("owner", "{}"), &interrupt, System);
+    assert!(own.is_ok(), "the claim stays free behind the refusal");
+}
+
+#[test]
+fn spellings_and_links_of_one_custody_directory_hold_one_claim() {
+    let place = Place::new("lane-spellings");
+    fs::create_dir_all(place.scratch.0.join("spare")).expect("a sibling is made");
+    fs::create_dir_all(&place.custody).expect("the custody directory is made");
+    let link = place.scratch.0.join("linked");
+    std::os::unix::fs::symlink(&place.custody, &link).expect("the link is made");
+    let interrupt = Interrupt::new();
+    let first = lane_in(&place, role("owner", "{}"), &interrupt, System);
+    assert!(first.directory.is_absolute());
+    let doubled = PathBuf::from(format!("/{}", place.custody.display()));
+    for spelled in [
+        place.scratch.0.join("spare/../custody"),
+        doubled,
+        link,
+        place.custody.join("."),
+    ] {
+        let host = Host {
+            custody: &spelled,
+            ..place.host(&place.proc, place.observer.as_os_str())
+        };
+        let reason = refusal(Lane::new(&host, role("client", "{}"), &interrupt, System));
+        assert!(
+            reason.contains("held by another lane"),
+            "{spelled:?}: {reason}"
+        );
+    }
+    let missing = place.scratch.0.join("absent/../custody");
+    let host = Host {
+        custody: &missing,
+        ..place.host(&place.proc, place.observer.as_os_str())
+    };
+    let reason = refusal(Lane::new(&host, role("client", "{}"), &interrupt, System));
+    assert!(reason.contains("cannot be resolved"), "{reason}");
+    let other = place.scratch.0.join("spare");
+    let host = Host {
+        custody: &other,
+        ..place.host(&place.proc, place.observer.as_os_str())
+    };
+    assert!(
+        Lane::new(&host, role("client", "{}"), &interrupt, System).is_ok(),
+        "another directory is admitted beside the first lane"
+    );
+    drop(first);
+}
+
+#[test]
 fn two_lanes_of_one_process_over_one_custody_directory_are_refused() {
     let place = Place::new("lane-claimed");
     let interrupt = Interrupt::new();
@@ -779,15 +896,70 @@ fn with_no_log_the_wait_runs_to_its_limit() {
     let interrupt = Interrupt::new();
     let waiter = role("client", r#"{"after": "owner"}"#);
     let host = place.host(&place.proc, OsStr::new(""));
-    let mut lane = match Lane::new(&host, waiter, &interrupt, Hooked::new()) {
+    let mut clocks = Hooked::new();
+    clocks.step = Some(poll_ns());
+    clocks.sleeps = false;
+    let mut lane = match Lane::new(&host, waiter, &interrupt, clocks) {
         Ok(lane) => lane,
         Err(error) => panic!("the lane is made: {error}"),
     };
-    let begun = std::time::Instant::now();
     let waited = lane.wait_after(&case("5"), Duration::from_millis(300));
     assert!(matches!(waited, Ok(None)), "{waited:?}");
-    assert!(begun.elapsed() >= Duration::from_millis(300));
-    assert!(lane.clocks.slept >= 2);
+    assert_eq!(
+        lane.clocks.slept, 6,
+        "the wait polls until its limit of 0.3 seconds"
+    );
+}
+
+#[test]
+fn a_signal_recorded_during_the_wait_ends_it_at_the_next_turn() {
+    let place = Place::new("lane-wait-signal-later");
+    fs::create_dir_all(&place.observer).expect("the observer directory is made");
+    let log = place.observer.join("e1.jsonl");
+    let interrupt = Interrupt::new();
+    let mut clocks = Hooked::new();
+    clocks.step = Some(poll_ns());
+    clocks.sleeps = false;
+    clocks.log = Some(log.clone());
+    clocks.on_sleep = Box::new(|_| {
+        interrupt.record(libc::SIGTERM);
+        fs::write(&log, "{\n").expect("a line that is no JSON is written");
+    });
+    let waiter = role("client", r#"{"after": "owner"}"#);
+    let mut lane = lane_in(&place, waiter, &interrupt, clocks);
+    let waited = lane.wait_after(&case("5"), Duration::from_secs(5));
+    assert!(matches!(waited, Ok(None)), "{waited:?}");
+    assert_eq!(
+        lane.clocks.slept, 1,
+        "the turn behind the signal takes no snapshot"
+    );
+    let written = fs::read_to_string(place.observer.join("e1.jsonl")).expect("the log reads");
+    assert_eq!(written, "{\n", "no acknowledgement is appended");
+}
+
+#[test]
+fn a_lock_held_past_the_observer_s_limit_fails_the_snapshot_on_the_scripted_clock() {
+    let place = Place::new("lane-wait-held");
+    fs::create_dir_all(&place.observer).expect("the observer directory is made");
+    let log = place.observer.join("e1.jsonl");
+    fs::write(&log, "").expect("the log is made");
+    let holder = File::open(&log).expect("the holder opens the log");
+    assert!(holder.try_lock().is_ok(), "the holder locks the log");
+    let interrupt = Interrupt::new();
+    let mut clocks = Hooked::new();
+    clocks.step = Some(poll_ns());
+    clocks.sleeps = false;
+    clocks.log = Some(log.clone());
+    let waiter = role("client", r#"{"after": "owner"}"#);
+    let mut lane = lane_in(&place, waiter, &interrupt, clocks);
+    let waited = lane.wait_after(&case("5"), Duration::from_secs(60));
+    drop(holder);
+    assert!(
+        matches!(waited, Err(Error::Observer(ObserverError::Held { .. }))),
+        "{waited:?}"
+    );
+    assert!(lane.clocks.waited >= 100, "{}", lane.clocks.waited);
+    assert_eq!(lane.clocks.slept, 0, "a lock wait is no poll of the lane");
 }
 
 #[test]
