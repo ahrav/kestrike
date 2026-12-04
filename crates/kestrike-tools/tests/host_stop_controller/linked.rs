@@ -4,14 +4,12 @@ use std::fs::{self, DirBuilder, File};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
-use std::process::Command;
 
-use super::started::LIMIT;
 use super::steps::named_fd;
-use super::{CHILD, expect_child, started_again, unclaimed};
+use super::{CHILD, children, started_again};
 use crate::case_id;
 use crate::host_stop_support::{NO_LINK, Scratch, linked};
-use crate::restart::{bounded, without_token};
+use crate::restart::without_token;
 
 const LINKED: &str = "the_cases_pass_under_a_temporary_directory_named_through_a_link";
 
@@ -55,7 +53,9 @@ fn under_the_link(place: &Path) {
 /// [`CHILD`] names. If that directory lacks the token, the test attempts to create a link and
 /// returns if `linked` yields `false`. On success, the test starts the executable again with
 /// `TMPDIR` set to the link, passing its own case ID, [`SEALED`], and [`SCRATCH`] to `--exact`.
-/// The parent finishes by printing how many cases passed in the child.
+/// The parent finishes by printing how many cases passed in the child. The linked case's claim
+/// makes `started_again(CHILD)` answer `Some` for the rest of the started process, so each
+/// companion case and its helpers must run independently of [`CHILD`].
 #[test]
 fn the_cases_pass_under_a_temporary_directory_named_through_a_link() {
     if let Some(place) = started_again(CHILD) {
@@ -74,24 +74,9 @@ fn the_cases_pass_under_a_temporary_directory_named_through_a_link() {
     }
     let own = case_id(module_path!(), LINKED);
     let cases = [own.as_str(), SEALED, SCRATCH];
-    expect_child(&place.0);
-    let mut command = Command::new(std::env::current_exe().expect("the test executable"));
-    command
-        .arg("--exact")
-        .args(cases)
-        .args(["--nocapture", "--test-threads", "1"])
-        .env_clear()
-        .env(CHILD, &place.0)
-        .env("TMPDIR", &link);
-    let output = bounded(command, LIMIT);
+    let (output, shown) = children(&cases, &place.0, &[("TMPDIR", link.as_os_str())]);
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let shown = format!(
-        "{}\n{stdout}{}",
-        output.status,
-        String::from_utf8_lossy(&output.stderr)
-    );
     assert!(output.status.success(), "{shown}");
-    assert!(!unclaimed(&place.0), "the child left its token: {shown}");
     for case in cases {
         assert!(stdout.contains(&format!("test {case} ... ")), "{shown}");
     }

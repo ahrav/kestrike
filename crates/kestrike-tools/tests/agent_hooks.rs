@@ -58,13 +58,13 @@ impl Repo {
         repo
     }
 
-    /// `linked` creates `repository` inside a fresh directory and names it by the symbolic link
-    /// `link` beside it. Where the link's creation fails with `EPERM`, the function prints the
-    /// link and the error on standard output and returns `None`.
+    /// `linked` creates `repository[ci]` inside a fresh directory and names it by the symbolic
+    /// link `link` beside it. Where the link's creation fails with `EPERM`, the function prints
+    /// the link and the error on standard output and returns `None`.
     fn linked(case: &str) -> Option<Self> {
         let made = Self::fresh(case);
         let mut repo = Self {
-            path: made.join("repository"),
+            path: made.join("repository[ci]"),
             made,
         };
         DirBuilder::new()
@@ -72,7 +72,7 @@ impl Repo {
             .create(&repo.path)
             .expect("the repository's directory is made");
         let link = repo.made.join("link");
-        match symlink("repository", &link) {
+        match symlink("repository[ci]", &link) {
             Ok(()) => {}
             Err(error) if error.raw_os_error() == Some(libc::EPERM) => {
                 println!("no symbolic link is made: {}: {error}", link.display());
@@ -95,8 +95,12 @@ impl Repo {
         let above = self.path.parent().expect("the repository has a parent");
         // Upward discovery stops at the repository's parent, so a child that starts in or below the
         // repository finds this repository. Setting `XDG_CONFIG_HOME` to the repository redirects
-        // Git's default user-wide ignore and attributes lookups there.
+        // Git's default user-wide ignore and attributes lookups there. Clearing `PWD` makes the
+        // child's shell set it to the kernel's name of the working directory, and clearing
+        // `BASH_ENV` gives it Bash's default noninteractive startup behavior.
         command
+            .env_remove("PWD")
+            .env_remove("BASH_ENV")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", self.path.join("global-config"))
             .env("GIT_CEILING_DIRECTORIES", above)
@@ -563,28 +567,34 @@ impl Repo {
         (read("tool.args"), read("tool.input"))
     }
 
-    /// `push_under` empties the global configuration and names `hooks` as `core.hooksPath` the way
-    /// `mode` gives: `direct` in the global file, `include` in a file the global file includes, and
-    /// `includeIf` in a file it includes under the condition `gitdir:` with `gitdir` and a final
-    /// `/`, which matches repositories with `.git` below `gitdir`. `push_under` then runs the hook
-    /// with arguments `origin` and `remote-url` and input `DELETION`.
-    fn push_under(&self, hooks: &Path, mode: &str, gitdir: &Path) -> Run {
+    /// `push_under` removes the tool's records, empties the global configuration and names `hooks`
+    /// as `core.hooksPath` where `placement` gives. `push_under` then runs the hook with arguments
+    /// `origin` and `remote-url` and input `DELETION`.
+    fn push_under(&self, hooks: &Path, placement: &Placement<'_>) -> Run {
+        Self::forget(&[self.path.join("tool.args"), self.path.join("tool.input")]);
         fs::write(self.path.join("global-config"), "").expect("the configuration is emptied");
         let hooks = hooks.to_str().expect("the path is UTF-8");
-        if mode == "direct" {
-            self.git(&["config", "--global", "core.hooksPath", hooks]);
-        } else {
-            let included = self.path.join("included-config");
-            let included = included.to_str().expect("the path is UTF-8");
-            self.git(&["config", "--file", included, "core.hooksPath", hooks]);
-            let key = if mode == "include" {
-                "include.path".to_owned()
-            } else {
-                format!("includeIf.gitdir:{}/.path", gitdir.display())
-            };
-            self.git(&["config", "--global", &key, included]);
-        }
+        let included = self.path.join("included-config");
+        let included = included.to_str().expect("the path is UTF-8");
+        let key = match placement {
+            Placement::Direct => {
+                self.git(&["config", "--global", "core.hooksPath", hooks]);
+                return self.push(&["origin", "remote-url"], DELETION);
+            }
+            Placement::Include => "include.path".to_owned(),
+            Placement::IncludeIf(gitdir) => {
+                format!("includeIf.gitdir:{}/.path", literal(gitdir))
+            }
+        };
+        self.git(&["config", "--file", included, "core.hooksPath", hooks]);
+        self.git(&["config", "--global", &key, included]);
         self.push(&["origin", "remote-url"], DELETION)
+    }
+
+    /// The repository's path with each symbolic link resolved, the name Git gives `.git`'s
+    /// directory when it tests a `gitdir:` condition.
+    fn resolved(&self) -> PathBuf {
+        self.path.canonicalize().expect("the repository resolves")
     }
 
     /// `guarded` checks the tool's recorded arguments and input, the arguments and input echoed
@@ -606,37 +616,64 @@ impl Repo {
 
 const GUARD: &str = "#!/bin/sh\nprintf \"%s\\n\" \"$@\"\ncat\nexit 37\n";
 
+/// Where a row of the guard's case names the hooks directory as `core.hooksPath`.
+enum Placement<'a> {
+    /// In the global file.
+    Direct,
+    /// In a file the global file includes.
+    Include,
+    /// In a file the global file includes under the condition `gitdir:` with this directory and
+    /// a final `/`, which matches a repository whose `.git` stands below the directory.
+    IncludeIf(&'a Path),
+}
+
+/// `literal` writes `path` as a `gitdir:` pattern that matches `path` alone: a backslash stands
+/// ahead of each `\`, `[`, `*` and `?`, the characters Git's pattern match reads as its own.
+fn literal(path: &Path) -> String {
+    let mut pattern = String::new();
+    for character in path.to_str().expect("the path is UTF-8").chars() {
+        if matches!(character, '\\' | '[' | '*' | '?') {
+            pattern.push('\\');
+        }
+        pattern.push(character);
+    }
+    pattern
+}
+
 /// The guard runs with the hook's arguments and input, and the hook ends with its status, where
 /// the global `core.hooksPath` stands in the global file, in a file it includes, or in a file it
-/// includes for a `gitdir:` condition that names the repository's resolved path. Git compares the
-/// condition with the resolved path of `.git`: when the hook runs through a symbolic link, only
-/// the resolved-path condition selects the guard. With the link-name condition, the hook runs the
-/// tool and exits 0.
+/// includes for a `gitdir:` condition that names the repository's resolved path. Git tests the
+/// condition against the resolved path of `.git` and against the absolute path it builds from
+/// `PWD` where `PWD` names the working directory. The hook's shell starts without `PWD`, so for
+/// a repository named through a symbolic link both are the resolved path: that condition selects
+/// the guard. With the link-name condition, the hook runs the tool and exits 0. The linked
+/// repository's directory holds `[`, which [`literal`] escapes in the condition.
 #[test]
 fn pre_push_preserves_global_guard_arguments_input_and_failure() {
     let repo = Repo::new("pre-push-guard");
-    let hooks = repo.guard(GUARD);
-    let resolved = repo.path.canonicalize().expect("the repository resolves");
-    for mode in ["direct", "include", "includeIf"] {
-        let done = repo.push_under(&hooks, mode, &resolved);
-        repo.guarded(&done, mode);
+    let hooks = repo.install_guard(GUARD);
+    let resolved = repo.resolved();
+    for (row, placement) in [
+        ("direct", Placement::Direct),
+        ("include", Placement::Include),
+        ("includeIf", Placement::IncludeIf(&resolved)),
+    ] {
+        let done = repo.push_under(&hooks, &placement);
+        repo.guarded(&done, row);
     }
 
     let Some(repo) = Repo::linked("pre-push-guard-linked") else {
         return;
     };
-    let hooks = repo.guard(GUARD);
-    let resolved = repo.path.canonicalize().expect("the repository resolves");
+    let hooks = repo.install_guard(GUARD);
+    let resolved = repo.resolved();
     assert_ne!(
         resolved, repo.path,
         "the repository is named through a link"
     );
-    let done = repo.push_under(&hooks, "includeIf", &resolved);
+    let done = repo.push_under(&hooks, &Placement::IncludeIf(&resolved));
     repo.guarded(&done, "the resolved path of a linked repository");
-    for record in ["tool.args", "tool.input"] {
-        fs::remove_file(repo.path.join(record)).expect("the tool's record is removed");
-    }
-    let done = repo.push_under(&hooks, "includeIf", &repo.path);
+    let done = repo.push_under(&hooks, &Placement::IncludeIf(&repo.path));
     assert_eq!(
         (done.code, done.stdout.as_str()),
         (Some(0), ""),
@@ -1170,12 +1207,17 @@ impl Repo {
         command
     }
 
-    /// `guard` writes `text` as the global hook in the directory `shared hooks`, names that directory as
-    /// the global `core.hooksPath`, and returns it.
-    fn guard(&self, text: &str) -> PathBuf {
+    fn install_guard(&self, text: &str) -> PathBuf {
         let hooks = self.path.join("shared hooks");
         fs::create_dir(&hooks).expect("the directory is made");
         executable(&hooks.join("pre-push"), text);
+        hooks
+    }
+
+    /// `guard` writes `text` as the global hook in the directory `shared hooks`, names that directory as
+    /// the global `core.hooksPath`, and returns it.
+    fn guard(&self, text: &str) -> PathBuf {
+        let hooks = self.install_guard(text);
         self.git(&[
             "config",
             "--global",

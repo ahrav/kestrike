@@ -34,7 +34,7 @@ mod window;
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -722,22 +722,40 @@ pub(crate) fn killed_run(name: &str, label: &str) -> (Scratch, PathBuf) {
 /// holds its token, by which [`started_again`] recognizes it.
 pub(crate) const CHILD: &str = "HOST_STOP_CONTROLLER_CHILD";
 
-/// Runs the case `name` of this module again in a process of its own, with an environment that
-/// holds [`CHILD`] set to `place`, `TMPDIR` and `extra` alone, and returns its exit status and its
-/// output. It creates in `place` the token by which the started process recognizes itself, and
-/// fails where the process has ended and the token still stands. The process ends within
-/// [`started::LIMIT`] or is killed.
+/// Runs the case `name` of this module again in a process of its own, as [`children`] runs its
+/// cases, and returns its exit status and its output.
 pub(crate) fn child(
     name: &str,
     place: &Path,
     extra: &[(&str, &str)],
 ) -> (std::process::ExitStatus, String) {
-    expect_child(place);
     let case = format!("host_stop_controller::{name}");
+    let extra: Vec<(&str, &OsStr)> = extra
+        .iter()
+        .map(|(name, value)| (*name, OsStr::new(value)))
+        .collect();
+    let (output, shown) = children(&[&case], place, &extra);
+    (output.status, shown)
+}
+
+/// Runs the cases `cases`, each named by its whole id, in one process started from this test
+/// executable, with an environment that holds [`CHILD`] and `TMPDIR` both set to `place`, and
+/// `extra`, alone; an entry of `extra` replaces a variable of its name. It returns the process's
+/// output and the text of its status and both streams. It creates in `place` the token by which
+/// the started process recognizes itself, and fails where the process has ended and the token
+/// still stands. The process ends within [`started::LIMIT`] or is killed.
+pub(crate) fn children(
+    cases: &[&str],
+    place: &Path,
+    extra: &[(&str, &OsStr)],
+) -> (std::process::Output, String) {
+    expect_child(place);
     let mut command =
         std::process::Command::new(std::env::current_exe().expect("the test executable"));
     command
-        .args(["--exact", &case, "--nocapture", "--test-threads", "1"])
+        .arg("--exact")
+        .args(cases)
+        .args(["--nocapture", "--test-threads", "1"])
         .env_clear()
         .env(CHILD, place)
         .env("TMPDIR", place)
@@ -750,5 +768,5 @@ pub(crate) fn child(
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(!unclaimed(place), "the child left its token: {shown}");
-    (output.status, shown)
+    (output, shown)
 }
