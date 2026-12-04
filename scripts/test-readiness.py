@@ -8264,18 +8264,24 @@ class RouteGuides(unittest.TestCase):
         flat = " ".join(blocker.split())
         marks = {
             ("M1", "Expected invariant"): (
-                "on a shard of single reach `entries.ended` reads `fault`, `entries.flip` reads false and the label "
+                "on a shard of single reach the entry reads `entries.serving` `recovering` and `entries.flip` false "
+                "with no `entries.ended`, the incarnation ended as a fault the report does not carry, and the label "
                 "gives the shard row no `RetirementRequested`",),
             ("M1", "Deviation"): (
-                "on a shard of single reach that tenure ends `fault` with no request",
+                "on a shard of single reach that tenure ends as a fault with no request",
+                "The report carries neither that text nor an `entries.ended` for it.",
                 "It raised no request, the process ended, and the volume, its generation and its records are kept.",
                 "Steps M2 and M3 do not serve it, and no step retires or formats the volume",
-                "other than the single-reach `foreign-format` entry above",
-                "the host forms no device acceptance record"),
+                "the host forms no device acceptance record",
+                "With `next` `stop` it is the park of "
+                "[a single-reach sequence that refused](#a-single-reach-sequence-that-refused)"),
             ("M2", "Action"): (
                 "Mark each `foreign-format` entry of a shard whose record states single reach: it raised no request",),
-            ("M2", "Expected invariant"): ("or ends `fault` with no request on a shard of single reach",),
+            ("M2", "Expected invariant"): ("or ends as a fault with no request on a shard of single reach",),
             ("M3", "Precondition"): ("on a shard whose record states shared reach",),
+            ("W1", "Precondition"): (
+                "In each case `entries.withdrawal` reads no `holder-volume`: the section's `holder-volume` item "
+                "escalates that entry and skips this step.",),
             ("2", "Deviation"): (
                 "its report holds no entry for the shard",
                 "`duties: the holder names another volume than the bump committed`",
@@ -8289,17 +8295,26 @@ class RouteGuides(unittest.TestCase):
                     self.assertIn(mark, text)
         for mark in ("the single-reach fencer refuses `SingleReachCheck::Unsupplied` before its connect",
                      "The host forms no device acceptance record on that path",
-                     "a bring-up in that state ended `fault` with no request, and the volume is kept"):
+                     "The sequence parks on it (`entries.ended` `refused`, `next` `stop`)",
+                     "`driver` where the build attaches no such kind (`SingleReachCheck::Unsupplied`)",
+                     "a bring-up in that state ended as a fault with no request and no `entries.ended`, and the "
+                     "volume is kept",
+                     "The report holds no `entries.ended` for that end: a bring-up hands over a final status only for "
+                     "a hold over a refused warm load (HELD-LOAD in `host/serve.rs`)."):
             with self.subTest("RB-blocker, the section's text", mark=mark):
                 self.assertIn(mark, flat)
         for gone in ("the driver's attach ends at the device acceptance record",
-                     "The record's printed slot line routes it"):
+                     "The record's printed slot line routes it",
+                     "a `driver` hold can be the device acceptance record's refusal"):
             with self.subTest("RB-blocker, the claim of a record the host forms", gone=gone):
                 self.assertNotIn(gone, flat)
         hold = " ".join(committed(f"{rd.RUNBOOKS}RB-hold-device.md").split())
         for mark in ("the held owner's host formed no device acceptance record",
+                     "that refusal parks with `next` `stop` and reaches this step by no route",
+                     "a slot line `S4 SupplyRefusal::NoMechanism` is the cause of no `driver` hold",
                      "forms and prints a record of the mapped device by an attach of its own",
-                     "so every single-reach sequence refuses the kind before its connect"):
+                     "Route by the line's start: it carries `shared_namespace=true` where the ownership reading "
+                     "decoded and no such text where the reading is undecodable"):
             with self.subTest("RB-hold-device step D1", mark=mark):
                 self.assertIn(mark, hold)
         with self.subTest("RB-hold-device, the read of a held owner's record"):
@@ -8308,11 +8323,31 @@ class RouteGuides(unittest.TestCase):
         for mark in ("On a shard of shared reach a warm attach's root gate does not refuse on it and goes on to its load.",
                      "under no label or a pending label it refuses `format-mismatch` where the two nominal slots give "
                      "that refusal",
-                     "under a committed label it refuses so where neither nominal slot holds a valid root"):
-            with self.subTest("RB-route-recovery, the warm gate under a label", mark=mark):
+                     "under a committed label it refuses so where neither nominal slot holds a valid root",
+                     "the report holds no `entries.ended` for it: the entry reads `entries.serving` `recovering` and "
+                     "`entries.flip` false"):
+            with self.subTest("RB-route-recovery, the warm gate under a label and the fault", mark=mark):
                 self.assertIn(mark, recovery)
         with self.subTest("RB-route-recovery, the warm gate that never refuses"):
             self.assertNotIn("A warm attach's root gate does not refuse on it and goes on to its load, except", recovery)
+        retirement = " ".join(committed(f"{rd.RUNBOOKS}RB-retirement.md").split())
+        for mark in ("which the report carries as `entries.serving` `recovering` and `entries.flip` false with no "
+                     "`entries.ended`",
+                     "a kind and PCI pair that no row of the identity table lists or that has no mechanism for a supply",
+                     "a namespace ID of 0 or 0xFFFFFFFF, or a recorded sector size and capacity no attach accepts"):
+            with self.subTest("RB-retirement", mark=mark):
+                self.assertIn(mark, retirement)
+        for text, runbook in ((flat, "RB-blocker"), (recovery, "RB-route-recovery"), (retirement, "RB-retirement")):
+            for gone in ("the bring-up ends `entries.ended` `fault`", "the bring-up ended `entries.ended` `fault`"):
+                with self.subTest("an `entries.ended` the bring-up does not publish", runbook=runbook, gone=gone):
+                    self.assertNotIn(gone, text)
+        procedure = decision_cells(committed(f"{rd.RUNBOOKS}RB-route-ownership.md"), "registrant-foreign")[4]
+        for mark in ("This row does not fire beside `holder-volume`",
+                     "a record-basis tenure evaluates no reservation Report, so its entry carries no "
+                     "`entries.registrants` label",
+                     "[RB-blocker step 2](RB-blocker.md#step-2-read-the-owners-recovery-fields)"):
+            with self.subTest("RB-route-ownership, the registrant-foreign row", mark=mark):
+                self.assertIn(mark, procedure)
 
     def test_the_committed_ownership_guide_routes_a_foreign_enumeration_by_the_flip_request(self):
         # The entry carries the listing's check whatever the poll decided, and the alarm reads no `entries.flip`. A
