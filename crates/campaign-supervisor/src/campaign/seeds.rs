@@ -178,6 +178,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use kept_threads::Kept;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -923,21 +924,12 @@ fn error_line(reader: std::thread::JoinHandle<String>) -> String {
 
 /// The readers of standard error that were still in their read when their
 /// replay stopped waiting for them.
-static LATE_READERS: Mutex<Vec<std::thread::JoinHandle<String>>> = Mutex::new(Vec::new());
+static LATE_READERS: Kept<String> = Kept::new();
 
 /// Keeps `reader` for a later join and joins the kept readers whose
 /// threads have finished. Such a join waits only for a thread's exit.
 fn keep_late(reader: std::thread::JoinHandle<String>) {
-    let finished: Vec<std::thread::JoinHandle<String>> = {
-        let mut late = LATE_READERS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        late.push(reader);
-        late.extract_if(.., |reader| reader.is_finished()).collect()
-    };
-    for reader in finished {
-        let _ = reader.join();
-    }
+    LATE_READERS.keep_and_join_finished([reader], drop);
 }
 
 /// The key of the uncredited runs that ended unsuccessful under `rule`.

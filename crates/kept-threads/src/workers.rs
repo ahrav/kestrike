@@ -1,7 +1,7 @@
-//! `Workers` is the set of long-lived helper threads of one owner, a `Role`
-//! or a `Lookup`. A call hands its blocking step to an idle worker and
-//! waits for the answer only until its own deadline, so no thread starts
-//! and none ends on a call's path.
+//! `Workers` is the set of long-lived helper threads of one owner. A call
+//! hands its blocking step to an idle worker and waits for the answer only
+//! until its own deadline, so no thread starts and none ends on a call's
+//! path.
 //!
 //! No handle of a worker is ever dropped. A dropped `JoinHandle` detaches
 //! its thread through `pthread_detach`, and in glibc 2.34 to 2.42 that call
@@ -39,10 +39,23 @@
 use std::io;
 use std::mem;
 use std::panic::{self, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::thread::{self, JoinHandle};
+use std::sync::{Arc, PoisonError};
+#[cfg(not(all(test, loom)))]
+use std::{
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    sync::mpsc::{self, Receiver, Sender},
+    sync::{Mutex, MutexGuard},
+    thread::{self, JoinHandle},
+};
+
+#[cfg(all(test, loom))]
+use crate::modeled::{
+    Mutex, MutexGuard,
+    atomic::{AtomicBool, AtomicUsize, Ordering},
+    mpsc::{self, Receiver, Sender},
+    thread::{self, JoinHandle},
+};
+use crate::{Kept, forget_payload};
 
 type Job = Box<dyn FnOnce() + Send>;
 
@@ -59,7 +72,7 @@ struct Worker {
 
 /// The helper threads of one owner: at most `cap`, each named `name`.
 #[derive(Debug)]
-pub(crate) struct Workers {
+pub struct Workers {
     name: &'static str,
     cap: usize,
     workers: Mutex<Vec<Worker>>,
@@ -72,7 +85,8 @@ impl Workers {
     /// An empty set. Its threads start with the calls that need them.
     /// The orphans whose threads have finished are joined here as well as
     /// in a drop, which gives their stacks back.
-    pub(crate) fn new(name: &'static str, cap: usize) -> Self {
+    #[must_use]
+    pub fn new(name: &'static str, cap: usize) -> Self {
         join_finished_orphans();
         Self {
             name,
@@ -98,7 +112,7 @@ impl Workers {
     /// in their jobs, or the operating system's error for a worker thread
     /// that cannot start. `job` is then dropped by the calling thread
     /// without having run.
-    pub(crate) fn run(&self, job: impl FnOnce() + Send + 'static) -> io::Result<()> {
+    pub fn run(&self, job: impl FnOnce() + Send + 'static) -> io::Result<()> {
         let job: Job = Box::new(job);
         {
             let mut workers = lock(&self.workers);
@@ -107,7 +121,7 @@ impl Workers {
             // exit, so the handle goes to the orphans and no call joins.
             if workers.iter().any(|worker| worker.handle.is_finished()) {
                 let ended = workers.extract_if(.., |worker| worker.handle.is_finished());
-                lock(&ORPHANS).extend(ended.map(|worker| worker.handle));
+                ORPHANS.keep(ended.map(|worker| worker.handle));
             }
             let idle = workers
                 .iter()
@@ -178,7 +192,7 @@ impl Drop for Workers {
             if idle {
                 join(handle);
             } else {
-                lock(&ORPHANS).push(handle);
+                ORPHANS.keep([handle]);
             }
         }
         join_finished_orphans();
@@ -187,46 +201,73 @@ impl Drop for Workers {
 
 /// The handles of workers that were inside a job when their owner
 /// dropped, and of workers whose threads ended by a panic.
-static ORPHANS: Mutex<Vec<JoinHandle<()>>> = Mutex::new(Vec::new());
+#[cfg(not(all(test, loom)))]
+static ORPHANS: Kept<()> = Kept::new();
+
+#[cfg(all(test, loom))]
+loom::lazy_static! {
+    /// The model's list is made anew for each execution.
+    static ref ORPHANS: Kept<()> = Kept::new();
+}
 
 /// The orphans still inside their jobs at which no set starts a worker.
 /// An orphan's job can run on without limit, and each owner has its own
 /// cap, so without this bound a process that makes and drops owners
 /// whose jobs hang would keep one cap's worth of threads for each.
-pub(crate) const LIVE_ORPHANS: usize = 16;
+pub const LIVE_ORPHANS: usize = 16;
 
 /// Whether `LIVE_ORPHANS` orphans are still inside their jobs. An orphan
 /// whose thread has finished does not count, joined or not.
 fn orphans_at_their_cap() -> bool {
-    let orphans = lock(&ORPHANS);
-    let live = orphans.iter().filter(|orphan| !orphan.is_finished());
-    live.count() >= LIVE_ORPHANS
+    ORPHANS.unfinished() >= LIVE_ORPHANS
 }
 
 /// Joins the orphans whose threads have finished, outside the list's lock.
 /// Such a thread has left its loop, so its exit is all a join waits for.
 fn join_finished_orphans() {
-    let finished: Vec<JoinHandle<()>> = lock(&ORPHANS)
-        .extract_if(.., |orphan| orphan.is_finished())
-        .collect();
-    for orphan in finished {
-        join(orphan);
-    }
+    ORPHANS.join_finished(forget_payload);
 }
 
 /// Joins `thread`. The payload of a panic that ended the thread is
 /// forgotten, not dropped: a payload whose drop panics would unwind out
 /// of the joining code and drop the handles that code still holds.
 fn join(thread: JoinHandle<()>) {
-    if let Err(payload) = thread.join() {
-        mem::forget(payload);
-    }
+    forget_payload(thread.join());
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-#[cfg(test)]
+#[cfg(all(not(all(test, loom)), any(test, feature = "test-support")))]
+impl Workers {
+    /// The number of the set's workers that read busy.
+    pub fn busy(&self) -> usize {
+        let workers = lock(&self.workers);
+        let busy = workers
+            .iter()
+            .filter(|worker| worker.busy.load(Ordering::Acquire));
+        busy.count()
+    }
+
+    /// Joins the process's orphans that have finished and returns how
+    /// many are left.
+    pub fn orphans_left() -> usize {
+        drop(Workers::new("later", 1));
+        ORPHANS.held()
+    }
+}
+
+#[cfg(all(
+    test,
+    not(loom),
+    target_os = "linux",
+    target_env = "gnu",
+    target_pointer_width = "64"
+))]
 #[path = "workers_tests.rs"]
-pub(crate) mod tests;
+mod tests;
+
+#[cfg(all(test, loom))]
+#[path = "kept_model.rs"]
+mod kept_model;
