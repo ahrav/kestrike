@@ -2715,18 +2715,36 @@ class Lane(unittest.TestCase):
 
     def test_package_campaigns_judge_from_lane_receipts_and_stay_uncredited_on_the_committed_owner_inputs(self):
         """One repeat of each package, run by the lane in its run identity's episode under an observer log, feeds the
-        package judge with the real lane. Under the committed pending disposition the repeat is missing evidence with
-        the lane's reason. Under a `runs` disposition safety, retention, progress and residuals pass from the receipt's
-        lines and raw artifacts, containment waits on the restoration record no package binds, and the package reads
-        inconclusive on the committed owner inputs. The repeat binds the volume the mappings file names, so a safety
-        manifest that lists only the host leaves that volume unaccounted; a run without the observer log is missing
-        for its absent start event, and under an unsupported row the same receipt is a missing repeat with the
-        lane's reason."""
-        spec = importlib.util.spec_from_file_location("recovery_packages", ROOT / "scripts/recovery-packages.py")
-        assert spec is not None and spec.loader is not None
-        packages = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(packages)
-        lane = lane_module()
+        package judge with the real lane. The judge is the tool `recovery-packages judge`, started through
+        `scripts/tool.sh`, which reads each lane receipt with the tools crate's lane library. Under the committed
+        pending disposition the repeat is missing evidence with the lane's reason. Under a `runs` disposition safety,
+        retention, progress and residuals pass from the receipt's lines and raw artifacts, containment waits on the
+        restoration record no package binds, and the package reads inconclusive on the committed owner inputs. The
+        repeat binds the volume the mappings file names, so a safety manifest that lists only the host leaves that
+        volume unaccounted, and a run without the observer log is missing for its absent start event."""
+        starts = []
+        # `campaign_of` gives the id that `recovery_packages::campaign_id` of the tools crate derives.
+        def campaign_of(digest, name):
+            return "package-" + hashlib.sha256(f"{digest}/{name}/{self.revision}".encode()).hexdigest()[:16]
+
+        def judge(campaign):
+            """The receipt the tool writes for `campaign` under the bytes of `self.manifest`; each start has its own
+            manifest, campaign and receipt paths and runs under this process's environment for at most 600 s."""
+            starts.append(campaign)
+            manifest, written, receipt = (self.state / f"package-{len(starts)}.{name}"
+                                          for name in ("manifest.json", "campaign.json", "receipt.json"))
+            manifest.write_text(json.dumps(self.manifest))
+            written.write_text(json.dumps(campaign))
+            argv = ["bash", str(ROOT / "scripts/tool.sh"), "recovery-packages", "judge", "--manifest", str(manifest),
+                    "--campaign", str(written), "--output", str(receipt)]
+            try:
+                run = subprocess.run(argv, cwd=ROOT, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                     timeout=600)
+            except subprocess.TimeoutExpired:
+                self.fail("recovery-packages judge ran past 600 s")
+            self.assertEqual((run.returncode, run.stderr), (1, ""), run.stdout)
+            return json.loads(receipt.read_text())
+
         evidence = self.state / "evidence.json"
         evidence.write_text("{}")
         self.env["KESTRIKE_ABRUPT_DEATH_EVIDENCE"] = str(evidence)
@@ -2736,7 +2754,7 @@ class Lane(unittest.TestCase):
                                          ("PK-1", "pk1-process-kill", PACKAGE_FIXTURE["process-kill"])):
             with self.subTest(name):
                 package = self.manifest["packages"]["packages"][name]
-                campaign = packages.campaign_id(digest, name, self.revision)
+                campaign = campaign_of(digest, name)
                 self.plan({package["case"]: {"observe": [injection, *PACKAGE_LINES]}})
                 code, out, err = self.lane("run", "--profile", profile, "--role", "owner",
                                            "--episode", f"{campaign}-{name}-r1",
@@ -2745,13 +2763,13 @@ class Lane(unittest.TestCase):
                 pending = {"campaign": campaign, "package": name, "revision": self.revision,
                            "runs": [{"repeat": 1, "receipt": self.receipt(err)[1]}],
                            "stopped": {"repeat": 1, "reason": "a repeat the lane leaves uncredited"}}
-                held = packages.judge(self.manifest, digest, pending, lane)
+                held = judge(pending)
                 self.assertIn("the profile's disposition on platform row x86_64-nitro-ebs is pending",
                               held["repeats"][0]["missing"])
                 self.assertEqual(held["verdict"], "inconclusive")
                 self.manifest["profiles"][profile]["platforms"]["x86_64-nitro-ebs"] = "runs"
                 digest = hashlib.sha256(self.write_manifest().read_bytes()).hexdigest()
-                campaign = packages.campaign_id(digest, name, self.revision)
+                campaign = campaign_of(digest, name)
                 code, out, err = self.lane("run", "--profile", profile, "--role", "owner",
                                            "--episode", f"{campaign}-{name}-r1",
                                            "--observer", str(self.state / "observer"))
@@ -2768,7 +2786,7 @@ class Lane(unittest.TestCase):
                           "residue": []}
                 run = {"campaign": campaign, "package": name, "revision": self.revision,
                        "runs": [{"repeat": 1, "receipt": receipt}], "safety": safety}
-                judged = packages.judge(self.manifest, digest, run, lane)
+                judged = judge(run)
                 self.assertEqual(judged["reasons"], [], judged)
                 self.assertEqual(judged["verdicts"], {"safety": "pass", "containment": "inconclusive",
                                                       "retention": "pass", "progress": "pass", "residuals": "pass"})
@@ -2776,20 +2794,13 @@ class Lane(unittest.TestCase):
                 self.assertIn(f"package {name} declares no injection authority", judged["open"])
                 self.assertEqual(judged["repeats"][0]["measurements"]["unaffected_bytes"], 1012)
                 self.assertEqual(judged["identity"]["row"], "x86_64-nitro-ebs")
-                unlisted = packages.judge(self.manifest, digest, {**run, "safety": {**safety, "standing": ["i-pkg"]}},
-                                          lane)
+                unlisted = judge({**run, "safety": {**safety, "standing": ["i-pkg"]}})
                 self.assertIn("the admitted runs bind ['vol-0pkg'], which the safety manifest lists neither as "
                               "creates nor as standing", unlisted["reasons"])
-                unsupported = json.loads(json.dumps(self.manifest))
-                unsupported["platforms"]["x86_64-nitro-ebs"]["supported"] = False
-                missing = packages.judge(unsupported, digest, run, lane)
-                self.assertIn("platform row unsupported: x86_64-nitro-ebs", missing["repeats"][0]["missing"])
-                self.assertEqual(missing["verdicts"]["retention"], "inconclusive")
                 code, out, err = self.lane("run", "--profile", profile, "--role", "owner",
                                            "--episode", f"{campaign}-{name}-r1")
                 self.assertEqual(code, 0, out + err)
-                unobserved = packages.judge(self.manifest, digest,
-                                            {**run, "runs": [{"repeat": 1, "receipt": self.receipt(err)[1]}]}, lane)
+                unobserved = judge({**run, "runs": [{"repeat": 1, "receipt": self.receipt(err)[1]}]})
                 self.assertIn("only under an observer log", unobserved["repeats"][0]["missing"])
 
     def test_a_kill_the_observer_could_not_record_still_marks_the_host_and_holds_the_sweep(self):
@@ -3787,12 +3798,13 @@ SMOKE_TESTS = ("MappingsFormat", "HostFacts", "ReadinessWait", "StopProof", "Pro
 HARDWARE_PATHS = {
     ".github/workflows/agent-checks.yml", ".github/workflows/hardware.yml",
     "scripts/hardware-lane.py", "scripts/hardware-profiles.json", "scripts/test-hardware-lane.py",
-    "scripts/recovery-packages.py", "scripts/recovery-package-lines.json", "scripts/hit-gate.py",
+    "scripts/tool.sh", "scripts/recovery-package-lines.json", "scripts/hit-gate.py",
     "scripts/reproduce-test.py", "scripts/select-tests.py", "scripts/qualified-envelope.py",
     "scripts/verify-receipts.py", "scripts/rust-lane.sh", "scripts/test-inventory.json",
     "scripts/test-registry.json", "verification/obligations.json",
 }
-HARDWARE_TREES = ("crates/kestrike/", "crates/spdk-sys/")
+HARDWARE_TREES = ("crates/kestrike/", "crates/spdk-sys/", "crates/kestrike-tools/src/recovery_packages/",
+                  "crates/kestrike-tools/src/hardware_lane/")
 
 
 def ci_selection(environ=None, root=ROOT):

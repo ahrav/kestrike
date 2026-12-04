@@ -300,8 +300,9 @@ fn new_the_recorded_file_names_the_lines_file_it_was_recorded_over() {
     assert_eq!(
         *text(member(recorded, "lines_read")),
         read.as_str(),
-        "a line of {} changed: record the rows again with the recorder that measure_recorded.json \
-         holds as its member `recorder`",
+        "a line of {} changed: the rows stand on their Rust cases, and the library's lead sets \
+         `lines_read` and each row the change alters from the tool's own output on the committed \
+         files, shown equal in that pull request",
         test_support::LINES
     );
     assert_eq!(text(member(recorded, "commit")).len(), 40);

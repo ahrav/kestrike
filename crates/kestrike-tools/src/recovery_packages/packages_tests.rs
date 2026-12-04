@@ -18,8 +18,9 @@ static RECORDED: LazyLock<Value> = LazyLock::new(|| {
     json::parse_unique(include_str!("packages_recorded.json")).expect("the recorded file is JSON")
 });
 
-const RECORD_AGAIN: &str = "record packages_recorded.json again with the recorder it holds as its member \
-                            `recorder`";
+const RECORD_AGAIN: &str = "the rows stand on their Rust cases: the library's lead sets `manifest_read` and \
+                            each row the change alters from the tool's own output on the committed files, \
+                            shown equal in that pull request";
 
 const CONDITIONS: [(u64, &str); 23] = [
     (187, r"\Atop-level keys\z"),
