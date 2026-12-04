@@ -9,7 +9,8 @@ use std::process::{Command, Stdio};
 
 use super::{CustodyError, boot_id, held_custody, held_custody_strict};
 use crate::hardware_host::probe::{Reaped, alone, chosen, fill_table, finished};
-use crate::hardware_host::within::{Opens, fifo, partner, released};
+use crate::hardware_host::within::{fifo, partner, released};
+use crate::measurement_frame::test_support::Opens;
 use crate::paths::tests::Scratch;
 use crate::text::Text;
 
@@ -963,10 +964,13 @@ fn the_read_needs_one_free_descriptor() {
     }
 }
 
-/// With an empty `proc` path, the reader returns [`CustodyError::Processes`] before opening the
-/// boot file or custody directory.
+/// With an empty `proc` path, the reader returns [`CustodyError::Processes`] before it opens the
+/// boot identity or a marker. Two watches count the opens of the test process alone: one of the
+/// scratch directory, which holds the boot identity, and one of the custody directory, which holds
+/// the markers. Behind the refused read neither holds an entry.
 /// The other-boot marker `a.json` sorts before the live group's `m.json`, and both stay. The control
-/// uses an empty directory as `proc`; the reader finds zero processes and removes both markers.
+/// uses an empty directory as `proc`; the reader finds zero processes, opens the boot identity and
+/// both markers, and removes both markers.
 #[test]
 fn an_empty_process_table_path_ends_the_read_before_any_marker_is_judged() {
     let one = One::new("custody-empty-proc", &group(800, r#""800": 7"#));
@@ -977,23 +981,28 @@ fn an_empty_process_table_path_ends_the_read_before_any_marker_is_judged() {
         format!(r#"{{"pgid": 1, "boot": "{OTHER}"}}"#),
     )
     .expect("written");
-    let mut boot = Opens::of(&one.scratch.0.join("boot"));
-    let mut listing = Opens::of(&custody);
+    let mut beside = Opens::own(&one.scratch.0);
+    let mut markers = Opens::own(&custody);
     match one.judged_through(Path::new("")) {
         Err(CustodyError::Processes(error)) => {
             assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
         }
         other => panic!("an empty proc is refused: {other:?}"),
     }
-    assert!(!boot.any(), "the boot identity was opened");
-    assert!(!listing.any(), "the custody directory was opened");
+    assert_eq!(beside.opened(), [""; 0], "the boot identity was opened");
+    assert_eq!(markers.opened(), [""; 0], "a marker was opened");
     assert_eq!(left(&custody), ["a.json", "m.json"]);
-    assert!(listing.any(), "a listing of the custody directory is seen");
     let vacant = one.scratch.0.join("vacant");
     fs::create_dir(&vacant).expect("made");
     assert!(one.judged_through(&vacant).expect("judged").is_empty());
-    assert!(boot.any(), "the control opens the boot identity");
-    assert!(listing.any(), "the control lists the custody directory");
+    assert!(
+        beside.opened().iter().any(|name| name == "boot"),
+        "the control opens the boot identity"
+    );
+    let mut read = markers.opened();
+    read.sort();
+    read.dedup();
+    assert_eq!(read, ["a.json", "m.json"], "the control opens both markers");
     assert_eq!(left(&custody), [""; 0]);
 }
 

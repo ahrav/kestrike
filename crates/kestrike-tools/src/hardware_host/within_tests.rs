@@ -4,7 +4,6 @@
 use std::ffi::CString;
 use std::fs::File;
 use std::io::{self, Read};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
@@ -44,8 +43,10 @@ pub(super) fn released<T: Send + 'static>(
     released_within(BOUND, what, probe, release)
 }
 
+/// [`released`] with `first` as its wait ahead of the release. The wait behind the release is
+/// [`BOUND`] whatever `first` is.
 fn released_within<T: Send + 'static>(
-    bound: Duration,
+    first: Duration,
     what: &str,
     probe: impl FnOnce() -> T + Send + 'static,
     release: impl FnOnce(),
@@ -54,15 +55,15 @@ fn released_within<T: Send + 'static>(
     let worker = thread::spawn(move || {
         let _ = sender.send(probe());
     });
-    match receiver.recv_timeout(bound) {
+    match receiver.recv_timeout(first) {
         Ok(result) => result,
         Err(RecvTimeoutError::Timeout) => {
             release();
-            let ended = receiver.recv_timeout(bound).is_ok();
+            let ended = receiver.recv_timeout(BOUND).is_ok();
             if ended {
                 let _ = worker.join();
             }
-            panic!("{what} did not end within {bound:?}; it ended once released: {ended}")
+            panic!("{what} did not end within {first:?}; it ended once released: {ended}")
         }
         Err(RecvTimeoutError::Disconnected) => panic!("{what} panicked"),
     }
@@ -92,60 +93,27 @@ pub(super) fn partner(path: &Path) {
     }
 }
 
-/// After a successful `open` of the watched path, [`Opens::any`] can observe the notification
-/// immediately. Inotify may coalesce identical unread notifications, so the queue shows whether an
-/// open happened.
-pub(super) struct Opens(File);
-
-impl Opens {
-    pub(super) fn of(path: &Path) -> Self {
-        let name = CString::new(path.as_os_str().as_bytes()).expect("a path without a NUL byte");
-        // SAFETY: `inotify_init1` accepts these flags by value and transfers descriptor ownership
-        // to the caller on success.
-        let queue = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
-        assert!(queue >= 0, "inotify_init1: {}", io::Error::last_os_error());
-        // SAFETY: `queue` is the open descriptor that `inotify_init1` returned, owned here alone.
-        let queue = unsafe { OwnedFd::from_raw_fd(queue) };
-        // SAFETY: `queue` is open, and `name` is a NUL-terminated string that outlives the call.
-        let watch =
-            unsafe { libc::inotify_add_watch(queue.as_raw_fd(), name.as_ptr(), libc::IN_OPEN) };
-        assert!(
-            watch >= 0,
-            "inotify_add_watch: {}",
-            io::Error::last_os_error()
-        );
-        Self(File::from(queue))
-    }
-
-    /// Only `WouldBlock` establishes an empty queue: any other read error and a read of zero bytes
-    /// fail the case.
-    pub(super) fn any(&mut self) -> bool {
-        let mut records = [0_u8; 4096];
-        match self.0.read(&mut records) {
-            Ok(read) => {
-                assert!(read > 0, "the watch's queue ended");
-                true
-            }
-            Err(error) => {
-                assert_eq!(error.kind(), io::ErrorKind::WouldBlock, "{error}");
-                false
-            }
-        }
-    }
-}
-
-/// The probe enters its blocking open of the FIFO after the first bound has expired. The release
-/// lets the worker finish reading before `released_within` panics.
+/// The probe blocks in its read-only open of the FIFO until a writer opens it, and the release is
+/// the one writer, so the probe's result cannot come ahead of the release: the first wait, 50 ms,
+/// always expires, and on an idle host the probe enters its open behind it. The case asserts the
+/// order it observes, the release begun and then the probe's read ended, and the failure's
+/// sentence, which names a probe that ended once released. The wait behind the release is
+/// [`BOUND`].
 #[test]
 fn a_release_reaches_a_probe_that_blocks_behind_the_bound() {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex, PoisonError};
 
     let scratch = crate::paths::tests::Scratch::new("within-release");
     let pipe = scratch.0.join("fifo");
     fifo(&pipe);
-    let ended = Arc::new(AtomicBool::new(false));
-    let (late, flag) = (pipe.clone(), Arc::clone(&ended));
+    let order = Arc::new(Mutex::new(Vec::new()));
+    let noted = |order: &Mutex<Vec<&'static str>>, step| {
+        order
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(step);
+    };
+    let (late, reads, releases) = (pipe.clone(), Arc::clone(&order), Arc::clone(&order));
     let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         released_within(
             Duration::from_millis(50),
@@ -153,17 +121,23 @@ fn a_release_reaches_a_probe_that_blocks_behind_the_bound() {
             move || {
                 thread::sleep(Duration::from_millis(200));
                 let read = File::open(&late).and_then(|mut file| file.read_to_end(&mut Vec::new()));
-                flag.store(read.is_ok(), Ordering::SeqCst);
+                if read.is_ok() {
+                    noted(&reads, "the probe's read ended");
+                }
             },
-            || partner(&pipe),
+            || {
+                noted(&releases, "the release began");
+                partner(&pipe);
+            },
         );
     }));
-    assert!(
-        failed.is_err(),
-        "a probe that ends only once released fails the case"
+    let message = failed.expect_err("a probe that ends only once released fails the case");
+    assert_eq!(
+        message.downcast_ref::<String>().map(String::as_str),
+        Some("a late open did not end within 50ms; it ended once released: true")
     );
-    assert!(
-        ended.load(Ordering::SeqCst),
-        "the worker ended before the case failed"
+    assert_eq!(
+        *order.lock().unwrap_or_else(PoisonError::into_inner),
+        ["the release began", "the probe's read ended"]
     );
 }

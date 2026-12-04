@@ -954,8 +954,11 @@ fn unread(pipe: &File) -> libc::c_int {
 
 /// `events` holds its shared lock for as long as it copies the log. The log is a FIFO, so the copy
 /// lasts until the writer closes. While `events` holds the shared lock, each exclusive attempt
-/// through the writer's descriptor fails with `WouldBlock`. At EOF, `events` returns the single
-/// parsed event.
+/// through the writer's descriptor fails with `WouldBlock`. The case looks for that refusal before
+/// it writes a byte, so the lock stands ahead of the copy's first read, and again behind each
+/// fragment the copy has consumed. An attempt that takes the lock ahead of the reader frees it at
+/// once, and the reader's wait takes it on a later turn. At EOF, `events` returns the single parsed
+/// event.
 #[test]
 fn a_read_copies_the_log_under_its_lock() {
     let scratch = Scratch::new("observer-read-locked");
@@ -989,6 +992,14 @@ fn a_read_copies_the_log_under_its_lock() {
         }
         pause("the read has not opened the log");
     };
+    loop {
+        match writer.try_lock() {
+            Err(TryLockError::WouldBlock) => break,
+            Ok(()) => writer.unlock().expect("the writer frees the lock it took"),
+            Err(TryLockError::Error(error)) => panic!("the writer's attempt fails: {error}"),
+        }
+        pause("the read holds no lock before the log's first byte");
+    }
     for fragment in [&b"{\"a\":"[..], b" 1}\n"] {
         writer
             .write_all(fragment)
@@ -1586,10 +1597,16 @@ fn deep_field_probe() {
         members.insert("k", value);
         Value::Object(members)
     };
+    let mixed = |value| {
+        let mut members = Object::new();
+        members.insert("k", value);
+        Value::Array(vec![Value::Object(members)])
+    };
     let surrogate = Text::from_code_points([0xdc80]).expect("a code point");
     let rows = [
         (Text::from("deep"), array as fn(Value) -> Value, 2_000_000),
         (Text::from("deep"), object, 100_000),
+        (Text::from("deep"), mixed, 100_000),
         (surrogate, array, 100_000),
     ];
     let log = directory.clone();
@@ -1633,6 +1650,9 @@ fn deep_field_probe() {
     finished(&directory);
 }
 
+/// The rows nest arrays alone, objects alone, and objects inside arrays in turn, each far deeper
+/// than a recursive drop survives on the probe's stack of 256 KiB, so each refusal returns only
+/// where the field is taken apart level by level whichever kind holds the next level.
 #[test]
 fn an_early_return_discards_a_deep_field_without_recursion() {
     let scratch = Scratch::new("observer-deep");
@@ -1644,7 +1664,8 @@ fn an_early_return_discards_a_deep_field_without_recursion() {
     let outcome = fs::read_to_string(scratch.0.join("outcome")).expect("the probe ran");
     assert_eq!(
         outcome,
-        "depth 'deep'\nno log: true\ndepth 'deep'\nno log: true\ndepth '\\udc80'\nno log: true"
+        "depth 'deep'\nno log: true\ndepth 'deep'\nno log: true\ndepth 'deep'\nno log: true\n\
+         depth '\\udc80'\nno log: true"
     );
     assert!(!scratch.0.join("e.jsonl").exists());
 }
