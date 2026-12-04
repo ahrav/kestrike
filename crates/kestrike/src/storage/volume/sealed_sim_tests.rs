@@ -1792,14 +1792,23 @@ fn a_whole_older_root_at_byte_12288_between_two_blank_sealed_slots_ends_the_scan
 
 #[test]
 fn a_format_request_during_the_slot_b_scan_is_refused_and_changes_nothing() {
-    for held in 0..CANDIDATES.len() {
-        format_refused_while_held(held);
+    let blank = [&[0, 4096][..], &CANDIDATES[..]].concat();
+    for held in 0..blank.len() {
+        format_refused_while_held(media(MEDIA), &blank, held);
+    }
+    let mut longer = wide_root(16_384, false, Slot::A);
+    longer[12..16].copy_from_slice(&20_480u32.to_le_bytes());
+    let slot_a: Vec<u64> = (0..5).map(|piece| piece * 4096).collect();
+    let torn = [&slot_a[..], &[4096], &CANDIDATES[..], &[20_480]].concat();
+    for held in 0..torn.len() {
+        format_refused_while_held(planted(0, &longer), &torn, held);
     }
 }
 
-fn format_refused_while_held(held: usize) {
+/// `held` indexes the read the device holds. `reads` lists the read starts of a sealed cold attach over `store` that
+/// ends `Unformatted`.
+fn format_refused_while_held(store: Media, reads: &[u64], held: usize) {
     let _facts = OneBlock::hold(BlockWrite::Sealed);
-    let store = media(MEDIA);
     let before = store.borrow().clone();
     let (arena, storage) = (root_arena(), plain(2));
     let (disk, control) = over(&store);
@@ -1807,25 +1816,26 @@ fn format_refused_while_held(held: usize) {
     let mut outstanding = None;
     for _ in 0..ROUNDS {
         tick(&mut volume, &control);
-        if let Some(&candidate) = submitted(&control, Operation::Read).get(2 + held) {
-            outstanding = Some(candidate);
+        if let Some(&read) = submitted(&control, Operation::Read).get(held) {
+            outstanding = Some(read);
             break;
         }
     }
-    let (token, start) = outstanding.expect("the scan submits the held candidate");
-    assert_eq!(start, CANDIDATES[held], "the held candidate {held}");
+    let (token, start) = outstanding.expect("the bootstrap submits the held read");
+    assert_eq!(start, reads[held], "the held read {held}");
+    let start = format!("{start} (read {held})");
     control.hold(token);
     assert_eq!(
         volume.format_from(|_| panic!(
-            "the candidate at byte {start} held: a refused format request draws no entropy"
+            "the read at byte {start} held: a refused format request draws no entropy"
         )),
         Err(MetadataOutcome::Bootstrapping),
-        "the candidate at byte {start} held"
+        "the read at byte {start} held"
     );
     assert_eq!(
         volume.readiness(),
         State::Loading,
-        "the candidate at byte {start} held: the refused request leaves the readiness word at the bootstrap's state"
+        "the read at byte {start} held: the refused request leaves the readiness word at the bootstrap's state"
     );
     for _ in 0..8 {
         tick(&mut volume, &control);
@@ -1839,17 +1849,17 @@ fn format_refused_while_held(held: usize) {
         (
             MetadataOutcome::Bootstrapping,
             State::Loading,
-            [&[0, 4096][..], &CANDIDATES[..=held]].concat()
+            reads[..=held].to_vec()
         ),
-        "the candidate at byte {start} held"
+        "the read at byte {start} held"
     );
     assert!(
         super::bootstrap_tests::writes(&control).is_empty(),
-        "the candidate at byte {start} held: the refused request submits no write"
+        "the read at byte {start} held: the refused request submits no write"
     );
     assert!(
         !storage.is_closed(),
-        "the candidate at byte {start} held: the refused request leaves the storage's admission open"
+        "the read at byte {start} held: the refused request leaves the storage's admission open"
     );
     control.release(token);
     assert_eq!(
@@ -1862,10 +1872,7 @@ fn format_refused_while_held(held: usize) {
     }
     assert_eq!(
         (volume.metadata_outcome(), read_starts(&control)),
-        (
-            MetadataOutcome::Unformatted,
-            [&[0, 4096][..], &CANDIDATES[..]].concat()
-        ),
+        (MetadataOutcome::Unformatted, reads.to_vec()),
         "the arm that held byte {start}"
     );
     assert!(

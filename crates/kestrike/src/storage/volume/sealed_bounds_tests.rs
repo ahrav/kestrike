@@ -594,7 +594,7 @@ fn a_candidate_read_the_device_refuses_at_its_submit_returns_its_charge_to_the_r
     );
     assert_eq!(
         (refused.outcome, refused.starts(), refused.refused),
-        (MetadataOutcome::Open, scan, 1),
+        (MetadataOutcome::Open, scan.clone(), 1),
         "one queue-full refusal ahead of the first candidate's submit"
     );
     assert_eq!(
@@ -602,30 +602,36 @@ fn a_candidate_read_the_device_refuses_at_its_submit_returns_its_charge_to_the_r
         CANDIDATES.len() as u64 * PIECE,
         "the refused submit's charge was returned: three candidate reads, 12,288 bytes"
     );
-    let gone = polled_refusing(
-        &valid_pair(BlockWrite::Sealed),
-        AMPLE,
-        Labeled::Shared,
-        (2, RefusalReason::InvalidRange),
-    );
-    assert_eq!(
-        (gone.outcome, gone.starts(), gone.refused),
-        (
-            MetadataOutcome::SlotUnreadable { slot: Slot::B },
-            vec![0, PIECE],
-            1
-        ),
-        "a candidate read refused for good at its submit ends the bootstrap"
-    );
-    assert_eq!(
-        (gone.closed, gone.readiness, &gone.writes[..]),
-        (true, State::Withheld, &[][..]),
-        "the submit that ends the bootstrap closes admission, withholds readiness and follows no write"
-    );
-    assert_eq!(
-        gone.report.io_peak_bytes, 0,
-        "the charge of the candidate read refused for good was returned"
-    );
+    for held in 0..CANDIDATES.len() {
+        let store = valid_pair(BlockWrite::Sealed);
+        refused_for_good(&store, &scan[..2 + held], Slot::B, held as u64);
+    }
+}
+
+fn refused_for_good(store: &Media, accepted: &[u64], slot: Slot, charged: u64) {
+    for reason in [
+        RefusalReason::InvalidRange,
+        RefusalReason::NotVerified,
+        RefusalReason::Unsupported,
+    ] {
+        let case = format!("{reason:?} behind the reads {accepted:?}");
+        let gone = polled_refusing(store, AMPLE, Labeled::Shared, (accepted.len(), reason));
+        assert_eq!(
+            (gone.outcome, &gone.starts()[..], gone.refused),
+            (MetadataOutcome::SlotUnreadable { slot }, accepted, 1),
+            "{case}: a read refused for good at its submit ends the bootstrap"
+        );
+        assert_eq!(
+            (gone.closed, gone.readiness, &gone.writes[..]),
+            (true, State::Withheld, &[][..]),
+            "{case}: the submit that ends the bootstrap closes admission, withholds readiness and follows no write"
+        );
+        assert_eq!(
+            gone.report.io_peak_bytes,
+            charged * PIECE,
+            "{case}: the device accepted {charged} charged pieces and the refused read's charge was returned"
+        );
+    }
 }
 
 /// Under `TIGHT`, one piece of pacing charge drains in five ticks.
@@ -726,17 +732,21 @@ fn continuation_refused(share: HostShare) -> (Polled, Polled, usize) {
     (clean, refused, nth)
 }
 
-/// Under `AMPLE`, retrying slot B's second piece preserves the seven-piece `io_peak_bytes` peak.
+/// Under `AMPLE`, retrying slot B's second piece preserves the seven-piece `io_peak_bytes` peak. A refusal for good of
+/// either slot's second piece ends the bootstrap at that slot and returns the piece's charge.
 #[test]
 fn a_continuation_piece_the_device_refuses_at_its_submit_returns_its_charge_to_the_recovery_io_share()
  {
     let _facts = OneBlock::hold(BlockWrite::Sealed);
-    let (clean, refused, _) = continuation_refused(AMPLE);
+    let (clean, refused, nth) = continuation_refused(AMPLE);
     assert_eq!(
         (refused.report.io_peak_bytes, clean.report.io_peak_bytes),
         (7 * PIECE, 7 * PIECE),
         "slot A's three later pieces and slot B's four, each charged once"
     );
+    let reads = clean.starts();
+    refused_for_good(&whole_pair(), &reads[..1], Slot::A, 0);
+    refused_for_good(&whole_pair(), &reads[..nth], Slot::B, nth as u64 - 1);
 }
 
 /// When the device refuses slot B's second piece, the pacing bucket refunds only that piece's charge.
