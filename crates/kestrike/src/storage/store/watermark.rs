@@ -52,7 +52,11 @@ pub enum Regression {
     /// at the shard's marked version and `(g, E)` whose checkpoint presence differs from the presence this client
     /// last observed. If the last observed record named a checkpoint, `Checkpoint` flags an unnamed record of that
     /// generation above the mark that fails [`cleared`] for that checkpoint, or whose version increase over the mark
-    /// is at most its increase in `attempts`.
+    /// is at most its increase in `attempts`. At the marked version and `(g, E)`, `Checkpoint` flags a record that
+    /// names another checkpoint than the one last observed. Above the mark in the last observed record's generation,
+    /// `Checkpoint` flags a checkpoint with an earlier `(session, capture)` than the one last observed, the same
+    /// `(session, capture)` with another slot or unit count, and, after an unnamed record at a nonzero `E`, a
+    /// checkpoint of a session below that record's `g·2^32 + 2E`.
     Checkpoint(Shard),
 }
 
@@ -112,10 +116,16 @@ pub struct Watermark {
     named: Presence,
 }
 
-/// `Presence` holds, for each shard, the checkpoint named by the last record observed, with that record's
-/// generation.
+/// `Presence` holds, for each shard, the checkpoint field of the last record observed: the named checkpoint with the
+/// record's generation, or the record's generation and `E` for a record that names none.
 #[derive(Debug, Default)]
-struct Presence(BTreeMap<Shard, Option<(ShardGeneration, NamedCheckpoint)>>);
+struct Presence(BTreeMap<Shard, Seen>);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Seen {
+    Named(ShardGeneration, NamedCheckpoint),
+    Unnamed(ShardGeneration, u32),
+}
 
 /// A clone of `Presence` is empty, so a clone of the [`Watermark`] holds the marks alone.
 impl Clone for Presence {
@@ -261,7 +271,12 @@ impl Watermark {
         let Some(&seen) = self.named.0.get(&record.shard) else {
             return Ok(());
         };
-        let conflicts = marked && seen.is_some() != record.checkpoint.is_some();
+        let named = match seen {
+            Seen::Named(_, named) => Some(named),
+            Seen::Unnamed(..) => None,
+        };
+        // One version holds one record, so a record at the marked version and `(g, E)` names the observed checkpoint.
+        let conflicts = marked && named != record.checkpoint;
         // Within one generation, each commit increments the version once and raises `attempts` by at most one, and
         // the commit that clears a checkpoint leaves `attempts` unchanged. The version increase from a named record
         // to its clear therefore exceeds the increase in `attempts`.
@@ -273,18 +288,37 @@ impl Watermark {
         // must satisfy `cleared` for that checkpoint.
         let erased = above
             && record.checkpoint.is_none()
-            && seen.is_some_and(|(generation, named)| {
-                generation == record.generation && !(stepped && cleared(&named, record))
+            && matches!(seen, Seen::Named(generation, named)
+                if generation == record.generation && !(stepped && cleared(&named, record)));
+        // Within one generation a tenure names only captures of its own session, in rising capture order, and a
+        // clear precedes the next tenure's first capture. A named record above the mark therefore names a
+        // checkpoint at or after the observed one, or a capture of the observed unnamed record's session
+        // `g·2^32 + 2E` or a later one.
+        let regressed = above
+            && record.checkpoint.is_some_and(|next| match seen {
+                Seen::Named(generation, last) => {
+                    let (next_id, last_id) =
+                        ((next.session, next.capture), (last.session, last.capture));
+                    generation == record.generation
+                        && (next_id < last_id || (next_id == last_id && next != last))
+                }
+                Seen::Unnamed(generation, attempts) => {
+                    let session = (generation.get() << 32).saturating_add(2 * u64::from(attempts));
+                    generation == record.generation && attempts != 0 && next.session < session
+                }
             });
-        match conflicts || erased {
+        match conflicts || erased || regressed {
             true => Err(Regression::Checkpoint(record.shard)),
             false => Ok(()),
         }
     }
 
     pub(super) fn note_presence(&mut self, record: &ShardRecord) {
-        let named = record.checkpoint.map(|named| (record.generation, named));
-        self.named.0.insert(record.shard, named);
+        let seen = match record.checkpoint {
+            Some(named) => Seen::Named(record.generation, named),
+            None => Seen::Unnamed(record.generation, record.attempts),
+        };
+        self.named.0.insert(record.shard, seen);
     }
 
     /// Records the checkpoint `record` names as adopted at its generation.

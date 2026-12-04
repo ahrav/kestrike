@@ -338,7 +338,10 @@ fn floor_holds() -> Result<(), String> {
     reconciler
         .designate(&read, target, Host::new(78).unwrap())
         .map_err(|error| format!("{error:?}"))?;
-    let (mut owner, committed) = restarted(&store);
+    let owner_log = MemLog::default();
+    let mut owner = Client::open(store.clone(), owner_log.clone()).unwrap();
+    let read = owner.read::<ShardRecord>(key()).unwrap();
+    let committed = owner.bump(&read).unwrap().committed().clone();
     let target = Target::of(committed.value());
     let other = Key::Shard(crate::net::ownership::Shard::new(shard().get() + 1).unwrap());
     reconciler
@@ -390,6 +393,22 @@ fn floor_holds() -> Result<(), String> {
             return Err(format!("{name}: {named:?} behind the clear read {read:?}"));
         }
         put(&store, cleared);
+    }
+    // A client reopened from the owner's log holds no observed record, so the adopted checkpoint in the log alone
+    // refuses an older one behind the clear.
+    put(
+        &store,
+        ShardRecord {
+            checkpoint: Some(older),
+            ..cleared
+        },
+    );
+    let mut heir = Client::open(store.clone(), owner_log).unwrap();
+    let read = heir.read::<ShardRecord>(key()).map(drop);
+    if read != Err(StoreError::Regression(Regression::Checkpoint(shard()))) {
+        return Err(format!(
+            "the owner reopened from its log: {older:?} behind the clear read {read:?}"
+        ));
     }
     Ok(())
 }
@@ -1066,4 +1085,194 @@ fn a_plain_replace_over_the_cleared_record_refuses_a_checkpoint_of_a_later_sessi
     let published = fresh.replace(&reread, naming(own)).unwrap();
     assert_eq!(published.value().checkpoint, Some(own));
     assert_eq!(stored(&store), naming(own));
+}
+
+/// One open client commits the clear of `NAMED` at attempt 2. Another writer then moves the record twice at that
+/// attempt: a designation, and the record `candidate` returns for it. The client's next read finds that record two
+/// versions above its acknowledged clear, at the same generation and `E`.
+fn a_read_two_versions_above_an_acknowledged_clear(
+    candidate: impl Fn(ShardRecord) -> ShardRecord,
+) -> Observed {
+    let store = named_store();
+    let (mut owner, committed) = restarted(&store);
+    let target = Target::of(committed.value());
+    let cleared = owner.drop_checkpoint(&committed, target, NAMED).unwrap();
+    assert_eq!(cleared.value().checkpoint, None, "the clear committed");
+    let designated = ShardRecord {
+        standby: Some(Host::new(78).unwrap()),
+        ..*cleared.value()
+    };
+    put(&store, designated);
+    let named = candidate(designated);
+    put(&store, named);
+    let item = store.0.borrow().current(&key()).cloned().unwrap();
+    assert!(
+        item.version > cleared.version(),
+        "a strictly higher version"
+    );
+    assert_eq!(
+        (named.generation, named.attempts),
+        (cleared.value().generation, cleared.value().attempts),
+        "the same generation and E, so no value mark refuses the read"
+    );
+    let read = owner.read::<ShardRecord>(key()).map(drop);
+    (read, owner.alarm())
+}
+
+/// A client that observed an unnamed record at a nonzero `E` refuses a later record of the generation that names a
+/// checkpoint of an older session than that record's: the exact checkpoint it saw cleared, with its slot and
+/// units, which the adopted floor admits as its own. A capture of the observed tenure is admitted.
+#[test]
+fn a_record_that_names_the_cleared_checkpoint_again_above_the_observed_clear_withdraws_the_client()
+{
+    let again = a_read_two_versions_above_an_acknowledged_clear(|unnamed| ShardRecord {
+        checkpoint: Some(NAMED),
+        ..unnamed
+    });
+    assert_eq!(
+        again,
+        (
+            Err(StoreError::Regression(Regression::Checkpoint(shard()))),
+            Alarm::Checkpoint
+        ),
+        "the exact cleared checkpoint at a higher version"
+    );
+    let restored = named_record();
+    let whole = a_read_two_versions_above_an_acknowledged_clear(|unnamed| ShardRecord {
+        checkpoint: restored.checkpoint,
+        cut: restored.cut,
+        ancestry: restored.ancestry,
+        ..unnamed
+    });
+    assert_eq!(
+        whole,
+        (
+            Err(StoreError::Regression(Regression::Checkpoint(shard()))),
+            Alarm::Checkpoint
+        ),
+        "the cleared checkpoint with its cut and ancestry"
+    );
+    let captured = a_read_two_versions_above_an_acknowledged_clear(|unnamed| {
+        let session = (unnamed.generation.get() << 32) | u64::from(2 * unnamed.attempts);
+        ShardRecord {
+            checkpoint: Some(NamedCheckpoint { session, ..NAMED }),
+            ..unnamed
+        }
+    });
+    assert_eq!(
+        captured,
+        (Ok(()), Alarm::Clear),
+        "a capture of the observed tenure"
+    );
+}
+
+/// The checkpoint a tenure of attempt 2 captured, which the client of these cases observes and never adopts.
+const NEWER: NamedCheckpoint = NamedCheckpoint {
+    session: (3 << 32) | 4,
+    ..NAMED
+};
+
+/// The client adopts `NAMED` by its own bump to attempt 2 and then reads a record another writer committed, which
+/// names `NEWER`. `then` writes the store's next state from the record that named `NEWER` and the store's state
+/// before that record, and the client reads once more.
+fn a_read_behind_an_observed_newer_checkpoint(
+    then: impl FnOnce(&Shared, ShardRecord, crate::storage::store::sim::SimStore),
+) -> Observed {
+    let store = named_store();
+    let (mut owner, committed) = restarted(&store);
+    let before = store.0.borrow().clone();
+    let renamed = ShardRecord {
+        checkpoint: Some(NEWER),
+        ..*committed.value()
+    };
+    put(&store, renamed);
+    let observed = owner.read::<ShardRecord>(key()).unwrap();
+    assert_eq!(observed.value().checkpoint, Some(NEWER));
+    assert_eq!(owner.alarm(), Alarm::Clear);
+    then(&store, renamed, before);
+    let read = owner.read::<ShardRecord>(key()).map(drop);
+    (read, owner.alarm())
+}
+
+/// `NAMED` again, on the record that named `NEWER`, under another standby.
+fn older_again(renamed: ShardRecord) -> ShardRecord {
+    ShardRecord {
+        checkpoint: Some(NAMED),
+        standby: Some(Host::new(78).unwrap()),
+        ..renamed
+    }
+}
+
+/// The client compares the whole checkpoint it last observed, apart from the one it adopted. With `NAMED` adopted
+/// and `NEWER` only observed, a record that names `NAMED` at the version and `(g, E)` of the one that named `NEWER`
+/// withdraws the client at that read, and so does one at a higher version of the generation, and one that names
+/// `NEWER`'s `(session, capture)` under another slot.
+#[test]
+fn a_record_that_names_an_older_checkpoint_than_the_one_last_observed_withdraws_the_client() {
+    let refused = (
+        Err(StoreError::Regression(Regression::Checkpoint(shard()))),
+        Alarm::Checkpoint,
+    );
+    let at_the_version = a_read_behind_an_observed_newer_checkpoint(|store, renamed, before| {
+        let marked = store.0.borrow().current(&key()).cloned().unwrap().version;
+        *store.0.borrow_mut() = before;
+        put(store, older_again(renamed));
+        let item = store.0.borrow().current(&key()).cloned().unwrap();
+        assert_eq!(item.version, marked, "the observed record's version");
+    });
+    assert_eq!(at_the_version, refused, "the adopted one at the version");
+    let above = a_read_behind_an_observed_newer_checkpoint(|store, renamed, _| {
+        put(store, older_again(renamed));
+    });
+    assert_eq!(above, refused, "the adopted one at a higher version");
+    let reslotted = a_read_behind_an_observed_newer_checkpoint(|store, renamed, _| {
+        let other = NamedCheckpoint {
+            slot: NEWER.slot + 1,
+            ..NEWER
+        };
+        put(
+            store,
+            ShardRecord {
+                checkpoint: Some(other),
+                standby: Some(Host::new(78).unwrap()),
+                ..renamed
+            },
+        );
+    });
+    assert_eq!(
+        reslotted, refused,
+        "the observed capture under another slot"
+    );
+}
+
+/// The controls of the comparison with the last observed checkpoint: a repeated read of the same record, a later
+/// capture of the observed session, and a clear behind the observed checkpoint's capturing attempt are admitted.
+#[test]
+fn control_the_observed_checkpoint_admits_its_own_record_a_later_capture_and_its_clear() {
+    let admitted = (Ok(()), Alarm::Clear);
+    let repeated = a_read_behind_an_observed_newer_checkpoint(|_, _, _| {});
+    assert_eq!(repeated, admitted, "the same record again");
+    let later = a_read_behind_an_observed_newer_checkpoint(|store, renamed, _| {
+        let later = NamedCheckpoint {
+            capture: NEWER.capture + 1,
+            ..NEWER
+        };
+        put(
+            store,
+            ShardRecord {
+                checkpoint: Some(later),
+                ..renamed
+            },
+        );
+    });
+    assert_eq!(later, admitted, "a later capture");
+    let cleared = a_read_behind_an_observed_newer_checkpoint(|store, renamed, _| {
+        let bumped = ShardRecord {
+            attempts: 3,
+            ..renamed
+        };
+        put(store, bumped);
+        put(store, cleared_of(&bumped));
+    });
+    assert_eq!(cleared, admitted, "a clear behind the capturing attempt");
 }

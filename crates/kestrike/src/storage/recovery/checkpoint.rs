@@ -771,8 +771,9 @@ pub struct Damage {
     pub failed: Vec<u32>,
     /// Units the device could not read; a later read of the slot may load them.
     pub unread: Vec<u32>,
-    /// `other` is true when `failed` is nonempty and every unit in `failed` verifies under the other block-write
-    /// encoding.
+    /// `other` is true when `failed` is nonempty and every unit in `failed` decodes under the other block-write
+    /// encoding: its header, its chunk crc, its sector stamps under `Sealed`, and its counts or rows pass that
+    /// encoding's unit checks.
     pub other: bool,
 }
 
@@ -1418,7 +1419,7 @@ struct Tally {
     bounds: bool,
     /// A row's extent failed [`direct`], which selects `Saved` over `Limit` when `bounds` refuses.
     indirect: bool,
-    /// A unit failed [`Context::unit`] and [`Context::verifies`] under the other block-write encoding.
+    /// A unit failed [`Context::unit`] under the reader's block-write encoding and under the other one.
     damaged: bool,
     slot: bool,
     total: u64,
@@ -1685,15 +1686,13 @@ impl Window {
             .map(|unit| {
                 let (at, from) = ((unit - first) as usize * UNIT_LEN, rows.len());
                 let decoded = match self.bytes.get(at..at + UNIT_LEN) {
-                    Some(bytes) => {
-                        context
-                            .unit(unit, bytes, &mut tally, &mut rows)
-                            .map_err(|failed| {
-                                let other = context.write.other();
-                                tally.damaged |= !context.verifies(other, unit, bytes);
-                                Some(failed)
-                            })
-                    }
+                    Some(bytes) => context
+                        .unit(context.write, unit, bytes, &mut tally, &mut rows)
+                        .map_err(|failed| {
+                            let other = context.write.other();
+                            tally.damaged |= !context.verifies(other, unit, bytes, &mut rows);
+                            Some(failed)
+                        }),
                     None => Err(None),
                 };
                 decoded
@@ -2139,23 +2138,15 @@ impl SlotDecode {
 }
 
 impl Context {
+    /// Whether `bytes` decode as unit `unit` under `write` by every check of [`Context::unit`]. The decode's counts
+    /// go to a scratch tally, and `rows` keeps its length.
     #[cold]
     #[inline(never)]
-    fn verifies(&self, write: BlockWrite, unit: u32, bytes: &[u8]) -> bool {
-        let expected = ExpectedHeader {
-            identity: self.checkpoint.identity_under(write, unit),
-            reader: self.reader,
-            position: ExtentPosition::FIRST,
-            len_units: 1,
-            lengths: Some((0, self.layout.body_len())),
-        };
-        let Ok(verified) = verify_header(self.crc, &self.config, bytes, &expected) else {
-            return false;
-        };
-        let chunk =
-            self.crc.checksum(&bytes[self.layout.header_bytes()..]) == verified.chunk_crc(0);
-        chunk
-            && (write == BlockWrite::Atomic || sector::stamped(bytes, self.checkpoint.write(unit)))
+    fn verifies(&self, write: BlockWrite, unit: u32, bytes: &[u8], rows: &mut Vec<Row>) -> bool {
+        let (from, mut scratch) = (rows.len(), Tally::default());
+        let decoded = self.unit(write, unit, bytes, &mut scratch, rows);
+        rows.truncate(from);
+        decoded.is_ok() && scratch.short.is_none()
     }
 
     /// Decodes unit `unit` from `bytes`: its rows onto the end of `rows`, or for unit 0 its counts in `tally`. A unit
@@ -2163,6 +2154,7 @@ impl Context {
     #[inline(never)]
     fn unit(
         &self,
+        write: BlockWrite,
         unit: u32,
         bytes: &[u8],
         tally: &mut Tally,
@@ -2171,7 +2163,7 @@ impl Context {
         let content = UnitDamage::Content { unit };
         let named = self.named;
         let expected = ExpectedHeader {
-            identity: self.checkpoint.identity_under(self.write, unit),
+            identity: self.checkpoint.identity_under(write, unit),
             reader: self.reader,
             position: ExtentPosition::FIRST,
             len_units: 1,
@@ -2184,7 +2176,7 @@ impl Context {
             return Err(UnitDamage::Chunk { unit });
         }
         let gathered: [u8; UNIT_LEN];
-        let payload = match self.write {
+        let payload = match write {
             BlockWrite::Atomic => &bytes[start..],
             BlockWrite::Sealed => {
                 if !sector::stamped(bytes, self.checkpoint.write(unit)) {
@@ -2198,7 +2190,7 @@ impl Context {
                 &gathered[start..]
             }
         };
-        let stride = row_stride(self.write);
+        let stride = row_stride(write);
         let u64_at = |at: usize| u64::from_le_bytes(payload[at..at + 8].try_into().unwrap());
         if unit == 0 {
             let recorded = u32::from_le_bytes(payload[16..20].try_into().unwrap());
@@ -2223,7 +2215,7 @@ impl Context {
             }
             let from = rows.len();
             let packed = &payload[ROWS_AT..ROWS_AT + filled * stride];
-            if self.write == BlockWrite::Atomic {
+            if write == BlockWrite::Atomic {
                 rows.extend(packed.as_chunks::<ROW_LEN>().0.iter().map_while(row));
             } else {
                 rows.extend(packed.chunks_exact(stride).map_while(|packed| {

@@ -2188,8 +2188,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// quarantine gauge, the owed publication as `publication_due`, and the roll flags, which the entry copies and
     /// derives from no other source; a quarantine gauge whose count exceeds its limit reads unavailable.
     /// The attach's counts restart with each tenure. An `Unloadable` attach reports its refusal and the warm
-    /// report's cause; any other attach reports the refusal and cause of the recovery status's cold-fallback
-    /// record (`RecoveryStatus::fallen_back`).
+    /// report's cause. An attach that opened cold reports the refusal and cause of the recovery status's
+    /// cold-fallback record when the record's drop stands at a lower `E` of the attach's generation and owner
+    /// (`RecoveryStatus::fallen_back_behind`).
     pub fn report_entry(
         &self,
         now_us: u64,
@@ -2220,7 +2221,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let metadata = self.volume.metadata_outcome();
         let census = self.coverage.as_ref().and_then(Fencing::census);
         let gauge = |used: usize, limit: usize| Gauge::known(used as u64, limit as u64);
-        let fell_back = observed.recovery.and_then(|status| status.fallen_back());
+        let cold = metadata == crate::storage::MetadataOutcome::Open && !self.volume.warm_decided();
+        let attach = self.volume.tenure().target();
+        let fell_back = (observed.recovery.filter(|_| cold))
+            .and_then(|status| status.fallen_back_behind(attach));
         let (load_refusal, load_cause) = match metadata {
             crate::storage::MetadataOutcome::Unloadable(refusal) => {
                 (Some(refusal), self.volume.recovery_report().warm.cause)

@@ -73,8 +73,14 @@ pub fn decide(account: &Account) -> Verdict {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Decided {
-    pub verdict: Verdict,
+    verdict: Verdict,
     read: Read<ShardRecord>,
+}
+
+impl Decided {
+    pub fn verdict(&self) -> Verdict {
+        self.verdict
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,6 +89,19 @@ pub enum Fallback {
     Held(Held),
     Kept,
     Refused(StoreError),
+}
+
+impl Fallback {
+    /// For `Refused(Unknown)`, `Refused(Log)`, and `Refused(Regression(_))`, `settle` discards the withheld status,
+    /// as it does for `Dropped(_)`.
+    fn uncommitted(&self) -> bool {
+        match self {
+            Self::Held(_) | Self::Kept => true,
+            Self::Refused(StoreError::Unknown | StoreError::Log | StoreError::Regression(_))
+            | Self::Dropped(_) => false,
+            Self::Refused(_) => true,
+        }
+    }
 }
 
 pub fn identity(record: &ShardRecord, format: Option<FormatId>) -> bool {
@@ -112,11 +131,13 @@ where
     S: Store,
     L: WatermarkLog,
 {
+    let decided = unbrought.decided();
     let Custody::Owner(owner) = &mut unbrought.custody else {
         return Fallback::Kept;
     };
-    let decided = unbrought.verdict.clone();
-    fall_back_owner(gate, owner, &unbrought.exit, decided, (client, recovery))
+    let fallen = fall_back_owner(gate, owner, &unbrought.exit, decided, (client, recovery));
+    unbrought.settle(fallen.uncommitted());
+    fallen
 }
 
 /// The verdict of [`decide`] over the [`Account`] of the owner in `unbrought`'s custody. `None` for no owner in
@@ -255,17 +276,21 @@ where
         Some(Verdict::Hold(held)) => Fallback::Held(held),
         Some(Verdict::Drop) if withdrawn => Fallback::Held(Held::Authority),
         Some(Verdict::Drop) if !owner.covered() => Fallback::Held(Held::Coverage),
-        Some(Verdict::Drop) => match client.drop_checkpoint(read, target, named) {
-            Ok(dropped) => {
+        Some(Verdict::Drop) => {
+            let dropped = client.drop_checkpoint(read, target, named);
+            // `StoreError::Log` follows the store's acknowledged commit of the clear: the client's log write failed.
+            if matches!(dropped, Ok(_) | Err(StoreError::Log)) {
                 let refused = owner.refused_load();
                 let cause = owner.recovery_report().warm.cause;
                 if let Some((load, cause)) = refused.zip(cause) {
-                    recovery.fell_back(load.refusal, cause);
+                    recovery.fell_back(load.refusal, cause, target);
                 }
-                Fallback::Dropped(Box::new(dropped))
             }
-            Err(error) => Fallback::Refused(error),
-        },
+            match dropped {
+                Ok(dropped) => Fallback::Dropped(Box::new(dropped)),
+                Err(error) => Fallback::Refused(error),
+            }
+        }
     }
 }
 

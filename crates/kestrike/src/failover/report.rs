@@ -398,8 +398,6 @@ labels! {
         Regression,
         /// The log failed to record a raised watermark.
         Log,
-        /// A shard record named no checkpoint, an older one or another one with the adopted checkpoint's identity at
-        /// the adopted checkpoint's generation.
         Checkpoint,
         /// A record named another store instance than the store's.
         Namespace,
@@ -1422,6 +1420,13 @@ impl VolumeEntry {
             ..Self::unobserved(self.volume, self.shard)
         };
         activated && self.recovery.unknown_bump_hold() && *self == diagnostic
+    }
+
+    /// An entry reports a cold fallback when `load_refusal` and `load_cause` are present and `metadata` is
+    /// `Some(Metadata::Open)`.
+    pub fn fell_back(&self) -> Option<FellBack> {
+        let (refusal, cause) = (self.load_refusal?, self.load_cause?);
+        (self.metadata == Some(Metadata::Open)).then_some(FellBack { refusal, cause })
     }
 
     /// Whether this is the final entry of a bring-up held on a refused warm load (HELD-LOAD): role `Owner`, a tenure

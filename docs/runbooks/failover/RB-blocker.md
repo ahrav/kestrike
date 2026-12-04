@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 38 |
+| Revision | 39 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) whose root version step M1 read, other than `0x8005`, is retired to the spare through [RB-retirement](RB-retirement.md) exit B under step M1's rollback check; a `foreign-format` entry whose root version reads `0x8005`, this build's sealed encoding, or cannot be read is held and escalated, and every other refusal is escalated, with the volume retained and unchanged. For a held single-reach open that ends `other-device` or `blank-device`, the operator knows which device the record's label binds and has escalated, as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a held single-reach open whose owner entry reads `entries.metadata` `other-device` or `blank-device` on a host report with no alarm ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). |
@@ -649,13 +649,19 @@ version rose over the client's mark by no more than its `E` did is a `Checkpoint
 that last observed checkpoint in its process alone (`Watermark::check_presence`).
 
 What an operator reads: the fallback's verdict is taken in the bring-up, ahead of the held load's final status
-(DECIDE-BEFORE-HAND-OVER in `host/serve.rs`). A refusal the fallback covers hands over no held final status, so
-the host agent latches no held entry for the refusing incarnation and its health bit does not read the process
-held; the refusal, its cause and its retention account stay with the bring-up's result
-(`Unbrought::refused_load`). The next incarnation's entry reads no `unloadable`, serves an empty index, which
-refills from the origin, and reads the dropped load's `entries.load_refusal` and `entries.load_cause` beside its
-cold open until the start after its own completed attempt (`RecoveryStatus::fell_back`), so the row `load-refused`
-fires there and a rollout's grade reads the refusal on the tenure it grades. A refusal the fallback does not cover
+(DECIDE-BEFORE-HAND-OVER in `host/serve.rs`). A refusal the fallback covers hands over no held final status where
+its clear commits, so the host agent latches no held entry for the refusing incarnation and its health bit does not
+read the process held; the refusal, its cause and its retention account stay with the bring-up's result
+(`Unbrought::refused_load`). Where the fallback's one attempt ends with the clear not committed (the drop writer's
+refusal before any request, a write the store denies, a hold behind the verdict), the held final status comes back
+in `Unbrought::unpublished` for the supervisor's hand-over, and its entry reads `unloadable` as a held load's does;
+an unanswered write, a log write that failed behind the commit and a regression put no held status out. The entry
+of the incarnation that opens cold behind the drop reads no `unloadable`, serves an empty index, which refills from
+the origin, and reads the dropped load's `entries.load_refusal` and `entries.load_cause` beside its cold open
+until the start that follows the supervisor's acknowledgment of an owner entry that reports them
+(`RecoveryStatus::acknowledge`), so the row `load-refused` fires there and a rollout's grade reads the refusal on
+the tenure it grades. A sequence that completes with no such entry keeps the record, and an attach that loads a
+checkpoint warm reports neither field. A refusal the fallback does not cover
 hands over the held final status as before, and its entry reads `unloadable` with its `entries.load_refusal` and
 `entries.load_cause`. An
 entry that reads `unloadable` again on the next incarnation is held: the fallback did not cover it, or the
@@ -775,9 +781,10 @@ The code tells a volume of another format from a damaged one by the root pair:
   lies below the certified end or before a block of its suffix that passed its checks, and the bring-up holds
   with the checkpoint still named; the cold fallback covers that refusal
   ([the cold fallback](#the-cold-fallback-behind-an-unloadable-warm-load)). Its cause follows the source: failed
-  checkpoint units read `stale-write` with the cause `Saved`, and so does a failed block below the certified end,
-  except that the cause reads `Limit` where each suffix's first failed block verifies under the other encoding and
-  no earlier refusal ended the load. A block at or above the certified end that passes every identity and checksum
+  checkpoint units read `stale-write` with the cause `Limit` where every failed unit verifies under the other
+  encoding and with the cause `Saved` otherwise (`Damage::cause`); a failed
+  block below the certified end reads the cause `Saved`, except that the cause reads `Limit` where each suffix's
+  first failed block verifies under the other encoding and no earlier refusal ended the load. A block at or above the certified end that passes every identity and checksum
   check of the other encoding, the sealed sector identities among them, ends the warm load
   `Unloadable(OtherEncoding)` before any install (row `attach-other-encoding`). The attach takes the first
   refusal that applies, in the corruption table's order: the slot's verdict, `Unreadable`, `OtherEncoding`,
@@ -841,8 +848,8 @@ The code tells a volume of another format from a damaged one by the root pair:
   reads as an invalid root, so the warm attach goes on to its load, where the `Foreign` item above says
   `foreign-format` for a cold attach
   (`volume::warm::read_tests::a_warm_sealed_attach_judges_a_root_of_a_longer_unit_on_the_bytes_its_one_read_holds`).
-  Past the gate, where that pair would reset or format or slot A's first block records a longer unit, the attach
-  reads the root pair again as a cold attach does, slot A at its recorded length, slot B and each longer layout's
+  Past the gate, where that pair would reset or format, or slot A's first block records a longer unit and the
+  gate's read of slot B returned a block, the attach reads the root pair again as a cold attach does, slot A at its recorded length, slot B and each longer layout's
   slot B candidate, before its first slot read. Those reads store the cold fallback's root answer
   ([the cold fallback](#the-cold-fallback-behind-an-unloadable-warm-load)); the warm load goes on after each of
   them, a failed one included, and the attach writes nothing.

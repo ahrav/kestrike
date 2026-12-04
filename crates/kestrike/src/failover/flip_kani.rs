@@ -3,8 +3,8 @@
 //! [`taken_over`](super::flip::taken_over), [`transferred`](super::flip::transferred),
 //! [`designated`](super::flip::designated) and [`dropped`](super::flip::dropped).
 //!
-//! - The step of `NoEpochReuse`: each writer's next record either keeps `(g, E)` and the owner and changes only the
-//!   standby, which is the designation, or raises `(g, E)` in lexicographic order, which is every other writer. One
+//! - The `NoEpochReuse` step: designation, both label writers and drop preserve `(g, owner, E)`; every other writer
+//!   raises `(g, E)` in lexicographic order. One
 //!   write therefore never returns a shard record's `(g, owner, E)` to an earlier value.
 //! - Each writer's record: the bump keeps `g`, the owner and the standby and raises `E` by one; the takeover keeps
 //!   `g`, names the successor owner, raises `E` by one and clears the standby; the transfer keeps `g`, names its
@@ -333,7 +333,8 @@ mod verification {
 
     /// Over one write of any tenure writer over any read record: the writer refuses exactly on its rule's condition
     /// with its rule's refusal, and a written record is the one its rule names; the designation keeps `(g, owner, E)`
-    /// and changes only the standby, and every other writer raises `(g, E)` in lexicographic order. The covers
+    /// and changes only the standby, each label writer changes only the label, the drop changes only the checkpoint,
+    /// the cut and the ancestry, and every other writer raises `(g, E)` in lexicographic order. The covers
     /// witness reachable cases: each writer's write, the flip and the bump from a read with a full ancestry, a
     /// checkpoint, a nonzero cut and a standby, each refusal arm, a takeover by the named successor whose stale target
     /// and exhausted `E` overlap, a flip with no spare at the last generation, and for the transfer its stale refusal,

@@ -87,7 +87,9 @@ fn a_third_incarnation_loads_warm_exactly_the_cold_tenures_publication_beside_un
         (None, 0, Ancestry::default())
     );
 
-    let nine = content(9, 9);
+    // The dropped checkpoint holds object 9 with the body `content(9, 9)`, so the cold tenure publishes another.
+    let nine = content(9, 0x99);
+    assert_ne!(nine, content(9, 9), "the cold tenure's body is its own");
     let filled = staged_over((store.clone(), media.clone()), |mut stage| {
         let owner = stage.owner.as_ref().expect("the cold tenure's owner");
         assert_eq!(owner.recovery_report().warm.installed, 0);

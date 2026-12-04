@@ -73,7 +73,7 @@ fn table() -> Result<usize, String> {
     let mut drops = 0;
     for outcome in outcomes {
         for cause in causes {
-            for (unread_units, unread_blocks) in [(0, 0), (1, 0), (0, 1)] {
+            for (unread_units, unread_blocks) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
                 for authority in states {
                     for bits in 0..8_u8 {
                         let account = Account {
@@ -214,7 +214,7 @@ pub(super) fn incarnation<R>(
     incarnation_failing(world, None, then)
 }
 
-fn incarnation_failing<R>(
+pub(super) fn incarnation_failing<R>(
     world: (&Shared, &Control, &Media),
     failing: Option<u32>,
     then: impl FnOnce(&mut Brought<'_, '_, '_>, Option<&Read<ShardRecord>>, &Storage<TestPlatform>) -> R,
@@ -250,6 +250,8 @@ struct Run<'f> {
     identity: Identity,
     faults: Faults<'f>,
     physical: Box<dyn PhysicalClock>,
+    /// The link whose status cell the bring-up hands over to; `None` for a link of the incarnation's own.
+    link: Option<&'f crate::host::link::Link>,
 }
 
 impl Run<'_> {
@@ -258,8 +260,25 @@ impl Run<'_> {
             identity: Identity::owner(),
             faults: &[],
             physical: ScriptedClock::trusted(),
+            link: None,
         }
     }
+}
+
+/// [`incarnation`] whose bring-up hands over to `link`'s status cell.
+pub(super) fn incarnation_linked<R>(
+    world: (&Shared, &Control, &Media),
+    link: &crate::host::link::Link,
+    client: &mut Client<Shared, MemLog>,
+    then: impl FnOnce(&mut Brought<'_, '_, '_>, &mut Client<Shared, MemLog>) -> R,
+) -> R {
+    let run = Run {
+        link: Some(link),
+        ..Run::owner()
+    };
+    incarnation_through(world, client, run, |brought, _, _, client| {
+        then(brought, client)
+    })
 }
 
 fn incarnation_through<S: Store, R>(
@@ -278,7 +297,10 @@ fn incarnation_through<S: Store, R>(
         identity,
         faults,
         physical,
+        link,
     } = run;
+    let own = crate::host::link::Link::default();
+    let link = link.unwrap_or(&own);
     let (disk, control) = host_over(registry, media, identity.pair);
     let tenure = tenure(restarted_through(
         identity,
@@ -330,7 +352,7 @@ fn incarnation_through<S: Store, R>(
             &mut budget,
             None,
             now_us,
-            crate::host::serve::tests::unread(&crate::host::link::Link::default()),
+            crate::host::serve::tests::unread(link),
         )
     });
     for ((unit, fault), applied) in faults.iter().zip(applied.into_inner()) {
@@ -907,7 +929,7 @@ fn a_suffix_recorded_past_its_region_drops_when_every_read_passes_and_holds_behi
     let (inside, next) = (block_unit(lap + 1), block_unit(lap + 2));
     let named = shard_now(&overlong_volume().0).checkpoint;
     let row = row_unit(named.expect("the record names a checkpoint"), 0);
-    let rows: [(&str, Faults<'_>, (u32, u64)); 5] = [
+    let rows: [(&str, Faults<'_>, (u32, u64)); 6] = [
         ("every read passes", &[], (0, 0)),
         ("a status failure of one block", &[(inside, STATUS)], (0, 1)),
         ("a short read of one block", &[(inside, SHORT)], (0, 1)),
@@ -920,6 +942,11 @@ fn a_suffix_recorded_past_its_region_drops_when_every_read_passes_and_holds_behi
             "a status failure of a checkpoint unit",
             &[(row, STATUS)],
             (1, 0),
+        ),
+        (
+            "a status failure of a checkpoint unit and of one block",
+            &[(row, STATUS), (inside, STATUS)],
+            (1, 1),
         ),
     ];
     for (name, faults, unread) in rows {

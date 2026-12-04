@@ -72,14 +72,30 @@ pub(super) fn scripted_with(config: &Config, script: Vec<Episode>, rerun_first: 
 /// The run of `config`'s fleet under `script`, held under the guards a fleet run holds (`super::guards`), or the
 /// limit that stopped it.
 fn played(config: &Config, script: Vec<Episode>, rerun_first: bool) -> Result<Report, Stopped> {
+    played_over(config, script, |fleet| fleet.rerun_first = rerun_first)
+}
+
+/// [`played`] over the seeded fleet as `arm` leaves it.
+fn played_over(
+    config: &Config,
+    script: Vec<Episode>,
+    arm: impl FnOnce(&mut Fleet<'_>),
+) -> Result<Report, Stopped> {
     let mut draws = Draws::record(config.root);
     let seeded = Fleet::seeded(config, &mut draws, WAIT_ROUNDS);
     let mut fleet = seeded.expect("a recorded topology");
     fleet.faults = Faults::new(script, fleet.topology.members.len());
     fleet.alarms.scripted = true;
-    fleet.rerun_first = rerun_first;
+    arm(&mut fleet);
     let _guards = super::guards(config);
     fleet.play_script(draws)
+}
+
+/// [`scripted`] with the duties of every tenure of cell `at` built with no capture policy and no roll cap
+/// ([`Fleet::plain`]): an owner that publishes no checkpoint, so a replacement's record names none for the whole
+/// run.
+fn scripted_plain(config: &Config, script: Vec<Episode>, at: usize) -> Report {
+    played_over(config, script, |fleet| fleet.plain = vec![at]).expect("a run inside the limits")
 }
 
 /// A plant that alters a zone double's listing, a report's delivery to a zone loop or a reconciler's read plants
@@ -329,6 +345,142 @@ fn a_takeover_from_a_checkpoint_the_duties_published_is_judged_against_that_capt
         Verdict::Fail(unnamed, "shard 1".into()),
         "{}",
         control.summary()
+    );
+}
+
+/// The checkpoint rule admits a published checkpoint of a shard whose duties hold a capture policy, in a scenario
+/// that takes no planned request. In the host-loss run with s0's capture passes due at each tenure's open, s0's boot
+/// tenure publishes a checkpoint of its own before H0 is lost and H3's takeover publishes another: the record's
+/// versions name the seeded checkpoint, then capture 1 of the boot tenure, then capture 1 of H3's tenure, each of a
+/// session a tenure of s0 activated, and the scenario's outcome and the run's credit pass.
+///
+/// Controls, on copies of the report, each failing the host checks by the rule: s0 listed among the shards whose
+/// duties hold no capture policy, which keep the seeded checkpoint; the last version's checkpoint dropped; that
+/// checkpoint renamed to a session no tenure of s0 activated, to a later capture of its own session and to capture
+/// 0 of it, neither of which the history recorded; and the first version of H3's tenure that names another
+/// checkpoint than the one it took over, renamed to a recorded capture 2 of the boot tenure's session, a later
+/// checkpoint that the version's own tenure did not publish.
+#[test]
+fn a_published_checkpoint_passes_the_checkpoint_rule_where_the_duties_hold_a_capture_policy() {
+    const CAPTURING: usize = 0;
+    let config = Config::host_loss(1);
+    let (mut fleet, draws) = hosted_unstarted(&config);
+    fleet.capturing = vec![CAPTURING];
+    fleet.alarms.scripted = true;
+    let _guards = super::guards(&config);
+    let report = fleet.play_script(draws).expect("a run inside the limits");
+    let (shard, versions) = &report.evidence.histories[CAPTURING];
+    let (boot, taken) = (Tenure { g: 3, a: 10 }, Tenure { g: 3, a: 12 });
+    let mut named: Vec<Option<(Tenure, u32)>> = (versions.iter())
+        .map(|version| version.checkpoint)
+        .map(|named| named.map(|named| (tenure_of(named.session), named.capture)))
+        .collect();
+    named.dedup();
+    let seeded = named[0];
+    assert_eq!(named, [seeded, Some((boot, 1)), Some((taken, 1))]);
+    assert_eq!(report.duties.plain, [0u32; 0]);
+    // Each published capture is recorded with the entries its checkpoint holds: the boot tenure's with every
+    // seeded object of the shard, and H3's with the objects its takeover's sweep counted as retained.
+    let sweep = report.shards[CAPTURING]
+        .recoveries
+        .last()
+        .map(|last| last.sweep);
+    let swept = sweep.flatten().map(|(eligible, _)| eligible as usize);
+    let counts: Vec<(Tenure, u32, usize)> = (report.evidence.captures[CAPTURING].iter().skip(1))
+        .map(|(named, entries, _)| (tenure_of(named.session), named.capture, *entries))
+        .collect();
+    let objects = config.shape.objects as usize;
+    assert_eq!(swept, Some(objects - 1), "the invalidated object misses");
+    assert_eq!(counts, [(boot, 1, objects), (taken, 1, objects - 1)]);
+    assert_eq!(hosts::expected(&report), Verdict::Pass);
+    assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
+    let rule = "a shard record dropped or replaced its named checkpoint";
+    assert_eq!(hosts::CHECKPOINT, rule);
+    let failed = Verdict::Fail(rule, format!("shard {}", shard.get()));
+    let judged = |edit: fn(&mut Report)| {
+        let mut report = report.clone();
+        edit(&mut report);
+        hosts::expected(&report)
+    };
+    assert_eq!(
+        judged(|report| report.duties.plain = vec![1]),
+        failed,
+        "a shard whose duties hold no capture policy"
+    );
+    fn last(report: &mut Report) -> &mut ShardRecord {
+        let versions = &mut report.evidence.histories[CAPTURING].1;
+        versions.last_mut().expect("a committed version")
+    }
+    assert_eq!(
+        judged(|report| last(report).checkpoint = None),
+        failed,
+        "a dropped checkpoint"
+    );
+    let unactivated = |report: &mut Report| {
+        let named = last(report)
+            .checkpoint
+            .as_mut()
+            .expect("a named checkpoint");
+        named.session += 2;
+    };
+    assert_eq!(judged(unactivated), failed, "a session no tenure activated");
+    let later = |report: &mut Report| {
+        let named = last(report).checkpoint.as_mut();
+        named.expect("a named checkpoint").capture += 1;
+    };
+    assert_eq!(
+        judged(later),
+        failed,
+        "a capture its tenure did not publish"
+    );
+    let never = |report: &mut Report| {
+        let named = last(report).checkpoint.as_mut();
+        named.expect("a named checkpoint").capture = 0;
+    };
+    assert_eq!(judged(never), failed, "capture 0 of an activated session");
+    // The recorded capture is matched whole: another slot or other units under the published session and capture,
+    // in every version that names the checkpoint, names a checkpoint the history recorded no capture of.
+    fn renamed(report: &mut Report, edit: fn(&mut crate::failover::records::NamedCheckpoint)) {
+        let versions = &mut report.evidence.histories[CAPTURING].1;
+        let published = versions.last().and_then(|version| version.checkpoint);
+        for version in versions
+            .iter_mut()
+            .filter(|version| version.checkpoint == published)
+        {
+            edit(version.checkpoint.as_mut().expect("a named checkpoint"));
+        }
+    }
+    assert_eq!(
+        judged(|report| renamed(report, |named| named.slot += 1)),
+        failed,
+        "another slot than the recorded capture's"
+    );
+    assert_eq!(
+        judged(|report| renamed(report, |named| named.units += 1)),
+        failed,
+        "other units than the recorded capture's"
+    );
+    let foreign = |report: &mut Report| {
+        let taken = Tenure { g: 3, a: 12 };
+        let versions = &mut report.evidence.histories[CAPTURING].1;
+        let own = |version: &ShardRecord| {
+            (version.checkpoint).is_some_and(|named| tenure_of(named.session) == taken)
+        };
+        let first = versions.iter().position(own).expect("H3's publication");
+        let before = versions[first - 1].checkpoint.expect("a named checkpoint");
+        assert_eq!(tenure_of(before.session), Tenure { g: 3, a: 10 });
+        let renamed = crate::failover::records::NamedCheckpoint {
+            capture: before.capture + 1,
+            ..before
+        };
+        versions[first].checkpoint = Some(renamed);
+        let published = report.evidence.shard_versions[CAPTURING].1[first];
+        report.evidence.captures[CAPTURING].push((renamed, 0, Some(published)));
+    };
+    assert_eq!(
+        judged(foreign),
+        failed,
+        "a later checkpoint of another tenure's session"
     );
 }
 
@@ -3834,7 +3986,12 @@ fn each_store_result_outcome_fails_by_its_rule_and_a_missing_witness_reads_unrun
             super::ExitRecords {
                 named: Some((tenure.g, tenure.a)),
                 held_by_other: false,
+                version: r.evidence.shard_versions[shard as usize - 1]
+                    .1
+                    .last()
+                    .copied(),
                 closed: (tenure.g, tenure.a),
+                roll_due: false,
             },
         ));
     });
@@ -3997,10 +4154,13 @@ fn an_unscripted_duty_exit_fails_the_credit_by_name() {
     assert_eq!(hosts::DUTY_EXIT, unscripted);
     let unwound = crate::host::Exit::Rerun(crate::host::Rerun::Unwound);
     let own = |tenure: Tenure| (tenure.g, tenure.a);
+    // No row of this test is a bound roll, whose clause alone reads the store version of the exit's turn.
     let seen = |named: (u64, u64), other: bool, closed: (u64, u64)| super::ExitRecords {
         named: Some(named),
         held_by_other: other,
+        version: Some(0),
         closed,
+        roll_due: false,
     };
     let exited = |report: &Report, at: u32| {
         let mut report = report.clone();
@@ -4086,7 +4246,9 @@ fn an_unscripted_duty_exit_fails_the_credit_by_name() {
     let records = super::ExitRecords {
         named: None,
         held_by_other: false,
+        version: None,
         closed: later,
+        roll_due: false,
     };
     unnamed.duties.exits.push((1, earlier, deposed, records));
     assert_eq!(
@@ -5097,7 +5259,8 @@ fn returning_restarts_of_s3(report: &Report) -> Vec<(u32, u64, Tenure, u32)> {
 }
 
 /// A restart over a replacement whose record names no checkpoint attaches cold, as its tenure carries no warm
-/// source (`WarmSource::new`). s3's volume is lost alone and H0's fresh activation serves the replacement cold at
+/// source (`WarmSource::new`). s3's owners hold no capture policy ([`scripted_plain`]), so no tenure names a
+/// checkpoint on the replacement. s3's volume is lost alone and H0's fresh activation serves the replacement cold at
 /// `E = 1`. H0 then crashes and returns: it held a tenure of s3 when it stopped, so its return restarts s3. The
 /// restart reads the restart role, bumps to `E = 2`, rewrites the roots and serves an empty index: its sweep counts
 /// no retained object, the zone log holds the restart, the cold start is counted once, by the fresh activation's
@@ -5105,8 +5268,9 @@ fn returning_restarts_of_s3(report: &Report) -> Vec<(u32, u64, Tenure, u32)> {
 #[test]
 fn a_restart_over_a_replacement_with_no_named_checkpoint_attaches_cold_and_earns_credit() {
     let script = lost_alone_then_h0_crashes(a_cold_start_served, Some(2));
-    let report = scripted(&Config::lost_alone(1), script);
+    let report = scripted_plain(&Config::lost_alone(1), script, hosts::FAULTED);
     let shard = hosts::FAULTED as u32 + 1;
+    assert_eq!(report.duties.plain, [shard]);
     let volumes = &report.volumes;
     assert_eq!(
         (&volumes.cold, &volumes.fresh_refused),
@@ -5126,14 +5290,15 @@ fn a_restart_over_a_replacement_with_no_named_checkpoint_attaches_cold_and_earns
     assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
 }
 
-/// A takeover over a replacement whose record names no checkpoint attaches cold. s3's volume is lost alone, H0's
+/// A takeover over a replacement whose record names no checkpoint attaches cold. s3's owners hold no capture
+/// policy ([`scripted_plain`]). s3's volume is lost alone, H0's
 /// fresh activation serves the replacement cold and the reconciler names H2 standby on it. H0 is then lost for good:
 /// H2 takes s3 over at `E = 2` with no warm source, rewrites the roots and serves an empty index. The cold start is
 /// counted once, the zone log holds no restart of s3, and the lone loss earns its credit.
 #[test]
 fn a_takeover_over_a_replacement_with_no_named_checkpoint_attaches_cold_and_earns_credit() {
     let script = lost_alone_then_h0_crashes(a_cold_start_served_under_a_standby, None);
-    let report = scripted(&Config::lost_alone(1), script);
+    let report = scripted_plain(&Config::lost_alone(1), script, hosts::FAULTED);
     let shard = hosts::FAULTED as u32 + 1;
     assert_eq!(report.volumes.cold, [shard]);
     const H2: u64 = 1003;
@@ -5155,7 +5320,8 @@ fn a_takeover_over_a_replacement_with_no_named_checkpoint_attaches_cold_and_earn
 /// restart. s3's volume is lost alone, and H0 crashes in the round its fresh activation acquired `(g 4, a 2)`,
 /// before the bring-up formatted the blank volume. H0 held that tenure when it stopped, so its return restarts s3:
 /// the restart reads the restart role at `E = 1`, bumps to `E = 2`, carries no warm source, formats the volume in
-/// its bring-up and serves an empty index. That tenure is the first that serves the replacement, so it counts the
+/// its bring-up and serves an empty index. s3's owners hold no capture policy ([`scripted_plain`]), so the record
+/// names no checkpoint when the run ends. That tenure is the first that serves the replacement, so it counts the
 /// cold start, once. The crash dropped the fresh activation's tenure before its client session opened, so that
 /// tenure owes no sweep: the retained-set check counts the boot tenure and the restart's, which both swept, every
 /// verdict passes and the lone loss earns its credit. Control: the report with the dropped tenure counted again
@@ -5163,7 +5329,7 @@ fn a_takeover_over_a_replacement_with_no_named_checkpoint_attaches_cold_and_earn
 #[test]
 fn a_crash_that_drops_a_fresh_activation_s_rising_tenure_leaves_its_cold_start_to_the_restart() {
     let script = lost_alone_then_h0_crashes(a_fresh_tenure_rises, Some(2));
-    let report = scripted(&Config::lost_alone(1), script);
+    let report = scripted_plain(&Config::lost_alone(1), script, hosts::FAULTED);
     let shard = hosts::FAULTED as u32 + 1;
     let volumes = &report.volumes;
     assert_eq!(
@@ -5209,13 +5375,16 @@ fn a_crash_that_drops_a_fresh_activation_s_rising_tenure_leaves_its_cold_start_t
 
 /// The controls of the zone rule over a replaced shard. The report of the restart over a replacement
 /// ([`a_restart_over_a_replacement_with_no_named_checkpoint_attaches_cold_and_earns_credit`]) passes the scenario's
-/// outcome with the returning restart's empty sweep, and each altered copy fails `COLD_RETURN`: the restart's sweep
-/// one object short; the record version its bump committed naming a checkpoint, so that the tenure owed a retained
-/// set and served none; and the history without that version, which shows no record the tenure started from.
+/// outcome with the returning restart's empty sweep, and each altered copy fails `COLD_RETURN` by the zone
+/// outcomes (`hosts::zone_outcome`): the restart's sweep one object short; the record version its bump committed
+/// naming a checkpoint, so that the tenure owed a retained set and served none; and the history without that
+/// version, which shows no record the tenure started from. The copy whose bump names a checkpoint fails the
+/// checkpoint rule in the host checks, which stand ahead of the zone outcomes: its shard's duties hold no capture
+/// policy.
 #[test]
 fn control_a_returning_restart_over_a_replacement_fails_the_zone_rule_when_it_owes_an_object() {
     let script = lost_alone_then_h0_crashes(a_cold_start_served, Some(2));
-    let legal = scripted(&Config::lost_alone(1), script);
+    let legal = scripted_plain(&Config::lost_alone(1), script, hosts::FAULTED);
     assert_eq!(hosts::expected(&legal), Verdict::Pass);
     let shard = hosts::FAULTED as u32 + 1;
     let restart = Tenure { g: 4, a: 4 };
@@ -5223,10 +5392,16 @@ fn control_a_returning_restart_over_a_replacement_fails_the_zone_rule_when_it_ow
     let judged = |edit: fn(&mut Report)| {
         let mut report = legal.clone();
         edit(&mut report);
-        hosts::expected(&report)
+        (
+            hosts::zone_outcome(&report),
+            hosts::expected(&report).rule(),
+        )
     };
     let rule = "a returning owner did not serve its retained set warm";
-    let cold = |swept: &str| Verdict::Fail(rule, format!("shard 4 swept {swept}"));
+    let cold = |swept: &str| {
+        let failed = Verdict::Fail(rule, format!("shard 4 swept {swept}"));
+        (Some(failed), Some(rule))
+    };
     let short = |report: &mut Report| {
         let recoveries = &mut report.shards[hosts::FAULTED].recoveries;
         recoveries.last_mut().unwrap().sweep = Some((1, 0));
@@ -5243,12 +5418,769 @@ fn control_a_returning_restart_over_a_replacement_fails_the_zone_rule_when_it_ow
         let version = versions.into_iter().find(|version| bumped(version));
         version.expect("the restart's bump").checkpoint = checkpoint;
     };
-    assert_eq!(judged(named), cold("Some((0, 0))"));
+    let (zone, _) = cold("Some((0, 0))");
+    assert_eq!(judged(named), (zone, Some(hosts::CHECKPOINT)));
     let unbumped = |report: &mut Report| {
         let versions = &mut report.evidence.histories[hosts::FAULTED].1;
         versions.retain(|version| !bumped(version));
     };
     assert_eq!(judged(unbumped), cold("Some((0, 0))"));
+}
+
+/// Whether the record of s3's replacement names a checkpoint: its first tenure's duties published one.
+fn the_replacement_names_a_checkpoint(fleet: &Fleet<'_>) -> bool {
+    let record = fleet.record_now(hosts::FAULTED);
+    record.generation.get() == 4 && record.checkpoint.is_some()
+}
+
+/// [`the_replacement_names_a_checkpoint`], with a standby named in the record of s3's replacement.
+fn the_replacement_names_a_checkpoint_under_a_standby(fleet: &Fleet<'_>) -> bool {
+    the_replacement_names_a_checkpoint(fleet) && fleet.record_now(hosts::FAULTED).standby.is_some()
+}
+
+/// [`scripted`], with the checkpoint that the warm source of cell `at`'s serving tenure named when the host loop
+/// ended: `None` for a tenure that attached cold, and for a cell with no tenure then.
+fn scripted_restoring(
+    config: &Config,
+    script: Vec<Episode>,
+    at: usize,
+) -> (Report, Option<crate::failover::records::NamedCheckpoint>) {
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.faults = Faults::new(script, fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    let _guards = super::guards(config);
+    let mut restored = None;
+    let played = fleet.play_script_with(draws, |fleet, live, slots| {
+        fleet.run_hosts(live, slots)?;
+        restored = live[at].as_ref().and_then(|serving| serving.restores);
+        Ok(())
+    });
+    (played.expect("a run inside the limits"), restored)
+}
+
+/// The checkpoints the versions of s3's record name on its replacement, generation 4, with each version's attempt
+/// counter, less the repeats of a version that names the checkpoint of the version before it.
+fn checkpoints_on_the_replacement(report: &Report) -> Vec<(u32, Option<(Tenure, u32)>)> {
+    let (_, versions) = &report.evidence.histories[hosts::FAULTED];
+    let mut named: Vec<(u32, Option<(Tenure, u32)>)> = (versions.iter())
+        .filter(|version| version.generation.get() == 4)
+        .map(|version| {
+            let checkpoint = version.checkpoint;
+            let of = checkpoint.map(|named| (tenure_of(named.session), named.capture));
+            (version.attempts, of)
+        })
+        .collect();
+    named.dedup();
+    named
+}
+
+/// A replacement's first tenure publishes a checkpoint, and a restart over the replacement loads it warm. s3's
+/// volume is lost alone and H0's fresh activation serves the replacement cold at `E = 1`. Its duties hold a capture
+/// policy whose first pass is due at the tenure's open, so the record, which named no checkpoint at the flip, names
+/// capture 1 of that tenure. H0 then crashes and returns. Its restart reads the restart role, bumps to `E = 2` over
+/// the record that names the checkpoint, carries a warm source of it and loads with no device write. The
+/// checkpoint holds no entry, since the tenure cached nothing before its pass walked, so the restart's sweep counts
+/// no retained object; the cold start is counted once, and every named verdict passes.
+///
+/// The zone rule reads a returning owner as owing a nonempty retained set where the checkpoint its bump's version
+/// names holds an entry (`hosts::owes_a_retained_set`). This one holds none, so the empty sweep is the tenure's
+/// whole retained set: the scenario's outcome passes and the run earns the lone loss's credit.
+///
+/// Controls, on copies of the report, each failing `COLD_RETURN`: the checkpoint's recorded capture holding one
+/// entry, and the history with no recorded capture of the checkpoint, judged by the zone outcomes
+/// (`hosts::zone_outcome`), since the checkpoint rule refuses that copy ahead of them. A copy with no history row
+/// of the returning shard fails it too, and so does one with the shard's capture row at another shard's number;
+/// a copy whose history rows stand in another order, the capture rows left in place, passes as the run does.
+#[test]
+fn a_restart_over_a_replacement_whose_tenure_published_loads_that_checkpoint_warm() {
+    let script = lost_alone_then_h0_crashes(the_replacement_names_a_checkpoint, Some(2));
+    let (report, restored) = scripted_restoring(&Config::lost_alone(1), script, hosts::FAULTED);
+    let shard = hosts::FAULTED as u32 + 1;
+    assert_eq!(report.duties.plain, [0u32; 0]);
+    let volumes = &report.volumes;
+    assert_eq!(
+        (&volumes.cold, &volumes.fresh_refused),
+        (&vec![shard], &vec![])
+    );
+    let (fresh, restart) = (Tenure { g: 4, a: 2 }, Tenure { g: 4, a: 4 });
+    assert_eq!(
+        checkpoints_on_the_replacement(&report),
+        [
+            (0, None),
+            (1, None),
+            (1, Some((fresh, 1))),
+            (2, Some((fresh, 1)))
+        ]
+    );
+    let last = *report.evidence.histories[hosts::FAULTED].1.last().unwrap();
+    assert_eq!(last.owner.get(), H0);
+    assert_eq!(restored, last.checkpoint, "the restart's warm source");
+    assert_eq!(
+        recoveries_on_the_replacement(&report),
+        [(fresh, H0, Some((0, 0))), (restart, H0, Some((0, 0)))]
+    );
+    assert_eq!(returning_restarts_of_s3(&report), [(shard, H0, restart, 1)]);
+    for (name, verdict) in report.verdicts.named() {
+        assert_eq!(verdict, &Verdict::Pass, "{name}");
+    }
+    let captures = &report.evidence.captures[hosts::FAULTED];
+    let published = last.checkpoint.expect("the published checkpoint");
+    let recorded = captures.last().map(|&(named, entries, _)| (named, entries));
+    assert_eq!(recorded, Some((published, 0)), "it holds no entry");
+    assert_eq!(
+        hosts::expected(&report),
+        Verdict::Pass,
+        "{}",
+        report.summary()
+    );
+    assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
+    let judged = |edit: fn(&mut Report)| {
+        let mut report = report.clone();
+        edit(&mut report);
+        hosts::expected(&report)
+    };
+    let rule = "a returning owner did not serve its retained set warm";
+    assert_eq!(hosts::COLD_RETURN, rule);
+    let owed = Verdict::Fail(rule, "shard 4 swept Some((0, 0))".into());
+    let held = |report: &mut Report| {
+        let captures = &mut report.evidence.captures[hosts::FAULTED];
+        captures.last_mut().expect("the published capture").1 = 1;
+    };
+    assert_eq!(judged(held), owed, "a checkpoint that holds an entry");
+    // The checkpoint rule refuses a named checkpoint of no recorded capture ahead of the zone outcomes. The copy
+    // keeps the capture of no entry as the last row, under another capture number of the same session, so the
+    // rule finds the entry count by the whole checkpoint the bump names and by no other row.
+    let mut unrecorded = report.clone();
+    let decoy = unrecorded.evidence.captures[hosts::FAULTED].last_mut();
+    let (other, entries, _) = decoy.expect("the published capture");
+    assert_eq!(*entries, 0);
+    other.capture += 1;
+    assert_eq!(
+        hosts::zone_outcome(&unrecorded),
+        Some(owed.clone()),
+        "a checkpoint of no recorded capture"
+    );
+    assert_eq!(hosts::expected(&unrecorded).rule(), Some(hosts::CHECKPOINT));
+    // The zone rule reads the returning shard's history from the row that names the shard: a report with no such
+    // row owes a nonempty set, and one that holds the row in another place, with the capture rows where the run
+    // left them, is judged as the run is.
+    let mut short = report.clone();
+    short.evidence.histories.truncate(hosts::FAULTED);
+    assert_eq!(
+        hosts::zone_outcome(&short),
+        Some(owed.clone()),
+        "no history row of the returning shard"
+    );
+    let mut moved = report.clone();
+    moved.evidence.histories.swap(0, hosts::FAULTED);
+    assert_eq!(
+        hosts::zone_outcome(&moved),
+        None,
+        "the returning shard's history row in another place"
+    );
+    assert_eq!(hosts::expected(&moved), Verdict::Pass);
+    // The rules take a shard's capture row by the shard's number: the report holds one row a cell in the cells'
+    // order, beside history rows in that order. With the returning shard's capture row at another shard's number
+    // its bump names a checkpoint of no recorded capture.
+    let rows = report.evidence.histories.iter();
+    let numbered: Vec<usize> = rows.map(|(shard, _)| shard.get() as usize).collect();
+    assert_eq!(numbered, (1..=report.shards.len()).collect::<Vec<_>>());
+    assert_eq!(report.evidence.captures.len(), report.shards.len());
+    let mut misplaced = report.clone();
+    misplaced.evidence.captures.swap(0, hosts::FAULTED);
+    assert_eq!(
+        hosts::zone_outcome(&misplaced),
+        Some(owed),
+        "the returning shard's capture row at another shard's number"
+    );
+    // A restart row that names no shard of the report reads no shard's row: it fails as a restart with no bump.
+    for stray in [0, report.shards.len() as u32 + 1] {
+        let mut unplaced = report.clone();
+        unplaced.zones.restarts[0].0 = stray;
+        let no_bump = Verdict::Fail(hosts::NO_BUMP, format!("shard {stray} host {H0}"));
+        assert_eq!(hosts::zone_outcome(&unplaced), Some(no_bump));
+    }
+}
+
+/// A takeover over a replacement whose first tenure published loads that checkpoint warm. s3's volume is lost
+/// alone, H0's fresh activation serves the replacement cold, its duties publish capture 1 of that tenure and the
+/// reconciler names H2 standby on the replacement. H0 is then lost for good: H2 takes s3 over at `E = 2` with a
+/// warm source of that checkpoint, which holds no entry, so its sweep counts no retained object. The cold start is
+/// counted once, the zone log holds no restart of s3, and every named verdict passes.
+///
+/// Every shard of this run serves with a standby one round before the tick on which the zone loop reads H0 lost
+/// and ends its four leftover attaches, on a sample that finds every plan empty and no entry ended. The end of
+/// those attaches is due there (`Fleet::end_due`), so the fixpoint count starts behind the loop's `End`, `Detach`
+/// and `ReleaseAttach` of each, counts no write and no call over its ticks, and the run earns the lone loss's
+/// credit.
+#[test]
+fn a_takeover_over_a_replacement_whose_tenure_published_loads_that_checkpoint_warm() {
+    let script =
+        lost_alone_then_h0_crashes(the_replacement_names_a_checkpoint_under_a_standby, None);
+    let (report, restored) = scripted_restoring(&Config::lost_alone(1), script, hosts::FAULTED);
+    let shard = hosts::FAULTED as u32 + 1;
+    assert_eq!(report.volumes.cold, [shard]);
+    const H2: u64 = 1003;
+    let (fresh, taken) = (Tenure { g: 4, a: 2 }, Tenure { g: 4, a: 4 });
+    let last = *report.evidence.histories[hosts::FAULTED].1.last().unwrap();
+    assert_eq!((last.owner.get(), last.attempts), (H2, 2));
+    assert_eq!(
+        last.checkpoint
+            .map(|named| (tenure_of(named.session), named.capture)),
+        Some((fresh, 1))
+    );
+    assert_eq!(restored, last.checkpoint, "the takeover's warm source");
+    assert_eq!(
+        recoveries_on_the_replacement(&report),
+        [(fresh, H0, Some((0, 0))), (taken, H2, Some((0, 0)))]
+    );
+    assert_eq!(returning_restarts_of_s3(&report), []);
+    for (name, verdict) in report.verdicts.named() {
+        assert_eq!(verdict, &Verdict::Pass, "{name}");
+    }
+    assert_eq!(reclaims_of_h0(&report), [4, 4, 4]);
+    let (settled, ended) = settled_and_first_end_of_h0(&report);
+    assert!(settled < ended, "settled at {settled}, ended at {ended}");
+    assert_eq!(report.recon.after_settle, Some((0, 0)));
+    assert!(report.recon.fixpoint_ticks >= super::reconcile::FIXPOINT_TICKS);
+    assert_eq!(hosts::expected(&report), Verdict::Pass);
+    assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
+}
+
+/// The zone loop's `End`, `Detach` and `ReleaseAttach` steps of H0's attaches that the run logged, by count.
+fn reclaims_of_h0(report: &Report) -> [usize; 3] {
+    use super::reconcile::Reclaim;
+    let reclaims = &report.recon.reclaims;
+    [Reclaim::End, Reclaim::Detach, Reclaim::Release].map(|phase| {
+        let of_h0 = |(_, of, host): &&(u32, Reclaim, u64)| *of == phase && *host == H0;
+        reclaims.iter().filter(of_h0).count()
+    })
+}
+
+/// The round on which every shard first read settled, and the round of the tick whose actuation first ended an
+/// attach of H0, both since the hosts started.
+fn settled_and_first_end_of_h0(report: &Report) -> (u64, u64) {
+    use crate::failover::zone_loop::plan::Step;
+    let phase = report.recon.settle.expect("the settle phase");
+    let settled = phase.started + phase.turns.expect("every shard settled");
+    let mut outcomes = report.recon.outcomes.iter();
+    let ended = outcomes.find(|stepped| {
+        matches!(stepped.step, Step::End { host, .. } if host.get() == H0) && stepped.advanced()
+    });
+    (settled, ended.expect("an end of H0's attach").round)
+}
+
+/// Control: a loop that works behind its fixpoint in that run fails LOOP-FIXPOINT. Under `Plant::SettledWrite` loop
+/// 0's store rewrites zone 1's census on the first reconciler round inside the fixpoint count. The count starts
+/// behind the loop's twelve reclaim steps of H0's attaches, so it holds the plant's write and none of theirs: the
+/// rule fails at one write and no call.
+#[test]
+fn control_a_store_write_behind_the_reclaim_of_the_lost_host_s_attaches_fails_the_fixpoint_rule() {
+    let script =
+        lost_alone_then_h0_crashes(the_replacement_names_a_checkpoint_under_a_standby, None);
+    let config = Config::lost_alone(1).hostile(Plant::SettledWrite, 0);
+    let (report, _) = scripted_restoring(&config, script, hosts::FAULTED);
+    assert!(report.planted, "the plant's write committed");
+    assert_eq!(reclaims_of_h0(&report), [4, 4, 4]);
+    let (settled, ended) = settled_and_first_end_of_h0(&report);
+    assert!(settled < ended, "settled at {settled}, ended at {ended}");
+    let fixpoint = "a settled zone's loop made a store write or a mutating call";
+    let failed = Verdict::Fail(fixpoint, "1 writes, 0 calls".into());
+    assert_eq!(hosts::expected(&report), failed, "{}", report.summary());
+    assert_eq!(report.credit(), failed);
+}
+
+/// The run of `config`'s fleet under `script`, a script that loses H0 for good, in which the zone double lists H0's
+/// instance running with healthy checks from the first round on which H0 is down and every shard's record names
+/// another owner and a standby other than H0. H0's reports stay silent, and silence beside a running instance
+/// reads unknown and never lost (LOST-NEEDS-TWO-CLASSES in `failover::zone_loop::evidence`), so the loop plans no
+/// end of H0's leftover attaches for the rest of the run. Up to that round the host loop stops a round at a time,
+/// at a horizon of the round it stands in.
+fn played_with_h0_listed_running(config: &Config, script: Vec<Episode>) -> Report {
+    use crate::failover::zone_loop::evidence::InstanceState;
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.faults = Faults::new(script, fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    let _guards = super::guards(config);
+    let played = fleet.play_script_with(draws, |fleet, live, slots| {
+        let h0 = fleet.hosts.iter().position(|host| host.host.get() == H0);
+        let h0 = h0.expect("H0's member");
+        let moved = |fleet: &Fleet<'_>| {
+            (0..fleet.cells.len()).all(|at| {
+                let record = fleet.record_now(at);
+                record.owner.get() != H0 && record.standby.is_some_and(|host| host.get() != H0)
+            })
+        };
+        let horizon = fleet.horizon;
+        while fleet.hosts[h0].up != hosts::Up::Down || !moved(fleet) {
+            fleet.horizon = fleet.round - fleet.host_start;
+            let stopped = fleet.run_hosts(live, slots);
+            assert!(matches!(stopped, Err(Stopped::Stalled(_))), "{stopped:?}");
+        }
+        assert!(fleet.end_due(), "the end of H0's leftover attaches is due");
+        fleet.list_instance(h0, InstanceState::Running);
+        fleet.horizon = horizon;
+        fleet.run_hosts(live, slots)
+    });
+    played.expect("a run inside the limits")
+}
+
+/// A loop that never ends a down host's attach still meets LOOP-FIXPOINT: the end that is due for the attach holds
+/// the count's start for a bounded wait and no longer. In the takeover's run the zone double lists H0's instance
+/// running from the round no shard's record names H0 and each names a standby
+/// ([`played_with_h0_listed_running`]), so the loop never reads H0 lost and logs no `End`, `Detach` or
+/// `ReleaseAttach` of its four leftover attaches. The fixpoint count starts behind that wait, and under
+/// `Plant::SettledWrite` loop 0's store rewrites zone 1's census on the first reconciler round inside it: the rule
+/// fails at one write and no call.
+#[test]
+fn a_store_write_behind_an_attach_of_a_down_host_that_the_loop_never_ends_fails_the_fixpoint_rule()
+{
+    let script =
+        lost_alone_then_h0_crashes(the_replacement_names_a_checkpoint_under_a_standby, None);
+    let config = Config::lost_alone(1).hostile(Plant::SettledWrite, 0);
+    let report = played_with_h0_listed_running(&config, script);
+    assert_eq!(reclaims_of_h0(&report), [0, 0, 0]);
+    let fixpoint = "a settled zone's loop made a store write or a mutating call";
+    let failed = Verdict::Fail(fixpoint, "1 writes, 0 calls".into());
+    assert_eq!(hosts::expected(&report), failed, "{}", report.summary());
+    assert!(report.planted, "the plant's write committed");
+    assert_eq!(report.credit(), failed);
+}
+
+/// Control: the write fails that run and not the attach the loop never ends. The same run with no plant starts its
+/// fixpoint count past the loss bound, over H0's four live attaches, counts no write and no call over at least
+/// `FIXPOINT_TICKS` ticks, and earns the lone loss's credit with every named verdict passing.
+#[test]
+fn control_a_loop_that_never_ends_a_down_host_s_attach_and_writes_nothing_meets_the_fixpoint_rule()
+{
+    let script =
+        lost_alone_then_h0_crashes(the_replacement_names_a_checkpoint_under_a_standby, None);
+    let report = played_with_h0_listed_running(&Config::lost_alone(1), script);
+    assert!(!report.planted);
+    assert_eq!(reclaims_of_h0(&report), [0, 0, 0]);
+    for (name, verdict) in report.verdicts.named() {
+        assert_eq!(verdict, &Verdict::Pass, "{name}");
+    }
+    assert_eq!(report.recon.after_settle, Some((0, 0)));
+    assert!(report.recon.fixpoint_ticks >= super::reconcile::FIXPOINT_TICKS);
+    assert_eq!(hosts::expected(&report), Verdict::Pass);
+    assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
+}
+
+/// Whether s3's replacement has a tenure that followed a planned exit: a tenure of the cell ended its duties
+/// `Rerun(Planned)`, and the restart at `(g 4, a 4)` served.
+fn the_replacement_s_first_tenure_rolled(fleet: &Fleet<'_>) -> bool {
+    let cell = &fleet.cells[hosts::FAULTED];
+    let restart = Tenure { g: 4, a: 4 };
+    cell.planned_exit()
+        && cell
+            .recoveries
+            .last()
+            .is_some_and(|last| last.tenure == restart)
+}
+
+/// A replacement's first tenure rolls at its bound, and its restart loads the last checkpoint it published. s3's
+/// volume is lost alone and H0's fresh activation serves the replacement cold at `E = 1`, with the scenario's
+/// script held open until the roll. The tenure's capture policy is due at its open and again each time it has
+/// served as long as the run had run then. The layout holds three checkpoint slots and a tenure writes each once,
+/// so the tenure publishes captures 1, 2 and 3 and its fourth start finds no free slot, which sets its roll due.
+/// The duties hold a roll cap, so they roll: they end `Rerun(Planned)`, and H0's next incarnation restarts s3 in
+/// place at `E = 2` with a warm source of capture 3. The exit is scripted by the roll the duties read due and by
+/// the record's versions, which name the tenure's captures in all three slots, and the lone loss earns its credit.
+///
+/// Controls, on copies of the report, each failing the duty-exit rule: the same exit of duties that read no roll
+/// due; another rerun exit of duties that read it due; the same exit of duties that read it due over a record
+/// whose versions name the tenure's captures in two slots; that exit over a record whose third slot only the
+/// restart's version names, which the store committed after the turn that named the exit; that exit named in a
+/// turn that met the version of capture 2, so that capture 3 is a publication behind the exit and ahead of the
+/// restart's bump; that exit with no record of its turn; that exit over a history with no recorded capture of
+/// capture 3; that exit with the third slot named and recorded under the seed's session; and that exit of a tenure
+/// whose record named no standby under its own attempt.
+///
+/// Controls of the checkpoint rule on the replaced shard, each failing it: the restart's version with its
+/// checkpoint dropped; that version with its checkpoint set back to capture 2; the flip's version naming the lost
+/// volume's checkpoint, with every version behind it naming the same one; a version of the lost volume's
+/// generation and an earlier version of the replacement's with the checkpoint dropped; the first tenure's last
+/// version back at capture 2, which the order clause alone fails; the restart's version at a recorded later
+/// capture of the first tenure's session, which the own-tenure clause alone fails; and the later of the two
+/// versions that name capture 1 at capture 2, which the record first names one version on: a recorded checkpoint
+/// of the version's own session and later in order, which the publication bound alone fails. The run's own
+/// record fails it under a report with no store version of the restart's version, and under one whose capture of
+/// capture 3 carries no publication. Those three copies are reports no run builds: the bound checks a report's
+/// capture rows against its history, and every run's report meets it. The recorded capture of
+/// capture 3 under another slot or other units fails both rules, and capture 3 in a slot past the layout's fails
+/// the duty-exit rule. One copy passes: the exit's turn at the first version that names capture 3.
+#[test]
+fn a_replacement_s_first_tenure_rolls_at_its_fourth_capture_start_and_restarts_warm() {
+    use crate::host::{Exit, Rerun};
+    let mut script = Scenario::LostAlone.episodes(false);
+    script.push(Episode {
+        trigger: Trigger::When(the_replacement_s_first_tenure_rolled),
+        scope: Vec::new(),
+        action: Action::Drop(Vec::new()),
+        heal: None,
+    });
+    let (report, restored) = scripted_restoring(&Config::lost_alone(1), script, hosts::FAULTED);
+    let shard = hosts::FAULTED as u32 + 1;
+    let (fresh, restart) = (Tenure { g: 4, a: 2 }, Tenure { g: 4, a: 4 });
+    assert_eq!(
+        checkpoints_on_the_replacement(&report),
+        [
+            (0, None),
+            (1, None),
+            (1, Some((fresh, 1))),
+            (1, Some((fresh, 2))),
+            (1, Some((fresh, 3))),
+            (2, Some((fresh, 3))),
+        ]
+    );
+    let last = *report.evidence.histories[hosts::FAULTED].1.last().unwrap();
+    assert_eq!(restored, last.checkpoint, "the restart's warm source");
+    // The exit's turn met the last version the record took under the tenure's own attempt, which names capture 3.
+    let (_, stored) = &report.evidence.shard_versions[hosts::FAULTED];
+    let versions = &report.evidence.histories[hosts::FAULTED].1;
+    let met = (versions.iter())
+        .rposition(|version| version.generation.get() == 4 && version.attempts == 1)
+        .expect("a version of the first tenure");
+    assert_eq!(versions[met].checkpoint.map(|named| named.capture), Some(3));
+    let records = ExitRecords {
+        named: Some((4, 2)),
+        held_by_other: false,
+        version: Some(stored[met]),
+        closed: (4, 2),
+        roll_due: true,
+    };
+    let planned = Exit::Rerun(Rerun::Planned);
+    assert_eq!(
+        report.duties.exits,
+        [(shard, fresh, planned.clone(), records)]
+    );
+    assert_eq!(
+        recoveries_on_the_replacement(&report),
+        [(fresh, H0, Some((0, 0))), (restart, H0, Some((0, 0)))]
+    );
+    assert_eq!(report.volumes.cold, [shard]);
+    assert_eq!(hosts::unscripted_exit(&report), None);
+    assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
+    let judged = |edit: fn(&mut Report)| {
+        let mut report = report.clone();
+        edit(&mut report);
+        hosts::unscripted_exit(&report).and_then(|verdict| verdict.rule())
+    };
+    let rule = "a tenure's serving duties ended at an exit its scenario does not script";
+    assert_eq!(hosts::DUTY_EXIT, rule);
+    assert_eq!(
+        judged(|report| report.duties.exits[0].3.roll_due = false),
+        Some(rule),
+        "a planned exit of duties whose roll was not due"
+    );
+    assert_eq!(
+        judged(|report| report.duties.exits[0].2 = Exit::Rerun(Rerun::Withdrawn)),
+        Some(rule),
+        "another rerun exit of duties whose roll was due"
+    );
+    let slots: BTreeSet<u32> = (report.evidence.histories[hosts::FAULTED].1.iter())
+        .filter_map(|version| version.checkpoint)
+        .filter(|named| tenure_of(named.session) == fresh)
+        .map(|named| named.slot)
+        .collect();
+    assert_eq!(
+        slots,
+        BTreeSet::from([0, 1, 2]),
+        "the tenure wrote every slot of the layout"
+    );
+    // Each recorded capture carries the store version of the record's first version that names its checkpoint.
+    for &(named, _, published) in &report.evidence.captures[hosts::FAULTED] {
+        let first = versions
+            .iter()
+            .position(|version| version.checkpoint == Some(named));
+        let first = first.expect("a version that names the recorded capture");
+        assert_eq!(published, Some(stored[first]), "capture {}", named.capture);
+    }
+    assert_eq!(report.evidence.captures[hosts::FAULTED].len(), 4);
+    // The cutoff is inclusive: an exit whose turn met the first version that names capture 3 is scripted. The copy
+    // judges the rule on that record; no run of the fleet ends a tenure in the turn of its Publish.
+    let at_publish = |report: &mut Report| {
+        let versions = &report.evidence.histories[hosts::FAULTED].1;
+        let first = versions
+            .iter()
+            .position(|version| version.checkpoint.is_some_and(|named| named.capture == 3));
+        let (_, stored) = &report.evidence.shard_versions[hosts::FAULTED];
+        let met = first.map(|first| stored[first]);
+        assert!(met.is_some() && met < report.duties.exits[0].3.version);
+        report.duties.exits[0].3.version = met;
+    };
+    assert_eq!(
+        judged(at_publish),
+        None,
+        "a planned exit whose turn met the Publish of capture 3"
+    );
+    let short = |report: &mut Report| {
+        let versions = &mut report.evidence.histories[hosts::FAULTED].1;
+        let named = versions.iter().filter_map(|version| version.checkpoint);
+        let second = named.into_iter().find(|named| named.capture == 2);
+        for version in versions.iter_mut() {
+            if version.checkpoint.is_some_and(|named| named.capture == 3) {
+                version.checkpoint = second;
+            }
+        }
+    };
+    assert_eq!(
+        judged(short),
+        Some(rule),
+        "a planned exit of duties whose roll was due with a slot unwritten"
+    );
+    let late = |report: &mut Report| {
+        let versions = &mut report.evidence.histories[hosts::FAULTED].1;
+        let named = versions.iter().filter_map(|version| version.checkpoint);
+        let second = named.into_iter().find(|named| named.capture == 2);
+        for version in versions.iter_mut().filter(|version| version.attempts == 1) {
+            if version.checkpoint.is_some_and(|named| named.capture == 3) {
+                version.checkpoint = second;
+            }
+        }
+    };
+    assert_eq!(
+        judged(late),
+        Some(rule),
+        "a planned exit of duties whose third slot a version after the exit's turn names"
+    );
+    let behind = |report: &mut Report| {
+        let versions = &report.evidence.histories[hosts::FAULTED].1;
+        let second = versions
+            .iter()
+            .rposition(|version| version.checkpoint.is_some_and(|named| named.capture == 2));
+        let (_, stored) = &report.evidence.shard_versions[hosts::FAULTED];
+        let met = second.map(|second| stored[second]);
+        assert!(met.is_some(), "a version that names capture 2");
+        report.duties.exits[0].3.version = met;
+    };
+    assert_eq!(
+        judged(behind),
+        Some(rule),
+        "a planned exit whose turn met two slots, with capture 3 published behind it"
+    );
+    assert_eq!(
+        judged(|report| report.duties.exits[0].3.version = None),
+        Some(rule),
+        "a planned exit no duties turn named"
+    );
+    // The third slot under another tenure's session, the seed's, with its capture recorded under that session too:
+    // the slot, the store versions and the recorded capture stand, and the session alone decides.
+    let foreign = |report: &mut Report| {
+        let other = report.evidence.histories[hosts::FAULTED].1[0].checkpoint;
+        let other = other.expect("the seeded checkpoint").session;
+        let versions = report.evidence.histories[hosts::FAULTED].1.iter_mut();
+        let named = versions.filter_map(|version| version.checkpoint.as_mut());
+        let captures = report.evidence.captures[hosts::FAULTED].iter_mut();
+        let recorded = captures.map(|(named, ..)| named);
+        for named in named.chain(recorded).filter(|named| named.capture == 3) {
+            named.session = other;
+        }
+    };
+    assert_eq!(
+        judged(foreign),
+        Some(rule),
+        "a planned exit whose third slot another session's checkpoint names"
+    );
+    let unnamed = |report: &mut Report| {
+        let versions = report.evidence.histories[hosts::FAULTED].1.iter_mut();
+        for version in
+            versions.filter(|version| version.generation.get() == 4 && version.attempts == 1)
+        {
+            version.standby = None;
+        }
+    };
+    assert_eq!(
+        judged(unnamed),
+        Some(rule),
+        "a planned exit of a tenure whose record named no standby"
+    );
+    let unrecorded = |report: &mut Report| {
+        let captures = &mut report.evidence.captures[hosts::FAULTED];
+        captures.retain(|(named, ..)| named.capture != 3);
+    };
+    assert_eq!(
+        judged(unrecorded),
+        Some(rule),
+        "a planned exit whose third slot names a checkpoint of no recorded capture"
+    );
+    // The checkpoint rule judges the replacement's generation as it does the seeded one.
+    let lost = "a shard record dropped or replaced its named checkpoint";
+    assert_eq!(hosts::CHECKPOINT, lost);
+    let checked = |edit: fn(&mut Report)| {
+        let mut report = report.clone();
+        edit(&mut report);
+        hosts::expected(&report).rule()
+    };
+    // The recorded capture of capture 3 under another slot, and under other units: the row stands, and the match
+    // of the whole checkpoint alone refuses the slot to the duty-exit rule and the version to the checkpoint rule.
+    fn third(report: &mut Report) -> &mut crate::failover::records::NamedCheckpoint {
+        let captures = report.evidence.captures[hosts::FAULTED].iter_mut();
+        let recorded = captures.map(|(named, ..)| named);
+        let third = recorded.into_iter().find(|named| named.capture == 3);
+        third.expect("the capture of capture 3")
+    }
+    let near: [fn(&mut Report); 2] = [
+        |report| third(report).slot = (third(report).slot + 1) % 3,
+        |report| third(report).units += 1,
+    ];
+    for edit in near {
+        assert_eq!(judged(edit), Some(rule), "a near match of capture 3");
+        assert_eq!(checked(edit), Some(lost), "a near match of capture 3");
+    }
+    // Capture 3 in a slot past the layout's, in every version and in its recorded capture: three slot numbers
+    // stand, and two of them are slots of the layout.
+    let outside = |report: &mut Report| {
+        let versions = report.evidence.histories[hosts::FAULTED].1.iter_mut();
+        let named = versions.filter_map(|version| version.checkpoint.as_mut());
+        for named in named.filter(|named| named.capture == 3) {
+            named.slot = 3;
+        }
+        third(report).slot = 3;
+    };
+    assert_eq!(
+        judged(outside),
+        Some(rule),
+        "a planned exit whose third capture names a slot the layout does not hold"
+    );
+    fn bump(report: &mut Report) -> &mut ShardRecord {
+        let versions = &mut report.evidence.histories[hosts::FAULTED].1;
+        versions.last_mut().expect("the restart's version")
+    }
+    assert_eq!((last.generation.get(), last.attempts), (4, 2));
+    assert_eq!(
+        checked(|report| bump(report).checkpoint = None),
+        Some(hosts::CHECKPOINT),
+        "the restart's version with its checkpoint dropped"
+    );
+    let returned = |report: &mut Report| {
+        let versions = &report.evidence.histories[hosts::FAULTED].1;
+        let named = versions.iter().filter_map(|version| version.checkpoint);
+        let second = named.into_iter().find(|named| named.capture == 2);
+        bump(report).checkpoint = second;
+    };
+    assert_eq!(
+        checked(returned),
+        Some(hosts::CHECKPOINT),
+        "the restart's version back at capture 2"
+    );
+    let kept = |report: &mut Report| {
+        let versions = &mut report.evidence.histories[hosts::FAULTED].1;
+        let lost = versions[0].checkpoint;
+        assert!(lost.is_some(), "the lost volume's seeded checkpoint");
+        for version in versions
+            .iter_mut()
+            .filter(|version| version.generation.get() == 4)
+        {
+            version.checkpoint = lost;
+        }
+    };
+    assert_eq!(
+        checked(kept),
+        Some(hosts::CHECKPOINT),
+        "a flip that keeps the lost volume's checkpoint, and every version behind it"
+    );
+    // Versions other than the last: a version of the lost volume's generation, and the first version of the
+    // replacement's generation that names capture 2, each with its checkpoint dropped.
+    fn dropped(report: &mut Report, of: fn(&ShardRecord) -> bool) {
+        let versions = report.evidence.histories[hosts::FAULTED].1.iter_mut();
+        let version = versions.into_iter().find(|version| of(version));
+        version.expect("a version to alter").checkpoint = None;
+    }
+    let seeded: fn(&mut Report) = |report| {
+        dropped(report, |version| {
+            version.generation.get() == 3 && version.attempts > 0
+        })
+    };
+    let second: fn(&mut Report) = |report| {
+        dropped(report, |version| {
+            version.checkpoint.is_some_and(|named| named.capture == 2)
+        })
+    };
+    assert_eq!(checked(seeded), Some(lost), "a version of the lost volume");
+    assert_eq!(
+        checked(second),
+        Some(lost),
+        "an earlier version of the replacement"
+    );
+    // The order clause alone: the last version of the first tenure's own attempt back at capture 2, a recorded
+    // checkpoint of its own session. The own-tenure clause alone: the restart's version at a recorded capture 4 of
+    // the first tenure's session, a later checkpoint that the restart's tenure did not publish.
+    let back = |report: &mut Report| {
+        let versions = &mut report.evidence.histories[hosts::FAULTED].1;
+        let named = versions.iter().filter_map(|version| version.checkpoint);
+        let second = named.into_iter().find(|named| named.capture == 2);
+        let own = versions.iter_mut().rfind(|version| version.attempts == 1);
+        own.expect("a version of the first tenure").checkpoint = second;
+    };
+    assert_eq!(checked(back), Some(lost), "the order clause alone");
+    let foreign_later = |report: &mut Report| {
+        let named = bump(report).checkpoint.as_mut().expect("capture 3");
+        named.capture = 4;
+        let fourth = *named;
+        let (_, stored) = &report.evidence.shard_versions[hosts::FAULTED];
+        let published = *stored.last().expect("the restart's version");
+        report.evidence.captures[hosts::FAULTED].push((fourth, 0, Some(published)));
+    };
+    assert_eq!(
+        checked(foreign_later),
+        Some(lost),
+        "the own-tenure clause alone"
+    );
+    // The rules read the replaced shard's captures by its number, whatever the place of its history row: a copy
+    // with that row in another place passes both rules as the run does.
+    let moved: fn(&mut Report) = |report| report.evidence.histories.swap(0, hosts::FAULTED);
+    assert_eq!(judged(moved), None, "the history row in another place");
+    assert_eq!(checked(moved), None, "the history row in another place");
+    // A version that names a recorded capture ahead of its publication. `ahead` gives the last version that names
+    // capture `capture` the checkpoint of the capture after it, a recorded checkpoint of the version's own session
+    // and later in order; an earlier version keeps naming `capture`.
+    fn ahead(report: &mut Report, capture: u32) {
+        let versions = &mut report.evidence.histories[hosts::FAULTED].1;
+        let names = |version: &ShardRecord, capture: u32| {
+            (version.checkpoint).is_some_and(|named| named.capture == capture)
+        };
+        let next = versions.iter().find(|version| names(version, capture + 1));
+        let next = next.and_then(|version| version.checkpoint);
+        let last = versions.iter().rposition(|version| names(version, capture));
+        let last = last.expect("a version that names the capture");
+        assert!(names(&versions[last - 1], capture), "an earlier version");
+        versions[last].checkpoint = next;
+    }
+    // The first tenure's record took two versions that name capture 1. With the later one at capture 2 the copy
+    // names every slot as the run does and differs from it only in when capture 2 is first named.
+    assert_eq!(
+        checked(|report| ahead(report, 1)),
+        Some(lost),
+        "a version that names capture 2 ahead of its publication"
+    );
+    // The run's record under a report that holds no store version of its last version, the restart's, and under
+    // one whose capture of capture 3 carries no publication: in each the versions that name capture 3 read no
+    // capture of it.
+    let unstored: fn(&mut Report) = |report| {
+        let stored = &mut report.evidence.shard_versions[hosts::FAULTED].1;
+        assert!(stored.pop().is_some(), "the restart's store version");
+    };
+    assert_eq!(
+        checked(unstored),
+        Some(lost),
+        "a version of no store version"
+    );
+    let unpublished: fn(&mut Report) = |report| {
+        let captures = &mut report.evidence.captures[hosts::FAULTED];
+        let third = captures.iter_mut().find(|(named, ..)| named.capture == 3);
+        third.expect("the capture of capture 3").2 = None;
+    };
+    assert_eq!(
+        checked(unpublished),
+        Some(lost),
+        "a capture of no publication"
+    );
 }
 
 /// `Fleet::rerun_held` reads a held fresh activation from the hold's mark (`Held::activation`) and the record, and

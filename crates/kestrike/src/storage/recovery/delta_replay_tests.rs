@@ -1583,6 +1583,32 @@ fn a_hole_of_an_insert_past_only_the_limits_is_counted_limited_and_every_other_d
 }
 
 #[test]
+fn a_replace_whose_new_entry_fits_the_limits_is_admitted_with_a_present_malformed_pair() {
+    let old = wide(1, 8, 1);
+    let mut new = wide(2, 16, 1);
+    (new.deadline_ns, new.lifetime_ms) = (5_000_000_000, 0);
+    assert!(
+        crate::storage::portable::recovery::malformed((new.deadline_ns, new.lifetime_ms)),
+        "premise: the pair is present and malformed"
+    );
+    let replace = Record::Replace {
+        old: identity_of(&old),
+        cause: Cause::Evict,
+        new: new.clone(),
+    };
+    let mut medium = Medium::default();
+    let head = medium.write(0, packed(0, &[replace]));
+    let load = medium.replay(std::slice::from_ref(&old), 0, &[suffix(0, head, head)]);
+    assert_eq!(load.entries, vec![new]);
+    assert_eq!(load.report.excluded, ids(&[old]));
+    assert_eq!(load.report.damage_cause(), None);
+    assert_eq!(
+        (load.report.damage, load.report.limited, load.report.dropped),
+        (vec![], 0, vec![])
+    );
+}
+
+#[test]
 fn the_damage_cause_is_limit_only_when_every_damage_hole_is_counted_limited() {
     let past = Record::Insert(wide(limits().slot_count, 0, 1));
     let mut medium = Medium::default();

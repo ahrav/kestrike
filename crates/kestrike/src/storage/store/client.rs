@@ -194,8 +194,6 @@ pub enum Alarm {
     /// held was absent or failed to decode at or below the marked version, or a create or exact-version write
     /// committed at a version other than the one it names.
     Regression,
-    /// A [`Regression::Checkpoint`]: at the adopted checkpoint's generation, a shard record named no checkpoint, an
-    /// older one, or another one with the adopted checkpoint's `(session, capture)`.
     Checkpoint,
     /// The log failed to record a raised watermark, or a batch unwound.
     Log,

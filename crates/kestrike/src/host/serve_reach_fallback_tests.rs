@@ -475,7 +475,9 @@ fn a_stepped_shared_restart_issues_one_drop_on_its_own_read_whatever_the_end_of_
         if row == "unanswered" {
             store.schedule(crate::storage::store::sim::Arm::Timeout { commit: false });
         }
+        let asked = requests(&store);
         let fallen = decided_fall_back(&gate, &mut owner, &exit, &mut client(&store));
+        assert_eq!(requests(&store) - asked, 1, "{row}: one submission");
         match designated {
             Some(designated) => {
                 assert_eq!(
@@ -512,10 +514,21 @@ fn a_stepped_shared_restart_issues_one_drop_on_its_own_read_whatever_the_end_of_
 }
 
 fn crossed(detached: bool) -> (Fallback, Fallback, bool) {
+    crossed_at(detached, false)
+}
+
+/// Two bring-ups held over two stores: a damaged suffix, whose verdict drops, and an intact one under an untrusted
+/// clock, whose verdict holds for the clock. Their custodies are swapped before each fallback. With `equal`
+/// false the second store's record stands one version above the first's; with `equal` true the two shard reads
+/// compare equal in key, value and version. Returns the fallback over the custody of the damaged load, the
+/// fallback over the custody of the clocked load, and whether the clocked load's store kept its record.
+fn crossed_at(detached: bool, equal: bool) -> (Fallback, Fallback, bool) {
     let gate = HostGate::qualified();
     let (damaged, damaged_media, _) = warm_volume_with(true);
     let (intact, intact_media, _) = warm_volume_with(false);
-    crate::failover::takeover::tests::rewrite(&intact, |record| record);
+    if !equal {
+        crate::failover::takeover::tests::rewrite(&intact, |record| record);
+    }
     let registries = [own_holds(), own_holds()];
     let arenas = [arena_with(16, 9), arena_with(16, 9)];
     let clocks = [Ticking::default(), Ticking::default()];
@@ -565,7 +578,11 @@ fn crossed(detached: bool) -> (Fallback, Fallback, bool) {
     );
     let before = [shard_now(&damaged), shard_now(&intact)];
     assert_eq!(before[0].1, before[1].1);
-    assert_ne!(before[0].0, before[1].0);
+    assert_eq!(
+        before[0].0 == before[1].0,
+        equal,
+        "the two records' versions"
+    );
     std::mem::swap(&mut saved.custody, &mut clocked.custody);
     if detached {
         let mut reads = [&mut saved, &mut clocked].map(|held| match &mut held.custody {
@@ -608,6 +625,31 @@ fn negative_control_a_read_left_behind_by_a_crossed_custody_clears_the_record_of
     plant(None);
     assert!(matches!(over_saved, Fallback::Dropped(_)), "{over_saved:?}");
     assert_eq!((over_clocked, kept), (held, false));
+}
+
+/// What the binding of a verdict by its shard read does where two custodies hold reads equal in key, value and
+/// version, which needs one tenure at two stores: the crossed custodies exchange their verdicts. The custody of the
+/// load refused for a damaged suffix takes the clocked load's hold and its store keeps the checkpoint. The custody
+/// of the load refused for the clock takes the damaged load's drop, and the clear commits in its store. The
+/// unequal-version control beside it keeps both records.
+#[test]
+fn two_custodies_whose_shard_reads_compare_equal_exchange_their_verdicts_when_crossed() {
+    let (over_saved, over_clocked, kept) = crossed_at(false, true);
+    assert_eq!(
+        over_saved,
+        Fallback::Held(fallback::Held::Cause),
+        "the custody of the damaged load takes the hold"
+    );
+    assert!(
+        matches!(over_clocked, Fallback::Dropped(_)),
+        "the custody of the clocked load takes the drop: {over_clocked:?}"
+    );
+    assert!(!kept, "the clocked load's store lost its checkpoint");
+    assert_eq!(
+        crossed_at(false, false),
+        (Fallback::Kept, Fallback::Kept, true),
+        "unequal versions keep both"
+    );
 }
 
 #[derive(Clone)]
