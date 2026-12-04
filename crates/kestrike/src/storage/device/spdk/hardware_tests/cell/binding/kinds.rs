@@ -145,7 +145,17 @@ impl Local {
             Ok(mappings) if !super::boot_id(&mappings.boot) => {
                 Err(format!("the mappings record: {:?}", MappingsError::Boot))
             }
-            Ok(mappings) => (self.stated.standing(&mappings, Ok(()))).map(|(nvme, _)| Some(nvme)),
+            Ok(mappings) => {
+                let shown = self.host().instance_and_boot();
+                let (instance, _) = shown.ok_or("the host's identity")?;
+                if mappings.instance != instance {
+                    return Err(format!(
+                        "the mappings record: {:?}",
+                        MappingsError::Instance
+                    ));
+                }
+                (self.stated.standing(&mappings, Ok(()))).map(|(nvme, _)| Some(nvme))
+            }
         }
     }
 

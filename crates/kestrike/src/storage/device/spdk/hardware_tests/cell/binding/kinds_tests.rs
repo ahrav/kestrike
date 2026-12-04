@@ -29,7 +29,14 @@ const OTHER_BDF: &str = "0000:00:1e.0";
 
 const CACHE_NAME: &str = "vol-0a1b2c3d4e5f60718";
 const LOCAL_SERIAL: &str = "AWS1F2E3D4C5B6A7980";
-const DAMAGED_BOOTS: [&str; 2] = ["", "6f2a9a1c-0000-4000-8000-00000000000"];
+const DAMAGED_BOOTS: [&str; 4] = [
+    "",
+    "6f2a9a1c-0000-4000-8000-00000000000",
+    "6f2a9a1c-0000-4000-8000-00000000000g",
+    "6f2a9a1c0-000-4000-8000-000000000009",
+];
+const EARLIER_BOOT: &str = "6f2a9a1c-0000-4000-8000-000000000009";
+const OTHER_INSTANCE: &str = "i-0123456789abcdef1";
 
 impl Record {
     fn local() -> Self {
@@ -1028,32 +1035,47 @@ fn euid() -> u32 {
 struct Cycle {
     _scratch: Scratch,
     state: PathBuf,
+    host: Host,
     vars: HashMap<String, String>,
     word: String,
     guarded: bool,
-    served: bool,
+}
+
+fn private_scratch() -> Scratch {
+    let private =
+        |scratch: &Scratch| super::super::private_state_dir(scratch.path(), euid()).is_ok();
+    let scratch = Scratch::new();
+    if private(&scratch) {
+        return scratch;
+    }
+    let executable = std::env::current_exe().unwrap();
+    let scratch = Scratch::under(executable.parent().unwrap());
+    assert!(
+        private(&scratch),
+        "no private scratch directory under the temporary directory or beside the test executable"
+    );
+    scratch
 }
 
 impl Cycle {
     fn of(word: &str, pairs: &[(&str, &str)], serial: &str) -> Self {
         use super::super::super::exercise::{record_name, start_record};
         use super::super::super::{record, state as files};
-        let scratch = Scratch::new();
+        let scratch = private_scratch();
         let state = scratch.path().join("state");
         std::fs::create_dir(&state).unwrap();
         let private = std::os::unix::fs::PermissionsExt::from_mode(0o700);
         std::fs::set_permissions(&state, private).unwrap();
-        let in_host = Host::system().in_initial_pid_namespace().ok() == Some(true);
-        let premise = super::super::private_state_dir(scratch.path(), euid()).is_ok();
-        if !(in_host && premise) {
+        let host = made_host(
+            &scratch.path().join("host"),
+            super::super::INSTANCE,
+            super::super::BOOT,
+        );
+        let guarded = Host::system().in_initial_pid_namespace().ok() == Some(true);
+        if !guarded {
             eprintln!(
-                "skipped: the rows through the commands' guard need the host's PID namespace and a private scratch \
-                 directory (host's namespace {in_host}, private {premise})"
+                "skipped: the rows through the commands' guard need the host's PID namespace"
             );
-        }
-        let placed = on_low_cpus(|| cpus().and_then(|pair| startable(&pair)));
-        if let Err(why) = &placed {
-            eprintln!("skipped: the owner's rows need a thread the owner admits: {why}");
         }
         let workload = include_str!("../fixtures/workload.json");
         let workload = workload.replacen("\"made-warm\"", &format!("\"{word}\""), 1);
@@ -1083,10 +1105,10 @@ impl Cycle {
         Self {
             _scratch: scratch,
             state,
+            host,
             vars,
             word: word.to_owned(),
-            guarded: in_host && premise,
-            served: in_host && premise && placed.is_ok(),
+            guarded,
         }
     }
 
@@ -1097,24 +1119,24 @@ impl Cycle {
         )
     }
 
+    fn binder(&self) -> Binder {
+        Binder::new(self.host.clone(), self.state.clone())
+    }
+
     fn recorded(&self) -> Result<Option<String>, String> {
         let var = |name: &str| self.vars.get(name).map(std::ffi::OsString::from);
-        let binder = Binder::new(Host::system(), self.state.clone());
-        Local::worded(&var, binder, &self.word)?.recorded_serial()
+        Local::worded(&var, self.binder(), &self.word)?.recorded_serial()
     }
 
     fn owner(&self) -> (i32, Vec<(String, &'static str)>) {
-        on_low_cpus(|| self.owner_here())
-    }
-
-    fn owner_here(&self) -> (i32, Vec<(String, &'static str)>) {
         let var = |name: &str| self.vars.get(name).map(std::ffi::OsString::from);
         let before = self.stood();
         let mut seen = Vec::new();
         let caller = (euid(), (0, &Host::system()));
-        let kind = |binder: Binder, word: Option<&str>| {
+        let kind = |made: Binder, word: Option<&str>| {
             assert_eq!(word, Some(self.word.as_str()));
-            owned(&var, binder, word)
+            assert_eq!(made.state_dir(), self.state);
+            owned(&var, self.binder(), word)
         };
         let exit = owner_by(&var, caller, &kind, |_, turn, owner| {
             seen.push((turn.1.0.to_owned(), owner.case()));
@@ -1125,8 +1147,24 @@ impl Cycle {
     }
 }
 
+fn of_instance(record: &Record, instance: &str) -> Record {
+    Record(crate::bind::Mappings {
+        instance: instance.to_owned(),
+        ..record.clone().0
+    })
+}
+
 #[test]
 fn the_owner_of_each_kind_reaches_its_serve_over_the_record_its_start_wrote() {
+    on_low_cpus(the_owner_s_rows_on_low_cpus)
+}
+
+fn the_owner_s_rows_on_low_cpus() {
+    let placed = cpus().and_then(|pair| startable(&pair));
+    if let Err(why) = &placed {
+        eprintln!("skipped: the owner's rows need a thread the owner admits: {why}");
+    }
+    let serves = |cycle: &Cycle| cycle.guarded && placed.is_ok();
     let nvme_pairs = [(VOLUME, CACHE_NAME), (SERIAL, LOCAL_SERIAL)];
     let hdd_pairs = [(VOLUME, VOLUME_ID)];
     type Row<'r> = (&'r str, &'r [(&'r str, &'r str)], &'r str, Record, Record);
@@ -1153,49 +1191,50 @@ fn the_owner_of_each_kind_reaches_its_serve_over_the_record_its_start_wrote() {
             let read = cycle.recorded();
             let read = read.as_ref().map(|read| read.as_deref());
             assert_eq!(read, Ok(recorded), "{word}");
-            if cycle.served {
+            if serves(&cycle) {
                 assert_eq!(cycle.owner(), reached, "{word}: {recorded:?}");
+            }
+        };
+        let refused = |why: &str, row: &str| {
+            assert_eq!(cycle.recorded(), Err(why.to_owned()), "{word}: {row}");
+            if serves(&cycle) {
+                assert_eq!(cycle.owner(), (2, Vec::new()), "{word}: {row}");
             }
         };
         admitted(None);
         own.write(&cycle.state);
+        admitted(Some(serial));
+        rebooted(&cycle.state, EARLIER_BOOT);
         admitted(Some(serial));
         let renamed = changed(&own, |nvme| nvme.pci = (0x1d0f, 0xcd02));
         let refusals = [
             (other, "the mappings file records another kind"),
             (renamed, "the mappings file records another PCI pair"),
             (own.with_eni(), "the mappings file records an ENI"),
+            (
+                of_instance(&own, OTHER_INSTANCE),
+                "the mappings record: Instance",
+            ),
         ];
-        for (refused, why) in refusals {
-            refused.write(&cycle.state);
-            assert_eq!(cycle.recorded(), Err(why.to_owned()), "{word}");
-            if cycle.served {
-                assert_eq!(cycle.owner(), (2, Vec::new()), "{word}: {why}");
-            }
+        for (record, why) in refusals {
+            record.write(&cycle.state);
+            refused(why, why);
         }
         own.write_in_the_other_format(&cycle.state);
-        let unread = "the mappings record: Version".to_owned();
-        assert_eq!(cycle.recorded(), Err(unread), "{word}");
-        if cycle.served {
-            assert_eq!(cycle.owner(), (2, Vec::new()), "{word}: the other format");
-        }
+        refused("the mappings record: Version", "the other format");
         for boot in DAMAGED_BOOTS {
             own.write(&cycle.state);
             rebooted(&cycle.state, boot);
-            let damaged = "the mappings record: Boot".to_owned();
-            assert_eq!(cycle.recorded(), Err(damaged), "{word}: {boot:?}");
-            if cycle.served {
-                assert_eq!(cycle.owner(), (2, Vec::new()), "{word}: {boot:?}");
-            }
+            refused("the mappings record: Boot", boot);
         }
         let foreign = Cycle::of(word, pairs, SPARE_SERIAL);
-        if foreign.served {
+        if serves(&foreign) {
             let unrecorded = (0, vec![(SPARE_SERIAL.to_owned(), OWNER_CASE)]);
             assert_eq!(foreign.owner(), unrecorded, "{word}: no record");
         }
         own.write(&foreign.state);
         assert_eq!(foreign.recorded(), Ok(Some(serial.to_owned())), "{word}");
-        if foreign.served {
+        if serves(&foreign) {
             assert_eq!(foreign.owner(), (2, Vec::new()), "{word}");
         }
     }
@@ -1234,31 +1273,43 @@ fn a_stop_refuses_a_record_of_another_kind_or_stated_part_ahead_of_any_unit_s_st
     let unread = Some("the mappings record: Version".to_owned());
     let unheld = "the state directory's device has another serial than the stated one";
     let damaged = Some("the mappings record: Boot".to_owned());
-    let rows = [
-        (Some(Record::sample()), VOLUME_SERIAL, another("kind")),
-        (Some(Record::local()), VOLUME_SERIAL, another("kind")),
+    let foreign = Some("the mappings record: Instance".to_owned());
+    type Plant = Box<dyn Fn(&Path)>;
+    let wrote = |record: Record| -> Plant { Box::new(move |state| record.write(state)) };
+    let booted = |boot: &'static str| -> Plant {
+        Box::new(move |state| {
+            Record::st1().write(state);
+            rebooted(state, boot);
+        })
+    };
+    let other_format: Plant = Box::new(|state| Record::st1().write_in_the_other_format(state));
+    let mut rows: Vec<(Plant, &str, Option<String>)> = vec![
+        (wrote(Record::sample()), VOLUME_SERIAL, another("kind")),
+        (wrote(Record::local()), VOLUME_SERIAL, another("kind")),
         (
-            Some(other_volume),
+            wrote(other_volume),
             VOLUME_SERIAL,
             another("cache name or volume ID"),
         ),
-        (None, VOLUME_SERIAL, unread),
-        (None, "vol0123456789abcdef1", Some(unheld.to_owned())),
-        (Some(Record::st1()), VOLUME_SERIAL, None),
-        (None, VOLUME_SERIAL, None),
-        (Some(Record::st1()), VOLUME_SERIAL, damaged.clone()),
-        (Some(Record::st1()), VOLUME_SERIAL, damaged),
+        (other_format, VOLUME_SERIAL, unread),
+        (
+            Box::new(|_| {}),
+            "vol0123456789abcdef1",
+            Some(unheld.to_owned()),
+        ),
+        (
+            wrote(of_instance(&Record::st1(), OTHER_INSTANCE)),
+            VOLUME_SERIAL,
+            foreign,
+        ),
+        (wrote(Record::st1()), VOLUME_SERIAL, None),
+        (booted(EARLIER_BOOT), VOLUME_SERIAL, None),
+        (Box::new(|_| {}), VOLUME_SERIAL, None),
     ];
-    for (at, (record, serial, refusal)) in rows.into_iter().enumerate() {
+    rows.extend(DAMAGED_BOOTS.map(|boot| (booted(boot), VOLUME_SERIAL, damaged.clone())));
+    for (at, (plant, serial, refusal)) in rows.into_iter().enumerate() {
         let cycle = Cycle::of("hdd", &hdd_pairs, serial);
-        match (&record, at) {
-            (Some(record), _) => record.write(&cycle.state),
-            (None, 3) => Record::st1().write_in_the_other_format(&cycle.state),
-            (None, _) => {}
-        }
-        if let Some(boot) = at.checked_sub(7).and_then(|row| DAMAGED_BOOTS.get(row)) {
-            rebooted(&cycle.state, boot);
-        }
+        plant(&cycle.state);
         let workload = Reader::name("WORKLOAD");
         let var = |name: &str| {
             cycle
@@ -1267,7 +1318,7 @@ fn a_stop_refuses_a_record_of_another_kind_or_stated_part_ahead_of_any_unit_s_st
                 .filter(|_| name != workload)
                 .map(std::ffi::OsString::from)
         };
-        let made = stopping(&var, Binder::new(Host::system(), cycle.state.clone()));
+        let made = stopping(&var, cycle.binder());
         assert_eq!(made.err(), refusal, "row {at}");
         if !cycle.guarded {
             continue;
@@ -1280,9 +1331,10 @@ fn a_stop_refuses_a_record_of_another_kind_or_stated_part_ahead_of_any_unit_s_st
         };
         let before = cycle.stood();
         let caller = (euid(), (0, &Host::system()));
-        let kind = |binder: Binder, word: Option<&str>| {
+        let kind = |made: Binder, word: Option<&str>| {
             assert_eq!(word, None, "stop is given no kind word");
-            stopping(&var, binder)
+            assert_eq!(made.state_dir(), cycle.state);
+            stopping(&var, cycle.binder())
         };
         let exit = stop_by(&base, caller, &kind, &mut units, &mut clock());
         match refusal {
@@ -1296,7 +1348,7 @@ fn a_stop_refuses_a_record_of_another_kind_or_stated_part_ahead_of_any_unit_s_st
     let nvme_pairs = [(VOLUME, CACHE_NAME), (SERIAL, LOCAL_SERIAL)];
     let stated = |cycle: &Cycle| {
         let var = |name: &str| cycle.vars.get(name).map(std::ffi::OsString::from);
-        stopping(&var, Binder::new(Host::system(), cycle.state.clone())).err()
+        stopping(&var, cycle.binder()).err()
     };
     let other = Cycle::of("nvme", &nvme_pairs, SPARE_SERIAL);
     assert_eq!(stated(&other).as_deref(), Some(unheld));
