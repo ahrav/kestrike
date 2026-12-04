@@ -85,8 +85,8 @@
 //!   match the caller's digests (the command passes the measurement frame judge's build-time digest
 //!   and the checked manifest's), it holds a `comparison`, it has the shape [`receipt_shape`] tests,
 //!   and each of its reasons is one of its withheld control notes. A receipt problem blocks
-//!   admission of every measured or calibrated input. For each input, [`admit`](fn@admit) checks the
-//!   cell's `degraded` flag, the host's `admitted` flag and the calibration that the input reads.
+//!   admission of every measured or calibrated input. [`admit`](fn@admit) checks a measured input's
+//!   cell's `degraded` flag and host's `admitted` flag, and a calibrated input's calibration.
 //!   `evaluate` accepts the producer's cell verdicts.
 //! - `values`: `{input: [{statistic, cell, value, samples, censored, evidence: {path, sha256}}]}`
 //!   for measured inputs alone ([`check_values`]): the quantile the value states, the receipt cell
@@ -164,8 +164,9 @@
 //! [`catch_file_size_signal`](crate::stream::catch_file_size_signal), as the tool's root does ahead
 //! of `run`, a write to a standard stream past the soft file size limit returns `EFBIG` and the
 //! command exits 120; the `--output` write compares its text with that limit before its first byte
-//! and refuses a longer text. A document, an evaluation or a text that cannot be allocated ends the
-//! process.
+//! and refuses a longer text. The command refuses the read if it cannot reserve the file buffer; a
+//! parsed document, an evaluation or a text that cannot be allocated ends the process with no
+//! refusal line.
 
 use crate::hit_gate::Refusal;
 use crate::text::{Text, text};
