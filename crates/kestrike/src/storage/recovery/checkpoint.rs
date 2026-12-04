@@ -2143,10 +2143,10 @@ impl Context {
     #[cold]
     #[inline(never)]
     fn verifies(&self, write: BlockWrite, unit: u32, bytes: &[u8], rows: &mut Vec<Row>) -> bool {
-        let from = rows.len();
-        let decoded = self.unit(write, unit, bytes, &mut Tally::default(), rows);
+        let (from, mut scratch) = (rows.len(), Tally::default());
+        let decoded = self.unit(write, unit, bytes, &mut scratch, rows);
         rows.truncate(from);
-        decoded.is_ok()
+        decoded.is_ok() && scratch.short.is_none()
     }
 
     /// Decodes unit `unit` from `bytes`: its rows onto the end of `rows`, or for unit 0 its counts in `tally`. A unit

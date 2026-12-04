@@ -4,13 +4,14 @@
 
 use super::LoadCause::{Limit, Saved};
 use super::checkpoint::{
-    Counted, ROW_LEN, SlotLoad, UNIT_LEN, UnitDamage, encode, encode_counted, layout,
+    Counted, ROW_LEN, SlotLoad, UNIT_LEN, UnitDamage, encode, encode_counted, layout, rows,
 };
-use super::checkpoint_tests::{Fed, SESSION, checkpoint, entries, limits, reseal};
+use super::checkpoint_tests::{Fed, SESSION, canonical, checkpoint, entries, limits, reseal};
 use super::delta::Record;
 use super::delta_tests::wide;
 use super::sector::{WriteId, stamp, stamped};
-use super::{CaptureEntry, LoadCause, LoadLimits, LoadRefusal};
+use super::{CaptureEntry, GuardedLoad, LoadCause, LoadLimits, LoadRefusal};
+use crate::failover::records::UNIT_ENTRIES;
 use crate::storage::IO_UNIT;
 use crate::storage::device::BlockWrite;
 use crate::storage::extent::ExtentLocator;
@@ -48,6 +49,19 @@ fn suffixed(insert: CaptureEntry, limits: LoadLimits) -> Verdict {
 
 fn at(start: u64, units: u32) -> u64 {
     ExtentLocator::new(start, units).unwrap().bits()
+}
+
+fn reader(by: BlockWrite, units: usize) -> Fed {
+    match by {
+        BlockWrite::Atomic => Fed::new(units, 4),
+        BlockWrite::Sealed => Fed::of_sectored(units, 5),
+    }
+}
+
+fn slot(write: BlockWrite, entries: &[CaptureEntry]) -> Vec<Box<[u8; UNIT_LEN]>> {
+    let members = (entries, Counted::of(entries));
+    let seal = (Crc32c::detect(), write);
+    encode_counted(seal, checkpoint(5), members, u32::MAX, &mut Vec::new()).unwrap()
 }
 
 fn edited(edit: impl FnOnce(&mut Vec<CaptureEntry>)) -> Vec<CaptureEntry> {
@@ -424,6 +438,78 @@ fn a_sealed_unit_stamped_by_another_capture_reads_saved_under_the_atomic_reader(
     );
     let (_, failed, cause) = read(BlockWrite::Atomic, &units);
     assert_eq!((failed, cause), (all, Saved), "the restamped unit");
+}
+
+#[test]
+fn a_short_unit_ahead_of_the_last_under_the_other_encoding_reads_saved() {
+    let read = |by: BlockWrite, units: &[Box<[u8; UNIT_LEN]>]| {
+        let damage = loaded(reader(by, units.len()), units).damage;
+        let damage = damage.expect("a unit failed");
+        (damage.failed.clone(), damage.cause())
+    };
+    assert!(
+        rows(&entries(3)) < UNIT_ENTRIES,
+        "premise: three entries leave their one data unit short"
+    );
+    let mut nonfinal = Vec::new();
+    for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        let short = slot(write, &entries(3));
+        assert_eq!(short.len(), 2, "premise: unit 0 and one data unit");
+        assert_eq!(
+            read(write.other(), &short),
+            (vec![0, 1], Limit),
+            "{write:?}: a short last unit"
+        );
+        let mut mixed = slot(write, &entries(60));
+        assert_eq!(mixed.len(), 4, "premise: unit 1 stands ahead of the last");
+        mixed[1] = short[1].clone();
+        nonfinal.push((write, read(write.other(), &mixed)));
+    }
+    let all = vec![0, 1, 2, 3];
+    assert_eq!(
+        nonfinal,
+        [
+            (BlockWrite::Atomic, (all.clone(), Saved)),
+            (BlockWrite::Sealed, (all, Saved))
+        ],
+        "the short unit as unit 1 of a longer slot, by the slot's encoding"
+    );
+}
+
+#[test]
+fn a_whole_unit_of_the_other_encoding_adds_no_row_to_its_window() {
+    const ROWS: usize = UNIT_ENTRIES as usize;
+    let mut entries: Vec<CaptureEntry> =
+        (0..2 * ROWS).map(|at| wide(at, 8 * at as u64, 1)).collect();
+    for at in 0..ROWS {
+        entries[ROWS + at].allocation = entries[at].allocation;
+    }
+    for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        let (own, other) = (slot(write, &entries), slot(write.other(), &entries));
+        assert_eq!((own.len(), other.len()), (3, 3), "two full data units");
+        let whole = loaded(reader(write, 3), &own);
+        assert_eq!(
+            (whole.verdict, whole.cause),
+            (Err(LoadRefusal::Slot), Some(Saved)),
+            "{write:?} premise: a routed row of unit 2 repeats a slot of unit 1"
+        );
+        let mixed = [own[0].clone(), own[1].clone(), other[2].clone()];
+        let mut fed = reader(write, 3);
+        fed.land_window(0, &mixed);
+        let load = fed.finish();
+        assert_eq!((load.verdict, load.cause), (Ok(()), None), "{write:?}");
+        assert_eq!(
+            load.load(),
+            GuardedLoad::Warm(canonical(entries[..ROWS].to_vec())),
+            "{write:?}: the entries of unit 1 alone"
+        );
+        let damage = load.damage.expect("unit 2 failed");
+        assert_eq!(
+            (damage.failed.clone(), damage.unread.clone(), damage.cause()),
+            (vec![2], vec![], Limit),
+            "{write:?}"
+        );
+    }
 }
 
 #[test]
