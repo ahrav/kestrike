@@ -1472,11 +1472,12 @@ fn opened(store: &crate::storage::store::sim::Shared, device: &Media, stepped: b
         .unwrap_or_else(|unbrought| panic!("the bring-up ended {:?}", unbrought.exit))
     };
     let label = shard_now(store).1.label;
+    let written = crate::storage::volume_fixture::root_formats(device, 4096);
     Opened {
         readiness: owner.readiness(),
         outcome: owner.volume_metadata_outcome(),
         label: label.map(|label| label.state),
-        roots_carry_the_label: owner.volume_format_id() == label.map(|label| label.id),
+        roots_carry_the_label: label.is_some_and(|label| written == [Some(label.id); 2]),
         writes: control.accepted(Operation::Write),
         residents: crate::storage::owner_fixture::residents(&storage),
     }
