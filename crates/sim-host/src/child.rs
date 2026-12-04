@@ -30,6 +30,11 @@ pub fn die_with_parent(command: &mut Command, death: libc::c_int) {
     unsafe {
         command.pre_exec(move || {
             crate::trace::hook_line(trace.as_ref(), b"hook-enter");
+            let delay = libc::timespec {
+                tv_sec: 0,
+                tv_nsec: 300_000_000,
+            };
+            libc::nanosleep(&delay, std::ptr::null_mut());
             if libc::signal(libc::SIGTERM, libc::SIG_DFL) == libc::SIG_ERR {
                 return Err(io::Error::last_os_error());
             }
