@@ -1,0 +1,471 @@
+//! The readers of the install record, its output's bindings file and the artifact reference.
+//!
+//! Readers decode both files as UTF-8, treating `\r\n` and a lone `\r` as line ends, and a pattern
+//! counts its first match, with `^` and `$` at each line's edges. A reader opens a path in pathlib's
+//! pure form, which drops empty and `.` components and keeps `..`, and writes the path into its
+//! sentence as its caller gave it.
+
+use std::fs;
+use std::io;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+
+use regex::Regex;
+
+use crate::classes::compiled;
+use crate::json::{self, Object, Value};
+use crate::paths;
+use crate::python::{hexdigest, repr, type_name};
+use crate::text::{Text, newlines, text};
+
+use super::refusal::{Refusal, WriterFault};
+
+pub const ARTIFACT_FIELDS: [&str; 8] = [
+    "target",
+    "rustflags",
+    "generated",
+    "header_digest",
+    "generator_digest",
+    "archives",
+    "install",
+    "source",
+];
+
+pub const RECORDED: [(&str, [(&str, &str); 2]); 2] = [
+    (
+        "record",
+        [
+            ("target", r"(?m)^Target: ([^\s\x1c-\x1f]+)\."),
+            ("header_digest", r"(?m)^Header digest: ([0-9a-f]{64})$"),
+        ],
+    ),
+    (
+        "bindings",
+        [
+            (
+                "generator_digest",
+                r"(?m)^// Generator digest: ([0-9a-f]{64})$",
+            ),
+            ("generator", r"(?m)^// (bindgen [^\n]*)$"),
+        ],
+    ),
+];
+
+/// The line of an install record that names its generated output.
+pub const OUTPUT: &str = r"(?m)^Output: ([^\s\x1c-\x1f]+)$";
+
+/// A line of the controlled native build's lineage in an install record.
+pub const LINEAGE_LINE: &str = r"(?m)^(Source|Patches|Build inputs|Compilers|Configure|Archive): ";
+
+static RECORDED_PATTERNS: LazyLock<[[Regex; 2]; 2]> =
+    LazyLock::new(|| RECORDED.map(|(_, lines)| lines.map(|(_, pattern)| compiled(pattern))));
+static OUTPUT_PATTERN: LazyLock<Regex> = LazyLock::new(|| compiled(OUTPUT));
+static LINEAGE_PATTERN: LazyLock<Regex> = LazyLock::new(|| compiled(LINEAGE_LINE));
+
+const INSTALLS: &str = "crates/spdk-sys/src/generated/installs";
+const OUTPUTS: &str = "crates/spdk-sys/src/generated/outputs";
+
+/// The target and header digest an install record records, and the generator digest and generator
+/// line its output's bindings file records.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Recorded {
+    pub target: Text,
+    pub header_digest: Text,
+    pub generator_digest: Text,
+    pub generator: Text,
+}
+
+/// An artifact reference whose members are each a nonempty text, with the committed install record it
+/// names and that record's bindings file, both as pure paths under the top.
+#[derive(Clone, Debug)]
+pub struct Artifact {
+    reference: Object,
+    record: Text,
+    bindings: Text,
+}
+
+impl Artifact {
+    /// The members of [`ARTIFACT_FIELDS`], in that order.
+    pub fn reference(&self) -> &Object {
+        &self.reference
+    }
+
+    pub fn record(&self) -> &Text {
+        &self.record
+    }
+
+    pub fn bindings(&self) -> &Text {
+        &self.bindings
+    }
+
+    /// # Panics
+    ///
+    /// `member` panics if `reference` lacks `name` or its value is not a `Value::String`;
+    /// [`artifact_reference`] fills each name of [`ARTIFACT_FIELDS`] with a text.
+    pub fn member(&self, name: &str) -> &Text {
+        match self.reference.get(name) {
+            Some(Value::String(member)) => member,
+            _ => panic!("an artifact reference holds the text {name}"),
+        }
+    }
+}
+
+/// The root of `path` and its components, with empty and `.` components dropped.
+fn parts(path: &Text) -> (&'static str, Vec<Text>) {
+    let mut names = vec![Text::new()];
+    for code in path.code_points() {
+        if code == u32::from(b'/') {
+            names.push(Text::new());
+        } else if let Some(name) = names.last_mut() {
+            name.push_code_point(code)
+                .expect("a code point of a text lies at or below U+10FFFF");
+        }
+    }
+    names.retain(|name| !name.is_empty() && *name != ".");
+    (paths::root(path.as_bytes()), names)
+}
+
+fn assembled(root: &str, names: &[Text]) -> Text {
+    if root.is_empty() && names.is_empty() {
+        return Text::from(".");
+    }
+    let mut assembled = Text::from(root);
+    assembled.push_text(&Text::join("/", names));
+    assembled
+}
+
+pub(super) fn pure(path: &Text) -> Text {
+    let (root, names) = parts(path);
+    assembled(root, &names)
+}
+
+pub(super) fn joined(base: &Text, name: &Text) -> Text {
+    if name.as_bytes().first() == Some(&b'/') {
+        return pure(name);
+    }
+    let (root, mut names) = parts(base);
+    names.extend(parts(name).1);
+    assembled(root, &names)
+}
+
+pub(super) fn parent(path: &Text) -> Text {
+    let (root, mut names) = parts(path);
+    names.pop();
+    assembled(root, &names)
+}
+
+/// The directory of the committed install records under `top`.
+pub fn installs(top: &Path) -> Text {
+    joined(&Text::from_os(top.as_os_str()), &Text::from(INSTALLS))
+}
+
+/// The directory of the generated outputs under `top`.
+pub fn outputs(top: &Path) -> Text {
+    joined(&Text::from_os(top.as_os_str()), &Text::from(OUTPUTS))
+}
+
+/// The bytes of `path` as a file system path, or `None` where `path` holds a NUL or a surrogate that
+/// [`Text::to_os`] refuses.
+fn os_path(path: &Text) -> Option<PathBuf> {
+    let os = path.to_os()?;
+    (!os.as_bytes().contains(&0)).then(|| PathBuf::from(os))
+}
+
+/// Why a read of a file gave no text.
+pub(super) enum Unread {
+    Os(io::Error),
+    Unencodable,
+    Undecoded,
+}
+
+impl Unread {
+    /// The words behind the colon of a sentence that reports the read.
+    pub(super) fn reason(&self) -> String {
+        match self {
+            Self::Os(error) => error.to_string(),
+            Self::Unencodable => {
+                "the path holds a code point the file system cannot encode".to_owned()
+            }
+            Self::Undecoded => "the bytes are no UTF-8".to_owned(),
+        }
+    }
+}
+
+fn read_bytes(path: &Text) -> Result<Vec<u8>, Unread> {
+    let opened = os_path(&pure(path)).ok_or(Unread::Unencodable)?;
+    fs::read(opened).map_err(Unread::Os)
+}
+
+fn read_text(path: &Text) -> Result<String, Unread> {
+    String::from_utf8(read_bytes(path)?)
+        .map(newlines)
+        .map_err(|_| Unread::Undecoded)
+}
+
+/// The JSON value at `path`, or the sentence `unreadable <what> <path>: <reason>` for a file that
+/// is unread, is no UTF-8 or is no JSON.
+pub(super) fn read_json(path: &Text, what: &str) -> Result<Value, Refusal> {
+    let unreadable =
+        |reason: String| Refusal::Sentence(text!("unreadable ", what, " ", path, ": ", reason));
+    let read = read_text(path).map_err(|unread| unreadable(unread.reason()))?;
+    json::parse(&read).map_err(|error| unreadable(error.to_string()))
+}
+
+/// `read_record` passes the operating system's error text to `unreadable` and refuses with the
+/// sentence it returns. A path the file system cannot encode and bytes that are no UTF-8 give
+/// [`WriterFault::Unencodable`] and [`WriterFault::Undecoded`].
+fn read_record(path: &Text, unreadable: impl FnOnce(String) -> Text) -> Result<String, Refusal> {
+    read_text(path).map_err(|unread| match unread {
+        Unread::Os(error) => Refusal::Sentence(unreadable(error.to_string())),
+        Unread::Unencodable => WriterFault::Unencodable { path: path.clone() }.into(),
+        Unread::Undecoded => WriterFault::Undecoded { path: path.clone() }.into(),
+    })
+}
+
+/// The SHA-256 of the bytes of `path`, read whole, as 64 lowercase hexadecimal digits.
+///
+/// # Errors
+///
+/// `sha256` refuses with `unreadable <path>: <error>` where the read fails, and faults for a path the
+/// file system cannot encode.
+pub fn sha256(path: &Text) -> Result<Text, Refusal> {
+    match read_bytes(path) {
+        Ok(bytes) => Ok(Text::from(hexdigest(&bytes))),
+        Err(Unread::Os(error)) => Err(Refusal::Sentence(text!(
+            "unreadable ",
+            path,
+            ": ",
+            error.to_string()
+        ))),
+        Err(_) => Err(WriterFault::Unencodable { path: path.clone() }.into()),
+    }
+}
+
+/// Whether `path`, links followed, names a regular file. `is_file` returns `false` for a path the
+/// file system cannot encode and for a lookup that fails with `ENOENT`, `ENOTDIR`, `EBADF` or
+/// `ELOOP`; another lookup error gives [`WriterFault::Unchecked`].
+pub(super) fn is_file(path: &Text) -> Result<bool, Refusal> {
+    let Some(looked_up) = os_path(path) else {
+        return Ok(false);
+    };
+    match fs::metadata(looked_up) {
+        Ok(status) => Ok(status.is_file()),
+        Err(error)
+            if matches!(
+                error.raw_os_error(),
+                Some(libc::ENOENT | libc::ENOTDIR | libc::EBADF | libc::ELOOP)
+            ) =>
+        {
+            Ok(false)
+        }
+        Err(error) => Err(WriterFault::Unchecked {
+            path: path.clone(),
+            error: error.to_string(),
+        }
+        .into()),
+    }
+}
+
+/// The lines of [`RECORDED`] in the install record at `record` and the bindings file at `bindings`,
+/// read in that order, each file's two lines in order.
+///
+/// # Errors
+///
+/// `recorded` refuses with `unreadable <kind> <path>: <error>` where a read fails and with
+/// `<path> records no <name> line` for the first line it misses, and faults where a file's bytes are
+/// no UTF-8.
+pub fn recorded(record: &Text, bindings: &Text) -> Result<Recorded, Refusal> {
+    let mut found = Vec::with_capacity(4);
+    for (((kind, lines), patterns), path) in RECORDED
+        .iter()
+        .zip(RECORDED_PATTERNS.iter())
+        .zip([record, bindings])
+    {
+        let read = read_record(path, |error| {
+            text!("unreadable ", *kind, " ", path, ": ", error)
+        })?;
+        for ((name, _), pattern) in lines.iter().zip(patterns) {
+            let Some(line) = pattern.captures(&read) else {
+                return Err(Refusal::Sentence(text!(
+                    path,
+                    " records no ",
+                    name.replace('_', " "),
+                    " line"
+                )));
+            };
+            found.push(Text::from(&line[1]));
+        }
+    }
+    let [target, header_digest, generator_digest, generator] = found
+        .try_into()
+        .expect("RECORDED names two lines of each of two files");
+    Ok(Recorded {
+        target,
+        header_digest,
+        generator_digest,
+        generator,
+    })
+}
+
+/// `lineage` returns `identity` if it matches the install record's lineage identity: the SHA-256 of
+/// the record's bytes if its text matches [`LINEAGE_LINE`], or `unrecorded` otherwise. On a match,
+/// `lineage` reads the record again to compute the digest.
+pub fn lineage(record: &Text, identity: &Text) -> Result<Text, Refusal> {
+    let read = read_record(record, |error| {
+        text!("unreadable record ", record, ": ", error)
+    })?;
+    let expected = if LINEAGE_PATTERN.is_match(&read) {
+        sha256(record)?
+    } else {
+        Text::from("unrecorded")
+    };
+    if *identity != expected {
+        return Err(Refusal::Sentence(text!(
+            "the lineage ",
+            identity,
+            " is not ",
+            expected,
+            ", the identity of ",
+            record,
+            "; the record is stale"
+        )));
+    }
+    Ok(identity.clone())
+}
+
+pub fn output_bindings(record: &Text, outputs: &Text) -> Result<Text, Refusal> {
+    let read = read_record(record, |error| {
+        text!("unreadable record ", record, ": ", error)
+    })?;
+    let Some(line) = OUTPUT_PATTERN.captures(&read) else {
+        return Err(Refusal::Sentence(text!(record, " records no output line")));
+    };
+    let output = Text::from(&line[1]);
+    let bindings = joined(&joined(outputs, &output), &Text::from("bindings.rs"));
+    if !is_file(&bindings)? {
+        return Err(Refusal::Sentence(text!(
+            record,
+            " names the output ",
+            output,
+            ", which ",
+            outputs,
+            " lacks"
+        )));
+    }
+    Ok(bindings)
+}
+
+/// `artifact_reference` checks the reference at `path` against the committed install record its
+/// `generated` names under `top` and that record's output: every member of [`ARTIFACT_FIELDS`] a
+/// nonempty text, `generated` one file name of a regular file, and `header_digest` and
+/// `generator_digest` equal to the ones [`recorded`] reads.
+///
+/// # Errors
+///
+/// `artifact_reference` reports the first failure in this order:
+///
+/// 1. `unreadable artifact reference <path>: <reason>` if reading the file, decoding UTF-8 or
+///    parsing JSON fails.
+/// 2. `the artifact reference <path> lacks <names>`.
+/// 3. `the artifact reference names install record <name>, which <installs> lacks`.
+/// 4. The refusals of [`output_bindings`] and then of [`recorded`].
+/// 5. `the artifact's <member> <value> differs from the committed <digest> in <file>`.
+///
+/// `artifact_reference` faults if the JSON root is an array, a string, a number, a boolean or null,
+/// and propagates the faults of the readers it calls.
+pub fn artifact_reference(path: &Text, top: &Path) -> Result<Artifact, Refusal> {
+    let document = read_json(path, "artifact reference")?;
+    let Value::Object(document) = document else {
+        return Err(WriterFault::Reference {
+            path: path.clone(),
+            found: type_name(&document),
+        }
+        .into());
+    };
+    let field = |name: &str| match document.get(name) {
+        Some(Value::String(field)) if !field.is_empty() => Some(field),
+        _ => None,
+    };
+    let missing: Vec<Value> = ARTIFACT_FIELDS
+        .iter()
+        .filter(|name| field(name).is_none())
+        .map(|name| Value::String(Text::from(*name)))
+        .collect();
+    if !missing.is_empty() {
+        return Err(Refusal::Sentence(text!(
+            "the artifact reference ",
+            path,
+            " lacks ",
+            repr(&Value::Array(missing))
+        )));
+    }
+    let mut reference = Object::new();
+    for name in ARTIFACT_FIELDS {
+        let member = field(name).expect("every member is a nonempty text behind the check");
+        reference.insert(name, Value::String(member.clone()));
+    }
+    let artifact = |record, bindings| Artifact {
+        reference,
+        record,
+        bindings,
+    };
+    let name = field("generated").expect("every member is a nonempty text behind the check");
+    let installs = installs(top);
+    let record = joined(&installs, name);
+    let named = parts(name).1.pop().unwrap_or_default();
+    if *name == "." || *name == ".." || named != *name || !is_file(&record)? {
+        return Err(Refusal::Sentence(text!(
+            "the artifact reference names install record ",
+            name.repr(),
+            ", which ",
+            installs,
+            " lacks"
+        )));
+    }
+    let bindings = output_bindings(&record, &outputs(top))?;
+    let found = recorded(&record, &bindings)?;
+    for (member, committed, source) in [
+        ("header_digest", &found.header_digest, &record),
+        ("generator_digest", &found.generator_digest, &bindings),
+    ] {
+        let written = field(member).expect("every member is a nonempty text behind the check");
+        if written != committed {
+            return Err(Refusal::Sentence(text!(
+                "the artifact's ",
+                member,
+                " ",
+                written,
+                " differs from the committed ",
+                committed,
+                " in ",
+                source
+            )));
+        }
+    }
+    Ok(artifact(record, bindings))
+}
+
+/// `checkout_path` returns the resolution of `path` relative to `top` where it lies under `top`, `.`
+/// for `top` itself, and `path` as given otherwise. The resolution reads `path` in pure form and
+/// follows links as [`paths::resolve_spelled`] does, and `checkout_path` compares it with `top` as
+/// supplied.
+///
+/// # Errors
+///
+/// `checkout_path` faults for a path the file system cannot encode and if the resolution fails.
+pub fn checkout_path(path: &Text, top: &Path) -> Result<Text, Refusal> {
+    let spelled = pure(path);
+    if os_path(&spelled).is_none() {
+        return Err(WriterFault::Unencodable { path: path.clone() }.into());
+    }
+    let resolved = paths::resolve_spelled(&spelled).map_err(|error| WriterFault::Unresolved {
+        path: path.clone(),
+        error: error.to_string(),
+    })?;
+    Ok(match resolved.strip_prefix(top) {
+        Ok(inside) if inside.as_os_str().is_empty() => Text::from("."),
+        Ok(inside) => Text::from_os(inside.as_os_str()),
+        Err(_) => path.clone(),
+    })
+}

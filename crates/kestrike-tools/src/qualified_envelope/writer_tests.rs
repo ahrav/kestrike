@@ -1,0 +1,1068 @@
+//! Each recorded row holds a run's arguments, its environment, the files it plants over the document's
+//! layout and the script's outcome: the envelope text, the refusal sentence plus, when present, the
+//! text of the error it was raised from, or the exception it raised. A row plants its files into a
+//! fresh scratch top and a fresh directory of its own, runs the writer with each marker replaced by its
+//! directory, and compares the outcome with each directory written back as its marker.
+
+use std::fs::{self, DirBuilder, OpenOptions, Permissions};
+use std::io::{self, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+
+use crate::json::{self, Integer, Object, Value};
+use crate::python::{hexdigest, truthy};
+use crate::qualified_envelope::{
+    Accel, Args, AsanArgs, Basis, Domain, QemuArgs, Refusal, Run, deadline_gaps, envelope,
+    envelope_text, measurement_gaps,
+};
+use crate::temp_dir::make_temp_dir;
+use crate::text::Text;
+
+static RECORDED: LazyLock<Value> = LazyLock::new(|| {
+    json::parse_unique(include_str!("envelope_recorded.json"))
+        .expect("the recorded document is JSON")
+});
+
+fn document() -> &'static Object {
+    object(&RECORDED, "the recorded document")
+}
+
+fn object<'a>(value: &'a Value, what: &str) -> &'a Object {
+    match value {
+        Value::Object(object) => object,
+        other => panic!("{what} is an object, not {other:?}"),
+    }
+}
+
+fn text<'a>(value: &'a Value, what: &str) -> &'a Text {
+    match value {
+        Value::String(text) => text,
+        other => panic!("{what} is a string, not {other:?}"),
+    }
+}
+
+fn list<'a>(value: &'a Value, what: &str) -> &'a [Value] {
+    match value {
+        Value::Array(items) => items,
+        other => panic!("{what} is a list, not {other:?}"),
+    }
+}
+
+fn utf8(text: &Text) -> &str {
+    text.to_str().expect("the document's texts are UTF-8")
+}
+
+#[derive(Debug)]
+enum Recorded {
+    Envelope(&'static str),
+    Refuses {
+        sentence: &'static str,
+        cause: Option<Cause>,
+    },
+    Raises(&'static str),
+}
+
+#[derive(Debug)]
+struct Cause {
+    text: &'static str,
+    class: &'static str,
+    errno: Option<i32>,
+}
+
+struct Row {
+    group: &'static str,
+    name: &'static str,
+    domain: Domain,
+    args: &'static Object,
+    environ: &'static Object,
+    measurement: &'static Text,
+    plants: &'static [Value],
+    recorded: Recorded,
+}
+
+fn rows() -> Vec<Row> {
+    let rows = document().get("rows").expect("the document holds its rows");
+    list(rows, "the rows")
+        .iter()
+        .map(|row| {
+            let row = object(row, "a row");
+            let member = |key: &str| {
+                row.get(key)
+                    .unwrap_or_else(|| panic!("a row holds {key}: {row:?}"))
+            };
+            let field = |key: &str| row.get(key).map(|value| utf8(text(value, key)));
+            let name = utf8(text(member("row"), "a row's name"));
+            let recorded = match (field("envelope"), field("refuses"), field("raises")) {
+                (Some(written), None, None) => Recorded::Envelope(written),
+                (None, Some(sentence), None) => Recorded::Refuses {
+                    sentence,
+                    cause: field("cause").map(|cause| Cause {
+                        text: cause,
+                        class: field("cause_type").expect("a cause names its class"),
+                        errno: row.get("errno").map(|errno| match errno {
+                            Value::Integer(errno) => {
+                                errno.to_string().parse().expect("an errno fits an i32")
+                            }
+                            other => panic!("an errno is an integer, not {other:?}"),
+                        }),
+                    }),
+                },
+                (None, None, Some(raised)) => Recorded::Raises(raised),
+                _ => panic!("the row {name} holds one outcome"),
+            };
+            Row {
+                group: utf8(text(member("group"), "a row's group")),
+                name,
+                domain: Domain::from_name(utf8(text(member("domain"), "a domain")))
+                    .expect("a recorded domain is asan or qemu"),
+                args: object(member("args"), "a row's arguments"),
+                environ: object(member("environ"), "a row's environment"),
+                measurement: text(member("measurement"), "a row's measurement"),
+                plants: list(member("plants"), "a row's plants"),
+                recorded,
+            }
+        })
+        .collect()
+}
+
+struct Scratch {
+    top: PathBuf,
+    case: PathBuf,
+    locked: Vec<PathBuf>,
+}
+
+impl Scratch {
+    fn new() -> Self {
+        let parent = std::env::temp_dir();
+        let made = |prefix: &str| {
+            let made = make_temp_dir(prefix, &parent).expect("a scratch directory is made");
+            fs::canonicalize(made).expect("a scratch directory resolves")
+        };
+        Self {
+            top: made("envelope-top-"),
+            case: made("envelope-case-"),
+            locked: Vec::new(),
+        }
+    }
+
+    fn place(&self, written: &Text) -> Text {
+        written
+            .replace(&Text::from("<top>"), &Text::from_os(self.top.as_os_str()))
+            .replace(&Text::from("<case>"), &Text::from_os(self.case.as_os_str()))
+    }
+
+    fn path(&self, written: &Text) -> PathBuf {
+        PathBuf::from(
+            self.place(written)
+                .to_os()
+                .expect("a planted path is encodable"),
+        )
+    }
+
+    fn mark(&self, written: &str) -> String {
+        let spelled = |path: &Path| path.to_str().expect("a scratch path is UTF-8").to_owned();
+        written
+            .replace(&spelled(&self.top), "<top>")
+            .replace(&spelled(&self.case), "<case>")
+    }
+
+    fn plant(&mut self, plant: &Value) {
+        let plant = object(plant, "a plant");
+        let path = self.path(text(
+            plant.get("path").expect("a plant names its path"),
+            "a path",
+        ));
+        let parent = path.parent().expect("a planted path has a parent");
+        let directories = || {
+            DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(parent)
+                .expect("a plant's parent is made");
+        };
+        if let Some(bytes) = plant
+            .get("text")
+            .map(|written| utf8(text(written, "a planted text")).as_bytes().to_vec())
+            .or_else(|| plant.get("hex").map(|written| unhex(text(written, "hex"))))
+        {
+            directories();
+            if fs::symlink_metadata(&path).is_ok() {
+                fs::remove_file(&path).expect("the layout's file is removed");
+            }
+            OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&path)
+                .and_then(|mut file| file.write_all(&bytes))
+                .expect("a planted file is written");
+        } else if plant.get("remove").is_some() {
+            let status = fs::symlink_metadata(&path).expect("a removed entry stands");
+            if status.is_dir() {
+                fs::remove_dir_all(&path).expect("a directory is removed");
+            } else {
+                fs::remove_file(&path).expect("a file is removed");
+            }
+        } else if plant.get("directory").is_some() {
+            DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&path)
+                .expect("a planted directory is made");
+        } else if let Some(target) = plant.get("link") {
+            directories();
+            symlink(self.path(text(target, "a link's target")), &path).expect("a link is made");
+        } else if let Some(Value::Integer(mode)) = plant.get("mode") {
+            let mode = mode.to_string().parse().expect("a mode fits a u32");
+            fs::set_permissions(&path, Permissions::from_mode(mode)).expect("a mode is set");
+            self.locked.push(path);
+        } else {
+            panic!("a plant names one action: {plant:?}");
+        }
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        for path in &self.locked {
+            let _ = fs::set_permissions(path, Permissions::from_mode(0o700));
+        }
+        let _ = fs::remove_dir_all(&self.top);
+        let _ = fs::remove_dir_all(&self.case);
+    }
+}
+
+fn unhex(written: &Text) -> Vec<u8> {
+    let digits = utf8(written).as_bytes();
+    digits
+        .chunks(2)
+        .map(|pair| {
+            u8::from_str_radix(std::str::from_utf8(pair).expect("hex digits"), 16)
+                .expect("hex digits")
+        })
+        .collect()
+}
+
+/// `locks` flags a row with a plant of a `mode` key, so `found` skips it where the effective user id
+/// is 0, whose reads ignore the mode.
+fn locks(row: &Row) -> bool {
+    row.plants
+        .iter()
+        .any(|plant| object(plant, "a plant").get("mode").is_some())
+}
+
+fn superuser() -> bool {
+    // SAFETY: `geteuid` reads the calling process's effective user id and has no preconditions.
+    unsafe { libc::geteuid() == 0 }
+}
+
+/// The writer's outcome on a row, each scratch path written as its marker: the envelope's text, the
+/// refusal's sentence, or the fault's display text.
+#[derive(Debug, PartialEq, Eq)]
+enum Found {
+    Envelope(String),
+    Sentence(String),
+    Fault(String),
+}
+
+fn arguments(row: &Row, scratch: &Scratch) -> Args {
+    let word = |name: &str| {
+        scratch.place(text(
+            row.args.get(name).expect("a row holds each argument"),
+            name,
+        ))
+    };
+    let number = |name: &str| match row.args.get(name) {
+        Some(Value::Integer(number)) => number.clone(),
+        other => panic!("the argument {name} is an integer, not {other:?}"),
+    };
+    match row.domain {
+        Domain::Asan => Args::Asan(AsanArgs {
+            record: word("record"),
+            bindings: word("bindings"),
+            target: word("target"),
+            rustflags: word("rustflags"),
+            sanitizer: word("sanitizer"),
+            compilers: word("compilers"),
+            configure: word("configure"),
+            archives: word("archives"),
+            lineage: word("lineage"),
+            runtime: word("runtime"),
+            rustc: word("rustc"),
+            llvm: word("llvm"),
+            build_minutes: number("build_minutes"),
+            run_minutes: number("run_minutes"),
+        }),
+        Domain::Qemu => Args::Qemu(QemuArgs {
+            artifact: word("artifact"),
+            compilers: word("compilers"),
+            configure: word("configure"),
+            lineage: word("lineage"),
+            host_kernel: word("host_kernel"),
+            host_machine: word("host_machine"),
+            runner: word("runner"),
+            accel: match utf8(&word("accel")) {
+                "kvm" => Accel::Kvm,
+                "tcg" => Accel::Tcg,
+                other => panic!("a recorded accelerator is kvm or tcg, not {other}"),
+            },
+            inputs: word("inputs"),
+            executable: word("executable"),
+            initrd: word("initrd"),
+            cpus: number("cpus"),
+            memory_mib: number("memory_mib"),
+            backing_mib: number("backing_mib"),
+            handshake_minutes: number("handshake_minutes"),
+            run_minutes: number("run_minutes"),
+        }),
+    }
+}
+
+/// The writer's outcome on `row` over its own scratch directories, or `None` for a row that `locks`
+/// where the effective user is the superuser.
+fn found(row: &Row) -> Option<Found> {
+    if locks(row) && superuser() {
+        eprintln!(
+            "the row {} plants an unreadable entry and is skipped for the superuser",
+            row.name
+        );
+        return None;
+    }
+    let mut scratch = Scratch::new();
+    let layout = document()
+        .get("layout")
+        .expect("the document holds its layout");
+    for plant in list(layout, "the layout").iter().chain(row.plants) {
+        scratch.plant(plant);
+    }
+    let variable = |name: &str| row.environ.get(name).map(|value| text(value, name).clone());
+    let run = Run {
+        attempt: variable("GITHUB_RUN_ATTEMPT"),
+        id: variable("GITHUB_RUN_ID"),
+    };
+    let outcome = envelope(
+        &arguments(row, &scratch),
+        &scratch.top,
+        &run,
+        &scratch.place(row.measurement),
+    );
+    Some(match outcome {
+        Ok(written) => Found::Envelope(scratch.mark(&envelope_text(&written))),
+        Err(Refusal::Sentence(sentence)) => Found::Sentence(scratch.mark(&sentence.to_string())),
+        Err(Refusal::Fault(fault)) => Found::Fault(scratch.mark(&fault.to_string())),
+    })
+}
+
+/// The rows on which the writer's outcome differs from the script's, each with the writer's outcome: a
+/// fault where the script raised, or where it computed on an inventory entry whose deadline is a float,
+/// a sentence where the script's recursion ended it, and a code point unassigned in Unicode 13.0
+/// written as itself.
+const OTHERWISE: [(&str, Expected); 25] = [
+    (
+        "a runtime under a directory that cannot be searched",
+        Expected::Fault(
+            "the status of <case>/locked/librustc-nightly_rt.asan.a is unread: Permission denied (os error 13)",
+        ),
+    ),
+    (
+        "a record that is no UTF-8",
+        Expected::Fault(
+            "<case>/installs/x86_64-unknown-linux-gnu-native-asan holds bytes that are no UTF-8",
+        ),
+    ),
+    (
+        "bindings that are no UTF-8",
+        Expected::Fault(
+            "<case>/outputs/cebb931293040bd0/bindings.rs holds bytes that are no UTF-8",
+        ),
+    ),
+    (
+        "a record path holding a NUL",
+        Expected::Fault(
+            "the path '<case>/installs/x86_64-unknown-linux-gnu-native-asan\\x00' holds a code point the file system cannot encode",
+        ),
+    ),
+    (
+        "an artifact reference that is a list",
+        Expected::Fault(
+            "the artifact reference <case>/artifact.json holds list, where a record is required",
+        ),
+    ),
+    (
+        "an artifact reference that is a text",
+        Expected::Fault(
+            "the artifact reference <case>/artifact.json holds str, where a record is required",
+        ),
+    ),
+    (
+        "an artifact reference naming a code point unassigned in Unicode 13.0",
+        Expected::Sentence(
+            "the artifact reference names install record '\u{378}', which <top>/crates/spdk-sys/src/generated/installs lacks",
+        ),
+    ),
+    (
+        "a committed record that is no UTF-8",
+        Expected::Fault(
+            "<top>/crates/spdk-sys/src/generated/installs/x86_64-unknown-linux-gnu-x86-64-v2 holds bytes that are no UTF-8",
+        ),
+    ),
+    (
+        "a runtime under a directory that cannot be searched and an absent record",
+        Expected::Fault(
+            "the status of <case>/locked/librustc-nightly_rt.asan.a is unread: Permission denied (os error 13)",
+        ),
+    ),
+    (
+        "a record that is no UTF-8 and absent bindings",
+        Expected::Fault(
+            "<case>/installs/x86_64-unknown-linux-gnu-native-asan holds bytes that are no UTF-8",
+        ),
+    ),
+    (
+        "bindings that are no UTF-8 and another target",
+        Expected::Fault(
+            "<case>/outputs/cebb931293040bd0/bindings.rs holds bytes that are no UTF-8",
+        ),
+    ),
+    (
+        "an artifact reference that is a list and a stale lineage",
+        Expected::Fault(
+            "the artifact reference <case>/artifact.json holds list, where a record is required",
+        ),
+    ),
+    (
+        "a committed record that is no UTF-8 and a stale lineage",
+        Expected::Fault(
+            "<top>/crates/spdk-sys/src/generated/installs/x86_64-unknown-linux-gnu-x86-64-v2 holds bytes that are no UTF-8",
+        ),
+    ),
+    (
+        "a handshake deadline gap and an absent inventory",
+        Expected::Fault(
+            "the inventory's qemu entry is unread: scripts/test-inventory.json under the top is unread: No such file or directory (os error 2)",
+        ),
+    ),
+    (
+        "an absent inventory and another runner",
+        Expected::Fault(
+            "the inventory's qemu entry is unread: scripts/test-inventory.json under the top is unread: No such file or directory (os error 2)",
+        ),
+    ),
+    (
+        "a measurement member nested past 1000 levels",
+        Expected::Sentence(
+            "unreadable measurement <case>/measurement.json: nesting deeper than the reader takes at byte 1187",
+        ),
+    ),
+    (
+        "an artifact member nested past 1000 levels",
+        Expected::Sentence(
+            "unreadable artifact reference <case>/artifact.json: nesting deeper than the reader takes at byte 1473",
+        ),
+    ),
+    (
+        "an absent inventory",
+        Expected::Fault(
+            "the inventory's qemu entry is unread: scripts/test-inventory.json under the top is unread: No such file or directory (os error 2)",
+        ),
+    ),
+    (
+        "an unreadable inventory",
+        Expected::Fault(
+            "the inventory's qemu entry is unread: scripts/test-inventory.json under the top is unread: Permission denied (os error 13)",
+        ),
+    ),
+    (
+        "an inventory that is no UTF-8",
+        Expected::Fault(
+            "the inventory's qemu entry is unread: scripts/test-inventory.json holds bytes that are no UTF-8",
+        ),
+    ),
+    (
+        "an inventory that is no JSON",
+        Expected::Fault(
+            "the inventory's qemu entry is unread: scripts/test-inventory.json is no JSON: expected a key at byte 1",
+        ),
+    ),
+    (
+        "an inventory that is a list",
+        Expected::Fault(
+            "the inventory's qemu entry is unread: scripts/test-inventory.json holds list, where a record is required",
+        ),
+    ),
+    (
+        "an inventory without qemu",
+        Expected::Fault(
+            "the inventory's qemu entry is unread: scripts/test-inventory.json holds no qemu member",
+        ),
+    ),
+    (
+        "an inventory whose qemu entry is a list",
+        Expected::Fault("the inventory's qemu entry holds list, where a record is required"),
+    ),
+    (
+        "an inventory with a float deadline",
+        Expected::Fault(
+            "the inventory's qemu entry.namespace_cases[0].deadline_seconds holds 30.5, where an integer is required",
+        ),
+    ),
+];
+
+#[derive(Clone, Copy, Debug)]
+enum Expected {
+    Fault(&'static str),
+    Sentence(&'static str),
+}
+
+/// The text of the error behind the colon of a sentence, as the writer writes it for a recorded cause.
+fn reason(cause: &Cause) -> Option<String> {
+    match (cause.errno, cause.class) {
+        (Some(errno), _) => Some(io::Error::from_raw_os_error(errno).to_string()),
+        (None, "UnicodeDecodeError") => Some("the bytes are no UTF-8".to_owned()),
+        _ => None,
+    }
+}
+
+/// `checked` compares the writer's outcome on `row` with the script's, or with the outcome
+/// [`OTHERWISE`] names for the row, and returns the outcome or the difference.
+fn checked(row: &Row) -> Option<Result<Found, String>> {
+    let found = found(row)?;
+    let otherwise = OTHERWISE.iter().find(|(name, _)| *name == row.name);
+    let agrees = match (otherwise, &row.recorded, &found) {
+        (Some((_, Expected::Fault(fault))), _, Found::Fault(written)) => written == fault,
+        (Some((_, Expected::Sentence(sentence))), _, Found::Sentence(written)) => {
+            written == sentence
+        }
+        (Some(_), _, _) => false,
+        (None, Recorded::Envelope(recorded), Found::Envelope(written)) => written == recorded,
+        (
+            None,
+            Recorded::Refuses {
+                sentence,
+                cause: None,
+            },
+            Found::Sentence(written),
+        ) => written == sentence,
+        (
+            None,
+            Recorded::Refuses {
+                sentence,
+                cause: Some(cause),
+            },
+            Found::Sentence(written),
+        ) => {
+            let head = sentence
+                .strip_suffix(cause.text)
+                .expect("a sentence ends with the text of its cause");
+            written
+                .strip_prefix(head)
+                .is_some_and(|rest| match reason(cause) {
+                    Some(reason) => rest == reason,
+                    None => !rest.is_empty(),
+                })
+        }
+        (None, _, _) => false,
+    };
+    Some(if agrees {
+        Ok(found)
+    } else {
+        Err(format!(
+            "the row {} ({}) gives {found:?} where the script gives {:?}",
+            row.name, row.group, row.recorded
+        ))
+    })
+}
+
+fn group(group: &str) -> Vec<(&'static str, Option<Found>)> {
+    let rows: Vec<Row> = rows()
+        .into_iter()
+        .filter(|row| row.group == group)
+        .collect();
+    assert!(!rows.is_empty(), "the document holds rows of {group}");
+    rows.iter()
+        .map(|row| {
+            let found = checked(row)
+                .map(|outcome| outcome.unwrap_or_else(|difference| panic!("{difference}")));
+            (row.name, found)
+        })
+        .collect()
+}
+
+#[test]
+fn every_recorded_row_gives_the_script_s_outcome_or_its_stated_difference() {
+    let rows = rows();
+    let differences: Vec<String> = rows
+        .iter()
+        .filter_map(checked)
+        .filter_map(Result::err)
+        .collect();
+    assert!(differences.is_empty(), "{}", differences.join("\n"));
+    assert_eq!(rows.len(), 173);
+    for (name, _) in OTHERWISE {
+        let named = rows.iter().filter(|row| row.name == name).count();
+        assert_eq!(named, 1, "the row {name} stands once");
+    }
+    let raised = rows
+        .iter()
+        .filter(|row| matches!(row.recorded, Recorded::Raises(raised) if !raised.is_empty()))
+        .count();
+    assert_eq!(
+        raised, 23,
+        "every row the script raised on stands in OTHERWISE"
+    );
+}
+
+const HEADER: &str = "0000000000000000000000000000000000000000000000000000000000000001";
+const GENERATOR: &str = "0000000000000000000000000000000000000000000000000000000000000002";
+const COMMITTED_HEADER: &str = "5db5edc8e4819fdc9f78b843bc6843002137e872626f2b14eb7a786d7fbe1957";
+const COMMITTED_GENERATOR: &str =
+    "bd0154033a020295da69a8fd462e38b7f5ba70d07c499faa19c0091619a0ddf8";
+const ASAN_MEASURED: &str = r#"{"domain": "asan", "date": "2026-10-16", "host": "stub", "cpus": 4,
+    "memory_mib": 12288, "build_seconds": 175, "run_seconds": 61, "build_peak_rss_mib": 3468,
+    "peak_rss_mib": 8815}"#;
+const QEMU_MEASURED: &str = r#"{"domain": "qemu", "date": "2026-10-16", "host": {"machine": "x86_64",
+    "runners": ["kestrike-heavy-1", "kestrike-heavy-2"], "accel": "kvm"}, "guest": {"cpus": 2,
+    "memory_mib": 2048, "backing_mib": 64}, "cpus": 4, "memory_mib": 12288, "handshake_seconds": 40,
+    "run_seconds": 30, "build_peak_rss_mib": 3500, "peak_rss_mib": 3000}"#;
+
+const ENVELOPE: [&str; 10] = [
+    "target",
+    "rustflags",
+    "install",
+    "generated",
+    "header_digest",
+    "generator_digest",
+    "generator",
+    "native",
+    "deadlines",
+    "measured",
+];
+const ENVELOPED_ASAN: [&str; 2] = ["sanitizer", "runtime"];
+const ENVELOPED_QEMU: [&str; 5] = ["artifact", "host", "inputs", "executable", "initrd"];
+
+fn sorted(value: &Value) -> String {
+    json::text_sorted(value)
+}
+
+fn parsed(written: &str) -> Value {
+    json::parse(written).expect("a constant of the case is JSON")
+}
+
+fn written(found: &Found) -> Value {
+    match found {
+        Found::Envelope(written) => parsed(written),
+        other => panic!("the writer gives an envelope, not {other:?}"),
+    }
+}
+
+fn sentence(found: &Found) -> &str {
+    match found {
+        Found::Sentence(sentence) => sentence,
+        other => panic!("the writer refuses with a sentence, not {other:?}"),
+    }
+}
+
+fn member<'a>(envelope: &'a Value, path: &[&str]) -> &'a Value {
+    path.iter().fold(envelope, |value, name| {
+        object(value, "an envelope's record")
+            .get(name)
+            .unwrap_or_else(|| panic!("the envelope holds {path:?}"))
+    })
+}
+
+fn string(value: &str) -> Value {
+    Value::String(Text::from(value))
+}
+
+fn integer(value: u64) -> Value {
+    Value::Integer(Integer::from(value))
+}
+
+/// The bytes the document's layout plants at `path`.
+fn planted(path: &str) -> Vec<u8> {
+    let layout = document()
+        .get("layout")
+        .expect("the document holds its layout");
+    let plant = list(layout, "the layout")
+        .iter()
+        .map(|plant| object(plant, "a plant"))
+        .find(|plant| plant.get("path") == Some(&string(path)))
+        .unwrap_or_else(|| panic!("the layout plants {path}"));
+    match (plant.get("text"), plant.get("hex")) {
+        (Some(written), None) => utf8(text(written, "a planted text")).as_bytes().to_vec(),
+        (None, Some(written)) => unhex(text(written, "hex")),
+        _ => panic!("the plant at {path} writes a file"),
+    }
+}
+
+fn named<'a>(found: &'a [(&str, Option<Found>)], name: &str) -> Option<&'a Found> {
+    found
+        .iter()
+        .find(|(row, _)| *row == name)
+        .unwrap_or_else(|| panic!("the group holds the row {name}"))
+        .1
+        .as_ref()
+}
+
+fn every_field_filled(envelope: &Value, fields: &[&str]) {
+    for field in fields {
+        let filled = object(envelope, "an envelope")
+            .get(field)
+            .is_some_and(truthy);
+        assert!(filled, "the envelope fills {field}");
+    }
+}
+
+#[test]
+fn the_asan_envelope_names_every_qualified_field_from_its_inputs() {
+    let found = group("the_asan_envelope_names_every_qualified_field_from_its_inputs");
+    let written = written(named(&found, "the asan envelope").expect("the row locks nothing"));
+    let at = |path: &[&str]| member(&written, path).clone();
+    assert_eq!(at(&["domain"]), string("asan"));
+    assert_eq!(
+        (at(&["attempt"]), at(&["run"])),
+        (string("2"), string("77"))
+    );
+    assert_eq!(
+        (at(&["header_digest"]), at(&["generator_digest"])),
+        (string(HEADER), string(GENERATOR))
+    );
+    assert_eq!(
+        at(&["generator"]),
+        string("bindgen 0.73.2, clang version 15.0.7, rustfmt 1.10.0-stable")
+    );
+    assert_eq!(
+        (at(&["install"]), at(&["generated"])),
+        (
+            string("<case>/installs/x86_64-unknown-linux-gnu-native-asan"),
+            string("<case>/outputs/cebb931293040bd0")
+        )
+    );
+    let native = format!(
+        r#"{{"compilers": "GCC: (GNU) 11.5.0", "configure": "{}", "archives": "{}", "lineage": "unrecorded"}}"#,
+        "c".repeat(64),
+        "a".repeat(64)
+    );
+    assert_eq!(sorted(&at(&["native"])), sorted(&parsed(&native)));
+    assert_eq!(
+        at(&["runtime", "archive"]),
+        string("<case>/librustc-nightly_rt.asan.a")
+    );
+    assert_eq!(at(&["runtime", "sha256"]), string(&hexdigest(b"!<arch>\n")));
+    assert_eq!(
+        (at(&["runtime", "rustc"]), at(&["runtime", "llvm"])),
+        (
+            string("rustc 1.99.0-nightly (dc3f85158 2026-07-26)"),
+            string("22.1.8")
+        )
+    );
+    let deadlines =
+        r#"{"build_minutes": 15, "run_minutes": 20, "build_factor": 4, "run_factor": 10}"#;
+    assert_eq!(sorted(&at(&["deadlines"])), sorted(&parsed(deadlines)));
+    assert_eq!(sorted(&at(&["measured"])), sorted(&parsed(ASAN_MEASURED)));
+    every_field_filled(&written, &ENVELOPE);
+    every_field_filled(&written, &ENVELOPED_ASAN);
+}
+
+#[test]
+fn the_lineage_names_the_record_s_digest_or_unrecorded_and_a_stale_one_is_refused() {
+    let found =
+        group("the_lineage_names_the_record_s_digest_or_unrecorded_and_a_stale_one_is_refused");
+    let row = |name: &str| named(&found, name).expect("the row locks nothing");
+    let unrecorded = written(row("a record without lineage is unrecorded"));
+    assert_eq!(
+        member(&unrecorded, &["native", "lineage"]),
+        &string("unrecorded")
+    );
+    for name in ["a stale asan lineage", "a stale qemu lineage"] {
+        assert!(
+            sentence(row(name)).contains("the record is stale"),
+            "{name}"
+        );
+    }
+    let mut record = planted("<case>/installs/x86_64-unknown-linux-gnu-native-asan");
+    record.extend_from_slice(
+        format!(
+            "Source: SPDK a DPDK b\nArchive: {}  librte_eal.a\n",
+            "a".repeat(64)
+        )
+        .as_bytes(),
+    );
+    let digest = hexdigest(&record);
+    let lineaged = written(row("a record with lineage names its digest"));
+    assert_eq!(member(&lineaged, &["native", "lineage"]), &string(&digest));
+    let stale = sentence(row("a record with lineage refuses unrecorded"));
+    assert!(stale.contains(&format!("is not {digest}")), "{stale}");
+}
+
+#[test]
+fn the_qemu_envelope_binds_the_artifact_reference_to_the_committed_record_and_bindings() {
+    let found = group(
+        "the_qemu_envelope_binds_the_artifact_reference_to_the_committed_record_and_bindings",
+    );
+    let written = written(named(&found, "the qemu envelope").expect("the row locks nothing"));
+    let at = |path: &[&str]| member(&written, path).clone();
+    assert_eq!(
+        (at(&["domain"]), at(&["attempt"]), at(&["run"])),
+        (string("qemu"), string("3"), string("78"))
+    );
+    assert_eq!(at(&["target"]), string("x86_64-unknown-linux-gnu"));
+    assert_eq!(at(&["rustflags"]), string("-Ctarget-cpu=x86-64-v2"));
+    assert_eq!(
+        (at(&["install"]), at(&["generated"])),
+        (
+            string("crates/spdk-sys/src/generated/installs/x86_64-unknown-linux-gnu-x86-64-v2"),
+            string("<top>/crates/spdk-sys/src/generated/outputs/649a72e0cb52d21e")
+        )
+    );
+    assert_eq!(
+        (at(&["header_digest"]), at(&["generator_digest"])),
+        (string(COMMITTED_HEADER), string(COMMITTED_GENERATOR))
+    );
+    let generator = "bindgen 0.73.2, clang version 15.0.7 (AWS 15.0.7-3.amzn2023.0.4), rustfmt 1.10.0-stable (b940084d7e 2026-09-28).";
+    assert_eq!(at(&["generator"]), string(generator));
+    let bindings =
+        planted("<top>/crates/spdk-sys/src/generated/outputs/649a72e0cb52d21e/bindings.rs");
+    let bindings = String::from_utf8(bindings).expect("the planted bindings are UTF-8");
+    assert!(bindings.contains(&format!(
+        "// Generator digest: {COMMITTED_GENERATOR}\n// {generator}\n"
+    )));
+    let native = format!(
+        r#"{{"compilers": "GCC: (GNU) 11.5.0", "configure": "{}", "archives": "{}", "lineage": "unrecorded"}}"#,
+        "c".repeat(64),
+        "a".repeat(64)
+    );
+    assert_eq!(sorted(&at(&["native"])), sorted(&parsed(&native)));
+    let reference = planted("<case>/artifact.json");
+    let reference =
+        parsed(std::str::from_utf8(&reference).expect("the planted reference is UTF-8"));
+    assert_eq!(sorted(&at(&["artifact"])), sorted(&reference));
+    assert_eq!(
+        sorted(&at(&["host"])),
+        sorted(&parsed(
+            r#"{"kernel": "6.12.0", "machine": "x86_64", "runner": "kestrike-heavy-1", "accel": "kvm"}"#
+        ))
+    );
+    for (field, path) in [
+        ("inputs", "<case>/guest-inputs.env"),
+        ("executable", "<case>/kestrike-0123abcd"),
+        ("initrd", "<case>/guest-initrd.img"),
+    ] {
+        assert_eq!(at(&[field, "path"]), string(path));
+        assert_eq!(at(&[field, "sha256"]), string(&hexdigest(&planted(path))));
+    }
+    let deadlines =
+        r#"{"handshake_minutes": 5, "run_minutes": 15, "handshake_factor": 4, "run_factor": 10}"#;
+    assert_eq!(sorted(&at(&["deadlines"])), sorted(&parsed(deadlines)));
+    assert_eq!(sorted(&at(&["measured"])), sorted(&parsed(QEMU_MEASURED)));
+    assert_eq!(
+        sorted(&at(&["guest"])),
+        sorted(&parsed(
+            r#"{"cpus": 2, "memory_mib": 2048, "backing_mib": 64}"#
+        ))
+    );
+    every_field_filled(&written, &ENVELOPE);
+    every_field_filled(&written, &ENVELOPED_QEMU);
+}
+
+#[test]
+fn an_artifact_reference_off_the_committed_records_or_short_a_field_is_refused() {
+    let found =
+        group("an_artifact_reference_off_the_committed_records_or_short_a_field_is_refused");
+    let refused = |name: &str, part: &str| {
+        let found = named(&found, name).expect("the row locks nothing");
+        assert!(sentence(found).contains(part), "{name}: {found:?}");
+    };
+    for (name, part) in [
+        ("another digest", "artifact's header_digest"),
+        ("another target", "records another target"),
+        ("unknown record", "which"),
+        ("escaping record", "names install record"),
+        ("parent directory", "names install record"),
+        ("missing field", "lacks ['source']"),
+        (
+            "an unreadable artifact reference",
+            "unreadable artifact reference",
+        ),
+        (
+            "another runner",
+            "taken on runners ['kestrike-heavy-1', 'kestrike-heavy-2'], this run is on 'kestrike-heavy-3'",
+        ),
+        (
+            "another machine",
+            "taken on machine 'x86_64', this run is on 'aarch64'",
+        ),
+        (
+            "another accelerator",
+            "taken under accelerator 'kvm', this run is under 'tcg'",
+        ),
+        ("absent inputs", "unreadable"),
+    ] {
+        refused(name, part);
+    }
+    for runner in ["kestrike-heavy-1", "kestrike-heavy-2"] {
+        let found =
+            named(&found, &format!("registration {runner}")).expect("the row locks nothing");
+        assert_eq!(
+            member(&written(found), &["host", "runner"]),
+            &string(runner)
+        );
+    }
+    for host in [
+        "not a record",
+        "single runner field",
+        "no accelerator",
+        "unknown accelerator",
+        "no runners",
+        "blank runner",
+        "no machine",
+    ] {
+        refused(
+            &format!("a measured host {host}"),
+            "the guest lane needs a record of its machine, its runner registrations and its accelerator",
+        );
+    }
+}
+
+#[test]
+fn outside_actions_the_run_and_attempt_are_explicit() {
+    let found = group("outside_actions_the_run_and_attempt_are_explicit");
+    let written = written(named(&found, "no variable").expect("the row locks nothing"));
+    assert_eq!(
+        (member(&written, &["attempt"]), member(&written, &["run"])),
+        (&string("local"), &string("local"))
+    );
+}
+
+#[test]
+fn a_record_or_bindings_file_without_a_digest_or_a_missing_runtime_or_measurement_is_refused() {
+    let found = group(
+        "a_record_or_bindings_file_without_a_digest_or_a_missing_runtime_or_measurement_is_refused",
+    );
+    for (name, part) in [
+        (
+            "bindings without a generator digest",
+            "records no generator digest line",
+        ),
+        (
+            "a record without a header digest",
+            "records no header digest line",
+        ),
+        ("a missing runtime", "sanitizer runtime"),
+        ("missing figure", "the measurement lacks ['run_seconds']"),
+        ("foreign domain", "the measurement is of domain 'qemu'"),
+        ("zero figure", "the measurement records build_seconds as 0"),
+        ("peak over memory", "exceeds the measured memory 12288 MiB"),
+        ("an absent measurement", "unreadable measurement"),
+    ] {
+        let found = named(&found, name).expect("the row locks nothing");
+        assert!(sentence(found).contains(part), "{name}: {found:?}");
+    }
+}
+
+#[test]
+fn a_measured_figure_at_or_past_its_bound_is_refused_and_the_largest_below_it_is_a_basis() {
+    let found = group(
+        "a_measured_figure_at_or_past_its_bound_is_refused_and_the_largest_below_it_is_a_basis",
+    );
+    let digits = format!("1{}", "0".repeat(400));
+    for (name, shown) in [
+        ("the bound", "9007199254740992"),
+        ("an infinite float", "inf"),
+        ("a float whose product overflows", "1e+308"),
+        ("an integer no float holds", digits.as_str()),
+    ] {
+        let found = named(&found, name).expect("the row locks nothing");
+        let expected = format!(
+            "<case>/measurement.json: the measurement records build_seconds as {shown}; a figure below 9007199254740992 is required"
+        );
+        assert_eq!(sentence(found), expected, "{name}");
+    }
+    let least = "the build deadline 15m is below 4 times the measured 9007199254740991 s (600479950316067m)";
+    let text_figure =
+        "the measurement records build_seconds as '175'; a positive number is required";
+    let peak = "the measurement records peak_rss_mib as 9007199254740992; a figure below 9007199254740992 is required";
+    let row = |name: &str| sentence(named(&found, name).expect("the row locks nothing")).to_owned();
+    assert_eq!(row("the largest figure below the bound"), least);
+    assert_eq!(
+        row("a figure that is a text"),
+        format!("<case>/measurement.json: {text_figure}")
+    );
+    assert_eq!(
+        row("a peak at the bound"),
+        format!("<case>/measurement.json: {peak}")
+    );
+    let measured = |key: &str, figure: Value| {
+        let Value::Object(mut measured) = parsed(ASAN_MEASURED) else {
+            panic!("the measurement is a record");
+        };
+        measured.insert(key, figure);
+        Value::Object(measured)
+    };
+    let below = measured("build_seconds", integer(9_007_199_254_740_991));
+    assert_eq!(measurement_gaps(&below, Domain::Asan), Vec::<Text>::new());
+    let basis =
+        Basis::new(&below, Domain::Asan).expect("the largest figure below the bound is a basis");
+    let deadlines =
+        parsed(r#"{"build_minutes": 15, "build_factor": 4, "run_minutes": 20, "run_factor": 10}"#);
+    let gaps = deadline_gaps(&basis, &deadlines, || {
+        panic!("the asan deadlines read no inventory")
+    });
+    assert_eq!(gaps, Ok(vec![Text::from(least)]));
+    assert_eq!(
+        measurement_gaps(&measured("build_seconds", string("175")), Domain::Asan),
+        [Text::from(text_figure)]
+    );
+    assert_eq!(
+        measurement_gaps(
+            &measured("peak_rss_mib", integer(9_007_199_254_740_992)),
+            Domain::Asan
+        ),
+        [Text::from(peak)]
+    );
+}
+
+#[test]
+fn the_inventory_is_read_behind_a_positive_run_deadline_of_the_guest_lane_alone() {
+    let rows = rows();
+    let row = |name: &str| {
+        rows.iter()
+            .find(|row| row.name == name)
+            .unwrap_or_else(|| panic!("the document holds the row {name}"))
+    };
+    let (read, unread) = (
+        row("an absent inventory"),
+        row("an absent inventory under a zero run deadline"),
+    );
+    assert_eq!(read.plants, unread.plants);
+    assert_eq!(
+        read.args.without("run_minutes"),
+        unread.args.without("run_minutes")
+    );
+    assert_ne!(read.args.get("run_minutes"), unread.args.get("run_minutes"));
+    let unread_inventory = "the inventory's qemu entry is unread: scripts/test-inventory.json under the top is unread: No such file or directory (os error 2)";
+    assert_eq!(found(read), Some(Found::Fault(unread_inventory.to_owned())));
+    assert_eq!(
+        found(unread),
+        Some(Found::Sentence(
+            "the run deadline 0m is no positive bound".to_owned()
+        ))
+    );
+}
+
+#[test]
+fn the_recorded_documents_first_member_names_its_recording() {
+    const COMMIT: &str = "at commit 2cc1fd9fb7f5a8725aaf6d0ef2fae37fa4b99239,";
+    const INTERPRETER: &str = "under Python 3.9.25 (Unicode 13.0.0) started as python3 -I -B";
+    const RECORDER: &str = "a6a74ac87878b20da2e9e0c17e2564e1c050e15abac93c70f666329aa9c5b9f2";
+    let (key, value) = document()
+        .iter()
+        .next()
+        .expect("the document holds a member");
+    assert_eq!(key, &Text::from("recorded"));
+    let recorded = utf8(text(value, "the recording"));
+    for fact in [COMMIT, INTERPRETER, RECORDER] {
+        assert!(recorded.contains(fact), "{fact} in {recorded}");
+    }
+}

@@ -1,0 +1,363 @@
+//! An `asan` or `qemu` run returns either an envelope built from the run's arguments, the committed
+//! measurement, the install record and its bindings, or the refusal of the first check the run fails.
+//!
+//! If several checks fail, the earliest in the following order determines the refusal. For `asan`:
+//! the measurement, the runtime archive, the lineage, the record's and the bindings' lines, the
+//! target, the deadlines, the runtime's digest. For `qemu`: the measurement, the artifact reference,
+//! the lineage, the record's and the bindings' lines, the target, the deadlines, the host and then the
+//! guest settings, and the digests of the inputs file, the executable and the initrd.
+
+use std::fs;
+use std::path::Path;
+
+use crate::json::{self, Integer, Object, Value};
+use crate::python::type_name;
+use crate::text::{Text, newlines, text};
+
+use super::deadline::{FACTORS, deadline_gaps};
+use super::host::{guest_resource_gaps, host_gaps};
+use super::measurement::{Basis, Domain};
+use super::records::{
+    artifact_reference, checkout_path, is_file, lineage, parent, pure, read_json, recorded, sha256,
+};
+use super::refusal::Refusal;
+
+const INVENTORY: &str = "scripts/test-inventory.json";
+
+/// `AsanArgs` holds each `Text` argument as supplied on the command line.
+#[derive(Clone, Debug)]
+pub struct AsanArgs {
+    pub record: Text,
+    pub bindings: Text,
+    pub target: Text,
+    pub rustflags: Text,
+    pub sanitizer: Text,
+    pub compilers: Text,
+    pub configure: Text,
+    pub archives: Text,
+    pub lineage: Text,
+    pub runtime: Text,
+    pub rustc: Text,
+    pub llvm: Text,
+    pub build_minutes: Integer,
+    pub run_minutes: Integer,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Accel {
+    Kvm,
+    Tcg,
+}
+
+impl Accel {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Kvm => "kvm",
+            Self::Tcg => "tcg",
+        }
+    }
+}
+
+/// `QemuArgs` holds each `Text` argument as supplied on the command line.
+#[derive(Clone, Debug)]
+pub struct QemuArgs {
+    pub artifact: Text,
+    pub compilers: Text,
+    pub configure: Text,
+    pub lineage: Text,
+    pub host_kernel: Text,
+    pub host_machine: Text,
+    pub runner: Text,
+    pub accel: Accel,
+    pub inputs: Text,
+    pub executable: Text,
+    pub initrd: Text,
+    pub cpus: Integer,
+    pub memory_mib: Integer,
+    pub backing_mib: Integer,
+    pub handshake_minutes: Integer,
+    pub run_minutes: Integer,
+}
+
+#[derive(Clone, Debug)]
+pub enum Args {
+    Asan(AsanArgs),
+    Qemu(QemuArgs),
+}
+
+/// The run's `GITHUB_RUN_ATTEMPT` and `GITHUB_RUN_ID`, `None` where the variable is unset.
+#[derive(Clone, Debug, Default)]
+pub struct Run {
+    pub attempt: Option<Text>,
+    pub id: Option<Text>,
+}
+
+/// `top` is the resolved checkout root, under which the install records, the generated outputs and
+/// the inventory lie, and `measurement` is the path of the committed measurement.
+///
+/// # Errors
+///
+/// `envelope` returns the sentence of the first check in the module's order that the run fails, or the
+/// fault of the check at which an input prevents evaluation.
+pub fn envelope(args: &Args, top: &Path, run: &Run, measurement: &Text) -> Result<Value, Refusal> {
+    let domain = match args {
+        Args::Asan(_) => Domain::Asan,
+        Args::Qemu(_) => Domain::Qemu,
+    };
+    let measured = read_json(measurement, "measurement")?;
+    let basis = Basis::new(&measured, domain).map_err(|gaps| {
+        let gap = gaps
+            .into_iter()
+            .next()
+            .expect("a refused basis holds a gap");
+        Refusal::Sentence(text!(measurement, ": ", gap))
+    })?;
+    let measured = Measured {
+        basis: &basis,
+        value: &measured,
+    };
+    let written = match args {
+        Args::Asan(args) => asan_envelope(args, top, run, measured)?,
+        Args::Qemu(args) => qemu_envelope(args, top, run, measured)?,
+    };
+    Ok(Value::Object(written))
+}
+
+/// `envelope_text` matches `json.dumps(envelope, indent=2, sort_keys=True)` and renders a non-finite
+/// float as `NaN`, `Infinity` or `-Infinity`.
+pub fn envelope_text(envelope: &Value) -> String {
+    json::indented_by_nonfinite(envelope, 2)
+}
+
+/// [`Basis::new`] derives `basis` from `value`.
+#[derive(Clone, Copy)]
+struct Measured<'a> {
+    basis: &'a Basis<'a>,
+    value: &'a Value,
+}
+
+/// Each domain supplies `Shared` from its run's arguments.
+struct Shared<'a> {
+    record: &'a Text,
+    bindings: &'a Text,
+    target: &'a Text,
+    rustflags: &'a Text,
+    native: Object,
+    minutes: [&'a Integer; 2],
+}
+
+fn string(text: &Text) -> Value {
+    Value::String(text.clone())
+}
+
+fn record(members: impl IntoIterator<Item = (&'static str, Value)>) -> Value {
+    let mut record = Object::new();
+    for (name, value) in members {
+        record.insert(name, value);
+    }
+    Value::Object(record)
+}
+
+fn native(compilers: &Text, configure: &Text, archives: &Text, lineage: Text) -> Object {
+    let Value::Object(native) = record([
+        ("compilers", string(compilers)),
+        ("configure", string(configure)),
+        ("archives", string(archives)),
+        ("lineage", Value::String(lineage)),
+    ]) else {
+        unreachable!("record builds an object");
+    };
+    native
+}
+
+fn named(variable: Option<&Text>) -> Value {
+    match variable {
+        Some(value) if !value.is_empty() => string(value),
+        _ => Value::String(Text::from("local")),
+    }
+}
+
+fn core(
+    shared: Shared<'_>,
+    top: &Path,
+    run: &Run,
+    measured: Measured<'_>,
+) -> Result<Object, Refusal> {
+    let found = recorded(shared.record, shared.bindings)?;
+    if found.target != *shared.target {
+        return Err(Refusal::Sentence(text!(
+            shared.record,
+            " records another target than ",
+            shared.target
+        )));
+    }
+    let install = checkout_path(shared.record, top)?;
+    let generated = parent(shared.bindings);
+    let deadlines = deadlines(measured.basis, shared.minutes, top)?;
+    let Value::Object(envelope) = record([
+        (
+            "domain",
+            Value::String(Text::from(measured.basis.domain().name())),
+        ),
+        ("attempt", named(run.attempt.as_ref())),
+        ("run", named(run.id.as_ref())),
+        ("target", string(shared.target)),
+        ("rustflags", string(shared.rustflags)),
+        ("install", Value::String(install)),
+        ("generated", Value::String(generated)),
+        ("header_digest", Value::String(found.header_digest)),
+        ("generator_digest", Value::String(found.generator_digest)),
+        ("generator", Value::String(found.generator)),
+        ("native", Value::Object(shared.native)),
+        ("deadlines", deadlines),
+        ("measured", measured.value.clone()),
+    ]) else {
+        unreachable!("record builds an object");
+    };
+    Ok(envelope)
+}
+
+/// `deadlines` pairs `minutes` with the deadline names in the domain's order and looks up each name
+/// in [`FACTORS`]. If [`deadline_gaps`] reports gaps, `deadlines` returns the first as
+/// `Refusal::Sentence`.
+fn deadlines(basis: &Basis<'_>, minutes: [&Integer; 2], top: &Path) -> Result<Value, Refusal> {
+    let mut written = Object::new();
+    for (name, minutes) in basis.domain().deadlines().into_iter().zip(minutes) {
+        let factor = FACTORS
+            .iter()
+            .find(|(deadline, _)| *deadline == name)
+            .map(|(_, factor)| *factor)
+            .expect("FACTORS holds a factor for each name of DEADLINES");
+        written.insert(format!("{name}_minutes"), Value::Integer(minutes.clone()));
+        written.insert(
+            format!("{name}_factor"),
+            Value::Integer(Integer::from(u64::from(factor))),
+        );
+    }
+    let written = Value::Object(written);
+    let gaps = deadline_gaps(basis, &written, || inventory(top))?;
+    match gaps.into_iter().next() {
+        Some(gap) => Err(Refusal::Sentence(gap)),
+        None => Ok(written),
+    }
+}
+
+/// `inventory` returns the `qemu` member of the inventory under `top`. It reports a failed read,
+/// invalid UTF-8, malformed JSON, a non-object root and a missing `qemu` member.
+fn inventory(top: &Path) -> Result<Value, Text> {
+    let read = fs::read(top.join(INVENTORY))
+        .map_err(|error| text!(INVENTORY, " under the top is unread: ", error.to_string()))?;
+    let decoded =
+        String::from_utf8(read).map_err(|_| text!(INVENTORY, " holds bytes that are no UTF-8"))?;
+    match json::parse(&newlines(decoded)) {
+        Ok(Value::Object(mut document)) => document
+            .remove("qemu")
+            .ok_or_else(|| text!(INVENTORY, " holds no qemu member")),
+        Ok(other) => Err(text!(
+            INVENTORY,
+            " holds ",
+            type_name(&other),
+            ", where a record is required"
+        )),
+        Err(error) => Err(text!(INVENTORY, " is no JSON: ", error.to_string())),
+    }
+}
+
+fn asan_envelope(
+    args: &AsanArgs,
+    top: &Path,
+    run: &Run,
+    measured: Measured<'_>,
+) -> Result<Object, Refusal> {
+    let runtime = pure(&args.runtime);
+    if !is_file(&runtime)? {
+        return Err(Refusal::Sentence(text!(
+            "the sanitizer runtime ",
+            runtime,
+            " is missing"
+        )));
+    }
+    let identity = lineage(&args.record, &args.lineage)?;
+    let shared = Shared {
+        record: &args.record,
+        bindings: &args.bindings,
+        target: &args.target,
+        rustflags: &args.rustflags,
+        native: native(&args.compilers, &args.configure, &args.archives, identity),
+        minutes: [&args.build_minutes, &args.run_minutes],
+    };
+    let mut envelope = core(shared, top, run, measured)?;
+    envelope.insert("sanitizer", string(&args.sanitizer));
+    let digest = sha256(&runtime)?;
+    envelope.insert(
+        "runtime",
+        record([
+            ("archive", Value::String(runtime)),
+            ("sha256", Value::String(digest)),
+            ("rustc", string(&args.rustc)),
+            ("llvm", string(&args.llvm)),
+        ]),
+    );
+    Ok(envelope)
+}
+
+fn qemu_envelope(
+    args: &QemuArgs,
+    top: &Path,
+    run: &Run,
+    measured: Measured<'_>,
+) -> Result<Object, Refusal> {
+    let artifact = artifact_reference(&args.artifact, top)?;
+    let identity = lineage(artifact.record(), &args.lineage)?;
+    let shared = Shared {
+        record: artifact.record(),
+        bindings: artifact.bindings(),
+        target: artifact.member("target"),
+        rustflags: artifact.member("rustflags"),
+        native: native(
+            &args.compilers,
+            &args.configure,
+            artifact.member("archives"),
+            identity,
+        ),
+        minutes: [&args.handshake_minutes, &args.run_minutes],
+    };
+    let mut envelope = core(shared, top, run, measured)?;
+    envelope.insert("artifact", Value::Object(artifact.reference().clone()));
+    let Value::Object(host) = record([
+        ("kernel", string(&args.host_kernel)),
+        ("machine", string(&args.host_machine)),
+        ("runner", string(&args.runner)),
+        ("accel", Value::String(Text::from(args.accel.name()))),
+    ]) else {
+        unreachable!("record builds an object");
+    };
+    let guest = record([
+        ("cpus", Value::Integer(args.cpus.clone())),
+        ("memory_mib", Value::Integer(args.memory_mib.clone())),
+        ("backing_mib", Value::Integer(args.backing_mib.clone())),
+    ]);
+    let mut gaps = host_gaps(measured.basis, &host)?;
+    gaps.extend(guest_resource_gaps(measured.value, &guest));
+    if let Some(gap) = gaps.into_iter().next() {
+        return Err(Refusal::Sentence(gap));
+    }
+    envelope.insert("host", Value::Object(host));
+    envelope.insert("guest", guest);
+    for (name, path) in [
+        ("inputs", &args.inputs),
+        ("executable", &args.executable),
+        ("initrd", &args.initrd),
+    ] {
+        let digest = sha256(path)?;
+        envelope.insert(
+            name,
+            record([("path", string(path)), ("sha256", Value::String(digest))]),
+        );
+    }
+    Ok(envelope)
+}
+
+#[cfg(test)]
+#[path = "writer_tests.rs"]
+mod tests;
