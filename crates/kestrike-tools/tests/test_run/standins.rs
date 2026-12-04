@@ -1,0 +1,200 @@
+//! A POSIX `sh` wrapper starts this test executable as `cargo` or as `rustc`. It passes the child's
+//! arguments after `--`, hands the real standard output and standard error to the stand-in as
+//! descriptors 3 and 4, and sends libtest's own lines to `/dev/null`.
+//!
+//! A stand-in writes the bytes and exits with the status that `replay.json` of its state directory gives
+//! its call: `version`, `metadata` and `build` for `cargo`, `rustc` for `rustc`. Where the file `hang`
+//! names the call, the stand-in starts a grandchild that sleeps, publishes its own id and the
+//! grandchild's in `leader.pid` and `grandchild.pid`, and sleeps; with `stubborn` behind the call's name
+//! in `hang`, both ignore SIGTERM, and the stand-in writes `leader.term` once SIGTERM has arrived. A
+//! stand-in that panics writes its role, its arguments and the panic to `standin.failed`.
+
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use kestrike_tools::json::{self, Value};
+
+use crate::restart::{executable, role_needs_its_token, shell_token, shell_word, started_by_shell};
+
+const ROLE: &str = "TEST_RUN_STANDIN";
+const STARTS: &str = "TEST_RUN_STANDIN_STARTS";
+pub const STATE: &str = "TEST_RUN_STANDIN_STATE";
+pub const GRANDCHILD: &str = "TEST_RUN_GRANDCHILD";
+const ROLE_TEST: &str = "test_run::standins::role";
+/// The longest sleep of a stand-in that hangs and of its grandchild.
+const HANG: Duration = Duration::from_secs(600);
+
+/// `install` writes the wrappers `<state>/cargo` and `<state>/bin/rustc` and makes `<state>/starts`, the
+/// directory of their tokens.
+pub fn install(state: &Path) {
+    fs::create_dir(state.join("starts")).expect("the starts directory is made");
+    fs::create_dir_all(state.join("bin")).expect("the bin directory is made");
+    executable(&state.join("cargo"), &wrapper("cargo", state));
+    executable(&state.join("bin/rustc"), &wrapper("rustc", state));
+}
+
+fn wrapper(role: &str, state: &Path) -> String {
+    let exe = std::env::current_exe().expect("the test executable is known");
+    format!(
+        "#!/bin/sh\n{ROLE}={role}\n{STARTS}={}\n{STATE}={}\nexport {ROLE} {STARTS} {STATE}\n{}exec {} \
+         --exact {ROLE_TEST} --test-threads 1 -- \"$@\" 3>&1 4>&2 1>/dev/null 2>/dev/null\n",
+        shell_word(&state.join("starts")),
+        shell_word(state),
+        shell_token(STARTS),
+        shell_word(&exe)
+    )
+}
+
+#[test]
+fn role() {
+    if started_by_shell(STARTS).is_none() {
+        return;
+    }
+    let role = std::env::var(ROLE).expect("the wrapper names its role");
+    let args: Vec<String> = std::env::args()
+        .skip_while(|arg| arg != "--")
+        .skip(1)
+        .collect();
+    let state = PathBuf::from(std::env::var_os(STATE).expect("the wrapper names its state"));
+    let call = match (role.as_str(), args.first().map(String::as_str)) {
+        ("rustc", _) => "rustc",
+        ("cargo", Some("-V")) => "version",
+        ("cargo", Some("metadata")) => "metadata",
+        ("cargo", _) => "build",
+        other => panic!("no stand-in plays {other:?}"),
+    };
+    let failed = state.join("standin.failed");
+    let shown = format!("{role} {args:?}");
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = fs::write(&failed, format!("{shown}: {info}\n"));
+    }));
+    let hang = fs::read_to_string(state.join("hang")).unwrap_or_default();
+    let mut words = hang.split_whitespace();
+    if words.next() == Some(call) {
+        hung(&state, words.next() == Some("stubborn"));
+    }
+    std::process::exit(replayed(&state, call));
+}
+
+#[test]
+fn the_role_acts_only_where_it_claims_its_token() {
+    role_needs_its_token(
+        ROLE_TEST,
+        &[ROLE, STARTS, STATE],
+        STARTS,
+        "no stand-in plays",
+    );
+}
+
+/// `replayed` writes the call's recorded streams, with `<state>` read as the state's path, and returns
+/// its recorded exit, 0 where the row records none.
+fn replayed(state: &Path, call: &str) -> i32 {
+    let text = fs::read_to_string(state.join("replay.json")).expect("the replay is read");
+    let replay = json::parse(&text).expect("the replay is JSON");
+    let Value::Object(replay) = replay else {
+        panic!("the replay is an object");
+    };
+    let Some(Value::Object(answer)) = replay.get(call) else {
+        panic!("the replay holds no answer for {call}");
+    };
+    for (stream, descriptor) in [("stdout", "/dev/fd/3"), ("stderr", "/dev/fd/4")] {
+        let bytes = answer
+            .get(stream)
+            .map_or_else(Vec::new, |value| raw(value, state));
+        let mut out = OpenOptions::new()
+            .append(true)
+            .open(descriptor)
+            .unwrap_or_else(|error| panic!("{descriptor}: {error}"));
+        out.write_all(&bytes)
+            .unwrap_or_else(|error| panic!("{descriptor}: {error}"));
+    }
+    match answer.get("exit") {
+        Some(Value::Integer(code)) => code.to_string().parse().expect("an exit fits i32"),
+        _ => 0,
+    }
+}
+
+/// `raw` is the bytes a recorded `{"text": ...}` or `{"hex": ...}` holds, with `<state>` read as
+/// `state`.
+pub fn raw(value: &Value, state: &Path) -> Vec<u8> {
+    let Value::Object(value) = value else {
+        panic!("recorded bytes are an object");
+    };
+    let bytes = match (value.get("text"), value.get("hex")) {
+        (Some(Value::String(text)), None) => text.to_string().into_bytes(),
+        (None, Some(Value::String(hex))) => {
+            let digits = hex.to_string();
+            (0..digits.len())
+                .step_by(2)
+                .map(|at| u8::from_str_radix(&digits[at..at + 2], 16).expect("hex digits"))
+                .collect()
+        }
+        _ => panic!("recorded bytes hold one text or one hex text"),
+    };
+    let marker = b"<state>";
+    let path = state.as_os_str().as_encoded_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut rest = bytes.as_slice();
+    while let Some(at) = rest
+        .windows(marker.len())
+        .position(|window| window == marker)
+    {
+        out.extend_from_slice(&rest[..at]);
+        out.extend_from_slice(path);
+        rest = &rest[at + marker.len()..];
+    }
+    out.extend_from_slice(rest);
+    out
+}
+
+/// `hung` starts the grandchild, publishes the grandchild and leader PIDs, then waits at least
+/// [`HANG`] before returning.
+fn hung(state: &Path, stubborn: bool) {
+    let termed = Arc::new(AtomicBool::new(false));
+    if stubborn {
+        signal_hook::flag::register(libc::SIGTERM, Arc::clone(&termed))
+            .expect("the stand-in takes SIGTERM");
+    }
+    let mut grandchild = if stubborn {
+        let mut shell = Command::new("/bin/sh");
+        shell.args(["-c", "trap '' TERM; exec /usr/bin/sleep 600"]);
+        shell
+    } else {
+        let mut sleep = Command::new("/usr/bin/sleep");
+        sleep.arg("600");
+        sleep
+    };
+    let mut started = grandchild
+        .env(GRANDCHILD, state)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("the grandchild starts");
+    publish(&state.join("grandchild.pid"), &started.id().to_string());
+    publish(&state.join("leader.pid"), &std::process::id().to_string());
+    let begun = Instant::now();
+    let mut written = false;
+    while begun.elapsed() < HANG {
+        if !written && termed.load(Ordering::SeqCst) {
+            publish(&state.join("leader.term"), "term");
+            written = true;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let _ = started.kill();
+    let _ = started.wait();
+}
+
+/// `publish` writes `text` beside `path` and renames it into place, so a reader sees the whole text or
+/// no file.
+fn publish(path: &Path, text: &str) {
+    let staged = path.with_extension("staged");
+    fs::write(&staged, text).expect("the marker is staged");
+    fs::rename(&staged, path).expect("the marker is published");
+}

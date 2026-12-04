@@ -68,5 +68,7 @@ pub mod sizing_worksheet;
 pub mod stream;
 #[cfg(target_os = "linux")]
 pub mod temp_dir;
+#[cfg(target_os = "linux")]
+pub mod test_run;
 pub mod text;
 pub mod tools;
