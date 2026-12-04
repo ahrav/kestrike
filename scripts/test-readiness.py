@@ -2159,6 +2159,24 @@ class Runbooks(unittest.TestCase):
                 body = title + header() + rest + b"\n" + text
                 self.assertEqual(rung_reasons(body), [risky])
                 self.assertEqual(rung_reasons(body, rungs=["tabletop", "game-day"]), [])
+        # The page reads the anchor and the line end as written and the escape and the character reference
+        # beside them decoded: an anchor whose `id` holds a percent escape, a backslash or a tab ahead of it
+        # shows nothing, and a lone carriage return ends a line. So the words join over both where a backslash
+        # or a character reference stands in the name behind them.
+        for text in (b'Step 1: Effect is HIGH\n<a id="step%221"></a>BLAST\\-RADIUS.\n',
+                     b'Step 1: Effect is HIGH\n<a\tid="step-1"></a>BLAST\\-RADIUS.\n',
+                     b'Step 1: Effect is HIGH\n<a id="\\\\"></a>BLAST\\-RADIUS.\n',
+                     b'Step 1: Effect is HIGH\n<a id="step%221"></a>&#66;LAST RADIUS.\n'):
+            with self.subTest(text):
+                body = title + header() + rest + b"\n" + text
+                self.assertEqual(rung_reasons(body), [risky])
+                self.assertEqual(rung_reasons(body, rungs=["tabletop", "game-day"]), [])
+        for ending in (b"\r", b"\r\n"):
+            with self.subTest(ending=ending):
+                body = (title + header() + rest + b"\n> Step 1: Effect is HIGH\n> BLAST\\-RADIUS.\n").replace(
+                    b"\n", ending)
+                self.assertEqual(rung_reasons(body), [risky])
+                self.assertEqual(rung_reasons(body, rungs=["tabletop", "game-day"]), [])
         # A file whose header table states no mild effect in that form reads as the riskiest: a file with no row;
         # a row outside the table under the title; a row the page hides, shows as code or quotes; a table that is
         # not the README's; a value that is no plain mild class; a row whose name the page shows as the effect's.
@@ -3067,9 +3085,10 @@ class Runbooks(unittest.TestCase):
                      b'See [the reader](scripts/hit-gate.py "The reader").\n',
                      b"See ![x](a.png) and scripts/hit-gate.py.\n",
                      "See scripts/hit-gate.py \u2014 the reader.\n".encode(), b"<!-- scripts/hit-gate.py -->\n",
-                     # A link's destination resolves without the tab and the line feed inside it, so a name
-                     # that one of them splits, or a form feed, as written or as a character reference, is a
-                     # name on its line, in a tag's `href` and in an inline link.
+                     # The address in a tag's `href` resolves without the tab and the line feed inside it,
+                     # which a browser drops, so a name that one of them splits, or a form feed, as written or
+                     # as a character reference, is a name on its line. An inline link that spells one in its
+                     # destination is held by the same reading of its line.
                      b'See <a href="../../../scripts/hit-gate.p&#9;y">the reader</a>.\n',
                      b'See <a href="../../../scripts/hit-gate.p&Tab;y">the reader</a>.\n',
                      b'See <a href="../../../scripts/hit-gate.p\ty">the reader</a>.\n',
@@ -3113,6 +3132,8 @@ class Runbooks(unittest.TestCase):
                               (b"See [the\nreader](hit-gate.py).\n", here + "hit-gate.py"),
                               # A code span in the label leaves the head of the definition as written.
                               (b"See [`r`].\n\n[`r`]: ../../../scripts/hit-gates.py\n", "scripts/hit-gates.py"),
+                              # So does a span that runs from the label to the title.
+                              (b'See [`r].\n\n[`r]: ../../../scripts/hit-gates.py "`"\n', "scripts/hit-gates.py"),
                               # A definition's destination is every character up to the first blank, and its
                               # path is decoded: an escape, a query and a tail that names a real file hide nothing.
                               (b"Read [r] and then [r].\n\n[r]: missing%2Ers\n", here + "missing.rs"),
@@ -3133,7 +3154,23 @@ class Runbooks(unittest.TestCase):
                               (b"Read [r].\n\n[r]: ../../../scripts/hit-gates.py\\#L10\n", "scripts/hit-gates.py"),
                               (b"Read [r].\n\n[r]: ../../../scripts/hit\\-gates\\.py\n", "scripts/hit-gates.py"),
                               # The backslash a character reference spells escapes nothing and stays in the path.
-                              (b"Read [r].\n\n[r]: ../../../scripts/hit-gate&#92;.py\n", "scripts/hit-gate\\\\.py")):
+                              (b"Read [r].\n\n[r]: ../../../scripts/hit-gate&#92;.py\n", "scripts/hit-gate\\\\.py"),
+                              # The page writes a tab, a line feed and a carriage return that a character
+                              # reference spells into the address as a percent escape, so each stays a
+                              # character of the path and opens no scheme.
+                              (b"Read [r].\n\n[r]: ../../../scripts/hit-gate&#9;.py\n", "scripts/hit-gate\\t.py"),
+                              (b"Read [r].\n\n[r]: ../../../scripts/hit-gate&Tab;.py\n", "scripts/hit-gate\\t.py"),
+                              (b"Read [r].\n\n[r]: ../../../scripts/hit-gate&#10;.py\n", "scripts/hit-gate\\n.py"),
+                              (b"Read [r].\n\n[r]: ../../../scripts/hit-gate&#13;.py\n", "scripts/hit-gate\\r.py"),
+                              (b"Read [r].\n\n[r]: https&#9;://example.com/scripts/hit-gates.py\n",
+                               here + "https\\t:/example.com/scripts/hit-gates.py"),
+                              # A space and a control character at the head are characters of the first
+                              # component, as written too.
+                              (b"Read [r].\n\n[r]: &#32;../../../scripts/hit-gate.py\n", "docs/runbooks/scripts/hit-gate.py"),
+                              (b"Read [r].\n\n[r]: &#12;../../../scripts/hit-gate.py\n",
+                               "docs/runbooks/scripts/hit-gate.py"),
+                              (b"Read [r].\n\n[r]: \x01../../../scripts/hit-gate.py\n",
+                               "docs/runbooks/scripts/hit-gate.py")):
             with self.subTest(text):
                 for actions in ((one,), (one, reader)):
                     self.refuse(f"runbook {SLUG} links the source files ['{missing}'], which git does not track",
@@ -3168,7 +3205,17 @@ class Runbooks(unittest.TestCase):
                      b"See [r].\n\n1. > [r]: ../../../missing/scripts/hit-gate.py\n",
                      b"Step [2]: run scripts/hit-gate.py.\n",
                      b"See [r].\n\n1. > [r]:\n  ../../../scripts/hit-gates.py\n",
-                     b"See [the\nreader].\n\n[the\nreader]:\n  ../../../missing/scripts/hit-gate.py\n"):
+                     b"See [the\nreader].\n\n[the\nreader]:\n  ../../../missing/scripts/hit-gate.py\n",
+                     # The page reads a definition ahead of the code spans of its line, so a backtick in the
+                     # label that pairs with one in the title or the fragment takes no `]:` out of the line.
+                     # A span holds its `]:` as code only behind an opening bracket of its own, and a bracket
+                     # behind a backslash opens no label.
+                     b'See [`r].\n\n1. > [`r]: ../../../scripts/hit-gates.py "`"\n',
+                     b'See [`a\\]b].\n\n[`a\\]b]: ../../../scripts/hit-gates.py "`"\n',
+                     b'See [`r].\n\n1. > [`r]: hit-gate.py "`"\n',
+                     b'See [the\n`reader].\n\n[the\n`reader]: ../../../scripts/hit-gates.py "`"\n',
+                     b"See [`r].\n\n1. > [`r]: ../../../scripts/hit-gates.py#`\n",
+                     b'See [the\n`a\\[b].\n\n[the\n`a\\[b]: ../../../scripts/hit-gates.py "`"\n'):
             with self.subTest(text):
                 for actions in ((one,), (one, reader)):
                     self.refuse(f"runbook {SLUG} names a source file on a line this check does not read in full "

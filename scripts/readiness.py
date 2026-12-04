@@ -687,6 +687,7 @@ EXTENSION = re.compile(rf"\.{UNLETTERED}*(?:r{UNLETTERED}*s|p{UNLETTERED}*y|(?:[
 DEFINED = r"^[ \t>*+-]*(?:[0-9]{1,9}[.)][ \t]+)?\[[^\]]+\]:[ \t]*"
 LOCAL = re.compile(rf"\]\(({DESTINATION})\)|{DEFINED}(\S+)")
 OPENED = re.compile(r"\](?:\(|:)[ \t]*$")
+UNOPENED = re.compile(r"(?:[^\[\\]|\\.)*?\]:")
 SOURCE = re.compile(r"(?<![\w.-])(?:\.{1,2}/)*([\w.-]+(?:/[\w.-]+)+\.(?:rs|py))(?=\.*(?:[^\w./-]|\Z))",
                     re.ASCII)
 INPUT_LIMIT = 1 << 20
@@ -1740,9 +1741,14 @@ def linked_source(target, folder):
     query and fragment and with its percent escapes decoded, ends so, resolved against the directory. The
     destination is first read as the page reads it: each character reference is decoded and each backslash ahead
     of an ASCII punctuation character dropped (SPELLED), in one pass, so that neither decoding feeds the other.
+    A space and a control character of the destination so read, a tab, a line feed and a carriage return among
+    them, each stays a character of the path: the page writes it into the address as a percent escape, where
+    `urlsplit` drops those three anywhere and strips each at the head, which would resolve another path or
+    open a scheme.
     None for every other destination. A path from the site's root (`/x.py`) and one that leaves the repository
     stay as they resolve, which is no tracked file."""
     target = SPELLED.sub(lambda found: found.group()[1] if found.group(1) else html.unescape(found.group()), target)
+    target = re.sub(r"[\x00-\x20]", lambda found: f"%{ord(found.group()):02X}", target)
     try:
         parts = urllib.parse.urlsplit(target)
     except ValueError:
@@ -1777,7 +1783,11 @@ def source_citations(content, anchored, folder):
     scheme or a host stays text, and a URL so cites the file its path ends in. A line that names a source file and
     holds `]:` outside a code span, where no definition of that form opens the line, is outside plain text: the page
     can end a label there that opens on the line above, holds an escaped bracket or stands behind a marker after an
-    ordinal, and the text behind it is then a destination. A destination stands on the line that opens its link: a
+    ordinal, and the text behind it is then a destination. So is one that holds `]:` inside a code span with no
+    unescaped `[` of that span ahead of it (UNOPENED): the page reads a definition ahead of the code spans of its
+    line, so a label that opens ahead of the span's first backtick can end there. A label holds no unescaped `[`,
+    so none ends behind one inside the span, and a span that holds the bracket and the `]:` stays code. A
+    destination stands on the line that opens its link: a
     line that names a source file behind a line ending in `](` or `]:` (OPENED), whatever stands ahead of the
     bracket, is outside plain text.
 
@@ -1786,7 +1796,8 @@ def source_citations(content, anchored, folder):
     show. A tab and a form feed (BLANKS), as written or as a character reference, which the page shows as white
     space, are read as a blank where the line is `decoded`, so each ends a name. A line is also one that names a
     source file when it holds the name with a tab, a form feed or a line feed inside it, as written or as a
-    character reference: a link's destination resolves without a tab and a line feed (`linked_source`), so the
+    character reference: the address in a tag's `href` resolves without a tab and a line feed, which a browser
+    drops from it, so the
     line is read a third way, `decoded` with those characters dropped. Outside a fenced block (`visible`)
     such a line keeps to plain text, as `plainly` states it for a whole
     runbook (ASCII, BARE over its text without the code spans the scan pairs, and no line whose spans the scan
@@ -1840,7 +1851,8 @@ def source_citations(content, anchored, folder):
             held = [cite for text in (line, whole)[:1 + (whole is not line)] for cite in SOURCE.findall(text)]
         elif (stripped := rest.get(at, line)) is not None and line.isascii() and BARE.fullmatch(stripped) and not (
                 at and (outside is None or at - 1 in outside) and OPENED.search(lines[at - 1])) and not (
-                "]:" in stripped and not re.match(DEFINED, line)):
+                ("]:" in stripped or any(UNOPENED.match(span.group()) for span in SPAN.finditer(line)))
+                and not re.match(DEFINED, line)):
             held, spans = [], [span.span() for span in SPAN.finditer(line)]
             for link in reversed(list(LOCAL.finditer(line))):
                 part = 1 if link.group(1) is not None else 2
@@ -2139,6 +2151,11 @@ def stated_effect(content):
     hidden. The words also join over what the page shows nothing for where a paragraph runs on to its next line:
     the line end, the quote markers `>` that open the next line, each behind spaces or tabs (QUOTED), and the
     closed anchor that may lead a line (CLOSED). A `>` inside a line is text the page shows and joins no words.
+    The page reads a closed anchor and a line end as written and the name beside them decoded, and `decoded`
+    reads neither as the page does: it turns a percent escape in the anchor's `id` into a character that closes
+    no anchor, drops a backslash there and a tab inside the tag, and drops a carriage return that ends a line
+    alone. So the text is read a third way, `decoded` with each closed anchor as a blank and each line end as
+    a line feed, both settled on the text as written.
     The name also counts with plain markup between any two of its characters (UNSHOWN): an emphasis or code
     mark `*`, `_`, `~` or backtick, a bracket, and the parenthesized destination of a plain link (`plainly`). A
     runbook whose header understates a step's effect is held by the step, and a mild runbook names neither class
@@ -2150,7 +2167,8 @@ def stated_effect(content):
     block, each row under its own name and that cell as its own text, with no markup, escape or character
     reference to read another way. A file with such a header reads `mild` when its text is plain (`plainly`), so
     that the page shows no class RISKY does not read, and `marked` when it is not. Every other file reads None."""
-    if RISKY.search(content) or RISKY.search(decoded(content)):
+    if (RISKY.search(content) or RISKY.search(decoded(content))
+            or RISKY.search(decoded(re.sub(CLOSED, " ", LINE_END.sub("\n", content))))):
         return "risky"
     lines = LINE_END.split(content)
     if not (lines[0].startswith("# ") and "<" not in lines[0] and tuple(lines[1:4]) == ("", *HEADER)):
