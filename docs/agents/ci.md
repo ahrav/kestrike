@@ -1043,7 +1043,10 @@ whose receipt names the judged revision through `scripts/verify-receipts.py cred
 (a lane receipt of another revision reads STALE with no run of `credit`), a hit-gate
 campaign through the hit gate of `crates/kestrike-tools/src/hit_gate/` and a fault-injection episode's lane
 receipt through `judge_profile` of `crates/kestrike-tools/src/hardware_lane/`; `scripts/hardware-lane.py`
-is loaded only by the one child of the Python command that checks the manifest's registry rows. A HELD episode verifies only when
+is loaded only by a child of the Python command that checks the manifest's registry rows. `judge` starts
+that child at the first judgment that reaches the manifest and keeps a manifest the lane admits; behind a
+refusal or a fault of that check the next judgment that reaches the manifest starts the child again, so
+one `judge` can start more than one. A HELD episode verifies only when
 it names the SHA-256 of that lane receipt, the digest of its pinned profile
 row and the SHA-256 of the pinned `scripts/fis-profiles.json` bytes, which
 `crates/kestrike-tools/src/fis_controller/` records in a credited episode, and when
@@ -1059,7 +1062,8 @@ reruns the judgment while it gathers the entry's evidence, whatever the record's
 starting `bash scripts/tool.sh --fresh-build DIR gameday-judge` over the
 directory with the catalog and the profiles it read, which it writes beside
 the tool's record into a directory of mode 0700 that it makes under the
-checkout's `target` and removes; behind the record's bindings, its grade refuses a record whose
+checkout's `target` and attempts to remove before every return, where a failed removal replaces the
+rerun's result with a fault; behind the record's bindings, its grade refuses a record whose
 seal differs from the pin, evidence whose seal differs from the pin, and a record that differs
 from the rerun's, naming both verdicts. The launcher builds the tool for that rerun alone, from
 the checkout's sources, in the directory DIR inside the rerun's own, as
@@ -1115,9 +1119,10 @@ from a run record is marked `run_record_graded`. A reviewer entry names the rele
 revision it graded and reads STALE under another. The inputs name each
 runbook's rehearsal record by its file, and `judge` compares the SHA-256 of
 its bytes with the digest the index entry records. `--output` names a new
-path: `judge` refuses an existing entry there when its check runs ahead of the write, and the
-write's rename replaces an entry another writer makes there after that check, so the operator
-keeps other writers off that path for the run. It grades every item
+path: `judge` refuses an existing entry there when its check runs ahead of the write. The write reads
+the path again and refuses an entry that is no regular file; its rename replaces a regular file another
+writer makes there after `judge`'s check, and a rename onto a directory is a fault. The operator
+keeps other writers off that path for the run. `judge` grades every item
 VERIFIED, FAILED, STALE, MISSING, UNVERIFIED or NOT APPLICABLE and writes a
 receipt with each
 grade, the unresolved items per domain, each class's cells by evidence kind,

@@ -132,9 +132,10 @@ A caller that credits a tool's result against a revision asks for this form: the
 Cargo's fingerprint, which compares file times, and a fresh build compiles the sources that stand in the
 checkout. Its two callers are the reruns of the tools `readiness`, in its `judge`, and
 `readiness-admission`, each of which makes the directory inside a directory of its own under the
-checkout's `target` and removes both. Either tool keeps the disposition of SIGINT, SIGTERM and SIGHUP
-it inherits; at the default action such a signal ends it at once, and during the rerun it leaves the
-rerun's directory in place.
+checkout's `target` and attempts to remove both before every return; a failed removal replaces the
+rerun's result with a fault. Either tool keeps the disposition of SIGINT, SIGTERM and SIGHUP
+it inherits and changes no signal mask; at the default action such a signal ends it at once, and during
+the rerun it leaves the rerun's directory in place. A signal the starter blocked stays pending.
 
 ### Failures
 
