@@ -1269,6 +1269,8 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
                 }
                 Event::Metadata {
                     token,
+                    // A Report-basis `Expire` can record a close ahead of `own`; raising `now` to `closed` refuses a
+                    // stamp from before that close.
                     now: closed.map_or(now, |at| now.max(at)),
                     kind,
                 }

@@ -5016,6 +5016,71 @@ fn a_root_read_stamped_inside_a_window_a_report_timeout_or_an_unreadable_report_
 }
 
 #[test]
+fn a_root_read_stamped_before_a_report_basis_expiry_recorded_ahead_of_the_own_sample_is_refused() {
+    use super::gate_fixture::{arena, attach_reserving, ticks};
+    use crate::failover::serving::{Denial, MetadataKind, Outcome, Rejection};
+    let arena = arena();
+    let storage = super::gate_fixture::storage();
+    let authority = super::ServingAuthority::fixture();
+    let (mut volume, control, _registry) = attach_reserving(&storage, &arena, authority);
+    let time = Rc::new(Cell::new(Some(0)));
+    volume.set_serving_clock(Box::new(Faulty(Rc::clone(&time))));
+    ticks(&mut volume, &control, 64);
+    assert_eq!(
+        volume.window_basis(),
+        Some(crate::storage::Basis::Report),
+        "premise: the volume crossed on the Report basis"
+    );
+    let token = volume.serving_token().expect("a serving token");
+    let root = |now| Event::Metadata {
+        token,
+        now,
+        kind: MetadataKind::CheckpointRoot,
+    };
+    time.set(Some(1_000));
+    ticks(&mut volume, &control, 8);
+    let open = volume.serving_window();
+    let (Some(start), Some(end), None) = open else {
+        panic!("premise: an open window with no close recorded: {open:?}");
+    };
+    let own = volume.authority.now;
+    let close = own + 2;
+    assert!(
+        start <= own && close < end,
+        "premise: the own sample {own} lies inside the window {open:?} and the close ahead of it"
+    );
+    time.set(Some(own));
+    let state = volume.authority_state();
+    assert!(
+        matches!(volume.authority_event(root(own)), Outcome::Admitted(_)),
+        "control: a read stamped at the own sample is admitted in the open window"
+    );
+    volume.authority_event(Event::Expire { now: close });
+    assert_eq!(
+        (volume.serving_window(), volume.authority.faulted_at),
+        ((Some(start), Some(close), Some(close)), None),
+        "premise: the expiry cut the window's end ahead of the own sample with no clock fault"
+    );
+    for now in [start, close - 1] {
+        assert_eq!(
+            volume.authority_event(root(now)),
+            Outcome::Rejected(Rejection::AuthorityDenied(Denial::WindowExpired)),
+            "a read stamped {now}, before the recorded close, is refused while the own sample {own} lies before it"
+        );
+    }
+    assert_eq!(
+        (
+            volume.serving_window(),
+            volume.authority_state(),
+            volume.authority.faulted_at,
+            volume.authority.now
+        ),
+        ((Some(start), Some(close), Some(close)), state, None, own),
+        "the refusals change no bound, record no fault and leave the own sample before the close"
+    );
+}
+
+#[test]
 fn a_root_read_stamped_inside_the_window_is_refused_once_the_own_sample_stands_at_its_natural_end()
 {
     use super::gate_fixture::{arena, attach_reserving, ticks};
