@@ -1438,7 +1438,8 @@ fn a_step_its_table_and_its_field_outside_the_table_read_as_the_patterns_read_th
 /// The expected values are `bool(re.search(pattern, text, flags))` under `python3 -I` (Python
 /// 3.9.25, Unicode 13.0) for the same patterns and texts, with `re.I` for the first pattern. U+1C89
 /// and U+1E4F3 are a letter and a digit that Unicode assigned after 13.0, so a word edge stands
-/// beside each.
+/// beside each. In `xon on on`, the second `on on` starts inside the first; only the second
+/// satisfies both word boundaries.
 #[test]
 fn a_word_matches_between_word_edges_and_a_folded_word_in_either_case() {
     let folded = alternatives(
@@ -1471,6 +1472,9 @@ fn a_word_matches_between_word_edges_and_a_folded_word_in_either_case() {
         ("\u{1c89}halted", true),
         ("settl\u{1c89}", true),
         ("xsettl", false),
+        ("\u{1c89}kept\u{1c89}", true),
+        ("\u{1e4f3}halted\u{1e4f3}", true),
+        ("\u{1c89}settl", true),
     ] {
         assert_eq!(worded(text, &folded), asked, "{text:?}");
     }
@@ -1495,11 +1499,13 @@ fn a_word_matches_between_word_edges_and_a_folded_word_in_either_case() {
         ("Tally", false),
         ("tally.", true),
         ("tally\u{1e4f3}", true),
+        ("\u{1e4f3}tally\u{1e4f3}", true),
+        ("\u{1c89}tally\u{1c89}", true),
     ] {
         assert_eq!(worded(text, &one), asked, "{text:?}");
     }
-    let lapped = alternatives(r"\baba\b", false);
-    for (text, asked) in [("ababa aba", true), ("ababa", false), ("xaba aba", true)] {
+    let lapped = alternatives(r"\bon on\b", false);
+    for (text, asked) in [("xon on on", true), ("xon on onx", false), ("on on", true)] {
         assert_eq!(worded(text, &lapped), asked, "{text:?}");
     }
 }
