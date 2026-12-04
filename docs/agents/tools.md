@@ -594,9 +594,9 @@ The tool `fis-controller` and its cases start Python in these places, each for o
 
 Two texts still name the deleted script, and each stays: `scripts/hardware-profiles.json` and
 `verification/measurement/acceptance.json`, whose SHA-256 `verification/readiness/failover.json` pins.
-The evidence text of `verification/measurement/acceptance.json` also names the measurement frame's deleted
-script, scripts/measurement-frame.py, and stays for the same pin.
-Changing either is the owner's. The `evidence` text of the hardware packages' source in
-`verification/measurement/acceptance.json` also names the recovery packages' deleted script, and it
-stays under the same pin. Line 111 of `verification/measurement/acceptance.json`, the same evidence text,
-names `scripts/hit-gate.py` as H's judge; that file stays, cut, and the text stays under the same pin.
+Changing either is the owner's. The evidence text of `verification/measurement/acceptance.json` also names
+the measurement frame's deleted script, `scripts/measurement-frame.py`, and stays for the same pin. The
+`evidence` text of the hardware packages' source in `verification/measurement/acceptance.json` also names
+the recovery packages' deleted script, and it stays under the same pin. Line 111 of
+`verification/measurement/acceptance.json`, the same evidence text, names `scripts/hit-gate.py` as H's
+judge; that file stays, cut, and the text stays under the same pin.
