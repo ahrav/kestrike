@@ -758,8 +758,9 @@ fn sends(sources: &[Source]) -> Vec<Launch> {
     found
 }
 
-const WHOLE: [&str; 10] = [
+const WHOLE: [&str; 11] = [
     "args",
+    "cpuinfo",
     "environ",
     "fis_controller",
     "hardware_host",
