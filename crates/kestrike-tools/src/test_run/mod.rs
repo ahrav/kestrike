@@ -2,8 +2,8 @@
 //! the tree and the toolchain, `cargo metadata` and the build of the library's test executable run as
 //! supervised children, and `artifact.json` holds the record.
 //!
-//! Each child leads its own session, runs in this process's working directory, and writes stdout and
-//! stderr to separate files in the run directory. [`supervise()`] checks the caller's
+//! Each child leads its own session and writes stdout and stderr to separate files in the run directory.
+//! [`supervise()`] checks the caller's
 //! [`Interrupt`](crate::process::Interrupt) after it holds the child and on each wait iteration. If
 //! `Interrupt` holds a signal, including one recorded before the call, `supervise` stops the child's
 //! process group and returns a refusal with code [`INTERRUPTED`]. Every step that starts a child
