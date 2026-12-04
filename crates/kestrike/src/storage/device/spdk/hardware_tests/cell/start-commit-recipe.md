@@ -607,8 +607,9 @@ printf '%s\n' "$sums"
   rows' names, so a package that Cargo lists twice reads once and two packages of one name read twice.
   The allowed sets are none for `unit-test-attribute` and `libc` and `loom` for `kept-threads`: the block ends
   where either crate resolves with another set, and it prints the crate and the set it read. A crate that the
-  listing does not name is skipped. Each such
-  change asks a ruling of its own. A kind's first build writes its whole listing as the kind's, and a further
+  listing does not name is skipped. A change that ends the block here asks a ruling of its own: another
+  version, path or feature of either crate, a third crate's line, or another dependency set of either crate.
+  A kind's first build writes its whole listing as the kind's, and a further
   tree of the start form compares its whole listing with that file.
 - A `cmp` that fails means the later tree's manifests or its tracked lock file change a package of the
   executable's closure, its source or its features, so that tree cannot be built under the kind's set. Such a
