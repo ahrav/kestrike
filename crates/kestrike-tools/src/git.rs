@@ -126,8 +126,17 @@ const DEFAULT_PATH: &str = "/bin:/usr/bin";
 ///   [`resolved`] interprets relative `PATH` entries against this process's working directory. On
 ///   Linux the kernel's `ENOEXEC` for the selected file also fails the start with `Exec format error`.
 ///
-/// A caller's `pre_exec` hook moves the start to `execvp`, which in glibc hands a file the kernel refuses
-/// with `ENOEXEC` to `/bin/sh`.
+/// When [`resolved`] searches `PATH`, it selects the file during command preparation, and the child
+/// attempts only the path [`resolved`] selected. If the selected script's interpreter is missing,
+/// startup fails with `ENOENT`, where a search by `execvp` goes on to the next entry. The standard
+/// library searches at startup when it handles `PATH` lookup.
+///
+/// The kernel's `ENOEXEC` is the start's error while the standard library starts through
+/// `posix_spawn`: on glibc 2.24 or later, and for a command with a working directory on glibc 2.29 or
+/// later, for a caller that adds arguments, standard streams and a working directory alone. A
+/// `pre_exec` hook, a user ID, a group ID, supplementary groups, a root directory, and a cleared
+/// environment or a set or removed `PATH` on a program without a `/` each move the start to `execvp`,
+/// which in glibc hands a file the kernel refuses with `ENOEXEC` to `/bin/sh`.
 pub fn command(environ: &Environ, program: impl AsRef<OsStr>) -> Command {
     let own: Environ = std::env::vars_os().collect();
     prepared(environ, program.as_ref(), &own, || {

@@ -20,7 +20,8 @@ pub const BOOT_ID: &str = "/proc/sys/kernel/random/boot_id";
 /// Why [`held_custody`] gave no judgment.
 #[derive(Debug)]
 pub enum CustodyError {
-    /// Listing the custody directory failed other than by a refused permission.
+    /// The custody directory scan encounters a metadata error, a non-directory path, or a listing
+    /// error.
     Listing(io::Error),
     /// Listing the process table failed.
     Processes(io::Error),
@@ -109,6 +110,40 @@ fn is_identity(text: &Text) -> bool {
 /// for a member key of more digits than an integer holds, and the errors of reading the process
 /// table.
 pub fn held_custody(directory: &Path, proc: &Path, boot: &Path) -> Result<Vec<Text>, CustodyError> {
+    held(proc, boot, || markers(directory))
+}
+
+/// [`held_custody`] with each failure of the scan of `directory` returned as an error. The scan
+/// reads the status of `directory` by its spelling as given and lists it in the form of
+/// [`paths::pure_bytes`], as [`held_custody`] does.
+///
+/// # Errors
+///
+/// [`CustodyError::Listing`] for a status that cannot be read, for a path that is not a
+/// directory, with `ENOTDIR`, and for every failure of the listing, a refused permission among
+/// them. An empty `proc` yields [`CustodyError::Processes`] before the scan; marker judgment
+/// propagates the same errors as [`held_custody`].
+pub fn held_custody_strict(
+    directory: &Path,
+    proc: &Path,
+    boot: &Path,
+) -> Result<Vec<Text>, CustodyError> {
+    held(proc, boot, || {
+        let status = fs::metadata(directory).map_err(CustodyError::Listing)?;
+        if !status.is_dir() {
+            let refused = io::Error::from_raw_os_error(libc::ENOTDIR);
+            return Err(CustodyError::Listing(refused));
+        }
+        let names = listed(&pure(directory)).map_err(CustodyError::Listing)?;
+        Ok(ordered(directory, names))
+    })
+}
+
+fn held(
+    proc: &Path,
+    boot: &Path,
+    markers: impl FnOnce() -> Result<Vec<PathBuf>, CustodyError>,
+) -> Result<Vec<Text>, CustodyError> {
     if proc.as_os_str().is_empty() {
         return Err(CustodyError::Processes(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -118,7 +153,7 @@ pub fn held_custody(directory: &Path, proc: &Path, boot: &Path) -> Result<Vec<Te
     let mut held = Vec::new();
     let current = boot_id(boot);
     let proc = pure(proc);
-    for marker in markers(directory)? {
+    for marker in markers()? {
         match judged(&marker, current.as_ref(), &proc, boot)? {
             Some(holding) => held.push(holding),
             None => {
@@ -240,28 +275,32 @@ fn read_closed(path: &Path) -> io::Result<Vec<u8>> {
     read.and(closed).map(|()| bytes)
 }
 
+fn listed(directory: &Path) -> io::Result<Vec<OsString>> {
+    fs::read_dir(directory)?
+        .map(|entry| entry.map(|entry| entry.file_name()))
+        .collect()
+}
+
+fn ordered(directory: &Path, mut names: Vec<OsString>) -> Vec<PathBuf> {
+    names.retain(|name| name.as_bytes().ends_with(b".json"));
+    names.sort_by_cached_key(|name| Text::from_os(name));
+    names
+        .into_iter()
+        .map(|name| pure(&directory.join(name)))
+        .collect()
+}
+
 /// The path of each entry of `directory` whose name ends in `.json`, in the order of the names, in the
 /// form of [`paths::pure_bytes`].
 fn markers(directory: &Path) -> Result<Vec<PathBuf>, CustodyError> {
     if !directory.is_dir() {
         return Ok(Vec::new());
     }
-    let listed: io::Result<Vec<OsString>> = fs::read_dir(pure(directory)).and_then(|listing| {
-        listing
-            .map(|entry| entry.map(|entry| entry.file_name()))
-            .collect()
-    });
-    let mut names = match listed {
-        Ok(names) => names,
-        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => return Ok(Vec::new()),
-        Err(error) => return Err(CustodyError::Listing(error)),
-    };
-    names.retain(|name| name.as_bytes().ends_with(b".json"));
-    names.sort_by_cached_key(|name| Text::from_os(name));
-    Ok(names
-        .into_iter()
-        .map(|name| pure(&directory.join(name)))
-        .collect())
+    match listed(&pure(directory)) {
+        Ok(names) => Ok(ordered(directory, names)),
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => Ok(Vec::new()),
+        Err(error) => Err(CustodyError::Listing(error)),
+    }
 }
 
 /// The recorded members of a marker, each a pid and its start time, or none when `members` is no object
