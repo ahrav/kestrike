@@ -80,7 +80,7 @@ fn lead(mut cue: File, mut ack: File, target: &CStr) -> i32 {
     thread::scope(|scope| {
         let (release_earlier, released) = mpsc::channel::<()>();
         let earlier = scope.spawn(stay(released));
-        joined(vec![earlier], || {
+        joined(&mut [Some(earlier)], || {
             let _release_earlier = release_earlier;
             let Ok(earlier) = tids.recv() else { return 20 };
             if ack.write_all(&earlier.to_ne_bytes()).is_err() {
@@ -101,7 +101,7 @@ fn lead(mut cue: File, mut ack: File, target: &CStr) -> i32 {
             };
             let (release_later, released) = mpsc::channel::<()>();
             let later = scope.spawn(stay(released));
-            joined(vec![later], || {
+            joined(&mut [Some(later)], || {
                 let _release_later = release_later;
                 let Ok(later) = tids.recv() else { return 25 };
                 let sent = ack

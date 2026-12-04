@@ -1010,6 +1010,19 @@ every figure of spend.
   its entries by time, so no fold moves a line that stood. The last line pins
   the standing text because the fold reads a work tree and no history: a record
   that a hand changed would otherwise fold without a word.
+- 2026-12-04 06:00. The bind tool keeps the handles of the threads a call
+  starts in an array of the call's frame, lends `joined` the slots it filled,
+  and joins them under a guard that also joins when the call's own share
+  panics. Reason: the `Vec` that held the handles asked the allocator for 96
+  bytes a walk round and a write-combining check on one core, and up to four
+  times and 768 bytes a round on 32 cores, and filling and draining it ran
+  beside the allocator's own work. Two other forms were weighed. An array that
+  `joined` takes whole and maps slot by slot asks the allocator for nothing
+  too, and walks all 32 slots of a round's array for one walker. Joining each
+  thread in the loop that starts them keeps no handle and runs the walkers
+  one after another. The walk forgets its array behind the join, where every
+  slot is empty, which spares the drop's look at 32 slots. The cost that
+  stays is the join itself in place of the detach it replaces.
 - 2026-12-04 08:05. `scripts/fold-decisions.py` refuses an entry text that holds no `Reason:`, no
   decision ahead of it or no reason behind it, and one whose first line opens
   with a time. A rule of `AGENTS.md` or of a guide that has a change record

@@ -350,7 +350,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::ffi::{CStr, CString, c_int};
 use std::fs;
 use std::io;
-use std::mem::MaybeUninit;
+use std::mem::{self, MaybeUninit};
 use std::num::NonZero;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
@@ -929,21 +929,23 @@ impl Host {
             let listed = queue.list(&os, &table, seen);
             if queue.queued.load(Ordering::Acquire) != 0 {
                 thread::scope(|scope| {
-                    let started: Vec<_> = (0..walkers)
-                        .filter_map(|_| {
-                            let walker = thread::Builder::new().spawn_scoped(scope, walk);
-                            if walker.is_err() {
-                                keep(&found, None);
-                            }
-                            walker.ok()
-                        })
-                        .collect();
+                    // The handles stand in this frame, one slot a walker.
+                    let mut started = [const { None }; WALKERS];
+                    for walker in &mut started[..walkers] {
+                        *walker = thread::Builder::new().spawn_scoped(scope, walk).ok();
+                        if walker.is_none() {
+                            keep(&found, None);
+                        }
+                    }
                     // Each walker is joined before its handle goes, so the
                     // round ends once the kernel has ended every walker
                     // thread: a handle that drops unjoined detaches a walker
                     // that may be exiting. The calling thread has no share
                     // of a round's work.
-                    joined(started, || ());
+                    joined(&mut started[..walkers], || ());
+                    // The join left every slot empty, so the array goes
+                    // without a look at each of its slots.
+                    mem::forget(started);
                 });
             }
             // The walkers open and close descriptors in this process's own

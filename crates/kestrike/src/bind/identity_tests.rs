@@ -1,5 +1,6 @@
 //! Controller resolution and the in-use checks over a fixture host tree.
 
+use std::array;
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
 use std::io;
@@ -2323,10 +2324,9 @@ pub(super) const BURST: usize = 8;
 /// exits.
 pub(super) fn burst() {
     thread::scope(|short| {
-        let started = (0..BURST)
-            .map(|_| short.spawn(|| drop(fs::File::open("/proc/self/stat"))))
-            .collect();
-        joined(started, || ());
+        let mut started: [_; BURST] =
+            array::from_fn(|_| Some(short.spawn(|| drop(fs::File::open("/proc/self/stat")))));
+        joined(&mut started, || ());
     });
 }
 
