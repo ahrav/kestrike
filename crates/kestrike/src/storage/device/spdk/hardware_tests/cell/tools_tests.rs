@@ -162,6 +162,7 @@ fn a_tool_s_capture_holds_one_non_blocking_reader_on_the_tool_s_output_pipe() {
 const SIGNALLED: &str = "storage::device::spdk::hardware_tests::cell::tools_tests::a_stream_of_signals_does_not_hold_a_tool_s_capture_past_its_limit";
 const AWAITED: &str = "storage::device::spdk::hardware_tests::cell::tools_tests::a_command_started_with_sigchld_ignored_keeps_its_children_until_it_waits";
 const LIMITED: &str = "storage::device::spdk::hardware_tests::cell::tools_tests::a_write_of_the_command_that_meets_the_file_size_limit_is_a_named_error_and_no_signal";
+const FULL_STREAM: &str = "storage::device::spdk::hardware_tests::cell::commands_tests::a_refused_input_exits_2_where_the_error_stream_is_a_full_device";
 
 /// Runs `body` as case `id` in a one-case child of the test executable. The process that owns that child sets `SIGCHLD` to its default first. Under an inherited `SIG_IGN` the kernel reaps the child at its exit, the owner's wait fails, and the owner's cleanup signals the child's number, which another process can hold by then.
 fn in_a_child_this_process_reaps(id: &str, body: impl FnOnce()) {
@@ -187,7 +188,7 @@ fn launcher_s_signals() -> io::Result<()> {
 fn a_case_that_runs_a_child_passes_under_a_launcher_s_own_signal_state() {
     use std::os::unix::process::CommandExt;
     assert_eq!(children_awaited(), Ok(()));
-    for id in [SIGNALLED, AWAITED, LIMITED] {
+    for id in [SIGNALLED, AWAITED, LIMITED, FULL_STREAM] {
         let mut launched = std::process::Command::new(std::env::current_exe().unwrap());
         launched
             .args(["--exact", id, "--test-threads=1"])

@@ -1008,9 +1008,19 @@ fn a_record_whose_publication_fails_behind_its_rename_reads_failed_or_is_removed
         let (dir, base) = (scratch.path(), super::exercise_tests::base(scratch.path()));
         started(dir, 1);
         state::publish(dir, &record_name("open", 1), open.as_bytes()).unwrap();
+        let planned = (outcomes.iter())
+            .filter(|(_, outcome)| matches!(outcome, Scripted::Errno(_)))
+            .count();
         let end = || end_published(&base, 1, Ended::Clean);
         let (ended, reached) = super::owner_tests::scripted(outcomes, Box::new(|_| {}), end);
         assert_eq!(ended, exit, "{what}: {reached:?}");
+        let failed = (reached.iter())
+            .filter(|(_, outcome)| matches!(outcome, Some(Scripted::Errno(_))))
+            .count();
+        assert_eq!(
+            failed, planned,
+            "{what}: each planned failure fired: {reached:?}"
+        );
         let held = std::fs::read_to_string(dir.join(record_name("end", 1))).unwrap();
         assert_eq!(&held, text, "{what}");
         assert_eq!(
@@ -1036,7 +1046,7 @@ fn a_record_whose_publication_fails_behind_its_rename_reads_failed_or_is_removed
             std::fs::write(path, b"\xff\n").unwrap()
         }),
         ("no record", |path| std::fs::remove_file(path).unwrap()),
-        ("an unreadable record", |path| {
+        ("a directory", |path| {
             std::fs::remove_file(path).unwrap();
             std::fs::create_dir(path).unwrap();
         }),
@@ -3401,6 +3411,9 @@ fn an_owner_whose_error_stream_is_a_full_device_reaches_its_hold_behind_an_unpro
         body("\npub(crate) fn announced("),
         body("\npub(crate) fn open_published("),
         body("\npub(crate) fn published("),
+        body("\npub(crate) fn end_published_by("),
+        body("\nfn confirmed("),
+        body("\nfn usage("),
     ];
     for span in spans {
         assert!(span.contains("told(format_args!("), "{span}");
@@ -3412,45 +3425,34 @@ fn an_owner_whose_error_stream_is_a_full_device_reaches_its_hold_behind_an_unpro
 /// `--nocapture` lets stderr writes reach `/dev/full`; a panic on a failed write gives the child exit code 101.
 #[test]
 fn a_refused_input_exits_2_where_the_error_stream_is_a_full_device() {
-    let _quiet = super::binding::spawn_quiet();
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    assert_eq!(super::tools::children_awaited(), Ok(()));
     let executable = std::env::current_exe().unwrap();
     let stop = "storage::device::spdk::hardware_tests::cell::commands::stop";
     let scratch = Scratch::new();
-    for case in [super::units::OWNER_CASE, stop] {
+    for (row, case) in [super::units::OWNER_CASE, stop].into_iter().enumerate() {
         let words = super::units::cased_words("unit", 1, &[], &executable, case);
         let named = executable.display().to_string();
         let lane = &words[words.iter().position(|word| *word == named).unwrap() + 1..];
         assert!(lane.iter().any(|word| word == "--nocapture"), "{lane:?}");
-        let written = scratch.path().join(format!("stderr-{}", case.len()));
-        let streams = [
-            std::fs::OpenOptions::new().write(true).open("/dev/full"),
-            std::fs::File::create_new(&written),
-        ];
+        let written = scratch.path().join(format!("stderr-{row}"));
+        let full = std::fs::OpenOptions::new().write(true).open("/dev/full");
+        let meta = full.as_ref().unwrap().metadata().unwrap();
+        assert!(meta.file_type().is_char_device(), "{meta:?}");
+        assert_eq!(meta.rdev(), libc::makedev(1, 7), "the full device");
+        let streams = [full, std::fs::File::create_new(&written)];
         for (stream, kept) in streams.into_iter().zip([false, true]) {
             let mut command = std::process::Command::new(&executable);
-            command.args(lane);
+            command.args(lane).stderr(stream.unwrap());
             for (name, _) in std::env::vars_os() {
                 if name.to_string_lossy().starts_with("KESTRIKE_CELL_") {
                     command.env_remove(name);
                 }
             }
-            let mut child = (command.stdin(std::process::Stdio::null()))
-                .stdout(std::process::Stdio::null())
-                .stderr(stream.unwrap())
-                .spawn()
-                .unwrap();
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-            let ended = loop {
-                if let Some(ended) = child.try_wait().unwrap() {
-                    break ended;
-                }
-                if std::time::Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    panic!("{case}: the child ran past its deadline");
-                }
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            };
+            let mut clock = super::measure::clock_us;
+            let limit = clock().unwrap() + 60_000_000;
+            let ran = super::units::ran(case, command, false, (&mut clock, limit));
+            let (ended, _) = ran.unwrap_or_else(|ran| panic!("{case}: {}", String::from(ran)));
             assert_eq!(
                 ended.code(),
                 Some(2),
@@ -3731,17 +3733,17 @@ fn loaded_digest() -> String {
 }
 
 fn opened(open: Opened) -> OpenRecord {
-    let warm = open == Opened::Warm;
+    let (warm, accepted) = (open == Opened::Warm, open != Opened::Refused);
     OpenRecord {
         open,
-        reason_code: if warm {
+        reason_code: if accepted {
             "Open".to_owned()
         } else {
             superseded()
         },
         reason: None,
-        generation: warm.then_some(OWN >> 32),
-        session: warm.then_some(OWN),
+        generation: accepted.then_some(OWN >> 32),
+        session: accepted.then_some(OWN),
         owner_file: warm,
         fallback: false,
         unproven: false,
@@ -3802,6 +3804,20 @@ impl Cell {
 
     fn dir(&self) -> &Path {
         &self.exercise.base.state
+    }
+
+    fn unannounced(self) -> Self {
+        for kind in ["open", "ready"] {
+            std::fs::remove_file(self.dir().join(record_name(kind, 1))).unwrap();
+        }
+        self
+    }
+
+    fn pattern_published(&self) -> String {
+        let snapshot = self.exercise.snapshot().unwrap();
+        let (pattern, _) = patterned(&self.exercise, &snapshot).unwrap();
+        state::publish(self.dir(), "cell-pattern", pattern.as_bytes()).unwrap();
+        pattern
     }
 
     fn fill(&self, mem: &mut Mem) -> i32 {
@@ -3885,20 +3901,21 @@ fn fill_then_check_of_a_warm_owner_exit_0_and_time_only_on_the_hosts_clock() {
 /// directory as it was.
 #[test]
 fn check_behind_an_opened_owner_with_no_pattern_record_exits_2_and_writes_nothing() {
-    let cold = OpenRecord {
-        open: Opened::Cold,
-        owner_file: false,
-        ..opened(Opened::Warm)
-    };
-    for record in [opened(Opened::Warm), cold] {
-        for blank in [false, true] {
-            let cell = Cell::new(Opened::Warm);
-            let base = &cell.exercise.base;
-            let open = open_record(base, 1, &record);
-            state::publish(cell.dir(), &record_name("open", 1), open.as_bytes()).unwrap();
-            assert_eq!(cell.opened(), record.open);
-            if blank {
+    for open in [Opened::Warm, Opened::Cold] {
+        for ledger in ["absent", "blank", "torn"] {
+            let cell = Cell::new(open);
+            assert_eq!(cell.opened(), open);
+            if ledger != "absent" {
                 drop(Book::create(cell.dir(), &cell.exercise.header()).unwrap());
+            }
+            let path = cell.dir().join(LEDGER);
+            let header = std::fs::read(&path).ok();
+            if ledger == "torn" {
+                let mut torn = std::fs::OpenOptions::new()
+                    .append(true)
+                    .open(&path)
+                    .unwrap();
+                std::io::Write::write_all(&mut torn, br#"{"seq":0"#).unwrap();
             }
             let before = tree(cell.dir());
             let probed = |_: &Path| -> Result<bool, String> { panic!("check probed the socket") };
@@ -3910,22 +3927,27 @@ fn check_behind_an_opened_owner_with_no_pattern_record_exits_2_and_writes_nothin
             let (mut out, mut clock) = (Vec::new(), || Some(3_000_000));
             let seen = seen("b1", true);
             let exit = checked(&cell.exercise, &seen, (probed, dial), &mut clock, &mut out);
-            let what = format!("{:?}, a blank ledger: {blank}", record.open);
+            let what = format!("{open:?}, a ledger {ledger}");
             assert_eq!(
                 (exit, out.as_slice(), dialled.get()),
                 (2, &b""[..], 0),
                 "{what}"
             );
             assert_eq!(tree(cell.dir()), before, "{what}");
-            let snapshot = cell.exercise.snapshot().unwrap();
-            let (pattern, _) = patterned(&cell.exercise, &snapshot).unwrap();
-            state::publish(cell.dir(), "cell-pattern", pattern.as_bytes()).unwrap();
+            cell.pattern_published();
             let exit = checked(&cell.exercise, &seen, (probed, dial), &mut clock, &mut out);
             assert_eq!(
                 (exit, dialled.get()),
                 (1, 1),
                 "{what}: a pattern record stands"
             );
+            if ledger != "absent" {
+                let held = std::fs::read(&path).ok();
+                assert_eq!(
+                    held, header,
+                    "{what}: the ledger's open trims the torn line"
+                );
+            }
         }
     }
 }
@@ -4055,6 +4077,7 @@ fn fill_and_check_of_other_weights_than_the_pattern_record_exit_2() {
 #[test]
 fn fill_and_check_refuse_a_workload_at_the_pattern_records_staging_name() {
     let mut cell = Cell::new(Opened::Warm);
+    let pattern = cell.pattern_published();
     let staged = cell.dir().join("cell-pattern.tmp");
     let workload = include_str!("fixtures/workload.json");
     std::fs::write(&staged, workload).unwrap();
@@ -4068,7 +4091,9 @@ fn fill_and_check_refuse_a_workload_at_the_pattern_records_staging_name() {
         let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
         assert_eq!((exit, out.as_str(), mem.asked), (2, "", 0));
         assert_eq!(std::fs::read_to_string(&staged).unwrap(), workload);
-        assert!(!cell.dir().join("cell-pattern").exists());
+        let held = std::fs::read_to_string(cell.dir().join("cell-pattern"));
+        assert_eq!(held.unwrap(), pattern);
+        assert!(!cell.dir().join(LEDGER).exists());
     }
     cell.exercise.workload = outside;
     assert_eq!(
@@ -4087,6 +4112,7 @@ fn fill_and_check_refuse_a_peer_input_at_the_pattern_records_staging_name() {
         &[(0, 1)],
     );
     let (open, ledger) = cell.exercise.peer.clone().unwrap();
+    let pattern = cell.pattern_published();
     let staged = cell.dir().join("cell-pattern.tmp");
     for at in [0, 1] {
         std::fs::copy([&open, &ledger][at], &staged).unwrap();
@@ -4100,7 +4126,9 @@ fn fill_and_check_refuse_a_peer_input_at_the_pattern_records_staging_name() {
         let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
         assert_eq!((exit, out.as_str(), mem.asked), (2, "", 0), "input {at}");
         assert_eq!(std::fs::read(&staged).unwrap(), record);
-        assert!(!cell.dir().join("cell-pattern").exists());
+        let held = std::fs::read_to_string(cell.dir().join("cell-pattern"));
+        assert_eq!(held.unwrap(), pattern);
+        assert!(!cell.dir().join(LEDGER).exists());
         std::fs::remove_file(&staged).unwrap();
     }
     cell.exercise.peer = Some((open, ledger));
@@ -4136,6 +4164,7 @@ fn fill_and_check_refuse_a_peer_ledger_that_is_the_local_ledger() {
         assert!(refused.contains("this cycle's own ledger"), "{refused}");
         let mut mem = Mem::new();
         assert_eq!((cell.fill(&mut mem), mem.asked), (2, 0), "linked {linked}");
+        cell.pattern_published();
         let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
         assert_eq!((exit, out.as_str(), mem.asked), (2, "", 0));
         assert_eq!(std::fs::read(&ledger).unwrap(), bytes, "linked {linked}");
@@ -4264,11 +4293,14 @@ fn fill_and_check_refuse_a_workload_of_another_split_than_the_owner_loaded() {
     assert_ne!(loaded.classes(), split.classes(), "another split");
     let mut mem = Mem::new();
     assert_eq!((other.fill(&mut mem), mem.asked), (2, 0));
-    let (exit, out) = other.check(&seen("b1", true), Some(&mut mem));
-    assert_eq!((exit, out.as_str(), mem.asked), (2, "", 0));
     for written in [LEDGER, "cell-pattern"] {
         assert!(!other.dir().join(written).exists(), "{written}");
     }
+    other.pattern_published();
+    let (exit, out) = other.check(&seen("b1", true), Some(&mut mem));
+    assert_eq!((exit, out.as_str(), mem.asked), (2, "", 0));
+    assert!(!other.dir().join(LEDGER).exists());
+    std::fs::remove_file(other.dir().join("cell-pattern")).unwrap();
     std::fs::write(other.dir().join("cell-ready.1"), b"1\n").unwrap();
     assert_eq!(
         (other.fill(&mut mem), mem.asked),
@@ -4293,6 +4325,7 @@ fn fill_and_check_refuse_a_workload_of_another_split_than_the_owner_loaded() {
         std::fs::write(third.dir().join("cell-ready.1"), record).unwrap();
         let mut mem = Mem::new();
         assert_eq!((third.fill(&mut mem), mem.asked), (2, 0), "{what}");
+        third.pattern_published();
         let (exit, out) = third.check(&seen("b1", true), Some(&mut mem));
         assert_eq!((exit, out.as_str(), mem.asked), (2, "", 0), "{what}");
     }
@@ -4339,11 +4372,8 @@ fn a_ready_record_whose_directory_sync_fails_is_removed_and_start_reads_no_ready
         (vec![synced, unsynced], false),
         (vec![synced, unsynced, kept], true),
     ] {
-        let cell = Cell::new(Opened::Warm);
+        let cell = Cell::new(Opened::Warm).unannounced();
         let (base, dir) = (&cell.exercise.base, cell.dir());
-        for kind in ["open", "ready"] {
-            std::fs::remove_file(dir.join(record_name(kind, 1))).unwrap();
-        }
         let announce = || announced(base, 1, &opened(Opened::Warm), &loaded_digest());
         let (announced, reached) =
             super::owner_tests::scripted(outcomes, Box::new(|_| {}), announce);
@@ -4378,23 +4408,28 @@ fn a_ready_record_whose_directory_sync_fails_is_removed_and_start_reads_no_ready
 #[test]
 fn start_waits_across_a_pending_ready_record_until_its_deadline() {
     use super::binding::RecordStep;
-    let cell = Cell::new(Opened::Warm);
-    let (base, dir) = (&cell.exercise.base, cell.dir());
-    for kind in ["open", "ready"] {
-        std::fs::remove_file(dir.join(record_name(kind, 1))).unwrap();
+    fn live(base: &super::inputs::Base) -> Fake {
+        Fake {
+            live: vec![super::units::unit_name(base, 1)],
+            stopped: Vec::new(),
+            lingering: 0,
+        }
     }
-    let live = || Fake {
-        live: vec![super::units::unit_name(base, 1)],
-        stopped: Vec::new(),
-        lingering: 0,
-    };
+    let cell = Cell::beside(Opened::Warm).unannounced();
+    let (base, dir) = (&cell.exercise.base, cell.dir());
     let waits = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let (paused, at) = (std::rc::Rc::clone(&waits), (dir.to_owned(), base.clone()));
-    let mut counts = (0, 0);
+    let (mut syncs, mut renames) = (0, 0);
     let observe = Box::new(move |step: RecordStep| {
         let pause = match step {
-            RecordStep::DirectorySync => (counts.0 += 1, counts.0 == 2).1,
-            RecordStep::Rename => (counts.1 += 1, counts.1 == 3).1,
+            RecordStep::DirectorySync => {
+                syncs += 1;
+                syncs == 2
+            }
+            RecordStep::Rename => {
+                renames += 1;
+                renames == 3
+            }
             _ => false,
         };
         if !pause {
@@ -4402,27 +4437,72 @@ fn start_waits_across_a_pending_ready_record_until_its_deadline() {
         }
         let (dir, base) = (at.0.as_path(), &at.1);
         let held = std::fs::read_to_string(dir.join("cell-ready.1")).unwrap();
-        let mut units = Fake {
-            live: vec![super::units::unit_name(base, 1)],
-            stopped: Vec::new(),
-            lingering: 0,
+        let mut reads = 0;
+        let mut clock = || {
+            reads += 1;
+            Some(reads)
         };
-        let waited = super::units::awaited((dir, base, 1), &mut units, (&mut counting(), 9));
-        paused.borrow_mut().push((step, held, waited));
+        let waited = super::units::awaited((dir, base, 1), &mut live(base), (&mut clock, 9));
+        paused.borrow_mut().push((step, held, waited, reads));
     });
     let announce = || announced(base, 1, &opened(Opened::Warm), &loaded_digest());
     let (announced, reached) = super::owner_tests::scripted(Vec::new(), observe, announce);
     assert!(announced, "{reached:?}");
     let pending = pending_ready_record(base, 1, &loaded_digest());
     let late = Err("the open record did not stand inside the limit".to_owned());
-    let unsynced = (RecordStep::DirectorySync, pending.clone(), late.clone());
+    let unsynced = (RecordStep::DirectorySync, pending.clone(), late.clone(), 9);
     assert_eq!(
         *waits.borrow(),
-        [unsynced, (RecordStep::Rename, pending, late)]
+        [
+            unsynced,
+            (RecordStep::Rename, pending.clone(), late.clone(), 9)
+        ]
     );
-    let waited = super::units::awaited((dir, base, 1), &mut live(), (&mut counting(), 9));
+    let waited = super::units::awaited((dir, base, 1), &mut live(base), (&mut counting(), 9));
     let (opening, _) = waited.unwrap().expect("start accepts the confirmed record");
     assert_eq!(opening.open, Opened::Warm);
+
+    struct Confirming {
+        dir: std::path::PathBuf,
+        line: String,
+        unit: String,
+        censuses: u32,
+    }
+    impl Units for Confirming {
+        fn active(&mut self, _: &str, _: u64) -> Result<Vec<Live>, String> {
+            self.censuses += 1;
+            if self.censuses == 2 {
+                state::publish(&self.dir, "cell-ready.1", self.line.as_bytes()).unwrap();
+            }
+            Ok(vec![Live {
+                unit: self.unit.clone(),
+                state: Some("active".to_owned()),
+                named: true,
+            }])
+        }
+
+        fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, String> {
+            panic!("the wait stopped {unit}")
+        }
+    }
+    for (limit, accepts) in [(9, true), (3, false)] {
+        state::publish(dir, "cell-ready.1", pending.as_bytes()).unwrap();
+        let mut units = Confirming {
+            dir: dir.to_owned(),
+            line: ready_record(base, 1, &loaded_digest()),
+            unit: super::units::unit_name(base, 1),
+            censuses: 0,
+        };
+        let waited = super::units::awaited((dir, base, 1), &mut units, (&mut counting(), limit));
+        assert_eq!(
+            units.censuses, 2,
+            "the confirmation lands in the wait's second poll"
+        );
+        match accepts {
+            true => assert_eq!(waited.unwrap().unwrap().0.open, Opened::Warm),
+            false => assert_eq!(waited, late, "a confirmation found at the deadline"),
+        }
+    }
 }
 
 /// Behind a failed confirmation the owner ends over the pending text or no record, and serves over the confirmed text
@@ -4433,19 +4513,20 @@ fn a_ready_record_whose_confirmation_fails_ends_the_owner_unless_the_confirmed_t
     let pass = |step| (step, Scripted::Pass);
     let fail = |step| (step, Scripted::Errno(libc::EIO));
     let (rename, sync) = (RecordStep::Rename, RecordStep::DirectorySync);
+    let failed = |(_, outcome): &&(RecordStep, Option<Scripted>)| {
+        matches!(outcome, Some(Scripted::Errno(_)))
+    };
     for (outcomes, serves) in [
         (vec![pass(rename), pass(rename), fail(rename)], false),
         (vec![pass(sync), pass(sync), fail(sync)], true),
     ] {
-        let cell = Cell::new(Opened::Warm);
+        let cell = Cell::new(Opened::Warm).unannounced();
         let (base, dir) = (&cell.exercise.base, cell.dir());
-        for kind in ["open", "ready"] {
-            std::fs::remove_file(dir.join(record_name(kind, 1))).unwrap();
-        }
         let announce = || announced(base, 1, &opened(Opened::Warm), &loaded_digest());
         let (announced, reached) =
             super::owner_tests::scripted(outcomes, Box::new(|_| {}), announce);
         assert_eq!(announced, serves, "{reached:?}");
+        assert_eq!(reached.iter().filter(failed).count(), 1, "{reached:?}");
         let (text, digest) = match serves {
             true => (
                 ready_record(base, 1, &loaded_digest()),
@@ -4458,8 +4539,13 @@ fn a_ready_record_whose_confirmation_fails_ends_the_owner_unless_the_confirmed_t
         assert_eq!(ready_digest(dir, 1, base), Ok(digest));
     }
 
-    let effects: [(&str, Effect, bool); 4] = [
+    let effects: [(&str, Effect, bool); 5] = [
         ("no record", |_| {}, false),
+        (
+            "other text",
+            |path| std::fs::write(path, b"1\n").unwrap(),
+            false,
+        ),
         (
             "a directory",
             |path| std::fs::create_dir(path).unwrap(),
@@ -4484,11 +4570,8 @@ fn a_ready_record_whose_confirmation_fails_ends_the_owner_unless_the_confirmed_t
             .collect()
     }
     for (what, effect, serves) in effects {
-        let cell = Cell::new(Opened::Warm);
+        let cell = Cell::new(Opened::Warm).unannounced();
         let (base, dir) = (&cell.exercise.base, cell.dir());
-        for kind in ["open", "ready"] {
-            std::fs::remove_file(dir.join(record_name(kind, 1))).unwrap();
-        }
         let left = std::rc::Rc::new(std::cell::RefCell::new(None));
         let (taken, at, mut renames) = (std::rc::Rc::clone(&left), dir.to_owned(), 0);
         let observe = Box::new(move |step: RecordStep| {
@@ -4504,6 +4587,11 @@ fn a_ready_record_whose_confirmation_fails_ends_the_owner_unless_the_confirmed_t
         let announce = || announced(base, 1, &opened(Opened::Warm), &loaded_digest());
         let (announced, reached) = super::owner_tests::scripted(outcomes, observe, announce);
         assert_eq!(announced, serves, "{what}: {reached:?}");
+        assert_eq!(
+            reached.iter().filter(failed).count(),
+            1,
+            "{what}: {reached:?}"
+        );
         let after = Some(settled(dir));
         assert_eq!(*left.borrow(), after, "{what}: no write behind the read");
     }
@@ -4515,11 +4603,13 @@ fn fill_and_check_refuse_a_torn_start_record_of_the_last_start_ahead_of_any_requ
     std::fs::write(cell.dir().join(record_name("start", 1)), b"{").unwrap();
     let mut mem = Mem::new();
     assert_eq!((cell.fill(&mut mem), mem.asked), (2, 0));
-    let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
-    assert_eq!((exit, out.as_str(), mem.asked), (2, "", 0));
     for written in [LEDGER, "cell-pattern"] {
         assert!(!cell.dir().join(written).exists(), "{written}");
     }
+    cell.pattern_published();
+    let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+    assert_eq!((exit, out.as_str(), mem.asked), (2, "", 0));
+    assert!(!cell.dir().join(LEDGER).exists());
 }
 
 #[test]
@@ -4528,12 +4618,7 @@ fn fill_refuses_an_earlier_start_that_check_refuses_ahead_of_any_request() {
     let (base, dir) = (&cell.exercise.base, cell.dir());
     let start = start_record(base, 2, "b1", (2_000_000, None, None), true);
     state::publish(dir, &record_name("start", 2), start.as_bytes()).unwrap();
-    let unfiled = OpenRecord {
-        open: Opened::Cold,
-        owner_file: false,
-        ..opened(Opened::Warm)
-    };
-    let open = open_record(base, 2, &unfiled);
+    let open = open_record(base, 2, &opened(Opened::Cold));
     state::publish(dir, &record_name("open", 2), open.as_bytes()).unwrap();
     let entry = super::exercise::tenure_record(base, 2);
     state::publish(dir, &record_name("tenure", 2), entry.as_bytes()).unwrap();
@@ -4543,22 +4628,28 @@ fn fill_refuses_an_earlier_start_that_check_refuses_ahead_of_any_request() {
     std::fs::write(&first, b"{").unwrap();
     let mut mem = Mem::new();
     assert_eq!((cell.fill(&mut mem), mem.asked), (2, 0));
-    let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
-    assert_eq!((exit, out.as_str(), mem.asked), (2, "", 0));
     for written in [LEDGER, "cell-pattern"] {
         assert!(!dir.join(written).exists(), "{written}");
     }
+    cell.pattern_published();
+    let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+    assert_eq!((exit, out.as_str(), mem.asked), (2, "", 0));
+    assert!(!dir.join(LEDGER).exists());
+    std::fs::remove_file(dir.join("cell-pattern")).unwrap();
     std::fs::write(&first, whole).unwrap();
     let tenure = dir.join(record_name("tenure", 1));
     let entry = std::fs::read(&tenure).unwrap();
     std::fs::remove_file(&tenure).unwrap();
     assert_eq!((cell.fill(&mut mem), mem.asked), (2, 0), "no tenure record");
+    assert!(!dir.join("cell-pattern").exists(), "no tenure record");
+    cell.pattern_published();
     let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
     assert_eq!(
         (exit, out.as_str(), mem.asked),
         (2, "", 0),
         "no tenure record"
     );
+    std::fs::remove_file(dir.join("cell-pattern")).unwrap();
     std::fs::write(&tenure, entry).unwrap();
     assert_eq!(cell.fill(&mut mem), 0, "an earlier start read whole");
 }
@@ -4575,11 +4666,14 @@ fn fill_and_check_refuse_a_last_start_with_an_open_record_and_no_tenure_record()
         }
         let mut mem = Mem::new();
         assert_eq!((cell.fill(&mut mem), mem.asked), (2, 0), "{torn:?}");
-        let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
-        assert_eq!((exit, out.as_str(), mem.asked), (2, "", 0), "{torn:?}");
         for written in [LEDGER, "cell-pattern"] {
             assert!(!cell.dir().join(written).exists(), "{torn:?}: {written}");
         }
+        cell.pattern_published();
+        let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+        assert_eq!((exit, out.as_str(), mem.asked), (2, "", 0), "{torn:?}");
+        assert!(!cell.dir().join(LEDGER).exists(), "{torn:?}");
+        std::fs::remove_file(cell.dir().join("cell-pattern")).unwrap();
     }
     let refused = last_open(&cell.exercise, &cell.exercise.snapshot().unwrap()).unwrap_err();
     assert!(refused.contains("cell-tenure.1"), "{refused}");
@@ -4598,11 +4692,14 @@ fn fill_and_check_refuse_a_record_above_the_last_start_ahead_of_any_request() {
         let above = cell.dir().join(record_name(kind, 2));
         std::fs::write(&above, b"{}\n").unwrap();
         assert_eq!((cell.fill(&mut mem), mem.asked), (2, 0), "{kind}");
-        let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
-        assert_eq!((exit, out.as_str(), mem.asked), (2, "", 0), "{kind}");
         for written in [LEDGER, "cell-pattern"] {
             assert!(!cell.dir().join(written).exists(), "{kind}: {written}");
         }
+        cell.pattern_published();
+        let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+        assert_eq!((exit, out.as_str(), mem.asked), (2, "", 0), "{kind}");
+        assert!(!cell.dir().join(LEDGER).exists(), "{kind}");
+        std::fs::remove_file(cell.dir().join("cell-pattern")).unwrap();
         std::fs::remove_file(above).unwrap();
     }
     assert_eq!(cell.fill(&mut mem), 0, "no record above the last start");
@@ -4612,24 +4709,17 @@ fn fill_and_check_refuse_a_record_above_the_last_start_ahead_of_any_request() {
 fn fill_and_check_refuse_a_warm_or_cold_open_with_no_ready_record() {
     let _quiet = super::binding::spawn_quiet();
     for cold in [false, true] {
-        let cell = Cell::beside(Opened::Warm);
-        if cold {
-            let record = OpenRecord {
-                open: Opened::Cold,
-                owner_file: false,
-                ..opened(Opened::Warm)
-            };
-            let open = open_record(&cell.exercise.base, 1, &record);
-            state::publish(cell.dir(), &record_name("open", 1), open.as_bytes()).unwrap();
-        }
+        let cell = Cell::beside(if cold { Opened::Cold } else { Opened::Warm });
         std::fs::remove_file(cell.dir().join("cell-ready.1")).unwrap();
         let mut mem = Mem::new();
         assert_eq!((cell.fill(&mut mem), mem.asked), (2, 0), "cold {cold}");
-        let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
-        assert_eq!((exit, out.as_str(), mem.asked), (2, "", 0), "cold {cold}");
         for written in [LEDGER, "cell-pattern"] {
             assert!(!cell.dir().join(written).exists(), "cold {cold}: {written}");
         }
+        cell.pattern_published();
+        let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+        assert_eq!((exit, out.as_str(), mem.asked), (2, "", 0), "cold {cold}");
+        assert!(!cell.dir().join(LEDGER).exists(), "cold {cold}");
     }
     let warm = Cell::beside(Opened::Warm);
     assert_eq!(warm.fill(&mut Mem::new()), 0, "a ready record stands");
@@ -4841,6 +4931,7 @@ fn a_refused_peer_pair_exits_2_before_the_local_ledger_and_a_matched_pair_reads_
         for written in [LEDGER, "cell-pattern"] {
             assert!(!cell.dir().join(written).exists(), "{header:?}: {written}");
         }
+        cell.pattern_published();
         let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
         assert_eq!((exit, out.as_str(), mem.asked), (2, "", 0), "{header:?}");
         assert!(!cell.dir().join(LEDGER).exists(), "{header:?}");
@@ -4927,11 +5018,7 @@ fn the_peer_reader_takes_the_cycle_of_the_peer_open_record_and_reads_a_long_ledg
 fn start_reads_opened_only_for_a_warm_or_cold_open_whose_line_it_printed() {
     let scratch = Scratch::new();
     let base = base(scratch.path());
-    let cold = OpenRecord {
-        open: Opened::Cold,
-        owner_file: false,
-        ..opened(Opened::Warm)
-    };
+    let cold = opened(Opened::Cold);
     let stands = |record: &OpenRecord| {
         let line = open_record(&base, 1, record);
         Ok(Some((Opening::parse(&line).unwrap(), line)))

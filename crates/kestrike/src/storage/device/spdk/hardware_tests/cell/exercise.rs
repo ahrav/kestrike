@@ -367,7 +367,6 @@ pub(crate) fn end_record(base: &Base, ordinal: u64, ended: Ended) -> String {
     format!("{}\n", end_value(base, ordinal, ended))
 }
 
-/// `end_status` reads the pending clean end record as status 1.
 pub(crate) fn pending_end_record(base: &Base, ordinal: u64) -> String {
     pending(end_value(base, ordinal, Ended::Clean))
 }
@@ -420,14 +419,13 @@ fn held(dir: &Path, kind: &str, ordinal: u64, base: &Base) -> Result<Option<Valu
         .ok_or(format!("{name} is of another form, run, cycle or ordinal"))
 }
 
-/// `one_of` returns the index of the line of `lines` that the record `name` holds byte for byte, `None` for a missing record, and an error for any other content.
-fn one_of(dir: &Path, name: &str, lines: &[String]) -> Result<Option<usize>, String> {
+fn one_of<T: Copy>(dir: &Path, name: &str, lines: &[(String, T)]) -> Result<Option<T>, String> {
     let read = state::read(dir, name).map_err(|error| format!("{name}: {:?}", error.kind()))?;
     let Some(text) = read else {
         return Ok(None);
     };
-    (lines.iter().position(|line| *line == text))
-        .map(Some)
+    (lines.iter().find(|(line, _)| *line == text))
+        .map(|&(_, value)| Some(value))
         .ok_or(format!(
             "{name} is no record of this run, cycle and ordinal"
         ))
@@ -440,9 +438,7 @@ pub(crate) fn end_status(dir: &Path, ordinal: u64, base: &Base) -> Result<Option
         (end_record(base, ordinal, Ended::Failed), 1),
         (pending_end_record(base, ordinal), 1),
     ];
-    let lines = read.clone().map(|(line, _)| line);
-    let status = one_of(dir, &record_name("end", ordinal), &lines)?;
-    Ok(status.map(|index| read[index].1))
+    one_of(dir, &record_name("end", ordinal), &read)
 }
 
 pub(crate) fn opening(
@@ -566,7 +562,7 @@ pub(crate) fn clean(dir: &Path, ordinal: u64, open: &Opening, base: &Base) -> Re
 
 pub(crate) fn entered(dir: &Path, ordinal: u64, base: &Base) -> Result<bool, String> {
     let name = record_name("tenure", ordinal);
-    Ok(one_of(dir, &name, &[tenure_record(base, ordinal)])?.is_some())
+    Ok(one_of(dir, &name, &[(tenure_record(base, ordinal), ())])?.is_some())
 }
 
 /// The drain budget is one quarter of the command limit.

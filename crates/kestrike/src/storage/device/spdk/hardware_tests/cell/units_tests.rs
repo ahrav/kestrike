@@ -153,6 +153,20 @@ fn stop_exits_0_only_behind_a_clean_stop_on_record() {
         stop_exit(dir, &base, false).is_err(),
         "an end record of another ordinal"
     );
+
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let start = start_record(&base, 1, "boot", (5, None, None), true);
+    publish(dir, "start", 1, &start);
+    publish(dir, "tenure", 1, &tenure_record(&base, 1));
+    for (text, exit) in [
+        (end_record(&base, 1, Ended::Failed), Ok(0)),
+        (pending_end_record(&base, 1), Err(())),
+    ] {
+        publish(dir, "end", 1, &text);
+        let read = stop_exit(dir, &base, false).map_err(drop);
+        assert_eq!(read, exit, "no open record: {text}");
+    }
 }
 
 #[test]
@@ -467,6 +481,16 @@ fn the_pinned_record_lines_read_back() {
         Ok(Some(1)),
         "the pending clean text"
     );
+    for (from, to) in [
+        ("\"run\":\"made-run-1\"", "\"run\":\"made-run-2\""),
+        ("\"cycle\":4", "\"cycle\":5"),
+        ("\"ordinal\":1", "\"ordinal\":2"),
+    ] {
+        let foreign = pending.replace(from, to);
+        assert_ne!(foreign, pending, "{to}");
+        std::fs::write(dir.join(record_name("end", 1)), foreign).unwrap();
+        assert!(end_status(dir, 1, &base).is_err(), "a pending text of {to}");
+    }
     let unmarked = pending.replace("\"pending\":true", "\"pending\":false");
     std::fs::write(dir.join(record_name("end", 1)), unmarked).unwrap();
     assert!(
@@ -523,8 +547,9 @@ fn the_waits_on_a_unit_end_with_the_record_the_units_end_or_the_limit() {
     let waited = awaited((dir, &base, 1), ended_unit, (&mut clock(), u64::MAX));
     let unready = waited.unwrap_err();
     assert!(unready.contains("left no ready record"), "{unready}");
-    let mut foreign = base.clone();
+    let (mut foreign, mut other_run) = (base.clone(), base.clone());
     foreign.cycle += 1;
+    other_run.run = "made-run-2".to_owned();
     let digest = "ab".repeat(32);
     for (text, what) in [
         ("1\n".to_owned(), "other text"),
@@ -544,6 +569,10 @@ fn the_waits_on_a_unit_end_with_the_record_the_units_end_or_the_limit() {
             "another ordinal's pending record",
         ),
         (
+            pending_ready_record(&other_run, 1, &digest),
+            "another run's pending record",
+        ),
+        (
             pending_ready_record(&base, 1, &"AB".repeat(32)),
             "a pending record of an uppercase digest",
         ),
@@ -561,13 +590,20 @@ fn the_waits_on_a_unit_end_with_the_record_the_units_end_or_the_limit() {
     let ready = dir.join(record_name("ready", 1));
     std::fs::remove_file(&ready).unwrap();
     std::fs::create_dir(&ready).unwrap();
-    for units in [&mut units, &mut *ended_unit] {
-        let refused = awaited((dir, &base, 1), units, (&mut clock(), 9)).unwrap_err();
-        assert!(
-            refused.contains("cell-ready.1"),
-            "an unreadable record: {refused}"
-        );
+    struct Unasked;
+    impl Units for Unasked {
+        fn active(&mut self, _: &str, _: u64) -> Result<Vec<Live>, String> {
+            panic!("a census behind a ready record that cannot be read")
+        }
+
+        fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, String> {
+            panic!("a stop of {unit} behind a ready record that cannot be read")
+        }
     }
+    let mut unread =
+        || -> Option<u64> { panic!("a clock read behind a ready record that cannot be read") };
+    let refused = awaited((dir, &base, 1), &mut Unasked, (&mut unread, 9)).unwrap_err();
+    assert!(refused.contains("cell-ready.1"), "a directory: {refused}");
     std::fs::remove_dir(&ready).unwrap();
     publish(dir, "ready", 1, &ready_record(&base, 1, &digest));
     for units in [&mut units, ended_unit] {
@@ -895,6 +931,17 @@ loaded inactive dead
 
 pub(crate) struct Listed(pub(crate) Vec<Live>, pub(crate) Vec<String>);
 
+impl Units for Listed {
+    fn active(&mut self, _: &str, _: u64) -> Result<Vec<Live>, String> {
+        Ok(self.0.clone())
+    }
+
+    fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, String> {
+        self.1.push(unit.to_owned());
+        Ok(Stopped::Ended)
+    }
+}
+
 /// The stop error reports unnamed rows and failed stops in census order.
 #[test]
 fn a_stop_reports_each_row_that_names_no_unit_and_each_failed_stop() {
@@ -918,7 +965,10 @@ fn a_stop_reports_each_row_that_names_no_unit_and_each_failed_stop() {
     };
     let text = |live: &Live| match live.named {
         true => format!("systemctl stop {}: exit status: 1", live.unit),
-        false => format!("names no unit of the cycle: {}", live.unit),
+        false => format!(
+            "the units' listing holds a row that names no unit of the cycle: {}",
+            live.unit
+        ),
     };
     let census = [
         row("made-run-1-4-1", true),
@@ -931,14 +981,12 @@ fn a_stop_reports_each_row_that_names_no_unit_and_each_failed_stop() {
     for rows in [census, reversed] {
         let mut units = Refusing(rows.to_vec(), Vec::new());
         let refused = ended(&base, &mut units, (&mut clock(), 20)).unwrap_err();
-        let at: Vec<usize> = (rows.iter())
-            .map(|live| {
-                refused
-                    .find(&text(live))
-                    .unwrap_or_else(|| panic!("{refused}"))
-            })
-            .collect();
-        assert!(at.windows(2).all(|pair| pair[0] < pair[1]), "{refused}");
+        let texts: Vec<String> = rows.iter().map(text).collect();
+        assert_eq!(
+            refused,
+            texts.join("; "),
+            "every diagnostic in census order"
+        );
         let named: Vec<&str> = (rows.iter())
             .filter(|live| live.named)
             .map(|live| live.unit.as_str())
@@ -947,17 +995,6 @@ fn a_stop_reports_each_row_that_names_no_unit_and_each_failed_stop() {
             units.1, named,
             "one stop request of each named unit: {refused}"
         );
-    }
-}
-
-impl Units for Listed {
-    fn active(&mut self, _: &str, _: u64) -> Result<Vec<Live>, String> {
-        Ok(self.0.clone())
-    }
-
-    fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, String> {
-        self.1.push(unit.to_owned());
-        Ok(Stopped::Ended)
     }
 }
 
@@ -1081,6 +1118,10 @@ fn a_systemd_call_ends_at_the_deadline_of_the_wait_it_serves() {
     assert!(
         late.contains("the limit passed ahead of its start"),
         "{late}"
+    );
+    assert!(
+        late.contains("made-run-1-4-1"),
+        "the stop names its unit: {late}"
     );
 }
 
