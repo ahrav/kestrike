@@ -301,49 +301,78 @@ fn a_restart_holds_the_admitted_record_s_pair_over_a_local_record_file_of_anothe
 }
 
 #[test]
-fn a_shared_restart_over_a_mapping_at_a_reserved_namespace_id_refuses_behind_its_connect_with_no_namespace_lookup()
+fn each_shared_entry_over_a_mapping_at_a_reserved_namespace_id_refuses_behind_its_connect_with_no_namespace_lookup()
  {
     use super::checks::IdentityPart;
-    for (index, (nsid, refused)) in [(u32::MAX, true), (u32::MAX - 1, false), (0, true)]
-        .into_iter()
-        .enumerate()
-    {
-        let bdf = format!("0000:5d:16.{}", index + 3);
-        let setup = recorded_attach(0, Live::Recorded, &bdf);
-        let mut mappings = setup.lock.mappings().unwrap();
-        let nvme = mappings.nvme.as_mut().unwrap();
-        assert_eq!(
-            crate::bind::identity_reach(nvme.kind, nvme.pci),
-            crate::failover::records::Reach::Shared,
-            "premise: the mapping is of shared reach"
-        );
-        nvme.nsid = nsid;
-        mappings.write(&setup.state.join("mappings")).unwrap();
-        SCRIPT.with_borrow_mut(|script| script.list_namespaces(&[1, nsid], u32::MAX));
-        let (env, arena) = (Environment::detached(), registration_tests::new_arena());
-        let mut registration = registration_tests::ready(&env, &arena);
-        let before = calls().len();
-        let result = attach(&setup, &setup.lock, &mut registration);
-        let log = calls()[before..].to_vec();
-        let looked_up = log.contains(&Call::Namespace);
-        assert!(
-            log.contains(&Call::Connect),
-            "{nsid:#x}: the shared attach connects first: {log:?}"
-        );
-        let unnamed = SpdkAttachError::Identity(IdentityPart::Namespace);
-        let error = result.as_ref().err().cloned();
-        if let Ok(disk) = result {
-            finish(disk, registration);
-        }
-        if refused {
-            assert_eq!(error, Some(unnamed), "{nsid:#x}");
-            assert!(!looked_up, "{nsid:#x}: no namespace lookup: {log:?}");
-            assert!(!attached().contains(&bdf), "{nsid:#x}: the address is free");
-        } else {
-            assert!(
-                looked_up && error != Some(unnamed),
-                "{nsid:#x}: control: the listed individual ID is looked up: {error:?} {log:?}"
+    let rows = [(u32::MAX, true), (u32::MAX - 1, false), (0, true)];
+    for (at, entry) in ["restart", "fresh", "inspection"].into_iter().enumerate() {
+        for (index, (nsid, refused)) in rows.into_iter().enumerate() {
+            let bdf = format!("0000:5d:{:02x}.{}", 0x16 + at, index + 3);
+            let setup = recorded_attach(0, Live::Recorded, &bdf);
+            let mut mappings = setup.lock.mappings().unwrap();
+            let nvme = mappings.nvme.as_mut().unwrap();
+            assert_eq!(
+                crate::bind::identity_reach(nvme.kind, nvme.pci),
+                crate::failover::records::Reach::Shared,
+                "premise: the mapping is of shared reach"
             );
+            nvme.nsid = nsid;
+            mappings.write(&setup.state.join("mappings")).unwrap();
+            SCRIPT.with_borrow_mut(|script| script.list_namespaces(&[1, nsid], u32::MAX));
+            let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+            let mut registration = registration_tests::ready(&env, &arena);
+            let before = calls().len();
+            let result = match entry {
+                "restart" => attach(&setup, &setup.lock, &mut registration),
+                "fresh" => SpdkDisk::<Scripted>::attach(
+                    setup.host(),
+                    &setup.lock,
+                    &crate::bind::authority_tests::Placement,
+                    &mut registration,
+                    CONFIG,
+                    limits(),
+                ),
+                _ => SpdkDisk::<Scripted>::inspect(
+                    setup.host(),
+                    &setup.lock,
+                    &mut registration,
+                    CONFIG,
+                    crate::storage::Provenance {
+                        instance: &mappings.instance,
+                        boot: &mappings.boot,
+                    },
+                    mappings.nvme.as_ref().unwrap(),
+                    limits(),
+                )
+                .map(super::connect::Inspected::into_disk),
+            };
+            let log = calls()[before..].to_vec();
+            let looked_up = log.contains(&Call::Namespace);
+            assert!(
+                log.contains(&Call::Connect),
+                "{entry} {nsid:#x}: the shared attach connects first: {log:?}"
+            );
+            let unnamed = SpdkAttachError::Identity(IdentityPart::Namespace);
+            let error = result.as_ref().err().cloned();
+            if let Ok(disk) = result {
+                finish(disk, registration);
+            }
+            if refused {
+                assert_eq!(error, Some(unnamed), "{entry} {nsid:#x}");
+                assert!(
+                    !looked_up,
+                    "{entry} {nsid:#x}: no namespace lookup: {log:?}"
+                );
+                assert!(
+                    !attached().contains(&bdf),
+                    "{entry} {nsid:#x}: the address is free"
+                );
+            } else {
+                assert!(
+                    looked_up && error != Some(unnamed),
+                    "{entry} {nsid:#x}: control: the listed individual ID is looked up: {error:?} {log:?}"
+                );
+            }
         }
     }
 }
