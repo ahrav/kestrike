@@ -1,12 +1,8 @@
-//! On Linux, [`run`] ignores SIGXFSZ and then serves the recovery packages' commands `check` and
-//! `judge` through [`crate::recovery_packages::run`]; on another host it refuses the run with exit 2.
+//! On Linux, [`run`] ignores SIGXFSZ and then calls `crate::recovery_packages::run` for the commands
+//! `check` and `judge`; on another host it returns 2.
 
 pub const NAME: &str = "recovery-packages";
 
-/// `run` writes one line on standard error and returns 2 where SIGXFSZ cannot be ignored, or 120
-/// where that line cannot be written. Otherwise it returns the exit of
-/// [`crate::recovery_packages::run`], under which a write to a standard stream past the soft file
-/// size limit returns `EFBIG` and exits 120.
 #[cfg(target_os = "linux")]
 pub fn run(top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
     use std::io;

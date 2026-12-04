@@ -44,8 +44,8 @@
 //!
 //! # The campaign
 //!
-//! [`judge`](fn@judge) reads a campaign file the campaign driver writes, an object of the keys of
-//! [`CAMPAIGN_KEYS`]:
+//! [`run`]'s `judge` reads the campaign file the campaign driver writes and hands its decoded object
+//! to [`judge`](fn@judge), which takes the keys of [`CAMPAIGN_KEYS`]:
 //!
 //! - `campaign`: `package-` and the first 16 hexadecimal digits of SHA-256 over the manifest digest,
 //!   the package and the revision, joined by `/` ([`campaign_id`]), so one manifest, package and
@@ -92,8 +92,8 @@
 //! record its stop at that repeat. A cycle that breaks a rule of its case is such a repeat: each
 //! hardware case prints its retained, residual and persisted lines only after its own judge passed, so
 //! the case fails, the lane leaves its receipt uncredited, and the repeat is missing with the lane's
-//! reason, the case's exit and libtest summary; the case's panic line in the raw stderr artifact names
-//! the rule. A `fail <rule>` verdict therefore marks an admitted repeat whose lines disagree with its
+//! reason, which names the case's exit and libtest summary; the case's panic line in the raw stderr
+//! artifact names the rule. A `fail <rule>` verdict therefore marks an admitted repeat whose lines disagree with its
 //! case's pass, with each other or with their order, or whose receipt carries another restoration than
 //! the declared one.
 //!
@@ -152,11 +152,12 @@
 //! (the judge's build-time digest, [`judges::digest`](crate::judges::digest) of `recovery_packages`,
 //! recorded for provenance alone), the campaign, package, class, recovery class, persistence
 //! statement, injection authority, revision, open items, excluded packages, unrun legs, the admitted
-//! repeats' shared identity, each repeat's run identity, receipt and raw artifact digests,
-//! measurements (S, its served, eligible, unaffected and affected bytes, the first warm hit, the
-//! authority and coverage legs the retained line names, the signed residuals, the retirement counts,
-//! the persisted checkpoint and the injection) and verdicts, the package verdicts, the reasons,
-//! `credited` and the verdict.
+//! repeats' shared identity, each repeat's number and run identity with, for an admitted repeat, its
+//! receipt and raw artifact digests, measurements (S, its served, eligible, unaffected and affected
+//! bytes, the first warm hit, the authority and coverage legs the retained line names, the signed
+//! residuals, the retirement counts, the persisted checkpoint and the injection) and verdicts, and for
+//! a missing repeat its `missing` reason, the package verdicts, the reasons, `credited` and the
+//! verdict.
 //!
 //! [`run`]'s `judge` exits 0 only for a credited package, 1 for any other verdict, and 2 with no
 //! receipt for refused input: a malformed manifest, packages object or campaign file, or a failed

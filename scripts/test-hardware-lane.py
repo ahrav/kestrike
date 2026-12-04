@@ -2728,21 +2728,26 @@ class Lane(unittest.TestCase):
             return "package-" + hashlib.sha256(f"{digest}/{name}/{self.revision}".encode()).hexdigest()[:16]
 
         def judge(campaign):
-            """The receipt the tool writes for `campaign` under the bytes of `self.manifest`; each start has its own
-            manifest, campaign and receipt paths and runs under this process's environment for at most 600 s."""
+            """The receipt the tool writes for `campaign` under the manifest file that `write_manifest` writes from
+            `self.manifest`. Each start has its own campaign and receipt paths and its own session, and its
+            environment is this process's less `BASH_ENV` and `SHELLOPTS`, which would make bash write to standard
+            error; past 600 s the session's process group is killed and the launcher reaped before the case fails."""
             starts.append(campaign)
-            manifest, written, receipt = (self.state / f"package-{len(starts)}.{name}"
-                                          for name in ("manifest.json", "campaign.json", "receipt.json"))
-            manifest.write_text(json.dumps(self.manifest))
+            written, receipt = (self.state / f"package-{len(starts)}.{name}"
+                                for name in ("campaign.json", "receipt.json"))
             written.write_text(json.dumps(campaign))
-            argv = ["bash", str(ROOT / "scripts/tool.sh"), "recovery-packages", "judge", "--manifest", str(manifest),
-                    "--campaign", str(written), "--output", str(receipt)]
-            try:
-                run = subprocess.run(argv, cwd=ROOT, stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                                     timeout=600)
-            except subprocess.TimeoutExpired:
-                self.fail("recovery-packages judge ran past 600 s")
-            self.assertEqual((run.returncode, run.stderr), (1, ""), run.stdout)
+            argv = ["bash", str(ROOT / "scripts/tool.sh"), "recovery-packages", "judge", "--manifest",
+                    str(self.write_manifest()), "--campaign", str(written), "--output", str(receipt)]
+            env = {key: value for key, value in os.environ.items() if key not in ("BASH_ENV", "SHELLOPTS")}
+            with subprocess.Popen(argv, cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, text=True, start_new_session=True) as child:
+                try:
+                    out, err = child.communicate(timeout=600)
+                except subprocess.TimeoutExpired:
+                    os.killpg(child.pid, signal.SIGKILL)
+                    child.wait()
+                    self.fail("recovery-packages judge ran past 600 s")
+            self.assertEqual((child.returncode, err), (1, ""), out)
             return json.loads(receipt.read_text())
 
         evidence = self.state / "evidence.json"

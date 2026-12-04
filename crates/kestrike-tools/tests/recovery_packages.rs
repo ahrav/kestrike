@@ -1,9 +1,10 @@
 #![cfg(target_os = "linux")]
 //! The tools binary runs `recovery-packages -h` in a child with SIGXFSZ unblocked at its default
-//! action. The limited arm opens standard output for append on a file of `LIMIT` bytes and sets the
+//! action and standard output opened for append on a file of `LIMIT` bytes. The limited arm sets the
 //! child's soft file size limit to `LIMIT`: once the root has ignored SIGXFSZ, the help's write returns
 //! `EFBIG` and the binary exits 120 with the failed write's line. The control arm keeps the test
-//! process's soft file size limit and gives the child a new file: the binary exits 0 with the help text.
+//! process's soft file size limit of at least `2 * LIMIT` bytes: the binary exits 0 and appends the
+//! help text.
 
 use std::fs::{self, File};
 use std::io;
@@ -52,6 +53,17 @@ impl Drop for Scratch {
     }
 }
 
+fn sized(path: &Path) -> File {
+    let file = File::options()
+        .append(true)
+        .create_new(true)
+        .open(path)
+        .expect("the output file is made");
+    file.set_len(LIMIT)
+        .expect("the output file takes its length");
+    file
+}
+
 /// `ran` starts `kestrike-tools <checkout> recovery-packages -h` with standard output on `out` and
 /// standard error on a new file `err`, and in the child SIGXFSZ unblocked at its default action, a
 /// core limit of 0 and, where `limit` is given, the soft file size limit `limit` under the inherited
@@ -91,12 +103,11 @@ fn ran(out: File, err: &Path, limit: Option<u64>) -> (ExitStatus, Vec<u8>) {
     (status, fs::read(err).expect("the error file reads"))
 }
 
-/// The limited arm attempts to append the help text to a file of exactly `LIMIT` bytes under a soft
-/// file size limit of `LIMIT` in the child: the binary exits 120, the file keeps its length, and
-/// standard error names `standard output` with the system's text for `EFBIG`. The control arm
-/// inherits the test process's soft file size limit and writes to a new empty file: the binary exits
-/// 0 with the help text and an empty standard error. `ran` fails the case and names the signal where
-/// a signal ends either arm.
+/// Each arm gives the child a file of `LIMIT` zero bytes opened for append. Under a soft file size
+/// limit of `LIMIT` in the child the binary exits 120, the file keeps its length, and standard error
+/// names `standard output` with the system's text for `EFBIG`. Under the test process's soft file size
+/// limit the binary exits 0 with an empty standard error, and the help text follows the file's `LIMIT`
+/// zero bytes. `ran` fails the case and names the signal where a signal ends either arm.
 #[test]
 fn help_past_the_file_size_limit_exits_120_and_without_a_limit_exits_0() {
     let mut bounds = libc::rlimit {
@@ -107,20 +118,14 @@ fn help_past_the_file_size_limit_exits_120_and_without_a_limit_exits_0() {
     let read = unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &mut bounds) };
     assert_eq!(read, 0, "{}", io::Error::last_os_error());
     assert!(
-        bounds.rlim_cur == libc::RLIM_INFINITY || bounds.rlim_cur >= LIMIT,
-        "the soft file size limit of {} bytes is below the {LIMIT} bytes of the limited arm",
-        bounds.rlim_cur
+        bounds.rlim_cur == libc::RLIM_INFINITY || bounds.rlim_cur >= 2 * LIMIT,
+        "the soft file size limit of {} bytes is below the {} bytes of the control arm",
+        bounds.rlim_cur,
+        2 * LIMIT
     );
     let scratch = Scratch::new();
     let limited = scratch.0.join("limited");
-    let full = File::options()
-        .append(true)
-        .create_new(true)
-        .open(&limited)
-        .expect("the limited arm's output file is made");
-    full.set_len(LIMIT)
-        .expect("the limited arm's output file takes its length");
-    let (status, err) = ran(full, &scratch.0.join("limited.err"), Some(LIMIT));
+    let (status, err) = ran(sized(&limited), &scratch.0.join("limited.err"), Some(LIMIT));
     assert_eq!(
         (status.code(), String::from_utf8_lossy(&err).into_owned()),
         (
@@ -131,10 +136,14 @@ fn help_past_the_file_size_limit_exits_120_and_without_a_limit_exits_0() {
     let length = fs::metadata(&limited).expect("the output file's length reads");
     assert_eq!(length.len(), LIMIT);
     let control = scratch.0.join("control");
-    let out = File::create_new(&control).expect("the control arm's output file is made");
-    let (status, err) = ran(out, &scratch.0.join("control.err"), None);
+    let (status, err) = ran(sized(&control), &scratch.0.join("control.err"), None);
     assert_eq!((status.code(), err), (Some(0), Vec::new()));
-    let help = fs::read_to_string(&control).expect("the help text reads");
+    let written = fs::read(&control).expect("the control arm's output file reads");
+    let at = usize::try_from(LIMIT).expect("LIMIT fits a usize");
+    assert!(written.len() > at, "the control arm appended nothing");
+    let (zeros, help) = written.split_at(at);
+    assert!(zeros.iter().all(|&byte| byte == 0));
+    let help = String::from_utf8_lossy(help);
     assert!(
         help.starts_with("usage: recovery-packages [-h] {check,judge} ...\n"),
         "{help}"
