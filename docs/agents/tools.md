@@ -253,7 +253,13 @@ under the `python3` of the host's `PATH`, with a test executable and a `cargo` t
 `crates/kestrike-tools/tests/red_green/children.rs` links /usr/bin/python3 into the one directory of a
 case's `PATH` in two cases and starts `python3` on a stub runner in a third. One case of
 `crates/kestrike-tools/tests/pre_push_checks/row_unit.rs` starts a `python3` of the host's `PATH` from
-its row's stub and is skipped where none loads `ctypes`.
+its row's stub and is skipped where none loads `ctypes`. One case of
+`crates/kestrike-tools/tests/readiness.rs`,
+`the_launcher_s_check_of_the_checkout_exits_0_with_an_empty_standard_error`, starts the tool `readiness`
+on the checkout itself as `bash scripts/tool.sh readiness check`: the launcher builds into the checkout's
+`target`, and the tool's `check` starts Cargo for the source lister, the `python3` of the host's `PATH`
+for a Python source's declarations, and Git. It is the one case that runs the whole check over the
+committed catalog and record, and `docs/DECISIONS.md` holds its ruling.
 
 In both directories the build script checks each entry whose name starts with a byte other than `.` and
 that is a directory, a link to one, or named `*.rs`; the directory's own root (`src/tools/mod.rs`,
