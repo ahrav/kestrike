@@ -2585,6 +2585,7 @@ fn a_refusal_or_a_fault_of_the_samples_reader_is_the_cells_reason() {
             Refusal::fault(Text::from("the reader faults")),
             "the reader faults",
         ),
+        (Refusal::unfit(), "MemoryError: "),
     ] {
         let failing = move |_: &[u8], _: &Text, _: &Value, _: &Value, _: f64| Err(failure.clone());
         let seams = Seams::default().pair(bound(&cell)).reader(failing);

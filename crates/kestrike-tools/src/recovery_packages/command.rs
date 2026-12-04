@@ -82,10 +82,10 @@ const fn value(names: &'static [&'static str], required: bool) -> Opt {
 ///
 /// `check` parses one JSON document, the manifest; `judge` parses the manifest, the campaign and the
 /// receipt of each run whose read succeeds, 66 documents at most. Each parse takes an integer token
-/// of at most [`json::MAX_INTEGER_DIGITS`] digits, 4,300, where the script takes one up to the limit
+/// of at most [`json::MAX_INTEGER_DIGITS`](crate::json::MAX_INTEGER_DIGITS) digits, 4,300, where the script takes one up to the limit
 /// that `PYTHONINTMAXSTRDIGITS` or `-X int_max_str_digits` sets for its interpreter, so under
 /// another limit either side refuses a document the other reads. Each parse reads nesting up to
-/// [`json::MAX_DEPTH`] levels, where the script refuses a document once its nesting reaches the
+/// [`json::MAX_DEPTH`](crate::json::MAX_DEPTH) levels, where the script refuses a document once its nesting reaches the
 /// interpreter's recursion limit. With Python 3.9's default limit of 1,000, JSON nesting reaches
 /// that limit a few levels short of 1,000. `run` writes each stream's text as UTF-8 bytes, where the
 /// script encodes it through the stream's encoding (`PYTHONIOENCODING`, the locale), with

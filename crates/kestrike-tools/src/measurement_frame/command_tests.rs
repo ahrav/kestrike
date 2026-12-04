@@ -2466,25 +2466,37 @@ fn a_campaign_whose_value_finds_no_room_is_refused_and_the_earlier_receipt_stays
         scratch.0.join("campaign.json"),
         scratch.0.join("receipt.json"),
     );
-    let text = padded(&json::line(&campaign.value), "cells");
-    written(&path, text.as_bytes());
+    let plain = json::line(&campaign.value);
+    let text = padded(&plain, "cells");
+    written(&path, plain.as_bytes());
     written(&output, b"earlier\n");
     let tree = Tree::committed(&[], &[]);
     let args: Vec<OsString> = vec![
         "report".into(),
         "--campaign".into(),
-        path.into(),
+        path.clone().into(),
         "--output".into(),
         output.clone().into(),
     ];
     let mut sources = tree.sources();
-    let (mut out, mut err) = (Vec::new(), Vec::new());
-    let exit = limited(UNFIT_LIMIT, || {
-        command(&top(), &args, &mut sources, &mut report, &mut out, &mut err)
-    });
+    let mut limited_run = || {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let exit = limited(UNFIT_LIMIT, || {
+            command(&top(), &args, &mut sources, &mut report, &mut out, &mut err)
+        });
+        (exit, out, String::from_utf8(err).expect("UTF-8"))
+    };
     assert_eq!(
-        (exit, out.as_slice(), err.as_slice()),
-        (2, &b""[..], &b"measurement-frame: refused: \n"[..])
+        limited_run(),
+        (1, Vec::new(), String::new()),
+        "the campaign without its padding is reported under the limit"
+    );
+    for (file, bytes) in [(&path, text.as_bytes()), (&output, &b"earlier\n"[..])] {
+        replaced(file, bytes);
+    }
+    assert_eq!(
+        limited_run(),
+        (2, Vec::new(), "measurement-frame: refused: \n".to_owned())
     );
     assert_eq!(
         std::fs::read(&output).expect("the receipt reads"),

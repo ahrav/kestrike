@@ -29,7 +29,7 @@ use crate::paths::tests::{Scratch, names_in};
 use crate::python::hexdigest;
 use crate::recovery_packages::campaign_support::campaign_of;
 use crate::recovery_packages::repeat_support::{
-    MANIFEST, REVISION, Run, campaign, create, write_run,
+    MANIFEST, REVISION, Run, campaign, create, rewrite, write_run,
 };
 use crate::text::Text;
 
@@ -1268,25 +1268,37 @@ fn a_campaign_whose_value_finds_no_room_is_refused_and_the_earlier_receipt_stays
     let zeros = vec!["0"; 1_000_000].join(",");
     let text = empty.replace("\"runs\": []", &format!("\"runs\": [{zeros}]"));
     assert_ne!(text, empty, "the campaign lists its runs");
-    create(&path, text.as_bytes());
+    create(&path, empty.as_bytes());
     create(&output, b"earlier\n");
     let args: Vec<OsString> = vec![
         "judge".into(),
         "--campaign".into(),
-        path.into(),
+        path.clone().into(),
         "--output".into(),
         output.clone().into(),
     ];
     let ran = |limit: usize| {
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let exit = limited(limit, || command(&top(), &args, &mut out, &mut err));
-        assert_eq!(fs::read(&output).expect("the receipt reads"), b"earlier\n");
         assert_eq!(names_in(&scratch.0), ["campaign.json", "package.json"]);
-        (exit, out, String::from_utf8(err).expect("UTF-8"))
+        let kept = fs::read(&output).expect("the receipt reads") == b"earlier\n";
+        (exit, out, String::from_utf8(err).expect("UTF-8"), kept)
     };
     assert_eq!(
         ran(UNFIT_LIMIT),
-        (2, Vec::new(), "recovery-packages: refused: \n".to_owned())
+        (1, Vec::new(), String::new(), false),
+        "the campaign without its padding is judged under the limit and its receipt written"
+    );
+    rewrite(&path, text.as_bytes());
+    rewrite(&output, b"earlier\n");
+    assert_eq!(
+        ran(UNFIT_LIMIT),
+        (
+            2,
+            Vec::new(),
+            "recovery-packages: refused: \n".to_owned(),
+            true
+        )
     );
     assert_eq!(
         ran(usize::MAX),
@@ -1295,7 +1307,8 @@ fn a_campaign_whose_value_finds_no_room_is_refused_and_the_earlier_receipt_stays
             Vec::new(),
             refused(
                 "the campaign lists 1000000 runs, more than the 64 repeats a package may declare"
-            )
+            ),
+            true
         )
     );
 }

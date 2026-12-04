@@ -2831,7 +2831,6 @@ fn a_receipt_whose_value_finds_no_room_makes_its_repeat_missing_and_the_next_is_
     let mut c = Campaigns::new("an-unfit-receipt");
     let (first, written) = c.write(1, &Run::new("CR-1"));
     let receipt = std::fs::read_to_string(&written.receipt).expect("the receipt reads");
-    rewrite(&written.receipt, padded(&receipt, "pad").as_bytes());
     let runs = [first, c.run(2, &Run::new("CR-1"))];
     let judged = |limit: usize| {
         let campaign = shaped(&[("runs", Value::Array(runs.to_vec()))]);
@@ -2850,6 +2849,9 @@ fn a_receipt_whose_value_finds_no_room_makes_its_repeat_missing_and_the_next_is_
         .expect("the campaign is judged")
     };
     let unheld = "repeat 1 is missing evidence and the campaign records no stop at it";
+    let fitting = judged(UNFIT_LIMIT);
+    assert_eq!(missing(&fitting, 0), "", "the receipt without its padding");
+    rewrite(&written.receipt, padded(&receipt, "pad").as_bytes());
     let unfit = judged(UNFIT_LIMIT);
     assert_eq!(missing(&unfit, 0), "MemoryError: ");
     assert!(has(&unfit, unheld), "{:?}", reasons(&unfit));
