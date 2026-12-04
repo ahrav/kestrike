@@ -18,13 +18,15 @@ pub enum Outcome {
     Failed,
     /// A step refused the run's inputs or a harness resource.
     Rejected,
-    /// The console closed with no ready line.
+    /// The console closed with no ready line, or the handshake deadline passed with no ready line on
+    /// an open console.
     Handshake,
     /// The console closed with a ready line and no guest exit.
     Crashed,
     /// A signal ended the run.
     Interrupted,
-    /// The guest outlived the run deadline.
+    /// The console stayed open past the run deadline, or QEMU outlived its grace period after the
+    /// console closed.
     Deadline,
 }
 
@@ -97,7 +99,7 @@ impl Stop {
 pub enum RunFault {
     /// The named stream of `<qemu> --version` holds bytes that are no UTF-8.
     VersionText(&'static str),
-    /// The run failed to create or write `guest.json` at the given path.
+    /// The run failed to create, write or close `guest.json` at the given path.
     Record(PathBuf, io::Error),
     /// The reservation for the text of `guest.json` failed.
     Memory(json::Unfit),

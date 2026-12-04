@@ -1,19 +1,20 @@
-//! Beyond the recorded rows, these cases verify that [`check`] rejects an ignored SIGCHLD before the
-//! version probe starts and that [`sha256`] reads from the descriptor `check` opened.
-
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::process::ExitStatusExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 
-use super::{Accel, Args, Ended, Outcome, Run, Stop, check, guest_argv, remove_tree, sha256};
+use super::check::{capture_failed, settled_after};
+use super::{
+    Accel, Args, Ended, Outcome, Run, RunFault, Stop, check, guest_argv, remove_tree, sha256,
+};
 use crate::fixtures::tests::script;
 use crate::json::{self, Integer, Value};
 use crate::paths::tests::Scratch;
+use crate::process::tests::Held;
 use crate::process::{self, SIGCHLD_IGNORED};
 use crate::python;
 use crate::restart::{Start, started_again};
@@ -87,7 +88,6 @@ fn an_ignored_sigchld_is_refused_before_the_version_starts() {
     match check(&args) {
         Err(Ended::Stopped(stop)) if ignored => {
             assert_eq!(stop, Stop::rejected(SIGCHLD_IGNORED));
-            assert_eq!(stop.outcome(), Outcome::Rejected);
         }
         Ok(checked) if !ignored => {
             assert_eq!(checked.version(), "QEMU emulator version 9.2.0 (stand-in)");
@@ -111,71 +111,107 @@ fn an_ignored_sigchld_is_refused_before_the_version_starts() {
 
 const SIGCHLD_ROLE: &str = "GUEST_SIGCHLD_STARTED";
 
-#[test]
-fn the_sigchld_case_refuses_where_its_runner_ignores_sigchld() {
-    let start = Start::new(SIGCHLD_ROLE);
-    let named = format!("{SIGCHLD_ROLE}={}", start.place().display());
-    crate::restart::passes_under(
-        module_path!(),
-        "an_ignored_sigchld_is_refused_before_the_version_starts",
-        &["--ignore-signal=CHLD", named.as_str()],
-    );
+/// `restarted` runs `case` of `module` alone under `/usr/bin/env` with `options` and the start
+/// variable `role`, and fails where the case did not claim its start.
+pub(super) fn restarted(module: &str, case: &str, role: &str, options: &[&str]) {
+    let start = Start::new(role);
+    let named = format!("{role}={}", start.place().display());
+    let mut words = options.to_vec();
+    words.push(named.as_str());
+    crate::restart::passes_under(module, case, &words);
     assert!(start.taken(), "the role claimed its start");
 }
 
-/// Files renamed over the kernel's and the initrd's paths after `check` leave both digests of
-/// [`Run::inputs`] as they were, while a fresh open of each path reads the new bytes.
 #[test]
-fn the_kernel_and_the_initrd_are_hashed_through_the_files_check_opened() {
-    let scratch = Scratch::new("guest-digest");
+fn the_sigchld_case_refuses_where_its_runner_ignores_sigchld() {
+    restarted(
+        module_path!(),
+        "an_ignored_sigchld_is_refused_before_the_version_starts",
+        SIGCHLD_ROLE,
+        &["--ignore-signal=CHLD"],
+    );
+}
+
+#[test]
+fn check_refuses_by_the_earlier_of_two_failing_conditions() {
+    let scratch = Scratch::new("guest-order");
     inputs_in(&scratch.0, VERSION);
-    let args = args_in(&scratch.0);
-    let checked = check(&args).expect("the inputs pass");
-    for (path, bytes) in [
-        (&args.kernel, "another kernel"),
-        (&args.initrd, "another initrd"),
-    ] {
-        fs::write(scratch.0.join("other"), bytes).expect("the other file is written");
-        fs::rename(scratch.0.join("other"), path).expect("the input is replaced");
-        let fresh = fs::File::open(path).expect("the path opens");
-        assert_eq!(
-            sha256(fresh).expect("read"),
-            python::hexdigest(bytes.as_bytes())
-        );
+    let missing = scratch.0.join("missing");
+    let named = |flag: &str, tail: &str| format!("{flag} {} {tail}", missing.display());
+    let pairs = [
+        (
+            Args {
+                handshake_seconds: Integer::from(700u64),
+                kernel: missing.clone(),
+                ..args_in(&scratch.0)
+            },
+            "the handshake deadline exceeds the run deadline".to_owned(),
+        ),
+        (
+            Args {
+                kernel: missing.clone(),
+                initrd: missing.clone(),
+                ..args_in(&scratch.0)
+            },
+            named("--kernel", "is not a readable file"),
+        ),
+        (
+            Args {
+                initrd: missing.clone(),
+                qemu: missing.clone(),
+                ..args_in(&scratch.0)
+            },
+            named("--initrd", "is not a readable file"),
+        ),
+        (
+            Args {
+                qemu: missing.clone(),
+                accel: Accel::Kvm,
+                ..args_in(&scratch.0)
+            },
+            named("--qemu", "is not an executable file"),
+        ),
+    ];
+    for (args, sentence) in pairs {
+        let Err(Ended::Stopped(stop)) = check(&args) else {
+            panic!("{sentence}: the arrangement is refused");
+        };
+        assert_eq!(stop, Stop::rejected(sentence.as_str()));
     }
-    let run = Run::new(args);
-    let inputs = run
-        .inputs(checked.kernel, checked.initrd)
-        .expect("the inputs hash");
-    let digests: Vec<(&str, &str)> = inputs
-        .iter()
-        .map(|input| (input.name, input.sha256.as_str()))
-        .collect();
-    let (kernel, initrd) = (
-        python::hexdigest(b"bzImage"),
-        python::hexdigest(b"initrd.img"),
-    );
-    assert_eq!(
-        digests[1..],
-        [("kernel", kernel.as_str()), ("initrd", initrd.as_str())]
-    );
+}
+
+#[test]
+fn the_version_s_streams_are_judged_standard_output_first_and_whole() {
+    let scratch = Scratch::new("guest-streams");
+    inputs_in(&scratch.0, VERSION);
+    for (body, stream) in [
+        ("printf '\\377'\nprintf '\\377' >&2\n", "standard output"),
+        (
+            "echo 'QEMU 1'\nprintf '\\377' >&2\nexit 1\n",
+            "standard error",
+        ),
+        ("printf 'QEMU 1\\n\\377'\n", "standard output"),
+    ] {
+        let guard = "[ \"$#\" = 1 ] && [ \"$1\" = --version ] || exit 64\n";
+        script(
+            &scratch.0.join("qemu"),
+            &format!("#!/bin/sh\n{guard}{body}"),
+        );
+        match check(&args_in(&scratch.0)) {
+            Err(Ended::Fault(fault)) => {
+                assert!(
+                    matches!(fault, RunFault::VersionText(got) if got == stream),
+                    "{body}"
+                );
+                assert_eq!(fault.to_string(), RunFault::VersionText(stream).to_string());
+            }
+            other => panic!("{body}: {other:?}"),
+        }
+    }
 }
 
 pub(super) fn alive(pid: u32) -> bool {
     Path::new(&format!("/proc/{pid}")).exists()
-}
-
-/// When `try_wait` returns `Ok(None)` during drop, `Held` calls `kill` and then `wait`, also while a
-/// failed assertion unwinds.
-struct Held(Child);
-
-impl Drop for Held {
-    fn drop(&mut self) {
-        if matches!(self.0.try_wait(), Ok(None)) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
 }
 
 fn sleeper() -> Held {
@@ -195,11 +231,11 @@ fn sleeper() -> Held {
 #[test]
 fn ended_kills_and_reaps_the_child_a_failed_capture_left() {
     let mut held = sleeper();
-    let pid = held.0.id();
+    let pid = held.id();
     let running = alive(pid);
-    let said = super::check::ended(&mut held.0, &"a poll failed");
+    let said = super::check::ended(&mut held, &"a poll failed");
     let gone = !alive(pid);
-    let status = held.0.try_wait();
+    let status = held.try_wait();
     assert!(running);
     assert_eq!(said, "its capture failed: a poll failed");
     assert!(gone);
@@ -207,21 +243,43 @@ fn ended_kills_and_reaps_the_child_a_failed_capture_left() {
     assert_eq!(signal, Some(libc::SIGKILL));
 }
 
+/// The running child `held` stands for a process that took the id of a child another waiter reaped.
+/// `capture_failed` reports `ECHILD`, and `settled_after` returns the poll's `ECHILD`; both leave
+/// `held` running.
 #[test]
-fn ended_sends_no_signal_once_its_poll_fails() {
+fn a_lost_child_s_id_gets_no_poll_and_no_signal() {
     let mut held = sleeper();
-    let pid = libc::pid_t::try_from(held.0.id()).expect("a pid fits");
-    // SAFETY: `kill` takes the id of this case's own unreaped child and a signal number.
-    assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
-    let mut status = 0;
-    // SAFETY: `waitpid` reaps this case's own child and writes one `c_int` into `status`, a live local.
-    assert_eq!(unsafe { libc::waitpid(pid, &raw mut status, 0) }, pid);
-    let said = super::check::ended(&mut held.0, &"lost");
     let lost = io::Error::from_raw_os_error(libc::ECHILD);
+    let said = capture_failed(&mut held, &io::Error::from_raw_os_error(libc::ECHILD));
+    assert_eq!(said, format!("its capture failed: {lost}"));
+    let polled = Err(io::Error::from_raw_os_error(libc::ECHILD));
+    let ended = settled_after(polled, held.id(), || panic!("a failed poll ends nothing"));
     assert_eq!(
-        said,
-        format!("its capture failed: lost, and its end failed: {lost}")
+        ended.map_err(|error| error.raw_os_error()),
+        Err(Some(libc::ECHILD))
     );
+    assert!(matches!(held.try_wait(), Ok(None)), "the child still runs");
+}
+
+/// A stop report leaves its child unreaped, so `settled_after` sends SIGKILL by the id and reaps
+/// it; the control arm, an exit report, leaves the same running child as it is.
+#[test]
+fn a_stopped_status_has_its_child_killed_and_reaped_by_its_id() {
+    let mut held = sleeper();
+    let id = held.id();
+    let exited = ExitStatus::from_raw(0);
+    settled_after(Ok(Some(exited)), id, || panic!("an exit ends nothing")).expect("settled");
+    assert!(
+        matches!(held.try_wait(), Ok(None)),
+        "the control arm leaves the child running"
+    );
+    let stopped = ExitStatus::from_raw(libc::SIGSTOP << 8 | 0x7f);
+    assert_eq!(stopped.stopped_signal(), Some(libc::SIGSTOP));
+    settled_after(Ok(Some(stopped)), id, || {
+        panic!("a stop is ended by its id")
+    })
+    .expect("ended");
+    assert!(!alive(id), "the child is reaped");
 }
 
 /// A regular file the caller may execute whose interpreter does not exist passes the path checks and
@@ -286,7 +344,7 @@ fn a_comma_in_the_backing_path_stands_unescaped_in_the_drive_word() {
     );
 }
 
-const BARE_ROLE: &str = "GUEST_BARE_STARTED";
+pub(super) const BARE_ROLE: &str = "GUEST_BARE_STARTED";
 
 /// Started with its working directory holding one `qemu-bare` and `PATH` naming another, the case
 /// finds the version of the program on `PATH` and the digest and path of the one in the working
@@ -302,17 +360,30 @@ fn a_bare_qemu_name_reads_the_version_from_path_and_the_digest_here() {
         ..args_in(&here)
     };
     let mut run = Run::new(args);
-    let tmp = here.join("tmp");
     let environment = super::Environment {
         run_id: Some("7".into()),
         run_attempt: None,
-        tmpdir: Some(tmp.into_os_string()),
+        tmpdir: Some("./tmp".into()),
         pid: 4242,
         wall: || 0,
     };
-    let ended = run.guest(&environment, |_, _| Ok(Outcome::Failed), remove_tree);
+    let handed = std::cell::RefCell::new(Vec::new());
+    let ended = run.guest(
+        &environment,
+        |_, argv| {
+            *handed.borrow_mut() = argv.to_vec();
+            Ok(Outcome::Failed)
+        },
+        remove_tree,
+    );
     assert!(matches!(ended, Ok(Outcome::Failed)), "{ended:?}");
     let record = run.record();
+    let (backing, _) = record.backing.clone().expect("the backing is named");
+    let backing = Path::new(backing.to_str().expect("UTF-8"));
+    let parent = backing.parent().and_then(Path::parent);
+    assert_eq!(parent, Some(here.join("tmp").as_path()));
+    let drive = format!("file={},if=none,id=volume,format=raw", backing.display());
+    assert_eq!(handed.borrow()[26].to_str(), Some(drive.as_str()));
     assert_eq!(record.qemu_version.as_deref(), Some("QEMU from PATH"));
     let qemu = &record.inputs.as_ref().expect("the inputs are recorded")[0];
     let local = fs::read(here.join("qemu-bare")).expect("the local stand-in reads");
@@ -331,21 +402,23 @@ fn a_bare_qemu_name_is_checked_here_and_started_from_path() {
     }
     fs::set_permissions(here.join("tmp"), fs::Permissions::from_mode(0o700)).expect("chmod");
     inputs_in(&here, VERSION);
+    let guard = "[ \"$#\" = 1 ] && [ \"$1\" = --version ] || exit 64\n";
     script(
         &here.join("qemu-bare"),
-        "#!/bin/sh\necho 'QEMU from the working directory'\n",
+        &format!("#!/bin/sh\n{guard}echo 'QEMU from the working directory'\n"),
     );
-    script(&bin.join("qemu-bare"), "#!/bin/sh\necho 'QEMU from PATH'\n");
+    script(
+        &bin.join("qemu-bare"),
+        &format!("#!/bin/sh\n{guard}echo 'QEMU from PATH'\n"),
+    );
     let chdir = format!("--chdir={}", here.display());
     let path = format!("PATH={}:/usr/bin:/bin", bin.display());
-    let start = Start::new(BARE_ROLE);
-    let named = format!("{BARE_ROLE}={}", start.place().display());
-    crate::restart::passes_under(
+    restarted(
         module_path!(),
         "a_bare_qemu_name_reads_the_version_from_path_and_the_digest_here",
-        &[chdir.as_str(), path.as_str(), named.as_str()],
+        BARE_ROLE,
+        &[chdir.as_str(), path.as_str()],
     );
-    assert!(start.taken(), "the role claimed its start");
     assert!(here.join("artifacts/7-1-guest").is_dir());
 }
 
@@ -357,5 +430,68 @@ fn sha256_reads_every_block_of_its_reader() {
     assert_eq!(
         sha256(&b""[..]).expect("read"),
         "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
+}
+
+pub(super) const STOPPED_ROLE: &str = "GUEST_STOPPED_VERSION_STARTED";
+const STOPPED_PID: &str = "GUEST_STOPPED_VERSION_PID";
+
+/// In its role the test executable writes its process id into the file `STOPPED_PID` names, makes
+/// its parent the tracer of its thread and replaces itself with `/usr/bin/sleep`, whose `execve`
+/// stops it with SIGTRAP; both outputs of the sleep are `/dev/null`.
+#[test]
+fn role_of_a_stopped_version() {
+    if started_again(STOPPED_ROLE).is_none() {
+        return;
+    }
+    let pid = std::env::var_os(STOPPED_PID).expect("the role is given its file");
+    fs::write(pid, std::process::id().to_string()).expect("the id is written");
+    let null = || {
+        fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/null")
+            .expect("/dev/null opens")
+    };
+    let mut sleep = Command::new("/usr/bin/sleep");
+    sleep.arg("30").stdout(null()).stderr(null());
+    crate::restart::trace_me();
+    panic!("the role is replaced: {}", sleep.exec());
+}
+
+/// The version's child stops for its tracer, the process that runs `check`, at its `execve`, with
+/// its standard output and standard error on `/dev/null`. `check` reads the stop as exit -5 and
+/// kills and reaps the child, whose `/proc` entry is gone when `check` returns.
+#[test]
+fn a_version_child_stopped_by_its_trace_is_killed_and_reaped() {
+    let scratch = Scratch::new("guest-stopped");
+    let start = Start::new(STOPPED_ROLE);
+    let pid = scratch.0.join("pid");
+    let exe = std::env::current_exe().expect("the test executable");
+    let (_, module) = module_path!()
+        .split_once("::")
+        .expect("a module of the crate");
+    let body = format!(
+        "[ \"$#\" = 1 ] && [ \"$1\" = --version ] || exit 64\nexec /usr/bin/env \
+         LLVM_PROFILE_FILE=/dev/null {STOPPED_ROLE}='{}' {STOPPED_PID}='{}' '{}' --exact \
+         {module}::role_of_a_stopped_version --test-threads=1 >/dev/null 2>&1\n",
+        start.place().display(),
+        pid.display(),
+        exe.display()
+    );
+    inputs_in(&scratch.0, &body);
+    let checked = check(&args_in(&scratch.0));
+    assert!(start.taken(), "the role claimed its start");
+    let Err(Ended::Stopped(stop)) = checked else {
+        panic!("a stopped version is refused: {checked:?}");
+    };
+    let reason = stop.reason().to_str().expect("a UTF-8 reason").to_owned();
+    assert!(
+        reason.ends_with(" --version failed: it exited -5"),
+        "{reason}"
+    );
+    let pid = fs::read_to_string(&pid).expect("the role wrote its id");
+    assert!(
+        !alive(pid.trim().parse().expect("a pid")),
+        "the child is reaped"
     );
 }

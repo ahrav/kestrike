@@ -1,25 +1,31 @@
 //! Beyond the recorded rows, these cases check the [`Run`] sequence, its directory's parent and its
 //! record. They also compare the registry's guest class with the inventory and the namespace cases.
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::io;
+use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, UNIX_EPOCH};
 
-use super::check_tests::{VERSION, args_in, inputs_in};
+use super::check_tests::{BARE_ROLE, STOPPED_ROLE, VERSION, args_in, inputs_in, restarted};
 use super::run::{abspath, parent_named, seconds_since_epoch};
 use super::{
     Ended, Environment, Outcome, Record, Run, RunFault, Stop, TEST, namespace_ids, remove_tree,
     wall_seconds,
 };
 use crate::chaos_replay::effective_user;
+use crate::fixtures::tests::script;
 use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
 use crate::python;
-use crate::restart::{Start, started_again};
+use crate::restart::started_again;
 use crate::text::Text;
 
 fn environment(tmpdir: Option<&Path>) -> Environment {
@@ -244,15 +250,16 @@ fn a_link_at_the_private_directory_s_name_stays() {
 }
 
 /// A panic of the supervision resumes behind one call of the removal, which removes the backing.
+/// `resume_unwind` starts the unwind without the panic hook, which would print its report.
 #[test]
 fn a_panic_of_the_supervision_resumes_behind_the_removal() {
     let scratch = bench("guest-panic");
     let removals = AtomicUsize::new(0);
     let mut run = Run::new(args_in(&scratch.0));
-    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let unwound = catch_unwind(AssertUnwindSafe(|| {
         run.guest(
             &environment(Some(&scratch.0.join("tmp"))),
-            |_, _| panic!("the supervision panics"),
+            |_, _| resume_unwind(Box::new("the supervision panics")),
             |private| {
                 removals.fetch_add(1, Ordering::SeqCst);
                 remove_tree(private);
@@ -272,10 +279,248 @@ fn a_panic_of_the_supervision_resumes_behind_the_removal() {
     assert!(left.is_empty());
 }
 
+/// A panic of the removal resumes behind the lookup that sets `backing_removed`, and where the
+/// supervision panicked as well, the supervision's payload resumes.
+#[test]
+fn a_panic_of_the_removal_yields_to_one_of_the_supervision() {
+    let scratch = bench("guest-removal-panic");
+    for (supervision_panics, payload) in [
+        (true, "the supervision panics"),
+        (false, "the removal panics"),
+    ] {
+        let mut run = Run::new(args_in(&scratch.0));
+        let unwound = catch_unwind(AssertUnwindSafe(|| {
+            run.guest(
+                &environment(Some(&scratch.0.join("tmp"))),
+                |_, _| {
+                    if supervision_panics {
+                        resume_unwind(Box::new("the supervision panics"))
+                    }
+                    Ok(Outcome::Failed)
+                },
+                |private| {
+                    remove_tree(private);
+                    resume_unwind(Box::new("the removal panics"))
+                },
+            )
+        }));
+        let resumed = unwound.expect_err("a panic resumes");
+        assert_eq!(resumed.downcast_ref::<&str>(), Some(&payload));
+        assert_eq!(run.record().backing_removed, Some(true));
+    }
+    assert_eq!(
+        fs::read_dir(scratch.0.join("tmp")).expect("lists").count(),
+        0
+    );
+}
+
+#[test]
+fn the_digests_read_the_paths_behind_the_version_s_capture() {
+    let scratch = bench("guest-digest");
+    for name in ["other-kernel", "other-initrd"] {
+        fs::write(scratch.0.join(name), name).expect("the replacement is written");
+    }
+    let moves = "d=\"${0%/*}\"\n/usr/bin/mv \"$d/other-kernel\" \"$d/bzImage\"\n\
+                 /usr/bin/mv \"$d/other-initrd\" \"$d/initrd.img\"\n";
+    script(
+        &scratch.0.join("qemu"),
+        &format!(
+            "#!/bin/sh\n{}",
+            VERSION.replacen("\necho", &format!("\n{moves}echo"), 1)
+        ),
+    );
+    let qemu = fs::read(scratch.0.join("qemu")).expect("the stand-in reads");
+    let mut run = Run::new(args_in(&scratch.0));
+    let tmp = scratch.0.join("tmp");
+    let ended = run.guest(
+        &environment(Some(&tmp)),
+        |_, _| Ok(Outcome::Failed),
+        remove_tree,
+    );
+    assert!(matches!(ended, Ok(Outcome::Failed)), "{ended:?}");
+    let inputs = run
+        .record()
+        .inputs
+        .as_ref()
+        .expect("the inputs are recorded");
+    let digests: Vec<(&str, &str)> = inputs
+        .iter()
+        .map(|input| (input.name, input.sha256.as_str()))
+        .collect();
+    let expected = [
+        python::hexdigest(&qemu),
+        python::hexdigest(b"other-kernel"),
+        python::hexdigest(b"other-initrd"),
+    ];
+    assert_eq!(
+        digests,
+        [
+            ("qemu", expected[0].as_str()),
+            ("kernel", expected[1].as_str()),
+            ("initrd", expected[2].as_str())
+        ]
+    );
+}
+
+/// A kernel that the version's stand-in removes fails at the digest's open, and one it replaces by
+/// a directory fails at the judgment of the opened file; both are refused harness resources
+/// before the run makes its directory.
+#[test]
+fn a_kernel_gone_by_the_digest_is_a_refused_harness_resource() {
+    for (step, error) in [
+        ("/usr/bin/rm \"$d/bzImage\"", libc::ENOENT),
+        (
+            "/usr/bin/rm \"$d/bzImage\" && /usr/bin/mkdir \"$d/bzImage\"",
+            libc::EISDIR,
+        ),
+    ] {
+        let scratch = bench("guest-gone");
+        let steps = format!("\nd=\"${{0%/*}}\"\n{step}\necho");
+        script(
+            &scratch.0.join("qemu"),
+            &format!("#!/bin/sh\n{}", VERSION.replacen("\necho", &steps, 1)),
+        );
+        let mut run = Run::new(args_in(&scratch.0));
+        let tmp = scratch.0.join("tmp");
+        let ended = run.guest(&environment(Some(&tmp)), |_, _| Ok(Outcome::Failed), |_| {});
+        let Err(Ended::Stopped(stop)) = ended else {
+            panic!("{step}: the kernel is refused: {ended:?}");
+        };
+        let refused = io::Error::from_raw_os_error(error);
+        assert_eq!(stop, Stop::resource(&refused), "{step}");
+        assert!(
+            run.dir().is_none() && !scratch.0.join("artifacts").exists(),
+            "{step}"
+        );
+    }
+}
+
+fn closed_failing_at(file: fs::File, name: &str) -> io::Result<()> {
+    let named = fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))?;
+    crate::fixtures::close(file)?;
+    if named.file_name() == Some(OsStr::new(name)) {
+        Err(io::Error::from_raw_os_error(libc::EIO))
+    } else {
+        Ok(())
+    }
+}
+
+/// A close that returns `EIO` for the initrd refuses before the run's directory, for the backing
+/// before the supervision with the private directory removed, and for `guest.json` is a
+/// `RunFault::Record` with that error.
+#[test]
+fn a_failed_close_is_refused_at_the_file_it_closed() {
+    let scratch = bench("guest-close");
+    let tmp = scratch.0.join("tmp");
+    let eio = Stop::resource(&io::Error::from_raw_os_error(libc::EIO));
+    let mut run = Run::new(args_in(&scratch.0));
+    run.close = |file| closed_failing_at(file, "initrd.img");
+    let ended = run.guest(&environment(Some(&tmp)), |_, _| Ok(Outcome::Failed), |_| {});
+    assert!(
+        matches!(ended, Err(Ended::Stopped(ref stop)) if *stop == eio),
+        "{ended:?}"
+    );
+    assert!(run.dir().is_none() && !scratch.0.join("artifacts").exists());
+    let mut run = Run::new(args_in(&scratch.0));
+    run.close = |file| closed_failing_at(file, "volume.raw");
+    let called = Cell::new(false);
+    let supervise = |_: &mut Run, _: &[OsString]| {
+        called.set(true);
+        Ok(Outcome::Failed)
+    };
+    let ended = run.guest(&environment(Some(&tmp)), supervise, remove_tree);
+    assert!(
+        matches!(ended, Err(Ended::Stopped(ref stop)) if *stop == eio),
+        "{ended:?}"
+    );
+    assert!(!called.get());
+    assert_eq!(run.record().backing_removed, Some(true));
+    assert_eq!(fs::read_dir(&tmp).expect("lists").count(), 0);
+    let mut run = Run::new(args_in(&scratch.0));
+    run.close = |file| closed_failing_at(file, "guest.json");
+    run.open(&environment(None)).expect("the directory is made");
+    let record = run.dir().expect("a directory").join("guest.json");
+    match run.finish(Outcome::Passed, None) {
+        Err(RunFault::Record(path, error)) => {
+            assert_eq!(path, record);
+            assert_eq!(error.raw_os_error(), Some(libc::EIO));
+        }
+        other => panic!("a failed close of guest.json is a fault: {other:?}"),
+    }
+}
+
+/// The parent's byte `0xff` reaches the kept-backing refusal as U+DCFF, and `guest.json` writes that
+/// reason with one `\udcff` escape.
+#[test]
+fn a_kept_backing_under_a_parent_that_is_no_utf8_keeps_its_byte() {
+    let scratch = bench("guest-kept-bytes");
+    let parent = scratch.0.join(OsStr::from_bytes(b"tmp\xff"));
+    fs::create_dir(&parent).expect("the parent is made");
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o700)).expect("chmod");
+    let mut run = Run::new(args_in(&scratch.0));
+    let ended = run.guest(
+        &environment(Some(&parent)),
+        |_, _| Ok(Outcome::Failed),
+        |_| {},
+    );
+    let Err(Ended::Stopped(stop)) = ended else {
+        panic!("the kept backing is refused: {ended:?}");
+    };
+    let private = fs::read_dir(&parent)
+        .expect("lists")
+        .next()
+        .expect("the private directory stands")
+        .expect("an entry")
+        .path();
+    let mut sentence = b"the host kept the backing under ".to_vec();
+    sentence.extend_from_slice(private.as_os_str().as_bytes());
+    assert_eq!(*stop.reason(), Text::from_os(OsStr::from_bytes(&sentence)));
+    run.finish(stop.outcome(), Some(stop.reason().clone()))
+        .expect("guest.json is written");
+    let text = fs::read_to_string(run.dir().expect("a directory").join("guest.json"))
+        .expect("guest.json reads");
+    let reason = text
+        .lines()
+        .find(|line| line.trim_start().starts_with("\"reason\""))
+        .expect("the record holds its reason");
+    assert_eq!(reason.matches("\\udcff").count(), 1, "{reason}");
+    assert!(!reason.contains("\\\\"), "{reason}");
+    remove_tree(&private);
+}
+
+/// When the `TMPDIR` path is missing, the refusal's reason holds the path and the lookup's error.
+/// The run keeps its directory, `run.record().backing` is `None`, and `finish` writes `guest.json`.
+#[test]
+fn a_tmpdir_that_names_nothing_is_refused_as_the_private_directory_parent() {
+    let scratch = bench("guest-no-parent");
+    let missing = scratch.0.join("missing");
+    let mut run = Run::new(args_in(&scratch.0));
+    let ended = run.guest(
+        &environment(Some(&missing)),
+        |_, _| Ok(Outcome::Failed),
+        |_| {},
+    );
+    let Err(Ended::Stopped(stop)) = ended else {
+        panic!("the parent is refused: {ended:?}");
+    };
+    let prefix = format!(
+        "the private directory cannot be made under {}: ",
+        missing.display()
+    );
+    let reason = stop.reason().to_str().expect("UTF-8").to_owned();
+    assert!(
+        reason.starts_with(&prefix) && reason.len() > prefix.len(),
+        "{reason}"
+    );
+    assert_eq!(run.record().backing, None);
+    run.finish(stop.outcome(), Some(stop.reason().clone()))
+        .expect("guest.json is written");
+    assert!(run.dir().expect("a directory").join("guest.json").is_file());
+}
+
 #[test]
 fn a_record_with_no_ready_line_and_no_guest_exit_misses_its_handshake() {
-    let scratch = bench("guest-judge");
-    let record = Record::new(&args_in(&scratch.0));
+    let record = Record::new(&args_in(Path::new("/scratch")));
     assert_eq!((record.ready.as_ref(), record.guest_exit), (None, None));
     assert_eq!(record.judge(&[]), Outcome::Handshake);
 }
@@ -303,8 +548,10 @@ fn a_backing_that_cannot_be_sized_is_a_refused_harness_resource() {
         unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &raw mut limit) },
         0
     );
+    let inherited = limit.rlim_cur;
     limit.rlim_cur = limit.rlim_max.min(1 << 20);
-    // SAFETY: `setrlimit` reads one `rlimit` through the pointer, which refers to a live local.
+    // SAFETY: `setrlimit` reads one `rlimit` through the pointer, which refers to a live local. The
+    // limit holds for the whole process, the test executable this case's driver started for it alone.
     assert_eq!(
         unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &raw const limit) },
         0
@@ -322,11 +569,8 @@ fn a_backing_that_cannot_be_sized_is_a_refused_harness_resource() {
     let Err(Ended::Stopped(stop)) = ended else {
         panic!("the backing is refused: {ended:?}");
     };
-    let reason = stop.reason().to_str().expect("UTF-8").to_owned();
-    assert!(
-        reason.starts_with("the host refused a harness resource: "),
-        "{reason}"
-    );
+    let efbig = io::Error::from_raw_os_error(libc::EFBIG);
+    assert_eq!(stop, Stop::resource(&efbig));
     assert!(!called.get());
     assert_eq!(run.record().argv, None);
     assert_eq!(run.record().backing_removed, Some(true));
@@ -339,18 +583,82 @@ fn a_backing_that_cannot_be_sized_is_a_refused_harness_resource() {
     assert!(written.get("argv").is_none());
     let cleanup = members(written.get("cleanup").expect("cleanup"));
     assert_eq!(cleanup.get("backing_removed"), Some(&Value::Bool(true)));
+    limit.rlim_cur = inherited;
+    // SAFETY: `setrlimit` reads one `rlimit` through the pointer, which refers to a live local.
+    assert_eq!(
+        unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &raw const limit) },
+        0
+    );
 }
 
 #[test]
 fn the_backing_case_runs_under_a_small_file_size_limit() {
-    let start = Start::new(FSIZE_ROLE);
-    let named = format!("{FSIZE_ROLE}={}", start.place().display());
-    crate::restart::passes_under(
+    restarted(
         module_path!(),
         "a_backing_that_cannot_be_sized_is_a_refused_harness_resource",
-        &["--ignore-signal=XFSZ", named.as_str()],
+        FSIZE_ROLE,
+        &["--ignore-signal=XFSZ"],
     );
-    assert!(start.taken(), "the role claimed its start");
+}
+
+const ENVIRONMENT_ROLE: &str = "GUEST_ENVIRONMENT_STARTED";
+const ENVIRONMENT_TMPDIR: &str = "GUEST_ENVIRONMENT_TMPDIR";
+
+#[test]
+fn the_process_environment_holds_the_values_its_starter_set() {
+    if started_again(ENVIRONMENT_ROLE).is_none() {
+        return;
+    }
+    let environment = Environment::of_process();
+    assert_eq!(environment.run_id, Some("7".into()));
+    assert_eq!(environment.run_attempt, Some(OsString::new()));
+    assert!(environment.tmpdir.is_some());
+    assert_eq!(environment.tmpdir, std::env::var_os(ENVIRONMENT_TMPDIR));
+}
+
+#[test]
+fn the_environment_case_runs_under_named_variables() {
+    let scratch = Scratch::new("guest-environment");
+    let tmpdir = format!("TMPDIR={}", scratch.0.display());
+    let expected = format!("{ENVIRONMENT_TMPDIR}={}", scratch.0.display());
+    restarted(
+        module_path!(),
+        "the_process_environment_holds_the_values_its_starter_set",
+        ENVIRONMENT_ROLE,
+        &[
+            "GITHUB_RUN_ID=7",
+            "GITHUB_RUN_ATTEMPT=",
+            tmpdir.as_str(),
+            expected.as_str(),
+        ],
+    );
+}
+
+/// Each role returns early when its start token is missing, so the file-size role leaves the
+/// limit of a shared test executable as it stands.
+#[test]
+fn the_guest_roles_run_only_behind_their_start_tokens() {
+    let checks = "kestrike_tools::guest_binder::check_tests";
+    for (module, case, role) in [
+        (
+            module_path!(),
+            "a_backing_that_cannot_be_sized_is_a_refused_harness_resource",
+            FSIZE_ROLE,
+        ),
+        (
+            module_path!(),
+            "the_process_environment_holds_the_values_its_starter_set",
+            ENVIRONMENT_ROLE,
+        ),
+        (
+            checks,
+            "a_bare_qemu_name_reads_the_version_from_path_and_the_digest_here",
+            BARE_ROLE,
+        ),
+        (checks, "role_of_a_stopped_version", STOPPED_ROLE),
+    ] {
+        crate::restart::runs_its_own_rows(module, case, role, &[], 0);
+    }
 }
 
 /// `Run::finish` creates `guest.json` exclusively, so an entry at its name is a [`RunFault::Record`].
@@ -407,11 +715,70 @@ fn the_process_environment_reads_its_three_variables_and_the_wall_clock() {
     assert_eq!(named.run_attempt, Some("GITHUB_RUN_ATTEMPT value".into()));
     assert_eq!(named.tmpdir, Some("TMPDIR value".into()));
     assert_eq!(named.pid, std::process::id());
+    let empty = Environment::of_lookup(|name| (name == "GITHUB_RUN_ATTEMPT").then(OsString::new));
+    assert_eq!(
+        (empty.run_id, empty.run_attempt, empty.tmpdir),
+        (None, Some(OsString::new()), None)
+    );
     let environment = Environment::of_process();
-    let before = wall_seconds();
-    let read = (environment.wall)();
-    let after = wall_seconds();
-    assert!((before..=after).contains(&read), "{before} {read} {after}");
+    let clock: fn() -> i64 = wall_seconds;
+    assert!(std::ptr::fn_addr_eq(environment.wall, clock));
+}
+
+/// With a per-request limit of half the byte length of `guest.json`, `finish` returns
+/// `RunFault::Memory` before it creates `guest.json`. With a limit of four times that length,
+/// `finish` writes the text of an unlimited `finish`. The text ends in one line feed.
+#[test]
+fn finish_returns_a_memory_fault_for_a_text_beyond_its_reservation() {
+    let scratch = Scratch::new("guest-memory");
+    let made = |name: &str| {
+        let mut run = Run::new(super::Args {
+            artifacts: scratch.0.join(name),
+            ..args_in(&scratch.0)
+        });
+        run.record_mut().reports = vec!["r".repeat(1000); 16];
+        run.open(&environment(None)).expect("the directory is made");
+        run
+    };
+    let mut free = made("free");
+    free.finish(Outcome::Failed, None)
+        .expect("guest.json is written");
+    let written = |run: &Run| fs::read(run.dir().expect("a directory").join("guest.json"));
+    let text = written(&free).expect("guest.json reads");
+    assert!(text.ends_with(b"}\n"), "one line feed ends the text");
+    let mut tight = made("tight");
+    let finished = crate::heap::limited(text.len() / 2, || tight.finish(Outcome::Failed, None));
+    assert!(matches!(finished, Err(RunFault::Memory(_))), "{finished:?}");
+    assert!(written(&tight).is_err());
+    let mut roomy = made("roomy");
+    let finished = crate::heap::limited(4 * text.len(), || roomy.finish(Outcome::Failed, None));
+    assert!(finished.is_ok(), "{finished:?}");
+    assert_eq!(written(&roomy).expect("guest.json reads"), text);
+}
+
+#[test]
+fn each_run_fault_names_its_cause() {
+    assert_eq!(
+        RunFault::VersionText("standard error").to_string(),
+        "the standard error of the version's capture is not UTF-8"
+    );
+    let taken = io::Error::from_raw_os_error(libc::EEXIST);
+    let record = RunFault::Record("/run/guest.json".into(), taken);
+    let taken = io::Error::from_raw_os_error(libc::EEXIST);
+    assert_eq!(
+        record.to_string(),
+        format!("the record /run/guest.json cannot be written: {taken}")
+    );
+    let value = Value::String(Text::from("text"));
+    let unfit = crate::heap::limited(0, || json::try_indented_by_nonfinite(&value, 2))
+        .expect_err("no reservation fits");
+    assert_eq!(
+        RunFault::Memory(unfit).to_string(),
+        format!(
+            "the record does not fit in memory: {} more bytes do not fit in memory",
+            unfit.bytes()
+        )
+    );
 }
 
 #[test]

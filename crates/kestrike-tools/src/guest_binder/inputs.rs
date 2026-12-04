@@ -1,4 +1,5 @@
-//! An [`Args`] can hold bounded values outside [`BOUNDS`] until [`super::check`] refuses them.
+//! An [`Args`] can hold bounded values outside [`BOUNDS`] until [`check`](fn@super::check) refuses
+//! them.
 
 use std::ffi::OsString;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -12,7 +13,9 @@ pub const TEST: &str = "bind::guest_tests::the_binder_binds_and_releases_the_gue
 pub const VOLUME: &str = "vol-0123456789abcdef0";
 /// The instance identity the guest reads as its board's asset tag.
 pub const INSTANCE: &str = "i-0123456789abcdef0";
+/// The model name the guest expects its NVMe controller to report.
 pub const MODEL: &str = "QEMU NVMe Ctrl";
+/// The PCI vendor and device id the guest expects of its NVMe controller.
 pub const PCI: &str = "1b36:0010";
 
 /// Each bounded member of [`Args`] by name, with its lowest and highest admitted value; [`Args::bounded`]
@@ -40,7 +43,7 @@ impl Accel {
     }
 }
 
-/// A run's command line as parsed. [`super::check`] validates the bounded members against
+/// A run's command line as parsed. [`check`](fn@super::check) validates the bounded members against
 /// [`BOUNDS`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Args {
@@ -99,8 +102,8 @@ pub fn guest_argv(args: &Args, backing: &Path) -> Vec<OsString> {
             args.accel.as_str()
         )),
         word("-cpu"),
-        // `max` passes the host's CPU features under KVM and every model feature under TCG, which
-        // gives the guest's userspace the x86-64-v2 instructions it is built for.
+        // The guest's userspace needs the x86-64-v2 instructions that QEMU's default CPU model
+        // lacks. `max` gives every model feature under TCG and the host's features under KVM.
         word("max"),
         word("-device"),
         word("intel-iommu,intremap=on,caching-mode=on"),

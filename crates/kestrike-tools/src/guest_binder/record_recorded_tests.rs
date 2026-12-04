@@ -1,11 +1,15 @@
 //! Each row of `record_recorded.json` holds a run's inputs, with markers in place of the recorder's
 //! scratch paths, and what the recorder read for them. The cases build the same inputs under a scratch
 //! directory of their own, run the same steps and compare, with the same markers in place of their own
-//! paths. When a recorded refusal's reason ends in interpreter text, the case checks only the prefix
-//! stored in `cut`.
+//! paths. When a recorded refusal's reason ends in interpreter text, the comparison with the recorded
+//! text stops at `cut`. For rows in `TAILS`, the cases also require the Rust reason to end with
+//! ` --version failed: <tail>`. The scratch directory's name holds an `é`, which the JSON writer
+//! escapes, so raw text and `guest.json` each match their own spelling of the scratch path.
 
 use std::cell::{Cell, RefCell};
+use std::ffi::OsString;
 use std::fs;
+use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -125,7 +129,7 @@ struct Bench {
 impl Bench {
     fn new() -> Self {
         let bench = Self {
-            scratch: Scratch::new("guest-record"),
+            scratch: Scratch::new("guest-record-é"),
         };
         let path = |name: &str| bench.scratch.0.join(name);
         for directory in ["in", "in/kernel-dir", "tmp", "locked"] {
@@ -171,13 +175,29 @@ impl Bench {
         )
     }
 
+    /// `marked` replaces the raw spelling of the scratch path, and `marked_json` the spelling the
+    /// JSON writer gives it.
     fn marked(&self, text: &str) -> String {
+        let raw = self.scratch.0.to_str().expect("UTF-8");
+        self.markers(&text.replace(raw, "<scratch>"))
+    }
+
+    fn marked_json(&self, text: &str) -> String {
         let raw = self.scratch.0.to_str().expect("UTF-8");
         let quoted = json::line(&Value::String(Text::from(raw)));
         let escaped = &quoted[1..quoted.len() - 1];
-        let text = text.replace(escaped, "<scratch>").replace(raw, "<scratch>");
-        let text = PRIVATE.replace_all(&text, "guest-binder-<private>");
+        self.markers(&text.replace(escaped, "<scratch>"))
+    }
+
+    fn markers(&self, text: &str) -> String {
+        let text = PRIVATE.replace_all(text, "guest-binder-<private>");
         text.replace(&format!("local-{WALL}-{PID}"), "local-<wall>-<pid>")
+    }
+
+    fn words(&self, argv: &[OsString]) -> Vec<String> {
+        argv.iter()
+            .map(|word| self.marked(word.to_str().expect("a UTF-8 word")))
+            .collect()
     }
 
     fn args(&self, row: &Object) -> Args {
@@ -296,6 +316,21 @@ fn stream_of(row: &str) -> &'static str {
     }
 }
 
+fn tail_holds(row: &str, reason: &str) {
+    if let Some((_, tail)) = TAILS.iter().find(|(name, _)| *name == row) {
+        let ending = format!(" --version failed: {tail}");
+        assert!(reason.ends_with(&ending), "{row}: {reason}");
+    }
+}
+
+fn exists(path: &Path) -> bool {
+    match fs::symlink_metadata(path) {
+        Ok(_) => true,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+        Err(error) => panic!("{}: {error}", path.display()),
+    }
+}
+
 /// The `qemu slow` child records its PID in `in/qemu-slow.pid`; after the loop the case verifies
 /// that `/proc` has no entry for that PID. The control case is
 /// `ended_kills_and_reaps_the_child_a_failed_capture_left`. The test compares the `kvm` row when the
@@ -319,20 +354,11 @@ fn every_recorded_check_gives_the_recorded_refusal_or_version_and_words() {
         match (check(&args), row.get("refused"), row.get("raised")) {
             (Err(Ended::Stopped(stop)), Some(refused), None) => {
                 bench.refusal(&stop, refused, name(&row));
-                if let Some((_, tail)) = TAILS.iter().find(|(row_name, _)| *row_name == name(&row))
-                {
-                    let reason = stop.reason().to_str().expect("a UTF-8 reason");
-                    assert!(
-                        reason.ends_with(&format!(" --version failed: {tail}")),
-                        "{reason}"
-                    );
-                }
+                tail_holds(name(&row), stop.reason().to_str().expect("a UTF-8 reason"));
                 if name(&row) == "qemu slow" {
                     let waited = started.elapsed();
-                    assert!(
-                        waited >= VERSION_LIMIT && waited < Duration::from_secs(30),
-                        "{waited:?}"
-                    );
+                    let bound = VERSION_LIMIT + Duration::from_secs(5);
+                    assert!(waited >= VERSION_LIMIT && waited < bound, "{waited:?}");
                 }
             }
             (Err(Ended::Fault(RunFault::VersionText(stream))), None, Some(raised)) => {
@@ -342,10 +368,7 @@ fn every_recorded_check_gives_the_recorded_refusal_or_version_and_words() {
             (Ok(checked), None, None) => {
                 assert_eq!(checked.version(), text_of(field(&row, "version")));
                 let backing = bench.scratch.0.join("volume.raw");
-                let words: Vec<String> = guest_argv(&args, &backing)
-                    .iter()
-                    .map(|word| bench.marked(word.to_str().expect("a UTF-8 word")))
-                    .collect();
+                let words = bench.words(&guest_argv(&args, &backing));
                 let recorded = strings(field(&row, "argv"));
                 assert_eq!(words, recorded, "{}", name(&row));
                 let kvm_args = Args {
@@ -354,10 +377,7 @@ fn every_recorded_check_gives_the_recorded_refusal_or_version_and_words() {
                 };
                 let mut expected = recorded.clone();
                 expected[2] = "q35,accel=kvm,kernel-irqchip=split".to_owned();
-                let words: Vec<String> = guest_argv(&kvm_args, &backing)
-                    .iter()
-                    .map(|word| bench.marked(word.to_str().expect("a UTF-8 word")))
-                    .collect();
+                let words = bench.words(&guest_argv(&kvm_args, &backing));
                 assert_eq!(words, expected, "{} under kvm", name(&row));
                 let Value::Object(value) = Record::new(&kvm_args).value() else {
                     panic!("a record is an object");
@@ -506,14 +526,15 @@ fn every_recorded_run_ends_with_the_recorded_lines_and_guest_json() {
         let handed = RefCell::new(Vec::new());
         let kept = RefCell::new(Vec::new());
         let mut run = Run::new(bench.args(&row));
+        let Value::Object(flags) = field(&row, "flags") else {
+            panic!("{label}: a row holds its flags");
+        };
+        let artifacts = PathBuf::from(bench.real(text_of(field(flags, "--artifacts"))));
         let ended = run.guest(
             &bench.environment(&row),
             |run, argv| {
                 called.set(true);
-                *handed.borrow_mut() = argv
-                    .iter()
-                    .map(|word| bench.marked(word.to_str().expect("a UTF-8 word")))
-                    .collect();
+                *handed.borrow_mut() = bench.words(argv);
                 apply(run.record_mut(), &supervised);
                 match &raised {
                     Some((code, reason)) => Err(Stop::new(OUTCOMES[*code], reason.as_str()).into()),
@@ -538,6 +559,8 @@ fn every_recorded_run_ends_with_the_recorded_lines_and_guest_json() {
                 );
                 assert_eq!(text_of(field(&row, "raised")), "UnicodeDecodeError");
                 assert!(run.dir().is_none() && !called.get(), "{label}");
+                let made = Value::Bool(exists(&artifacts));
+                assert_eq!(made, *field(&row, "artifacts"), "{label}");
                 continue;
             }
         }
@@ -554,11 +577,12 @@ fn every_recorded_run_ends_with_the_recorded_lines_and_guest_json() {
         let mut written = run
             .dir()
             .and_then(|dir| fs::read_to_string(dir.join("guest.json")).ok())
-            .map(|text| bench.marked(&text));
+            .map(|text| bench.marked_json(&text));
         let recorded = text_of(field(&row, "stdout"));
         match row.get("cut") {
             Some(cut) => {
                 assert!(stdout.starts_with(text_of(cut)), "{label}: {stdout}");
+                tail_holds(&label, stdout.trim_end_matches('\n'));
                 let (ours, theirs) = (reason_text(&stdout), reason_text(recorded));
                 written = written.map(|text| text.replace(&ours, &theirs));
             }
@@ -569,11 +593,8 @@ fn every_recorded_run_ends_with_the_recorded_lines_and_guest_json() {
             value => Some(text_of(value).to_owned()),
         };
         assert_eq!(written, expected, "{label}");
-        let Value::Object(flags) = field(&row, "flags") else {
-            panic!("{label}: a row holds its flags");
-        };
-        let artifacts = Path::new(&bench.real(text_of(field(flags, "--artifacts")))).exists();
-        assert_eq!(Value::Bool(artifacts), *field(&row, "artifacts"), "{label}");
+        let made = Value::Bool(exists(&artifacts));
+        assert_eq!(made, *field(&row, "artifacts"), "{label}");
         let left: Vec<String> = kept
             .borrow()
             .iter()

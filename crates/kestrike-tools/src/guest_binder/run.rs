@@ -71,12 +71,14 @@ pub struct Finished {
     pub record_line: Option<Text>,
 }
 
-/// [`Run::open`] creates the run's directory and sets `dir`.
+/// [`Run::open`] creates the run's directory and sets `dir`. `close` closes each file the run writes
+/// or hashes and returns the error of `close(2)`.
 #[derive(Debug)]
 pub struct Run {
     args: Args,
     record: Record,
     dir: Option<PathBuf>,
+    pub(super) close: fn(File) -> io::Result<()>,
 }
 
 impl Run {
@@ -86,6 +88,7 @@ impl Run {
             args,
             record,
             dir: None,
+            close,
         }
     }
 
@@ -105,8 +108,8 @@ impl Run {
     /// reading of `wall`, and `GITHUB_RUN_ATTEMPT` as given, `1` where it is unset. `open` creates
     /// missing parent directories. Where `mkdir` reports that an entry stands at a name, `open` tries
     /// the next suffix. A symbolic link to nothing at `--artifacts` or above it makes `mkdir` report
-    /// `AlreadyExists` for every candidate, so `open` rejects the path after trying `.2` through
-    /// `u64::MAX`.
+    /// `AlreadyExists` for every candidate, so `open` calls `mkdir` for each suffix from `.2` up to
+    /// `u64::MAX`, about 1.8e19 calls, before it rejects the path.
     ///
     /// # Errors
     ///
@@ -159,20 +162,21 @@ impl Run {
 
     /// `guest` runs [`check`], hashes the three inputs, opens the run's directory, makes the private
     /// directory and its sparse `volume.raw`, and passes the words [`guest_argv`] returns to
-    /// `supervise`. `remove` then runs on the private directory whatever `supervise` returned, also
-    /// where `supervise` panics, and `backing_removed` is `Some(true)` where `fs::metadata` of that
-    /// directory then fails. A panic of `supervise` resumes behind the removal.
+    /// `supervise`. `remove` then runs once on the private directory whatever `supervise` returned,
+    /// also where `supervise` panics, and `backing_removed` is `Some(true)` where `fs::metadata` of
+    /// that directory then fails. A panic of `supervise` or of `remove` resumes behind that lookup,
+    /// the one of `supervise` where both panic. A `Run` holds one attempt: a second call of `guest`
+    /// writes into the same record and keeps `dir` until `open` sets it again.
+    ///
+    /// A soft `RLIMIT_FSIZE` below the backing's size ends the process by SIGXFSZ at the backing's
+    /// `set_len` unless the caller first installs [`crate::stream::catch_file_size_signal`]. The
+    /// caller keeps the SIGCHLD disposition as [`check`](fn@check) requires it.
     ///
     /// # Errors
     ///
     /// `guest` returns the error from the first step that fails. If `supervise` returns an outcome
     /// and `fs::metadata` succeeds after `remove`, `guest` rejects the kept backing. `guest`
     /// propagates a `supervise` error unchanged.
-    ///
-    /// A soft `RLIMIT_FSIZE` below the backing's size ends the process by SIGXFSZ at the backing's
-    /// `set_len` unless the caller first installs [`crate::stream::catch_file_size_signal`]. The
-    /// caller keeps the SIGCHLD disposition stable and leaves [`check`](fn@check) the sole waiter for
-    /// the `<qemu> --version` child until `check` reaps it.
     pub fn guest(
         &mut self,
         environment: &Environment,
@@ -181,58 +185,52 @@ impl Run {
     ) -> Result<Outcome, Ended> {
         let Checked {
             version,
-            kernel,
-            initrd,
             backing_bytes: bytes,
         } = check(&self.args)?;
-        let inputs = self
-            .inputs(kernel, initrd)
-            .map_err(|error| Stop::resource(&error))?;
+        let inputs = self.inputs().map_err(|error| Stop::resource(&error))?;
         self.record.inputs = Some(inputs);
         self.record.qemu_version = Some(version);
         self.open(environment)?;
         let private = private(environment)?;
         let backing = private.join("volume.raw");
         self.record.backing = Some((Text::from_os(backing.as_os_str()), bytes));
-        let supervised = panic::catch_unwind(AssertUnwindSafe(|| {
-            File::create_new(&backing)
-                .and_then(|file| match file.set_len(bytes) {
-                    Ok(()) => close(file),
-                    Err(error) => Err(error),
-                })
-                .map_err(|error| Ended::from(Stop::resource(&error)))
-                .and_then(|()| {
-                    let argv = guest_argv(&self.args, &backing);
-                    let words = argv.iter().map(|word| Text::from_os(word)).collect();
-                    self.record.argv = Some(words);
-                    supervise(self, &argv)
-                })
+        let supervised = panic::catch_unwind(AssertUnwindSafe(|| -> Result<Outcome, Ended> {
+            let file = File::create_new(&backing).map_err(|error| Stop::resource(&error))?;
+            let sized = file.set_len(bytes);
+            let closed = (self.close)(file);
+            sized.and(closed).map_err(|error| Stop::resource(&error))?;
+            let argv = guest_argv(&self.args, &backing);
+            self.record.argv = Some(argv.iter().map(|word| Text::from_os(word)).collect());
+            supervise(self, &argv)
         }));
-        remove(&private);
+        let removal = panic::catch_unwind(AssertUnwindSafe(|| remove(&private)));
         let removed = fs::metadata(&private).is_err();
         self.record.backing_removed = Some(removed);
-        let outcome = supervised.unwrap_or_else(|panicked| panic::resume_unwind(panicked))?;
+        let outcome = match (supervised, removal) {
+            (Err(panicked), _) | (Ok(_), Err(panicked)) => panic::resume_unwind(panicked),
+            (Ok(outcome), Ok(())) => outcome?,
+        };
         if !removed {
             return Err(Stop::rejected(text!("the host kept the backing under ", private)).into());
         }
         Ok(outcome)
     }
 
-    pub(super) fn inputs(&self, kernel: File, initrd: File) -> io::Result<Vec<Input>> {
+    /// `inputs` opens `--qemu`, the kernel and the initrd in that order, each once, and hashes each
+    /// opened file through its descriptor once [`regular`] admits it.
+    pub(super) fn inputs(&self) -> io::Result<Vec<Input>> {
         let named = [
-            ("qemu", &self.args.qemu, None),
-            ("kernel", &self.args.kernel, Some(kernel)),
-            ("initrd", &self.args.initrd, Some(initrd)),
+            ("qemu", &self.args.qemu),
+            ("kernel", &self.args.kernel),
+            ("initrd", &self.args.initrd),
         ];
         let mut inputs = Vec::new();
-        for (name, path, opened) in named {
+        for (name, path) in named {
             let absolute = abspath(path)?;
-            let file = match opened {
-                Some(file) => file,
-                None => File::open(path)?,
-            };
-            let digest = sha256(&file)?;
-            close(file)?;
+            let file = File::open(path)?;
+            let digest = regular(&file).and_then(|()| sha256(&file));
+            let closed = (self.close)(file);
+            let digest = digest.and_then(|digest| closed.map(|()| digest))?;
             inputs.push(Input {
                 name,
                 path: Text::from_os(absolute.as_os_str()),
@@ -245,6 +243,9 @@ impl Run {
     /// `finish` writes `guest.json` into a directory [`Run::open`] made, by an exclusive create, as
     /// `json.dumps(record, indent=2, sort_keys=True)` and a line feed.
     ///
+    /// A soft `RLIMIT_FSIZE` below the record's size ends the process by SIGXFSZ at the write unless
+    /// the caller first installs [`crate::stream::catch_file_size_signal`].
+    ///
     /// # Errors
     ///
     /// `finish` returns [`RunFault::Record`] if creating, writing or closing `guest.json` fails, and
@@ -255,18 +256,18 @@ impl Run {
             None => None,
             Some(dir) => {
                 let path = dir.join("guest.json");
-                let mut text = json::try_indented_by_nonfinite(&self.record.value(), 2)
+                let text = json::try_indented_by_nonfinite(&self.record.value(), 2)
                     .map_err(RunFault::Memory)?;
-                text.push('\n');
                 File::create_new(&path)
-                    .and_then(|mut file| match file.write_all(text.as_bytes()) {
-                        Ok(()) => close(file),
-                        Err(error) => Err(error),
+                    .and_then(|mut file| {
+                        let wrote = file
+                            .write_all(text.as_bytes())
+                            .and_then(|()| file.write_all(b"\n"));
+                        let closed = (self.close)(file);
+                        wrote.and(closed)
                     })
                     .map_err(|error| RunFault::Record(path.clone(), error))?;
-                let mut line = Text::from("record: ");
-                line.push_text(&Text::from_os(path.as_os_str()));
-                Some(line)
+                Some(text!("record: ", path))
             }
         };
         let mut line = Text::from(outcome.words());
@@ -285,10 +286,26 @@ impl Run {
 /// The [`Run::guest`] removal a command passes: it removes the tree at `path` and ignores every error
 /// of the removal. A symbolic link at `path` stays, so [`Run::guest`] judges the directory it names.
 pub fn remove_tree(path: &Path) {
-    if fs::symlink_metadata(path).is_ok_and(|status| status.file_type().is_symlink()) {
+    if path.is_symlink() {
         return;
     }
     let _ = fs::remove_dir_all(path);
+}
+
+/// `regular` refuses a directory with `EISDIR` and every other entry that is no regular file with an
+/// `InvalidInput` error.
+fn regular(file: &File) -> io::Result<()> {
+    let kind = file.metadata()?.file_type();
+    if kind.is_file() {
+        Ok(())
+    } else if kind.is_dir() {
+        Err(io::Error::from_raw_os_error(libc::EISDIR))
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the opened file is no regular file",
+        ))
+    }
 }
 
 pub(super) fn parent_named(tmpdir: Option<&OsStr>) -> &OsStr {

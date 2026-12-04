@@ -1,14 +1,14 @@
-//! [`check`] opens the kernel and the initrd once each and validates the opened files. Digest
-//! computation reads from those same descriptors. [`check`] validates and starts QEMU by path. The
-//! version's capture uses a signal record of its own, so the run's later steps handle a signal that
+//! [`check`] validates the kernel, the initrd and `--qemu` by their paths' status and `access(2)`.
+//! The version's capture uses a signal record of its own, so the run's later steps handle a signal that
 //! arrives during the capture.
 
 use std::ffi::CString;
-use std::fs::{self, File};
+use std::fs;
 use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
@@ -25,17 +25,15 @@ pub const VERSION_LIMIT: Duration = Duration::from_secs(10);
 
 const KVM: &str = "/dev/kvm";
 
-/// What [`check`] admitted: QEMU's version line and the kernel and the initrd, each opened once.
 #[derive(Debug)]
 pub struct Checked {
     pub(super) version: String,
-    pub(super) kernel: File,
-    pub(super) initrd: File,
     pub(super) backing_bytes: u64,
 }
 
 impl Checked {
     /// The first line of the stripped standard output of `<qemu> --version`, or the empty text.
+    /// QEMU prints its copyright on the later lines.
     pub fn version(&self) -> &str {
         &self.version
     }
@@ -48,8 +46,9 @@ impl Checked {
 /// disposition that ignores the signal or enables automatic child reaping. It also rejects a
 /// `<qemu> --version` that does not start, exits other than 0 or runs past [`VERSION_LIMIT`].
 ///
-/// The caller is the only waiter for the version's child, and SIGCHLD keeps its disposition from the
-/// child's start to its reap: the capture and its cleanup poll and signal the child by its id.
+/// From the disposition check to the reap of the version's child, SIGCHLD keeps its disposition and
+/// `check` is the child's sole waiter: the capture and its cleanup poll and signal the child by its
+/// id.
 ///
 /// # Errors
 ///
@@ -67,8 +66,8 @@ pub fn check(args: &Args) -> Result<Checked, Ended> {
     if args.handshake_seconds > args.deadline_seconds {
         return Err(Stop::rejected("the handshake deadline exceeds the run deadline").into());
     }
-    let kernel = readable("--kernel", &args.kernel)?;
-    let initrd = readable("--initrd", &args.initrd)?;
+    readable("--kernel", &args.kernel)?;
+    readable("--initrd", &args.initrd)?;
     let program = fs::metadata(&args.qemu).is_ok_and(|status| status.is_file());
     if !program || !access(&args.qemu, libc::X_OK) {
         return Err(
@@ -87,25 +86,22 @@ pub fn check(args: &Args) -> Result<Checked, Ended> {
         .expect("a backing within its bound fits a u64");
     Ok(Checked {
         version,
-        kernel,
-        initrd,
         backing_bytes: backing_mib << 20,
     })
 }
 
-/// `readable` opens `path` only after `access(2)` and the path's status show a regular file the real
-/// user may read, and then judges the opened file again.
-fn readable(flag: &str, path: &Path) -> Result<File, Stop> {
-    let refused = || Stop::rejected(text!(flag, " ", path, " is not a readable file"));
-    let regular = |status: fs::Metadata| status.is_file();
-    if !access(path, libc::R_OK) || !fs::metadata(path).is_ok_and(regular) {
-        return Err(refused());
+/// `readable` admits `path` where its status names a regular file and `access(2)` gives the real user
+/// read access.
+fn readable(flag: &str, path: &Path) -> Result<(), Stop> {
+    if fs::metadata(path).is_ok_and(|status| status.is_file()) && access(path, libc::R_OK) {
+        return Ok(());
     }
-    let file = File::open(path).map_err(|_| refused())?;
-    if !file.metadata().is_ok_and(regular) {
-        return Err(refused());
-    }
-    Ok(file)
+    Err(Stop::rejected(text!(
+        flag,
+        " ",
+        path,
+        " is not a readable file"
+    )))
 }
 
 /// `access(2)` answers for the real user and group and follows a link; a path that holds a NUL byte
@@ -128,12 +124,17 @@ fn version(qemu: &Path) -> Result<String, Ended> {
         .map_err(|error| failed(format!("it did not start: {error}")))?;
     let unrecorded = Interrupt::new();
     let output = match process::captured_from(&mut child, VERSION_LIMIT, &unrecorded) {
-        Ok(Ok(Some(output))) => output,
-        Ok(Ok(None)) => {
-            let limit = VERSION_LIMIT.as_secs();
-            return Err(failed(format!("it ran past {limit} seconds")).into());
+        Ok(Ok(captured)) => {
+            if let Err(error) = settled(&mut child) {
+                return Err(failed(format!("it stopped, and its end failed: {error}")).into());
+            }
+            let Some(output) = captured else {
+                let limit = VERSION_LIMIT.as_secs();
+                return Err(failed(format!("it ran past {limit} seconds")).into());
+            };
+            output
         }
-        Ok(Err(error)) => return Err(failed(ended(&mut child, &error)).into()),
+        Ok(Err(error)) => return Err(failed(capture_failed(&mut child, &error)).into()),
         Err(Interrupted(signal)) => {
             return Err(failed(ended(&mut child, &format!("signal {signal}"))).into());
         }
@@ -145,25 +146,76 @@ fn version(qemu: &Path) -> Result<String, Ended> {
         let code = python::returncode(output.status);
         return Err(failed(format!("it exited {code}")).into());
     }
-    let stripped = text::newlines(stdout);
-    let first = text::strip_str(&stripped)
+    let first = text::strip_str(&stdout)
         .split(|c: char| text::is_line_break(u32::from(c)))
         .next()
         .unwrap_or_default();
     Ok(first.to_owned())
 }
 
-/// A failed capture can leave `child` unreaped. `ended` sends SIGKILL and waits only where a poll
-/// shows `child` still unreaped, and reports a failed poll, kill or wait.
+/// A poll that fails with `ECHILD` shows that another waiter reaped the version's child, so its id
+/// may name another process. `capture_failed` then returns the `ECHILD` diagnostic at once, and
+/// hands every other error to [`ended`].
+pub(super) fn capture_failed(child: &mut Child, error: &io::Error) -> String {
+    if error.raw_os_error() == Some(libc::ECHILD) {
+        return format!("its capture failed: {error}");
+    }
+    ended(child, error)
+}
+
+/// A failed capture can leave `child` unreaped. `ended` ends it through [`settled`] and reports a
+/// failed poll, kill or wait.
 pub(super) fn ended(child: &mut Child, cause: &dyn std::fmt::Display) -> String {
-    let end = match child.try_wait() {
-        Ok(Some(_)) => Ok(()),
-        Ok(None) => child.kill().and_then(|()| child.wait()).map(drop),
-        Err(error) => Err(error),
-    };
-    match end {
-        Ok(_) => format!("its capture failed: {cause}"),
+    match settled(child) {
+        Ok(()) => format!("its capture failed: {cause}"),
         Err(error) => format!("its capture failed: {cause}, and its end failed: {error}"),
+    }
+}
+
+fn settled(child: &mut Child) -> io::Result<()> {
+    let id = child.id();
+    let polled = child.try_wait();
+    settled_after(polled, id, || {
+        child.kill().and_then(|()| child.wait()).map(drop)
+    })
+}
+
+/// `polled` must come from polling the child `id`. Where the poll returns `Ok(None)`,
+/// `settled_after` calls `end`. A trace stop leaves the child unreaped while `Child` caches the stop
+/// as its status, so `settled_after` sends SIGKILL by `id` and waits by `id` until the child exits or
+/// a signal ends it. `settled_after` returns a poll's error at once.
+pub(super) fn settled_after(
+    polled: io::Result<Option<ExitStatus>>,
+    id: u32,
+    end: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    match polled {
+        Ok(Some(status)) if status.stopped_signal().is_some() => killed_by_id(id),
+        Ok(Some(_)) => Ok(()),
+        Ok(None) => end(),
+        Err(error) => Err(error),
+    }
+}
+
+/// The caller keeps the child `id` unreaped until the wait of `killed_by_id` reaps it, so `id` still
+/// names that child when `kill` runs.
+fn killed_by_id(id: u32) -> io::Result<()> {
+    let pid = libc::pid_t::try_from(id).map_err(io::Error::other)?;
+    // SAFETY: `kill` takes two integers, and `pid` names this process's own unreaped child.
+    if unsafe { libc::kill(pid, libc::SIGKILL) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    loop {
+        let mut status = 0;
+        // SAFETY: `waitpid` writes one `c_int` into `status`, a live local.
+        if unsafe { libc::waitpid(pid, &raw mut status, 0) } == -1 {
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::Interrupted {
+                return Err(error);
+            }
+        } else if libc::WIFEXITED(status) || libc::WIFSIGNALED(status) {
+            return Ok(());
+        }
     }
 }
 
