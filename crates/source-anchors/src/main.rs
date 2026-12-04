@@ -1,5 +1,5 @@
-//! Lists the declarations of one Rust source file for
-//! `scripts/measurement-frame.py`, which resolves a frame source's
+//! Lists the declarations of one Rust source file for the library
+//! `kestrike_tools::measurement_frame`, which resolves a frame source's
 //! `{path, symbol}` anchor against them, and for the library
 //! `kestrike_tools::sizing_worksheet`, which evaluates a structural input's
 //! constant from them.
