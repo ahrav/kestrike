@@ -48,6 +48,9 @@ impl Checked {
 /// disposition that ignores the signal or enables automatic child reaping. It also rejects a
 /// `<qemu> --version` that does not start, exits other than 0 or runs past [`VERSION_LIMIT`].
 ///
+/// The caller is the only waiter for the version's child, and SIGCHLD keeps its disposition from the
+/// child's start to its reap: the capture and its cleanup poll and signal the child by its id.
+///
 /// # Errors
 ///
 /// A [`Stop`] with the refusal's sentence, or [`RunFault::VersionText`] for a version capture whose

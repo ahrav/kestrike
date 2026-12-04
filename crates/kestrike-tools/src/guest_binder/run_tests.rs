@@ -210,7 +210,7 @@ fn a_link_at_the_private_directory_s_name_stays() {
         let mut run = Run::new(args_in(&scratch.0));
         let ended = run.guest(
             &environment(Some(&scratch.0.join("tmp"))),
-            |_, _| Ok(Outcome::Failed),
+            |_, _| Ok(Outcome::Passed),
             |private| {
                 fs::rename(private, &moved).expect("the directory moves");
                 if !live {
@@ -234,7 +234,7 @@ fn a_link_at_the_private_directory_s_name_stays() {
                 let kept = format!("the host kept the backing under {}", private.display());
                 assert_eq!(stop, Stop::rejected(kept));
             }
-            Ok(Outcome::Failed) if !live => {}
+            Ok(Outcome::Passed) if !live => {}
             other => panic!("live {live}: {other:?}"),
         }
         fs::remove_file(&private).expect("the link is removed");
@@ -303,7 +303,7 @@ fn a_backing_that_cannot_be_sized_is_a_refused_harness_resource() {
         unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &raw mut limit) },
         0
     );
-    limit.rlim_cur = 1 << 20;
+    limit.rlim_cur = limit.rlim_max.min(1 << 20);
     // SAFETY: `setrlimit` reads one `rlimit` through the pointer, which refers to a live local.
     assert_eq!(
         unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &raw const limit) },

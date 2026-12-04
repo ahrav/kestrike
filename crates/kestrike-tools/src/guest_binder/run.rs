@@ -170,7 +170,9 @@ impl Run {
     /// propagates a `supervise` error unchanged.
     ///
     /// A soft `RLIMIT_FSIZE` below the backing's size ends the process by SIGXFSZ at the backing's
-    /// `set_len` unless the caller first installs [`crate::stream::catch_file_size_signal`].
+    /// `set_len` unless the caller first installs [`crate::stream::catch_file_size_signal`]. The
+    /// caller keeps the SIGCHLD disposition stable and leaves [`check`](fn@check) the sole waiter for
+    /// the `<qemu> --version` child until `check` reaps it.
     pub fn guest(
         &mut self,
         environment: &Environment,
@@ -225,10 +227,12 @@ impl Run {
         let mut inputs = Vec::new();
         for (name, path, opened) in named {
             let absolute = abspath(path)?;
-            let digest = match opened {
-                Some(file) => sha256(file)?,
-                None => sha256(File::open(path)?)?,
+            let file = match opened {
+                Some(file) => file,
+                None => File::open(path)?,
             };
+            let digest = sha256(&file)?;
+            close(file)?;
             inputs.push(Input {
                 name,
                 path: Text::from_os(absolute.as_os_str()),
