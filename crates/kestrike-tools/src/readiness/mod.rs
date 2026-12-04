@@ -463,20 +463,19 @@
 //!   inputs file pins the seal apart from the directory, so a directory sealed again after its
 //!   collection changed no longer matches the pin.
 //!
-//!   For GD-2 `judge` refuses a record whose `seal.sha256` differs from the pin, then runs
-//!   [`rerun`]: in a scratch directory `readiness-rerun-*` of mode 0700 under the checkout's
-//!   `target` it writes the committed catalog and profiles, and it starts
+//!   For GD-2 `judge` first runs [`rerun`]: in a scratch directory `readiness-rerun-*` of mode
+//!   0700 under the checkout's `target` it writes the committed catalog and profiles, and it starts
 //!   `bash scripts/tool.sh --fresh-build <scratch>/build gameday-judge` with `--evidence`,
 //!   `--record`, `--catalog`, `--profiles` and `--identity`, the null device as standard input and
 //!   the caller's variables less `BASH_ENV` and `SHELLOPTS`. The launcher builds the tool there
 //!   from the checkout's sources for this rerun alone, the child writes its record there, and
 //!   `rerun` removes the scratch directory on every return once it stands. The one wait on the
 //!   child has no deadline, and a signal that ends the process during that wait leaves the scratch
-//!   directory. Under the handlers of [`crate::process::install_handlers`], a SIGINT, SIGTERM or
-//!   SIGHUP during that wait ends the process by that signal after the removal attempt.
+//!   directory.
 //!
-//!   `judge` refuses the evidence when the rerun's seal differs from the pin, and a record whose
-//!   keys or values differ from the rerun's record ([`judged_record`]), naming the stated and the
+//!   After the rerun, `judge` refuses a record whose `seal.sha256` differs from the pin, the
+//!   evidence when the rerun's seal differs from the pin, and a record whose keys or values differ
+//!   from the rerun's record ([`judged_record`]), naming the stated and the
 //!   rerun's `run_status` and `verdict`. Either seal refusal reads MISSING; a record that differs
 //!   from the rerun's reads FAILED when the rerun reads DISPROVEN and MISSING otherwise. A null or
 //!   absent `evidence`, an ignored SIGCHLD, a directory the game-day judge refuses (its refusal

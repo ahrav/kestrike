@@ -244,32 +244,6 @@ pub fn install_handlers() -> io::Result<()> {
     installed.and(unblocked)
 }
 
-/// `end_by_recorded` returns while [`INTERRUPT`] holds no signal of [`SIGNALS`]. Otherwise it sets the
-/// first recorded signal to its default action, unblocks it in the calling thread and sends it to that
-/// thread. The signal's default action ends the process. If `raise` returns, the process exits with
-/// 128 plus the signal number. Both paths skip stack unwinding, so a caller writes every byte it means
-/// to write before the call. Its callers are the roots of the tools `readiness` and
-/// `readiness-admission`, which call it behind their last write to an unbuffered standard stream.
-pub fn end_by_recorded() {
-    let Some(signal) = INTERRUPT
-        .recorded()
-        .filter(|signal| SIGNALS.contains(signal))
-    else {
-        return;
-    };
-    // SAFETY: `signal`, `sigemptyset`, `sigaddset`, `pthread_sigmask` and `raise` take plain values and
-    // a local signal set that outlives the calls; `sigemptyset` initializes the set before it is read.
-    unsafe {
-        libc::signal(signal, libc::SIG_DFL);
-        let mut set: libc::sigset_t = std::mem::zeroed();
-        libc::sigemptyset(&mut set);
-        libc::sigaddset(&mut set, signal);
-        libc::pthread_sigmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut());
-        libc::raise(signal);
-    }
-    std::process::exit(signal.saturating_add(128));
-}
-
 pub(crate) fn mask(how: libc::c_int, set: &libc::sigset_t) -> io::Result<()> {
     // SAFETY: `set` is an initialized signal set that outlives the call, and a null old set makes
     // `pthread_sigmask` write nothing back.

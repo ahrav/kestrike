@@ -49,17 +49,9 @@ const STREAM_FAILED: u8 = 120;
 
 /// `run` returns 0 behind help or the printed line, the reader's code behind a usage text, 1 behind a
 /// `Refusal` and 120 where a write to a standard stream fails, `EBADF` on a descriptor open for
-/// reading among them. Once `served` returns, a signal the handlers recorded ends the process by that
-/// signal.
+/// reading among them.
 #[cfg(target_os = "linux")]
 pub fn run(top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
-    let code = served(top, args);
-    crate::process::end_by_recorded();
-    code
-}
-
-#[cfg(target_os = "linux")]
-fn served(top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
     use std::io;
     use std::os::fd::AsFd;
 
@@ -93,8 +85,7 @@ fn served(top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
 }
 
 /// `admitted` reads the pinned game-day catalog and fault-injection profiles under `top`, then the
-/// stated record at `record`, installs the handlers of [`crate::process::install_handlers`], reruns
-/// the game-day judge over `evidence` through the launcher with
+/// stated record at `record`, reruns the game-day judge over `evidence` through the launcher with
 /// `<top>/target` as the rerun's target, and returns the printed line of the confirmation under
 /// `seal`. `ev` holds the stated record one level and the rerun's record two levels below its top.
 #[cfg(target_os = "linux")]
@@ -133,12 +124,6 @@ fn admitted(
     )?;
     let [shell, launcher] = crate::hook::LAUNCHER;
     let command = [OsString::from(shell), top.join(launcher).into_os_string()];
-    crate::process::install_handlers().map_err(|error| {
-        Refusal::fault(text!(
-            "the signal handlers cannot be installed: ",
-            crate::plants::files::strerror(&error)
-        ))
-    })?;
     let environ: crate::environ::Environ = std::env::vars_os().collect();
     let evidence = Text::from_os(evidence);
     let target = top.join("target");

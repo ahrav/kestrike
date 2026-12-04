@@ -26,7 +26,7 @@ use crate::hit_gate::{Form, Refusal, read_file};
 use crate::json::{self, Object, Value};
 use crate::measure::sha256::is_hex;
 use crate::plants::files::strerror;
-use crate::process::{INTERRUPT, Interrupted, SIGCHLD_IGNORED, refuse_ignored_sigchld};
+use crate::process::{SIGCHLD_IGNORED, refuse_ignored_sigchld};
 use crate::python;
 use crate::recovery_packages;
 use crate::temp_dir::{TempDirError, make_temp_dir};
@@ -307,7 +307,6 @@ fn reran(request: &Request<'_>, reading: Result<(), String>) -> Result<Value, Re
     })?;
     fs::create_dir_all(&target)
         .map_err(|error| failed("the directory ", &target, " cannot be made: ", &error))?;
-    interrupted()?;
     let scratch = make_temp_dir(SCRATCH_PREFIX, &target).map_err(|error| match error {
         TempDirError::Create(error) => failed(
             "the directory ",
@@ -325,10 +324,7 @@ fn reran(request: &Request<'_>, reading: Result<(), String>) -> Result<Value, Re
     })?;
     let result = guarded(&scratch, || inside(request, program, words, &scratch));
     match removed(&scratch) {
-        Ok(()) => {
-            interrupted()?;
-            result
-        }
+        Ok(()) => result,
         Err(error) => Err(failed(
             "the directory ",
             &scratch,
@@ -336,14 +332,6 @@ fn reran(request: &Request<'_>, reading: Result<(), String>) -> Result<Value, Re
             &error,
         )),
     }
-}
-
-fn interrupted() -> Result<(), Refusal> {
-    INTERRUPT.check().map_err(|Interrupted(signal)| {
-        Refusal::fault(Text::from(format!(
-            "the rerun of the game-day judge was interrupted by signal {signal}"
-        )))
-    })
 }
 
 /// `guarded` arms an [`Unwound`] for `scratch` before calling `body`. If `body` unwinds, [`Unwound`]
