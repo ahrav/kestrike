@@ -252,18 +252,35 @@ fn a_listing_of_the_process_table_that_fails_is_an_error_and_a_task_listing_that
     ));
 }
 
+/// `arabic` spells `value` in the Arabic-Indic digits U+0660 to U+0669.
+fn arabic(value: u32) -> String {
+    value
+        .to_string()
+        .chars()
+        .map(|digit| char::from_u32(0x660 + digit.to_digit(10).expect("a digit")).expect("a digit"))
+        .collect()
+}
+
 #[test]
 fn a_group_field_that_is_no_integer_is_an_error_and_one_of_unicode_digits_reads_as_python_s_int() {
     let scratch = Scratch::new("stop-number");
+    let child = started("/bin/sleep", &["600"], Some(0));
+    let leader = Leader::new(&child).expect("the child leads its group");
+    let pgid = child.id();
     let proc = scratch.0.join("proc");
-    fs::create_dir_all(proc.join("9")).expect("made");
-    fs::write(proc.join("9/stat"), "9 (k) R 1 \u{667}\n").expect("written");
-    assert_eq!(group_running(7, &proc).expect("read"), integers(&[9]));
-    assert!(group_alive(7, 7, &proc).expect("read"));
-    fs::write(proc.join("9/stat"), "9 (k) R 1 x\n").expect("written");
+    let member = proc.join((pgid + 1).to_string());
+    fs::create_dir_all(&member).expect("made");
+    let record = format!("{} (k) R 1 {}\n", pgid + 1, arabic(pgid));
+    fs::write(member.join("stat"), record).expect("written");
+    assert_eq!(
+        group_running(pgid, &proc).expect("read"),
+        integers(&[pgid + 1])
+    );
+    assert!(group_alive(&leader, &proc).expect("read"));
+    fs::write(member.join("stat"), format!("{} (k) R 1 x\n", pgid + 1)).expect("written");
     for failed in [
-        group_running(7, &proc).map(|_| ()),
-        group_alive(7, 7, &proc).map(|_| ()),
+        group_running(pgid, &proc).map(|_| ()),
+        group_alive(&leader, &proc).map(|_| ()),
     ] {
         assert!(
             matches!(&failed, Err(CustodyError::Number(field)) if *field == "x"),
@@ -271,8 +288,8 @@ fn a_group_field_that_is_no_integer_is_an_error_and_one_of_unicode_digits_reads_
         );
     }
     for empty in [
-        group_running(7, Path::new("")).map(|_| ()),
-        group_alive(7, 7, Path::new("")).map(|_| ()),
+        group_running(pgid, Path::new("")).map(|_| ()),
+        group_alive(&leader, Path::new("")).map(|_| ()),
     ] {
         assert!(
             matches!(&empty, Err(CustodyError::Processes(error)) if error.kind() == io::ErrorKind::InvalidInput),
@@ -281,41 +298,46 @@ fn a_group_field_that_is_no_integer_is_an_error_and_one_of_unicode_digits_reads_
     }
 }
 
+/// `Row` holds a process's PID offset, state, process group ID offset and task states, in that order;
+/// both offsets are relative to the held leader's PID.
 type Row<'a> = (u32, &'a str, u32, &'a [&'a str]);
 
 #[test]
 fn the_leader_counts_while_its_record_or_a_task_reads_outside_z_and_x_and_every_other_member_counts()
  {
     let scratch = Scratch::new("stop-alive");
+    let child = started("/bin/sleep", &["600"], Some(0));
+    let leader = Leader::new(&child).expect("the child leads its group");
+    let pid = child.id();
     let table = |name: &str, rows: &[Row]| {
         let proc = scratch.0.join(name);
         fs::create_dir_all(&proc).expect("made");
-        for &(pid, state, pgid, tasks) in rows {
-            short(&proc, pid, state, pgid, tasks);
+        for &(at, state, group, tasks) in rows {
+            short(&proc, pid + at, state, pid + group, tasks);
         }
         proc
     };
     let cases: [(&str, &[Row], bool); 8] = [
-        ("none", &[(9, "S", 9, &["S"])], false),
-        ("stopped leader", &[(7, "T", 7, &["T"])], true),
-        ("zombie leader", &[(7, "Z", 7, &["Z"])], false),
-        ("dead leader", &[(7, "X", 7, &[])], false),
-        ("first thread ended", &[(7, "Z", 7, &["Z", "S"])], true),
+        ("none", &[(2, "S", 2, &["S"])], false),
+        ("stopped leader", &[(0, "T", 0, &["T"])], true),
+        ("zombie leader", &[(0, "Z", 0, &["Z"])], false),
+        ("dead leader", &[(0, "X", 0, &[])], false),
+        ("first thread ended", &[(0, "Z", 0, &["Z", "S"])], true),
         (
             "a zombie member",
-            &[(7, "Z", 7, &["Z"]), (8, "Z", 7, &["Z"])],
+            &[(0, "Z", 0, &["Z"]), (1, "Z", 0, &["Z"])],
             true,
         ),
-        ("a member alone", &[(8, "T", 7, &["T"])], true),
+        ("a member alone", &[(1, "T", 0, &["T"])], true),
         (
             "another group",
-            &[(7, "Z", 7, &["Z"]), (8, "S", 9, &["S"])],
+            &[(0, "Z", 0, &["Z"]), (1, "S", 2, &["S"])],
             false,
         ),
     ];
     for (name, rows, alive) in cases {
         assert_eq!(
-            group_alive(7, 7, &table(name, rows)).expect("read"),
+            group_alive(&leader, &table(name, rows)).expect("read"),
             alive,
             "{name}"
         );
@@ -620,6 +642,7 @@ fn an_entry_with_no_id_or_custody_where_one_is_read_is_an_error() {
 /// group whose ID is the child's PID.
 fn started(program: &str, arguments: &[&str], group: Option<libc::pid_t>) -> Held {
     let mut command = Command::new(program);
+    crate::process::refuse_ignored_sigchld().expect("SIGCHLD leaves an ended child waitable");
     command
         .args(arguments)
         .stdin(Stdio::null())

@@ -476,8 +476,14 @@ fn a_name_that_holds_a_slash_writes_and_removes_nothing_outside_the_directory() 
         unmark_sentinel(&custody, name);
     }
     assert!(!custody.exists(), "no directory is made");
-    assert_eq!(fs::read_to_string(&outside).expect("kept"), "kept\n");
     write_custody_marker(&custody, "inside", &record, &boot).expect("a plain name is written");
+    for name in [
+        "../outside",
+        outside.with_extension("").to_str().expect("UTF-8"),
+    ] {
+        unmark_sentinel(&custody, name);
+    }
+    assert_eq!(fs::read_to_string(&outside).expect("kept"), "kept\n");
     unmark_sentinel(&scratch.0, "outside");
     assert!(!outside.exists(), "a plain sentinel name is removed");
 }

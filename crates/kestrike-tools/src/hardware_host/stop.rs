@@ -29,11 +29,12 @@ pub struct Leader<'a> {
 }
 
 impl<'a> Leader<'a> {
-    /// Admits `child` where its process group ID equals its PID. An exited child that is still unreaped
-    /// is admitted. The caller is the child's one waiter and holds it unreaped while the `Leader`
-    /// stands, so its PID names its group: the shared borrow keeps `wait` and `try_wait` of `child`
-    /// off it, and a wait elsewhere, an any-child wait among them, is the caller's to exclude. The
-    /// group is read once; a child that moves to another group behind the check leaves `hold` to stop
+    /// Admits `child` where its process group ID equals its PID; an exited child that is still unreaped
+    /// qualifies. The caller remains the child's sole waiter from spawn through the last signal, with
+    /// `SIGCHLD` set to `SIG_DFL` or a handler and `SA_NOCLDWAIT` clear, and keeps the child unreaped
+    /// while the `Leader` stands, so its PID names its group: the shared borrow keeps `wait` and
+    /// `try_wait` off `child`, and the caller prevents other waits from reaping `child`, any-child waits
+    /// included. `Leader::new` checks the group once; if `child` later changes groups, `hold` stops
     /// the group it led.
     ///
     /// # Errors
@@ -176,22 +177,20 @@ pub fn stopped(
     }
 }
 
-/// `group_alive` returns `true` when at least one member of `pgid` in `proc` counts under the rules
-/// below. It identifies members by the membership rule of [`group_running`]. Every member other than
-/// `leader` counts in any state. The member `leader` counts while its `stat` record or one of its
-/// tasks reads a state other than `Z` or `X`: a thread group whose first thread ended keeps its other
-/// threads running under a leader that reads `Z`.
+/// `group_alive` returns `true` when at least one member of the group that `leader` leads counts in
+/// `proc` under the rules below; the group's ID is the held leader's PID. It identifies members by
+/// the membership rule of [`group_running`]. Every member other than `leader` counts in any state.
+/// The member `leader` counts while its `stat` record or one of its tasks reads a state other than `Z`
+/// or `X`: a thread group whose first thread ended keeps its other threads running under a leader that
+/// reads `Z`.
 ///
 /// # Errors
 ///
 /// `group_alive` can return the same errors as [`group_running`].
-pub fn group_alive(pgid: u32, leader: u32, proc: &Path) -> Result<bool, CustodyError> {
-    let (pgid, leader) = (
-        Integer::from(u64::from(pgid)),
-        Integer::from(u64::from(leader)),
-    );
+pub fn group_alive(leader: &Leader<'_>, proc: &Path) -> Result<bool, CustodyError> {
+    let pgid = Integer::from(u64::from(leader.pid()));
     for (text, entry, fields) in group(&process_root(proc)?, &pgid)? {
-        if pid(&text)? != leader {
+        if pid(&text)? != pgid {
             return Ok(true);
         }
         let tasks = tasks(&entry)?;
@@ -323,7 +322,7 @@ impl Custody {
             };
             entry.insert("stopped", Value::String(line));
         }
-        if !group_alive(pgid, pgid, &self.proc).map_err(StopError::Processes)? {
+        if !group_alive(leader, &self.proc).map_err(StopError::Processes)? {
             return Ok(());
         }
         let group = Integer::from(u64::from(pgid));
