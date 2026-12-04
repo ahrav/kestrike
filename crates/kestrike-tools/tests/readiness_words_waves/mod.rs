@@ -104,7 +104,16 @@ const READ: [(&str, &str, &str, &[&str]); 27] = [
         "RB-activation",
         BUILDERS,
         "named",
-        &["directory", "suffix", "skip", "word", "comment", "lines"],
+        &[
+            "directory",
+            "prefix",
+            "suffix",
+            "skip",
+            "comment",
+            "words",
+            "with",
+            "lines",
+        ],
     ),
     (
         "RB-activation",
@@ -1214,7 +1223,7 @@ fn a_committed_activation_asks_all_four_builders_of_every_owner_and_no_sequence_
  {
     builders_decide();
     anchored(&words("RB-activation", BUILDERS, "anchor"));
-    builders_named();
+    worded(&words("RB-activation", BUILDERS, "named"));
     worded(&words("RB-activation", BUILDERS, "link names"));
 }
 
@@ -1244,33 +1253,6 @@ fn builders_decide() {
             "{path}: step {number} lacks {effect:?}"
         );
     }
-}
-
-fn builders_named() {
-    let named = words("RB-activation", BUILDERS, "named");
-    let directory = string(at(&named, "directory"));
-    let (word, comment) = (mark(at(&named, "word")), mark(at(&named, "comment")));
-    let (suffix, skip) = (mark(at(&named, "suffix")), mark(at(&named, "skip")));
-    let mut found = Vec::new();
-    for name in listed(directory, suffix).unwrap_or_else(|failure| panic!("{failure}")) {
-        if name.ends_with(skip) {
-            continue;
-        }
-        for line in lines(&read(&format!("{directory}/{name}"))) {
-            let stripped = text::strip_str(&line);
-            if line.contains(word) && !stripped.starts_with(comment) {
-                found.push((name.clone(), stripped.to_owned()));
-            }
-        }
-    }
-    let asked: Vec<(String, String)> = items(at(&named, "lines"))
-        .iter()
-        .map(|pair| match strings(pair)[..] {
-            [file, line] => (file.to_owned(), line.to_owned()),
-            _ => panic!("{} is no pair", json::line(pair)),
-        })
-        .collect();
-    assert_eq!(found, asked, "{directory}");
 }
 
 /// Whether `line` holds `word` between two characters that are no letter, digit or underscore, the
