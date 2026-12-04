@@ -392,7 +392,10 @@ directory, the roots and the path holders are read first, and until they
 give a production standing the module files that load from each
 directory above it, up to the checkout's top, are read for a
 declaration inside inline modules; a path attribute found there is
-refused as a declaration from another crate source. A module file's
+refused as a declaration from another crate source. For a module file
+that reading goes on until a bare declaration gives it a production
+standing, since a path attribute loads the file's own bare declarations
+from another directory than a bare declaration of the file does. A module file's
 standing is the standing its own declarations give it, and only a module
 file with standing gives one: a live declaration passes its module file's
 standing on, a declaration inside a test-only item of a production module

@@ -10238,6 +10238,64 @@ fn a_standing_found_while_a_declaring_file_is_open_is_found_again() {
     assert_eq!(found, expected);
 }
 
+/// `p/mod.rs` loads `p/d/foo.rs` through the inline module `d`, so the `mod leaf;` of `foo.rs`
+/// loads `p/d/foo/leaf.rs` in production. `p/d/s.rs`, which a path attribute of the root loads,
+/// loads `foo.rs` by a path attribute too, and that load gives `mod leaf;` the file
+/// `p/d/leaf.rs`. The path attribute gives `foo.rs` a production standing in its own directory,
+/// and the classifier still searches `p/mod.rs` for a bare declaration of `foo.rs`: `foo/leaf.rs` is
+/// production despite its test-only alias in all three arrangements. In
+/// the control, `p/mod.rs` is empty, so only the path attribute loads `foo.rs` and
+/// `foo/leaf.rs` is excluded in each arrangement.
+#[test]
+fn a_module_file_a_path_attribute_loads_takes_its_bare_standing_from_a_directory_above() {
+    let early = format!("{}/p/d/early.rs", super::CRATE);
+    let leaf = format!("{}/p/d/foo/leaf.rs", super::CRATE);
+    let arrangements = [vec![&early, &leaf], vec![&leaf, &early], vec![&leaf]];
+    let classify = |above: &str| {
+        let (_scratch, root, crate_dir) = scratch_crate("sources-bare-above");
+        let tested = "mod p;\n#[path = \"p/d/s.rs\"]\nmod s;\n#[cfg(test)]\n#[path = \"p/d/foo/leaf.rs\"]\nmod helper;\n";
+        let back = "mod leaf;\n#[cfg(any())]\n#[path = \"s.rs\"]\nmod back;\n";
+        written(
+            &crate_dir,
+            &[
+                ("mod.rs", tested),
+                ("p/mod.rs", above),
+                ("p/d/foo.rs", back),
+                ("p/d/s.rs", "#[path = \"foo.rs\"]\nmod foo;\nmod early;\n"),
+                ("p/d/early.rs", ""),
+                ("p/d/leaf.rs", ""),
+                ("p/d/foo/leaf.rs", ""),
+            ],
+        );
+        arrangements.clone().map(|listed| {
+            let listed: Vec<&str> = listed.into_iter().map(String::as_str).collect();
+            ordered(&root, &listed)
+        })
+    };
+    let stands = |production: &[&String], excluded: &[&String]| {
+        let owned = |files: &[&String]| -> Vec<String> {
+            files.iter().map(|file| (*file).clone()).collect()
+        };
+        (owned(production), owned(excluded), Vec::new(), None)
+    };
+    assert_eq!(
+        classify("mod d {\n    mod foo;\n}\n"),
+        [
+            stands(&[&early, &leaf], &[]),
+            stands(&[&leaf, &early], &[]),
+            stands(&[&leaf], &[]),
+        ]
+    );
+    assert_eq!(
+        classify(""),
+        [
+            stands(&[&early], &[&leaf]),
+            stands(&[&early], &[&leaf]),
+            stands(&[], &[&leaf]),
+        ]
+    );
+}
+
 /// Module files that each declare every other by a live path attribute give one partial search
 /// for each order in which the declarations reach them. With seven such files the classification
 /// completes and the leaf that the last of them declares is production beside a test-only

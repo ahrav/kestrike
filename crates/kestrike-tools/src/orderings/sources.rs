@@ -17,7 +17,7 @@
 //! inline `mod` blocks both load from the declaring directory extended by the blocks' names. A module
 //! file that declares a file inside inline modules loads from a directory above the file's own, so
 //! the classifier searches the module files that load from each ancestor directory
-//! until it finds a production standing. A path
+//! until it finds a production standing, which for a module file is its bare standing. A path
 //! attribute counts in a root, in a module file whose bare declarations load from the included file's
 //! directory, and nowhere else. Among a macro's tokens a path attribute or a `mod` keyword loads
 //! nothing and is refused.
@@ -2640,7 +2640,7 @@ impl Classifier<'_> {
         let found = if self.roots.iter().any(|root| root == file) {
             Ok([Some(Standing::Production); 2])
         } else {
-            self.declared(file).map(|(standings, _)| standings)
+            self.declared(file, true).map(|(standings, _)| standings)
         };
         self.open.remove(file);
         let partial = self.read_open;
@@ -2733,12 +2733,14 @@ impl Classifier<'_> {
     /// The standings of [`Classifier::place`] for `file`, and the module files searched for its
     /// declaration, which a refusal names. The first search directory is `parent(parent(file))` for a
     /// `mod.rs` and `parent(file)` for other files, and that search reads the roots and the path
-    /// holders too. Until `found` contains `Standing::Production`, each further search
+    /// holders too. Until `found` holds `Standing::Production`, in its bare slot when `bare` is set,
+    /// each further search
     /// starts one level above the preceding search directory. The ascent stops at production or at
     /// the checkout's top, `.`. A further search reads the declarations inside inline modules, which
     /// load `file` from a directory above its own, and adds to the list the module files it read as
-    /// text.
-    fn declared(&mut self, file: &str) -> io::Result<(Standings, Vec<String>)> {
+    /// text. [`Classifier::place`] sets `bare`: a declaration can read a module file's bare standing
+    /// alone.
+    fn declared(&mut self, file: &str, bare: bool) -> io::Result<(Standings, Vec<String>)> {
         let directory = if name(file) == "mod.rs" {
             parent(&parent(file))
         } else {
@@ -2746,7 +2748,8 @@ impl Classifier<'_> {
         };
         let (mut found, mut searched) = self.loaded(file, &directory, true)?;
         let mut above = directory;
-        while first(found[0], found[1]) != Some(Standing::Production) && above != "." {
+        let reached = |found: &Standings| first(found[0], found[1].filter(|_| !bare));
+        while reached(&found) != Some(Standing::Production) && above != "." {
             above = parent(&above);
             let (standings, modules) = self.loaded(file, &above, false)?;
             for (slot, standing) in found.iter_mut().zip(standings) {
@@ -2889,9 +2892,10 @@ impl Classifier<'_> {
 /// contains invalid UTF-8, the scan reads the file directly under `tree`. A source of the package
 /// that resolves inside it is passed over, one outside `root` is refused, and each other is
 /// production, excluded, refused as declared only by a path attribute elsewhere, refused as declared
-/// by no module file. The module files that load from the file's directory, the roots and the path
-/// holders are searched first; until a production standing is found, the module files that load from
-/// each ancestor directory are searched for a declaration inside inline modules.
+/// by no module file. The classifier first searches the module files that load from the file's
+/// directory, the roots and the path holders. The classifier then searches the module files that
+/// load from each ancestor directory for a declaration inside inline modules, for an included
+/// file until either standing is production and for a module file until its bare standing is.
 /// The classifier lists files that declarations exclude as production when [`surveyed`] reports
 /// a stop line, which [`Scope::stop`] returns. The classifier refuses each unreadable module file
 /// in a searched directory by name, and the
@@ -2982,7 +2986,7 @@ pub fn scope_files(
         };
         let relative = pure(&text_of(relative)?);
         classifier.included.clone_from(&relative);
-        let ([bare, attributed], searched) = classifier.declared(&relative)?;
+        let ([bare, attributed], searched) = classifier.declared(&relative, false)?;
         match first(bare, attributed) {
             Some(Standing::Production) => classifier.scope.included.push(relative),
             Some(Standing::Elsewhere) => classifier.once(format!(
