@@ -189,6 +189,7 @@ impl<C: Clocks> Lane<'_, C> {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn mark_and_watch(
         &mut self,
         case: &Case,
