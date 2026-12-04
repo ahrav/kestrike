@@ -359,6 +359,100 @@ pub(crate) fn prepare_state_dir(state: &Path, owner: u32) -> io::Result<()> {
     bind::prepare_state_dir(state, owner)
 }
 
+/// The keys of a format 3 mappings record that binds a volume alone: the seven head keys, then the seven volume
+/// keys.
+const FORMAT_3_KEYS: [&str; 14] = [
+    "format",
+    "instance",
+    "boot",
+    "wc.kernel",
+    "wc.config_sha256",
+    "wc.patch",
+    "wc.modules",
+    "nvme.volume",
+    "nvme.bdf",
+    "nvme.nsid",
+    "nvme.sector_size",
+    "nvme.capacity",
+    "nvme.original_driver",
+    "nvme.original_override",
+];
+
+/// The byte bound of a mappings record of format 3: 34 bytes per peer's next hop and 1 MiB for the other lines.
+const FORMAT_3_BYTES: u64 = crate::net::MAX_PEERS as u64 * 34 + (1 << 20);
+
+/// A canonical PCI address, `dddd:bb:dd.f` in lowercase hexadecimal with the device below 32 and the function below 8.
+fn canonical_bdf(bdf: &str) -> bool {
+    let bytes = bdf.as_bytes();
+    let hex = |range: std::ops::Range<usize>| {
+        (bytes[range].iter()).all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
+    };
+    bytes.len() == 12
+        && (bytes[4], bytes[7], bytes[10]) == (b':', b':', b'.')
+        && hex(0..4)
+        && hex(5..7)
+        && (b'0'..=b'1').contains(&bytes[8])
+        && hex(8..10)
+        && (b'0'..=b'7').contains(&bytes[11])
+}
+
+/// `format_3_serial` requires exactly one line per key in `FORMAT_3_KEYS` and exactly one `=` per line. `wc.modules` is empty or a `;`-separated list whose every entry `bind::WcModule::parse` accepts, and `nvme.original_driver` equals `KERNEL_DRIVER`. It returns
+/// the serial of `nvme.volume`.
+fn format_3_serial(text: &str) -> Result<String, String> {
+    let refused = |why: String| format!("the mappings record of format 3: {why}");
+    let mut values: [Option<&str>; 14] = [None; 14];
+    for line in text.lines() {
+        let (key, value) =
+            (line.split_once('=')).ok_or_else(|| refused("a line with no key".to_owned()))?;
+        let at = (FORMAT_3_KEYS.iter().position(|known| *known == key))
+            .ok_or_else(|| refused(format!("the key {key}")))?;
+        if value.contains('=') || values[at].replace(value).is_some() {
+            return Err(refused(format!("the line of {key}")));
+        }
+    }
+    let value = |at: usize| values[at].ok_or_else(|| refused(format!("no {}", FORMAT_3_KEYS[at])));
+    let valid = |at: usize, holds: &dyn Fn(&str) -> bool| match value(at)? {
+        given if holds(given) => Ok(given),
+        given => Err(refused(format!("{}={given}", FORMAT_3_KEYS[at]))),
+    };
+    valid(0, &|format| format == "3")?;
+    valid(1, &|instance| !instance.is_empty())?;
+    valid(2, &|boot| !boot.is_empty())?;
+    (3..6).try_for_each(|at| value(at).map(drop))?;
+    let listed = |modules: &str| {
+        modules
+            .split(';')
+            .all(|module| bind::WcModule::parse(module).is_some())
+    };
+    valid(6, &|modules| modules.is_empty() || listed(modules))?;
+    valid(8, &canonical_bdf)?;
+    valid(9, &|nsid| nsid.parse::<u32>().is_ok())?;
+    valid(10, &|sector| sector.parse::<u32>().is_ok())?;
+    valid(11, &|capacity| capacity.parse::<u64>().is_ok())?;
+    valid(12, &|driver| driver == KERNEL_DRIVER)?;
+    value(13)?;
+    serial_of(value(7)?).ok_or_else(|| refused("the volume ID".to_owned()))
+}
+
+/// `recorded_serial` returns `Ok(None)` for a missing mappings record of `state` and `Ok(Some(serial))` for a
+/// format 3 record that `standing` admits. It returns `Err` for every other record.
+pub(crate) fn recorded_serial(state: &Path) -> Result<Option<String>, String> {
+    let path = bind::mappings_path(state);
+    match Mappings::read_regular(&path) {
+        Err(MappingsError::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(MappingsError::Version) => {
+            let bytes = Mappings::read_bytes(&path, FORMAT_3_BYTES, |_| true)
+                .map_err(|error| format!("the mappings record: {:?}", error.kind()))?;
+            let text = String::from_utf8(bytes).map_err(|_| "the mappings record: UTF-8")?;
+            format_3_serial(&text).map(Some)
+        }
+        Err(error) => Err(format!("the mappings record: {error:?}")),
+        Ok(mappings) => {
+            standing(&mappings, Ok(())).map(|(recorded, _)| Some(recorded.serial().to_owned()))
+        }
+    }
+}
+
 pub(crate) fn read_bytes(
     path: &Path,
     bound: u64,
@@ -371,6 +465,12 @@ pub(crate) type Files = Mappings;
 
 pub(crate) fn spawn_quiet() -> MutexGuard<'static, u32> {
     bind::fixture::spawn_quiet()
+}
+
+/// `private_state_dir` checks that only root or `owner` can write `state` or its ancestors or retarget a link on
+/// the way to it. The error names an entry that breaks the rule.
+pub(crate) fn private_state_dir(state: &Path, owner: u32) -> Result<(), PathBuf> {
+    bind::private_state_dir(state, owner)
 }
 
 impl Manifest {
@@ -521,6 +621,15 @@ impl Binder {
     ) -> Result<Recorded, String> {
         let lock = OwnerLock::acquire(&self.state_dir)
             .map_err(|error| format!("release: the owner lock: {:?}", error.kind()))?;
+        self.release_under(lock, serial, whole)
+    }
+
+    pub(crate) fn release_under(
+        &self,
+        lock: OwnerLock,
+        serial: &str,
+        whole: Option<&Recorded>,
+    ) -> Result<Recorded, String> {
         let (instance, boot) =
             (self.host.instance_and_boot()).ok_or("release: the host's identity")?;
         marked(&self.state_dir, &boot).map_err(|blocked| format!("release: {blocked}"))?;
@@ -760,6 +869,16 @@ impl Record {
     pub(crate) fn restated(&self, serial: &str) -> Option<Self> {
         let _ = serial;
         None
+    }
+
+    pub(crate) fn refusal_of_format_3(key: &str, value: &str) -> String {
+        let _ = value;
+        match key {
+            "nvme.original_driver" => {
+                "the mappings file records another original driver than nvme".to_owned()
+            }
+            _ => format!("the mappings record: Format({key:?})"),
+        }
     }
 
     pub(crate) fn write_in_the_other_format(&self, state: &Path) {
