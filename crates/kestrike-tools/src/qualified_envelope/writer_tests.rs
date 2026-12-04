@@ -1358,7 +1358,7 @@ fn each_accelerator_a_run_names_is_one_a_measurement_admits() {
 
 #[test]
 fn the_recorded_documents_first_member_names_its_recording() {
-    const COMMIT: &str = "at commit 2cc1fd9fb7f5a8725aaf6d0ef2fae37fa4b99239,";
+    const COMMIT: &str = "at commit 1859e27627db57b342bc9350aa97f05c0f4ba745,";
     const INTERPRETER: &str = "under Python 3.9.25 (Unicode 13.0.0) started as python3 -I -B";
     const RECORDER: &str = "e194f9ed8eb38948de4435d5ef58d2da251e20b334e1388550cb5aaec166b6e3";
     let (key, value) = document()
