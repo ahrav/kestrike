@@ -145,6 +145,28 @@ fn a_record_of_no_form_git_writes_names_its_first_byte() {
         attribute_lines(&records, "abc").map(|found| found.len()),
         Ok(0)
     );
+    for number in ["", "-", "+1", "--1", "1-"] {
+        let records = record("abc", b"c.rs", number, bench.as_bytes());
+        assert_eq!(attribute_lines(&records, "abc"), Err(0), "{number:?}");
+    }
+}
+
+#[test]
+fn a_line_number_past_i32_max_takes_the_sign_git_writes() {
+    let bench = format!("{HASH}[bench]");
+    let feature = format!("{HASH}![feature(test)]");
+    let mut records = record("abc", b"a.rs", "-2147483648", bench.as_bytes());
+    records.extend(record("abc", b"b.rs", "-2147483647", feature.as_bytes()));
+    let marked = attribute_lines(&records, "abc").expect("the records are of Git's form");
+    let paths = [b"a.rs".to_vec(), b"b.rs".to_vec(), b"perf.data".to_vec()];
+    assert_eq!(
+        lines(&findings(&paths, &marked)),
+        [
+            "refuses bench-line:a.rs line -2147483648 holds #[bench]\n",
+            "refuses bench-line:b.rs line -2147483647 holds #![feature(test)]\n",
+            "refuses profile-output:perf.data is named as perf data\n",
+        ]
+    );
 }
 
 #[test]
@@ -244,15 +266,16 @@ fn a_line_feed_ends_no_profiler_s_name_and_a_path_that_holds_one_prints_quoted()
 
 #[test]
 fn one_path_refused_by_several_classes_gives_a_line_for_each() {
-    let path = b"src/bench/benches/callgrind.out.rs".to_vec();
+    let path = b"src/bench/benchmarks/benches/callgrind.out.rs".to_vec();
     let marked = HashMap::from([(path.clone(), "line 1 holds #[bench]".to_owned())]);
     assert_eq!(
         lines(&judged(&[path], &marked)),
         [
-            "refuses bench-line:src/bench/benches/callgrind.out.rs line 1 holds #[bench]\n",
-            "refuses bench-path:src/bench/benches/callgrind.out.rs has a component named bench\n",
-            "refuses benches-path:src/bench/benches/callgrind.out.rs lies under a benches directory\n",
-            "refuses profile-output:src/bench/benches/callgrind.out.rs is named as Callgrind output\n",
+            "refuses bench-line:src/bench/benchmarks/benches/callgrind.out.rs line 1 holds #[bench]\n",
+            "refuses bench-path:src/bench/benchmarks/benches/callgrind.out.rs has a component named bench\n",
+            "refuses bench-path:src/bench/benchmarks/benches/callgrind.out.rs has a component named benchmarks\n",
+            "refuses benches-path:src/bench/benchmarks/benches/callgrind.out.rs lies under a benches directory\n",
+            "refuses profile-output:src/bench/benchmarks/benches/callgrind.out.rs is named as Callgrind output\n",
         ]
     );
 }

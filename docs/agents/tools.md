@@ -540,9 +540,11 @@ bash scripts/tool.sh scan-research-artifacts [--head REV]
 
 The tool judges the tree of one commit, `HEAD` by default, through Git. Git finds the repository from
 the caller's working directory and Git environment (`GIT_DIR` and `GIT_WORK_TREE` among it), so a
-subdirectory of a checkout scans that checkout. The working tree and the index change no verdict, with
-one exception: an entry at the work tree's top named as the commit's full id makes the revision of
-`git grep` ambiguous, and the scan exits 2. The tool's reference is the script
+subdirectory of a checkout scans that checkout. The rules judge the committed tree, and the state of the
+local checkout can keep Git from giving a verdict: an entry at the work tree's top named as the
+commit's full id makes the revision of `git grep` ambiguous, and with `submodule.recurse` set, an
+active submodule whose local repository lacks the commit its gitlink records makes `git grep` fail;
+both end the scan with exit 2 and no refusal line. The tool's reference is the script
 scan-research-artifacts.py of the repository's history at commit
 `bf8ea9e1247f7548fc778c7f113e413e5f9017a5`, which no file of the tree holds, so the tool has no row in
 [Rules held twice](#rules-held-twice). It refuses seven classes, each with one line
@@ -591,10 +593,11 @@ or is off the form above (another top-level shape, an entry with other keys or a
 string, a blank `name` or `reason`, a `manifest` that is no `Cargo.toml` path, a `path` that is empty,
 starts with `/` or holds an empty component, `.` or `..`, or one entry listed twice). The scan reads
 the admissions file and then each manifest in the listing's order, and the first it cannot read gives
-the line. Exit 1 with one line on standard error is also Git that cannot start or a
-`git grep` record of no form Git writes. Exit 120 is a write that failed: after a failed write to
-standard output the tool tries one line on standard error, and after a failed write to standard error
-it writes nothing more. A path that holds a
+the line. Exit 1 with one line on standard error is also Git that cannot start or
+whose wait fails, a name of the commit that `rev-parse` gives in bytes that are no UTF-8, a work tree's
+top that cannot be entered, or a `git grep` record of no form Git writes. Exit 120 is a write that
+failed: after a failed write to standard output the tool tries one line on standard error, and after a
+failed write to standard error it writes nothing more. A path that holds a
 character Unicode 13.0 marks nonprintable prints quoted, with a byte that is no UTF-8 as its surrogate
 escape.
 
@@ -612,28 +615,47 @@ its listing record, parses a manifest on a thread with a stack of 64 MiB and kee
 the crates and `autobenches`. The bound of 1 MiB on those blobs is the tool's own.
 
 `git grep` runs with `LC_ALL=C` in its own copy of the environment and the pattern
-`#.*(bench|feature)`, so its selection follows no locale and holds every line the script's selection
-holds; the tool's attribute patterns then judge each selected line from its first byte, with Python's
-`\s` as their white space. The other Git children take the environment as the caller hands it. Where
-the tool differs from the script:
+`^[^[:graph:]]*#.*(bench|feature)`, which selects a line whose bytes ahead of its first `#` are ASCII
+spaces, ASCII control bytes or bytes from 0x80 up. Every character of Python's `\s` encodes in UTF-8
+to such bytes, so the selection follows no locale and holds every line the tool's attribute patterns
+can refuse; those patterns then judge each selected line from its first byte, with Python's `\s` as
+their white space. The `^` gives each line one match attempt, so the search time grows with a line's
+length alone. The other Git children take the environment as the caller hands it. Where the tool
+differs from the script:
 
 - The usage and the help name the tool without `.py` and are written at a fixed width. `--head=--` is
   the value `--`, and `-h=` is a usage fault with exit 2.
 - Output is UTF-8, and a path's bytes reach Git as they are, whatever the locale.
-- A line opened by a character that Python's `\s` holds and Git's `[[:space:]]` of the script's locale
-  does not: U+001C to U+001F and U+0085 under a UTF-8 locale, and a space outside ASCII, such as
-  U+3000, under a C locale on a host with no UTF-8 character type (or under `LC_ALL=C`). The script's
-  `git grep` does not select that line and the script passes, where the tool refuses it. A `git grep`
-  that fails prints its message untranslated, and the command in that line names the tool's pattern.
+- The bytes of `--head` reach Git as the caller gives them. Under a locale whose codeset is no UTF-8,
+  where the C library's decoder and Python's codec disagree on a byte sequence, the script hands Git
+  the other spelling: under `zh_TW.big5` it turns `a2 cc` into `a4 51`. Where a second ref stands under
+  that spelling, the script judges that ref's commit and the tool the commit the caller named.
+- A line opened by a character that Python's `\s` holds and that `[[:space:]]` of the script's
+  `git grep` locale does not: U+001C to U+001F under every locale; in glibc's UTF-8 locales, U+0085,
+  U+00A0, U+2007 and U+202F among others; and every space outside ASCII, such as U+3000, under
+  `LC_ALL=C`, a C locale on a host with no UTF-8 character type, or a single-byte locale. The tool
+  refuses the file at that line, where the script passes the file or refuses it at a later line or for
+  another attribute. A `git grep` that fails prints its message untranslated, and the command in that
+  line names the tool's pattern.
+- Where `LC_ALL` is unset or empty, the character type resolves to C and `LC_MESSAGES` names a
+  translation, the script's Git children run with a UTF-8 character type and the tool's with the
+  caller's, so a failed `rev-parse` or `ls-tree` can write its translated message in other bytes, with
+  the same exit.
 - Git's children inherit each descriptor of the caller that is open without close-on-exec, and Git is
   found through `PATH` from the caller's directory, where the script's `git grep` child searches a
-  relative `PATH` entry from the work tree's top.
+  relative `PATH` entry from the work tree's top. Where the caller's `PATH` differs from the tool's
+  own, the tool starts the first candidate it may execute, and a start that fails there, such as a
+  script whose interpreter is missing, ends the scan with exit 1 where the script tries the next
+  entry.
+- Where SIGCHLD is ignored or set with `SA_NOCLDWAIT`, or another thread reaps a Git child, the wait
+  for Git fails and the tool exits 1, where the script reads the wait as status 0 and judges.
 - A code point that Unicode 13.0 leaves unassigned prints as it stands, where the script under Python
   3.9 quotes the path.
 - A stream closed at the start is the null device. Where the script ends in a traceback, the tool writes
-  one line and exits 1: `scan-research-artifacts: git: <system error>` for Git that cannot start, and a
-  line that names the byte of a `git grep` record of no form Git writes. A write that fails exits 120,
-  with the line on standard error that the exits above name.
+  one line and exits 1: `scan-research-artifacts: git: <system error>` for Git that cannot start, a line
+  for a name of the commit that is no UTF-8, a line that names a work tree's top that cannot be
+  entered, and a line that names the byte of a `git grep` record of no form Git writes. A write that
+  fails exits 120, as the exits above say.
 - The manifests are parsed with `toml::de::DeTable::parse`, which reads TOML 1.1, where the script takes
   the first of `tomllib`, `tomli` and pip's vendored `tomli` that imports. Where the script's reader
   finds no TOML document, the tool judges the manifest on what it holds: under a TOML 1.0 reader, a line

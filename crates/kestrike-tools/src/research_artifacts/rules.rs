@@ -133,7 +133,8 @@ pub fn tree_entries(listing: &[u8]) -> Vec<Entry> {
 /// # Errors
 ///
 /// A record that lacks either NUL or the line feed behind them, or whose counted line's number is no
-/// run of ASCII digits that fits `u64`, returns the offset of the record's first byte.
+/// run of ASCII digits behind an optional `-` that fits `i64`, returns the offset of the record's first
+/// byte. Git writes a line's number with `%d` of an `int`, so a line past `i32::MAX` takes the `-`.
 pub fn attribute_lines(records: &[u8], head: &str) -> Result<HashMap<Vec<u8>, String>, usize> {
     let find = |byte: u8, from: usize| {
         records[from..]
@@ -162,8 +163,11 @@ pub fn attribute_lines(records: &[u8], head: &str) -> Result<HashMap<Vec<u8>, St
         let digits = &records[name_end + 1..number_end];
         let number = std::str::from_utf8(digits)
             .ok()
-            .filter(|text| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit()))
-            .and_then(|text| text.parse::<u64>().ok())
+            .filter(|text| {
+                let unsigned = text.strip_prefix('-').unwrap_or(text);
+                !unsigned.is_empty() && unsigned.bytes().all(|byte| byte.is_ascii_digit())
+            })
+            .and_then(|text| text.parse::<i64>().ok())
             .ok_or(start)?;
         found.insert(path.to_vec(), format!("line {number} holds {attribute}"));
     }
@@ -260,16 +264,18 @@ fn paths(
 ) -> Vec<Finding> {
     let path = &entry.path;
     let path_text = Text::from_os(OsStr::from_bytes(path));
-    let components: Vec<&[u8]> = path.split(|&byte| byte == b'/').collect();
-    let (base, directories) = components
-        .split_last()
+    let mut components = path.rsplit(|&byte| byte == b'/');
+    let base = components
+        .next()
         .expect("a split yields at least one component");
+    let directories = components;
     let mut refused = Vec::new();
-    if directories.contains(&BENCHES) {
+    if directories.clone().any(|directory| directory == BENCHES) {
         refused.push(("benches-path", "lies under a benches directory".to_owned()));
     }
     for name in BENCH_COMPONENTS {
-        if components.contains(&name.as_bytes()) {
+        let name_bytes = name.as_bytes();
+        if base == name_bytes || directories.clone().any(|directory| directory == name_bytes) {
             refused.push(("bench-path", format!("has a component named {name}")));
         }
     }
