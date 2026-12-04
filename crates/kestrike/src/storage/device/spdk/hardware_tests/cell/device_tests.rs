@@ -8,7 +8,8 @@ use super::binding::{
     BOOT, Check, Host, OwnerLock, Record, Recorded, admitted_volume, controller_of, moved,
 };
 use super::device::{
-    Sessions, allows_no_iommu, arena, attachable, authorities, drawn, started, unmarked,
+    Sessions, allows_no_iommu, arena, attachable, authorities, drawn, initialized, started,
+    unmarked,
 };
 use super::measure::{
     Advance, Device, Standing, Untenured, advanced, as_admitted, held_to, marked, retired,
@@ -25,6 +26,7 @@ use super::record::Binding;
 use super::sim::Sim;
 use super::state;
 use super::tape::Tape;
+use crate::native::EnvConfig;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::test_platform::{Fail, Op};
 use crate::storage::{BufferArena, CpuSet, ServingAuthority};
@@ -262,6 +264,25 @@ fn a_tenure_whose_owner_cpu_the_environment_refuses_ends_under_environment() {
     assert_eq!(refused, Err(Untenured::refused("environment".to_owned())));
     let free = freed(|| OwnerLock::acquire(&state).map_err(|_| "the owner lock".to_owned()));
     assert!(free.is_ok());
+}
+
+#[test]
+fn the_environment_s_initializer_receives_the_owner_cpu_of_its_pair() {
+    let (held, _) = Record::sample().standing(Check::Current).unwrap();
+    let set = CpuSet::from_cpus(&[3, 5, 9]).unwrap();
+    for owner in [5, 9] {
+        let pair = cpus_of(Ok(set), Ok(owner)).unwrap();
+        let mut cores = Vec::new();
+        let record = |config: &EnvConfig<'_>| {
+            cores.push(config.core);
+            Ok::<_, ()>(config.allowed.len())
+        };
+        assert_eq!(initialized(Some(pair), record)(&held), Ok(1));
+        assert_eq!(cores, [owner], "the pair of owner {owner}");
+    }
+    let unpaired = |_: &EnvConfig<'_>| -> Result<(), ()> { panic!("the initializer ran") };
+    let refused = initialized(None, unpaired)(&held).map_err(|refused| refused.code);
+    assert_eq!(refused, Err("recovery-cpus".to_owned()));
 }
 
 #[test]

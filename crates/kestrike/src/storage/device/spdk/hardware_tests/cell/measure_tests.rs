@@ -50,12 +50,22 @@ fn read(variables: &HashMap<String, String>) -> Result<Inputs, String> {
     Inputs::read(&|name| variables.get(name).cloned().map(Into::into))
 }
 
-/// `run` executes on a scoped thread restricted to the first three CPUs in the caller's permitted set, or all of them if fewer than three are permitted. The caller retains its affinity mask.
+/// `low_cpus` returns up to three of `set`'s lowest CPU IDs below `bound`, in ascending order.
+pub(crate) fn low_cpus(set: &CpuSet, bound: usize) -> Vec<usize> {
+    set.cpus().filter(|&cpu| cpu < bound).take(3).collect()
+}
+
+/// `on_low_cpus` runs `run` on a scoped thread restricted to the caller's three lowest permitted CPU IDs below `RTE_MAX_LCORE`, or both if exactly two qualify. If fewer than two qualify, `on_low_cpus` panics with the bound, permitted set, and qualifying IDs. The caller retains its affinity mask.
 pub(crate) fn on_low_cpus<T: Send>(run: impl FnOnce() -> T + Send) -> T {
-    let masked = || {
-        let lowest: Vec<usize> = CpuSet::current().unwrap().cpus().take(3).collect();
-        let mask = CpuSet::from_cpus(&lowest).unwrap();
-        mask.apply_current().unwrap();
+    let bound = usize::try_from(spdk_sys::RTE_MAX_LCORE).unwrap();
+    let permitted = CpuSet::current().unwrap();
+    let low = low_cpus(&permitted, bound);
+    assert!(
+        low.len() >= 2,
+        "the case needs two permitted CPUs below the driver's lcore bound {bound}: {permitted:?} holds {low:?}"
+    );
+    let masked = move || {
+        CpuSet::from_cpus(&low).unwrap().apply_current().unwrap();
         run()
     };
     std::thread::scope(|scope| match scope.spawn(masked).join() {
@@ -65,12 +75,36 @@ pub(crate) fn on_low_cpus<T: Send>(run: impl FnOnce() -> T + Send) -> T {
 }
 
 #[test]
-fn a_run_on_low_cpus_holds_the_three_lowest_permitted_cpus_and_leaves_its_starter_s_mask() {
+fn the_low_cpus_of_a_set_are_its_three_lowest_below_the_bound() {
+    let bound = usize::try_from(spdk_sys::RTE_MAX_LCORE).unwrap();
+    assert_eq!(
+        bound, 128,
+        "the made sets straddle the driver's lcore bound"
+    );
+    let low = |cpus: &[usize]| low_cpus(&CpuSet::from_cpus(cpus).unwrap(), bound);
+    assert_eq!(low(&[126, 127, 128, 129]), [126, 127]);
+    assert_eq!(low(&[0, 1, 2, 3]), [0, 1, 2]);
+    assert_eq!(low(&[127, 128, 129]), [127]);
+    assert_eq!(low(&[200, 201]), Vec::<usize>::new());
+}
+
+#[test]
+fn a_run_on_low_cpus_holds_the_low_cpus_and_leaves_its_starter_s_mask_and_one_low_cpu_fails_it() {
+    let bound = usize::try_from(spdk_sys::RTE_MAX_LCORE).unwrap();
     let permitted = CpuSet::current().unwrap();
-    let lowest: Vec<usize> = permitted.cpus().take(3).collect();
+    let lowest = low_cpus(&permitted, bound);
     let held = on_low_cpus(|| CpuSet::current().unwrap());
     assert_eq!(held, CpuSet::from_cpus(&lowest).unwrap());
     assert_eq!(CpuSet::current().unwrap(), permitted);
+    let lone = CpuSet::from_cpus(&lowest[..1]).unwrap();
+    let one = || {
+        lone.apply_current().unwrap();
+        std::panic::catch_unwind(|| on_low_cpus(|| ())).unwrap_err()
+    };
+    let failed = std::thread::scope(|scope| scope.spawn(one).join().unwrap());
+    let why = failed.downcast_ref::<String>().unwrap();
+    let premise = "the case needs two permitted CPUs below the driver's lcore bound 128: ";
+    assert_eq!(why, &format!("{premise}{lone:?} holds {:?}", &lowest[..1]));
 }
 
 pub(crate) fn inputs(state: &Path) -> Inputs {
@@ -1060,72 +1094,62 @@ fn the_input_check_gives_the_recovery_the_thread_s_cpus_less_the_owner_s_and_ref
         workload.to_str().unwrap().to_owned(),
     );
     let check = || checked(&|name| whole.get(name).cloned().map(Into::into));
-    std::thread::scope(|scope| {
-        scope
-            .spawn(|| {
-                let permitted = CpuSet::current().unwrap();
-                let lowest: Vec<usize> = permitted.cpus().take(3).collect();
-                let mask = CpuSet::from_cpus(&lowest).unwrap();
-                mask.apply_current().unwrap();
-                let read = check().unwrap_or_else(|why| panic!("{why}"));
-                let cpus = (read.plan.shape.cpus).expect("the checked plan's shape holds the pair");
-                let owner = usize::try_from(cpus.owner()).unwrap();
-                let mut recovery = mask;
-                recovery.remove(owner);
-                assert!(mask.contains(owner), "{cpus:?} {mask:?}");
-                assert_eq!((cpus.recovery(), read.cpus), (recovery, cpus));
-                let tape = Tape::parse(TAPE).unwrap();
-                let sized = read.workload.sized(&read.plan, &tape).unwrap();
-                assert_eq!(sized.shape.cpus, Some(cpus));
-                let unset = Shape {
-                    cpus: None,
-                    ..read.plan.shape.clone()
-                };
-                let spare = recovery.cpus().next().unwrap();
-                let both = CpuSet::from_cpus(&[owner, spare]).unwrap();
-                let two = cpus_of(Ok(both), Ok(cpus.owner())).unwrap();
-                let of_two = Shape {
-                    cpus: Some(two),
-                    ..unset.clone()
-                };
-                let lone = CpuSet::from_cpus(&[spare]).unwrap();
-                let four = CpuSet::from_cpus(&[3, 7, 11, 200]).unwrap();
-                let of_four = Shape {
-                    cpus: Some(cpus_of(Ok(four), Ok(7)).unwrap()),
-                    ..unset.clone()
-                };
-                let three = CpuSet::from_cpus(&[3, 11, 200]).unwrap();
-                for (shape, held) in [(&unset, mask), (&of_two, lone), (&of_four, three)] {
-                    for warm in [false, true] {
-                        let (_, config, _) = shape.plan(warm).unwrap();
-                        assert_eq!(config.volume().recovery.cpus, held, "warm: {warm}");
-                    }
-                }
-                CpuSet::from_cpus(&[owner])
-                    .unwrap()
-                    .apply_current()
-                    .unwrap();
-                for (shape, warm) in [&read.plan.shape, &sized.shape]
-                    .into_iter()
-                    .flat_map(|shape| [(shape, false), (shape, true)])
-                {
-                    let (_, config, _) = shape.plan(warm).unwrap();
-                    assert_eq!(config.volume().recovery.cpus, recovery, "warm: {warm}");
-                }
-                let refused = check().err().unwrap();
-                let alone =
-                    format!("recovery-cpus: the thread may use the owner's CPU {owner} alone");
-                assert_eq!(refused, alone);
-                CpuSet::from_cpus(&[spare])
-                    .unwrap()
-                    .apply_current()
-                    .unwrap();
-                let moved =
-                    format!("recovery-cpus: the thread may use the owner's CPU {spare} alone");
-                assert_eq!(super::owner::cpus().err(), Some(moved));
-            })
-            .join()
+    on_low_cpus(|| {
+        let mask = CpuSet::current().unwrap();
+        let read = check().unwrap_or_else(|why| panic!("{why}"));
+        let cpus = (read.plan.shape.cpus).expect("the checked plan's shape holds the pair");
+        let owner = usize::try_from(cpus.owner()).unwrap();
+        let mut recovery = mask;
+        recovery.remove(owner);
+        assert!(mask.contains(owner), "{cpus:?} {mask:?}");
+        assert_eq!((cpus.recovery(), read.cpus), (recovery, cpus));
+        let tape = Tape::parse(TAPE).unwrap();
+        let sized = read.workload.sized(&read.plan, &tape).unwrap();
+        assert_eq!(sized.shape.cpus, Some(cpus));
+        let unset = Shape {
+            cpus: None,
+            ..read.plan.shape.clone()
+        };
+        let spare = recovery.cpus().next().unwrap();
+        let both = CpuSet::from_cpus(&[owner, spare]).unwrap();
+        let two = cpus_of(Ok(both), Ok(cpus.owner())).unwrap();
+        let of_two = Shape {
+            cpus: Some(two),
+            ..unset.clone()
+        };
+        let lone = CpuSet::from_cpus(&[spare]).unwrap();
+        let four = CpuSet::from_cpus(&[3, 7, 11, 200]).unwrap();
+        let of_four = Shape {
+            cpus: Some(cpus_of(Ok(four), Ok(7)).unwrap()),
+            ..unset.clone()
+        };
+        let three = CpuSet::from_cpus(&[3, 11, 200]).unwrap();
+        for (shape, held) in [(&unset, mask), (&of_two, lone), (&of_four, three)] {
+            for warm in [false, true] {
+                let (_, config, _) = shape.plan(warm).unwrap();
+                assert_eq!(config.volume().recovery.cpus, held, "warm: {warm}");
+            }
+        }
+        CpuSet::from_cpus(&[owner])
+            .unwrap()
+            .apply_current()
             .unwrap();
+        for (shape, warm) in [&read.plan.shape, &sized.shape]
+            .into_iter()
+            .flat_map(|shape| [(shape, false), (shape, true)])
+        {
+            let (_, config, _) = shape.plan(warm).unwrap();
+            assert_eq!(config.volume().recovery.cpus, recovery, "warm: {warm}");
+        }
+        let refused = check().err().unwrap();
+        let alone = format!("recovery-cpus: the thread may use the owner's CPU {owner} alone");
+        assert_eq!(refused, alone);
+        CpuSet::from_cpus(&[spare])
+            .unwrap()
+            .apply_current()
+            .unwrap();
+        let moved = format!("recovery-cpus: the thread may use the owner's CPU {spare} alone");
+        assert_eq!(super::owner::cpus().err(), Some(moved));
     });
     assert!(!state.exists());
     let source = include_str!("measure.rs");
@@ -1164,13 +1188,16 @@ fn under_one_mask_the_pair_s_owner_is_each_cpu_the_thread_is_moved_to() {
     std::thread::scope(|scope| {
         scope
             .spawn(|| {
-                let permitted = CpuSet::current().unwrap();
-                let lowest: Vec<usize> = permitted.cpus().take(3).collect();
-                let mask = CpuSet::from_cpus(&lowest).unwrap();
-                assert!(mask.len() >= 2, "the thread may use {mask:?} alone");
+                let permitted: Vec<usize> = CpuSet::current().unwrap().cpus().collect();
+                assert!(
+                    permitted.len() >= 3,
+                    "the case needs three permitted CPUs, so its mask leaves the lowest out: {permitted:?}"
+                );
+                let shifted: Vec<usize> = permitted[1..].iter().copied().take(3).collect();
+                let mask = CpuSet::from_cpus(&shifted).unwrap();
                 // SAFETY: Any thread may call `sched_getcpu` to query its current CPU.
                 let running = || usize::try_from(unsafe { libc::sched_getcpu() }).ok();
-                for &target in &lowest {
+                for &target in &shifted {
                     let mut recovery = mask;
                     recovery.remove(target);
                     let turn = || {

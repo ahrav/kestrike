@@ -940,7 +940,7 @@ fn the_event_the_open_record_and_the_ledgers_lines_are_read_strictly() {
     assert_eq!(pattern().classes(), classes());
     let workload =
         super::inputs::Workload::parse(include_bytes!("fixtures/workload.json")).unwrap();
-    let made = Pattern::new(SEED, KEYS, workload.classes().unwrap(), workload.weights());
+    let made = Pattern::new(SEED, KEYS, workload.classes(), workload.weights());
     assert_eq!(made.unwrap(), pattern());
     let words = [
         (None, Some(Event::Plain)),
@@ -3234,6 +3234,60 @@ fn each_admission_term_refuses_the_cases_own_ledger_and_the_peers() {
         (Err(own_text(unheld)), Err(own_text(unheld))),
         "a mark past the former's last line, from either side"
     );
+}
+
+/// Each cell's open record and ledger agree, and the two cells name two runs or two cycles.
+#[test]
+fn a_successor_whose_two_cells_name_two_runs_or_cycles_is_refused_from_either_cell() {
+    let pattern = pattern();
+    let based = pattern.clone().starting_at(2).unwrap();
+    let (old, new) = (session(3, 4), session(3, 8));
+    let former = ledger_of(lines(&pattern.acts()[..3], &[old; 3]));
+    let own = ledger_of(lines(&based.acts()[..3], &[new; 3]));
+    let (before, after) = (opening(Opened::Cold, old), opening(Opened::Cold, new));
+    let boundary = Some(Boundary {
+        last_seq: Some(2),
+        replies: &[],
+    });
+    let histories = |(before, former): (&Opening, &Ledger), (after, own): (&Opening, &Ledger)| {
+        let case = |pattern, (open, ledger), peer: (&Opening, &Ledger)| {
+            let case = Case {
+                pattern,
+                ledger,
+                open,
+                clean: false,
+                answers: &[],
+                event: Event::Successor,
+                peer: beside(peer.0, peer.1),
+                boundary,
+            };
+            case.history()
+        };
+        let successor = case(&based, (after, own), (before, former));
+        let predecessor = case(&pattern, (before, former), (after, own));
+        (successor, predecessor)
+    };
+    let named = (Ok(()), Ok(()));
+    assert_eq!(histories((&before, &former), (&after, &own)), named);
+    let renamed = |open: &Opening, ledger: &Ledger, run: &str, cycle: u64| {
+        let (mut open, mut ledger) = (open.clone(), ledger.clone());
+        (open.run, open.cycle) = (run.to_owned(), cycle);
+        (ledger.header.run, ledger.header.cycle) = (run.to_owned(), cycle);
+        (open, ledger)
+    };
+    let refused = "the peer's open record is of another run or cycle than this cell's";
+    let refusal = (Err(refused.to_owned()), Err(refused.to_owned()));
+    for (run, cycle) in [("made-run-2", 4), ("made-run-1", 5)] {
+        let (moved, theirs) = renamed(&before, &former, run, cycle);
+        let of_former = histories((&moved, &theirs), (&after, &own));
+        assert_eq!(of_former, refusal, "the former's cell names {run} {cycle}");
+        let (moved, mine) = renamed(&after, &own, run, cycle);
+        let of_successor = histories((&before, &former), (&moved, &mine));
+        assert_eq!(
+            of_successor, refusal,
+            "the successor's cell names {run} {cycle}"
+        );
+    }
 }
 
 #[test]

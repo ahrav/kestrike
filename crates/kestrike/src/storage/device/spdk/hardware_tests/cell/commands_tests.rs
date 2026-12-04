@@ -27,7 +27,7 @@ use super::exercise::{
 use super::exercise_tests::base;
 use super::ledger::{Book, Header, LEDGER};
 use super::measure::{Device, Standing};
-use super::measure_tests::on_low_cpus;
+use super::measure_tests::{low_cpus, on_low_cpus};
 use super::ops::{Op, Ops, Outcome, Request};
 use super::owner::{OpenRecord, Opened, Refused};
 use super::owner_tests::Scratch;
@@ -1192,6 +1192,14 @@ fn the_owner_s_input_check_refuses_a_thread_that_may_use_one_cpu_alone() {
     let alone = "recovery-cpus: the thread may use the owner's CPU ";
     assert!(why.starts_with(alone), "{why}");
     assert_eq!(refused, (2, Vec::new()), "one CPU serves nothing");
+    let bound = usize::try_from(spdk_sys::RTE_MAX_LCORE).unwrap();
+    let low = low_cpus(&CpuSet::current().unwrap(), bound);
+    if low.len() < 2 {
+        eprintln!(
+            "skipped: the control arm needs two permitted CPUs below the driver's lcore bound {bound}: {low:?}"
+        );
+        return;
+    }
     let (exit, pairs) = on_low_cpus(owner);
     assert_eq!(exit, 0, "the same inputs on the low CPUs");
     let [Some(pair)] = pairs[..] else {
@@ -5276,9 +5284,7 @@ fn the_owner_reads_the_held_serial_through_its_kind_ahead_of_its_serve() {
     use crate::storage::CpuSet;
     let bound = usize::try_from(spdk_sys::RTE_MAX_LCORE).unwrap();
     let permitted = CpuSet::current().unwrap();
-    let low: Vec<usize> = (permitted.cpus().filter(|cpu| *cpu < bound))
-        .take(3)
-        .collect();
+    let low = low_cpus(&permitted, bound);
     if low.len() < 2 {
         eprintln!(
             "skipped: the owner's rows need two permitted CPUs below the driver's lcore bound {bound}: {low:?}"

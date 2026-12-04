@@ -18,7 +18,7 @@ use crate::failover::bounds::Bounds;
 use crate::native::{ArenaRegistration, Environment, registration_tests};
 use crate::storage::Phase;
 use crate::storage::device::{
-    ReservationLimits, scripted_attached, scripted_silent, scripted_silent_at,
+    ReservationLimits, cpus_of, scripted_attached, scripted_silent, scripted_silent_at,
 };
 use crate::storage::owner_fixture::{
     Device, TestPlatform, arena_on, heap_storage_on, storage_over,
@@ -519,6 +519,23 @@ fn the_soak_s_recovery_helpers_run_on_every_allowed_cpu_but_the_owner_core() {
     let mut expected = allowed;
     expected.remove(core);
     assert_eq!(limits.cpus, expected);
+}
+
+#[test]
+fn the_soak_s_recovery_cpus_equal_the_cell_rig_s_for_one_mask() {
+    let mask = CpuSet::current().unwrap();
+    let (first, last) = (mask.cpus().next(), mask.cpus().last());
+    let ends = first.zip(last).expect("the thread may use a CPU");
+    for owner in [ends.0, ends.1] {
+        let core = u32::try_from(owner).unwrap();
+        let soak = recovery(core).map(|limits| limits.cpus);
+        let rig = cpus_of(Ok(mask), Ok(core)).map(|pair| pair.recovery());
+        match (soak, rig) {
+            (Ok(soak), Ok(rig)) => assert_eq!(soak, rig, "owner {owner} of {mask:?}"),
+            (Err(soak), Err(rig)) => assert_eq!(mask.len(), 1, "{soak}; {rig}"),
+            (soak, rig) => panic!("owner {owner} of {mask:?}: {soak:?} against {rig:?}"),
+        }
+    }
 }
 
 /// What the scripted driver's quiesce saw just before it read the registers

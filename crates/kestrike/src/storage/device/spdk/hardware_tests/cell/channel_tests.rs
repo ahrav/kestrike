@@ -850,8 +850,9 @@ fn a_send_that_ends_part_written_ends_the_remote() {
         rest
     });
     let run = "r".repeat(4 << 20);
-    let span = Duration::from_millis(300);
-    let mut remote = Remote::connect(scratch.path(), (&run, 4, 9), 8, (clock_us, span)).unwrap();
+    let (clock, shift) = shifted();
+    let mut remote = Remote::connect(scratch.path(), (&run, 4, 9), 8, (clock, LIMIT)).unwrap();
+    shift.stride(u64::try_from(LIMIT.as_micros()).unwrap() / 2);
     let line = request_line(0, &run, 4, asked(Op::Fill, 1, 1));
     assert_eq!(remote.start(0, asked(Op::Fill, 1, 1)), Some(Outcome::Error));
     let later = remote.call(asked(Op::Fill, 2, 1));
