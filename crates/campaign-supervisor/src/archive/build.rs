@@ -121,7 +121,13 @@ pub(super) fn build_archiving(
         .ok()
         .filter(|_| location.starts_with('{'))
         .map(|location| location.root)
-        .filter(|root| root.is_absolute() && root.file_name() == Some("Cargo.toml".as_ref()))
+        .filter(|root| {
+            root.is_absolute()
+                && root
+                    .as_os_str()
+                    .as_encoded_bytes()
+                    .ends_with(b"/Cargo.toml")
+        })
         .ok_or_else(|| {
             Error::Build(format!(
                 "cargo locate-project printed {location:?}, which names no absolute path of a \
