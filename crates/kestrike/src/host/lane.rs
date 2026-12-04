@@ -61,10 +61,11 @@ pub const DEPTH: usize = 4;
 /// A store job the lane thread runs. Each variant is one kind; the lane holds at most one job of each kind.
 #[derive(Debug)]
 pub enum Job {
-    /// Reads the volume record `volume`, then the shard record of `shard` (READ-ORDER). `sent_at` is a time the
-    /// submitter takes on its own clock before the submit, which [`Done::View`] returns unchanged. A View can wait in
-    /// the queue and behind the job running at its submit, so the shard read is sent at or after `sent_at` and before
-    /// the completion's adoption: `sent_at` is a lower bound on the send time, and the adoption time an upper bound.
+    /// Reads the volume record `volume` through the client's volume memo ([`Client::read_volume`]), then the shard
+    /// record of `shard` (READ-ORDER). `sent_at` is a time the submitter takes on its own clock before the submit,
+    /// which [`Done::View`] returns unchanged. A View can wait in the queue and behind the job running at its submit,
+    /// so the shard read is sent at or after `sent_at` and before the completion's adoption: `sent_at` is a lower
+    /// bound on the send time, and the adoption time an upper bound.
     View {
         volume: VolumeId,
         shard: Shard,
@@ -232,7 +233,7 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             shard,
             sent_at,
         } => {
-            let volume = client.read::<VolumeRecord>(Key::Volume(volume));
+            let volume = client.read_volume(volume);
             let shard = client.read::<ShardRecord>(Key::Shard(shard));
             Done::View {
                 sent_at,

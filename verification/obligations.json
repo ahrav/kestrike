@@ -3631,6 +3631,36 @@
         }
       ],
       "reference": "Profile descriptor, cut table, recorded bundle rebuilt into a stage ledger, and the simulated device capture of accepted commands."
+    },
+    {
+      "id": "periodic-volume-read-decodes-only-bytes-its-memo-did-not-keep",
+      "property": "#2588 volume-memo-read-equals-a-fresh-decode; VolumeMemo; KeptIsDecoded; SameAsDecode",
+      "transition": "Client::read_volume over the store client's volume memo, as the store lane's Job::View and host::recover::survey in the wait loop call it: reads of a volume record whose stored bytes stand, change in one field, grow, shrink, refuse to decode or are stored again, over the simulated store",
+      "invariant": "a memoized read returns what a plain read returns for the same stored bytes, key and version: the value a decode of those bytes gives, at the read's own version, and the plain read's refusal for bytes that do not decode or that name another volume; the memo compares the whole of the stored bytes, which is the decode's whole input, and decodes exactly when they differ from the bytes its last successful decode kept: once for a record that stands, once more for each change, a change of any one field of the record included, and at every read of bytes the decode refuses; whenever the memo returns, it is empty or keeps bytes with the value they decode to, and a refused decode leaves it as it was; a serving owner's Views and a waiting host's role reads decode an unchanged record once, and the read behind a write of the record, the owner's own pair drop or another client's replace, returns the written record at its version from one more decode",
+      "job": "workspace",
+      "tests": [
+        "storage::store::client::volume_memo_tests::a_memoized_read_returns_what_a_plain_read_returns_for_unchanged_changed_and_undecodable_bytes",
+        "storage::store::client::volume_memo_tests::a_memoized_read_follows_a_record_that_grows_shrinks_and_stands",
+        "storage::store::client::volume_memo_tests::an_unchanged_record_is_decoded_once_and_a_changed_one_again",
+        "storage::store::client::volume_memo_tests::a_change_of_each_field_of_a_record_reads_a_fresh_decode",
+        "storage::store::client::volume_memo_tests::the_kept_value_is_the_decode_of_the_kept_bytes_at_every_return",
+        "storage::store::client::volume_memo_tests::over_drawn_records_a_memoized_read_equals_a_fresh_decode_of_the_stored_bytes",
+        "host::lane::tests::two_views_of_an_unchanged_volume_record_decode_it_once",
+        "host::lane::tests::a_view_behind_a_pair_drop_returns_the_written_volume_record_from_one_more_decode",
+        "host::wait_tests::two_role_reads_of_an_unchanged_volume_record_decode_it_once",
+        "host::wait_tests::a_role_read_behind_a_write_returns_the_written_volume_record_from_one_more_decode"
+      ],
+      "controls": [
+        {
+          "test": "storage::store::client::volume_memo_tests::negative_control_a_memo_that_compares_lengths_returns_the_kept_record_for_changed_bytes",
+          "violation": "changed bytes of the kept length are decoded again"
+        },
+        {
+          "test": "storage::store::client::volume_memo_tests::negative_control_a_read_without_the_memo_decodes_unchanged_bytes_at_every_read",
+          "violation": "three reads of unchanged bytes decode once"
+        }
+      ],
+      "reference": "storage/store/client/volume_memo.rs VolumeMemo::decoded, and storage/store/client.rs Client::read_volume and Client::fetch, which hands the decode the whole value of the item the store returned; failover/records.rs VolumeRecord::decode, which reads its argument and constants alone; each case's expected value is the record the test encoded or a decode of the stored bytes made outside the memo, and the decode count is the test build's count of the decodes a client makes of a volume record's stored bytes for a read; that an unchanged record reads equal bytes rests on the one encoding a record has, which the records volume-record-format-3-reader and volume-record-format-4-reader hold by test: where a record had two encodings a read of the other would decode again and return the same value; LIMITS: the count compiles into test builds of kestrike alone, so no case counts the memo's decodes over the production table: there, kestrike-aws dynamo::tests::a_volume_record_read_through_the_table_reads_equal_bytes_until_a_write_changes_its_value reads through Client::read_volume and the production Table over the in-memory table and counts, at the exchange below the store client, the reads that returned equal bytes and those that returned other bytes; no case runs against a live DynamoDB table; the View cases run an inline lane, which runs the job on the submitting thread, and the role-read cases run the wait loop over a client of the simulated store; no Verus or Kani artifact covers the volume codec or the memo"
     }
   ]
 }

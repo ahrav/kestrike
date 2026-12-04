@@ -593,6 +593,36 @@ every figure of spend.
   without `close` still drops its workers' handles: keeping them read
   slower in a loop that creates and drops a pool, so that change waits for
   the owner's word.
+- 2026-12-04 00:27, the reason for the memo's owner restated 06:15. The
+  store client keeps the decode of the last volume record its periodic read
+  decoded and skips the decode where the stored bytes
+  equal the kept ones (`Client::read_volume`, called by the serving owner's
+  View and a waiting host's role read). The volume format stays 4. Reason: a
+  record that names its shard and holds unbound events decodes more bytes at
+  every periodic read, and the kept decode brings both reads under their cost
+  before the record named its shard without a new stored format, which would
+  take two releases and a step no rollback crosses. The skip is safe because
+  the comparison covers the decode's whole input and the decode reads nothing
+  else; one encoding a record only makes an unchanged record hit. The cost
+  accepted: a read that finds the record changed pays for the failed
+  comparison and the copy of the new value into the memo, and the record
+  changes at an attach event, an enrollment and a pair drop while it is read
+  once a period. The memo lives in the client and not in the two callers.
+  The bytes do not decide that: `Client::read_census` applies a memo its
+  caller holds at the decode, with no copy of the bytes and the same return
+  type, and a volume read could take one the same way. The callers decide
+  it. The View runs on the lane thread, which holds the client, so a memo of
+  the serving loop would travel in `Job::View` and `Done::View` or stand in
+  the lane thread's state, and a waiting host's memo would pass through
+  `wait_with` to `survey`. The client is the one value both paths hold
+  already, so the memo in it needs no second owner and no new parameter.
+  A form that copies a changed value into the memo only at the first read
+  that finds it standing was not built: it moves the copy and saves nothing
+  where a record stands for two reads. The memo's record in
+  `verification/obligations.json` cites #2588, the specification under
+  which the volume record came to name its shard: the memo answers the read
+  cost of that change, and no issue states the memo's own property. A
+  specification of its own, once one exists, replaces that number.
 - 2026-12-04 00:30. The fleet model takes the time of a capture from the
   media: the World samples the checkpoint slots after each turn of a tenure's
   serving duties, and a capture counts for a rule where the shard record stood

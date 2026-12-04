@@ -105,7 +105,8 @@ pub fn role<S: Store, L: WatermarkLog>(
 
 /// [`role`] with the two records its reads returned: the volume record, which a waiting host judges its attach and
 /// peers by, and the shard record, which with the volume record decides whether an unnamed host calls its
-/// enrollment.
+/// enrollment. The volume read goes through the client's volume memo ([`Client::read_volume`]), so a wait's reads of
+/// an unchanged record decode it once.
 ///
 /// # Errors
 ///
@@ -115,7 +116,7 @@ pub fn survey<S: Store, L: WatermarkLog>(
     shard: Shard,
     holder: &Holder,
 ) -> Result<(Role, VolumeRecord, ShardRecord), StoreError> {
-    let volume = client.read::<VolumeRecord>(Key::Volume(holder.volume))?;
+    let volume = client.read_volume(holder.volume)?;
     let record = client.read::<ShardRecord>(Key::Shard(shard))?;
     let role = classify(holder, record.value(), volume.value());
     Ok((role, volume.into_value(), record.into_value()))
