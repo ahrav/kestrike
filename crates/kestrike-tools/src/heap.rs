@@ -91,7 +91,8 @@ pub(crate) fn asked<R>(work: impl FnOnce() -> R) -> (R, usize) {
 /// error and an infallible one ends the test executable through the allocation error handler.
 /// `limited` restores the previous limit on return or unwind. Other threads, those `work` starts
 /// included, keep their own limits. If panic handling makes an infallible allocation request
-/// above `limit`, the allocation error handler ends the executable.
+/// above `limit`, the allocation error handler runs inside the panic, and the executable ends or
+/// blocks. Run test assertions after `limited` returns.
 pub(crate) fn limited<R>(limit: usize, work: impl FnOnce() -> R) -> R {
     struct Restore(usize);
     impl Drop for Restore {
@@ -106,7 +107,7 @@ pub(crate) fn limited<R>(limit: usize, work: impl FnOnce() -> R) -> R {
 mod tests {
     use super::{ASKED, COUNTING, LIMIT, asked, limited};
     use std::alloc::{GlobalAlloc, Layout};
-    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
     /// Under the 96-byte limit, `alloc` and `alloc_zeroed` grant 96-byte requests. All three entry
     /// points return null for a request of 97 bytes, and the block of the refused reallocation stays
@@ -162,15 +163,15 @@ mod tests {
     #[test]
     fn the_limit_before_a_call_stands_again_behind_it() {
         assert_eq!(LIMIT.get(), usize::MAX, "a thread starts with no limit");
-        limited(1 << 20, || {
-            limited(64, || assert_eq!(LIMIT.get(), 64));
-            assert_eq!(LIMIT.get(), 1 << 20, "behind an inner call");
-            let panicked = catch_unwind(AssertUnwindSafe(|| {
-                limited(1 << 16, || panic!("the work panics under its limit"))
+        let seen = limited(1 << 20, || {
+            let inner = limited(64, || LIMIT.get());
+            let behind = LIMIT.get();
+            let unwound = catch_unwind(AssertUnwindSafe(|| {
+                limited(64, || resume_unwind(Box::new(())))
             }));
-            assert!(panicked.is_err());
-            assert_eq!(LIMIT.get(), 1 << 20, "behind a panic");
+            (inner, behind, unwound.is_err(), LIMIT.get())
         });
+        assert_eq!(seen, (64, 1 << 20, true, 1 << 20));
         assert_eq!(LIMIT.get(), usize::MAX, "behind the outer call");
         assert!(Vec::<u8>::new().try_reserve_exact(8192).is_ok());
     }
