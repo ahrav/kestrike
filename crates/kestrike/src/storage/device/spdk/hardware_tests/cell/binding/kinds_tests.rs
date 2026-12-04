@@ -29,6 +29,7 @@ const OTHER_BDF: &str = "0000:00:1e.0";
 
 const CACHE_NAME: &str = "vol-0a1b2c3d4e5f60718";
 const LOCAL_SERIAL: &str = "AWS1F2E3D4C5B6A7980";
+const DAMAGED_BOOTS: [&str; 2] = ["", "6f2a9a1c-0000-4000-8000-00000000000"];
 
 impl Record {
     fn local() -> Self {
@@ -1178,6 +1179,15 @@ fn the_owner_of_each_kind_reaches_its_serve_over_the_record_its_start_wrote() {
         if cycle.served {
             assert_eq!(cycle.owner(), (2, Vec::new()), "{word}: the other format");
         }
+        for boot in DAMAGED_BOOTS {
+            own.write(&cycle.state);
+            rebooted(&cycle.state, boot);
+            let damaged = "the mappings record: Boot".to_owned();
+            assert_eq!(cycle.recorded(), Err(damaged), "{word}: {boot:?}");
+            if cycle.served {
+                assert_eq!(cycle.owner(), (2, Vec::new()), "{word}: {boot:?}");
+            }
+        }
         let foreign = Cycle::of(word, pairs, SPARE_SERIAL);
         if foreign.served {
             let unrecorded = (0, vec![(SPARE_SERIAL.to_owned(), OWNER_CASE)]);
@@ -1223,6 +1233,7 @@ fn a_stop_refuses_a_record_of_another_kind_or_stated_part_ahead_of_any_unit_s_st
     let another = |part: &str| Some(format!("the mappings file records another {part}"));
     let unread = Some("the mappings record: Version".to_owned());
     let unheld = "the state directory's device has another serial than the stated one";
+    let damaged = Some("the mappings record: Boot".to_owned());
     let rows = [
         (Some(Record::sample()), VOLUME_SERIAL, another("kind")),
         (Some(Record::local()), VOLUME_SERIAL, another("kind")),
@@ -1235,6 +1246,8 @@ fn a_stop_refuses_a_record_of_another_kind_or_stated_part_ahead_of_any_unit_s_st
         (None, "vol0123456789abcdef1", Some(unheld.to_owned())),
         (Some(Record::st1()), VOLUME_SERIAL, None),
         (None, VOLUME_SERIAL, None),
+        (Some(Record::st1()), VOLUME_SERIAL, damaged.clone()),
+        (Some(Record::st1()), VOLUME_SERIAL, damaged),
     ];
     for (at, (record, serial, refusal)) in rows.into_iter().enumerate() {
         let cycle = Cycle::of("hdd", &hdd_pairs, serial);
@@ -1242,6 +1255,9 @@ fn a_stop_refuses_a_record_of_another_kind_or_stated_part_ahead_of_any_unit_s_st
             (Some(record), _) => record.write(&cycle.state),
             (None, 3) => Record::st1().write_in_the_other_format(&cycle.state),
             (None, _) => {}
+        }
+        if let Some(boot) = at.checked_sub(7).and_then(|row| DAMAGED_BOOTS.get(row)) {
+            rebooted(&cycle.state, boot);
         }
         let workload = Reader::name("WORKLOAD");
         let var = |name: &str| {

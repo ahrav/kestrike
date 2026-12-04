@@ -142,6 +142,9 @@ impl Local {
         match Mappings::read_regular(&bind::mappings_path(self.state_dir())) {
             Err(MappingsError::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(format!("the mappings record: {error:?}")),
+            Ok(mappings) if !super::boot_id(&mappings.boot) => {
+                Err(format!("the mappings record: {:?}", MappingsError::Boot))
+            }
             Ok(mappings) => (self.stated.standing(&mappings, Ok(()))).map(|(nvme, _)| Some(nvme)),
         }
     }
