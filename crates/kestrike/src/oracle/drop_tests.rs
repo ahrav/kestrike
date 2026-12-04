@@ -497,6 +497,60 @@ fn a_cold_tenure_with_no_drop_that_reads_an_older_uncovered_label_passes() {
     assert!(matches!(undropped, Verdict::Pass(_)), "{undropped:?}");
 }
 
+/// `T1_SECOND` and `T1_THIRD` both start cold after `T1` drops `CUT`. The `T1_THIRD` hit serves `(K, A)`, the pair
+/// `CUT` captured. When `late` is true, `T1_SECOND` invokes the publication of `A` after the hit responds.
+fn later_cold_tenure(late: bool) -> (History, OpId) {
+    let mut s = Script::new();
+    let pending = s.begin_publish(K, A, BODY, None);
+    s.close_custody(pending, Outcome::NoInformation(NoInformation::TimedOut));
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), None);
+    if !late {
+        s.publish(K, A, BODY);
+    }
+    s.activate(RECOVERED, Some(T1_THIRD), None);
+    let hit = s.lookup(K, HIT, Some(A));
+    let payload = bytes(K, A, BODY);
+    s.deliver(hit, K, A, BODY, Outcome::Complete, payload);
+    if late {
+        s.in_tenure(Some(T1_SECOND));
+        s.publish(K, A, BODY);
+    }
+    (s.finish(), hit)
+}
+
+/// A publication of `A` explains the `T1_THIRD` hit when `T1_SECOND` invokes the publication before the hit
+/// responds. When `T1_SECOND` invokes the publication after that response, the hit is a restart violation.
+#[test]
+fn a_publication_of_an_earlier_cold_tenure_explains_a_hit_only_when_invoked_before_the_hit_responds()
+ {
+    let explained = check(&later_cold_tenure(false).0);
+    assert!(matches!(explained, Verdict::Pass(_)), "{explained:?}");
+    let (unexplained, hit) = later_cold_tenure(true);
+    let publication = (unexplained.rows().iter())
+        .rfind(|row| row.kind == ActionKind::Publish)
+        .expect("the late publication");
+    let served = (unexplained.rows().iter())
+        .find(|row| row.kind == ActionKind::Lookup && row.op == hit)
+        .expect("the hit");
+    assert_eq!(publication.tenure, Some(T1_SECOND));
+    assert_eq!(publication.outcome, Some(Outcome::Acknowledged));
+    assert!(publication.invoked > served.responded);
+    let Verdict::Violation(failed) = check(&unexplained) else {
+        panic!("{:?}", check(&unexplained));
+    };
+    assert_eq!(
+        (failed.obligation, failed.rule, failed.op),
+        (
+            Obligation::Restart,
+            "a recovery-safe exclusion was revived after restart",
+            hit
+        )
+    );
+}
+
 const S1: Tenure = Tenure { g: 3, a: 10 };
 const S2: Tenure = Tenure { g: 3, a: 12 };
 const S3: Tenure = Tenure { g: 3, a: 14 };

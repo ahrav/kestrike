@@ -597,8 +597,8 @@ fn revived(
                 && of_hit(publication)
                 && segments(rows, publication, log).is_some_and(|(low, high)| {
                     high > dropped.tenure
-                        && (low < tenure
-                            || (low == tenure && publication.interval().0 < hit.interval().1))
+                        && low <= tenure
+                        && publication.interval().0 < hit.interval().1
                 })
         };
         live && log.tag(hit) == tenure
