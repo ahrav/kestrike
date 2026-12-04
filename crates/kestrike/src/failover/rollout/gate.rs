@@ -1196,6 +1196,7 @@ impl Gate {
         if started.finished() && super::tests::planted(super::tests::Plant::FinishedBuildsUnread) {
             return None;
         }
+        let mut passed = Passed::default();
         for fact in &observation.hosts {
             let Some(report) = fact.report.filter(|_| fact.fresh) else {
                 continue;
@@ -1212,7 +1213,7 @@ impl Gate {
                     return Some(Reason::Withdrawal);
                 }
             }
-            if let Err(reason) = formats(&started.release, &digest) {
+            if let Err(reason) = passed.check(&started.release, &digest) {
                 return Some(reason);
             }
         }
@@ -1372,12 +1373,13 @@ impl Gate {
         if release.formats(&release.target).is_none() {
             return Decision::Refused(Reason::Digest);
         }
+        let mut passed = Passed::default();
         for fact in &observation.hosts {
             let report = observation.report(fact.host);
             let Some(digest) = report.and_then(|report| report.host.build.digest) else {
                 continue;
             };
-            if let Err(reason) = formats(&release, &digest) {
+            if let Err(reason) = passed.check(&release, &digest) {
                 return Decision::Refused(reason);
             }
         }
@@ -1620,14 +1622,14 @@ impl Gate {
         if let Some(reason) = self.hold(observation) {
             return (State::Held, Some(reason));
         }
-        let resumed: Vec<usize> = (self.actions.iter().enumerate())
-            .filter(|(_, admitted)| {
-                admitted.progress == Progress::Unverified && admitted.resumed_us.is_some()
-            })
-            .map(|(at, _)| at)
-            .collect();
+        // The rows are read in place: a refused retry leaves every row as it stood and an admitted one ends the
+        // tick, so no retry changes which of the rows after it read resumed.
         let mut refused = None;
-        for at in resumed {
+        for at in 0..self.actions.len() {
+            let admitted = &self.actions[at];
+            if admitted.progress != Progress::Unverified || admitted.resumed_us.is_none() {
+                continue;
+            }
             let answer = self.retry(at, observation, out);
             if answer.0 == State::Admitting {
                 return answer;
@@ -2198,6 +2200,25 @@ fn formats(release: &Release, digest: &[u8; 32]) -> Result<(), Reason> {
     let target = release.formats(&release.target).ok_or(Reason::Digest)?;
     let present = release.formats(digest).ok_or(Reason::Digest)?;
     compatible(present, target).map_err(|_| Reason::Incompatible)
+}
+
+/// The build digests whose [`formats`] check passed in one pass over the zone's hosts. The check reads the release
+/// and the digest alone, so a digest that passed needs no second check in the pass. A zone in a wave runs the
+/// present build and the target, so two places serve; a third digest takes the place of the older one, which is
+/// then checked again where a later host reports it.
+#[derive(Default)]
+struct Passed([Option<[u8; 32]>; 2]);
+
+impl Passed {
+    /// The answer of [`formats`] for `digest`, read from the pass where the digest already passed.
+    fn check(&mut self, release: &Release, digest: &[u8; 32]) -> Result<(), Reason> {
+        if self.0.contains(&Some(*digest)) {
+            return Ok(());
+        }
+        formats(release, digest)?;
+        self.0 = [Some(*digest), self.0[0]];
+        Ok(())
+    }
 }
 
 fn seen(observation: &Observation<'_>, host: Host) -> Option<([u8; 16], u64)> {

@@ -1143,6 +1143,95 @@ fn a_resumed_action_whose_retry_is_refused_does_not_hold_the_retry_of_the_next_r
     }
 }
 
+/// The retry step's answer over every pairing of two resumed restarts, each inside its backoff, behind it with its
+/// shard flipped off its tenure, or behind it with its record standing. The tick admits the retry of the first row
+/// in admission order whose record stands behind its backoff. When neither does it answers the first row's
+/// refusal, `Resumed` or `Moved`, and leaves both rows unreleased, so the tick 100 later judges the same rows with
+/// every backoff passed.
+#[test]
+fn the_retry_step_answers_for_two_resumed_rows_as_their_states_in_admission_order_declare() {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Row {
+        Backoff,
+        Moved,
+        Standing,
+    }
+    // The retried row's place and the tick's state and reason, read from the rows' states alone.
+    let declared = |rows: [Row; 2]| {
+        let retried = rows.iter().position(|&row| row == Row::Standing);
+        let answer = match (retried, rows[0]) {
+            (Some(_), _) => (State::Admitting, None),
+            (None, Row::Backoff) => (State::Held, Some(Reason::Resumed)),
+            (None, _) => (State::Held, Some(Reason::Moved)),
+        };
+        (retried, answer)
+    };
+    let states = [Row::Backoff, Row::Moved, Row::Standing];
+    for rows in states
+        .iter()
+        .flat_map(|&first| states.map(|second| [first, second]))
+    {
+        let mut world = World::new();
+        let mut gate = gate_with(2, 2);
+        let canary = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]).admitted[0];
+        world.later(20);
+        world.complete(&canary);
+        let first = tick(&mut gate, &mut world, Vec::new()).admitted[0];
+        world.later(1);
+        let second = tick(&mut gate, &mut world, Vec::new()).admitted[0];
+        assert_eq!(pairs(&[canary, first, second]), [(1, 1), (1, 5), (2, 2)]);
+        let admitted = [first, second];
+        let resume = |world: &mut World, late: bool| {
+            for (action, row) in admitted.iter().zip(rows) {
+                if (row == Row::Backoff) == late {
+                    world.entry(action.shard.0.get()).exit = exit(action.id, resumed());
+                }
+            }
+        };
+        // A row behind its backoff resumes 100 ahead of the judged tick and a row inside it 40 ahead.
+        world.later(1);
+        resume(&mut world, false);
+        tick(&mut gate, &mut world, Vec::new());
+        world.later(60);
+        resume(&mut world, true);
+        tick(&mut gate, &mut world, Vec::new());
+        world.later(40);
+        for (action, row) in admitted.iter().zip(rows) {
+            if row == Row::Moved {
+                flip_on_its_owner(&mut world, action.shard.0.get());
+            }
+        }
+        let judge = |gate: &mut Gate, world: &mut World, rows: [Row; 2]| {
+            let outcome = tick(gate, world, Vec::new());
+            let (retried, (state, reason)) = declared(rows);
+            let retries = (outcome.admitted.iter()).map(|action| (action.retry, action.shard));
+            let expected = retried.map(|at| (1, admitted[at].shard));
+            assert_eq!(
+                (outcome.state, outcome.reason, retries.collect::<Vec<_>>()),
+                (state, reason, expected.into_iter().collect::<Vec<_>>()),
+                "{rows:?}"
+            );
+            // A retried row leaves the unreleased actions to its retry; a refused one stays among them.
+            let mut unreleased: Vec<_> = admitted.iter().map(|action| action.id).collect();
+            if let Some(at) = retried {
+                unreleased.remove(at);
+                unreleased.push(outcome.admitted[0].id);
+            }
+            let ids: Vec<_> = gate.unreleased().map(|action| action.id).collect();
+            assert_eq!(ids, unreleased, "{rows:?}");
+            retried
+        };
+        if judge(&mut gate, &mut world, rows).is_none() {
+            world.later(100);
+            let passed = rows.map(|row| match row {
+                Row::Backoff => Row::Standing,
+                row => row,
+            });
+            judge(&mut gate, &mut world, passed);
+        }
+    }
+}
+
 #[test]
 fn an_abandoned_transfer_whose_exit_still_runs_charges_the_handoff_cap() {
     let mut world = World::new();

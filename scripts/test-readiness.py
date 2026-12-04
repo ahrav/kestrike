@@ -6852,7 +6852,8 @@ class Runbooks(unittest.TestCase):
                            ("rollout/formats.rs", "return Err(FormatRefusal::TargetReads(family));"),
                            ("rollout/gate.rs", "sets.all(|(_, set)| set == first).then_some(first)"),
                            ("rollout/gate.rs", "let report = observation.report(fact.host);"),
-                           ("rollout/gate.rs", "if let Err(reason) = formats(&release, &digest) {"),
+                           ("rollout/gate.rs", "if let Err(reason) = passed.check(&release, &digest) {"),
+                           ("rollout/gate.rs", "formats(release, digest)?;"),
                            ("rollout/gate.rs", "compatible(present, target).map_err(|_| Reason::Incompatible)"),
                            ("rollout/gate.rs", "} => self.start(release, authorization, observation, false),"),
                            ("rollout/gate.rs", "} => self.start(release, authorization, observation, true),")):
@@ -6861,6 +6862,14 @@ class Runbooks(unittest.TestCase):
         check = report.partition("pub(crate) fn authenticated<'a>(")[2]
         order = [check.find(code) for code in ("if found != schema {", "let writer = take_writer(", "ct_eq(tag)")]
         with self.subTest("the schema is checked ahead of the writer and the tag"):
+            self.assertEqual(order, sorted(order))
+            self.assertNotIn(-1, order)
+        # The start's pass skips the format check of a digest it kept, and it keeps a digest only behind that
+        # digest's own check, so the step's sentence holds for the build of every host with a fresh report.
+        passed = (source / "rollout/gate.rs").read_text(encoding="utf-8").partition("impl Passed {")[2]
+        order = [passed.find(code) for code in ("if self.0.contains(&Some(*digest)) {", "formats(release, digest)?;",
+                                                "self.0 = [Some(*digest), self.0[0]];")]
+        with self.subTest("a pass keeps a digest only behind its format check"):
             self.assertEqual(order, sorted(order))
             self.assertNotIn(-1, order)
         row = next(row for row in json.loads(committed(ALARMS))["rows"] if row["id"] == "report-schema")
