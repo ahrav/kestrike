@@ -2865,9 +2865,9 @@ fn a_sealed_unit_with_a_malformed_row_behind_a_full_unit_in_one_window_adds_no_r
     let count = &logical[layout.header_bytes()..][..4];
     assert_eq!(count, (ROWS as u32).to_le_bytes(), "data unit 2 is full");
     assert_eq!(
-        logical[last + 72..last + 74],
-        [1, 0],
-        "the last row opens an entry"
+        logical[last + 70..last + 74],
+        [0, 0, 1, 0],
+        "the last row opens an entry: extent index 0 of a count of 1"
     );
     assert_eq!(
         logical[last + 74],
@@ -2884,7 +2884,7 @@ fn a_sealed_unit_with_a_malformed_row_behind_a_full_unit_in_one_window_adds_no_r
         spread(&mut unit);
         stamp(&mut unit[..], write);
         let identity = RecordIdentity {
-            key: unit[16..48].try_into().unwrap(),
+            key: sectored_key(checkpoint(CAPTURE).shard),
             allocation: write.sequence,
             session: SESSION,
             version: u64::from(CAPTURE),
