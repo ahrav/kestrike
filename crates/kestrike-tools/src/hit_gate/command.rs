@@ -182,7 +182,9 @@ fn command(top: &Path, args: &[OsString], out: &mut dyn Write, err: &mut dyn Wri
 }
 
 /// `commanded` reads the manifest, then the catalog, at the paths `values` names or at the defaults
-/// under `top`, and returns the text for `out` and the exit of the command `word`.
+/// under `top`, and returns the text for `out` and the exit of the command `word`. A reservation that
+/// fails while a document is parsed or the text of `check` or `judge` is written returns
+/// [`Refusal::unfit`], so the refusal line reads `hit-gate: refused: `.
 fn commanded(top: &Path, word: &str, values: &Values) -> Result<(String, u8), Refusal> {
     let path = |name: &str, default: &str| {
         values
@@ -206,10 +208,7 @@ fn checked(document: &Value, ids: &ObligationIds) -> Result<String, Refusal> {
         "open",
         Value::Array(open.into_iter().map(Value::String).collect()),
     );
-    Ok(format!(
-        "{}\n",
-        json::indented_by_nonfinite(&Value::Object(printed), 1)
-    ))
+    render(&Value::Object(printed))
 }
 
 /// `scheduled` reads the qualification, runs the check with its open items dropped, and refuses an
@@ -369,7 +368,7 @@ fn judged(
         &Text::from(judge_sha256),
     )?;
     drop(campaign);
-    let text = render(&receipt);
+    let text = render(&receipt)?;
     let exit = verdict_exit(&receipt);
     match values
         .get("--output")
