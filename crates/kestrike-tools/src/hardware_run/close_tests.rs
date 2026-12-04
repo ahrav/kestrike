@@ -1097,12 +1097,12 @@ fn a_close_declaration_out_of_its_bounds_is_refused() {
 
 #[test]
 fn a_grace_past_the_clock_s_range_at_the_close_is_an_error() {
-    let now = Instant::now();
+    let now = 7_000_000_000;
     assert_eq!(
         super::cutoff(now, Duration::from_secs(5)).ok(),
-        now.checked_add(Duration::from_secs(5))
+        Some(12_000_000_000)
     );
-    let failed = super::cutoff(now, Duration::from_secs(u64::MAX));
+    let failed = super::cutoff(now, Duration::from_secs(u64::MAX / 1_000_000_000));
     assert!(
         matches!(&failed, Err(Error::Process(error)) if error.kind() == std::io::ErrorKind::InvalidInput),
         "{failed:?}"

@@ -25,7 +25,6 @@ use crate::hardware_host::{Clocks, GroupSignal, Leader, POLL, group_alive, send,
 use crate::hardware_lane::STOP_SECONDS;
 use crate::host_stop::{Delivered, Record};
 use crate::json::{Integer, Object, Value};
-use crate::process;
 use crate::python::{self, repr_float};
 use crate::text::{Text, text};
 
@@ -139,8 +138,9 @@ impl<C: Clocks> Lane<'_, C> {
     ///
     /// # Errors
     ///
-    /// A clock reading, the admission of the leader, a signal, a read of the leader's state or the
-    /// containment fails, or another waiter reaped the leader (`ECHILD`).
+    /// A clock reading, a sleep, the admission of the leader, a signal, a read of the leader's state or
+    /// the containment fails, the grace passes the range of the lane's clock, or `held` reads the
+    /// leader as gone (`ECHILD`).
     pub(super) fn close(
         &mut self,
         case: &Case,
@@ -155,10 +155,19 @@ impl<C: Clocks> Lane<'_, C> {
             entry.insert("close_requested", Value::Float(requested));
             let leader = Leader::new(child).map_err(Error::Custody)?;
             send(&leader, GroupSignal::Terminate).map_err(Error::Custody)?;
-            let cutoff = cutoff(Instant::now(), closing.grace)?;
-            let left = process::leader_left_by(child.id(), Some(cutoff), POLL, &|| false)
-                .map_err(Error::Process)?;
-            let running = left == process::Leader::Running;
+            let start = self.clocks.monotonic_ns().map_err(Error::Clock)?;
+            let cutoff = cutoff(start, closing.grace)?;
+            let delivered = Delivered::new();
+            let mut record = Record::new(&delivered);
+            let running = loop {
+                if self.status(child)? != Held::Running {
+                    break false;
+                }
+                if self.clocks.monotonic_ns().map_err(Error::Clock)? >= cutoff {
+                    break true;
+                }
+                self.clocks.sleep(&mut record, POLL).map_err(Error::Sleep)?;
+            };
             let grace = if running {
                 "alive after grace"
             } else {
@@ -292,11 +301,14 @@ impl<C: Clocks> Lane<'_, C> {
     }
 }
 
-fn cutoff(now: Instant, grace: Duration) -> Result<Instant, Error> {
-    now.checked_add(grace).ok_or_else(|| {
-        let reason = "the close's grace passes the range of the monotonic clock";
-        Error::Process(io::Error::new(io::ErrorKind::InvalidInput, reason))
-    })
+fn cutoff(now: u64, grace: Duration) -> Result<u64, Error> {
+    u64::try_from(grace.as_nanos())
+        .ok()
+        .and_then(|grace| now.checked_add(grace))
+        .ok_or_else(|| {
+            let reason = "the close's grace passes the range of the lane's clock";
+            Error::Process(io::Error::new(io::ErrorKind::InvalidInput, reason))
+        })
 }
 
 #[cfg(test)]
