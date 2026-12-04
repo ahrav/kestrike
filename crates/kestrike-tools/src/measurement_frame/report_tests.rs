@@ -511,7 +511,8 @@ fn cells_up_to(c: &mut Campaign, count: usize) {
 }
 
 #[test]
-fn host_and_cell_lists_past_their_bounds_are_refused_before_any_evidence_is_read() {
+fn host_and_cell_lists_past_their_bounds_are_refused_ahead_of_an_outcome_fault_and_the_samples_reader()
+ {
     let limit = usize::try_from(crate::measurement_frame::vocabulary::MAX_HOSTS).expect("a count");
     for (key, fill) in [
         ("hosts", hosts_up_to as fn(&mut Campaign, usize)),
@@ -539,15 +540,8 @@ fn host_and_cell_lists_past_their_bounds_are_refused_before_any_evidence_is_read
             r#"{{"path": "/proc/self/mem", "sha256": "{}"}}"#,
             "0".repeat(64)
         ));
-        let Some(Value::Array(hosts)) = c.fields().get_mut("hosts") else {
-            panic!("{key}: the campaign lists its hosts");
-        };
-        assert_eq!(at(&hosts[2], "id"), &word("x2"), "{key}");
-        for host in hosts.iter_mut() {
-            object(host).insert("outcome", unreadable.clone());
-        }
-        let calls = Cell::new(0);
-        let seams = Seams::default().pair(bound(&cell)).reader(counted(&calls));
+        outcomes_at(&mut c, &unreadable);
+        let seams = Seams::default().pair(bound(&cell));
         let fault = c
             .report(log(), manifest(), seams)
             .expect_err("the outcome read faults within the bounds");
@@ -559,6 +553,7 @@ fn host_and_cell_lists_past_their_bounds_are_refused_before_any_evidence_is_read
             "{key}: {fault}"
         );
         fill(&mut c, limit + 1);
+        outcomes_at(&mut c, &unreadable);
         let calls = Cell::new(0);
         let seams = Seams::default().pair(bound(&cell)).reader(counted(&calls));
         let found = refused(c.report(log(), manifest(), seams));
@@ -567,8 +562,17 @@ fn host_and_cell_lists_past_their_bounds_are_refused_before_any_evidence_is_read
         assert_eq!(
             calls.get(),
             0,
-            "{key}: the refusal calls no samples reader and reads no listed host's outcome file"
+            "{key}: the refusal stands ahead of the outcome fault and of the samples reader's call"
         );
+    }
+}
+
+fn outcomes_at(c: &mut Campaign, outcome: &Value) {
+    let Some(Value::Array(hosts)) = c.fields().get_mut("hosts") else {
+        panic!("the campaign lists its hosts");
+    };
+    for host in hosts.iter_mut() {
+        object(host).insert("outcome", outcome.clone());
     }
 }
 

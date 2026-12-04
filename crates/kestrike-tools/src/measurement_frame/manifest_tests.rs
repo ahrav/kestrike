@@ -423,7 +423,7 @@ fn a_lowercase_datetime_parses() {
 }
 
 #[test]
-fn a_dotted_key_that_extends_an_array_of_tables_is_refused() {
+fn a_dotted_key_that_sets_a_key_of_the_last_element_of_an_array_of_tables_is_refused() {
     assert_eq!(row("array_of_tables_dotted").1, Some(only_autobins()));
     differs("array_of_tables_dotted", false, &Roots::none());
     assert_eq!(agreed("array_of_tables_header"), only_autobins());
