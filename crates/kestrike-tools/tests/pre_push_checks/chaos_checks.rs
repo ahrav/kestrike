@@ -240,6 +240,8 @@ fn a_suite_tool_input_push_runs_its_cases_and_their_failure_blocks() {
     fx.clear();
     let run = fx.push(&[(&removed, &tip)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert_eq!(cargo(&fx), [SUITE_RUN]);
+    assert_eq!(fx.targets(), [target.as_str()]);
     assert!(
         run.stderr
             .contains("blocks case-removed:crates/kestrike-tools/tests/suite_with_selection"),

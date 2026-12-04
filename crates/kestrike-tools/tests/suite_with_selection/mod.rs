@@ -28,7 +28,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::OnceLock;
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use kestrike_tools::json::{Object, Value, line, parse};
 use kestrike_tools::temp_dir::make_temp_dir;
@@ -254,12 +254,15 @@ fn loaded(judge: &Path, inventory: Option<&Path>) -> Value {
     if let Some(inventory) = inventory {
         command.arg(inventory);
     }
-    let mut child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("python3 starts");
+    // A helper that has not ended at a deadline below fails the case, and `Tool` then kills and reaps it.
+    let mut child = Tool(
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("python3 starts"),
+    );
     let (printed, errors) = drained(
         child.stdout.take().expect("standard output is a pipe"),
         child.stderr.take().expect("standard error is a pipe"),
@@ -445,13 +448,24 @@ struct Case {
 }
 
 impl Drop for Case {
+    /// Removes the case's directory, on a case's pass and on its failure alike. A stand-in suite that
+    /// spoils the tool's directory leaves a directory `held` of mode 000 there, which this opens first.
     fn drop(&mut self) {
+        if let Ok(left) = fs::read_dir(self.dir.join("tmp")) {
+            for entry in left.flatten() {
+                let _ = fs::set_permissions(
+                    entry.path().join("held"),
+                    fs::Permissions::from_mode(0o700),
+                );
+            }
+        }
         let _ = fs::remove_dir_all(&self.dir);
     }
 }
 
-/// The tool as a case started it. A case that fails with the tool running kills it here, and a stand-in
-/// suite that waits then ends itself.
+/// A child as a case started it: the tool, or the helper that loads the inventory. A case that fails with
+/// the child running kills and reaps it here, and a stand-in suite that waits for the tool then ends
+/// itself.
 struct Tool(Child);
 
 impl std::ops::Deref for Tool {
@@ -578,6 +592,9 @@ impl Case {
             .env("STAND_IN_LIMIT", LIMIT.as_secs().to_string())
             .env("CARGO_TARGET_DIR", "the-callers-target")
             .stdin(Stdio::null());
+        // SAFETY: `default_stop_signals` makes async-signal-safe system calls alone and touches no memory
+        // the parent shares.
+        unsafe { command.pre_exec(default_stop_signals) };
         command
     }
 
@@ -593,14 +610,15 @@ impl Case {
         )
     }
 
-    /// Starts the tool with both streams pipes, after `setup` has run in the tool's process ahead of its
-    /// exec. A setting that holds for a whole process, a signal's disposition or a resource limit, is
-    /// made there, so it holds for the tool and for no case of this test process.
+    /// Starts the tool with `out` as its standard output and a pipe as its standard error, after `setup`
+    /// has run in the tool's process ahead of its exec and behind [`default_stop_signals`]. A setting
+    /// that holds for a whole process, a signal's disposition or a resource limit, is made there, so it
+    /// holds for the tool and for no case of this test process.
     fn start_after(&self, planned: &Plan, out: Stdio, setup: fn() -> io::Result<()>) -> Tool {
         let mut command = self.command(&tree(), planned, &[]);
         command.stdout(out).stderr(Stdio::piped());
-        // SAFETY: `setup` is one of this file's two functions, each of which makes system calls that are
-        // async-signal-safe and touches no memory the parent shares.
+        // SAFETY: `setup` is `ignore_sigchld`, `ignore_sigint` or `limit_file_size` of this file, each of
+        // which makes async-signal-safe system calls alone and touches no memory the parent shares.
         unsafe { command.pre_exec(setup) };
         Tool(command.spawn().expect("the tool starts"))
     }
@@ -764,6 +782,23 @@ fn signal(pid: u32, number: i32) -> bool {
     let pid = libc::pid_t::try_from(pid).expect("a process id");
     // SAFETY: `kill` takes two integers and touches no memory of this process.
     unsafe { libc::kill(pid, number) == 0 }
+}
+
+/// Whether the signal `number` stands pending for the process `pid` or for its first thread, by the two
+/// masks `ShdPnd` and `SigPnd` of `/proc/PID/status`.
+fn pending(pid: u32, number: i32) -> bool {
+    let status =
+        fs::read_to_string(format!("/proc/{pid}/status")).expect("the process's status is read");
+    status
+        .lines()
+        .filter_map(|line| {
+            line.strip_prefix("ShdPnd:")
+                .or_else(|| line.strip_prefix("SigPnd:"))
+        })
+        .any(|mask| {
+            let mask = u64::from_str_radix(mask.trim(), 16).expect("a mask of signals");
+            mask & (1 << (number - 1)) != 0
+        })
 }
 
 /// Whether the process `pid` has ended: no process has the number, or the one that has it waits to be
@@ -1398,6 +1433,45 @@ fn a_stop_signal_reaches_the_running_suite_once_and_leaves_no_file() {
     }
 }
 
+/// The tool keeps a stop signal ignored that it inherits ignored, as the crate's `install_handlers` does,
+/// and the suite it starts inherits the same. Started with SIGINT ignored, the tool here gets SIGINT and,
+/// once that signal no longer stands pending for it, SIGTERM. It ends 128 plus SIGTERM's number behind
+/// SIGTERM's line, and the stand-in suite records SIGTERM alone. The kernel drops an ignored signal where
+/// it is sent. A tool that handled the inherited SIGINT would take it ahead of the SIGTERM, record it as
+/// the stop and end 128 plus SIGINT's number. The case sends the two apart, with a pause of three of the
+/// tool's ticks between them, because a process that takes two pending signals at once runs the handler
+/// of the higher number first: the pause gives a handler of SIGINT its time to run, and a tool that
+/// ignores the signal passes with or without it.
+#[test]
+fn a_stop_signal_that_the_tool_inherits_ignored_stays_ignored() {
+    let case = Case::new();
+    let mut planned = passing();
+    planned.suite.sleep = Some(LONG);
+    planned.suite.trap = true;
+    let mut started = case.start_after(&planned, Stdio::piped(), ignore_sigint);
+    let reader = BufReader::new(started.stdout.take().expect("standard output is a pipe"));
+    let (first, reader) = first_line(reader);
+    assert_eq!(first, planned.suite.chunks[0].text);
+    let (suite, _) = case.suite_call();
+    assert!(signal(started.id(), libc::SIGINT));
+    until(
+        || (!pending(started.id(), libc::SIGINT)).then_some(()),
+        "SIGINT stayed pending for the tool",
+    );
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(signal(started.id(), libc::SIGTERM));
+    let code = ends(&mut started, "TERM behind an ignored INT");
+    assert!(gone(suite));
+    let err = rest(started.stderr.take().expect("standard error is a pipe"));
+    assert_eq!(
+        (code, rest(reader).as_str()),
+        (128 + libc::SIGTERM, ""),
+        "{err}"
+    );
+    assert_eq!(err, stopped(libc::SIGTERM));
+    assert_eq!(steps(&case.checked()), ["suite", "signal TERM"]);
+}
+
 /// A caller that has stopped reading leaves the tool with a full pipe on standard output, and a stop
 /// signal then still reaches the suite once and ends the tool 128 plus the signal, with no file left. This
 /// case reads nothing and sends a stop signal once the pipe holds all it can and the tool has more of the
@@ -1610,21 +1684,72 @@ fn the_tool_holds_a_piece_of_the_suite_s_text_and_not_all_that_is_unread() {
     case.checked();
 }
 
+/// Sets the modification time of the directory `path` to one second behind the epoch and returns that
+/// time. An entry that is made in the directory or removed from it moves the time to the present, so a
+/// directory that still reads this time has had no entry made in it.
+fn aged(path: &Path) -> SystemTime {
+    let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1);
+    File::open(path)
+        .expect("the directory opens")
+        .set_modified(old)
+        .expect("the directory's time is set");
+    old
+}
+
+/// The modification time of the directory `path`.
+fn modified(path: &Path) -> SystemTime {
+    fs::metadata(path)
+        .and_then(|found| found.modified())
+        .expect("the directory's time is read")
+}
+
 /// The bytes of the soft file size limit the tool runs under in the case of that limit.
 const FILE_LIMIT: u64 = 1 << 16;
 
-/// Ignores SIGCHLD in the process that calls it.
-fn ignore_sigchld() -> io::Result<()> {
+/// Sets the disposition of the signal `number` to `action` in the process that calls it.
+fn dispose(number: i32, action: libc::sighandler_t) -> io::Result<()> {
     // SAFETY: `signal` takes two integers and changes one disposition of the calling process.
-    if unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) } == libc::SIG_ERR {
+    if unsafe { libc::signal(number, action) } == libc::SIG_ERR {
         return Err(io::Error::last_os_error());
     }
     Ok(())
 }
 
+/// Sets SIGINT, SIGTERM and SIGHUP to their default actions in the process that calls it. Every case
+/// starts the tool behind this: the tool keeps a stop signal ignored that it inherits ignored, and a test
+/// runner started in the background or under `nohup` hands its children SIGINT or SIGHUP ignored.
+fn default_stop_signals() -> io::Result<()> {
+    [libc::SIGINT, libc::SIGTERM, libc::SIGHUP]
+        .into_iter()
+        .try_for_each(|number| dispose(number, libc::SIG_DFL))
+}
+
+/// Ignores SIGCHLD in the process that calls it.
+fn ignore_sigchld() -> io::Result<()> {
+    dispose(libc::SIGCHLD, libc::SIG_IGN)
+}
+
+/// Ignores SIGINT in the process that calls it.
+fn ignore_sigint() -> io::Result<()> {
+    dispose(libc::SIGINT, libc::SIG_IGN)
+}
+
 /// Sets the soft file size limit of the process that calls it to [`FILE_LIMIT`] bytes and keeps its hard
-/// limit.
+/// limit, with SIGXFSZ at its default action and unblocked: a write past the limit then ends a process
+/// that does not catch the signal, whatever disposition and mask the test runner inherited.
 fn limit_file_size() -> io::Result<()> {
+    dispose(libc::SIGXFSZ, libc::SIG_DFL)?;
+    let mut set = std::mem::MaybeUninit::<libc::sigset_t>::uninit();
+    // SAFETY: `sigemptyset` initializes the set that `set` names, `sigaddset` adds one signal to that
+    // initialized set, and `sigprocmask` reads it; a null old set makes it write nothing back.
+    let unblocked = unsafe {
+        libc::sigemptyset(set.as_mut_ptr());
+        libc::sigaddset(set.as_mut_ptr(), libc::SIGXFSZ);
+        libc::sigprocmask(libc::SIG_UNBLOCK, set.as_ptr(), std::ptr::null_mut())
+    };
+    if unblocked != 0 {
+        return Err(io::Error::last_os_error());
+    }
     let mut limit = libc::rlimit {
         rlim_cur: 0,
         rlim_max: 0,
@@ -1645,7 +1770,10 @@ fn limit_file_size() -> io::Result<()> {
 /// an entry: the parent's owner is the tool's user or root, and a parent that its group or other users
 /// can write is sticky. The rows hold the judgment for each kind of parent. Under a `TMPDIR` of mode 777
 /// the tool then ends 1 with its one line, makes no directory and starts no command, and under the same
-/// directory with the sticky bit it runs the suite and the judge credits the run.
+/// directory with the sticky bit it runs the suite and the judge credits the run. That no directory was
+/// made is read from the parent's modification time, which the case sets ahead of the run and which an
+/// entry made there would move; that no command started is read from the stand-in Cargo's record, the
+/// suite being the first command the tool starts.
 #[test]
 fn the_tool_refuses_a_parent_of_its_work_directory_that_another_user_can_rename_in() {
     for (owner, mode, user, passes) in [
@@ -1674,7 +1802,13 @@ fn the_tool_refuses_a_parent_of_its_work_directory_that_another_user_can_rename_
     let parent = case.dir.join("tmp");
     fs::set_permissions(&parent, fs::Permissions::from_mode(0o777))
         .expect("the parent's mode is set");
+    let old = aged(&parent);
     let ended = case.judged(&planned, &[]);
+    assert_eq!(
+        modified(&parent),
+        old,
+        "the tool made an entry in its parent"
+    );
     assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{}", ended.err);
     assert_eq!(
         ended.err,
@@ -1689,6 +1823,7 @@ fn the_tool_refuses_a_parent_of_its_work_directory_that_another_user_can_rename_
     fs::set_permissions(&parent, fs::Permissions::from_mode(0o1777))
         .expect("the parent's mode is set");
     let ended = case.judged(&planned, &[]);
+    assert_ne!(modified(&parent), old, "a run's directory moves the time");
     assert_eq!(ended.code, 0, "{}", ended.err);
     assert_eq!(
         field(&report(&planned, &ended.out), &["credited"]),
@@ -1697,12 +1832,21 @@ fn the_tool_refuses_a_parent_of_its_work_directory_that_another_user_can_rename_
 }
 
 /// Started with SIGCHLD ignored, the tool ends 1 with the crate's refusal, makes no directory and starts
-/// no command: under that disposition the kernel reaps each child, so no wait reads a child's exit.
+/// no command: under that disposition the kernel reaps each child, so no wait reads a child's exit. The
+/// parent's modification time, set ahead of the run, shows that no entry was made there, and the
+/// stand-in Cargo's empty record that the suite, the tool's first command, did not start.
 #[test]
 fn a_start_with_sigchld_ignored_is_refused_before_any_command() {
     let case = Case::new();
+    let parent = case.dir.join("tmp");
+    let old = aged(&parent);
     let started = case.start_after(&passing(), Stdio::piped(), ignore_sigchld);
     let (code, out, err) = streams(started);
+    assert_eq!(
+        modified(&parent),
+        old,
+        "the tool made an entry in its parent"
+    );
     assert_eq!((code, out.as_str()), (1, ""), "{err}");
     assert_eq!(
         err,
@@ -1749,7 +1893,8 @@ fn a_write_past_the_file_size_limit_ends_the_tool_1_with_its_directory_removed()
 /// A work directory that the tool cannot remove ends the tool 1 behind a line that names the directory
 /// and the error, whatever the four statuses were. The stand-in suite leaves a directory of mode 000 with
 /// one file beside the suite's file, which the tool's user cannot empty; root can, so the case judges
-/// nothing where root runs it.
+/// nothing where root runs it. The case's directory opens `held` again where it is dropped, on a pass
+/// and on a failure alike, so the case leaves nothing.
 #[test]
 fn a_work_directory_that_cannot_be_removed_ends_the_tool_1_with_its_line() {
     // SAFETY: `geteuid` takes no argument and always succeeds.
@@ -1766,8 +1911,6 @@ fn a_work_directory_that_cannot_be_removed_ends_the_tool_1_with_its_line() {
         .map(|entry| entry.expect("an entry is read").path())
         .collect();
     assert_eq!(left.len(), 1, "{left:?}");
-    fs::set_permissions(left[0].join("held"), fs::Permissions::from_mode(0o700))
-        .expect("the held directory is opened again");
     assert_eq!(code, 1, "{err}");
     assert_eq!(
         field(&report(&planned, &out), &["credited"]),

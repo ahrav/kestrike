@@ -145,12 +145,20 @@ nothing, and runs the judge. It ends with the suite's exit status where that
 is nonzero, else with the status of a listing that failed, else with the
 judge's: a suite that passed is red where its build lacks a required test,
 ignores a test that has no registry row, or ran with a listed test filtered
-out. The judge's report and its line follow the suite's output, and the tool's
-last line names the four statuses. The tool keeps its three files in a
-directory it makes under `TMPDIR`, or under `/tmp`, and removes at its end. It
-ends 1 with one line, having started no command, where another user owns that
-parent or can write it without the sticky bit, and where it is started with
-SIGCHLD ignored. [The pre-push hook](#pre-push-checks) runs
+out. The judge's report and its line follow the suite's output, and the tool
+then writes one line that names the four statuses and the status they give,
+`exit N`. The tool keeps its three files in a
+directory it makes under `TMPDIR`, or under `/tmp`, and removes at its end. A
+removal that fails ends the tool 1 behind one more line, which names the
+directory and the error and stands behind the line of the four statuses: a
+run whose statuses are each 0 then ends 1 with `exit 0` in its second to last
+line. The tool
+ends 1 with one line, having started no command, where a user other than its
+own and root owns that parent, where the parent's group or other users can
+write it without the sticky bit, and where the tool is started with
+SIGCHLD ignored. It keeps a stop signal ignored that it inherits ignored, so
+a caller that wants SIGINT or SIGHUP to stop the suite starts the tool with
+that signal at its default action. [The pre-push hook](#pre-push-checks) runs
 the tool's cases for a push that changes the tool, its cases, the judge or a
 file the judge loads. The `workspace` lane does not call the tool: the lane
 judges its listings ahead of the suite, copies the suite's output through a
@@ -2276,7 +2284,7 @@ process that uses it: on the pinned toolchain the linker driver creates three
 files for each link, exclusively and with mode 0600, and unlinks them, and
 rustc's own link directory stands beside the output under `target/tools`.
 A tip whose checks include, on Linux, the game-day judge's cases, the host
-stop controller's cases or the links check's cases gets
+stop controller's cases, the suite tool's cases or the links check's cases gets
 its worktree under `target/pre-push.d` of the checkout in place of the scratch
 directory, and every check of that tip runs there; the bullet on those cases
 below states that directory's rules. On another host those rows are skipped,

@@ -25,26 +25,36 @@
 //!    suite's status, ARCH being what `uname -m` prints. The judge's report goes to standard output as one
 //!    line behind the suite's text, and its own lines go to standard error.
 //!
-//! The last line on standard error names the four statuses. A status is a command's exit status, or 128
-//! plus the number of the signal that ended it. The tool ends with the first of the four that is nonzero,
-//! in the order above, and with 0 where each is 0: a failed suite ends it with the suite's status whatever
-//! the judge says, and a suite that passed ends it nonzero where a listing failed or the judge refused or
-//! could not judge.
+//! Behind the judge's lines the tool writes one line on standard error that names the four statuses and
+//! the status they give, `exit N`. A status is a command's exit status, or 128 plus the number of the
+//! signal that ended it. N is the first of the four that is nonzero, in the order above, and 0 where each
+//! is 0: a failed suite gives the suite's status whatever the judge says, and a suite that passed gives a
+//! nonzero status where a listing failed or the judge refused or could not judge. The tool ends with N
+//! where it then removes its directory.
 //!
 //! The three files and the judge's two outputs stand in a directory that the tool makes under `TMPDIR`,
-//! or under `/tmp` where `TMPDIR` is unset or empty, and the tool removes the directory before it ends; a
-//! removal that fails ends the tool 1 behind a line that names the directory and the error. The tool
+//! or under `/tmp` where `TMPDIR` is unset or empty, and the tool removes the directory before it ends. A
+//! removal that fails ends the tool 1 behind a line that names the directory and the error. That line
+//! stands behind the line of the four statuses, which the tool wrote ahead of the removal, so a run
+//! whose statuses are each 0 then ends 1 with `exit 0` in its second to last line. The tool
 //! reaches its files by their names under that parent, so before it makes its directory it judges the
 //! parent, as [`refused`] states: the parent's owner is the tool's effective user or root, and where its
 //! group or other users can write it, it is sticky. Under such a parent the tool's user and root alone
 //! can rename the tool's directory. The tool refuses another parent with one line and exit 1, having
 //! started no command. It trusts the directories above the parent, and a link at the parent's own name
-//! is judged by the directory it names.
+//! is judged by the directory it names. It takes the owner's id as the kernel reports it in the tool's
+//! own user namespace, and it does not read how the parent's file system is mounted: an owner that a
+//! user namespace or an ID-mapped mount shows as the tool's user or as root passes as that user.
 //!
 //! The tool starts children and reads their exits, so it refuses a start with SIGCHLD ignored or set to
 //! `SA_NOCLDWAIT`, under which the kernel reaps each child and every wait fails: one line and exit 1.
-//! Where a wait for a command fails all the same, the tool ends 1 with a line and sends that command no
-//! signal, since its process id may by then name another process. The tool catches SIGXFSZ, so a write
+//! The tool is the one waiter of each command it starts, so a command's process id names that command
+//! until the tool's wait reads its end. The tool sends a command a signal at two points alone, each
+//! ahead of a wait that has not yet read the command's end: a stop signal at the head of a pass over the
+//! running command, ahead of that pass's look at it, and SIGTERM behind a write that failed, ahead of
+//! the wait for the command. Where a look or a wait fails, the tool ends 1 with a line and sends the
+//! command nothing further, since its process id may by then name another process; a signal sent ahead
+//! of that look stays sent. The tool catches SIGXFSZ, ahead of the stop signals' handlers, so a write
 //! past the caller's file size limit is a write that fails, with the end stated below.
 //!
 //! On
@@ -58,8 +68,11 @@
 //! pieces of at most `PIPE_BUF` bytes, each once `poll` reports that the stream takes data, so a write to
 //! a pipe does not wait, and it looks for a stop signal ahead of each piece and every tenth of a second
 //! while the stream takes none. A stop then gives up what is left to write: it reaches the command that
-//! runs as above, and where it arrives behind the last command it ends the tool the same way. The line
-//! that names the signal is written where standard error takes data at once.
+//! runs as above, and where it arrives behind the last command it ends the tool the same way.
+//!
+//! The one line of a refusal, of a stop, of a fault and of a failed removal is written to standard error
+//! in pieces of at most `PIPE_BUF` bytes, each where the stream takes data at once. Where it takes none,
+//! the rest of the line is dropped and the tool's exit status alone states the end.
 //!
 //! A write that fails, as one does when the caller has closed standard output, ends the tool 1 behind a
 //! line that names the error. The tool first sends SIGTERM to the command that runs, waits for it and
@@ -115,8 +128,9 @@ mod linux {
     enum End {
         /// A stop signal arrived, and the command that ran then has ended or no command ran.
         Stop(i32),
-        /// A write to a caller's stream failed, a command did not start, or a file of the work directory could
-        /// not be made or read.
+        /// A write to a caller's stream failed; a command did not start, or the look at a running command
+        /// failed; or a file of the work directory could not be made, opened, read or shared with a command.
+        /// The text is the tool's line without its name.
         Fault(String),
     }
 
@@ -140,8 +154,12 @@ mod linux {
 
     /// `ended` runs `command`, calling `waiting` every [`TICK`] while it runs, and returns its status. The first stop
     /// signal to arrive is sent to the command once, and [`End::Stop`] is returned when the command has ended.
-    /// Where `waiting` returns a fault, the command is sent SIGTERM and waited for ahead of the fault. Where
-    /// the wait for the command fails, the fault is returned and the command is sent nothing.
+    /// Where `waiting` returns a fault, the command is sent SIGTERM and waited for ahead of the fault.
+    ///
+    /// Each signal goes out ahead of a wait that has not read the command's end: the stop signal at the head
+    /// of a pass, ahead of that pass's look at the command, and SIGTERM ahead of the wait behind a fault. The
+    /// calling process is the command's one waiter, so the command's id names it at both. Where a pass's look
+    /// at the command fails, a fault is returned and the command is sent nothing further.
     fn ended(
         command: &mut Command,
         mut waiting: impl FnMut() -> Result<(), End>,
@@ -163,8 +181,9 @@ mod linux {
                     return stopped.map_or(Ok(status_of(status)), |signal| Err(End::Stop(signal)));
                 }
                 Ok(None) => {}
-                // The failed wait leaves the child's state unknown: where the kernel has reaped it, its
-                // id may name another process, so the command is sent no signal.
+                // The failed look leaves the child's state unknown: where the kernel has reaped it, its
+                // id may name another process, so the command is sent nothing behind this look. A stop
+                // signal that this pass sent went out ahead of the look.
                 Err(error) => {
                     return Err(End::Fault(format!("cannot wait for {program}: {error}")));
                 }
@@ -402,11 +421,20 @@ mod linux {
         })
     }
 
-    /// Writes `line` to standard error where it takes data at once.
+    /// Writes `line` to standard error in pieces of at most `PIPE_BUF` bytes, each where the stream takes
+    /// data at once, as [`put`] writes its pieces: a pipe that takes data takes such a piece whole, so no
+    /// write waits. Where the stream takes no data, or a write fails, the rest of the line is dropped.
     fn say(line: &str) {
-        if takes(ERR, 0) {
-            // SAFETY: `line` is a live buffer, and the call reads at most `line.len()` bytes from it.
-            let _ = unsafe { libc::write(ERR, line.as_ptr().cast(), line.len()) };
+        let mut left = line.as_bytes();
+        while !left.is_empty() && takes(ERR, 0) {
+            let piece = &left[..left.len().min(libc::PIPE_BUF)];
+            // SAFETY: `piece` is a live slice, and the call reads at most `piece.len()` bytes from its start.
+            let wrote = unsafe { libc::write(ERR, piece.as_ptr().cast(), piece.len()) };
+            match usize::try_from(wrote) {
+                Ok(wrote) => left = &left[wrote..],
+                Err(_) if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted => {}
+                Err(_) => return,
+            }
         }
     }
 
@@ -423,14 +451,14 @@ mod linux {
     }
 
     pub fn run_tool(top: &Path, arguments: &[OsString], tmpdir: Option<&OsStr>) -> u8 {
+        if let Err(error) = catch_file_size_signal() {
+            say(&format!("{NAME}: cannot catch SIGXFSZ: {error}\n"));
+            return 1;
+        }
         if let Err(error) = install_handlers() {
             say(&format!(
                 "{NAME}: cannot handle the stop signals: {error}\n"
             ));
-            return 1;
-        }
-        if let Err(error) = catch_file_size_signal() {
-            say(&format!("{NAME}: cannot catch SIGXFSZ: {error}\n"));
             return 1;
         }
         if let Err(reason) = refuse_ignored_sigchld() {
@@ -474,6 +502,13 @@ mod linux {
         }
     }
 
+    /// Runs the tool over the checkout at `top` with the arguments `args` and returns its exit code.
+    ///
+    /// `run` is meant to run once, in a process of its own. It installs handlers of SIGXFSZ, SIGTERM,
+    /// SIGINT and SIGHUP that stay behind its return, unblocks the three stop signals in the calling
+    /// thread, and keeps a stop signal that the process ignored at its start ignored. The calling
+    /// process has no other waiter while `run` runs: no other code of it waits for any child, so each
+    /// command `run` starts stays unreaped, and its id its own, until `run`'s wait reads its end.
     pub fn run(top: &Path, args: &[OsString]) -> u8 {
         run_tool(top, args, std::env::var_os("TMPDIR").as_deref())
     }

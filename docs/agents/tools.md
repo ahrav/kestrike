@@ -259,7 +259,11 @@ five lines, which loads the judge by its path and prints what its `load_inventor
 document; a case fails where that child's exit is not 0 or its output is no JSON. The cases assert the
 judge's verdict lines and exits and the tool's own, nothing the interpreter words, and fail on a host
 without the interpreter. The port of `scripts/select-tests.py` deletes both uses. The cases' stand-in
-`cargo` is a `bash` script that reads `EPOCHREALTIME`, which `bash` holds from version 5.
+`cargo` is a script that `/bin/bash` runs. It reads `/proc/$$/stat` and the links of `/proc/$$/fd`, and
+starts `readlink`, `cat`, `ls`, `grep`, `sort`, `sleep`, `mkdir` and `chmod` of the host's `PATH`. In the
+cases that send the tool a stop signal it reads `EPOCHREALTIME`, which `bash` holds from version 5, to
+end half a second behind the signal; under an older `bash` that stand-in suite does not end, and those
+cases fail at their limit of 120 seconds.
 A fourth case of that file, `a_lane_file_that_prints_at_its_load_is_judged_as_one_that_prints_nothing`,
 runs by default: it starts that `python3` for the judge child over a lane file in its scratch tree, and
 once more for its control, the same lane file under lines that write the answer to the lane's stream.
