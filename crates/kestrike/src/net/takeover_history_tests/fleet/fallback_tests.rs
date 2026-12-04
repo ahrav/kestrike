@@ -395,6 +395,12 @@ fn an_incomplete_or_interleaved_store_history_earns_no_fallback_witness() {
         "no version row"
     );
     assert_eq!(judged(&damaged, &unseeded).rule(), checkpoint, "no seed");
+    let unversioned = |report: &mut Report| report.evidence.histories[FAULTED].1.clear();
+    assert_eq!(
+        judged(&damaged, &unversioned).rule(),
+        checkpoint,
+        "a recorded drop of a shard whose history holds no version"
+    );
     let at = (versions(&damaged).iter())
         .position(|record| record.checkpoint.is_none())
         .expect("a cleared version");
