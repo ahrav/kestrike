@@ -742,11 +742,12 @@ def parent_gates(target, below=()):
     directory of `src/bin`, and a file with no file above it whose module directory holds `Cargo.toml`, each manifest
     a file git tracks. A binary its manifest names with no path has its root where git tracks one file alone of those
     the name matches, and Cargo's search of `src/bin` passes an entry whose name starts with a dot, which is a root
-    only where a binary names its path. A Refusal for any other file that no file above it declares, and for a file
-    that no line puts in a build without `test` while a file of its directory that may name it cannot be read or
-    parsed, or a file naming it by an ungated `#[path]` line is itself declared by no file. A gated line settles its
-    own term: the file it declares is gated on that line, with no walk above the line's file, whatever places that
-    file."""
+    only where a binary names its path. A Refusal for any other file that no file above it declares, for a file
+    whose file above cannot be read or parsed, and for a file that no line puts in a build without `test` while a
+    file of its directory that may name it by a `#[path]` line cannot be read or parsed, or a file naming it by an
+    ungated line, a `mod name;` line or a `#[path]` line, is itself declared by no file: one ungated line of a placed
+    file decides beside such a file. A gated line settles its own term: the file it declares is gated on that line,
+    with no walk above the line's file, whatever places that file."""
     folder, listed = target.parent, tracked(ROOT)
 
     def names(directory):
@@ -779,6 +780,7 @@ def parent_gates(target, below=()):
     line, gates = re.compile(rf"(pub(\([^)]*\))? )?mod (r#)?{re.escape(name)}"), []
     parents = [parent for parent in (directory / "mod.rs", directory / "lib.rs", directory / "main.rs",
                                      directory.parent / f"{directory.name}.rs") if parent != target and held(parent)]
+    unplaced = None
     for parent in parents:
         if parent in below:
             continue
@@ -786,17 +788,21 @@ def parent_gates(target, below=()):
             rows = rust_declarations(gate.read_file(parent, "source").decode(errors="replace"))
         except Refusal as error:
             raise Refusal(f"its parent module {parent.relative_to(ROOT)}: {error}") from error
-        gates += [build == "gated" or parent_gates(parent, (*below, target)) for build, kind, name in rows
-                  if kind == "module" and line.fullmatch(name)]
-    named, unplaced = re.compile(r"(?:pub(?:\([^)]*\))? )?mod (?:r#)?\w+ = (.*)", re.S), None
+        try:
+            gates += [build == "gated" or parent_gates(parent, (*below, target)) for build, kind, name in rows
+                      if kind == "module" and line.fullmatch(name)]
+        except Refusal as error:
+            unplaced = unplaced or error
+    if not all(gates):
+        return False
+    named = re.compile(r"(?:pub(?:\([^)]*\))? )?mod (?:r#)?\w+ = (.*)", re.S)
 
     def declares(text):
         file = named.fullmatch(text)
         return file is not None and posixpath.normpath(file.group(1)) == target.name
 
-    siblings = names(folder) if ROOT in target.parents else ()
-    for beside in sorted(folder / name for name in siblings if name.endswith(".rs")) if (
-            all(gates) and target.name != "mod.rs") else ():
+    siblings = names(folder) if ROOT in target.parents and target.name != "mod.rs" else ()
+    for beside in sorted(folder / name for name in siblings if name.endswith(".rs")):
         if beside == target or beside in below or not held(beside):
             continue
         try:
@@ -819,7 +825,7 @@ def parent_gates(target, below=()):
                       f"{target.relative_to(ROOT)}")
     if not parents and not held(directory / "Cargo.toml"):
         raise Refusal(f"no file above {target.relative_to(ROOT)} declares it, and it is no crate root")
-    return bool(gates) and all(gates)
+    return bool(gates)
 
 
 def resolve(source, producer, content=None, target=None):

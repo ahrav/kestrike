@@ -972,6 +972,40 @@ pub fn real() {}
                         mf.source_problem({"kind": "producer", "path": path, "symbol": "pub fn real"})
                         for path in ("src/lib.rs", "src/main.rs")), expected)
 
+    def test_a_line_that_places_a_file_decides_beside_a_parent_that_no_file_declares(self):
+        binary = "source src/part.rs: no `mod main;` line in src/lib.rs declares src/main.rs"
+        ring = "source src/sub/main.rs: no `mod lib;` line in src/sub/main.rs or src/sub.rs declares src/sub/lib.rs"
+        first = "source src/two/part.rs: no `mod lib;` line in src/two/main.rs declares src/two/lib.rs"
+        package = "[package]\nautobins = false\n"
+        part = {"src/main.rs": "mod part;\n", "src/part.rs": "pub fn real() {}\n"}
+        sub = {"Cargo.toml": "", "src/lib.rs": "pub mod sub;\n", "src/sub/main.rs": "mod lib;\npub fn real() {}\n",
+               "src/sub/lib.rs": "mod main;\n"}
+        # A file above the target that no file declares places nothing, and an ungated `mod` line of another file
+        # above it places the target all the same, whichever of the two is read first: `src/main.rs` without
+        # `autobins` behind the library root, and `src/sub/lib.rs`, which the target itself declares, ahead of
+        # `src/sub.rs`. Where that other file gates its line, no line places the target, and the refusal of the
+        # undeclared file stands; of two undeclared files, the first read refuses the target.
+        for files, path, expected in (
+                ({"Cargo.toml": package, "src/lib.rs": "pub mod part;\n", **part}, "src/part.rs", None),
+                ({"src/sub.rs": "pub mod main;\n", **sub}, "src/sub/main.rs", None),
+                # The refusal of the undeclared file is kept past the files of the target's directory too: an
+                # ungated `#[path]` line of `src/other.rs`, which the library root places, places the target.
+                ({"Cargo.toml": package, "src/lib.rs": "pub mod other;\n",
+                  "src/other.rs": '#[path = "part.rs"]\nmod p;\n', **part}, "src/part.rs", None),
+                ({"Cargo.toml": package, "src/lib.rs": "#[cfg(test)]\nmod part;\n", **part}, "src/part.rs", binary),
+                ({"src/sub.rs": "#[cfg(test)]\npub mod main;\n", **sub}, "src/sub/main.rs", ring),
+                ({"Cargo.toml": "", "src/two/lib.rs": "mod part;\n", "src/two/main.rs": "mod part;\n",
+                  "src/two/part.rs": "pub fn real() {}\n"}, "src/two/part.rs", first)):
+            with self.subTest(files), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp).resolve()
+                for name, content in files.items():
+                    (root / name).parent.mkdir(parents=True, exist_ok=True)
+                    (root / name).write_text(content)
+                with mock.patch.object(mf, "ROOT", root):
+                    tracked_tree(root)
+                    self.assertEqual(
+                        mf.source_problem({"kind": "producer", "path": path, "symbol": "pub fn real"}), expected)
+
     def test_a_file_under_src_bin_is_a_root_only_where_its_manifest_builds_it(self):
         paths = ("src/bin/tool.rs", "src/bin/multi/main.rs")
 
