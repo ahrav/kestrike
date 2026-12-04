@@ -6,7 +6,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use super::making::{Supplied, environment_digest, readiness_wait, role_environment};
+use super::making::{Supplied, environment_digest, os_fault, readiness_wait, role_environment};
 use super::options::{Options, parsed};
 use crate::args::Parsed;
 use crate::cpuinfo::cpu_model;
@@ -19,7 +19,6 @@ use crate::hardware_lane::{
     read_checked, stray_untracked,
 };
 use crate::host_stop::{Delivered, Record};
-use crate::host_stop_controller::os_error_class;
 use crate::json::{self, Integer, Object, Value};
 use crate::process::{self, Interrupt};
 use crate::python::{repr, str_of};
@@ -42,10 +41,12 @@ const BUILD_ENVIRONMENT: [&str; 9] = [
 
 const UNCREDITED: u8 = 1;
 
-/// The record the handlers of SIGTERM and SIGINT keep for the role: [`run`] installs them once and the
-/// steps of its run read it.
+/// The record that the handlers `install` registers for SIGTERM and SIGINT keep for the role, and
+/// that the steps of its run read.
 static LANE: Interrupt = Interrupt::new();
 
+/// The roots [`run`] reads the host facts from in place of `/proc` and `/sys`, with the kernel's
+/// record.
 #[derive(Clone, Copy, Debug)]
 pub struct FactSources<'a> {
     proc: &'a Path,
@@ -109,13 +110,6 @@ struct Made {
     request: Request,
     observer: Observer,
     receipt: Object,
-}
-
-/// `os_fault` writes `error` as Python writes an `OSError` behind its class name, with `names` as the
-/// files the failed call named.
-fn os_fault(error: &io::Error, names: &[&Path]) -> Text {
-    let class = os_error_class(error.raw_os_error().unwrap_or(0));
-    text!(class, ": ", SystemError::of(error, names).to_string())
 }
 
 /// `resolved` is the absolute form of `path` with every link it reaches resolved.
@@ -288,6 +282,15 @@ struct Carried<'r> {
 enum Exit {
     Stop(Stop),
     Unhandled(Text),
+}
+
+impl From<Short> for Exit {
+    fn from(short: Short) -> Self {
+        match short {
+            Short::Rejected(fault) => Self::Stop(Stop::Fault(fault)),
+            Short::Unhandled(message) => Self::Unhandled(message),
+        }
+    }
 }
 
 impl From<Stop> for Exit {
@@ -464,10 +467,7 @@ fn execute(
         carried.fail(Text::from("the role ran from a modified tree"));
         return Ok(UNCREDITED);
     }
-    let artifacts = resolved(&options.artifacts).map_err(|short| match short {
-        Short::Rejected(fault) => Exit::Stop(Stop::Fault(fault)),
-        Short::Unhandled(message) => Exit::Unhandled(message),
-    })?;
+    let artifacts = resolved(&options.artifacts)?;
     let here = std::env::current_dir().map_err(|error| Stop::Fault(os_fault(&error, &[])))?;
     let artifacts = Value::String(relative(&artifacts, &here));
     let untracked = carried.recorded("untracked");
@@ -577,6 +577,19 @@ fn unhandled<W: Write + IsTerminal>(
     Ok(1)
 }
 
+/// `run` builds the hardware role named by the lane's `run` arguments and returns the exit code: 1
+/// for a role a check ends or whose build succeeds, 2 for rejected input and a failed step, 5 for a
+/// recorded SIGTERM or SIGINT. `top` holds the manifest that `--manifest` defaults to, and `sources`
+/// supplies the host facts. After `made` and `started` succeed, `run` calls `registry` with the
+/// manifest's `profiles`; its error is the role's first failure.
+///
+/// The caller ignores SIGXFSZ, so a write past the soft file size limit fails with `EFBIG`, and
+/// calls `run` at most once in a process, from the one thread that can receive SIGTERM and SIGINT:
+/// `started` registers the two handlers on the static [`LANE`] and they stay registered.
+///
+/// # Errors
+///
+/// `run` propagates errors from writing to or flushing `out` or `err`.
 pub fn run<E: fmt::Display, W: Write + IsTerminal>(
     top: &Path,
     arguments: &[OsString],
@@ -640,7 +653,7 @@ pub fn run<E: fmt::Display, W: Write + IsTerminal>(
             error.to_string()
         ));
     }
-    carried.section().insert("credited", Value::Bool(false));
+    carried.section().insert("credited", Value::Bool(code == 0));
     match carried.save() {
         Err(error) => {
             said.line(&text!(

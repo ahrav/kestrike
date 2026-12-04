@@ -1,7 +1,8 @@
 {
  "recorded": {
-  "commit": "2cc1fd9fb7f5a8725aaf6d0ef2fae37fa4b99239",
+  "commit": "2b6c4d47544e7e3f6ef345ceda1b53de8da9d712",
   "interpreter": "3.9.25",
+  "manifest_sha256": "59c6fa29977e65a781ee3f9190e77f544563dc5175c35a59d716cd226e2c4f12",
   "command": "python3 -I -B record.py <checkout> <output>"
  },
  "facts": {
@@ -3852,6 +3853,1145 @@
        "target/hardware/ci-7-1-hardware-spdk-volume-owner/git-status.stderr",
        "target/hardware/ci-7-1-hardware-spdk-volume-owner/git-status.stdout"
       ]
+     }
+    }
+   }
+  },
+  {
+   "name": "an end event the observer log does not take",
+   "args": [
+    "--profile",
+    "spdk-volume",
+    "--role",
+    "owner",
+    "--manifest",
+    "<state>/manifest.json",
+    "--platform",
+    "aarch64-r8gb-8xlarge-ebs",
+    "--cargo",
+    "<state>/cargo",
+    "--artifacts",
+    "<state>/artifacts",
+    "--custody",
+    "<state>/custody",
+    "--observer",
+    "<state>/observer",
+    "--episode",
+    "ep-1",
+    "--run-id",
+    "ci-7"
+   ],
+   "manifest": [
+    [
+     "set",
+     [
+      "platforms",
+      "x86_64-nitro-ebs"
+     ],
+     {
+      "machine": "aarch64",
+      "supported": true,
+      "owner": "test owner",
+      "envelope": {
+       "address_mode": "test address_mode",
+       "volume": "test volume",
+       "eni": "test eni",
+       "limits": "test limits",
+       "coherence": "test coherence",
+       "disposable_resources": "test disposable_resources",
+       "reset_blast_radius": "test reset_blast_radius",
+       "fis_blast_radius": "test fis_blast_radius",
+       "restoration_authority": "test restoration_authority",
+       "containment_authority": "test containment_authority",
+       "instance_type": "test.large",
+       "cpu_features": [
+        "asimd",
+        "fp",
+        "sve"
+       ],
+       "cpu_family": {
+        "CPU implementer": "0x41",
+        "CPU part": "0xd4f"
+       },
+       "kernel": "6.12.0-test",
+       "firmware": "1.0",
+       "vfio": "unavailable",
+       "numa_nodes": "0",
+       "page_size": 4096,
+       "hugepage_size": "2048 kB",
+       "devices": {
+        "0000:00:1f.0": "0x1d0f:0x8061"
+       }
+      }
+     }
+    ]
+   ],
+   "dirs": [
+    "observer/ep-1.jsonl"
+   ],
+   "result": {
+    "exit": 1,
+    "out": "spdk-volume/owner: not credited: Inconclusive: platform row unsupported: aarch64-r8gb-8xlarge-ebs\n",
+    "err": "receipt: <state>/artifacts/ci-7-1-hardware-spdk-volume-owner/receipt.json\n",
+    "events": [],
+    "run_dir": "ci-7-1-hardware-spdk-volume-owner",
+    "receipt": {
+     "envelope": {
+      "section": "hardware",
+      "version": 1
+     },
+     "hardware": {
+      "attempts_allowed": 1,
+      "build_environment": {
+       "RUSTFLAGS": "-C debuginfo=1"
+      },
+      "cases": [],
+      "credited": false,
+      "dirty": false,
+      "environment_file": null,
+      "episode": "ep-1",
+      "first_failure": "Inconclusive: platform row unsupported: aarch64-r8gb-8xlarge-ebs",
+      "host": {
+       "cpu": "CPU implementer 0x41, CPU part 0xd4f",
+       "cpu_family": {
+        "CPU implementer": "0x41",
+        "CPU part": "0xd4f"
+       },
+       "cpu_features": [
+        "asimd",
+        "fp",
+        "sve"
+       ],
+       "devices": {},
+       "firmware": "1.0",
+       "hugepage_size": "2048 kB",
+       "hugepages": [
+        "HugePages_Total:       0",
+        "Hugepagesize:       2048 kB"
+       ],
+       "instance": null,
+       "instance_type": "test.large",
+       "iommu_groups": 0,
+       "kernel": "6.12.0-test",
+       "kernel_cmdline": "console=ttyS0",
+       "machine": "aarch64",
+       "memlock": [
+        65536,
+        65536
+       ],
+       "numa_nodes": "0",
+       "page_size": 4096,
+       "uname": "Linux test-node 6.12.0-test #1 SMP test aarch64 aarch64",
+       "vfio": "unavailable",
+       "vfio_noiommu": null,
+       "vfio_pci_loaded": false
+      },
+      "manifest_sha256": "b032db304cb75c396a501a61feb40aec4345286227fb8d025cbeab7892e491d6",
+      "platform": {
+       "envelope": {
+        "address_mode": null,
+        "coherence": null,
+        "containment_authority": null,
+        "cpu_family": null,
+        "cpu_features": null,
+        "devices": null,
+        "disposable_resources": null,
+        "eni": null,
+        "firmware": null,
+        "fis_blast_radius": null,
+        "hugepage_size": null,
+        "instance_type": null,
+        "kernel": null,
+        "limits": null,
+        "numa_nodes": null,
+        "page_size": null,
+        "reset_blast_radius": null,
+        "restoration_authority": null,
+        "vfio": null,
+        "volume": null
+       },
+       "machine": "aarch64",
+       "owner": "platform owner: approves the r8gb.8xlarge envelope, its MIDR implementer and part, the native ARM runners and the disposable resources, and sets supported",
+       "row": "aarch64-r8gb-8xlarge-ebs",
+       "supported": false
+      },
+      "profile": "spdk-volume",
+      "retries": 0,
+      "revision": "<revision>",
+      "role": "owner"
+     }
+    }
+   }
+  },
+  {
+   "name": "a failed build with no observer",
+   "args": [
+    "--profile",
+    "spdk-volume",
+    "--role",
+    "owner",
+    "--manifest",
+    "<state>/manifest.json",
+    "--platform",
+    "x86_64-nitro-ebs",
+    "--cargo",
+    "<state>/cargo",
+    "--artifacts",
+    "<state>/artifacts",
+    "--custody",
+    "<state>/custody",
+    "--episode",
+    "ep-1",
+    "--run-id",
+    "ci-7"
+   ],
+   "manifest": [
+    [
+     "set",
+     [
+      "platforms",
+      "x86_64-nitro-ebs"
+     ],
+     {
+      "machine": "aarch64",
+      "supported": true,
+      "owner": "test owner",
+      "envelope": {
+       "address_mode": "test address_mode",
+       "volume": "test volume",
+       "eni": "test eni",
+       "limits": "test limits",
+       "coherence": "test coherence",
+       "disposable_resources": "test disposable_resources",
+       "reset_blast_radius": "test reset_blast_radius",
+       "fis_blast_radius": "test fis_blast_radius",
+       "restoration_authority": "test restoration_authority",
+       "containment_authority": "test containment_authority",
+       "instance_type": "test.large",
+       "cpu_features": [
+        "asimd",
+        "fp",
+        "sve"
+       ],
+       "cpu_family": {
+        "CPU implementer": "0x41",
+        "CPU part": "0xd4f"
+       },
+       "kernel": "6.12.0-test",
+       "firmware": "1.0",
+       "vfio": "unavailable",
+       "numa_nodes": "0",
+       "page_size": 4096,
+       "hugepage_size": "2048 kB",
+       "devices": {
+        "0000:00:1f.0": "0x1d0f:0x8061"
+       }
+      }
+     }
+    ]
+   ],
+   "replay": {
+    "build": {
+     "exit": 101
+    }
+   },
+   "result": {
+    "exit": 2,
+    "out": "spdk-volume/owner: not credited: the build exited 101\n",
+    "err": "receipt: <state>/artifacts/ci-7-1-hardware-spdk-volume-owner/receipt.json\n",
+    "events": [],
+    "run_dir": "ci-7-1-hardware-spdk-volume-owner",
+    "receipt": {
+     "envelope": {
+      "section": "hardware",
+      "version": 1
+     },
+     "hardware": {
+      "artifacts": "../artifacts",
+      "attempts_allowed": 1,
+      "build_environment": {
+       "RUSTFLAGS": "-C debuginfo=1"
+      },
+      "cases": [],
+      "credited": false,
+      "dependencies": [
+       "kestrike 0.1.0",
+       "libc 0.2.191 registry+https://github.com/rust-lang/crates.io-index"
+      ],
+      "dirty": false,
+      "environment_file": null,
+      "episode": "ep-1",
+      "first_failure": "the build exited 101",
+      "host": {
+       "cpu": "CPU implementer 0x41, CPU part 0xd4f",
+       "cpu_family": {
+        "CPU implementer": "0x41",
+        "CPU part": "0xd4f"
+       },
+       "cpu_features": [
+        "asimd",
+        "fp",
+        "sve"
+       ],
+       "devices": {
+        "0000:00:1f.0": "0x1d0f:0x8061"
+       },
+       "firmware": "1.0",
+       "hugepage_size": "2048 kB",
+       "hugepages": [
+        "HugePages_Total:       0",
+        "Hugepagesize:       2048 kB"
+       ],
+       "instance": null,
+       "instance_type": "test.large",
+       "iommu_groups": 0,
+       "kernel": "6.12.0-test",
+       "kernel_cmdline": "console=ttyS0",
+       "machine": "aarch64",
+       "memlock": [
+        65536,
+        65536
+       ],
+       "numa_nodes": "0",
+       "page_size": 4096,
+       "uname": "Linux test-node 6.12.0-test #1 SMP test aarch64 aarch64",
+       "vfio": "unavailable",
+       "vfio_noiommu": null,
+       "vfio_pci_loaded": false
+      },
+      "manifest_sha256": "b032db304cb75c396a501a61feb40aec4345286227fb8d025cbeab7892e491d6",
+      "platform": {
+       "envelope": {
+        "address_mode": "test address_mode",
+        "coherence": "test coherence",
+        "containment_authority": "test containment_authority",
+        "cpu_family": {
+         "CPU implementer": "0x41",
+         "CPU part": "0xd4f"
+        },
+        "cpu_features": [
+         "asimd",
+         "fp",
+         "sve"
+        ],
+        "devices": {
+         "0000:00:1f.0": "0x1d0f:0x8061"
+        },
+        "disposable_resources": "test disposable_resources",
+        "eni": "test eni",
+        "firmware": "1.0",
+        "fis_blast_radius": "test fis_blast_radius",
+        "hugepage_size": "2048 kB",
+        "instance_type": "test.large",
+        "kernel": "6.12.0-test",
+        "limits": "test limits",
+        "numa_nodes": "0",
+        "page_size": 4096,
+        "reset_blast_radius": "test reset_blast_radius",
+        "restoration_authority": "test restoration_authority",
+        "vfio": "unavailable",
+        "volume": "test volume"
+       },
+       "machine": "aarch64",
+       "owner": "test owner",
+       "row": "x86_64-nitro-ebs",
+       "supported": true
+      },
+      "profile": "spdk-volume",
+      "retries": 0,
+      "revision": "<revision>",
+      "role": "owner",
+      "toolchain": {
+       "cargo": "cargo 1.99.0 (stand-in)",
+       "rustc": "rustc 1.99.0 (stand-in)\nhost: aarch64-unknown-linux-gnu"
+      },
+      "untracked": []
+     }
+    }
+   }
+  },
+  {
+   "name": "cargo metadata that fails",
+   "args": [
+    "--profile",
+    "spdk-volume",
+    "--role",
+    "owner",
+    "--manifest",
+    "<state>/manifest.json",
+    "--platform",
+    "x86_64-nitro-ebs",
+    "--cargo",
+    "<state>/cargo",
+    "--artifacts",
+    "<state>/artifacts",
+    "--custody",
+    "<state>/custody",
+    "--observer",
+    "<state>/observer",
+    "--episode",
+    "ep-1",
+    "--run-id",
+    "ci-7"
+   ],
+   "manifest": [
+    [
+     "set",
+     [
+      "platforms",
+      "x86_64-nitro-ebs"
+     ],
+     {
+      "machine": "aarch64",
+      "supported": true,
+      "owner": "test owner",
+      "envelope": {
+       "address_mode": "test address_mode",
+       "volume": "test volume",
+       "eni": "test eni",
+       "limits": "test limits",
+       "coherence": "test coherence",
+       "disposable_resources": "test disposable_resources",
+       "reset_blast_radius": "test reset_blast_radius",
+       "fis_blast_radius": "test fis_blast_radius",
+       "restoration_authority": "test restoration_authority",
+       "containment_authority": "test containment_authority",
+       "instance_type": "test.large",
+       "cpu_features": [
+        "asimd",
+        "fp",
+        "sve"
+       ],
+       "cpu_family": {
+        "CPU implementer": "0x41",
+        "CPU part": "0xd4f"
+       },
+       "kernel": "6.12.0-test",
+       "firmware": "1.0",
+       "vfio": "unavailable",
+       "numa_nodes": "0",
+       "page_size": 4096,
+       "hugepage_size": "2048 kB",
+       "devices": {
+        "0000:00:1f.0": "0x1d0f:0x8061"
+       }
+      }
+     }
+    ]
+   ],
+   "replay": {
+    "metadata": {
+     "stderr": "error: no manifest\n",
+     "exit": 101
+    }
+   },
+   "result": {
+    "exit": 2,
+    "out": "spdk-volume/owner: not credited: cargo metadata exited 101\n",
+    "err": "receipt: <state>/artifacts/ci-7-1-hardware-spdk-volume-owner/receipt.json\n",
+    "events": [
+     {
+      "episode": "ep-1",
+      "ordinal": 1,
+      "profile": "spdk-volume",
+      "role": "owner",
+      "kind": "end",
+      "status": 2
+     }
+    ],
+    "run_dir": "ci-7-1-hardware-spdk-volume-owner",
+    "receipt": {
+     "envelope": {
+      "section": "hardware",
+      "version": 1
+     },
+     "hardware": {
+      "attempts_allowed": 1,
+      "build_environment": {
+       "RUSTFLAGS": "-C debuginfo=1"
+      },
+      "cases": [],
+      "credited": false,
+      "dirty": false,
+      "environment_file": null,
+      "episode": "ep-1",
+      "first_failure": "cargo metadata exited 101",
+      "host": {
+       "cpu": "CPU implementer 0x41, CPU part 0xd4f",
+       "cpu_family": {
+        "CPU implementer": "0x41",
+        "CPU part": "0xd4f"
+       },
+       "cpu_features": [
+        "asimd",
+        "fp",
+        "sve"
+       ],
+       "devices": {
+        "0000:00:1f.0": "0x1d0f:0x8061"
+       },
+       "firmware": "1.0",
+       "hugepage_size": "2048 kB",
+       "hugepages": [
+        "HugePages_Total:       0",
+        "Hugepagesize:       2048 kB"
+       ],
+       "instance": null,
+       "instance_type": "test.large",
+       "iommu_groups": 0,
+       "kernel": "6.12.0-test",
+       "kernel_cmdline": "console=ttyS0",
+       "machine": "aarch64",
+       "memlock": [
+        65536,
+        65536
+       ],
+       "numa_nodes": "0",
+       "page_size": 4096,
+       "uname": "Linux test-node 6.12.0-test #1 SMP test aarch64 aarch64",
+       "vfio": "unavailable",
+       "vfio_noiommu": null,
+       "vfio_pci_loaded": false
+      },
+      "manifest_sha256": "b032db304cb75c396a501a61feb40aec4345286227fb8d025cbeab7892e491d6",
+      "platform": {
+       "envelope": {
+        "address_mode": "test address_mode",
+        "coherence": "test coherence",
+        "containment_authority": "test containment_authority",
+        "cpu_family": {
+         "CPU implementer": "0x41",
+         "CPU part": "0xd4f"
+        },
+        "cpu_features": [
+         "asimd",
+         "fp",
+         "sve"
+        ],
+        "devices": {
+         "0000:00:1f.0": "0x1d0f:0x8061"
+        },
+        "disposable_resources": "test disposable_resources",
+        "eni": "test eni",
+        "firmware": "1.0",
+        "fis_blast_radius": "test fis_blast_radius",
+        "hugepage_size": "2048 kB",
+        "instance_type": "test.large",
+        "kernel": "6.12.0-test",
+        "limits": "test limits",
+        "numa_nodes": "0",
+        "page_size": 4096,
+        "reset_blast_radius": "test reset_blast_radius",
+        "restoration_authority": "test restoration_authority",
+        "vfio": "unavailable",
+        "volume": "test volume"
+       },
+       "machine": "aarch64",
+       "owner": "test owner",
+       "row": "x86_64-nitro-ebs",
+       "supported": true
+      },
+      "profile": "spdk-volume",
+      "retries": 0,
+      "revision": "<revision>",
+      "role": "owner"
+     }
+    }
+   }
+  },
+  {
+   "name": "a build that names no executable",
+   "args": [
+    "--profile",
+    "spdk-volume",
+    "--role",
+    "owner",
+    "--manifest",
+    "<state>/manifest.json",
+    "--platform",
+    "x86_64-nitro-ebs",
+    "--cargo",
+    "<state>/cargo",
+    "--artifacts",
+    "<state>/artifacts",
+    "--custody",
+    "<state>/custody",
+    "--observer",
+    "<state>/observer",
+    "--episode",
+    "ep-1",
+    "--run-id",
+    "ci-7"
+   ],
+   "manifest": [
+    [
+     "set",
+     [
+      "platforms",
+      "x86_64-nitro-ebs"
+     ],
+     {
+      "machine": "aarch64",
+      "supported": true,
+      "owner": "test owner",
+      "envelope": {
+       "address_mode": "test address_mode",
+       "volume": "test volume",
+       "eni": "test eni",
+       "limits": "test limits",
+       "coherence": "test coherence",
+       "disposable_resources": "test disposable_resources",
+       "reset_blast_radius": "test reset_blast_radius",
+       "fis_blast_radius": "test fis_blast_radius",
+       "restoration_authority": "test restoration_authority",
+       "containment_authority": "test containment_authority",
+       "instance_type": "test.large",
+       "cpu_features": [
+        "asimd",
+        "fp",
+        "sve"
+       ],
+       "cpu_family": {
+        "CPU implementer": "0x41",
+        "CPU part": "0xd4f"
+       },
+       "kernel": "6.12.0-test",
+       "firmware": "1.0",
+       "vfio": "unavailable",
+       "numa_nodes": "0",
+       "page_size": 4096,
+       "hugepage_size": "2048 kB",
+       "devices": {
+        "0000:00:1f.0": "0x1d0f:0x8061"
+       }
+      }
+     }
+    ]
+   ],
+   "replay": {
+    "build": {
+     "stdout": "{\"reason\": \"build-finished\"}\n"
+    }
+   },
+   "result": {
+    "exit": 2,
+    "out": "spdk-volume/owner: not credited: the build named 0 executables for lib: []\n",
+    "err": "receipt: <state>/artifacts/ci-7-1-hardware-spdk-volume-owner/receipt.json\n",
+    "events": [
+     {
+      "episode": "ep-1",
+      "ordinal": 1,
+      "profile": "spdk-volume",
+      "role": "owner",
+      "kind": "end",
+      "status": 2
+     }
+    ],
+    "run_dir": "ci-7-1-hardware-spdk-volume-owner",
+    "receipt": {
+     "envelope": {
+      "section": "hardware",
+      "version": 1
+     },
+     "hardware": {
+      "artifacts": "../artifacts",
+      "attempts_allowed": 1,
+      "build_environment": {
+       "RUSTFLAGS": "-C debuginfo=1"
+      },
+      "cases": [],
+      "credited": false,
+      "dependencies": [
+       "kestrike 0.1.0",
+       "libc 0.2.191 registry+https://github.com/rust-lang/crates.io-index"
+      ],
+      "dirty": false,
+      "environment_file": null,
+      "episode": "ep-1",
+      "first_failure": "the build named 0 executables for lib: []",
+      "host": {
+       "cpu": "CPU implementer 0x41, CPU part 0xd4f",
+       "cpu_family": {
+        "CPU implementer": "0x41",
+        "CPU part": "0xd4f"
+       },
+       "cpu_features": [
+        "asimd",
+        "fp",
+        "sve"
+       ],
+       "devices": {
+        "0000:00:1f.0": "0x1d0f:0x8061"
+       },
+       "firmware": "1.0",
+       "hugepage_size": "2048 kB",
+       "hugepages": [
+        "HugePages_Total:       0",
+        "Hugepagesize:       2048 kB"
+       ],
+       "instance": null,
+       "instance_type": "test.large",
+       "iommu_groups": 0,
+       "kernel": "6.12.0-test",
+       "kernel_cmdline": "console=ttyS0",
+       "machine": "aarch64",
+       "memlock": [
+        65536,
+        65536
+       ],
+       "numa_nodes": "0",
+       "page_size": 4096,
+       "uname": "Linux test-node 6.12.0-test #1 SMP test aarch64 aarch64",
+       "vfio": "unavailable",
+       "vfio_noiommu": null,
+       "vfio_pci_loaded": false
+      },
+      "manifest_sha256": "b032db304cb75c396a501a61feb40aec4345286227fb8d025cbeab7892e491d6",
+      "platform": {
+       "envelope": {
+        "address_mode": "test address_mode",
+        "coherence": "test coherence",
+        "containment_authority": "test containment_authority",
+        "cpu_family": {
+         "CPU implementer": "0x41",
+         "CPU part": "0xd4f"
+        },
+        "cpu_features": [
+         "asimd",
+         "fp",
+         "sve"
+        ],
+        "devices": {
+         "0000:00:1f.0": "0x1d0f:0x8061"
+        },
+        "disposable_resources": "test disposable_resources",
+        "eni": "test eni",
+        "firmware": "1.0",
+        "fis_blast_radius": "test fis_blast_radius",
+        "hugepage_size": "2048 kB",
+        "instance_type": "test.large",
+        "kernel": "6.12.0-test",
+        "limits": "test limits",
+        "numa_nodes": "0",
+        "page_size": 4096,
+        "reset_blast_radius": "test reset_blast_radius",
+        "restoration_authority": "test restoration_authority",
+        "vfio": "unavailable",
+        "volume": "test volume"
+       },
+       "machine": "aarch64",
+       "owner": "test owner",
+       "row": "x86_64-nitro-ebs",
+       "supported": true
+      },
+      "profile": "spdk-volume",
+      "retries": 0,
+      "revision": "<revision>",
+      "role": "owner",
+      "toolchain": {
+       "cargo": "cargo 1.99.0 (stand-in)",
+       "rustc": "rustc 1.99.0 (stand-in)\nhost: aarch64-unknown-linux-gnu"
+      },
+      "untracked": []
+     }
+    }
+   }
+  },
+  {
+   "name": "a build that names an absent executable",
+   "args": [
+    "--profile",
+    "spdk-volume",
+    "--role",
+    "owner",
+    "--manifest",
+    "<state>/manifest.json",
+    "--platform",
+    "x86_64-nitro-ebs",
+    "--cargo",
+    "<state>/cargo",
+    "--artifacts",
+    "<state>/artifacts",
+    "--custody",
+    "<state>/custody",
+    "--observer",
+    "<state>/observer",
+    "--episode",
+    "ep-1",
+    "--run-id",
+    "ci-7"
+   ],
+   "manifest": [
+    [
+     "set",
+     [
+      "platforms",
+      "x86_64-nitro-ebs"
+     ],
+     {
+      "machine": "aarch64",
+      "supported": true,
+      "owner": "test owner",
+      "envelope": {
+       "address_mode": "test address_mode",
+       "volume": "test volume",
+       "eni": "test eni",
+       "limits": "test limits",
+       "coherence": "test coherence",
+       "disposable_resources": "test disposable_resources",
+       "reset_blast_radius": "test reset_blast_radius",
+       "fis_blast_radius": "test fis_blast_radius",
+       "restoration_authority": "test restoration_authority",
+       "containment_authority": "test containment_authority",
+       "instance_type": "test.large",
+       "cpu_features": [
+        "asimd",
+        "fp",
+        "sve"
+       ],
+       "cpu_family": {
+        "CPU implementer": "0x41",
+        "CPU part": "0xd4f"
+       },
+       "kernel": "6.12.0-test",
+       "firmware": "1.0",
+       "vfio": "unavailable",
+       "numa_nodes": "0",
+       "page_size": 4096,
+       "hugepage_size": "2048 kB",
+       "devices": {
+        "0000:00:1f.0": "0x1d0f:0x8061"
+       }
+      }
+     }
+    ]
+   ],
+   "replay": {
+    "build": {
+     "stdout": "{\"reason\": \"compiler-artifact\", \"target\": {\"kind\": [\"lib\"]}, \"profile\": {\"test\": true}, \"executable\": \"<state>/pkg/absent\"}\n"
+    }
+   },
+   "result": {
+    "exit": 2,
+    "out": "spdk-volume/owner: not credited: the build named 1 executables for lib: ['<state>/pkg/absent']\n",
+    "err": "receipt: <state>/artifacts/ci-7-1-hardware-spdk-volume-owner/receipt.json\n",
+    "events": [
+     {
+      "episode": "ep-1",
+      "ordinal": 1,
+      "profile": "spdk-volume",
+      "role": "owner",
+      "kind": "end",
+      "status": 2
+     }
+    ],
+    "run_dir": "ci-7-1-hardware-spdk-volume-owner",
+    "receipt": {
+     "envelope": {
+      "section": "hardware",
+      "version": 1
+     },
+     "hardware": {
+      "artifacts": "../artifacts",
+      "attempts_allowed": 1,
+      "build_environment": {
+       "RUSTFLAGS": "-C debuginfo=1"
+      },
+      "cases": [],
+      "credited": false,
+      "dependencies": [
+       "kestrike 0.1.0",
+       "libc 0.2.191 registry+https://github.com/rust-lang/crates.io-index"
+      ],
+      "dirty": false,
+      "environment_file": null,
+      "episode": "ep-1",
+      "first_failure": "the build named 1 executables for lib: ['<state>/pkg/absent']",
+      "host": {
+       "cpu": "CPU implementer 0x41, CPU part 0xd4f",
+       "cpu_family": {
+        "CPU implementer": "0x41",
+        "CPU part": "0xd4f"
+       },
+       "cpu_features": [
+        "asimd",
+        "fp",
+        "sve"
+       ],
+       "devices": {
+        "0000:00:1f.0": "0x1d0f:0x8061"
+       },
+       "firmware": "1.0",
+       "hugepage_size": "2048 kB",
+       "hugepages": [
+        "HugePages_Total:       0",
+        "Hugepagesize:       2048 kB"
+       ],
+       "instance": null,
+       "instance_type": "test.large",
+       "iommu_groups": 0,
+       "kernel": "6.12.0-test",
+       "kernel_cmdline": "console=ttyS0",
+       "machine": "aarch64",
+       "memlock": [
+        65536,
+        65536
+       ],
+       "numa_nodes": "0",
+       "page_size": 4096,
+       "uname": "Linux test-node 6.12.0-test #1 SMP test aarch64 aarch64",
+       "vfio": "unavailable",
+       "vfio_noiommu": null,
+       "vfio_pci_loaded": false
+      },
+      "manifest_sha256": "b032db304cb75c396a501a61feb40aec4345286227fb8d025cbeab7892e491d6",
+      "platform": {
+       "envelope": {
+        "address_mode": "test address_mode",
+        "coherence": "test coherence",
+        "containment_authority": "test containment_authority",
+        "cpu_family": {
+         "CPU implementer": "0x41",
+         "CPU part": "0xd4f"
+        },
+        "cpu_features": [
+         "asimd",
+         "fp",
+         "sve"
+        ],
+        "devices": {
+         "0000:00:1f.0": "0x1d0f:0x8061"
+        },
+        "disposable_resources": "test disposable_resources",
+        "eni": "test eni",
+        "firmware": "1.0",
+        "fis_blast_radius": "test fis_blast_radius",
+        "hugepage_size": "2048 kB",
+        "instance_type": "test.large",
+        "kernel": "6.12.0-test",
+        "limits": "test limits",
+        "numa_nodes": "0",
+        "page_size": 4096,
+        "reset_blast_radius": "test reset_blast_radius",
+        "restoration_authority": "test restoration_authority",
+        "vfio": "unavailable",
+        "volume": "test volume"
+       },
+       "machine": "aarch64",
+       "owner": "test owner",
+       "row": "x86_64-nitro-ebs",
+       "supported": true
+      },
+      "profile": "spdk-volume",
+      "retries": 0,
+      "revision": "<revision>",
+      "role": "owner",
+      "toolchain": {
+       "cargo": "cargo 1.99.0 (stand-in)",
+       "rustc": "rustc 1.99.0 (stand-in)\nhost: aarch64-unknown-linux-gnu"
+      },
+      "untracked": []
+     }
+    }
+   }
+  },
+  {
+   "name": "a taken run directory",
+   "args": [
+    "--profile",
+    "spdk-volume",
+    "--role",
+    "owner",
+    "--manifest",
+    "<state>/manifest.json",
+    "--platform",
+    "x86_64-nitro-ebs",
+    "--cargo",
+    "<state>/cargo",
+    "--artifacts",
+    "<state>/artifacts",
+    "--custody",
+    "<state>/custody",
+    "--observer",
+    "<state>/observer",
+    "--episode",
+    "ep-1",
+    "--run-id",
+    "ci-7"
+   ],
+   "manifest": [
+    [
+     "set",
+     [
+      "platforms",
+      "x86_64-nitro-ebs"
+     ],
+     {
+      "machine": "aarch64",
+      "supported": true,
+      "owner": "test owner",
+      "envelope": {
+       "address_mode": "test address_mode",
+       "volume": "test volume",
+       "eni": "test eni",
+       "limits": "test limits",
+       "coherence": "test coherence",
+       "disposable_resources": "test disposable_resources",
+       "reset_blast_radius": "test reset_blast_radius",
+       "fis_blast_radius": "test fis_blast_radius",
+       "restoration_authority": "test restoration_authority",
+       "containment_authority": "test containment_authority",
+       "instance_type": "test.large",
+       "cpu_features": [
+        "asimd",
+        "fp",
+        "sve"
+       ],
+       "cpu_family": {
+        "CPU implementer": "0x41",
+        "CPU part": "0xd4f"
+       },
+       "kernel": "6.12.0-test",
+       "firmware": "1.0",
+       "vfio": "unavailable",
+       "numa_nodes": "0",
+       "page_size": 4096,
+       "hugepage_size": "2048 kB",
+       "devices": {
+        "0000:00:1f.0": "0x1d0f:0x8061"
+       }
+      }
+     }
+    ]
+   ],
+   "replay": {
+    "build": {
+     "exit": 101
+    }
+   },
+   "dirs": [
+    "artifacts/ci-7-1-hardware-spdk-volume-owner"
+   ],
+   "result": {
+    "exit": 2,
+    "out": "spdk-volume/owner: not credited: the build exited 101\n",
+    "err": "receipt: <state>/artifacts/ci-7-1-hardware-spdk-volume-owner.2/receipt.json\n",
+    "events": [
+     {
+      "episode": "ep-1",
+      "ordinal": 1,
+      "profile": "spdk-volume",
+      "role": "owner",
+      "kind": "end",
+      "status": 2
+     }
+    ],
+    "run_dir": "ci-7-1-hardware-spdk-volume-owner.2",
+    "receipt": {
+     "envelope": {
+      "section": "hardware",
+      "version": 1
+     },
+     "hardware": {
+      "artifacts": "../artifacts",
+      "attempts_allowed": 1,
+      "build_environment": {
+       "RUSTFLAGS": "-C debuginfo=1"
+      },
+      "cases": [],
+      "credited": false,
+      "dependencies": [
+       "kestrike 0.1.0",
+       "libc 0.2.191 registry+https://github.com/rust-lang/crates.io-index"
+      ],
+      "dirty": false,
+      "environment_file": null,
+      "episode": "ep-1",
+      "first_failure": "the build exited 101",
+      "host": {
+       "cpu": "CPU implementer 0x41, CPU part 0xd4f",
+       "cpu_family": {
+        "CPU implementer": "0x41",
+        "CPU part": "0xd4f"
+       },
+       "cpu_features": [
+        "asimd",
+        "fp",
+        "sve"
+       ],
+       "devices": {
+        "0000:00:1f.0": "0x1d0f:0x8061"
+       },
+       "firmware": "1.0",
+       "hugepage_size": "2048 kB",
+       "hugepages": [
+        "HugePages_Total:       0",
+        "Hugepagesize:       2048 kB"
+       ],
+       "instance": null,
+       "instance_type": "test.large",
+       "iommu_groups": 0,
+       "kernel": "6.12.0-test",
+       "kernel_cmdline": "console=ttyS0",
+       "machine": "aarch64",
+       "memlock": [
+        65536,
+        65536
+       ],
+       "numa_nodes": "0",
+       "page_size": 4096,
+       "uname": "Linux test-node 6.12.0-test #1 SMP test aarch64 aarch64",
+       "vfio": "unavailable",
+       "vfio_noiommu": null,
+       "vfio_pci_loaded": false
+      },
+      "manifest_sha256": "b032db304cb75c396a501a61feb40aec4345286227fb8d025cbeab7892e491d6",
+      "platform": {
+       "envelope": {
+        "address_mode": "test address_mode",
+        "coherence": "test coherence",
+        "containment_authority": "test containment_authority",
+        "cpu_family": {
+         "CPU implementer": "0x41",
+         "CPU part": "0xd4f"
+        },
+        "cpu_features": [
+         "asimd",
+         "fp",
+         "sve"
+        ],
+        "devices": {
+         "0000:00:1f.0": "0x1d0f:0x8061"
+        },
+        "disposable_resources": "test disposable_resources",
+        "eni": "test eni",
+        "firmware": "1.0",
+        "fis_blast_radius": "test fis_blast_radius",
+        "hugepage_size": "2048 kB",
+        "instance_type": "test.large",
+        "kernel": "6.12.0-test",
+        "limits": "test limits",
+        "numa_nodes": "0",
+        "page_size": 4096,
+        "reset_blast_radius": "test reset_blast_radius",
+        "restoration_authority": "test restoration_authority",
+        "vfio": "unavailable",
+        "volume": "test volume"
+       },
+       "machine": "aarch64",
+       "owner": "test owner",
+       "row": "x86_64-nitro-ebs",
+       "supported": true
+      },
+      "profile": "spdk-volume",
+      "retries": 0,
+      "revision": "<revision>",
+      "role": "owner",
+      "toolchain": {
+       "cargo": "cargo 1.99.0 (stand-in)",
+       "rustc": "rustc 1.99.0 (stand-in)\nhost: aarch64-unknown-linux-gnu"
+      },
+      "untracked": []
      }
     }
    }

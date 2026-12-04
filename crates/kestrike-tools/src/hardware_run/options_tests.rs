@@ -16,7 +16,7 @@ fn the_help_is_the_tool_s_own_text_for_run() {
         Parsed::Help(help) => assert_eq!(help, HELP),
         _ => panic!("-h asks for the help"),
     }
-    assert!(HELP.contains("The checkout tracks `Cargo.lock`"));
+    assert!(HELP.contains("The checkout tracks\n`Cargo.lock`"));
 }
 
 #[test]

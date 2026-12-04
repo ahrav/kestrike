@@ -65,7 +65,13 @@ fn role() {
     );
     let (proc, sys) = (state.join("proc"), state.join("sys"));
     let refused = state.join("registry.refused");
-    let registry = |_: &Value| -> Result<Object, String> {
+    let seen = state.join("registry.seen");
+    let registry = |profiles: &Value| -> Result<Object, String> {
+        let names: Vec<String> = match profiles {
+            Value::Object(profiles) => profiles.iter().map(|(name, _)| name.to_string()).collect(),
+            other => vec![format!("{other:?}")],
+        };
+        fs::write(&seen, names.join("\n")).expect("the profiles are written");
         let raised = std::env::var(RAISE).unwrap_or_default();
         for signal in raised.split(',').filter(|signal| !signal.is_empty()) {
             let signal: libc::c_int = signal.parse().expect("a signal is a number");
@@ -83,6 +89,19 @@ fn role() {
     let (mut out, mut err) = (stream("/dev/fd/3"), stream("/dev/fd/4"));
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let sources = FactSources::new(&proc, &sys, &kernel);
+    let held = std::env::var(HELD).ok();
+    let flags = |held: &str| {
+        let held: libc::c_int = held.parse().expect("a descriptor is a number");
+        // SAFETY: `fcntl` with `F_GETFD` reads the flags of descriptor `held` and no memory.
+        match unsafe { libc::fcntl(held, libc::F_GETFD) } {
+            -1 => "closed\n",
+            flags if flags & libc::FD_CLOEXEC != 0 => "open close-on-exec\n",
+            _ => "open inherited by children\n",
+        }
+    };
+    if let Some(held) = &held {
+        fs::write(state.join("held.before"), flags(held)).expect("the report is written");
+    }
     let code = run(
         &top,
         &passed_arguments(),
@@ -92,16 +111,8 @@ fn role() {
         &mut err,
     )
     .expect("the streams take the role's lines");
-    if let Ok(held) = std::env::var(HELD) {
-        let held: libc::c_int = held.parse().expect("a descriptor is a number");
-        // SAFETY: `fcntl` with `F_GETFD` reads the flags of descriptor `held` and no memory.
-        let flags = unsafe { libc::fcntl(held, libc::F_GETFD) };
-        let report = match flags {
-            -1 => "closed\n",
-            flags if flags & libc::FD_CLOEXEC != 0 => "open close-on-exec\n",
-            _ => "open inherited by children\n",
-        };
-        fs::write(state.join("held.report"), report).expect("the report is written");
+    if let Some(held) = &held {
+        fs::write(state.join("held.report"), flags(held)).expect("the report is written");
     }
     std::process::exit(i32::from(code));
 }

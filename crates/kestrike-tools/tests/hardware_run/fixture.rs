@@ -28,10 +28,19 @@ const GIT_LIMIT: Duration = Duration::from_secs(60);
 pub const ROLE_LIMIT: Duration = Duration::from_secs(120);
 
 pub static DOCUMENT: LazyLock<Object> = LazyLock::new(|| {
-    match json::parse(include_str!("run_recorded.json")).expect("the document is JSON") {
-        Value::Object(document) => document,
-        other => panic!("the document is an object, not {other:?}"),
-    }
+    let document =
+        match json::parse(include_str!("run_recorded.json")).expect("the document is JSON") {
+            Value::Object(document) => document,
+            other => panic!("the document is an object, not {other:?}"),
+        };
+    let manifest = fs::read(top().join("scripts/hardware-profiles.json"))
+        .expect("the committed manifest reads");
+    assert_eq!(
+        kestrike_tools::python::hexdigest(&manifest),
+        string(object(document.get("recorded")).get("manifest_sha256")),
+        "the committed manifest moved since the recording; record the rows again"
+    );
+    document
 });
 
 pub fn object(value: Option<&Value>) -> &Object {
@@ -267,6 +276,12 @@ impl State {
             fs::write(path.join("manifest.json"), json::line(&edited(ops)))
                 .expect("the manifest is written");
         }
+        if let Some(Value::Array(dirs)) = row.get("dirs") {
+            for name in dirs {
+                fs::create_dir_all(path.join(string(Some(name))))
+                    .expect("the row's directory is made");
+            }
+        }
         if let Some(Value::Object(files)) = row.get("files") {
             for (name, text) in files.iter() {
                 fs::write(path.join(name.to_string()), string(Some(text)))
@@ -354,6 +369,34 @@ impl State {
                 other => panic!("an event is an object, not {other:?}"),
             })
             .collect()
+    }
+
+    pub fn left(&self) -> Vec<String> {
+        let wanted = [
+            STATE.as_bytes(),
+            b"=",
+            self.path.as_os_str().as_encoded_bytes(),
+        ]
+        .concat();
+        let mut left = Vec::new();
+        for entry in fs::read_dir("/proc").expect("the process table lists") {
+            let entry = entry.expect("the process table lists");
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !name.bytes().all(|byte| byte.is_ascii_digit()) {
+                continue;
+            }
+            let Ok(environ) = fs::read(entry.path().join("environ")) else {
+                continue;
+            };
+            let state = fs::read_to_string(entry.path().join("stat")).unwrap_or_default();
+            let ended = state
+                .rsplit_once(')')
+                .is_none_or(|(_, rest)| rest.trim_start().starts_with(['Z', 'X']));
+            if !ended && environ.split(|&byte| byte == 0).any(|pair| pair == wanted) {
+                left.push(name);
+            }
+        }
+        left
     }
 
     pub fn calls(&self) -> Vec<String> {

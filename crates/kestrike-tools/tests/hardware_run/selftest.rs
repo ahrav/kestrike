@@ -561,6 +561,18 @@ fn a_malformed_manifest_or_uncovered_registry_row_is_rejected() {
         "{}",
         ended.out
     );
+    let seen =
+        fs::read_to_string(state.path.join("registry.seen")).expect("the check saw the profiles");
+    let seen: Vec<&str> = seen.lines().collect();
+    let Value::Object(profiles) = node(&mut manifest, &["profiles"]) else {
+        panic!("the profiles are an object");
+    };
+    let written: Vec<String> = profiles.iter().map(|(name, _)| name.to_string()).collect();
+    assert_eq!(seen, written, "the check takes the manifest's profiles");
+    assert!(
+        !seen.contains(&"prerequisites") && seen.contains(&"spdk-volume"),
+        "{seen:?}"
+    );
     let top = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let arguments = ["--profile", "spdk-volume", "--manifest"].map(std::ffi::OsString::from);
     let mut arguments = arguments.to_vec();
@@ -681,4 +693,40 @@ fn an_artifacts_path_in_a_link_loop_ends_the_role_with_one_line_and_no_event() {
         1,
         "with no loop at the path the role appends its end"
     );
+}
+
+#[test]
+fn a_host_fact_the_lane_handles_is_the_first_failure_with_exit_2() {
+    use std::os::unix::fs::PermissionsExt;
+    // SAFETY: `geteuid` takes no argument and always succeeds.
+    if unsafe { libc::geteuid() } == 0 {
+        eprintln!(
+            "skipped under the superuser, for whom the status of an entry in a closed directory reads"
+        );
+        return;
+    }
+    let state = State::new(&clean_supported());
+    let kernel = state.path.join("sys/kernel");
+    fs::create_dir(&kernel).expect("the directory is made");
+    fs::set_permissions(&kernel, fs::Permissions::from_mode(0o000)).expect("the mode is set");
+    let ended = state.role(&lane_arguments("spdk-volume", "owner"), &[]);
+    fs::set_permissions(&kernel, fs::Permissions::from_mode(0o700)).expect("the mode is set");
+    assert_eq!(ended.code, Some(2), "{}{}", ended.out, ended.err);
+    let failure = state.marked(
+        "iommu_groups: the status of <state>/sys/kernel/iommu_groups cannot be read: Permission denied (os error 13)",
+    );
+    assert_eq!(
+        ended.out,
+        format!("spdk-volume/owner: not credited: {failure}\n")
+    );
+    let section = receipt_section(&ended.err);
+    assert_eq!(string(section.get("first_failure")), failure);
+    assert_eq!(section.get("credited"), Some(&Value::Bool(false)));
+    assert!(section.get("host").is_none(), "the receipt holds no host");
+    let ends: Vec<String> = state
+        .events("ep-1")
+        .iter()
+        .map(|event| json::text(event.get("status").expect("an end holds its status")))
+        .collect();
+    assert_eq!(ends, ["2"]);
 }

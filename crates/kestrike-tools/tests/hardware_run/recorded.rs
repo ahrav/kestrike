@@ -87,6 +87,13 @@ fn every_recorded_row_of_run_gives_the_lane_s_exit_lines_events_and_receipt() {
                         let got =
                             json::parse(&fs::read_to_string(path).expect("the receipt reads"))
                                 .expect("the receipt is JSON");
+                        let text = fs::read_to_string(path).expect("the receipt reads");
+                        if text != format!("{}\n", json::indented_by_nonfinite(&got, 2)) {
+                            found.push(
+                                "the receipt's bytes are not its indented form and a line feed"
+                                    .to_owned(),
+                            );
+                        }
                         if got != wanted {
                             found.push(format!(
                                 "receipt {}, not {}",
@@ -100,6 +107,10 @@ fn every_recorded_row_of_run_gives_the_lane_s_exit_lines_events_and_receipt() {
             }
             None if !receipts.is_empty() => found.push(format!("receipts {receipts:?}, not none")),
             None => {}
+        }
+        let left = state.left();
+        if !left.is_empty() {
+            found.push(format!("processes {left:?} of the role are left"));
         }
         if !found.is_empty() {
             differing.push(format!("{name}: {}", found.join("; ")));

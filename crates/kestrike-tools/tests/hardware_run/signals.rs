@@ -4,7 +4,8 @@
 //! of the role starts with the descriptors above 2 that the role inherited closed.
 
 use std::fs;
-use std::process::{Command, Stdio};
+use std::os::unix::process::ExitStatusExt;
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -63,23 +64,13 @@ fn statuses(state: &State) -> Vec<(String, String)> {
 /// `interrupted by signal 15`, one `end` event with status 5, and the stand-in's end.
 fn interrupted_during(call: &str) {
     let state = State::new(clean());
-    fs::write(state.path.join("hang"), call).expect("the hang is written");
-    let mut command = state.command(&arguments(), &[], "", "");
-    command.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let role = command.spawn().expect("the role starts");
-    let pid = published(&state.path.join(format!("{call}.pid")));
-    let pid: libc::pid_t = pid.trim().parse().expect("an id is a number");
-    let standin =
-        Pinned::carrying(pid, STATE, state.path.as_os_str()).expect("the stand-in is pinned");
-    let role_pid = libc::pid_t::try_from(role.id()).expect("a process id fits");
-    // SAFETY: `kill` sends SIGTERM to the role, which this thread holds unreaped, and reads no memory.
-    assert_eq!(
-        unsafe { libc::kill(role_pid, libc::SIGTERM) },
-        0,
-        "the role takes SIGTERM"
+    let (role, standin) = hung(&state, call);
+    assert!(
+        !state.left().is_empty(),
+        "the hung stand-in is found among the role's processes"
     );
-    let output = waited(role);
-    assert_eq!(output.status.code(), Some(5), "{output:?}");
+    let status = signalled(role, libc::SIGTERM);
+    assert_eq!(status.code(), Some(5), "{status:?}");
     let section = section(&state);
     assert_eq!(
         string(section.get("first_failure")),
@@ -87,14 +78,74 @@ fn interrupted_during(call: &str) {
     );
     assert_eq!(section.get("credited"), Some(&Value::Bool(false)));
     assert_eq!(statuses(&state), [("end".to_owned(), "5".to_owned())]);
+    ends(&standin);
+    assert_eq!(
+        state.left(),
+        Vec::<String>::new(),
+        "no process of the role is left"
+    );
+}
+
+struct Role(Option<Child>);
+
+impl Drop for Role {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+fn hung(state: &State, call: &str) -> (Role, Pinned) {
+    fs::write(state.path.join("hang"), call).expect("the hang is written");
+    let mut command = state.command(&arguments(), &[], "", "");
+    command.stdout(Stdio::null()).stderr(Stdio::null());
+    let role = Role(Some(command.spawn().expect("the role starts")));
+    let pid = published(&state.path.join(format!("{call}.pid")));
+    let pid: libc::pid_t = pid.trim().parse().expect("an id is a number");
+    let standin =
+        Pinned::carrying(pid, STATE, state.path.as_os_str()).expect("the stand-in is pinned");
+    (role, standin)
+}
+
+fn signalled(mut role: Role, signal: libc::c_int) -> ExitStatus {
+    let child = role.0.take().expect("the role is held");
+    let pid = libc::pid_t::try_from(child.id()).expect("a process id fits");
+    // SAFETY: `kill` sends `signal` to the role, which this thread holds unreaped, and reads no memory.
+    assert_eq!(
+        unsafe { libc::kill(pid, signal) },
+        0,
+        "the role takes the signal"
+    );
+    waited(child).status
+}
+
+fn ends(pinned: &Pinned) {
     let begun = Instant::now();
-    while !standin.ended() {
-        assert!(
-            begun.elapsed() < ROLE_LIMIT,
-            "the stand-in's group is stopped"
-        );
+    while !pinned.ended() {
+        assert!(begun.elapsed() < ROLE_LIMIT, "the process ends");
         thread::sleep(Duration::from_millis(10));
     }
+}
+
+#[test]
+fn a_hangup_takes_its_default_action_and_leaves_no_end_event() {
+    let state = State::new(clean());
+    let (role, standin) = hung(&state, "build");
+    let status = signalled(role, libc::SIGHUP);
+    assert_eq!(status.signal(), Some(libc::SIGHUP), "{status:?}");
+    assert!(
+        state.events("ep-1").is_empty(),
+        "a role that SIGHUP ends appends no end event"
+    );
+    drop(standin);
+    let control = State::new(clean());
+    let (role, standin) = hung(&control, "build");
+    let status = signalled(role, libc::SIGTERM);
+    assert_eq!(status.code(), Some(5), "{status:?}");
+    assert_eq!(statuses(&control), [("end".to_owned(), "5".to_owned())]);
+    ends(&standin);
 }
 
 #[test]
@@ -126,6 +177,11 @@ fn a_signal_recorded_while_no_child_runs_refuses_the_next_child() {
         state.calls(),
         Vec::<String>::new(),
         "no stand-in runs behind the refused probe"
+    );
+    assert_eq!(
+        state.left(),
+        Vec::<String>::new(),
+        "no process of the role is left"
     );
     let (control, ended) = raised("");
     assert_eq!(ended.code, Some(2), "{}{}", ended.out, ended.err);
@@ -212,11 +268,11 @@ fn no_child_of_the_role_holds_a_descriptor_the_role_inherited() {
         Vec::<String>::new(),
         "no stand-in holds the role's descriptor 5"
     );
-    assert_eq!(
-        fs::read_to_string(state.path.join("held.report"))
-            .expect("the role reports its descriptor"),
-        "open close-on-exec\n"
-    );
+    let report = |name: &str| {
+        fs::read_to_string(state.path.join(name)).expect("the role reports its descriptor")
+    };
+    assert_eq!(report("held.before"), "open inherited by children\n");
+    assert_eq!(report("held.report"), "open close-on-exec\n");
     let mut control = Command::new("/bin/sh");
     control
         .arg("-c")

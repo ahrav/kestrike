@@ -12,6 +12,7 @@ use std::path::Path;
 use crate::fis_controller::SystemError;
 use crate::fixtures::close;
 use crate::hardware_lane::{CHANNEL, OBSERVER_SECONDS, is_environment_name, waits};
+use crate::host_stop_controller::os_error_class;
 use crate::json::{Object, Value};
 use crate::paths;
 use crate::python::{hexdigest, iterated};
@@ -19,13 +20,13 @@ use crate::text::{Text, newlines, text};
 
 /// The observer operations a case may wait on, each bounded by [`OBSERVER_SECONDS`]: the readiness
 /// poll that overruns its deadline, the acknowledgement, the start, the readiness and the exit events.
-pub const OBSERVER_OPERATIONS: u32 = 5;
+pub(super) const OBSERVER_OPERATIONS: u32 = 5;
 
 /// The role a [`role_environment`] file must supply, with the label its refusal names.
 #[derive(Clone, Copy, Debug)]
-pub struct Supplied<'a> {
-    pub role: &'a Object,
-    pub label: &'a Text,
+pub(super) struct Supplied<'a> {
+    pub(super) role: &'a Object,
+    pub(super) label: &'a Text,
 }
 
 /// `role_environment` reads the `KESTRIKE_` assignments of the file at `path`, one `NAME=value` per
@@ -43,7 +44,10 @@ pub struct Supplied<'a> {
 /// `role environment <path> ` and then `is not an absolute path`, `is not a regular file`,
 /// `is unreadable: <error>`, `line <n> is not an KESTRIKE_ assignment` or
 /// `lacks <names> for <label>`; or `UnicodeDecodeError: <text>` for bytes that are no UTF-8.
-pub fn role_environment(path: &OsStr, supplied: Option<Supplied<'_>>) -> Result<Object, Text> {
+pub(super) fn role_environment(
+    path: &OsStr,
+    supplied: Option<Supplied<'_>>,
+) -> Result<Object, Text> {
     let named = text!("role environment ", Text::from_os(path), " ");
     if !path.as_bytes().starts_with(b"/") {
         return Err(text!(named, "is not an absolute path"));
@@ -160,6 +164,13 @@ pub(super) fn undecodable(bytes: &[u8], error: &std::string::FromUtf8Error) -> T
     )
 }
 
+/// `os_fault` writes `error` as Python writes an `OSError` behind its class name, with `names` as the
+/// files the failed call named.
+pub(super) fn os_fault(error: &std::io::Error, names: &[&Path]) -> Text {
+    let class = os_error_class(error.raw_os_error().unwrap_or(0));
+    text!(class, ": ", SystemError::of(error, names).to_string())
+}
+
 /// `environment_digest` is the SHA-256 of the file at `path`, as 64 lowercase hexadecimal digits.
 /// Each call opens the file independently.
 ///
@@ -167,18 +178,14 @@ pub(super) fn undecodable(bytes: &[u8], error: &std::string::FromUtf8Error) -> T
 ///
 /// If opening, reading or closing the file fails, `environment_digest` returns `<class>: <error>`
 /// with the corresponding Python `OSError` class.
-pub fn environment_digest(path: &OsStr) -> Result<Text, Text> {
+pub(super) fn environment_digest(path: &OsStr) -> Result<Text, Text> {
     let pure = paths::pure_os(path.as_bytes());
     let pure = Path::new(OsStr::from_bytes(&pure));
-    let failed = |error: &std::io::Error, names: &[&Path]| {
-        let class = crate::host_stop_controller::os_error_class(error.raw_os_error().unwrap_or(0));
-        text!(class, ": ", SystemError::of(error, names).to_string())
-    };
-    let mut file = File::open(pure).map_err(|error| failed(&error, &[pure]))?;
+    let mut file = File::open(pure).map_err(|error| os_fault(&error, &[pure]))?;
     let mut bytes = Vec::new();
     let read = file.read_to_end(&mut bytes);
     let closed = close(file);
-    read.and(closed).map_err(|error| failed(&error, &[]))?;
+    read.and(closed).map_err(|error| os_fault(&error, &[]))?;
     Ok(Text::from(hexdigest(&bytes)))
 }
 
@@ -192,7 +199,7 @@ pub fn environment_digest(path: &OsStr) -> Result<Text, Text> {
 /// `role <name> waits on itself` when `waits` returns `None`. It also returns an error if `roles` is
 /// not an object, a chain step lacks a string `after`, the role it names lacks a `cases` array, or a
 /// case lacks a `deadline` that `seconds_of` accepts.
-pub fn readiness_wait(profile: &Object, name: &Text) -> Result<f64, Text> {
+pub(super) fn readiness_wait(profile: &Object, name: &Text) -> Result<f64, Text> {
     let Some(Value::Object(roles)) = profile.get("roles") else {
         return Err(Text::from("the profile's roles are no object"));
     };
