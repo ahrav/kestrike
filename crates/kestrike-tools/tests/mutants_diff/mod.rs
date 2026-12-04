@@ -1038,6 +1038,48 @@ fn the_report_binds_the_diff_the_configuration_and_the_test_arguments() {
     assert_eq!(string(get(&report, "debug_assertions")), "false");
 }
 
+/// The help wraps the ten default words over two lines, so the comparison reads each run of whitespace as
+/// one space.
+#[test]
+fn the_help_states_the_default_test_arguments() {
+    let out = std::process::Command::new(fixture::BINARY)
+        .arg(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+        .args(["mutants-diff", "--help"])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("the tool runs");
+    assert_eq!(out.status.code(), Some(0));
+    let help = String::from_utf8(out.stdout).expect("the help is UTF-8");
+    let unwrapped = help.split_whitespace().collect::<Vec<&str>>().join(" ");
+    let defaults = fixture::DEFAULT_TESTS.join(" ");
+    let stated = format!("with `{defaults}` after the tool's first `--`");
+    assert!(unwrapped.contains(&stated), "{help}");
+}
+
+#[test]
+fn an_inherited_cargo_build_jobs_reaches_the_listing_and_the_run() {
+    let fx = Fixture::new("build-jobs");
+    fx.plan(&Plan::caught(&one_mutant("2:1: m")));
+    let unset: fixture::Env = fx
+        .env
+        .iter()
+        .filter(|(name, _)| name != "CARGO_BUILD_JOBS")
+        .cloned()
+        .collect();
+    let one = fixture::with(&unset, &[("CARGO_BUILD_JOBS", OsStr::new("1"))]);
+    for (env, reached) in [(unset, None), (one, Some("1"))] {
+        fx.clear();
+        let out = fx.start().env(env).run();
+        assert_eq!(out.code, 0, "{}", out.all());
+        let calls = fx.calls();
+        let jobs: Vec<Option<&str>> = calls
+            .iter()
+            .map(|call| call.var("CARGO_BUILD_JOBS"))
+            .collect();
+        assert_eq!(jobs, [reached, reached], "the listing, then the run");
+    }
+}
+
 /// A `--tests` word outside UTF-8 is written to the report as the code points it was split into and
 /// reaches the tool as its bytes: the bytes `e4 27 b8 27 ad` split into the one word of the three bytes
 /// `e4 b8 ad`, which the report writes as three escaped code points and not as the character those bytes
