@@ -1838,7 +1838,8 @@ fn scripted_observer(directory: &OsStr, episode: &str, steps: &[Step]) -> Observ
 }
 
 /// The unlock a case puts in an observer's place of [`File::unlock`]: it records the file's length
-/// and keeps a copy of its descriptor open, then takes this thread's next step.
+/// and keeps a copy of its descriptor open, then takes this thread's next step, or unlocks once the
+/// steps are spent, so a call past the script shows in the record's lengths.
 fn scripted(file: &File) -> io::Result<()> {
     let length = file.metadata()?.len();
     let copy = file.try_clone()?;
@@ -1848,7 +1849,7 @@ fn scripted(file: &File) -> io::Result<()> {
         unlocks.copies.push(copy);
         unlocks.steps.pop_front()
     });
-    match step.expect("the script holds a step for every unlock") {
+    match step.unwrap_or(Step::Unlocks) {
         Step::Interrupted => Err(io::ErrorKind::Interrupted.into()),
         Step::Refused => Err(io::Error::from_raw_os_error(libc::ENOLCK)),
         Step::Panics => panic!("the scripted unlock panics"),
@@ -2042,8 +2043,14 @@ fn error_copy_probe() {
         });
         assert_eq!(ending(ended), expected, "{episode}");
         let unlocks = unlocks();
-        assert!(
-            unlocks.steps.is_empty(),
+        let scripted = if matches!(way, Way::UnlockPanics) {
+            2
+        } else {
+            0
+        };
+        assert_eq!(
+            (unlocks.steps.len(), unlocks.lengths.len()),
+            (0, scripted),
             "{episode} made each scripted unlock"
         );
         assert!(free(&log), "{episode} left its lock free");
