@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 24 |
+| Revision | 25 |
 | Status | DRAFT |
 | Outcome | A return stopped before a batch or before the hold clears (a deviation of step 2) or at an unverified batch (a deviation of step 3 or step 4): the verified batches run, the hosts not yet started stay stopped, the operator hold stays set, and what stopped it is recorded with the runbook or the escalation it stands at: a shard row, a count, a record, a listed volume or a receipt, by step 2's Deviation; a shard that held or parked, in [RB-blocker](RB-blocker.md); and an owner entry that serves without a warm load, a host that does not run or report, or an origin rate past its budget, at its escalation. Otherwise every host of the zone runs again, and each shard of the zone serves on the host its record names: its recorded owner by a same-host restart, or a host that returned earlier and took the shard over while its owner was still down. Each fences its coverage before its first admission and serves warm at an unchanged generation; no volume was created. |
 | Applies to / excludes | The return of one zone's hosts after they stopped together. Excludes the loss of one host ([RB-blocker](RB-blocker.md)), a volume loss ([RB-correlated-hold](RB-correlated-hold.md)), an impaired volume ([RB-hold-device](RB-hold-device.md)) and a retirement request ([RB-retirement](RB-retirement.md)). |
@@ -156,15 +156,18 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   reads `insufficient-data` (row 6), list again before any route, as that row does: after `loss_ticks` (2)
   further reads that still show it, take the routes below, and a read that shows a value goes on by that value.
   Every other reading takes the routes below at once. The
-  loop gives a volume of rows 6 and 8 no health value (`volume_health`), so the shard's row reads as it would over a healthy volume, the lost count leaves the
+  loop gives a volume of rows 6 and 8 no health value (`volume_health`), so the shard's row reads no loss state
+  and no `VolumeImpaired`: for a start or a step in flight over the volume the plan makes the work idle, keeps
+  the enrollment's state and supplies `ControlPlaneUnavailable` where the enrollment gave no blocker, and work
+  that is already idle gets no such mark (`assess` in `failover/zone_loop/plan.rs`). The lost count leaves the
   volume out and `zones.volumes.unknown` of the sealed status alone counts it. The row gives the way on: a row in another state than the six by the list
   below, as `VolumeImpaired` to [an impaired volume](RB-hold-device.md#an-impaired-volume) and
   `RetirementRequested` to [RB-retirement](RB-retirement.md); every other row, as `Protected`, `Initial`,
   `Enrolling`, `NoCandidate`, `Closed`, `StandbyUnknown` or `OwnerUnknown`, to
   [a volume lost alone](RB-correlated-hold.md#a-volume-lost-alone) with the row and the volume, whose escalation
-  applies to a record of `Instance` or `Attached` reach. For a record of `Shared` reach behind such a row, whose
-  volume the listing leaves out or shows with no status value, escalate to `{escalation_owner}` with the row,
-  the record and the listing: that section's escalation speaks of single reach. A record that names a completed replacement is read by
+  applies to a record of `Instance` or `Attached` reach. For a record of `Shared` reach behind such a row, which
+  that section's step A1 does not admit and its escalation does not cover, escalate to `{escalation_owner}` with
+  the row, the record and the listing. A record that names a completed replacement is read by
   the replacement it names (row 11), so the volume it named before stops nothing, deleted or in state `error`.
   A record of `Instance` reach whose owner's instance reads `stopping`, `stopped`, `shutting-down` or
   `terminated`, shows a launch time later than the read of `{zone_baseline}` or another id than the directory

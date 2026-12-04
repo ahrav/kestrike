@@ -5643,9 +5643,13 @@ class Runbooks(unittest.TestCase):
                      "For a status check that is missing or reads `insufficient-data` (row 6), list again before any "
                      "route, as that row does: after `loss_ticks` (2) further reads that still show it, take the "
                      "routes below, and a read that shows a value goes on by that value.",
-                     "The loop gives a volume of rows 6 and 8 no health value (`volume_health`), so the shard's row reads as it "
-                     "would over a healthy volume, the lost count leaves the volume out and `zones.volumes.unknown` "
-                     "of the sealed status alone counts it.",
+                     "The loop gives a volume of rows 6 and 8 no health value (`volume_health`), so the shard's row "
+                     "reads no loss state and no `VolumeImpaired`: for a start or a step in flight over the volume "
+                     "the plan makes the work idle, keeps the enrollment's state and supplies "
+                     "`ControlPlaneUnavailable` where the enrollment gave no blocker, and work that is already idle "
+                     "gets no such mark (`assess` in `failover/zone_loop/plan.rs`).",
+                     "The lost count leaves the volume out and `zones.volumes.unknown` of the sealed status alone "
+                     "counts it.",
                      "The row gives the way on: a row in another state than the six by the list below, as "
                      "`VolumeImpaired` to [an impaired volume](RB-hold-device.md#an-impaired-volume) and "
                      "`RetirementRequested` to [RB-retirement](RB-retirement.md); every other row, as `Protected`, "
@@ -5660,9 +5664,9 @@ class Runbooks(unittest.TestCase):
                      "return for that shard ahead of its batch; a reply that leaves the instance out, or one of the "
                      "three fields, and a baseline with no instance reading for the owner's host each count as a "
                      "failed read.",
-                     "For a record of `Shared` reach behind such a row, whose volume the listing leaves out or shows "
-                     "with no status value, escalate to `{escalation_owner}` with the row, the record and the "
-                     "listing: that section's escalation speaks of single reach.",
+                     "For a record of `Shared` reach behind such a row, which that section's step A1 does not admit "
+                     "and its escalation does not cover, escalate to `{escalation_owner}` with the row, the record "
+                     "and the listing.",
                      "Start no batch that holds that owner, and take the shard to "
                      "[a volume lost alone](RB-correlated-hold.md#a-volume-lost-alone) with the row and the record, "
                      "whose escalation applies.",
