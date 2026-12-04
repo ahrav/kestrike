@@ -31,7 +31,8 @@ use crate::text::{Text, text};
 /// resolved path, the caller is each child's only waiter until it is reaped, `SIGCHLD` stays at its
 /// default disposition or at a handler without `SA_NOCLDWAIT`, and `SIGPIPE` stays ignored until
 /// the call returns. `sources` and `constants` serve every call and belong to one checkout's root,
-/// and `constants` is fresh or bound to that root. The caller keeps each `Ok` value within
+/// and `constants` is fresh or bound to that root and to the blob limit of `sources`. The caller
+/// keeps each `Ok` value within
 /// [`json::MAX_DEPTH`](crate::json::MAX_DEPTH) levels: an owning judge writes values of the
 /// documents it reads into its result, and [`Judges::comparison`] holds the report's receipt one
 /// level below its result.

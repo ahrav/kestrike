@@ -7,7 +7,7 @@ use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use crate::environ::{self, Environ};
 use crate::fixtures::close;
@@ -59,14 +59,12 @@ impl std::error::Error for RevisionError {}
 pub fn git_revision(top: &Path, environ: &Environ) -> Result<String, RevisionError> {
     environ::check(environ).map_err(RevisionError::Start)?;
     super::start::admitted().map_err(RevisionError::Start)?;
-    let mut command = Command::new("git");
+    let mut command = crate::git::command(environ, "git");
     command
         .arg("-C")
         .arg(top.join("scripts"))
         .args(["rev-parse", "HEAD"])
-        .env_clear()
         .stdin(Stdio::inherit());
-    environ::give(&mut command, environ);
     let done = command.output().map_err(RevisionError::Start)?;
     let decoded = |bytes: Vec<u8>| {
         String::from_utf8(bytes)

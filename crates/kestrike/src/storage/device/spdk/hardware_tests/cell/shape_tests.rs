@@ -6,7 +6,9 @@ use super::device::{io_shape, requested};
 use super::inputs::{USAGE, Workload};
 use super::inputs_tests::{admitted as variables_of, refusal};
 use super::measure::checked;
-use super::measure_tests::{GOLDEN_WORKLOAD, WARM_WORKLOAD, inputs, provenance, released};
+use super::measure_tests::{
+    GOLDEN_WORKLOAD, WARM_WORKLOAD, inputs, on_low_cpus, provenance, released,
+};
 use super::owner::{ENGINE_BUDGET, Opened, Shape};
 use super::owner_tests::Scratch;
 use super::phases::{Plan, five_phases};
@@ -325,19 +327,19 @@ fn refused_as(scratch: &Scratch, text: &str) -> Option<String> {
 fn the_input_check_reads_the_record_onto_the_plan_s_shape() {
     let scratch = Scratch::new();
     let (mut whole, file) = shaped(&scratch);
-    let read = checked(&|name| whole.get(name).cloned());
+    let read = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into)));
     let read = read.unwrap_or_else(|refused| panic!("{refused}"));
     assert_eq!((&read.plan.shape.record, &read.shape), (&None, &None));
     std::fs::write(&file, WIDE).unwrap();
     whole.insert(VARIABLE.to_owned(), file.to_str().unwrap().to_owned());
-    let read = checked(&|name| whole.get(name).cloned());
+    let read = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into)));
     let read = read.unwrap_or_else(|refused| panic!("{refused}"));
     assert_eq!(read.plan.shape.record, Some(recorded(WIDE)));
     assert_eq!(read.shape, Some(recorded(WIDE).json()));
     assert_eq!(read.plan.shape.values().table_depth, 12);
     let padded = format!(" {WIDE}\n");
     std::fs::write(&file, &padded).unwrap();
-    let read = checked(&|name| whole.get(name).cloned()).unwrap();
+    let read = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into))).unwrap();
     let shape = read.shape.unwrap();
     assert_eq!(shape["sha256"], sha256_of(padded.as_bytes()));
     assert_ne!(shape["sha256"], sha256_of(WIDE.as_bytes()));
@@ -345,11 +347,11 @@ fn the_input_check_reads_the_record_onto_the_plan_s_shape() {
     std::fs::write(&file, WIDE).unwrap();
     let eight = super::measure_tests::WORKLOAD.replace("\"concurrency\":2", "\"concurrency\":8");
     std::fs::write(scratch.path().join("workload.json"), eight).unwrap();
-    let short = checked(&|name| whole.get(name).cloned()).err();
+    let short = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into))).err();
     let below = format!("{REFUSED}: read_ops 5 is below rates.concurrency 8");
     assert_eq!(short, Some(below));
     std::fs::write(&file, member(WIDE, "read_ops", "8")).unwrap();
-    let read = checked(&|name| whole.get(name).cloned());
+    let read = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into)));
     let read = read.unwrap_or_else(|refused| panic!("{refused}"));
     assert_eq!(planned(&read.plan.shape, false), [8, 6, 2, 2]);
     assert!(!scratch.path().join("state").exists());
@@ -602,22 +604,15 @@ fn a_malformed_record_is_refused_by_the_variable_s_name_and_its_member() {
     assert_eq!(refusal(&whole, &[("SHAPE", &plain)]), None);
     assert_eq!(refusal(&whole, &[("SHAPE", "")]), named);
     use std::os::unix::ffi::OsStringExt;
-    let raw = std::env::VarError::NotUnicode(std::ffi::OsString::from_vec(vec![0xff]));
-    assert_eq!(super::measure::stated(Err(raw)), Some(String::new()));
-    assert_eq!(
-        super::measure::stated(Err(std::env::VarError::NotPresent)),
-        None
-    );
-    assert_eq!(
-        super::measure::stated(Ok("a".to_owned())),
-        Some("a".to_owned())
-    );
-    let entry = "    std::process::exit(command(&|name| stated(std::env::var(name))));\n";
-    assert_eq!(include_str!("measure.rs").matches(entry).count(), 1);
+    let raw = |asked: &str| match asked == VARIABLE {
+        true => Some(std::ffi::OsString::from_vec(vec![b'/', 0xff])),
+        false => whole.get(asked).cloned().map(Into::into),
+    };
+    assert_eq!(checked(&raw).err(), named);
     for name in whole.keys() {
         let empty = |asked: &str| match asked == name {
-            true => Some(String::new()),
-            false => whole.get(asked).cloned(),
+            true => Some(std::ffi::OsString::new()),
+            false => whole.get(asked).cloned().map(Into::into),
         };
         assert_eq!(checked(&empty).err().as_ref(), Some(name));
     }
@@ -730,7 +725,10 @@ fn the_device_rig_takes_the_shape_s_depth_for_its_queue_its_attach_and_io() {
     let (measure, device) = (include_str!("measure.rs"), include_str!("device.rs"));
     let carried = [
         (measure, "        depth: of.shape.values().table_depth,\n"),
-        (measure, "        shape,\n    };\n    let binder"),
+        (
+            measure,
+            "        shape,\n        cpus,\n    };\n    let binder",
+        ),
         (device, "            depth: self.depth,\n"),
         (device, "            requested(self.depth),\n"),
         (device, "io_shape(storage, self.arena, self.depth)"),

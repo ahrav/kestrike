@@ -3678,6 +3678,46 @@ fn a_first_fresh_activation_drops_each_status_a_wait_published_on_the_displaced_
     ran.expect("a run inside the limits");
 }
 
+/// A first fresh activation ends every recovery status kept for the volume its replacement displaces: a status
+/// counts one volume's attempts. s3's volume is lost alone, and with the activation of its replacement due the test
+/// writes a status of three attempts for the replacement's owner and for H1 on s3, and for H1 on s0. Once the
+/// activation ran, H1's status on s3 reads no attempt, the owner's reads the activation's own sequence as its first
+/// attempt, a completed fresh acquisition, and H1's status on s0 stands.
+#[test]
+fn a_first_fresh_activation_ends_each_recovery_status_of_the_displaced_volume() {
+    use crate::failover::report::{RecoveryKind, RecoveryOutcome, RecoveryStatus};
+    let config = Config::lost_alone(1);
+    let at = hosts::FAULTED;
+    let ran = at_the_due_fresh_activation(&config, |fleet, live, slots| {
+        let owner = fleet.record_now(at).owner;
+        let waiter = fleet.topology.members[1].host;
+        assert_ne!(owner, waiter);
+        let mut aged = RecoveryStatus::NO_ATTEMPT;
+        for _ in 0..3 {
+            aged.start(RecoveryKind::Restart, 0);
+        }
+        for (cell, host) in [(at, owner), (at, waiter), (0, waiter)] {
+            fleet.cells[cell].mark(host, aged);
+        }
+        fleet.run_hosts(live, slots)?;
+        assert_eq!(fleet.volumes.cold, [at as u32 + 1]);
+        assert_eq!(fleet.cells[at].marked(waiter), RecoveryStatus::NO_ATTEMPT);
+        let first = fleet.cells[at].marked(owner).recovery(0);
+        assert_eq!(
+            (first.kind, first.outcome, first.attempts),
+            (
+                Some(RecoveryKind::Fresh),
+                Some(RecoveryOutcome::Completed),
+                Some(1)
+            ),
+            "the activation's own attempt"
+        );
+        assert_eq!(fleet.cells[0].marked(waiter), aged, "another cell's volume");
+        Ok(())
+    });
+    ran.expect("a run inside the limits");
+}
+
 /// Commits `record` as the next version of its volume's stored record.
 fn commit_volume(fleet: &Fleet<'_>, record: &VolumeRecord) {
     let key = Key::Volume(record.volume);

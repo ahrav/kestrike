@@ -9,7 +9,7 @@ use std::path::Path;
 
 use super::{RevisionError, git_revision, mappings_facts};
 use crate::environ::Environ;
-use crate::hardware_host::probe::{alone, chosen, finished, program, start_modes};
+use crate::hardware_host::probe::{DIRECTORY, alone, chosen, finished, program, start_modes};
 use crate::hardware_host::within::{Opens, fifo, partner, released};
 use crate::json::{self, Text, Value};
 use crate::paths::tests::Scratch;
@@ -106,6 +106,82 @@ fn a_git_that_cannot_start_is_its_own_error() {
     match git_revision(Path::new("/top"), &environ) {
         Err(RevisionError::Start(error)) => assert_eq!(error.raw_os_error(), Some(libc::ENOENT)),
         other => panic!("git cannot start: {other:?}"),
+    }
+}
+
+/// The given `PATH` differs from the test process's, so the command names the file selected along
+/// it. When that file is a script without an interpreter line, the kernel returns `ENOEXEC`, which
+/// is the start's error, and the script never runs, whatever `git` a later entry holds. The same
+/// script with `#!/bin/sh` writes the marker beside itself and its output is the revision.
+#[test]
+fn a_git_without_an_interpreter_line_fails_the_start_and_no_shell_runs_it() {
+    let scratch = Scratch::new("launch-refused");
+    for (name, interpreter) in [("refused", false), ("run", true)] {
+        let directory = scratch.0.join(name);
+        fs::create_dir(&directory).expect("made");
+        let marker = directory.join("ran");
+        program(&directory.join("git"), &marking(interpreter));
+        let mut path = directory.into_os_string();
+        path.push(":/usr/bin:/bin");
+        let environ = vec![(OsString::from("PATH"), path)];
+        match git_revision(Path::new("/top"), &environ) {
+            Ok(revision) if interpreter => assert_eq!(revision, "revision"),
+            Err(RevisionError::Start(error)) if !interpreter => {
+                assert_eq!(error.raw_os_error(), Some(libc::ENOEXEC));
+            }
+            other => panic!("{name}: {other:?}"),
+        }
+        let ran = marker.try_exists().expect("the marker's entry reads");
+        assert_eq!(ran, interpreter, "{name}");
+    }
+}
+
+fn marking(interpreter: bool) -> String {
+    let line = if interpreter { "#!/bin/sh\n" } else { "" };
+    format!("{line}echo ran > \"${{0%/*}}/ran\"\necho revision\n")
+}
+
+/// The probe passes its own environment, so the standard library searches the process's `PATH`.
+#[test]
+fn own_path_probe() {
+    let Some(directory) = chosen("hardware_host::launch::tests::own_path_probe") else {
+        return;
+    };
+    let environ: Environ = std::env::vars_os().collect();
+    let outcome = match git_revision(Path::new("/top"), &environ) {
+        Ok(revision) => format!("revision {revision}"),
+        Err(RevisionError::Start(error)) => format!("start {:?}", error.raw_os_error()),
+        Err(other) => format!("other: {other}"),
+    };
+    fs::write(directory.join("outcome"), outcome).expect("the outcome is written");
+    finished(&directory);
+}
+
+#[test]
+fn a_git_without_an_interpreter_line_first_on_the_process_s_own_path_fails_the_start() {
+    for (name, interpreter) in [("launch-own-refused", false), ("launch-own-run", true)] {
+        let scratch = Scratch::new(name);
+        let first = scratch.0.join("first");
+        fs::create_dir(&first).expect("made");
+        program(&first.join("git"), &marking(interpreter));
+        let setup = format!("PATH=\"${DIRECTORY}/first:$PATH\"; export PATH");
+        alone(
+            "hardware_host::launch::tests::own_path_probe",
+            &scratch.0,
+            Some(&setup),
+        );
+        let outcome = fs::read_to_string(scratch.0.join("outcome")).expect("the probe ran");
+        let expected = if interpreter {
+            "revision revision".to_owned()
+        } else {
+            format!("start {:?}", Some(libc::ENOEXEC))
+        };
+        assert_eq!(outcome, expected, "{name}");
+        let ran = first
+            .join("ran")
+            .try_exists()
+            .expect("the marker's entry reads");
+        assert_eq!(ran, interpreter, "{name}");
     }
 }
 

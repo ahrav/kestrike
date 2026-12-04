@@ -218,6 +218,7 @@ struct Reading {
     matched: bool,
     /// `ahead` counts the grants the read still wants: the read-ahead grants of its get, and one for each grant behind a chunk that merged into a kept grant, up to the plan's read-ahead.
     ahead: u8,
+    kept: Vec<u8>,
 }
 
 impl Reading {
@@ -254,6 +255,18 @@ pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     staged: usize,
     pub(super) staged_limit: usize,
     prepared: Option<Prepared>,
+    /// With `keep_hits`, each read retains its bytes for `verified` while the bytes seen stay within the requested
+    /// class's record length; exceeding that length discards the entire retained buffer.
+    ///
+    /// A completed read whose key matches the requested key sets `verified.bytes` to an empty buffer if its metadata length or body length differs from the requested class's.
+    pub(crate) keep_hits: bool,
+    pub(crate) verified: Option<Verified>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Verified {
+    pub(crate) version: u64,
+    pub(crate) bytes: Vec<u8>,
 }
 
 impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
@@ -266,7 +279,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         let storage = tenure.volume().storage();
         let fits = |class: &Class| {
             let decision = storage.decide_admission(Some(class.metadata), Some(class.body));
-            !matches!(decision, Decision::Ineligible(_))
+            class.staged() > 0 && !matches!(decision, Decision::Ineligible(_))
         };
         classes.iter().all(fits).then_some(())?;
         let reader = storage.register().ok()?;
@@ -289,6 +302,8 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             staged: 0,
             staged_limit: STAGED_LIMIT,
             prepared: None,
+            keep_hits: false,
+            verified: None,
         })
     }
 
@@ -349,6 +364,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                     pattern: None,
                     matched: true,
                     ahead: self.storage.read_ahead,
+                    kept: Vec::new(),
                 });
                 if let Some(reading) = self.reads.last_mut() {
                     reading.grant(self.volume);
@@ -486,7 +502,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
     }
 
     fn deliver(&mut self, ended: &mut Vec<(u64, Outcome)>) {
-        let seed = self.seed;
+        let (seed, keep) = (self.seed, self.keep_hits);
         let mut events = std::mem::take(&mut self.events);
         let volume = &*self.volume;
         self.draining.retain(|&(id, op, outcome)| {
@@ -509,6 +525,14 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                         });
                         reading.matched &= pattern.matches(chunk.bytes());
                         reading.seen += chunk.bytes().len();
+                        if keep {
+                            let length = reading.class.metadata + reading.class.body;
+                            if reading.seen > length {
+                                reading.kept = Vec::new();
+                            } else {
+                                reading.kept.extend_from_slice(chunk.bytes());
+                            }
+                        }
                     }
                     // A kept grant admits one command however many grants merged into it.
                     let granted = self.volume.grant_read(op);
@@ -521,8 +545,25 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                     let Some(at) = self.reads.iter().position(|reading| reading.op == op) else {
                         continue;
                     };
-                    let reading = self.reads.swap_remove(at);
+                    let mut reading = self.reads.swap_remove(at);
                     let outcome = judge(&reading, info, status);
+                    if keep {
+                        let read = info.filter(|info| {
+                            status == ReadStatus::Complete
+                                && info.identity().key == key_bytes(reading.key)
+                        });
+                        let Class { metadata, body } = reading.class;
+                        self.verified = read.map(|info| {
+                            let split = (info.metadata_len() as usize, info.body_len() as usize);
+                            Verified {
+                                version: info.identity().version,
+                                bytes: match split == (metadata, body) {
+                                    true => std::mem::take(&mut reading.kept),
+                                    false => Vec::new(),
+                                },
+                            }
+                        });
+                    }
                     if self.volume.read_drained(op) {
                         ended.push((reading.id, outcome));
                     } else {

@@ -2,8 +2,8 @@
 
 use serde_json::{Value, json};
 
-use super::inputs::Inputs;
-use super::owner::FORM;
+use super::inputs::{Base, Inputs};
+use super::owner::{Cpus, FORM};
 use super::phases::Ran;
 
 pub(crate) const IDENTITY: &str = "cell-identity";
@@ -47,7 +47,7 @@ pub(crate) enum Binding {
     Refuse,
 }
 
-pub(crate) fn identity(inputs: &Inputs, serial: &str, namespace: &str) -> String {
+pub(crate) fn identity(inputs: &Base, serial: &str, namespace: &str) -> String {
     let value = json!({
         "form": FORM,
         "run": inputs.run,
@@ -73,6 +73,7 @@ pub(crate) struct Provenance {
     pub(crate) unstopped: bool,
     pub(crate) io: Option<Value>,
     pub(crate) shape: Option<Value>,
+    pub(crate) cpus: Cpus,
 }
 
 /// `Ok` contains the post-release kernel read's label; `Err` contains the reason for failure.
@@ -145,6 +146,10 @@ pub(crate) fn ended(
         "samples_sha256": provenance.samples_sha256,
         "io": provenance.io,
         "shape": provenance.shape,
+        "cpus": {
+            "owner": provenance.cpus.owner(),
+            "recovery": provenance.cpus.recovery().len(),
+        },
         "opens": opens,
         "cut": cut.as_deref().map(clipped),
         "teardown": provenance.teardown.as_deref().map(clipped),

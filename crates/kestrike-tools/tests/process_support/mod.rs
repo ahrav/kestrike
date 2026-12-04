@@ -134,11 +134,13 @@ pub(crate) fn records(path: &Path) -> io::Result<Vec<Stat>> {
         .collect()
 }
 
-/// A process held by a pidfd. Dropping it sends the process SIGKILL through the pidfd.
+/// A process held by a pidfd. Dropping it sends the process SIGKILL through the pidfd, unless
+/// [`Pinned::released`] consumed it.
 #[derive(Debug)]
 pub(crate) struct Pinned {
     pub(crate) pid: libc::pid_t,
     held: OwnedFd,
+    armed: bool,
 }
 
 fn opened(pid: libc::pid_t) -> io::Result<OwnedFd> {
@@ -172,7 +174,11 @@ impl Pinned {
     pub(crate) fn child(child: &Child) -> Self {
         let pid = libc::pid_t::try_from(child.id()).expect("a process id fits pid_t");
         match opened(pid) {
-            Ok(held) => Self { pid, held },
+            Ok(held) => Self {
+                pid,
+                held,
+                armed: true,
+            },
             Err(error) => panic!("the child {pid} is pinned: {error}"),
         }
     }
@@ -215,13 +221,22 @@ impl Pinned {
                 return Err(refused("has exited"));
             }
             if carried {
-                return Ok(Self { pid, held });
+                return Ok(Self {
+                    pid,
+                    held,
+                    armed: true,
+                });
             }
             if begun.elapsed() >= TOKEN_WAIT {
                 return Err(refused("is no process of this case: it carries no token"));
             }
             std::thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    /// `released` disarms the drop-time `SIGKILL` and closes the pidfd.
+    pub(crate) fn released(mut self) {
+        self.armed = false;
     }
 
     /// Whether the process has exited, reaped or not.
@@ -277,7 +292,9 @@ impl std::os::fd::AsFd for Pinned {
 
 impl Drop for Pinned {
     fn drop(&mut self) {
-        let _ = self.signal(libc::SIGKILL);
+        if self.armed {
+            let _ = self.signal(libc::SIGKILL);
+        }
     }
 }
 
@@ -363,4 +380,28 @@ fn a_marker_is_read_from_a_regular_file_within_its_bound_and_refused_otherwise()
             .ends_with("holds more than a marker's bound")),
         "a marker past the bound is refused"
     );
+}
+
+#[test]
+fn a_released_pin_sends_its_process_no_signal() {
+    let mut child = std::process::Command::new("/bin/sh")
+        .args(["-c", "read line; exit 0"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .expect("the shell starts");
+    Pinned::child(&child).released();
+    drop(child.stdin.take());
+    let begun = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("the shell is polled") {
+            break status;
+        }
+        if begun.elapsed() >= Duration::from_secs(30) {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("the shell ends at the end of its standard input");
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert!(status.success(), "the released shell ended with {status}");
 }

@@ -12,7 +12,7 @@ use super::super::{CONFIG, PATIENCE, TICK, Unreachable, address};
 use super::binding::{Host, OwnerLock, Recorded, admitted_volume, attach};
 use super::cap::Capped;
 use super::measure::{Untenured, marked};
-use super::owner::{CellRig, Cut, ENGINE_BUDGET, Refused, Shape, drawn_behind_zero, variant};
+use super::owner::{CellRig, Cpus, Cut, ENGINE_BUDGET, Refused, Shape, drawn_behind_zero, variant};
 use super::phases::{Bench, Runner, Stretch};
 use crate::native::{ArenaRegistration, DmaPolicy, EnvConfig, Environment, Watchdog};
 use crate::storage::owner_fixture::TestPlatform;
@@ -78,8 +78,15 @@ pub(crate) fn bound(
     state: &Path,
     binding: &Recorded,
     boot: &str,
+    cpus: Option<Cpus>,
 ) -> Result<(OwnerLock, Environment), Untenured> {
-    unmarked(&Host::system(), (state, boot), binding, marked, started)
+    unmarked(
+        &Host::system(),
+        (state, boot),
+        binding,
+        marked,
+        started(cpus),
+    )
 }
 
 pub(crate) fn unmarked<E>(
@@ -96,16 +103,19 @@ pub(crate) fn unmarked<E>(
     Ok((lock, env))
 }
 
-fn started(nvme: &Recorded) -> Result<Environment, Refused> {
-    // SAFETY: Any thread may call `sched_getcpu` to query its current CPU.
-    let core = u32::try_from(unsafe { libc::sched_getcpu() }).map_err(|_| Refused::new("core"))?;
-    let allowed = [address(nvme.bdf())];
-    Environment::initialize(&EnvConfig {
-        core,
-        hugepage_dir: Path::new(HUGEPAGES),
-        allowed: &allowed,
-    })
-    .map_err(|_| Refused::new("environment"))
+pub(crate) fn started(
+    cpus: Option<Cpus>,
+) -> impl FnOnce(&Recorded) -> Result<Environment, Refused> {
+    move |nvme| {
+        let core = cpus.ok_or_else(|| Refused::new("recovery-cpus"))?.owner();
+        let allowed = [address(nvme.bdf())];
+        Environment::initialize(&EnvConfig {
+            core,
+            hugepage_dir: Path::new(HUGEPAGES),
+            allowed: &allowed,
+        })
+        .map_err(|_| Refused::new("environment"))
+    }
 }
 
 pub(crate) fn arena(

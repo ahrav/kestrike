@@ -19,8 +19,6 @@
 use std::ffi::OsStr;
 use std::fmt;
 use std::io;
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -109,33 +107,15 @@ impl Done<String> {
 ///
 /// A variable's name holds `=` after its first byte, which no environment entry can carry.
 fn command(env: &Environ, dir: &Path, args: &[&OsStr]) -> Result<Command, CallError> {
-    let mut command = Command::new("git");
+    crate::environ::check(env).map_err(CallError::Start)?;
+    let mut command = crate::git::command(env, "git");
     command
         .args(FIXED)
         .arg("-C")
         .arg(dir)
         .args(args)
-        .env_clear()
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    // SAFETY: the hook runs in the forked child before `exec` and calls only `signal`, which is
-    // async-signal-safe.
-    unsafe {
-        command.pre_exec(crate::process::file_size_signal_default);
-    }
-    let mut given: Vec<&OsStr> = Vec::with_capacity(env.len());
-    for (name, value) in env {
-        if name.as_bytes().iter().skip(1).any(|&byte| byte == b'=') {
-            return Err(CallError::Start(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "illegal environment variable name",
-            )));
-        }
-        if !given.contains(&name.as_os_str()) {
-            given.push(name);
-            command.env(name, value);
-        }
-    }
     Ok(command)
 }
 

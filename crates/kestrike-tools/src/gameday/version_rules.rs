@@ -17,13 +17,19 @@
 //! needs was collected.
 //!
 //! Details use Python's `str` for numbers and Python's `repr` for versions, in their lines' member
-//! order, and for lists of names.
+//! order, and for lists of names. A quoted name in a version or in a list of names holds a code point
+//! that Unicode 13.0 leaves unassigned as itself, where Python 3.9 escapes it.
+//!
+//! `takeover` also reads the `from` of each owned shard's coverage span, to choose the end state it
+//! checks; grading the coverage stays the caller's.
 //!
 //! [`reading`]: super::reading
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::facts::{Facts, Observed, RuleResult, found_or_held, placed, records, role, roles};
+use super::facts::{
+    Facts, Observed, RuleResult, covered, found_or_held, placed, records, role, roles,
+};
 use super::order::time;
 use super::package::number;
 use super::refusal::said;
@@ -50,10 +56,18 @@ fn count(value: &Value) -> &Integer {
 }
 
 /// `takeover` checks each shard the target owned at the roles read. Where `restored` is unset, the
-/// shard's last cut version must be owned by the roles mark's standby at the mark's generation and volume;
-/// where it is set, the last version goes unread. Each version from the shard's takeover write on must
+/// shard's end state must name the roles mark's standby as owner and match the mark's generation and
+/// volume; where `restored` is set, `takeover` skips that check. The end state is the last cut version
+/// stamped at or
+/// after the `from` of the file's coverage span, or the roles mark's entry with no such version: the
+/// collection can lack a version that follows one stamped before the span. Each version from the
+/// shard's takeover write on must
 /// name the mark's generation and volume. The guardrail is never met. A `Held` covers the versions the
 /// cut retained; the caller grades the coverage of the records files.
+///
+/// The end state's sentence writes the version or the entry as Python's `repr` writes a dict, with one
+/// difference: a code point that Unicode 13.0 leaves unassigned stands as itself in a quoted name,
+/// where Python 3.9 escapes it.
 ///
 /// # Panics
 ///
@@ -69,16 +83,18 @@ pub fn takeover(observed: &Observed<'_>, facts: &Facts) -> RuleResult {
             checked_field(before, "generation"),
             checked_field(before, "volume"),
         );
-        let last = records(observed, s).last();
+        let (from, _) = covered(observed, s);
+        let in_span = records(observed, s).iter().rev().find(|v| time(v) >= from);
+        let last = in_span.unwrap_or(before);
         let ends = |v: &Value| {
             checked_field(v, "owner") == checked_field(before, "standby")
                 && (checked_field(v, "generation"), checked_field(v, "volume")) == pinned
         };
-        if !observed.restored() && !last.is_some_and(ends) {
+        if !observed.restored() && !ends(last) {
             wrong.push(said!(
                 s,
                 " ends the run window as ",
-                str_of(last.unwrap_or(&Value::Null)),
+                str_of(last),
                 ", not owned by ",
                 str_of(checked_field(before, "standby")),
                 " at generation ",
@@ -121,7 +137,8 @@ pub fn takeover(observed: &Observed<'_>, facts: &Facts) -> RuleResult {
 /// version names the owner of the last reference version. A shard has several reference versions only
 /// under a roles read at or after the stop; an owner change among them reads neither a finding nor an
 /// unknown, since the later versions compare with the last reference alone. The guardrail is met where a
-/// changed shard names the target as standby in none of its reference versions. The rule reads `facts`
+/// changed shard names the target as standby in none of its reference versions and stands outside
+/// [`Facts::unplaced`]. The rule reads `facts`
 /// alone. Several reference versions mean the roles read was at or after the stop, which the caller
 /// grades through the reach.
 pub fn others_keep_owner(_observed: &Observed<'_>, facts: &Facts) -> RuleResult {
@@ -132,7 +149,8 @@ pub fn others_keep_owner(_observed: &Observed<'_>, facts: &Facts) -> RuleResult 
         if refs.iter().any(|r| *checked_field(r, "owner") == target) {
             continue;
         }
-        let roleless = refs.iter().all(|r| *checked_field(r, "standby") != target);
+        let roleless = refs.iter().all(|r| *checked_field(r, "standby") != target)
+            && !facts.unplaced().contains(s);
         let owner = checked_field(refs.last().expect("a history holds a reference"), "owner");
         for v in history.after() {
             if checked_field(v, "owner") != owner {
@@ -222,6 +240,10 @@ pub fn changes_hands_once(_observed: &Observed<'_>, facts: &Facts) -> RuleResult
 /// no line in `activations.jsonl` is an unknown. The guardrail is met where two hosts share a repeated key
 /// one of whose activations is surely after the reference. A `Held` covers the rows the cut retained; the
 /// caller grades the coverage of `activations.jsonl` and the records files.
+///
+/// The sentences of a tenure's owners and of a repeated key's hosts write the names as Python's `repr`
+/// writes a sorted list, with one difference: a code point that Unicode 13.0 leaves unassigned stands
+/// as itself in a quoted name, where Python 3.9 escapes it.
 ///
 /// # Panics
 ///
