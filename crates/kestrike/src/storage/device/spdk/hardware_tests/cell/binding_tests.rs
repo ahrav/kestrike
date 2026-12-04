@@ -2061,7 +2061,7 @@ fn a_release_leaves_the_override_of_a_controller_on_the_kernel_driver_that_is_no
     }
 }
 
-/// When the recorded PCI function uses `vfio-pci` or is unbound, a conflicting address, zero namespaces, or duplicate controllers block release and preserve the record bytes, state directory entries, driver links, and driver overrides. `NotFound` lets release proceed to the VFIO group check or driver restoration, respectively.
+/// When the recorded PCI function uses `vfio-pci` or is unbound, a conflicting address, zero namespaces, or duplicate controllers block release and preserve the record bytes, state directory entries, driver links, and driver overrides. With no controller listed for the serial (`NotFound`), release proceeds to the VFIO group check or driver restoration, respectively.
 #[test]
 fn a_release_is_refused_where_the_admitted_serial_shows_at_another_address_than_the_record_s() {
     let _quiet = spawn_quiet();
