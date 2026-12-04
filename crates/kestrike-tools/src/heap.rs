@@ -90,7 +90,8 @@ pub(crate) fn asked<R>(work: impl FnOnce() -> R) -> (R, usize) {
 /// request of this thread above `limit` bytes, so a fallible reservation of that size returns its
 /// error and an infallible one ends the test executable through the allocation error handler.
 /// `limited` restores the previous limit on return or unwind. Other threads, those `work` starts
-/// included, keep their own limits.
+/// included, keep their own limits. If panic handling makes an infallible allocation request
+/// above `limit`, the allocation error handler ends the executable.
 pub(crate) fn limited<R>(limit: usize, work: impl FnOnce() -> R) -> R {
     struct Restore(usize);
     impl Drop for Restore {
