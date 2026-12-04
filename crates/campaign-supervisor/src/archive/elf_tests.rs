@@ -346,7 +346,13 @@ fn every_verification_reads_the_files_and_refuses_a_changed_interpreter() {
     let (second, again) = traced(|| archive.verify().map(drop));
     second.expect("it verifies");
     assert_full(&full, &again, "the second verification");
-    let rewrite = rewritten_under_stamp(&mut archive, &loader, &marker, Point::BeforeUse);
+    let rewrite = changed_under_stamp(
+        &mut archive,
+        &loader,
+        &marker,
+        Point::BeforeUse,
+        flip_keeping_mtime,
+    );
     assert!(rewrite.held, "the rewrite keeps the interpreter's identity");
     assert!(
         rewrite.control,
@@ -384,32 +390,33 @@ enum Point {
 }
 
 /// `control` establishes that verification runs the original interpreter;
-/// `rerun` detects a run after the rewrite.
-struct Rewrite {
+/// `rerun` detects a run after the change.
+struct Change {
     held: bool,
     control: bool,
     rerun: bool,
     refused: Result<(), Invalid>,
 }
 
-fn rewritten_under_stamp(
+fn changed_under_stamp(
     archive: &mut Archive,
-    rewritten: &Path,
+    path: &Path,
     marker: &Path,
     point: Point,
-) -> Rewrite {
+    change: impl FnOnce(&Path),
+) -> Change {
     stamped(STAMP, || {
         let start = runs(marker);
         let approved = archive.verify().expect("it verifies");
         let ran = runs(marker);
-        let before = open_host(rewritten).expect("it opens").identity();
-        flip_keeping_mtime(rewritten);
-        let after = open_host(rewritten).expect("it opens").identity();
+        let before = open_host(path).expect("it opens").identity();
+        change(path);
+        let after = open_host(path).expect("it opens").identity();
         let refused = match point {
             Point::BeforeUse => archive.verify().map(drop),
             Point::DuringUse => approved.finish().map_err(|Unfinished(why)| why),
         };
-        Rewrite {
+        Change {
             held: before == after,
             control: ran > start,
             rerun: runs(marker) > ran,
@@ -439,7 +446,8 @@ fn a_rewrite_that_keeps_every_identity_is_refused_by_its_digest() {
                 None => rewritten.display().to_string(),
             };
             let mut archive = Archive::load(&output).expect("it loads");
-            let rewrite = rewritten_under_stamp(&mut archive, &rewritten, &marker, point);
+            let rewrite =
+                changed_under_stamp(&mut archive, &rewritten, &marker, point, flip_keeping_mtime);
             assert!(
                 rewrite.held,
                 "{row}, {point:?}: the rewrite keeps the file's identity"
@@ -461,6 +469,37 @@ fn a_rewrite_that_keeps_every_identity_is_refused_by_its_digest() {
     assert!(wrong.is_empty(), "{wrong:?}");
 }
 
+/// Under [`stamped`], removing the archived executable's owner execute
+/// permission preserves the file's identity. The next `verify` rejects
+/// the change ahead of a use, and `finish` rejects it inside a use; each
+/// returns `Invalid::Elf` naming the permission before the interpreter
+/// runs.
+#[test]
+fn a_permission_change_that_keeps_every_identity_is_refused() {
+    let _processes = processes();
+    for point in [Point::BeforeUse, Point::DuringUse] {
+        let case = Case::new();
+        let marker = case.root.join("ran");
+        let (_, output) = library_archive(&case, &count(&marker));
+        let mut archive = Archive::load(&output).expect("it loads");
+        let worker = output.join("worker");
+        let change = changed_under_stamp(&mut archive, &worker, &marker, point, |worker| {
+            fs::set_permissions(worker, fs::Permissions::from_mode(0o400)).expect("it is chmodded");
+        });
+        assert!(change.held, "{point:?}: the change keeps the identity");
+        assert!(
+            change.control,
+            "{point:?}: the control runs the interpreter"
+        );
+        let refused = &change.refused;
+        assert!(
+            matches!(refused, Err(Invalid::Elf(why)) if why.contains("execute permission")),
+            "{point:?}: {refused:?}"
+        );
+        assert!(!change.rerun, "{point:?}: the interpreter does not run");
+    }
+}
+
 /// `touch` advances `path`'s modification time by one second, changing
 /// the file's identity while preserving its contents.
 fn touch(path: &Path) {
@@ -475,15 +514,19 @@ fn touch(path: &Path) {
         .expect("the mtime moves");
 }
 
-/// Advancing a file's modification time changes its identity and
+/// Advancing an entry's modification time changes its identity and
 /// preserves its contents. `verify` returns `Invalid::Changed` when the
 /// time advances after the verification's last file read, and `finish`
-/// returns it when the time advances during a use. Each row advances the
-/// time of one file a verification digests.
+/// returns it when the time advances during a use. `verify` reads
+/// identities for both digested files and directories.
 #[test]
 fn a_file_touched_during_a_verification_or_a_use_is_refused_as_changed() {
     let _processes = processes();
-    for (row, entry) in DIGESTED {
+    let directories = [
+        ("archive directory", Some(".")),
+        ("library directory", Some("lib")),
+    ];
+    for (row, entry) in DIGESTED.into_iter().chain(directories) {
         let case = Case::new();
         let (loader, output) = library_archive(&case, ":");
         let touched = entry.map_or(loader, |entry| output.join(entry));
