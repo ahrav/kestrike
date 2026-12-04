@@ -54,8 +54,9 @@
 //!   measurement frame, and every manifest package has a class;
 //! - each obligation source credits either the cold control or warm classes exclusively;
 //! - each catalog record stands in one source;
-//! - together, the classes and reopen requirements cite every source and record, and the cited
-//!   sources quote a receipt of each issue of [`ISSUES`] under its evidence kind;
+//! - together, the classes and reopen requirements cite every source, every record's id stands as
+//!   the item of a citation or under a reopen requirement, and the cited sources quote a receipt of
+//!   each issue of [`ISSUES`] under its evidence kind;
 //! - a class is cold exactly when its frame class is the volume-loss control, and one class is
 //!   cold;
 //! - retention citations stand in warm classes alone, and the cold refill in the cold class alone;
