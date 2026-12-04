@@ -1132,12 +1132,17 @@ fn both_shape_words_refuse_each_malformed_shape_and_devices_file_and_each_unfit_
         cases.push((workload.clone(), file, devices.clone(), reason, named));
     }
     let many: String = (0..65).map(|at| format!("/dev/d{at}\n")).collect();
-    let listed: [(&str, &[u8], &str); 6] = [
+    let listed: [(&str, &[u8], &str); 7] = [
         ("empty", b"", "holds no name"),
         (
             "marked",
             b"\xef\xbb\xbfstand-in-0\nstand-in\\:1\n",
             "begins with a byte order mark",
+        ),
+        (
+            "inner",
+            b"stand-in-0\nstand-in\xef\xbb\xbf\\:1\n",
+            "line 2: holds a byte order mark",
         ),
         (
             "colon",
@@ -1457,7 +1462,8 @@ fn each_shape_word_s_usage_fault_exits_2_with_its_flags_and_fio_s_command() {
                 "It exits 1 for a shape or devices file refused or unread, a buffer_bytes that is 0",
                 "The devices file begins with no byte order mark and holds 1 to 64 names",
                 "of at most 4,095 bytes",
-                "admit with no '$': in an option's value fio replaces ${NAME} with the \
+                "admit with no '$' and no byte order mark: in an option's value of a job file \
+                 fio replaces ${NAME} with the \
                  environment's value of NAME, the empty string where NAME is unset, and the \
                  keywords $pagesize, $mb_memory and $ncpus with the system's values. The job file",
                 "each job holds filename=DEVICE and description=workload_sha256=DIGEST \

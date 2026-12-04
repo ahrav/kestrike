@@ -61,10 +61,10 @@ fio-shape-job prints the job file of the raw mode at a shape, and exits as fio-j
 file is one JSON object of exactly read_ops, read_commands, read_ahead, buffer_bytes, table_depth
 and metadata_commands, each an integer inside its type (u32, u32, u8, u32, u16, u32). The devices
 file begins with no byte order mark and holds 1 to 64 names, one a line, each ended by a line feed,
-each once, of at most 4,095 bytes and a word the rules of DEVICE admit with no '$': in an option's
-value fio replaces ${NAME} with the environment's value of NAME, the empty string where NAME is
-unset, and the keywords $pagesize, $mb_memory and $ncpus with the system's values. The job file
-holds the prefill, the read rate and the
+each once, of at most 4,095 bytes and a word the rules of DEVICE admit with no '$' and no byte
+order mark: in an option's value of a job file fio replaces ${NAME} with the environment's value of
+NAME, the empty string where NAME is unset, and the keywords $pagesize, $mb_memory and $ncpus with
+the system's values. The job file holds the prefill, the read rate and the
 write rate, each one job a device, named by its section and the device's index; the first job of a
 section alone holds stonewall=1, so fio runs a section's jobs at once and the sections in turn; each
 job holds filename=DEVICE and description=workload_sha256=DIGEST shape_sha256=DIGEST, the SHA-256 of

@@ -369,6 +369,9 @@ impl Devices {
             if name.len() > NAME_MAX {
                 return Err(listed(format!("line {line}: is above {NAME_MAX} bytes")));
             }
+            if name.contains('\u{feff}') {
+                return Err(listed(format!("line {line}: holds a byte order mark")));
+            }
             if !one_device(name) {
                 return Err(listed(format!("line {line}: {name:?} names no one device")));
             }
