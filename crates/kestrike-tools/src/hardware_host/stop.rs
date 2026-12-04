@@ -191,8 +191,10 @@ pub fn stopped(
 /// member:
 ///
 /// 1. A pass lists `proc` once and reads the `stat` record of each listed entry whose name reads as a
-///    PID. The pass skips records that return `ENOENT` or `ESRCH`. For other read errors, the pass
-///    keeps only the first error and continues. An entry whose group field equals the leader's
+///    PID. The pass skips records that return `ENOENT` or `ESRCH`. For every other error, a failed
+///    listing of `proc` and a record containing invalid UTF-8 or a non-integer group field among
+///    them, the pass keeps only the first error and continues. An entry whose group field equals the
+///    leader's
 ///    PID lives where its name reads as another PID, in any state, or where its name reads as the
 ///    leader's PID and its state is other than exactly `Z` or `X`. For such a leader entry in state `Z`
 ///    or `X`, the pass lists `<entry>/task/` and reads each task record the same way, and a task in a
@@ -210,42 +212,44 @@ pub fn stopped(
 ///
 /// # Errors
 ///
-/// `group_alive` returns [`CustodyError::Processes`] immediately if `proc` is empty or listing `proc`
-/// fails. It returns that variant with the first retained error if neither pass finds a living
-/// member. It immediately returns [`CustodyError::Undecodable`] for a record containing invalid UTF-8
-/// or [`CustodyError::Number`] for a non-integer group field.
+/// `group_alive` returns [`CustodyError::Processes`] immediately if `proc` is empty. If neither pass
+/// finds a living member, it returns the first error a pass kept: [`CustodyError::Processes`] for a
+/// failed listing or read, [`CustodyError::Undecodable`] for a record containing invalid UTF-8 and
+/// [`CustodyError::Number`] for a non-integer group field.
 pub fn group_alive(leader: &Leader<'_>, proc: &Path) -> Result<bool, CustodyError> {
     let root = process_root(proc)?;
     let pgid = Integer::from(u64::from(leader.pid()));
     let plain = leader.pid().to_string();
     let mut failure = None;
     for _ in 0..2 {
-        if pass(&root, &pgid, &plain, &mut failure)? {
+        if pass(&root, &pgid, &plain, &mut failure) {
             return Ok(true);
         }
     }
-    failure.map_or(Ok(false), |error| Err(CustodyError::Processes(error)))
+    failure.map_or(Ok(false), Err)
 }
 
-fn pass(
-    root: &Path,
-    pgid: &Integer,
-    plain: &str,
-    failure: &mut Option<io::Error>,
-) -> Result<bool, CustodyError> {
+fn pass(root: &Path, pgid: &Integer, plain: &str, failure: &mut Option<CustodyError>) -> bool {
+    let listing = listed(root).map_err(CustodyError::Processes);
+    let Some(names) = kept(listing, failure) else {
+        return false;
+    };
     let mut listed_leader = false;
-    for name in listed(root).map_err(CustodyError::Processes)? {
+    for name in names {
         let text = Text::from_os(&name);
         if !is_pid_name(&text) {
             continue;
         }
-        let is_leader = pid(&text)? == *pgid;
+        let Some(number) = kept(pid(&text), failure) else {
+            continue;
+        };
+        let is_leader = number == *pgid;
         listed_leader |= is_leader;
-        if lives(&root.join(&name), pgid, is_leader, failure)? {
-            return Ok(true);
+        if lives(&root.join(&name), pgid, is_leader, failure) {
+            return true;
         }
     }
-    Ok(!listed_leader && lives(&root.join(plain), pgid, true, failure)?)
+    !listed_leader && lives(&root.join(plain), pgid, true, failure)
 }
 
 /// `is_leader` says whether the name of `entry` reads as the leader's PID.
@@ -253,47 +257,39 @@ fn lives(
     entry: &Path,
     pgid: &Integer,
     is_leader: bool,
-    failure: &mut Option<io::Error>,
-) -> Result<bool, CustodyError> {
-    let Some(fields) = kept(present_fields(&entry.join("stat")), failure)? else {
-        return Ok(false);
+    failure: &mut Option<CustodyError>,
+) -> bool {
+    let Some(Some(fields)) = kept(present_fields(&entry.join("stat")), failure) else {
+        return false;
     };
-    if fields.len() < 3 || number(&fields[2])? != *pgid {
-        return Ok(false);
+    if fields.len() < 3 || kept(number(&fields[2]), failure).as_ref() != Some(pgid) {
+        return false;
     }
     if !is_leader || !gone(&fields[0]) {
-        return Ok(true);
+        return true;
     }
     let tasks = entry.join("task");
     let names = match listed(&tasks) {
         Ok(names) => names,
         Err(error) => {
             if !absent(&error) {
-                failure.get_or_insert(error);
+                failure.get_or_insert(CustodyError::Processes(error));
             }
-            return Ok(false);
+            return false;
         }
     };
-    for name in names {
-        let task = kept(present_fields(&tasks.join(name).join("stat")), failure)?;
-        if task.is_some_and(|task| task.first().is_some_and(|state| !gone(state))) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    names.into_iter().any(|name| {
+        let task = kept(present_fields(&tasks.join(name).join("stat")), failure).flatten();
+        task.is_some_and(|task| task.first().is_some_and(|state| !gone(state)))
+    })
 }
 
-fn kept(
-    read: Result<Option<Vec<Text>>, CustodyError>,
-    failure: &mut Option<io::Error>,
-) -> Result<Option<Vec<Text>>, CustodyError> {
-    match read {
-        Err(CustodyError::Processes(error)) => {
+fn kept<T>(result: Result<T, CustodyError>, failure: &mut Option<CustodyError>) -> Option<T> {
+    result
+        .map_err(|error| {
             failure.get_or_insert(error);
-            Ok(None)
-        }
-        read => read,
-    }
+        })
+        .ok()
 }
 
 fn absent(error: &io::Error) -> bool {
@@ -451,7 +447,9 @@ impl Custody {
     /// process-table listing or the write fails, the entry's custody gains `; its marker could not be
     /// written under <directory> (<error>), so take this host offline`. Where `custody` is `Some` and
     /// the entry holds no `custody`, such a failure returns `Marked::Failed` containing `<id>'s custody
-    /// marker could not be written under <directory>: <error>`.
+    /// marker could not be written under <directory>: <error>`, where `<id>` is `the case whose id
+    /// nests <MAX_DEPTH> levels or more` for an `id` that nests [`crate::json::MAX_DEPTH`] levels or
+    /// more and the `id` written out otherwise.
     ///
     /// # Errors
     ///

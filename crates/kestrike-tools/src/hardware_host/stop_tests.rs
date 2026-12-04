@@ -657,7 +657,8 @@ fn started(program: &str, arguments: &[&str], group: libc::pid_t) -> Held {
     let unused: libc::c_ulong = 0;
     // SAFETY: the hook runs in the forked child ahead of exec and calls `prctl` and `getppid`, which
     // are async-signal-safe and allocate nothing here; `prctl` receives `PR_SET_PDEATHSIG`, the signal
-    // and its three unused operands as zeros of `c_ulong`, and `getppid` takes none. Comparing the PID
+    // and three zeros of `c_ulong`, because the C library's wrapper of `prctl` may read all four
+    // operands after the option. Comparing the PID
     // `getppid` returns with `parent` behind the `prctl` refuses a child whose parent ended before the
     // signal was set.
     unsafe {
@@ -1255,27 +1256,30 @@ fn an_unreadable_spelling_of_the_leader_leaves_the_answer_to_the_spelling_beside
     let leader = Leader::new(&child).expect("the child leads its group");
     let pid = child.id();
     let (plain, padded) = (pid.to_string(), format!("0{pid}"));
-    for (state, tasks, alive) in [("S", ["S"], true), ("Z", ["Z"], false)] {
+    for (state, tasks, alive) in [("T", ["T"], true), ("Z", ["Z"], false)] {
         let mut orders = Vec::new();
         for (unread, other) in [(&plain, &padded), (&padded, &plain)] {
-            let proc = scratch.0.join(format!("{state}-{unread}"));
-            entry_named(&proc, &plain, pid, state, &tasks, unread == &plain);
-            entry_named(&proc, &padded, pid, state, &tasks, unread == &padded);
-            orders.push(listed_ahead(&proc, unread, other));
-            let answer = group_alive(&leader, &proc);
-            let row = format!("{unread} unreadable beside {other} in {state}");
-            if alive {
-                assert!(answer.expect("read"), "{row}");
-            } else {
-                assert!(
-                    matches!(&answer, Err(CustodyError::Processes(_))),
-                    "{row}: {answer:?}"
-                );
+            for (made, second) in [(unread, other), (other, unread)] {
+                let proc = scratch.0.join(format!("{state}-{unread}-{made}"));
+                entry_named(&proc, made, pid, state, &tasks, made == unread);
+                entry_named(&proc, second, pid, state, &tasks, second == unread);
+                orders.push(listed_ahead(&proc, unread, other));
+                let answer = group_alive(&leader, &proc);
+                let row =
+                    format!("{unread} unreadable beside {other} in {state}, {made} made first");
+                if alive {
+                    assert!(answer.expect("read"), "{row}");
+                } else {
+                    assert!(
+                        matches!(&answer, Err(CustodyError::Processes(_))),
+                        "{row}: {answer:?}"
+                    );
+                }
             }
         }
-        assert_ne!(
-            orders[0], orders[1],
-            "the unreadable spelling lists first in one table and last in the other"
+        assert!(
+            orders.contains(&true) && orders.contains(&false),
+            "the unreadable spelling lists first in some tables and last in others: {orders:?}"
         );
     }
 }
@@ -1316,20 +1320,60 @@ fn an_unreadable_member_beside_an_ended_leader_leaves_the_answer_to_a_living_mem
     );
     let mut orders = Vec::new();
     for (unread, living) in [(&first, &second), (&second, &first)] {
-        let proc = scratch.0.join(format!("unread-{unread}"));
-        entry_named(&proc, &pid.to_string(), pid, "Z", &["Z"], false);
-        entry_named(&proc, &first, pid, "S", &["S"], unread == &first);
-        entry_named(&proc, &second, pid, "S", &["S"], unread == &second);
-        orders.push(listed_ahead(&proc, unread, living));
-        assert!(
-            group_alive(&leader, &proc).expect("read"),
-            "{unread} unreadable beside {living}"
-        );
+        for (made, other) in [(unread, living), (living, unread)] {
+            let proc = scratch.0.join(format!("unread-{unread}-{made}"));
+            entry_named(&proc, &pid.to_string(), pid, "Z", &["Z"], false);
+            entry_named(&proc, made, pid, "S", &["S"], made == unread);
+            entry_named(&proc, other, pid, "S", &["S"], other == unread);
+            orders.push(listed_ahead(&proc, living, unread));
+            assert!(
+                group_alive(&leader, &proc).expect("read"),
+                "{unread} unreadable beside {living}, {made} made first"
+            );
+        }
     }
-    assert_ne!(
-        orders[0], orders[1],
-        "the living member lists ahead of the unreadable one in one table and behind it in the other"
+    assert!(
+        orders.contains(&true) && orders.contains(&false),
+        "the living member lists ahead of the unreadable one in some tables and behind it in others: {orders:?}"
     );
+}
+
+#[test]
+fn a_group_field_of_no_integer_leaves_the_answer_to_a_living_leader() {
+    let scratch = Scratch::new("stop-peer-number");
+    let child = started("/bin/sleep", &["600"], 0);
+    let leader = Leader::new(&child).expect("the child leads its group");
+    let pid = child.id();
+    let peer = (pid + 1).to_string();
+    let malformed = |proc: &Path| {
+        fs::create_dir_all(proc.join(&peer)).expect("made");
+        fs::write(proc.join(&peer).join("stat"), format!("{peer} (k) S 1 x\n")).expect("written");
+    };
+    for (state, alive) in [("T", true), ("Z", false)] {
+        let mut orders = Vec::new();
+        for leader_first in [true, false] {
+            let proc = scratch.0.join(format!("{state}-{leader_first}"));
+            if !leader_first {
+                malformed(&proc);
+            }
+            entry_named(&proc, &pid.to_string(), pid, state, &[state], false);
+            if leader_first {
+                malformed(&proc);
+            }
+            orders.push(listed_ahead(&proc, &pid.to_string(), &peer));
+            let answer = group_alive(&leader, &proc);
+            let row = format!("a leader in {state}, made first: {leader_first}");
+            if alive {
+                assert!(answer.expect("read"), "{row}");
+            } else {
+                assert!(
+                    matches!(&answer, Err(CustodyError::Number(field)) if *field == "x"),
+                    "{row}: {answer:?}"
+                );
+            }
+        }
+        assert_ne!(orders[0], orders[1], "both listing orders: {orders:?}");
+    }
 }
 
 /// `serve` waits up to ten seconds on the monotonic clock for a reader of the FIFO at `fifo`, then
