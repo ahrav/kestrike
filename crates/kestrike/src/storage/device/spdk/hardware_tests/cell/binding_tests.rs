@@ -921,10 +921,10 @@ fn the_warm_load_names_the_install_tick_in_its_two_definitions_and_its_three_use
 
 const VARIABLE: &str = "KESTRIKE_MEASURE_INSTALL_RUN";
 const FOUND: &str = "install_run found ";
-const FILTER: &str = r#"grep -v -x -F 'unit-test-attribute v0.1.0 (proc-macro) (crates/unit-test-attribute)' <<<"$listed" \"#;
+const FILTER: &str = "grep -v -x -F 'unit-test-attribute v0.1.0 (proc-macro) (crates/unit-test-attribute)' <<<\"$listed\" \\";
 const LEAF: [&str; 3] = [
     r#"awk '/^\[\[package\]\]$/ { own = 0 } /^name = "unit-test-attribute"$/ { own = 1 }"#,
-    r#"  own && /^dependencies = / { print "Cargo.lock lists a dependency of unit-test-attribute"; exit 1 }' \"#,
+    "  own && /^dependencies = / { print \"Cargo.lock lists a dependency of unit-test-attribute\"; exit 1 }' \\",
     "  Cargo.lock >&2",
 ];
 const LISTING: &str = concat!(
@@ -981,7 +981,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         format!(r#"reads 101 "$release" {failed}"#),
     );
     let measured = format!(
-        r#"measured="$({VARIABLE}=shipped cargo test --locked -p kestrike --lib --release --no-run \"#
+        "measured=\"$({VARIABLE}=shipped cargo test --locked -p kestrike --lib --release --no-run \\"
     );
     let trees = if first { "$start-$head" } else { "$head-$head" };
     let named =
@@ -1004,7 +1004,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         keys.extend([FILTER, r#"  | cmp - "$kind/closure.txt""#]);
     }
     keys.extend([
-        r#"lane="$(CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \"#,
+        "lane=\"$(CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \\",
         r#"held="$(sha256sum "$lane")""#,
         r#"sha256sum --quiet -c <<<"$held""#,
         &lane,
@@ -1065,9 +1065,9 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
     assert_eq!(sequenced(later, false), Ok(()));
     let export = "export CARGO_TERM_COLOR=never";
     let exported = format!("export {VARIABLE}=shipped CARGO_TERM_COLOR=never");
-    let release = r#"release="$(cargo test"#;
-    let set = format!(r#"release="$({VARIABLE}=shipped cargo test"#);
-    let measured = format!(r#"measured="$({VARIABLE}=shipped cargo test"#);
+    let release = "release=\"$(cargo test";
+    let set = format!("release=\"$({VARIABLE}=shipped cargo test");
+    let measured = format!("measured=\"$({VARIABLE}=shipped cargo test");
     let probe = r#"reads 0 "$staged" 'test result: ok\. 1 passed; 0 failed; .*'"#;
     let held = "sha256sum --quiet -c <<<\"$held\"\nreads 101 \"$release\"";
     for (old, planted, refusal) in [
@@ -1075,7 +1075,7 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         (release, set.as_str(), "the block's key lines"),
         (
             measured.as_str(),
-            r#"measured="$(cargo test"#,
+            "measured=\"$(cargo test",
             "the block's key lines",
         ),
         (
@@ -1187,7 +1187,7 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             r#"  test "$(git -C "$tree" rev-parse HEAD)" = "$start" || return 1"#,
             r#"    test -f "$tree/$path" && test ! -L "$tree/$path" || exit 1"#,
             r#"    test "$(git hash-object --no-filters -- "$tree/$path")" = "$blob" || exit 1; done || return 1"#,
-            r#"  cmp <(git -C "$tree" status --porcelain -z --untracked-files=all "$@" | LC_ALL=C sort -z) \"#,
+            "  cmp <(git -C \"$tree\" status --porcelain -z --untracked-files=all \"$@\" | LC_ALL=C sort -z) \\",
             r#"      | LC_ALL=C sort -z) || return 1"#,
             "  sha256sum --quiet -c <<EOF",
         ],
