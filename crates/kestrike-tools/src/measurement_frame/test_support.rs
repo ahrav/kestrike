@@ -126,8 +126,9 @@ impl Opens {
     /// other processes (including children), the event carries zero, or the opening process's id
     /// where this process holds `CAP_SYS_ADMIN`.
     ///
-    /// The inotify watch stands before the group's mark, so an open between the two appears in the
-    /// inotify list alone.
+    /// The inotify watch stands before the group's mark, so an open between the two enters the
+    /// inotify queue alone. `own` reads both queues as [`Opens::opened`] does before it returns and
+    /// drops what they hold, that open included.
     ///
     /// `own` also gives each regular file that stands in `directory` an inotify watch of its own in
     /// the same queue. An open of such a file queues the directory's event and then the file's, so
@@ -171,10 +172,12 @@ impl Opens {
                 watch(&queue, &entry.path(), libc::IN_OPEN);
             }
         }
-        Self {
+        let mut opens = Self {
             queue,
             owners: Some(File::from(group)),
-        }
+        };
+        opens.opened();
+        opens
     }
 
     /// `opened` reads the queue until a read returns `WouldBlock` and returns, in queue order, the
