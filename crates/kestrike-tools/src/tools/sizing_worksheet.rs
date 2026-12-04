@@ -1,9 +1,5 @@
 //! On Linux, [`run`] catches SIGXFSZ and then serves the sizing worksheet's commands `check` and
 //! `evaluate`; on another host it refuses the run with exit 2.
-//!
-//! The starter of the tool trusts the checkout at `top`, and the parent directory of `evaluate`'s
-//! `--output` path with each directory above it, which [`crate::sizing_worksheet::run`] asks of
-//! its caller.
 
 pub const NAME: &str = "sizing-worksheet";
 
@@ -11,6 +7,10 @@ pub const NAME: &str = "sizing-worksheet";
 /// where that write returns an error; SIGXFSZ then keeps the action the process started with, so
 /// that write past the soft file size limit can end the process by the signal. Otherwise it returns
 /// the exit of [`crate::sizing_worksheet::run`].
+///
+/// The starter of the tool trusts the checkout at `top`, and the parent directory of `evaluate`'s
+/// `--output` path with each directory above it, which [`crate::sizing_worksheet::run`] asks of
+/// its caller.
 #[cfg(target_os = "linux")]
 pub fn run(top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
     use std::io;

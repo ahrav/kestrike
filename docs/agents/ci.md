@@ -836,7 +836,11 @@ structural input with the value of the Rust constant it names.
 CI runs `check`. `bash scripts/tool.sh sizing-worksheet evaluate --inputs F`
 reads an inputs file that cites a comparison receipt and writes, per
 scenario, each step's per-host L_h and shared L_S, the binding row, resource
-and path, elasticities and occupancy rows. Every scenario reads conditional
+and path, elasticities and occupancy rows. The receipt must state the build-time
+digest of the measurement frame's Rust judge, so a receipt that
+`python3 scripts/measurement-frame.py report` wrote is a receipt problem, and
+the rows that read its measured and calibrated inputs read unscored. Every
+scenario reads conditional
 with its probability not identified, a row with a missing input reads
 unscored and names it, and the module documentation of
 `crates/kestrike-tools/src/sizing_worksheet/mod.rs` states the rules.
