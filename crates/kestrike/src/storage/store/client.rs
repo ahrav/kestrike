@@ -25,11 +25,15 @@
 //!   [`Alarm`], which reads [`Alarm::Clear`] exactly while the client is admitted. [`Client::outcomes`] and
 //!   [`Client::alarm`] return copies through a shared borrow, and only the client changes either value. Admission
 //!   reads only whether the alarm is clear; the tally and the cause the alarm holds are report inputs alone.
+//! - VOLUME-MEMO: [`Client::read_volume`] returns what [`Client::read`] returns for the same stored bytes, version
+//!   and key, and decodes the bytes only where they differ from the bytes its last decode kept (`volume_memo`). The
+//!   memo changes in `read_volume` alone.
 
 use std::collections::BTreeSet;
 use std::io;
 use std::panic::{self, AssertUnwindSafe};
 
+use self::volume_memo::VolumeMemo;
 use super::watermark::{Regression, Watermark, WatermarkLog};
 use super::{Item, Key, Outcome, Refusal, Store, Version, Write};
 use crate::failover::flip::{
@@ -40,12 +44,14 @@ use crate::failover::loss::Receipt;
 use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::{
     CodecError, CoveragePage, Host, Namespace, Record, ShardRecord, SuccessorRule, TenureBinding,
-    VolumeRecord,
+    VolumeId, VolumeRecord,
 };
 use crate::failover::retire::{Admitted, Retirement, Stale, Target};
 use crate::failover::standbys::Census;
 use crate::net::ownership::{Shard, ShardGeneration};
 use crate::storage::FormatId;
+
+mod volume_memo;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StoreError {
@@ -591,6 +597,34 @@ impl Tracked for VolumeRecord {
     fn names(&self, key: &Key) -> bool {
         matches!(key, Key::Volume(volume) if *volume == self.volume)
     }
+
+    /// [`Record::decode`], which a test build counts ([`probe::volume_decodes`]).
+    #[cfg(test)]
+    fn decoded(bytes: Vec<u8>) -> Result<Self, CodecError> {
+        probe::decoded_volume();
+        Self::decode(&bytes)
+    }
+}
+
+/// A test build's count of the volume-record decodes the clients of a thread make for their reads.
+#[cfg(test)]
+pub(crate) mod probe {
+    use std::cell::Cell;
+
+    thread_local! {
+        static VOLUME_DECODES: Cell<u64> = const { Cell::new(0) };
+    }
+
+    /// Counts one decode of a volume record's stored bytes for a read on this thread.
+    pub(super) fn decoded_volume() {
+        VOLUME_DECODES.with(|count| count.set(count.get() + 1));
+    }
+
+    /// The decodes of a volume record's stored bytes that the clients of this thread made for their reads since
+    /// the thread started. A write's check of its own encoding stands outside the count.
+    pub(crate) fn volume_decodes() -> u64 {
+        VOLUME_DECODES.with(Cell::get)
+    }
 }
 
 impl Tracked for Census {
@@ -665,6 +699,8 @@ pub struct Client<S, L> {
     tally: Tally,
     #[cfg(test)]
     single_reach_creates: bool,
+    /// The decode of the last volume record [`Client::read_volume`] decoded (VOLUME-MEMO).
+    volumes: VolumeMemo,
 }
 
 impl<S: Store, L: WatermarkLog> Client<S, L> {
@@ -686,6 +722,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
             tally: Tally::default(),
             #[cfg(test)]
             single_reach_creates: false,
+            volumes: VolumeMemo::default(),
         })
     }
 
@@ -780,6 +817,27 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     ) -> Result<Read<Census>, StoreError> {
         let read = self.fetch(key, |bytes| Census::decode_like(bytes, memo));
         self.settle_one(read)
+    }
+
+    /// Reads the record of `volume` as [`Client::read`] does, through the client's memo (VOLUME-MEMO): stored bytes
+    /// equal to those the memo keeps return the kept value in place of a decode, under this read's version and
+    /// every check of a read. The serving owner's View and a waiting host's role read call it once a period. A read
+    /// that unwinds leaves the memo empty.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Client::read`].
+    pub fn read_volume(&mut self, volume: VolumeId) -> Result<Read<VolumeRecord>, StoreError> {
+        let mut memo = std::mem::take(&mut self.volumes);
+        let read = self.fetch(Key::Volume(volume), |bytes| memo.decoded(bytes));
+        self.volumes = memo;
+        self.settle_one(read)
+    }
+
+    /// The bytes and the value the volume memo keeps.
+    #[cfg(test)]
+    pub(crate) fn kept_volume(&self) -> Option<(&[u8], &VolumeRecord)> {
+        self.volumes.kept()
     }
 
     fn read_one<R: Tracked>(&mut self, key: Key) -> Result<(Read<R>, bool), StoreError> {
@@ -1371,3 +1429,5 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
 mod successor_control_tests;
 #[cfg(test)]
 pub(super) mod tally_saturation_tests;
+#[cfg(test)]
+mod volume_memo_tests;

@@ -196,6 +196,11 @@ impl Exercise {
     }
 
     pub(crate) fn shaped(&self, bytes: &[u8]) -> Result<(Pattern, Shape), String> {
+        (self.kinded(bytes)).map(|(_, pattern, shape)| (pattern, shape))
+    }
+
+    /// `kinded` returns the workload's kind word with the pattern and shape, all from one parse of `bytes`.
+    pub(crate) fn kinded(&self, bytes: &[u8]) -> Result<(String, Pattern, Shape), String> {
         let workload = Workload::parse(bytes)
             .map_err(|error| format!("{}: {error}", Reader::name("WORKLOAD")))?;
         let classes = workload.classes().ok_or(Reader::name("WORKLOAD"))?;
@@ -206,6 +211,7 @@ impl Exercise {
             keys: self.keys.checked_mul(2).ok_or(Reader::name("KEYS"))?,
             classes,
             concurrency: 1,
+            record: None,
             cpus: None,
         };
         if self.base.bytes != workload.volume_bytes() {
@@ -222,7 +228,7 @@ impl Exercise {
             ));
         }
         prefix.map_err(|why| format!("{}: {why}", Reader::name("KEYS")))?;
-        Ok((pattern, shape))
+        Ok((workload.kind, pattern, shape))
     }
 }
 
@@ -246,7 +252,11 @@ pub(crate) fn identity_serial(dir: &Path, base: &Base) -> Result<String, String>
 /// in `dir`, if present, names the same NVMe serial.
 pub(crate) fn serial_held(dir: &Path, base: &Base) -> Result<String, String> {
     let serial = identity_serial(dir, base)?;
-    match super::binding::recorded_serial(dir)? {
+    serial_named(serial, super::binding::recorded_serial(dir)?)
+}
+
+pub(crate) fn serial_named(serial: String, recorded: Option<String>) -> Result<String, String> {
+    match recorded {
         None if !formed(&serial) => {
             return Err(
                 "the identity record's serial is empty or holds a byte outside A-Z a-z 0-9 -"

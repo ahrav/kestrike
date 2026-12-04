@@ -646,8 +646,19 @@ fn each_zone_outcome_fails_by_its_rule_and_a_missing_witness_reads_unrun() {
         r.shards[shard - 1].recoveries.last_mut().unwrap().sweep = Some((7, 6));
     };
     assert_eq!(rule(chilled), Some(cold));
-    // Each returning owner's record names its checkpoint, so its tenure owes a nonempty retained set: a sweep that
-    // counted no object and a tenure that swept nothing each fail.
+    // Each returning owner's record names its seeded checkpoint, which holds eight entries, so its tenure owes a
+    // nonempty retained set: a sweep that counted no object and a tenure that swept nothing each fail.
+    assert_eq!(legal.zones.restarts.len(), 6);
+    for &(shard, ..) in &legal.zones.restarts {
+        let returned = shard as usize - 1;
+        let versions = &legal.evidence.histories[returned].1;
+        let seeded = versions[0].checkpoint.expect("a seeded checkpoint");
+        assert_eq!(versions.last().unwrap().checkpoint, Some(seeded));
+        // The seeded capture landed at zero, below the store version of the record's first version.
+        let first = legal.evidence.shard_versions[returned].1[0];
+        assert!(first > 0, "the record's first store version");
+        assert_eq!(legal.evidence.captures[returned], [(seeded, 8, Some(0))]);
+    }
     let emptied = |r: &mut Report| {
         let shard = r.zones.restarts[0].0 as usize;
         r.shards[shard - 1].recoveries.last_mut().unwrap().sweep = Some((0, 0));
@@ -1055,6 +1066,7 @@ fn the_zone_scenarios_pass_on_their_scheduled_roots() {
         HandoffFault::TransferRefused,
         HandoffFault::Crash(Boundary::Published),
         HandoffFault::TargetDies,
+        HandoffFault::UnreadTakeover,
     ];
     let unarmed = "witness handoff-fault-met missing";
     for fault in controls {

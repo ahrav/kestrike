@@ -9,6 +9,7 @@ pub mod args;
 #[cfg(target_os = "linux")]
 pub mod chaos_replay;
 pub mod classes;
+pub mod cpuinfo;
 pub mod decimal;
 pub mod environ;
 #[cfg(target_os = "linux")]
@@ -52,6 +53,7 @@ pub mod process;
 mod process_support;
 pub mod production_text;
 pub mod python;
+pub mod qualified_envelope;
 #[cfg(target_os = "linux")]
 pub mod readiness;
 #[cfg(target_os = "linux")]
@@ -68,5 +70,7 @@ pub mod sizing_worksheet;
 pub mod stream;
 #[cfg(target_os = "linux")]
 pub mod temp_dir;
+#[cfg(target_os = "linux")]
+pub mod test_run;
 pub mod text;
 pub mod tools;

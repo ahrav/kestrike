@@ -1,4 +1,5 @@
 use std::io::{BufRead, BufReader, Write};
+use std::net::Shutdown;
 use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
@@ -1125,12 +1126,21 @@ fn a_request_of_its_bound_is_served_and_one_past_it_ends_the_connection() {
         parse_reply(reply.trim_end(), 3).unwrap().replied,
         Replied::Acked
     );
+    // `_kept` holds the socket open after `drop(fits)`, so `shutdown` causes the server's EOF.
+    let _kept = fits.try_clone().unwrap();
+    fits.shutdown(Shutdown::Both).unwrap();
     drop(fits);
     turns(&mut server, &mut held);
     let mut over = client(scratch.path());
-    over.write_all(&[b' '; 1025]).unwrap();
+    let past = format!("{:1025}", line.trim_end());
+    over.write_all(past.as_bytes()).unwrap();
     turns(&mut server, &mut held);
     assert_eq!(std::io::Read::read(&mut over, &mut [0u8; 8]).unwrap(), 0);
+    assert_eq!(
+        held.1,
+        [3],
+        "the request past the bound starts no operation"
+    );
 }
 
 #[test]
@@ -1142,6 +1152,9 @@ fn a_reply_for_a_client_that_left_reaches_only_that_client() {
     left.write_all(request_line(3, "run", 4, filled()).as_bytes())
         .unwrap();
     turns(&mut server, &mut held);
+    // `_kept` holds the socket open after `drop(left)`, so `shutdown` makes the server's reply write fail.
+    let _kept = left.try_clone().unwrap();
+    left.shutdown(Shutdown::Both).unwrap();
     drop(left);
     let mut next = client(scratch.path());
     next.write_all(request_line(4, "run", 4, filled()).as_bytes())
@@ -1150,11 +1163,19 @@ fn a_reply_for_a_client_that_left_reaches_only_that_client() {
     turns(&mut server, &mut held);
     server.ended(Outcome::Acked, None, None);
     turns(&mut server, &mut held);
+    let mut reader = BufReader::new(&next);
     let mut reply = String::new();
-    BufReader::new(&next).read_line(&mut reply).unwrap();
+    reader.read_line(&mut reply).unwrap();
     assert_eq!(
         parse_reply(reply.trim_end(), 4).unwrap().replied,
         Replied::Acked
+    );
+    // Each connection carries only its own reply.
+    next.set_nonblocking(true).unwrap();
+    let more = reader.fill_buf().map(<[u8]>::len);
+    assert_eq!(
+        more.map_err(|error| error.kind()),
+        Err(std::io::ErrorKind::WouldBlock)
     );
     assert_eq!(held.1, [3, 4]);
 }
@@ -1515,7 +1536,7 @@ fn a_fill_whose_owner_repeats_the_acknowledgment_of_id_0_appends_no_row_behind_t
 
 #[test]
 fn a_send_to_a_peer_that_left_ends_the_remote_with_the_channel_s_end_or_its_error() {
-    for unread in [false, true] {
+    for (unread, held) in [(false, true), (true, true), (true, false)] {
         let scratch = Scratch::new();
         let listener = UnixListener::bind(scratch.path().join(SOCKET)).unwrap();
         let (go, gone) = std::sync::mpsc::channel::<()>();
@@ -1529,23 +1550,42 @@ fn a_send_to_a_peer_that_left_ends_the_remote_with_the_channel_s_end_or_its_erro
             let acked = format!("{}\n", told(0, 9, "acked"));
             (&stream).write_all(acked.as_bytes()).unwrap();
             gone.recv().unwrap();
+            // While `kept` holds the peer's socket open, `Shutdown::Both` causes EOF on the remote read, and `Shutdown::Read` causes `BrokenPipe` on the remote write.
+            let how = if unread {
+                Shutdown::Read
+            } else {
+                Shutdown::Both
+            };
+            stream.shutdown(how).unwrap();
+            let kept = held.then(|| stream.try_clone().unwrap());
             drop((stream, reader));
             tell.send(()).unwrap();
+            kept
         });
         let mut remote = remote(scratch.path());
         assert_eq!(remote.start(0, asked(Op::Fill, 1, 1)), None);
         go.send(()).unwrap();
         let mut ended = Vec::new();
         remote.step(&mut ended);
-        assert_eq!(ended, [(0, Outcome::Acked)], "unread: {unread}");
+        assert_eq!(
+            ended,
+            [(0, Outcome::Acked)],
+            "unread: {unread}, held: {held}"
+        );
         go.send(()).unwrap();
         left.recv_timeout(Duration::from_secs(30)).unwrap();
         let sent = remote.call(asked(Op::Fill, 2, 1));
-        let ended = match unread {
-            false => "the channel ended",
-            true => "the channel: ConnectionReset",
+        // On Linux, closing the peer's last descriptor with the request unread can surface as `ConnectionReset` on a remote read or `BrokenPipe` on a remote write.
+        let ended: &[&str] = match (unread, held) {
+            (false, _) => &["the channel ended"],
+            (true, true) => &["the channel: BrokenPipe"],
+            (true, false) => &["the channel: ConnectionReset", "the channel: BrokenPipe"],
         };
-        assert_eq!(sent, Err(ended.to_owned()), "unread: {unread}");
+        let named = |error: &String| ended.contains(&error.as_str());
+        assert!(
+            sent.as_ref().is_err_and(named),
+            "unread: {unread}, held: {held}: {sent:?}"
+        );
         let later = remote.call(asked(Op::Fill, 3, 1));
         assert!(
             later.as_ref().is_err_and(|error| error.contains("earlier")),

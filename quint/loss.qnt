@@ -7,7 +7,13 @@
 /// an absent record for a create, and its reply may be lost after it commits. A provider create may make a volume,
 /// refuse for good or never arrive, and its reply may be lost; the provider keeps each token's outcome. Either
 /// reconciler or the operator may crash before any pending request of its step, the first one included; a request
-/// already sent stays committed.
+/// already sent stays committed. A volume record names the shard it belongs to, or none: the create under a receipt
+/// names the receipt's shard, a flip names its shard on the volume it activates and on the volume it displaces, and
+/// the retirement, the spare naming and the flip judge that name before they write. The record of a shard's first
+/// volume names none until a flip of its shard displaces it: shard 1's starts provisioned, the unused record
+/// `Reconciler::provision` leaves until the volume's first use, and shard 2's starts active. The operator also runs
+/// a step whose caller names the shard by hand (`typed`), the step that puts those judgments to another shard's
+/// volume.
 module loss {
   const BOUND: int
   /// A shard's replacement receipt for the generation after the first: the attempt, its phase (`open`, `issued`,
@@ -15,8 +21,9 @@ module loss {
   type Receipt = {exists: bool, attempt: int, phase: str, vol: int, held: bool, released: bool, ver: int}
   /// A shard record: its generation, active volume, spare (0 for none) and version.
   type ShardRec = {g: int, active: int, spare: int, ver: int}
-  /// A volume record: `ABSENT`, `PROVISIONED`, `ACTIVE` or `RETIRED`, and its version.
-  type VolRec = {state: int, ver: int}
+  /// A volume record: `ABSENT`, `PROVISIONED`, `ACTIVE` or `RETIRED`, its version, and the shard it names, 0 for
+  /// none.
+  type VolRec = {state: int, ver: int, shard: int}
   /// The control plane's view of a volume: the shard whose volume it is and its health.
   type Vol = {shard: int, health: str}
   /// The outcome a provider keeps for a token: `volume` with the volume it made, or `failed`.
@@ -28,9 +35,12 @@ module loss {
   /// started, which the invariants and witnesses read and no step does; the receipt it carries, which a flip clears
   /// at its shard reread and again when its fence is acknowledged, so the flip write counts only a receipt read after
   /// the fence; the receipt `abandon` observed; the shard and volume record versions its next write conditions on;
-  /// the volume it works on; and the spare its shard read showed, kept until its volume read.
+  /// `vshard`, the shard its volume read showed on the record, which a retirement judges after its shard read;
+  /// `dver`, the version a flip read on the record of the volume it displaces when that record does not name the
+  /// flip's shard yet, and 0 when the flip owes it no write; the volume it works on; and the spare its shard read
+  /// showed, kept until its volume read.
   type Proc = {op: str, shard: int, pc: str, lost: Set[int], others: int, seen: int, rc: Receipt, obs: Receipt,
-    sver: int, vver: int, vol: int, spare: int}
+    sver: int, vver: int, vshard: int, dver: int, vol: int, spare: int}
   type Step = {p: Proc, res: str}
   type Made = {shard: int, attempt: int, vol: int}
   /// A provider call with the receipt the caller carried, from its read or from its acknowledged issue write (its
@@ -41,17 +51,19 @@ module loss {
   /// carries a receipt from a read before it, and whether that read showed a hold of `vol`. A flip starts only over
   /// an existing receipt, so a read of the receipt always carries one.
   type Flip = {shard: int, vol: int, g: int, read: bool, readHeld: bool}
+  /// A committed retired-state write of `vol` by a step that was given `shard`.
+  type Retire = {shard: int, vol: int}
   /// The last action: a receipt write it committed (`rw`), whether that write opened an attempt, the receipt before
   /// and after it, whether the other shard had an impaired or lost volume when the step started (0 for an
-  /// environment action and for `release` and `flip`), the attempt of the receipt the process carries, and for a
-  /// provider call whether the provider returned a kept outcome.
+  /// environment action and for `release`, `flip` and `retire`), the attempt of the receipt the process carries,
+  /// for a provider call whether the provider returned a kept outcome, and the volume the process worked on.
   type Event = {act: str, proc: int, op: str, shard: int, pc: str, res: str, rw: bool, opens: bool, before: Receipt,
-    after: Receipt, seen: int, attempt: int, kept: bool}
+    after: Receipt, seen: int, attempt: int, kept: bool, vol: int}
   type State = {
     shards: int -> ShardRec, rcpts: int -> Receipt, vrecs: int -> VolRec, vols: int -> Vol, hostLost: Set[int],
     prov: (int, int) -> Outcome, next: int, procs: int -> Proc,
     issued: Set[(int, int)], made: Set[Made], recorded: Set[Made], calls: Set[Call], spares: Set[Flip],
-    flips: Set[Flip], ev: Event
+    flips: Set[Flip], retires: Set[Retire], ev: Event
   }
   var st: State
   var turn: int
@@ -61,6 +73,8 @@ module loss {
   pure val OPERATOR = 0
   pure val PROCS = Set(0, 1, 2)
   pure val OPS = Set("replacement", "create", "release", "abandon", "flip")
+  /// The steps whose shard a caller names by hand.
+  pure val TYPED = Set("retire", "flip")
   pure val RESULTS = Set("make", "fail", "drop")
   pure val AVAILABLE = "available"
   pure val IMPAIRED = "impaired"
@@ -69,15 +83,32 @@ module loss {
   pure val PROVISIONED = 1
   pure val ACTIVE = 2
   pure val RETIRED = 3
-  /// The receipt writes; the other writes are `provision`, `retire`, `fence`, `spare` and `flip`.
+  /// The receipt writes; the other writes are `provision`, `retire`, `fence`, `displace`, `spare` and `flip`.
   pure val RWRITES = Set("start", "latch", "hold", "issue", "record", "release", "raise")
   pure val NONE: Receipt = {exists: false, attempt: 0, phase: "", vol: 0, held: false, released: false, ver: 0}
   pure val IDLE: Proc = {op: "idle", shard: 0, pc: "", lost: Set(), others: 0, seen: 0, rc: NONE, obs: NONE, sver: 0,
-    vver: 0, vol: 0, spare: 0}
+    vver: 0, vshard: 0, dver: 0, vol: 0, spare: 0}
   /// The create token of a shard's attempt: the generation is the same for every receipt of the model.
   pure def token(shard: int, attempt: int): (int, int) = (shard, attempt)
   pure def go(p: Proc, pc: str): Step = {p: {...p, pc: pc}, res: ""}
   pure def done(res: str): Step = {p: IDLE, res: res}
+  /// A shard's first volume, the one its shard record names active at generation 1 and its flip displaces.
+  pure def first(shard: int): int = shard
+  /// The state the record of a shard's first volume starts in. Shard 1's reads provisioned: the unused record
+  /// `Reconciler::provision` leaves until the volume's first use, which the spare naming reads as unused and refuses
+  /// since it names no shard. Shard 2's reads active, a first volume in use.
+  pure def firstState(shard: int): int = if (shard == 1) PROVISIONED else ACTIVE
+  /// The state a flip's write leaves on the record of the volume it displaces: the higher of its state and active,
+  /// so a displaced volume never reads unused again.
+  pure def displacedState(state: int): int = if (state < ACTIVE) ACTIVE else state
+  pure def other(shard: int): int = if (shard == 1) 2 else 1
+  /// Whether a volume record that names `named` belongs to `shard`: the judgment of a retirement
+  /// (RETIRE-UNDER-NAMED-SHARD) and of a spare naming (NAME-UNDER-NAMED-SHARD), which refuse a record that names
+  /// another shard and a record that names none.
+  pure def belongs(named: int, shard: int): bool = named == shard
+  /// Whether a flip of `shard` may name its shard on a volume record that names `named` (NAME-UNDER-NAMED-SHARD):
+  /// it refuses a record that names another shard, and a record that names none passes.
+  pure def nameable(named: int, shard: int): bool = named == 0 or named == shard
   /// Whether `r` holds `vol` as the volume its create returned: the receipt check before a spare write or a flip.
   pure def heldAt(r: Receipt, vol: int): bool = r.held and r.phase == "created" and r.vol == vol
   /// The history record of a spare write or flip by `p` that commits over the shard record `rec`, judged on the
@@ -110,16 +141,20 @@ module loss {
     else if (p.pc == "release") {...p.rc, held: false, released: true, ver: p.rc.ver + 1}
     else nextAttempt(p.rc, p.others)
   pure def writes(p: Proc): bool =
-    RWRITES.contains(p.pc) or Set("provision", "retire", "fence", "spare", "flip").contains(p.pc)
+    RWRITES.contains(p.pc) or Set("provision", "retire", "fence", "displace", "spare", "flip").contains(p.pc)
   /// Whether the store commits the process's write: a create on an absent record, any other write at its version.
   pure def lands(s: State, p: Proc): bool =
     if (p.pc == "start") not(s.rcpts.get(p.shard).exists)
     else if (RWRITES.contains(p.pc)) s.rcpts.get(p.shard).ver == p.rc.ver
     else if (p.pc == "provision") s.vrecs.get(p.vol).state == ABSENT
     else if (p.pc == "retire" or p.pc == "fence") s.vrecs.get(p.vol).ver == p.vver
+    else if (p.pc == "displace") s.vrecs.get(first(p.shard)).ver == p.dver
     else s.shards.get(p.shard).ver == p.sver
   /// The store after the process's write commits. A flip write stores generation 2, the one after the generation 1
-  /// its step's shard reread admits, whatever the stored record holds when the write commits.
+  /// its step's shard reread admits, whatever the stored record holds when the write commits. The create's volume
+  /// record names the shard of its receipt; the flip's `fence` write names the flip's shard on the spare it
+  /// activates, and its `displace` write names it on the first volume it displaces and leaves that record at or past
+  /// active; a retired-state write keeps the name.
   pure def committed(s: State, p: Proc): State =
     if (RWRITES.contains(p.pc)) {
       val r = receiptWrite(p)
@@ -128,9 +163,15 @@ module loss {
         recorded: if (p.pc == "record") s.recorded.union(Set({shard: p.shard, attempt: r.attempt, vol: r.vol}))
           else s.recorded}
     }
-    else if (p.pc == "provision") {...s, vrecs: s.vrecs.set(p.vol, {state: PROVISIONED, ver: 1})}
-    else if (p.pc == "retire") {...s, vrecs: s.vrecs.set(p.vol, {state: RETIRED, ver: p.vver + 1})}
-    else if (p.pc == "fence") {...s, vrecs: s.vrecs.set(p.vol, {...s.vrecs.get(p.vol), ver: p.vver + 1})}
+    else if (p.pc == "provision") {...s, vrecs: s.vrecs.set(p.vol, {state: PROVISIONED, ver: 1, shard: p.shard})}
+    else if (p.pc == "retire") {...s,
+      vrecs: s.vrecs.set(p.vol, {...s.vrecs.get(p.vol), state: RETIRED, ver: p.vver + 1}),
+      retires: s.retires.union(Set({shard: p.shard, vol: p.vol}))}
+    else if (p.pc == "fence") {...s,
+      vrecs: s.vrecs.set(p.vol, {...s.vrecs.get(p.vol), shard: p.shard, ver: p.vver + 1})}
+    else if (p.pc == "displace") {...s,
+      vrecs: s.vrecs.set(first(p.shard), {state: displacedState(s.vrecs.get(first(p.shard)).state), shard: p.shard,
+        ver: p.dver + 1})}
     else if (p.pc == "spare") {...s, shards: s.shards.set(p.shard, {...s.shards.get(p.shard), spare: p.vol, ver: p.sver + 1}),
       spares: s.spares.union(Set(activation(p, s.shards.get(p.shard))))}
     else {...s, shards: s.shards.set(p.shard, {g: 2, active: p.vol, spare: 0, ver: p.sver + 1}),
@@ -139,9 +180,10 @@ module loss {
   pure def acked(p: Proc): Step =
     if (p.pc == "issue") go({...p, rc: receiptWrite(p)}, "call")
     else if (p.pc == "provision") go(p, "record")
-    else if (p.pc == "retire") go({...p, vver: 0}, "current")
+    else if (p.pc == "retire") (if (p.op == "abandon") go({...p, vver: 0}, "current") else done("retire"))
     else if (p.pc == "spare") go(p, "reread")
-    else if (p.pc == "fence") go({...p, vver: 0, rc: NONE}, "recheck")
+    else if (p.pc == "fence") go({...p, vver: 0, rc: NONE}, if (p.dver > 0) "displace" else "recheck")
+    else if (p.pc == "displace") go({...p, dver: 0}, "recheck")
     else if (p.pc == "latch" or p.pc == "hold") done("held")
     else done(p.pc)
   /// The process after its write is refused on its condition.
@@ -151,6 +193,7 @@ module loss {
     val r = s.rcpts.get(p.shard)
     val rec = s.shards.get(p.shard)
     val vrec = s.vrecs.get(p.vol)
+    val displaced = s.vrecs.get(first(p.shard))
     if (p.op == "replacement" and p.pc == "shard")
       if (rec.g != 1) done("outside")
       else if (not(evidence(s, p, rec))) done("retain")
@@ -169,7 +212,7 @@ module loss {
       else if (p.rc.phase == "open") (if (rec.g == 1) go(p, "issue") else done("stale"))
       else go(p, "call")
     else if (p.op == "create" and p.pc == "provRead")
-      if (vrec.state == PROVISIONED) go(p, "record") else go(p, "reread")
+      if (vrec.state == PROVISIONED and vrec.shard == p.shard) go(p, "record") else go(p, "reread")
     else if (p.op == "create")
       done(if (r.phase == "created" and r.vol == p.vol and not(r.held)) "created"
         else if (r == p.rc) "conflict" else "stale")
@@ -181,9 +224,18 @@ module loss {
         go({...p, lost: Set(), obs: r, vol: r.vol}, "volume")
       else done("nothing")
     else if (p.op == "abandon" and p.pc == "volume")
-      if (vrec.state == RETIRED) go(p, "current") else go({...p, vver: vrec.ver}, "named")
-    else if (p.op == "abandon" and p.pc == "named")
-      if (rec.active == p.vol or rec.spare == p.vol) done("named") else go(p, "retire")
+      if (vrec.state == RETIRED) go(p, "current") else go({...p, vver: vrec.ver, vshard: vrec.shard}, "named")
+    else if (p.op == "retire" and p.pc == "volume")
+      if (vrec.state == ABSENT) done("absent")
+      else go({...p, vver: vrec.ver, vshard: vrec.shard}, if (vrec.state == RETIRED) "settle" else "named")
+    else if (p.pc == "named")
+      if (rec.active == p.vol or rec.spare == p.vol) done("named")
+      else if (not(belongs(p.vshard, p.shard))) done("foreign")
+      else go(p, "retire")
+    else if (p.op == "retire")
+      if (rec.active == p.vol) done("named")
+      else if (not(belongs(p.vshard, p.shard))) done("foreign")
+      else done("settled")
     else if (p.op == "abandon" and p.pc == "current")
       if (r.attempt == p.obs.attempt + 1 and r.phase == "open") done("replayed")
       else if (r.attempt == p.obs.attempt and r.phase == "created" and r.vol == p.vol and r.held) done("held")
@@ -198,6 +250,7 @@ module loss {
     else if (p.op == "flip" and p.pc == "volume")
       if (vrec.state != PROVISIONED) done("conflict")
       else if (p.spare == p.vol) go(p, "reread")
+      else if (not(belongs(vrec.shard, p.shard))) done("foreign")
       else go(p, "receipt")
     else if (p.op == "flip" and p.pc == "receipt")
       if (heldAt(r, p.vol)) done("held") else go({...p, rc: r}, "spare")
@@ -205,7 +258,12 @@ module loss {
       if (rec.g != 1) done("past") else if (rec.spare != p.vol) done("conflict")
       else go({...p, sver: rec.ver, rc: NONE, spare: 0}, "unused")
     else if (p.op == "flip" and p.pc == "unused")
-      if (vrec.state == PROVISIONED) go({...p, vver: vrec.ver}, "fence") else done("conflict")
+      if (vrec.state != PROVISIONED) done("conflict")
+      else if (not(nameable(vrec.shard, p.shard))) done("foreign")
+      else go({...p, vver: vrec.ver}, "displaced")
+    else if (p.op == "flip" and p.pc == "displaced")
+      if (not(nameable(displaced.shard, p.shard))) done("foreign")
+      else go({...p, dver: if (displaced.shard == p.shard) 0 else displaced.ver}, "fence")
     else
       if (heldAt(r, p.vol)) done("held") else go({...p, rc: r}, "flip")
   }
@@ -216,20 +274,21 @@ module loss {
     val a = if (rw) after.rcpts.get(proc.shard) else NONE
     {act: act, proc: p, op: proc.op, shard: proc.shard, pc: proc.pc, res: res, rw: rw,
       opens: rw and (not(b.exists) or a.attempt != b.attempt), before: b, after: a, seen: proc.seen,
-      attempt: proc.rc.attempt, kept: false}
+      attempt: proc.rc.attempt, kept: false, vol: proc.vol}
   }
   /// The event of an environment action on volume or host `id`.
   pure def envEvent(act: str, id: int): Event =
     {act: act, proc: 0, op: "", shard: id, pc: "", res: "", rw: false, opens: false, before: NONE, after: NONE,
-      seen: 0, attempt: 0, kept: false}
+      seen: 0, attempt: 0, kept: false, vol: 0}
   action init = all {
     st' = {
       shards: SHARDS.mapBy(s => {g: 1, active: s, spare: 0, ver: 1}),
       rcpts: SHARDS.mapBy(_ => NONE),
-      vrecs: SHARDS.mapBy(_ => {state: ACTIVE, ver: 1}),
+      vrecs: SHARDS.mapBy(s => {state: firstState(s), ver: 1, shard: 0}),
       vols: SHARDS.mapBy(s => {shard: s, health: AVAILABLE}),
       hostLost: Set(), prov: Map(), next: 3, procs: PROCS.mapBy(_ => IDLE),
-      issued: Set(), made: Set(), recorded: Set(), calls: Set(), spares: Set(), flips: Set(), ev: envEvent("init", 0)
+      issued: Set(), made: Set(), recorded: Set(), calls: Set(), spares: Set(), flips: Set(), retires: Set(),
+      ev: envEvent("init", 0)
     },
     turn' = 0
   }
@@ -251,6 +310,22 @@ module loss {
     all {PROCS.contains(p), OPS.contains(op), SHARDS.contains(shard), count, st.procs.get(p).op == "idle",
       (p == OPERATOR) == (op == "release"), op == "flip" implies started.vol != 0,
       st' = {...st, procs: st.procs.set(p, started), ev: event("begin", p, started, "", st, st, false)}
+    }
+  }
+  /// The operator starts a step whose caller names the shard by hand: the retirement of `vol` under `shard`, for a
+  /// volume of the other shard or for the shard's own first volume once the control plane reported it lost, or the
+  /// flip steps under `shard` for the volume the other shard's receipt records as created or for the other shard's
+  /// first volume. The step takes no observation and carries no receipt.
+  action typed(op: str, shard: int, vol: int): bool = {
+    val theirs = receipts.get(other(shard))
+    val started = {...IDLE, op: op, shard: shard, pc: if (op == "flip") "shard" else "volume", vol: vol}
+    all {TYPED.contains(op), SHARDS.contains(shard), volumes.keys().contains(vol), count,
+      processes.get(OPERATOR).op == "idle",
+      op == "retire" implies (volumes.get(vol).shard != shard
+        or (vol == first(shard) and volumes.get(vol).health == LOST)),
+      op == "flip" implies ((theirs.phase == "created" and theirs.vol == vol) or vol == first(other(shard))),
+      st' = {...st, procs: processes.set(OPERATOR, started),
+        ev: {...envEvent("typed", shard), op: op, pc: started.pc, vol: vol}}
     }
   }
   /// The process's next store request reaches the store and its reply returns.
@@ -302,7 +377,7 @@ module loss {
     val stored = {...st,
       prov: if (known or result == "drop") st.prov else st.prov.put(t, out),
       vols: if (makes) st.vols.put(st.next, {shard: proc.shard, health: AVAILABLE}) else st.vols,
-      vrecs: if (makes) st.vrecs.put(st.next, {state: ABSENT, ver: 0}) else st.vrecs,
+      vrecs: if (makes) st.vrecs.put(st.next, {state: ABSENT, ver: 0, shard: 0}) else st.vrecs,
       next: if (makes) st.next + 1 else st.next,
       made: if (makes) st.made.union(Set({shard: proc.shard, attempt: proc.rc.attempt, vol: st.next})) else st.made,
       calls: st.calls.union(Set({shard: proc.shard, attempt: proc.rc.attempt, phase: proc.rc.phase,
@@ -337,20 +412,36 @@ module loss {
   }
   /// The last action, which the event statements and the witnesses read.
   val ev = st.ev
+  /// The parts of the state that the statements, the witnesses and the typed step read. They read each through
+  /// its definition, as they read the last action through `ev`: Quint hands Apalache each case as one JSON
+  /// string that repeats the type of `st` at every mention of `st`.
+  val shardRecs = st.shards
+  val receipts = st.rcpts
+  val volRecs = st.vrecs
+  val volumes = st.vols
+  val processes = st.procs
+  val madeVols = st.made
+  val providerCalls = st.calls
+  val recordedVols = st.recorded
+  val flipWrites = st.flips
+  val spareWrites = st.spares
+  val issuedTokens = st.issued
+  val retireWrites = st.retires
+  val lostHosts = st.hostLost
   /// A shard has a receipt only when the control plane reported its first active volume lost: the replacement
   /// step's decision reads volume loss alone.
-  val receiptNeedsLoss = SHARDS.forall(s => st.rcpts.get(s).exists implies st.vols.get(s).health == LOST)
+  val receiptNeedsLoss = SHARDS.forall(s => receipts.get(s).exists implies volumes.get(s).health == LOST)
   /// A provider call names only such a shard: the create step's receipt read refuses an absent receipt.
-  val callNeedsLoss = SHARDS.forall(s => st.calls.exists(c => c.shard == s) implies st.vols.get(s).health == LOST)
+  val callNeedsLoss = SHARDS.forall(s => providerCalls.exists(c => c.shard == s) implies volumes.get(s).health == LOST)
   /// A generation changes only for such a shard: a flip starts only for a volume a receipt records.
-  val flipNeedsLoss = SHARDS.forall(s => st.shards.get(s).g > 1 implies st.vols.get(s).health == LOST)
+  val flipNeedsLoss = SHARDS.forall(s => shardRecs.get(s).g > 1 implies volumes.get(s).health == LOST)
   /// No receipt, provider call or generation change for a shard whose first active volume the control plane never
   /// reported lost: a host loss alone creates nothing.
   val HostLossCreatesNothing = receiptNeedsLoss and callNeedsLoss and flipNeedsLoss
   /// The last action is a replacement or create step's read of an existing unheld, unreleased receipt in a step that
   /// started beside an impaired or lost volume of the other shard: a read after which a latch is due.
   val latchDue = {
-    val r = st.rcpts.get(ev.shard)
+    val r = receipts.get(ev.shard)
     ev.act == "read" and ev.pc == "receipt" and Set("replacement", "create").contains(ev.op)
       and ev.seen > 0 and r.exists and not(r.held) and not(r.released)
   }
@@ -358,20 +449,20 @@ module loss {
   /// shard holds it unless the operator released the replacement.
   val opensHeld = ev.opens and ev.seen > 0 and not(ev.after.released) implies ev.after.held
   /// A step whose receipt read shows a latch due goes on to write it.
-  val latchFollows = latchDue implies Set("latch", "hold").contains(st.procs.get(ev.proc).pc)
+  val latchFollows = latchDue implies Set("latch", "hold").contains(processes.get(ev.proc).pc)
   /// A committed latch leaves the receipt held at the same attempt, phase and volume.
   val latchKeeps = ev.rw and Set("latch", "hold").contains(ev.pc)
     implies ev.after.held and flagsOnly(ev.before, ev.after)
   /// No provider call comes from a step that started beside an impaired or lost volume of the other shard, unless
   /// the receipt the step carries is released.
-  val callNeedsIsolation = st.calls.forall(c => c.seen == 0 or c.released)
+  val callNeedsIsolation = providerCalls.forall(c => c.seen == 0 or c.released)
   /// A write holds a receipt only in a step that started beside an impaired or lost volume of the other shard: a
   /// loss observed alone is never held.
   val holdNeedsImpairment = ev.rw and not(ev.before.held) and ev.after.held implies ev.seen > 0
   /// A loss beside an impaired or lost volume of the other shard holds the replacement, and only such a loss does.
   val CorrelatedHold = opensHeld and latchFollows and latchKeeps and callNeedsIsolation and holdNeedsImpairment
   /// Every provider call follows a receipt read that showed no hold.
-  val HeldReadCreatesNothing = st.calls.forall(c => not(c.readHeld))
+  val HeldReadCreatesNothing = providerCalls.forall(c => not(c.readHeld))
   /// Only the operator's write clears a hold, and it marks the receipt released at the same attempt, phase and
   /// volume.
   val clearIsRelease = ev.rw and ev.before.held and not(ev.after.held)
@@ -381,57 +472,78 @@ module loss {
     implies ev.proc == OPERATOR and ev.before.held and not(ev.after.held)
   val OnlyOperatorReleases = clearIsRelease and markIsRelease
   /// A released receipt is unheld.
-  val releasedUnheld = SHARDS.forall(s => st.rcpts.get(s).released implies not(st.rcpts.get(s).held))
+  val releasedUnheld = SHARDS.forall(s => receipts.get(s).released implies not(receipts.get(s).held))
   /// A write over a released receipt leaves it released.
   val releaseStays = ev.rw and ev.before.released implies ev.after.released
   val ReleaseIsFinal = releasedUnheld and releaseStays
   /// The receipt a provider call's step carries, from its acknowledged issue write or its read of an issued
   /// receipt, shows the attempt issued.
-  val callCarriesIssued = st.calls.forall(c => c.phase == "issued")
+  val callCarriesIssued = providerCalls.forall(c => c.phase == "issued")
   /// Every provider call under a token follows the committed `issued` write of its attempt.
-  val callFollowsIssue = st.calls.forall(c => st.issued.contains(token(c.shard, c.attempt)))
+  val callFollowsIssue = providerCalls.forall(c => issuedTokens.contains(token(c.shard, c.attempt)))
   val CreateAfterIssue = callCarriesIssued and callFollowsIssue
   /// One token makes at most one volume.
-  val OneVolumePerToken = st.made.forall(m => st.made.forall(n =>
+  val OneVolumePerToken = madeVols.forall(m => madeVols.forall(n =>
     (m.shard == n.shard and m.attempt == n.attempt) implies m.vol == n.vol))
   /// A receipt's attempt moves past an earlier one only when the provider kept a refusal for that attempt's token or
   /// the volume it made is retired.
   val advanceIsTerminal = SHARDS.forall(s =>
-    1.to(st.rcpts.get(s).attempt - 1).forall(a => terminal(st, s, a)))
+    1.to(receipts.get(s).attempt - 1).forall(a => terminal(st, s, a)))
   /// Only a volume the control plane reported lost is retired.
   val retiredIsLost =
-    st.vrecs.keys().forall(v => st.vrecs.get(v).state == RETIRED implies st.vols.get(v).health == LOST)
+    volRecs.keys().forall(v => volRecs.get(v).state == RETIRED implies volumes.get(v).health == LOST)
   val AttemptAdvancesOnlyOnTerminal = advanceIsTerminal and retiredIsLost
   /// A volume a token made is recorded before the receipt moves past that token's attempt.
   val madeIsRecorded =
-    st.made.forall(m => st.rcpts.get(m.shard).attempt == m.attempt or st.recorded.contains(m))
+    madeVols.forall(m => receipts.get(m.shard).attempt == m.attempt or recordedVols.contains(m))
   /// A created receipt records a volume its attempt's token made.
-  val createdIsMade = SHARDS.forall(s => st.rcpts.get(s).phase == "created"
-    implies st.made.contains({shard: s, attempt: st.rcpts.get(s).attempt, vol: st.rcpts.get(s).vol}))
+  val createdIsMade = SHARDS.forall(s => receipts.get(s).phase == "created"
+    implies madeVols.contains({shard: s, attempt: receipts.get(s).attempt, vol: receipts.get(s).vol}))
   /// A created receipt records a volume whose volume record exists: the create step writes that record first.
-  val recordedHasRecord = SHARDS.forall(s => st.rcpts.get(s).phase == "created"
-    implies st.vrecs.keys().contains(st.rcpts.get(s).vol) and st.vrecs.get(st.rcpts.get(s).vol).state != ABSENT)
+  val recordedHasRecord = SHARDS.forall(s => receipts.get(s).phase == "created"
+    implies volRecs.keys().contains(receipts.get(s).vol) and volRecs.get(receipts.get(s).vol).state != ABSENT)
   val EveryVolumeRecorded = madeIsRecorded and createdIsMade and recordedHasRecord
   /// Every spare write of a volume follows a receipt read that showed no hold of that volume.
-  val spareReadUnheld = st.spares.forall(f => f.read and not(f.readHeld))
+  val spareReadUnheld = spareWrites.forall(f => f.read and not(f.readHeld))
   /// Every flip of a volume follows a receipt read, after its fence, that showed no hold of that volume.
-  val flipReadUnheld = st.flips.forall(f => f.read and not(f.readHeld))
+  val flipReadUnheld = flipWrites.forall(f => f.read and not(f.readHeld))
   /// No activated replacement is retired.
   val activeNotRetired =
-    SHARDS.forall(s => st.shards.get(s).g > 1 implies st.vrecs.get(st.shards.get(s).active).state != RETIRED)
+    SHARDS.forall(s => shardRecs.get(s).g > 1 implies volRecs.get(shardRecs.get(s).active).state != RETIRED)
   /// Every committed flip replaced a shard record of the first generation, so a shard flips at most once: one flip
   /// activates one replacement.
-  val activatesOnce = st.flips.forall(f => f.g == 1)
+  val activatesOnce = flipWrites.forall(f => f.g == 1)
   val ActivatesOnlyUnheld = spareReadUnheld and flipReadUnheld and activeNotRetired and activatesOnce
+  /// The record of a volume a token made names the shard of that token's receipt, from the write that stores it on:
+  /// the create names it, and no later write names another shard or none.
+  val madeKeepsShard = madeVols.forall(m =>
+    volRecs.get(m.vol).state == ABSENT or volRecs.get(m.vol).shard == m.shard)
+  /// Once a shard's generation moved, the record of the volume it activated and the record of the volume it
+  /// displaced both name that shard.
+  val flipNamesShard = SHARDS.forall(s => shardRecs.get(s).g > 1
+    implies volRecs.get(first(s)).shard == s and volRecs.get(shardRecs.get(s).active).shard == s)
+  /// Once a shard's generation moved, the record of the volume it displaced reads active or retired: the flip's
+  /// write that names the shard on it leaves it at or past active, whatever state it read.
+  val displacedLeftActive = SHARDS.forall(s => shardRecs.get(s).g > 1 implies volRecs.get(first(s)).state >= ACTIVE)
+  val ShardFromRecords = madeKeepsShard and flipNamesShard and displacedLeftActive
+  /// Every committed retired-state write was made by a step given the shard the volume's record names.
+  val retireNamesShard = retireWrites.forall(r => volRecs.get(r.vol).shard == r.shard)
+  /// No volume that a shard record names active is retired.
+  val namedActiveNotRetired = SHARDS.forall(s => volRecs.get(shardRecs.get(s).active).state != RETIRED)
+  val RetireUnderNamedShard = retireNamesShard and namedActiveNotRetired
+  /// A volume that a shard record names spare has a record that names that shard.
+  val NameUnderNamedShard = SHARDS.forall(s =>
+    shardRecs.get(s).spare != 0 implies volRecs.get(shardRecs.get(s).spare).shard == s)
   val safety = HostLossCreatesNothing and CorrelatedHold and HeldReadCreatesNothing and OnlyOperatorReleases
     and ReleaseIsFinal and CreateAfterIssue and OneVolumePerToken and AttemptAdvancesOnlyOnTerminal
-    and EveryVolumeRecorded and ActivatesOnlyUnheld
+    and EveryVolumeRecorded and ActivatesOnlyUnheld and ShardFromRecords and RetireUnderNamedShard
+    and NameUnderNamedShard
 
   /// A replacement step retains the active volume of a shard whose host is lost.
-  val witnessHostLossRetains = ev.op == "replacement" and ev.res == "retain" and st.hostLost.contains(ev.shard)
+  val witnessHostLossRetains = ev.op == "replacement" and ev.res == "retain" and lostHosts.contains(ev.shard)
   /// A replacement step retains an impaired active volume.
   val witnessImpairedRetains = ev.op == "replacement" and ev.res == "retain"
-    and st.vols.get(ev.shard).health == IMPAIRED
+    and volumes.get(ev.shard).health == IMPAIRED
   val witnessIsolatedStart = ev.rw and ev.pc == "start" and not(ev.after.held)
   val witnessCorrelatedStart = ev.rw and ev.pc == "start" and ev.after.held
   val witnessLatchDue = latchDue
@@ -448,19 +560,19 @@ module loss {
   /// shard.
   val witnessOpensOverReleased = ev.opens and ev.before.released and ev.seen > 0
   /// A provider call by a step whose issued read predates the hold the receipt now carries.
-  val witnessCallOverLatchedHold = ev.act == "call" and st.rcpts.get(ev.shard).held
+  val witnessCallOverLatchedHold = ev.act == "call" and receipts.get(ev.shard).held
   val witnessIssued = ev.rw and ev.pc == "issue"
   val witnessMade = ev.act == "call" and ev.res == "volume" and not(ev.kept)
   val witnessProviderFailed = ev.act == "call" and ev.res == "failed" and not(ev.kept)
   /// The provider made a volume for a new token and the reply was lost.
   val witnessMadeUnknown = ev.act == "call" and ev.res == "unknown" and not(ev.kept)
-    and st.made.exists(m => m.shard == ev.shard and m.attempt == ev.attempt)
+    and madeVols.exists(m => m.shard == ev.shard and m.attempt == ev.attempt)
   /// A repeat of a token returns the volume the token made.
   val witnessKeptVolume = ev.act == "call" and ev.kept and ev.res == "volume"
   val witnessKeptFailed = ev.act == "call" and ev.kept and ev.res == "failed"
   /// A call under the token of an attempt the receipt has moved past, a token that made a volume.
-  val witnessStaleToken = ev.act == "call" and ev.attempt < st.rcpts.get(ev.shard).attempt
-    and st.made.exists(m => m.shard == ev.shard and m.attempt == ev.attempt)
+  val witnessStaleToken = ev.act == "call" and ev.attempt < receipts.get(ev.shard).attempt
+    and madeVols.exists(m => m.shard == ev.shard and m.attempt == ev.attempt)
   val witnessRecorded = ev.rw and ev.pc == "record"
   /// A create step's write of its volume fails its condition, as after a hold latched over its issued read.
   val witnessRecordRefused = ev.act == "write" and ev.pc == "record" and ev.res == "condition"
@@ -474,38 +586,65 @@ module loss {
   val witnessAbandonOpensHeld = ev.rw and ev.op == "abandon" and ev.opens and ev.after.held
   /// The next attempt's token makes a volume after the first attempt's volume was recorded.
   val witnessNextTokenMakes = witnessMade and ev.attempt == 2
-    and st.recorded.exists(m => m.shard == ev.shard and m.attempt == 1)
+    and recordedVols.exists(m => m.shard == ev.shard and m.attempt == 1)
   /// An abandon step finds the next attempt an earlier abandon step opened.
   val witnessAbandonReplayed = ev.op == "abandon" and ev.res == "replayed"
   /// An abandon step refuses a hold latched over the volume it observed.
   val witnessAbandonHeld = ev.op == "abandon" and ev.res == "held"
   /// A create step's volume record create is refused and its read finds the record provisioned.
-  val witnessProvisionFound = ev.pc == "provRead" and st.procs.get(ev.proc).pc == "record"
+  val witnessProvisionFound = ev.pc == "provRead" and processes.get(ev.proc).pc == "record"
   val witnessSpareNamed = ev.act == "write" and ev.pc == "spare" and ev.res == "ok"
   /// A create step's volume record create is refused and its read finds the record retired.
-  val witnessProvisionRetired = ev.pc == "provRead" and st.procs.get(ev.proc).pc == "reread"
-    and st.vrecs.get(st.procs.get(ev.proc).vol).state == RETIRED
+  val witnessProvisionRetired = ev.pc == "provRead" and processes.get(ev.proc).pc == "reread"
+    and volRecs.get(processes.get(ev.proc).vol).state == RETIRED
   /// A flip step finds its volume already named the spare and goes on to the flip with no spare write.
-  val witnessFlipOverNamedSpare = ev.op == "flip" and ev.pc == "volume" and st.procs.get(ev.proc).pc == "reread"
+  val witnessFlipOverNamedSpare = ev.op == "flip" and ev.pc == "volume" and processes.get(ev.proc).pc == "reread"
   val witnessFlipped = ev.op == "flip" and ev.pc == "flip" and ev.res == "flip"
   /// A flip write fails its condition after the other reconciler's flip committed.
   val witnessFlipRefused = ev.op == "flip" and ev.pc == "flip" and ev.res == "condition"
-    and st.shards.get(ev.shard).g > 1
+    and shardRecs.get(ev.shard).g > 1
   /// A retirement write fails its condition while a volume record the flip's fence raised stays provisioned.
   val witnessFenceRefusesRetire = ev.pc == "retire" and ev.res == "condition"
-    and st.vrecs.keys().exists(v => st.vrecs.get(v).state == PROVISIONED and st.vrecs.get(v).ver > 1)
+    and volRecs.keys().exists(v => volRecs.get(v).state == PROVISIONED and volRecs.get(v).ver > 1)
   val witnessFlipRefusesHeld = ev.op == "flip" and ev.res == "held"
   /// An abandon step refuses a lost volume the flip activated.
-  val witnessAbandonNamedActive = ev.op == "abandon" and ev.res == "named" and st.shards.get(ev.shard).g > 1
+  val witnessAbandonNamedActive = ev.op == "abandon" and ev.res == "named" and shardRecs.get(ev.shard).g > 1
   /// An abandon step refuses a lost volume a flip named spare before the flip commits.
-  val witnessAbandonNamedSpare = ev.op == "abandon" and ev.res == "named" and st.shards.get(ev.shard).g == 1
-    and st.shards.get(ev.shard).spare != 0
+  val witnessAbandonNamedSpare = ev.op == "abandon" and ev.res == "named" and shardRecs.get(ev.shard).g == 1
+    and shardRecs.get(ev.shard).spare != 0
   /// A release finds no receipt.
-  val witnessReleaseAbsent = ev.op == "release" and ev.res == "absent" and not(st.rcpts.get(ev.shard).exists)
+  val witnessReleaseAbsent = ev.op == "release" and ev.res == "absent" and not(receipts.get(ev.shard).exists)
   /// A release finds an existing receipt unheld and writes nothing.
-  val witnessReleaseUnheld = ev.op == "release" and ev.res == "unheld" and st.rcpts.get(ev.shard).exists
-    and not(st.rcpts.get(ev.shard).held)
-  val witnessBothHeld = SHARDS.forall(s => st.rcpts.get(s).held)
+  val witnessReleaseUnheld = ev.op == "release" and ev.res == "unheld" and receipts.get(ev.shard).exists
+    and not(receipts.get(ev.shard).held)
+  val witnessBothHeld = SHARDS.forall(s => receipts.get(s).held)
+  /// A typed retirement refuses a volume whose record names no shard.
+  val witnessRetireForeignUnnamed = ev.op == "retire" and ev.res == "foreign" and volRecs.get(ev.vol).shard == 0
+  /// A typed retirement refuses a volume short of retired whose record names the other shard.
+  val witnessRetireForeignNamed = ev.op == "retire" and ev.pc == "named" and ev.res == "foreign"
+    and volRecs.get(ev.vol).shard != 0
+  /// A typed retirement refuses a retired volume whose record names the other shard.
+  val witnessRetireForeignRetired = ev.op == "retire" and ev.pc == "settle" and ev.res == "foreign"
+  /// A typed retirement refuses the shard's own first volume while the shard record names it active.
+  val witnessRetireNamed = ev.op == "retire" and ev.res == "named"
+  /// A typed retirement retires the volume a flip displaced, under the shard that flip named on it.
+  val witnessDisplacedRetired = ev.op == "retire" and ev.pc == "retire" and ev.res == "retire"
+  /// A typed retirement finds the displaced volume retired and writes no retired state.
+  val witnessRetireSettled = ev.op == "retire" and ev.res == "settled"
+  /// A typed retirement finds no record of a volume the provider made.
+  val witnessRetireAbsent = ev.op == "retire" and ev.res == "absent"
+  /// A typed flip step refuses to name spare a volume whose record names the other shard.
+  val witnessSpareForeign = ev.op == "flip" and ev.pc == "volume" and ev.res == "foreign"
+    and volRecs.get(ev.vol).shard != 0
+  /// A typed flip step refuses to name spare an unused volume whose record names no shard: the other shard's first
+  /// volume, provisioned.
+  val witnessSpareUnnamed = ev.op == "flip" and ev.pc == "volume" and ev.res == "foreign"
+    and volRecs.get(ev.vol) == {state: PROVISIONED, ver: 1, shard: 0}
+  /// A flip names its shard on the volume it displaces.
+  val witnessDisplacedNamed = ev.act == "write" and ev.pc == "displace" and ev.res == "ok"
+  /// A flip finds the volume it displaces named by the other reconciler's flip and owes it no write.
+  val witnessDisplacedFoundNamed = ev.op == "flip" and ev.pc == "displaced" and processes.get(ev.proc).pc == "fence"
+    and processes.get(ev.proc).dver == 0
 
   action starts = {
     nondet p = PROCS.oneOf()
@@ -531,5 +670,11 @@ module loss {
     nondet h = HOSTS.oneOf()
     hostLoss(h)
   }
-  action step = any {starts, requests, calls, health, hosts}
+  action hands = {
+    nondet op = TYPED.oneOf()
+    nondet shard = SHARDS.oneOf()
+    nondet vol = volumes.keys().oneOf()
+    typed(op, shard, vol)
+  }
+  action step = any {starts, requests, calls, health, hosts, hands}
 }

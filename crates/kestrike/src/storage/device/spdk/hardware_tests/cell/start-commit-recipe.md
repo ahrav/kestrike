@@ -15,10 +15,13 @@ The harness is five things:
 
 The start checkout also resolves the kind's dependency set, which every later build of the kind is held to.
 
-`cell/binding.rs` is the one file of the executor that names an item of the crate's `bind` module: the owner
-lock, the host's roots, the mappings record, the controller, the bind request, the manifest and the binder.
-`cell/binding_start.rs` holds the same items against the bind module of the start commit. No `mod` line
-names it, so the tree of this commit compiles `cell/binding.rs` and leaves `cell/binding_start.rs` as text.
+Two files of the executor may name an item of the crate's `bind` module, and no other does: `cell/binding.rs`, the
+binding file's head form, and `cell/binding/kinds.rs`, the other kinds' file that the one line `mod kinds;` of
+`cell/binding.rs` names. `cell/binding.rs` names the owner lock, the host's roots, the mappings record, the
+controller, the bind request, the manifest and the binder. `cell/binding_start.rs` holds the same items against the
+bind module of the start commit and holds no `mod kinds;` line. No `mod` line names it, so the tree of this commit
+compiles `cell/binding.rs` with the other kinds' file and leaves `cell/binding_start.rs` as text, and the start tree,
+where `cell/binding_start.rs` stands in the place of `cell/binding.rs`, leaves the other kinds' file as text.
 
 The binding file is also the one file of the executor that names an item of the soak module which the start
 commit lacks, and the rigs' other files call each of them through it. The two forms differ in these rows:
@@ -42,12 +45,12 @@ with the code `mappings`, ahead of the soak store, and the start commit's mappin
 baseline measured on the start form and a run on the head form are therefore both runs on `ebs`, where the head
 form's rig draws a tenancy with no store handle, its window check reads open off the record basis, and its format
 and replay are the volume's own, so the two differ by none of those calls. The head form makes those calls on
-single reach in its simulated cases alone (`cell/owner_reach_tests.rs` over `cell/sim.rs`), which the start tree
+single reach in its simulated cases alone (`cell/owner_tests/reach.rs` over `cell/sim.rs`), which the start tree
 keeps as text.
 
 `head_form!` holds what the start commit's crate cannot express in two files: the simulated rig's statement of
 single reach (`cell/sim.rs`) and the module line of the owner's single-reach cases (`cell/owner_tests.rs`, whose
-module `cell/owner_reach_tests.rs` the start tree keeps as text).
+module `cell/owner_tests/reach.rs` the start tree keeps as text).
 The case `binding_tests::the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file` holds one use in
 each of those two files and none in any other file of this directory. The capped driver's forward of the
 single-reach statement (`cell/cap.rs`) names `forward_single_reach!` alone, whose body and case stand in the

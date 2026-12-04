@@ -338,13 +338,34 @@ constructs below no file is excluded: every file the declarations found
 would exclude counts as production, and the report names the first
 construct, by path and then by line, under `stop`. A link is named by
 its own path; a path attribute that names it is no construct by that.
+That reading of the `.rs` files holds a link whose name ends in `.rs`
+to the checkout and reads no file through it; the file it leads to is
+read only where the listing gives it under its own name as a regular
+file whose name ends in `.rs`. So a path attribute in the text behind
+such a link names no module file to search: a file that only that text
+declares is refused as declared by no module file, and so is a file
+below a module file that only that text names, while the link's stop
+stands. An `include!` that names such a link is a construct at the
+including line, unless it is the root's `::core::include!("mod.rs");`,
+which the list below exempts. All that holds for a link at a name no
+search for a declaration opens. The search reads through a link at a
+name it opens (a root, the `mod.rs` or the sibling file of a searched
+directory, a file there whose name a path attribute gives), and the
+declarations of the text behind it count.
 In a source the token reading does not read, the construct is what
 keeps it from being read, at its line or, for a file that cannot be
 read, by its path alone, whatever else the source holds. The
 constructs: a symbolic link under `crates/kestrike/src`, whatever it
 leads to, and a link at `crates/kestrike/src` or at a directory above it
 in the tree, which leaves the sources unlisted; a directory that cannot
-be listed or searched;
+be listed, which is one whose listing is refused for want of
+permission, one that holds an entry whose type cannot be read, and
+`crates/kestrike/src` itself where, once its path is held to the
+checkout, its status cannot be read for another reason than a missing
+entry; a directory that cannot be searched, which is one that lists an
+entry whose name ends in `.rs` and refuses the lookup of that entry for
+want of permission; a listing that fails for another reason ends the
+check with exit 2;
 a `.rs` file that cannot be read, that holds a carriage return with no
 line feed behind it or that the token reader refuses; a macro, its
 definition or an invocation, whose tokens hold `mod` or a path
@@ -376,11 +397,33 @@ directory, the roots and the path holders are read first, and until they
 give a production standing the module files that load from each
 directory above it, up to the checkout's top, are read for a
 declaration inside inline modules; a path attribute found there is
-refused as a declaration from another crate source. A module file's
+refused as a declaration from another crate source. For a module file
+that reading goes on until a bare declaration gives it a production
+standing, since a path attribute loads the bare declarations of a file
+not named `mod.rs` from another directory than a bare declaration of that file does. A module file's
 standing is the standing its own declarations give it, and only a module
 file with standing gives one: a live declaration passes its module file's
 standing on, a declaration inside a test-only item of a production module
-file excludes, and an excluded module file excludes. A path attribute
+file excludes, and an excluded module file excludes. A lookup of a
+module file whose own search is in progress gives no standing; the
+other declarations of a file still pass a standing on. A standing
+found from such an empty answer, by its own search or by one that
+search started, is used once and found again when it is next asked
+for. A declaration that a `cfg` disables counts as a declaration here.
+Two bounds end the classification with exit 2 and
+`unreadable kernel package: `. `module files chain more than 400 deep at
+FILE` ends it where a lookup needs FILE's search with that many open, each for a
+file the next declares; a standing kept from an earlier search ends a
+chain where it is read, so a longer chain of declarations can pass.
+`module files declare each other in more than 10000 searches at FILE`
+ends it where more searches than that, counted over all the files the
+package includes, used such an empty answer; a search of a file below
+module files that declare each other counts too. There FILE is the file whose
+search passed the bound and need not be one of those that declare each
+other. For the first, shorten the chain of module files from FILE down
+to the included file, each declaring the next; for the second, take out a declaration that closes a circle among
+the module files that declare FILE, such as a path attribute of one
+file that names a file declaring it. A path attribute
 counts in a root, in a module file whose bare declarations load from the
 included file's directory, and nowhere else: a declaration from another
 crate source is refused. The crate sources searched for path attributes
@@ -640,9 +683,14 @@ test of a `kill` or an `unrun` entry; each such attribute of a module
 declared more than once is held. The classification holds each path
 attribute of the form `#[path = "..."] mod name;`, in every `.rs` file
 under `crates/kestrike/src` whose tokens it reads and in each module
-file it parses, to the checkout the same way; inside an inline module it
-holds the target from the file's directory and from the directory named
-by the file's stem, each extended by the inline modules' names. A file
+file it parses, to the checkout the same way. For such an attribute
+inside an inline module, the reading of the `.rs` files under
+`crates/kestrike/src` holds the target from the file's directory and
+from the directory named by the file's stem, each extended by the inline
+modules' names; for a file named `mod.rs`, `lib.rs` or `main.rs` both
+are the file's directory. The parse of a module file holds the target
+from one directory, the one that file's bare declarations load from,
+extended by the inline modules' names. A file
 that holds a carriage return with no line feed behind it, that the
 token reader refuses or that cannot be read is a construct of the stop,
 and the classification gives it that and leaves its attributes unheld.
@@ -695,17 +743,33 @@ mention and no `EXTERNAL` pin is refused.
 `run` is an operator command. It needs the workflow's `STABLE` toolchain
 and, for its Cargo configuration read, the `NIGHTLY` toolchain. It refuses
 a start with SIGCHLD ignored, whose children's exits it could not read, then
+a start with `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`,
+`GIT_COMMON_DIR` or `GIT_OBJECT_DIRECTORY` set, which would point its
+Git commands at another repository or index, then
 a `DIR` inside the checkout, a `DIR` that cannot be listed (a regular file
 among them), is not empty or cannot hold the copy, and a checkout where
 `git status` names a path under `crates/kestrike-tools`, changed or
 untracked and not ignored, or a change of the root `Cargo.toml`,
-`.cargo/config.toml`, `scripts/tool.sh` or
+`.cargo/config.toml`, `scripts/tool.sh`,
 `.github/workflows/agent-checks.yml` (whose `STABLE` pin the launcher
-builds the tool with), so the report's revision names the code that judged
+builds the tool with) or the root `Cargo.lock` (from which the
+launcher's locked build resolves the tool's dependencies), and a
+checkout whose index marks an entry at one of these paths
+assume-unchanged or skip-worktree, which hides a change of it from
+`git status`, so the
+report's revision names the code that judged
 it: the launcher builds the tool, which holds the run's judgments, from the
 working tree on each call, and a lane the run starts runs in the copy. The
-check does not hold
-the ignored `Cargo.lock`, which fixes the dependency versions, or a source
+check is what `git status` and the index flags report for these paths.
+Both Git calls pass `-c core.fsmonitor=false`, which turns a file-system
+monitor off in Git 2.36.0 and later, and the status passes
+`--ignore-submodules=none`, so a submodule under one of these paths
+that is checked out at another commit is a change whatever
+`submodule.NAME.ignore` says. Under `core.ignoreStat` true, or in a
+sparse checkout that leaves one of these paths out, a clean checkout is
+refused, since its entries carry such a mark.
+It compares no bytes: a file that a filter or an end-of-line conversion
+changes while Git reports it clean starts a run. Nor does it hold a source
 restored under an older file time, which Cargo's fingerprint does not see. It copies the checkout's `HEAD` to
 `DIR/copy` with `git archive`, prints that revision on standard error,
 since uncommitted changes stay out of the copy, and refuses a copy that
@@ -721,7 +785,9 @@ it is not compared, so an empty directory that the copy lacks goes
 unseen. Each Git call of the run reads the
 repository's own objects, with replace entries off.
 It refuses a copy whose
-catalog `check` refuses, with the crate sources walked in the copy, or
+catalog `check` refuses, with the crate sources walked in the copy, and
+prints the report's refusals, or its error, followed by `; stop: ` and
+the report's `stop` line where the report holds one. It refuses a copy
 whose workflow names no `STABLE`, `NIGHTLY` or `LOOM` pin, bare or in
 matched quotes. From that check on, the catalog, the GenMC declaration
 the run keeps, each scoped file's text and digest and the model source of
@@ -848,8 +914,10 @@ record of a run that stops after its configuration checks. `report.json`
 holds `revision`, the copy's; `pins`, the toolchain pins with the `rustc`
 version, the host architecture, the CPU count, `CARGO_BUILD_JOBS`, the
 loom version the copy resolved (`loom resolved`) and the digest of the
-workspace lock file that resolution wrote in the copy (`Cargo.lock
-sha256`, null when it wrote none); `baseline` and, per row
+copy's root `Cargo.lock` as the `cargo tree` of that resolution leaves it: the one the
+revision tracks where it satisfies the manifests, else the one the resolution wrote (`Cargo.lock
+sha256`, null where that path names no regular file it can read, a link included; the GenMC cases build
+against the kernel package's own lock); `baseline` and, per row
 under `rows`, the plant, `expected`, `results`, `seconds` and `agrees`, or
 for a skipped row `result` and `reason`; `mismatched`; `no verdict`, the
 rows with a test that no entry judged `killed` or `survived`; and the

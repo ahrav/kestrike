@@ -749,6 +749,7 @@ fn a_run_over_another_directory_than_the_lock_s_is_cut_ahead_of_its_first_zeroin
         arena: &arena,
         serial: String::new(),
         bytes: plan.shape.bytes,
+        depth: plan.shape.values().table_depth,
         unstopped: false,
         io: None,
         started: Vec::new(),

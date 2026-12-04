@@ -348,10 +348,70 @@ class LossCases(unittest.TestCase):
 
     def test_every_mutation_target_occurs_once_in_the_model(self):
         loss = check.loss_checks
-        for name, (_, _, mutations) in {**loss.MUTANTS, **loss.RUN_MUTANTS}.items():
+        declared = {name: row[2] for name, row in {**loss.MUTANTS, **loss.RUN_MUTANTS}.items()}
+        declared |= {f"guard {name}": row[2] for name, row in {**loss.GUARDS, **loss.GUARD_RUNS}.items()}
+        declared |= {f"block {name}": row[2] for name, row in loss.BLOCKS.items()}
+        self.assertEqual(len(declared), len(loss.MUTANTS) + len(loss.RUN_MUTANTS) + len(loss.GUARDS)
+                         + len(loss.GUARD_RUNS) + len(loss.BLOCKS))
+        for name, mutations in declared.items():
+            self.assertTrue(mutations, name)
             for old, _ in mutations:
                 with self.subTest(mutant=name, target=old):
                     self.assertEqual(self.MODEL.count(old), 1)
+
+    def test_each_guarded_case_keeps_its_statement_under_mutations_a_violating_mutant_extends(self):
+        """A guarded case completes under its mutations with its statement kept, from a root or a recipe whose state
+        it checks, and reaches the refusal or the ending it names; a mutant that must violate the same statement from
+        the same root or recipe makes those replacements and one more, so the guard differs from it by one
+        judgment."""
+        loss = check.loss_checks
+        self.assertEqual(set(loss.GUARDS) & set(loss.GUARD_RUNS), set())
+        for name, (statement, root, mutations, refusal) in loss.GUARDS.items():
+            with self.subTest(guard=name):
+                prefix, free = loss.ROOTS[root]
+                kept, reached = CASES[f"loss-guard-{name}"], CASES[f"loss-guard-{name}-reached"]
+                self.assertIn(statement, loss.STATEMENTS)
+                self.assertEqual((kept.expected, kept.depth, kept.mutations, kept.invariant),
+                                 ("ok", len(prefix) + free + 1, mutations, "guarded"))
+                self.assertEqual((reached.expected, reached.after, reached.mutations),
+                                 ("violation", len(prefix) + 1, mutations))
+                rendered = check.inputs(kept, ROOT / "quint")
+                self.assertIn(f"\n  val guarded = {statement} and (turn == {len(prefix)} implies "
+                              f"({loss.STANDS[root]}))\n", rendered["case.qnt"])
+                self.assertIn(f"all {{ turn >= {len(prefix)}, step }}", rendered["case.qnt"])
+                self.assertNotEqual(rendered["loss.qnt"], self.MODEL)
+                self.assertIn(f"\n  val unreached = not({refusal})\n", check.inputs(reached, ROOT / "quint")["case.qnt"])
+                self.assertTrue(any(kind == statement and at == root and set(mutations) < set(more)
+                                    for kind, at, more in loss.MUTANTS.values()))
+        for name, (statement, recipe, mutations, outcome) in loss.GUARD_RUNS.items():
+            with self.subTest(guard=name):
+                kept, reached = CASES[f"loss-guard-{name}"], CASES[f"loss-guard-{name}-reached"]
+                self.assertIn(statement, loss.STATEMENTS)
+                self.assertEqual((kept.expected, kept.recipe, kept.mutations), ("ok", recipe, mutations))
+                self.assertEqual((reached.expected, reached.recipe, reached.mutations), ("violation", recipe, mutations))
+                rendered = check.inputs(kept, ROOT / "quint")
+                self.assertIn(f"\n  val guarded = {statement} and (turn == {len(recipe)} implies ({outcome}))\n",
+                              rendered["case.qnt"])
+                self.assertNotEqual(rendered["loss.qnt"], self.MODEL)
+                self.assertIn(f"\n  val unreached = not(turn == {len(recipe)} and ({outcome}))\n",
+                              check.inputs(reached, ROOT / "quint")["case.qnt"])
+                self.assertTrue(any(kind == statement and steps == recipe and set(mutations) < set(more)
+                                    for kind, steps, more in loss.RUN_MUTANTS.values()))
+
+    def test_each_blocked_case_leaves_unreached_a_witness_the_unchanged_model_reaches_from_the_same_root(self):
+        loss = check.loss_checks
+        for name, (witness, root, mutations) in loss.BLOCKS.items():
+            with self.subTest(block=name):
+                prefix, free = loss.ROOTS[root]
+                case = CASES[f"loss-block-{name}"]
+                self.assertEqual(loss.WITNESSES[witness], root)
+                self.assertEqual((case.expected, case.depth, case.mutations, case.invariant),
+                                 ("ok", len(prefix) + free + 1, mutations, "blocked"))
+                rendered = check.inputs(case, ROOT / "quint")
+                self.assertIn(f"\n  val blocked = not({witness}) and (turn == {len(prefix)} implies "
+                              f"({loss.STANDS[root]}))\n", rendered["case.qnt"])
+                self.assertIn(f"all {{ turn >= {len(prefix)}, step }}", rendered["case.qnt"])
+                self.assertNotEqual(rendered["loss.qnt"], self.MODEL)
 
     def test_every_rooted_case_pins_its_root_prefix_and_steps_under_the_rooted_scheduler(self):
         loss = check.loss_checks
@@ -1103,10 +1163,10 @@ def loss_fixtures():
 
 def loss_state(ev, procs=None, shards=None, vrecs=None):
     """A loss model state as `loss_fixtures.plain` returns it, holding the fields `left_out` reads."""
-    idle = {"op": "idle", "pc": "", "vol": 0, "shard": 0, "rc": {"vol": 0}}
+    idle = {"op": "idle", "pc": "", "vol": 0, "shard": 0, "rc": {"vol": 0}, "dver": 0}
     held = {p: {**idle, **(procs or {}).get(p, {})} for p in (0, 1, 2)}
     rows = {1: {"ver": 1, "spare": 0}, 2: {"ver": 1, "spare": 0}, **(shards or {})}
-    volumes = {1: {"state": 2}, 2: {"state": 2}, 3: {"state": 1}, **(vrecs or {})}
+    volumes = {1: {"state": 1}, 2: {"state": 2}, 3: {"state": 1}, **(vrecs or {})}
     event = {"proc": 0, "act": "", "op": "", "pc": "", "res": "", "shard": 1, **ev}
     return {"lossCase::loss::st": {"ev": event, "procs": held, "shards": rows, "vrecs": volumes}}
 
@@ -1218,6 +1278,40 @@ class LossGenerator(unittest.TestCase):
                          procs={2: {"op": "flip", "vol": 3, "shard": 1, "pc": "unused"}}),
               loss_state({"proc": 2, "act": "write", "op": "flip", "pc": "flip", "res": "flip"})]),
         )
+        # The operator's typed flip under shard 2 attaches volume 1, shard 1's first volume, while reconciler 2's flip
+        # of shard 1 holds its read of that volume and owes it the naming write.
+        typed_begins = {"proc": 0, "act": "typed", "op": "flip", "pc": "shard", "shard": 2}
+        typing = {0: {"op": "flip", "vol": 1, "shard": 2, "pc": "shard"}}
+        fencing = {2: {"op": "flip", "vol": 3, "shard": 1, "pc": "fence", "dver": 1}}
+        displacing = {2: {**fencing[2], "pc": "displace"}}
+        attached = [loss_state({}, procs=fencing), loss_state(typed_begins, procs={**fencing, **typing})]
+        names = {"proc": 2, "act": "write", "op": "flip", "pc": "displace"}
+        named_first = {1: {"state": 2}}
+        rows += (
+            ("the attach of volume 1 precedes the naming write of process 2",
+             [*attached, loss_state({**names, "res": "ok"}, procs={2: {**fencing[2], "pc": "recheck"}}, vrecs=named_first)],
+             [*attached, loss_state({**names, "res": "condition"})]),
+            ("the attach of volume 1 precedes the naming write of process 2",
+             [*attached, loss_state({**names, "act": "unknown", "res": "unknown"}, vrecs=named_first)],
+             [*attached, loss_state({**names, "act": "unknown", "res": "unknown"})]),
+            ("the attach of volume 1 precedes the naming write of process 2",
+             [loss_state({}, procs=displacing), loss_state(typed_begins, procs={**displacing, **typing}),
+              loss_state({**names, "res": "ok"}, vrecs=named_first)],
+             [loss_state({}, procs=displacing), loss_state(typed_begins, procs={**displacing, **typing}),
+              loss_state({"proc": 2, "act": "crash", "op": "flip", "pc": "displace", "res": "crash"})]),
+        )
+        # The flip owes the volume it displaces no write, or is a flip of the other shard, or the volume's record no
+        # longer reads provisioned, so the typed flip writes no attach: each trace is kept.
+        unowed = {2: {**fencing[2], "dver": 0}}
+        elsewhere = {2: {**fencing[2], "shard": 2}}
+        landed = loss_state({**names, "res": "ok"}, vrecs=named_first)
+        for kept in (
+                [loss_state({}, procs=unowed), loss_state(typed_begins, procs={**unowed, **typing}), landed],
+                [loss_state({}, procs=elsewhere), loss_state(typed_begins, procs={**elsewhere, **typing}), landed],
+                [loss_state({}, procs=fencing, vrecs=named_first),
+                 loss_state(typed_begins, procs={**fencing, **typing}, vrecs=named_first), landed]):
+            with self.subTest(kept=kept[0]["lossCase::loss::st"]["procs"][2]):
+                self.assertIsNone(module.left_out([start, *kept]))
         for reason, refused, kept in rows:
             with self.subTest(reason=reason):
                 self.assertIn(reason, module.left_out([start, *refused]) or "")

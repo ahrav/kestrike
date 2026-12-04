@@ -12,9 +12,9 @@ Pull requests and pushes to `main` run, in dependency order:
    lane cancellation tests, and pinned stable rustfmt over every tracked Rust
    file, including the Verus, GenMC, and fuzz sources outside the workspace.
 2. The small RC11 checker after step 1. Native preflight starts independently
-   on the build runners.
-3. The workspace after native preflight: format, check, clippy, the build of
-   the test binaries, their two listings, the ordinary
+   on the build runners, so a busy fast runner does not leave them idle.
+3. The workspace after native preflight: format, check, clippy, the build
+   of the test binaries in three steps, their two listings, the ordinary
    test suite, the atomic-site census self-test
    `scripts/test-classify-atomics.py`, which runs
    here because the `mc-atomic-classification` record's credit needs the
@@ -33,9 +33,12 @@ Pull requests and pushes to `main` run, in dependency order:
    lane's bound again in the bytes it binds, so a completed receipt whose
    record does not show that process within the bound is refused. The
    lane fails when the
-   library's test process, `kestrike-<hash>`, peaked above
+   library's test process, `kestrike-<hash>`, or `net_unit-<hash>`,
+   which runs the library's unit tests of `net`, peaked above
    `LIBRARY_PEAK_MIB` in `scripts/rust-lane.sh` (4096 MiB on four test
-   threads), and the message names the figure. Where
+   threads), or when the record holds no row of one of the two, and the
+   message names that process's figure; credit refuses the same records.
+   Where
    `scripts/peak-rss.py holds "$EVIDENCE"` exits 0 inside 30 seconds,
    the lane has the runner start each test binary in a Landlock domain
    in which no process opens a file under `EVIDENCE` to change it or
@@ -64,12 +67,45 @@ Pull requests and pushes to `main` run, in dependency order:
    or a home directory that is `EVIDENCE` or below it, and a held lane
    makes `~/.tmp` before the suite, under which the bind, SPDK connect
    and soak tests keep their state.
+   Kestrike's unit tests build as two test targets from one module
+   tree, the library's and `net_unit`, which holds the tests of `net` but
+   those of the test modules `crates/kestrike/src/net/mod.rs` declares
+   above its `unit_test!` and those of `client` and `owner`, which define
+   their own; `crates/kestrike/src/lib.rs` states how, and the
+   lane-script tests refuse a group of tests that no root, or more than one,
+   keeps. A test keeps its name in the listings, the inventory and the
+   catalog. Its frames do not: in a backtrace a test of `net_unit`, and the
+   crate's own code below it, reads `net_unit::net::` where it read
+   `kestrike::net::`, so a search of a log for a frame of such a test
+   takes `net_unit::`. Those two
+   and the simulation worker's target each compile the whole tree, so the
+   lane builds the worker's in `build-worker`, `net_unit` in `build-net` and
+   the rest of the selection in `build`, one of the three compilers at a
+   time, ahead of the listings, which then compile nothing. Each build
+   step's Cargo starts through `scripts/peak-rss.py`, which records the
+   step's largest process in `<step>-peak.txt` in the evidence, and the
+   lane's output and its summary state the three figures. On two Cargo
+   workers, the workflow's
+   count, the lane fails a step whose figure is above `COMPILER_PEAK_MIB`
+   in `scripts/rust-lane.sh` (11264 MiB) or whose record holds no row; on
+   another count it states the figure and goes on.
+   [Runner capacity and isolation](#runner-capacity-and-isolation) states
+   what the bound is for. The listing judge refuses a listing in which
+   the library's target and `net_unit`, the crate's `unit_tests` in the
+   inventory, hold one test name, which a test compiled into both leaves.
+   A test of
+   `net_unit` that the catalog's `workspace` job cites stands in the
+   `net_unit` entry of `scripts/test-inventory.json` by name, since the
+   listing judge requires a job's cited tests of the one target that names
+   the job, less those another target of the crate lists.
 
-   Check and clippy link no test binary, so the lane's step `build`,
-   `cargo test --workspace --no-run`, is its first command that compiles
-   and links the test binaries, every one of them on a runner whose
-   target directory holds none. The step has a 50-minute deadline and
-   writes `build.txt` in the evidence. The two listings behind it name
+   Check and clippy link no test binary, so the lane's three build steps,
+   `cargo test --locked --workspace --no-run` with `--test sim_worker`, with
+   `--test net_unit` and with neither, are its first commands that compile
+   and link the test binaries, every one of them on a runner whose
+   target directory holds none. The steps have deadlines of 8, 15 and 31
+   minutes and write `build-worker.txt`, `build-net.txt` and `build.txt`
+   in the evidence. The two listings behind them name
    the same selection, so Cargo compiles no crate in them. Each listing
    still compiles the workspace's doctests: rustdoc builds them every
    time it lists them and keeps none, so no build step can do that ahead
@@ -78,18 +114,23 @@ Pull requests and pushes to `main` run, in dependency order:
    doctests and 0.5 seconds without them, 5.3 seconds again pinned to
    one CPU, at a peak under 0.5 GiB resident. The listings have 2
    minutes each, 22 times that, so a listing that reaches its deadline
-   hung. Check has 9 minutes and clippy 15. The lane's deadlines, the
+   hung. Check has 6 minutes and clippy 14. In a run of the lane on such
+   a host at two Cargo jobs, from an empty target directory, in a cgroup
+   with a runner service's four-CPU quota and 12 GiB memory maximum,
+   check took 17 seconds, clippy 191 and the three build steps 211, 443
+   and 897: each build step's deadline holds twice its build. The lane's
+   deadlines, the
    60 seconds of the unheld case's step and the 30 seconds of the probe
    of the suite's hold among them, sum to 159.5 of the 165 minutes the
    workflow gives the lane's step.
 
    The protocol contract case's target directory holds nothing the
-   `build` step built, so where that directory is empty the `contract`
+   build steps built, so where that directory is empty the `contract`
    step compiles the worker's dependencies, the library and the worker.
    In a hand run on the same host, from an empty directory at two Cargo
    jobs, the step took 275 seconds, 264 of them its compile, at a peak
    of 5.1 GiB resident in its largest process. Its 10 minutes hold
-   twice that, as the build's 50 minutes hold twice the build.
+   twice that, as each build step's deadline holds twice its build.
 4. Three shallow qualified lanes: `campaigns` and `search` after the
    workspace, reusing its target cache on the same registration, and
    `fuzz-smoke` after preflight.
@@ -191,12 +232,13 @@ when the step's test selection or the nightly pin changes.
   `CARGO_BUILD_JOBS` where that is lower, with two malloc arenas
   (`MALLOC_ARENA_MAX=2`); `KANI_JOBS` sets another count within the bound.
   Every figure here is from an aarch64 host, a whole Graviton4 socket unless
-  another is named, on 2026-11-23 and 2026-11-24, and on 2026-11-26 for the
-  45-harness `pr` runs; none is from the x86-64 runner, which took 0.82
+  another is named, on 2026-11-23 and 2026-11-24, on 2026-11-26 for the
+  45-harness `pr` runs and on 2026-12-03 for the 47-harness ones; none is
+  from the x86-64 runner, which took 0.82
   of that host's seconds over the 193 harnesses of its nightly run of
   2026-11-20. The heavy runner's limits are a four-CPU quota on eight
   processors, the 11 GiB memory-high threshold and the 12 GiB maximum. The
-  `pr` profile holds 45 harnesses. With no memory bound the lane's run of
+  `pr` profile holds 47 harnesses. With no memory bound the lane's run of
   42 of them, build included, took 527 seconds and its verification 779
   CPU-seconds. In that run the
   longest harness was the ownership round-trip proof,
@@ -210,7 +252,7 @@ when the step's test selection or the nightly pin changes.
   peaked at 10.1 to 10.7 GiB, and at four workers they reached the threshold
   in three of four runs with two arenas and were killed for memory in both
   runs with the allocator's default arenas. The `scheduled` profile holds
-  226 harnesses, the deploy gate's `room` harness among them, which verifies
+  228 harnesses, the deploy gate's `room` harness among them, which verifies
   in 14 seconds on an aarch64 host. At three workers under the four-CPU quota
   with a 40 GiB memory maximum the command over 222 of them, build included,
   took 184 minutes, its
@@ -256,7 +298,7 @@ when the step's test selection or the nightly pin changes.
   `scheduled` run above the line whose peak is a batch of several harnesses
   needs a heavier weight or a smaller budget first. Where the peak is a
   harness that already runs alone, that proof's CBMC result must shrink
-  first. `pr` is cut the same way by its own budget of 41, which puts the
+  first. `pr` is cut the same way by its own budget of 43, which puts the
   ownership round-trip proof in its last batch, away from the other
   `pr` harnesses that weigh 14. As one batch, its 42 harnesses of
   2026-11-24 peaked at 10.37, 9.16 and
@@ -270,12 +312,28 @@ when the step's test selection or the nightly pin changes.
   runs peaked at 9.91, 7.20 and 7.21 GiB in 610, 530 and 530 seconds with no
   memory-high event; the first built the crate inside its memory scope and
   the other two ran with the build cached. With the four harnesses over the
-  standby credit of the pending count, each at weight 14, the profile holds
-  45 harnesses in four batches of 15, 4, 14 and 12. Under the runner's
+  standby credit of the pending count, each at weight 14, the profile held
+  45 harnesses in four batches of 15, 4, 14 and 12 at a budget of 41. Under
+  the runner's
   limits, alone on a 32-vCPU Graviton4 share, three runs peaked at 8.63,
   7.15 and 7.14 GiB in 931, 833 and 829 seconds with no memory-high event;
   the first built the crate inside its memory scope and the other two ran
-  with the build cached. No time of a single harness inside those runs is
+  with the build cached. With the two harnesses of the shard a volume
+  record names, each at weight 1, the profile holds 47 harnesses. Both sort
+  into the first batch. At the budget of 41 that batch has no room for
+  `a_release_from_one_entry`, and the cut is five batches of 16, 4, 2, 15
+  and 10, whose fourth holds the ownership round-trip proof beside the
+  inverted-role control of the pending count, each at weight 14. The budget
+  of 43 keeps four batches, 17, 4, 14 and 12: the 45-harness cut with both
+  new harnesses in its first batch and its three other batches unchanged.
+  Under the runner's limits, on a 16-vCPU Graviton4 host with nothing else
+  at work, three runs of the 47-harness cut peaked at 8.95, 7.13 and 7.13
+  GiB in 990, 878 and 869 seconds with no memory-high event; the first
+  built the crate inside its memory scope and the other two ran with the
+  build cached. That host's C library is older than the one Kani's
+  release is built for, so `cargo-kani` and `kani-driver` of Kani 0.68.0
+  were built there from source; the compiler and CBMC were the release's.
+  No time of a single harness inside those runs is
   recorded here. Measured alone, the CBMC process of the pending-count proof
   took 256 seconds, and those of its role-only control, its inverted-role
   control and the last-free-slot proof took 133, 123 and 100 seconds (the
@@ -352,8 +410,13 @@ when the step's test selection or the nightly pin changes.
 - The ASan lane (`scripts/rust-lane.sh asan`) is advisory: the gate waits for
   it and accepts failure or cancellation, so a registration without the
   sanitized install at `/opt/spdk-v25.05.1-asan` leaves the gate to the other
-  lanes. Its deadlines derive from `verification/asan/measurement.json`,
-  taken on a workstation. Re-measure on the runner at the lane's first
+  lanes. It runs the unit tests of `spdk-sys` and both unit-test targets
+  of `kestrike`, the library's and `net_unit`, and builds the two in a
+  step each, `build` and `build-net`, since each compiles Kestrike's
+  whole module tree and the two sanitized compilers at once pass a runner's
+  memory. Its deadlines derive from `verification/asan/measurement.json`,
+  taken on a workstation before the unit tests built as two targets.
+  Re-measure on the runner at the lane's first
   dispatch and whenever the suite or toolchain grows, and update the record.
   A header digest that differs on the runner calls for a portable sanitized
   install and record (`--target-arch=x86-64-v2 --enable-asan`).
@@ -460,6 +523,10 @@ when the step's test selection or the nightly pin changes.
   the three standbys cases of the fresh contender's order, which took 22
   case-seconds one case at a time on that host under those builds with
   Node.js v24.22.3, beside other checks,
+  the nine tenure cases of the lineage arm's Register condition, which took
+  64 case-seconds one case at a time at eight workers on an 8-vCPU
+  Graviton4 (Neoverse V2) host under Quint 0.33.0 and Apalache 0.62.1 with
+  that host's aarch64 builds of Node.js v24.22.3 and Temurin 21.0.12.1,
   the `creation-replay` and
   `detect-witness-replay` cases, whose tests took 21 and 18 seconds on 16
   cores of a 96-vCPU Graviton4 (Neoverse V2) host under Quint 0.33.0 and
@@ -469,15 +536,19 @@ when the step's test selection or the nightly pin changes.
   runs on a 16-vCPU Graviton4 (Neoverse V2) host under Quint 0.33.0 and that
   host's aarch64 build of Node.js v24.22.3, after the build, 33.7 to 34.0
   seconds as the case's command with cargo's start in those four runs,
-  the 125 loss cases, which took 1,455 and 1,402 seconds in two runs at
-  eight workers on 16 cores of that host under Quint 0.33.0 and Apalache
-  0.62.1 with that host's aarch64 builds of Node.js v24.22.3 and Temurin
-  21.0.12.1,
-  the `loss-replay` case, whose test regenerated its 110 traces eight Quint
-  runs at a time and replayed them in 36.72 to 36.79 seconds in three runs on
-  a shared 16-vCPU Graviton4 host under Quint 0.33.0 and that host's aarch64
-  build of Node.js v24.22.3, after the build, 36.81 to 36.88 seconds in the
-  same three runs as the case with cargo's start,
+  the 157 loss cases, with the shard a volume record names, the typed
+  steps and a first volume that starts provisioned, which took 5,240
+  case-seconds in one run at eight workers on an 8-vCPU Graviton4
+  (Neoverse V2) host under Quint 0.33.0 and Apalache 0.62.1 with that
+  host's aarch64 builds of Node.js v24.22.3 and Temurin 21.0.12.1,
+  `loss-safety-init` 398 seconds for 15,488,935 distinct states with the
+  host at rest and the cases from `loss-safety-opened` to the directed runs
+  beside compiler builds, so the total overstates a run at rest,
+  the `loss-replay` case, whose test regenerated its 118 traces eight Quint
+  runs at a time and replayed them in 62.51 to 63.64 seconds in three runs
+  on that host under Quint 0.33.0 and that host's aarch64 build of Node.js
+  v24.22.3, after the build, 62.61 and 63.67 seconds in two of those runs
+  as the case with cargo's start,
   the `tenure-replay` case, whose test regenerated its 22 traces eight Quint
   runs at a time and replayed them in 21.1 to 21.7 seconds in three runs on an
   8-vCPU aarch64 host under Quint 0.33.0 and that host's aarch64 build of
@@ -558,10 +629,10 @@ when the step's test selection or the nightly pin changes.
   diagnostic outside the gate. The FIS controller's process cases run in the
   job `fis-controller` outside the gate, on the schedule and on dispatch
   alone, as
-  `cargo test -p kestrike-tools --test tools -- --ignored fis_controller::`
+  `cargo test --locked -p kestrike-tools --test tools -- --ignored fis_controller::`
   with the workspace lane's profile values, and the job fails where that
   filter passes no case. A pull request that changes the controller has its
-  author run that command on a Linux checkout under the pinned stable
+  author run that command without `--locked` on a Linux checkout under the pinned stable
   toolchain (`STABLE` of the workflow's `env` block), with the host's
   `python3` and `git` at `/usr/bin`, and see a nonzero count of passed cases.
 
@@ -848,23 +919,31 @@ the composed model joins, the implementation history records, the package
 proxies, the hardware packages, the actual-volume-loss record and the
 comparison receipts. Each failure class (host loss with warm takeover,
 same-host restart, controller reset, process kill and the actual-volume-loss
-cold control) cites those sources by evidence kind and column. `python3
-scripts/acceptance.py check` refuses a citation that crosses evidence kinds or
+cold control) cites those sources by evidence kind and column. `bash
+scripts/tool.sh acceptance check` refuses a citation that crosses evidence kinds or
 classes or claims cold retention, and lists the open gates and unrun domains.
-CI runs `check`. `python3 scripts/acceptance.py judge --inputs F` re-derives
-each supplied lane, package and comparison receipt through its own judge
-(`scripts/verify-receipts.py credit`, `scripts/recovery-packages.py` and
-`scripts/measurement-frame.py`) and writes per class the structural verdict
+CI runs `check`. `bash scripts/tool.sh acceptance judge --inputs F` re-derives
+each supplied lane, package and comparison receipt through its own judge (a
+lane's through `scripts/verify-receipts.py credit` under `python3`, a package's
+and a comparison's through the library calls `recovery_packages::judge` and
+`measurement_frame::report`) and writes per class the structural verdict
 of each column by evidence kind and its quantitative verdict, with H under
-R6 and F apart. An optional sizing input adds the worksheet's conditional
-scenarios from `scripts/sizing-worksheet.py` with no verdict. A citation
+the policy's ceilings and F apart for a class with a frame class (a class
+without one reads `unscored`). An optional sizing input adds the worksheet's
+conditional scenarios from the library call `sizing_worksheet::evaluate` with no
+verdict. That call admits a cited comparison receipt only where its
+`judge_sha256` is the build-time digest of the measurement frame's Rust judge,
+so a receipt that `python3 scripts/measurement-frame.py report` wrote is a
+receipt problem there and the inputs that depend on it read withheld; the
+verdict stays as it reads. A citation
 whose input is absent reads unrun, a supplied input its judge refuses reads
 inconclusive, and either keeps the column from passing. Lane credit runs
 `scripts/verify-receipts.py credit --read-only`, which leaves the lane's
 evidence directory and the step summary unchanged. Both commands run
-measurement-frame's check, which calls `cargo` to resolve source anchors, so
-they need the pinned Rust toolchain. `scripts/acceptance.py`'s header states
-the rules.
+the measurement frame's check, which builds its source lister with `cargo` and
+reads each cited Python source through `python3`, so they need the pinned Rust
+toolchain and `python3`. The module documentation of
+`crates/kestrike-tools/src/acceptance/mod.rs` states the rules.
 
 `verification/readiness/failover.json` is the failover readiness record. It
 names the 19 gates that keep failover closed, each with an owner, its lifting
@@ -881,7 +960,7 @@ with citations by evidence kind (`model`, `simulation`, `hardware`, `store`,
 always cited or excluded; another kind may be left open.
 The readiness rows for the five classes the acceptance record judges cite only
 `acceptance:<class>` and name the failure class that acceptance class
-evidences. `python3 scripts/readiness.py check` refuses a dropped gate, a lift
+evidences. `bash scripts/tool.sh readiness check` refuses a dropped gate, a lift
 the repository's evidence contradicts, a pin other than its file's bytes, a
 citation under another kind than its source's, a source, catalog record or
 package the acceptance record already cites, a failure class FC1 to FC12 that
@@ -891,10 +970,11 @@ gate whose lift it contradicts, the failure-class map, the `unmapped` reasons,
 each row's open and excluded kinds (with the acceptance record's unrun kinds
 for a row delegated to it) and the line `NOT READY`.
 A gate without open items stays open while it reads `lifted: false`; its lift
-is a reviewed diff of the record. CI runs `python3 scripts/test-readiness.py`
-and `check`. `check` runs the
-acceptance check, which calls `cargo`, so it needs the pinned Rust toolchain.
-Only `scripts/readiness.py` and its tests read the record, and the header of `scripts/readiness.py` states the rules.
+is a reviewed diff of the record. CI runs `bash scripts/tool.sh readiness check`,
+and `cargo test -p kestrike-tools` runs the readiness cases of the tools crate. `check` runs the
+acceptance check, which calls `cargo` and `python3`, so it needs the pinned Rust toolchain and `python3`.
+Only the tools crate's library `readiness` and its cases read the record, and the module documentation of
+`crates/kestrike-tools/src/readiness/mod.rs` states the rules.
 
 The record's `items` grade one criterion each in 14 evidence domains, from a
 named source or as an open gap with its owner; `floors` names the floors, the
@@ -936,7 +1016,7 @@ another section, reads that entry STALE; `check` refuses a README that cites a p
 `sections` list does not anchor, and a listed source its section does not
 cite. The digest covers the whole README for a link that names no section.
 While the README leaves the form its own section on changing a runbook states
-(`sectioned` in `scripts/readiness.py`), no link to one of its anchors
+(`sectioned` of `crates/kestrike-tools/src/readiness/sections.rs`), no link to one of its anchors
 resolves, and each rehearsed entry with such a link reads STALE. It lists a
 VERIFIED WITH LIMITATIONS entry with its
 limitations and a ticket row with no index entry as open under `runbooks`,
@@ -985,8 +1065,8 @@ heading where the page shows none on a line that an unseen construct holds, and
 on a line after its fence state has left the page's: after a fenced block
 inside a list item, or a fence run inside a raw HTML block such as `<details>`,
 it can read the later fenced blocks as text and the text between them as
-fenced. The `anchors` docstring in `scripts/readiness.py` states what the scan
-reads and where it differs from the page.
+fenced. The doc comments of `crates/kestrike-tools/src/readiness/scan.rs` state what the scan
+reads; this paragraph states where it differs from the page, as far as it is known.
 
 `verification/readiness/gamedays.json` defines the game-day packages GD-1 to
 GD-14: each names its mode (causal and rehearsal packages run in staging, a
@@ -1022,13 +1102,30 @@ a lift, and `judge` grades the run records against each package's digest and
 the lift against the game-day items. Filled packages and run records stay
 outside the repository.
 
-`python3 scripts/readiness.py judge --inputs F [--output F]` runs `check`,
+A run of `judge` whose receipt is credited against a revision is started as
+`bash scripts/tool.sh --fresh-build DIR readiness judge --inputs F [--output F]`,
+with DIR as [a fresh build](tools.md#a-fresh-build) states it. The shared
+binary under `target/tools` follows Cargo's fingerprint, which compares file
+times, and the receipt's `judge_sha256` and the judge digests of its
+`owning_judges_sha256` are the build's: `judge` holds the checkout's commit and
+tracked files to the inputs' revision and compares no source of the tool with
+those digests. A fresh build compiles the sources that stand in the checkout, so
+the code that judges is the revision's. The plain form below serves a look at
+the record.
+
+`bash scripts/tool.sh readiness judge --inputs F [--output F]` runs `check`,
 then re-derives each supplied receipt through its owning judge, read-only:
-the acceptance inputs through `scripts/acceptance.py judge` (recovery package
-campaigns go in that file, since the acceptance record owns them), lanes
-through `scripts/verify-receipts.py credit --receipt --read-only`, a hit-gate
-campaign through `scripts/hit-gate.py` and a fault-injection episode's lane
-receipt through `scripts/hardware-lane.py`. A HELD episode verifies only when
+the acceptance inputs through the acceptance judge of
+`crates/kestrike-tools/src/acceptance/` (recovery package
+campaigns go in that file, since the acceptance record owns them), a lane
+whose receipt names the judged revision through `scripts/verify-receipts.py credit --receipt --read-only`
+(a lane receipt of another revision reads STALE with no run of `credit`), a hit-gate
+campaign through the hit gate of `crates/kestrike-tools/src/hit_gate/` and a fault-injection episode's lane
+receipt through `judge_profile` of `crates/kestrike-tools/src/hardware_lane/`; `scripts/hardware-lane.py`
+is loaded only by a child of the Python command that checks the manifest's registry rows. `judge` starts
+that child at the first judgment that reaches the manifest and keeps a manifest the lane admits; behind a
+refusal or a fault of that check the next judgment that reaches the manifest starts the child again, so
+one `judge` can start more than one. A HELD episode verifies only when
 it names the SHA-256 of that lane receipt, the digest of its pinned profile
 row and the SHA-256 of the pinned `scripts/fis-profiles.json` bytes, which
 `crates/kestrike-tools/src/fis_controller/` records in a credited episode, and when
@@ -1040,13 +1137,14 @@ checks a game-day run record against its committed package's digest. For
 GD-2, the package the tool `gameday-judge` judges, the inputs entry also
 pins `seal_sha256`, the SHA-256 of the evidence directory's seal as the stop
 controller printed it, and names that directory under `evidence`. `judge`
-refuses a record whose seal differs from the pin, reruns the judgment by
+reruns the judgment while it gathers the entry's evidence, whatever the record's seal reads, by
 starting `bash scripts/tool.sh --fresh-build DIR gameday-judge` over the
 directory with the catalog and the profiles it read, which it writes beside
 the tool's record into a directory of mode 0700 that it makes under the
-checkout's `target` and removes, refuses evidence whose
-seal differs from the pin, and refuses a record that differs from the rerun's,
-naming both verdicts. The launcher builds the tool for that rerun alone, from
+checkout's `target` and attempts to remove before every return, where a failed removal replaces the
+rerun's result with a fault; behind the record's bindings, its grade refuses a record whose
+seal differs from the pin, evidence whose seal differs from the pin, and a record that differs
+from the rerun's, naming both verdicts. The launcher builds the tool for that rerun alone, from
 the checkout's sources, in the directory DIR inside the rerun's own, as
 [a fresh build](tools.md#a-fresh-build) states, so the rerun runs the judge of
 the checked checkout and no binary an earlier build left; a cold build counts
@@ -1074,13 +1172,15 @@ names its owning judge under `judge`, by its key among the receipt's owning
 judges: the judge whose rules re-derive the package's result from its run
 records, `gameday-judge` for GD-2 and null for every other package today.
 `check` refuses a catalog whose `judge` differs from the key `GAMEDAY_JUDGES`
-in `scripts/readiness.py` fixes, and the script refuses to load unless each
-value of `GAMEDAY_JUDGES` is a key of the receipt's owning judges and
-`GAMEDAY_JUDGES` names a package exactly where `GAMEDAY_CONFIRMS` holds the
+of `crates/kestrike-tools/src/readiness/gamedays.rs` fixes, and the case
+`an_owning_judge_off_the_receipts_keys_ends_the_import` of
+`crates/kestrike-tools/src/readiness/command_tests.rs` holds each value of `GAMEDAY_JUDGES` a key of
+the receipt's owning judges and `GAMEDAY_JUDGES` naming a package exactly where `CONFIRMS` holds the
 function that confirms its run record by the judge's rerun. A run record reads
 VERIFIED only through that function, so a package gains a judge in the field
 and in the grader's rerun together. The receipt's `owning_judges_sha256`
-holds the SHA-256 of each script of `OWNING` and, under `gameday-judge`, the
+holds the build-time digest of each of the seven judge modules of `OWNING`, the SHA-256
+of each of the four files of `OWNING.scripts` and, under `gameday-judge`, the
 SHA-256 of its running image that the tool printed under `--identity` when the
 rerun started it, or null where no tool printed one, as at exit 126 and 127.
 The digest identifies the image that ran and is no proof of the revision. A run
@@ -1098,7 +1198,10 @@ from a run record is marked `run_record_graded`. A reviewer entry names the rele
 revision it graded and reads STALE under another. The inputs name each
 runbook's rehearsal record by its file, and `judge` compares the SHA-256 of
 its bytes with the digest the index entry records. `--output` names a new
-path: `judge` creates its receipt and replaces no file. It grades every item
+path: `judge` refuses an existing entry there when its check runs ahead of the write. The write reads
+the path again and refuses an entry that is no regular file; its rename replaces a regular file another
+writer makes there after `judge`'s check, and a rename onto a directory is a fault. The operator
+keeps other writers off that path for the run. `judge` grades every item
 VERIFIED, FAILED, STALE, MISSING, UNVERIFIED or NOT APPLICABLE and writes a
 receipt with each
 grade, the unresolved items per domain, each class's cells by evidence kind,
@@ -1108,7 +1211,7 @@ the verdict NOT READY. The register rejects an exception for a floor item,
 and a null authority reads NOT READY. `judge` exits 0 only for READY with no
 open gate and no lift the evidence contradicts. Like `check`, it needs the
 pinned Rust toolchain. It reads the record, the pinned files, the committed
-evidence and every script a judge loads from the tree it runs in, so it runs in
+evidence and the four files of `OWNING.scripts` from the tree it runs in, so it runs in
 a git checkout of the inputs' `revision` and refuses a checkout at another
 commit or with a tracked file that differs from that commit. Untracked files,
 such as the inputs, the evidence and the receipt, are admitted. It runs by
@@ -1116,18 +1219,19 @@ hand in the readiness review, outside CI,
 because its inputs are the release's receipts, which the review collects and
 the repository does not hold. The receipt is a recommendation, and its reader
 is the named human who authorizes each writable wave in a separate artifact.
-The header of `scripts/readiness.py` states the inputs and the grade rules.
+The module documentation of `crates/kestrike-tools/src/readiness/mod.rs` states the inputs and the
+grade rules.
 
 ### The game-day judge
 
 `bash scripts/tool.sh gameday-judge --evidence DIR --record FILE`, the Rust
 tool `gameday-judge` of `crates/kestrike-tools`, derives the
 verdict of one run of GD-2 from an evidence directory and writes the run
-record that `scripts/readiness.py judge` reads under `gamedays`. It reads GD-2
+record that `bash scripts/tool.sh readiness judge` reads under `gamedays`. It reads GD-2
 from `verification/readiness/gamedays.json` and the fleet bounds below from
 two Rust files, all of its own tree, and makes no git or network call; the
-launcher first builds the tool with the pinned toolchain, and a first build
-in a clone may resolve dependencies, as `docs/agents/tools.md` states. It creates FILE and replaces no entry, and exits 0 on a
+launcher first builds the tool with the pinned toolchain under `--locked`,
+which fails where the tracked `Cargo.lock` does not satisfy the manifests, as `docs/agents/tools.md` states, and where it cannot download a locked package the Cargo home lacks. It creates FILE and replaces no entry, and exits 0 on a
 `HELD` record, 1 on any other record and 2 when the run delivers no record.
 Exit 2 acknowledges no record of this run, and an entry at FILE after it is
 no judged record: one that stood before the run, one another writer made
@@ -1194,11 +1298,11 @@ with the texts its eleven rules were written from, and exits 2 on any
 difference. The record holds `id`, `mode` (`causal` for `staging`,
 `simulation` for `simulation`), `kind`, `revision`, `date`, `run_status`,
 `verdict`, `package_sha256` (the SHA-256 of `package.json`), `catalog_sha256`
-(the package digest `readiness.py check` reports), `reach`, `abort`, `rules`
+(the package digest `readiness check` reports), `reach`, `abort`, `rules`
 (each rule's `result`, `text`, `guardrail`, `past_stop_condition` and
 `detail`), `budgets` (each bound's `value` and `source`), `seal` (the SHA-256
 of `injection/collected.json` and its `time`) and `result`. While
-GD-2 is blocked, `readiness.py judge` reads a `HELD` staging record as
+GD-2 is blocked, `readiness judge` reads a `HELD` staging record as
 UNVERIFIED, and it refuses a `simulation` record under a staging item.
 `cargo test -p kestrike-tools --lib -- gameday::` runs the library's cases
 over the committed fixture `scripts/gameday-fixtures/held/` and the copies
@@ -1214,8 +1318,9 @@ changes a file at or under `crates/kestrike-tools/src/gameday/`,
 `crates/kestrike-tools/src/host_stop/files.rs`, that file of cases, a path
 under `scripts/gameday-fixtures/`, `scripts/fis-profiles.json`,
 `verification/readiness/gamedays.json` or a file that declares one of its
-`FLEET_BOUNDS`. `python3 scripts/test-readiness.py` starts the tool through
-the launcher for the cases of the readiness rerun.
+`FLEET_BOUNDS`. The cases of the readiness rerun in
+`crates/kestrike-tools/src/readiness/rerun_tests.rs` and
+`crates/kestrike-tools/tests/readiness_admission.rs` start a stand-in in the launcher's place.
 
 A refused command line exits 2 with the usage line and
 `gameday-judge: error: <words>`, and a host other than Linux exits 2 with
@@ -1240,7 +1345,7 @@ stands there it is left as it stands, and the run ends with the line of an
 entry that appeared. The look tells files apart by device and inode number, so
 on a network file system whose client folds inode numbers or serves a name
 from its cache it can read another writer's file as this run's record. Three arguments serve
-`scripts/readiness.py` and the tool `readiness-admission`, each of which starts the tool for its
+the tools `readiness` and `readiness-admission`, each of which starts the tool for its
 rerun, and change nothing of the judgment: `--catalog CATALOG`
 and `--profiles PROFILES` name the game-day catalog and the fault-injection
 profiles in place of `verification/readiness/gamedays.json` and
@@ -1387,8 +1492,10 @@ stop. A roles read that names a version within the clock error of it is ordered 
 commit order (the rules' common part below). The judge opens DIR and its two directories once,
 following no link, lists each directory and reads each file relative to the directory it listed, and reads
 `package.json` first: every other listed path, and every required path missing from the listing, is checked against
-the layout it names before any of them is read. The catalog and `scripts/fis-profiles.json` are parsed as
-`scripts/readiness.py` parses them.
+the layout it names before any of them is read. The catalog and `scripts/fis-profiles.json` are parsed by
+`parse_input` of `crates/kestrike-tools/src/gameday/judge.rs` as UTF-8 JSON with distinct keys, as the
+library `readiness` reads them, except that the library skips a leading UTF-8 byte order mark and the
+judge does not.
 
 What the record vouches for. The judge derives each rule's result from the row files under the committed GD-2 texts. It
 refuses a file, host, shard or key outside the package's lists, a package off the digest `roles.json` carries and a
@@ -1402,16 +1509,16 @@ seal names, and the judge refuses it. A restoration dated at or after the run wi
 `clock_error_seconds` may stand unsealed. The seal itself is a file
 of DIR, checked for shape: a seal removed and written again over changed files, by the controller or another writer,
 reads to the judge as the first one does. The record carries the seal's SHA-256 and time, and `seal` prints that digest.
-The inputs file of `readiness.py judge` pins the printed digest as GD-2's `seal_sha256`, outside DIR, and `judge`
+The inputs file of `readiness judge` pins the printed digest as GD-2's `seal_sha256`, outside DIR, and `judge`
 refuses a record or a directory whose seal differs from it, so a second seal over changed files is told from the first
 there, and a record of the judge run alone establishes no origin of DIR. The run's producers write every file of DIR,
 so a directory with a shard, a row or a date left out or changed reads as an honest one does, and a `HELD` record states
 that the evidence delivered meets GD-2's oracle. The record's `package_sha256` covers `package.json` alone (the lists,
-the revision and the date): `readiness.py judge` compares it with its inputs entry, which binds them when that entry's
+the revision and the date): `readiness judge` compares it with its inputs entry, which binds them when that entry's
 digest was taken from the package as filled before the injection, and compares `revision` with the release revision.
 `coverage.json`, the row files and the marks stand in the seal's digests, inside DIR, and the record's `seal` carries the seal's
 own digest; `reviewed_sha256` stands in the seal's digest of a sealed `restoration.json`, and in no digest of an
-unsealed one. While GD-2 is blocked, `readiness.py judge` grades
+unsealed one. While GD-2 is blocked, `readiness judge` grades
 a `HELD` staging record UNVERIFIED.
 
 GD-2's texts. The judge holds the five hypothesis clauses with their bound names, the eight guardrail texts, and the
@@ -1597,8 +1704,8 @@ byte-equal:
                           A rule unobserved: COMPLETED, INCONCLUSIVE. Else COMPLETED, HELD.
   package_sha256          the SHA-256 of `package.json`'s bytes.
   catalog_sha256          the library's `package_digest` over GD-2 with the run rule and budgets of the catalog the
-                          tool read, the digest `package_digest` of `scripts/readiness.py` gives and
-                          `readiness.py check` reports; a working budget leaves it unchanged.
+                          tool read, the digest `readiness check` reports; a working budget leaves it
+                          unchanged.
   rules                   {rule: {result, text, guardrail, past_stop_condition, detail}}: `text` the GD-2 text the rule
                           judges, `guardrail` the guardrail text whose condition the evidence meets or null,
                           `past_stop_condition` true when that guardrail is met and `abort.json` names another cause or
@@ -2097,6 +2204,19 @@ in `$HOME/.cache/kestrike-target`, which Cargo makes with the first build, so
 on a host whose lanes run under a umask of 002, run
 `chmod go-w "$HOME/.cache/kestrike-target"` once after that build.
 
+The cases of the tools crate's library tests that count the opens of a
+scratch directory's files take `Opens::own` of
+`crates/kestrike-tools/src/measurement_frame/test_support.rs`, which counts
+the opens of the test process, so a program of the host that opens each new
+file once adds none. They need a host that gives a process without
+`CAP_SYS_ADMIN` an fanotify group that reports a directory's handle and a
+name (`FAN_REPORT_DFID_NAME`: Linux 5.13 or later, and no seccomp filter on
+`fanotify_init`), a free group under the user's
+`fs.fanotify.max_user_groups`, and a temporary directory on a file system
+that gives a file handle for a directory. Where the group or its mark cannot
+be made, each such case fails with the call's name and its error
+(`fanotify_init: ...` or `fanotify_mark: ...`).
+
 Inside a user namespace whose map leaves ids unmapped, every unmapped
 account's directories read as one id, the one in
 `/proc/sys/kernel/overflowuid`. The tool reads that file and
@@ -2265,7 +2385,7 @@ require:
   there runs `bash scripts/tool.sh model-links check` on a Linux host before
   the push;
 - the links check's Rust cases,
-  `cargo test --package kestrike-tools --lib --test tools -- links:: model_links::`,
+  `cargo test --locked --package kestrike-tools --lib --test tools -- links:: model_links::`,
   built into `target/tools` as the host stop controller's row below is, at any
   tip, for a change at or under `crates/kestrike-tools/src/links/`,
   `crates/kestrike-tools/src/tools/model_links/`,
@@ -2365,7 +2485,7 @@ require:
   of those files only where a test under `chaos/tests/` reads it; where none
   does, a pass says nothing about it;
 - the game-day judge's Rust cases,
-  `cargo test --package kestrike-tools --lib --test tools -- gameday:: gameday_judge::`,
+  `cargo test --locked --package kestrike-tools --lib --test tools -- gameday:: gameday_judge::`,
   built into `target/tools` as the host stop controller's row below is, at a
   tip that holds `crates/kestrike-tools/tests/gameday_judge.rs`, for a change
   at or under `crates/kestrike-tools/src/gameday/`, to
@@ -2382,12 +2502,16 @@ require:
   host other than Linux the row prints that the cases run on Linux alone and
   runs nothing;
 - the host stop controller's Rust cases,
-  `cargo test --package kestrike-tools --test tools -- host_stop:: host_stop_checks:: host_stop_controller:: host_stop_support::`,
+  `cargo test --locked --package kestrike-tools --test tools -- host_stop:: host_stop_checks:: host_stop_controller:: host_stop_support::`,
   built with `CARGO_TARGET_DIR` and `CARGO_BUILD_BUILD_DIR` set to
   `target/tools` under the checkout's top level, the directory
   `scripts/tool.sh` builds into, so the dependencies' build outlasts the tip's
   worktree, with `CARGO_CACHE_RUSTC_INFO=0`, and with the checkout's
-  `Cargo.lock` copied into a worktree that holds none. Its `cargo` is the
+  `Cargo.lock` copied into a worktree that holds none. Under `--locked` a
+  tip that tracks no lock builds in one of two states: the checkout's copy
+  stands in the worktree and Cargo refuses where it does not satisfy the
+  tip's manifests, or the checkout holds no regular lock file, the worktree
+  holds none and Cargo refuses for the missing lock. Its `cargo` is the
   push's first `cargo` on `PATH`: the row builds with the pusher's toolchain,
   where the launcher and the `workspace` job build with the workflow's pinned
   one. It
@@ -2668,8 +2792,8 @@ require:
   workspace of the checkout above the worktree, where the tip's `Cargo.toml`
   is a link, to a file of the tip included, since from the worktree a link
   can name the working copy's manifest, and where the tip's `Cargo.lock` is
-  a link, since the row passes no `--locked` and Cargo would write the file
-  the link names: from the worktree `../../../Cargo.lock` is the working
+  a link, since Cargo would read the file the link names in place of a
+  lockfile the tip holds: from the worktree `../../../Cargo.lock` is the working
   copy's lockfile. The remedy is a tip that tracks a regular file. A regular
   root manifest with no workspace table still lets Cargo search the
   directories above the worktree for a workspace root, and Cargo then fails
@@ -3590,34 +3714,65 @@ prints each case's start line. Miri runs single-threaded;
 Loom admits at most two matrix jobs at once; TLC and Quint's TLC runs declare
 eight workers and a 4 GiB Java heap within the same limits. Measure TLC,
 Quint, and Kani against their deadlines under these limits before activating
-routing. In a hand run of the workspace lane's build on an m8g.2xlarge aarch64
-host (Neoverse V2, 8 CPUs), the `rustc` process that compiles the
-`kestrike` library test target peaked at 13.6 GiB resident at two Cargo
+routing.
+
+While the `kestrike` library test target held every unit test of the
+crate, its compiler did not fit a runner service. In a hand run of the
+workspace lane's build on an m8g.2xlarge aarch64
+host (Neoverse V2, 8 CPUs), the `rustc` process that compiled that
+target peaked at 13.6 GiB resident at two Cargo
 jobs and 16.1 GiB at eight, and in a cgroup with a 12 GiB memory maximum and a
 four-CPU quota the kernel killed it at two jobs, which Cargo reports as
 `signal: 9, SIGKILL: kill`; those figures are observations of one host and one
-revision.
-
-No workspace build was measured on an x64 registration, so no figure here says
-whether that compile fits a runner service's 12 GiB maximum. The runners' own
-jobs say it does not. On 29 and 30 November and on 2 and 3 December 2026, three
+revision. The runners' own jobs ended the same way. On 29 and 30 November and
+on 2 and 3 December 2026, three
 scheduled workspace jobs on `kestrike-ci-heavy` registrations and one push job
 on a `kestrike-vm-build` registration ended with that Cargo line for the
 `kestrike` library test target and with no deadline line, three at four
-Cargo workers and one at two. Expect that end whenever the target compiles on
-such a registration: the workspace lane then fails at its `build` step with
-`build failed` and the compiler's line in `build.txt`, and the jobs that need
-`workspace` are skipped. The `build` step's deadline does not change this; it
-bounds a compile that the memory maximum lets finish.
-
-The same build compiles the simulation worker, `sim_worker`, from the same
-module tree. In a second hand run, at two Cargo workers from an empty target
+Cargo workers and one at two. A workspace lane whose compiler a registration
+kills fails at that build step with `<step> failed` and the compiler's line
+in the step's file, and the jobs that need `workspace` are skipped. A build
+step's deadline does not change this; it
+bounds a compile that the memory maximum lets finish. That build compiled the
+simulation worker, `sim_worker`, from the same
+module tree beside the library test target. In a second hand run, at two Cargo
+workers from an empty target
 directory on an m8g.4xlarge aarch64 host (Neoverse V2, 16 CPUs), the build took
 1410 seconds. The worker's `rustc` peaked at 4.9 GiB resident and ran beside
 the library test target's for 148 of its 247 seconds, and the two held at most
 11.8 GiB together. The library test target's `rustc` reached its own peak,
 14.0 GiB in that run, after the worker's had ended, so the worker's compile
 did not raise the build's peak there.
+
+No workspace build has been measured on an x64 registration, so no figure
+here says whether a compile fits a runner service's 12 GiB maximum there.
+
+The memory maximum bounds the compilers a job runs at once. The largest
+compilers are those of Kestrike's test targets, each of which compiles
+the crate's whole module tree: the simulation worker's, `net_unit` and the
+library's test target. The workspace lane builds them one at a time, each in
+a build step of its own, and on two Cargo workers it holds each step's
+largest process to `COMPILER_PEAK_MIB` of `scripts/rust-lane.sh`, 11 GiB,
+one gibibyte under the maximum: a step above the bound fails the lane with
+its figure while its compiler still fits a runner, and the lane's summary
+states each step's figure in every run. In a run of the lane on 2026-12-03 on
+an aarch64 host (Neoverse V2, 16 CPUs), on two workers from an empty target
+directory, in a cgroup with a 12 GiB memory maximum, no swap and a four-CPU
+quota, the three steps read 5.05 GiB for the worker's target, 8.70 GiB for
+`net_unit` and 10.38 GiB for the library's test target, with no kill. With
+every unit test in the library's target no profile
+setting for debug info, codegen units, incremental state or LTO took off
+more than 0.4 GiB of that compiler's peak, because 11.2 GiB of it stand
+before code generation. The summary of
+the lane's run on an x64 registration states that runner's figures. A compiler started through a
+wrapper that does not pass Cargo's jobserver on runs its code generation on
+every core and reads more than a gibibyte higher, so read the figure from
+the lane's own steps. When the library's test target passes the bound, move
+another module's unit tests to a target of their own, as the tests of `net`
+moved to `net_unit`; `storage` and `failover` hold the most. A change that
+adds a test target whose root is a file of `crates/kestrike/src` gives it
+a build step of its own in the workspace lane and names the step in the
+lane's call of `compiler_bound`.
 
 Separate registrations reserve job slots without guaranteeing resource
 fairness.

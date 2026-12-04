@@ -441,7 +441,7 @@ fn short_of_live(authority: &AuthorityReport, metadata: MetadataOutcome, target:
     }
 }
 
-pub(crate) const SINGLE_REACH_FOREIGN: &str =
+pub const SINGLE_REACH_FOREIGN: &str =
     "serve: a single-reach tenure found a foreign format and requests no flip";
 
 /// The bring-up's steps before the owner's first poll: the attach over the tenure's arena, the facade and its

@@ -64,6 +64,14 @@ const ERRNOS: [i32; 4] = [libc::EIO, libc::ENOSPC, libc::EDQUOT, libc::EINTR];
 /// missing evidence.
 const BOUND: Duration = Duration::from_secs(300);
 
+/// The record-removal steps `rollback/discard-failed` fails, each under
+/// every errno of [`ERRNOS`], with one bind of the volume for each pair.
+const DISCARD_STEPS: [RecordStep; 3] = [
+    RecordStep::Unlink,
+    RecordStep::DirectoryOpen,
+    RecordStep::DirectorySync,
+];
+
 /// [`Fixture::new`] with its tree under [`tmpfs_or_temp_dir`].
 fn tmpfs_fixture() -> Fixture {
     Fixture::under(&tmpfs_or_temp_dir(), 4096)
@@ -1095,13 +1103,9 @@ fn rollback_restore_failed() {
 /// directory open or sync passes, so the scripted errno falls on the
 /// removal's.
 fn rollback_discard_failed() {
-    for (at, code) in [
-        RecordStep::Unlink,
-        RecordStep::DirectoryOpen,
-        RecordStep::DirectorySync,
-    ]
-    .into_iter()
-    .flat_map(|at| ERRNOS.map(|code| (at, code)))
+    for (at, code) in DISCARD_STEPS
+        .into_iter()
+        .flat_map(|at| ERRNOS.map(|code| (at, code)))
     {
         let outcomes = match at {
             RecordStep::Unlink => vec![errno(at, code)],

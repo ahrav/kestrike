@@ -8,7 +8,8 @@
 //! descriptor. A joined thread has exited before the join returns, so no
 //! detach runs beside its exit. The cases assert the order a join gives:
 //! every thread a call started has exited once the call has its threads
-//! behind it.
+//! behind it. The ring-pass case of `bind::identity_tests` starts its short
+//! threads through [`burst`], and a case holds a burst to the same order.
 //!
 //! Each case loops its call from [`CALLERS`] threads at once, since the
 //! hazard is one of threads exiting beside others that start and end
@@ -31,6 +32,7 @@
 //! the walk's case has no premise in a process that started in another
 //! one: there it reports that it did not run and asserts nothing.
 
+use std::array;
 use std::collections::VecDeque;
 use std::fs;
 use std::mem;
@@ -46,6 +48,7 @@ use std::time::{Duration, Instant};
 
 use super::fixture::{Fixture, INITIAL_USERNS, SRCVERSION};
 use super::host::Host;
+use super::identity_tests::{BURST, burst};
 use super::joined_threads::joined;
 use super::walk::WALKERS;
 use super::wc::{HELPERS, WcModule, sha256};
@@ -342,11 +345,11 @@ fn each_panic_of_a_share_finds_the_threads_beside_it_exited() {
         for call in 1..=CALLS {
             let ended = panic::catch_unwind(AssertUnwindSafe(|| {
                 thread::scope(|scope| {
-                    let started = (0..HELPERS)
-                        .map(|_| thread::Builder::new().spawn_scoped(scope, || ()))
-                        .collect::<Result<Vec<_>, _>>()
-                        .expect("premise: the threads start");
-                    joined::<()>(started, || panic::resume_unwind(Box::new(SHARE)))
+                    let mut started: [_; HELPERS] = array::from_fn(|_| {
+                        let started = thread::Builder::new().spawn_scoped(scope, || ());
+                        Some(started.expect("premise: the threads start"))
+                    });
+                    joined::<()>(&mut started, || panic::resume_unwind(Box::new(SHARE)))
                 })
             }));
             let (started, exited) = (threads.started(), threads.exited());
@@ -358,6 +361,63 @@ fn each_panic_of_a_share_finds_the_threads_beside_it_exited() {
             assert_eq!(
                 started,
                 call * HELPERS,
+                "premise: each of {call} calls started its threads"
+            );
+            assert_eq!(
+                exited, started,
+                "the panic of call {call} left before each thread started beside the share had exited"
+            );
+        }
+    });
+}
+
+/// [`joined`] leaves with a panic only behind every join, and with the
+/// first among them: the share's own when the share panics, and else the
+/// panic of the first thread in the order of the slots. Here both threads
+/// started beside the share panic in every call, and the share panics in
+/// every second call.
+#[test]
+fn a_panic_of_a_started_thread_leaves_behind_the_share_s_once_each_thread_has_exited() {
+    exact_child::run(
+        "bind::joined_threads_tests::a_panic_of_a_started_thread_leaves_behind_the_share_s_once_each_thread_has_exited",
+        CHILD_DEADLINE,
+        each_panic_of_a_thread_leaves_in_its_order_with_the_threads_exited,
+    );
+}
+
+fn each_panic_of_a_thread_leaves_in_its_order_with_the_threads_exited() {
+    const CALLS: usize = 12;
+    /// What the threads and the share panic with. `resume_unwind` raises
+    /// each without the panic hook's report.
+    const FIRST: &str = "the thread of the first slot panics";
+    const SECOND: &str = "the thread of the second slot panics";
+    const SHARE: &str = "the calling thread's share panics";
+    beside(|threads| {
+        for call in 1..=CALLS {
+            let share_panics = call % 2 == 0;
+            let ended = panic::catch_unwind(AssertUnwindSafe(|| {
+                thread::scope(|scope| {
+                    let mut started = [FIRST, SECOND].map(|panic| {
+                        let started = thread::Builder::new()
+                            .spawn_scoped(scope, move || panic::resume_unwind(Box::new(panic)));
+                        Some(started.expect("premise: the threads start"))
+                    });
+                    joined(&mut started, || {
+                        if share_panics {
+                            panic::resume_unwind(Box::new(SHARE));
+                        }
+                    });
+                })
+            }));
+            let (started, exited) = (threads.started(), threads.exited());
+            assert_eq!(
+                ended.map_err(|panic| panic.downcast_ref::<&str>().copied()),
+                Err(Some(if share_panics { SHARE } else { FIRST })),
+                "call {call} left with another panic than the share's, or else the first slot's thread's"
+            );
+            assert_eq!(
+                started,
+                call * 2,
                 "premise: each of {call} calls started its threads"
             );
             assert_eq!(
@@ -423,6 +483,39 @@ fn each_round_of_the_walk_finds_its_walkers_exited() {
             assert_eq!(
                 exited, started,
                 "the round of walk {walk} ended before each walker it started had exited"
+            );
+        }
+    });
+}
+
+/// The ring-pass case of `bind::identity_tests` makes its pass beside
+/// threads that start [`BURST`] short threads at a time, each time through
+/// [`burst`]. When a burst returns, every thread it started has exited: a
+/// handle of one that dropped unjoined would detach its thread beside the
+/// thread's exit.
+#[test]
+fn a_burst_beside_the_ring_pass_returns_once_each_thread_it_started_has_exited() {
+    exact_child::run(
+        "bind::joined_threads_tests::a_burst_beside_the_ring_pass_returns_once_each_thread_it_started_has_exited",
+        CHILD_DEADLINE,
+        each_burst_finds_its_threads_exited,
+    );
+}
+
+fn each_burst_finds_its_threads_exited() {
+    const CALLS: usize = 12;
+    beside(|threads| {
+        for call in 1..=CALLS {
+            burst();
+            let (started, exited) = (threads.started(), threads.exited());
+            assert_eq!(
+                started,
+                call * BURST,
+                "premise: each of {call} bursts started its threads"
+            );
+            assert_eq!(
+                exited, started,
+                "burst {call} returned before each thread it started had exited"
             );
         }
     });

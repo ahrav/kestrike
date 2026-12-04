@@ -3,7 +3,7 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-use super::super::binding::{Check, Record, Recorded, spawn_quiet};
+use super::super::binding::{Binder, Check, Record, Recorded, spawn_quiet};
 use super::super::device::unmarked;
 use super::super::measure_steps_tests::{freed, made_host};
 use super::super::owner::{KEPT, keep_store};
@@ -72,7 +72,9 @@ fn a_retargeted_ancestor_alias_leaves_the_recovery_in_the_directory_the_lock_hol
     assert_eq!(through, std::fs::canonicalize(&elsewhere).unwrap());
 
     let shape = shape();
+    let binder = Binder::new(host, given.clone());
     let of = Tenures {
+        binder: &binder,
         state: &given,
         binding: &held,
         shape: &shape,

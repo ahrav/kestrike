@@ -1,4 +1,4 @@
-"""Check the finite volume-loss model: safety from each root, a reachability witness per path, directed runs, at least one mutation per statement of each invariant and the Rust replay of its regenerated traces."""
+"""Check the finite volume-loss model: safety from each root, a reachability witness per path, directed runs, at least one mutation per statement of each invariant, the guarded and blocked cases that complete under a mutation, and the Rust replay of its regenerated traces."""
 
 # The ignored test that regenerates the traces `loss_fixtures.py` declares, requires them to equal the committed ones
 # and replays them against the reconciler.
@@ -9,6 +9,12 @@ CONSTANTS = {"BOUND": "9"}
 def op(proc, name, shard, requests):
     """The actions of one step of process `proc`: its start and `requests` store requests."""
     return [f'begin({proc}, "{name}", {shard})'] + [f"request({proc})"] * requests
+
+
+def typed(name, shard, vol, requests):
+    """The actions of one step of the operator whose caller names `shard` by hand for `vol`: its start and `requests`
+    store requests."""
+    return [f'typed("{name}", {shard}, {vol})'] + ["request(0)"] * requests
 
 
 # Shard 1 has an open receipt.
@@ -31,18 +37,34 @@ COVERED = CREATED + ["impair(2)"] + op(2, "create", 1, 2)
 FAILED = CREATED + ["lose(3)"] + op(1, "abandon", 1, 3)
 # Reconciler 2's flip step stands at its spare write while reconciler 1 stands at the retirement write.
 RACING = FAILED + op(2, "flip", 1, 3)
-FLIP = op(1, "flip", 1, 9)
+# A flip of a volume no shard record names yet: the shard read, the volume read, the receipt read, the spare write, the
+# shard reread, the read of the unused spare, the read of the displaced volume, the fence write, the displaced volume's
+# naming write, the receipt recheck and the flip write.
+FLIP = op(1, "flip", 1, 11)
 # Reconciler 1's flip stands at its receipt recheck after its fence raised the version of volume 3's record, which the
-# control plane reported lost.
-FENCED = CREATED + ["lose(3)"] + op(1, "flip", 1, 7)
+# control plane reported lost, and after it named shard 1 on volume 1, which it displaces.
+FENCED = CREATED + ["lose(3)"] + op(1, "flip", 1, 9)
 # Reconciler 1's flip activated volume 3 after the control plane reported it lost.
 FLIPPED = CREATED + ["lose(3)"] + FLIP
 # Reconciler 2 stands at its provider call under attempt 1's token after reconciler 1 recorded volume 3, the control
 # plane reported it lost, and reconciler 1 retired it and opened attempt 2.
 STALE = (ISSUED + op(2, "create", 1, 2) + ['call(1, "make", true)', "request(1)", "request(1)", "lose(3)"]
          + op(1, "abandon", 1, 7))
-# Both reconcilers' flips of volume 3 stand at their flip writes.
-DUELING = CREATED + op(1, "flip", 1, 8) + op(2, "flip", 1, 6)
+# Both reconcilers' flips of volume 3 stand at their flip writes: reconciler 2's found volume 3 named spare and volume
+# 1 named for shard 1, so it wrote neither the spare nor the displaced volume's name.
+DUELING = CREATED + op(1, "flip", 1, 10) + op(2, "flip", 1, 7)
+# The operator's steps under a shard typed by hand, around reconciler 1's flip of shard 1 to volume 3. Before the flip:
+# a retirement of volume 3 under shard 2, the flip steps for volume 3 under shard 2 and a retirement of volume 2, whose
+# record names no shard, under shard 1, each refused. After it: a retirement of volume 1 under shard 2, refused; under
+# shard 1, whose flip named it, committed; again under shard 1, settled; and again under shard 2, refused.
+TYPED_BEFORE = typed("retire", 2, 3, 2) + typed("flip", 2, 3, 2) + typed("retire", 1, 2, 2)
+TYPED_SHARD = (CREATED + TYPED_BEFORE + FLIP + typed("retire", 2, 1, 2) + typed("retire", 1, 1, 3)
+               + typed("retire", 1, 1, 2) + typed("retire", 2, 1, 2))
+# The operator's flip steps under shard 2 for volume 1, shard 1's first volume, around reconciler 1's flip of shard 1
+# to volume 3. Before the flip the record of volume 1 reads provisioned and names no shard, and the spare naming
+# refuses it. The flip's write names shard 1 on it and leaves it active, and the same steps then refuse it as a
+# volume in use.
+UNUSED_FIRST = typed("flip", 2, 1, 2) + CREATED + FLIP + typed("flip", 2, 1, 2)
 # Each root pairs a fixed action prefix with the number of free actions its search takes after that prefix.
 ROOTS = {
     "init": ([], 13),
@@ -81,7 +103,8 @@ STANDS = {
     "racing": 'st.procs.get(1).pc == "retire" and st.procs.get(1).vol == 3 and st.procs.get(2).op == "flip" '
               'and st.procs.get(2).pc == "spare" and st.procs.get(2).vol == 3',
     "fenced": 'st.procs.get(1).op == "flip" and st.procs.get(1).pc == "recheck" and st.shards.get(1).spare == 3 '
-              "and st.vrecs.get(3) == {state: PROVISIONED, ver: 2} and st.vols.get(3).health == LOST",
+              "and st.vrecs.get(3) == {state: PROVISIONED, ver: 2, shard: 1} and volRecs.get(1).shard == 1 "
+              "and st.vols.get(3).health == LOST",
     "flipped": "st.shards.get(1).g == 2 and st.shards.get(1).active == 3 and st.vols.get(3).health == LOST "
                f"and {ALL_IDLE}",
     "dueling": 'PROCS.exclude(Set(OPERATOR)).forall(p => st.procs.get(p).op == "flip" and st.procs.get(p).pc == "flip" '
@@ -136,6 +159,17 @@ WITNESSES = {
     "witnessAbandonNamedSpare": "fenced",
     "witnessReleaseAbsent": "init",
     "witnessReleaseUnheld": "opened",
+    "witnessRetireForeignUnnamed": "init",
+    "witnessRetireForeignNamed": "created",
+    "witnessRetireForeignRetired": "stale",
+    "witnessRetireNamed": "opened",
+    "witnessDisplacedRetired": "flipped",
+    "witnessRetireSettled": "flipped",
+    "witnessRetireAbsent": "issued",
+    "witnessSpareForeign": "created",
+    "witnessSpareUnnamed": "init",
+    "witnessDisplacedNamed": "spared",
+    "witnessDisplacedFoundNamed": "fenced",
 }
 # Each directed run and the state its last action must reach.
 RUNS = {
@@ -168,6 +202,17 @@ RUNS = {
         CREATED + ["lose(3)"] + op(1, "abandon", 1, 7) + op(1, "create", 1, 3) + ['call(1, "fail", true)', "request(1)"]
         + op(1, "create", 1, 3) + ['call(1, "make", true)', "request(1)", "request(1)"] + FLIP,
         "st.shards.get(1).active == 4 and st.rcpts.get(1).attempt == 3 and st.vrecs.get(3).state == RETIRED"),
+    "loss-run-typed-shard": (
+        TYPED_SHARD,
+        "volRecs.get(1) == {state: RETIRED, ver: 3, shard: 1} and volRecs.get(2) == {state: ACTIVE, ver: 1, shard: 0} "
+        "and volRecs.get(3) == {state: PROVISIONED, ver: 2, shard: 1} "
+        "and shardRecs.get(2) == {g: 1, active: 2, spare: 0, ver: 1} and retireWrites == Set({shard: 1, vol: 1}) "
+        'and ev.pc == "settle" and ev.res == "foreign"'),
+    "loss-run-unused-first-volume": (
+        UNUSED_FIRST,
+        "volRecs.get(1) == {state: ACTIVE, ver: 2, shard: 1} and shardRecs.get(1) == {g: 2, active: 3, spare: 0, ver: 3} "
+        "and shardRecs.get(2) == {g: 1, active: 2, spare: 0, ver: 1} and spareWrites.size() == 1 "
+        'and ev.op == "flip" and ev.pc == "volume" and ev.res == "conflict" and ev.vol == 1'),
 }
 # Each directed run's intermediate checks: the turn after an action and the state it must reach.
 CHECKPOINTS = {
@@ -180,6 +225,25 @@ CHECKPOINTS = {
     "loss-run-crash-at-call": [
         (len(ISSUED) + 1, 'st.ev.act == "crash" and st.ev.proc == 1 and st.procs.get(1) == IDLE '
                           'and st.rcpts.get(1).phase == "issued" and st.calls == Set() and st.made == Set()'),
+    ],
+    "loss-run-typed-shard": [
+        (len(CREATED) + 3, 'ev.op == "retire" and ev.pc == "named" and ev.res == "foreign" and ev.vol == 3'),
+        (len(CREATED) + 6, 'ev.op == "flip" and ev.pc == "volume" and ev.res == "foreign" '
+                           "and shardRecs.get(2).spare == 0"),
+        (len(CREATED) + 9, 'ev.op == "retire" and ev.pc == "named" and ev.res == "foreign" and ev.vol == 2 '
+                           "and volRecs.get(2).shard == 0"),
+        (len(CREATED + TYPED_BEFORE + FLIP) + 3, 'ev.op == "retire" and ev.res == "foreign" and ev.vol == 1 '
+                                                 "and volRecs.get(1) == {state: ACTIVE, ver: 2, shard: 1}"),
+        (len(CREATED + TYPED_BEFORE + FLIP) + 7, 'ev.pc == "retire" and ev.res == "retire" '
+                                                 "and volRecs.get(1).state == RETIRED"),
+        (len(CREATED + TYPED_BEFORE + FLIP) + 10, 'ev.pc == "settle" and ev.res == "settled"'),
+    ],
+    "loss-run-unused-first-volume": [
+        (3, 'ev.op == "flip" and ev.pc == "volume" and ev.res == "foreign" and ev.vol == 1 '
+            "and volRecs.get(1) == {state: PROVISIONED, ver: 1, shard: 0} and shardRecs.get(2).spare == 0 "
+            "and spareWrites == Set()"),
+        (3 + len(CREATED) + 10, 'ev.pc == "displace" and ev.res == "ok" '
+                                "and volRecs.get(1) == {state: ACTIVE, ver: 2, shard: 1}"),
     ],
 }
 # Each invariant `safety` conjoins and the statements it conjoins in turn; an invariant with none is one statement.
@@ -194,6 +258,9 @@ CLAUSES = {
     "AttemptAdvancesOnlyOnTerminal": ("advanceIsTerminal", "retiredIsLost"),
     "EveryVolumeRecorded": ("madeIsRecorded", "createdIsMade", "recordedHasRecord"),
     "ActivatesOnlyUnheld": ("spareReadUnheld", "flipReadUnheld", "activeNotRetired", "activatesOnce"),
+    "ShardFromRecords": ("madeKeepsShard", "flipNamesShard", "displacedLeftActive"),
+    "RetireUnderNamedShard": ("retireNamesShard", "namedActiveNotRetired"),
+    "NameUnderNamedShard": (),
 }
 INVARIANTS = tuple(CLAUSES)
 STATEMENTS = tuple(statement for invariant, clauses in CLAUSES.items() for statement in clauses or (invariant,))
@@ -226,6 +293,12 @@ REACHED_BY = {
     "flipReadUnheld": ("witnessFlipped",),
     "activeNotRetired": ("witnessFlipped", "witnessAbandonNamedActive"),
     "activatesOnce": ("witnessFlipped", "witnessFlipRefused"),
+    "madeKeepsShard": ("witnessRecorded", "witnessSpareForeign"),
+    "flipNamesShard": ("witnessFlipped", "witnessDisplacedNamed", "witnessDisplacedFoundNamed"),
+    "displacedLeftActive": ("witnessFlipped", "witnessDisplacedNamed"),
+    "retireNamesShard": ("witnessRetired", "witnessDisplacedRetired"),
+    "namedActiveNotRetired": ("witnessRetireNamed", "witnessRetireForeignUnnamed", "witnessAbandonNamedActive"),
+    "NameUnderNamedShard": ("witnessSpareNamed", "witnessSpareForeign", "witnessSpareUnnamed"),
 }
 EVIDENCE = "= p.lost.contains(rec.active)"
 LATCH = 'else if (p.others > 0 and not(r.released) and not(r.held)) go({...p, rc: r}, "latch")'
@@ -239,8 +312,21 @@ NEXT_HOLD = "held: others > 0 and not(r.released)"
 KNOWN = "val known = st.prov.keys().contains(t)"
 NAMED = "if (rec.active == p.vol or rec.spare == p.vol)"
 LOST_REPLY = "val after = if (not(reply)) IDLE"
-FENCE_ACK = 'else if (p.pc == "fence") go({...p, vver: 0, rc: NONE}, "recheck")'
-FENCE_SKIPS_RECHECK = (FENCE_ACK, 'else if (p.pc == "fence") go({...p, vver: 0, rc: NONE}, "flip")')
+# The two acknowledgements that lead a flip to its receipt recheck: the fence's, when the flip owes the displaced
+# volume no write, and the displaced volume's naming write.
+FENCE_SKIPS_RECHECK = [('if (p.dver > 0) "displace" else "recheck")', 'if (p.dver > 0) "displace" else "flip")'),
+                       ('go({...p, dver: 0}, "recheck")', 'go({...p, dver: 0}, "flip")')]
+UNUSED = 'else go({...p, vver: vrec.ver}, "displaced")'
+BELONGS = "bool = named == shard"
+RETIRE_BELONGS = '      else if (not(belongs(p.vshard, p.shard))) done("foreign")\n'
+PROVISION_WRITE = "{state: PROVISIONED, ver: 1, shard: p.shard}"
+# The spare naming's judgment of the shard its volume record names, and the flip's judgment of its spare's record.
+SPARE_BELONGS = ('      else if (not(belongs(vrec.shard, p.shard))) done("foreign")\n', "")
+FLIP_NAMEABLE = ('      else if (not(nameable(vrec.shard, p.shard))) done("foreign")\n', "")
+# The spare naming under the flip's judgment in place of its own: it refuses a record that names another shard and
+# admits one that names none.
+SPARE_NAMEABLE = (SPARE_BELONGS[0], '      else if (not(nameable(vrec.shard, p.shard))) done("foreign")\n')
+TOKEN_OMITS_SHARD = ("(int, int) = (shard, attempt)", "(int, int) = (1, attempt)")
 HOST_LOSS_EVIDENCE = [(EVIDENCE, "= p.lost.contains(rec.active) or s.hostLost.contains(p.shard)")]
 # Each mutation names the statement it breaks, the root whose search must find the violation, and its replacements.
 MUTANTS = {
@@ -295,7 +381,8 @@ MUTANTS = {
         '(if (rec.g == 1) go(p, "issue") else done("stale"))', '(if (rec.g == 1) go(p, "call") else done("stale"))')]),
     "provider-forgets-tokens": ("OneVolumePerToken", "issued", [(KNOWN, "val known = false")]),
     "abandon-skips-retire": ("advanceIsTerminal", "created", [(
-        'if (vrec.state == RETIRED) go(p, "current") else go({...p, vver: vrec.ver}, "named")', 'go(p, "current")')]),
+        'if (vrec.state == RETIRED) go(p, "current") else go({...p, vver: vrec.ver, vshard: vrec.shard}, "named")',
+        'go(p, "current")')]),
     "dropped-create-raises-attempt": ("advanceIsTerminal", "issued", [(
         LOST_REPLY, 'val after = if (not(reply)) {...proc, pc: "raise"}')]),
     "provision-overwrites-record": ("advanceIsTerminal", "stale", [(
@@ -316,20 +403,36 @@ MUTANTS = {
         '= r.held and r.phase == "created" and r.vol == vol', "= false")]),
     "spare-ignores-hold": ("spareReadUnheld", "covered", [(
         'if (heldAt(r, p.vol)) done("held") else go({...p, rc: r}, "spare")', 'go({...p, rc: r}, "spare")')]),
-    "flip-ignores-hold": ("flipReadUnheld", "spared", [(
+    "flip-ignores-hold": ("flipReadUnheld", "fenced", [(
         'if (heldAt(r, p.vol)) done("held") else go({...p, rc: r}, "flip")', 'go({...p, rc: r}, "flip")')]),
-    "flip-skips-recheck": ("flipReadUnheld", "spared", [FENCE_SKIPS_RECHECK]),
+    "flip-skips-recheck": ("flipReadUnheld", "spared", FENCE_SKIPS_RECHECK),
     "flip-rechecks-before-fence": ("flipReadUnheld", "spared", [
-        ('if (vrec.state == PROVISIONED) go({...p, vver: vrec.ver}, "fence") else done("conflict")',
-         'if (heldAt(r, p.vol)) done("held")\n      else if (vrec.state == PROVISIONED) go({...p, vver: vrec.ver, rc: r}, "fence") '
-         'else done("conflict")'),
-        FENCE_SKIPS_RECHECK]),
+        (UNUSED, 'else if (heldAt(r, p.vol)) done("held")\n      else go({...p, vver: vrec.ver, rc: r}, "displaced")'),
+        *FENCE_SKIPS_RECHECK]),
     "flip-skips-fence": ("activeNotRetired", "racing", [(
-        'go({...p, vver: vrec.ver}, "fence")', 'go({...p, vver: vrec.ver}, "recheck")')]),
+        '0 else displaced.ver}, "fence")', '0 else displaced.ver}, "recheck")')]),
     "abandon-retires-active": ("activeNotRetired", "flipped", [(NAMED, "if (rec.spare == p.vol)")]),
     "abandon-retires-spare": ("activeNotRetired", "fenced", [(NAMED, "if (rec.active == p.vol)")]),
     "flip-write-ignores-version": ("activatesOnce", "dueling", [(
         "else s.shards.get(p.shard).ver == p.sver\n", 'else p.pc == "flip" or s.shards.get(p.shard).ver == p.sver\n')]),
+    "provision-names-no-shard": ("madeKeepsShard", "issued", [(
+        PROVISION_WRITE, "{state: PROVISIONED, ver: 1, shard: 0}")]),
+    "provision-names-other-shard": ("madeKeepsShard", "issued", [(
+        PROVISION_WRITE, "{state: PROVISIONED, ver: 1, shard: other(p.shard)}")]),
+    "flip-renames-foreign-spare": ("madeKeepsShard", "created", [SPARE_BELONGS, FLIP_NAMEABLE]),
+    "flip-skips-displaced-name": ("flipNamesShard", "spared", [(
+        "dver: if (displaced.shard == p.shard) 0 else displaced.ver", "dver: 0")]),
+    "fence-unnames-spare": ("flipNamesShard", "spared", [(
+        "{...s.vrecs.get(p.vol), shard: p.shard, ver: p.vver + 1}", "{...s.vrecs.get(p.vol), shard: 0, ver: p.vver + 1}")]),
+    "displace-keeps-state": ("displacedLeftActive", "spared", [(
+        "state: displacedState(s.vrecs.get(first(p.shard)).state)", "state: s.vrecs.get(first(p.shard)).state")]),
+    "belongs-admits-unnamed": ("retireNamesShard", "init", [(BELONGS, "bool = named == shard or named == 0")]),
+    "belongs-admits-other-shard": ("retireNamesShard", "created", [(BELONGS, "bool = named != 0")]),
+    "retire-ignores-shard": ("namedActiveNotRetired", "init", [
+        (RETIRE_BELONGS + '      else go(p, "retire")', '      else go(p, "retire")'),
+        (RETIRE_BELONGS + '      else done("settled")', '      else done("settled")')]),
+    "spare-ignores-shard": ("NameUnderNamedShard", "created", [SPARE_BELONGS]),
+    "spare-admits-unnamed": ("NameUnderNamedShard", "init", [SPARE_NAMEABLE]),
 }
 # Each recipe mutation names the statement it breaks at its recipe's last action, the recipe and its replacements.
 RUN_MUTANTS = {
@@ -338,7 +441,33 @@ RUN_MUTANTS = {
         "createdIsMade",
         CREATED + ["lose(2)"] + op(2, "replacement", 2, 3) + op(0, "release", 2, 2) + op(2, "create", 2, 3)
         + ['call(2, "make", true)'] + ["request(2)"] * 3,
-        [("(int, int) = (shard, attempt)", "(int, int) = (1, attempt)")]),
+        [TOKEN_OMITS_SHARD, ('if (vrec.state == PROVISIONED and vrec.shard == p.shard) go(p, "record")',
+                             'if (vrec.state == PROVISIONED) go(p, "record")')]),
+}
+# Each guarded search runs its root under mutations that take one judgment out and must complete with its statement
+# kept, since a second judgment refuses: the statement, the root, the replacements and the refusal the same search
+# must reach. The unchanged model reaches no such refusal, so it defines no witness for it. With the spare naming's
+# judgment out, the flip refuses at its read of the spare, whose record names the other shard.
+GUARDS = {
+    "flip-refuses-foreign-spare": ("madeKeepsShard", "created", [SPARE_BELONGS],
+                                   'ev.op == "flip" and ev.pc == "unused" and ev.res == "foreign"'),
+}
+# Each blocked search runs its root under a mutation that makes a judgment refuse what it admits, and must complete
+# with its witness unreached: the witness, the root and the replacements. The flip's judgment of the shard a volume
+# record names admits two records, and each has its case: with the record that names the flip's shard refused, no flip
+# passes its read of the spare; with the record that names no shard refused, no flip passes its read of a displaced
+# volume that no flip named.
+NAMEABLE = "bool = named == 0 or named == shard"
+BLOCKS = {
+    "nameable-refuses-own-shard": ("witnessFlipped", "spared", [(NAMEABLE, "bool = named == 0")]),
+    "nameable-refuses-unnamed": ("witnessDisplacedNamed", "spared", [(NAMEABLE, "bool = named == shard")]),
+}
+# Each guarded run takes its recipe under mutations and must keep its statement and end in the state it names.
+GUARD_RUNS = {
+    "record-name-refuses-colliding-token": (
+        "createdIsMade", RUN_MUTANTS["token-omits-shard"][1], [TOKEN_OMITS_SHARD],
+        'ev.op == "create" and ev.pc == "reread" and ev.res == "conflict" '
+        'and receipts.get(2).phase == "issued" and volRecs.get(3).shard == 1 and madeVols.size() == 1'),
 }
 
 
@@ -393,6 +522,28 @@ def cases(Case):
     for name, (statement, recipe, mutations) in RUN_MUTANTS.items():
         yield Case(f"loss-mutant-{name}", invariant=statement, expected="violation", family="loss", recipe=recipe,
                    settings={"BOUND": str(len(recipe))}, mutations=mutations)
+    for name, (statement, root, mutations, refusal) in GUARDS.items():
+        prefix = ROOTS[root][0]
+        yield Case(f"loss-guard-{name}", invariant="guarded", family="loss", settings={"BOUND": str(bound(root))},
+                   step="rooted", mutations=mutations, depth=bound(root) + 1,
+                   extra=rooted(prefix) + f"  val guarded = {statement} and (turn == {len(prefix)} implies "
+                                          f"({STANDS[root]}))\n")
+        yield Case(f"loss-guard-{name}-reached", invariant="unreached", expected="violation", family="loss",
+                   settings={"BOUND": str(bound(root))}, step="rooted", after=len(prefix) + 1, mutations=mutations,
+                   extra=rooted(prefix, STANDS[root]) + f"  val unreached = not({refusal})\n")
+    for name, (witness, root, mutations) in BLOCKS.items():
+        prefix = ROOTS[root][0]
+        yield Case(f"loss-block-{name}", invariant="blocked", family="loss", settings={"BOUND": str(bound(root))},
+                   step="rooted", mutations=mutations, depth=bound(root) + 1,
+                   extra=rooted(prefix) + f"  val blocked = not({witness}) and (turn == {len(prefix)} implies "
+                                          f"({STANDS[root]}))\n")
+    for name, (statement, recipe, mutations, outcome) in GUARD_RUNS.items():
+        yield Case(f"loss-guard-{name}", invariant="guarded", family="loss", recipe=recipe, mutations=mutations,
+                   settings={"BOUND": str(len(recipe))},
+                   extra=f"  val guarded = {statement} and (turn == {len(recipe)} implies ({outcome}))\n")
+        yield Case(f"loss-guard-{name}-reached", invariant="unreached", expected="violation", family="loss",
+                   recipe=recipe, mutations=mutations, settings={"BOUND": str(len(recipe))},
+                   extra=f"  val unreached = not(turn == {len(recipe)} and ({outcome}))\n")
 
 
 def inputs(case, source):

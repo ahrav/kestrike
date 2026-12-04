@@ -7,13 +7,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::super::super::disk::SpdkDisk;
+use super::super::super::disk::{SpdkConfig, SpdkDisk};
 use super::super::{CONFIG, PATIENCE, TICK, Unreachable, address};
 use super::binding::{Host, OwnerLock, Recorded, admitted_volume, attach};
 use super::cap::Capped;
 use super::measure::{Untenured, marked};
 use super::owner::{
-    BUFFER_BYTES, CellRig, Cpus, Cut, Refused, Shape, drawn_behind_zero, state_admitted, variant,
+    CellRig, Cpus, Cut, ENGINE_BUDGET, Refused, Shape, drawn_behind_zero, state_admitted, variant,
 };
 use super::phases::{Bench, Runner, Stretch};
 use crate::native::{ArenaRegistration, DmaPolicy, EnvConfig, Environment, Watchdog};
@@ -24,27 +24,35 @@ use crate::storage::{
     ServingAuthority, Storage, Volume,
 };
 
-const DEPTH: u16 = 8;
 const HUGEPAGES: &str = "/dev/hugepages";
 const TEARDOWN: Duration = Duration::from_secs(30);
 
-pub(super) fn limits() -> Result<ReservationLimits, Refused> {
+pub(crate) fn limits() -> Result<ReservationLimits, Refused> {
     ReservationLimits::new(2, 2, 10, 10).map_err(|_| Refused::new("limits"))
+}
+
+pub(crate) fn requested(depth: u16) -> SpdkConfig {
+    SpdkConfig {
+        queue_depth: CONFIG.queue_depth.max(u32::from(depth)),
+        ..CONFIG
+    }
 }
 
 pub(crate) fn io_shape(
     storage: &Storage<TestPlatform>,
+    arena: &BufferArena<TestPlatform>,
+    depth: u16,
     reservation_commands: u32,
 ) -> serde_json::Value {
     serde_json::json!({
-        "table_depth": DEPTH,
-        "queue_depth_requested": CONFIG.queue_depth,
+        "table_depth": depth,
+        "queue_depth_requested": requested(depth).queue_depth,
         "read_ops": storage.read_ops,
         "read_commands": storage.read_commands,
         "read_ahead": storage.read_ahead,
         "metadata_commands": storage.metadata_commands,
         "reservation_commands": reservation_commands,
-        "buffer_bytes": BUFFER_BYTES,
+        "buffer_bytes": arena.config().pool(PoolKind::ReadResponse).buffer_len,
     })
 }
 
@@ -248,6 +256,7 @@ pub(crate) struct Bound<'a, 'b> {
     pub(crate) arena: &'a BufferArena<TestPlatform>,
     pub(crate) serial: String,
     pub(crate) bytes: u64,
+    pub(crate) depth: u16,
     pub(crate) unstopped: bool,
     pub(crate) io: Option<serde_json::Value>,
     pub(crate) started: Vec<crate::native::DmaReport>,
@@ -280,6 +289,7 @@ impl<'a> Bench<'a> for Bound<'a, '_> {
             failed: None,
             serial: self.serial.clone(),
             bytes: self.bytes,
+            depth: self.depth,
             unstopped: false,
             io: None,
             started: std::mem::take(&mut self.started),
@@ -337,6 +347,7 @@ pub(crate) struct Spdk<'a, 'l> {
     pub(crate) failed: Option<String>,
     pub(crate) serial: String,
     pub(crate) bytes: u64,
+    pub(crate) depth: u16,
     pub(crate) unstopped: bool,
     pub(crate) io: Option<serde_json::Value>,
     pub(crate) started: Vec<crate::native::DmaReport>,
@@ -387,7 +398,7 @@ impl<'a, 'l> Spdk<'a, 'l> {
             &self.host,
             self.lock,
             &mut registration,
-            CONFIG,
+            requested(self.depth),
             pair,
             limits,
         );
@@ -516,16 +527,16 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
         let reserved = disk
             .reservation_limits()
             .map_or(0, |limits| limits.commands());
-        self.io = Some(io_shape(storage, reserved));
+        self.io = Some(io_shape(storage, self.arena, self.depth, reserved));
         let clock = crate::storage::portable::scripted::ScriptedClock::trusted();
-        let mut budget = EngineBudget::new(1 << 28);
+        let mut budget = EngineBudget::new(ENGINE_BUDGET);
         match Volume::attach(
             storage,
             self.arena,
             disk,
             clock,
             authority,
-            DEPTH,
+            self.depth,
             TICK,
             &mut budget,
         ) {

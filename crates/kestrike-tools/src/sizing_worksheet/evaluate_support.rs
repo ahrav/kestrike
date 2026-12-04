@@ -423,7 +423,7 @@ impl Run {
         );
         self.made += 1;
         let placed = Placed::of(self.document, self.arrangement(at));
-        let mut opens = watch.then(|| Opens::of(&placed.scratch.0));
+        let mut opens = watch.then(|| Opens::own(&placed.scratch.0));
         let (frame, judge) = (
             self.digest("measurement_frame_sha256"),
             self.digest("sizing_worksheet_sha256"),

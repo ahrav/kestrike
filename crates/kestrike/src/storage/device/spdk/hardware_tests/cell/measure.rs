@@ -18,6 +18,7 @@ use super::owner::{Cpus, Shape, cpus, recover_store, startable};
 use super::phases::{Plan, Ran, five_phases};
 use super::record::{Binding, Ended, JUDGE_LATE, Provenance, Released, Unjudged, ended, identity};
 use super::samples::Samples;
+use super::shape::Record;
 use super::state;
 use super::tape::Tape;
 use super::tools::{
@@ -159,6 +160,11 @@ pub(crate) fn regular(path: &Path) -> io::Result<Vec<u8>> {
     binding::read_bytes(path, FILE_BYTES, |_| true)
 }
 
+fn recorded(path: &Path) -> Result<Record, String> {
+    let bytes = regular(path).map_err(|_| super::shape::VARIABLE)?;
+    Record::parse(&bytes)
+}
+
 pub(crate) fn attribute_within(path: &Path, limit: usize) -> Option<String> {
     let bytes = bounded(path, limit)?;
     Some(String::from_utf8(bytes).ok()?.trim().to_owned())
@@ -233,14 +239,125 @@ pub(crate) fn marked(state: &Path, boot: &str) -> Result<(), String> {
     stale_mark(state, boot).map(drop)
 }
 
-pub(crate) fn device(inputs: &Base, host: &Host, lock: &OwnerLock) -> Result<Device, String> {
+pub(crate) trait Reads {
+    fn host(&self) -> &Host;
+
+    fn held(
+        &self,
+        lock: &OwnerLock,
+        pair: (&str, &str),
+    ) -> Result<Option<(Recorded, bool)>, String>;
+
+    fn resolved(&self, serial: &str) -> Result<Resolved, String>;
+}
+
+pub(crate) trait Steps: Reads {
+    fn attached(&self, kind: &str) -> Result<(), String>;
+
+    fn state_dir(&self) -> &Path;
+
+    fn bind(
+        &self,
+        serial: &str,
+        manifest: &Manifest,
+        allow_no_iommu: bool,
+    ) -> Result<Option<Recorded>, Unbound>;
+
+    fn bound(
+        &self,
+        state: &Path,
+        binding: &Recorded,
+        boot: &str,
+        cpus: Option<Cpus>,
+    ) -> Result<(OwnerLock, Environment), Untenured>;
+
+    fn release(&self, serial: &str, whole: Option<&Recorded>) -> Result<Recorded, String>;
+}
+
+pub(crate) type Kind<'k> = &'k dyn Fn(Binder) -> Result<Box<dyn Steps>, String>;
+
+pub(crate) fn ebs(binder: Binder) -> Result<Box<dyn Steps>, String> {
+    Ok(Box::new(binder))
+}
+
+impl Reads for Host {
+    fn host(&self) -> &Host {
+        self
+    }
+
+    fn held(
+        &self,
+        lock: &OwnerLock,
+        pair: (&str, &str),
+    ) -> Result<Option<(Recorded, bool)>, String> {
+        binding::held(lock, pair)
+    }
+
+    fn resolved(&self, serial: &str) -> Result<Resolved, String> {
+        Host::resolved(self, serial)
+    }
+}
+
+impl Reads for Binder {
+    fn host(&self) -> &Host {
+        Binder::host(self)
+    }
+
+    fn held(
+        &self,
+        lock: &OwnerLock,
+        pair: (&str, &str),
+    ) -> Result<Option<(Recorded, bool)>, String> {
+        binding::held(lock, pair)
+    }
+
+    fn resolved(&self, serial: &str) -> Result<Resolved, String> {
+        Binder::host(self).resolved(serial)
+    }
+}
+
+impl Steps for Binder {
+    fn attached(&self, kind: &str) -> Result<(), String> {
+        binding::attached(kind)
+    }
+
+    fn state_dir(&self) -> &Path {
+        Binder::state_dir(self)
+    }
+
+    fn bind(
+        &self,
+        serial: &str,
+        manifest: &Manifest,
+        allow_no_iommu: bool,
+    ) -> Result<Option<Recorded>, Unbound> {
+        Binder::bind(self, serial, manifest, allow_no_iommu)
+    }
+
+    fn bound(
+        &self,
+        state: &Path,
+        binding: &Recorded,
+        boot: &str,
+        cpus: Option<Cpus>,
+    ) -> Result<(OwnerLock, Environment), Untenured> {
+        bound(state, binding, boot, cpus)
+    }
+
+    fn release(&self, serial: &str, whole: Option<&Recorded>) -> Result<Recorded, String> {
+        Binder::release(self, serial, whole)
+    }
+}
+
+pub(crate) fn device(inputs: &Base, kind: &dyn Reads, lock: &OwnerLock) -> Result<Device, String> {
+    let host = kind.host();
     let namespace = (inputs.device.file_name())
         .and_then(|name| name.to_str())
         .ok_or("the device's name")?
         .to_owned();
     let (instance, boot) = host.instance_and_boot().ok_or("the host's identity")?;
     marked(lock.0.state_dir(), &boot)?;
-    let held = binding::held(lock, (&instance, &boot))?;
+    let held = kind.held(lock, (&instance, &boot))?;
     let named = host.sys().join("block").join(&namespace);
     if let Some((nvme, true)) = &held {
         if let Err(error) = shown_directory(host.sys(), &host.sys().join("block")) {
@@ -274,7 +391,7 @@ pub(crate) fn device(inputs: &Base, host: &Host, lock: &OwnerLock) -> Result<Dev
     let serial = shown_attribute(host.sys(), &named.join("device/serial"));
     let serial = serial.ok_or("the serial is unreadable")?;
     let controller =
-        (host.resolved(&serial)).map_err(|error| format!("the controller: {error}"))?;
+        (kind.resolved(&serial)).map_err(|error| format!("the controller: {error}"))?;
     if controller.namespace() != namespace {
         return Err(format!("the serial resolves to {}", controller.namespace()));
     }
@@ -492,9 +609,9 @@ pub(crate) enum Standing {
     Misbound(Box<Recorded>),
 }
 
-fn stood_under(lock: &OwnerLock, host: &Host) -> Standing {
-    let pair = host.instance_and_boot();
-    let held = pair.map(|(instance, boot)| binding::held(lock, (&instance, &boot)));
+fn stood_under(lock: &OwnerLock, kind: &dyn Reads) -> Standing {
+    let pair = kind.host().instance_and_boot();
+    let held = pair.map(|(instance, boot)| kind.held(lock, (&instance, &boot)));
     match held {
         Some(Ok(None)) => Standing::None,
         Some(Ok(Some((_, true)))) => Standing::Published,
@@ -503,9 +620,9 @@ fn stood_under(lock: &OwnerLock, host: &Host) -> Standing {
     }
 }
 
-pub(crate) fn stood(binder: &Binder) -> Standing {
+pub(crate) fn stood(binder: &dyn Steps) -> Standing {
     match OwnerLock::acquire(binder.state_dir()) {
-        Ok(lock) => stood_under(&lock, binder.host()),
+        Ok(lock) => stood_under(&lock, binder),
         Err(_) => Standing::Unread,
     }
 }
@@ -535,13 +652,13 @@ pub(crate) fn approved(
 pub(crate) fn bind(
     device: &Device,
     manifest: &Manifest,
-    binder: &Binder,
+    binder: &dyn Steps,
     lock: OwnerLock,
     (clock, limit_us): (&mut dyn FnMut() -> Option<u64>, u64),
     inputs: &Base,
 ) -> Result<Recorded, (String, Standing)> {
     let standing = standing_of(device.step);
-    let again = self::device(inputs, binder.host(), &lock);
+    let again = self::device(inputs, binder, &lock);
     let again = again.map_err(|why| (why, standing.clone()))?;
     if again != *device {
         let why = "the device changed behind its admission".to_owned();
@@ -560,7 +677,7 @@ pub(crate) fn bind(
         }
         Binding::RemoveThenBind | Binding::Bind => {}
     }
-    cleared(device.step, &lock).map_err(|why| (why, stood_under(&lock, binder.host())))?;
+    cleared(device.step, &lock).map_err(|why| (why, stood_under(&lock, binder)))?;
     drop(lock);
     if !inside(clock(), limit_us) {
         return Err((
@@ -627,6 +744,10 @@ pub(crate) fn held_to<'r>(
         (None, Binding::Reuse) => bound,
         (None, Binding::Bind | Binding::RemoveThenBind | Binding::Refuse) => None,
     }
+}
+
+pub(crate) fn handed_serial<'s>(probed: &'s str, wrote: Option<&'s Recorded>) -> &'s str {
+    wrote.map_or(probed, Recorded::serial)
 }
 
 fn standing_of(step: Binding) -> Standing {
@@ -807,6 +928,7 @@ pub(crate) struct Tenures<'t> {
     pub(crate) shape: &'t Shape,
     pub(crate) limit_us: u64,
     pub(crate) boot: &'t str,
+    pub(crate) binder: &'t dyn Steps,
 }
 
 pub(crate) fn tenures<T>(
@@ -820,7 +942,9 @@ pub(crate) fn tenures<T>(
         let late = "the limit passed ahead of the first tenure".to_owned();
         return Err(Untenured::refused(late));
     }
-    let (lock, env) = bound(of.state, of.binding, of.boot, of.shape.cpus)?;
+    let (lock, env) = of
+        .binder
+        .bound(of.state, of.binding, of.boot, of.shape.cpus)?;
     let held = match held_dir(&lock, of.state) {
         Ok(held) => held,
         Err(cut) => return Err(Untenured::refused(cut.what).behind(unbound(env))),
@@ -873,6 +997,7 @@ fn driven<T>(
         arena: &arena,
         serial: of.binding.serial().to_owned(),
         bytes: of.shape.bytes,
+        depth: of.shape.values().table_depth,
         unstopped: false,
         io: None,
         started: Vec::new(),
@@ -1000,30 +1125,45 @@ pub(crate) fn same_node(sys: &Path, rdev: u64, serial: &str, expected: &Recorded
     shown_attribute(sys, &node_serial(sys, rdev)).as_deref() == Some(serial)
         && read("nsid") == Some(expected.nsid().to_string())
         && sectors.and_then(|sectors| sectors.checked_mul(512)) == Some(expected.capacity())
+        && node_function(sys, rdev).as_deref() == Some(expected.bdf())
 }
 
-pub(crate) fn returned(host: &Host, serial: &str, whole: &Recorded) -> Option<Resolved> {
+/// `node_function` returns the controller's PCI address when the PCI function's `uevent` for `rdev` contains exactly
+/// one `PCI_SLOT_NAME=` line.
+pub(crate) fn node_function(sys: &Path, rdev: u64) -> Option<String> {
+    let uevent = shown_attribute(sys, &node_entry(sys, rdev).join("device/device/uevent"))?;
+    let mut stated = (uevent.lines()).filter_map(|line| line.strip_prefix("PCI_SLOT_NAME="));
+    let function = stated.next()?;
+    stated.next().is_none().then(|| function.to_owned())
+}
+
+pub(crate) fn returned(host: &dyn Reads, serial: &str, whole: &Recorded) -> Option<Resolved> {
+    if serial != whole.serial() {
+        return None;
+    }
     let controller = host.resolved(serial).ok()?;
     controller.sits_at(whole).then_some(controller)
 }
 
 /// `kernel_read` reads only after verifying that the opened block node matches `whole`.
-fn kernel_read(host: &Host, serial: &str, whole: &Recorded) -> Option<String> {
+pub(crate) fn kernel_read(host: &dyn Reads, serial: &str, whole: &Recorded) -> Option<String> {
     let controller = returned(host, serial, whole)?;
     node_read(host, controller.namespace(), |rdev| {
-        same_node(host.sys(), rdev, serial, whole)
+        same_node(host.host().sys(), rdev, serial, whole)
     })
 }
 
 /// `unrecorded_read` reads only after verifying that the opened block node shows `serial`.
-pub(crate) fn unrecorded_read(host: &Host, serial: &str) -> Option<String> {
+pub(crate) fn unrecorded_read(host: &dyn Reads, serial: &str) -> Option<String> {
     let controller = host.resolved(serial).ok()?;
     node_read(host, controller.namespace(), |rdev| {
-        shown_attribute(host.sys(), &node_serial(host.sys(), rdev)).as_deref() == Some(serial)
+        let sys = host.host().sys();
+        shown_attribute(sys, &node_serial(sys, rdev)).as_deref() == Some(serial)
     })
 }
 
-fn node_read(host: &Host, namespace: &str, same: impl FnOnce(u64) -> bool) -> Option<String> {
+fn node_read(kind: &dyn Reads, namespace: &str, same: impl FnOnce(u64) -> bool) -> Option<String> {
+    let host = kind.host();
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_DIRECT | libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -1060,14 +1200,14 @@ pub(crate) fn released_then<T>(
 pub(crate) fn release(
     serial: &str,
     whole: Option<&Recorded>,
-    binder: &Binder,
+    binder: &dyn Steps,
     deadline: impl FnOnce() -> u64,
 ) -> Released {
     let mut now = clock_us;
     released_then(
         || binder.release(serial, whole),
         deadline,
-        |admitted| kernel_read(binder.host(), serial, admitted),
+        |admitted| kernel_read(binder, serial, admitted),
         &mut now,
         || std::thread::sleep(NODE_POLL),
     )
@@ -1254,6 +1394,7 @@ pub(crate) struct Checked {
     pub(crate) executable_sha256: String,
     /// `Err` names the step of the sealed image that was refused.
     pub(crate) tools: Result<Tools, String>,
+    pub(crate) shape: Option<serde_json::Value>,
     pub(crate) cpus: Cpus,
     bytes: Vec<u8>,
     limit_us: u64,
@@ -1322,6 +1463,7 @@ pub(crate) fn checked(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Resul
         ("TOOLS", Some(&inputs.tools)),
         ("TOP", Some(&inputs.top)),
         ("TARGETS", inputs.targets.as_ref()),
+        ("SHAPE", inputs.shape.as_ref()),
     ];
     for (name, path) in given {
         if path.is_some_and(|path| collides(&state, path).unwrap_or(true)) {
@@ -1343,6 +1485,8 @@ pub(crate) fn checked(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Resul
     }
     (plan.shape.prefix()).map_err(|error| format!("KESTRIKE_CELL_WORKLOAD: {error}"))?;
     workload.held(&plan.shape)?;
+    plan.shape.record = (inputs.shape.as_deref()).map(recorded).transpose()?;
+    super::shape::dry_checked(&plan.shape)?;
     let tools = tools_of(&inputs)?;
     if (inputs.targets.as_deref()).is_some_and(|targets| regular(targets).is_err()) {
         return Err("KESTRIKE_CELL_TARGETS".to_owned());
@@ -1350,6 +1494,7 @@ pub(crate) fn checked(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Resul
     let executable_sha256 = File::open("/proc/self/exe")
         .and_then(|file| sha256_through(&file))
         .map_err(|error| format!("the test executable: {:?}", error.kind()))?;
+    let shape = (plan.shape.record.as_ref()).map(Record::json);
     let cpus = cpus()?;
     startable(&cpus)?;
     plan.shape.cpus = Some(cpus);
@@ -1359,6 +1504,7 @@ pub(crate) fn checked(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Resul
         plan,
         executable_sha256,
         tools,
+        shape,
         cpus,
         bytes,
         limit_us,
@@ -1372,7 +1518,7 @@ pub(crate) fn parted(sealing: Option<OwnerLock>, unstopped: bool) {
     }
 }
 
-fn command(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
+pub(crate) fn command(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) -> i32 {
     if let Err(reason) = limits_as_errors().and_then(|()| children_awaited()) {
         return usage(&reason);
     }
@@ -1382,6 +1528,7 @@ fn command(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
         plan,
         executable_sha256,
         tools,
+        shape,
         cpus,
         bytes,
         limit_us,
@@ -1394,16 +1541,19 @@ fn command(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
     if unsafe { libc::geteuid() } != 0 || !host.in_initial_pid_namespace().is_ok_and(|own| own) {
         return usage("measure runs as root in the host's PID namespace");
     }
-    if let Err(reason) = binding::without_eni(var).and_then(|()| binding::attached(&workload.kind))
-    {
-        return usage(&reason);
-    }
+    let binder = binding::without_eni(var)
+        .and_then(|()| kind(Binder::new(host, inputs.state.clone())))
+        .and_then(|binder| binder.attached(&workload.kind).map(|()| binder));
+    let binder = match binder {
+        Ok(binder) => binder,
+        Err(reason) => return usage(&reason),
+    };
     let manifest = Manifest::read(&inputs.wc_manifest, 0);
     if let Err(reason) = settled(&inputs.state, 0) {
         return usage(&reason);
     }
     let Admitted { device, lock, left } = match admit(&inputs.base(), 0, |lock| {
-        device(&inputs.base(), &host, lock)
+        device(&inputs.base(), &*binder, lock)
     }) {
         Ok(admitted) => admitted,
         Err(reason) => return usage(&reason),
@@ -1426,16 +1576,17 @@ fn command(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
         teardown: None,
         unstopped: false,
         io: None,
+        shape,
         cpus,
     };
-    let binder = Binder::new(host, inputs.state.clone());
     let mut now = clock_us;
     let mut custody: Option<OwnerLock> = None;
     let unbound = |why: String, standing: Standing| Concluded {
         ran: Err(why),
         released: handed_back(standing, |wrote| {
             let whole = held_to(device.step, device.bound.as_ref(), wrote);
-            release(&device.serial, whole, &binder, || limit_us)
+            let serial = handed_serial(&device.serial, wrote);
+            release(serial, whole, &*binder, || limit_us)
         }),
         teardown: None,
         unstopped: false,
@@ -1453,7 +1604,7 @@ fn command(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
             let tools = runnable(&tools, device.step)?;
             let manifest = approved(&manifest, device.step)?;
             let clock: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut now, limit_us);
-            let binding = bind(&device, manifest, &binder, lock, clock, &inputs.base())?;
+            let binding = bind(&device, manifest, &*binder, lock, clock, &inputs.base())?;
             Ok((binding, tools))
         }) {
         Ok((binding, tools)) => {
@@ -1472,6 +1623,7 @@ fn command(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
                     shape: &plan.shape,
                     limit_us: plan.limit_us,
                     boot: &device.boot,
+                    binder: &*binder,
                 };
                 let run = |bench: &mut Bound<'_, '_>| {
                     five_phases(bench, &inputs.state, &plan, tape, clock_us)
@@ -1480,7 +1632,7 @@ fn command(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
                 tenures(&of, &mut provenance.io, &mut custody, run, last)
             });
             concluded(ran, || {
-                release(&device.serial, Some(&binding), &binder, || limit_us)
+                release(&device.serial, Some(&binding), &*binder, || limit_us)
             })
         }
         Err((why, standing)) => unbound(why, standing),
@@ -1531,7 +1683,7 @@ fn command(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
 #[test]
 #[ignore = "needs a cell: root, a disposable EBS volume that is bound or bindable, a state directory of this cell alone and the KESTRIKE_CELL_* variables of the usage text"]
 fn measure() {
-    std::process::exit(command(&|name| std::env::var_os(name)));
+    std::process::exit(command(&|name| std::env::var_os(name), &ebs));
 }
 
 mod recovery_tests;

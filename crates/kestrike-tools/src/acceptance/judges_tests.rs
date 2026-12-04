@@ -124,7 +124,7 @@ fn placed(parent: &Path, name: &str, data: &[u8]) -> (PathBuf, Text, Opens) {
     let path = directory_path.join(name);
     made(&path, data);
     let named = Text::from_os(path.as_os_str());
-    (path, named, Opens::of(&directory_path))
+    (path, named, Opens::own(&directory_path))
 }
 
 /// The control reads make two opens in one window, so a watch that merges repeated opens fails
