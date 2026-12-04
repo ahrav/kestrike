@@ -6122,7 +6122,8 @@ fn a_version_list_that_pairs_with_no_history_proves_no_publication_and_scripts_n
         report.evidence.histories[hosts::FAULTED].1.len()
     );
     let unpublished = Some(Verdict::Fail(hosts::CHECKPOINT, format!("shard {shard}")));
-    let unpaired: [(&str, fn(&mut Report)); 3] = [
+    type Edit = fn(&mut Report);
+    let unpaired: [(&str, Edit); 3] = [
         ("a second version row of the shard", |report| {
             let row = report.evidence.shard_versions[hosts::FAULTED].clone();
             report.evidence.shard_versions.push(row);

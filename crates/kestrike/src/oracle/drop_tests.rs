@@ -1459,7 +1459,7 @@ fn published_around_the_capture(miss: Miss) -> (History, OpId) {
     s.activate(RECOVERED, Some(T1_SECOND), None);
     let mut second = s.begin_publish(K, A, BODY, None);
     second.set_clock(ClockSample::Seconds(5));
-    let mut missed = |s: &mut Script, second: u64| {
+    let missed = |s: &mut Script, second: u64| {
         let open = s.begin_lookup(K, ClockSample::Seconds(second));
         s.end_lookup(open, MISSING, None);
     };
