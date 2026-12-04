@@ -8228,12 +8228,18 @@ class RouteGuides(unittest.TestCase):
         # `StandbyUnknown`. For either state, the shard record gives the reach and the active volume to compare
         # with the lost volume.
         text = committed(f"{rd.RUNBOOKS}RB-route-device.md")
-        cells = decision_cells(text, "volume-lost")
-        assert cells is not None
+        shown = [line for _, line in rd.visible(text)]
+        rows = [at for at, line in enumerate(shown) if (lead := GUIDE_LINE.match(line)) and lead.group(1) == "volume-lost"]
+        self.assertEqual(len(rows), 1, "one decision row leads with `volume-lost`")
+        header = next(cells for line in reversed(shown[:rows[0]]) if (cells := cells_of(line))[0] == "Alarm")
+        row = cells_of(shown[rows[0]])
+        self.assertEqual((header, len(row)), (["Alarm", "Severity", "Means", "Read first", "Procedure"], 5),
+                         "the row holds one cell under each header of its table")
+        cells = dict(zip(header, row))
         for state in ("`StandbyUnknown`", "`Initial`"):
             with self.subTest("Read first", state=state):
-                self.assertIn(state, cells[3])
-        single = cells[4].partition("A row that reads `RetirementRequested`:")[0]
+                self.assertIn(state, cells["Read first"])
+        single = cells["Procedure"].partition("A row that reads `RetirementRequested`:")[0]
         with self.subTest("Procedure, no reach read from the row's state"):
             self.assertNotIn("A row that reads `StandbyUnknown` beside a lost volume is a shard whose record states "
                              "single reach", single)
