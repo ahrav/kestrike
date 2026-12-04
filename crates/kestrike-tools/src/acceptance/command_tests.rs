@@ -40,6 +40,7 @@ use crate::hit_gate::{self, MANIFEST, OBLIGATIONS, ObligationIds, Refusal, rende
 use crate::json::{self, Object, Value};
 use crate::judges;
 use crate::measurement_frame::frame_support::{Tree, edited, written as added};
+use crate::measurement_frame::records_support::committed as committed_records;
 use crate::measurement_frame::test_support::{items, members};
 use crate::measurement_frame::tracked_tree::commit;
 use crate::measurement_frame::{
@@ -1015,19 +1016,13 @@ fn the_cli_checks_and_judges_through_the_real_judges_and_refuses_with_exit_2() {
     judged_again(&twin, &bench, &mut sources);
 }
 
-/// `one_tree_under` builds its tree from the structural sources recorded in the worksheet's
-/// `check_recorded.json` for the anchors of the committed frame: it plants each anchor the committed
-/// frame names and the recorded files lack, and the tree holds only the recorded replies that the
-/// committed frame's anchors reach. A committed worksheet that names a structural input the tree
-/// lacks leaves the worksheet's refusal under `evidence.sizing`, which requires an updated recording
-/// of the worksheet's check document.
+/// The case builds the worksheet's recorded tree for the committed frame through
+/// [`one_tree_under`]. A committed worksheet that names a structural input the tree lacks leaves the
+/// worksheet's refusal under `evidence.sizing`, which requires an updated recording of the
+/// worksheet's check document.
 #[test]
 fn judge_over_the_worksheet_s_tree_gives_both_classes_their_sizing_scenarios() {
-    let frame = committed("verification/measurement/frame.json");
-    let tree = one_tree_under(
-        &json::parse_unique(std::str::from_utf8(&frame).expect("the committed frame is UTF-8"))
-            .expect("the committed frame is JSON"),
-    );
+    let tree = one_tree_under(committed_records().0.get(RecordKind::Frame).document());
     for path in DOCUMENTS {
         added(&tree.root.join(path), &committed(path));
     }

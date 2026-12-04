@@ -703,10 +703,10 @@ fn a_stale_file_named_two_dashes_in_the_starting_directory_is_not_opened() {
 }
 
 /// `twin` writes these documents for each path the row's pinned files leave empty: the worksheet and
-/// the four measurement records from the texts of the worksheet's `check_recorded.json`, which the
-/// row's recorded acceptance record pins, and `verification/obligations.json` and
-/// `verification/quint/expected.json` from the checkout. The row's pinned files write
-/// `scripts/hardware-profiles.json` from the recorded pins.
+/// the four measurement records from the texts of the worksheet's `check_recorded.json`, whose frame,
+/// statistics, policy and worksheet the row's recorded acceptance record pins, and
+/// `verification/obligations.json` and `verification/quint/expected.json` from the checkout. The
+/// row's pinned files write `scripts/hardware-profiles.json` from the recorded pins.
 const ACCEPTANCE_DOCUMENTS: [&str; 8] = [
     MANIFEST,
     OBLIGATIONS,
@@ -725,9 +725,10 @@ fn recorded_document(path: &str) -> Option<&'static str> {
         return Some(recorded_worksheet::worksheet_text());
     }
     let name = path.strip_prefix("verification/measurement/")?;
-    object_of(recorded_worksheet::recorded("records"))
-        .get(name)
-        .map(word)
+    let records = object_of(recorded_worksheet::recorded("records"));
+    Some(word(records.get(name).unwrap_or_else(|| {
+        panic!("the worksheet's recorded records hold {name}")
+    })))
 }
 
 /// The tree of the whole check's base row and the `Sources` of its stand-ins, with the row's record
@@ -739,12 +740,11 @@ struct Twin {
 }
 
 /// `twin` builds the tree of the frame that the worksheet's `check_recorded.json` holds, with each
-/// pinned file of the [`BASE_CASE`] row's context
-/// at its path in [`PINS`], the game-day catalog that the row's context parses in place of its pinned
-/// bytes, each document of [`ACCEPTANCE_DOCUMENTS`] that the pinned files leave unwritten, and the
-/// row's record at [`RECORD`], which the entry's `pin` then pins to the catalog's bytes. The catalog
-/// file holds the row's `gamedays` member because the entry reads the catalog from its file, where
-/// the row hands the check the member.
+/// pinned file of the [`BASE_CASE`] row's context at its path in [`PINS`], the game-day catalog that
+/// the row's context parses in place of its pinned bytes, each document of [`ACCEPTANCE_DOCUMENTS`]
+/// that the pinned files leave unwritten, and the row's record at [`RECORD`], which the entry's `pin`
+/// then pins to the catalog's bytes. The catalog file holds the row's `gamedays` member because the
+/// entry reads the catalog from its file, where the row hands the check the member.
 fn twin() -> Twin {
     let rows = check::tests::rows();
     let row = rows
