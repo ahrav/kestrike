@@ -8,7 +8,8 @@
 //! descriptor. A joined thread has exited before the join returns, so no
 //! detach runs beside its exit. The cases assert the order a join gives:
 //! every thread a call started has exited once the call has its threads
-//! behind it.
+//! behind it. The ring-pass case of `bind::identity_tests` starts its short
+//! threads through [`burst`], and a case holds a burst to the same order.
 //!
 //! Each case loops its call from [`CALLERS`] threads at once, since the
 //! hazard is one of threads exiting beside others that start and end
@@ -46,6 +47,7 @@ use std::time::{Duration, Instant};
 
 use super::fixture::{Fixture, INITIAL_USERNS, SRCVERSION};
 use super::host::Host;
+use super::identity_tests::{BURST, burst};
 use super::joined_threads::joined;
 use super::walk::WALKERS;
 use super::wc::{HELPERS, WcModule, sha256};
@@ -423,6 +425,39 @@ fn each_round_of_the_walk_finds_its_walkers_exited() {
             assert_eq!(
                 exited, started,
                 "the round of walk {walk} ended before each walker it started had exited"
+            );
+        }
+    });
+}
+
+/// The ring-pass case of `bind::identity_tests` makes its pass beside
+/// threads that start [`BURST`] short threads at a time, each time through
+/// [`burst`]. When a burst returns, every thread it started has exited: a
+/// handle of one that dropped unjoined would detach its thread beside the
+/// thread's exit.
+#[test]
+fn a_burst_beside_the_ring_pass_returns_once_each_thread_it_started_has_exited() {
+    exact_child::run(
+        "bind::joined_threads_tests::a_burst_beside_the_ring_pass_returns_once_each_thread_it_started_has_exited",
+        CHILD_DEADLINE,
+        each_burst_finds_its_threads_exited,
+    );
+}
+
+fn each_burst_finds_its_threads_exited() {
+    const CALLS: usize = 12;
+    beside(|threads| {
+        for call in 1..=CALLS {
+            burst();
+            let (started, exited) = (threads.started(), threads.exited());
+            assert_eq!(
+                started,
+                call * BURST,
+                "premise: each of {call} bursts started its threads"
+            );
+            assert_eq!(
+                exited, started,
+                "burst {call} returned before each thread it started had exited"
             );
         }
     });

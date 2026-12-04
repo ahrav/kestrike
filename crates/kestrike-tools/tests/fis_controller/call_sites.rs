@@ -775,8 +775,9 @@ fn sends(sources: &[Source]) -> Vec<Launch> {
     found
 }
 
-const WHOLE: [&str; 10] = [
+const WHOLE: [&str; 11] = [
     "args",
+    "cpuinfo",
     "environ",
     "fis_controller",
     "hardware_host",
@@ -788,7 +789,7 @@ const WHOLE: [&str; 10] = [
     "text",
 ];
 
-const ITEMS: [(&str, &str); 30] = [
+const ITEMS: [(&str, &str); 32] = [
     ("fixtures", "close"),
     ("git", "command"),
     ("host_stop", "DELIVERED"),
@@ -814,8 +815,10 @@ const ITEMS: [(&str, &str); 30] = [
     ("host_stop_controller", "os_error_class"),
     ("host_stop_controller", "pure"),
     ("measurement_frame", "child"),
+    ("ownership", "Opened"),
     ("ownership", "ignored"),
     ("ownership", "is_dir"),
+    ("ownership", "open_regular"),
     ("ownership", "self"),
     ("ownership", "status"),
     ("plants", "files"),

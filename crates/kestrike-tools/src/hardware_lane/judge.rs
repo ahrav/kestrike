@@ -14,8 +14,8 @@ use super::constants::manifest_path;
 use super::error::Error;
 use super::manifest::{read_checked, read_whole};
 use super::profile::judge_profile;
-use super::record::{member, recorded_row, shaped};
-use super::shape::{Fault, index_by, kind};
+use super::record::{keyed, listed, member, recorded_row, shaped};
+use super::shape::{self, Fault, index_by, kind};
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Reads, any, unrecognized};
 use crate::fixtures::close;
 use crate::json::{self, Object, Value};
@@ -117,18 +117,13 @@ fn launched(
     receipt: &Value,
     expected: &Value,
 ) -> Result<Vec<Text>, Text> {
-    let Value::Object(expected) = expected else {
-        return Err(shaped(
-            "the launched identity",
-            &Fault::Keyed(kind(expected)),
-        ));
-    };
+    let expected =
+        shape::object(expected).map_err(|fault| shaped("the launched identity", &fault))?;
     let launched = |name: &str| member(expected, "the launched identity", name);
     let section = section(receipt);
-    let recorded_at = |name: &str| section.and_then(|section| section.get(name));
     let mut reasons = Vec::new();
     for name in NAMED {
-        let (recorded, expected) = (recorded_at(name).unwrap_or(&Value::Null), launched(name)?);
+        let (recorded, expected) = (keyed(section, name), launched(name)?);
         if !equal(recorded, expected) {
             reasons.push(text!(
                 "the receipt names ",
@@ -140,24 +135,22 @@ fn launched(
             ));
         }
     }
-    let entries = match recorded_at("cases") {
-        Some(cases) if truthy(cases) => iterated(cases)
-            .ok_or_else(|| shaped("the receipt's `cases`", &Fault::Iterated(kind(cases))))?,
-        _ => Cow::Owned(Vec::new()),
+    let cases = keyed(section, "cases");
+    let entries = if truthy(cases) {
+        iterated(cases)
+            .ok_or_else(|| shaped("the receipt's `cases`", &Fault::Iterated(kind(cases))))?
+    } else {
+        Cow::Owned(Vec::new())
     };
     let recorded: Vec<&Value> = entries
         .iter()
-        .map(|entry| match entry {
-            Value::Object(entry) => entry.get("mappings").unwrap_or(&Value::Null),
-            _ => &Value::Null,
-        })
+        .map(|entry| keyed(shape::object(entry).ok(), "mappings"))
         .collect();
     let mappings = launched("mappings")?;
     if recorded.is_empty() || recorded.iter().any(|facts| !equal(facts, mappings)) {
-        let recorded = recorded.into_iter().cloned().collect();
         reasons.push(text!(
             "the receipt records mappings ",
-            repr(&Value::Array(recorded)),
+            listed(&recorded),
             ", not the launched ",
             repr(mappings)
         ));
@@ -257,7 +250,9 @@ const OPTIONS: [Opt; 5] = [
 /// [`judge_profile`] returns a fault, or the credited or not credited line holds a surrogate, which
 /// UTF-8 cannot encode. A usage fault writes the reader's usage and refusal to `err`
 /// and returns 2; `-h` writes the help to `out` and returns 0. The caller gives `registry` and
-/// `revision` for the checkout at `top`.
+/// `revision` for the checkout at `top`. `judge` opens each receipt path of `args`, and the
+/// `--manifest` path or `manifest_path(top)`, through any links, and reads each file whole, so the
+/// caller passes paths whose files it trusts.
 ///
 /// # Errors
 ///
@@ -307,7 +302,7 @@ pub fn judge<E: fmt::Display, R: fmt::Display>(
 /// `receipts` skips that `--` where it stands ahead of the run or inside it. Once an option closes the
 /// run, the first `--`, each later value that no option takes and each unknown option join one refusal
 /// of unrecognized arguments, in the order of `args`.
-fn receipts(reader: &Reader<'_>, args: &[OsString]) -> Parsed<Vec<OsString>> {
+fn receipts<'a>(reader: &Reader<'_>, args: &'a [OsString]) -> Parsed<Vec<&'a OsString>> {
     let (mut run, mut unknown) = (Vec::new(), Vec::new());
     let (mut ended, mut closed) = (false, false);
     let mut at = 0;
@@ -329,7 +324,7 @@ fn receipts(reader: &Reader<'_>, args: &[OsString]) -> Parsed<Vec<OsString>> {
                 }
             }
             Reads::Value if closed => unknown.push(arg.clone()),
-            Reads::Value => run.push(arg.clone()),
+            Reads::Value => run.push(arg),
             Reads::Option => {
                 closed |= !run.is_empty();
                 let explicit = arg.as_bytes().contains(&b'=');
@@ -362,10 +357,10 @@ fn written(stream: &mut dyn Write, text: &str, code: u8) -> io::Result<u8> {
 fn judged<E: fmt::Display, R: fmt::Display>(
     manifest: &Path,
     profile: &Text,
-    paths: &[OsString],
+    paths: &[&OsString],
     given: Option<Text>,
     registry: impl FnOnce(&Value) -> Result<(), E>,
-    revision: impl FnOnce() -> Result<String, R>,
+    read_revision: impl FnOnce() -> Result<String, R>,
 ) -> Result<(u8, Text), Text> {
     let (document, digest) = judged_manifest(manifest, registry).map_err(|error| match error {
         LaunchError::Manifest(Error::System(error)) => text!(
@@ -380,14 +375,14 @@ fn judged<E: fmt::Display, R: fmt::Display>(
     })?;
     let receipts = paths
         .iter()
-        .map(read_receipt)
+        .map(|path| read_receipt(path))
         .collect::<Result<Vec<Value>, Text>>()?;
     let Some(declared) = profiles(&document).get_text(profile) else {
         return Err(text!("KeyError: ", profile.repr()));
     };
     let revision = match given {
         Some(given) => given,
-        None => Text::from(revision().map_err(|error| Text::from(error.to_string()))?),
+        None => Text::from(read_revision().map_err(|error| Text::from(error.to_string()))?),
     };
     let reasons = judge_profile(
         checked(&document, "platforms"),
