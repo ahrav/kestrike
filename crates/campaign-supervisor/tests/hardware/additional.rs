@@ -150,6 +150,8 @@ fn the_hardware_lane_parser_refuses_a_fleet_command() {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/hardware-lane.py");
     let output = Command::new("python3")
         .args([
+            "-I",
+            "-B",
             "-c",
             "import runpy, sys; runpy.run_path(sys.argv[1])['parser']().parse_args(['fleet'])",
         ])
@@ -167,15 +169,20 @@ fn a_fleet_target_is_refused_before_it_stages_or_launches() {
         "campaign hardware: --fleet is refused: the hardware lane holds no fleet command\n";
     let document =
         r#"{"workload":{"profile":"profile"},"hosts":{"a":{}},"deadlines":{"grace_seconds":1}}"#;
-    for row in ["document", "operator", "no-file"] {
+    for (row, written, operator, profile) in [
+        ("document", true, false, Some("profile")),
+        ("operator", true, true, Some("profile")),
+        ("no-file", false, false, Some("profile")),
+        ("no-profile", true, false, None),
+    ] {
         let case = Case::new(&format!("fleet-refused-{row}"));
         let manifest = case.root.join("fleet.json");
-        if row != "no-file" {
-            fs::write(&manifest, document).unwrap();
+        if written {
+            create(&manifest, document);
         }
-        let mut command = case.command();
+        let mut command = case.options(&[("--profile", profile)]);
         command.arg("--fleet").arg(&manifest);
-        if row == "operator" {
+        if operator {
             command
                 .arg("--operator")
                 .arg(case.root.join("operator.json"));
@@ -193,7 +200,7 @@ fn a_fleet_target_is_refused_before_it_stages_or_launches() {
     let case = Case::new("fleet-refused-held");
     result(&case.run("marker", 0), 4);
     let manifest = case.root.join("fleet.json");
-    fs::write(&manifest, document).unwrap();
+    create(&manifest, document);
     let output = case
         .command()
         .arg("--fleet")

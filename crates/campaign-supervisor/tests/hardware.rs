@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::fs;
 use std::marker::PhantomData;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::{MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
@@ -173,17 +173,20 @@ impl Case {
         });
         let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
             .join(format!("hardware-{label}-{}", std::process::id()));
-        fs::create_dir_all(&root).unwrap();
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&root)
+            .unwrap_or_else(|error| panic!("case root {}: {error}", root.display()));
         let state = root.join("state");
         fs::create_dir(&state).unwrap();
         fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
         let lane = root.join("fake controller.py");
-        fs::write(&lane, FAKE).unwrap();
+        create(&lane, FAKE);
         let fis = root.join("fake fis controller.sh");
-        fs::write(&fis, FAKE_FIS).unwrap();
+        create(&fis, FAKE_FIS);
         let manifest = root.join("hardware.json");
         let machine = std::env::consts::ARCH;
-        fs::write(&manifest, json!({"platforms": {"local": {"supported": true, "machine": machine}}, "profiles": {"profile": {"platforms": {"local": "runs"}, "roles": {"owner": {}}}}}).to_string()).unwrap();
+        create(&manifest, &json!({"platforms": {"local": {"supported": true, "machine": machine}}, "profiles": {"profile": {"platforms": {"local": "runs"}, "roles": {"owner": {}}}}}).to_string());
         Self {
             root,
             state,
@@ -272,6 +275,16 @@ impl Drop for Case {
             }
         });
     }
+}
+fn create(path: &Path, contents: &str) {
+    use std::io::Write;
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .and_then(|mut file| file.write_all(contents.as_bytes()))
+        .unwrap_or_else(|error| panic!("fixture {}: {error}", path.display()));
 }
 fn result(output: &Output, code: i32) -> Value {
     assert_eq!(
@@ -477,6 +490,10 @@ fn controller_exit_and_signal_are_authoritative() {
         let row = result(&case.run("exit", code), supervisor_code);
         assert_eq!(row["class"], class);
         assert_eq!(row["exit"], code);
+        let stored = &case.report()["hardware"][0];
+        assert_eq!(stored["phase"], "finished");
+        assert_eq!(stored["exit"], code);
+        assert_eq!(stored["class"], class);
         if supervisor_code == 0 {
             assert_eq!(result(&case.run("exit", 0), 0)["class"], "completed");
             assert!(case.dir(2).join("ready").exists());
@@ -486,6 +503,11 @@ fn controller_exit_and_signal_are_authoritative() {
     let row = result(&case.run("signal", 0), 4);
     assert_eq!(row["signal"], 10);
     assert_eq!(row["class"], "held");
+    let stored = &case.report()["hardware"][0];
+    assert_eq!(stored["phase"], "finished");
+    assert_eq!(stored["signal"], 10);
+    assert_eq!(stored["exit"], Value::Null);
+    assert_eq!(stored["class"], "held");
 }
 
 #[test]
