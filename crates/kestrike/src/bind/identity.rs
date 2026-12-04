@@ -18,7 +18,7 @@
 
 use std::borrow::Cow;
 use std::cell::{Cell, OnceCell};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::ffi::{CString, OsStr, OsString};
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
@@ -1740,7 +1740,7 @@ impl Host {
     /// has no ` - ` separator.
     fn mount_records(&self) -> Result<String, IdentityError> {
         let mounts = self.mount_table().ok();
-        (mounts.filter(|mounts| records(mounts).all(|record| record.is_some())))
+        (mounts.filter(|mounts| linked_records(mounts).is_some()))
             .ok_or(IdentityError::Unverifiable("mounts"))
     }
 
@@ -1809,9 +1809,9 @@ impl Host {
     /// above the entry's resolved path or one of its [`lookups`]: a name
     /// looked up inside a mount is the mount's entry, wherever it leads.
     fn covered(&self, mounts: &str, base: &Path, own: &str, entry: &Path) -> bool {
-        if records(mounts).any(|record| record.is_none()) {
+        let Some((table, links)) = linked_records(mounts) else {
             return true;
-        }
+        };
         let resolved = entry.ancestors().find_map(|above| {
             let below = entry.strip_prefix(above).ok()?;
             match fs::symlink_metadata(above) {
@@ -1846,10 +1846,9 @@ impl Host {
             return false;
         };
         let initial = named.as_os_str().as_encoded_bytes().first().copied();
-        for record in records(mounts).rev() {
-            let Some(Mount { at, kind, root, .. }) = record else {
-                continue;
-            };
+        let mut candidates = Vec::new();
+        for (index, mount) in table.iter().enumerate() {
+            let at = mount.at;
             // A literal initial byte survives mount-table decoding and path
             // normalization. Dot components and escapes need the full check.
             if let (Some(first), Some(&byte)) =
@@ -1860,39 +1859,40 @@ impl Host {
             {
                 continue;
             }
-            let (Some(at), Some(root)) = (unescaped(at), unescaped(root)) else {
+            let Some(at) = unescaped(at) else {
                 continue;
             };
             if let Ok(below) = at.strip_prefix("/").unwrap_or(&at).strip_prefix(named)
                 && (inside.starts_with(below)
                     || lookups.iter().any(|lookup| lookup.starts_with(below)))
             {
-                return kind != own || *root != *Path::new("/") || !below.as_os_str().is_empty();
+                candidates.push((index, below.as_os_str().is_empty()));
             }
         }
-        false
+        let indices: Vec<usize> = candidates.iter().map(|&(index, _)| index).collect();
+        on_top(&table, &links, &indices).is_some_and(|top| {
+            let at_base = candidates.iter().any(|&(index, at)| index == top && at);
+            !at_base || !table[top].whole(own)
+        })
     }
 
-    /// Whether the last record of `mounts` whose mount point is `base` is a
-    /// mount of `own`, the file system the kernel mounts there, with root
-    /// `/`: the whole file system, so an entry absent under `base` that no
-    /// mount [covers](Self::shown) is absent from the kernel's own state.
-    /// `false` for a table with no record at `base` and for a table in which
-    /// a record that fails to split follows the last record at `base`.
-    /// `whole` compares each decoded mount point, less its leading `/`, with
-    /// `base` relative to [`root`](Self::root).
+    /// `whole` checks whether `own` is mounted at `base` with mount root `/`:
+    /// the whole file system, so an entry that no mount
+    /// [covers](Self::shown) is absent at the corresponding path in `own`.
     fn whole(&self, mounts: &str, base: &Path, own: &str) -> bool {
         let Ok(named) = base.strip_prefix(&self.root) else {
             return false;
         };
         let at_base =
             |at: &str| unescaped(at).is_some_and(|at| at.strip_prefix("/").unwrap_or(&at) == named);
-        let last = records(mounts)
-            .rev()
-            .find(|record| record.is_none_or(|m| at_base(m.at)));
-        last.flatten().is_some_and(|mount| {
-            mount.kind == own && unescaped(mount.root).is_some_and(|root| *root == *Path::new("/"))
-        })
+        let Some((table, links)) = linked_records(mounts) else {
+            return false;
+        };
+        let at: Vec<usize> = (table.iter().enumerate())
+            .filter(|(_, mount)| at_base(mount.at))
+            .map(|(index, _)| index)
+            .collect();
+        on_top(&table, &links, &at).is_some_and(|top| table[top].whole(own))
     }
 
     /// The character devices that carry commands to `namespace`: its
@@ -2530,6 +2530,10 @@ fn walk_names(
 /// kernel octal escapes.
 #[derive(Clone, Copy)]
 pub(super) struct Mount<'a> {
+    /// The mount's ID, the record's first field.
+    pub(super) id: u64,
+    /// The ID of the mount this mount is attached to, the second field.
+    pub(super) parent: u64,
     /// The mount's source, the second field after the ` - ` separator.
     pub(super) source: &'a str,
     /// The mount point, relative to the process's root.
@@ -2542,22 +2546,95 @@ pub(super) struct Mount<'a> {
     pub(super) root: &'a str,
 }
 
+impl Mount<'_> {
+    /// A mount of `own` with decoded root `/` exposes the whole file system.
+    fn whole(&self, own: &str) -> bool {
+        self.kind == own && unescaped(self.root).is_some_and(|root| *root == *Path::new("/"))
+    }
+}
+
+/// `linked_records` maps each mount ID to its index in the returned vector.
+/// `linked_records` returns `None` if a record fails to parse, two records
+/// share an ID, or a parent cycle spans multiple records. Parent traversal
+/// ends when the parent ID equals the mount's own ID or falls outside the
+/// table.
+fn linked_records(mounts: &str) -> Option<(Vec<Mount<'_>>, HashMap<u64, usize>)> {
+    let table: Vec<Mount<'_>> = records(mounts).collect::<Option<_>>()?;
+    let mut links = HashMap::with_capacity(table.len());
+    for (index, mount) in table.iter().enumerate() {
+        if links.insert(mount.id, index).is_some() {
+            return None;
+        }
+    }
+    let parent = |index: usize| {
+        let mount = &table[index];
+        links
+            .get(&mount.parent)
+            .copied()
+            .filter(|_| mount.parent != mount.id)
+    };
+    let (mut walked, mut done) = (vec![false; table.len()], vec![false; table.len()]);
+    for start in 0..table.len() {
+        let mut path = Vec::new();
+        let mut at = Some(start);
+        while let Some(index) = at.filter(|&index| !done[index]) {
+            if walked[index] {
+                return None;
+            }
+            walked[index] = true;
+            path.push(index);
+            at = parent(index);
+        }
+        path.into_iter().for_each(|index| done[index] = true);
+    }
+    Some((table, links))
+}
+
+/// For each parent-link ancestor of a candidate, `on_top` marks the
+/// ancestor's first occurrence in `candidates`, if present. It returns the
+/// last unmarked candidate, so list order breaks a tie between candidates
+/// the links leave unordered.
+fn on_top(table: &[Mount<'_>], links: &HashMap<u64, usize>, candidates: &[usize]) -> Option<usize> {
+    let parent = |index: usize| {
+        let mount = &table[index];
+        links
+            .get(&mount.parent)
+            .copied()
+            .filter(|_| mount.parent != mount.id)
+    };
+    let mut under = vec![false; candidates.len()];
+    for &candidate in candidates {
+        let mut at = parent(candidate);
+        while let Some(index) = at {
+            if let Some(found) = candidates.iter().position(|&other| other == index) {
+                under[found] = true;
+            }
+            at = parent(index);
+        }
+    }
+    let mut tops = candidates.iter().zip(&under).filter(|&(_, &under)| !under);
+    tops.next_back().map(|(&candidate, _)| candidate)
+}
+
 /// `records` yields one item per line of `mounts`, a `mountinfo` table, in
 /// input order. A record holds its mount ID, parent ID, device, root,
 /// mount point and options, then optional fields that the field `-` ends,
 /// then the file system type, the source and the superblock options, each
 /// field between single spaces. The kernel escapes a space inside a field,
 /// so the first ` - ` ends the optional fields. `records` yields `None`
-/// when a line lacks ` - ` or has fewer than five space-delimited fields
-/// before it or two after it.
+/// when a line lacks the ` - ` separator.
 pub(super) fn records(mounts: &str) -> impl DoubleEndedIterator<Item = Option<Mount<'_>>> {
     mounts.lines().map(|record| {
         let (head, tail) = record.split_once(" - ")?;
-        let mut head = head.split(' ').skip(3);
-        let (root, at) = (head.next()?, head.next()?);
+        let mut head = head.split(' ');
+        let (id, parent) = (head.next()?.parse().ok()?, head.next()?.parse().ok()?);
+        let (_device, root, at, _options) =
+            (head.next()?, head.next()?, head.next()?, head.next()?);
         let mut tail = tail.split(' ');
-        let (kind, source) = (tail.next()?, tail.next()?);
+        let (kind, source, _options) = (tail.next()?, tail.next()?, tail.next()?);
         Some(Mount {
+            id,
+            parent,
             source,
             at,
             kind,

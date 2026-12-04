@@ -7265,6 +7265,14 @@ fn an_absent_controller_listing_is_not_found_with_no_mount_over_it_and_unverifia
             Err(IdentityError::Unverifiable("controllers")),
             "an absent listing under a mount at {cover}"
         );
+        fixture.mounts(&format!(
+            "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\ntmpfs {cover} tmpfs rw 0 0\n"
+        ));
+        assert_eq!(
+            fixture.host.resolve(&DeviceRequest::ebs(VOLUME)),
+            Err(IdentityError::Unverifiable("controllers")),
+            "an absent listing under a mount at {cover} over a whole sysfs"
+        );
     }
     let rooted = |root: &str| {
         fixture.rooted_mounts(&[
@@ -7274,7 +7282,7 @@ fn an_absent_controller_listing_is_not_found_with_no_mount_over_it_and_unverifia
         fixture.host.resolve(&DeviceRequest::ebs(VOLUME))
     };
     assert_eq!(rooted("/"), Err(IdentityError::NotFound), "premise");
-    for root in ["/devices", "/class", "/class\\040x"] {
+    for root in ["/devices", "/class", "/class\\040x", "/x\\04"] {
         assert_eq!(
             rooted(root),
             Err(IdentityError::Unverifiable("controllers")),
@@ -7340,6 +7348,103 @@ fn the_mount_table_s_records_split_at_their_separator_and_one_without_it_is_unre
             .unwrap()
             .ends_with("/sys rw sysfs sysfs rw")
     );
+    let seqnum = fixture.host.sys.join("kernel/uevent_seqnum");
+    assert_eq!(
+        fixture.host.kernel_text(&seqnum),
+        None,
+        "a reader of the unchecked table reads every entry as covered"
+    );
+    assert_eq!(
+        fixture.host.proc_mounts().map_err(|error| error.kind()),
+        Err(io::ErrorKind::InvalidData)
+    );
+    table("21 20 0:25 / /sys - sysfs sysfs rw\n");
+    assert_eq!(
+        fixture.host.resolve(&DeviceRequest::ebs(VOLUME)),
+        Err(IdentityError::Unverifiable("mounts")),
+        "a record that lacks its options field"
+    );
+    table("21 20 0:25 / /sys rw - sysfs sysfs\n");
+    assert_eq!(
+        fixture.host.resolve(&DeviceRequest::ebs(VOLUME)),
+        Err(IdentityError::Unverifiable("mounts")),
+        "a record that lacks its superblock options"
+    );
+    table("21 20 0:25 / /sys rw - sysfs sysfs rw\n");
+    assert_eq!(fixture.host.kernel_text(&seqnum), Some("7065".to_owned()));
+}
+
+/// The kernel lists mounts by ID, and a mount moved over another keeps its older ID, so it can list ahead of the
+/// mount it stands on. Each table holds the root file system and two mounts in the order the witness's
+/// `mount --move` leaves them: the first listed stands on the second by its parent link.
+#[test]
+fn a_mount_moved_over_another_is_on_top_by_its_parent_link_wherever_the_table_lists_it() {
+    let fixture = Fixture::new(4096);
+    fs::remove_dir_all(fixture.host.sys.join("class/nvme")).unwrap();
+    let seqnum = fixture.host.sys.join("kernel/uevent_seqnum");
+    let read = |moved: &str, under: &str| {
+        let root = "20 1 259:1 / / rw - xfs /dev/nvme0n1p1 rw\n";
+        let table =
+            format!("{root}30 31 {moved} rw - sysfs sysfs rw\n31 20 {under} rw - sysfs sysfs rw\n");
+        fixture.file("proc/self/mountinfo", &table);
+        let found = fixture.host.resolve(&DeviceRequest::ebs(VOLUME));
+        (found, fixture.host.kernel_text(&seqnum).is_some())
+    };
+    let (whole, subtree) = ("0:25 / /sys", "0:25 /devices /sys");
+    let covered = Err(IdentityError::Unverifiable("controllers"));
+    assert_eq!(
+        read(subtree, whole),
+        (covered.clone(), false),
+        "a subtree moved over a whole sysfs"
+    );
+    assert_eq!(
+        read(whole, subtree),
+        (Err(IdentityError::NotFound), true),
+        "a whole sysfs moved over a subtree"
+    );
+    let root = "20 1 259:1 / / rw - xfs /dev/nvme0n1p1 rw\n";
+    let listing =
+        "30 31 0:40 / /sys/class/nvme rw - tmpfs tmpfs rw\n31 20 0:25 / /sys rw - sysfs sysfs rw\n";
+    fixture.file("proc/self/mountinfo", &format!("{root}{listing}"));
+    assert_eq!(
+        fixture.host.resolve(&DeviceRequest::ebs(VOLUME)),
+        covered,
+        "a mount moved onto the listing over a whole sysfs"
+    );
+}
+
+/// A parent ID that names no record, or the record's own ID, ends its links, as the root mount of a namespace does.
+/// A table whose links form a loop, or that lists one ID twice, is unreadable.
+#[test]
+fn a_mount_table_whose_parent_links_loop_or_repeat_an_id_is_unreadable() {
+    let fixture = Fixture::new(4096);
+    fs::remove_dir_all(fixture.host.sys.join("class/nvme")).unwrap();
+    let seqnum = fixture.host.sys.join("kernel/uevent_seqnum");
+    let read = |links: [&str; 2]| {
+        let [root, sysfs] = links;
+        let table = format!(
+            "{root} 259:1 / / rw - xfs /dev/nvme0n1p1 rw\n{sysfs} 0:25 / /sys rw - sysfs sysfs rw\n"
+        );
+        fixture.file("proc/self/mountinfo", &table);
+        let unused = fixture.host.check_unused("nvme1n1").err();
+        (
+            fixture.host.resolve(&DeviceRequest::ebs(VOLUME)),
+            unused,
+            fixture.host.kernel_text(&seqnum).is_some(),
+        )
+    };
+    for links in [["20 999", "21 20"], ["20 20", "21 20"]] {
+        assert_eq!(read(links).0, Err(IdentityError::NotFound), "{links:?}");
+    }
+    let unreadable = Some(IdentityError::Unverifiable("mounts"));
+    for links in [["20 21", "21 20"], ["21 1", "21 20"]] {
+        let refused = (
+            Err(IdentityError::Unverifiable("mounts")),
+            unreadable.clone(),
+            false,
+        );
+        assert_eq!(read(links), refused, "{links:?}");
+    }
 }
 
 /// When sysfs, proc, or debugfs mounts a subtree at its usual base, `kernel_text` treats entries beneath that base

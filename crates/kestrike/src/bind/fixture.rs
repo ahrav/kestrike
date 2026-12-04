@@ -64,12 +64,16 @@ pub(super) fn rename_listed(listing: &Path, from: &str, to: &str) {
 /// sides of `-`, defaulting to `rw` when the options field is empty or
 /// missing.
 pub(crate) fn mountinfo(table: &str, root: &str) -> String {
+    numbered(table, root, 20)
+}
+
+fn numbered(table: &str, root: &str, first: usize) -> String {
     let record = |(number, line): (usize, &str)| {
         let mut fields = line.split(' ');
         let mut field = || fields.next().unwrap_or_default();
         let (source, at, kind, options) = (field(), field(), field(), field());
         let options = if options.is_empty() { "rw" } else { options };
-        let id = number + 20;
+        let id = number + first;
         format!("{id} 1 0:{id} {root} {at} {options} - {kind} {source} {options}\n")
     };
     table.lines().enumerate().map(record).collect()
@@ -365,10 +369,10 @@ impl Fixture {
     /// `parts` in their order, each table's lines as records whose root is
     /// the part's root.
     pub(super) fn rooted_mounts(&self, parts: &[(&str, &str)]) {
-        let records: String = parts
-            .iter()
-            .map(|&(table, root)| mountinfo(table, root))
-            .collect();
+        let mut records = String::new();
+        for &(table, root) in parts {
+            records.push_str(&numbered(table, root, 20 + records.lines().count()));
+        }
         self.file("proc/self/mountinfo", &records);
     }
 
