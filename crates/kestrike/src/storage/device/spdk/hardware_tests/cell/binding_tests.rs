@@ -767,9 +767,13 @@ fn one_hunk(patch: &str, file: &str) -> Result<(), String> {
     if runs.count() != 1 {
         return Err("the added lines are not one run of the file".to_owned());
     }
-    let guarded = [&["#[cfg(test)]"][..], added.as_slice(), &[""][..]].concat();
+    let guarded = [&["#[cfg(test)]"][..], added.as_slice()].concat();
     if !file.windows(guarded.len()).any(|run| run == guarded) {
         return Err("the added lines do not follow #[cfg(test)] in the file".to_owned());
+    }
+    let trailed = [added.as_slice(), &[""][..]].concat();
+    if !file.windows(trailed.len()).any(|run| run == trailed) {
+        return Err("the added lines do not end ahead of a blank line in the file".to_owned());
     }
     match removed.iter().find(|line| file.contains(line)) {
         Some(line) => Err(format!("{line:?} stands in the file")),
@@ -788,15 +792,30 @@ fn the_patch_of_the_tick_holds_one_hunk_under_cfg_test_of_this_tree_s_file() {
     assert_eq!(patch.matches(&format!("\n-{removed}\n")).count(), 1);
     let changed = patch.replacen("b\"shipped\" => 1 << 20,", "b\"shipped\" => 1 << 19,", 1);
     assert_ne!(changed, patch);
-    assert!(one_hunk(&changed, file).is_err());
+    let refusal = "the added lines are not one run of the file";
+    assert_eq!(one_hunk(&changed, file), Err(refusal.to_owned()));
+    let added: Vec<&str> = (patch.lines())
+        .filter(|line| !line.starts_with("+++"))
+        .filter_map(|line| line.strip_prefix('+'))
+        .collect();
+    let run = added.join("\n");
+    let twice = format!("{file}\n{run}\n");
+    assert_eq!(twice.matches(&run).count(), 2);
+    assert_eq!(one_hunk(patch, &twice), Err(refusal.to_owned()));
     let restored = file.replacen("#[cfg(test)]\n", &format!("#[cfg(test)]\n{removed}\n"), 1);
-    assert!(one_hunk(patch, &restored).is_err());
+    assert_ne!(restored, file);
+    let refusal = format!("{removed:?} stands in the file");
+    assert_eq!(one_hunk(patch, &restored), Err(refusal));
+    let trailed = file.replacen(&format!("{run}\n\n"), &format!("{run}\n"), 1);
+    assert_ne!(trailed, file);
+    let refusal = "the added lines do not end ahead of a blank line in the file";
+    assert_eq!(one_hunk(patch, &trailed), Err(refusal.to_owned()));
     let opened = "#[cfg(test)]\npub(super) const INSTALL_RUN: usize = match";
     let unguarded = file.replacen(opened, &opened.replacen('\n', "\n#[cfg(any())]\n", 1), 1);
     assert_ne!(unguarded, file);
     let refusal = "the added lines do not follow #[cfg(test)] in the file";
     assert_eq!(one_hunk(patch, &unguarded), Err(refusal.to_owned()));
-    let kept = |line: &&str| !line.starts_with('+') || line.starts_with("+++");
+    let kept = |line: &&str| !line.starts_with('+');
     let removing: Vec<&str> = patch.lines().filter(kept).collect();
     let refusal = "the hunk adds no line";
     assert_eq!(

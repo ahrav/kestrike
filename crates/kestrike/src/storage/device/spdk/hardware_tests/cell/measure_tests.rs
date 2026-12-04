@@ -616,6 +616,7 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
         let literal = literal.map(|at| &command[at..]);
         let literal = literal.and_then(|rest| rest.find("\n    };\n").map(|end| &rest[..=end]));
         command.matches("install_run()").count() == 1
+            && command.matches("install_run").count() == 2
             && literal.is_some_and(|literal| literal.contains(read))
             && !command.contains("provenance.install_run")
     };
@@ -639,6 +640,17 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
     assert!(!wired(&format!(
         "{command}\n    let _ = warm_cycle::install_run();"
     )));
+    let handed = "        provenance,\n    );\n    let locked";
+    assert_eq!(command.matches(handed).count(), 1);
+    let updated = "        Provenance { install_run: 16, ..provenance },\n    );\n    let locked";
+    assert!(!wired(&command.replacen(handed, updated, 1)));
+    let call = "    let ended = ended(\n";
+    assert_eq!(command.matches(call).count(), 1);
+    let shadow = "    let provenance = Provenance { install_run: 16, ..provenance };\n";
+    let shadowed = command.replacen(call, &format!("{shadow}{call}"), 1);
+    assert!(!wired(&shadowed));
+    let live = "\n        /*\n        install_run: warm_cycle::install_run(),\n        */\n        install_run: 16,\n";
+    assert!(!wired(&command.replacen(read, live, 1)));
     let filled = "wc_manifest_sha256: (manifest.as_ref().ok()).map(|manifest| manifest.sha256().to_owned()),";
     assert_eq!(include_str!("measure.rs").matches(filled).count(), 1);
     let words = std::fs::read_to_string(scratch.path().join("words")).unwrap();
