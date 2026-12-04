@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 42 |
+| Revision | 43 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach whose root version step M1 read, other than `0x8005`, is retired to the spare through [RB-retirement](RB-retirement.md) exit B under step M1's rollback check; a `foreign-format` entry whose root version reads `0x8005`, this build's sealed encoding, or cannot be read is held and escalated, and every other refusal is escalated, with the volume retained and unchanged. For a held single-reach open that ends `other-device` or `blank-device`, the operator retains both root slots and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item. Reading the record's label and a root's format ID waits for their commands (`TBD - BLOCKS EXECUTION`), as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a held single-reach open whose owner entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). No alarm row reads the label; at `E > 0` a held owner entry at the record's tenure on a fresh owner report classes its shard blocked, so `shard-blocked` can ticket it through step 1. |
@@ -1383,7 +1383,14 @@ command or requests a flip, so no refusal of one reads `next` `flip` and none op
   enrollment and the bump, and `release` a failed removal of it behind the acknowledged confirming write; both
   rerun. The rerun behind `release` is a restart at `E = 1`, and it refuses at its local-record step, ahead of
   any connect or bump, while the stored host-local record is absent or cannot be read or the state directory
-  fails its check.
+  fails its check. A refusal of the fresh acquisition's admission, which runs ahead of the bump
+  (`SingleReachCheck::Attach` at the device's admission step), reads `driver` with `next` `stop`: a refusal of
+  the assignment's admission or of the stored host-local record, a mapping of another reach than the record's,
+  a mapped identity or namespace ID the driver refuses, an address a driver of this process holds and a
+  function whose driver does not read `vfio-pci` are among them, beside the refused SPDK configuration, which
+  parks (above). The entry does not tell them apart. Such a refusal spends no attempt and holds no recovery
+  slot, and `hold-device` does not fire for it: where it recurs on every start, name in the escalation that
+  the check is the admission's.
 
 The hold is a file `authority-unconfirmed-<hex>` in the owner host's
 state directory (the constant `UNCONFIRMED_PREFIX`, beside the marker's `REFUSAL_PREFIX`). Its purpose is the

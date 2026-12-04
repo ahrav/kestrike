@@ -1276,5 +1276,11 @@
    "region": [{"cells": "registrant-foreign", "cell": 4}],
    "in": ["This row does not fire beside `holder-volume`",
           "a record-basis tenure evaluates no reservation Report, so its entry carries no `entries.registrants` label",
-          "[RB-blocker step 2](RB-blocker.md#step-2-read-the-owners-recovery-fields)"]}
+          "[RB-blocker step 2](RB-blocker.md#step-2-read-the-owners-recovery-fields)"]},
+  {"case": "the_committed_blocker_runbook_says_what_a_fresh_single_reach_admission_refusal_reads",
+   "document": "docs/runbooks/failover/RB-blocker.md",
+   "region": [{"section": "## A single-reach sequence that refused"}, {"flat": true}],
+   "in": ["A refusal of the fresh acquisition's admission, which runs ahead of the bump (`SingleReachCheck::Attach` at the device's admission step), reads `driver` with `next` `stop`",
+          "an address a driver of this process holds and a function whose driver does not read `vfio-pci` are among them",
+          "Such a refusal spends no attempt and holds no recovery slot, and `hold-device` does not fire for it"]}
 ]}
