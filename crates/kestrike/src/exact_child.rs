@@ -1,197 +1,48 @@
-//! Runs one libtest case in a fresh process of the test executable and
-//! credits it only from that process's completed one-test run.
+//! Runs one libtest case of this crate in a fresh process of the test
+//! executable, through [`kept_threads::child`], which supervises the child
+//! and credits it only from its completed one-test run.
 //!
-//! The parent re-executes its own executable with `--exact <id>
-//! --test-threads=1 --nocapture` and the command-local marker set to the
-//! ID, so the child runs exactly that case on one test thread and the case's
-//! body runs only where the marker names it. A child started through
-//! [`ExactChild::spawn_under`] runs under a wrapper program and also passes
-//! `--include-ignored`, so it runs an ignored case. The parent owns the
-//! child from spawn to reap: [`ExactChild::finish`] waits up to a deadline
-//! and attempts to kill and reap a child still running at it. Dropping an
-//! unsettled [`ExactChild`] attempts to kill and reap the child, including
-//! during panic unwinding. Credit comes only from a child that exits after
-//! completing its one test, and the parent's own test result is the
-//! credited one. A signal that ends the parent without unwinding skips this
-//! cleanup, and the child can outlive the parent.
-//!
-//! `start` opens a process descriptor for the child with `pidfd_open` and
-//! then calls `try_wait` once. `signal` sends each `SIGKILL` through that
-//! descriptor with `pidfd_send_signal`, so a `SIGKILL` to a child the kernel
-//! has released fails with `ESRCH`. If the open or that `try_wait` fails,
-//! `start` returns the error and drops the child's handle, and a child that
-//! is still running continues unsupervised.
-//! A child can remain running after a wait error.
-//!
-//! The child spawns through [`spawn_quiet`] once no fixture or
+//! A child of this crate spawns through [`spawn_quiet`] once no fixture or
 //! lock-holding test membership of the parent lives, and the crate opens
 //! every lock close-on-exec. The executed child starts with the crate's lock
 //! descriptors closed. Callers release every fixture and lock-holding test
 //! membership before spawning, because `spawn_quiet` waits for them to end.
 
-use std::cell::Cell;
-use std::fmt;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::os::unix::process::ExitStatusExt;
-use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::mpsc::{self, Receiver};
-use std::thread;
+use std::io;
+use std::process::{Child, Command};
 use std::time::{Duration, Instant};
+
+use kept_threads::child;
+pub(crate) use kept_threads::child::{
+    DRAINS, Outcome, credited, entered, is_child, report, signals_sent,
+};
 
 use crate::bind::fixture::spawn_quiet;
 
-/// The environment variable that names the one test ID whose body a child
-/// runs. Only the child's command sets it.
-const MARKER: &str = "KESTRIKE_EXACT_CHILD";
-
-/// Prefixes every line a child reports, so the parent separates it from
-/// libtest's own output.
-const PREFIX: &str = "exact child: ";
-
-/// Bounds the wait for a reaped child's output pipes to close.
-const DRAIN: Duration = Duration::from_secs(5);
-
-pub(crate) const DRAINS: Duration = Duration::from_secs(2 * DRAIN.as_secs());
-
-thread_local! {
-    /// Counts each `SIGKILL` attempt by supervisors on this thread, including
-    /// attempts that return an error.
-    static SIGNALS: Cell<u64> = const { Cell::new(0) };
+/// Spawns `command` while no fixture or lock-holding test membership
+/// lives.
+fn quiet(command: &mut Command) -> io::Result<Child> {
+    let quiet = spawn_quiet();
+    let child = command.spawn();
+    drop(quiet);
+    child
 }
 
-/// The number of `SIGKILL` attempts by supervisors on the calling thread.
-pub(crate) fn signals_sent() -> u64 {
-    SIGNALS.with(Cell::get)
-}
-
-/// Runs `body` as test `id` in a fresh child and panics unless that child
-/// completes exactly one passing test, after entering `body`, before
-/// `deadline` passes. The deadline starts once the child has spawned.
-///
-/// `id` is the calling test's own libtest ID, which libtest also gives the
-/// test's thread as its name. Inside the child, where the marker names
-/// `id`, it reports entry and runs `body`. The child's libtest skips
-/// ignored tests, so an ignored test's child reports its one case ignored
-/// and fails; [`ExactChild::spawn_under`] starts a child that includes
-/// ignored tests.
+/// Runs `body` as test `id` in a fresh child, as [`child::run`] does, and
+/// blocks until no fixture or lock-holding test membership lives before
+/// the child spawns.
 ///
 /// # Panics
 ///
-/// - If the calling thread's name differs from `id`, before any spawn.
-/// - If the child fails to spawn.
-/// - If polling the child's exit status fails.
-/// - If [`credited`] rejects the child's [`Outcome`] for `id`.
+/// As [`child::run`].
 pub(crate) fn run(id: &str, deadline: Duration, body: impl FnOnce()) {
-    let caller = thread::current();
-    assert_eq!(
-        caller.name(),
-        Some(id),
-        "the test on this thread declares another ID"
-    );
-    if is_child(id) {
-        report(&entered(id));
-        body();
-        return;
-    }
-    let outcome = ExactChild::spawn(id, &[])
-        .unwrap_or_else(|error| panic!("spawn {id}: {error}"))
-        .finish(Instant::now() + deadline);
-    assert!(credited(id, &outcome), "{id} in a fresh child: {outcome:?}");
+    child::run_through(quiet, id, deadline, body);
 }
 
-/// Whether the marker names `id`, which holds only in that case's child.
-pub(crate) fn is_child(id: &str) -> bool {
-    std::env::var_os(MARKER).is_some_and(|marker| marker == id)
-}
-
-/// Writes one report line for the supervising parent and flushes it, so the
-/// parent sees it before the child stalls or dies.
-pub(crate) fn report(line: &str) {
-    let mut out = std::io::stdout().lock();
-    let _ = writeln!(out, "{PREFIX}{line}");
-    let _ = out.flush();
-}
-
-/// The report a child writes on entering `id`'s body.
-pub(crate) fn entered(id: &str) -> String {
-    format!("entered {id}")
-}
-
-/// Whether `outcome` credits `id`: a completed one-test passing run whose
-/// reports include the entry report for `id`.
-pub(crate) fn credited(id: &str, outcome: &Outcome) -> bool {
-    matches!(outcome, Outcome::Completed { reports } if reports.contains(&entered(id)))
-}
-
-/// How a supervised child ended.
-pub(crate) enum Outcome {
-    /// It exited zero after libtest ran one test, which passed.
-    Completed { reports: Vec<String> },
-    /// It exited with a status libtest's one-test success does not admit:
-    /// a nonzero code, or zero with a summary other than one passing test.
-    Failed {
-        status: ExitStatus,
-        stdout: Vec<String>,
-        stderr: Vec<String>,
-    },
-    /// A signal ended it before the deadline.
-    Crashed {
-        signal: i32,
-        stdout: Vec<String>,
-        stderr: Vec<String>,
-    },
-    /// It was still running at the deadline, after reporting `reports`; the
-    /// supervisor then attempted to kill and reap it. `stdout` holds the
-    /// collected standard-output lines.
-    Stalled {
-        reports: Vec<String>,
-        stdout: Vec<String>,
-        stderr: Vec<String>,
-    },
-}
-
-impl fmt::Debug for Outcome {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (end, stdout, stderr): (String, &[String], &[String]) = match self {
-            Self::Completed { reports } => ("completed".into(), reports, &[]),
-            Self::Failed {
-                status,
-                stdout,
-                stderr,
-            } => (format!("failed with {status}"), stdout, stderr),
-            Self::Crashed {
-                signal,
-                stdout,
-                stderr,
-            } => (format!("crashed by signal {signal}"), stdout, stderr),
-            Self::Stalled { stdout, stderr, .. } => ("stalled".into(), stdout, stderr),
-        };
-        write!(
-            f,
-            "{end}\nstdout:\n{}\nstderr:\n{}",
-            stdout.join("\n"),
-            stderr.join("\n")
-        )
-    }
-}
-
-/// One supervised child running one test ID. Dropping an unsettled
-/// supervisor attempts to kill and reap its child.
-pub(crate) struct ExactChild {
-    child: Child,
-    /// `start` opens `descriptor` ahead of its first `try_wait`. If the child
-    /// keeps its process ID from the spawn through that `try_wait`,
-    /// `descriptor` names that child.
-    descriptor: OwnedFd,
-    /// True once a wait for the child returned its status or failed, or a
-    /// signal to the child failed with `ESRCH`. The supervisor signals the
-    /// child through `descriptor` only while `settled` is false.
-    settled: bool,
-    stdout: Receiver<String>,
-    stderr: Receiver<String>,
-    seen: Vec<String>,
-}
+/// One supervised child of this crate running one test ID: a
+/// [`child::ExactChild`] that spawned through [`spawn_quiet`]. Dropping an
+/// unsettled supervisor attempts to kill and reap its child.
+pub(crate) struct ExactChild(child::ExactChild);
 
 impl ExactChild {
     /// Starts the current test executable on test `id` alone, with the
@@ -201,15 +52,9 @@ impl ExactChild {
     ///
     /// # Errors
     ///
-    /// - If the current executable's path cannot be resolved.
-    /// - If the child process fails to spawn.
-    /// - If opening the child's process descriptor or the first wait for the
-    ///   child fails. `start` then drops the child's handle and returns the
-    ///   error, and a child still running continues unsupervised.
-    pub(crate) fn spawn(id: &str, env: &[(&str, &str)]) -> std::io::Result<Self> {
-        let mut command = Command::new(std::env::current_exe()?);
-        command.args(["--exact", id, "--test-threads=1", "--nocapture"]);
-        Self::start(command, id, env)
+    /// As [`child::ExactChild::spawn`].
+    pub(crate) fn spawn(id: &str, env: &[(&str, &str)]) -> io::Result<Self> {
+        child::ExactChild::spawn_through(quiet, id, env).map(Self)
     }
 
     /// Starts test `id` as [`Self::spawn`] does, through `program` and its
@@ -225,301 +70,31 @@ impl ExactChild {
         leading: &[&str],
         id: &str,
         env: &[(&str, &str)],
-    ) -> std::io::Result<Self> {
-        let mut command = Command::new(program);
-        command.args(leading).arg(std::env::current_exe()?).args([
-            "--exact",
-            id,
-            "--include-ignored",
-            "--test-threads=1",
-            "--nocapture",
-        ]);
-        Self::start(command, id, env)
-    }
-
-    fn start(mut command: Command, id: &str, env: &[(&str, &str)]) -> std::io::Result<Self> {
-        command
-            .env(MARKER, id)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        for (key, value) in env {
-            command.env(key, value);
-        }
-        let quiet = spawn_quiet();
-        let mut child = command.spawn()?;
-        drop(quiet);
-        let pid = child.id();
-        let descriptor = open_descriptor(&child)
-            .map_err(|error| setup_error("open a process descriptor for", pid, &error))?;
-        let settled = child
-            .try_wait()
-            .map_err(|error| setup_error("make the first wait for", pid, &error))?
-            .is_some();
-        let mut supervised = Self {
-            child,
-            descriptor,
-            settled,
-            stdout: mpsc::channel().1,
-            stderr: mpsc::channel().1,
-            seen: Vec::new(),
-        };
-        supervised.stdout = lines(supervised.child.stdout.take());
-        supervised.stderr = lines(supervised.child.stderr.take());
-        Ok(supervised)
+    ) -> io::Result<Self> {
+        child::ExactChild::spawn_under_through(quiet, program, leading, id, env).map(Self)
     }
 
     pub(crate) fn id(&self) -> u32 {
-        self.child.id()
+        self.0.id()
     }
 
-    /// Waits until `until` for the child's next report line. Every line it
-    /// reads stays in the transcript [`Self::finish`] classifies. Returns
-    /// `None` once `until` passes or the child's stdout closes.
+    /// As [`child::ExactChild::next_report`].
     pub(crate) fn next_report(&mut self, until: Instant) -> Option<String> {
-        loop {
-            let left = until.saturating_duration_since(Instant::now());
-            let line = self.stdout.recv_timeout(left).ok()?;
-            let report = report_in(&line).map(str::to_owned);
-            self.seen.push(line);
-            if report.is_some() {
-                return report;
-            }
-        }
+        self.0.next_report(until)
     }
 
-    /// Waits until `deadline` for the child to exit and classifies its end.
-    /// The supervisor attempts to kill and reap a child still running at the
-    /// deadline.
-    ///
-    /// # Panics
-    ///
-    /// If polling the child's exit status fails. On that error `finish`
-    /// settles the supervisor before panicking, and the panic message names
-    /// the child's ID.
+    /// As [`child::ExactChild::finish`].
     pub(crate) fn finish(self, deadline: Instant) -> Outcome {
-        self.finish_observed(deadline).0
+        self.0.finish(deadline)
     }
 
-    /// The returned stderr includes diagnostics when the outcome is `Outcome::Completed`.
-    pub(crate) fn finish_observed(mut self, deadline: Instant) -> (Outcome, Vec<String>) {
-        loop {
-            match self.child.try_wait() {
-                Ok(Some(status)) => {
-                    self.settled = true;
-                    return self.exited(status);
-                }
-                Ok(None) if Instant::now() < deadline => {
-                    thread::sleep(Duration::from_millis(10));
-                }
-                Ok(None) => {
-                    self.kill_and_reap();
-                    let stdout = self.drain_stdout();
-                    let stderr = drain(&self.stderr);
-                    return (
-                        Outcome::Stalled {
-                            reports: reports(&stdout),
-                            stdout,
-                            stderr: stderr.clone(),
-                        },
-                        stderr,
-                    );
-                }
-                Err(error) => {
-                    self.settled = true;
-                    panic!("wait for child {}: {error}", self.child.id())
-                }
-            }
-        }
+    /// As [`child::ExactChild::finish_observed`].
+    pub(crate) fn finish_observed(self, deadline: Instant) -> (Outcome, Vec<String>) {
+        self.0.finish_observed(deadline)
     }
 
-    /// `kill` sends `SIGKILL` to the child and reaps it before returning. The
-    /// outcome carries the collected stdout and stderr; it is
-    /// [`Outcome::Crashed`] by `SIGKILL` unless the child had already ended.
-    ///
-    /// # Panics
-    ///
-    /// If the kill or the wait fails. `kill` settles the supervisor before
-    /// panicking on a failed wait and on a kill that fails with `ESRCH`.
-    pub(crate) fn kill(mut self) -> Outcome {
-        if !self.settled
-            && let Err(error) = self.signal()
-        {
-            panic!("kill child {}: {error}", self.child.id());
-        }
-        let waited = self.child.wait();
-        self.settled = true;
-        let status =
-            waited.unwrap_or_else(|error| panic!("wait for child {}: {error}", self.child.id()));
-        self.exited(status).0
+    /// As [`child::ExactChild::kill`].
+    pub(crate) fn kill(self) -> Outcome {
+        self.0.kill()
     }
-
-    fn exited(&mut self, status: ExitStatus) -> (Outcome, Vec<String>) {
-        let stdout = self.drain_stdout();
-        let stderr = drain(&self.stderr);
-        let outcome = if let Some(signal) = status.signal() {
-            Outcome::Crashed {
-                signal,
-                stdout,
-                stderr: stderr.clone(),
-            }
-        } else if status.success() && one_test_passed(&stdout) {
-            Outcome::Completed {
-                reports: reports(&stdout),
-            }
-        } else {
-            Outcome::Failed {
-                status,
-                stdout,
-                stderr: stderr.clone(),
-            }
-        };
-        (outcome, stderr)
-    }
-
-    fn kill_and_reap(&mut self) {
-        if !self.settled {
-            let _ = self.signal();
-            if !self.settled {
-                let _ = self.child.wait();
-            }
-            self.settled = true;
-        }
-    }
-
-    /// Counts one attempt and sends `SIGKILL` through `descriptor`. A send
-    /// that fails with `ESRCH` settles the supervisor.
-    fn signal(&mut self) -> std::io::Result<()> {
-        SIGNALS.with(|sent| sent.set(sent.get().saturating_add(1)));
-        let sent = send_kill(&self.descriptor);
-        self.settled |= sent
-            .as_ref()
-            .is_err_and(|error| error.raw_os_error() == Some(libc::ESRCH));
-        sent
-    }
-
-    fn drain_stdout(&mut self) -> Vec<String> {
-        let mut stdout = std::mem::take(&mut self.seen);
-        stdout.extend(drain(&self.stdout));
-        stdout
-    }
-}
-
-impl Drop for ExactChild {
-    fn drop(&mut self) {
-        self.kill_and_reap();
-    }
-}
-
-fn setup_error(step: &str, pid: u32, error: &std::io::Error) -> std::io::Error {
-    std::io::Error::new(error.kind(), format!("{step} child {pid}: {error}"))
-}
-
-/// Opens a process descriptor for the process that holds `child`'s process
-/// ID at the call. `pidfd_open` needs Linux 5.3 or later.
-///
-/// # Errors
-///
-/// `open_descriptor` returns the `pidfd_open` error, including `ESRCH` when
-/// no process holds `child`'s process ID.
-fn open_descriptor(child: &Child) -> std::io::Result<OwnedFd> {
-    let pid = libc::pid_t::try_from(child.id()).map_err(std::io::Error::other)?;
-    // SAFETY: `pidfd_open` takes a process ID and flags by value and touches
-    // no memory.
-    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
-    if fd < 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    let fd = RawFd::try_from(fd).map_err(std::io::Error::other)?;
-    // SAFETY: `fd` is the open descriptor `pidfd_open` just returned, which
-    // nothing else owns.
-    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
-}
-
-/// Sends `SIGKILL` to the process `descriptor` names. `pidfd_send_signal`
-/// needs Linux 5.1 or later.
-///
-/// # Errors
-///
-/// The `pidfd_send_signal` error, `ESRCH` once the kernel has released the
-/// process.
-fn send_kill(descriptor: &OwnedFd) -> std::io::Result<()> {
-    // SAFETY: `pidfd_send_signal` takes the descriptor, the signal and the
-    // flags by value and a null `siginfo_t` pointer, which it reads as
-    // absent. `descriptor` stays open across the call.
-    let sent = unsafe {
-        libc::syscall(
-            libc::SYS_pidfd_send_signal,
-            descriptor.as_raw_fd(),
-            libc::SIGKILL,
-            std::ptr::null::<libc::siginfo_t>(),
-            0,
-        )
-    };
-    if sent < 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok(())
-}
-
-/// Forwards each line of `pipe`, decoded lossily, to the returned receiver
-/// from a detached thread, which ends when the pipe closes. The child exists
-/// as an [`ExactChild`] before either thread starts, so a failed thread
-/// spawn still reaps it.
-fn lines(pipe: Option<impl Read + Send + 'static>) -> Receiver<String> {
-    let (send, receive) = mpsc::channel();
-    if let Some(pipe) = pipe {
-        thread::spawn(move || {
-            for line in BufReader::new(pipe).split(b'\n').map_while(Result::ok) {
-                if send
-                    .send(String::from_utf8_lossy(&line).into_owned())
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        });
-    }
-    receive
-}
-
-/// Collects a reaped child's remaining lines until its pipe closes or
-/// [`DRAIN`] passes.
-fn drain(lines: &Receiver<String>) -> Vec<String> {
-    let until = Instant::now() + DRAIN;
-    let mut drained = Vec::new();
-    while let Ok(line) = lines.recv_timeout(until.saturating_duration_since(Instant::now())) {
-        drained.push(line);
-    }
-    drained
-}
-
-/// The report a stdout line carries. Under `--nocapture` libtest prints
-/// `test NAME ... ` without a newline before a test's own output, so a
-/// report can follow that prefix on one line.
-fn report_in(line: &str) -> Option<&str> {
-    line.split_once(PREFIX).map(|(_, report)| report)
-}
-
-fn reports(stdout: &[String]) -> Vec<String> {
-    stdout
-        .iter()
-        .filter_map(|line| report_in(line))
-        .map(str::to_owned)
-        .collect()
-}
-
-/// Whether libtest's output records one selected test that passed: the
-/// `running 1 test` header and a summary of one pass with no failure,
-/// ignore or measurement.
-fn one_test_passed(stdout: &[String]) -> bool {
-    let summaries: Vec<&String> = stdout
-        .iter()
-        .filter(|line| line.starts_with("test result: "))
-        .collect();
-    stdout.iter().any(|line| line == "running 1 test")
-        && matches!(
-            summaries.as_slice(),
-            [summary] if summary.starts_with("test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; ")
-        )
 }

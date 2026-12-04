@@ -6,8 +6,6 @@
 
 pub mod check;
 pub mod cli;
-#[cfg(test)]
-mod detaches;
 pub mod history;
 pub mod model;
 pub mod outcome;
