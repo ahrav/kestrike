@@ -9,7 +9,7 @@ use super::super::super::measure::{
 };
 use super::super::super::measure_steps_tests::{freed, made_host};
 use super::super::super::measure_tests::{clock, inputs, provenance, variables};
-use super::super::super::owner::Refused;
+use super::super::super::owner::{Refused, cpus_of};
 use super::super::super::owner_tests::{Scratch, scripted};
 use super::super::super::record::{Binding, Unjudged, ended};
 use super::super::{
@@ -18,6 +18,7 @@ use super::super::{
 };
 use super::{Local, OWNER_CASE, SERIAL, Stated, VOLUME, owned, stopping};
 use crate::bind::{DeviceKind, DeviceRequest, NvmeBinding};
+use crate::storage::CpuSet;
 
 const INSTANCE_STORAGE: (&str, &str) = ("Amazon EC2 NVMe Instance Storage", "0xcd01");
 const DIRECT_DISK: (&str, &str) = ("Amazon EC2 NVMe Instance Storage", "0xcd02");
@@ -379,9 +380,13 @@ fn a_changed_serial_address_namespace_boot_or_driver_reuses_and_restores_no_reco
     for whole in [&elsewhere, &renumbered] {
         let released = freed(|| local.release(LOCAL_SERIAL, Some(whole)));
         assert_eq!(released, Err(refused.clone()));
+        let forward = Owner::release_under(&local, cell.lock(), LOCAL_SERIAL, Some(whole));
+        assert_eq!(forward, Err(refused.clone()));
     }
     let released = freed(|| local.release(SPARE_SERIAL, None));
     assert_eq!(released, Err(refused.clone()));
+    let forward = Owner::release_under(&local, cell.lock(), SPARE_SERIAL, None);
+    assert_eq!(forward, Err(refused.clone()));
     assert_eq!(unmoved(), before);
     let replaced = changed(&record, |nvme| nvme.bdf = OTHER_BDF.to_owned());
     replaced.write(&cell.state);
@@ -743,6 +748,14 @@ fn each_entry_refuses_ebs_and_every_word_but_its_own_two_ahead_of_any_write_of_s
             for other in ["ebs", "made"] {
                 assert_eq!(local.attached(other), Err(alone(other)), "{word}");
             }
+            let (swapped, why) = match local.stated.kind {
+                DeviceKind::Nvme => (
+                    "hdd",
+                    "kind hdd: KESTRIKE_CELL_SERIAL is stated for nvme alone",
+                ),
+                _ => ("nvme", "kind nvme: KESTRIKE_CELL_SERIAL is unset"),
+            };
+            assert_eq!(local.attached(swapped), Err(why.to_owned()), "{word}");
         }
         let binder = || Binder::new(Host::system(), state.to_owned());
         let owner = owned(&var(pairs), binder(), Some(word)).map(|owner| owner.case());
@@ -1266,15 +1279,25 @@ fn the_attach_s_admission_refuses_a_record_that_is_not_the_whole_admitted_one() 
     let handed = Handed::new();
     let state = &handed.cell.state;
     let before = handed.device();
-    let bound = |whole: &Recorded| {
+    let bound_with = |whole: &Recorded, cpus| {
         let tenure = handed
             .local
-            .bound(state, whole, &handed.boot, None)
+            .bound(state, whole, &handed.boot, cpus)
             .map(drop);
         let refused = tenure.unwrap_err();
         (refused.is_marked(), refused.why().to_owned())
     };
+    let bound = |whole: &Recorded| bound_with(whole, None);
     let refused = |code: &str| (false, code.to_owned());
+    assert_eq!(bound(&handed.recorded), refused("recovery-cpus"));
+    let beyond = spdk_sys::RTE_MAX_LCORE;
+    let pair = cpus_of(Ok(CpuSet::from_cpus(&[5]).unwrap()), Ok(beyond)).unwrap();
+    assert_eq!(
+        bound_with(&handed.recorded, Some(pair)),
+        refused("environment")
+    );
+    drop(handed.cell.lock());
+    assert_eq!(handed.device(), before);
     let elsewhere = moved(&handed.recorded, OTHER_BDF);
     let mut renumbered = handed.recorded.clone();
     renumbered.0.nsid = 2;
@@ -1396,7 +1419,10 @@ fn a_handoff_copy_replaced_or_removed_ahead_of_the_product_s_read_keeps_the_reco
         assert!(refused.starts_with(why), "{replace}: {refused}");
         assert_eq!(stood(), before, "{replace}");
         drop(handed.cell.lock());
-        assert_eq!(release().as_ref(), Ok(&handed.recorded), "{replace}");
+        let lock = handed.cell.lock();
+        let forward =
+            Owner::release_under(&handed.local, lock, LOCAL_SERIAL, Some(&handed.recorded));
+        assert_eq!(forward.as_ref(), Ok(&handed.recorded), "{replace}");
         let back = stood();
         assert_eq!((back.0.0, back.0.2.as_str()), (None, "\n"), "{replace}");
         assert_eq!(back.2, before.2, "{replace}");
