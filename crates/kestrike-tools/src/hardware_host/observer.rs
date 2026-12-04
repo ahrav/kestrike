@@ -20,7 +20,8 @@ use crate::paths;
 use crate::python::{self, repr_float};
 use crate::text::{Text, newlines, strip_str};
 
-/// The sleep between two attempts at a lock that another holder keeps.
+/// The sleep between two attempts at a lock that another holder keeps, and between two walks of the
+/// process table in [`stopped`](super::stopped).
 pub const POLL: Duration = Duration::from_millis(50);
 
 /// The path of the kernel's node name, which an append reads at each event for its `host`.
@@ -450,7 +451,7 @@ impl Log {
 
 /// The deepest nesting of arrays and objects in `value`, the value itself counted when it is one;
 /// the walk keeps its own stack, so a value of any depth is measured.
-fn nesting(value: &Value) -> usize {
+pub(super) fn nesting(value: &Value) -> usize {
     let mut deepest = 0;
     let mut pending = vec![(value, 1)];
     while let Some((value, depth)) = pending.pop() {
