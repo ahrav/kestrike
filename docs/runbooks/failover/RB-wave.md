@@ -16,7 +16,7 @@
 | Verification | For the `Done` ending: `gate.state` reads `Done`, the variant name `status.json` prints (`fn document` in `crates/kestrike-reconciler/src/status.rs`), and every restarted host reports the target digest and serves. A host of the color that owns no shard is outside the wave: read its digest apart. For the other ending: `gate.state` reads `Halted` or `Held` on each later tick, with the reason step 5 or step 4 diagnosed; a tick that reads either admitted no wave action and no retry (`Gate::advance` in `failover/rollout/gate.rs`). An admitted action can stand unreleased in this ending: its evidence has not arrived, and step 7 abandons it only under one of its proofs. The readback that shows each admitted action as released, on its evidence or by an `Abandon`, or as still unreleased: `TBD - BLOCKS EXECUTION` (`Gate::unreleased`, the controller's action log). Record each action that readback shows unreleased, with its id and the reason it stands. |
 | Escalation | `{escalation_owner}` |
 | Entry points | A planned release; `wave-halted` (page) through the deploy guide `RB-route-deploy`. |
-| Evidence | The `gate` field of each tick, the commands sent, the authorization, step 1's list of the builds that attached a device of the zone with each build's declared format set, each read of that list that step 2 made ahead of a send, in `{evidence_store}`. |
+| Evidence | The `gate` field of each tick, the commands sent, the authorization, step 1's list of the builds that attached a device of the zone with each build's declared format set, each read of that list that step 2 or step 6 made ahead of a send, in `{evidence_store}`. |
 
 ## What the code does
 
@@ -182,7 +182,10 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   alone latches again in its own tick while the installed release's fault stands. That batch is a resume: it
   clears the latched halt whether its `Start` is accepted or refused, so it is sent only under step 6's
   precondition, target proof and approval (TWO-PERSON-REQUIRED), where a fault of the installed release counts as
-  repaired by the `Start`'s other release and every other cause is repaired first. `authorization` (the release's
+  repaired by the `Start`'s other release and every other cause is repaired first. The batch's `Resume` goes
+  behind step 6's read, whose stops apply to the installed release's target: the action's read ahead of the
+  batch's `Start` covers the other release's target alone, and the batch clears the installed release's halt also
+  where its `Start` is refused. `authorization` (the release's
   color order lacks the wave's color or repeats one, or the release id is bound to another target or descriptor,
   as well as an expired authorization), `rebuilding`, `store` or `order`: correct the named input and send again
   behind the action's read of the list.
@@ -300,9 +303,16 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
 - **Effect:** REVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED
 - **Precondition:** step 5's cause is repaired, so the halt does not latch again in the same tick: an unreleased
   action that halted the gate reads verified or was abandoned; a restart that halted it after its basic evidence
-  shows its fault cleared or reads full evidence (an `Abandon` does not release it); `{approver}` agrees.
+  shows its fault cleared or reads full evidence (an `Abandon` does not release it); the action's read of step 1's
+  list ahead of the `Resume` meets no stop; `{approver}` agrees.
 - **Target proof:** `gate.state` `Halted` with the reason step 5 diagnosed, read now.
-- **Action:** `TBD - BLOCKS EXECUTION`. The resume is `Command::Resume` through `ZoneLoop::command`.
+- **Action:** before the `Resume`, alone or in a batch of step 2, read step 1's list again and apply its stops to
+  the installed release's target; for an installed rollback, read both lists of [RB-rollback](RB-rollback.md)
+  step 1 and apply both of its stops to the earlier artifact (its step 3). Where a list cannot be read or a stop
+  holds, send no `Resume`, leave the halt latched and escalate to `{escalation_owner}`: a `Resume` reads no attach
+  history, and a build that declares writes of recovery block version `0x8005` can have attached a device of the
+  zone while the wave stood halted. The send: `TBD - BLOCKS EXECUTION`. The resume is `Command::Resume` through
+  `ZoneLoop::command`.
 - **Expected invariant:** the next admission checks every precondition again; clearing only the halt admits the same
   waiting restart.
 - **Timeout:** two ticks.
@@ -317,7 +327,7 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   original `Resume` applied and `gate.state` reads `Halted` again, even with the same reason, it is a new halt:
   return to step 5 for a new diagnosis and approval.
 - **Rollback or roll-forward:** [RB-rollback](RB-rollback.md).
-- **Evidence:** the command and the next documents.
+- **Evidence:** the command and the next documents, and the list as read ahead of the `Resume`.
 
 ### Step 7: Abandon an action that will not produce evidence
 

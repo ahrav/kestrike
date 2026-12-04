@@ -16,7 +16,7 @@
 | Verification | `gate.state` reads `Done`, the variant name `status.json` prints (`fn document` in `crates/kestrike-reconciler/src/status.rs`), with every host of the wave reporting the earlier artifact's digest (a host of the color that owns no shard takes no restart and reads done whatever build it reports, `Gate::color_done`: read its digest apart, and one that still reports the newer artifact is not rolled back; its move is the controller's act outside the gate, as [RB-wave](RB-wave.md) states); or step 1's record shows that one of its two lists could not be read, and no rollback command was sent; or step 1's recorded list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while the earlier artifact's set reads volume formats 2 to 3, and no rollback command was sent; or step 1's recorded list of the builds that attached a device of the zone shows a build that declares writes of recovery block version `0x8005` while `0x8005` lies outside the recovery block read range the earlier artifact's set declares, and no rollback command was sent; or step 1's recorded comparison shows a family that fails in a direction, and no rollback command was sent; or step 2's recorded read of the two lists ahead of a send met one of step 1's stops, and that send was not made; or the rollback command's decision reads `Refused` with `digest` or `incompatible` and no host restarted toward the earlier artifact (a wave in flight before the command keeps admitting its own restarts). The command's decision is not in the published `gate`; the surface that prints it: `TBD - BLOCKS EXECUTION`. |
 | Escalation | `{escalation_owner}` |
 | Entry points | A planned rollback; `wave-halted` through the deploy guide `RB-route-deploy`. |
-| Evidence | The artifact digests, both format sets, step 1's list of the builds that ran against `{store_table}` and its list of the builds that attached a device of the zone, with the format set of each, each read of those two lists that step 2 made ahead of a send, the gate's documents, in `{evidence_store}`. |
+| Evidence | The artifact digests, both format sets, step 1's list of the builds that ran against `{store_table}` and its list of the builds that attached a device of the zone, with the format set of each, each read of those two lists that step 2 or step 3 made ahead of a send, the gate's documents, in `{evidence_store}`. |
 
 ## What the code does
 
@@ -240,7 +240,7 @@ generations only rise across it.
   A rollback clears the halt only when the gate installs it. A repeat of the installed release under the installed
   authorization, and a rollback of an earlier color of the installed release, read `Accepted` and change nothing, a
   latched halt included (`Gate::start`): the installed wave and its color stay. Read that halt by
-  [RB-wave](RB-wave.md) step 5 and clear it by step 6.
+  [RB-wave](RB-wave.md) step 5 and clear it by step 6 behind step 3's read of both lists.
 - **Retry or reconcile:** a lost reply: the readback of the command's decision is `TBD - BLOCKS EXECUTION` (the
   published `gate` holds only `state` and `reason`); send the rollback again only once that readback shows it
   neither applied nor remains queued, and behind the action's read of the two lists.
@@ -256,13 +256,16 @@ generations only rise across it.
 - **Target proof:** as [RB-wave](RB-wave.md) step 3.
 - **Action:** follow [RB-wave](RB-wave.md) from step 3. Its steps read neither list of step 1 while the wave
   admits and delivers restarts: the hold of step 2's action on attaches stands until the wave reads `Done` or is
-  stopped with every unreleased restart toward the artifact accounted for.
+  stopped with every unreleased restart toward the artifact accounted for. Ahead of a `Resume` of this wave,
+  alone or in a batch, [RB-wave](RB-wave.md) step 6 reads its one list: read both lists of step 1 here and apply
+  both of its stops to the earlier artifact; where a list cannot be read or a stop holds, send no `Resume`, leave
+  the halt latched and escalate to `{escalation_owner}`.
 - **Expected invariant:** no generation, attempt or fence goes back; no volume is created.
 - **Timeout:** as that runbook.
 - **Deviation:** as that runbook.
 - **Retry or reconcile:** as that runbook.
 - **Rollback or roll-forward:** roll forward.
-- **Evidence:** as that runbook.
+- **Evidence:** as that runbook, and both lists as read ahead of each `Resume`.
 
 ## Rehearsal (game day GD-13)
 
