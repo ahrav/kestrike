@@ -15,7 +15,7 @@ use crate::hardware_lane::{OBSERVER_SECONDS, is_episode_name};
 use crate::host_stop::{Delivered, Interrupted, Record};
 use crate::json::{Object, Value};
 use crate::paths::pure_bytes;
-use crate::process::{Interrupt, own_view};
+use crate::process::{Interrupt, own_view, proc_shows_every_process};
 use crate::test_run::{REJECTED, Stop};
 use crate::text::{Text, text};
 
@@ -250,8 +250,10 @@ impl<'a, C: Clocks> Lane<'a, C> {
     /// one that names `/proc` where `own_view` refuses its `self/status` (unreadable, with no
     /// `NStgid` line, or with a line other than this process's one id); one that names
     /// `host.custody` where it cannot be resolved, a `..` among the names behind its existing part
-    /// included; and one that names `host.custody` where another lane of this process holds the
-    /// resolved directory.
+    /// included; one that names `host.custody` where another lane of this process holds the
+    /// resolved directory; and one that names `/proc` where this process's mount table holds no
+    /// `proc` mount there, cannot be read whole, or mounts it with a `hidepid` other than `0` or
+    /// `off`.
     pub fn new(
         host: &Host<'_>,
         role: Role,
@@ -279,6 +281,12 @@ impl<'a, C: Clocks> Lane<'a, C> {
                 "the process table ",
                 table,
                 " is refused: ",
+                error.to_string()
+            ))
+        })?;
+        proc_shows_every_process().map_err(|error| {
+            Error::refused(text!(
+                "the process table /proc is refused: ",
                 error.to_string()
             ))
         })?;
