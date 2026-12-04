@@ -2178,7 +2178,8 @@ class LaneCancellation(unittest.TestCase):
         self.assertIn(native.splitlines()[0], (self.dir / "summary.md").read_text())
         shutil.rmtree(self.dir / "install")
         shutil.rmtree(self.dir / "evidence")
-        for march, sanitizer, selected in [("x86-64-v3", False, None), ("x86-64-v2", True, None),
+        for march, sanitizer, selected in [("x86-64-v3", False, None), ("x86-64-v3", True, None),
+                                           ("x86-64-v2", True, "x86_64-unknown-linux-gnu-x86-64-v2-asan"),
                                            ("native", True, "x86_64-unknown-linux-gnu-native-asan"),
                                            ("native", False, "x86_64-unknown-linux-gnu-native")]:
             with self.subTest(march=march, sanitizer=sanitizer):
@@ -2660,7 +2661,7 @@ class LaneCancellation(unittest.TestCase):
                          f"{len(skipped)} ignored; 0 measured; 0 filtered out; finished in 0.53s\n")
             return text
 
-        self.native_install("native", sanitizer=sanitizer, instrumented=instrumented)
+        self.native_install("x86-64-v2", sanitizer=sanitizer, instrumented=instrumented)
         sysroot = self.dir / "sysroot"
         archive = sysroot / "lib/rustlib/x86_64-unknown-linux-gnu/lib/librustc-nightly_rt.asan.a"
         if runtime:
@@ -2704,7 +2705,8 @@ class LaneCancellation(unittest.TestCase):
         envelope = receipt["qualified"]
         self.assertEqual((envelope["domain"], envelope["attempt"], envelope["run"], envelope["sanitizer"], envelope["target"]),
                          ("asan", "3", "70", "address", "x86_64-unknown-linux-gnu"))
-        self.assertEqual(envelope["install"], "crates/spdk-sys/src/generated/installs/x86_64-unknown-linux-gnu-native-asan")
+        # The stub is built with both options, so its selection is the relocated portable sanitized install's.
+        self.assertEqual(envelope["install"], "crates/spdk-sys/src/generated/installs/x86_64-unknown-linux-gnu-x86-64-v2-asan")
         record = (ROOT / envelope["install"]).read_text()
         self.assertIn(f"Header digest: {envelope['header_digest']}\n", record)
         output = matched(r"^Output: ([0-9a-f]{16})$", record, re.M).group(1)
@@ -2791,6 +2793,24 @@ class LaneCancellation(unittest.TestCase):
                     self.assertIn(failure, (evidence / "failure.txt").read_text())
                     self.assertFalse((evidence / "qualified.json").exists(), "a refused envelope leaves no qualified.json")
                     self.assertIsNone(json.loads((evidence / "receipt.json").read_text())["qualified"])
+
+    def test_the_asan_step_refuses_a_host_other_than_x86_64_before_any_work(self):
+        """The sanitized lane builds for x86_64-unknown-linux-gnu against the record of an x86-64 install, so under a
+        `uname -m` reporting another machine it names that machine and stops before it reads an install or starts
+        cargo: the one evidence file is the failure."""
+        uname = self.dir / "bin" / "uname"
+        uname.write_text(f'#!/usr/bin/env bash\n[ "$*" != -m ] || {{ echo aarch64; exit 0; }}\nexec {shutil.which("uname")} "$@"\n')
+        uname.chmod(0o755)
+        calls = self.dir / "cargo-calls.txt"
+        step = subprocess.run(["bash", "scripts/rust-lane.sh", "asan"], cwd=ROOT, env=dict(self.env, STUB_ENV=str(calls)),
+                              capture_output=True, text=True, timeout=120)
+        self.assertEqual(step.returncode, 1, step.stderr)
+        evidence = self.dir / "evidence"
+        message = "the ASan lane needs a native x86-64 host, not aarch64"
+        self.assertEqual((evidence / "failure.txt").read_text(), f"{message}\n")
+        self.assertEqual(sorted(path.name for path in evidence.iterdir()), ["failure.txt"])
+        self.assertFalse(calls.exists(), "the refusal came before any cargo call")
+        self.assertIn(f"- red: {message}", (self.dir / "summary.md").read_text())
 
     QEMU_MEASURED = {"domain": "qemu", "date": "2026-10-16",
                      "host": {"machine": platform.machine(), "runners": ["kestrike-heavy-1", "kestrike-heavy-2"], "accel": "tcg"},
@@ -3054,7 +3074,7 @@ class LaneCancellation(unittest.TestCase):
 
     @unittest.skipUnless(platform.machine() == "x86_64", "the stub install records x86_64 flags")
     def test_cancelled_asan_step_leaves_no_process(self):
-        self.native_install("native", sanitizer=True)
+        self.native_install("x86-64-v2", sanitizer=True)
         archive = self.dir / "sysroot/lib/rustlib/x86_64-unknown-linux-gnu/lib/librustc-nightly_rt.asan.a"
         archive.parent.mkdir(parents=True)
         archive.write_bytes(b"!<arch>\n")

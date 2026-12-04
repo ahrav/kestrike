@@ -657,9 +657,12 @@ ASAN_RUN_MINUTES=20
 # SPDK_PKG_CONFIG_PATH names, judged under the asan cfg, with the qualified
 # envelope the receipt binds written to qualified.json. The install's own
 # -lasan selects the sanitized generated directory; an unsanitized install is
-# refused before any build.
+# refused before any build, and so is a host other than x86-64: the lane
+# builds for ASAN_TARGET, and the sanitized install records are of x86-64
+# installs.
 asan() {
   local sysroot runtime llvm symbolizer version envelope archive sanitized
+  [ "$(uname -m)" = x86_64 ] || fail "the ASan lane needs a native x86-64 host, not $(uname -m)"
   export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
   pins
   native_identity
