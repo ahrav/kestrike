@@ -7,9 +7,9 @@ use crate::gameday::constants::{ATTEMPTS_MAX, FILE_LIMIT};
 use crate::gameday::evidence::read_evidence_with;
 use crate::gameday::test_support::{
     Edit, Fixture, Judging, OUTSIDE_REASONS, Plant, Stale, aborted, at, blocked_catalog,
-    clock_error, control, detail, entry, field, field_mut, flood, gd2, guardrail, held, int,
-    list_mut, names, origin_rows, planted, profiles, receipt, restored, result, results, reviewed,
-    strings, text, tree, unenrolled, update, value, within_deadline, witness_rows,
+    clock_error, collected, control, detail, entry, field, field_mut, flood, gd2, guardrail, held,
+    int, list_mut, names, origin_rows, planted, profiles, receipt, restored, result, results,
+    reviewed, strings, text, tree, unenrolled, update, value, within_deadline, witness_rows,
 };
 use crate::gameday::{
     Decimal, Evidence, FleetBounds, ReadError, Refusal, VERSION_FIELDS, decode, exact, finite,
@@ -1087,6 +1087,61 @@ fn stray(fixture: &mut Fixture) {
     fixture.activations("h4").push(activation);
 }
 
+fn s5_alone(stamp: Value, changes: Changes) -> impl Fn(&mut Fixture) {
+    move |fixture: &mut Fixture| {
+        let changes = joined(changes.clone(), &[("time", stamp.clone())]);
+        let only = with(&fixture.records("s5")[0], &changes);
+        fixture.put("records/s5.jsonl", Value::Array(vec![only]));
+    }
+}
+
+/// The closure sets the roles read to the stop (112) and gives the sole s5 version timestamp `stamp`.
+fn read_before_the_only_version(stamp: Value, changes: Changes) -> impl Fn(&mut Fixture) {
+    let only = s5_alone(stamp, changes);
+    move |fixture: &mut Fixture| {
+        read_at(112)(fixture);
+        only(fixture);
+    }
+}
+
+/// The roles read at `read` names generation 6; the sole s5 version has generation 5 and is stamped
+/// `stamp`.
+fn named_past_the_only_version(read: Value, stamp: Value) -> impl Fn(&mut Fixture) {
+    let only = s5_alone(stamp, vec![]);
+    move |fixture: &mut Fixture| {
+        update(fixture.roles(), &[("time", read.clone())]);
+        only(fixture);
+        update(s5_pinned(fixture), &[("generation", int(6))]);
+    }
+}
+
+fn moved() -> Changes {
+    joined(other_owner(), &[("attempts", int(2))])
+}
+
+/// The roles read at 120 falls between two s5 versions: the first, at 50, names the target as standby
+/// and the second, at 130, names another owner.
+fn unnamed_behind_a_standby(fixture: &mut Fixture) {
+    let first = fixture.records("s5")[0].clone();
+    let versions = vec![
+        with(&first, &[("standby", text("h1"))]),
+        with(&first, &joined(moved(), &[("time", int(130))])),
+    ];
+    fixture.put("records/s5.jsonl", Value::Array(versions));
+    read_at(120)(fixture);
+}
+
+fn without_the_first_version(fixture: &mut Fixture) {
+    fixture.records("s5").remove(0);
+}
+
+fn names_the_target_owner(fixture: &mut Fixture) {
+    update(
+        s5_pinned(fixture),
+        &[("owner", text("h1")), ("attempts", int(3))],
+    );
+}
+
 #[test]
 fn a_late_read_reads_from_the_last_version_before_the_stop_or_the_first_after_it() {
     let judging = Judging::blocked_alone();
@@ -1105,6 +1160,153 @@ fn a_late_read_reads_from_the_last_version_before_the_stop_or_the_first_after_it
     three.push(vec![("time", int(118)), ("attempts", int(4))]);
     let two = history_from(three);
     judging.assert_disproven(&planted(&[&two]), &["changes-hands-once"], "HALTED");
+    // A read at the stop over a file whose only version is committed at 115 has seen no version of the
+    // file: the shard reads from the roles mark, and the version at 115 is a change after the stop.
+    let error = clock_error(int(1));
+    let generation_6: Changes = vec![("generation", int(6))];
+    let another_generation = read_before_the_only_version(int(115), generation_6.clone());
+    let beside_the_read = read_before_the_only_version(float(112.5), generation_6);
+    let another_owner = read_before_the_only_version(int(115), moved());
+    let the_named = read_before_the_only_version(int(115), vec![]);
+    let ahead: [(&str, Vec<Plant<'_>>, &str, bool, Value); 4] = [
+        (
+            "another generation",
+            vec![&another_generation],
+            "HALTED",
+            true,
+            Value::Null,
+        ),
+        (
+            "another generation, stamped within the clock error of the read",
+            vec![&error, &beside_the_read],
+            "HALTED",
+            true,
+            Value::Null,
+        ),
+        (
+            "another owner",
+            vec![&another_owner],
+            "FAILED_TO_INJECT",
+            false,
+            named("others-keep-owner"),
+        ),
+        (
+            "the version the read names",
+            vec![&the_named],
+            "FAILED_TO_INJECT",
+            false,
+            Value::Null,
+        ),
+    ];
+    let change = ["no-generation-change"];
+    let disproven = |contradicted: bool| names(if contradicted { &change } else { &[] });
+    for (name, plants, status, contradicted, guardrail) in &ahead {
+        eprintln!("row: {name:?}");
+        let verdict = if *contradicted {
+            "DISPROVEN"
+        } else {
+            "INCONCLUSIVE"
+        };
+        let record = judging.assert_pair(&planted(plants), status, verdict);
+        assert_eq!(results(&record, "disproven"), disproven(*contradicted));
+        assert_eq!(guard_of(&record, "others-keep-owner"), *guardrail, "{name}");
+    }
+    // The version a read names is stamped at most the clock error after the read. Collected to 111.6
+    // or 94.6, the file can end before the version the read names; collected to the run window's end,
+    // it holds every version stamped up to that bound, so the one version follows the read.
+    let lacking: [(&str, Value, Value, Value, &str, bool); 4] = [
+        (
+            "a late read, the file collected to before the read",
+            int(112),
+            float(111.5),
+            float(111.6),
+            "FAILED_TO_INJECT",
+            false,
+        ),
+        (
+            "a late read, the file collected to the run window's end",
+            int(112),
+            float(111.5),
+            int(400),
+            "HALTED",
+            true,
+        ),
+        (
+            "a read before the stop, the file collected to before the read",
+            int(95),
+            float(94.5),
+            float(94.6),
+            "FAILED_TO_INJECT",
+            false,
+        ),
+        (
+            "a read before the stop, the file collected to the run window's end",
+            int(95),
+            float(94.5),
+            int(400),
+            "COMPLETED",
+            true,
+        ),
+    ];
+    for (name, read, stamp, to, status, contradicted) in lacking {
+        eprintln!("row: {name:?}");
+        let (past, span) = (
+            named_past_the_only_version(read, stamp),
+            collected("records/s5.jsonl", "to", to),
+        );
+        let verdict = if contradicted {
+            "DISPROVEN"
+        } else {
+            "INCONCLUSIVE"
+        };
+        let record = judging.assert_pair(&planted(&[&error, &past, &span]), status, verdict);
+        assert_eq!(results(&record, "disproven"), disproven(contradicted));
+        if !contradicted {
+            assert_eq!(result(&record, "no-generation-change"), text("unobserved"));
+        }
+    }
+    // A restoration at 113.5 ends observation at 112.5, before the bound of 113 on the named version's
+    // stamp.
+    let past = named_past_the_only_version(int(112), float(111.5));
+    let back = restored(float(113.5));
+    let fixture = planted(&[&error, &past, &back]);
+    let record = judging.assert_pair(&fixture, "FAILED_TO_INJECT", "INCONCLUSIVE");
+    assert_eq!(result(&record, "no-generation-change"), text("unobserved"));
+    // A read at 399.5 names each shard's last version but s5's. s5's file, collected to the run
+    // window's end at 400, may miss the named version because its stamp can reach 400.5.
+    let read_beside_the_run_windows_end = |fixture: &mut Fixture| {
+        let shards = strings(field(&held("package.json"), "shards"));
+        for shard in &shards {
+            let last = fixture.records(shard).last().expect("a version").clone();
+            let pinned = field_mut(field_mut(fixture.roles(), "shards"), shard);
+            *pinned = version_values(&last);
+        }
+        named_past_the_only_version(float(399.5), float(399.25))(fixture);
+    };
+    let fixture = planted(&[&error, &read_beside_the_run_windows_end]);
+    let record = judging.assert_pair(&fixture, "FAILED_TO_INJECT", "INCONCLUSIVE");
+    assert_eq!(
+        detail(&record, "no-generation-change"),
+        [
+            "records/s5.jsonl may lack the version of s5 the roles read names, which may be stamped up \
+          to 400.5"
+        ]
+    );
+    // A read at 115 names the version committed at 115, so the file's first version is the reference.
+    let seen = |fixture: &mut Fixture| {
+        another_owner(fixture);
+        read_at(115)(fixture);
+        update(s5_pinned(fixture), &moved());
+    };
+    let record = judging.assert_pair(&planted(&[&seen]), "FAILED_TO_INJECT", "INCONCLUSIVE");
+    assert_eq!(guard_of(&record, "others-keep-owner"), Value::Null);
+    // A restoration at 114 ends observation before the file's only version, committed at 116, which the
+    // read at 120 names. The judge uses only the roles mark as the shard's reference.
+    let at_116 = read_before_the_only_version(int(116), vec![]);
+    let (read_at_120, back) = (read_at(120), restored(int(114)));
+    let unread = planted(&[&at_116, &read_at_120, &back]);
+    let record = judging.assert_pair(&unread, "FAILED_TO_INJECT", "INCONCLUSIVE");
+    assert_eq!(results(&record, "disproven"), names(&[]));
     let generation_at_112 = || {
         late_read(
             vec![vec![("time", int(112)), ("generation", int(6))]],
@@ -1151,6 +1353,104 @@ fn a_late_read_reads_from_the_last_version_before_the_stop_or_the_first_after_it
         read_at(112)(fixture);
     };
     judging.assert_disproven(&planted(&[&read_at_the_stop]), &rules, "HALTED");
+    // s5's file collected from 111.8 holds a version at 111.5 ahead of the one at 111.9, and the stop
+    // can follow the version at 111.5. Where the target stands by at 111.5, or owns the shard only at
+    // 111.9, the guardrail is unmet and the shard needs no witness key.
+    let beside = collected("records/s5.jsonl", "from", float(111.8));
+    let stood_by = late_read(
+        vec![
+            vec![("time", float(111.5)), ("standby", text("h1"))],
+            vec![("time", float(111.9))],
+            joined(moved(), &[("time", int(115))]),
+        ],
+        moved(),
+    );
+    let gains = [("owner", text("h1")), ("attempts", int(2))];
+    let owned_later = late_read(
+        vec![
+            vec![("time", float(111.5))],
+            joined(gains.to_vec(), &[("time", float(111.9))]),
+        ],
+        gains.to_vec(),
+    );
+    let places: [(&str, Plant<'_>); 2] = [
+        ("the target stood by", &stood_by),
+        ("the target owned later", &owned_later),
+    ];
+    for (name, plant) in places {
+        eprintln!("row: {name:?}");
+        for plants in [vec![&error, plant], vec![&error, plant, &beside]] {
+            let record = judging.assert_pair(&planted(&plants), "FAILED_TO_INJECT", "INCONCLUSIVE");
+            assert_eq!(
+                guard_of(&record, "others-keep-owner"),
+                Value::Null,
+                "{name}"
+            );
+        }
+    }
+    // A late read that names no version of the file names one ahead of its span. The roles mark is the
+    // state at the stop if the span starts at or before `112 - seconds`.
+    let spans: [(i64, Value, Value); 4] = [
+        (0, int(116), Value::Null),
+        (0, int(105), named("others-keep-owner")),
+        (1, float(111.5), Value::Null),
+        (1, int(111), named("others-keep-owner")),
+    ];
+    for (seconds, start, guardrail) in spans {
+        eprintln!("row: {:?}", (seconds, &start));
+        let (error, span) = (
+            clock_error(int(seconds)),
+            collected("records/s5.jsonl", "from", start),
+        );
+        let fixture = planted(&[&error, &unnamed_behind_a_standby, &span]);
+        let record = judging.assert_pair(&fixture, "FAILED_TO_INJECT", "INCONCLUSIVE");
+        assert_eq!(guard_of(&record, "others-keep-owner"), guardrail);
+    }
+    let from_116 = collected("records/s5.jsonl", "from", int(116));
+    let alone: Vec<Plant<'_>> = vec![&unnamed_behind_a_standby, &without_the_first_version];
+    let with_alone = |more: &[Plant<'_>]| {
+        let mut plants = alone.clone();
+        plants.extend(more.iter().copied());
+        planted(&plants)
+    };
+    let record = judging.assert_pair(
+        &with_alone(&[&from_116]),
+        "FAILED_TO_INJECT",
+        "INCONCLUSIVE",
+    );
+    assert_eq!(guard_of(&record, "others-keep-owner"), Value::Null);
+    // Where the read names the target s5's owner, the target need not have owned it at the stop.
+    let fixture = with_alone(&[&names_the_target_owner, &from_116]);
+    judging.assert_pair(&fixture, "FAILED_TO_INJECT", "INCONCLUSIVE");
+    // A file collected to 115 holds no version, and the one the read at 120 names can be stamped up to
+    // 120, behind the stop. A file collected to the run window's end holds each version stamped up to
+    // the read, so the named one precedes the file and the stop.
+    let to_115 = collected("records/s5.jsonl", "to", int(115));
+    let fixture = with_alone(&[&names_the_target_owner, &to_115]);
+    judging.assert_pair(&fixture, "FAILED_TO_INJECT", "INCONCLUSIVE");
+    judging.assert_refused(
+        &with_alone(&[&names_the_target_owner]),
+        "owned shards ['s5'] have no witness key",
+        None,
+    );
+    // Behind a read before the stop the one reference is the version the roles mark names. s5's file
+    // holds a version of another owner at 104.3 ahead of the one the read names at 104.6, and the
+    // owner's change at 130 is a takeover of a shard with no role on the stopped host.
+    let changed_behind_an_unread_start = |fixture: &mut Fixture| {
+        let first = fixture.records("s5")[0].clone();
+        let versions = vec![
+            with(&first, &joined(other_owner(), &[("time", float(104.3))])),
+            with(&first, &[("time", float(104.6))]),
+            with(&first, &joined(moved(), &[("time", int(130))])),
+        ];
+        fixture.put("records/s5.jsonl", Value::Array(versions));
+    };
+    let fixture = planted(&[&error, &changed_behind_an_unread_start]);
+    let record = judging.assert_pair(&fixture, "FAILED_TO_INJECT", "INCONCLUSIVE");
+    assert_eq!(
+        guard_of(&record, "others-keep-owner"),
+        named("others-keep-owner")
+    );
     let tenure = ["one-owner-per-tenure"];
     judging.assert_disproven(&planted(&[&stray]), &tenure, "HALTED");
     let roleless = late_read(
@@ -1531,13 +1831,13 @@ fn a_late_reads_result_is_that_of_every_place_of_the_stop_among_the_undecided_ve
     );
 }
 
-fn activation(host: &'static str, epoch: i64, stamp: i64) -> impl Fn(&mut Fixture) {
+fn activation(host: &'static str, epoch: i64, stamp: Value) -> impl Fn(&mut Fixture) {
     move |fixture: &mut Fixture| {
         let made = row(&[
             ("shard", text("s1")),
             ("generation", int(7)),
             ("attempt", int(epoch)),
-            ("time", int(stamp)),
+            ("time", stamp.clone()),
         ]);
         fixture.activations(host).push(made);
     }
@@ -1560,12 +1860,12 @@ fn two_record_owners_before_the_read(fixture: &mut Fixture) {
 #[test]
 fn one_owner_per_tenure_counts_a_conflict_with_an_observation_after_the_reference() {
     let judging = Judging::blocked_alone();
-    let at_the_read = activation("h4", 2, 105);
-    let at_the_end = activation("h4", 4, 400);
+    let before_the_read = activation("h4", 2, int(104));
+    let at_the_end = activation("h4", 4, int(400));
     let version_at_the_end = at("s1", &[&[("time", int(400)), ("owner", text("h3"))]], None);
     let held: [Plant<'_>; 4] = [
         &two_record_owners_before_the_read,
-        &at_the_read,
+        &before_the_read,
         &at_the_end,
         &version_at_the_end,
     ];
@@ -1573,9 +1873,57 @@ fn one_owner_per_tenure_counts_a_conflict_with_an_observation_after_the_referenc
         eprintln!("row {at}");
         judging.assert_pair(&planted(&[plant]), "COMPLETED", "HELD");
     }
-    let last_interval = activation("h4", 4, 399);
+    let last_interval = activation("h4", 4, int(399));
     let rules = ["one-owner-per-tenure"];
     judging.assert_disproven(&planted(&[&last_interval]), &rules, "COMPLETED");
+    // With no clock error a stamp equal to the roles read's is at or after the reference. The rule
+    // grades h4's activation of s1 at 105: at epoch 2 beside h1's activation at 10, and at the odd
+    // epoch 3.
+    for epoch in [2, 3] {
+        eprintln!("row: {epoch}");
+        let at_the_read = activation("h4", epoch, int(105));
+        judging.assert_disproven(&planted(&[&at_the_read]), &rules, "COMPLETED");
+    }
+    let odd_before_the_read = activation("h4", 3, int(104));
+    judging.assert_pair(&planted(&[&odd_before_the_read]), "COMPLETED", "HELD");
+    // Under a clock error of 1 an activation within it of the roles read at 105, the bound of 106
+    // included, is undecided, and one stamped 106.25 follows the reference.
+    let error = clock_error(int(1));
+    let beside: [(Value, &str, &str); 3] = [
+        (int(105), "INCONCLUSIVE", "unobserved"),
+        (int(106), "INCONCLUSIVE", "unobserved"),
+        (float(106.25), "DISPROVEN", "disproven"),
+    ];
+    for (stamp, verdict, word) in beside {
+        eprintln!("row: {stamp:?}");
+        let activated = activation("h4", 2, stamp.clone());
+        let record = judging.assert_pair(&planted(&[&error, &activated]), "COMPLETED", verdict);
+        assert_eq!(result(&record, "one-owner-per-tenure"), text(word));
+    }
+}
+
+#[test]
+fn a_version_before_its_files_span_is_no_end_state_of_an_owned_shard() {
+    let judging = Judging::blocked_alone();
+    // s1's one version, at 40 and owned by the standby h2 at the pinned generation and volume, precedes
+    // a span from 50: the shard ends as the roles mark names it, owned by the target.
+    let taken_over_before_the_span = |fixture: &mut Fixture| {
+        let changes = [
+            ("time", int(40)),
+            ("owner", text("h2")),
+            ("standby", text("h4")),
+        ];
+        let only = with(&fixture.records("s1")[0], &changes);
+        fixture.put("records/s1.jsonl", Value::Array(vec![only]));
+        collected("records/s1.jsonl", "from", int(50))(fixture);
+    };
+    let (_, record) = judging.record(&planted(&[&taken_over_before_the_span]));
+    assert_eq!(result(&record, "takeover"), text("disproven"));
+    let first = &detail(&record, "takeover")[0];
+    assert_eq!(
+        &first[..60],
+        "s1 ends the run window as {'owner': 'h1', 'standby': 'h2', '"
+    );
 }
 
 #[test]

@@ -7,11 +7,12 @@ use std::path::{Path, PathBuf};
 use kestrike_tools::fis_controller::entry;
 use kestrike_tools::host_stop::{DELIVERED, Signal, install_each};
 
-use crate::restart::{shell_token, shell_word, started_by_shell};
+use crate::restart::{bounded, role_needs_its_token, shell_token, shell_word, started_by_shell};
 
 pub(crate) const ROLE: &str = "FIS_ROLE";
 pub(crate) const STARTS: &str = "FIS_ROLE_STARTS";
 pub(crate) const FAILED: &str = "role-failed";
+const LIMIT: std::time::Duration = std::time::Duration::from_secs(120);
 const ARGC: &str = "FIS_ROLE_ARGC";
 const ARG: &str = "FIS_ROLE_ARG_";
 
@@ -62,31 +63,7 @@ pub(crate) fn wrapper(role: &str, starts: &Path) -> String {
 }
 
 pub(crate) fn plant(path: &Path, role: &str, starts: &Path) -> PathBuf {
-    let mut writer = std::process::Command::new("/bin/sh")
-        .args([
-            "-c",
-            r#"set -C; umask 077; cat > "$1" && chmod 700 "$1""#,
-            "sh",
-        ])
-        .arg(path)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .expect("the writer starts");
-    writer
-        .stdin
-        .take()
-        .expect("the writer's input is piped")
-        .write_all(wrapper(role, starts).as_bytes())
-        .expect("the wrapper reaches the writer");
-    let written = writer.wait_with_output().expect("the writer ends");
-    assert!(
-        written.status.success(),
-        "{} is written: {}",
-        path.display(),
-        String::from_utf8_lossy(&written.stderr)
-    );
+    crate::restart::executable(path, &wrapper(role, starts));
     path.to_path_buf()
 }
 
@@ -171,4 +148,54 @@ fn ignore_file_size_signal() {
     // SAFETY: `SIGXFSZ` names a valid signal, and `SIG_IGN` is a valid disposition for it.
     let previous = unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_IGN) };
     assert_ne!(previous, libc::SIG_ERR, "SIGXFSZ is ignored");
+}
+
+#[test]
+fn the_role_variables_start_a_role_only_with_the_token_of_its_start() {
+    role_needs_its_token(
+        &crate::case_id(module_path!(), "role"),
+        &[ROLE, STARTS],
+        STARTS,
+        "the wrapper counts its arguments",
+    );
+}
+
+#[test]
+fn a_wrapper_in_a_directory_with_an_apostrophe_starts_its_role() {
+    let scratch = super::Scratch::new("role-wrapper");
+    let starts = scratch.path().join("it's a \\ \"dir");
+    fs::create_dir(&starts).expect("the directory is made");
+    let started = |role: &str| {
+        let file = plant(&starts.join(role), role, &starts);
+        let mut command = std::process::Command::new(file);
+        command
+            .arg("-I")
+            .env_clear()
+            .env("TMPDIR", std::env::temp_dir())
+            .stdin(std::process::Stdio::null());
+        bounded(command, LIMIT)
+    };
+    let output = started("python3");
+    assert_eq!(
+        (output.status.code(), output.stdout.as_slice()),
+        (Some(0), &b"[]"[..]),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(read(&starts.join("python3.log")), "stand-in 1 0\n");
+    assert_eq!(
+        super::listing(&starts),
+        ["python3", "python3.log"],
+        "the role claimed its token"
+    );
+    let output = started("nobody");
+    assert_eq!(output.status.code(), Some(101));
+    assert!(
+        read(&starts.join(FAILED)).contains("no stand-in plays nobody"),
+        "the wrapper started the test executable in its role"
+    );
+    assert_eq!(
+        super::listing(&starts),
+        ["nobody", "python3", "python3.log", FAILED]
+    );
 }

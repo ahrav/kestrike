@@ -26,6 +26,12 @@ A recovery helper pool of the test build waits up to 60 seconds at each receive 
 and one poll of the owner makes up to 34 such receives back to back, the tenure's adoption bound, where a
 shipped build's receive returns at once: the warm load of restart reaps the device's completions once in each
 poll of the owner, ahead of those receives, and the restart's figures hold for this composition.
+The recovery helpers and the warm load's scoped workers are placed on the CPUs the invoking thread may use, less
+the CPU it runs on at the input check, which the driver's environment pins the owner to; a scoped worker's
+placement is best effort. A thread that may use that CPU alone is refused with recovery-cpus at the input check,
+ahead of the state directory's creation, and RECORD states that CPU and the count of the others under cpus.
+The driver's environment starts on a CPU below 128, its lcore bound: a thread that runs on CPU 128 or above at the input
+check is refused there with recovery-cpus, ahead of the state directory's creation.
 Run the ignored case as root in the host's PID namespace:
   <test executable> --ignored --exact storage::device::spdk::hardware_tests::cell::measure::measure --nocapture
 Required variables:
@@ -578,6 +584,7 @@ impl Workload {
                 keys: self.population_objects,
                 classes,
                 concurrency: self.concurrency,
+                cpus: None,
             },
             run: run.to_owned(),
             population: self.population_objects,

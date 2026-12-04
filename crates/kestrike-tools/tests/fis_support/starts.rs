@@ -252,3 +252,38 @@ pub(crate) fn unlaunchable(program: &[OsString]) -> Vec<Row> {
         ),
     ]
 }
+
+pub(crate) type BaseRow = (&'static str, Vec<(OsString, OsString)>, bool);
+
+pub(crate) fn added() -> Vec<(OsString, OsString)> {
+    vec![(
+        OsString::from("KESTRIKE_FIS_STARTED"),
+        OsString::from("mark"),
+    )]
+}
+
+pub(crate) fn bases() -> Vec<BaseRow> {
+    let pair = |name: &str, value: &str| (OsString::from(name), OsString::from(value));
+    vec![
+        (
+            "a base name with = behind its first byte",
+            vec![pair("BAD=KEY", "v")],
+            false,
+        ),
+        (
+            "a NUL in a base value the case gets",
+            vec![pair("GOOD", "v\0w")],
+            false,
+        ),
+        (
+            "a NUL in a base value an earlier entry of its name hides",
+            vec![pair("GOOD", "v"), pair("GOOD", "v\0w")],
+            true,
+        ),
+        (
+            "a NUL in a base value an added variable replaces",
+            vec![pair("KESTRIKE_FIS_STARTED", "sta\0le")],
+            true,
+        ),
+    ]
+}
