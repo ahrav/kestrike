@@ -1,6 +1,9 @@
 //! [`ask`] runs the containment controller once and reads its answer within the controller's
 //! window, read on the [`Clocks`] value the caller passes. Each call starts, signals and reaps its own
 //! child, so two threads may ask at once.
+//!
+//! Each call to [`ask`] is its controller's sole waiter. Each signal to the controller's group
+//! requires a [`Leader`], which admits only an unreaped child of this process.
 
 use std::ffi::OsString;
 use std::io::{self, Read};

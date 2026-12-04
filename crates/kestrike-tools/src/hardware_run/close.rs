@@ -8,6 +8,10 @@
 //! `ready`. [`Lane::contain_or_hold`] sends SIGSTOP, proves the stop with
 //! [`stopped`](crate::hardware_host::stopped), asks the controller to contain the stopped group,
 //! and sends SIGKILL only after an acknowledgement; otherwise, it calls [`Lane::hold`].
+//!
+//! The lane is the sole waiter of the case's leader. Each send requires a [`Leader`], which admits
+//! only an unreaped child of this process; a leader that another waiter reaped fails that admission,
+//! and the step returns the refusal.
 
 use std::io;
 use std::process::Child;
@@ -227,6 +231,8 @@ impl<C: Clocks> Lane<'_, C> {
         if !acknowledged {
             return self.hold(child, entry);
         }
+        self.status(child)?;
+        let leader = Leader::new(child).map_err(Error::Custody)?;
         send(&leader, GroupSignal::Kill).map_err(Error::Custody)?;
         let start = self.clocks.monotonic_ns().map_err(Error::Clock)?;
         let deadline = u128::from(start).saturating_add(KILLED.as_nanos());
