@@ -17,6 +17,7 @@ Decisions that change what this repository holds, each with its reason. A new de
 
 - **2026-11-28. A tool acts with the authority of the process that starts it, and a record that a gate credits is computed over the bytes it names, in one read.** Reason: a path that is tested by name and then read again can change between the two.
 - **2026-12-01. A receipt names a compiled judge by a digest that the build computes over that judge's source files, and names a script that still judges by the digest of its file.** Reason: a key of a receipt names what judged.
+- **2026-12-04. A run of `readiness judge` whose receipt is credited against a revision is started with a fresh build, `bash scripts/tool.sh --fresh-build DIR readiness judge`.** Reason: the receipt's `judge_sha256` and the judge digests of its owning map are the build's, `judge` holds the checkout's commit and tracked files to the inputs' revision and compares no source of the tool with those digests, and the shared binary under `target/tools` follows Cargo's test of file times, so a tree replaced with its file times kept leaves that binary as it was. A fresh build compiles the sources that stand in the checkout. A refusal inside `judge` where the checkout's sources differ from the build's digests is left to a change of the judge's entry.
 
 ## Tests
 

@@ -643,6 +643,12 @@
 //! registry's child loads. `judge` reads that map at its first step and again at its end, and
 //! refuses the run where a digest changed between the two reads.
 //!
+//! The receipt's digest of this module and of each of the seven judge modules is the build's. The
+//! shared binary under `target/tools` follows Cargo's fingerprint, which compares file times. For
+//! a receipt credited against a revision, run
+//! `bash scripts/tool.sh --fresh-build DIR readiness judge`, which compiles the checkout's
+//! sources. Use `bash scripts/tool.sh readiness judge` to inspect the record.
+//!
 //! The receipt's `gameday-judge` entry records the SHA-256 of the running image that the tool
 //! `gameday-judge` printed when the rerun of GD-2 started it, or null where no tool printed one.
 //! The tool's build from the checked checkout's sources binds the revision. A lane's `judge_sha256`

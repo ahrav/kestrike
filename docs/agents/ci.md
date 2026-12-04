@@ -1023,6 +1023,17 @@ a lift, and `judge` grades the run records against each package's digest and
 the lift against the game-day items. Filled packages and run records stay
 outside the repository.
 
+A run of `judge` whose receipt is credited against a revision is started as
+`bash scripts/tool.sh --fresh-build DIR readiness judge --inputs F [--output F]`,
+with DIR as [a fresh build](tools.md#a-fresh-build) states it. The shared
+binary under `target/tools` follows Cargo's fingerprint, which compares file
+times, and the receipt's `judge_sha256` and the judge digests of its
+`owning_judges_sha256` are the build's: `judge` holds the checkout's commit and
+tracked files to the inputs' revision and compares no source of the tool with
+those digests. A fresh build compiles the sources that stand in the checkout, so
+the code that judges is the revision's. The plain form below serves a look at
+the record.
+
 `bash scripts/tool.sh readiness judge --inputs F [--output F]` runs `check`,
 then re-derives each supplied receipt through its owning judge, read-only:
 the acceptance inputs through the acceptance judge of
