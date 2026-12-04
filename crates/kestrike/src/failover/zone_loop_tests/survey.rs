@@ -65,7 +65,7 @@ fn hosts() -> Vec<HostEntry> {
         .collect()
 }
 
-struct Scene {
+pub(super) struct Scene {
     listing: Listing,
     verdicts: BTreeMap<u64, HostEvidence>,
     reports: BTreeMap<u64, HostReport>,
@@ -88,7 +88,12 @@ fn shard_record(number: u32, owner: u64, standby: Option<u64>) -> ShardRecord {
 
 /// The fixture history's first entry, under `OWNER`, passes to the requested owner when the active volume holds no
 /// event of that owner.
-fn records(number: u32, owner: u64, standby: Option<u64>, active: VolumeRecord) -> ShardRecords {
+pub(super) fn records(
+    number: u32,
+    owner: u64,
+    standby: Option<u64>,
+    active: VolumeRecord,
+) -> ShardRecords {
     let mut records = unattached(number, owner, standby, active);
     let active = &mut records.active;
     if active.latest(host(owner)).is_none()
@@ -182,7 +187,7 @@ fn plenty(number: u64) -> HostReport {
 }
 
 impl Scene {
-    fn new(shards: Vec<ShardRecords>) -> Self {
+    pub(super) fn new(shards: Vec<ShardRecords>) -> Self {
         let hosts = hosts();
         let scene_volumes: Vec<VolumeId> =
             shards.iter().map(|records| records.record.active).collect();
@@ -259,7 +264,7 @@ impl Scene {
         }
     }
 
-    fn plan_under(&self, bounds: &ZoneBounds) -> Plan {
+    pub(super) fn plan_under(&self, bounds: &ZoneBounds) -> Plan {
         plan_with(&self.observation(), bounds)
     }
 
@@ -296,7 +301,7 @@ fn plan_at(
 
 /// The bounds of the default configuration of 64 shards after `change`. The plan reads no call budget, so the
 /// helper raises `calls_per_tick` above the changed `enroll_inflight_max` where validation requires it.
-fn bounds_with(
+pub(super) fn bounds_with(
     change: impl FnOnce(&mut crate::failover::zone_loop::config::ZoneConfig),
 ) -> ZoneBounds {
     let mut config = config_of(64);
@@ -349,7 +354,7 @@ fn keyed(mut volume: VolumeRecord) -> VolumeRecord {
 }
 
 /// The restart fixture's active volume, the owner's pair recorded under its attach entry's key.
-fn volume_record() -> VolumeRecord {
+pub(super) fn volume_record() -> VolumeRecord {
     keyed(crate::failover::restart::tests::volume_record())
 }
 
@@ -719,7 +724,10 @@ fn at_most_sixteen_new_attach_starts_are_admitted_in_any_window() {
     assert_eq!(starts.len(), 16);
 }
 
-fn owner_entry(number: u32, change: impl FnOnce(&mut VolumeEntry)) -> (Host, VolumeEntry) {
+pub(super) fn owner_entry(
+    number: u32,
+    change: impl FnOnce(&mut VolumeEntry),
+) -> (Host, VolumeEntry) {
     let mut entry = super::observe::entry("vol-0a", number, record().generation.get(), 1);
     entry.volume = volume(number);
     change(&mut entry);

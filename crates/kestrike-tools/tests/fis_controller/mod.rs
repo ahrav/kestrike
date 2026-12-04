@@ -18,6 +18,7 @@
 #![cfg(target_os = "linux")]
 
 mod aws;
+mod behind_cleanup;
 mod binding;
 mod bounds;
 mod budget;
@@ -52,6 +53,7 @@ mod rejections;
 mod replies;
 mod requests;
 mod restoration;
+mod revision;
 mod run;
 mod run_multi;
 mod section;
