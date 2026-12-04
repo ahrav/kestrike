@@ -83,8 +83,8 @@ built() {
     END { exit n != 1 }'
 }
 bound() {
-  awk '/^\{"reason":"compiler-artifact",/ && /"target":\{"kind":\["bin"\],[^}]*"name":"kestrike-bind",/ {
-      if (match($0, /"executable":"[^"]*"/)) { print substr($0, RSTART + 14, RLENGTH - 15); n++ } }
+  awk '/^\{"reason":"compiler-artifact",/ && /"target":\{"kind":\["bin"\],[^}]*"name":"kestrike-bind",/ &&
+      match($0, /"executable":"[^"\\]*"/) { print substr($0, RSTART + 14, RLENGTH - 15); n++ }
     END { exit n != 1 }'
 }
 reads() {
@@ -179,8 +179,8 @@ built() {
     END { exit n != 1 }'
 }
 bound() {
-  awk '/^\{"reason":"compiler-artifact",/ && /"target":\{"kind":\["bin"\],[^}]*"name":"kestrike-bind",/ {
-      if (match($0, /"executable":"[^"]*"/)) { print substr($0, RSTART + 14, RLENGTH - 15); n++ } }
+  awk '/^\{"reason":"compiler-artifact",/ && /"target":\{"kind":\["bin"\],[^}]*"name":"kestrike-bind",/ &&
+      match($0, /"executable":"[^"\\]*"/) { print substr($0, RSTART + 14, RLENGTH - 15); n++ }
     END { exit n != 1 }'
 }
 reads() {
@@ -301,7 +301,7 @@ sha256sum "$kind/Cargo.lock" Cargo.lock "$kind/closure.txt"
   beside the test executable's: the device-tests check of the cell stack binds with the binder of the same tree
   as the test executable, since the binding record's form differs between the start commit and the head. The
   block reads the binder's path from that build's own artifact record and ends where it reads none or more
-  than one.
+  than one, or a path that the record writes with an escape.
 - The `cell::` cases pass in both builds of the start checkout, and the listing of the ignored cases names
   seven: `commands::check`, `commands::fill`, `commands::owner`, `commands::start`, `commands::stop`,
   `measure::built_at_the_shipped_tick` and `measure::measure`. The test files of `cell/` name the binding file's
