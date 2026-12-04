@@ -194,7 +194,7 @@ pub fn git_show(
     Ok(Some(read.stdout))
 }
 
-/// `prior_log` returns `Ok(None)` when `base` names a commit without a revision log.
+/// `prior_log` returns `Ok(None)` where [`git_show`] gives `Ok(None)` for the log's path at `base`.
 ///
 /// # Errors
 ///

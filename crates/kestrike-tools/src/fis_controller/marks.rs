@@ -94,6 +94,10 @@ impl Marks {
     ///
     /// The append's failure, with the section unchanged; [`Failure::Unreadable`] where the episode has
     /// no observer log, with nothing changed; the write's system error, with `effect_window` set.
+    ///
+    /// `start` returns [`Failure::Interrupted`] when [`write_file`]'s check of `record` before the
+    /// rename reports a signal. The section's `effect_window` stays set and the started mark keeps
+    /// its previous state.
     pub fn start(
         &self,
         files: &impl Files,
@@ -124,6 +128,10 @@ impl Marks {
     /// The append's failure, with the section unchanged; [`Failure::Unreadable`] where the episode has
     /// no observer log, with nothing changed, and where the section holds no `effect_window` object,
     /// after the event was appended; the write's system error, with `end_ordinal` set.
+    ///
+    /// `end` returns [`Failure::Interrupted`] when [`write_file`]'s check of `record` before the
+    /// rename reports a signal. The section's `effect_window` keeps `end_ordinal` and the ended mark
+    /// keeps its previous state.
     pub fn end(
         &self,
         files: &impl Files,
@@ -151,6 +159,9 @@ impl Marks {
     /// # Errors
     ///
     /// The write's system error.
+    ///
+    /// `abandon` returns [`Failure::Interrupted`] when [`write_file`]'s check of `record` before the
+    /// rename reports a signal. The abandon mark keeps its previous state.
     pub fn abandon(&self, files: &impl Files, record: &mut Record<'_>) -> Result<(), Failure> {
         write_file(files, record, &self.abandoned, "abandoned")
     }

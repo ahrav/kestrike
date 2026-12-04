@@ -1334,6 +1334,64 @@ fn a_panic_in_the_run_or_in_cleanup_is_held_as_a_step_s_failure_and_the_close_ou
 }
 
 #[test]
+fn two_finite_profile_seconds_whose_sum_is_infinite_pass_out_behind_cleanup_with_no_receipt() {
+    for (seconds, infinite) in [("1e308", true), ("-1e308", true), ("1.0", false)] {
+        let mut scene = Scene::new("close-infinite-bound", LATENCY);
+        scene.profile_set("ready_seconds", seconds);
+        scene.profile_set("duration_seconds", seconds);
+        let files = &kestrike_tools::host_stop::Disk;
+        let closed = scene.closed_unheld(Run::default(), Vec::new(), files);
+        let starts = scene.plane.starts.log.len();
+        if infinite {
+            assert_eq!(
+                closed.result.as_ref().err(),
+                Some(&Stopped::Bound(
+                    kestrike_tools::fis_controller::Error::Overflow
+                )),
+                "{seconds}"
+            );
+            assert!(
+                closed.receipt.is_none() && closed.marker.is_none(),
+                "{seconds}"
+            );
+            assert!(closed.out.is_empty() && closed.err.is_empty(), "{seconds}");
+            assert_eq!(starts, 0, "{seconds}: no case starts");
+            assert_eq!(
+                scene.plane.clock.readings(),
+                1,
+                "{seconds}: cleanup's template step read the clock once"
+            );
+        } else {
+            assert!(closed.result.is_ok(), "{closed:?}");
+            assert!(
+                closed.receipt.is_some(),
+                "the finite bound writes a receipt"
+            );
+            assert_eq!(starts, 1, "the finite bound reaches the case's start");
+        }
+    }
+}
+
+#[test]
+fn a_phase_bound_that_is_no_number_is_a_step_s_failure_with_a_receipt() {
+    let mut scene = Scene::new("close-nan-bound", LATENCY);
+    scene.profile_set("ready_seconds", "NaN");
+    let files = &kestrike_tools::host_stop::Disk;
+    let closed = scene.closed_unheld(Run::default(), Vec::new(), files);
+    assert_eq!(closed.code(), 1, "{closed:?}");
+    assert_eq!(
+        first_failure(&closed),
+        "the controller failed: Stop: the phase bound nan s rounds up to no whole number"
+    );
+    assert_eq!(scene.plane.starts.log.len(), 0, "no case starts");
+    assert_eq!(
+        closed.written_text("first_failure"),
+        first_failure(&closed),
+        "the receipt holds the bound's failure"
+    );
+}
+
+#[test]
 fn a_bound_past_the_largest_float_passes_out_behind_cleanup_with_no_receipt() {
     let mut scene = Scene::new("close-bound", LATENCY);
     scene.profile_set("duration_seconds", &format!("1{}", "0".repeat(400)));

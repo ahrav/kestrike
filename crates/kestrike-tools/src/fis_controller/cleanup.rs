@@ -1,3 +1,33 @@
+//! [`Episode::cleanup`] reconciles the experiment, ends the case and deletes the template.
+//!
+//! `reconcile` acts on the first of five states that holds, in this order:
+//!
+//! 1. A run that its deadline cut, with an acknowledged experiment whose end is unobserved:
+//!    `reconcile` sends one stop request where `abort` is null or `refused` and sets
+//!    `fault_end_unconfirmed`.
+//! 2. An acknowledged experiment whose end is unobserved and whose `abort` is null or `refused`:
+//!    `reconcile` sends the stop and waits for the end.
+//! 3. An acknowledged experiment whose end is unobserved after an accepted stop: `reconcile` waits
+//!    for the end.
+//! 4. An acknowledged experiment whose end is observed with no restoration result: `reconcile`
+//!    runs the restoration poll.
+//! 5. A requested start with no acknowledged experiment, a null `abort` and a template:
+//!    `reconcile` calls `stop_unknown`.
+//!
+//! `cleanup` treats a run as cut when its clock reading passes the run's deadline and no signal
+//! ended the run. `cleanup` clears the deadline before the reconciliation of a cut or signalled
+//! run. For other runs with a deadline, the deadline limits each reconciliation call and sleep.
+//! `cleanup` clears the deadline before ending the case.
+//!
+//! `stop_unknown` lists the template's experiments in one effect window until a listing names an
+//! experiment under the start's token. It merges the rounds by ID: a later row replaces the
+//! earlier row of the same ID. `stop_listed` then stops each listed experiment that has not ended,
+//! reads the token-matched experiment's binding if present, and waits for each end. The stops,
+//! the binding read and the waits share one effect window.
+//!
+//! When the reconciliation fails, `unreconciled` records `cleanup_failure`, and `cleanup` goes on
+//! to the case's end and the template's deletion.
+
 use std::collections::{HashMap, HashSet};
 
 use super::aws::words;
@@ -15,8 +45,13 @@ use crate::python::{equal, truthy};
 use crate::text::{Text, text};
 
 impl<C: Case> Episode<'_, C> {
-    /// After reconciliation, `cleanup` calls `finish` in abandon mode if the episode has a case and
-    /// the section lacks `case_exit`, then calls [`Episode::delete_template`].
+    /// After reconciliation, `cleanup` ends the case through `finish_unguarded` in abandon mode if
+    /// the episode has a case and the section lacks `case_exit`, then attempts the template's
+    /// deletion through `delete_template_unguarded`. An error from the case's end returns before
+    /// the deletion.
+    ///
+    /// `cleanup` sets `cleaned` once its entry checks pass. From then on each public phase function
+    /// refuses the episode, including after `cleanup` returns an error.
     ///
     /// # Errors
     ///
@@ -59,11 +94,15 @@ impl<C: Case> Episode<'_, C> {
         }
         self.deadlines.set_run(None);
         if self.case.is_some() && !self.section.contains("case_exit") {
-            self.finish(seam, files, record, true)?;
+            self.finish_unguarded(seam, files, record, true)?;
         }
-        self.delete_template(seam, record)
+        self.delete_template_unguarded(seam, record)
     }
 
+    /// `reconcile` handles the first applicable case: deadline cut, stop request, end wait,
+    /// restoration check, or unknown-start lookup. `cut`
+    /// is true when the clock is past the run deadline, `interrupted` is false, and
+    /// `record.pending()` is `None`.
     fn reconcile<S: Seam>(
         &mut self,
         seam: &mut S,
@@ -78,11 +117,11 @@ impl<C: Case> Episode<'_, C> {
             }
             self.insert("fault_end_unconfirmed", Value::Bool(true));
         } else if experiment && !self.terminal && unstopped {
-            self.stop(seam, record)?;
+            self.stop_unguarded(seam, record)?;
         } else if experiment && !self.terminal {
-            self.await_end(seam, record)?;
+            self.await_end_unguarded(seam, record)?;
         } else if experiment && self.restoration.is_none() {
-            self.restored(seam, record)?;
+            self.restored_unguarded(seam, record)?;
             // The poll reads the contract's volumes alone, and an unbound experiment may have faulted
             // other targets, so its end stays unconfirmed whatever the poll found.
             if self.section.contains("unbound_targets") {
@@ -98,6 +137,12 @@ impl<C: Case> Episode<'_, C> {
         Ok(())
     }
 
+    /// `unreconciled` records `error` as the section's failure `cleanup failed: <class>: <text>`
+    /// with the verdict `INCONCLUSIVE` when the section holds no failure. A failure already in the
+    /// section stays `first_failure` with its verdict. `unreconciled` sets the status
+    /// `CONTROLLER_LOST` and writes `cleanup_failure` in both cases. It sets
+    /// `fault_end_unconfirmed` when the episode holds an acknowledged
+    /// experiment or requested a start.
     fn unreconciled(&mut self, record: &mut Record<'_>, error: &Failure) -> Result<(), Failure> {
         let classed = error.classed();
         let reason = text!("cleanup failed: ", classed);
@@ -111,6 +156,11 @@ impl<C: Case> Episode<'_, C> {
         Ok(())
     }
 
+    /// `stop_unknown` lists the experiments of `template` in one effect window and merges the
+    /// rounds by ID. When a listing names an experiment under the start's token, it passes the
+    /// merged entries to `stop_listed`. When the window passes first, it sets
+    /// `fault_end_unconfirmed`, writes `start_unconfirmed`, turns the status `NOT_STARTED` into
+    /// `FAILED_TO_INJECT` and passes any listed entries to `stop_listed`.
     fn stop_unknown<S: Seam>(
         &mut self,
         seam: &mut S,
@@ -121,7 +171,7 @@ impl<C: Case> Episode<'_, C> {
         let token = self.section.get("start_token").cloned();
         let mut answered: Option<Vec<Value>> = None;
         let merged = loop {
-            let listing = self.template_experiments(seam, record, template, deadline)?;
+            let listing = self.template_experiments_unguarded(seam, record, template, deadline)?;
             if self.section.get("experiment_pages").is_some_and(truthy) {
                 let merged = merge(answered.take().unwrap_or_default(), listing.found());
                 if listing
@@ -165,6 +215,12 @@ impl<C: Case> Episode<'_, C> {
         Ok(())
     }
 
+    /// `stop_listed` writes the IDs of `experiments` as `experiment_ids` and takes the first entry
+    /// under the start's token as the episode's own experiment. It sends a stop to each entry
+    /// whose listed state is not terminal, the own experiment first, reads the own experiment's
+    /// binding, and waits in one effect window for each end. When every entry has ended, it marks
+    /// the episode terminal and runs the restoration poll. Both callers pass entries with distinct
+    /// IDs.
     pub(super) fn stop_listed<S: Seam>(
         &mut self,
         seam: &mut S,
@@ -289,7 +345,7 @@ impl<C: Case> Episode<'_, C> {
             return Ok(());
         }
         self.terminal = true;
-        self.restored(seam, record)?;
+        self.restored_unguarded(seam, record)?;
         if unbound {
             self.insert("fault_end_unconfirmed", Value::Bool(true));
         }
