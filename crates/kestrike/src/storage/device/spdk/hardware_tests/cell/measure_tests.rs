@@ -1710,10 +1710,28 @@ fn a_refill_whose_fills_fail_ends_with_exit_0_and_the_judge_s_other_lines() {
 fn the_generator_s_share_is_the_stated_quotient_of_its_other_four_members() {
     use super::measure::{PATTERN_BYTES, generator};
     let (ran, _) = ran(&plan(), &Scratch::new());
-    let header = super::samples::header_line(Tape::parse(TAPE).unwrap().header(), "made-run-1");
-    let parts = super::merge::parts(ran.samples.text(), &header).unwrap();
-    let saturation = &parts[2];
+    let (mut within, mut hit_bytes, mut begin_us, mut end_us) = (false, 0, 0, 0);
+    for line in ran.samples.text().lines() {
+        let value: serde_json::Value = serde_json::from_str(line).unwrap();
+        match (&value["phase"], &value[3], &value[6]) {
+            (phase, _, _) if phase == "saturation" => match value["begin_us"].as_u64() {
+                Some(at) => (within, begin_us) = (true, at),
+                None => (within, end_us) = (false, value["end_us"].as_u64().unwrap()),
+            },
+            (_, op, outcome) if within && op == "get" && outcome == "hit" => {
+                hit_bytes += value[5].as_u64().unwrap();
+            }
+            _ => {}
+        }
+    }
+    let saturation = super::samples::Spanned {
+        phase: "saturation",
+        begin_us,
+        end_us,
+        hit_bytes,
+    };
     assert!(saturation.hit_bytes > 0);
+    assert_eq!(ran.samples.spanned("saturation"), Some(&saturation));
     let mut readings = [Some(100), Some(400)].into_iter();
     let figures = generator(&ran.samples, 16_384, 6, &mut || readings.next().flatten());
     let span_us = saturation.end_us - saturation.begin_us;

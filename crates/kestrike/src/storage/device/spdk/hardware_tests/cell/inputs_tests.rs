@@ -1167,6 +1167,10 @@ fn a_malformed_step_or_a_descriptor_that_is_no_pipe_end_of_its_side_is_refused_b
         .split(',')
         .map(|number| number.parse().unwrap())
         .collect();
+    for number in &numbers {
+        // SAFETY: `F_SETFD` takes only the descriptor, command and flag arguments.
+        assert_eq!(unsafe { libc::fcntl(*number, libc::F_SETFD, 0) }, 0);
+    }
     let mut changed = whole.clone();
     changed.insert("KESTRIKE_CELL_STEP".to_owned(), pair);
     let checked = on_low_cpus(|| checked(&|name| changed.get(name).cloned().map(Into::into)));
