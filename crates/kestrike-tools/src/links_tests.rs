@@ -11,16 +11,15 @@
 
 use std::ffi::OsStr;
 use std::fs;
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use super::{Definitions, ENDING, Failed, Failure, Half, Links, Source, Started, start};
 use crate::environ::Environ;
 use crate::json::Value;
 use crate::paths::tests::Scratch;
-use crate::red_green::evidence::tests::Lease;
 use crate::restart::{Start, started_again};
 use crate::text::Text;
 
@@ -144,6 +143,13 @@ fn null() -> OwnedFd {
         .into()
 }
 
+fn mkfifo(path: &std::path::Path) {
+    let named = std::ffi::CString::new(path.as_os_str().as_bytes()).expect("no NUL in the path");
+    // SAFETY: `mkfifo` reads the NUL-terminated `named`, which outlives the call.
+    let made = unsafe { libc::mkfifo(named.as_ptr(), 0o600) };
+    assert_eq!(made, 0, "{}", std::io::Error::last_os_error());
+}
+
 /// `field_22` is the start time in a record of `/proc/<pid>/stat`.
 fn field_22(stat: &str) -> Option<String> {
     let (_, fields) = stat.rsplit_once(')')?;
@@ -229,6 +235,42 @@ fn the_start_passes_its_arguments_the_environment_and_the_standard_error() {
         "_",
     ];
     assert!(names.iter().all(|name| shell.contains(name)), "{exported}");
+}
+
+/// The child's own child reports the signal mask it inherited. A child inherits the mask of the thread
+/// that starts it, so the hook ahead of the child's exec is what unblocks SIGINT, SIGTERM and SIGHUP.
+#[test]
+fn a_child_started_from_a_thread_that_blocks_the_handled_signals_starts_with_them_unblocked() {
+    let body =
+        format!("/bin/grep '^SigBlk:' /proc/self/status > \"$d/blocked\" || exit 105\n{ANSWERS}");
+    let stand = Stand::new("links-unblocked", &body, &[LOADED]);
+    let held = crate::process::blocked(|| {
+        // SAFETY: all-zero bytes are a valid `sigset_t`, which `pthread_sigmask` overwrites with the
+        // calling thread's mask; a null new set changes nothing, and `sigismember` reads that set.
+        let held = unsafe {
+            let mut mask: libc::sigset_t = std::mem::zeroed();
+            libc::pthread_sigmask(libc::SIG_SETMASK, std::ptr::null(), &mut mask);
+            crate::process::SIGNALS.map(|signal| libc::sigismember(&mask, signal))
+        };
+        let Ok(Started::Loaded(links)) = stand.start() else {
+            panic!("the stand-in loads");
+        };
+        assert_eq!(links.close(), Ok(()));
+        held
+    });
+    assert_eq!(
+        held.expect("the mask is set and set back"),
+        [1, 1, 1],
+        "the starting thread blocks the three signals"
+    );
+    let blocked = stand.read("blocked");
+    let mask = blocked
+        .strip_prefix("SigBlk:")
+        .and_then(|mask| u64::from_str_radix(mask.trim(), 16).ok())
+        .unwrap_or_else(|| panic!("{blocked:?} holds the blocked set"));
+    for signal in crate::process::SIGNALS {
+        assert_eq!(mask & (1 << (signal - 1)), 0, "{signal} in {blocked}");
+    }
 }
 
 fn varied(len: usize) -> String {
@@ -603,10 +645,7 @@ struct Holder<'a> {
 
 impl<'a> Holder<'a> {
     fn new(stand: &'a Stand) -> Self {
-        let made = std::process::Command::new("mkfifo")
-            .arg(stand.scratch.0.join("release"))
-            .status();
-        assert!(made.expect("mkfifo starts").success(), "the pipe is made");
+        mkfifo(&stand.scratch.0.join("release"));
         Self {
             stand,
             released: std::cell::Cell::new(false),
@@ -1334,19 +1373,17 @@ fn the_anchor_resolve_refuses_a_walk_that_stops_at_a_looping_link() {
 /// original file's text.
 #[test]
 fn a_fifo_that_takes_the_name_of_a_text_file_ahead_of_its_open_is_no_file() {
-    use super::anchor::{Opened, opened};
-    use crate::red_green::evidence::tests::mkfifo;
+    use super::anchor::{Opened, Step, opened};
     for swapped in [true, false] {
         let (scratch, path) = cited_text("links-swap");
         let fifo = scratch.0.join("fifo");
         mkfifo(&fifo);
-        let mut swap = || {
-            if swapped {
+        let mut swap = |step: Step, _: Option<&fs::File>| {
+            if swapped && step == Step::Named {
                 fs::rename(&fifo, &path).expect("the FIFO takes the name");
             }
         };
-        let (read, released) =
-            deadline::within(&path, || opened(&path, &mut || false, &mut swap, |_| {}));
+        let (read, released) = deadline::within(&path, || opened(&path, &mut || false, &mut swap));
         assert!(
             !released,
             "{swapped}: the open returns with no writer opened on the FIFO, which {:?} allow",
@@ -1362,17 +1399,21 @@ fn a_fifo_that_takes_the_name_of_a_text_file_ahead_of_its_open_is_no_file() {
 }
 
 fn text_of(path: &std::path::Path) -> super::anchor::Opened {
-    super::anchor::opened(path, &mut || false, &mut || {}, |_| {})
+    super::anchor::opened(path, &mut || false, &mut |_, _| {})
 }
 
-/// Between the test of the opened file and its read, a writerless FIFO or a second regular file
-/// takes the cited name. That call of `opened` returns the original text. A fresh `opened` call
-/// returns `Opened::NoFile` for the FIFO or `Opened::Text` containing the replacement file's text.
+/// A fresh `opened` call confirms that the path resolves to the replacement, so the original text
+/// distinguishes a read from the open file from a second lookup by name.
 #[test]
 fn the_read_is_of_the_tested_file_whatever_takes_its_name() {
-    use super::anchor::{Opened, opened};
-    use crate::red_green::evidence::tests::mkfifo;
-    for taken_by_fifo in [true, false] {
+    use super::anchor::{Opened, Step, opened};
+    for (taken_by_fifo, at) in [
+        (true, Step::Opened),
+        (false, Step::Opened),
+        (true, Step::Tested),
+        (false, Step::Tested),
+    ] {
+        let arm = format!("FIFO {taken_by_fifo}, at {at:?}");
         let (scratch, path) = cited_text("links-pin");
         let other = scratch.0.join("other");
         if taken_by_fifo {
@@ -1380,20 +1421,53 @@ fn the_read_is_of_the_tested_file_whatever_takes_its_name() {
         } else {
             fs::write(&other, "two\n").expect("the second file is written");
         }
-        let swap =
-            |_: &fs::File| fs::rename(&other, &path).expect("the other entry takes the name");
-        let (read, released) =
-            deadline::within(&path, || opened(&path, &mut || false, &mut || {}, swap));
-        assert!(!released, "{taken_by_fifo}: the read opens no FIFO");
-        assert_eq!(read, Opened::Text("one\n".to_owned()), "{taken_by_fifo}");
+        let mut swap = |step: Step, _: Option<&fs::File>| {
+            if step == at {
+                fs::rename(&other, &path).expect("the other entry takes the name");
+            }
+        };
+        let (read, released) = deadline::within(&path, || opened(&path, &mut || false, &mut swap));
+        assert!(!released, "{arm}: the read opens no FIFO");
+        assert_eq!(read, Opened::Text("one\n".to_owned()), "{arm}");
         let (anew, released) = deadline::within(&path, || text_of(&path));
-        assert!(!released, "{taken_by_fifo}: the new open waits on no FIFO");
+        assert!(!released, "{arm}: the new open waits on no FIFO");
         let named = if taken_by_fifo {
             Opened::NoFile
         } else {
             Opened::Text("two\n".to_owned())
         };
-        assert_eq!(anew, named, "{taken_by_fifo}");
+        assert_eq!(anew, named, "{arm}");
+    }
+}
+
+/// The regular-file control isolates the symlink as the cause of `Opened::NoFile`.
+#[test]
+fn a_link_that_takes_the_name_of_a_text_file_ahead_of_its_open_is_no_file() {
+    use super::anchor::{Opened, Step, opened};
+    for linked in [true, false] {
+        let (scratch, path) = cited_text("links-swapped-link");
+        let away = Scratch::new("links-swapped-link-outside");
+        let outside = away.0.join("outside.txt");
+        fs::write(&outside, "two\n").expect("the outside file is written");
+        let other = scratch.0.join("other");
+        if linked {
+            std::os::unix::fs::symlink(&outside, &other).expect("the link is made");
+        } else {
+            fs::write(&other, "two\n").expect("the second file is written");
+        }
+        let mut swap = |step: Step, _: Option<&fs::File>| {
+            if step == Step::Named {
+                fs::rename(&other, &path).expect("the other entry takes the name");
+            }
+        };
+        let read = opened(&path, &mut || false, &mut swap);
+        let expected = if linked {
+            Opened::NoFile
+        } else {
+            Opened::Text("two\n".to_owned())
+        };
+        assert_eq!(read, expected, "{linked}");
+        assert_eq!(text_of(&outside), Opened::Text("two\n".to_owned()));
     }
 }
 
@@ -1413,9 +1487,135 @@ fn a_link_at_the_name_of_a_text_file_is_no_file() {
     drop(away);
 }
 
+/// The value of `F_SETSIG` in Linux's `fcntl.h`.
+const F_SETSIG: libc::c_int = 10;
+
+/// [`Lease::take`] retries `F_SETLEASE` on `EAGAIN` until this timeout expires.
+const LEASE_WAIT: Duration = Duration::from_secs(2);
+
+/// The [`Lease`] watchdog requests an unlock if its wait on `ended` times out after `LEASE_RESCUE`.
+const LEASE_RESCUE: Duration = Duration::from_secs(20);
+
+/// `Lease` owns the descriptor that holds the process's write lease. The kernel signals a lease break
+/// with `SIGURG`, which the process ignores by default. The watchdog requests an unlock if its wait on
+/// `ended` times out after [`LEASE_RESCUE`]. If the watchdog times out, `Lease::drop` panics unless
+/// the dropping thread is already panicking. Dropping `Lease` ends the watchdog and closes the
+/// descriptor.
+struct Lease {
+    file: std::sync::Arc<fs::File>,
+    done: Option<std::sync::mpsc::Sender<()>>,
+    watchdog: Option<std::thread::JoinHandle<bool>>,
+}
+
+impl Lease {
+    /// `take` creates `path` with `text` and takes the lease through that same open file description,
+    /// so a child forked by another test thread shares the leased open file description.
+    /// `take` is `None` where `F_SETLEASE` fails with `EINVAL`, or still answers `EAGAIN` after
+    /// [`LEASE_WAIT`] for a file on NFS or SMB.
+    ///
+    /// # Panics
+    ///
+    /// `take` panics if the create, the write or `F_SETSIG` fails, `F_SETLEASE` fails with another
+    /// error, or `F_SETLEASE` still answers `EAGAIN` after [`LEASE_WAIT`] on another file system.
+    fn take(path: &std::path::Path, text: &str) -> Option<Self> {
+        let mut file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .expect("the leased file is created");
+        std::io::Write::write_all(&mut file, text.as_bytes()).expect("the leased file is written");
+        // SAFETY: `file` keeps the descriptor open, and `F_SETSIG` takes an integer argument.
+        let set = unsafe { libc::fcntl(file.as_raw_fd(), F_SETSIG, libc::SIGURG) };
+        assert_eq!(set, 0, "F_SETSIG: {}", std::io::Error::last_os_error());
+        let begun = Instant::now();
+        loop {
+            // SAFETY: `file` keeps the descriptor open, and `F_SETLEASE` takes an integer argument.
+            if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETLEASE, libc::F_WRLCK) } == 0 {
+                break;
+            }
+            let error = std::io::Error::last_os_error();
+            match error.raw_os_error() {
+                Some(libc::EINVAL) => return None,
+                Some(libc::EAGAIN) if begun.elapsed() < LEASE_WAIT => {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Some(libc::EAGAIN) if on_a_network_file_system(&file) => return None,
+                _ => panic!("{}: F_SETLEASE: {error}", path.display()),
+            }
+        }
+        let file = std::sync::Arc::new(file);
+        let (done, ended) = std::sync::mpsc::channel::<()>();
+        let held = std::sync::Arc::clone(&file);
+        let watchdog = std::thread::spawn(move || {
+            let late =
+                ended.recv_timeout(LEASE_RESCUE) == Err(std::sync::mpsc::RecvTimeoutError::Timeout);
+            if late {
+                // SAFETY: `held` keeps the descriptor open, and the command takes an integer argument.
+                unsafe { libc::fcntl(held.as_raw_fd(), libc::F_SETLEASE, libc::F_UNLCK) };
+            }
+            late
+        });
+        Some(Self {
+            file,
+            done: Some(done),
+            watchdog: Some(watchdog),
+        })
+    }
+
+    /// # Panics
+    ///
+    /// `breaking` panics if `F_GETLEASE` fails.
+    fn breaking(&self) -> bool {
+        // SAFETY: the value keeps the descriptor open, and `F_GETLEASE` takes no argument.
+        let held = unsafe { libc::fcntl(self.file.as_raw_fd(), libc::F_GETLEASE) };
+        assert!(held >= 0, "F_GETLEASE: {}", std::io::Error::last_os_error());
+        held != libc::F_WRLCK
+    }
+
+    fn give_up(&self) {
+        // SAFETY: the value keeps the descriptor open, and the command takes an integer argument.
+        let removed =
+            unsafe { libc::fcntl(self.file.as_raw_fd(), libc::F_SETLEASE, libc::F_UNLCK) };
+        assert_eq!(
+            removed,
+            0,
+            "F_SETLEASE: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        drop(self.done.take());
+        let late = self
+            .watchdog
+            .take()
+            .is_some_and(|watchdog| watchdog.join().unwrap_or(false));
+        if late && !std::thread::panicking() {
+            panic!("the write lease stood for {LEASE_RESCUE:?}, and its watchdog removed it");
+        }
+    }
+}
+
+/// Whether `file` stands on NFS or SMB, whose clients answer `F_SETLEASE` with `EAGAIN` where the
+/// server grants no delegation.
+fn on_a_network_file_system(file: &fs::File) -> bool {
+    // SAFETY: all-zero bytes are a valid `statfs`, which `fstatfs` overwrites for the open descriptor
+    // of `file`.
+    let kind = unsafe {
+        let mut status: libc::statfs = std::mem::zeroed();
+        assert_eq!(libc::fstatfs(file.as_raw_fd(), &mut status), 0);
+        status.f_type
+    };
+    [0x6969, 0x517b, 0xff53_4d42, 0xfe53_4d42].contains(&kind)
+}
+
 fn leased(label: &str) -> Option<(Scratch, std::path::PathBuf, Lease)> {
-    let (scratch, path) = cited_text(label);
-    let Some(lease) = Lease::take(&path) else {
+    let scratch = Scratch::new(label);
+    let path = scratch.0.join("cited.txt");
+    let Some(lease) = Lease::take(&path, "one\n") else {
         eprintln!("the filesystem refuses a write lease, so the property is not exercised");
         return None;
     };
@@ -1423,23 +1623,57 @@ fn leased(label: &str) -> Option<(Scratch, std::path::PathBuf, Lease)> {
 }
 
 /// A descriptor of this process holds a write lease on the cited file. The first open begins the
-/// lease break and fails with `EWOULDBLOCK`; `opened` asks the probe, retries and returns the file's
-/// text once the holder gives the lease up.
+/// lease break and fails with `EWOULDBLOCK`. The probe checks `lease.breaking()` before releasing the
+/// lease to verify that the open triggered the break.
 #[test]
 fn a_text_file_under_a_write_lease_is_read_once_the_lease_breaks() {
     use super::anchor::{Opened, opened};
     let Some((_scratch, path, lease)) = leased("links-lease") else {
         return;
     };
-    let mut asked = 0_usize;
+    let mut broken = Vec::new();
     let mut probe = || {
-        asked += 1;
+        broken.push(lease.breaking());
+        lease.give_up();
         false
     };
-    let read = opened(&path, &mut probe, &mut || {}, |_| {});
-    assert!(lease.broken(), "the open breaks the lease");
+    let read = opened(&path, &mut probe, &mut |_, _| {});
     assert_eq!(read, Opened::Text("one\n".to_owned()));
-    assert!(asked > 0, "the probe is asked while the lease is held");
+    assert_eq!(
+        broken,
+        [true],
+        "the probe is asked once, under the broken lease"
+    );
+}
+
+#[test]
+fn a_write_lease_that_stands_across_two_retries_is_waited_out() {
+    use super::anchor::{Opened, Step, opened};
+    let Some((_scratch, path, lease)) = leased("links-lease-held") else {
+        return;
+    };
+    let opens = std::cell::Cell::new(0_usize);
+    let mut broken = Vec::new();
+    let mut probe = || {
+        broken.push((opens.get(), lease.breaking()));
+        if broken.len() == 3 {
+            lease.give_up();
+        }
+        false
+    };
+    let mut count = |step: Step, _: Option<&fs::File>| {
+        if step == Step::Named {
+            opens.set(opens.get() + 1);
+        }
+    };
+    let read = opened(&path, &mut probe, &mut count);
+    assert_eq!(read, Opened::Text("one\n".to_owned()));
+    assert_eq!(
+        broken,
+        [(1, true), (2, true), (3, true)],
+        "each ask follows an open of its own under the breaking lease"
+    );
+    assert_eq!(opens.get(), 4, "the fourth open reads the file");
 }
 
 #[test]
@@ -1448,9 +1682,63 @@ fn a_probe_that_says_stop_under_a_write_lease_ends_the_wait() {
     let Some((_scratch, path, lease)) = leased("links-lease-stop") else {
         return;
     };
-    let read = opened(&path, &mut || true, &mut || {}, |_| {});
-    assert!(lease.broken(), "the open breaks the lease");
+    let read = opened(&path, &mut || true, &mut |_, _| {});
+    assert!(lease.breaking(), "the open breaks the lease");
     assert_eq!(read, Opened::Stopped);
+}
+
+/// A registry whose one row cites the text file `docs/cited.txt`, which the check reads itself.
+const CITING: &str = r#"{"models": [{"path": "tla/Lifecycle.tla", "kinds": ["action"]}], "rows": [{"model": "tla/Lifecycle.tla", "kind": "action", "name": "A", "note": "n", "anchors": [{"path": "docs/cited.txt", "quote": "one"}]}]}"#;
+
+/// After `LOADED`, the replies give the definitions of a model `Next == A`, the identifiers of its one
+/// disjunct and of its body, and its cases.
+const CITED: [&str; 4] = [
+    LOADED,
+    "{\"n\": 1, \"ok\": {\"names\": [\"A\", \"Next\"], \"next\": \" A\"}}\n",
+    "{\"n\": 2, \"ok\": [[\"A\"], [\"A\"]]}\n",
+    "{\"n\": 3, \"ok\": [[\"A\"]]}\n",
+];
+
+/// The probe answers with the lease's state, so it says stop at the one ask that `check` makes while
+/// the cited file's lease is breaking. In the control the probe gives the lease up at that ask and
+/// returns `false`; `check` returns `Outcome::Refused(Vec::new())`.
+#[test]
+fn a_probe_that_says_stop_under_a_write_lease_stops_the_check() {
+    for stopping in [true, false] {
+        let stand = Stand::new("links-lease-check", ANSWERS, &CITED);
+        let root = fs::canonicalize(stand.scratch.0.join("root")).expect("the root resolves");
+        for dir in ["verification/models", "tla", "docs"] {
+            fs::create_dir_all(root.join(dir)).expect("a directory of the tree is made");
+        }
+        fs::write(root.join("verification/models/links.json"), CITING).expect("written");
+        fs::write(root.join("tla/Lifecycle.tla"), "Next == A\n").expect("written");
+        let cited = root.join("docs/cited.txt");
+        let Some(lease) = Lease::take(&cited, "one\n") else {
+            eprintln!("the filesystem refuses a write lease, so the property is not exercised");
+            return;
+        };
+        let mut asked = Vec::new();
+        let mut stop = || {
+            let breaking = lease.breaking();
+            asked.push(breaking);
+            if breaking && !stopping {
+                lease.give_up();
+            }
+            breaking && stopping
+        };
+        let outcome = super::check(&root, &stand.env, null(), &mut stop);
+        let expected = if stopping {
+            super::Outcome::Stopped
+        } else {
+            super::Outcome::Refused(Vec::new())
+        };
+        assert_eq!(outcome, expected, "{stopping}");
+        assert_eq!(
+            asked,
+            [false, false, false, false, true],
+            "{stopping}: the start, three requests, and one ask under the breaking lease"
+        );
+    }
 }
 
 /// A writerless FIFO takes the name at the probe's first call, while the lease is held. The name
@@ -1463,47 +1751,68 @@ fn a_fifo_that_takes_the_name_of_a_leased_text_file_is_no_file() {
         return;
     };
     let fifo = scratch.0.join("fifo");
-    crate::red_green::evidence::tests::mkfifo(&fifo);
-    let mut taken = false;
+    mkfifo(&fifo);
+    let mut broken = Vec::new();
     let mut probe = || {
-        if !taken {
+        if broken.is_empty() {
             fs::rename(&fifo, &path).expect("the FIFO takes the name");
-            taken = true;
         }
+        broken.push(lease.breaking());
         false
     };
-    let (read, released) =
-        deadline::within(&path, || opened(&path, &mut probe, &mut || {}, |_| {}));
+    let (read, released) = deadline::within(&path, || opened(&path, &mut probe, &mut |_, _| {}));
     assert!(!released, "no open waits on the FIFO");
     assert_eq!(read, Opened::NoFile);
-    assert!(lease.broken(), "the first open breaks the lease");
-    assert!(taken, "the probe is asked while the lease is held");
+    assert_eq!(
+        broken,
+        [true],
+        "the probe is asked once, under the broken lease"
+    );
 }
 
+/// The caller must keep the thread identified by `id` alive while `waits_in_its_open` reads its
+/// `/proc/self/task/{id}` records. The thread calls `openat` once, so observing `SYS_openat` both
+/// before and after the `stat` read places the sampled state within that call.
+///
+/// # Panics
+///
+/// `waits_in_its_open` panics at the first read of a record that fails.
 fn waits_in_its_open(id: libc::pid_t) -> bool {
-    let call = fs::read_to_string(format!("/proc/self/task/{id}/syscall")).unwrap_or_default();
-    let stat = fs::read_to_string(format!("/proc/self/task/{id}/stat")).unwrap_or_default();
-    let number = call.split_whitespace().next().and_then(|n| n.parse().ok());
+    let [before, stat, after] = ["syscall", "stat", "syscall"].map(|record| {
+        let path = format!("/proc/self/task/{id}/{record}");
+        fs::read_to_string(&path).unwrap_or_else(|error| {
+            panic!(
+                "the writer's wait is read from /proc/self/task/{id}/syscall and \
+                 /proc/self/task/{id}/stat, and {path} cannot be read: {error}"
+            )
+        })
+    });
+    let opening = |call: &str| {
+        let number = call.split_whitespace().next().and_then(|n| n.parse().ok());
+        number == Some(libc::SYS_openat)
+    };
     let asleep = stat
         .rsplit_once(") ")
         .is_some_and(|(_, state)| state.starts_with('S'));
-    number == Some(libc::SYS_openat) && asleep
+    opening(&before) && asleep && opening(&after)
 }
 
 /// A thread waits in its blocking open of a FIFO for writing, and any open of that FIFO for
 /// reading wakes it. With the FIFO at the cited name, `opened` returns `Opened::NoFile` and the
 /// writer still waits. In the control the FIFO takes the name behind the name test, the reading
 /// open of `opened` wakes the writer, and `opened` returns `Opened::NoFile` from the test of the
-/// opened file.
+/// opened file. After `openat` returns, the writer waits on `stays` so the test can still read the
+/// thread's records.
 #[test]
 fn a_fifo_at_the_name_of_a_text_file_gets_no_reading_open() {
-    use super::anchor::{Opened, opened};
+    use super::anchor::{Opened, Step, opened};
     use std::os::fd::FromRawFd;
     for at_the_name in [true, false] {
         let (scratch, path) = cited_text("links-fifo-unopened");
         let fifo = scratch.0.join("fifo");
-        crate::red_green::evidence::tests::mkfifo(&fifo);
+        mkfifo(&fifo);
         let (named, name) = std::sync::mpsc::channel();
+        let (read_out, stays) = std::sync::mpsc::channel::<()>();
         let to_open = std::ffi::CString::new(fifo.as_os_str().as_bytes()).expect("no NUL");
         let writer = std::thread::spawn(move || {
             // SAFETY: `sigfillset` initializes the signal set before `pthread_sigmask` reads
@@ -1519,6 +1828,7 @@ fn a_fifo_at_the_name_of_a_text_file_gets_no_reading_open() {
             assert!(opened >= 0, "{}", std::io::Error::last_os_error());
             // SAFETY: `openat` gives the caller sole ownership of `opened`.
             drop(unsafe { OwnedFd::from_raw_fd(opened) });
+            let _ = stays.recv();
         });
         let id = name.recv().expect("the writer names its thread");
         let begun = Instant::now();
@@ -1528,20 +1838,23 @@ fn a_fifo_at_the_name_of_a_text_file_gets_no_reading_open() {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         let mut taken = false;
-        let mut swap = || {
-            fs::rename(&fifo, &path).expect("the FIFO takes the name");
-            taken = true;
+        let mut swap = |step: Step, _: Option<&fs::File>| {
+            if step == Step::Named {
+                fs::rename(&fifo, &path).expect("the FIFO takes the name");
+                taken = true;
+            }
         };
         if at_the_name {
-            swap();
+            swap(Step::Named, None);
         }
-        let read = opened(&path, &mut || false, &mut swap, |_| {});
+        let read = opened(&path, &mut || false, &mut swap);
         let waiting = waits_in_its_open(id);
         let reader = fs::OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NONBLOCK)
-            .open(&path)
+            .open(if taken { &path } else { &fifo })
             .expect("the FIFO opens for reading");
+        drop(read_out);
         writer.join().expect("the writer's open returns");
         drop(reader);
         assert_eq!(read, Opened::NoFile, "{at_the_name}");
@@ -1554,8 +1867,7 @@ fn a_fifo_at_the_name_of_a_text_file_gets_no_reading_open() {
 /// opens with `OPEN_FLAGS` holds the flag.
 #[test]
 fn the_read_of_a_text_file_is_a_blocking_one() {
-    use super::anchor::{OPEN_FLAGS, Opened, opened};
-    use std::os::fd::AsRawFd;
+    use super::anchor::{OPEN_FLAGS, Opened, Step, opened};
     let (_scratch, path) = cited_text("links-blocking-read");
     let nonblocking = |file: &fs::File| {
         // SAFETY: `file` keeps the descriptor open, and `F_GETFL` touches no memory of the caller.
@@ -1564,8 +1876,12 @@ fn the_read_of_a_text_file_is_a_blocking_one() {
         flags & libc::O_NONBLOCK != 0
     };
     let mut at_the_read = None;
-    let see = |file: &fs::File| at_the_read = Some(nonblocking(file));
-    let read = opened(&path, &mut || false, &mut || {}, see);
+    let mut see = |step: Step, file: Option<&fs::File>| {
+        if step == Step::Tested {
+            at_the_read = file.map(nonblocking);
+        }
+    };
+    let read = opened(&path, &mut || false, &mut see);
     assert_eq!(read, Opened::Text("one\n".to_owned()));
     assert_eq!(at_the_read, Some(false), "the flag is clear at the read");
     let control = fs::OpenOptions::new()
@@ -1593,13 +1909,25 @@ const HOST_JUDGE: &str = "open(__file__ + '.started', 'w').close()\n\
      \x20   return code\n";
 
 /// `definitions` raises `RuntimeError` for `raise`; otherwise it returns entries for `Next` and `A`, with
-/// the body of `Next` naming `A`. The runner sets `LOADED` as its last statement.
+/// the body of `Next` naming `A`. `IDENTIFIER` matches a name that starts with a capital letter.
+/// `exit_status` returns 0 for the label `scratch` and 12 for every other label. `cases` yields three
+/// cases: `M.tla` under `scratch` covering `A` and `B`, `M.tla` under `completes`, and `Other.tla`
+/// under `scratch`. The runner sets `LOADED` as its last statement.
 const HOST_RUNNER: &str = "import re\n\
-     IDENTIFIER = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')\n\
+     IDENTIFIER = re.compile(r'[A-Z][A-Za-z0-9_]*')\n\
      def definitions(text):\n\
      \x20   if text == 'raise':\n\
      \x20       raise RuntimeError('the request as it stands')\n\
      \x20   return {'Next': (0, 0, 'A'), 'A': (0, 0, '')}\n\
+     class Case:\n\
+     \x20   def __init__(self, target, expected, coverage):\n\
+     \x20       self.target, self.expected, self.coverage = target, expected, coverage\n\
+     def cases():\n\
+     \x20   yield Case('M.tla', 'scratch', ('A', 'B'))\n\
+     \x20   yield Case('M.tla', 'completes', ('C',))\n\
+     \x20   yield Case('Other.tla', 'scratch', ('D',))\n\
+     def exit_status(expected):\n\
+     \x20   return 0 if expected == 'scratch' else 12\n\
      LOADED = True\n";
 
 /// A root whose question runs under the host's `python3`: `bin`, the whole `PATH`, holds a `python3`
@@ -1662,6 +1990,14 @@ fn the_host_s_python_runs_the_question_through_one_session() {
             names: texts(&["Next", "A"]),
             next: Some(text("A")),
         }))
+    );
+    assert_eq!(
+        links.identifiers(&texts(&["A \\/ B_2 \\/ c", "9 + (c)"])),
+        Ok(Ok(vec![texts(&["A", "B_2"]), Vec::new()]))
+    );
+    assert_eq!(
+        links.cases(&text("M.tla")),
+        Ok(Ok(vec![Some(texts(&["A", "B"])), None, None]))
     );
     let named = host.root().join(OsStr::from_bytes(b"a\xff.rs"));
     fs::write(&named, "fn a() {}\n").expect("the file is written");

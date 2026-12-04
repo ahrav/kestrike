@@ -111,7 +111,7 @@ fn reopened(pid: u32, stream: u32) -> bool {
 /// 40 ms apart, and holds where both samples read the state `S` and the count grew between them. A
 /// tool in its 20 ms poll loop can produce that pattern, which `/proc/{pid}/stat` and
 /// `/proc/{pid}/status` expose even when ptrace access is restricted.
-fn sleeps_and_wakes(pid: u32) -> bool {
+pub(crate) fn sleeps_and_wakes(pid: u32) -> bool {
     let sample = || {
         let id = libc::pid_t::try_from(pid).ok()?;
         let state = crate::process_support::Stat::read(id).ok()??.state;
@@ -143,7 +143,7 @@ const POLLS: Option<&[libc::c_long]> = None;
 /// # Errors
 ///
 /// `polling` returns the read's error: `PermissionDenied` where the host's ptrace setting refuses it.
-fn polling(pid: u32, polls: &[libc::c_long]) -> std::io::Result<bool> {
+pub(crate) fn polling(pid: u32, polls: &[libc::c_long]) -> std::io::Result<bool> {
     let call = fs::read_to_string(format!("/proc/{pid}/syscall"))?;
     let mut words = call.split_whitespace();
     let number = words.next().and_then(|number| number.parse().ok());
@@ -156,7 +156,7 @@ fn polling(pid: u32, polls: &[libc::c_long]) -> std::io::Result<bool> {
 /// `watchable` returns an error reason when `POLLS` is `None` or `polling` returns `PermissionDenied`.
 /// For every other `polling` result, including other read errors, `watchable` returns the target's
 /// poll calls.
-fn watchable(pid: u32) -> Result<&'static [libc::c_long], String> {
+pub(crate) fn watchable(pid: u32) -> Result<&'static [libc::c_long], String> {
     let polls = POLLS.ok_or("this target has no list of poll calls")?;
     match polling(pid, polls) {
         Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => Err(format!(

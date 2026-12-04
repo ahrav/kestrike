@@ -35,7 +35,7 @@ fn each_error_of_an_episode_ends_the_run_as_the_script_s_handler_or_its_tracebac
         (
             Stopped::Bound(Error::Overflow),
             Ended::Uncaught(Text::from(
-                "a whole number of seconds is too large for a float",
+                "a number of seconds is outside the range of a finite float",
             )),
         ),
         (

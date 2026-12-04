@@ -75,6 +75,9 @@ pub(crate) struct Plan {
     pub(crate) stop_lost: bool,
     /// A stop is accepted and answers this reply.
     pub(crate) stop_raw: Option<Value>,
+    /// The reply to each stop by count: `Fis::stop` returns an entry before it accepts the stop or
+    /// reads `stop_refused`, `stop_lost` or `stop_raw`, so a scripted reply leaves the experiment's
+    /// state as it stood and `stopping_seconds` starts at the first stop the fake accepts.
     pub(crate) stop_replies: Vec<Option<Value>>,
     /// After the fake accepts a stop, the first `unended_behind_stop` readings follow the ordinary
     /// response rules.
@@ -781,6 +784,10 @@ impl Seam for Stage<'_> {
 
     fn start(&mut self, launch: &Launch<'_>) -> io::Result<Case> {
         Seam::start(&mut *self.plane, launch)
+    }
+
+    fn close_log(&mut self, log: std::fs::File) -> io::Result<()> {
+        self.plane.close_log(log)
     }
 
     fn judge(

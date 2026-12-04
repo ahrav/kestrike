@@ -16,8 +16,8 @@
 //!   one attempt below it (`ShardRecords::held`) carries `Blocker::RestartHeld` as its host-side blocker, ahead of the
 //!   owner entry's holds, with QUORUM-PREMISE's blockers first. The match is diagnostic evidence only: it inhibits no
 //!   enrollment, no takeover and no other step, and orders no rerun; `device_hold` reads the entry as no device hold.
-//! - ATTACH-EVIDENCE: host evidence and the active volume's record determine standby need. `Zone::protected` requires
-//!   a live attach between the named standby and the active volume with its pair enrolled. A census entry's host with
+//! - ATTACH-EVIDENCE: host evidence and the active volume's record determine standby need. For a `Shared` record,
+//!   `Zone::protected` requires a live attach between the named standby and the active volume with its pair enrolled. A census entry's host with
 //!   no live attach whose
 //!   own entries admit no new attach of the active volume (`standbys::own_entry_closed`: a retained ended attach, or
 //!   a latest detach or force-detach) loses its census slot to another candidate regardless of its host evidence,
@@ -70,7 +70,7 @@
 //!   shards.
 //! - ORDER: in-flight steps, fresh need first, by shard; then the `End` and `Detach` steps by shard; then the
 //!   `ReleaseAttach` steps by shard, so each follows every `Attach` and `Detach` of the plan and the listings they
-//!   read; then new reservations, fresh first, then oldest exposure, then the owner with the most shards past
+//!   read; then new reservations, fresh first, then oldest exposure, then the owner with the most `Shared` shards past
 //!   `E = 0` lacking a live named standby whose pair is enrolled (`Zone::protected`), then shard; then releases
 //!   by shard; then the `Replace` steps (REPLACE); and last the
 //!   release DIRECTORY-SCOPE gives an entry outside the directory, behind every step of a listed shard.
@@ -712,15 +712,16 @@ impl<'a> Zone<'a> {
         era.is_none_or(|era| era >= MIN_ERA) && unlisted
     }
 
-    /// Whether the record names a standby that reads live and holds a live attach of the active volume with its pair
-    /// enrolled, so the shard has no need ([`need_of`]).
+    /// Only the owner reaches the device of an `Instance` or `Attached` record ([`standbys::need`]). A `Shared` record
+    /// needs a live named standby attached to the active volume.
     fn protected(&self, records: &ShardRecords) -> bool {
         let record = &records.record;
-        record.standby.is_some_and(|standby| {
-            self.verdict(standby) == HostEvidence::Live
-                && !standbys::standby_ended(record, &records.active, standby)
-                && !unfinished(records, standby)
-        })
+        record.reach != Reach::Shared
+            || record.standby.is_some_and(|standby| {
+                self.verdict(standby) == HostEvidence::Live
+                    && !standbys::standby_ended(record, &records.active, standby)
+                    && !unfinished(records, standby)
+            })
     }
 
     /// SLOT-HOST: the host of the shard's census entry when the record names a live standby with a live attach of
