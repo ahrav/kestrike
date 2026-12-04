@@ -2651,11 +2651,10 @@ fn the_rendered_receipt_is_the_recorded_one_byte_for_byte() {
     let expected = string(at(&RECORDED, "receipt"));
     assert!(
         rendered == expected,
-        "the receipt renders otherwise than recorded; record recorded_report.json again with the \
-         python3 -I recorder of the section \"The recorded receipt\" in the body of pull request \
-         920, over scripts/measurement-frame.py at the base and the committed records and \
-         manifest, whose change needs a new recording; never record it from this rendering:\n\
-         {rendered}"
+        "the receipt renders otherwise than recorded_report.json; that document stands on this \
+         case and the library's other cases, since its recorder ran over the frame's deleted \
+         Python script: find the change that moved the rendering, and never record the document \
+         from this rendering:\n{rendered}"
     );
 }
 
@@ -2975,10 +2974,10 @@ fn each_judge_digest_stands_in_its_own_receipt_behind_the_real_judgment() {
     let h = at(&receipt, "hit_gate");
     assert!(
         recorded_members(h) == *recorded,
-        "the gate's result differs from the recorded one; record recorded_judges.json again with \
-         the python3 -I -B recorder of the section \"The recorded row\" in the body of pull \
-         request 1054, which reports through the real hit gate judgment; never record it from \
-         this result:\n{}",
+        "the gate's result differs from recorded_judges.json; that document stands on this case \
+         and the library's other cases, since its recorder ran over the frame's deleted Python \
+         script: find the change that moved the result, and never record the document from this \
+         result:\n{}",
         json::line(h)
     );
 

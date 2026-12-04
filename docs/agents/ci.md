@@ -859,7 +859,7 @@ frame and statistics versions by SHA-256, and `revisions.json`, which logs
 each version's digest. Changing a record's bytes takes a new version and a new
 log entry, and a new frame or statistics version also re-pins
 `verification/measurement/sizing.json`. CI runs
-`python3 scripts/measurement-frame.py check --base REV` with REV the pull
+`bash scripts/tool.sh measurement-frame check --base REV` with REV the pull
 request's base commit, the previous main commit for a push
 to main, and `origin/main` for scheduled and manual runs; it refuses a log
 that rewrites or drops an entry REV holds, and a REV it cannot read.
@@ -868,18 +868,19 @@ source declaration named in `frame.json` is renamed or moved: the frame then
 needs a new version pinning the new qualification digest or anchor, the policy
 a new version naming that frame, and the log an entry for each, and the
 refusal prints the expected digest. A record edit beyond its owner inputs also
-changes the record's entry in the script's `FIXED` table, which the same
+changes the record's entry in the library's `FIXED` table
+(`crates/kestrike-tools/src/measurement_frame/vocabulary.rs`), which the same
 change updates. `check` validates the records, their field
 sources and their pin of the hit-gate qualification, and lists the inputs the
 records leave null and the provisional alpha and power; it does not show
 whether the producers that fields hand off to have landed. It resolves a Rust
 source anchor against the declarations `crates/source-anchors` parses from the
-file, so the script's commands and its test file run `cargo` and the
+file, so the tool's commands run `cargo` and the
 `comment-policy` job installs the pinned toolchain for them. `report` reads a
 campaign file and writes a receipt under the frame's floor, admission, clock,
-control and policy rules, with H judged by `scripts/hit-gate.py`;
-`scripts/measurement-frame.py`'s header states the measurement campaign
-file's fields and the receipt's. A campaign registered under an earlier policy
+control and policy rules, with H judged by `scripts/hit-gate.py`; the module
+documentation of `crates/kestrike-tools/src/measurement_frame/mod.rs` states
+the measurement campaign file's fields and the receipt's. A campaign registered under an earlier policy
 version reads `retained` and is never judged again under a later one. A
 `retained` receipt establishes no verdict; a receipt issued under the
 campaign's own policy version shows whether it was judged and how. Every
@@ -887,7 +888,7 @@ receipt judged under the current policy holds the four evidence columns. A
 campaign that declares a class or revision contrast also carries its C2
 calibration, seeded ABBA and BAAB blocks and AWS safety manifest, and its
 receipt holds the bounds and, for a revision contrast, the bound verdict.
-`python3 scripts/measurement-frame.py ticket` reports the campaign again,
+`bash scripts/tool.sh measurement-frame ticket` reports the campaign again,
 refuses a receipt file it does not derive and prints the verdict above a
 `Gate head:` line with the receipt's SHA-256. Only PASS merges as a
 performance change.
@@ -906,8 +907,8 @@ CI runs `check`. `bash scripts/tool.sh sizing-worksheet evaluate --inputs F`
 reads an inputs file that cites a comparison receipt and writes, per
 scenario, each step's per-host L_h and shared L_S, the binding row, resource
 and path, elasticities and occupancy rows. The receipt must state the build-time
-digest of the measurement frame's Rust judge, so a receipt that
-`python3 scripts/measurement-frame.py report` wrote is a receipt problem, and
+digest of the measurement frame's Rust judge, so a receipt that the frame's
+deleted Python script wrote is a receipt problem, and
 the rows that read its measured and calibrated inputs read unscored. Every
 scenario reads conditional
 with its probability not identified, a row with a missing input reads
@@ -935,7 +936,7 @@ without one reads `unscored`). An optional sizing input adds the worksheet's
 conditional scenarios from the library call `sizing_worksheet::evaluate` with no
 verdict. That call admits a cited comparison receipt only where its
 `judge_sha256` is the build-time digest of the measurement frame's Rust judge,
-so a receipt that `python3 scripts/measurement-frame.py report` wrote is a
+so a receipt that the frame's deleted Python script wrote is a
 receipt problem there and the inputs that depend on it read withheld; the
 verdict stays as it reads. A citation
 whose input is absent reads unrun, a supplied input its judge refuses reads
