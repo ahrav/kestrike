@@ -1240,6 +1240,38 @@ fn a_hit_on_a_member_of_a_dropped_cut_is_judged_in_every_activation_behind_the_d
     );
 }
 
+const T1_FOURTH: Tenure = Tenure { g: 1, a: 6 };
+
+#[test]
+fn a_hit_behind_a_second_drop_on_a_member_of_the_first_dropped_cut_fails_at_the_hit() {
+    let mut s = Script::new();
+    s.publish(K, A, BODY);
+    s.publish(J, C, BODY);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), None);
+    s.captured(RECOVERED, (J, C), OTHER_CUT, (0, 2));
+    s.activate(RECOVERED, Some(T1_THIRD), Some(OTHER_CUT));
+    s.dropped(RECOVERED, (T1_THIRD, OTHER_CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_FOURTH), None);
+    let first = s.clone();
+    let hit = s.lookup(K, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    let served = s.finish();
+    let drops: Vec<Option<CutId>> = (served.rows().iter())
+        .filter(|row| row.kind == ActionKind::Dropped)
+        .map(|row| row.cut)
+        .collect();
+    assert_eq!(drops, [Some(CUT), Some(OTHER_CUT)]);
+    assert!(revived_at(&served, hit), "{:?}", check(&served));
+    let mut missed = first;
+    missed.lookup(K, MISSING, None);
+    missed.lookup(J, MISSING, None);
+    let cold = check(&missed.finish());
+    assert!(matches!(cold, Verdict::Pass(_)), "{cold:?}");
+}
+
 fn revived_at(served: &History, hit: OpId) -> bool {
     let Verdict::Violation(failed) = check(served) else {
         return false;
