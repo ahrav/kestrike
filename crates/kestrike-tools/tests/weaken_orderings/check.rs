@@ -211,35 +211,44 @@ fn a_report_past_the_file_size_limit_exits_120() {
 }
 
 /// The walk of the crate's sources holds one directory open at a time, so a chain of 100
-/// directories fits within the child's descriptor limit. The hook sets the soft `RLIMIT_NOFILE`
-/// to the smaller of 64 and the hard limit in the child alone. In the control one directory
-/// stands in the chain's place and the report is the same.
+/// directories fits within the child's descriptor limit. The hook requests `FD_CLOEXEC` for the
+/// descriptor numbers in `3..open`, where `open` is the inherited soft `RLIMIT_NOFILE` capped at
+/// `c_int::MAX`. Descriptors that `fcntl` successfully marks close at `exec`. After the `fcntl`
+/// loop, the hook sets the soft `RLIMIT_NOFILE` to the smaller of 64 and the hard limit in the
+/// child alone. The leaf holds a `macro` item, and the report's `stop` names it at the chain's
+/// end. In the control one directory stands in the chain's place.
 #[test]
 fn the_check_walks_a_chain_of_directories_under_a_low_open_file_limit() {
     use std::os::unix::process::CommandExt;
     let top = top();
-    let mut reports = Vec::new();
     for depth in [100, 1] {
         let scratch = Scratch::new("check-nofile");
         copy_tracked(&top, "verification", &scratch.0);
         let mut deep = scratch.0.join("crates/kestrike/src");
+        let mut place = String::from("crates/kestrike/src");
         for _ in 0..depth {
             deep.push("d");
+            place.push_str("/d");
         }
         fs::create_dir_all(&deep).expect("made");
-        fs::write(deep.join("leaf.rs"), "").expect("written");
+        fs::write(deep.join("leaf.rs"), "macro leaf() {}\n").expect("written");
         let mut command = Command::new(super::BINARY);
         command
             .arg(&scratch.0)
             .args(["weaken-orderings", "check"])
             .current_dir(&scratch.0);
         // SAFETY: the hook runs in the forked child before `exec`. It passes a local `rlimit` to
-        // `getrlimit` and `setrlimit` and calls `last_os_error` if either fails.
+        // `getrlimit` and `setrlimit`, calls `fcntl` with integer arguments, and calls
+        // `last_os_error` if `getrlimit` or `setrlimit` fails.
         unsafe {
             command.pre_exec(|| {
                 let mut limit: libc::rlimit = std::mem::zeroed();
                 if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) != 0 {
                     return Err(std::io::Error::last_os_error());
+                }
+                let open = libc::c_int::try_from(limit.rlim_cur).unwrap_or(libc::c_int::MAX);
+                for descriptor in 3..open {
+                    libc::fcntl(descriptor, libc::F_SETFD, libc::FD_CLOEXEC);
                 }
                 limit.rlim_cur = limit.rlim_max.min(64);
                 if libc::setrlimit(libc::RLIMIT_NOFILE, &limit) != 0 {
@@ -256,9 +265,15 @@ fn the_check_walks_a_chain_of_directories_under_a_low_open_file_limit() {
         };
         assert_eq!(report.get("error"), None, "depth {depth}");
         assert_eq!(report.get("credited"), Some(&Value::Bool(false)));
-        reports.push(printed);
+        let line = format!(
+            "{place}/leaf.rs:1: a `macro` item; no file is excluded, and each file the \
+             declarations would exclude counts as production"
+        );
+        let Some(Value::String(stop)) = report.get("stop") else {
+            panic!("depth {depth}: the report holds the stop's line: {printed}");
+        };
+        assert_eq!(stop.to_string(), line, "depth {depth}");
     }
-    assert_eq!(reports[0], reports[1]);
 }
 
 /// The help written to a standard output that refuses every write exits 120.

@@ -9,7 +9,7 @@ use super::{
     Reader, Refusal, c_literals, include_defects, kernel_texts, loads, normpath, references,
     scope_files,
 };
-use crate::genmc::{package_sources, read_decoded};
+use crate::genmc::{WALK_DEPTH, package_sources, read_decoded};
 use crate::json::{self, Text, Value};
 use crate::paths::pure;
 use crate::paths::tests::Scratch;
@@ -7516,10 +7516,18 @@ fn line_of_stop(place: &str, construct: &str) -> String {
 /// `stopped` returns `(production, excluded, refusals, stop)` of the scratch checkout `root` whose
 /// kernel source file `package/src/k.rs` declares `included` as module `held`.
 fn stopped(root: &Path, included: &str) -> (Vec<String>, Vec<String>, Vec<String>, Option<String>) {
+    stopped_through(root, included, &|path| read_decoded(root, path))
+}
+
+/// [`stopped`] with `read` as the classification's reader of the files under `root`.
+fn stopped_through(
+    root: &Path,
+    included: &str,
+    read: Reader<'_>,
+) -> (Vec<String>, Vec<String>, Vec<String>, Option<String>) {
     let kernel = format!("#[path = \"../../{included}\"]\nmod held;\n");
     written(root, &[("package/src/k.rs", kernel.as_str())]);
-    let read = |path: &str| read_decoded(root, path);
-    let scope = scope_files(&root.join("package"), root, &read, root, &package_sources)
+    let scope = scope_files(&root.join("package"), root, read, root, &package_sources)
         .expect("the classification completes");
     let refusals = messages(scope.refusals())
         .into_iter()
@@ -8156,16 +8164,24 @@ fn a_target_spelled_as_a_directory_names_no_module_file() {
     }
 }
 
+/// A paired path attribute whose target is absolute or climbs out of the checkout ends the
+/// classification before the classifier requests the target from the reader. An absolute target
+/// that names the checkout's own `held.rs` triggers the absolute-path rejection when the
+/// checkout's path fits a cooked literal as written. Where that path holds `\` or `"`, as it
+/// does under the directory `back\slash`, the literal carries an escape: the attribute stops
+/// every exclusion as `UNJUDGED` and `held.rs` counts as production.
 #[test]
 fn the_classification_holds_each_paired_path_attribute_to_the_checkout() {
     let held = "crates/kestrike/src/held.rs";
     let tested = "#[cfg(test)]\n#[path = \"held.rs\"]\nmod helper;\n";
-    let classify = |planted: &dyn Fn(&Path) -> String, holder: &str| {
-        let (_scratch, root, crate_dir) = scratch_crate("sources-paired-outside");
+    let classify = |planted: &dyn Fn(&Path) -> String, holder: &str, top: &str| {
+        let scratch = Scratch::new("sources-paired-outside");
+        let root = scratch.0.join(top);
         let root_module = planted(&root);
         written(
-            &crate_dir,
+            &root.join(super::CRATE),
             &[
+                ("lib.rs", SPLICE),
                 ("mod.rs", root_module.as_str()),
                 ("held.rs", ""),
                 ("other/h.rs", holder),
@@ -8176,7 +8192,10 @@ fn the_classification_holds_each_paired_path_attribute_to_the_checkout() {
         let asked = std::cell::RefCell::new(Vec::new());
         let read = spying(&root, &asked);
         let scope = scope_files(&root.join("package"), &root, &read, &root, &package_sources)
-            .map(|scope| (scope.included().to_vec(), scope.excluded().to_vec()))
+            .map(|scope| {
+                let stop = scope.stop().map(str::to_owned);
+                (scope.included().to_vec(), scope.excluded().to_vec(), stop)
+            })
             .map_err(|error| {
                 assert!(crate::paths::Outside::of(&error).is_some(), "{error}");
                 error.to_string()
@@ -8190,7 +8209,7 @@ fn the_classification_holds_each_paired_path_attribute_to_the_checkout() {
         (scope, plain)
     };
     let nowhere = |_: &Path| format!("#[path = \"/nowhere/held.rs\"]\nmod live;\n{tested}");
-    let (scope, _) = classify(&nowhere, "");
+    let (scope, _) = classify(&nowhere, "", "top");
     assert_eq!(
         scope,
         Err(format!(
@@ -8203,7 +8222,9 @@ fn the_classification_holds_each_paired_path_attribute_to_the_checkout() {
         let literal = absolute.replace('\\', "\\\\").replace('"', "\\\"");
         format!("#[path = \"{literal}\"]\nmod live;\n{tested}")
     };
-    let (scope, plain) = classify(&same_file, "");
+    let unjudged = line_of_stop(&format!("{TREE}:1"), super::UNJUDGED);
+    let escaped = Ok((vec![held.to_owned()], vec![], Some(unjudged)));
+    let (scope, plain) = classify(&same_file, "", "top");
     if plain {
         assert_eq!(
             scope.map_err(
@@ -8214,11 +8235,14 @@ fn the_classification_holds_each_paired_path_attribute_to_the_checkout() {
             Err(true)
         );
     } else {
-        eprintln!("skipped: a cooked literal holds this scratch path only with an escape");
+        assert_eq!(scope.map_err(|_| true), escaped);
     }
+    let (scope, plain) = classify(&same_file, "", "back\\slash");
+    assert!(!plain);
+    assert_eq!(scope.map_err(|_| true), escaped);
     let aliased = |_: &Path| tested.to_owned();
     let climbing = "#[path = \"../../../../../outside/held.rs\"]\nmod live;\n";
-    let (scope, _) = classify(&aliased, climbing);
+    let (scope, _) = classify(&aliased, climbing, "top");
     assert_eq!(
         scope,
         Err(
@@ -8229,12 +8253,12 @@ fn the_classification_holds_each_paired_path_attribute_to_the_checkout() {
     );
     let confined = |_: &Path| format!("#[path = \"held.rs\"]\nmod live;\n{tested}");
     assert_eq!(
-        classify(&confined, "").0,
-        Ok((vec![held.to_owned()], vec![]))
+        classify(&confined, "", "top").0,
+        Ok((vec![held.to_owned()], vec![], None))
     );
     assert_eq!(
-        classify(&aliased, "").0,
-        Ok((vec![], vec![held.to_owned()]))
+        classify(&aliased, "", "top").0,
+        Ok((vec![], vec![held.to_owned()], None))
     );
 }
 
@@ -9463,7 +9487,10 @@ fn a_first_line_the_compiler_drops_holds_no_construct() {
 
 /// A link at `crates/kestrike/src` or at `crates/kestrike` stops every exclusion, and the stop
 /// names the link by its own path. The compiler builds `real/target.rs` through the live
-/// `mod real;` of the root, and the file counts as production under its resolved path.
+/// `mod real;` of the root, and the file counts as production under its resolved path. The
+/// classifier skips enumeration of the linked directory, so the reader skips `unlisted.rs`, a
+/// source of that directory that no declaration names. In the control the source directory is
+/// a regular directory, so enumeration sends `unlisted.rs` to the reader.
 #[test]
 fn a_link_at_or_above_the_source_directory_stops_every_exclusion() {
     let root_text = "#[cfg(test)]\nmod real { mod target; }\n#[cfg(not(test))]\nmod real;\n";
@@ -9472,7 +9499,9 @@ fn a_link_at_or_above_the_source_directory_stops_every_exclusion() {
         ("mod.rs", root_text),
         ("real/mod.rs", "mod target;\n"),
         ("real/target.rs", ""),
+        ("unlisted.rs", "fn unlisted() {}\n"),
     ];
+    let unlisted = "crates/kestrike/src/unlisted.rs".to_owned();
     let rows = [
         ("real-src", "crates/kestrike/src", "../../real-src"),
         ("real-kestrike/src", "crates/kestrike", "../real-kestrike"),
@@ -9484,8 +9513,10 @@ fn a_link_at_or_above_the_source_directory_stops_every_exclusion() {
         let link_path = root.join(link);
         fs::create_dir_all(link_path.parent().expect("a link has a parent")).expect("made");
         symlink(to, &link_path).expect("the link is made");
+        let asked = std::cell::RefCell::new(Vec::new());
+        let read = spying(&root, &asked);
         assert_eq!(
-            stopped(&root, "crates/kestrike/src/real/target.rs"),
+            stopped_through(&root, "crates/kestrike/src/real/target.rs", &read),
             (
                 vec![format!("{place}/real/target.rs")],
                 vec![],
@@ -9494,15 +9525,21 @@ fn a_link_at_or_above_the_source_directory_stops_every_exclusion() {
             ),
             "a link at {link}"
         );
+        let asked = asked.take();
+        assert!(!asked.contains(&unlisted), "a link at {link}: {asked:?}");
     }
     let (_scratch, root, crate_dir) = scratch_crate("sources-stop-above");
     written(&crate_dir, &files);
     let target = "crates/kestrike/src/real/target.rs";
+    let asked = std::cell::RefCell::new(Vec::new());
+    let read = spying(&root, &asked);
     assert_eq!(
-        stopped(&root, target),
+        stopped_through(&root, target, &read),
         (vec![target.to_owned()], vec![], vec![], None),
         "the control: a real source directory"
     );
+    let asked = asked.take();
+    assert!(asked.contains(&unlisted), "the control: {asked:?}");
 }
 
 const JAMO: &str = "mod \u{1100}\u{1161} { mod leaf; }\n#[cfg(test)]\n#[path = \"\u{ac00}/leaf.rs\"]\nmod helper;\n";
@@ -9815,7 +9852,9 @@ fn a_directory_that_cannot_be_listed_stops_every_exclusion() {
 }
 
 /// A directory of mode 0444 lists its entries and refuses a lookup of each. The stop names the
-/// directory as `UNSEARCHED`, where a directory of mode 0311 stops as `HIDDEN` and one of mode
+/// directory as `UNSEARCHED` where its listing gives each entry's type, and as `HIDDEN` where
+/// the type of an entry needs a lookup; the case reads which from its own listing of the
+/// directory. A directory of mode 0311 stops as `HIDDEN` and one of mode
 /// 0755 excludes the file. Under a user whose lookups pass mode bits the case returns early and
 /// asserts nothing.
 #[test]
@@ -9842,6 +9881,13 @@ fn a_directory_that_cannot_be_searched_stops_every_exclusion() {
             eprintln!("skipped: this user looks up an entry of a directory of mode 0444");
             return;
         }
+        let typed = fs::read_dir(&other.0).is_ok_and(|mut entries| {
+            entries.all(|entry| entry.is_ok_and(|entry| entry.file_type().is_ok()))
+        });
+        let construct = match construct {
+            Some(super::UNSEARCHED) if !typed => Some(super::HIDDEN),
+            construct => construct,
+        };
         let found = stopped(&root, target);
         drop(other);
         let expected = match construct {
@@ -9859,12 +9905,14 @@ fn a_directory_that_cannot_be_searched_stops_every_exclusion() {
 /// joined with the module's name where a path attribute loaded the file, and from the file's stem
 /// directory otherwise. The classification places the target from both and refuses one that
 /// either placement puts outside the checkout. With one `..` fewer both stay inside, and the
-/// attribute stops as `NESTED`.
+/// attribute stops as `NESTED`. Six `..` put the target outside from the file's own directory
+/// alone. With `child` under the stem directory a link out of the checkout, the target `x.rs`
+/// is outside from the stem directory alone, and with no such link it stops as `NESTED`.
 #[test]
 fn a_path_attribute_inside_an_inline_module_is_held_to_the_checkout_from_both_directories() {
     let host = |target: &str| format!("mod child {{ #[path = \"{target}\"] mod live; }}\n");
-    let classify = |target: &str| {
-        let (_scratch, root, crate_dir) = scratch_crate("sources-stop-both");
+    let classify = |target: &str, linked: bool| {
+        let (scratch, root, crate_dir) = scratch_crate("sources-stop-both");
         let text = host(target);
         let files = [
             ("mod.rs", HOSTED),
@@ -9873,6 +9921,12 @@ fn a_path_attribute_inside_an_inline_module_is_held_to_the_checkout_from_both_di
             ("data/leaf.rs", ""),
         ];
         written(&crate_dir, &files);
+        if linked {
+            let outside = scratch.0.join("outside");
+            fs::create_dir_all(crate_dir.join("other/host")).expect("the directory is made");
+            fs::create_dir(&outside).expect("the directory is made");
+            symlink(&outside, crate_dir.join("other/host/child")).expect("the link is made");
+        }
         let kernel = "#[path = \"../../crates/kestrike/src/data/leaf.rs\"]\nmod held;\n";
         written(&root, &[("package/src/k.rs", kernel)]);
         let read = |path: &str| read_decoded(&root, path);
@@ -9881,7 +9935,7 @@ fn a_path_attribute_inside_an_inline_module_is_held_to_the_checkout_from_both_di
             .map_err(|error| error.to_string())
     };
     assert_eq!(
-        classify("../../../../../../outside.rs"),
+        classify("../../../../../../outside.rs", false),
         Err(
             "crates/kestrike/src/other/host.rs:1: the target ../outside.rs of the path attribute \
              '../../../../../../outside.rs' holds a .. component"
@@ -9890,7 +9944,21 @@ fn a_path_attribute_inside_an_inline_module_is_held_to_the_checkout_from_both_di
     );
     let stop = line_of_stop("crates/kestrike/src/other/host.rs:1", super::NESTED);
     assert_eq!(
-        classify("../../../../../outside.rs"),
+        classify("../../../../../outside.rs", false),
+        Ok((
+            vec!["crates/kestrike/src/data/leaf.rs".to_owned()],
+            Some(stop.clone())
+        ))
+    );
+    assert_eq!(
+        classify("x.rs", true),
+        Err("crates/kestrike/src/other/host.rs:1: the target \
+             crates/kestrike/src/other/host/child/x.rs of the path attribute 'x.rs' leaves the \
+             checkout through a link"
+            .to_owned())
+    );
+    assert_eq!(
+        classify("x.rs", false),
         Ok((
             vec!["crates/kestrike/src/data/leaf.rs".to_owned()],
             Some(stop)
@@ -10170,4 +10238,80 @@ fn module_files_that_all_declare_each_other_end_the_classification() {
         super::PARTIAL
     );
     assert!(error.starts_with(&bound), "{error}");
+}
+
+/// The token reader detects both `make! { mod live; }` and the `macro` item. In
+/// the last two rows the survey detects the `include!` and the token reading detects the `macro`
+/// item, so the survey compares line numbers across detectors.
+#[test]
+fn the_stop_names_the_construct_on_the_earliest_line_of_a_source() {
+    let include = "::core::include!(\"missing.rs\");\n";
+    let rows = [
+        ("make! { mod live; }\nmacro late() {}\n", super::MADE),
+        ("macro early() {}\nmake! { mod live; }\n", super::MACRO_ITEM),
+        (&*format!("{include}macro late() {{}}\n"), super::INCLUDES),
+        (
+            &*format!("macro early() {{}}\n{include}"),
+            super::MACRO_ITEM,
+        ),
+    ];
+    for (text, construct) in rows {
+        let (_scratch, root, crate_dir) = scratch_crate("sources-stop-lines");
+        written(&crate_dir, &[("other/two.rs", text)]);
+        let read = |path: &str| read_decoded(&root, path);
+        let found = super::surveyed(&root, &root, &read, 1).expect("the walk completes");
+        let stop = line_of_stop("crates/kestrike/src/other/two.rs:1", construct);
+        assert_eq!(found.stop, Some(stop), "{text:?}");
+    }
+}
+
+#[test]
+fn the_survey_reads_a_source_at_the_walks_depth_and_stops_past_it() {
+    let nested = |depth: usize| {
+        let (scratch, root, crate_dir) = scratch_crate("sources-stop-depth");
+        let mut deep = crate_dir.clone();
+        let mut place = String::from(super::CRATE);
+        for _ in 0..depth {
+            deep.push("d");
+            place.push_str("/d");
+        }
+        fs::create_dir_all(&deep).expect("the nested directories are made");
+        fs::write(deep.join("leaf.rs"), "macro leaf() {}\n").expect("the source is written");
+        let read = |path: &str| read_decoded(&root, path);
+        let found = super::surveyed(&root, &root, &read, 1);
+        drop(scratch);
+        (
+            found.map(|survey| survey.stop),
+            format!("{place}/leaf.rs:1"),
+        )
+    };
+    let (found, place) = nested(WALK_DEPTH);
+    let stop = line_of_stop(&place, super::MACRO_ITEM);
+    assert_eq!(found.map_err(|error| error.to_string()), Ok(Some(stop)));
+    let (found, _) = nested(WALK_DEPTH + 1);
+    let error = found.expect_err("the nesting passes the depth").to_string();
+    let bound = format!("nests directories more than {WALK_DEPTH} deep");
+    assert!(error.ends_with(&bound), "{error}");
+}
+
+/// For `\xFF.rs`, the survey bypasses its reader, which takes UTF-8 paths: the reader receives a
+/// request for `lib.rs` alone, and the stop names the source's `macro` item under the lossy
+/// form of its name. The function control distinguishes a construct-triggered stop from a
+/// filename-triggered stop.
+#[test]
+fn a_source_whose_name_is_no_utf8_is_read_from_the_tree_and_stops_by_its_construct() {
+    let (_scratch, root, crate_dir) = scratch_crate("sources-stop-unnamed");
+    let unnamed = crate_dir.join(std::ffi::OsStr::from_bytes(b"\xff.rs"));
+    let survey = |text: &str| {
+        fs::write(&unnamed, text).expect("the source is written");
+        let asked = std::cell::RefCell::new(Vec::new());
+        let found = super::surveyed(&root, &root, &spying(&root, &asked), 1);
+        (found.expect("the walk completes").stop, asked.take())
+    };
+    let stop = line_of_stop("crates/kestrike/src/\u{fffd}.rs:1", super::MACRO_ITEM);
+    assert_eq!(
+        survey("macro unnamed() {}\n"),
+        (Some(stop), vec![LIB.to_owned()])
+    );
+    assert_eq!(survey("fn unnamed() {}\n"), (None, vec![LIB.to_owned()]));
 }

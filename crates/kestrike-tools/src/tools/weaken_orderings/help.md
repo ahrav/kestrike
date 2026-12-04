@@ -387,7 +387,18 @@ refused as a declaration from another crate source. A module file's
 standing is the standing its own declarations give it, and only a module
 file with standing gives one: a live declaration passes its module file's
 standing on, a declaration inside a test-only item of a production module
-file excludes, and an excluded module file excludes. A path attribute
+file excludes, and an excluded module file excludes. A module file whose
+standing is being found gives none to a search that asks for it, so
+module files that declare each other give no standing to one another;
+a standing found from such an answer is found again when it is next
+asked for. Two bounds end the classification with exit 2 and
+`unreadable kernel package: `: `module files chain more than 400 deep at
+FILE`, for a chain of module files each declared by the next, and
+`module files declare each other in more than 10000 searches at FILE`,
+for module files that declare each other in so many ways that more
+than 10000 searches read such an answer. For either, take out a
+declaration among the files around FILE, such as a path attribute of
+one file that names a file declaring it. A path attribute
 counts in a root, in a module file whose bare declarations load from the
 included file's directory, and nowhere else: a declaration from another
 crate source is refused. The crate sources searched for path attributes
