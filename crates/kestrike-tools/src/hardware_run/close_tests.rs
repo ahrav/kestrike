@@ -164,6 +164,11 @@ fn controlled(directory: &Path, mode: &str) -> ! {
             thread::sleep(Duration::from_secs(120));
             0
         }
+        "answer" => {
+            said(&fs::read(directory.join("answer")).expect("the answer is read"));
+            let code = fs::read_to_string(directory.join("code")).expect("the code is read");
+            code.parse().expect("the code is a number")
+        }
         "helper" => {
             let helper = helper(open("/proc/self/fd/3"));
             fs::write(directory.join("helper"), helper.id().to_string()).expect("helper");

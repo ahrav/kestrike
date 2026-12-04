@@ -139,7 +139,10 @@ impl Case {
 pub enum Error {
     /// The step refused its input: `code` is the exit code a tool gives for the refusal and `reason`
     /// its sentence.
-    Refused { code: i32, reason: Text },
+    Refused {
+        code: i32,
+        reason: Text,
+    },
     /// The shared start refused the case's files, its command or the SIGCHLD action.
     Start(Stop),
     /// The spawn failed, or an environment name holds `=` after its first byte.
@@ -159,6 +162,7 @@ pub enum Error {
     Sleep(Interrupted),
     /// The entry's `observed` holds a value other than an array.
     Entry,
+    Channel(io::Error),
 }
 
 impl Error {
@@ -185,6 +189,7 @@ impl fmt::Display for Error {
             Self::Clock(error) => write!(f, "the monotonic clock cannot be read: {error}"),
             Self::Sleep(signal) => write!(f, "the lane's sleep ended by {signal}"),
             Self::Entry => write!(f, "the case's entry holds no list observed"),
+            Self::Channel(error) => write!(f, "the containment channel failed: {error}"),
         }
     }
 }
@@ -193,7 +198,10 @@ impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Start(stop) => Some(stop),
-            Self::Unstarted(error) | Self::Process(error) | Self::Clock(error) => Some(error),
+            Self::Unstarted(error)
+            | Self::Process(error)
+            | Self::Clock(error)
+            | Self::Channel(error) => Some(error),
             Self::Observer(error) => Some(error),
             Self::Custody(error) => Some(error),
             Self::Processes(error) => Some(error),
