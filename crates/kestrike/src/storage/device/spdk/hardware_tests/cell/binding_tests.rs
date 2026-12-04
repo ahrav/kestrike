@@ -1005,13 +1005,13 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
     );
     let trees = if first { "$start-$head" } else { "$head-$head" };
     let named = format!(
-        r#"copy="$kind/measure-{trees}" kept="$kind/bind-{trees}" staged= paired= earlier="#
+        r#"copy="$kind/measure-{trees}" kept="$kind/bind-{trees}" pair="$kind/pair-{trees}.sha256""#
     );
     let place = if first { "$tree" } else { "$root" };
     let exported = format!(
         "export CARGO_TARGET_DIR=\"{place}/target\" CARGO_BUILD_BUILD_DIR=\"{place}/target\" \\"
     );
-    let locked = format!(r#"  CARGO_RESOLVER_LOCKFILE_PATH="{place}/Cargo.lock""#);
+    let lockfile = format!(r#"  CARGO_RESOLVER_LOCKFILE_PATH="{place}/Cargo.lock""#);
     let read = r#"clean "$root""#;
     let check = r#"sha256sum --quiet -c <<<"$held""#;
     let (held, kept) = (
@@ -1020,6 +1020,14 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
     );
     let built =
         r#"release="$(cargo test --locked -p kestrike --lib --release --no-run 2>&1 | built)""#;
+    let staged = r#"reads 0 "$staged" 'test result: ok\. 1 passed; 0 failed; .*'"#;
+    let digest = r#"digest="$(sha256sum < "$staged")""#;
+    let both = r#"regular "$kind/start-form.lock" "$kind/closure.txt""#;
+    let held_kind = [
+        r#"plain "$kind/.publish.lock""#,
+        r#"exec 9>> "$kind/.publish.lock""#,
+        r#"flock -n 9 || { echo "another run holds $kind" >&2; false; }"#,
+    ];
     let mut keys = vec![
         "set -e -o pipefail",
         &unset,
@@ -1028,11 +1036,13 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         "for name in $names; do",
         r#"  test -z "${!name+set}" || { printf 'the environment sets %s\n' "$name" >&2; false; }"#,
         "done",
+        "export GIT_NO_REPLACE_OBJECTS=1",
         r#"test "$(git rev-parse --show-toplevel)" = "$(pwd -P)""#,
+        r#"case "$(pwd -P)" in *[{}]*) echo "the checkout's path holds a brace" >&2; false ;; esac"#,
         r#"head="$(git rev-parse HEAD)""#,
         &probe,
         &exported,
-        &locked,
+        &lockfile,
         read,
     ];
     if first {
@@ -1041,6 +1051,12 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
             "sha256sum --quiet -c <<EOF",
             r#"git -C "$tree" apply "$cell/warmed.patch" "$cell/tick.patch""#,
             "overlaid --ignored",
+            r#"test -e "$kind/start-form.lock" || mkdir "$kind""#,
+        ]);
+        keys.extend(held_kind);
+        keys.extend([
+            r#"  regular "$kind/start-form.lock" "$kind/closure.txt""#,
+            "  adapted",
             "  seeded= closure=",
             r#"  trap 'rm -f -- ${seeded:+"$seeded"} ${closure:+"$closure"}' EXIT"#,
             r#"  seeded="$(mktemp "$kind/start-form.XXXXXX")""#,
@@ -1050,14 +1066,26 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
             r#"  mv -T "$closure" "$kind/closure.txt""#,
             r#"  mv -T "$seeded" "$kind/start-form.lock" || { rm -f -- "$kind/closure.txt"; false; }"#,
             "  trap - EXIT",
+            "fi",
         ]);
     } else {
+        keys.push("locked");
+        keys.extend(held_kind);
         keys.extend([
+            "listed=\"$(cargo tree --locked -p kestrike -e normal,build,dev --prefix none -f '{p} {f}' \\",
+            r#"  | ROOT=" ($(pwd -P)/" LC_ALL=C awk '{ at = index($0, ENVIRON["ROOT"]); if (at)"#,
+            "      $0 = substr($0, 1, at + 1) substr($0, at + length(ENVIRON[\"ROOT\"])); print }' \\",
+            "  | sed -e 's/ (\\*)$//' -e 's/ *$//' | LC_ALL=C sort -u)\"",
             r#"whole="$(sha256sum <<<"$listed")""#,
             r#"printf '%s  the whole listing of %s\n' "${whole%% *}" "$head""#,
         ]);
         keys.extend(DEPENDS);
-        keys.extend([FILTER, SECOND, r#"  | cmp - "$kind/closure.txt""#]);
+        keys.extend([
+            r#"regular "$kind/closure.txt""#,
+            FILTER,
+            SECOND,
+            r#"  | cmp - "$kind/closure.txt""#,
+        ]);
     }
     keys.extend([
         "lane=\"$(CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \\",
@@ -1072,28 +1100,35 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         &measured,
         "  2>&1 | built)\"",
         &named,
-        r#"trap 'rm -f -- ${staged:+"$staged"} ${paired:+"$paired"} ${earlier:+"$earlier"}' EXIT"#,
+        "staged= paired= earlier= summed=",
+        "trap undo EXIT",
         r#"cp "$measured" "$staged""#,
-        r#"reads 0 "$staged" 'test result: ok\. 1 passed; 0 failed; .*'"#,
-        r#"digest="$(sha256sum < "$staged")""#,
+        staged,
+        digest,
         read,
     ]);
     if first {
-        keys.extend(["overlaid", r#"cmp Cargo.lock "$kind/start-form.lock""#]);
+        keys.extend([
+            both,
+            "overlaid",
+            r#"cmp Cargo.lock "$kind/start-form.lock""#,
+        ]);
+    } else {
+        keys.extend(["locked", both]);
     }
     keys.extend([
         r#"sums="$(sha256sum "$kind/start-form.lock" Cargo.lock "$kind/closure.txt")""#,
-        r#"for name in "$copy" "$kept"; do"#,
-        r#"  test ! -L "$name""#,
-        r#"  test ! -e "$name" || test -f "$name""#,
-        "done",
+        r#"if regular "$copy" "$kept" "$pair"; then"#,
+        r#"  (cd "$kind" && sha256sum -c "${pair##*/}") || echo "the earlier pair fails its check" >&2"#,
+        "fi",
+        r#"plain "$copy" "$kept" "$pair""#,
+        r#"summed="$(mktemp "$kind/pair.XXXXXX")""#,
+        r#"printf '%s  %s\n' "${digest%% *}" "${copy##*/}" "${second%% *}" "${kept##*/}" > "$summed""#,
         r#"test ! -e "$copy" || { earlier="$(mktemp "$kind/measure.XXXXXX")"; ln -f "$copy" "$earlier"; }"#,
         r#"mv -f -T "$staged" "$copy""#,
-        r#"mv -f -T "$paired" "$kept" || {"#,
-        r#"  back="$earlier" earlier="#,
-        r#"  if test -n "$back"; then mv -f -T "$back" "$copy"; else rm -f -- "$copy"; fi"#,
-        "  false; }",
-        r#"rm -f -- ${earlier:+"$earlier"}"#,
+        r#"mv -f -T "$paired" "$kept""#,
+        r#"rm -f -- ${earlier:+"$earlier"}; earlier="#,
+        r#"mv -f -T "$summed" "$pair""#,
         "trap - EXIT",
         r#"printf '%s  %s\n' "${digest%% *}" "$copy" "${second%% *}" "$kept""#,
         r#"printf '%s\n' "$sums""#,
@@ -1113,6 +1148,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         (lane.as_str(), check),
         (kept, built),
         (release.as_str(), check),
+        (digest, staged),
     ];
     if (follows.iter()).any(|(line, before)| prior(line) != Some(*before)) {
         return Err("a command stands between a build, its digest hold and its probe".to_owned());
@@ -1164,40 +1200,19 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
     let rebuilt = format!("sha256sum --quiet -c <<<\"$held\"\n{build}reads 101 \"$lane\"");
     let hold = "held=\"$(sha256sum \"$lane\")\"\n";
     let late = format!("{build}{hold}");
-    let regular = "  test ! -e \"$name\" || test -f \"$name\"\n";
-    let restore =
-        "  if test -n \"$back\"; then mv -f -T \"$back\" \"$copy\"; else rm -f -- \"$copy\"; fi\n";
+    let probed = "reads 0 \"$staged\" 'test result: ok\\. 1 passed; 0 failed; .*'\n";
+    let copied = format!("{probed}cp \"$release\" \"$staged\"\n");
+    let both = "regular \"$kind/start-form.lock\" \"$kind/closure.txt\"\n";
     let sums = "printf '%s\\n' \"$sums\"";
-    let summed = "sha256sum \"$kind/start-form.lock\" Cargo.lock \"$kind/closure.txt\"";
+    let listed = "sha256sum \"$kind/start-form.lock\" Cargo.lock \"$kind/closure.txt\"";
     let key = "the block's key lines";
     let between = "a command stands between";
     for (old, planted, refusal) in [
-        (
-            "  CARGO_RESOLVER_LOCKFILE_PATH=",
-            "  CARGO_LOCKFILE_PATH=",
-            key,
-        ),
-        ("for name in $names; do", "for name in; do", key),
-        (toplevel, "", key),
-        (BUILT, profiled, key),
-        (checked, rebuilt.as_str(), between),
-        (hold, late.as_str(), between),
-        (regular, "", key),
-        (restore, "", key),
-        (sums, summed, key),
         (export, exported.as_str(), "the variable stands"),
-        (release, set.as_str(), "the block's key lines"),
-        (
-            measured.as_str(),
-            "measured=\"$(cargo test",
-            "the block's key lines",
-        ),
-        (
-            probe,
-            r#"reads 0 "$measured" 'test result: ok\. .*'"#,
-            "the block's key lines",
-        ),
-        (held, r#"reads 101 "$release""#, "the block's key lines"),
+        (release, set.as_str(), key),
+        (measured.as_str(), "measured=\"$(cargo test", key),
+        (probe, r#"reads 0 "$measured" 'test result: ok\. .*'"#, key),
+        (held, r#"reads 101 "$release""#, key),
         (
             "cargo build --locked ",
             "cargo build ",
@@ -1208,6 +1223,39 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             "\ntrap - EXIT\ncargo build --locked \n",
             "a Cargo command stands behind",
         ),
+        (
+            "  CARGO_RESOLVER_LOCKFILE_PATH=",
+            "  CARGO_LOCKFILE_PATH=",
+            key,
+        ),
+        ("for name in $names; do", "for name in; do", key),
+        ("export GIT_NO_REPLACE_OBJECTS=1\n", "", key),
+        (toplevel, "", key),
+        ("in *[{}]*) echo", "in *[}]*) echo", key),
+        (BUILT, profiled, key),
+        (checked, rebuilt.as_str(), between),
+        (hold, late.as_str(), between),
+        (probed, copied.as_str(), between),
+        ("flock -n 9 ||", "flock 9 ||", key),
+        (
+            "trap undo EXIT",
+            "trap 'rm -f -- \"$staged\" \"$paired\"' EXIT",
+            key,
+        ),
+        (both, "", key),
+        ("plain \"$copy\" \"$kept\" \"$pair\"\n", "", key),
+        (
+            "  (cd \"$kind\" && sha256sum -c",
+            "  (cd \"$kind\" && sha256sum",
+            key,
+        ),
+        (
+            "; earlier=\nmv -f -T \"$summed\"",
+            "\nmv -f -T \"$summed\"",
+            key,
+        ),
+        ("mv -f -T \"$summed\" \"$pair\"\n", "", key),
+        (sums, listed, key),
     ] {
         for (block, first) in [(first, true), (later, false)] {
             let changed = block.replacen(old, planted, 1);
@@ -1232,34 +1280,30 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
     let third = "  | grep -v -x -F 'a line' \\\n  | cmp - \"$kind/closure.txt\"\n";
     let placed = "  mv -T \"$closure\" \"$kind/closure.txt\"\n  mv -T \"$seeded\" \"$kind/start-form.lock\" ||";
     let swapped = "  mv -T \"$seeded\" \"$kind/start-form.lock\"\n  mv -T \"$closure\" \"$kind/closure.txt\" ||";
+    let made = "test -e \"$kind/start-form.lock\" || mkdir \"$kind\"\n";
+    let edges = "-e normal,build,dev --prefix none -f '{p} {f}'";
     for (block, first, old, planted, refusal) in [
-        (
-            later,
-            false,
-            "grep -v -x -F",
-            "grep -v -F",
-            "the block's key lines",
-        ),
+        (later, false, "grep -v -x -F", "grep -v -F", key),
         (
             later,
             false,
             "v0.1.0 (proc-macro)",
             "v0.2.0 (proc-macro)",
-            "the block's key lines",
+            key,
         ),
         (
             later,
             false,
             "(crates/kept-threads) child'",
             "(crates/kept-threads) chile'",
-            "the block's key lines",
+            key,
         ),
         (
             later,
             false,
             "| grep -v -x -F 'kept-threads",
             "| grep -v -F 'kept-threads",
-            "the block's key lines",
+            key,
         ),
         (
             later,
@@ -1269,6 +1313,17 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             key,
         ),
         (later, false, "depends unit-test-attribute ''\n", "", key),
+        (later, false, "\nlocked\nplain", "\nplain", key),
+        (later, false, "regular \"$kind/closure.txt\"\n", "", key),
+        (
+            later,
+            false,
+            edges,
+            "-e normal,build --prefix none -f '{p} {f}'",
+            key,
+        ),
+        (first, true, "  adapted\n", "", key),
+        (first, true, made, "mkdir -p \"$kind\"\n", key),
         (first, true, placed, swapped, key),
         (
             first,
@@ -1285,16 +1340,19 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         let refused = sequenced(&changed, first).unwrap_err();
         assert!(refused.starts_with(refusal), "{old}: {refused}");
     }
-    for name in ["built", "bound", "clean", "reads"] {
+    for name in [
+        "built", "bound", "clean", "reads", "plain", "regular", "undo",
+    ] {
         assert_eq!(function(first, name), function(later, name), "{name}");
     }
     let tail = |block: &'static str| &block[block.find("\nlane=\"$(").expect("the lane build")..];
     let second = "overlaid\ncmp Cargo.lock \"$kind/start-form.lock\"\n";
     assert_eq!(tail(first).matches(LISTING).count(), 1);
     assert_eq!(tail(first).matches(second).count(), 1);
+    assert_eq!(tail(later).matches("\nlocked\n").count(), 1);
     let folded = (tail(first).replacen(LISTING, "", 1).replacen(second, "", 1))
         .replace("$start-$head", "$head-$head");
-    assert_eq!(folded, tail(later));
+    assert_eq!(folded, tail(later).replacen("\nlocked\n", "\n", 1));
     let checks = |block: &str, name: &str, keys: &[&str]| {
         let body = function(block, name).lines();
         let found: Vec<&str> = body.filter(|line| keys.contains(line)).collect();
@@ -1304,14 +1362,18 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         first,
         "clean",
         &[
+            "clean() {",
+            "  local status marked",
             r#"  status="$(git -C "$1" status --porcelain --untracked-files=all)" || return 1"#,
             r#"  marked="$(git -C "$1" ls-files -v | awk '!/^H /')" || return 1"#,
             r#"  test -z "$status$marked" || {"#,
             r#"    { printf 'clean: %s reads\n' "$1"; printf '%s\n' ${status:+"$status"} ${marked:+"$marked"}; } >&2"#,
             "    return 1; }",
             r#"  test "$(git -C "$1" rev-parse HEAD)" = "$head""#,
+            "}",
         ],
     );
+    assert_eq!(function(first, "clean").lines().count(), 9);
     checks(
         first,
         "overlaid",
@@ -1321,11 +1383,44 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             r#"  test -z "$marked" || { printf 'clean: %s reads\n%s\n' "$tree" "$marked" >&2; return 1; }"#,
             r#"    test -f "$tree/$path" && test ! -L "$tree/$path" || exit 1"#,
             r#"    test "$(git hash-object --no-filters -- "$tree/$path")" = "$blob" || exit 1; done || return 1"#,
-            "  cmp <(git -C \"$tree\" status --porcelain -z --untracked-files=all \"$@\" | LC_ALL=C sort -z) \\",
-            r#"      | LC_ALL=C sort -z) || return 1"#,
+            "  found=\"$(git -C \"$tree\" status --porcelain -z --untracked-files=all \"$@\" | LC_ALL=C sort -z \\",
+            "    | sha256sum)\" || return 1",
+            "  wanted=\"$({ printf ' M %s\\0' \"$parent\" \"$volume/warm.rs\" \"$volume/warm_cycle_tests.rs\"",
+            "      git -C \"$root\" ls-tree -r -z --name-only \"$head\" -- \"${overlay[@]}\" | sed -z 's/^/?? /'; } \\",
+            "    | LC_ALL=C sort -z | sha256sum)\" || return 1",
+            r#"  test "$found" = "$wanted" || {"#,
+            r#"    git -C "$tree" status --porcelain --untracked-files=all "$@" >&2; return 1; }"#,
             "  sha256sum --quiet -c <<EOF",
         ],
     );
+    assert_eq!(function(first, "overlaid").matches("<(").count(), 0);
+    let digest = |line: &&str| {
+        (line.get(..64)).is_some_and(|digest| digest.bytes().all(|b| b.is_ascii_hexdigit()))
+    };
+    let stated: Vec<&str> = (function(first, "overlaid").lines().filter(digest))
+        .map(|line| &line[64..])
+        .collect();
+    let files = [
+        "  $tree/$parent",
+        "  $tree/$volume/warm_cycle_tests.rs",
+        "  $tree/$volume/warm.rs",
+    ];
+    assert_eq!(stated, files);
+    checks(
+        first,
+        "packages",
+        &[
+            "packages() {",
+            "  LC_ALL=C awk '/\\r/ || !(/^\\[\\[package\\]\\]$/ || /^(name|version|source|checksum) = \"[^\"]*\"$/ ||",
+            "      /^dependencies = \\[$/ || /^ \"[^\"]*\",$/ || /^\\]$/ || /^version = [0-9]+$/ || /^#/ || /^$/) {",
+            r#"      print "packages: line " NR " stands outside the forms Cargo writes" > "/dev/stderr"; bad = 1; exit }"#,
+            r#"    /^\[\[package\]\]$/ { if (n != "") print n, v, s, c; n = v = s = c = "" }"#,
+            r#"    $1 == "name" { n = $3 } $1 == "version" { v = $3 } $1 == "source" { s = $3 } $1 == "checksum" { c = $3 }"#,
+            r#"    END { if (bad) exit 1; if (n != "") print n, v, s, c }' | LC_ALL=C sort"#,
+            "}",
+        ],
+    );
+    assert_eq!(function(first, "packages").lines().count(), 8);
     checks(
         first,
         "adapted",
@@ -1334,7 +1429,7 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             "  local tracked own change rows added",
             r#"  tracked="$(git -C "$root" cat-file blob "$head:Cargo.lock" | packages)" || return 1"#,
             r#"  own="$(packages < Cargo.lock)" || return 1"#,
-            r#"  change="$(diff <(printf '%s\n' "$tracked") <(printf '%s\n' "$own"))" || test "$?" = 1 || return 1"#,
+            r#"  change="$(diff /dev/fd/3 /dev/fd/4 3<<<"$tracked" 4<<<"$own")" || test "$?" = 1 || return 1"#,
             r#"  rows="$(grep '^[<>]' <<<"$change")" || test "$?" = 1 || return 1"#,
             r#"  printf 'adapted: packages left out (<) and packages added or moved (>):\n%s\n' "$rows" >&2"#,
             r#"  added="$(grep -c '^>' <<<"$rows")" || test "$?" = 1 || return 1"#,
@@ -1351,43 +1446,84 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             "  local found",
             r#"  case $'\n'"$listed" in *$'\n'"$1 v"*) ;; *) return 0 ;; esac"#,
             "  found=\"$(cargo tree --locked -p \"$1\" -e normal,build,dev --target all --all-features --depth 1 \\",
-            "    --prefix none -f '{p}' | awk 'NR > 1 { print $1 }' | LC_ALL=C sort -u | paste -s -d ' ')\" || return 1",
+            "    --prefix none -f '{p}' | sed -e 1d -e 's/ (\\*)$//' | LC_ALL=C sort -u | awk '{ print $1 }' \\",
+            "    | paste -s -d ' ')\" || return 1",
             r#"  test "$found" = "$2" || {"#,
             r#"    printf 'depends: Cargo resolves %s with the dependencies: %s\n' "$1" "$found" >&2"#,
             "    return 1; }",
             "}",
         ],
     );
-    assert_eq!(function(later, "depends").lines().count(), 9);
-    let digest = |line: &&str| {
-        (line.get(..64)).is_some_and(|digest| digest.bytes().all(|b| b.is_ascii_hexdigit()))
-    };
-    let stated: Vec<&str> = (function(first, "overlaid").lines().filter(digest))
-        .map(|line| &line[64..])
-        .collect();
-    let files = [
-        "  $tree/$parent",
-        "  $tree/$volume/warm_cycle_tests.rs",
-        "  $tree/$volume/warm.rs",
-    ];
-    assert_eq!(stated, files);
+    assert_eq!(function(later, "depends").lines().count(), 10);
+    checks(
+        later,
+        "locked",
+        &[
+            "locked() {",
+            "  local blob",
+            "  test -f Cargo.lock && test ! -L Cargo.lock || return 1",
+            r#"  blob="$(git rev-parse --verify "$head:Cargo.lock")" || return 1"#,
+            r#"  test "$(git hash-object --no-filters Cargo.lock)" = "$blob""#,
+            "}",
+        ],
+    );
+    assert_eq!(function(later, "locked").lines().count(), 6);
     checks(
         first,
         "reads",
         &[
             "reads() {",
             r#"  local want="$1" file="$2" text code=0 line"#,
-            "  text=\"$(timeout 300 \"$file\" --ignored --exact \"$probe\" 2>&1 | head -c 65536 \\",
-            "    | LC_ALL=C awk '{ n += length($0) + 1; print } END { exit n < 65536 ? 0 : 3 }')\" || code=$?",
+            "  text=\"$(timeout -k 5 300 \"$file\" --ignored --exact \"$probe\" 2>&1 | head -c 65536",
+            "    code=$?; printf x; exit \"$code\")\" || code=$?",
+            r#"  text="${text%x}""#,
             r#"  printf '%s\nexit %s\n' "$text" "$code" >&2"#,
             r#"  test "$code" = "$want" || return 1"#,
+            r#"  test "$(printf '%s' "$text" | wc -c)" -lt 65536 || return 1"#,
             r#"  test "$(grep -c '^test result: ' <<<"$text")" = 1 || return 1"#,
             "  shift 2",
             r#"  for line; do grep -qx -- "$line" <<<"$text" || return 1; done"#,
             "}",
         ],
     );
-    assert_eq!(function(first, "reads").lines().count(), 10);
+    assert_eq!(function(first, "reads").lines().count(), 12);
+    checks(
+        first,
+        "plain",
+        &[
+            "plain() {",
+            "  local name",
+            "  for name; do",
+            r#"    test ! -L "$name" && { test ! -e "$name" || test -f "$name"; } || return 1"#,
+            "  done",
+            "}",
+        ],
+    );
+    checks(
+        first,
+        "regular",
+        &[
+            "regular() {",
+            "  local name",
+            r#"  for name; do test -f "$name" && test ! -L "$name" || return 1; done"#,
+            "}",
+        ],
+    );
+    checks(
+        first,
+        "undo",
+        &[
+            "undo() {",
+            r#"  if test -n "$staged" && test ! -e "$staged" && test -e "$paired"; then"#,
+            r#"    if test -n "$earlier"; then mv -f -T "$earlier" "$copy" || earlier=; else rm -f -- "$copy"; fi"#,
+            "  fi",
+            r#"  rm -f -- ${staged:+"$staged"} ${paired:+"$paired"} ${earlier:+"$earlier"} ${summed:+"$summed"}"#,
+            "}",
+        ],
+    );
+    for (name, count) in [("plain", 6), ("regular", 4), ("undo", 6)] {
+        assert_eq!(function(first, name).lines().count(), count, "{name}");
+    }
     let traded = first
         .replacen(
             "cargo metadata --format-version",
@@ -1397,6 +1533,477 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         .replacen("cargo build --locked ", "cargo build ", 1);
     let refused = sequenced(&traded, true).unwrap_err();
     assert!(refused.starts_with("a Cargo command carries"), "{refused}");
+}
+
+fn ran(
+    dir: &std::path::Path,
+    script: &str,
+    set: &[(&str, &std::ffi::OsStr)],
+) -> (Option<i32>, String) {
+    let mut bash = std::process::Command::new("bash");
+    bash.arg("-c").arg(script).current_dir(dir);
+    for (name, _) in std::env::vars_os() {
+        let inherited = name.to_string_lossy();
+        if inherited.starts_with("GIT_") || inherited == VARIABLE {
+            bash.env_remove(&name);
+        }
+    }
+    bash.env("GIT_CONFIG_GLOBAL", "/dev/null");
+    bash.env("GIT_CONFIG_SYSTEM", "/dev/null");
+    bash.envs(set.iter().copied());
+    let output = output_quiet(&mut bash).expect("bash starts");
+    let text = [output.stdout, output.stderr].concat();
+    (
+        output.status.code(),
+        String::from_utf8_lossy(&text).into_owned(),
+    )
+}
+
+fn os(text: &str) -> &std::ffi::OsStr {
+    std::ffi::OsStr::new(text)
+}
+
+fn executable(path: &std::path::Path, text: &str) {
+    std::fs::write(path, text).unwrap();
+    std::fs::set_permissions(path, PermissionsExt::from_mode(0o755)).unwrap();
+}
+
+fn held_by(kind: &std::path::Path) -> Vec<(String, String)> {
+    let mut held: Vec<(String, String)> = (std::fs::read_dir(kind).unwrap())
+        .map(|entry| {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            let plain = std::fs::symlink_metadata(&path).unwrap().is_file();
+            let text = match plain {
+                true => std::fs::read_to_string(&path).unwrap(),
+                false => "no regular file".to_owned(),
+            };
+            (name, text.lines().next().unwrap_or("").to_owned())
+        })
+        .collect();
+    held.sort();
+    held
+}
+
+fn verifies(kind: &std::path::Path) -> bool {
+    let Ok(pair) = std::fs::read_to_string(kind.join("pair-T-H.sha256")) else {
+        return false;
+    };
+    let rows: Vec<(&str, &str)> = (pair.lines())
+        .filter_map(|line| line.split_once("  "))
+        .collect();
+    let names: Vec<&str> = rows.iter().map(|(_, name)| *name).collect();
+    names == ["measure-T-H", "bind-T-H"]
+        && rows.iter().all(|(digest, name)| {
+            (std::fs::read(kind.join(name))).is_ok_and(|bytes| sha256_of(&bytes) == *digest)
+        })
+}
+
+#[test]
+fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_what_it_refuses() {
+    let [first, later] = blocks();
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let strict = "set -e -o pipefail\n";
+    let package = |name: &str| format!("[[package]]\nname = \"{name}\"\nversion = \"1\"\n\n");
+    let exits_2 = "#!/bin/sh\nexit 2\n";
+
+    let adapted = dir.join("adapted");
+    std::fs::create_dir_all(adapted.join("bin")).unwrap();
+    let script = [
+        strict,
+        "root=. head=x\ngit() { cat tracked.lock; }\n",
+        function(first, "packages"),
+        function(first, "adapted"),
+        "PATH=\"$STUBS$PATH\" adapted\n",
+    ]
+    .concat();
+    let stubs = format!("{}:", adapted.join("bin").display());
+    let (both, one) = (package("a") + &package("b"), package("a"));
+    let spelled = "[[package]]\nname = \"a\"\nversion = \"1\"\ndependencies=[\n \"b\",\n]\n\n";
+    let rows = [
+        ("a package left out", &both, one.clone(), None, true),
+        (
+            "a package added",
+            &both,
+            package("a") + &package("c"),
+            None,
+            false,
+        ),
+        (
+            "a diff that exits 2",
+            &both,
+            one.clone(),
+            Some("diff"),
+            false,
+        ),
+        (
+            "a grep that exits 2",
+            &both,
+            one.clone(),
+            Some("grep"),
+            false,
+        ),
+        ("dependencies=[", &both, spelled.to_owned(), None, false),
+        (
+            "a leading blank",
+            &both,
+            spelled.replace("dependencies=[", "  dependencies = ["),
+            None,
+            false,
+        ),
+        (
+            "CRLF line ends",
+            &both,
+            one.replace('\n', "\r\n"),
+            None,
+            false,
+        ),
+        (
+            "a tracked name=",
+            &both.replace("name = ", "name="),
+            one.clone(),
+            None,
+            false,
+        ),
+    ];
+    for (row, tracked, own, stub, passes) in rows {
+        std::fs::write(adapted.join("tracked.lock"), tracked).unwrap();
+        std::fs::write(adapted.join("Cargo.lock"), own).unwrap();
+        if let Some(name) = stub {
+            executable(&adapted.join("bin").join(name), exits_2);
+        }
+        let set = match stub {
+            Some(_) => stubs.as_str(),
+            None => "",
+        };
+        let (code, output) = ran(&adapted, &script, &[("STUBS", os(set))]);
+        assert_eq!(code == Some(0), passes, "{row}: {output}");
+        let guarded = output.contains("stands outside the forms Cargo writes");
+        assert_eq!(
+            guarded,
+            stub.is_none() && !passes && row != "a package added",
+            "{row}"
+        );
+        if let Some(name) = stub {
+            std::fs::remove_file(adapted.join("bin").join(name)).unwrap();
+        }
+    }
+
+    let reads = dir.join("reads");
+    std::fs::create_dir(&reads).unwrap();
+    let line = "test result: ok. 1 passed; 0 failed; x";
+    for (bytes, exit, want, passes) in [
+        (100, 0, 0, true),
+        (65_535, 0, 0, true),
+        (65_536, 0, 0, false),
+        (70_000, 0, 0, false),
+        (100, 3, 0, false),
+        (100, 101, 101, true),
+    ] {
+        let filler = bytes - line.len() - 1;
+        let probe = format!(
+            "#!/bin/bash\nhead -c {filler} /dev/zero | tr '\\0' a\nprintf '\\n{line}'\nexit {exit}\n"
+        );
+        executable(&reads.join("probe"), &probe);
+        let script = [
+            strict,
+            "probe=x\n",
+            function(later, "reads"),
+            &format!("reads {want} \"$PWD/probe\" 'test result: ok\\. 1 passed; 0 failed; .*'\n"),
+        ]
+        .concat();
+        let (code, output) = ran(&reads, &script, &[]);
+        assert_eq!(
+            code == Some(0),
+            passes,
+            "{bytes} bytes, exit {exit}: {output}"
+        );
+    }
+
+    let depends = dir.join("depends");
+    std::fs::create_dir_all(depends.join("bin")).unwrap();
+    let cargo = "#!/bin/sh\ntest -n \"$ROWS\" || exit 101\ncat \"$ROWS\"\n";
+    executable(&depends.join("bin/cargo"), cargo);
+    let script = [
+        strict,
+        "PATH=\"$PWD/bin:$PATH\"\nlisted=\"$LISTED\"\n",
+        function(later, "depends"),
+        DEPENDS[1],
+        "\n",
+    ]
+    .concat();
+    let named = "kept-threads v0.1.0 (crates/kept-threads) child";
+    let own = "kept-threads v0.1.0 (/root/crates/kept-threads)\n";
+    let listed = depends.join("rows");
+    for (row, rows, names, resolves, passes) in [
+        (
+            "the recorded set",
+            "libc v0.2.191\nloom v0.7.2\n",
+            named,
+            true,
+            true,
+        ),
+        (
+            "one package listed twice",
+            "libc v0.2.191\nloom v0.7.2\nlibc v0.2.191 (*)\n",
+            named,
+            true,
+            true,
+        ),
+        (
+            "two packages of one name",
+            "libc v0.2.189\nlibc v0.2.191\nloom v0.7.2\n",
+            named,
+            true,
+            false,
+        ),
+        (
+            "a third dependency",
+            "libc v0.2.191\nloom v0.7.2\nquote v1.0.47\n",
+            named,
+            true,
+            false,
+        ),
+        (
+            "an unnamed crate",
+            "",
+            "other v1 (crates/other)",
+            false,
+            true,
+        ),
+        ("Cargo fails", "", named, false, false),
+    ] {
+        std::fs::write(&listed, [own, rows].concat()).unwrap();
+        let read = match resolves {
+            true => listed.as_os_str(),
+            false => os(""),
+        };
+        let set = [("LISTED", os(names)), ("ROWS", read)];
+        let (code, output) = ran(&depends, &script, &set);
+        assert_eq!(code == Some(0), passes, "{row}: {output}");
+        let twice = output.contains("with the dependencies: libc libc loom");
+        assert_eq!(twice, row == "two packages of one name", "{row}: {output}");
+    }
+
+    let renames = dir.join("renames");
+    let kind = renames.join("kind");
+    let from = later.find("regular \"$kind/start-form.lock\" \"$kind/closure.txt\"\nsums=");
+    let segment = &later[from.expect("the tail's first read of the kind")..];
+    let staging = concat!(
+        "kind=\"$PWD/kind\"\ncd tree\n",
+        "copy=\"$kind/measure-T-H\" kept=\"$kind/bind-T-H\" pair=\"$kind/pair-T-H.sha256\"\n",
+        "staged= paired= earlier= summed=\ntrap undo EXIT\n",
+        "staged=\"$(mktemp \"$kind/measure.XXXXXX\")\"\necho \"$BUILD-measure\" > \"$staged\"\n",
+        "digest=\"$(sha256sum < \"$staged\")\"\n",
+        "paired=\"$(mktemp \"$kind/bind.XXXXXX\")\"\necho \"$BUILD-binder\" > \"$paired\"\n",
+        "second=\"$(sha256sum < \"$paired\")\"\n",
+    );
+    let helpers = [
+        function(later, "plain"),
+        function(later, "regular"),
+        function(later, "undo"),
+    ]
+    .concat();
+    let fresh = || {
+        let _ = std::fs::remove_dir_all(&renames);
+        std::fs::create_dir_all(renames.join("tree")).unwrap();
+        std::fs::create_dir(&kind).unwrap();
+        for file in [
+            "kind/start-form.lock",
+            "kind/closure.txt",
+            "tree/Cargo.lock",
+        ] {
+            std::fs::write(renames.join(file), "kept\n").unwrap();
+        }
+    };
+    let published = |build: &str, setup: &str| {
+        let script = [strict, &helpers, staging, setup, "\n", segment, "\n"].concat();
+        ran(&renames, &script, &[("BUILD", os(build))])
+    };
+    let copies = |kind: &std::path::Path| {
+        let of = |name: &str| {
+            let held = held_by(kind);
+            let found = held.iter().find(|(held, _)| held == name);
+            found.map(|(_, text)| text.clone())
+        };
+        (of("measure-T-H"), of("bind-T-H"), held_by(kind).len())
+    };
+    let pair = |build: &str| {
+        (
+            Some(format!("{build}-measure")),
+            Some(format!("{build}-binder")),
+            5,
+        )
+    };
+    let stopped = |signal: &str| {
+        format!(
+            "mv() {{ case \"$3\" in *bind.*) kill -{signal} $$; sleep 0.2 ;; *) command mv \"$@\" ;; esac; }}"
+        )
+    };
+    let failing = "mv() { case \"$3\" in *bind.*) return 1 ;; *) command mv \"$@\" ;; esac; }";
+
+    fresh();
+    let (code, output) = published("first", ":");
+    assert_eq!((code, copies(&kind)), (Some(0), pair("first")), "{output}");
+    assert!(
+        verifies(&kind) && !output.contains("measure-T-H: OK"),
+        "{output}"
+    );
+    let (code, output) = published("second", ":");
+    assert_eq!((code, copies(&kind)), (Some(0), pair("second")), "{output}");
+    assert!(
+        verifies(&kind) && output.contains("measure-T-H: OK"),
+        "{output}"
+    );
+    let (code, output) = published("third", failing);
+    assert_eq!((code, copies(&kind)), (Some(1), pair("second")), "{output}");
+    assert!(verifies(&kind));
+    let (code, output) = published("fourth", &stopped("TERM"));
+    assert_eq!((code, copies(&kind)), (None, pair("second")), "{output}");
+    assert!(verifies(&kind));
+    let (code, output) = published("fifth", &stopped("KILL"));
+    let halved = (
+        Some("fifth-measure".to_owned()),
+        Some("second-binder".to_owned()),
+        8,
+    );
+    assert_eq!((code, copies(&kind)), (None, halved), "{output}");
+    assert!(!verifies(&kind));
+    let (code, output) = published("sixth", ":");
+    let replaced = (pair("sixth").0, pair("sixth").1, 8);
+    assert_eq!((code, copies(&kind)), (Some(0), replaced), "{output}");
+    assert!(
+        verifies(&kind) && output.contains("the earlier pair fails its check"),
+        "{output}"
+    );
+
+    for (row, setup, measure) in [
+        ("no earlier copy, a failed rename", failing, None),
+        (
+            "a directory at the binder's name",
+            "echo old-measure > \"$copy\"; mkdir \"$kept\"",
+            Some("old-measure"),
+        ),
+        (
+            "a link at the measure's name",
+            "ln -s nowhere \"$copy\"",
+            Some("no regular file"),
+        ),
+        ("no kept lock", "rm \"$kind/start-form.lock\"", None),
+        (
+            "a FIFO at the listing's name",
+            "rm \"$kind/closure.txt\"; mkfifo \"$kind/closure.txt\"",
+            None,
+        ),
+    ] {
+        fresh();
+        let (code, output) = published("new", setup);
+        assert_eq!(code, Some(1), "{row}: {output}");
+        assert_eq!(copies(&kind).0.as_deref(), measure, "{row}: {output}");
+        let staged = |(name, _): &(String, String)| name.contains('.') && !name.contains('-');
+        let left: Vec<String> = (held_by(&kind).into_iter().filter(staged))
+            .map(|(name, _)| name)
+            .collect();
+        assert_eq!(left, ["closure.txt"], "{row}");
+        assert!(!verifies(&kind), "{row}");
+    }
+
+    let held = dir.join("held");
+    std::fs::create_dir_all(held.join("kind")).unwrap();
+    let from = later
+        .find("plain \"$kind/.publish.lock\"\n")
+        .expect("the lock");
+    let to = later.find("\nlisted=").expect("the listing");
+    let lock = [
+        strict,
+        "kind=\"$PWD/kind\"\n",
+        function(later, "plain"),
+        &later[from..to],
+        "\n",
+    ]
+    .concat();
+    let twice = [
+        &lock,
+        "bash -c \"$INNER\" && exit 9\nexec 9>&-\nbash -c \"$INNER\"\n",
+    ]
+    .concat();
+    let (code, output) = ran(&held, &twice, &[("INNER", os(&lock))]);
+    assert_eq!(code, Some(0), "{output}");
+    assert_eq!(output.matches("another run holds ").count(), 1, "{output}");
+    std::fs::remove_file(held.join("kind/.publish.lock")).unwrap();
+    symlink("elsewhere", held.join("kind/.publish.lock")).unwrap();
+    let (code, output) = ran(&held, &lock, &[]);
+    assert_eq!(code, Some(1), "{output}");
+    assert!(!held.join("kind/elsewhere").exists());
+
+    let made = concat!(
+        "set -e\ngit init -q repo\ncd repo\n",
+        "c() { git -c user.name=n -c user.email=e@e -c commit.gpgsign=false commit -q \"$@\"; }\n",
+        "echo real > file\necho kept > Cargo.lock\ngit add file Cargo.lock\nc -m real\n",
+        "real=\"$(git rev-parse HEAD)\"\necho forged > file\nc -a -m forged\n",
+        "git replace \"$real\" \"$(git rev-parse HEAD)\"\ngit checkout -q --detach \"$real\"\n",
+        "mkdir sub\ncp -r ../repo '../re{po}'\ngit cat-file blob HEAD:file\n",
+    );
+    let (code, output) = ran(dir, made, &[]);
+    assert_eq!((code, output.trim_end()), (Some(0), "forged"));
+    let repo = dir.join("repo");
+    let top = &later[..later
+        .find("export CARGO_TERM_COLOR")
+        .expect("the first export")];
+    assert!(top.ends_with("esac\n") && top.contains("export GIT_NO_REPLACE_OBJECTS=1\n"));
+    let script = [top, "git cat-file blob HEAD:file\n"].concat();
+    let git_dir = repo.join(".git");
+    for (row, at, set, code, text) in [
+        ("plain", "repo", vec![], Some(0), "real\n"),
+        (
+            "GIT_DIR",
+            "repo",
+            vec![
+                ("GIT_DIR", git_dir.as_os_str()),
+                ("GIT_WORK_TREE", repo.as_os_str()),
+            ],
+            Some(1),
+            "the environment sets GIT_DIR\n",
+        ),
+        (
+            "the caller's replacement switch",
+            "repo",
+            vec![("GIT_NO_REPLACE_OBJECTS", os("1"))],
+            Some(1),
+            "the environment sets GIT_NO_REPLACE_OBJECTS\n",
+        ),
+        ("a subdirectory", "repo/sub", vec![], Some(1), ""),
+        (
+            "a brace",
+            "re{po}",
+            vec![],
+            Some(1),
+            "the checkout's path holds a brace\n",
+        ),
+    ] {
+        let (ended, output) = ran(&dir.join(at), &script, &set);
+        assert_eq!((ended, output.as_str()), (code, text), "{row}");
+    }
+
+    let locked = [
+        strict,
+        "export GIT_NO_REPLACE_OBJECTS=1\nhead=\"$(git rev-parse HEAD)\"\n",
+        function(later, "locked"),
+    ]
+    .concat();
+    let marked = "git update-index --assume-unchanged Cargo.lock\necho more >> Cargo.lock\n";
+    let linked = "cp Cargo.lock ../kept.lock\nln -sf ../kept.lock Cargo.lock\n";
+    for (row, setup, code) in [
+        ("the committed lock", "", Some(0)),
+        ("a marked and changed lock", marked, Some(1)),
+        ("a link at the lock's name", linked, Some(1)),
+    ] {
+        let (ended, output) = ran(&repo, &[&locked, setup, "locked\n"].concat(), &[]);
+        assert_eq!(ended, code, "{row}: {output}");
+        let restore = "git update-index --no-assume-unchanged Cargo.lock\nrm -f Cargo.lock\ngit checkout -q -- Cargo.lock\n";
+        assert_eq!(ran(&repo, restore, &[]).0, Some(0), "{row}");
+    }
 }
 
 #[test]
@@ -1409,6 +2016,7 @@ fn the_probe_fails_with_the_tick_it_found_in_a_build_that_reads_another_tick_tha
         "}\n",
     );
     assert_eq!(include_str!("measure.rs").matches(body).count(), 1);
+    assert!(!include_str!("measure.rs").contains("/*"));
     let found = crate::storage::warm_cycle::install_run();
     let ended = std::panic::catch_unwind(super::measure::built_at_the_shipped_tick);
     if found == SHIPPED_INSTALL_RUN {
