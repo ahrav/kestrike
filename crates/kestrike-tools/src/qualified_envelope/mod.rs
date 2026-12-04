@@ -1,3 +1,6 @@
+//! [`run`] serves the tool's commands `asan` and `qemu` on the standard streams, and [`envelope`]
+//! returns the envelope those commands write.
+//!
 //! The module checks a lane's committed measurement, run host, guest settings and deadlines against
 //! the rules for `asan` or `qemu`, and reports one sentence per gap in rule order.
 //!

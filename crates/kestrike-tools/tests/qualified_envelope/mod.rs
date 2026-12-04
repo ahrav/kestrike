@@ -1,11 +1,11 @@
 #![cfg(target_os = "linux")]
-//! Each case runs `qualified-envelope` through the Cargo-built `kestrike-tools` binary with the
-//! checkout as its top.
+//! The cases start the Cargo-built `kestrike-tools` binary as `qualified-envelope`, with the checkout
+//! as its top unless a case names a scratch top.
 
 use std::ffi::OsString;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, symlink};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -50,6 +50,13 @@ impl Scratch {
 
     fn planted(&self, name: &str, bytes: &[u8]) -> PathBuf {
         let path = self.0.join(name);
+        if let Some(parent) = path.parent() {
+            DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(parent)
+                .expect("the planted file's directory is made");
+        }
         OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -59,6 +66,23 @@ impl Scratch {
             .expect("the planted file is written");
         path
     }
+}
+
+const ASAN_MEASURED: &str = r#"{"domain": "asan", "date": "2026-10-16", "host": "stub", "cpus": 4,
+    "memory_mib": 12288, "build_seconds": 175, "run_seconds": 61, "build_peak_rss_mib": 3468,
+    "peak_rss_mib": 8815}"#;
+const QEMU_MEASURED: &str = r#"{"domain": "qemu", "date": "2026-10-16", "host": {"machine": "x86_64",
+    "runners": ["kestrike-heavy-1", "kestrike-heavy-2"], "accel": "kvm"}, "guest": {"cpus": 2,
+    "memory_mib": 2048, "backing_mib": 64}, "cpus": 4, "memory_mib": 12288, "handshake_seconds": 40,
+    "run_seconds": 30, "build_peak_rss_mib": 3500, "peak_rss_mib": 3000}"#;
+
+fn asan_top() -> Scratch {
+    let top = Scratch::new();
+    top.planted(
+        "verification/asan/measurement.json",
+        ASAN_MEASURED.as_bytes(),
+    );
+    top
 }
 
 impl Drop for Scratch {
@@ -130,7 +154,7 @@ fn asan_args(scratch: &Scratch, build_minutes: &str) -> Vec<OsString> {
         "rustc (stub)",
         "--llvm",
         "22.1.8",
-        "--build-minutes",
+        "--build",
         build_minutes,
         "--run-minutes",
         "20",
@@ -147,7 +171,7 @@ fn member<'a>(envelope: &'a Object, name: &str) -> &'a Value {
 }
 
 /// The run's attempt and id are its `GITHUB_RUN_ATTEMPT` and `GITHUB_RUN_ID`, and `local` where a
-/// variable is unset or empty. When the build deadline falls below the committed measurement's
+/// variable is unset or empty. When the build deadline falls below the planted measurement's
 /// basis, the command writes the refusal's line on standard error alone and exits 1.
 #[test]
 fn the_command_writes_json_or_reports_its_refusal() {
@@ -165,8 +189,8 @@ fn the_command_writes_json_or_reports_its_refusal() {
             local.clone(),
         ),
     ] {
-        let scratch = Scratch::new();
-        let ran = started(&asan_args(&scratch, "15"), environ);
+        let top = asan_top();
+        let ran = started_on(&top.0, &asan_args(&top, "15"), environ);
         assert_eq!(
             (ran.status.code(), text(ran.stderr)),
             (Some(0), String::new()),
@@ -182,8 +206,8 @@ fn the_command_writes_json_or_reports_its_refusal() {
             "{environ:?}"
         );
     }
-    let scratch = Scratch::new();
-    let ran = started(&asan_args(&scratch, "1"), &[]);
+    let top = asan_top();
+    let ran = started_on(&top.0, &asan_args(&top, "1"), &[]);
     assert_eq!(
         (ran.status.code(), text(ran.stdout), text(ran.stderr)),
         (
@@ -200,7 +224,14 @@ fn sorted(value: &Value) -> String {
 }
 
 fn parsed(written: &[u8]) -> Value {
-    json::parse(std::str::from_utf8(written).expect("UTF-8")).expect("the envelope is JSON")
+    let text = std::str::from_utf8(written).expect("UTF-8");
+    let parsed = json::parse(text).expect("the envelope is JSON");
+    assert_eq!(
+        format!("{}\n", json::indented_by_nonfinite(&parsed, 2)),
+        text,
+        "the envelope stands with sorted keys at an indent of 2 and one line feed"
+    );
+    parsed
 }
 
 fn at<'a>(written: &'a Value, path: &[&str]) -> &'a Value {
@@ -240,23 +271,46 @@ fn recorded_line<'a>(text: &'a str, prefix: &str) -> &'a str {
     value
 }
 
+/// For a stale `--lineage`, the command names `record` in its refusal.
+fn stale(top: &Path, args: &[OsString], record: &Path) {
+    let lineage = args
+        .iter()
+        .position(|arg| arg == "--lineage")
+        .expect("the arguments name a lineage");
+    let mut stale = args.to_vec();
+    stale[lineage + 1] = "e".repeat(64).into();
+    let ran = started_on(top, &stale, &[]);
+    let line = format!(
+        "qualified-envelope: the lineage {} is not unrecorded, the identity of {}; the record is stale\n",
+        "e".repeat(64),
+        record.display()
+    );
+    assert_eq!(
+        (ran.status.code(), text(ran.stdout), text(ran.stderr)),
+        (Some(1), String::new(), line)
+    );
+}
+
 #[test]
 fn each_asan_option_reaches_its_member_of_the_envelope() {
-    let scratch = Scratch::new();
-    let ran = started(&asan_args(&scratch, "15"), &[]);
+    let top = asan_top();
+    let args = asan_args(&top, "15");
+    let ran = started_on(&top.0, &args, &[]);
     assert_eq!(ran.status.code(), Some(0), "{}", text(ran.stderr));
     let written = parsed(&ran.stdout);
     let string = |value: &str| Value::String(Text::from(value));
-    let runtime = scratch.0.join("librustc-nightly_rt.asan.a");
-    let record = scratch.0.join("x86_64-unknown-linux-gnu-native-asan");
-    let install = record.strip_prefix(tree()).unwrap_or(&record).to_owned();
+    let runtime = top.0.join("librustc-nightly_rt.asan.a");
+    let record = top.0.join("x86_64-unknown-linux-gnu-native-asan");
+    let install = record
+        .strip_prefix(&top.0)
+        .expect("the record lies under the top");
     for (path, expected) in [
         (&["domain"][..], string("asan")),
         (&["target"][..], string("x86_64-unknown-linux-gnu")),
         (&["rustflags"][..], string("-Zsanitizer=address")),
         (&["sanitizer"][..], string("address")),
-        (&["install"][..], string(utf8(&install))),
-        (&["generated"][..], string(utf8(&scratch.0))),
+        (&["install"][..], string(utf8(install))),
+        (&["generated"][..], string(utf8(&top.0))),
         (
             &["generator"][..],
             string("bindgen 0.73.2, clang version 15.0.7, rustfmt 1.10.0-stable"),
@@ -291,10 +345,9 @@ fn each_asan_option_reaches_its_member_of_the_envelope() {
     ] {
         assert_eq!(sorted(at(&written, path)), sorted(&expected), "{path:?}");
     }
-    assert_eq!(
-        sorted(at(&written, &["measured"])),
-        sorted(&measured(Domain::Asan))
-    );
+    let planted = json::parse(ASAN_MEASURED).expect("the planted measurement is JSON");
+    assert_eq!(sorted(at(&written, &["measured"])), sorted(&planted));
+    stale(&top.0, &args, &record);
 }
 
 /// `assigned` returns the value of the one line `<name>=<digits>` of the lane script.
@@ -441,16 +494,36 @@ fn qemu_args(options: &[(&str, &str)]) -> Vec<OsString> {
 #[test]
 fn a_top_without_the_qemu_measurement_refuses_its_read() {
     let scratch = Scratch::new();
-    let ran = started_on(&scratch.0, &qemu_args(&QEMU_PLACEHOLDERS), &[]);
+    let links = Scratch::new();
+    let link = links.0.join("top");
+    symlink(&scratch.0, &link).expect("the link to the top is made");
     let path = scratch.0.join("verification/qemu/measurement.json");
+    for top in [&scratch.0, &link] {
+        let ran = started_on(top, &qemu_args(&QEMU_PLACEHOLDERS), &[]);
+        assert_eq!(
+            (ran.status.code(), text(ran.stdout), text(ran.stderr)),
+            (
+                Some(1),
+                String::new(),
+                format!(
+                    "qualified-envelope: unreadable measurement {}: No such file or directory (os error 2)\n",
+                    path.display()
+                )
+            ),
+            "{}",
+            top.display()
+        );
+    }
+    let absent = links.0.join("absent");
+    let ran = started_on(&absent, &qemu_args(&QEMU_PLACEHOLDERS), &[]);
     assert_eq!(
         (ran.status.code(), text(ran.stdout), text(ran.stderr)),
         (
             Some(1),
             String::new(),
             format!(
-                "qualified-envelope: unreadable measurement {}: No such file or directory (os error 2)\n",
-                path.display()
+                "qualified-envelope: the top {} does not resolve: No such file or directory (os error 2)\n",
+                absent.display()
             )
         )
     );
@@ -462,7 +535,19 @@ fn each_qemu_option_reaches_its_member_of_the_envelope() {
     let installs = format!("{generated}/installs/x86_64-unknown-linux-gnu-x86-64-v2");
     let record = read(&installs);
     let output = recorded_line(&record, "Output: ");
-    let bindings = read(&format!("{generated}/outputs/{output}/bindings.rs"));
+    let outputs = format!("{generated}/outputs/{output}");
+    let bindings = read(&format!("{outputs}/bindings.rs"));
+    let top = Scratch::new();
+    top.planted(&installs, record.as_bytes());
+    top.planted(&format!("{outputs}/bindings.rs"), bindings.as_bytes());
+    top.planted(
+        "scripts/test-inventory.json",
+        read("scripts/test-inventory.json").as_bytes(),
+    );
+    top.planted(
+        "verification/qemu/measurement.json",
+        QEMU_MEASURED.as_bytes(),
+    );
     let (target, _) = recorded_line(&record, "Target: ")
         .split_once(". ")
         .expect("the target ends at a full stop");
@@ -490,7 +575,7 @@ fn each_qemu_option_reaches_its_member_of_the_envelope() {
     );
     let executable = scratch.planted("kestrike-0123abcd", b"\x7fELF test executable");
     let initrd = scratch.planted("guest-initrd.img", b"070701 base and appended archives");
-    let measured = measured(Domain::Qemu);
+    let measured = json::parse(QEMU_MEASURED).expect("the planted measurement is JSON");
     let host = |name: &str| match at(&measured, &["host", name]) {
         Value::String(value) => value.to_str().expect("UTF-8").to_owned(),
         Value::Array(runners) => match &runners[0] {
@@ -526,10 +611,10 @@ fn each_qemu_option_reaches_its_member_of_the_envelope() {
         ("cpus", &cpus),
         ("memory-mib", &memory),
         ("backing-mib", &backing),
-        ("handshake-minutes", &handshake_text),
+        ("handshake", &handshake_text),
         ("run-minutes", &run_text),
     ]);
-    let ran = started(&args, &[]);
+    let ran = started_on(&top.0, &args, &[]);
     assert_eq!(ran.status.code(), Some(0), "{}", text(ran.stderr));
     let written = parsed(&ran.stdout);
     let string = |value: &str| Value::String(Text::from(value));
@@ -550,10 +635,7 @@ fn each_qemu_option_reaches_its_member_of_the_envelope() {
         (&["install"][..], string(&installs)),
         (
             &["generated"][..],
-            string(&format!(
-                "{}/{generated}/outputs/{output}",
-                tree().display()
-            )),
+            string(&format!("{}/{outputs}", top.0.display())),
         ),
         (&["artifact"][..], reference.clone()),
         (
@@ -591,6 +673,7 @@ fn each_qemu_option_reaches_its_member_of_the_envelope() {
         assert_eq!(sorted(at(&written, path)), sorted(&expected), "{path:?}");
     }
     assert_eq!(sorted(at(&written, &["measured"])), sorted(&measured));
+    stale(&top.0, &args, &top.0.join(&installs));
 }
 
 fn help(word: Option<&str>) -> String {
@@ -636,11 +719,12 @@ fn each_usage_fault_exits_2_with_the_script_s_words_behind_error() {
     };
     assert_eq!(rows.len(), 26);
     let usages = [None, Some("asan"), Some("qemu")].map(|word| {
-        let usage = help(word)
+        let help = help(word);
+        let usage = help
             .split_once("\n\n")
             .map(|(usage, _)| usage.to_owned())
             .expect("the help opens with the usage");
-        (word.unwrap_or("top"), usage)
+        (word.unwrap_or("top"), usage, help)
     });
     for row in rows {
         let row = object(row, "a row");
@@ -660,10 +744,26 @@ fn each_usage_fault_exits_2_with_the_script_s_words_behind_error() {
             "top" => ("top", "qualified-envelope".to_owned()),
             word => (word, format!("qualified-envelope {word}")),
         };
-        let (_, usage) = usages
+        let (_, usage, help) = usages
             .iter()
-            .find(|(parser, _)| *parser == word)
+            .find(|(parser, _, _)| *parser == word)
             .unwrap_or_else(|| panic!("{name}: the parser {word} is top, asan or qemu"));
+        if let Some(required) = field(row, "error")
+            .strip_prefix("the following arguments are required: ")
+            .filter(|_| word != "top")
+        {
+            for option in required.split(", ") {
+                assert!(
+                    usage.split_whitespace().any(|word| word == option),
+                    "{name}: {option}"
+                );
+                let row_of = format!("  {option} ");
+                assert!(
+                    help.lines().any(|line| line.starts_with(&row_of)),
+                    "{name}: {option}"
+                );
+            }
+        }
         let exit = match row.get("exit") {
             Some(Value::Integer(exit)) => exit.to_string().parse::<i32>().expect("an exit fits"),
             other => panic!("{name}: the exit is an integer, not {other:?}"),
@@ -749,4 +849,58 @@ fn a_failed_write_to_standard_error_exits_120() {
         );
         assert_eq!(started(&args, &[]).status.code(), Some(written), "{args:?}");
     }
+}
+
+/// An attached `--` is the option's value, and `-h=` is a usage fault, as Python 3.12's `argparse`
+/// reads them; Python 3.9 holds the empty list for the first and raises `IndexError` for the second.
+#[test]
+fn attached_values_read_as_python_3_12_reads_them() {
+    for (words, program, message) in [
+        (
+            &["-h="][..],
+            "qualified-envelope",
+            "argument -h/--help: ignored explicit argument ''",
+        ),
+        (
+            &["asan", "-h="][..],
+            "qualified-envelope asan",
+            "argument -h/--help: ignored explicit argument ''",
+        ),
+        (
+            &["qemu", "-h="][..],
+            "qualified-envelope qemu",
+            "argument -h/--help: ignored explicit argument ''",
+        ),
+        (
+            &["qemu", "--accel=--"][..],
+            "qualified-envelope qemu",
+            "argument --accel: invalid choice: '--' (choose from 'kvm', 'tcg')",
+        ),
+    ] {
+        let args: Vec<OsString> = words.iter().map(OsString::from).collect();
+        let ran = started(&args, &[]);
+        let refused = text(ran.stderr);
+        assert_eq!(
+            (ran.status.code(), text(ran.stdout)),
+            (Some(2), String::new()),
+            "{words:?}"
+        );
+        assert!(
+            refused.ends_with(&format!("\n{program}: error: {message}\n")),
+            "{words:?}: {refused}"
+        );
+    }
+    let top = asan_top();
+    let mut args = asan_args(&top, "15");
+    args.push("--compilers=--".into());
+    let ran = started_on(&top.0, &args, &[]);
+    assert_eq!(ran.status.code(), Some(0), "{}", text(ran.stderr));
+    assert_eq!(
+        at(&parsed(&ran.stdout), &["native", "compilers"]),
+        &Value::String(Text::from("--"))
+    );
+    args.push("--build=--".into());
+    let ran = started_on(&top.0, &args, &[]);
+    assert_eq!(ran.status.code(), Some(2));
+    assert!(text(ran.stderr).ends_with("argument --build-minutes: invalid int value: '--'\n"));
 }

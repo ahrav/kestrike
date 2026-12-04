@@ -35,6 +35,19 @@ def load(name, path):
     return module
 
 
+def printed_as_here(value):
+    """`value`, a recorded text or a list of them, with each `\\uXXXX` or `\\UXXXXXXXX` escape of a code point that
+    this interpreter prints written as the code point, as this interpreter's `repr` writes it: the rows hold the
+    escapes Python 3.9's `repr` writes for a code point that Unicode 13.0 leaves unassigned."""
+    if isinstance(value, list):
+        return [printed_as_here(item) for item in value]
+
+    def printed(match):
+        code = chr(int(match[1] or match[2], 16))
+        return code if code.isprintable() else match[0]
+    return re.sub(r"\\(?:u([0-9a-f]{4})|U([0-9a-f]{8}))", printed, value)
+
+
 os.environ.pop("GITHUB_STEP_SUMMARY", None)
 verify = load("verify_receipts", SCRIPT)
 read_json = verify.read_json
@@ -4862,7 +4875,11 @@ class Aggregate(unittest.TestCase):
                         found = {"returns": rule(*(row["args"][name] for name in parameters[row["function"]]))}
                     except Exception as error:
                         found = {"raises": f"{type(error).__name__}: {error}".replace(f"{root}/", "")}
-                self.assertEqual(found, {key: row[key] for key in ("returns", "raises") if key in row})
+                if "raises" in row:
+                    # A newer interpreter adds words behind the recorded text of its own exception.
+                    self.assertTrue(found.get("raises", "").startswith(row["raises"]), (found, row["raises"]))
+                else:
+                    self.assertEqual(found, {"returns": printed_as_here(row["returns"])})
 
     def test_an_advisory_receipt_on_a_pull_request_is_incomplete(self):
         self.fast()

@@ -1,6 +1,7 @@
 //! The command reads `asan` or `qemu` and its options, writes the envelope of
 //! [`envelope`](super::envelope) as JSON with a line feed on standard output, and returns 0. A usage
-//! fault writes the usage and `qualified-envelope: error: <message>` on standard error and returns 2;
+//! fault writes the refusing reader's usage and `<program>: error: <message>` on standard error, the
+//! program `qualified-envelope`, `qualified-envelope asan` or `qualified-envelope qemu`, and returns 2;
 //! a refusal or a fault of the writer writes `qualified-envelope: <sentence>` on standard error and
 //! returns 1; a failed write to a standard stream returns 120.
 
@@ -157,6 +158,12 @@ fn accel_check(text: &Text) -> Result<(), String> {
     ))
 }
 
+/// `run` writes help and the envelope to descriptor 1 and every usage text and refusal line to
+/// descriptor 2. `run` returns 0 on success, 1 for a refusal or writer fault, 2 for a usage fault, and
+/// 120 for a failed standard-stream write. Help uses only built-in text; an envelope reads
+/// `GITHUB_RUN_ATTEMPT`, `GITHUB_RUN_ID` and the measurement of its domain under the resolved `top`.
+/// Where SIGXFSZ stands at its default action, a write past the soft file size limit ends the
+/// process; the tool's root catches SIGXFSZ, so `run` returns 120 when the write fails.
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
     let (stdout, stderr) = (io::stdout(), io::stderr());
     command(
