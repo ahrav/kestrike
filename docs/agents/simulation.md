@@ -367,7 +367,10 @@ branch was cut from, and takes a test of the condition as its `proof`. The
 score counts both kinds in `n`. No crate compiles a plant. The runner refuses
 a plant whose
 files differ from the commit it scores. Commit the plants, then run the store
-from a checkout of the head, with that head's `campaign` on `PATH`:
+from a checkout of the head, with that head's `campaign` on `PATH` and the
+checkout's `Cargo.lock` as the head tracks it, unchanged: the runner writes
+that file into each worktree that holds none and refuses a worktree whose own
+`Cargo.lock` differs from it:
 
 ```sh
 bash scripts/tool.sh plant-runner

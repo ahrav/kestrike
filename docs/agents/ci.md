@@ -561,7 +561,7 @@ when the step's test selection or the nightly pin changes.
   `cargo test --locked -p kestrike-tools --test tools -- --ignored fis_controller::`
   with the workspace lane's profile values, and the job fails where that
   filter passes no case. A pull request that changes the controller has its
-  author run that command on a Linux checkout under the pinned stable
+  author run that command without `--locked` on a Linux checkout under the pinned stable
   toolchain (`STABLE` of the workflow's `env` block), with the host's
   `python3` and `git` at `/usr/bin`, and see a nonzero count of passed cases.
 
@@ -1127,7 +1127,7 @@ record that `scripts/readiness.py judge` reads under `gamedays`. It reads GD-2
 from `verification/readiness/gamedays.json` and the fleet bounds below from
 two Rust files, all of its own tree, and makes no git or network call; the
 launcher first builds the tool with the pinned toolchain under `--locked`,
-which fails where the tracked `Cargo.lock` does not satisfy the manifests, as `docs/agents/tools.md` states. It creates FILE and replaces no entry, and exits 0 on a
+which fails where the tracked `Cargo.lock` does not satisfy the manifests, as `docs/agents/tools.md` states, and where it cannot download a locked package the Cargo home lacks. It creates FILE and replaces no entry, and exits 0 on a
 `HELD` record, 1 on any other record and 2 when the run delivers no record.
 Exit 2 acknowledges no record of this run, and an entry at FILE after it is
 no judged record: one that stood before the run, one another writer made
