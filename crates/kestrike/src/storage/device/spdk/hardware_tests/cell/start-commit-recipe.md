@@ -14,10 +14,13 @@ The harness is five things:
 
 The start checkout also resolves the kind's dependency set, which every later build of the kind is held to.
 
-`cell/binding.rs` is the one file of the executor that names an item of the crate's `bind` module: the owner
-lock, the host's roots, the mappings record, the controller, the bind request, the manifest and the binder.
-`cell/binding_start.rs` holds the same items against the bind module of the start commit. No `mod` line
-names it, so the tree of this commit compiles `cell/binding.rs` and leaves `cell/binding_start.rs` as text.
+Two files of the executor may name an item of the crate's `bind` module, and no other does: `cell/binding.rs`, the
+binding file's head form, and `cell/binding/kinds.rs`, the other kinds' file that the one line `mod kinds;` of
+`cell/binding.rs` names. `cell/binding.rs` names the owner lock, the host's roots, the mappings record, the
+controller, the bind request, the manifest and the binder. `cell/binding_start.rs` holds the same items against the
+bind module of the start commit and holds no `mod kinds;` line. No `mod` line names it, so the tree of this commit
+compiles `cell/binding.rs` with the other kinds' file and leaves `cell/binding_start.rs` as text, and the start tree,
+where `cell/binding_start.rs` stands in the place of `cell/binding.rs`, leaves the other kinds' file as text.
 
 The binding file also holds the macro `forward_single_reach!`, which `cell/cap.rs` expands inside the capped
 driver's `Disk` impl. In `cell/binding.rs` it expands to `single_reach`, the forward of the inner driver's

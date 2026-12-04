@@ -60,6 +60,14 @@ attributes on the way to each control, each ignored test and a test of each
 required module, and has this judge credit, under `--arch`, the listing each
 architecture's build compiles.
 
+A crate's unit tests may build as several targets from one module tree, each
+test in the one target that keeps it, as Kestrike's do in its library
+target and `net_unit`. Such a crate names those targets as its `unit_tests`,
+two or more of its `targets`. A test name that two of them list is an
+inventory mismatch that names the test and its targets: the test was compiled
+into both, as one whose attribute goes around the tree's `#[test]` is, and
+would run twice.
+
 Every ignored test in the listing needs one row in the committed
 `test-registry.json` beside this script for its cfg, target and ID, with one
 class; a missing, repeated or unknown-class row is an inventory mismatch. The
@@ -452,6 +460,9 @@ def check_inventory(inventory):
         problem = check_required(f"crate {crate}", declared)
         if problem:
             return problem
+        shared = declared.get("unit_tests")
+        if shared is not None and (not names_list(shared) or len(shared) < 2 or not set(shared) <= set(declared["targets"])):
+            return f"crate {crate} needs two or more of its targets as the unit_tests that share its module tree"
         for target, witnesses in declared.get("required", {}).items():
             job = witnesses.get("catalog")
             if job and job in jobs:
@@ -780,6 +791,22 @@ def check_witnesses(target, runnable, required, report):
     report[target]["witnesses"] = {"runnable_modules": modules, "controls": sorted(required["tests"])}
 
 
+def check_one_target(inventory, crates, listing, report):
+    """Refuse a listing in which two of a crate's `unit_tests` targets list one test name. Those targets build the
+    crate's unit tests from one module tree, each test in the one target that keeps it; a test that two of them list
+    was compiled into both, as one whose attribute goes around the tree's `#[test]` is, and runs twice."""
+    for crate in crates:
+        seen = {}
+        for target in inventory["ordinary"][crate].get("unit_tests", []):
+            for name in listing.get(target, []):
+                seen.setdefault(name, []).append(target)
+        shared = {name: targets for name, targets in seen.items() if len(targets) > 1}
+        if shared:
+            name = min(shared)
+            raise Refusal(INVENTORY_MISMATCH, f"{len(shared)} unit tests of {crate} are listed by more than one target, "
+                                              f"{name} by {shared[name]}: a unit test builds in one target", report)
+
+
 def built(target, names, required, ignored, arch, report):
     """What a build of `target` for `arch` compiles of its witnesses `required` and its declared ignores
     `ignored`: `required` without the modules at or below the modules it declares `unbuilt` for `arch` and
@@ -828,6 +855,7 @@ def judge_ordinary(inventory, crates, targets, listing, ignored, entry=None, arc
     if stray:
         raise Refusal(INVENTORY_MISMATCH, f"the --ignored listing names targets absent from --list {stray}", report)
     check_ignored_capture(listing, ignored, report)
+    check_one_target(inventory, crates, listing, report)
     witnesses = {}
     for target, names in listing.items():
         expected = declared_ignored.get(target, [])
