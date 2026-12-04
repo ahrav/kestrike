@@ -11,14 +11,17 @@ use super::push::{BINARY, Fixture, Run, Tool, ZERO, finished};
 
 const SYSCALL_STOP: libc::c_int = libc::SIGTRAP | 0x80;
 
-/// [`validating`] sets one deadline before `spawn` for all waits through the stop it returns.
+/// [`validating`] sets one deadline before `spawn` and compares the clock with it at each empty poll
+/// and at each stop through the stop it returns. A blocked `spawn` can outlast the deadline. The
+/// traced children lead process groups of their own, apart from the group a terminal signals.
 const TRACED: Duration = Duration::from_secs(60);
 
 /// `untraceable` starts a child whose hook between `fork` and `execve` asks to be traced by this
 /// process. If the request succeeds, the hook returns `ECANCELED` before `execve`. `untraceable`
-/// returns the error of a request the kernel refused with `EPERM` or `ENOSYS`, as under a tracer of
-/// this process's children, the Yama scope 3 or a system call filter, and `None` where the request
-/// passed.
+/// returns the error of a request the kernel refused with `EPERM`, `EACCES` or `ENOSYS`, as under a
+/// tracer of this process's children, the Yama scope 3, a security module's policy or a system call
+/// filter, and `None` where the request passed. The probe uses anonymous pipes for all three
+/// standard streams.
 ///
 /// # Panics
 ///
@@ -26,9 +29,10 @@ const TRACED: Duration = Duration::from_secs(60);
 fn untraceable() -> Option<io::Error> {
     let mut probe = Command::new("/bin/sh");
     probe
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .process_group(0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     // SAFETY: between fork and exec the child calls `try_trace_me` alone, whose calls are
     // async-signal-safe, and builds its error from an error number.
     unsafe {
@@ -44,7 +48,7 @@ fn untraceable() -> Option<io::Error> {
         .expect("the probe's hook fails its start");
     match error.raw_os_error() {
         Some(libc::ECANCELED) => None,
-        Some(libc::EPERM | libc::ENOSYS) => Some(error),
+        Some(libc::EPERM | libc::EACCES | libc::ENOSYS) => Some(error),
         _ => panic!("the probe of the trace request: {error}"),
     }
 }
@@ -56,6 +60,7 @@ fn validating(fx: &Fixture, input: &str) -> (Traced, u64) {
     command
         .arg(&fx.top)
         .args(["pre-push-checks", "origin", "url"])
+        .process_group(0)
         .stdin(File::open(&lines).expect("the ref lines open"))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -166,7 +171,7 @@ impl Drop for Traced {
 ///
 /// # Panics
 ///
-/// The clock reads `until` or later while the tool has not stopped, or the tool ended.
+/// The clock reads `until` or later at an empty poll or at a stop, or the tool ended.
 fn stop(tool: &mut Traced, until: Instant) -> libc::c_int {
     let pid = tool.id();
     let mut status = 0;
@@ -195,6 +200,10 @@ fn stop(tool: &mut Traced, until: Instant) -> libc::c_int {
         drop(tool.0.take());
         panic!("the tool ended while its system calls were followed: status {status:#x}");
     }
+    assert!(
+        Instant::now() < until,
+        "the tool's stops ran past {TRACED:?} of its start"
+    );
     libc::WSTOPSIG(status)
 }
 

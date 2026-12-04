@@ -1,4 +1,4 @@
-//! The seven cases of the hook's self-test that call its functions alone and start no hook.
+//! These self-test cases call the hook's functions directly.
 
 use std::fs;
 #[cfg(target_os = "linux")]

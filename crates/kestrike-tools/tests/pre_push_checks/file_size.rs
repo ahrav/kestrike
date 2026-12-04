@@ -242,30 +242,35 @@ fn printing(mut command: Command, output: &Path) -> Run {
 
 const UNPRINTED: &str = "scan-weakened-tests: standard output: File too large (os error 27)\n";
 
-#[test]
-fn a_scan_whose_standard_output_stands_at_the_file_size_limit_exits_120() {
-    let fx = Fixture::new();
-    let (base, head) = unasserted(&fx);
+fn prints(fx: &Fixture, arguments: &[&str], whole: &str) {
     let output = fx.temp.join("output");
     for soft in [Some(LIMIT), None] {
         at_limit(&output);
         let mut command = fx.command(BINARY);
         command
             .arg(&fx.top)
-            .args(["scan-weakened-tests", "--base", &base, "--head", &head]);
+            .arg("scan-weakened-tests")
+            .args(arguments);
         started(&mut command, libc::SIG_DFL, soft);
         let run = printing(command, &output);
         let (code, stderr, added) = match soft {
             Some(_) => (120, UNPRINTED, ""),
-            None => (0, "", REPORT),
+            None => (0, "", whole),
         };
         assert_eq!(
             (run.code, run.stderr.as_str()),
             (Some(code), stderr),
-            "{soft:?}"
+            "{arguments:?} {soft:?}"
         );
-        assert_eq!(grown(&output), added, "{soft:?}");
+        assert_eq!(grown(&output), added, "{arguments:?} {soft:?}");
     }
+}
+
+#[test]
+fn a_scan_whose_standard_output_stands_at_the_file_size_limit_exits_120() {
+    let fx = Fixture::new();
+    let (base, head) = unasserted(&fx);
+    prints(&fx, &["--base", &base, "--head", &head], REPORT);
 }
 
 const HELP: &str = "usage: scan-weakened-tests [-h] --base BASE [--head HEAD]\n\nReport changes that \
@@ -275,38 +280,69 @@ const HELP: &str = "usage: scan-weakened-tests [-h] --base BASE [--head HEAD]\n\
 #[test]
 fn the_scan_prints_its_help_and_exits_0_or_120_at_the_file_size_limit() {
     let fx = Fixture::new();
-    let output = fx.temp.join("output");
-    for (flag, soft) in [
-        ("--help", None),
-        ("-h", None),
-        ("--help", Some(LIMIT)),
-        ("-h", Some(LIMIT)),
-    ] {
-        at_limit(&output);
+    for flag in ["--help", "-h"] {
+        prints(&fx, &[flag], HELP);
+    }
+}
+
+#[test]
+fn a_scan_whose_two_streams_stand_at_the_file_size_limit_exits_120() {
+    let fx = Fixture::new();
+    let (base, head) = unasserted(&fx);
+    let both = fx.temp.join("both");
+    for soft in [Some(LIMIT), None] {
+        at_limit(&both);
+        let file = OpenOptions::new()
+            .append(true)
+            .open(&both)
+            .expect("the file opens");
         let mut command = fx.command(BINARY);
-        command.arg(&fx.top).args(["scan-weakened-tests", flag]);
+        command
+            .arg(&fx.top)
+            .args(["scan-weakened-tests", "--base", &base, "--head", &head])
+            .stdin(Stdio::null())
+            .stdout(file.try_clone().expect("the descriptor duplicates"))
+            .stderr(file);
         started(&mut command, libc::SIG_DFL, soft);
-        let run = printing(command, &output);
-        let (code, stderr, added) = match soft {
-            Some(_) => (120, UNPRINTED, ""),
-            None => (0, "", HELP),
+        let run = finished(Tool::from(command.spawn().expect("the tool starts")));
+        let (code, added) = match soft {
+            Some(_) => (120, ""),
+            None => (0, REPORT),
         };
-        assert_eq!(
-            (run.code, run.stderr.as_str()),
-            (Some(code), stderr),
-            "{flag} {soft:?}"
-        );
-        assert_eq!(grown(&output), added, "{flag} {soft:?}");
+        assert_eq!(run.code, Some(code), "{soft:?}");
+        assert_eq!(grown(&both), added, "{soft:?}");
     }
 }
 
 /// In the `Some(ROOM)` cases, `git worktree add` and each check run with a 1 MiB soft file size limit.
 const ROOM: u64 = 1 << 20;
 
+/// `behind` returns the bytes of `path` that follow `kept` leading bytes `x`.
+///
+/// # Panics
+///
+/// The file's first `kept` bytes differ, or more than 4,096 bytes follow them; the message holds the
+/// value of `kept` and either the file length (prefix check) or the suffix length (4,096-byte check).
+fn behind(path: &Path, kept: usize) -> String {
+    let bytes = fs::read(path).expect("the file reads");
+    assert!(
+        bytes.len() >= kept && bytes[..kept].iter().all(|byte| *byte == b'x'),
+        "the file of {} bytes keeps its first {kept}",
+        bytes.len()
+    );
+    let added = &bytes[kept..];
+    assert!(
+        added.len() <= 4096,
+        "the file holds {} bytes behind its first {kept}",
+        added.len()
+    );
+    String::from_utf8(added.to_vec()).expect("the added bytes are UTF-8")
+}
+
 /// With `Some(ROOM)`, the scan announcement consumes the remaining space in `errors`, so the scan's
-/// report write fails first. When `emptied` is true, the tip also changes a chaos record, and the
-/// `git` wrapper truncates `errors` before running `git diff-tree`, which the guard invokes after
-/// the scans return.
+/// report write fails first. The recorded tip also changes a chaos record, which selects two checks.
+/// When `emptied` is true, the `git` wrapper truncates `errors` before running `git diff-tree`, which
+/// the guard invokes after the scans return, and the stand-in's log holds each check's start.
 #[test]
 fn a_scan_that_cannot_write_its_report_is_a_failed_check_of_the_push() {
     let mut fx = Fixture::new();
@@ -319,62 +355,70 @@ fn a_scan_that_cannot_write_its_report_is_a_failed_check_of_the_push() {
     let errors = fx.temp.join("errors");
     fx.set("STUB_ERRORS", &errors);
     let limit = usize::try_from(ROOM).expect("the limit fits usize");
-    for (soft, emptied) in [
-        (Some(ROOM), false),
-        (None, false),
-        (Some(ROOM), true),
-        (None, true),
+    let rows = [Check::Contract, Check::Judges].map(|check| check.row().argv);
+    let started_checks: Vec<String> = rows
+        .iter()
+        .map(|argv| {
+            let script = Path::new(argv[2])
+                .file_name()
+                .and_then(|name| name.to_str())
+                .expect("the script has a name");
+            [&[script], &argv[3..]].concat().join(" ")
+        })
+        .collect();
+    for (soft, head, emptied) in [
+        (Some(ROOM), &plain, false),
+        (None, &plain, false),
+        (Some(ROOM), &recorded, false),
+        (Some(ROOM), &recorded, true),
+        (None, &recorded, true),
     ] {
-        let head = if emptied {
+        if emptied {
             fx.wrap_git_around(
                 r#"for word; do if [ "$word" = diff-tree ]; then : > "$STUB_ERRORS"; fi; done"#,
             );
-            &recorded
-        } else {
-            &plain
-        };
+        }
+        fx.clear();
         let announced = announced(&base, head);
-        let held = "x".repeat(limit - announced.len());
-        let checks: String = [Check::Contract, Check::Judges]
+        let kept = if emptied { 0 } else { limit - announced.len() };
+        let announcements: String = rows
             .iter()
-            .map(|check| {
-                format!(
-                    "pre-push: {}: {}\n",
-                    &head[..12],
-                    check.row().argv.join(" ")
-                )
-            })
+            .map(|argv| format!("pre-push: {}: {}\n", &head[..12], argv.join(" ")))
             .collect();
         let failed = format!(
             "pre-push: failed: scripts/tool.sh scan-weakened-tests --base {base} --head {head}\n"
         );
-        fs::write(&errors, &held).expect("the file is written");
+        fs::write(&errors, "x".repeat(limit - announced.len())).expect("the file is written");
         let mut command = fx.tool();
         started(&mut command, libc::SIG_DFL, soft);
         let run = appending(command, &Fixture::input(&[(head, &base)]), &errors);
-        let (code, written) = match (soft, emptied) {
-            (Some(_), false) => (120, format!("{held}{announced}")),
-            (None, false) => (0, format!("{held}{announced}{REPORT}")),
-            (Some(_), true) => (1, format!("{checks}{failed}")),
-            (None, true) => (0, checks),
+        let (code, written, ran) = match (soft, emptied) {
+            (Some(_), false) => (120, announced, Vec::new()),
+            (None, false) => (0, format!("{announced}{REPORT}"), Vec::new()),
+            (Some(_), true) => (
+                1,
+                format!("{announcements}{failed}"),
+                started_checks.clone(),
+            ),
+            (None, true) => (0, announcements, started_checks.clone()),
         };
-        assert_eq!(
-            fs::read_to_string(&errors).expect("the file reads"),
-            written,
-            "{soft:?} {emptied}"
-        );
-        assert_eq!(run.code, Some(code), "{soft:?} {emptied}");
-        assert!(run.stdout.is_empty(), "{soft:?} {emptied}: {}", run.stdout);
+        let shown = format!("{soft:?} {} {emptied}", &head[..12]);
+        assert_eq!(behind(&errors, kept), written, "{shown}");
+        assert_eq!(run.code, Some(code), "{shown}");
+        assert!(run.stdout.is_empty(), "{shown}: {}", run.stdout);
+        assert_eq!(fx.ran(), ran, "{shown}");
+        assert_eq!(fx.worktrees(), 1, "{shown}");
+        assert_eq!(fx.left(), Vec::<std::path::PathBuf>::new(), "{shown}");
     }
 }
 
 #[cfg(target_os = "linux")]
-const SIGNALS: &str = "#!/bin/sh\n{ printf 'check %s\\n' \"${1-}\"; grep -E '^Sig(Ign|Cgt):' \"/proc/$$/status\"; } >> \"$STUB_LOG.signals\"\n";
+const SIGNALS: &str = "#!/bin/sh\n{ printf 'check %s\\n' \"${1-}\"; grep -E '^Sig(Blk|Ign|Cgt):' \"/proc/$$/status\"; } >> \"$STUB_LOG.signals\"\n";
 
 /// `file_size_signals` reads the stand-in's log: for each start, in order, its first argument and
-/// whether its `SigIgn` and its `SigCgt` mask hold SIGXFSZ.
+/// whether its `SigBlk`, its `SigIgn` and its `SigCgt` mask hold SIGXFSZ.
 #[cfg(target_os = "linux")]
-fn file_size_signals(fx: &Fixture) -> Vec<(String, bool, bool)> {
+fn file_size_signals(fx: &Fixture) -> Vec<(String, bool, bool, bool)> {
     let text = fs::read_to_string(fx.logged(".signals")).expect("the stand-in logs its signals");
     let held = |line: Option<&str>, name: &str| {
         let mask = line
@@ -389,11 +433,49 @@ fn file_size_signals(fx: &Fixture) -> Vec<(String, bool, bool)> {
         let script = line
             .strip_prefix("check ")
             .unwrap_or_else(|| panic!("a start opens each record of {text:?}"));
+        let blocked = held(lines.next(), "SigBlk:");
         let ignored = held(lines.next(), "SigIgn:");
         let caught = held(lines.next(), "SigCgt:");
-        starts.push((script.to_owned(), ignored, caught));
+        starts.push((script.to_owned(), blocked, ignored, caught));
     }
     starts
+}
+
+/// `alone` starts the stand-in itself with SIGXFSZ at `disposition`, blocked where `blocked` holds,
+/// and returns all records from `.signals` after removing the log file.
+#[cfg(target_os = "linux")]
+fn alone(
+    fx: &Fixture,
+    disposition: libc::sighandler_t,
+    blocked: bool,
+) -> Vec<(String, bool, bool, bool)> {
+    let mut direct = fx.command(fx.bin.join("python3"));
+    started(&mut direct, disposition, None);
+    if blocked {
+        // SAFETY: the hook calls `sigemptyset`, `sigaddset` and `sigprocmask`, which are
+        // async-signal-safe, on a set of its own, and reads `errno` alone on its error path.
+        unsafe {
+            direct.pre_exec(|| {
+                let mut set: libc::sigset_t = std::mem::zeroed();
+                libc::sigemptyset(&mut set);
+                libc::sigaddset(&mut set, libc::SIGXFSZ);
+                if libc::sigprocmask(libc::SIG_BLOCK, &set, std::ptr::null_mut()) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    }
+    let status = direct
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .expect("the stand-in starts");
+    assert!(status.success(), "{status}");
+    let records = file_size_signals(fx);
+    fs::remove_file(fx.logged(".signals")).expect("the log is removed");
+    records
 }
 
 #[cfg(target_os = "linux")]
@@ -403,7 +485,7 @@ fn a_check_starts_with_the_file_size_signal_at_its_default_action() {
     super::push::executable(&fx.bin.join("python3"), SIGNALS);
     let head = fx.commit(&[("scripts/test-inventory.json", r#"{"rows": []}"#)]);
     let checks = ["scripts/test-select-tests.py", "scripts/verify-receipts.py"]
-        .map(|script| (script.to_owned(), false, false));
+        .map(|script| (script.to_owned(), false, false, false));
     for disposition in [libc::SIG_DFL, libc::SIG_IGN] {
         let mut command = fx.tool();
         started(&mut command, disposition, None);
@@ -415,14 +497,7 @@ fn a_check_starts_with_the_file_size_signal_at_its_default_action() {
         assert_eq!(file_size_signals(&fx), checks, "{disposition}");
         fs::remove_file(fx.logged(".signals")).expect("the log is removed");
     }
-    let mut direct = fx.command(fx.bin.join("python3"));
-    started(&mut direct, libc::SIG_IGN, None);
-    let status = direct
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .expect("the stand-in starts");
-    assert!(status.success(), "{status}");
-    assert_eq!(file_size_signals(&fx), [(String::new(), true, false)]);
+    let direct = |blocked, ignored| [(String::new(), blocked, ignored, false)];
+    assert_eq!(alone(&fx, libc::SIG_IGN, false), direct(false, true));
+    assert_eq!(alone(&fx, libc::SIG_DFL, true), direct(true, false));
 }

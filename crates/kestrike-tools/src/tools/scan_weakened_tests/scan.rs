@@ -386,7 +386,7 @@ fn fail(text: &str, code: u8) -> u8 {
 /// `scan-weakened-tests: the SIGXFSZ handler: <error>` to standard error. It returns 2, or 120 where
 /// that write fails. If the block fails as well, the write runs under the action SIGXFSZ had at the
 /// tool's start.
-pub(crate) fn uncaught(error: &io::Error) -> u8 {
+fn uncaught(error: &io::Error) -> u8 {
     let _ = block_file_size_signal();
     fail(&format!("{TOOL}: the SIGXFSZ handler: {error}\n"), 2)
 }
@@ -394,7 +394,13 @@ pub(crate) fn uncaught(error: &io::Error) -> u8 {
 /// `run` calls [`catch_file_size_signal`] before it starts a thread or a child. If the installation
 /// fails, `run` returns the exit code of [`uncaught`].
 pub fn run(_top: &Path, args: &[OsString]) -> u8 {
-    if let Err(error) = catch_file_size_signal() {
+    entered(args, catch_file_size_signal)
+}
+
+/// `entered` is [`run`] with `catch` as the step that installs the SIGXFSZ handler. Where `catch`
+/// fails, `entered` returns the exit code of [`uncaught`] ahead of the argument read.
+pub(crate) fn entered(args: &[OsString], catch: fn() -> io::Result<()>) -> u8 {
+    if let Err(error) = catch() {
         return uncaught(&error);
     }
     let reader = Reader::new(TOOL, USAGE, HELP, Prefixes::Select, &OPTIONS);

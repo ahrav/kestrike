@@ -339,7 +339,7 @@ fn the_hook_runs_the_host_stop_self_test_only_at_a_tip_that_holds_it() {
 /// both `Check::HostStop` and `Check::LinksSelfTest` at every tip because both suites use the helper
 /// to start tests. Both checks match `restart` as a complete path component.
 #[test]
-fn a_change_to_the_start_helper_alone_runs_the_host_stop_cases() {
+fn a_change_to_the_start_helper_alone_runs_the_links_and_the_host_stop_cases() {
     if child().is_some() {
         return plan_row();
     }
@@ -352,7 +352,7 @@ fn a_change_to_the_start_helper_alone_runs_the_host_stop_cases() {
         &repository,
         &id(
             module_path!(),
-            "a_change_to_the_start_helper_alone_runs_the_host_stop_cases",
+            "a_change_to_the_start_helper_alone_runs_the_links_and_the_host_stop_cases",
         ),
         &[(&helper, &base), (&beside, &helper)],
         &[(&helper, &[Check::LinksSelfTest, Check::HostStop])],

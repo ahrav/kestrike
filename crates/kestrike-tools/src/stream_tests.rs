@@ -605,19 +605,21 @@ fn role_of_the_commands_on_two_files() {
         .expect("the result is written");
 }
 
-type Uncaught = fn(&io::Error) -> u8;
+type Entered = fn(&Path) -> u8;
 
-/// `UNCAUGHT` pairs each tool name with its SIGXFSZ handler installation failure function and its
-/// expected `EINVAL` diagnostic.
-const UNCAUGHT: [(&str, Uncaught, &str); 2] = [
+fn refused() -> io::Result<()> {
+    Err(io::Error::from_raw_os_error(libc::EINVAL))
+}
+
+const ENTRIES: [(&str, Entered, &str); 2] = [
     (
         "pre-push-checks",
-        crate::tools::pre_push_checks::uncaught,
+        |top| crate::tools::pre_push_checks::entered(top, &[], refused),
         "pre-push-checks: the signal handlers: Invalid argument (os error 22)\n",
     ),
     (
         "scan-weakened-tests",
-        crate::tools::scan_weakened_tests::uncaught,
+        |_| crate::tools::scan_weakened_tests::entered(&[], refused),
         "scan-weakened-tests: the SIGXFSZ handler: Invalid argument (os error 22)\n",
     ),
 ];
@@ -651,27 +653,28 @@ fn uncaught_by(tool: &str, arm: &str) -> (std::process::ExitStatus, String, Opti
     (output.status, added, result)
 }
 
-/// With its standard error at the soft file size limit, each tool's function returns 120, adds no
-/// byte and leaves SIGXFSZ pending in its thread. Without the limit it returns 2 and writes its
-/// diagnostic. The control attempts the same write at the limit with SIGXFSZ unblocked at its
-/// default action, and that write ends the role by SIGXFSZ.
+/// With its standard error at the soft file size limit, each tool's entry returns 120, adds no byte
+/// and leaves SIGXFSZ pending in its thread. Without the limit it returns 2 and writes its
+/// diagnostic. In both arms SIGTERM retains its default action after the entry returns. The control
+/// attempts the same write at the limit with SIGXFSZ unblocked at its default action, and that
+/// write ends the role by SIGXFSZ.
 #[test]
 fn a_tool_without_its_file_size_handler_writes_its_diagnostic_with_the_signal_blocked() {
     use std::os::unix::process::ExitStatusExt;
 
-    for (tool, _, line) in UNCAUGHT {
+    for (tool, _, line) in ENTRIES {
         let (status, added, result) = uncaught_by(tool, "blocked");
         assert!(status.success(), "{tool}: {status}");
         assert_eq!(
             (added.as_str(), result.as_deref()),
-            ("", Some("120 true")),
+            ("", Some("120 true false")),
             "{tool}"
         );
         let (status, added, result) = uncaught_by(tool, "unlimited");
         assert!(status.success(), "{tool}: {status}");
         assert_eq!(
             (added.as_str(), result.as_deref()),
-            (line, Some("2 false")),
+            (line, Some("2 false false")),
             "{tool}"
         );
         let (status, added, result) = uncaught_by(tool, "default");
@@ -683,10 +686,11 @@ fn a_tool_without_its_file_size_handler_writes_its_diagnostic_with_the_signal_bl
 /// The role sets SIGXFSZ to its default action, unblocks it and sets its core file limit to 0. It
 /// puts a file of [`FULL`] bytes, opened for appending, on descriptor 2. Under the arms `blocked` and
 /// `default` it lowers the soft file size limit to [`FULL`]. The arms `blocked` and `unlimited` call
-/// the tool's function; the arm `default` attempts to write the tool's diagnostic through [`emit`].
-/// The role restores the soft file size limit in `blocked`. Both `blocked` and `unlimited` restore
-/// descriptor 2 and record the tool's return code and whether SIGXFSZ is pending. In `default`,
-/// SIGXFSZ terminates the role during `emit`.
+/// the tool's entry with [`refused`] as its installation step; the arm `default` attempts to write
+/// the tool's diagnostic through [`emit`]. The role restores the soft file size limit in `blocked`.
+/// Both `blocked` and `unlimited` restore descriptor 2 and record the entry's return code, whether
+/// SIGXFSZ is pending and whether SIGTERM has a handler. In `default`, SIGXFSZ terminates the role
+/// during `emit`.
 #[test]
 fn role_of_an_uncaught_file_size_signal() {
     let Some(scratch) = playing("role_of_an_uncaught_file_size_signal") else {
@@ -694,12 +698,14 @@ fn role_of_an_uncaught_file_size_signal() {
     };
     let named = std::env::var(ARM).expect("the role is given its tool and arm");
     let (tool, arm) = named.split_once(' ').expect("a tool and an arm");
-    let (_, uncaught, line) = UNCAUGHT
+    let (_, entered, line) = ENTRIES
         .iter()
         .find(|(name, _, _)| *name == tool)
         .expect("the tool is listed");
-    // SAFETY: `sigemptyset` initializes the set before the other calls read it, a null old set makes
-    // `pthread_sigmask` write nothing back, and `setrlimit` reads one initialized `rlimit`.
+    // SAFETY: all-zero bytes are a valid `sigset_t`. `sigemptyset` initializes the set before
+    // `sigaddset` and `pthread_sigmask` read it, and a null old set makes `pthread_sigmask` write
+    // nothing back. `signal` takes its two arguments by value and sets the default action for the
+    // role's whole process, which runs this one case. `setrlimit` reads one initialized `rlimit`.
     unsafe {
         let mut set: libc::sigset_t = std::mem::zeroed();
         libc::sigemptyset(&mut set);
@@ -733,18 +739,30 @@ fn role_of_an_uncaught_file_size_signal() {
     let code = if arm == "default" {
         emit(io::stderr().as_fd(), line).map_or(120, |()| 2)
     } else {
-        uncaught(&io::Error::from_raw_os_error(libc::EINVAL))
+        entered(&scratch)
     };
     if let Some(soft) = replaced {
         soft_limit(Limit::FileSize, soft);
     }
     placed(kept.as_fd(), 2);
-    // SAFETY: `sigpending` writes the calling thread's pending signals into `set`, which outlives
-    // both calls.
-    let pending = unsafe {
+    // SAFETY: all-zero bytes are a valid `sigset_t` and a valid `sigaction`. `sigpending` writes the
+    // calling thread's pending signals into `set`, and `sigaction` with a null new action writes
+    // SIGTERM's action into `action`; both outlive the calls.
+    let (pending, recording) = unsafe {
         let mut set: libc::sigset_t = std::mem::zeroed();
         assert_eq!(libc::sigpending(&mut set), 0);
-        libc::sigismember(&set, libc::SIGXFSZ) == 1
+        let mut action: libc::sigaction = std::mem::zeroed();
+        assert_eq!(
+            libc::sigaction(libc::SIGTERM, std::ptr::null(), &mut action),
+            0
+        );
+        (
+            libc::sigismember(&set, libc::SIGXFSZ) == 1,
+            action.sa_sigaction != libc::SIG_DFL,
+        )
     };
-    noted(&scratch.join("result"), &format!("{code} {pending}"));
+    noted(
+        &scratch.join("result"),
+        &format!("{code} {pending} {recording}"),
+    );
 }

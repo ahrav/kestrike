@@ -249,13 +249,13 @@ const LINKS_OWN: [&str; 5] = [
 /// The file of the links module's unit cases, which the links cases' row runs with `--lib`.
 const LINKS_UNIT_CASES: &str = "crates/kestrike-tools/src/links_tests.rs";
 
+/// The `tools` tests use the helper in this directory to restart their test executable.
+const RESTART_CASES: &str = "crates/kestrike-tools/tests/restart/";
+
 /// The directories of the helper through which the library's unit cases start their test executable
 /// again: its module, and the helper of the `tools` test executable, six files of which the module
 /// takes by path. A row that runs unit cases which start through the helper names both.
-const RESTART: [&str; 2] = [
-    "crates/kestrike-tools/src/restart/",
-    "crates/kestrike-tools/tests/restart/",
-];
+const RESTART: [&str; 2] = ["crates/kestrike-tools/src/restart/", RESTART_CASES];
 
 /// The directory of the tools crate's library sources, which holds the links module, its tool root and
 /// every crate module they call. A change at or under it runs the links check on the tip's tree.
@@ -305,7 +305,7 @@ const HOST_STOP_OWN: [&str; 9] = [
     "crates/kestrike-tools/tests/host_stop_checks/",
     "crates/kestrike-tools/tests/host_stop_controller/",
     "crates/kestrike-tools/tests/host_stop_support/",
-    "crates/kestrike-tools/tests/restart/",
+    RESTART_CASES,
 ];
 
 /// The files of the tree the host stop controller's cases read: its fixtures, the held fixture, the

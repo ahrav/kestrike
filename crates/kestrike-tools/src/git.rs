@@ -110,7 +110,7 @@ pub(crate) fn without_pathspec_modes(mut environ: Environ) -> Environ {
 }
 
 /// The search path of a program whose environment holds no `PATH`: the default in glibc's source. A
-/// distribution's build of glibc, musl and Apple's C library hold other lists.
+/// distribution can build glibc with another list, and musl and Apple's C library hold other lists.
 const DEFAULT_PATH: &str = "/bin:/usr/bin";
 
 /// `command` prepares `program` to start in `environ`: the child's environment holds exactly the names
