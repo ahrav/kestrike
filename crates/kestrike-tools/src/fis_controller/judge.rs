@@ -67,6 +67,10 @@ pub enum Judged {
 /// running at a signal or at the limit owns its copies of the manifest's path, the receipt and
 /// the identity, and ends at its next message or when the process exits.
 ///
+/// # Preconditions
+///
+/// Those of [`judge_at`].
+///
 /// # Errors
 ///
 /// `judge` propagates [`Interrupted`] when a read of `record` raises a signal.
@@ -92,10 +96,29 @@ pub fn judge(record: &mut Record<'_>, judgment: &Judgment<'_>) -> Result<Judged,
 /// - For the thread's result, `judge_at` returns the reasons, or [`Judged::Unjudged`] with the
 ///   parse error's sentence, the manifest error's sentence or the fault text.
 ///
+/// Before each of these returns, `judge_at` reads `record` once more, so a signal recorded after
+/// the turn's read is returned as [`Interrupted`].
+///
+/// The registry check's setup runs on the calling thread between two reads of `record` without a
+/// reading of `now`: the environment's check, the `PATH` search and the write of the profiles'
+/// text, whose time is linear in the size of the manifest's `profiles`. The next turn's reading
+/// of `now` gives `judge_at` the elapsed time to compare against `limit`. At or past `limit`,
+/// `judge_at` returns the timeout even if the worker has delivered a result.
+///
 /// After spawning the worker, `judge_at` can return while the worker is still running. The worker
 /// detects channel closure at its next message and ends. The worker owns its copies of the
 /// manifest path and identity. After parsing succeeds, the worker drops `bytes`. During the
-/// manifest read, the worker holds the parsed receipt and the manifest's descriptor.
+/// manifest read, the worker holds the parsed receipt and the manifest's descriptor. If the
+/// manifest is a named pipe, a later judgment in the same process shares the pipe with a worker
+/// still reading it, which can take the bytes; the later judgment then returns
+/// [`Judged::Unjudged`]. Each judgment reads a regular file independently.
+///
+/// # Preconditions
+///
+/// Those of [`registry_rows_recorded`]. The calling process keeps SIGPIPE ignored until the write
+/// of the profiles returns. The call is the registry child's one waiter: until the child is
+/// reaped, the caller keeps SIGCHLD at its default disposition or at a handler, with
+/// `SA_NOCLDWAIT` clear in both cases.
 ///
 /// # Errors
 ///
@@ -142,7 +165,7 @@ pub fn judge_at(
             )));
         }
     };
-    loop {
+    let judged = loop {
         let step = stepped.recv_timeout(SLICE);
         record.read()?;
         let left = limit.saturating_sub(now().saturating_duration_since(begun));
@@ -151,23 +174,25 @@ pub fn judge_at(
                 if let Err(panic) = worker.join() {
                     std::panic::resume_unwind(panic);
                 }
-                return Ok(unjudged("the hardware judge's thread ended with no result"));
+                break unjudged("the hardware judge's thread ended with no result");
             }
-            _ if left.is_zero() => return Ok(outlasted(limit)),
-            Ok(Step::Judged(judged)) => return Ok(judged),
+            _ if left.is_zero() => break outlasted(limit),
+            Ok(Step::Judged(judged)) => break judged,
             Ok(Step::Registry(profiles)) => {
                 let (environ, top) = (judgment.environ, judgment.top);
                 match registry_rows_recorded(record, environ, left, top, &profiles) {
                     Ok(()) => drop(admits.send(())),
                     Err(Checked::Interrupted(raised)) => return Err(raised),
                     Err(Checked::Refused(said) | Checked::Fault(said)) => {
-                        return Ok(Judged::Unjudged(said));
+                        break Judged::Unjudged(said);
                     }
                 }
             }
             Err(RecvTimeoutError::Timeout) => {}
         }
-    }
+    };
+    record.read()?;
+    Ok(judged)
 }
 
 fn unjudged(words: impl fmt::Display) -> Judged {

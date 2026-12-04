@@ -4,6 +4,7 @@
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -1007,8 +1008,9 @@ fn fifo(path: &Path) {
     assert!(status.success(), "{} is made: {status}", path.display());
 }
 
-/// `fed` opens the named pipe at `path` for writing once a reader holds it, calls `opened`, then
-/// writes `bytes` and closes the pipe.
+/// `fed` opens the named pipe at `path` for writing once a reader holds it, asks for the pipe's
+/// smallest capacity, calls `opened`, then writes `bytes` and closes the pipe. A write that the
+/// full pipe refuses or takes in part is retried until 20 s have passed.
 fn fed(path: &Path, opened: impl FnOnce(), bytes: &[u8]) {
     let deadline = Instant::now() + Duration::from_secs(20);
     let mut pipe = loop {
@@ -1025,9 +1027,27 @@ fn fed(path: &Path, opened: impl FnOnce(), bytes: &[u8]) {
             Err(error) => panic!("{}: {error}", path.display()),
         }
     };
+    // SAFETY: `pipe` owns the descriptor, and `F_SETPIPE_SZ` takes an integer and no pointer.
+    let _ = unsafe { libc::fcntl(pipe.as_raw_fd(), libc::F_SETPIPE_SZ, 1) };
     opened();
-    pipe.write_all(bytes)
-        .expect("the manifest's bytes are written");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        match pipe.write(rest) {
+            Ok(0) => panic!("the manifest's pipe takes no byte"),
+            Ok(written) => rest = &rest[written..],
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) =>
+            {
+                assert!(Instant::now() < deadline, "the judge reads the manifest");
+                thread::sleep(Duration::from_millis(1));
+            }
+            Err(error) => panic!("the manifest's bytes are written: {error}"),
+        }
+    }
 }
 
 #[test]
@@ -1040,9 +1060,16 @@ fn the_judgment_reads_the_record_ahead_of_the_receipt_and_behind_the_judgment() 
         if armed {
             record.arm();
         }
-        let ended = judge(&mut record, &bench.judgment(b"{", Duration::from_secs(25)));
+        let mut readings = 0;
+        let clock = || {
+            readings += 1;
+            Instant::now()
+        };
+        let judgment = bench.judgment(b"{", Duration::from_secs(25));
+        let ended = judge_at(&mut record, &judgment, clock);
         if armed {
             assert_eq!(ended, Err(Interrupted(Signal::Interrupt)));
+            assert_eq!(readings, 0, "the signal is raised ahead of the clock");
         } else {
             let why = unjudged(ended.expect("an unarmed record raises nothing"));
             assert!(why.starts_with("the lane receipt is no JSON: "), "{why}");
@@ -1313,32 +1340,64 @@ fn a_manifest_nested_to_the_reader_s_depth_outside_its_profiles_is_judged_behind
 
     let manifest = deep(arrays + 1);
     let bench = launched("judge-manifest-depth-past", &manifest, &identity);
-    let receipt = with_digest(receipt, &manifest);
+    let past_receipt = with_digest(receipt.clone(), &manifest);
     assert_eq!(
-        unjudged(bench.judge(json::text(&receipt).as_bytes())),
+        unjudged(bench.judge(json::text(&past_receipt).as_bytes())),
         format!("malformed hardware manifest: the bytes are no JSON document: {past}")
     );
     assert_eq!(bench.starts(), 0);
+
+    let restoration = r#""restoration": "none: the case only reads the bounded-clock segment and the hypervisor clock device""#;
+    assert_eq!(plain.matches(restoration).count(), 1);
+    let (open, close) = ("[".repeat(989), "]".repeat(989));
+    let nested = format!(r#""restoration": {open}{close}"#);
+    let manifest = plain.replacen(restoration, &nested, 1);
+    let bench = launched("judge-profiles-depth", &manifest, &identity);
+    let receipt = with_digest(receipt, &manifest);
+    assert_eq!(
+        bench.judge(json::text(&receipt).as_bytes()),
+        Judged::Reasons(Vec::new())
+    );
+    assert_eq!(bench.starts(), 1);
+    assert_eq!(bench.read("input"), profiles_of(&bench.manifest));
 }
 
 const TIMEOUT: &str = "the hardware judge gave no answer: timed out after 30s";
 
 const LIMIT: Duration = Duration::from_secs(30);
 
+/// The longest time a held case waits for its call before the feeder gives the manifest up.
+const WATCH: Duration = Duration::from_secs(20);
+
+/// `held_open` runs `call` while a feeder holds the named pipe at `manifest` open for writing and
+/// unwritten, and returns the call's result. The feeder calls `opened` once a reader holds the
+/// pipe, then writes one byte and closes the pipe when `call` has returned or panicked.
+///
+/// # Panics
+///
+/// `call` had not returned [`WATCH`] after the reader held the pipe: the feeder then gives the
+/// manifest up, which ends the read that held `call` or its thread.
 fn held_open<T>(manifest: &Path, opened: impl FnOnce() + Send, call: impl FnOnce() -> T) -> T {
     let (release, released) = mpsc::channel::<()>();
-    thread::scope(|scope| {
-        scope.spawn(move || {
+    let (ended, expired) = thread::scope(|scope| {
+        let feeder = scope.spawn(move || {
+            let mut expired = false;
             let held = || {
                 opened();
-                let _ = released.recv();
+                expired = released.recv_timeout(WATCH) == Err(mpsc::RecvTimeoutError::Timeout);
             };
             fed(manifest, held, b"{");
+            expired
         });
         let ended = call();
         drop(release);
-        ended
-    })
+        (ended, feeder.join().expect("the feeder ends"))
+    });
+    assert!(
+        !expired,
+        "the call had not returned {WATCH:?} after its manifest was held"
+    );
+    ended
 }
 
 #[test]
@@ -1358,7 +1417,13 @@ fn a_judgment_held_on_its_manifest_is_cut_at_its_limit_and_credited_inside_it() 
         move || opened.send(()).expect("the case waits for the open"),
         || {
             let clock = || {
-                held = held || open.try_recv().is_ok();
+                match open.try_recv() {
+                    Ok(()) => held = true,
+                    Err(mpsc::TryRecvError::Empty) => {}
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        assert!(held, "the feeder ended before it held the manifest");
+                    }
+                }
                 if held { begun + LIMIT } else { begun }
             };
             judge_at(&mut unarmed(), &judgment, clock)
@@ -1373,9 +1438,23 @@ fn a_judgment_held_on_its_manifest_is_cut_at_its_limit_and_credited_inside_it() 
     fifo(&bench.manifest);
     let judgment = bench.judgment(&receipt, LIMIT);
     let inside = begun + LIMIT - Duration::from_nanos(1);
-    let clock = || if bench.starts() == 0 { begun } else { inside };
+    let (feeds, fed_whole) = mpsc::channel();
+    let mut whole = false;
+    let clock = || {
+        match fed_whole.try_recv() {
+            Ok(()) => whole = true,
+            Err(mpsc::TryRecvError::Empty) => {}
+            Err(mpsc::TryRecvError::Disconnected) => {
+                assert!(whole, "the feeder ended before it wrote the manifest");
+            }
+        }
+        if bench.starts() == 0 { begun } else { inside }
+    };
     let judged = thread::scope(|scope| {
-        scope.spawn(|| fed(&bench.manifest, || {}, plain.as_bytes()));
+        scope.spawn(|| {
+            fed(&bench.manifest, || {}, plain.as_bytes());
+            feeds.send(()).expect("the case waits for the manifest");
+        });
         judge_at(&mut unarmed(), &judgment, clock)
     });
     assert_eq!(judged, Ok(Judged::Reasons(Vec::new())));
@@ -1393,13 +1472,55 @@ fn a_signal_ends_a_judgment_held_on_its_manifest() {
     let store = delivered();
     let mut record = Record::new(store);
     record.arm();
-    let judged = held_open(
+    let (sends, sent) = mpsc::channel();
+    let (judged, returned) = held_open(
         &bench.manifest,
-        || store.deliver(Signal::Terminate),
-        || judge(&mut record, &judgment),
+        move || {
+            let at = Instant::now();
+            store.deliver(Signal::Terminate);
+            sends.send(at).expect("the case waits for the signal");
+        },
+        || {
+            let judged = judge(&mut record, &judgment);
+            (judged, Instant::now())
+        },
     );
     assert_eq!(judged, Err(Interrupted(Signal::Terminate)));
+    let took = since(returned, sent.recv().expect("the signal was sent"));
+    assert!(took < Duration::from_secs(5), "{took:?}");
     assert_eq!(bench.starts(), 0);
+}
+
+#[test]
+fn a_signal_stored_in_the_turn_that_passes_the_limit_is_the_call_s_answer() {
+    let (plain, receipt, identity) = credited_launch();
+    let receipt = json::text(&receipt).into_bytes();
+    let bench = launched("judge-limit-signal", &plain, &identity);
+    let judgment = bench.judgment(&receipt, LIMIT);
+    let begun = Instant::now();
+    for armed in [true, false] {
+        let store = delivered();
+        let mut record = Record::new(store);
+        if armed {
+            record.arm();
+        }
+        let mut read = false;
+        let clock = || {
+            if !read {
+                read = true;
+                return begun;
+            }
+            store.deliver(Signal::Terminate);
+            begun + LIMIT
+        };
+        let judged = judge_at(&mut record, &judgment, clock);
+        if armed {
+            assert_eq!(judged, Err(Interrupted(Signal::Terminate)));
+        } else {
+            assert_eq!(judged, Ok(Judged::Unjudged(Text::from(TIMEOUT))));
+        }
+        assert_eq!(bench.starts(), 0);
+    }
 }
 
 #[test]
@@ -1547,4 +1668,47 @@ fn a_receipt_s_parse_is_held_to_the_limit_and_gives_its_sentence_inside_it() {
         }
         assert_eq!(bench.starts(), 0);
     }
+
+    let long = format!("{{\"a\": \"{}", "\\u00e9".repeat(1 << 17)).into_bytes();
+    let parse = cpu_seconds(|| {
+        let parsed = json::parse(std::str::from_utf8(&long).expect("UTF-8"));
+        assert!(parsed.is_err());
+    });
+    let judgment = bench.judgment(&long, LIMIT);
+    let judging = cpu_seconds(|| {
+        let judged = judge_at(&mut unarmed(), &judgment, || begun);
+        let why = unjudged(judged.expect("an unarmed record raises nothing"));
+        assert!(why.starts_with("the lane receipt is no JSON: "), "{why}");
+    });
+    assert!(
+        judging * 2.0 < parse,
+        "the calling thread spent {judging} s where the parse alone takes {parse} s"
+    );
+}
+
+/// `cpu_seconds` runs `work` and returns the processor time the calling thread spent in it.
+fn cpu_seconds(work: impl FnOnce()) -> f64 {
+    let spent = || {
+        let mut time = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `time` is a valid `timespec` for `clock_gettime` to write.
+        let read = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &raw mut time) };
+        assert_eq!(read, 0, "the thread's processor time reads");
+        Duration::new(
+            time.tv_sec.try_into().expect("seconds"),
+            time.tv_nsec.try_into().expect("nanoseconds"),
+        )
+    };
+    let before = spent();
+    work();
+    since_cpu(spent(), before)
+}
+
+fn since_cpu(later: Duration, earlier: Duration) -> f64 {
+    later
+        .checked_sub(earlier)
+        .expect("the processor time does not step back")
+        .as_secs_f64()
 }
