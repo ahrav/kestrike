@@ -72,8 +72,12 @@ pub struct Memory {
     /// first observed stale.
     stale: BTreeMap<(Shard, Host), (Tenure, u64)>,
     /// Per shard the last tick read `enrolling` with its exposure clock open, or could not read while it held such a
-    /// run, the loop time the builder first read it so in that unbroken run (ENROLLING-PAST).
-    enrolling: BTreeMap<Shard, u64>,
+    /// run, the loop time the builder first read it so in that unbroken run (ENROLLING-PAST): ascending by shard,
+    /// one entry a shard.
+    enrolling: Vec<(Shard, u64)>,
+    /// The run list the last tick replaced. The next builder empties it and fills it with its own runs, so a tick
+    /// whose runs fit the list's capacity allocates nothing for them.
+    spare: Vec<(Shard, u64)>,
 }
 
 impl Memory {
@@ -144,8 +148,9 @@ pub struct Builder<'a> {
     stale: BTreeMap<(Shard, Host), (Tenure, u64)>,
     /// [`Builder::carry_stale`] retains stale claims in the memory and leaves the part's stale count unchanged.
     unread_stale: BTreeMap<(Shard, Host), (Tenure, u64)>,
-    /// Per shard of this tick's ENROLLING-PAST runs, the loop time its run began.
-    enrolling: BTreeMap<Shard, u64>,
+    /// Per shard of this tick's ENROLLING-PAST runs, the loop time its run began: ascending by shard, one entry a
+    /// shard, as [`Memory`] keeps it.
+    enrolling: Vec<(Shard, u64)>,
     rows: Vec<ExceptionRow>,
     attempts: Option<u64>,
     generation: Option<u64>,
@@ -269,6 +274,8 @@ impl<'a> Builder<'a> {
         part.unnamed_volumes = zone_status.unnamed.map(u64::from);
         part.gate_state = zone_status.gate.map(|(state, _)| state);
         part.gate_reason = zone_status.gate.and_then(|(_, reason)| reason);
+        let mut enrolling = std::mem::take(&mut memory.spare);
+        enrolling.clear();
         let mut builder = Self {
             part,
             memory,
@@ -280,7 +287,7 @@ impl<'a> Builder<'a> {
             held: BTreeMap::new(),
             stale: BTreeMap::new(),
             unread_stale: BTreeMap::new(),
-            enrolling: BTreeMap::new(),
+            enrolling,
             rows: Vec::new(),
             attempts: None,
             generation: None,
@@ -414,15 +421,24 @@ impl<'a> Builder<'a> {
 
     /// ENROLLING-PAST for one shard. A shard that reads `enrolling` with its exposure clock open (`exposed`) keeps the
     /// time its run began, or starts a run now, and counts once the run is older than the stuck bound. A shard the
-    /// tick could not read (`unread`) keeps its run for a later tick; any other reading ends the run.
+    /// tick could not read (`unread`) keeps its run for a later tick; any other reading ends the run. The tick's runs
+    /// stay ascending by shard with one entry a shard: a shard above the last run is appended, as every shard is on a
+    /// tick that feeds its shards in ascending order, and any other takes its place by search. A shard fed twice
+    /// keeps its one entry, since each of its kept readings gives the same time.
     fn enrollment(&mut self, shard: Shard, exposed: bool, unread: bool) {
         let now_us = self.clock.now_us;
-        let run = self.memory.enrolling.get(&shard).copied();
-        let kept = run.filter(|_| exposed || unread);
+        let by_shard = |&(held, _): &(Shard, u64)| held;
+        let runs = &self.memory.enrolling;
+        let run = runs.binary_search_by_key(&shard, by_shard).ok();
+        let kept = run.map(|at| runs[at].1).filter(|_| exposed || unread);
         let Some(since) = kept.or(exposed.then_some(now_us)) else {
             return;
         };
-        self.enrolling.insert(shard, since);
+        if (self.enrolling.last()).is_none_or(|&(last, _)| last < shard) {
+            self.enrolling.push((shard, since));
+        } else if let Err(at) = self.enrolling.binary_search_by_key(&shard, by_shard) {
+            self.enrolling.insert(at, (shard, since));
+        }
         if exposed && now_us.saturating_sub(since) > self.clock.stuck_us {
             count_one(&mut self.part.enrolling_past);
         }
@@ -579,7 +595,7 @@ impl<'a> Builder<'a> {
         self.memory.since = self.since;
         self.memory.held = self.held;
         self.memory.stale = self.stale;
-        self.memory.enrolling = self.enrolling;
+        self.memory.spare = std::mem::replace(&mut self.memory.enrolling, self.enrolling);
         part
     }
 }
