@@ -22,6 +22,8 @@ pub const FACTORS: [(&str, u32); 3] = [("build", 4), ("handshake", 4), ("run", 1
 /// places rounds identically to the exact quotient.
 const FRACTION_DIGITS: usize = 64;
 
+const SECONDS_PER_MINUTE: u32 = 60;
+
 fn factor(name: &str) -> u32 {
     FACTORS
         .iter()
@@ -33,15 +35,19 @@ fn factor(name: &str) -> u32 {
 /// `unmeasured_seconds` returns the seconds to add after scaling the measured seconds: 0 for every
 /// deadline but the guest lane's run, and for that run the sum, over the inventory entry's
 /// `namespace_cases`, of each case's `deadline_seconds` plus the entry's `member_drain_seconds`.
-/// Only the guest lane's `run` deadline calls `inventory`, which returns the `qemu` entry.
+/// Only the guest lane's `run` deadline calls `inventory`, which returns the `qemu` entry. The added
+/// seconds are budgets the inventory declares for each namespace member, a deadline and a drain
+/// allowance, so the caller adds them to the scaled seconds unscaled.
 ///
 /// # Errors
 ///
-/// `unmeasured_seconds` returns the error of `inventory` as [`Fault::Inventory`]. It returns [`Fault::Shape`] if the entry is not
-/// a record, `namespace_cases` is not a list, a case is not a record, or `deadline_seconds` or
-/// `member_drain_seconds` is missing or has a non-integer value. It returns [`Fault::Unbounded`] if the
-/// sum exceeds the digit capacity of [`Integer`], where the magnitude of every least bound exceeds
-/// `f64::MAX`.
+/// `unmeasured_seconds` returns the error of `inventory` as [`Fault::Inventory`]. It returns
+/// [`Fault::Shape`] if the entry is not a record, `namespace_cases` is not a list, a case is not a
+/// record, or `deadline_seconds` or `member_drain_seconds` is missing or has a non-integer value. It
+/// checks the cases in order, each case's record and `deadline_seconds` ahead of
+/// `member_drain_seconds`, and checks `member_drain_seconds` alone for an empty list. It returns
+/// [`Fault::Unbounded`] if the sum exceeds the digit capacity of [`Integer`], where the magnitude of
+/// every least bound exceeds `f64::MAX`.
 pub fn unmeasured_seconds(
     domain: Domain,
     name: &'static str,
@@ -58,7 +64,8 @@ pub fn unmeasured_seconds(
             "a record",
         ));
     };
-    let drain = || match qemu.get("member_drain_seconds") {
+    let written = qemu.get("member_drain_seconds");
+    let drain = || match written {
         Some(Value::Integer(drain)) => Ok(drain),
         other => Err(Fault::shape(
             "the inventory's qemu entry.member_drain_seconds",
@@ -78,15 +85,16 @@ pub fn unmeasured_seconds(
     };
     let mut members = Vec::with_capacity(2 * cases.len());
     for (at, case) in cases.iter().enumerate() {
-        let member = format!("the inventory's qemu entry.namespace_cases[{at}]");
+        let member =
+            |suffix: &str| format!("the inventory's qemu entry.namespace_cases[{at}]{suffix}");
         let Value::Object(case) = case else {
-            return Err(Fault::shape(member, Some(case), "a record"));
+            return Err(Fault::shape(member(""), Some(case), "a record"));
         };
         match case.get("deadline_seconds") {
             Some(Value::Integer(seconds)) => members.push(seconds),
             other => {
                 return Err(Fault::shape(
-                    format!("{member}.deadline_seconds"),
+                    member(".deadline_seconds"),
                     other,
                     "an integer",
                 ));
@@ -122,14 +130,19 @@ fn exact_sum(members: Vec<&Integer>) -> Option<Integer> {
 }
 
 /// `deadline_gaps` reports one sentence per gap between `deadlines` and `basis`, in the order of the
-/// domain's deadlines. For each name it reports a mismatch with `factor(name)` first, then a deadline
-/// that is no positive integer of minutes, or else one below its least bound. A value that is no
-/// record gives the one sentence `the deadlines are not a record`.
+/// domain's deadlines. For each name it reports a factor other than the one [`FACTORS`] holds first,
+/// then a deadline that is no positive integer of minutes, or else one below its least bound. A value
+/// that is no record gives the one sentence `the deadlines are not a record`.
+///
+/// `inventory` returns the inventory's `qemu` entry, or the caller's reason for having none.
+/// `deadline_gaps` calls `inventory` at most once, when the basis domain is `qemu` and the
+/// `run_minutes` field in `deadlines` is a positive integer.
 ///
 /// # Errors
 ///
-/// `deadline_gaps` propagates faults from [`unmeasured_seconds`] and returns [`Fault::Unbounded`] when
-/// `least` returns `None`; a fault replaces the gaps of the deadlines ahead of it.
+/// `deadline_gaps` returns the faults of [`unmeasured_seconds`], the caller's reason among them as
+/// [`Fault::Inventory`], and [`Fault::Unbounded`] when the computation of a least bound overflows a
+/// double; a fault replaces the gaps of the deadlines ahead of it.
 pub fn deadline_gaps(
     basis: &Basis<'_>,
     deadlines: &Value,
@@ -197,23 +210,21 @@ pub fn deadline_gaps(
 }
 
 /// `least` returns the ceiling of the floating-point quotient `(seconds * factor + added) / 60`, or
-/// `None` if an integer sum fails, `added` converts to infinity in the float branch, or the quotient
-/// is infinite. `seconds` must be a positive integer or float below 2⁵³, as a basis holds.
+/// `None` if an integer sum fails or the quotient is infinite, as it is where `added` converts to an
+/// infinity in the float branch. `seconds` must be a positive integer or float below 2⁵³, as a basis
+/// holds.
 fn least(seconds: &Value, factor: u32, added: &Integer) -> Option<Integer> {
     let quotient = match seconds {
         Value::Integer(seconds) => {
             let product = Integer::sum(std::iter::repeat_n(seconds, factor as usize))?;
-            nearest_quotient(&Integer::sum([&product, added])?, 60)
+            nearest_minutes(&Integer::sum([&product, added])?)
         }
         Value::Float(seconds) => {
             let added: f64 = added
                 .to_string()
                 .parse()
                 .expect("an integer's digits parse as a double");
-            if added.is_infinite() {
-                return None;
-            }
-            (seconds * f64::from(factor) + added) / 60.0
+            (seconds * f64::from(factor) + added) / f64::from(SECONDS_PER_MINUTE)
         }
         _ => panic!("a figure of a basis is an integer or a float"),
     };
@@ -223,11 +234,11 @@ fn least(seconds: &Value, factor: u32, added: &Integer) -> Option<Integer> {
     Some(int(&Value::Float(quotient.ceil())).expect("a finite double truncates to an integer"))
 }
 
-/// `nearest_quotient` rounds `numerator / divisor` to the nearest `f64`, breaking ties to even. A
+/// `nearest_minutes` rounds `numerator / 60` to the nearest `f64`, breaking ties to even. A
 /// magnitude just above `f64::MAX` can still round to `f64::MAX`. The long division writes the
 /// quotient's whole digits and [`FRACTION_DIGITS`] digits behind the point, and the float parser rounds
 /// that decimal once.
-pub(super) fn nearest_quotient(numerator: &Integer, divisor: u32) -> f64 {
+pub(super) fn nearest_minutes(numerator: &Integer) -> f64 {
     let written = numerator.to_string();
     let (sign, digits) = match written.strip_prefix('-') {
         Some(digits) => ("-", digits),
@@ -249,9 +260,11 @@ pub(super) fn nearest_quotient(numerator: &Integer, divisor: u32) -> f64 {
             quotient.push('.');
         }
         let partial = remainder * 10 + digit;
-        quotient
-            .push(char::from_digit(partial / divisor, 10).expect("a partial quotient is a digit"));
-        remainder = partial % divisor;
+        quotient.push(
+            char::from_digit(partial / SECONDS_PER_MINUTE, 10)
+                .expect("a partial quotient is a digit"),
+        );
+        remainder = partial % SECONDS_PER_MINUTE;
     }
     quotient
         .parse()

@@ -50,12 +50,13 @@ pub fn host_gaps(basis: &Basis<'_>, host: &Object) -> Result<Vec<Text>, Fault> {
             repr(run("machine"))
         ));
     }
-    if !names.iter().any(|name| same(name, run("runner"))) {
+    let runner = run("runner");
+    if !names.iter().any(|name| same(name, runner)) {
         gaps.push(text!(
             "the measurement was taken on runners ",
             repr(listed),
             ", this run is on ",
-            repr(run("runner"))
+            repr(runner)
         ));
     }
     if !equal(accel, run("accel")) {

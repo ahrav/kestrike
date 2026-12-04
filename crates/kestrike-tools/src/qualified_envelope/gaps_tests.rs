@@ -90,9 +90,9 @@ fn rows() -> Vec<Row> {
         .collect()
 }
 
-/// The reader passed to `deadline_gaps` parses the row's recorded inventory as JSON and returns its
-/// `qemu` entry. A `null` inventory yields the reason `no such file`. Each call adds one to `calls`.
-fn reader<'a>(row: &Row, calls: &'a Cell<usize>) -> impl FnMut() -> Result<Value, Text> + 'a {
+/// `read_entry` parses the row's recorded inventory as JSON and returns its `qemu` entry. A `null`
+/// inventory yields the reason `no such file`, and a text that is no JSON the reason `no JSON`.
+fn read_entry(row: &Row) -> Result<Value, Text> {
     let name = text(row.arg("inventory"), "an inventory's name");
     let inventories = object(
         document()
@@ -103,20 +103,26 @@ fn reader<'a>(row: &Row, calls: &'a Cell<usize>) -> impl FnMut() -> Result<Value
     let file = inventories
         .get_text(name)
         .unwrap_or_else(|| panic!("the row {} names a recorded inventory", row.name));
-    move || {
-        calls.set(calls.get() + 1);
-        let Value::String(file) = file else {
-            return Err(Text::from("no such file"));
-        };
-        let parsed = json::parse(file.to_str().expect("a recorded inventory is UTF-8"))
-            .map_err(|error| Text::from(error.to_string()))?;
-        match parsed {
-            Value::Object(document) => document
-                .get("qemu")
-                .cloned()
-                .ok_or_else(|| Text::from("the inventory holds no qemu entry")),
-            _ => Err(Text::from("the inventory is no record")),
-        }
+    let Value::String(file) = file else {
+        return Err(Text::from("no such file"));
+    };
+    let parsed = json::parse(file.to_str().expect("a recorded inventory is UTF-8"))
+        .map_err(|_| Text::from("no JSON"))?;
+    match parsed {
+        Value::Object(mut document) => document
+            .remove("qemu")
+            .ok_or_else(|| Text::from("the inventory holds no qemu entry")),
+        _ => Err(Text::from("the inventory is no record")),
+    }
+}
+
+fn whole(value: Option<&Value>) -> u64 {
+    match value {
+        Some(Value::Integer(integer)) => integer
+            .to_string()
+            .parse()
+            .expect("a recorded integer fits 64 bits"),
+        other => panic!("a recorded member is an integer, not {other:?}"),
     }
 }
 
@@ -134,9 +140,10 @@ fn outcome(row: &Row) -> (Result<Vec<Text>, Fault>, usize) {
             row.arg("measured"),
             row.arg("resources"),
         )),
-        Some("deadline_gaps") => {
-            deadline_gaps(&basis(row), row.arg("deadlines"), reader(row, &calls))
-        }
+        Some("deadline_gaps") => deadline_gaps(&basis(row), row.arg("deadlines"), || {
+            calls.set(calls.get() + 1);
+            read_entry(row)
+        }),
         Some("host_gaps") => host_gaps(&basis(row), object(row.arg("host"), "a row's host")),
         _ => panic!(
             "the row {} names a gap rule, not {}",
@@ -151,7 +158,7 @@ fn outcome(row: &Row) -> (Result<Vec<Text>, Fault>, usize) {
 const UNASSIGNED: [(&str, &str); 2] = [("\\u0378", "\u{378}"), ("\\U0001fae0", "\u{1fae0}")];
 
 /// The rows whose Rust outcome differs from the recorded one by a stated difference.
-const DIFFERENCES: [&str; 10] = [
+const DIFFERENCES: [&str; 12] = [
     "an asan basis whose runners are a text",
     "an asan basis whose runners are a record",
     "no namespace case and no drain",
@@ -159,6 +166,8 @@ const DIFFERENCES: [&str; 10] = [
     "cases an empty text",
     "a float deadline",
     "a boolean deadline",
+    "no namespace case and a text drain",
+    "a boolean drain",
     "a float drain",
     "a code point unassigned in Unicode 13.0",
     "a code point assigned after Unicode 13.0",
@@ -167,12 +176,11 @@ const DIFFERENCES: [&str; 10] = [
 const HOST: &str = "the measurement's host";
 const ENTRY: &str = "the inventory's qemu entry";
 const UNREAD: &str = "the inventory's qemu entry is unread: ";
-const UNBOUNDED: &str =
-    "the magnitude of the run deadline's least bound lies past the largest double";
+const UNBOUNDED: &str = "the computation of the run deadline's least bound overflows a double";
 
 /// Each recorded row that gives a fault, by its group and name in the document's order, with the
 /// fault's sentence formed by concatenating the third and fourth fields.
-const FAULTS: [(&str, &str, &str, &str); 36] = [
+const FAULTS: [(&str, &str, &str, &str); 44] = [
     (
         "host_gaps",
         "an asan basis with a text host",
@@ -240,12 +248,7 @@ const FAULTS: [(&str, &str, &str, &str); 36] = [
         ".runners holds dict, where a list is required",
     ),
     ("inventory states", "absent", UNREAD, "no such file"),
-    (
-        "inventory states",
-        "not json",
-        UNREAD,
-        "expected a key at byte 1",
-    ),
+    ("inventory states", "not json", UNREAD, "no JSON"),
     (
         "inventory states",
         "no qemu",
@@ -326,6 +329,48 @@ const FAULTS: [(&str, &str, &str, &str); 36] = [
     ),
     (
         "inventory states",
+        "no namespace cases member",
+        ENTRY,
+        ".namespace_cases is absent, where a list is required",
+    ),
+    (
+        "inventory states",
+        "a second case with no deadline",
+        ENTRY,
+        ".namespace_cases[1].deadline_seconds is absent, where an integer is required",
+    ),
+    (
+        "inventory states",
+        "a case with no deadline and no drain",
+        ENTRY,
+        ".namespace_cases[0].deadline_seconds is absent, where an integer is required",
+    ),
+    (
+        "inventory states",
+        "a sound case, no drain and a second case with no deadline",
+        ENTRY,
+        ".member_drain_seconds is absent, where an integer is required",
+    ),
+    (
+        "inventory states",
+        "no namespace case and a text drain",
+        ENTRY,
+        ".member_drain_seconds holds '10', where an integer is required",
+    ),
+    (
+        "inventory states",
+        "a boolean drain",
+        ENTRY,
+        ".member_drain_seconds holds True, where an integer is required",
+    ),
+    (
+        "inventory states",
+        "a negative deadline of 400 digits",
+        UNBOUNDED,
+        "",
+    ),
+    (
+        "inventory states",
         "no drain",
         ENTRY,
         ".member_drain_seconds is absent, where an integer is required",
@@ -357,6 +402,12 @@ const FAULTS: [(&str, &str, &str, &str); 36] = [
     (
         "inventory states",
         "a deadline of 400 digits under float seconds",
+        UNBOUNDED,
+        "",
+    ),
+    (
+        "inventory states",
+        "a numerator past the largest double under float seconds",
         UNBOUNDED,
         "",
     ),
@@ -394,7 +445,7 @@ const FAULTS: [(&str, &str, &str, &str); 36] = [
 #[test]
 fn every_recorded_row_gives_the_recorded_list_or_a_fault_where_python_raised() {
     let rows = rows();
-    assert_eq!(rows.len(), 349, "the recorded rows");
+    assert_eq!(rows.len(), 365, "the recorded rows");
     let mut faulted = Vec::new();
     for row in &rows {
         let (found, _) = outcome(row);
@@ -480,22 +531,37 @@ fn holds_in_order(sentence: &Text, pieces: &[&str]) -> bool {
     })
 }
 
-/// For each expected name in `group`, the helper checks each row's recorded result and verifies that
-/// `measurement_gaps` comes first. A nonempty `measurement_gaps` result ends the chain; an empty one
-/// requires `deadline_gaps`, followed in `Domain::Qemu` by `host_gaps` and `guest_resource_gaps`. The
-/// helper checks the first sentence across all results against `First` and requires the runs of row
-/// names to match `expected` in order.
-fn check_writer_rows(group: &str, expected: &[(&str, First)]) {
+type Input = (&'static str, &'static str, &'static str);
+
+/// For each expected name in `group`, the helper checks each row's recorded result and the rules the
+/// rows name: `measurement_gaps` first, `deadline_gaps` behind an empty list, and in `Domain::Qemu`
+/// `host_gaps` and `guest_resource_gaps` behind an empty list of the deadlines. The helper compares
+/// each `Input` with the first row of the name that holds its argument, checks the first sentence
+/// across all results against `First`, and requires the runs of row names to match `expected` in
+/// order.
+fn check_writer_rows(group: &str, expected: &[(&str, &[Input], First)]) {
     let rows: Vec<Row> = rows()
         .into_iter()
         .filter(|row| row.group == group)
         .collect();
     let mut names: Vec<String> = rows.iter().map(|row| row.name.to_string()).collect();
     names.dedup();
-    let wanted: Vec<&str> = expected.iter().map(|(name, _)| *name).collect();
+    let wanted: Vec<&str> = expected.iter().map(|(name, _, _)| *name).collect();
     assert_eq!(names, wanted, "the rows of {group}");
-    for (name, first) in expected {
+    for (name, inputs, first) in expected {
         let chain: Vec<&Row> = rows.iter().filter(|row| row.name == *name).collect();
+        for (argument, key, written) in *inputs {
+            let held = chain
+                .iter()
+                .find_map(|row| row.args.get(argument))
+                .unwrap_or_else(|| panic!("{name} holds the argument {argument}"));
+            let held = match key {
+                &"" => Some(held),
+                key => object(held, argument).get(key),
+            };
+            let written = json::parse(written).expect("an input is JSON");
+            assert_eq!(held, Some(&written), "{name}: {argument}.{key}");
+        }
         let lists: Vec<Vec<Text>> = chain
             .iter()
             .map(|row| {
@@ -512,10 +578,11 @@ fn check_writer_rows(group: &str, expected: &[(&str, First)]) {
             })
             .collect();
         let rules: Vec<String> = chain.iter().map(|row| row.function.to_string()).collect();
-        let reached: &[&str] = match (lists[0].is_empty(), chain[0].domain()) {
-            (false, _) => &["measurement_gaps"],
-            (true, Domain::Asan) => &["measurement_gaps", "deadline_gaps"],
-            (true, Domain::Qemu) => &[
+        let passed = |at: usize| lists.get(at).is_some_and(Vec::is_empty);
+        let reached: &[&str] = match (passed(0), passed(1), chain[0].domain()) {
+            (false, _, _) => &["measurement_gaps"],
+            (true, false, _) | (true, true, Domain::Asan) => &["measurement_gaps", "deadline_gaps"],
+            (true, true, Domain::Qemu) => &[
                 "measurement_gaps",
                 "deadline_gaps",
                 "host_gaps",
@@ -538,51 +605,104 @@ fn check_writer_rows(group: &str, expected: &[(&str, First)]) {
 #[test]
 fn guest_resources_must_match_a_complete_measured_configuration() {
     const GUEST: First = First::Holds(&["positive integer guest"]);
+    const DIFFERS: &str = "differs from measured";
     check_writer_rows(
         "guest_resources_must_match_a_complete_measured_configuration",
         &[
             (
                 "resource cpus",
-                First::Holds(&["guest cpus", "differs from measured"]),
+                &[("resources", "cpus", "3")],
+                First::Holds(&["guest cpus", DIFFERS]),
             ),
             (
                 "resource memory_mib",
-                First::Holds(&["guest memory_mib", "differs from measured"]),
+                &[("resources", "memory_mib", "4096")],
+                First::Holds(&["guest memory_mib", DIFFERS]),
             ),
             (
                 "resource backing_mib",
-                First::Holds(&["guest backing_mib", "differs from measured"]),
+                &[("resources", "backing_mib", "128")],
+                First::Holds(&["guest backing_mib", DIFFERS]),
             ),
-            ("measured guest null", GUEST),
-            ("measured guest empty", GUEST),
-            ("measured guest boolean cpus", GUEST),
-            ("measured guest zero memory", GUEST),
-            ("measured guest float backing", GUEST),
+            (
+                "measured guest null",
+                &[("measured", "guest", "null")],
+                GUEST,
+            ),
+            (
+                "measured guest empty",
+                &[("measured", "guest", "{}")],
+                GUEST,
+            ),
+            (
+                "measured guest boolean cpus",
+                &[(
+                    "measured",
+                    "guest",
+                    r#"{"cpus": true, "memory_mib": 2048, "backing_mib": 64}"#,
+                )],
+                GUEST,
+            ),
+            (
+                "measured guest zero memory",
+                &[(
+                    "measured",
+                    "guest",
+                    r#"{"cpus": 2, "memory_mib": 0, "backing_mib": 64}"#,
+                )],
+                GUEST,
+            ),
+            (
+                "measured guest float backing",
+                &[(
+                    "measured",
+                    "guest",
+                    r#"{"cpus": 2, "memory_mib": 2048, "backing_mib": 1.5}"#,
+                )],
+                GUEST,
+            ),
         ],
     );
 }
 
 #[test]
 fn a_deadline_below_its_measured_basis_times_its_factor_is_refused() {
+    const BUILD: Input = ("measured", "build_seconds", "175");
+    const RUN: Input = ("measured", "run_seconds", "61");
     check_writer_rows(
         "a_deadline_below_its_measured_basis_times_its_factor_is_refused",
         &[
             (
                 "build",
+                &[BUILD, ("deadlines", "build_minutes", "11")],
                 First::Is("the build deadline 11m is below 4 times the measured 175 s (12m)"),
             ),
             (
                 "run",
+                &[RUN, ("deadlines", "run_minutes", "10")],
                 First::Is("the run deadline 10m is below 10 times the measured 61 s (11m)"),
             ),
-            ("least build", First::Passes),
-            ("least run", First::Passes),
+            (
+                "least build",
+                &[BUILD, ("deadlines", "build_minutes", "12")],
+                First::Passes,
+            ),
+            (
+                "least run",
+                &[RUN, ("deadlines", "run_minutes", "11")],
+                First::Passes,
+            ),
             (
                 "handshake",
+                &[
+                    ("measured", "handshake_seconds", "40"),
+                    ("deadlines", "handshake_minutes", "2"),
+                ],
                 First::Is("the handshake deadline 2m is below 4 times the measured 40 s (3m)"),
             ),
             (
                 "zero run",
+                &[("deadlines", "run_minutes", "0")],
                 First::Is("the run deadline 0m is no positive bound"),
             ),
         ],
@@ -592,53 +712,45 @@ fn a_deadline_below_its_measured_basis_times_its_factor_is_refused() {
 #[test]
 fn either_peak_over_the_measured_memory_is_refused() {
     const OVER: First = First::Holds(&["20000 MiB exceeds the measured memory 12288 MiB"]);
+    const MEMORY: Input = ("measured", "memory_mib", "12288");
     check_writer_rows(
         "either_peak_over_the_measured_memory_is_refused",
-        &[("build_peak_rss_mib", OVER), ("peak_rss_mib", OVER)],
+        &[
+            (
+                "build_peak_rss_mib",
+                &[
+                    MEMORY,
+                    ("measured", "build_peak_rss_mib", "20000"),
+                    ("measured", "peak_rss_mib", "8815"),
+                ],
+                OVER,
+            ),
+            (
+                "peak_rss_mib",
+                &[
+                    MEMORY,
+                    ("measured", "build_peak_rss_mib", "3468"),
+                    ("measured", "peak_rss_mib", "20000"),
+                ],
+                OVER,
+            ),
+        ],
     );
 }
 
-/// `committed_members` returns the committed inventory's `namespace_cases` deadlines in seconds,
-/// followed by `member_drain_seconds`.
-fn committed_members() -> (Vec<u64>, u64) {
-    let Some(Value::String(file)) = object(
-        document()
-            .get("inventories")
-            .expect("the document holds the inventories"),
-        "the inventories",
-    )
-    .get("committed") else {
-        panic!("the document records the committed inventory");
-    };
-    let parsed = json::parse(file.to_str().expect("a recorded inventory is UTF-8"))
-        .expect("the committed inventory is JSON");
-    let qemu = object(
-        object(&parsed, "the inventory")
-            .get("qemu")
-            .expect("a qemu entry"),
-        "qemu",
-    );
-    let whole = |value: &Value| match value {
-        Value::Integer(integer) => integer.to_string().parse::<u64>().expect("a small integer"),
-        other => panic!("the committed inventory holds integers, not {other:?}"),
-    };
+/// `members` returns the `namespace_cases` deadlines in seconds of the inventory the row names,
+/// followed by its `member_drain_seconds`.
+fn members(row: &Row) -> (Vec<u64>, u64) {
+    let entry = read_entry(row).expect("the row's inventory holds a qemu entry");
+    let qemu = object(&entry, "the qemu entry");
     let Some(Value::Array(cases)) = qemu.get("namespace_cases") else {
-        panic!("the committed entry lists its namespace cases");
+        panic!("the entry lists its namespace cases");
     };
     let deadlines = cases
         .iter()
-        .map(|case| {
-            whole(
-                object(case, "a case")
-                    .get("deadline_seconds")
-                    .expect("a deadline"),
-            )
-        })
+        .map(|case| whole(object(case, "a case").get("deadline_seconds")))
         .collect();
-    (
-        deadlines,
-        whole(qemu.get("member_drain_seconds").expect("a drain")),
-    )
+    (deadlines, whole(qemu.get("member_drain_seconds")))
 }
 
 /// The run deadline's least bound is the measured binder run times 10 plus each member's deadline
@@ -648,37 +760,34 @@ fn committed_members() -> (Vec<u64>, u64) {
 fn the_run_deadline_covers_the_namespace_members_after_the_measured_binder_checks() {
     const GROUP: &str =
         "the_run_deadline_covers_the_namespace_members_after_the_measured_binder_checks";
-    let whole = |value: Option<&Value>| match value {
-        Some(Value::Integer(integer)) => integer.to_string().parse::<u64>().expect("small"),
-        other => panic!("a recorded row holds an integer, not {other:?}"),
-    };
-    let written = |name: &str, member: &str, key: &str| {
-        let row = rows()
-            .into_iter()
+    const COMMITTED: Input = ("inventory", "", r#""committed""#);
+    const SECONDS: Input = ("measured", "run_seconds", "30");
+    let rows = rows();
+    let deadline = |name: &str| {
+        rows.iter()
             .find(|row| row.group == GROUP && row.name == name && row.function == "deadline_gaps")
-            .unwrap_or_else(|| panic!("the row {name} is recorded"));
-        whole(object(row.arg(member), member).get(key))
+            .unwrap_or_else(|| panic!("the row {name} is recorded"))
     };
-    let seconds = written("the least run deadline", "measured", "run_seconds");
-    let (deadlines, drain) = committed_members();
-    let members: u64 = deadlines.iter().map(|seconds| seconds + drain).sum();
-    let least = (seconds * 10 + members).div_ceil(60);
-    let without_drains = (seconds * 10 + deadlines.iter().sum::<u64>()).div_ceil(60);
+    let minutes =
+        |name: &str| whole(object(deadline(name).arg("deadlines"), name).get("run_minutes"));
+    let (deadlines, drain) = members(deadline("the least run deadline"));
+    let sum: u64 = deadlines.iter().map(|seconds| seconds + drain).sum();
+    let least = (30 * 10 + sum).div_ceil(60);
+    let without_drains = (30 * 10 + deadlines.iter().sum::<u64>()).div_ceil(60);
     assert!(least > without_drains, "the members' drains move the bound");
-    assert_eq!(
-        written("the least run deadline", "deadlines", "run_minutes"),
-        least
-    );
-    assert_eq!(
-        written("one minute below", "deadlines", "run_minutes"),
-        least - 1
-    );
+    assert_eq!(minutes("the least run deadline"), least);
+    assert_eq!(minutes("one minute below"), least - 1);
     check_writer_rows(
         GROUP,
         &[
-            ("the least run deadline", First::Passes),
+            (
+                "the least run deadline",
+                &[COMMITTED, SECONDS],
+                First::Passes,
+            ),
             (
                 "one minute below",
+                &[COMMITTED, SECONDS],
                 First::Is(
                     "the run deadline 14m is below 10 times the measured 30 s plus the namespace members' 600 s (15m)",
                 ),
@@ -796,11 +905,42 @@ fn the_quotient_of_an_exact_numerator_is_the_one_rounded_division() {
     let spread = (1..=100_000_u64).map(|step| step * 90_071_992_547 + 13);
     for numerator in (1..=100_000_u64).chain(spread) {
         assert!(numerator < 1 << 53);
-        let found = super::deadline::nearest_quotient(&Integer::from(numerator), 60);
+        let found = super::deadline::nearest_minutes(&Integer::from(numerator));
         assert_eq!(
             found.to_bits(),
             (numerator as f64 / 60.0).to_bits(),
             "{numerator}"
         );
+        let negated = Integer::from_digits(true, &numerator.to_string()).expect("digits");
+        let found = super::deadline::nearest_minutes(&negated);
+        assert_eq!(
+            found.to_bits(),
+            (-(numerator as f64) / 60.0).to_bits(),
+            "-{numerator}"
+        );
     }
+}
+
+#[test]
+fn a_figure_nested_to_the_readers_limit_is_written_whole() {
+    let levels = json::MAX_DEPTH - 1;
+    let figure = format!("{}1{}", "[".repeat(levels), "]".repeat(levels));
+    let document = format!(
+        r#"{{"domain": "asan", "date": "d", "host": "h", "cpus": 4, "memory_mib": 12288, "build_seconds": {figure},
+            "run_seconds": 61, "build_peak_rss_mib": 3468, "peak_rss_mib": 8815}}"#
+    );
+    let gaps = std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .stack_size(2 << 20)
+            .spawn_scoped(scope, || {
+                let measured = json::parse(&document).expect("the document nests within the limit");
+                measurement_gaps(&measured, Domain::Asan)
+            })
+            .expect("the thread starts")
+            .join()
+            .expect("the rule returns")
+    });
+    let sentence =
+        format!("the measurement records build_seconds as {figure}; a positive number is required");
+    assert_eq!(gaps, [Text::from(sentence)]);
 }

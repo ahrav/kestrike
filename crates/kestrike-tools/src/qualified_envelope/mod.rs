@@ -5,6 +5,10 @@
 //! [`Text`](crate::text::Text). The deadline and host rules take a [`Basis`], which [`Basis::new`]
 //! builds only when [`measurement_gaps`] returns an empty result. [`deadline_gaps`] accesses the
 //! inventory's `qemu` entry through a caller-supplied function.
+//!
+//! A sentence writes a value that is an array or an object through `python::repr`, which recurses once
+//! for each level of the value's nesting, so the rules need each value they read within
+//! [`json::MAX_DEPTH`](crate::json::MAX_DEPTH) levels, the JSON reader's limit.
 
 mod deadline;
 mod fault;

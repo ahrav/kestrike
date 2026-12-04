@@ -1,7 +1,7 @@
 //! A gap rule returns a [`Fault`] in place of its whole list of gaps where the caller's function gives
-//! no inventory entry, where a member the rule computes on is absent or of another kind, or where a
-//! deadline's least bound in minutes has a magnitude past `f64::MAX`. The rule discards any gaps it
-//! found before the fault.
+//! no inventory entry, where a member the rule computes on is absent or of another kind, or where the
+//! computation of a deadline's least bound overflows a double. The rule discards any gaps it found
+//! before the fault.
 
 use std::fmt;
 
@@ -22,7 +22,8 @@ pub enum Fault {
         found: Option<String>,
         wanted: &'static str,
     },
-    /// The least bound of the named deadline, in minutes, has a magnitude past `f64::MAX`.
+    /// The computation of the named deadline's least bound overflows a double: the quotient in
+    /// minutes, or the added seconds beside float seconds.
     Unbounded { name: &'static str },
 }
 
@@ -59,7 +60,7 @@ impl fmt::Display for Fault {
             } => write!(f, "{member} is absent, where {wanted} is required"),
             Self::Unbounded { name } => write!(
                 f,
-                "the magnitude of the {name} deadline's least bound lies past the largest double"
+                "the computation of the {name} deadline's least bound overflows a double"
             ),
         }
     }
