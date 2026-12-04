@@ -98,15 +98,11 @@ pub fn write_custody_marker(
     record: &Object,
     boot: &Path,
 ) -> Result<(), MarkerError> {
-    let Some(identity) = boot_id(boot) else {
-        return Err(MarkerError::Boot(Text::from_os(boot.as_os_str())));
-    };
-    if name.contains('/') {
-        return Err(MarkerError::Name(Text::from(name)));
-    }
-    if let Some((member, _)) = record.iter().find(|(_, value)| too_deep(value)) {
-        return Err(MarkerError::Depth(member.clone()));
-    }
+    let identity = admitted(
+        name,
+        record.iter().map(|(member, value)| (member, value)),
+        boot,
+    )?;
     let directory = pure(directory);
     fs::create_dir_all(&directory)
         .map_err(|error| MarkerError::System(SystemError::of(&error, &[&directory])))?;
@@ -186,13 +182,15 @@ pub fn mark_dead_supervisor(
     None
 }
 
-/// Removes `<directory>/<pgid>.json`; a removal that fails leaves the entry as it stands.
+/// Removes `<directory>/<pgid>.json`; a removal that fails leaves the entry as it stands. An empty
+/// `directory` names the working directory, as for [`write_custody_marker`].
 pub fn unmark_custody(directory: &Path, pgid: u32) {
     let _ = fs::remove_file(marker_path(directory, &pgid.to_string()));
 }
 
 /// Removes `<directory>/<sentinel>.json`; a removal that fails leaves the entry as it stands, and a
-/// `sentinel` that holds `/` removes nothing.
+/// `sentinel` that holds `/` removes nothing. An empty `directory` names the working directory, as
+/// for [`write_custody_marker`].
 pub fn unmark_sentinel(directory: &Path, sentinel: &str) {
     if !sentinel.contains('/') {
         let _ = fs::remove_file(marker_path(directory, sentinel));
@@ -201,6 +199,30 @@ pub fn unmark_sentinel(directory: &Path, sentinel: &str) {
 
 fn marker_path(directory: &Path, stem: &str) -> PathBuf {
     pure(&directory.join(format!("{stem}.json")))
+}
+
+/// `admitted` returns the boot identity read from `boot` where the marker `name` with `members`
+/// passes the refusals of [`write_custody_marker`], tried in its order: the boot identity, a `name`
+/// that holds `/`, and a member that [`too_deep`] refuses.
+///
+/// # Errors
+///
+/// [`MarkerError::Boot`], [`MarkerError::Name`] or [`MarkerError::Depth`], the first that applies.
+pub(super) fn admitted<'a>(
+    name: &str,
+    members: impl IntoIterator<Item = (&'a Text, &'a Value)>,
+    boot: &Path,
+) -> Result<Text, MarkerError> {
+    let Some(identity) = boot_id(boot) else {
+        return Err(MarkerError::Boot(Text::from_os(boot.as_os_str())));
+    };
+    if name.contains('/') {
+        return Err(MarkerError::Name(Text::from(name)));
+    }
+    if let Some((member, _)) = members.into_iter().find(|(_, value)| too_deep(value)) {
+        return Err(MarkerError::Depth(member.clone()));
+    }
+    Ok(identity)
 }
 
 /// Whether `value` nests [`json::MAX_DEPTH`] levels or more: under the level of the marker's own

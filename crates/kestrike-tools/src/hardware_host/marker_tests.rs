@@ -12,9 +12,9 @@ use std::path::{Path, PathBuf};
 use super::{
     MarkerError, mark_dead_supervisor, unmark_custody, unmark_sentinel, write_custody_marker,
 };
-use crate::hardware_host::held_custody;
 use crate::hardware_host::probe::{alone, chosen, finished};
 use crate::hardware_host::within::{fifo, partner, released, within};
+use crate::hardware_host::{held_custody, held_custody_strict};
 use crate::json::{self, Integer, Object, Value};
 use crate::paths::tests::Scratch;
 use crate::text::Text;
@@ -588,39 +588,61 @@ fn an_open_the_kernel_refuses_is_a_system_error_that_names_the_marker() {
     assert_eq!(listing(&custody), Some(BTreeMap::new()));
 }
 
-fn nested(depth: usize) -> Value {
-    let mut value = Value::Array(Vec::new());
+fn nested(depth: usize, object: bool) -> Value {
+    let wrapped = |value: Value| {
+        if object {
+            let mut members = Object::new();
+            members.insert("a", value);
+            Value::Object(members)
+        } else {
+            Value::Array(vec![value])
+        }
+    };
+    let mut value = wrapped(Value::Null);
     for _ in 1..depth {
-        value = Value::Array(vec![value]);
+        value = wrapped(value);
     }
     value
 }
 
 #[test]
 fn a_member_nested_to_the_reader_s_depth_is_refused_and_one_level_less_is_written() {
-    let scratch = Scratch::new("marker-depth");
-    let (custody, boot) = (scratch.0.join("custody"), boot(&scratch));
-    let deepest = held(&[("deep", nested(json::MAX_DEPTH - 1))]);
-    write_custody_marker(&custody, "kept", &deepest, &boot).expect("written");
-    let text = fs::read_to_string(custody.join("kept.json")).expect("read");
-    assert!(json::parse(&text).is_ok(), "the reader takes the marker");
-    let earlier = custody.join("refused.json");
-    fs::write(&earlier, "earlier\n").expect("written");
-    let deeper = held(&[("deep", nested(json::MAX_DEPTH))]);
-    let error = write_custody_marker(&custody, "refused", &deeper, &boot).expect_err("refused");
-    assert!(matches!(error, MarkerError::Depth(_)), "{error:?}");
-    assert_eq!(
-        error.to_string(),
-        format!(
-            "'deep' nests {} levels or more, so no custody marker is written",
-            json::MAX_DEPTH
-        )
-    );
-    assert_eq!(fs::read_to_string(&earlier).expect("kept"), "earlier\n");
-    let absent = scratch.0.join("absent");
-    let error = write_custody_marker(&absent, "refused", &deeper, &boot).expect_err("refused");
-    assert!(matches!(error, MarkerError::Depth(_)), "{error:?}");
-    assert!(!absent.exists(), "no directory is made");
+    for object in [false, true] {
+        let scratch = Scratch::new("marker-depth");
+        let (custody, boot) = (scratch.0.join("custody"), boot(&scratch));
+        let proc = scratch.0.join("proc");
+        fs::create_dir(&proc).expect("an empty table");
+        let deepest = held(&[
+            ("pgid", Value::Null),
+            ("deep", nested(json::MAX_DEPTH - 1, object)),
+        ]);
+        write_custody_marker(&custody, "kept", &deepest, &boot).expect("written");
+        let read = held_custody(&custody, &proc, &boot).expect("judged");
+        let shallow = held(&[("pgid", Value::Null), ("deep", Value::Null)]);
+        write_custody_marker(&custody, "kept", &shallow, &boot).expect("written");
+        let control = held_custody(&custody, &proc, &boot).expect("judged");
+        assert_eq!(
+            read, control,
+            "the reader judges the deepest marker as a shallow one"
+        );
+        let earlier = custody.join("refused.json");
+        fs::write(&earlier, "earlier\n").expect("written");
+        let deeper = held(&[("deep", nested(json::MAX_DEPTH, object))]);
+        let error = write_custody_marker(&custody, "refused", &deeper, &boot).expect_err("refused");
+        assert!(matches!(error, MarkerError::Depth(_)), "{error:?}");
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "'deep' nests {} levels or more, so no custody marker is written",
+                json::MAX_DEPTH
+            )
+        );
+        assert_eq!(fs::read_to_string(&earlier).expect("kept"), "earlier\n");
+        let absent = scratch.0.join("absent");
+        let error = write_custody_marker(&absent, "refused", &deeper, &boot).expect_err("refused");
+        assert!(matches!(error, MarkerError::Depth(_)), "{error:?}");
+        assert!(!absent.exists(), "no directory is made");
+    }
 }
 
 /// Runs in a child of [`an_empty_directory_names_the_working_directory`] alone, in the working
@@ -640,6 +662,10 @@ fn empty_directory_probe() {
         held_custody(empty, &proc, &boot).expect("judged"),
         Vec::<Text>::new()
     );
+    assert!(matches!(
+        held_custody_strict(empty, &proc, &boot),
+        Err(crate::hardware_host::CustodyError::Listing(_))
+    ));
     assert!(
         !held_custody(Path::new("."), &proc, &boot)
             .expect("judged")

@@ -13,9 +13,10 @@ use std::time::Duration;
 use super::POLL;
 use super::clock::Clocks;
 use super::custody::{
-    CustodyError, group_census, listed, member, pid, present_fields, process_root, stat_fields,
+    CustodyError, group_census, listed, member, number, pid, present_fields, process_root,
+    stat_fields,
 };
-use super::marker::{MarkerError, too_deep, write_custody_marker};
+use super::marker::{MarkerError, admitted, too_deep, write_custody_marker};
 use crate::fis_controller::SystemError;
 use crate::hardware_lane::STOP_SECONDS;
 use crate::host_stop::{Delivered, Interrupted, Record};
@@ -183,30 +184,43 @@ pub fn stopped(
 
 /// `group_alive` returns `true` when at least one member of the group that `leader` leads counts in
 /// `proc` under the rules below; the group's ID is the held leader's PID. It identifies members by
-/// the membership rule of [`group_running`]. Every member other than `leader` counts in any state.
-/// The member `leader` counts while its `stat` record or one of its tasks reads a state other than
-/// exactly `Z` or `X`: a thread group whose first thread ended keeps its other threads running under
-/// a leader that reads `Z`. For a leader whose record reads `Z` or `X`, `group_alive` lists
-/// `<pid>/task/` and calls [`present_fields`] on the task records until one reads a state other than
-/// `Z` or `X`, a call fails, or the list ends; a task record that [`present_fields`] reads as absent
-/// counts as ended.
+/// the membership rule of [`group_running`] and returns `true` at the first member other than
+/// `leader`, which counts in any state. If the scan finds only `leader` or no member, `group_alive`
+/// reads the leader's `<pid>/stat` through [`present_fields`] and, where that record reads `Z` or
+/// `X`, lists `<pid>/task/` and reads the task records the same way. The leader counts while its
+/// record or one of its tasks reads a state other than exactly `Z` or `X`: a thread group whose first
+/// thread ended keeps its other threads running under a leader that reads `Z`. A record that
+/// [`present_fields`] reads as absent counts as ended, and a leader record outside the membership
+/// rule counts as no member.
 ///
 /// # Errors
 ///
-/// The errors of [`group_running`], [`CustodyError::Processes`] where the listing of the leader's
-/// tasks fails, and the errors of [`present_fields`] for a task record.
+/// `group_alive` propagates the errors of `process_root`, of the membership scan, of `pid` and of
+/// `number`, the errors of [`present_fields`] for the leader's record and each task record, and
+/// [`CustodyError::Processes`] where the listing of the leader's tasks fails.
 pub fn group_alive(leader: &Leader<'_>, proc: &Path) -> Result<bool, CustodyError> {
+    let root = process_root(proc)?;
     let pgid = Integer::from(u64::from(leader.pid()));
-    for (text, entry, fields) in group(&process_root(proc)?, &pgid)? {
-        if pid(&text)? != pgid || !gone(&fields[0]) {
+    for (text, _, _) in group(&root, &pgid)? {
+        if pid(&text)? != pgid {
             return Ok(true);
         }
-        let tasks = entry.join("task");
-        for name in listed(&tasks).map_err(CustodyError::Processes)? {
-            let task = present_fields(&tasks.join(name).join("stat"))?;
-            if task.is_some_and(|task| task.first().is_some_and(|state| !gone(state))) {
-                return Ok(true);
-            }
+    }
+    let entry = root.join(leader.pid().to_string());
+    let Some(fields) = present_fields(&entry.join("stat"))? else {
+        return Ok(false);
+    };
+    if fields.len() < 3 || number(&fields[2])? != pgid {
+        return Ok(false);
+    }
+    if !gone(&fields[0]) {
+        return Ok(true);
+    }
+    let tasks = entry.join("task");
+    for name in listed(&tasks).map_err(CustodyError::Processes)? {
+        let task = present_fields(&tasks.join(name).join("stat"))?;
+        if task.is_some_and(|task| task.first().is_some_and(|state| !gone(state))) {
+            return Ok(true);
         }
     }
     Ok(false)
@@ -402,7 +416,13 @@ impl Custody {
                     .into_iter()
                     .find(|(_, value)| value.is_some_and(too_deep));
                 if let Some((member, _)) = deep {
-                    MarkerError::Depth(Text::from(member)).sentence()
+                    let member = Text::from(member);
+                    let name = pgid.to_string();
+                    let shallow = Value::Null;
+                    admitted(&name, [(&member, &shallow)], &self.boot)
+                        .err()
+                        .unwrap_or(MarkerError::Depth(member))
+                        .sentence()
                 } else {
                     let custody = match (custody, kept) {
                         (Some(custody), _) => Value::String(custody.clone()),

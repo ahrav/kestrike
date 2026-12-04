@@ -1095,7 +1095,10 @@ fn an_ended_leader_whose_tasks_cannot_be_read_is_an_error() {
     fs::create_dir_all(unread.join(format!("{pid}/stat"))).expect("a directory as the record");
     let gone = table("gone");
     fs::create_dir(gone.join(pid.to_string())).expect("a task with no record");
-    for name in ["unlisted", "unread"] {
+    let own = scratch.0.join("own");
+    fs::create_dir_all(own.join(format!("{pid}/stat")))
+        .expect("a directory as the leader's record");
+    for name in ["unlisted", "unread", "own"] {
         let failed = group_alive(&leader, &scratch.0.join(name));
         assert!(
             matches!(&failed, Err(CustodyError::Processes(_))),
@@ -1106,6 +1109,12 @@ fn an_ended_leader_whose_tasks_cannot_be_read_is_an_error() {
         !group_alive(&leader, &scratch.0.join("gone")).expect("read"),
         "a task whose record is gone counts as ended"
     );
+    short(&scratch.0.join("unlisted"), pid + 1, "S", pid, &["S"]);
+    assert!(
+        group_alive(&leader, &scratch.0.join("unlisted")).expect("read"),
+        "a member beside the leader counts ahead of the leader's tasks"
+    );
+    fs::remove_dir_all(scratch.0.join(format!("unlisted/{}", pid + 1))).expect("removed");
     let (mut case, mut held) = (case(None), Vec::new());
     let failed = custody(&scratch, &boot(&scratch), &scratch.0.join("unlisted")).hold(
         &leader,
@@ -1238,6 +1247,27 @@ fn an_entry_nested_to_the_reader_s_depth_is_named_in_its_custody_and_writes_noth
     assert_eq!(
         case.get("custody"),
         Some(&Value::String(Text::from(expected.as_str())))
+    );
+    let unbooted = custody(&scratch, &scratch.0.join("no-boot"), &proc);
+    let mut deep = Value::Array(Vec::new());
+    for _ in 1..crate::json::MAX_DEPTH {
+        deep = Value::Array(vec![deep]);
+    }
+    let mut case = self::case(Some("held: x"));
+    case.insert("id", deep);
+    assert_eq!(
+        unbooted.mark_custody(7, &mut case, None).expect("marked"),
+        Marked::Noted
+    );
+    let expected = format!(
+        "held: x; its marker could not be written under {} (the boot identity at {} is unreadable, so no custody marker can be written), so take this host offline",
+        scratch.0.join("custody").display(),
+        scratch.0.join("no-boot").display()
+    );
+    assert_eq!(
+        case.get("custody"),
+        Some(&Value::String(Text::from(expected.as_str()))),
+        "the boot check stands ahead of the depth check"
     );
     assert!(!scratch.0.join("custody").exists(), "no marker is written");
 }
