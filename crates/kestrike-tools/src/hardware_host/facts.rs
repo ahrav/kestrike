@@ -11,14 +11,16 @@
 
 use std::ffi::OsStr;
 use std::fmt;
-use std::fs;
-use std::io;
+use std::fs::{self, File};
+use std::io::{self, Read};
 use std::mem::MaybeUninit;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use crate::cpuinfo::{cpu_features, cpu_identity, cpu_model};
+use crate::fixtures::close;
 use crate::json::{Integer, Object, Value};
+use crate::ownership::status;
 use crate::paths;
 use crate::python::{iterated, truthy, type_name};
 use crate::text::{Text, newlines};
@@ -93,14 +95,6 @@ fn uname() -> io::Result<[Text; 5]> {
     // SAFETY: `MaybeUninit::zeroed` made `name` all-zero bytes, a valid `utsname`, and `uname`
     // returned 0 after filling it.
     let name = unsafe { name.assume_init() };
-    let word = |field: &[libc::c_char]| {
-        let bytes: Vec<u8> = field
-            .iter()
-            .take_while(|&&byte| byte != 0)
-            .map(|&byte| u8::from_ne_bytes(byte.to_ne_bytes()))
-            .collect();
-        Text::from_os(OsStr::from_bytes(&bytes))
-    };
     Ok([
         word(&name.sysname),
         word(&name.nodename),
@@ -110,11 +104,20 @@ fn uname() -> io::Result<[Text; 5]> {
     ])
 }
 
+fn word(field: &[libc::c_char]) -> Text {
+    let bytes: Vec<u8> = field
+        .iter()
+        .take_while(|&&byte| byte != 0)
+        .map(|&byte| u8::from_ne_bytes(byte.to_ne_bytes()))
+        .collect();
+    Text::from_os(OsStr::from_bytes(&bytes))
+}
+
 fn page_size() -> io::Result<i64> {
     // SAFETY: `sysconf` takes a constant name and touches no memory of the caller.
     let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
     if page == -1 {
-        return Err(io::Error::last_os_error());
+        return Err(io::Error::other("sysconf gives no page size"));
     }
     Ok(page)
 }
@@ -146,14 +149,15 @@ pub enum FactsError {
     },
     /// Listing the `iommu_groups` directory failed.
     Listing { path: PathBuf, error: io::Error },
-    /// `holder` names the row or the envelope, which is truthy and of the JSON kind `found`.
+    /// `holder` names the row or the envelope, which is truthy; `found` is its Python type name, as
+    /// `python::type_name` gives it.
     Shape {
         holder: &'static str,
         found: &'static str,
     },
-    /// The envelope's `devices` is truthy and of a kind that iteration refuses.
+    /// The envelope's `devices` value is truthy and non-iterable; `found` holds its Python type name.
     Walk { found: &'static str },
-    /// An item of `devices` is of a kind other than text.
+    /// An item of `devices` is of a kind other than text; `found` holds the item's Python type name.
     Member { found: &'static str },
     /// A device name holds a NUL or a surrogate outside U+DC80 to U+DCFF, so it spells no path.
     Name(Text),
@@ -207,26 +211,26 @@ impl fmt::Display for FactsError {
     }
 }
 
-impl std::error::Error for FactsError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Question { error, .. } | Self::Listing { error, .. } => Some(error),
-            _ => None,
-        }
-    }
-}
+impl std::error::Error for FactsError {}
 
-/// `read` decodes the bytes at `path` as UTF-8, replacing each invalid sequence with U+FFFD. It
-/// converts `\r\n` and `\r` to `\n` and strips Python whitespace from both ends. It returns `None`
-/// when the open or the read fails.
+/// `read` opens `path` in its pure POSIX form, with empty and `.` components dropped, and decodes the
+/// bytes as UTF-8, replacing each invalid sequence with U+FFFD. It converts `\r\n` and `\r` to `\n`
+/// and strips Python whitespace from both ends. It returns `None` when the open, the read or the
+/// close fails.
 pub fn read(path: &Path) -> Option<Text> {
-    let bytes = fs::read(path).ok()?;
+    let pure = paths::pure_bytes(path.as_os_str().as_bytes());
+    let mut file = File::open(OsStr::from_bytes(&pure)).ok()?;
+    let mut bytes = Vec::new();
+    let read = file.read_to_end(&mut bytes);
+    let closed = close(file);
+    read.and(closed).ok()?;
     Some(Text::from(newlines(String::from_utf8_lossy(&bytes).into_owned())).strip())
 }
 
 /// An object from each of `names`, in order, to `<vendor>:<device>` read from the files `vendor` and
 /// `device` under `<sys>/bus/pci/devices/<name>`, or to null where either read gives `None` or an
-/// empty text. A repeated name keeps its first place.
+/// empty text. A repeated name keeps its first place. A name joins as a pure POSIX path, so an
+/// absolute name or one with `..` can direct reads outside `sys`; callers must supply trusted names.
 ///
 /// # Errors
 ///
@@ -301,22 +305,11 @@ fn field_of<'a>(
 }
 
 fn found(path: &Path, member: &'static str) -> Result<Option<fs::Metadata>, FactsError> {
-    match fs::metadata(path) {
-        Ok(status) => Ok(Some(status)),
-        Err(error)
-            if matches!(
-                error.raw_os_error(),
-                None | Some(libc::ENOENT | libc::ENOTDIR | libc::EBADF | libc::ELOOP)
-            ) =>
-        {
-            Ok(None)
-        }
-        Err(error) => Err(FactsError::Question {
-            member,
-            path: path.to_owned(),
-            error,
-        }),
-    }
+    status(path).map_err(|refused| FactsError::Question {
+        member,
+        path: refused.path().to_owned(),
+        error: refused.into_error(),
+    })
 }
 
 fn entries(path: &Path) -> Result<usize, FactsError> {
@@ -353,7 +346,12 @@ fn optional(text: Option<Text>) -> Value {
 /// `firmware` hold `unreadable` when [`read`] returns `None` or the empty text and hold the text
 /// otherwise; `kernel_cmdline`, `instance` and `vfio_noiommu` hold the text or null. `devices` holds
 /// [`device_identities`] of the sorted names of `row.envelope.devices`, empty where the row, the
-/// envelope or the devices are falsy.
+/// envelope or the devices are falsy. `cpu_family` and `cpu` also read the kernel's machine word, and
+/// `cpu` its processor word. `hugepage_size` is the stripped value of the first `Hugepagesize` line of
+/// `meminfo`, and `hugepages` every line that starts with `HugePages_` or `Hugepagesize`.
+/// `iommu_groups` counts the entries of `<sys>/kernel/iommu_groups` where it is a directory;
+/// `vfio` is `noiommu` for a `vfio_noiommu` of `Y`, else `iommu` for a count above 0, else
+/// `unavailable`; `vfio_pci_loaded` is whether `<sys>/module/vfio_pci` exists.
 ///
 /// # Errors
 ///

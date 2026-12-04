@@ -104,31 +104,27 @@ pub fn cpu_identity(text: &Text, machine: &Text) -> Option<Vec<(&'static str, Te
     if names.is_empty() {
         return None;
     }
-    let mut identities: Vec<Vec<Option<Text>>> = Vec::new();
-    for record in cpu_records(text) {
-        let values: Vec<Option<Text>> = names
+    let records = cpu_records(text);
+    let (first, rest) = records.split_first()?;
+    let mut identity = Vec::new();
+    for name in names {
+        let value = first
             .iter()
-            .map(|name| {
-                record
-                    .iter()
-                    .find(|(key, _)| *key == *name)
-                    .map(|(_, value)| value.clone())
-            })
-            .collect();
-        if !identities.contains(&values) {
-            identities.push(values);
+            .find(|(key, _)| *key == *name)
+            .map(|(_, value)| value);
+        let agreed = rest.iter().all(|record| {
+            record
+                .iter()
+                .find(|(key, _)| *key == *name)
+                .map(|(_, value)| value)
+                == value
+        });
+        match value {
+            Some(value) if agreed && !value.is_empty() => identity.push((*name, value.clone())),
+            _ => return None,
         }
     }
-    let [values] = <[_; 1]>::try_from(identities).ok()?;
-    names
-        .iter()
-        .zip(values)
-        .map(|(name, value)| {
-            value
-                .filter(|value| !value.is_empty())
-                .map(|value| (*name, value))
-        })
-        .collect()
+    Some(identity)
 }
 
 /// When `text` is `None`, `cpu_model` reads `<proc>/cpuinfo` as UTF-8 and converts `\r\n` and `\r` to

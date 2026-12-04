@@ -1,13 +1,14 @@
 //! Each case builds its `/proc` and `/sys` trees in a scratch directory and its [`Kernel`] from fixed
 //! values. The recorded rows hold the values the Python lane gave for the same trees and values.
 
+use std::ffi::OsString;
 use std::fs::{self, DirBuilder, OpenOptions};
-use std::io::Write;
+use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
-use super::{FactsError, Kernel, device_identities, host_facts, read};
+use super::{FactsError, Kernel, device_identities, host_facts, read, word};
 use crate::cpuinfo::cpu_model;
 use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
@@ -58,8 +59,14 @@ fn items(value: &Value) -> &[Value] {
 
 fn bytes(hex: &Text) -> Vec<u8> {
     let digits = hex.to_str().expect("hexadecimal digits").as_bytes();
+    assert!(
+        digits.len().is_multiple_of(2) && digits.iter().all(u8::is_ascii_hexdigit),
+        "pairs of hexadecimal digits, not {hex:?}"
+    );
     digits
-        .chunks(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|pair| {
             u8::from_str_radix(std::str::from_utf8(pair).expect("ASCII"), 16).expect("a byte")
         })
@@ -69,6 +76,7 @@ fn bytes(hex: &Text) -> Vec<u8> {
 struct Tree {
     scratch: Scratch,
     modes: Vec<PathBuf>,
+    bypassed: bool,
 }
 
 impl Tree {
@@ -77,9 +85,14 @@ impl Tree {
         let mut later = Vec::new();
         for entry in entries {
             let entry = items(entry);
-            let path = scratch
-                .0
-                .join(text(&entry[0]).to_os().expect("a path of bytes"));
+            let below = PathBuf::from(text(&entry[0]).to_os().expect("a path of bytes"));
+            assert!(
+                below
+                    .components()
+                    .all(|part| matches!(part, Component::Normal(_))),
+                "{below:?} names a path below the root"
+            );
+            let path = scratch.0.join(below);
             let kind = text(&entry[1]);
             if kind == "mode" {
                 later.push((path, number(&entry[2])));
@@ -111,12 +124,31 @@ impl Tree {
             }
         }
         let mut modes = Vec::new();
+        let mut bypassed = false;
         for (path, mode) in later {
             let mode = u32::try_from(mode).expect("a mode");
+            let status = fs::symlink_metadata(&path).expect("the mode's target stands");
+            assert!(status.is_dir(), "{path:?} is a directory the tree made");
             fs::set_permissions(&path, fs::Permissions::from_mode(mode)).expect("the mode is set");
-            modes.push(path);
+            modes.push(path.clone());
+            let refused = |result: io::Result<()>| match result {
+                Err(error) if error.kind() == io::ErrorKind::PermissionDenied => false,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => true,
+                Ok(()) => true,
+                Err(error) => panic!("{path:?} answers the probe with {error}"),
+            };
+            if mode & 0o100 == 0 {
+                bypassed |= refused(fs::metadata(path.join("probe")).map(drop));
+            }
+            if mode & 0o400 == 0 {
+                bypassed |= refused(fs::read_dir(&path).map(drop));
+            }
         }
-        Self { scratch, modes }
+        Self {
+            scratch,
+            modes,
+            bypassed,
+        }
     }
 
     fn root(&self) -> &Path {
@@ -155,10 +187,6 @@ fn swapped(value: &Value, from: &Text, to: &Text) -> Value {
 
 fn placed(value: &Value, tree: &Tree) -> Value {
     swapped(value, &Text::from("{root}"), &tree.spelled())
-}
-
-fn unplaced(value: &Value, tree: &Tree) -> Value {
-    swapped(value, &tree.spelled(), &Text::from("{root}"))
 }
 
 /// `kernel` converts each recorded `memlock` limit of `-1` to `RLIM_INFINITY`.
@@ -205,25 +233,29 @@ fn judged(
     };
     match (members.get("value"), found) {
         (Some(value), Ok(found)) => {
-            let found = unplaced(&found, tree);
-            (found == *value)
+            let value = placed(value, tree);
+            (found == value)
                 .then_some(())
                 .ok_or_else(|| format!("{found:?}, recorded {value:?}"))
         }
         (None, Err(error)) => {
             let fault = text(field(row, "fault"));
-            let handled = matches!(field(row, "handled"), Value::Bool(true));
-            let sentence =
-                Text::from(error.to_string()).replace(&tree.spelled(), &Text::from("{root}"));
+            let Value::Bool(handled) = *field(row, "handled") else {
+                panic!("a recorded handled is a boolean");
+            };
+            let sentence = error.to_string();
+            let shown = tree.root().display().to_string();
             let expected = SENTENCES
                 .iter()
                 .find(|(name, _)| *name == key)
-                .map(|(_, sentence)| *sentence);
-            (kinds(&fault)(&error) && error.handled() == handled && expected == sentence.to_str())
-                .then_some(())
-                .ok_or_else(|| {
-                    format!("{sentence}, recorded {fault} handled {handled}, expected {expected:?}")
-                })
+                .map(|(_, sentence)| sentence.replace("{root}", &shown));
+            (kinds(&fault)(&error)
+                && error.handled() == handled
+                && expected.as_deref() == Some(sentence.as_str()))
+            .then_some(())
+            .ok_or_else(|| {
+                format!("{sentence}, recorded {fault} handled {handled}, expected {expected:?}")
+            })
         }
         (Some(value), Err(error)) => Err(format!("{error}, recorded {value:?}")),
         (None, Ok(found)) => Err(format!("{found:?}, recorded {:?}", field(row, "fault"))),
@@ -242,11 +274,17 @@ fn each_recorded_read_gives_the_recorded_text() {
     let rows = recorded("read");
     let failed = failures(rows, |row| {
         let tree = Tree::new(items(field(row, "tree")));
-        let found = read(&tree.root().join("f")).map_or(Value::Null, Value::String);
+        let mut path = OsString::from(tree.root());
+        path.push(
+            text(field(row, "spelling"))
+                .to_os()
+                .expect("a path of bytes"),
+        );
+        let found = read(Path::new(&path)).map_or(Value::Null, Value::String);
         judged(row, Ok(found), &tree, "")
     });
     assert!(failed.is_empty(), "{failed:#?}");
-    assert_eq!(rows.len(), 15);
+    assert_eq!(rows.len(), 17);
 }
 
 #[test]
@@ -263,20 +301,21 @@ fn each_recorded_name_list_gives_the_recorded_identities() {
         judged(row, found, &tree, &key)
     });
     assert!(failed.is_empty(), "{failed:#?}");
-    assert_eq!(rows.len(), 26);
+    assert_eq!(rows.len(), 29);
 }
 
 #[test]
 fn each_recorded_host_gives_the_recorded_facts() {
     let rows = recorded("host_facts");
-    // SAFETY: `geteuid` takes no argument and cannot fail.
-    let root = unsafe { libc::geteuid() } == 0;
+    let (mut moded, mut bypassed) = (0, 0);
     let failed = failures(rows, |row| {
         let entries = items(field(row, "tree"));
-        if root && entries.iter().any(|entry| text(&items(entry)[1]) == "mode") {
+        let tree = Tree::new(entries);
+        moded += usize::from(!tree.modes.is_empty());
+        if tree.bypassed {
+            bypassed += 1;
             return Ok(());
         }
-        let tree = Tree::new(entries);
         let found = host_facts(
             &tree.root().join("proc"),
             &tree.root().join("sys"),
@@ -289,7 +328,12 @@ fn each_recorded_host_gives_the_recorded_facts() {
         judged(row, found, &tree, key).map_err(|why| format!("{label}: {why}"))
     });
     assert!(failed.is_empty(), "{failed:#?}");
-    assert_eq!(rows.len(), 128);
+    assert_eq!(rows.len(), 130);
+    assert_eq!(moded, 6);
+    assert!(
+        bypassed == 0 || bypassed == moded,
+        "{bypassed} of {moded} refusals bypassed"
+    );
 }
 
 #[test]
@@ -610,3 +654,18 @@ const SENTENCES: [(&str, &str); 27] = [
         "devices: the name '\\ud800' names no path",
     ),
 ];
+
+#[test]
+fn a_uname_field_reads_up_to_its_first_nul_with_each_other_byte_escaped() {
+    let field = |bytes: &[u8]| -> Vec<libc::c_char> {
+        bytes
+            .iter()
+            .map(|&byte| libc::c_char::from_ne_bytes([byte]))
+            .collect()
+    };
+    assert_eq!(word(&field(b"\0aarch64")), Text::new());
+    let escaped = Text::from_code_points([0xdcff, u32::from(b'a')]).expect("code points");
+    assert_eq!(word(&field(b"\xffa\0after")), escaped);
+    assert_eq!(word(&field(b"no nul")), "no nul");
+    assert_eq!(word(&field("\u{e9}t\u{e9}\0".as_bytes())), "\u{e9}t\u{e9}");
+}
