@@ -588,11 +588,14 @@ the tool differs from the script:
   description names the four classes the tool reads. `--head=--` is the value `--`, and `-h=` is a usage
   fault with exit 2.
 - Output is UTF-8, and a path's bytes reach Git as they are, whatever the locale.
-- A line opened by a space outside ASCII, such as U+3000, under a C locale on a host with no UTF-8
-  character type (or under `LC_ALL=C`): the script's `git grep` does not select it and the script
-  passes, where the tool refuses it. A `git grep` that fails prints its message untranslated, and the
-  command in that line names the tool's pattern.
-- Git's children inherit each descriptor of the caller that is open without close-on-exec.
+- A line opened by a character that Python's `\s` holds and Git's `[[:space:]]` of the script's locale
+  does not: U+001C to U+001F and U+0085 under a UTF-8 locale, and a space outside ASCII, such as
+  U+3000, under a C locale on a host with no UTF-8 character type (or under `LC_ALL=C`). The script's
+  `git grep` does not select that line and the script passes, where the tool refuses it. A `git grep`
+  that fails prints its message untranslated, and the command in that line names the tool's pattern.
+- Git's children inherit each descriptor of the caller that is open without close-on-exec, and Git is
+  found through `PATH` from the caller's directory, where the script's `git grep` child searches a
+  relative `PATH` entry from the work tree's top.
 - A code point that Unicode 13.0 leaves unassigned prints as it stands, where the script under Python
   3.9 quotes the path.
 - A stream closed at the start is the null device. Where the script ends in a traceback, the tool writes

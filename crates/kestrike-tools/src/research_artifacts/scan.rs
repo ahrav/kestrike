@@ -42,10 +42,10 @@ enum Unjudged {
 /// [`ATTRIBUTE_LINES`] byte by byte, and [`attribute_lines`] then judges each selected line from the
 /// line's first byte. `head` peels to a commit even when it names a tag. The scan holds the tree's
 /// whole listing and the whole output of `git grep` in memory, with no size limit. It judges every tree
-/// by the four classes, the same for a tree with or without a manifest or an admissions file. A blob
-/// Git cannot read gives `git grep` an error and no record, so the scan judges that file by its path
-/// alone. An entry of the work tree's top named as the commit's id makes the revision of `git grep`
-/// ambiguous, and `scan` returns 2.
+/// by the four classes regardless of manifest or admissions file presence. Where `git grep` exits 0 or
+/// 1 beside an error for a blob Git cannot read, the scan judges that file by its path alone. An entry
+/// of the work tree's top named as the commit's id makes the revision of `git grep` ambiguous, and
+/// `scan` returns 2.
 ///
 /// The caller catches or ignores SIGXFSZ and ignores SIGPIPE, so a write past the soft file size limit
 /// fails with `EFBIG`, a write to a pipe with no reader fails with `EPIPE`, and `scan` returns 120.

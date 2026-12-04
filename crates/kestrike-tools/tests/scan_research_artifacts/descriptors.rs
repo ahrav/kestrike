@@ -19,6 +19,7 @@ const REFUSALS: &str = "SCAN_RESEARCH_ARTIFACTS_REFUSALS";
 
 /// The role scans with standard error as the summary's descriptor: `HEAD` with the stream [`REFUSALS`]
 /// names as the refusals' descriptor, then `HEAD` with `/dev/null` opened for reading as the refusals'
+/// descriptor, then `HEAD` with the write end of a pipe whose read end is closed as the refusals'
 /// descriptor. It then hands that unwritable descriptor as the summary's, with standard error for the
 /// refusals, to a scan of `HEAD` and of a revision Git cannot read. Each scan whose write fails
 /// returns 120.
@@ -35,6 +36,12 @@ fn role() {
     let unwritable = File::open("/dev/null").expect("the null device opens");
     assert_eq!(
         scan(&caller_environ(), head, unwritable.as_fd(), stderr.as_fd()),
+        120
+    );
+    let (reader, writer) = io::pipe().expect("a pipe opens");
+    drop(reader);
+    assert_eq!(
+        scan(&caller_environ(), head, writer.as_fd(), stderr.as_fd()),
         120
     );
     assert_eq!(
@@ -63,7 +70,10 @@ fn the_scan_writes_its_lines_to_the_descriptors_it_is_given() {
     let head = repo.commit(&[("a.folded", "\n"), ("docs/benches/notes.md", "\n")]);
     let lines = "refuses benches-path:docs/benches/notes.md lies under a benches directory\n\
                  refuses profile-output:a.folded is named as folded stacks\n";
-    let unwritten = format!("{TOOL}: the refusal lines: Bad file descriptor (os error 9)\n");
+    let unwritten = format!(
+        "{TOOL}: the refusal lines: Bad file descriptor (os error 9)\n\
+         {TOOL}: the refusal lines: Broken pipe (os error 32)\n"
+    );
     let id = crate::case_id(
         module_path!(),
         "the_scan_writes_its_lines_to_the_descriptors_it_is_given",
