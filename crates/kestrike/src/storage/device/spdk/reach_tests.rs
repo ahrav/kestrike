@@ -1965,6 +1965,10 @@ fn fresh_crosses(
     bind_driver(setup.host(), bdf, crate::bind::VFIO);
     let _assumed = assume_supplies(kind);
     assert_eq!(crate::bind::identity_reach(kind, pci), own, "premise");
+    assert!(
+        other != Reach::Shared && other != own,
+        "premise: {other:?} is the single reach other than {own:?}"
+    );
     let admit = |reach: Reach| admit_fresh(setup.host(), &setup.lock, &Placement, CONFIG, reach);
     let binding = Err(SpdkAttachError::Authority(AdmissionError::Binding));
     assert_eq!(
@@ -1978,7 +1982,12 @@ fn fresh_crosses(
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let mut registration = registration_tests::ready(&env, &arena);
     let locks = setup.host().under_root(std::path::Path::new(DEVICE_LOCKS));
-    let held = DeviceLock::acquire(&locks, bdf).expect("the test holds the device lock");
+    let entry = locks.join(format!("{bdf}.lock"));
+    let lock_entry = || {
+        std::fs::symlink_metadata(&entry)
+            .map(drop)
+            .map_err(|error| error.kind())
+    };
     let mut attach = |reach: Reach| {
         let record = crate::failover::restart::LocalSource::local(&setup.lock).unwrap();
         let before = calls().len();
@@ -2002,6 +2011,24 @@ fn fresh_crosses(
         );
         fresh
     };
+    let absent = Err(std::io::ErrorKind::NotFound);
+    assert_eq!(lock_entry(), absent, "premise: {bdf} has no lock entry");
+    assert_eq!(
+        attach(other),
+        binding,
+        "the fresh attach under {other:?} over the admitted entry of {own:?} reach, with the device lock free"
+    );
+    assert_eq!(
+        lock_entry(),
+        absent,
+        "the fresh attach under {other:?} made no lock entry"
+    );
+    let held = DeviceLock::acquire(&locks, bdf).expect("the test holds the device lock");
+    assert_eq!(
+        lock_entry(),
+        Ok(()),
+        "premise: the device lock makes the entry the probe reads"
+    );
     assert_eq!(
         attach(own),
         Err(SpdkAttachError::DeviceLock(std::io::ErrorKind::WouldBlock)),
@@ -2117,7 +2144,7 @@ fn the_fresh_attach_refuses_another_reach_and_each_changed_field_of_the_admitted
     fresh_crosses(
         DeviceKind::Nvme,
         (0x1d0f, 0xcd01),
-        "0000:5e:13.6",
+        "0000:5e:14.0",
         (Reach::Instance, Reach::Attached),
     );
 }
