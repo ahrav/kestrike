@@ -12,7 +12,8 @@
 # contract, a build that compiles the supervisor; no-worker and
 # two-workers, a build reporting no or two worker executables; no-exe, a
 # reported worker that is missing; malformed, a truncated message; and
-# binary, output that is not UTF-8.
+# binary, output that is not UTF-8. The generate-lockfile arm records a
+# call the archive build never makes, so a case can show that none came.
 flag() { [ -e ".git/$1" ]; }
 case "$1" in
 -V) echo "cargo 1.0.0 (fake)" ;;

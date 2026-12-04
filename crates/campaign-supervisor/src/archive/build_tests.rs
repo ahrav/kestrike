@@ -1,15 +1,15 @@
 //! The worker build against a test checkout whose Cargo is
-//! `testdata/fake-cargo`: the provenance it records, the lockfile's
-//! resolution and pinning, and the exit of each failure.
+//! `testdata/fake-cargo`, which the tests use to check build provenance.
 
 use std::ffi::OsString;
 use std::fs;
+use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use super::{Archive, Built, Error, Invalid, archive, build, publish};
-use crate::exit::Sim;
+use crate::exit::{Exit, Sim};
 use crate::record::Digest;
 use crate::store::Refusal;
 use crate::store::fixture::{Case, processes};
@@ -195,26 +195,40 @@ fn a_build_records_its_revision_dirty_state_lockfile_and_native_identity() {
     assert_eq!(dirty.untracked, 1);
 }
 
-/// A workspace without a lockfile has one resolved before the build, which
-/// then runs locked, and the resolved bytes are the ones pinned.
+/// The build requires `Cargo.lock` at the workspace root. On violation, the
+/// build returns `Error::Build`, exit 3, with the lockfile's path in the
+/// reason.
 #[test]
-fn a_missing_lockfile_is_resolved_before_the_locked_build() {
+fn a_missing_lockfile_refuses_the_build_and_resolves_none() {
     let _processes = processes();
     let case = Case::new();
     let dir = checkout(&case, true);
-    fs::remove_file(dir.join("Cargo.lock")).expect("it is removed");
-    let built = built_in(&dir).expect("the build succeeds");
-    let calls = calls(&dir);
-    assert_eq!(calls[0], "generate-lockfile");
-    assert!(calls[1].contains("--locked"), "{calls:?}");
-    assert_eq!(built.lock, b"version = 4\n");
-    let paths = fs::read_to_string(dir.join(".git/lockfile")).expect("lock paths recorded");
+    let lockfile = dir.join("Cargo.lock");
+    fs::remove_file(&lockfile).expect("it is removed");
+    let refused = built_in(&dir).err();
+    let Some(error @ Error::Build(reason)) = &refused else {
+        panic!("the build returns Error::Build: {refused:?}");
+    };
+    assert!(
+        reason.contains(lockfile.to_str().expect("UTF-8")),
+        "{reason}"
+    );
+    assert_eq!(Exit::Sim(error.exit()).code(), 3, "{error}");
     assert_eq!(
-        paths.lines().collect::<Vec<_>>(),
-        [
-            dir.join("Cargo.lock").to_str().expect("UTF-8"),
-            dir.join("Cargo.lock").to_str().expect("UTF-8")
-        ]
+        fs::symlink_metadata(dir.join(".git/calls"))
+            .map_err(|why| why.kind())
+            .err(),
+        Some(io::ErrorKind::NotFound),
+        "the stand-in Cargo recorded a call: {:?}",
+        calls(&dir)
+    );
+    assert_eq!(
+        fs::symlink_metadata(&lockfile)
+            .map_err(|why| why.kind())
+            .err(),
+        Some(io::ErrorKind::NotFound),
+        "an entry stands at {}",
+        lockfile.display()
     );
 }
 

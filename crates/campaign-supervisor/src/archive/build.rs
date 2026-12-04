@@ -2,10 +2,11 @@
 //! directory, with its provenance.
 //!
 //! The build reads the toolchain's versions, the workspace lockfile and
-//! the checkout's revision and status before it runs. A workspace without
-//! a lockfile has one resolved first; the build then runs `--locked`, so a
-//! lockfile that needs an update fails it, and the lockfile's exact bytes
-//! from before the build are the ones the archive keeps. The build runs
+//! the checkout's revision and status before it runs. The build requires
+//! `Cargo.lock` at the workspace root before it reads the checkout. The
+//! build runs `--locked`, so a lockfile that needs an update fails it, and
+//! the archive keeps the lockfile's exact bytes from before the build. The
+//! build runs
 //! the compiler whose version is recorded. Lockfile bytes, a revision or a
 //! checkout status that differ after the build make the result
 //! incomplete. Cargo's messages are read up to a byte bound, and a
@@ -71,7 +72,7 @@ const LOCK_BOUND: u64 = 16 << 20;
 /// # Errors
 ///
 /// [`Error::Build`] when the checkout names no revision, a probe before the build or the
-/// build fails, the lockfile before the build is unreadable, Cargo prints a message that fails to
+/// build fails, the workspace root holds no lockfile, the lockfile before the build is unreadable, Cargo prints a message that fails to
 /// parse, or the build reports no single worker executable or native
 /// build identity, or compiles the supervisor;
 /// [`Error::Incomplete`] when the lockfile, the revision or the checkout's
@@ -124,13 +125,15 @@ pub(super) fn build_archiving(
             .env("CARGO_RESOLVER_LOCKFILE_PATH", &lockfile);
         command
     };
-    let before = match lock(&lockfile)? {
-        Some(bytes) => bytes,
-        None => {
-            probed(context, cargo_command().arg("generate-lockfile")).map_err(Error::Build)?;
-            lock(&lockfile)?.ok_or_else(|| Error::Build("no lockfile was resolved".to_owned()))?
-        }
-    };
+    let before = lock(&lockfile)?.ok_or_else(|| {
+        Error::Build(format!(
+            "the workspace lockfile {} is absent, and the archive build resolves none: \
+             in a tree of commit c60699f84 or later, restore the tracked `Cargo.lock`; \
+             in a tree of an earlier commit, put in place the lockfile of the build \
+             it is compared with",
+            lockfile.display()
+        ))
+    })?;
     let checkout = Checkout::read(context).map_err(Error::Build)?;
     let mut command = cargo_command();
     command.args(BUILD);
