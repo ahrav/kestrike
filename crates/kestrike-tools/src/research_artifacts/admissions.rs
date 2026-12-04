@@ -5,7 +5,7 @@ use crate::text::Text;
 
 pub const ADMISSIONS: &str = "verification/end-to-end-benchmarks.json";
 
-const MANIFEST: &str = "Cargo.toml";
+pub const MANIFEST: &str = "Cargo.toml";
 
 const TARGET_KEYS: [&str; 3] = ["manifest", "name", "reason"];
 
@@ -140,27 +140,29 @@ pub fn covers(admission: &Admission, path: &Text, builds: &HashMap<Text, Build>)
         return false;
     }
     let source = build.declared.get(&key).cloned().flatten();
-    let points: Vec<u32> = manifest.code_points().collect();
-    let mut home = Text::from_code_points(points[..points.len() - MANIFEST.len()].iter().copied())
-        .expect("a manifest's code points are code points");
-    home.push_str("benches/");
-    home.push_text(name);
-    let mut file = home.clone();
-    file.push_str(".rs");
-    let mut below = home;
-    below.push_str("/");
+    let suffixed = |base: &Text, tail: &str| {
+        let mut text = base.clone();
+        text.push_str(tail);
+        text
+    };
     let mut own = Text::from("benches/");
     own.push_text(name);
-    let mut own_file = own.clone();
-    own_file.push_str(".rs");
-    own.push_str("/");
-    let by_name = source.as_ref().is_none_or(|source| *source == own_file);
+    let points: Vec<u32> = manifest.code_points().collect();
+    let directory = points.len().saturating_sub(MANIFEST.len());
+    let mut home = Text::from_code_points(points[..directory].iter().copied())
+        .expect("the code points of a text are each at most U+10FFFF");
+    home.push_text(&own);
+    let own_directory = suffixed(&own, "/");
+    let by_name = source
+        .as_ref()
+        .is_none_or(|source| *source == suffixed(&own, ".rs"));
     let inside = source.as_ref().is_some_and(|source| {
-        source.starts_with(&own)
+        source.starts_with(&own_directory)
             && !source
                 .as_bytes()
                 .split(|&byte| byte == b'/')
                 .any(|part| part == b"..")
     });
-    (by_name && *path == file) || ((by_name || inside) && path.starts_with(&below))
+    (by_name && *path == suffixed(&home, ".rs"))
+        || ((by_name || inside) && path.starts_with(&suffixed(&home, "/")))
 }

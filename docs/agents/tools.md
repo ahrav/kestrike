@@ -583,7 +583,7 @@ submodule, a profiler's output, or a harness crate by its path. A tree without t
 Exit 0 passes and writes nothing. Exit 1 is a refusal: the lines, sorted by class, path and detail, then
 one summary line on standard error. Exit 2 is a Git command that failed, such as a head Git cannot read,
 a refused command line, or a manifest or an admissions file the scan cannot read: a link or a
-submodule, one above 1,048,576 bytes by the listing's size or by the bytes read, a blob Git cannot
+submodule, one above 1,048,576 bytes by the size the listing gives, a blob Git cannot
 read, bytes that are not UTF-8, a manifest that is not TOML, and an admissions file that is not JSON
 or is off the form above (another top-level shape, an entry with other keys or a value that is not a
 string, a blank `name` or `reason`, a `manifest` that is no `Cargo.toml` path, a `path` that is empty,
@@ -637,14 +637,16 @@ the tool differs from the script:
   integers the parser keeps as unchecked text (`0x`, `1_a`, 4,301 digits); under the oldest reader
   alone, a lowercase `t` or `z` in a datetime. Where the script judges, the tool gives exit 2: arrays
   nested 81 deep and a dotted key of 81 parts, and under the oldest reader alone a lone carriage return
-  in a multi-line string. Where the script ends in a traceback with exit 1, the tool gives exit 2: 1,100
+  in a multi-line string and a dotted key that extends a header's table. Where the script ends in a
+  traceback with exit 1, the tool gives exit 2: 1,100
   nested arrays, a dotted key of 2,000 parts under the later readers, and an admissions file nested 993
   deep or more. Each `\r\n` of a manifest reads as `\n` in both. The script with no TOML reader gives no
   verdict on a tree with a manifest, and the tool judges it.
 - The words behind `is not TOML: `, `is not JSON: ` and `<path>: ` are the tool's: the TOML parser's
   message, the JSON reader's reason and byte offset, and Rust's UTF-8 error. A failed blob read names
   the path and the object id where the script names `<commit>:<path>`. The listing carries `-l`, so the
-  line of a failed listing names `git ls-tree -r -z -l --full-tree`.
+  line of a failed listing names `git ls-tree -r -z -l --full-tree`, and Git reads the size of every
+  blob of the tree, which in a partial clone can fetch blobs the clone lacks.
 
 ## The readiness word tables
 

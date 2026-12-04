@@ -71,7 +71,9 @@ impl Finding {
     }
 }
 
-pub fn shown(text: &Text) -> String {
+/// `shown` is the form of a path, a name, a crate or a table in a refusal line: [`Text::repr`] where
+/// [`Text::is_printable`] fails, so no such value starts a second line.
+fn shown(text: &Text) -> String {
     if text.is_printable() {
         text.to_string()
     } else {
@@ -186,6 +188,8 @@ fn attribute(line: &str) -> Option<&'static str> {
 /// `findings` returns the refusals of the tree sorted: those of [`targets`], of [`paths`] for each
 /// entry, of [`harness_crates`] and of [`stale`]. [`paths`] reads the builds [`targets`] returns, and
 /// [`harness_crates`] and [`stale`] read the indexes in `used` that [`targets`] and [`paths`] add.
+/// `admitted` holds each admission once, as [`super::admissions::admissions`] returns it, so an index
+/// stands for one admission.
 pub fn findings(
     entries: &[Entry],
     marked: &HashMap<Vec<u8>, String>,
@@ -255,7 +259,7 @@ fn paths(
     used: &mut HashSet<usize>,
 ) -> Vec<Finding> {
     let path = &entry.path;
-    let shown_path = Text::from_os(OsStr::from_bytes(path));
+    let path_text = Text::from_os(OsStr::from_bytes(path));
     let components: Vec<&[u8]> = path.split(|&byte| byte == b'/').collect();
     let (base, directories) = components
         .split_last()
@@ -274,7 +278,7 @@ fn paths(
     }
     if !refused.is_empty() && entry.regular {
         let covering: Vec<usize> = (0..admitted.len())
-            .filter(|&at| covers(&admitted[at], &shown_path, builds))
+            .filter(|&at| covers(&admitted[at], &path_text, builds))
             .collect();
         if !covering.is_empty() {
             used.extend(covering);
@@ -290,7 +294,7 @@ fn paths(
         .into_iter()
         .map(|(class, detail)| Finding {
             class,
-            path: shown_path.clone(),
+            path: path_text.clone(),
             detail,
         })
         .collect()

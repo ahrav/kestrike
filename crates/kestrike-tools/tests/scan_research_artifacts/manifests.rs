@@ -990,3 +990,235 @@ fn a_manifest_whose_blob_the_store_lacks_gives_no_verdict() {
         ),
     );
 }
+
+fn serve_target() -> (&'static str, String) {
+    (
+        "crates/demo/Cargo.toml",
+        format!("{PACKAGE}\n[[bench]]\nname = \"serve\"\n"),
+    )
+}
+
+#[test]
+fn a_repeated_key_of_the_admissions_file_takes_its_last_value() {
+    let repo = Repo::new("repeated-key");
+    let serve = entry(&[]);
+    repo.commit(&[
+        serve_target(),
+        (
+            ADMISSIONS,
+            format!("{{\"admitted\": [{serve}], \"admitted\": []}}"),
+        ),
+    ]);
+    repo.refused(&["bench-target:crates/demo/Cargo.toml serve"]);
+    repo.commit(&[(
+        ADMISSIONS,
+        format!("{{\"admitted\": [], \"admitted\": [{serve}]}}"),
+    )]);
+    repo.passes();
+    let path = r#"{"path": "x", "path": "tools/bench/a.rs", "reason": "r"}"#;
+    repo.commit(&[
+        ("tools/bench/a.rs", "\n".to_owned()),
+        (ADMISSIONS, format!("{{\"admitted\": [{serve}, {path}]}}")),
+    ]);
+    repo.passes();
+    let blank = r#"{"path": "tools/bench/a.rs", "reason": "r", "reason": " "}"#;
+    repo.commit(&[(ADMISSIONS, format!("{{\"admitted\": [{blank}]}}"))]);
+    unjudged(&repo, &format!("{ADMISSIONS}: entry 0 gives no reason\n"));
+    let separator = list_of(&[entry(&[("name", &quoted("\u{1c}"))])]);
+    repo.commit(&[(ADMISSIONS, separator)]);
+    unjudged(&repo, &format!("{ADMISSIONS}: entry 0 names no target\n"));
+}
+
+fn list_of(entries: &[String]) -> String {
+    format!("{{\"admitted\": [{}]}}", entries.join(", "))
+}
+
+#[test]
+fn an_escaped_surrogate_admits_only_the_byte_it_stands_for() {
+    let repo = Repo::new("surrogate-control");
+    repo.commit(&[
+        (&b"tools/bench/\xff.rs"[..], &b"\n"[..]),
+        (
+            ADMISSIONS.as_bytes(),
+            &br#"{"admitted": [{"path": "tools/bench/\udcfe.rs", "reason": "r"}]}"#[..],
+        ),
+    ]);
+    repo.refused(&[
+        "bench-path:'tools/bench/\\udcff.rs' has a component named bench",
+        "stale-admission:'tools/bench/\\udcfe.rs' admits no path the scan refuses",
+    ]);
+    repo.commit(&[
+        (&b"p\xff/Cargo.toml"[..], PACKAGE.as_bytes()),
+        (&b"p\xff/benches/foo.rs"[..], &b"\n"[..]),
+        (
+            ADMISSIONS.as_bytes(),
+            &br#"{"admitted": [{"manifest": "p\udcff/Cargo.toml", "name": "foo", "reason": "r"}, {"path": "tools/bench/\udcff.rs", "reason": "r"}]}"#[..],
+        ),
+    ]);
+    repo.passes();
+    repo.commit(&[(
+        ADMISSIONS.as_bytes(),
+        &br#"{"admitted": [{"manifest": "p\udcfe/Cargo.toml", "name": "foo", "reason": "r"}, {"path": "tools/bench/\udcff.rs", "reason": "r"}]}"#[..],
+    )]);
+    repo.refused(&[
+        "benches-path:'p\\udcff/benches/foo.rs' lies under a benches directory",
+        "stale-admission:'p\\udcfe/Cargo.toml' foo admits no bench target and no path",
+    ]);
+}
+
+#[test]
+fn the_admissions_file_gives_its_line_ahead_of_the_manifests_which_go_in_listing_order() {
+    let repo = Repo::new("unread-order");
+    repo.commit(&[("Cargo.toml", "[package\n"), (ADMISSIONS, "[]")]);
+    unjudged(
+        &repo,
+        &format!("{ADMISSIONS} is not an object whose one key `admitted` holds a list\n"),
+    );
+    repo.commit(&[
+        ("Cargo.toml", "[workspace]\n"),
+        (ADMISSIONS, "{\"admitted\": []}"),
+    ]);
+    repo.commit(&[
+        ("b/Cargo.toml", "[package\n"),
+        ("a/Cargo.toml", "[package\n"),
+    ]);
+    unjudged(
+        &repo,
+        "a/Cargo.toml is not TOML: unclosed table, expected `]`\n",
+    );
+}
+
+#[test]
+fn a_replaced_manifest_or_admissions_blob_is_judged_by_its_own_bytes() {
+    let repo = Repo::new("replaced-blob");
+    repo.commit(&[
+        ("crates/demo/Cargo.toml", bench()),
+        (ADMISSIONS, admitted(&[])),
+    ]);
+    let planted = repo.git(&["rev-parse", "HEAD:crates/demo/Cargo.toml"]);
+    let allowed = repo.git(&[
+        "rev-parse",
+        &format!("{}:crates/demo/Cargo.toml", repo.base),
+    ]);
+    repo.git(&["replace", &planted, &allowed]);
+    repo.refused(&["bench-target:crates/demo/Cargo.toml paths"]);
+    let empty = repo.git(&["rev-parse", &format!("HEAD:{ADMISSIONS}")]);
+    let admits = repo
+        .blob(admitted(&[&["crates/demo/Cargo.toml", "paths", "drives a whole GET"]]).as_bytes());
+    repo.git(&["replace", &empty, &admits]);
+    repo.refused(&["bench-target:crates/demo/Cargo.toml paths"]);
+}
+
+#[test]
+fn an_admissions_file_over_the_bound_gives_no_verdict_and_one_at_the_bound_is_judged() {
+    let repo = Repo::new("admissions-bound");
+    let mut at_bound = admitted(&[]).into_bytes();
+    at_bound.resize(1 << 20, b' ');
+    repo.commit(&[(ADMISSIONS, &at_bound)]);
+    repo.passes();
+    let mut over = at_bound;
+    over.push(b' ');
+    repo.commit(&[(ADMISSIONS, &over)]);
+    unjudged(
+        &repo,
+        &format!("{ADMISSIONS} holds 1048577 bytes, over the 1048576 the scan reads\n"),
+    );
+}
+
+#[test]
+fn a_value_nested_to_the_bound_and_a_dotted_key_of_81_parts_give_no_verdict() {
+    let repo = Repo::new("deep-value");
+    repo.commit(&[(
+        "crates/demo/Cargo.toml",
+        format!("x = {}", "[".repeat((1 << 20) - 4)),
+    )]);
+    unjudged(
+        &repo,
+        "crates/demo/Cargo.toml is not TOML: cannot recurse further; max recursion depth met\n",
+    );
+    repo.commit(&[(
+        "crates/demo/Cargo.toml",
+        format!("{}a = 1\n{PACKAGE}", "a.".repeat(80)),
+    )]);
+    unjudged(
+        &repo,
+        "crates/demo/Cargo.toml is not TOML: recursion limit\n",
+    );
+}
+
+#[test]
+fn an_entry_named_as_the_folded_line_feed_admits_the_target_named_across_a_carriage_return() {
+    let repo = Repo::new("crlf-admitted");
+    repo.commit(&[
+        (
+            "crates/demo/Cargo.toml",
+            format!("{PACKAGE}\n[[bench]]\nname = \"\"\"a\r\nb\"\"\"\n"),
+        ),
+        (
+            ADMISSIONS,
+            admitted(&[&["crates/demo/Cargo.toml", "a\nb", "r"]]),
+        ),
+    ]);
+    repo.passes();
+}
+
+#[test]
+fn two_entries_that_cover_one_path_are_both_used() {
+    let repo = Repo::new("two-covering");
+    repo.commit(&[
+        serve_target(),
+        ("crates/demo/benches/serve.rs", "fn main() {}\n".to_owned()),
+        (
+            ADMISSIONS,
+            admitted(&[
+                &["crates/demo/Cargo.toml", "serve", "drives a whole GET"],
+                &["crates/demo/benches/", "the whole GET's sources"],
+            ]),
+        ),
+    ]);
+    repo.passes();
+}
+
+/// With `autobenches = 0`, the scan admits `benches/foo.rs` by its entry. It reports the `bench`
+/// array item `1` as `(unnamed)` and `{ name = "a" }` as `a`, refuses `criterion` whose `package` is
+/// an integer, and reads the `path` of the later of two targets named `foo`.
+#[test]
+fn each_value_type_reads_as_the_reference_reads_it() {
+    let repo = Repo::new("value-types");
+    repo.commit(&[
+        ("pkg/Cargo.toml", format!("{PACKAGE}autobenches = 0\n")),
+        ("pkg/benches/foo.rs", "\n".to_owned()),
+        (
+            ADMISSIONS,
+            admitted(&[&["pkg/Cargo.toml", "foo", "drives a whole GET"]]),
+        ),
+    ]);
+    repo.passes();
+    repo.commit(&[(
+        "crates/demo/Cargo.toml",
+        format!(
+            "bench = [1, {{ name = \"a\" }}]\n{PACKAGE}\n[dependencies]\n\
+             criterion = {{ package = 1 }}\n"
+        ),
+    )]);
+    repo.refused(&[
+        "bench-crate:crates/demo/Cargo.toml criterion in dependencies",
+        "bench-target:crates/demo/Cargo.toml (unnamed)",
+        "bench-target:crates/demo/Cargo.toml a",
+    ]);
+    let twice = |first: &str, second: &str| {
+        (
+            "pkg/Cargo.toml",
+            format!(
+                "{PACKAGE}\n[[bench]]\nname = \"foo\"{first}\n\n[[bench]]\nname = \"foo\"{second}\n"
+            ),
+        )
+    };
+    repo.commit(&[
+        ("crates/demo/Cargo.toml", PACKAGE.to_owned()),
+        twice("\npath = \"src/x.rs\"", ""),
+    ]);
+    repo.passes();
+    repo.commit(&[twice("", "\npath = \"src/x.rs\"")]);
+    repo.refused(&["benches-path:pkg/benches/foo.rs lies under a benches directory"]);
+}

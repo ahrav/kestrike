@@ -6,7 +6,7 @@ use std::os::fd::BorrowedFd;
 use std::os::unix::ffi::OsStrExt;
 
 use super::TOOL;
-use super::admissions::{ADMISSIONS, admissions};
+use super::admissions::{ADMISSIONS, MANIFEST, admissions};
 use super::manifests;
 use super::rules::{Entry, Finding, attribute_lines, findings, tree_entries};
 use crate::environ::{Environ, set};
@@ -28,7 +28,8 @@ const ATTRIBUTE_LINES: &str = "#.*(bench|feature)";
 enum Unjudged {
     /// Exit 1: Git that cannot start, or a `git grep` record of no form Git writes.
     Uncaught(String),
-    /// Exit 2: a Git command that exits with a status the step does not pass.
+    /// Exit 2: a Git command that exits with a status the step does not pass, or a manifest or the
+    /// admissions file the scan cannot read or judge.
     Failed(String),
 }
 
@@ -105,20 +106,20 @@ fn judged(environ: &Environ, head: &OsStr) -> Result<(String, Vec<Finding>), Unj
         Some(entry) => admissions(&blob_text(environ, entry)?).map_err(Unjudged::Failed)?,
         None => Vec::new(),
     };
-    let mut manifests = Vec::new();
+    let mut parsed = Vec::new();
     for entry in &entries {
-        if entry.path.rsplit(|&byte| byte == b'/').next() != Some(b"Cargo.toml") {
+        if entry.path.rsplit(|&byte| byte == b'/').next() != Some(MANIFEST.as_bytes()) {
             continue;
         }
         let path = Text::from_os(OsStr::from_bytes(&entry.path));
-        let read = manifests::read(&blob_text(environ, entry)?)
+        let manifest = manifests::read(&blob_text(environ, entry)?)
             .map_err(|error| {
                 Unjudged::Failed(format!(
                     "{path}: the manifest's reader thread does not start: {error}"
                 ))
             })?
             .map_err(|error| Unjudged::Failed(format!("{path} is not TOML: {error}")))?;
-        manifests.push((path, read));
+        parsed.push((path, manifest));
     }
     let top = top(&read(environ, None, &["rev-parse", "--show-cdup"], &[0])?);
     let words = [
@@ -141,17 +142,16 @@ fn judged(environ: &Environ, head: &OsStr) -> Result<(String, Vec<Finding>), Unj
             "git grep: the record at byte {at} is of no form Git writes"
         ))
     })?;
-    Ok((commit, findings(&entries, &marked, &admitted, &manifests)))
+    Ok((commit, findings(&entries, &marked, &admitted, &parsed)))
 }
 
 /// The scan accepts a manifest or an admissions file of up to this many bytes, by the size the
-/// listing gives and by the size read.
+/// listing gives for its object id.
 const BOUND: u64 = 1 << 20;
 
 /// `blob_text` reads the blob of `entry` by its object id and returns its text. It refuses, in this
-/// order, a non-regular entry, a listed size above [`BOUND`], a missing object id, a failed read, a
-/// blob above [`BOUND`], and invalid UTF-8. Each error displays the path as [`Text`]'s `Display`
-/// writes it.
+/// order, a non-regular entry, a listed size above [`BOUND`], a missing object id, a failed read and
+/// invalid UTF-8. Each error displays the path as [`Text`]'s `Display` writes it.
 fn blob_text(environ: &Environ, entry: &Entry) -> Result<String, Unjudged> {
     let path = Text::from_os(OsStr::from_bytes(&entry.path));
     if !entry.regular {
@@ -159,13 +159,10 @@ fn blob_text(environ: &Environ, entry: &Entry) -> Result<String, Unjudged> {
             "{path} is a link or a submodule, and no regular file"
         )));
     }
-    let over = |size: u64| {
-        Unjudged::Failed(format!(
-            "{path} holds {size} bytes, over the {BOUND} the scan reads"
-        ))
-    };
     if let Some(size) = entry.size.filter(|&size| size > BOUND) {
-        return Err(over(size));
+        return Err(Unjudged::Failed(format!(
+            "{path} holds {size} bytes, over the {BOUND} the scan reads"
+        )));
     }
     let Some(id) = &entry.id else {
         return Err(Unjudged::Failed(format!(
@@ -181,10 +178,6 @@ fn blob_text(environ: &Environ, entry: &Entry) -> Result<String, Unjudged> {
         Unjudged::Uncaught(text) => Unjudged::Uncaught(format!("{path}: {text}")),
         Unjudged::Failed(text) => Unjudged::Failed(format!("{path}: {text}")),
     })?;
-    let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
-    if size > BOUND {
-        return Err(over(size));
-    }
     String::from_utf8(bytes)
         .map_err(|error| Unjudged::Failed(format!("{path}: {}", error.utf8_error())))
 }
