@@ -3,7 +3,7 @@ use std::ffi::{CString, OsStr, OsString};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
@@ -1752,18 +1752,19 @@ fn a_link_whose_target_s_status_is_refused_ends_its_directory_s_descent_beside_a
         "kind next/after.rs",
         "list mid",
     ];
-    let first = ["kind mid/alias.rs", "status mid/alias.rs"];
-    let ahead = ["kind mid/one", "kind mid/side", "status mid/side"];
-    let behind = [
+    let kinds = [
+        "kind mid/alias.rs",
+        "kind mid/one",
+        "kind mid/side",
         "kind mid/tail",
-        "status mid/tail",
         "kind mid/two",
         "kind mid/zz_own.rs",
-        "list mid/two",
-        "kind mid/two/b.rs",
     ];
+    let first = ["status mid/alias.rs"];
+    let ahead = ["status mid/side"];
+    let behind = ["status mid/tail", "list mid/two", "kind mid/two/b.rs"];
     let entered = ["list mid/one", "kind mid/one/d.rs"];
-    let whole = files(&[&above[..], &first, &ahead, &behind, &entered].concat());
+    let whole = files(&[&above[..], &kinds, &first, &ahead, &behind, &entered].concat());
     assert!(fs::metadata(root.join("mid/side")).is_ok_and(|status| status.is_dir()));
     assert_eq!(
         run(false, "mid/side", None),
@@ -1777,14 +1778,14 @@ fn a_link_whose_target_s_status_is_refused_ends_its_directory_s_descent_beside_a
             "mid/zz_own.rs",
             "next/after.rs",
         ]);
-        let trace = files(&[&above[..], &first, &ahead, &entered].concat());
+        let trace = files(&[&above[..], &kinds, &first, &ahead, &entered].concat());
         assert_eq!(
             run(false, "mid/side", Some(code)),
             (Ok(found), trace),
             "{code}"
         );
         let found = files(&["lib.rs", "mid/alias.rs", "mid/zz_own.rs", "next/after.rs"]);
-        let trace = files(&[&above[..], &first].concat());
+        let trace = files(&[&above[..], &kinds, &first].concat());
         assert_eq!(
             run(false, "mid/alias.rs", Some(code)),
             (Ok(found), trace),
@@ -1801,8 +1802,10 @@ fn a_link_whose_target_s_status_is_refused_ends_its_directory_s_descent_beside_a
             "kind mid/zz_own.rs",
             "kind mid/two",
             "kind mid/tail",
-            "status mid/tail",
             "kind mid/side",
+            "kind mid/one",
+            "kind mid/alias.rs",
+            "status mid/tail",
             "status mid/side",
             "list mid/two",
             "kind mid/two/b.rs",
@@ -1824,11 +1827,88 @@ fn a_link_whose_target_s_status_is_refused_ends_its_directory_s_descent_beside_a
     for code in [libc::EIO, libc::ENAMETOOLONG] {
         let (found, trace) = run(false, "mid/side", Some(code));
         assert_eq!(faulted(found), queried(&root.join("mid/side"), code));
-        assert_eq!(trace, [&above[..], &first, &ahead].concat(), "{code}");
+        assert_eq!(
+            trace,
+            [&above[..], &kinds, &first, &ahead].concat(),
+            "{code}"
+        );
         let (found, trace) = run(false, "mid/alias.rs", Some(code));
         assert_eq!(faulted(found), queried(&root.join("mid/alias.rs"), code));
-        assert_eq!(trace, [&above[..], &first].concat(), "{code}");
+        assert_eq!(trace, [&above[..], &kinds, &first].concat(), "{code}");
     }
+}
+
+/// Another thread can close a descriptor between the listing and its status, which then fails.
+fn holding(folder: &Path) -> usize {
+    let own = fs::metadata(folder).expect("the directory has a status");
+    fs::read_dir("/proc/self/fd")
+        .expect("the descriptors list")
+        .flatten()
+        .filter_map(|descriptor| fs::metadata(descriptor.path()).ok())
+        .filter(|status| (status.dev(), status.ino()) == (own.dev(), own.ino()))
+        .count()
+}
+
+#[test]
+fn a_link_s_status_is_asked_with_its_directory_closed_beside_the_directory_held_by_a_listing() {
+    let scratch = Scratch::new("constants-walk");
+    let root = scratch.0.join("crate");
+    written(&root.join("lib.rs"), b"");
+    written(&root.join("sub/inner.rs"), b"");
+    symlink("lib.rs", root.join("alias.rs")).expect("the link is made");
+    symlink("inner.rs", root.join("sub/alias.rs")).expect("the link is made");
+    let run = || {
+        let open = RefCell::new(Vec::new());
+        let status = |path: PathBuf| {
+            let folder = path.parent().expect("a link stands in a directory");
+            open.borrow_mut().push((path.clone(), holding(folder)));
+            fs::metadata(&path)
+        };
+        let found = named(walked(&root, sorted, fs::DirEntry::file_type, status));
+        (found, open.into_inner())
+    };
+    let every = ["alias.rs", "lib.rs", "sub/alias.rs", "sub/inner.rs"].map(str::to_owned);
+    let links = [root.join("alias.rs"), root.join("sub/alias.rs")];
+    let asked = |open: usize| links.clone().map(|link| (link, open)).to_vec();
+    assert_eq!(run(), (Ok(every.to_vec()), asked(0)));
+    let held =
+        [&root, &root.join("sub")].map(|folder| sorted(folder).expect("the directory lists"));
+    assert!(held.iter().all(|entries| !entries.is_empty()));
+    assert_eq!(run(), (Ok(every.to_vec()), asked(1)));
+}
+
+#[test]
+fn a_kind_error_behind_a_refused_status_is_not_read_beside_the_same_error_behind_a_status_that_is_read()
+ {
+    let scratch = Scratch::new("constants-walk");
+    let root = scratch.0.join("crate");
+    written(&root.join("lib.rs"), b"");
+    written(&root.join("b/inner.rs"), b"");
+    symlink("lib.rs", root.join("a")).expect("the link is made");
+    let run = |refused: Option<i32>| {
+        let asked = RefCell::new(Vec::new());
+        let kind = |entry: &fs::DirEntry| {
+            asked.borrow_mut().push(entry.file_name());
+            if entry.path() == root.join("b") {
+                return Err(io::Error::from_raw_os_error(libc::EIO));
+            }
+            entry.file_type()
+        };
+        let status = |path: PathBuf| match refused {
+            Some(code) => Err(io::Error::from_raw_os_error(code)),
+            None => fs::metadata(path),
+        };
+        let found = named(walked(&root, sorted, kind, status));
+        (found, asked.into_inner())
+    };
+    for code in [libc::EACCES, libc::EPERM] {
+        let (found, asked) = run(Some(code));
+        assert_eq!(asked, ["a", "b"], "{code}");
+        assert_eq!(found, Ok(vec!["lib.rs".to_owned()]), "{code}");
+    }
+    let (found, asked) = run(None);
+    assert_eq!(asked, ["a", "b"]);
+    assert_eq!(faulted(found), queried(&root.join("b"), libc::EIO));
 }
 
 #[test]
