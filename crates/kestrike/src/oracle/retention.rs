@@ -58,6 +58,7 @@ use super::action::ActionKind;
 use super::candidates::landings;
 use super::coverage::Cover;
 use super::ids::{CutId, OpId, Ordinal, Tenure};
+use super::key_model::expired;
 use super::ledger::REVIVED;
 use super::obligation::Obligation;
 use super::outcome::{LoadCause, Outcome, VisibilityCause};
@@ -730,7 +731,11 @@ fn revived(
         .collect();
     let hit = live.iter().find(|hit| {
         let served = hit.kind == ActionKind::Lookup && hit.outcome == Some(Outcome::Hit);
-        let later = |publication: &Row| precedes(&live, hit, publication, tenure, log);
+        let later = |held: &Row| {
+            let lapsed = matches!(held.kind, ActionKind::Publish | ActionKind::Replace)
+                && expired(held.deadline, hit.clock);
+            lapsed || precedes(&live, hit, held, tenure, log)
+        };
         served
             && log.tag(hit) == tenure
             && captured.iter().any(|entry| {

@@ -651,6 +651,7 @@ enum Retry {
     SampledLater,
     /// `Before`, in a history whose first tenure served `(K, A)` before the capture.
     BehindAnEarlierHit,
+    Dated(u64, u64),
 }
 
 fn retried(retry: Retry) -> (History, OpId) {
@@ -673,6 +674,14 @@ fn retried(retry: Retry) -> (History, OpId) {
             let second = s.begin_publish(K, A, BODY, None);
             s.close_custody(second, timed_out);
             let hit = s.lookup(K, HIT, Some(A));
+            s.deliver(hit, K, A, BODY, Outcome::Complete, payload);
+            hit
+        }
+        Retry::Dated(deadline, sample) => {
+            let second = s.begin_publish(K, A, BODY, Some(deadline));
+            s.close_custody(second, timed_out);
+            let open = s.begin_lookup(K, ClockSample::Seconds(sample));
+            let hit = s.end_lookup(open, HIT, Some(A));
             s.deliver(hit, K, A, BODY, Outcome::Complete, payload);
             hit
         }
@@ -728,6 +737,33 @@ fn a_publication_of_the_hits_tenure_explains_the_hit_only_in_a_legal_order_befor
             "{retry:?}"
         );
     }
+}
+
+#[test]
+fn a_retry_whose_deadline_has_passed_at_the_hits_sample_explains_no_hit() {
+    let mut unexpected = Vec::new();
+    for (deadline, sample) in [(1, 1), (3, 5)] {
+        let (served, hit) = retried(Retry::Dated(deadline, sample));
+        let retry = (served.rows().iter())
+            .rfind(|row| row.kind == ActionKind::Publish)
+            .expect("the cold tenure's publication");
+        let lookup = (served.rows().iter())
+            .find(|row| row.kind == ActionKind::Lookup && row.op == hit)
+            .expect("the cold hit");
+        assert_eq!(retry.deadline, Some(deadline));
+        assert_eq!(lookup.sample(), Some(sample));
+        assert!(retry.custody_end < lookup.invoked);
+        if !revived_at(&served, hit) {
+            unexpected.push(format!("{deadline} {sample}: {:?}", check(&served)));
+        }
+    }
+    for (deadline, sample) in [(2, 1), (6, 5)] {
+        let live = check(&retried(Retry::Dated(deadline, sample)).0);
+        if !matches!(live, Verdict::Pass(_)) {
+            unexpected.push(format!("{deadline} {sample}: {live:?}"));
+        }
+    }
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
