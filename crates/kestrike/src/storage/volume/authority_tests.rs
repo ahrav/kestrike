@@ -4781,6 +4781,20 @@ fn a_root_read_dated_before_a_recorded_clock_fault_stays_refused_on_later_passes
             admitted(volume.authority_event(root(1_055))),
             "{fault:?}: premise: a root read inside the window is admitted"
         );
+        let (start, _, _) = volume.serving_window();
+        let start = start.expect("the periodic Report's window");
+        assert!(
+            start > 0 && start <= 1_055,
+            "{fault:?}: premise: the window starts at {start}"
+        );
+        assert!(
+            !admitted(volume.authority_event(root(start - 1))),
+            "{fault:?}: on a healthy clock a root read dated before the window's start is judged at its own date"
+        );
+        assert_eq!(
+            volume.authority.faulted_at, None,
+            "{fault:?}: premise: the clock recorded no fault"
+        );
         time.set(fault);
         assert!(
             volume.authority_deadlines(),
