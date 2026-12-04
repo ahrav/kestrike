@@ -61,12 +61,16 @@ fn var(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<std::ffi::OsString> + 
     move |name| named.get(name).map(std::ffi::OsString::from)
 }
 
+fn read_stated(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Result<Stated, String> {
+    Stated::read(var, &Host::system())
+}
+
 fn nvme() -> Stated {
-    Stated::read(&var(&[(VOLUME, CACHE_NAME), (SERIAL, LOCAL_SERIAL)])).unwrap()
+    read_stated(&var(&[(VOLUME, CACHE_NAME), (SERIAL, LOCAL_SERIAL)])).unwrap()
 }
 
 fn hdd() -> Stated {
-    Stated::read(&var(&[(VOLUME, VOLUME_ID)])).unwrap()
+    read_stated(&var(&[(VOLUME, VOLUME_ID)])).unwrap()
 }
 
 struct Planted {
@@ -127,7 +131,7 @@ fn an_nvme_entry_requests_its_stated_serial_under_a_cache_name_stated_apart_from
     assert_eq!(stated.serial, LOCAL_SERIAL);
     let request = DeviceRequest::stated(Some(DeviceKind::Nvme), CACHE_NAME, Some(LOCAL_SERIAL));
     assert_eq!(stated.request(), request);
-    let refused = |pairs: &[(&str, &str)]| Stated::read(&var(pairs)).unwrap_err();
+    let refused = |pairs: &[(&str, &str)]| read_stated(&var(pairs)).unwrap_err();
     let volume = Reader::name(VOLUME);
     assert!(refused(&[(VOLUME, LOCAL_SERIAL), (SERIAL, LOCAL_SERIAL)]).starts_with(&volume));
     assert!(
@@ -169,7 +173,7 @@ fn an_nvme_entry_requests_its_stated_serial_under_a_cache_name_stated_apart_from
     assert_eq!(local.resolved(&named), Err(unstated));
     assert_eq!(cell.host.resolved(&named), Err("NotFound".to_owned()));
     assert_eq!(cell.host.resolved(LOCAL_SERIAL), Err("VolumeId".to_owned()));
-    let bare = Stated::read(&var(&[(VOLUME, named.as_str()), (SERIAL, LOCAL_SERIAL)])).unwrap();
+    let bare = read_stated(&var(&[(VOLUME, named.as_str()), (SERIAL, LOCAL_SERIAL)])).unwrap();
     assert_eq!(bare.volume, CACHE_NAME);
     let request = DeviceRequest::stated(Some(DeviceKind::Nvme), &named, Some(LOCAL_SERIAL));
     assert_eq!(bare.request(), request);
@@ -212,7 +216,7 @@ fn an_st1_volume_is_requested_by_its_volume_id_and_told_from_an_ebs_volume_by_th
     );
     let request = DeviceRequest::stated(Some(DeviceKind::Hdd), VOLUME_ID, None);
     assert_eq!(stated.request(), request);
-    let unnamed = Stated::read(&var(&[(VOLUME, "st1")])).unwrap_err();
+    let unnamed = read_stated(&var(&[(VOLUME, "st1")])).unwrap_err();
     assert!(unnamed.starts_with(&Reader::name(VOLUME)), "{unnamed}");
 
     let record = Record::st1();
@@ -252,7 +256,7 @@ fn an_st1_volume_is_requested_by_its_volume_id_and_told_from_an_ebs_volume_by_th
     assert_eq!(cell.record(), before);
     assert_eq!((cell.driver(), std::fs::read(&attribute).unwrap()), stood);
 
-    let bare = Stated::read(&var(&[(VOLUME, VOLUME_SERIAL)])).unwrap();
+    let bare = read_stated(&var(&[(VOLUME, VOLUME_SERIAL)])).unwrap();
     assert_eq!(
         (bare.volume.as_str(), bare.serial.as_str()),
         (VOLUME_ID, VOLUME_SERIAL)
@@ -1479,7 +1483,7 @@ fn a_serial_outside_utf_8_is_refused_and_an_unset_serial_alone_selects_hdd() {
     let text = |value: &str| Some(OsString::from(value));
     let (volume, serial) = (Reader::name(VOLUME), Reader::name(SERIAL));
     let read = |given: Option<OsString>, stated: Option<OsString>| {
-        let stated = Stated::read(&|name| match name {
+        let stated = read_stated(&|name| match name {
             name if name == volume => given.clone(),
             name if name == serial => stated.clone(),
             _ => None,
@@ -1493,6 +1497,29 @@ fn a_serial_outside_utf_8_is_refused_and_an_unset_serial_alone_selects_hdd() {
     assert!(refused.starts_with(&serial), "{refused}");
     let refused = read(broken(), None).unwrap_err();
     assert!(refused.starts_with(&volume), "{refused}");
+}
+
+#[test]
+fn the_stated_pci_pair_is_the_one_of_the_binder_s_own_host() {
+    use crate::bind::ControllerIdentity;
+    let scratch = Scratch::new();
+    let own = made_host(scratch.path(), super::super::INSTANCE, super::super::BOOT);
+    let other = ControllerIdentity {
+        pci: (0x1d0f, 0x8062),
+        ..ControllerIdentity::EBS
+    };
+    let renumbered = Host(own.0.clone().expecting(other));
+    let pci = |host: &Host, pairs: &[(&str, &str)]| {
+        let binder = Binder::new(host.clone(), scratch.path().to_owned());
+        Local::of(&var(pairs), binder).unwrap().stated.pci
+    };
+    let hdd_pairs = [(VOLUME, VOLUME_ID)];
+    assert_eq!(pci(&own, &hdd_pairs), (0x1d0f, 0x8061));
+    assert_eq!(pci(&renumbered, &hdd_pairs), (0x1d0f, 0x8062));
+    let nvme_pairs = [(VOLUME, CACHE_NAME), (SERIAL, LOCAL_SERIAL)];
+    for host in [&own, &renumbered] {
+        assert_eq!(pci(host, &nvme_pairs), (0x1d0f, 0xcd01));
+    }
 }
 
 #[test]

@@ -43,7 +43,7 @@ pub(crate) struct Stated {
 }
 
 impl Stated {
-    pub(crate) fn read(var: Var<'_>) -> Result<Self, String> {
+    pub(crate) fn read(var: Var<'_>, host: &Host) -> Result<Self, String> {
         let reader = Reader(var);
         let holds = "the cache's name under nvme or the volume ID under hdd";
         let given = (reader.text(VOLUME)).map_err(|name| format!("{name}: {holds}"))?;
@@ -66,7 +66,7 @@ impl Stated {
                 (DeviceKind::Hdd, SerialRule::VolumeId, vol.clone(), vol)
             }
         };
-        let rows = bind::Host::system().identity_rows();
+        let rows = host.0.identity_rows();
         let row = (rows.into_iter()).find(|row| row.kind == kind && row.serial == rule);
         let pci = row
             .map(|row| row.identity.pci)
@@ -147,7 +147,7 @@ impl Local {
     }
 
     pub(crate) fn of(var: Var<'_>, binder: Binder) -> Result<Self, String> {
-        Stated::read(var).map(|stated| Self { binder, stated })
+        Stated::read(var, binder.host()).map(|stated| Self { binder, stated })
     }
 
     /// `worded` reads the binding variables only after validating the workload kind as `nvme` or `hdd`, then requires the stated kind to match the workload kind.
