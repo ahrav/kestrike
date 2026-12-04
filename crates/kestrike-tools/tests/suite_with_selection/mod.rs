@@ -19,18 +19,21 @@
 //! prints what its `load_inventory` returns; the tool under test starts `python3` on the judge itself. Both
 //! leave with the judge's own port.
 
-use std::fs::{self, DirBuilder, File};
-use std::io::{BufRead, BufReader, Read};
+use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::io::{self, BufRead, BufReader, Read};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::OnceLock;
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use kestrike_tools::json::{Object, Value, line, parse};
 use kestrike_tools::temp_dir::make_temp_dir;
 use kestrike_tools::text::Text;
+use kestrike_tools::tools::suite_with_selection::refused;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 const ARCH: &str = "aarch64";
@@ -59,7 +62,8 @@ print(json.dumps(judge.load_inventory(sys.argv[2] if len(sys.argv) > 2 else judg
 /// error, each `NNNN.times` times; its exit status in `exit`; and, where the step has them, `signal` (a
 /// signal it sends itself in place of its exit), `trap` (it records each stop signal and ends 0 half a
 /// second after the first), `release` (a path it waits for behind its first chunk, ending 97 after the
-/// limit), `sleep` (seconds it sleeps behind the chunk `sleep_behind`). A step that waits ends 98 once the
+/// limit), `sleep` (seconds it sleeps behind the chunk `sleep_behind`), `spoil` (it makes a directory `held`
+/// of mode 000 with one file beside its two streams' file, which its user cannot remove). A step that waits ends 98 once the
 /// process that started it is gone, so no case has a process to end by its number. Each wait runs builtins
 /// and `sleep` alone: bash runs the trap of a SIGINT that arrives while it waits for `sleep`, and drops one
 /// that arrives while it waits for a command substitution.
@@ -70,6 +74,10 @@ for argument in "$@"; do [ "$argument" = --list ] && step=list; done
 for argument in "$@"; do [ "$argument" = --ignored ] && step=ignored; done
 first_stream=$(readlink /proc/$$/fd/1)
 second_stream=$(readlink /proc/$$/fd/2)
+if [ -e "$plan/$step/spoil" ]; then
+  held=${first_stream%/*}/held
+  mkdir "$held" && : > "$held/file" && chmod 000 "$held"
+fi
 {
   printf 'call\t%s\t%s\t%s\t%s\t%s\n' "$step" "$$" "${CARGO_TARGET_DIR-}" "$first_stream" "$second_stream"
   for argument in "$@"; do printf 'arg\t%s\n' "$argument"; done
@@ -157,6 +165,7 @@ struct Step {
     release: Option<PathBuf>,
     sleep: Option<u32>,
     sleep_behind: usize,
+    spoil: bool,
 }
 
 impl Step {
@@ -192,6 +201,9 @@ impl Step {
         }
         if self.trap {
             put("trap", String::new());
+        }
+        if self.spoil {
+            put("spoil", String::new());
         }
         if let Some(release) = &self.release {
             put("release", release.display().to_string());
@@ -242,18 +254,22 @@ fn loaded(judge: &Path, inventory: Option<&Path>) -> Value {
     if let Some(inventory) = inventory {
         command.arg(inventory);
     }
-    let printed = command.output().expect("python3 starts");
-    assert!(
-        printed.status.success(),
-        "the judge loads its inventory: {}",
-        String::from_utf8_lossy(&printed.stderr)
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("python3 starts");
+    let (printed, errors) = drained(
+        child.stdout.take().expect("standard output is a pipe"),
+        child.stderr.take().expect("standard error is a pipe"),
     );
-    parse(
-        std::str::from_utf8(&printed.stdout)
-            .expect("UTF-8")
-            .trim_end(),
-    )
-    .expect("the judge's inventory is JSON")
+    let status = finished(
+        &mut child,
+        "the helper that loads the inventory did not end",
+    );
+    assert!(status.success(), "the judge loads its inventory: {errors}");
+    parse(printed.trim_end()).expect("the judge's inventory is JSON")
 }
 
 /// The committed inventory as the committed judge loads it, read once.
@@ -577,6 +593,18 @@ impl Case {
         )
     }
 
+    /// Starts the tool with both streams pipes, after `setup` has run in the tool's process ahead of its
+    /// exec. A setting that holds for a whole process, a signal's disposition or a resource limit, is
+    /// made there, so it holds for the tool and for no case of this test process.
+    fn start_after(&self, planned: &Plan, out: Stdio, setup: fn() -> io::Result<()>) -> Tool {
+        let mut command = self.command(&tree(), planned, &[]);
+        command.stdout(out).stderr(Stdio::piped());
+        // SAFETY: `setup` is one of this file's two functions, each of which makes system calls that are
+        // async-signal-safe and touches no memory the parent shares.
+        unsafe { command.pre_exec(setup) };
+        Tool(command.spawn().expect("the tool starts"))
+    }
+
     /// Starts the tool with the write ends `out` and `err` as its two streams.
     fn start_on(&self, planned: &Plan, out: File, err: File) -> Tool {
         Tool(
@@ -608,26 +636,10 @@ impl Case {
     /// The tool's exit status, what it printed on each stream and the stand-in Cargo's records, after
     /// checking that each call's two streams were one file of its own in the tool's directory under
     /// `TMPDIR`, and that nothing stands under `TMPDIR` now.
-    fn ended(&self, mut started: Tool) -> Ended {
-        let mut pipe = started.stderr.take().expect("standard error is a pipe");
-        let reader = std::thread::spawn(move || {
-            let mut text = String::new();
-            pipe.read_to_string(&mut text).map(|_| text)
-        });
-        let mut out = String::new();
-        started
-            .stdout
-            .take()
-            .expect("standard output is a pipe")
-            .read_to_string(&mut out)
-            .expect("standard output is read");
-        let err = reader
-            .join()
-            .expect("the reader ends")
-            .expect("standard error is read");
-        let status = started.wait().expect("the tool is waited for");
+    fn ended(&self, started: Tool) -> Ended {
+        let (code, out, err) = streams(started);
         Ended {
-            code: status.code().expect("the tool ends with a status"),
+            code,
             out,
             err,
             records: self.checked(),
@@ -771,15 +783,66 @@ fn gone(pid: u32) -> bool {
     }
 }
 
+/// Runs `work` on a thread of its own and returns what it returns. The case fails with `what` where the
+/// work has not ended in [`LIMIT`], so a read that a hung tool would hold ends the case at that bound.
+fn within<T: Send + 'static>(what: &str, work: impl FnOnce() -> T + Send + 'static) -> T {
+    let (done, wait) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(work());
+    });
+    match wait.recv_timeout(LIMIT) {
+        Ok(result) => result,
+        Err(RecvTimeoutError::Timeout) => panic!("{what} in {} seconds", LIMIT.as_secs()),
+        Err(RecvTimeoutError::Disconnected) => panic!("{what}: the work failed"),
+    }
+}
+
+/// What stands on `out` and on `err` up to the end of each, read at once on two threads, so neither
+/// stream waits for the other's reader.
+fn drained(out: impl Read + Send + 'static, err: impl Read + Send + 'static) -> (String, String) {
+    let (done, wait) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(text_of(err));
+    });
+    let out = rest(out);
+    let err = match wait.recv_timeout(LIMIT) {
+        Ok(text) => text,
+        Err(_) => panic!("standard error did not end in {} seconds", LIMIT.as_secs()),
+    };
+    (out, err)
+}
+
+/// Reads `stream` to its end.
+fn text_of(mut stream: impl Read) -> String {
+    let mut text = String::new();
+    stream
+        .read_to_string(&mut text)
+        .expect("the stream is read to its end");
+    text
+}
+
+/// Waits for `child` to end and returns its status. The case fails with `what` where it has not ended in
+/// [`LIMIT`].
+fn finished(child: &mut Child, what: &str) -> ExitStatus {
+    until(|| child.try_wait().expect("the child is looked at"), what)
+}
+
 /// Waits for the tool to end and returns its exit status. The case fails where it has not ended
 /// [`LIMIT`] behind `what`.
 fn ends(started: &mut Child, what: &str) -> i32 {
-    until(
-        || started.try_wait().expect("the tool is looked at"),
-        &format!("the tool did not end behind {what}"),
-    )
-    .code()
-    .expect("the tool ends with a status")
+    finished(started, &format!("the tool did not end behind {what}"))
+        .code()
+        .expect("the tool ends with a status")
+}
+
+/// The tool's exit status and what it printed on standard output and on standard error, both pipes, each
+/// read to its end with no order between them and each wait bounded by [`LIMIT`].
+fn streams(mut started: Tool) -> (i32, String, String) {
+    let (out, err) = drained(
+        started.stdout.take().expect("standard output is a pipe"),
+        started.stderr.take().expect("standard error is a pipe"),
+    );
+    (ends(&mut started, "its streams' end"), out, err)
 }
 
 /// The position of the process `pid` on the file `path` in its descriptor opened for reading alone, from
@@ -834,13 +897,9 @@ fn steps(records: &[Record]) -> Vec<String> {
         .collect()
 }
 
-/// What stands on `stream` up to its end.
-fn rest(stream: &mut impl Read) -> String {
-    let mut text = String::new();
-    stream
-        .read_to_string(&mut text)
-        .expect("the stream is read to its end");
-    text
+/// What stands on `stream` up to its end, which the case waits for no longer than [`LIMIT`].
+fn rest(stream: impl Read + Send + 'static) -> String {
+    within("the stream did not end", move || text_of(stream))
 }
 
 /// The line the tool writes on standard error where a stop signal ends it.
@@ -848,13 +907,16 @@ fn stopped(number: i32) -> String {
     format!("suite-with-selection: stopped by signal {number}\n")
 }
 
-/// The first line the tool prints on standard output, once it stands there.
-fn first_line(reader: &mut BufReader<ChildStdout>) -> String {
-    let mut line = String::new();
-    reader
-        .read_line(&mut line)
-        .expect("standard output is read");
-    line
+/// The first line the tool prints on standard output, once it stands there, and the reader behind it.
+/// The case fails where no line has come in [`LIMIT`].
+fn first_line(mut reader: BufReader<ChildStdout>) -> (String, BufReader<ChildStdout>) {
+    within("the tool printed no line", move || {
+        let mut line = String::new();
+        reader
+            .read_line(&mut line)
+            .expect("standard output is read");
+        (line, reader)
+    })
 }
 
 /// The tool ends 0 where the suite passed and the judge credits its run. Standard output holds what the
@@ -1136,7 +1198,7 @@ fn the_judge_is_told_the_suite_s_status() {
 
 /// A suite that SIGKILL ended has the status a shell gives it, 137, for the judge and for the tool.
 #[test]
-fn a_suite_that_a_signal_ended_ends_the_script_with_128_and_the_signal() {
+fn a_suite_that_a_signal_ended_ends_the_tool_with_128_and_the_signal() {
     let case = Case::new();
     let mut planned = passing();
     planned.suite.signal = Some(libc::SIGKILL);
@@ -1192,7 +1254,7 @@ fn a_listing_the_judge_cannot_read_ends_with_the_judge_s_status() {
 /// the judge credits the run, and one of the two commands ends nonzero, the tool ends with that status and
 /// standard error holds what the command printed.
 #[test]
-fn a_listing_that_ends_nonzero_ends_the_script_with_its_status_behind_its_text() {
+fn a_listing_that_ends_nonzero_ends_the_tool_with_its_status_behind_its_text() {
     for (step, status, statuses) in [("list", 7, [0, 7, 0, 0]), ("ignored", 9, [0, 0, 9, 0])] {
         let case = Case::new();
         let mut planned = passing();
@@ -1282,20 +1344,15 @@ fn the_suite_s_text_is_printed_while_the_suite_runs() {
     let released = case.dir.join("released");
     planned.suite.release = Some(released.clone());
     let mut started = case.start(&planned, &[]);
-    let mut reader = BufReader::new(started.stdout.take().expect("standard output is a pipe"));
-    let first = first_line(&mut reader);
+    let reader = BufReader::new(started.stdout.take().expect("standard output is a pipe"));
+    let (first, reader) = first_line(reader);
     assert_eq!(first, planned.suite.chunks[0].text);
     File::create(&released).expect("the release is made");
-    let mut rest = String::new();
-    reader
-        .read_to_string(&mut rest)
-        .expect("standard output is read");
-    let mut pipe = started.stderr.take().expect("standard error is a pipe");
-    let mut errors = String::new();
-    pipe.read_to_string(&mut errors)
-        .expect("standard error is read");
-    let status = started.wait().expect("the tool is waited for");
-    assert_eq!(status.code(), Some(0), "{errors}");
+    let (rest, errors) = drained(
+        reader,
+        started.stderr.take().expect("standard error is a pipe"),
+    );
+    assert_eq!(ends(&mut started, "the release"), 0, "{errors}");
     assert_eq!(
         field(&report(&planned, &(first + &rest)), &["credited"]),
         &Value::Bool(true)
@@ -1324,22 +1381,15 @@ fn a_stop_signal_reaches_the_running_suite_once_and_leaves_no_file() {
         planned.suite.sleep = Some(LONG);
         planned.suite.trap = true;
         let mut started = case.start(&planned, &[]);
-        let mut reader = BufReader::new(started.stdout.take().expect("standard output is a pipe"));
-        assert_eq!(
-            first_line(&mut reader),
-            planned.suite.chunks[0].text,
-            "{name}"
-        );
+        let reader = BufReader::new(started.stdout.take().expect("standard output is a pipe"));
+        let (first, reader) = first_line(reader);
+        assert_eq!(first, planned.suite.chunks[0].text, "{name}");
         let (suite, _) = case.suite_call();
         assert!(signal(started.id(), number), "{name}");
         let code = ends(&mut started, name);
         assert!(gone(suite), "{name}");
-        let err = rest(&mut started.stderr.take().expect("standard error is a pipe"));
-        assert_eq!(
-            (code, rest(&mut reader).as_str()),
-            (128 + number, ""),
-            "{err}"
-        );
+        let err = rest(started.stderr.take().expect("standard error is a pipe"));
+        assert_eq!((code, rest(reader).as_str()), (128 + number, ""), "{err}");
         assert_eq!(err, stopped(number));
         assert_eq!(
             steps(&case.checked()),
@@ -1360,7 +1410,7 @@ fn a_stop_signal_reaches_the_running_suite_once_and_leaves_no_file() {
 /// ends without it. The pipe is this case's own, made ahead of the plan, so the size the plan fills is the
 /// size of the pipe the tool writes: a host gives a pipe 64 KiB or, past its user's limit, 8 KiB.
 #[test]
-fn a_stop_signal_reaches_the_suite_while_nobody_reads_what_the_script_prints() {
+fn a_stop_signal_reaches_the_suite_while_nobody_reads_what_the_tool_prints() {
     for (form, one_pipe, flood, number, name) in [
         ("two pipes", false, true, libc::SIGTERM, "TERM"),
         ("one pipe", true, true, libc::SIGINT, "INT"),
@@ -1374,7 +1424,7 @@ fn a_stop_signal_reaches_the_suite_while_nobody_reads_what_the_script_prints() {
     ] {
         let case = Case::new();
         let released = case.dir.join("released");
-        let (mut output, write) = pipe();
+        let (output, write) = pipe();
         let size = pipe_size(&output);
         let mut first = "the suite prints a line that nobody reads\n".repeat(size);
         first.truncate(if flood { 4 * size } else { size });
@@ -1417,9 +1467,9 @@ fn a_stop_signal_reaches_the_suite_while_nobody_reads_what_the_script_prints() {
         assert!(signal(started.id(), number), "{form}");
         let code = ends(&mut started, &format!("{name} under a full pipe"));
         assert!(gone(suite), "{form}");
-        let err = errors.map(|mut errors| rest(&mut errors));
+        let err = errors.map(rest);
         assert_eq!(code, 128 + number, "{form}: {err:?}");
-        let held = rest(&mut output);
+        let held = rest(output);
         assert_eq!(held.len(), size, "{form}");
         assert!(held == first[..size], "{form}");
         assert_eq!(err, (!one_pipe).then(|| stopped(number)), "{form}");
@@ -1446,14 +1496,15 @@ fn a_caller_that_closes_standard_output_does_not_leave_the_suite_running() {
     planned.suite.sleep_behind = 1;
     planned.suite.trap = true;
     let mut started = case.start(&planned, &[]);
-    let mut reader = BufReader::new(started.stdout.take().expect("standard output is a pipe"));
-    assert_eq!(first_line(&mut reader), planned.suite.chunks[0].text);
+    let reader = BufReader::new(started.stdout.take().expect("standard output is a pipe"));
+    let (first, reader) = first_line(reader);
+    assert_eq!(first, planned.suite.chunks[0].text);
     let (suite, _) = case.suite_call();
     drop(reader);
     File::create(&released).expect("the release is made");
     let code = ends(&mut started, "a closed standard output");
     assert!(gone(suite));
-    let err = rest(&mut started.stderr.take().expect("standard error is a pipe"));
+    let err = rest(started.stderr.take().expect("standard error is a pipe"));
     assert_eq!(code, 1, "{err}");
     assert_eq!(
         err,
@@ -1467,18 +1518,19 @@ fn a_caller_that_closes_standard_output_does_not_leave_the_suite_running() {
 /// the case kills the tool, its own child, while the stand-in suite would run ten minutes, and the process
 /// that was the suite ends within the limit of a wait.
 #[test]
-fn a_stand_in_suite_ends_itself_once_the_script_is_gone() {
+fn a_stand_in_suite_ends_itself_once_the_tool_is_gone() {
     let case = Case::new();
     let mut planned = passing();
     planned.suite.sleep = Some(LONG);
     planned.suite.trap = true;
     let mut started = case.start(&planned, &[]);
-    let mut reader = BufReader::new(started.stdout.take().expect("standard output is a pipe"));
-    assert_eq!(first_line(&mut reader), planned.suite.chunks[0].text);
+    let reader = BufReader::new(started.stdout.take().expect("standard output is a pipe"));
+    let (first, _reader) = first_line(reader);
+    assert_eq!(first, planned.suite.chunks[0].text);
     let (suite, _) = case.suite_call();
     assert!(!gone(suite));
     started.kill().expect("the tool is killed");
-    started.wait().expect("the tool is waited for");
+    finished(&mut started, "the killed tool did not end");
     until(
         || gone(suite).then_some(()),
         "the stand-in suite did not end behind the tool",
@@ -1493,7 +1545,7 @@ fn a_stand_in_suite_ends_itself_once_the_script_is_gone() {
 /// burst; a second reading below the first counts as no growth. A tool that read the unread rest of the file whole would have held half the burst or more at
 /// once: what it had read when the pipe filled, or the rest.
 #[test]
-fn the_script_holds_a_piece_of_the_suite_s_text_and_not_all_that_is_unread() {
+fn the_tool_holds_a_piece_of_the_suite_s_text_and_not_all_that_is_unread() {
     let case = Case::new();
     let released = case.dir.join("released");
     let mut block = "the suite prints a burst\n".repeat(4096);
@@ -1515,8 +1567,9 @@ fn the_script_holds_a_piece_of_the_suite_s_text_and_not_all_that_is_unread() {
     planned.suite.sleep_behind = 1;
     planned.suite.trap = true;
     let mut started = case.start(&planned, &[]);
-    let mut reader = BufReader::new(started.stdout.take().expect("standard output is a pipe"));
-    assert_eq!(first_line(&mut reader), first);
+    let reader = BufReader::new(started.stdout.take().expect("standard output is a pipe"));
+    let (line, mut reader) = first_line(reader);
+    assert_eq!(line, first);
     assert!(reader.buffer().is_empty());
     let (_, file) = case.suite_call();
     let before = peak(started.id());
@@ -1547,12 +1600,191 @@ fn the_script_holds_a_piece_of_the_suite_s_text_and_not_all_that_is_unread() {
     );
     assert!(signal(started.id(), libc::SIGTERM));
     let code = ends(&mut started, "SIGTERM");
-    let err = rest(&mut started.stderr.take().expect("standard error is a pipe"));
+    let err = rest(started.stderr.take().expect("standard error is a pipe"));
     assert_eq!(
-        (code, rest(&mut reader).as_str()),
+        (code, rest(reader).as_str()),
         (128 + libc::SIGTERM, ""),
         "{err}"
     );
     assert_eq!(err, stopped(libc::SIGTERM));
     case.checked();
+}
+
+/// The bytes of the soft file size limit the tool runs under in the case of that limit.
+const FILE_LIMIT: u64 = 1 << 16;
+
+/// Ignores SIGCHLD in the process that calls it.
+fn ignore_sigchld() -> io::Result<()> {
+    // SAFETY: `signal` takes two integers and changes one disposition of the calling process.
+    if unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) } == libc::SIG_ERR {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Sets the soft file size limit of the process that calls it to [`FILE_LIMIT`] bytes and keeps its hard
+/// limit.
+fn limit_file_size() -> io::Result<()> {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `getrlimit` writes one `rlimit` through the pointer, which names `limit`.
+    if unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &raw mut limit) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    limit.rlim_cur = FILE_LIMIT;
+    // SAFETY: `setrlimit` reads one initialized `rlimit` through the pointer.
+    if unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &raw const limit) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// The tool makes its work directory only under a parent in which its own user and root alone can rename
+/// an entry: the parent's owner is the tool's user or root, and a parent that its group or other users
+/// can write is sticky. The rows hold the judgment for each kind of parent. Under a `TMPDIR` of mode 777
+/// the tool then ends 1 with its one line, makes no directory and starts no command, and under the same
+/// directory with the sticky bit it runs the suite and the judge credits the run.
+#[test]
+fn the_tool_refuses_a_parent_of_its_work_directory_that_another_user_can_rename_in() {
+    for (owner, mode, user, passes) in [
+        (1000, 0o040_700, 1000, true),
+        (1000, 0o040_755, 1000, true),
+        (0, 0o040_755, 1000, true),
+        (0, 0o041_777, 1000, true),
+        (1000, 0o041_777, 1000, true),
+        (1000, 0o040_777, 1000, false),
+        (1000, 0o040_770, 1000, false),
+        (1000, 0o040_702, 1000, false),
+        (0, 0o040_777, 1000, false),
+        (1001, 0o040_700, 1000, false),
+        (1001, 0o041_777, 1000, false),
+        (0, 0o040_700, 0, true),
+        (1000, 0o040_700, 0, false),
+    ] {
+        assert_eq!(
+            refused(owner, mode, user).is_none(),
+            passes,
+            "{owner} {mode:o} {user}"
+        );
+    }
+    let case = Case::new();
+    let planned = passing();
+    let parent = case.dir.join("tmp");
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o777))
+        .expect("the parent's mode is set");
+    let ended = case.judged(&planned, &[]);
+    assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{}", ended.err);
+    assert_eq!(
+        ended.err,
+        format!(
+            "suite-with-selection: the work directory's parent {} can be written by its group or by other \
+             users and is not sticky, so another user can rename the tool's directory there; name another \
+             directory in TMPDIR\n",
+            parent.display()
+        )
+    );
+    assert_eq!(ended.records, []);
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o1777))
+        .expect("the parent's mode is set");
+    let ended = case.judged(&planned, &[]);
+    assert_eq!(ended.code, 0, "{}", ended.err);
+    assert_eq!(
+        field(&report(&planned, &ended.out), &["credited"]),
+        &Value::Bool(true)
+    );
+}
+
+/// Started with SIGCHLD ignored, the tool ends 1 with the crate's refusal, makes no directory and starts
+/// no command: under that disposition the kernel reaps each child, so no wait reads a child's exit.
+#[test]
+fn a_start_with_sigchld_ignored_is_refused_before_any_command() {
+    let case = Case::new();
+    let started = case.start_after(&passing(), Stdio::piped(), ignore_sigchld);
+    let (code, out, err) = streams(started);
+    assert_eq!((code, out.as_str()), (1, ""), "{err}");
+    assert_eq!(
+        err,
+        "suite-with-selection: SIGCHLD is ignored, so the child's exit cannot be read\n"
+    );
+    assert_eq!(case.checked(), []);
+}
+
+/// A write past the caller's soft file size limit is a write that fails: the tool ends the suite it runs,
+/// removes its directory and ends 1 behind the error's line. Standard output is a file ten bytes short of
+/// the limit, so the tool's copy of the suite's first line moves ten bytes and then none. The tool
+/// catches SIGXFSZ, whose default action would end it there with its directory left and the suite
+/// running.
+#[test]
+fn a_write_past_the_file_size_limit_ends_the_tool_1_with_its_directory_removed() {
+    let case = Case::new();
+    let log = case.dir.join("log");
+    let room = 10;
+    let held = usize::try_from(FILE_LIMIT).expect("a count of bytes") - room;
+    fs::write(&log, vec![b'.'; held]).expect("the log is filled");
+    let mut planned = passing();
+    planned.suite.sleep = Some(LONG);
+    planned.suite.trap = true;
+    assert!(planned.suite.chunks[0].text.len() > room);
+    let out = OpenOptions::new()
+        .append(true)
+        .open(&log)
+        .expect("the log opens");
+    let mut started = case.start_after(&planned, Stdio::from(out), limit_file_size);
+    let code = ends(&mut started, "a write past the file size limit");
+    let err = rest(started.stderr.take().expect("standard error is a pipe"));
+    assert_eq!(code, 1, "{err}");
+    assert_eq!(
+        err,
+        "suite-with-selection: cannot write to descriptor 1: File too large (os error 27)\n"
+    );
+    assert_eq!(
+        fs::metadata(&log).expect("the log is read").len(),
+        FILE_LIMIT
+    );
+    assert_eq!(steps(&case.checked()), ["suite", "signal TERM"]);
+}
+
+/// A work directory that the tool cannot remove ends the tool 1 behind a line that names the directory
+/// and the error, whatever the four statuses were. The stand-in suite leaves a directory of mode 000 with
+/// one file beside the suite's file, which the tool's user cannot empty; root can, so the case judges
+/// nothing where root runs it.
+#[test]
+fn a_work_directory_that_cannot_be_removed_ends_the_tool_1_with_its_line() {
+    // SAFETY: `geteuid` takes no argument and always succeeds.
+    if unsafe { libc::geteuid() } == 0 {
+        eprintln!("skipped: root removes a directory of mode 000, so the removal does not fail");
+        return;
+    }
+    let case = Case::new();
+    let mut planned = passing();
+    planned.suite.spoil = true;
+    let (code, out, err) = streams(case.start(&planned, &[]));
+    let left: Vec<PathBuf> = fs::read_dir(case.dir.join("tmp"))
+        .expect("the tool's TMPDIR is listed")
+        .map(|entry| entry.expect("an entry is read").path())
+        .collect();
+    assert_eq!(left.len(), 1, "{left:?}");
+    fs::set_permissions(left[0].join("held"), fs::Permissions::from_mode(0o700))
+        .expect("the held directory is opened again");
+    assert_eq!(code, 1, "{err}");
+    assert_eq!(
+        field(&report(&planned, &out), &["credited"]),
+        &Value::Bool(true)
+    );
+    let lines: Vec<&str> = err.split_inclusive('\n').collect();
+    let last = lines.last().copied().unwrap_or_default();
+    assert_eq!(
+        lines.get(lines.len().wrapping_sub(2)).copied(),
+        Some(closing(0, [0; 4]).as_str())
+    );
+    assert!(
+        last.starts_with(&format!(
+            "suite-with-selection: cannot remove the work directory {}: ",
+            left[0].display()
+        )),
+        "{last}"
+    );
+    assert!(last.ends_with("(os error 13)\n"), "{last}");
 }

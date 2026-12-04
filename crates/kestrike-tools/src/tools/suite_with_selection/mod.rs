@@ -32,7 +32,22 @@
 //! could not judge.
 //!
 //! The three files and the judge's two outputs stand in a directory that the tool makes under `TMPDIR`,
-//! or under `/tmp` where `TMPDIR` is unset or empty, and the tool removes the directory before it ends. On
+//! or under `/tmp` where `TMPDIR` is unset or empty, and the tool removes the directory before it ends; a
+//! removal that fails ends the tool 1 behind a line that names the directory and the error. The tool
+//! reaches its files by their names under that parent, so before it makes its directory it judges the
+//! parent, as [`refused`] states: the parent's owner is the tool's effective user or root, and where its
+//! group or other users can write it, it is sticky. Under such a parent the tool's user and root alone
+//! can rename the tool's directory. The tool refuses another parent with one line and exit 1, having
+//! started no command. It trusts the directories above the parent, and a link at the parent's own name
+//! is judged by the directory it names.
+//!
+//! The tool starts children and reads their exits, so it refuses a start with SIGCHLD ignored or set to
+//! `SA_NOCLDWAIT`, under which the kernel reaps each child and every wait fails: one line and exit 1.
+//! Where a wait for a command fails all the same, the tool ends 1 with a line and sends that command no
+//! signal, since its process id may by then name another process. The tool catches SIGXFSZ, so a write
+//! past the caller's file size limit is a write that fails, with the end stated below.
+//!
+//! On
 //! SIGTERM, SIGINT or SIGHUP it sends that signal once to the command that runs, or to the next one it
 //! starts where none runs, waits for that command, removes the directory and ends with 128 plus the
 //! signal's number, with no report. It signals the one child it has not yet reaped and no other process:
@@ -60,13 +75,14 @@
 pub const NAME: &str = "suite-with-selection";
 
 #[cfg(target_os = "linux")]
-pub use linux::run;
+pub use linux::{refused, run};
 
 #[cfg(target_os = "linux")]
 mod linux {
     use std::ffi::{OsStr, OsString};
     use std::fs::{self, File};
     use std::io::{self, Read};
+    use std::os::unix::fs::MetadataExt;
     use std::os::unix::process::ExitStatusExt;
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, ExitStatus, Stdio};
@@ -74,8 +90,14 @@ mod linux {
     use std::time::{Duration, Instant};
 
     use super::NAME;
-    use crate::process::{INTERRUPT, install_handlers};
+    use crate::ownership::SHARED;
+    use crate::process::{INTERRUPT, install_handlers, refuse_ignored_sigchld};
+    use crate::stream::catch_file_size_signal;
     use crate::temp_dir::make_temp_dir;
+
+    /// The sticky bit of a directory's mode, under which an entry is renamed or removed by its own owner,
+    /// by the directory's owner and by root alone.
+    const STICKY: u32 = 0o1000;
 
     /// The descriptors of the caller's two streams.
     const OUT: libc::c_int = 1;
@@ -118,7 +140,8 @@ mod linux {
 
     /// `ended` runs `command`, calling `waiting` every [`TICK`] while it runs, and returns its status. The first stop
     /// signal to arrive is sent to the command once, and [`End::Stop`] is returned when the command has ended.
-    /// Where `waiting` returns a fault, the command is sent SIGTERM and waited for ahead of the fault.
+    /// Where `waiting` returns a fault, the command is sent SIGTERM and waited for ahead of the fault. Where
+    /// the wait for the command fails, the fault is returned and the command is sent nothing.
     fn ended(
         command: &mut Command,
         mut waiting: impl FnMut() -> Result<(), End>,
@@ -140,9 +163,9 @@ mod linux {
                     return stopped.map_or(Ok(status_of(status)), |signal| Err(End::Stop(signal)));
                 }
                 Ok(None) => {}
+                // The failed wait leaves the child's state unknown: where the kernel has reaped it, its
+                // id may name another process, so the command is sent no signal.
                 Err(error) => {
-                    send(&child, libc::SIGTERM);
-                    let _ = child.wait();
                     return Err(End::Fault(format!("cannot wait for {program}: {error}")));
                 }
             }
@@ -337,6 +360,56 @@ mod linux {
         Ok(code)
     }
 
+    /// Why a directory with the owner `owner` and the mode `mode` holds no work directory of a tool whose
+    /// effective user is `user`, or `None` where it may. The tool reaches its work directory by its name in
+    /// that parent, and whoever can rename an entry of the parent can put another directory under the name:
+    /// the parent's owner, and each account that can write the parent unless the parent is sticky. So the
+    /// owner is `user` or root, and a parent that its group or other users can write is sticky.
+    pub fn refused(owner: u32, mode: u32, user: u32) -> Option<&'static str> {
+        if owner != user && owner != 0 {
+            Some("is owned by another user, who can rename the tool's directory there")
+        } else if mode & SHARED != 0 && mode & STICKY == 0 {
+            Some(
+                "can be written by its group or by other users and is not sticky, so another user can \
+                 rename the tool's directory there",
+            )
+        } else {
+            None
+        }
+    }
+
+    /// The refusal of the work directory's parent `parent`, or `None` where the tool may make its
+    /// directory there: the parent is a directory that [`refused`] passes for the tool's effective user.
+    fn parent_refusal(parent: &Path) -> Option<String> {
+        let shown = parent.display();
+        let found = match fs::metadata(parent) {
+            Ok(found) => found,
+            Err(error) => {
+                return Some(format!(
+                    "the work directory's parent {shown} cannot be read: {error}"
+                ));
+            }
+        };
+        if !found.is_dir() {
+            return Some(format!(
+                "the work directory's parent {shown} is no directory"
+            ));
+        }
+        // SAFETY: `geteuid` takes no argument, touches no memory of the caller and always succeeds.
+        let user = unsafe { libc::geteuid() };
+        refused(found.uid(), found.mode(), user).map(|why| {
+            format!("the work directory's parent {shown} {why}; name another directory in TMPDIR")
+        })
+    }
+
+    /// Writes `line` to standard error where it takes data at once.
+    fn say(line: &str) {
+        if takes(ERR, 0) {
+            // SAFETY: `line` is a live buffer, and the call reads at most `line.len()` bytes from it.
+            let _ = unsafe { libc::write(ERR, line.as_ptr().cast(), line.len()) };
+        }
+    }
+
     /// The directory the work directory is made in: `TMPDIR` where it is set and not empty, else `/tmp`.
     fn parent(tmpdir: Option<&OsStr>) -> PathBuf {
         tmpdir
@@ -351,37 +424,51 @@ mod linux {
 
     pub fn run_tool(top: &Path, arguments: &[OsString], tmpdir: Option<&OsStr>) -> u8 {
         if let Err(error) = install_handlers() {
-            let _ = put(
-                ERR,
-                format!("{NAME}: cannot handle the stop signals: {error}\n").as_bytes(),
-            );
+            say(&format!(
+                "{NAME}: cannot handle the stop signals: {error}\n"
+            ));
             return 1;
         }
-        let work = match make_temp_dir(PREFIX, &parent(tmpdir)) {
+        if let Err(error) = catch_file_size_signal() {
+            say(&format!("{NAME}: cannot catch SIGXFSZ: {error}\n"));
+            return 1;
+        }
+        if let Err(reason) = refuse_ignored_sigchld() {
+            say(&format!("{NAME}: {reason}\n"));
+            return 1;
+        }
+        let parent = parent(tmpdir);
+        if let Some(refusal) = parent_refusal(&parent) {
+            say(&format!("{NAME}: {refusal}\n"));
+            return 1;
+        }
+        let work = match make_temp_dir(PREFIX, &parent) {
             Ok(work) => work,
             Err(error) => {
-                let _ = put(ERR, format!("{NAME}: {error}\n").as_bytes());
+                say(&format!("{NAME}: {error}\n"));
                 return 1;
             }
         };
         let ended = judged(top, &work, arguments);
-        let _ = fs::remove_dir_all(&work);
-        match ended {
+        let removed = fs::remove_dir_all(&work);
+        let code = match ended {
             Ok(code) => exit(code),
             Err(End::Stop(signal)) => {
-                if takes(ERR, 0) {
-                    let line = format!("{NAME}: stopped by signal {signal}\n");
-                    // SAFETY: `line` is a live buffer, and the call reads at most `line.len()` bytes from it.
-                    let _ = unsafe { libc::write(ERR, line.as_ptr().cast(), line.len()) };
-                }
+                say(&format!("{NAME}: stopped by signal {signal}\n"));
                 exit(128 + signal)
             }
             Err(End::Fault(fault)) => {
-                if takes(ERR, 0) {
-                    let line = format!("{NAME}: {fault}\n");
-                    // SAFETY: `line` is a live buffer, and the call reads at most `line.len()` bytes from it.
-                    let _ = unsafe { libc::write(ERR, line.as_ptr().cast(), line.len()) };
-                }
+                say(&format!("{NAME}: {fault}\n"));
+                1
+            }
+        };
+        match removed {
+            Ok(()) => code,
+            Err(error) => {
+                say(&format!(
+                    "{NAME}: cannot remove the work directory {}: {error}\n",
+                    work.display()
+                ));
                 1
             }
         }
