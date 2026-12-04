@@ -162,7 +162,7 @@ pub fn host(uname: &str, cpu: &str) -> Host {
 
 /// `repository` creates a Git repository at `tree` with one commit of `tracked.txt` dated
 /// `2026-01-01T00:00:00Z`, adds an untracked `.cargo/config.toml` for `untracked` and `dirty`, changes
-/// `tracked.txt` for `dirty`, and returns the revision.
+/// `tracked.txt` for `dirty`, adds an untracked `zz ` for `trailing`, and returns the revision.
 fn repository(tree: &Path, kind: &str) -> String {
     fs::create_dir(tree).expect("the tree is made");
     fs::write(tree.join("tracked.txt"), "one\n").expect("the tracked file is written");
@@ -179,6 +179,9 @@ fn repository(tree: &Path, kind: &str) -> String {
     }
     if kind == "dirty" {
         fs::write(tree.join("tracked.txt"), "two\n").expect("the tracked file changes");
+    }
+    if kind == "trailing" {
+        fs::write(tree.join("zz "), "x\n").expect("the untracked file is written");
     }
     let head = git(tree, &["rev-parse", "HEAD"]);
     String::from_utf8(head)

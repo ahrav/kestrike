@@ -437,6 +437,87 @@
    ]
   },
   {
+   "name": "an untracked name that ends in white space stands quoted",
+   "tree": "trailing",
+   "runs": [
+    {
+     "request": {},
+     "done": [
+      {
+       "step": "open",
+       "outcome": "ok",
+       "after": "{\n  \"attempts\": [],\n  \"attempts_requested\": 1,\n  \"ci_run\": null,\n  \"dirty\": false,\n  \"environment\": {},\n  \"exit\": null,\n  \"host\": {\n    \"cpu\": \"CPU implementer 0x41, CPU part 0xd4f\",\n    \"uname\": \"Linux <node> 6.12.115-140.213.amzn2023.aarch64 #1 SMP Fri Nov 27 01:40:47 UTC 2026 aarch64 aarch64\"\n  },\n  \"isolation\": \"one test by exact ID in one executable, attempts run serially in fresh processes\",\n  \"lane\": \"hardware-p-role-a\",\n  \"package\": \"kestrike\",\n  \"release\": false,\n  \"result\": null,\n  \"revision\": \"<revision>\",\n  \"run_attempt\": \"1\",\n  \"run_id\": \"ci-7\",\n  \"target\": \"lib\",\n  \"test_id\": \"role-a\",\n  \"untracked\": [\n    \"\\\"zz \\\"\"\n  ],\n  \"watchdog_seconds\": null\n}\n"
+      },
+      {
+       "step": "resolve",
+       "outcome": "ok",
+       "after": "{\n  \"attempts\": [],\n  \"attempts_requested\": 1,\n  \"ci_run\": null,\n  \"dependencies\": [\n    \"kestrike 0.1.0\",\n    \"loom 0.7.2 registry+https://github.com/rust-lang/crates.io-index\"\n  ],\n  \"dirty\": false,\n  \"environment\": {},\n  \"exit\": null,\n  \"host\": {\n    \"cpu\": \"CPU implementer 0x41, CPU part 0xd4f\",\n    \"uname\": \"Linux <node> 6.12.115-140.213.amzn2023.aarch64 #1 SMP Fri Nov 27 01:40:47 UTC 2026 aarch64 aarch64\"\n  },\n  \"isolation\": \"one test by exact ID in one executable, attempts run serially in fresh processes\",\n  \"lane\": \"hardware-p-role-a\",\n  \"package\": \"kestrike\",\n  \"package_root\": \"<state>/pkg\",\n  \"release\": false,\n  \"result\": null,\n  \"revision\": \"<revision>\",\n  \"run_attempt\": \"1\",\n  \"run_id\": \"ci-7\",\n  \"target\": \"lib\",\n  \"test_id\": \"role-a\",\n  \"toolchain\": {\n    \"cargo\": \"cargo 1.99.0 (5f94df478 2026-08-27)\",\n    \"rustc\": \"rustc 1.99.0 (00000000 2026-01-01)\"\n  },\n  \"untracked\": [\n    \"\\\"zz \\\"\"\n  ],\n  \"watchdog_seconds\": null\n}\n"
+      },
+      {
+       "step": "build",
+       "outcome": {
+        "returned": "<state>/kestrike"
+       },
+       "after": "{\n  \"attempts\": [],\n  \"attempts_requested\": 1,\n  \"build\": {\n    \"command\": [\n      \"<state>/cargo\",\n      \"test\",\n      \"-p\",\n      \"kestrike\",\n      \"--lib\",\n      \"--no-run\",\n      \"--message-format=json\"\n    ],\n    \"exit\": 0\n  },\n  \"ci_run\": null,\n  \"dependencies\": [\n    \"kestrike 0.1.0\",\n    \"loom 0.7.2 registry+https://github.com/rust-lang/crates.io-index\"\n  ],\n  \"dirty\": false,\n  \"environment\": {},\n  \"executable\": {\n    \"path\": \"<state>/kestrike\",\n    \"sha256\": \"306c6ca7407560340797866e077e053627ad409277d1b9da58106fce4cf717cb\"\n  },\n  \"exit\": null,\n  \"host\": {\n    \"cpu\": \"CPU implementer 0x41, CPU part 0xd4f\",\n    \"uname\": \"Linux <node> 6.12.115-140.213.amzn2023.aarch64 #1 SMP Fri Nov 27 01:40:47 UTC 2026 aarch64 aarch64\"\n  },\n  \"isolation\": \"one test by exact ID in one executable, attempts run serially in fresh processes\",\n  \"lane\": \"hardware-p-role-a\",\n  \"package\": \"kestrike\",\n  \"package_root\": \"<state>/pkg\",\n  \"release\": false,\n  \"result\": null,\n  \"revision\": \"<revision>\",\n  \"run_attempt\": \"1\",\n  \"run_id\": \"ci-7\",\n  \"target\": \"lib\",\n  \"test_id\": \"role-a\",\n  \"toolchain\": {\n    \"cargo\": \"cargo 1.99.0 (5f94df478 2026-08-27)\",\n    \"rustc\": \"rustc 1.99.0 (00000000 2026-01-01)\"\n  },\n  \"untracked\": [\n    \"\\\"zz \\\"\"\n  ],\n  \"watchdog_seconds\": null\n}\n"
+      }
+     ],
+     "dir": "ci-7-1-hardware-p-role-a",
+     "files": [
+      "artifact.json",
+      "build.stderr",
+      "build.stdout",
+      "cargo.stderr",
+      "cargo.stdout",
+      "git-revision.stderr",
+      "git-revision.stdout",
+      "git-status.stderr",
+      "git-status.stdout",
+      "metadata.stderr",
+      "metadata.stdout",
+      "rustc.stderr",
+      "rustc.stdout"
+     ],
+     "replay": {
+      "version": {
+       "stdout": {
+        "text": "cargo 1.99.0 (5f94df478 2026-08-27)\n"
+       },
+       "stderr": {
+        "text": ""
+       },
+       "exit": 0
+      },
+      "metadata": {
+       "stdout": {
+        "text": "{\"packages\": [{\"name\": \"loom\", \"version\": \"0.7.2\", \"manifest_path\": \"/registry/loom-0.7.2/Cargo.toml\", \"source\": \"registry+https://github.com/rust-lang/crates.io-index\"}, {\"name\": \"kestrike\", \"version\": \"0.1.0\", \"manifest_path\": \"<state>/pkg/Cargo.toml\"}]}\n"
+       },
+       "stderr": {
+        "text": ""
+       },
+       "exit": 0
+      },
+      "build": {
+       "stdout": {
+        "text": "{\"reason\": \"compiler-artifact\", \"target\": {\"name\": \"kestrike\", \"kind\": [\"lib\"]}, \"profile\": {\"test\": true}, \"executable\": \"<state>/kestrike\"}\n{\"reason\": \"compiler-artifact\", \"target\": {\"name\": \"store_history\", \"kind\": [\"test\"]}, \"profile\": {\"test\": true}, \"executable\": \"<state>/store_history\"}\n{\"reason\": \"compiler-artifact\", \"target\": {\"name\": \"other_suite\", \"kind\": [\"test\"]}, \"profile\": {\"test\": true}, \"executable\": \"<state>/other_suite\"}\n{\"reason\": \"build-finished\", \"success\": true}\n"
+       },
+       "stderr": {
+        "text": ""
+       },
+       "exit": 0
+      },
+      "rustc": {
+       "stdout": {
+        "text": "rustc 1.99.0 (00000000 2026-01-01)\n"
+       },
+       "stderr": {
+        "text": ""
+       }
+      }
+     }
+    }
+   ]
+  },
+  {
    "name": "the_toolchain_records_the_compiler_cargo_selects",
    "environment": {
     "RUSTC": "<state>/bin/rustc",
