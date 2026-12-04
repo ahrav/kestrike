@@ -38,7 +38,9 @@ pub struct Caller<'a> {
     pub owning: &'a Object,
     /// [`judge`] calls `again` at most once, behind the grades and the packages' projection and
     /// ahead of the receipt's members; an error at an earlier step returns before that call.
-    /// `again` returns each owning judge's name with its digest as read at the call.
+    /// `again` returns each owning judge's name with its digest as read at the call. [`judge`]
+    /// compares that map with `owning` as the members of decoded JSON compare: in any order of
+    /// the names, with a `NaN` under one name in both maps the same.
     pub again: &'a mut dyn FnMut() -> Result<Object, Refusal>,
     /// The root of `sources` is the root of the context [`judge`] takes.
     pub sources: &'a mut Sources,
@@ -241,6 +243,11 @@ fn path_or_value(
     Ok(called(judges, |judges| call(judges, path)))
 }
 
+/// `same_map` compares the two reads as two dicts of decoded JSON compare. A name is a text, and
+/// two names are equal when their code points match. A digest is any JSON value and compares by
+/// [`python::same`], the equality of the members of two containers, under which a `NaN` in both
+/// reads is the same. [`changed_names`] compares by [`python::equal`], which holds a digest that
+/// is itself `NaN` unequal to every value.
 fn same_map(owning: &Object, again: &Object) -> bool {
     owning.len() == again.len()
         && owning.iter().all(|(name, digest)| {
@@ -360,16 +367,22 @@ fn gamedays(inputs: &Object, judges: &mut dyn Judges) -> Result<Object, Refusal>
 /// within [`json::MAX_DEPTH`] less three, so a result that wraps a parsed file under one object
 /// holds that file within [`json::MAX_DEPTH`] less four. `ev` holds the acceptance record one
 /// level below its top and each judge's result up to three levels below, and the graders recurse
-/// over `ev`.
+/// over `ev`. `caller.owning` and the map `caller.again` returns nest within
+/// [`json::MAX_DEPTH`] less one: the receipt holds the second read's map, with
+/// [`gameday_judge::NAME`] set in it, one level below its top, and the first read is the same as
+/// the second wherever `judge` returns the receipt. `judge` compares the two maps on the heap.
 ///
 /// # Errors
 ///
 /// `judge` propagates the errors of the checks, the graders and `caller.again`, and records each
 /// judge's error as evidence. It returns a fault where a package of `caller.confirms` is absent
 /// from `caller.owners`; `caller.owners` may include packages without confirming functions.
-/// `judge` returns a refusal naming the owning judges, sorted, whose digests the second read
-/// changed, and a fault for a game-day judge's result that is no object, a second read that lacks
-/// a name of `caller.owning`, and an evidence value that its projection cannot read. [`check`]
+/// `judge` returns a refusal where the two reads of the owning judges' digests differ as maps. The
+/// refusal names, sorted, each name of `caller.owning` whose two digests are unequal by
+/// [`python::equal`]; a digest that is itself `NaN` in both reads is unequal by that comparison,
+/// so the refusal of another changed digest names it too. `judge` returns a fault for a game-day
+/// judge's result that is no object, a second read that differs and lacks a name of
+/// `caller.owning`, and an evidence value that its projection cannot read. [`check`]
 /// refuses an index entry without `id` and a record item without a member the receipt reads.
 pub fn judge(
     record: &Value,

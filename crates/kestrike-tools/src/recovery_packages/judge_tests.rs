@@ -530,6 +530,51 @@ fn a_served_covered_object_fails_safety_and_leaves_retention_passing() {
 }
 
 #[test]
+fn each_condition_of_the_load_counts_fails_alone() {
+    let mut c = Campaigns::new("new/each_condition_of_the_load_counts_fails_alone");
+    let document = relaxed();
+    let more = captured().replace("entries 24", "entries 25");
+    let rows = [
+        vec![
+            (
+                "retained",
+                retained().replace("omitted 1 installed 23", "omitted 0 installed 24"),
+            ),
+            (
+                "persisted",
+                format!("{} installed 24 omitted 0", captured()),
+            ),
+        ],
+        vec![(
+            "persisted",
+            format!("{} installed 22 omitted 1", captured()),
+        )],
+        vec![
+            (
+                "retained",
+                retained().replace("omitted 1 installed 23", "omitted 2 installed 23"),
+            ),
+            ("persisted", format!("{more} installed 23 omitted 2")),
+            (
+                "controller-reset",
+                injection().replace("entries 24", "entries 25"),
+            ),
+        ],
+    ];
+    for lines in rows {
+        let first = c.run(1, &lined("CR-1", &document, &lines));
+        let receipt = c.judge("CR-1", vec![first], &document);
+        let others = [
+            ("retention", "fail LoadCounts"),
+            ("containment", "inconclusive"),
+        ];
+        assert_eq!(verdicts_of(&receipt), verdicts(&others), "{lines:?}");
+        uncredited(&receipt, "fail");
+    }
+    c.finished();
+}
+
+#[test]
 fn an_unmeasured_byte_split_leaves_retention_inconclusive_unless_a_member_missed() {
     let mut c = Campaigns::new(
         "an_unmeasured_byte_split_leaves_retention_inconclusive_unless_a_member_missed",
@@ -1986,7 +2031,7 @@ fn every_recorded_campaign_row_is_read_by_a_case_of_this_file() {
         .filter(|name| !["worst", "campaign_id"].contains(name))
         .collect();
     names.dedup();
-    assert_eq!(names.len(), 88);
+    assert_eq!(names.len(), 89);
     for name in names {
         let name = name.strip_prefix("new/").unwrap_or(name);
         assert!(
