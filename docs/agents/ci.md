@@ -211,8 +211,7 @@ when the step's test selection or the nightly pin changes.
   peaked at 10.1 to 10.7 GiB, and at four workers they reached the threshold
   in three of four runs with two arenas and were killed for memory in both
   runs with the allocator's default arenas. The `scheduled` profile holds
-  228 harnesses at that measurement and 229 with the single-reach generation
-  proof, the deploy gate's `room` harness among them, which verifies
+  229 harnesses, the deploy gate's `room` harness among them, which verifies
   in 14 seconds on an aarch64 host. At three workers under the four-CPU quota
   with a 40 GiB memory maximum the command over 222 of them, build included,
   took 184 minutes, its
@@ -293,21 +292,27 @@ when the step's test selection or the nightly pin changes.
   build cached. That host's C library is older than the one Kani's
   release is built for, so `cargo-kani` and `kani-driver` of Kani 0.68.0
   were built there from source; the compiler and CBMC were the release's.
-  With the single-reach generation proof, at weight 1, the profile holds 48
-  harnesses, and the proof sorts into the first batch as well. That batch
-  then needs a budget of 44 to hold `a_release_from_one_entry`, and every
-  budget from 42 up puts three proofs of weight 14 in one batch, which
-  `scripts/test-judge-kani.py` refuses. The budget is 39 and the cut is five
-  batches of 17, 4, 2, 13 and 12: each batch holds two proofs of weight 14
-  at most, and the last batch holds the ownership round-trip proof as its
-  one proof of that weight. A budget of 40 or 41 puts that proof beside the
-  inverted-role control. The 46-harness cut of 16, 4, 14 and 12 that the
-  single-reach proof had alone, at a budget of 42, was measured under the
-  runner's limits, alone on a 32-vCPU Graviton4 share: four runs peaked at
-  8.85, 7.14, 7.14 and 7.83 GiB in 1,028, 882, 895 and 898 seconds with no
+  The single-reach generation proof alone, at weight 1 and a budget of 42,
+  made a 46-harness cut of 16, 4, 14 and 12. Under the runner's limits,
+  alone on a 32-vCPU Graviton4 share, four runs of that cut peaked at 8.85,
+  7.14, 7.14 and 7.83 GiB in 1,028, 882, 895 and 898 seconds with no
   memory-high event; the first built the crate inside its memory scope.
-  The 48-harness cut takes its three runs under the runner's limits before
-  another harness changes it.
+  With the single-reach generation proof beside them, at weight 1, the
+  profile holds 48 harnesses, and the three new ones sort into the first
+  batch. No budget keeps four batches there: from 42 to 50 one batch holds
+  three proofs of weight 14, which `scripts/test-judge-kani.py` refuses, and
+  at 40 and 41 the fourth of five batches holds the ownership round-trip
+  proof beside the inverted-role control. The budget of 39 cuts five batches
+  of 17, 4, 2, 13 and 12, with two proofs of weight 14 in a batch at most
+  and the ownership proof alone of that weight in the last, for one more
+  `cargo kani` process. A cut that puts three in one batch needs three
+  measured `pr` runs and a change of that test first. The test's rule of two
+  such proofs in a batch at most came with the single-reach generation
+  proof, and its rule for the ownership proof's batch with the 48-harness
+  cut. A credit run of the 48-harness cut, outside the runner's limits on
+  a 32-vCPU Graviton4 host with the workspace's checks at work beside it,
+  verified the five batches in 1,077 seconds. The cut's three measured runs
+  under the runner's limits are owed.
   No time of a single harness inside those runs is
   recorded here. Measured alone, the CBMC process of the pending-count proof
   took 256 seconds, and those of its role-only control, its inverted-role
