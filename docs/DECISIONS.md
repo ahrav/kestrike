@@ -573,6 +573,17 @@ every figure of spend.
   without `close` still drops its workers' handles: keeping them read
   slower in a loop that creates and drops a pool, so that change waits for
   the owner's word.
+- 2026-12-04 00:30. The fleet model takes the time of a capture from the
+  media: the World samples the checkpoint slots after each turn of a tenure's
+  serving duties, and a capture counts for a rule where the shard record stood
+  below the store version of its Publish when the slot last took new bytes
+  (`hosts::captured_by` in
+  `crates/kestrike/src/net/takeover_history_tests/fleet/hosts.rs`). Reason:
+  the World observes a capture only once the record names its checkpoint, so a
+  time taken at that observation, or from the first version that names the
+  checkpoint, holds for every run and judges no implementation; the media's
+  bytes are the one source a Publish does not write. The time stands with the
+  cut and not with a `Captured` row, since a cut of no entry has no such row.
 - 2026-12-04 00:50. The worker sets of `kestrike-aws` hold four more
   rules. A lookup's timeout runs from its call, and a new worker's thread
   starts outside its set's lock, so no call lasts longer for another call's
@@ -687,3 +698,15 @@ every figure of spend.
   only by a panic of the thread that holds the handles, and the change
   that closed the return paths did not rework unwinding; they stay named
   here so that the rule is not read as wider than the code.
+- 2026-12-04 05:05. The fleet model's capture bound reads the store version of
+  the Publish and of no later version that names the checkpoint
+  (`hosts::captured_by`). The other option was to keep the refusal of a
+  naming version that holds no store version of its own, which the checkpoint
+  rule made before the bound read the media. Reason: a later version stands
+  behind its Publish by the order of the history, and a run's report holds one
+  store version for each version of a history (`Cell::history` and
+  `Cell::history_versions` read one list), so the refusal is a clause no run
+  can fail, the kind the bound's change takes out. The intake row
+  `contract-change-2947` states the refusal that left, and
+  `a_replacement_s_first_tenure_rolls_at_its_fourth_capture_start_and_restarts_warm`
+  holds the report it admits.
