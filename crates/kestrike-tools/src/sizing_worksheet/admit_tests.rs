@@ -665,7 +665,7 @@ fn a_context_opens_a_reference_s_file_once_and_a_fresh_context_opens_it_again() 
             Ok((Some(_), _))
         )
     };
-    let mut opens = Opens::of(&files.scratch.0);
+    let mut opens = Opens::own(&files.scratch.0);
     let mut context = Context::new(&documents.frame, inputs, &values, Ok(receipt), None);
     assert!(admitted(&mut context, "detection"));
     assert_eq!(opens.opened(), ["detection"]);

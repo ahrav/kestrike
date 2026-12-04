@@ -114,6 +114,7 @@ fn a_game_day_judge_input_runs_its_self_test_at_a_tip_that_holds_it() {
         [
             "cargo",
             "test",
+            "--locked",
             "--package",
             "kestrike-tools",
             "--lib",
@@ -272,6 +273,7 @@ fn a_host_stop_controller_input_runs_its_self_test_at_a_tip_that_holds_it() {
         [
             "cargo",
             "test",
+            "--locked",
             "--package",
             "kestrike-tools",
             "--test",

@@ -66,7 +66,7 @@ Pull requests and pushes to `main` run, in dependency order:
    and soak tests keep their state.
 
    Check and clippy link no test binary, so the lane's step `build`,
-   `cargo test --workspace --no-run`, is its first command that compiles
+   `cargo test --locked --workspace --no-run`, is its first command that compiles
    and links the test binaries, every one of them on a runner whose
    target directory holds none. The step has a 50-minute deadline and
    writes `build.txt` in the evidence. The two listings behind it name
@@ -191,12 +191,13 @@ when the step's test selection or the nightly pin changes.
   `CARGO_BUILD_JOBS` where that is lower, with two malloc arenas
   (`MALLOC_ARENA_MAX=2`); `KANI_JOBS` sets another count within the bound.
   Every figure here is from an aarch64 host, a whole Graviton4 socket unless
-  another is named, on 2026-11-23 and 2026-11-24, and on 2026-11-26 for the
-  45-harness `pr` runs; none is from the x86-64 runner, which took 0.82
+  another is named, on 2026-11-23 and 2026-11-24, on 2026-11-26 for the
+  45-harness `pr` runs and on 2026-12-03 for the 47-harness ones; none is
+  from the x86-64 runner, which took 0.82
   of that host's seconds over the 193 harnesses of its nightly run of
   2026-11-20. The heavy runner's limits are a four-CPU quota on eight
   processors, the 11 GiB memory-high threshold and the 12 GiB maximum. The
-  `pr` profile holds 45 harnesses. With no memory bound the lane's run of
+  `pr` profile holds 47 harnesses. With no memory bound the lane's run of
   42 of them, build included, took 527 seconds and its verification 779
   CPU-seconds. In that run the
   longest harness was the ownership round-trip proof,
@@ -210,7 +211,7 @@ when the step's test selection or the nightly pin changes.
   peaked at 10.1 to 10.7 GiB, and at four workers they reached the threshold
   in three of four runs with two arenas and were killed for memory in both
   runs with the allocator's default arenas. The `scheduled` profile holds
-  226 harnesses, the deploy gate's `room` harness among them, which verifies
+  228 harnesses, the deploy gate's `room` harness among them, which verifies
   in 14 seconds on an aarch64 host. At three workers under the four-CPU quota
   with a 40 GiB memory maximum the command over 222 of them, build included,
   took 184 minutes, its
@@ -256,7 +257,7 @@ when the step's test selection or the nightly pin changes.
   `scheduled` run above the line whose peak is a batch of several harnesses
   needs a heavier weight or a smaller budget first. Where the peak is a
   harness that already runs alone, that proof's CBMC result must shrink
-  first. `pr` is cut the same way by its own budget of 41, which puts the
+  first. `pr` is cut the same way by its own budget of 43, which puts the
   ownership round-trip proof in its last batch, away from the other
   `pr` harnesses that weigh 14. As one batch, its 42 harnesses of
   2026-11-24 peaked at 10.37, 9.16 and
@@ -270,12 +271,28 @@ when the step's test selection or the nightly pin changes.
   runs peaked at 9.91, 7.20 and 7.21 GiB in 610, 530 and 530 seconds with no
   memory-high event; the first built the crate inside its memory scope and
   the other two ran with the build cached. With the four harnesses over the
-  standby credit of the pending count, each at weight 14, the profile holds
-  45 harnesses in four batches of 15, 4, 14 and 12. Under the runner's
+  standby credit of the pending count, each at weight 14, the profile held
+  45 harnesses in four batches of 15, 4, 14 and 12 at a budget of 41. Under
+  the runner's
   limits, alone on a 32-vCPU Graviton4 share, three runs peaked at 8.63,
   7.15 and 7.14 GiB in 931, 833 and 829 seconds with no memory-high event;
   the first built the crate inside its memory scope and the other two ran
-  with the build cached. No time of a single harness inside those runs is
+  with the build cached. With the two harnesses of the shard a volume
+  record names, each at weight 1, the profile holds 47 harnesses. Both sort
+  into the first batch. At the budget of 41 that batch has no room for
+  `a_release_from_one_entry`, and the cut is five batches of 16, 4, 2, 15
+  and 10, whose fourth holds the ownership round-trip proof beside the
+  inverted-role control of the pending count, each at weight 14. The budget
+  of 43 keeps four batches, 17, 4, 14 and 12: the 45-harness cut with both
+  new harnesses in its first batch and its three other batches unchanged.
+  Under the runner's limits, on a 16-vCPU Graviton4 host with nothing else
+  at work, three runs of the 47-harness cut peaked at 8.95, 7.13 and 7.13
+  GiB in 990, 878 and 869 seconds with no memory-high event; the first
+  built the crate inside its memory scope and the other two ran with the
+  build cached. That host's C library is older than the one Kani's
+  release is built for, so `cargo-kani` and `kani-driver` of Kani 0.68.0
+  were built there from source; the compiler and CBMC were the release's.
+  No time of a single harness inside those runs is
   recorded here. Measured alone, the CBMC process of the pending-count proof
   took 256 seconds, and those of its role-only control, its inverted-role
   control and the last-free-slot proof took 133, 123 and 100 seconds (the
@@ -469,15 +486,17 @@ when the step's test selection or the nightly pin changes.
   runs on a 16-vCPU Graviton4 (Neoverse V2) host under Quint 0.33.0 and that
   host's aarch64 build of Node.js v24.22.3, after the build, 33.7 to 34.0
   seconds as the case's command with cargo's start in those four runs,
-  the 125 loss cases, which took 1,455 and 1,402 seconds in two runs at
-  eight workers on 16 cores of that host under Quint 0.33.0 and Apalache
-  0.62.1 with that host's aarch64 builds of Node.js v24.22.3 and Temurin
-  21.0.12.1,
-  the `loss-replay` case, whose test regenerated its 110 traces eight Quint
-  runs at a time and replayed them in 36.72 to 36.79 seconds in three runs on
-  a shared 16-vCPU Graviton4 host under Quint 0.33.0 and that host's aarch64
-  build of Node.js v24.22.3, after the build, 36.81 to 36.88 seconds in the
-  same three runs as the case with cargo's start,
+  the 152 loss cases, with the shard a volume record names and the typed
+  steps, which took 3,613 case-seconds in two runs side by side, 76 cases
+  each at eight workers, on a 16-vCPU Graviton4 (Neoverse V2) host under
+  Quint 0.33.0 and Apalache 0.62.1 with that host's aarch64 builds of
+  Node.js v24.22.3 and Temurin 21.0.12.1, `loss-safety-init` 290 seconds
+  for 11,021,447 distinct states,
+  the `loss-replay` case, whose test regenerated its 115 traces eight Quint
+  runs at a time and replayed them in 40.77 and 40.82 seconds in two runs on
+  that host under Quint 0.33.0 and that host's aarch64 build of Node.js
+  v24.22.3, after the build, 40.86 and 40.91 seconds in the same two runs
+  as the case with cargo's start,
   the `tenure-replay` case, whose test regenerated its 22 traces eight Quint
   runs at a time and replayed them in 21.1 to 21.7 seconds in three runs on an
   8-vCPU aarch64 host under Quint 0.33.0 and that host's aarch64 build of
@@ -558,10 +577,10 @@ when the step's test selection or the nightly pin changes.
   diagnostic outside the gate. The FIS controller's process cases run in the
   job `fis-controller` outside the gate, on the schedule and on dispatch
   alone, as
-  `cargo test -p kestrike-tools --test tools -- --ignored fis_controller::`
+  `cargo test --locked -p kestrike-tools --test tools -- --ignored fis_controller::`
   with the workspace lane's profile values, and the job fails where that
   filter passes no case. A pull request that changes the controller has its
-  author run that command on a Linux checkout under the pinned stable
+  author run that command without `--locked` on a Linux checkout under the pinned stable
   toolchain (`STABLE` of the workflow's `env` block), with the host's
   `python3` and `git` at `/usr/bin`, and see a nonzero count of passed cases.
 
@@ -1160,8 +1179,8 @@ verdict of one run of GD-2 from an evidence directory and writes the run
 record that `bash scripts/tool.sh readiness judge` reads under `gamedays`. It reads GD-2
 from `verification/readiness/gamedays.json` and the fleet bounds below from
 two Rust files, all of its own tree, and makes no git or network call; the
-launcher first builds the tool with the pinned toolchain, and a first build
-in a clone may resolve dependencies, as `docs/agents/tools.md` states. It creates FILE and replaces no entry, and exits 0 on a
+launcher first builds the tool with the pinned toolchain under `--locked`,
+which fails where the tracked `Cargo.lock` does not satisfy the manifests, as `docs/agents/tools.md` states, and where it cannot download a locked package the Cargo home lacks. It creates FILE and replaces no entry, and exits 0 on a
 `HELD` record, 1 on any other record and 2 when the run delivers no record.
 Exit 2 acknowledges no record of this run, and an entry at FILE after it is
 no judged record: one that stood before the run, one another writer made
@@ -2134,6 +2153,19 @@ in `$HOME/.cache/kestrike-target`, which Cargo makes with the first build, so
 on a host whose lanes run under a umask of 002, run
 `chmod go-w "$HOME/.cache/kestrike-target"` once after that build.
 
+The cases of the tools crate's library tests that count the opens of a
+scratch directory's files take `Opens::own` of
+`crates/kestrike-tools/src/measurement_frame/test_support.rs`, which counts
+the opens of the test process, so a program of the host that opens each new
+file once adds none. They need a host that gives a process without
+`CAP_SYS_ADMIN` an fanotify group that reports a directory's handle and a
+name (`FAN_REPORT_DFID_NAME`: Linux 5.13 or later, and no seccomp filter on
+`fanotify_init`), a free group under the user's
+`fs.fanotify.max_user_groups`, and a temporary directory on a file system
+that gives a file handle for a directory. Where the group or its mark cannot
+be made, each such case fails with the call's name and its error
+(`fanotify_init: ...` or `fanotify_mark: ...`).
+
 Inside a user namespace whose map leaves ids unmapped, every unmapped
 account's directories read as one id, the one in
 `/proc/sys/kernel/overflowuid`. The tool reads that file and
@@ -2302,7 +2334,7 @@ require:
   there runs `bash scripts/tool.sh model-links check` on a Linux host before
   the push;
 - the links check's Rust cases,
-  `cargo test --package kestrike-tools --lib --test tools -- links:: model_links::`,
+  `cargo test --locked --package kestrike-tools --lib --test tools -- links:: model_links::`,
   built into `target/tools` as the host stop controller's row below is, at any
   tip, for a change at or under `crates/kestrike-tools/src/links/`,
   `crates/kestrike-tools/src/tools/model_links/`,
@@ -2402,7 +2434,7 @@ require:
   of those files only where a test under `chaos/tests/` reads it; where none
   does, a pass says nothing about it;
 - the game-day judge's Rust cases,
-  `cargo test --package kestrike-tools --lib --test tools -- gameday:: gameday_judge::`,
+  `cargo test --locked --package kestrike-tools --lib --test tools -- gameday:: gameday_judge::`,
   built into `target/tools` as the host stop controller's row below is, at a
   tip that holds `crates/kestrike-tools/tests/gameday_judge.rs`, for a change
   at or under `crates/kestrike-tools/src/gameday/`, to
@@ -2419,12 +2451,16 @@ require:
   host other than Linux the row prints that the cases run on Linux alone and
   runs nothing;
 - the host stop controller's Rust cases,
-  `cargo test --package kestrike-tools --test tools -- host_stop:: host_stop_checks:: host_stop_controller:: host_stop_support::`,
+  `cargo test --locked --package kestrike-tools --test tools -- host_stop:: host_stop_checks:: host_stop_controller:: host_stop_support::`,
   built with `CARGO_TARGET_DIR` and `CARGO_BUILD_BUILD_DIR` set to
   `target/tools` under the checkout's top level, the directory
   `scripts/tool.sh` builds into, so the dependencies' build outlasts the tip's
   worktree, with `CARGO_CACHE_RUSTC_INFO=0`, and with the checkout's
-  `Cargo.lock` copied into a worktree that holds none. Its `cargo` is the
+  `Cargo.lock` copied into a worktree that holds none. Under `--locked` a
+  tip that tracks no lock builds in one of two states: the checkout's copy
+  stands in the worktree and Cargo refuses where it does not satisfy the
+  tip's manifests, or the checkout holds no regular lock file, the worktree
+  holds none and Cargo refuses for the missing lock. Its `cargo` is the
   push's first `cargo` on `PATH`: the row builds with the pusher's toolchain,
   where the launcher and the `workspace` job build with the workflow's pinned
   one. It
@@ -2705,8 +2741,8 @@ require:
   workspace of the checkout above the worktree, where the tip's `Cargo.toml`
   is a link, to a file of the tip included, since from the worktree a link
   can name the working copy's manifest, and where the tip's `Cargo.lock` is
-  a link, since the row passes no `--locked` and Cargo would write the file
-  the link names: from the worktree `../../../Cargo.lock` is the working
+  a link, since Cargo would read the file the link names in place of a
+  lockfile the tip holds: from the worktree `../../../Cargo.lock` is the working
   copy's lockfile. The remedy is a tip that tracks a regular file. A regular
   root manifest with no workspace table still lets Cargo search the
   directories above the worktree for a workspace root, and Cargo then fails
