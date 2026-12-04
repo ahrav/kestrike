@@ -1315,6 +1315,13 @@ fn state_owner(dir: &Path) -> Result<u32, Cut> {
     state_owned(dir, user.uid()).map(|()| user.uid())
 }
 
+pub(crate) fn state_admitted(dir: &Path) -> Result<(), Cut> {
+    if !dir.is_absolute() {
+        return Err(Cut::new("state-directory"));
+    }
+    state_owner(dir).map(drop)
+}
+
 /// `state_owned` checks the final path component itself, so it rejects a symlink even when the target is a private directory.
 pub(super) fn state_owned(dir: &Path, user: u32) -> Result<(), Cut> {
     use std::os::unix::fs::MetadataExt;

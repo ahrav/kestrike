@@ -9,7 +9,8 @@ use super::binding::{
     controller_of, moved,
 };
 use super::device::{
-    Sessions, allows_no_iommu, arena, attachable, authorities, drawn, taken_authorities, unmarked,
+    Bound, Sessions, allows_no_iommu, arena, attachable, authorities, drawn, held_dir,
+    taken_authorities, unmarked,
 };
 use super::measure::{
     Advance, Device, Standing, Untenured, advanced, as_admitted, held_to, marked, retired,
@@ -336,6 +337,7 @@ struct Stored<'a, 'b> {
     damage: Option<(usize, Damage)>,
     /// `over` sets `left` to `interrupt.1` readings before it runs the stretch of ordinal `interrupt.0`.
     interrupt: Option<(usize, u32)>,
+    retarget: Option<(usize, &'b dyn Fn())>,
     left: &'b Cell<Option<u32>>,
     now: &'b Cell<u64>,
 }
@@ -358,6 +360,7 @@ impl<'a, 'b> Stored<'a, 'b> {
             draws: Vec::new(),
             damage: None,
             interrupt: None,
+            retarget: None,
             left,
             now,
         }
@@ -380,6 +383,9 @@ impl<'a> Bench<'a> for Stored<'a, '_> {
         {
             self.left.set(Some(readings));
         }
+        if let Some((_, retarget)) = (self.retarget).filter(|(at, _)| *at == self.stretches.len()) {
+            retarget();
+        }
         self.stretches.push(stretch);
         self.sim.drawn = Some(std::mem::take(&mut self.taken));
         let ended = run.stretch(&mut self.sim, stretch);
@@ -387,7 +393,7 @@ impl<'a> Bench<'a> for Stored<'a, '_> {
         ended
     }
 
-    fn admits(&self, dir: &Path) -> Result<(), Cut> {
+    fn admits(&self, dir: &Path) -> Result<PathBuf, Cut> {
         self.sessions.admits(dir)
     }
 
@@ -442,11 +448,15 @@ fn leftovers(dir: &Path) -> Vec<String> {
 
 /// `stored` writes the sample mappings and an owner file into `scratch`, draws three sessions from its soak store and returns the lock with those sessions.
 fn stored(scratch: &BuildScratch) -> (OwnerLock, Vec<u64>) {
-    Record::sample().write(scratch.path());
-    let mut lock = OwnerLock::acquire(scratch.path()).unwrap();
+    stored_at(scratch.path())
+}
+
+fn stored_at(dir: &Path) -> (OwnerLock, Vec<u64>) {
+    Record::sample().write(dir);
+    let mut lock = OwnerLock::acquire(dir).unwrap();
     let earlier = numbers(&taken_authorities(&mut lock, 3));
     assert!(earlier[0] > 0 && earlier.windows(2).all(|pair| pair[0] < pair[1]));
-    state::publish(scratch.path(), state::OWNER, b"an earlier owner file\n").unwrap();
+    state::publish(dir, state::OWNER, b"an earlier owner file\n").unwrap();
     (lock, earlier)
 }
 
@@ -648,7 +658,7 @@ fn a_refused_draw_retires_the_store_of_the_lock_s_directory_and_no_store_of_anot
     assert_eq!(leftovers(ours.path()), ["soak-store"]);
 }
 
-/// A directory mismatch cuts the run before its first open, stretch, draw, or zeroing, preserving the media prefix and both state directories. `admits` accepts symlinks that resolve to the lock's directory.
+/// For a mismatched, missing, relative, or final-symlink state path, `five_phases` returns the same `Cut` as `admits` before the first open, stretch, draw, or zeroing. The media prefix and both state directories stay unchanged. When an ancestor symlink leads to the lock's directory, `admits` returns its canonical path.
 #[test]
 fn a_run_over_another_directory_than_the_lock_s_is_cut_ahead_of_its_first_zeroing() {
     let (plan, ours, other) = (plan(), BuildScratch::new(), BuildScratch::new());
@@ -662,29 +672,170 @@ fn a_run_over_another_directory_than_the_lock_s_is_cut_ahead_of_its_first_zeroin
     let tape = Tape::parse(TAPE).unwrap();
     let arena = plan.shape.arena(TestPlatform::heap(4096));
     let (now, left) = (Cell::new(FIRST_US), Cell::new(None));
-    let mut bench = Stored::new(&arena, &plan, &mut lock, other.path(), (&now, &left));
-    bench.sim.media.borrow_mut()[..bench.prefix].fill(MARKER);
-    let ran = five_phases(&mut bench, other.path(), &plan, &tape, ticking(&now, &left));
-    let another = Cut::new("state-directory: the owner lock holds another");
-    assert_eq!(ran.cut, Some(another.clone()));
-    assert!(bench.stretches.is_empty() && bench.draws.is_empty() && ran.opens.is_empty());
-    let medium = bench.sim.media.borrow()[..bench.prefix].to_vec();
-    assert!(medium.iter().all(|&byte| byte == MARKER));
-    assert_eq!((standing(&ours), standing(&other)), before);
-
     let links = BuildScratch::new();
     let (linked, missing) = (links.path().join("ours"), links.path().join("missing"));
     std::os::unix::fs::symlink(ours.path(), &linked).unwrap();
-    assert_eq!(bench.admits(ours.path()), Ok(()));
-    assert_eq!(bench.admits(&linked), Ok(()));
-    assert_eq!(bench.admits(other.path()), Err(another));
+    let above = links.path().join("above");
+    std::os::unix::fs::symlink(ours.path().parent().unwrap(), &above).unwrap();
+    let through = above.join(ours.path().file_name().unwrap());
+    let held = std::fs::canonicalize(ours.path()).unwrap();
+    let upward = std::env::current_dir().unwrap();
+    let upward = upward.components().skip(1).map(|_| "..");
+    let relative = upward.collect::<PathBuf>();
+    let relative = relative.join(held.strip_prefix("/").unwrap());
+    assert_eq!(std::fs::canonicalize(&relative).unwrap(), held);
+    let another = Cut::new("state-directory: the owner lock holds another");
     let unresolved = Cut::new("state-directory NotFound");
-    assert_eq!(bench.admits(&missing), Err(unresolved));
-    let bound = "impl<'a> Bench<'a> for Bound<'a, '_> {";
-    let held = "    fn admits(&self, dir: &Path) -> Result<(), Cut> {\n        self.sessions.admits(dir)\n    }";
-    let source = include_str!("device.rs");
-    let (_, bench_of_the_bound_volume) = source.split_once(bound).unwrap();
-    assert!(bench_of_the_bound_volume.contains(held));
+    let rows = [
+        (other.path(), another),
+        (missing.as_path(), unresolved),
+        (relative.as_path(), Cut::new("state-directory")),
+        (linked.as_path(), private()),
+    ];
+    let mut bench = Stored::new(&arena, &plan, &mut lock, other.path(), (&now, &left));
+    bench.sim.media.borrow_mut()[..bench.prefix].fill(MARKER);
+    for (dir, cut) in rows.clone() {
+        let ran = five_phases(&mut bench, dir, &plan, &tape, ticking(&now, &left));
+        assert_eq!(ran.cut.as_ref(), Some(&cut), "{dir:?}");
+        assert!(bench.stretches.is_empty() && bench.draws.is_empty() && ran.opens.is_empty());
+        let medium = bench.sim.media.borrow()[..bench.prefix].to_vec();
+        assert!(medium.iter().all(|&byte| byte == MARKER));
+        assert_eq!((standing(&ours), standing(&other)), before, "{dir:?}");
+        assert_eq!(bench.admits(dir), Err(cut), "{dir:?}");
+    }
+    assert_eq!(bench.admits(ours.path()).as_ref(), Ok(&held));
+    assert_eq!(bench.admits(&through).as_ref(), Ok(&held));
+    let env = crate::native::Environment::detached();
+    let mut device = Bound {
+        sessions: Sessions::new(&mut lock),
+        env: &env,
+        arena: &arena,
+        serial: String::new(),
+        bytes: plan.shape.bytes,
+        unstopped: false,
+        io: None,
+        started: Vec::new(),
+    };
+    for (dir, cut) in rows {
+        assert_eq!(admitted(&device, dir), Err(cut.clone()), "{dir:?}");
+        let ran = five_phases(&mut device, dir, &plan, &tape, ticking(&now, &left));
+        assert_eq!((ran.cut, ran.opens.len()), (Some(cut), 0), "{dir:?}");
+        assert_eq!((standing(&ours), standing(&other)), before, "{dir:?}");
+    }
+    assert_eq!(admitted(&device, ours.path()).as_ref(), Ok(&held));
+    assert_eq!(admitted(&device, &through).as_ref(), Ok(&held));
+}
+
+fn admitted<'a, B: Bench<'a>>(bench: &B, dir: &Path) -> Result<PathBuf, Cut> {
+    bench.admits(dir)
+}
+
+fn private() -> Cut {
+    Cut::new("the state directory is no private directory")
+}
+
+/// If an ancestor symlink changes target after admission, the run continues in the lock's directory. Each draw finds that directory zeroed with its store removed, and the symlink's new target keeps its owner file, its store's identity and every byte of its records.
+#[test]
+fn a_linked_ancestor_retargeted_behind_the_admission_leaves_the_run_in_the_lock_s_directory() {
+    for at in [0, 2] {
+        let (plan, links) = (plan(), BuildScratch::new());
+        let (ours, other) = (BuildScratch::new(), BuildScratch::new());
+        let (locked, elsewhere) = (ours.path().join("state"), other.path().join("state"));
+        for dir in [&locked, &elsewhere] {
+            std::fs::DirBuilder::new().mode(0o700).create(dir).unwrap();
+        }
+        let alias = links.path().join("alias");
+        std::os::unix::fs::symlink(ours.path(), &alias).unwrap();
+        let given = alias.join("state");
+        let (_held, _) = stored_at(&elsewhere);
+        let (mut lock, earlier) = stored_at(&given);
+        let standing = || {
+            let root = std::fs::File::open(elsewhere.join("soak-store")).ok();
+            let born = root.map(|root| identity(&root).unwrap().1);
+            let owner = state::read(&elsewhere, state::OWNER).unwrap();
+            (born, owner, entries(&elsewhere))
+        };
+        let before = standing();
+        assert!(before.0.is_some() && before.1.is_some());
+        let retarget = || {
+            std::fs::remove_file(&alias).unwrap();
+            std::os::unix::fs::symlink(other.path(), &alias).unwrap();
+        };
+        let tape = Tape::parse(TAPE).unwrap();
+        let arena = plan.shape.arena(TestPlatform::heap(4096));
+        let (now, left) = (Cell::new(FIRST_US), Cell::new(None));
+        let mut bench = Stored::new(&arena, &plan, &mut lock, &locked, (&now, &left));
+        bench.sim.media.borrow_mut()[..bench.prefix].fill(MARKER);
+        bench.retarget = Some((at, &retarget));
+        let ran = five_phases(&mut bench, &given, &plan, &tape, ticking(&now, &left));
+        let resolved = std::fs::canonicalize(&given).unwrap();
+        assert_eq!(resolved, std::fs::canonicalize(&elsewhere).unwrap());
+        let after = standing();
+        assert_eq!(
+            after.1, before.1,
+            "the other owner file, retargeted at {at}"
+        );
+        assert_eq!(after.0, before.0, "the other store, retargeted at {at}");
+        assert!(after.2 == before.2, "the other records, retargeted at {at}");
+        assert_eq!(ran.cut, None, "retargeted at {at}");
+        let order = [
+            Stretch::Zero,
+            Stretch::Serve,
+            Stretch::Zero,
+            Stretch::Refill,
+        ];
+        assert_eq!(bench.stretches, order);
+        let first = &bench.draws[0].sessions;
+        assert_eq!((first.len(), &first[..3]), (4, &earlier[..]));
+        let expected = [behind_zero(2, first), behind_zero(1, &first[..2])];
+        assert_eq!(standings(&bench.draws), expected, "retargeted at {at}");
+        let taken: Vec<Option<u64>> = ran.opens.iter().map(|open| open.session).collect();
+        assert_eq!(taken.len(), 3);
+        assert_eq!((taken[0], taken[2]), (Some(first[0]), Some(first[0])));
+        let restart = &ran.opens[1];
+        assert_eq!(
+            (restart.owner_file, restart.session),
+            (true, Some(first[2])),
+            "{restart:?}"
+        );
+        assert_eq!(leftovers(&locked), ["soak-store"]);
+    }
+}
+
+#[test]
+fn the_tenure_reads_its_stop_mark_in_the_directory_its_lock_holds() {
+    let _quiet = super::binding::spawn_quiet();
+    let (scratch, links) = (Scratch::new(), Scratch::new());
+    let state = scratch.path().join("state");
+    std::fs::create_dir(&state).unwrap();
+    std::fs::set_permissions(&state, PermissionsExt::from_mode(0o750)).unwrap();
+    let alias = links.path().join("alias");
+    std::os::unix::fs::symlink(scratch.path(), &alias).unwrap();
+    let given = alias.join("state");
+    let mappings = Record::sample();
+    mappings.write(&state);
+    let (instance, boot) = mappings.pair();
+    let host = made_host(&scratch.path().join("now"), instance, boot);
+    let (held, _) = mappings.standing(Check::Current).unwrap();
+    let read_in = std::cell::RefCell::new(None);
+    let read = |state: &Path, _: &str| {
+        read_in.replace(Some(state.to_owned()));
+        Ok(())
+    };
+    let start = |nvme: &Recorded| Ok(nvme.clone());
+    let began = freed(
+        || match unmarked(&host, (&given, boot), &held, read, start) {
+            Err(refused) if refused.why() == "lock" => Err("the owner lock".to_owned()),
+            began => Ok(began),
+        },
+    );
+    let (lock, _) = began.unwrap().unwrap();
+    let locked = std::fs::canonicalize(&state).unwrap();
+    assert_ne!(given, locked);
+    assert_eq!(read_in.take(), Some(locked.clone()));
+    assert_eq!(held_dir(&lock, &given), Err(private()));
+    std::fs::set_permissions(&state, PermissionsExt::from_mode(0o700)).unwrap();
+    assert_eq!(held_dir(&lock, &given), Ok(locked));
 }
 
 fn identity_of(root: &Path) -> String {

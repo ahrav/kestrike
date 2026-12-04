@@ -257,36 +257,56 @@ fn the_attach_of_either_form_is_one_forward_to_the_driver_s_attach() {
     }
 }
 
-fn soak_names(text: &str) -> std::collections::BTreeSet<String> {
-    let ident = |text: &str| -> String {
-        text.chars()
-            .take_while(|c| c.is_alphanumeric() || *c == '_')
-            .collect()
-    };
-    let mut named = std::collections::BTreeSet::new();
-    for (at, _) in text.match_indices("crate::soak::") {
-        let rest = &text[at + "crate::soak::".len()..];
-        let Some(group) = rest.strip_prefix('{') else {
-            named.insert(ident(rest));
-            continue;
-        };
-        let mut depth = 0usize;
-        let mut entry = String::new();
-        for c in group.chars() {
-            match c {
-                '}' if depth == 0 => break,
-                ',' if depth == 0 => named.extend([ident(std::mem::take(&mut entry).trim())]),
-                _ => {
-                    depth = match c {
-                        '{' => depth + 1,
-                        '}' => depth - 1,
-                        _ => depth,
-                    };
-                    entry.push(c);
-                }
+fn group_entries(group: &str) -> Vec<&str> {
+    let (mut depth, mut from, mut entries) = (0usize, 0usize, Vec::new());
+    for (at, c) in group.char_indices() {
+        match c {
+            '}' if depth == 0 => {
+                entries.push(&group[from..at]);
+                return entries;
             }
+            ',' if depth == 0 => {
+                entries.push(&group[from..at]);
+                from = at + 1;
+            }
+            '{' => depth += 1,
+            '}' => depth -= 1,
+            _ => {}
         }
-        named.insert(ident(entry.trim()));
+    }
+    entries.push(&group[from..]);
+    entries
+}
+
+fn soak_names(text: &str) -> std::collections::BTreeSet<String> {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let ident = |text: &str| -> String { text.chars().take_while(|c| word(*c)).collect() };
+    let mut named = std::collections::BTreeSet::new();
+    let mut through = |path: &str| {
+        let Some(rest) = path.strip_prefix("soak") else {
+            return;
+        };
+        if rest.starts_with(word) {
+            return;
+        }
+        let Some(rest) = rest.strip_prefix("::") else {
+            named.insert("self".to_owned());
+            return;
+        };
+        match rest.strip_prefix('{') {
+            Some(group) => named.extend(group_entries(group).into_iter().map(str::trim).map(ident)),
+            None => drop(named.insert(ident(rest))),
+        }
+    };
+    for (at, _) in text.match_indices("crate::") {
+        let rest = &text[at + "crate::".len()..];
+        match rest.strip_prefix('{') {
+            Some(group) => group_entries(group)
+                .into_iter()
+                .map(str::trim)
+                .for_each(&mut through),
+            None => through(rest),
+        }
     }
     named.remove("");
     named
@@ -306,6 +326,21 @@ fn the_soak_scan_reads_single_paths_and_brace_grouped_imports() {
     assert_eq!(names(spread), ["SoakFailure", "format", "store"]);
     let module = concat!("use crate::", "soak::{self};");
     assert_eq!(names(module), ["self"]);
+    let nested = concat!("use crate::", "{soak::Draw, storage::Volume};");
+    assert_eq!(names(nested), ["Draw"]);
+    let both = concat!(
+        "use crate::",
+        "{\n    native::Environment,\n    soak::{Records, draw as drawn},\n    storage::{Disk, Volume},\n};"
+    );
+    assert_eq!(names(both), ["Records", "draw"]);
+    for whole in ["soak;", "soak as store;", "{soak, storage::Volume};"] {
+        let whole = format!("use crate::{whole}\nlet drawn = soak::draw(lock, pair);");
+        assert_eq!(names(&whole), ["self"], "{whole}");
+    }
+    let other = concat!("use crate::", "{soaked::Draw, storage::soak::Tenancy};");
+    assert_eq!(names(other), Vec::<String>::new());
+    let unclosed = concat!("use crate::", "{soak::Draw, storage::{Volume");
+    assert_eq!(names(unclosed), ["Draw"]);
 }
 
 /// Shared executor files may reference `crate::soak::STORE_DIR` and `crate::soak::SoakFailure` directly.
