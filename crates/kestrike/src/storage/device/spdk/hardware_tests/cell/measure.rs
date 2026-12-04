@@ -14,7 +14,7 @@ use super::device::{
     Bound, Sessions, arena, bound, drawn, finish, no_iommu_allowed, reported, unbound,
 };
 use super::inputs::{Inputs, USAGE, Workload};
-use super::owner::{Shape, recover_store};
+use super::owner::{Cpus, Shape, cpus, recover_store, startable};
 use super::phases::{Plan, Ran, five_phases};
 use super::record::{Binding, Ended, JUDGE_LATE, Provenance, Released, Unjudged, ended, identity};
 use super::samples::Samples;
@@ -155,7 +155,7 @@ fn usage(why: &str) -> i32 {
     2
 }
 
-fn regular(path: &Path) -> io::Result<Vec<u8>> {
+pub(crate) fn regular(path: &Path) -> io::Result<Vec<u8>> {
     binding::read_bytes(path, FILE_BYTES, |_| true)
 }
 
@@ -454,7 +454,7 @@ pub(crate) fn admit_by(
     if !fits(inputs.bytes, device.size) {
         return Err("KESTRIKE_CELL_BYTES".to_owned());
     }
-    let line = identity(inputs, &device.serial, &device.namespace);
+    let line = identity(&inputs.base(), &device.serial, &device.namespace);
     let claim = || claim(&inputs.state, &line);
     let left = match admitted_by(&inputs.state, &line, device.step, claim) {
         Ok(()) => None,
@@ -794,7 +794,7 @@ pub(crate) fn tenures<T>(
         let late = "the limit passed ahead of the first tenure".to_owned();
         return Err(Untenured::refused(late));
     }
-    let (lock, env) = bound(of.state, of.binding, of.boot)?;
+    let (lock, env) = bound(of.state, of.binding, of.boot, of.shape.cpus)?;
     let early = no_iommu_allowed();
     if let Err(why) = custody_begun(of.state, of.boot, early) {
         return Err(why.behind(unbound(env)));
@@ -1202,6 +1202,7 @@ pub(crate) struct Checked {
     pub(crate) executable_sha256: String,
     /// `Err` names the step of the sealed image that was refused.
     pub(crate) tools: Result<Tools, String>,
+    pub(crate) cpus: Cpus,
     bytes: Vec<u8>,
     limit_us: u64,
 }
@@ -1256,7 +1257,7 @@ pub(crate) fn collides(state: &Path, path: &Path) -> io::Result<bool> {
     Ok(crossed || owned(state, &located(path)?))
 }
 
-pub(crate) fn checked(var: &dyn Fn(&str) -> Option<String>) -> Result<Checked, String> {
+pub(crate) fn checked(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Result<Checked, String> {
     let inputs = Inputs::read(var)?;
     let upward = |part| part == std::path::Component::ParentDir;
     if inputs.state.components().any(upward) {
@@ -1284,7 +1285,7 @@ pub(crate) fn checked(var: &dyn Fn(&str) -> Option<String>) -> Result<Checked, S
     if !workload.seeds.contains(&inputs.seed) {
         return Err("KESTRIKE_CELL_SEED".to_owned());
     }
-    let plan = workload.plan(&inputs.run, inputs.bytes, limit_us);
+    let mut plan = workload.plan(&inputs.run, inputs.bytes, limit_us);
     if inputs.bytes != workload.volume_bytes() {
         return Err("KESTRIKE_CELL_BYTES".to_owned());
     }
@@ -1297,12 +1298,16 @@ pub(crate) fn checked(var: &dyn Fn(&str) -> Option<String>) -> Result<Checked, S
     let executable_sha256 = File::open("/proc/self/exe")
         .and_then(|file| sha256_through(&file))
         .map_err(|error| format!("the test executable: {:?}", error.kind()))?;
+    let cpus = cpus()?;
+    startable(&cpus)?;
+    plan.shape.cpus = Some(cpus);
     Ok(Checked {
         inputs,
         workload,
         plan,
         executable_sha256,
         tools,
+        cpus,
         bytes,
         limit_us,
     })
@@ -1315,7 +1320,7 @@ pub(crate) fn parted(sealing: Option<OwnerLock>, unstopped: bool) {
     }
 }
 
-fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
+fn command(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
     if let Err(reason) = limits_as_errors().and_then(|()| children_awaited()) {
         return usage(&reason);
     }
@@ -1325,6 +1330,7 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
         plan,
         executable_sha256,
         tools,
+        cpus,
         bytes,
         limit_us,
     } = match checked(var) {
@@ -1362,6 +1368,7 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
         teardown: None,
         unstopped: false,
         io: None,
+        cpus,
     };
     let binder = Binder::new(host, inputs.state.clone());
     let mut now = clock_us;
@@ -1460,5 +1467,5 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
 #[test]
 #[ignore = "needs a cell: root, a disposable EBS volume that is bound or bindable, a state directory of this cell alone and the KESTRIKE_CELL_* variables of the usage text"]
 fn measure() {
-    std::process::exit(command(&|name| std::env::var(name).ok()));
+    std::process::exit(command(&|name| std::env::var_os(name)));
 }

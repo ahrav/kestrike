@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use super::super::Tenure;
@@ -15,6 +15,7 @@ use crate::failover::restart::tests::shard_now;
 use crate::failover::restart::{Local, LocalSource};
 use crate::failover::retire::Target;
 use crate::failover::single_reach::tests::{fenced_under, fresh_store, single};
+use crate::failover::single_reach::{HoldRecords, HoldSource};
 use crate::failover::supersede_tests::assert_started;
 use crate::host::recover::{Role, survey};
 use crate::host::recover_reach_tests::{recovered, recovered_as, tenure};
@@ -32,7 +33,7 @@ use crate::storage::volume_fixture::MEDIA;
 use crate::storage::{CacheVersion, FormatId, MetadataOutcome};
 
 #[derive(Default, Clone)]
-struct Locals(Rc<RefCell<Option<LocalRecord>>>);
+struct Locals(Rc<RefCell<Option<LocalRecord>>>, Rc<Cell<bool>>);
 
 impl LocalRecords for Locals {
     fn persist(
@@ -73,6 +74,29 @@ impl LocalRecords for Locals {
 impl LocalSource for Locals {
     fn local(&self) -> Result<LocalRecord, Local> {
         self.0.borrow().clone().ok_or(Local::Absent)
+    }
+}
+
+impl HoldSource for Locals {
+    fn held(&self, _: &LocalRecord) -> Result<bool, Local> {
+        Ok(self.1.get())
+    }
+
+    fn release_held(&self, _: &LocalRecord) -> Result<(), AdmissionError> {
+        self.1.set(false);
+        Ok(())
+    }
+}
+
+impl HoldRecords for Locals {
+    fn hold(&mut self, _: &LocalRecord) -> Result<(), AdmissionError> {
+        self.1.set(true);
+        Ok(())
+    }
+
+    fn release_hold(&mut self, _: &LocalRecord) -> Result<(), AdmissionError> {
+        self.1.set(false);
+        Ok(())
     }
 }
 

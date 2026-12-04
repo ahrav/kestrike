@@ -1,6 +1,7 @@
 //! What `measure` is given: the `KESTRIKE_CELL_*` variables and the keys of the workload file this crate reads.
 
 use std::collections::HashSet;
+use std::ffi::OsString;
 use std::path::PathBuf;
 
 use super::json::{self, Field, Value};
@@ -25,6 +26,12 @@ A recovery helper pool of the test build waits up to 60 seconds at each receive 
 and one poll of the owner makes up to 34 such receives back to back, the tenure's adoption bound, where a
 shipped build's receive returns at once: the warm load of restart reaps the device's completions once in each
 poll of the owner, ahead of those receives, and the restart's figures hold for this composition.
+The recovery helpers and the warm load's scoped workers are placed on the CPUs the invoking thread may use, less
+the CPU it runs on at the input check, which the driver's environment pins the owner to; a scoped worker's
+placement is best effort. A thread that may use that CPU alone is refused with recovery-cpus at the input check,
+ahead of the state directory's creation, and RECORD states that CPU and the count of the others under cpus.
+The driver's environment starts on a CPU below 128, its lcore bound: a thread that runs on CPU 128 or above at the input
+check is refused there with recovery-cpus, ahead of the state directory's creation.
 Run the ignored case as root in the host's PID namespace:
   <test executable> --ignored --exact storage::device::spdk::hardware_tests::cell::measure::measure --nocapture
 Required variables:
@@ -95,7 +102,7 @@ or a reboot, ends it.";
 
 const CLASSES: [&str; 4] = ["baseline", "noise", "characterization", "candidate"];
 const MAX_LIMIT_S: u64 = 604_800;
-const MAX_RECORD: u64 = 1024 * 1024 * 1024;
+pub(crate) const MAX_RECORD: u64 = 1024 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Inputs {
@@ -115,7 +122,7 @@ pub(crate) struct Inputs {
     pub(crate) targets: Option<PathBuf>,
 }
 
-pub(crate) struct Reader<'v>(pub(crate) &'v dyn Fn(&str) -> Option<String>);
+pub(crate) struct Reader<'v>(pub(crate) &'v dyn Fn(&str) -> Option<OsString>);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Base {
@@ -145,12 +152,16 @@ impl Reader<'_> {
         format!("KESTRIKE_CELL_{short}")
     }
 
-    pub(crate) fn set(&self, short: &str) -> Option<String> {
-        (self.0)(&Self::name(short))
+    /// # Errors
+    ///
+    /// `set` returns the variable's name when the provider holds a value that is not UTF-8. An absent variable is `Ok(None)`.
+    pub(crate) fn set(&self, short: &str) -> Result<Option<String>, String> {
+        let value = (self.0)(&Self::name(short)).map(OsString::into_string);
+        value.transpose().map_err(|_| Self::name(short))
     }
 
     pub(crate) fn text(&self, short: &str) -> Result<String, String> {
-        self.set(short).ok_or_else(|| Self::name(short))
+        self.set(short)?.ok_or_else(|| Self::name(short))
     }
 
     pub(crate) fn number(&self, short: &str) -> Result<u64, String> {
@@ -202,10 +213,22 @@ impl Reader<'_> {
 }
 
 impl Inputs {
+    pub(crate) fn base(&self) -> Base {
+        Base {
+            run: self.run.clone(),
+            cycle: self.cycle,
+            device: self.device.clone(),
+            bytes: self.bytes,
+            state: self.state.clone(),
+            limit_s: self.limit_s,
+            wc_manifest: self.wc_manifest.clone(),
+        }
+    }
+
     /// # Errors
     ///
     /// The name of the first variable that is missing or malformed, in the usage text's order.
-    pub(crate) fn read(var: &dyn Fn(&str) -> Option<String>) -> Result<Self, String> {
+    pub(crate) fn read(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Self, String> {
         let reader = Reader(var);
         let Base {
             run,
@@ -223,7 +246,7 @@ impl Inputs {
         let (tools, top) = (reader.path("TOOLS")?, reader.path("TOP")?);
         let class = reader.text("CLASS")?;
         Reader::held("CLASS", CLASSES.contains(&class.as_str()))?;
-        let targets = match (class == "candidate", reader.set("TARGETS")) {
+        let targets = match (class == "candidate", reader.set("TARGETS")?) {
             (true, Some(targets)) => Some(PathBuf::from(targets)),
             (false, None) => None,
             _ => return Err(Reader::name("TARGETS")),
@@ -497,6 +520,22 @@ impl Workload {
         ]
     }
 
+    pub(crate) fn classes(&self) -> Option<Vec<Class>> {
+        (self.metadata_bytes.iter())
+            .zip(&self.object_bytes)
+            .map(|(&metadata, &body)| {
+                Some(Class {
+                    metadata: usize::try_from(metadata).ok()?,
+                    body: usize::try_from(body).ok()?,
+                })
+            })
+            .collect()
+    }
+
+    pub(crate) fn weights(&self) -> &[u64] {
+        &self.weights
+    }
+
     pub(crate) fn tape_bytes(&self) -> u64 {
         let rows = self
             .population_objects
@@ -543,6 +582,7 @@ impl Workload {
                 keys: self.population_objects,
                 classes,
                 concurrency: self.concurrency,
+                cpus: None,
             },
             run: run.to_owned(),
             population: self.population_objects,

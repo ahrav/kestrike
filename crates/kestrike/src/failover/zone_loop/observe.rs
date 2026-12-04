@@ -2,9 +2,9 @@
 //!
 //! - OBSERVE-ORDER: [`ZoneLoop::observe`] reads each zone host's report, the instance listing, the volume listing,
 //!   the census `Key::Standbys(zone)`, and then shard by shard the shard record, its active volume's record, its
-//!   spare's record when named, and its receipt `Key::Replacement(shard)`, then the record of the volume a
-//!   later-generation receipt names when its volume ID differs from the active ID and any spare ID (CENSUS-COVERS
-//!   in `failover::standbys`). When a read shard's active volume has an error run on the tick
+//!   spare's record when named, and its receipt `Key::Replacement(shard)`, then the record of the volume a `Shared`
+//!   shard's later-generation receipt names when its volume ID differs from the active ID and any spare ID
+//!   (CENSUS-COVERS in `failover::standbys`). When a read shard's active volume has an error run on the tick
 //!   (`VolumeMemory::erring`), or a read Shared shard holds a receipt of a later generation, the call then reads the
 //!   receipt of each shard in `ZoneLoop::issuers` the call's directory does not list. Last it reads the record of each
 //!   listed volume whose health is impaired, lost or unvalued and whose ID is absent from the call's shard records,
@@ -136,8 +136,8 @@ pub struct ShardRecords {
     /// restart that read `E - 1` leaves the record once its bump commits. The match is diagnostic evidence: it shows
     /// no bump committed or uncommitted, and the plan names a blocker from it and orders no step.
     pub held: bool,
-    /// This shard's own volumes are its active volume and the volume its receipt of a later generation records as
-    /// created. `others` and `complete` assess every other volume a read record names before retirement, listed or
+    /// This shard's own volumes are its active volume and, beside a `Shared` record, the volume its receipt of a later
+    /// generation records as created. `others` and `complete` assess every other volume a read record names before retirement, listed or
     /// not, and every other listed volume whose health reads impaired, lost or unvalued and whose own record shows it
     /// short of retired (`ZoneLoop::judge`). A named volume the complete listing omits has no health value and
     /// leaves `complete` false without adding to `others`. [`VolumeJudgement::complete`] states the other inputs
@@ -176,8 +176,9 @@ pub struct ZoneView {
     pub census: Result<Census, Source>,
     /// One view per shard of the directory, ascending.
     pub shards: Vec<ShardView>,
-    /// The listed volumes that read impaired or lost, hold a volume record short of retired and are named by no
-    /// read shard record and by no read receipt of a later generation than its shard record (`ZoneLoop::judge`).
+    /// `ZoneLoop::judge` counts a listed volume when it reads impaired or lost, its volume record is short of retired,
+    /// and the call reads zero shard records naming the volume and zero receipts naming it whose generation exceeds
+    /// that of the corresponding `Shared` shard record.
     /// `None` when the volume listing, the census, a shard's records, a volume-record lookup or a receipt reread of
     /// a delisted shard of the call did not read. The call reads only the directory's
     /// shards, so the active volume of a shard the directory omits counts here while it reads impaired or lost.
@@ -263,7 +264,8 @@ struct Lookup {
     recordless: bool,
     /// The store answered a volume-record lookup or an issuer receipt reread with bytes that do not decode.
     undecoded: bool,
-    /// The shards whose receipt reads `Issued`, among the call's read shards and the loop's remembered issuers.
+    /// The `Shared` shards whose receipt reads `Issued`, among the call's read shards and the loop's remembered
+    /// issuers.
     issuers: BTreeSet<Shard>,
     read: bool,
 }
@@ -708,9 +710,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// it counts for that shard as for every other.
     ///
     /// [`Self::look_up`] runs only on a call where a read shard's active volume has an error run on the tick
-    /// (`VolumeMemory::erring`), or a read shard holds a receipt of a later generation: the calls whose judgements
-    /// can reach a loss decision or a replacement step. A call that skips it judges every shard incomplete, which
-    /// gives each shard's run no credit for its tick, so a run of complete views counts only calls whose count
+    /// (`VolumeMemory::erring`), or a read `Shared` shard holds a receipt of a later generation: the calls whose
+    /// judgements can reach a loss decision or a replacement step. A call that skips it judges every shard incomplete,
+    /// which gives each shard's run no credit for its tick, so a run of complete views counts only calls whose count
     /// covered the unnamed volumes; such a call whose volume listing, census and shard reads all succeeded
     /// (`countable`) obtains the status's count from [`Self::count_unnamed`]. The plan reads nothing that count
     /// produces, so a count read the store leaves unanswered leaves the first return value `true` and the count `None`;
@@ -848,8 +850,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// A volume the store holds no record of counts as another workload's volume, except while a receipt reads
     /// `Issued`: its create may have made that volume before writing its record, so the volume's membership is
     /// unknown ([`Lookup::unknown`]) for every shard but the issuer of a later-generation receipt, until the receipt
-    /// leaves `Issued`. The receipts are those of the call's read shards and, by one read each, those of the shards
-    /// in `issuers` outside `listed`, the call's directory shards. A listed shard whose own read failed keeps its
+    /// leaves `Issued`. The receipts are those of the call's read `Shared` shards and, by one read each, those of the
+    /// shards in `issuers` outside `listed`, the call's directory shards. A listed shard whose own read failed keeps its
     /// membership and costs no read here. A delisted shard stays in `issuers` while its receipt reads `Open` or
     /// `Issued`. A failed read clears `read` and leaves every shard's membership unknown.
     /// A read the store answered with bytes that do not decode (`StoreError::Codec`) leaves every shard's membership

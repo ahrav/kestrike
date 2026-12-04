@@ -9,8 +9,7 @@ use super::identify::{AttachFacts, BlockWrite, IdentifyMalformed, IdentifyRaw, I
 use super::identify_fixture::{EBS, Fields, HDD_8061, HDD_CD02, NVME_CD01, facts};
 use super::profile::{AtomicsRefusal, DeriveRefusal, ProfileRefusal, UnitSource};
 use crate::bind::DeviceKind;
-use crate::bind::kind_guard_tests::{test_source, workspace};
-use crate::oracle::guard_tests::tokens;
+use crate::oracle::guard_tests::{test_source, tokens, workspace};
 
 const KINDS: [DeviceKind; 3] = [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd];
 
@@ -27,6 +26,16 @@ const IDENTITIES: [(DeviceKind, (u16, u16)); 4] = {
         (rows[3].kind, rows[3].identity.pci),
     ]
 };
+
+fn fields_of(kind: DeviceKind, pci: (u16, u16)) -> Fields {
+    match (kind, pci) {
+        (DeviceKind::Ebs, EBS_PCI) => EBS,
+        (DeviceKind::Nvme, CD01) => NVME_CD01,
+        (DeviceKind::Hdd, EBS_PCI) => HDD_8061,
+        (DeviceKind::Hdd, CD02) => HDD_CD02,
+        row => panic!("the identity row {row:?} has no Identify fixture"),
+    }
+}
 
 const fn pci(kind: DeviceKind) -> (u16, u16) {
     match kind {
@@ -221,10 +230,12 @@ fn a_kind_attaches_exactly_when_its_record_is_supplied() {
     }
     assert_eq!(
         IDENTITIES.map(|(kind, pci)| attaches_kind(kind, pci)),
-        [true, false, false, false],
+        IDENTITIES.map(|(kind, _)| kind == DeviceKind::Ebs),
         "outside the assumed supplies no single-reach row attaches"
     );
-    for (kind, pci) in &IDENTITIES[1..] {
+    let single = |(kind, _): &&(DeviceKind, (u16, u16))| *kind != DeviceKind::Ebs;
+    assert_eq!(IDENTITIES.iter().filter(single).count(), 3);
+    for (kind, pci) in IDENTITIES.iter().filter(single) {
         let _assumed = super::acceptance::assume_supplies(*kind);
         let record = record_at(*kind, *pci, &facts(EBS), true);
         assert_eq!(attaches_kind(*kind, *pci), !record.unsupplied(), "{kind}");
@@ -1052,26 +1063,25 @@ fn a_sealed_verdict_holds_a_derived_unit_of_whole_512_byte_sectors_below_4096_by
     }
 }
 
-/// `patterns` treats the first top-level comma in `matches!(...)` and every subsequent token before the
-/// closing `)` as pattern context, including any guard expression. In a match arm, pattern context runs from
-/// the arm's start to its guard's `if`, or to its `=>` when it has no guard. `patterns` marks every token inside
-/// `coded!(...)` as pattern context because the listed variants supply match-arm patterns.
 fn patterns(tokens: &[&str]) -> Vec<bool> {
     let mut marked = vec![false; tokens.len()];
-    for open in (2..tokens.len()).filter(|&at| tokens[at - 1..=at] == ["!", "("]) {
+    let opens = |at: &usize| tokens[at - 1] == "!" && matches!(tokens[*at], "(" | "[" | "{");
+    for open in (2..tokens.len()).filter(opens) {
         let (mut depth, mut pattern) = match tokens[open - 2] {
             "matches" => (1, false),
             "coded" => (1, true),
             _ => continue,
         };
+        let mut guard = false;
         for at in open + 1..tokens.len() {
             depth += i32::from(matches!(tokens[at], "(" | "[" | "{"));
             depth -= i32::from(matches!(tokens[at], ")" | "]" | "}"));
             if depth == 0 {
                 break;
             }
+            guard |= pattern && depth == 1 && tokens[at] == "if";
             pattern |= depth == 1 && tokens[at] == ",";
-            marked[at] |= pattern;
+            marked[at] |= pattern && !guard;
         }
     }
     for arrow in (1..tokens.len()).filter(|&at| tokens[at - 1..=at] == ["=", ">"]) {
@@ -1082,6 +1092,7 @@ fn patterns(tokens: &[&str]) -> Vec<bool> {
                 ")" | "]" => depth += 1,
                 "}" if depth > 0 || matches!(tokens[start], "=" | "if") => depth += 1,
                 "(" | "[" | "{" if depth > 0 => depth -= 1,
+                "," | ";" if depth > 0 => {}
                 "(" | "[" | "{" | "}" | "," | ";" => break,
                 "if" if depth == 0 => end = start - 1,
                 _ => {}
@@ -1280,6 +1291,54 @@ fn the_reach_register_lists_judged_as_the_one_site_that_constructs_no_mechanism(
             "impl A { fn b(&self) -> bool { matches!(self.v(), V::Refused(R::NoMechanism)) } }",
             vec![],
         ),
+        (
+            "impl A { fn b(&self) -> bool { matches!(self.v(), V::Refused(r) if r == R::NoMechanism) } }",
+            vec!["A::b"],
+        ),
+        (
+            "impl A { fn b(&self) -> bool { matches!(self.v(), V::Refused(R::NoMechanism) if self.ok()) } }",
+            vec![],
+        ),
+        (
+            "fn b() { matches!(v, V::X if matches![w, V::Refused(R::NoMechanism)]) }",
+            vec![],
+        ),
+        (
+            "fn b() { matches! { v, V::Refused(r) if r == R::NoMechanism } }",
+            vec!["::b"],
+        ),
+        (
+            "fn b() { matches! { v, V::Refused(R::NoMechanism) } }",
+            vec![],
+        ),
+        (
+            "fn b() { matches!(if c { v } else { w }, V::Refused(R::NoMechanism)) }",
+            vec![],
+        ),
+        (
+            "fn b() { matches!(v, V::<{ if W { 1 } else { 2 } }>::Refused(R::NoMechanism)) }",
+            vec![],
+        ),
+        (
+            "fn b() { matches!(v, V::X if c) || matches!(w, V::Refused(R::NoMechanism)) }",
+            vec![],
+        ),
+        (
+            "impl A { fn b(&self) -> u8 { match self.v() { v if matches!(v, V::Refused(r) if r == R::NoMechanism) => 1, _ => 0 } } }",
+            vec!["A::b"],
+        ),
+        (
+            "impl A { fn b(&self) -> u8 { match self.v() { v if self.is(v, R::NoMechanism) => 1, _ => 0 } } }",
+            vec!["A::b"],
+        ),
+        (
+            "impl A { fn b(&self) -> u8 { match self.v() { V::Pair(R::NoMechanism, _) => 1, _ => 0 } } }",
+            vec![],
+        ),
+        (
+            "impl A { fn b(&self) -> u8 { match self.v() { v if { let w = v; w == R::NoMechanism } => 1, _ => 0 } } }",
+            vec!["A::b"],
+        ),
         ("pub enum SupplyRefusal { NoMechanism, Derive(D) }", vec![]),
         ("pub enum Other { NoMechanism }", vec!["::"]),
         (
@@ -1420,10 +1479,8 @@ fn sharing(fields: Fields, shared: bool) -> AttachFacts {
 #[test]
 fn a_set_sharing_bit_refuses_s3_of_every_single_reach_row_and_ends_the_attach_unsupplied() {
     let shared_namespace = SupplyVerdict::Refused(SupplyRefusal::SharedNamespace);
-    for ((kind, pci), fields) in IDENTITIES
-        .into_iter()
-        .zip([EBS, NVME_CD01, HDD_8061, HDD_CD02])
-    {
+    for (kind, pci) in IDENTITIES {
+        let fields = fields_of(kind, pci);
         let at = format!("{kind} on {}", crate::bind::format_pci(pci));
         let _assumed = (kind != DeviceKind::Ebs).then(|| super::acceptance::assume_supplies(kind));
         let clear = record_at(kind, pci, &sharing(fields, false), true);

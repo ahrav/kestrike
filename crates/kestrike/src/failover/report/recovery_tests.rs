@@ -928,8 +928,10 @@ fn each_single_reach_check_reports_its_label_and_store_class() {
             C::Confirm(_) => (RecoveryCheck::Confirm, Some(StoreClass::Unknown)),
             C::Reread(_) => (RecoveryCheck::Confirm, Some(StoreClass::Unavailable)),
             C::Superseded => (RecoveryCheck::Superseded, None),
-            C::Named => (RecoveryCheck::Named, None),
+            C::Named | C::Unconfirmed => (RecoveryCheck::Named, None),
             C::Coverage(_) => (RecoveryCheck::Coverage, None),
+            C::Hold(_) => (RecoveryCheck::Hold, None),
+            C::Release(_) => (RecoveryCheck::Release, None),
         };
         let refused = Refused {
             check: check.clone(),

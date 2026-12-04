@@ -1,7 +1,11 @@
 //! The inputs the cases of the gate's rules share: the checkout's top, the committed manifest and
 //! catalog read in place, the revisions and digest of a campaign with its recorded seed and id, and the
 //! committed manifest with the open items an approved campaign fills.
+//!
+//! [`sparse`] sizes the file a case plants at or past a read limit and panics where the soft
+//! file-size limit is below the length.
 
+use std::fs::File;
 use std::path::PathBuf;
 
 use super::{MANIFEST, OBLIGATIONS, ObligationIds, obligation_ids};
@@ -106,6 +110,29 @@ pub(crate) fn filled() -> Value {
     );
     preservation.insert("qualified", Value::Bool(true));
     document
+}
+
+/// `sparse` uses `File::set_len` to resize `file` to `len` bytes; any added region reads as zeros.
+///
+/// The runner's soft file-size limit (`RLIMIT_FSIZE`) must admit `len` bytes: a case that plants a
+/// file one byte past [`READ_LIMIT`](super::READ_LIMIT) needs a runner whose limit lies above the
+/// read limit. Extending a file past `RLIMIT_FSIZE` raises SIGXFSZ, whose default action ends the
+/// whole test process, so `sparse` reads the limit before it extends the file.
+///
+/// # Panics
+///
+/// `sparse` panics, which fails the calling case alone, where the soft file-size limit is below
+/// `len`, `len` exceeds `usize::MAX`, or `File::set_len` returns an error.
+pub(crate) fn sparse(file: &File, len: u64) {
+    let length = usize::try_from(len).expect("a file's length fits usize");
+    if let Err(error) = crate::fixtures::fits(length) {
+        panic!(
+            "the case needs a runner whose soft file-size limit (RLIMIT_FSIZE) admits a file of \
+             {len} bytes: {error}"
+        );
+    }
+    file.set_len(len)
+        .unwrap_or_else(|error| panic!("the file takes {len} bytes: {error}"));
 }
 
 #[cfg(test)]

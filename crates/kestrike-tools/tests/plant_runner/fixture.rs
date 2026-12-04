@@ -112,7 +112,7 @@ const PAUSE: &str = r#"pause_for_signal() {
 "#;
 
 /// `quoted` is `path` as one word of shell text.
-fn quoted(path: &Path) -> String {
+pub fn quoted(path: &Path) -> String {
     let text = path.to_str().expect("a scratch path is UTF-8");
     format!("'{}'", text.replace('\'', "'\\''"))
 }
