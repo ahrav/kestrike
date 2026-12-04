@@ -1,4 +1,4 @@
-//! `class`, `fate` and `content` derive each key's class, fate and bytes from the seed and key. `acts` schedules every fill at `base` before processing fates. It invalidates `Twice` and `Invalidated` keys at `base` and refills `Twice` keys at `base + 1`. Because `fate` draws separately for each key, a small pattern may represent only a subset of fates.
+//! `class`, `fate` and `content` derive each key's class, fate and bytes from the seed and key. `steps` schedules every fill at `base` before processing fates, and `acts` collects that schedule. `steps` invalidates `Twice` and `Invalidated` keys at `base` and refills `Twice` keys at `base + 1`. Because `fate` draws separately for each key, a small pattern may represent only a subset of fates.
 
 use super::ops::{Class, Op, content};
 use crate::storage::seeded::SplitMix64;
@@ -8,7 +8,7 @@ const MAX_KEYS: u64 = 1 << 24;
 const CLASS_DRAW: u64 = 0x636c_6173_7300_0001;
 const FATE_DRAW: u64 = 0x6661_7465_0000_0002;
 
-/// `Once` keeps the key's first fill. For `Twice`, `acts` invalidates that fill and refills the key at the next version. For `Invalidated`, `acts` invalidates the first fill.
+/// `Once` keeps the key's first fill. For `Twice`, `steps` invalidates that fill and refills the key at the next version. For `Invalidated`, `steps` invalidates the first fill.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Fate {
     Once,

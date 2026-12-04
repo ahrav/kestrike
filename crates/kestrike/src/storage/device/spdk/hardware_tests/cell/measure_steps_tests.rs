@@ -12,11 +12,11 @@ use super::measure::{
     Admitted, Advance, Device, Standing, Stopped, Unclaimed, Untenured, admit, admit_by, admitted,
     admitted_by, advanced, attribute_within, awaited, begun, checked, claim_kind, claimed, cleared,
     closed, collides, concluded, custody_begun, custody_ended, device as probed, finished,
-    handed_back, load_of, mark, marked, node_entry, node_serial, outside_run, persisted,
-    persisted_by, pinned, placed, published, read_label, released_then, retired, runnable, sealed,
-    sealed_by, settled, shed, shown_attribute, staged, stale_step, stopped,
+    handed_back, load_of, mark, mark_written, marked, node_entry, node_serial, outside_run,
+    persisted, persisted_by, pinned, placed, published, read_label, released_then, retired,
+    runnable, sealed, sealed_by, settled, shed, shown_attribute, staged, stale_step, stopped,
 };
-use super::measure_tests::{clock, inputs, provenance, released, sh, stand_in, whole};
+use super::measure_tests::{clock, inputs, on_low_cpus, provenance, released, sh, stand_in, whole};
 use super::owner::{Refused, redrawn};
 use super::owner_tests::Scratch;
 use super::phases_tests::{SAMPLES, TAPE};
@@ -454,7 +454,7 @@ fn a_refused_tools_image_ends_the_run_ahead_of_the_bind_with_exit_1_and_no_measu
         let mut given = variables.clone();
         let tools = tools.to_str().unwrap().to_owned();
         given.insert("KESTRIKE_CELL_TOOLS".to_owned(), tools);
-        checked(&|name| given.get(name).cloned().map(Into::into))
+        on_low_cpus(|| checked(&|name| given.get(name).cloned().map(Into::into)))
     };
     let usage = Some("KESTRIKE_CELL_TOOLS".to_owned());
     let mode = |file: &File, mode| {
@@ -468,9 +468,9 @@ fn a_refused_tools_image_ends_the_run_ahead_of_the_bind_with_exit_1_and_no_measu
     mode(&File::open(&script).unwrap(), 0o755);
     assert_eq!(preflight(&script).err(), usage);
     mode(&above, 0o755);
-    let Ok(read) = preflight(&sparse) else {
-        panic!("a refused image ended the preflight with the usage text");
-    };
+    let read = preflight(&sparse).unwrap_or_else(|why| {
+        panic!("a refused image ended the preflight with the usage text: {why}")
+    });
     let why = format!(
         "the tools image: the binary is above {} bytes",
         super::tools::IMAGE_BYTES
@@ -783,9 +783,8 @@ fn an_input_file_above_its_bound_is_refused_and_the_digests_are_taken() {
     std::fs::write(&workload, super::measure_tests::WORKLOAD).unwrap();
     let path = workload.to_str().unwrap().to_owned();
     whole.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), path.clone());
-    let read = checked(&|name| whole.get(name).cloned().map(Into::into))
-        .ok()
-        .unwrap();
+    let read = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into)))
+        .unwrap_or_else(|why| panic!("{why}"));
     let shell = sha256_through(&File::open("/bin/sh").unwrap()).unwrap();
     let own = sha256_through(&File::open(std::env::current_exe().unwrap()).unwrap()).unwrap();
     assert_eq!(
@@ -813,7 +812,8 @@ fn an_input_file_above_its_bound_is_refused_and_the_digests_are_taken() {
         "KESTRIKE_CELL_TARGETS".to_owned(),
         targets.to_str().unwrap().to_owned(),
     );
-    assert!(checked(&|name| whole.get(name).cloned().map(Into::into)).is_ok());
+    on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into)))
+        .unwrap_or_else(|why| panic!("{why}"));
     std::fs::write(&targets, &padded).unwrap();
     let long = checked(&|name| whole.get(name).cloned().map(Into::into)).err();
     assert_eq!(long.as_deref(), Some("KESTRIKE_CELL_TARGETS"));
@@ -1160,6 +1160,83 @@ fn the_tenures_run_under_the_boot_marker_where_a_kill_proves_no_stop() {
 }
 
 #[test]
+fn the_stop_mark_is_written_again_until_a_write_succeeds_under_a_boot_id() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let marker = dir.join("cell-unstopped");
+    std::fs::create_dir(&marker).unwrap();
+    let pauses = Cell::new(0);
+    let pause = || {
+        pauses.set(pauses.get() + 1);
+        if pauses.get() == 3 {
+            std::fs::remove_dir(&marker).unwrap();
+        }
+    };
+    mark_written(dir, || Some("b1".to_owned()), pause);
+    assert_eq!(pauses.get(), 3, "a pause behind each failed write");
+    assert_eq!(std::fs::read(&marker).unwrap(), b"b1");
+    assert!(marked(dir, "b1").unwrap_err().contains("reboot the host"));
+
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let (reads, pauses) = (Cell::new(0), Cell::new(0));
+    let boot = || {
+        reads.set(reads.get() + 1);
+        (reads.get() > 2).then(|| "b1".to_owned())
+    };
+    mark_written(dir, boot, || {
+        assert!(!dir.join("cell-unstopped").exists(), "no boot id, no mark");
+        pauses.set(pauses.get() + 1);
+    });
+    assert_eq!((reads.get(), pauses.get()), (3, 2));
+    assert_eq!(std::fs::read(dir.join("cell-unstopped")).unwrap(), b"b1");
+}
+
+#[test]
+fn the_command_holds_behind_its_own_unproven_stop_alone_and_ahead_of_its_parting() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let marker = dir.join("cell-unstopped");
+    std::fs::write(&marker, b"no boot's id").unwrap();
+    let refused = custody_begun(dir, "b1", false).unwrap_err();
+    assert!(refused.is_marked(), "{refused:?}");
+    let end = concluded(Err(refused), || panic!("a release ran under a stop mark"));
+    assert_eq!((end.unstopped, end.unproven), (true, false));
+    assert_eq!(std::fs::read(&marker).unwrap(), b"no boot's id");
+    let unproven = Stopped::Unproven("a driver's stop is unproven".to_owned());
+    let end = concluded(Ok((whole(&scratch), unproven)), || {
+        panic!("a release ran behind an unproven driver stop")
+    });
+    assert_eq!((end.unstopped, end.unproven), (true, true));
+    let unfinished = Stopped::Unfinished("the arena stayed held".to_owned());
+    let end = concluded(Ok((whole(&scratch), unfinished)), released);
+    assert_eq!((end.unstopped, end.unproven), (false, false));
+
+    let source = include_str!("measure.rs");
+    let command = &source[source.find("fn command(").unwrap()..];
+    let command = &command[..command.find("\n}\n").unwrap()];
+    let tail = concat!(
+        "    let exit = finished(&inputs, ended, locked, &mut std::io::stdout().lock());\n",
+        "    if unproven {\n",
+        "        let boot = || Some(device.boot.clone());\n",
+        "        mark_written(&inputs.state, boot, || std::thread::sleep(MARK_PAUSE));\n",
+        "    }\n",
+        "    parted(sealing, unstopped);\n",
+    );
+    assert!(command.contains(tail), "{command}");
+    assert_eq!(command.matches("mark_written(").count(), 1);
+    assert_eq!(
+        command.matches("unproven").count(),
+        3,
+        "the field, its binding and the hold"
+    );
+    let stated = "Where the stop mark cannot be written behind an unproven stop, the command does not end: \
+                  it keeps the owner lock and writes the mark again each second, and ending it there is a \
+                  killed owner.";
+    assert!(USAGE.replace('\n', " ").contains(stated));
+}
+
+#[test]
 fn a_refused_session_draw_resets_the_store_once_and_draws_again() {
     let draws = Cell::new(0);
     let healthy = || {
@@ -1257,7 +1334,7 @@ fn an_input_at_a_name_of_the_state_directory_is_refused_and_stands_unchanged() {
         if name == "TARGETS" {
             changed.insert("KESTRIKE_CELL_CLASS".to_owned(), "candidate".to_owned());
         }
-        checked(&|name| changed.get(name).cloned().map(Into::into)).err()
+        on_low_cpus(|| checked(&|name| changed.get(name).cloned().map(Into::into)).err())
     };
     let beside = state.join("workload.json");
     std::fs::write(&beside, super::measure_tests::WORKLOAD).unwrap();
@@ -1916,7 +1993,7 @@ fn a_state_path_with_a_parent_step_is_refused_with_nothing_created() {
         let path = workload.to_str().unwrap().to_owned();
         whole.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), path);
         whole.insert("KESTRIKE_CELL_TOP".to_owned(), "/".to_owned());
-        checked(&|name| whole.get(name).cloned().map(Into::into)).err()
+        on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into)).err())
     };
     for detour in ["absent/../elsewhere", "absent/elsewhere/..", "../state"] {
         let refused = refusal(&scratch.path().join(detour));
@@ -2159,12 +2236,33 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
     let command = &source[source.find("fn command(").unwrap()..];
     let command = &command[..command.find("\n}\n").unwrap()];
     let sized = "let plan = workload.sized(&plan, tape).map_err(Untenured::refused)?;";
-    let first =
-        "{\n    if let Err(reason) = limits_as_errors().and_then(|()| children_awaited()) {";
+    let head = "{
+    if let Err(reason) = limits_as_errors().and_then(|()| children_awaited()) {
+        return usage(&reason);
+    }
+    let Checked {
+        inputs,
+        workload,
+        plan,
+        executable_sha256,
+        tools,
+        cpus,
+        bytes,
+        limit_us,
+    } = match checked(var) {
+        Ok(checked) => checked,
+        Err(reason) => return usage(&reason),
+    };
+    let host = Host::system();
+";
     let opened = &command[command.find("-> i32 {").unwrap() + "-> i32 ".len()..];
-    assert!(opened.starts_with(first), "{}", &opened[..first.len()]);
+    assert_eq!(opened.get(..head.len()), Some(head));
     let order = [
-        "if let Err(reason) = limits_as_errors().and_then(|()| children_awaited()) {",
+        "if let Err(reason) = settled(&inputs.state, 0) {",
+        "match admit(&inputs.base(), 0, |lock| {",
+        "device(&inputs.base(), &*binder, lock)",
+        "    let mut provenance = Provenance {",
+        "        io: None,\n        cpus,\n    };\n",
         "let tape = taped(",
         "let tape = tape.and_then(|tape| tools.unchanged((&mut now, limit_us)).map(|()| tape));",
         "let ran = staged(tape, &mut now, limit_us, |tape| {",
@@ -2178,7 +2276,7 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
         "judged(judging, &workload.kind, &samples, (&mut now, limit_us))?;",
         "tools.unchanged((&mut now, limit_us)).map(|()| lines)",
     ];
-    let mut rest = command;
+    let mut rest = &opened[head.len()..];
     for step in order {
         let at = rest.find(step).unwrap_or_else(|| panic!("{step}"));
         rest = &rest[at + step.len()..];
@@ -2193,6 +2291,8 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
         ("five_phases(", 1),
         ("tenures(", 1),
         ("limit_reached =", 1),
+        ("checked(var)", 1),
+        ("cpus", 2),
     ] {
         assert_eq!(command.matches(call).count(), count, "{call}");
     }
@@ -2425,14 +2525,36 @@ fn a_tenure_is_refused_under_a_stop_mark_of_this_boot_and_the_mark_stands() {
     let body = &source[from..];
     let body = &body[..body.find("\n}\n").unwrap()];
     let at = |call: &str| body.find(call).unwrap();
-    let (locked, checked) = (at("bound(of.state"), at("custody_begun(of.state"));
+    let full = "bound(of.state, of.binding, of.boot, of.shape.cpus)?;";
+    let (locked, checked) = (at(full), at("custody_begun(of.state"));
+    assert_eq!(body.matches("bound(of.").count(), 1);
     let device = include_str!("device.rs");
     let from = device.find("pub(crate) fn bound(").unwrap();
     let bound = &device[from..];
     let bound = &bound[..bound.find("\n}\n").unwrap()];
-    let forward = "    unmarked(&Host::system(), (state, boot), binding, marked, started)";
-    assert_eq!(bound.lines().last(), Some(forward));
+    let forward = [
+        "    unmarked(",
+        "        &Host::system(),",
+        "        (state, boot),",
+        "        binding,",
+        "        marked,",
+        "        started(cpus),",
+        "    )",
+    ];
+    let body = bound.split_once(" {\n").map(|(_, body)| body);
+    assert_eq!(body, Some(forward.join("\n").as_str()), "{bound}");
     assert_eq!(bound.matches(';').count(), 0);
+    assert!(!device.contains("sched_getcpu"));
+    let from = device.find("pub(crate) fn started(").unwrap();
+    let started = &device[from..];
+    let started = &started[..started.find("\n}\n").unwrap()];
+    let core = "let core = cpus.ok_or_else(|| Refused::new(\"recovery-cpus\"))?.owner();";
+    assert_eq!(started.matches(core).count(), 1, "{started}");
+    assert_eq!(
+        started.matches("EnvConfig {\n            core,\n").count(),
+        1
+    );
+    assert_eq!(started.matches("core").count(), 2, "{started}");
     let (driven, closed) = (
         at("driven(of"),
         at("closed(of.state, of.boot, early, driven)"),
@@ -2693,7 +2815,7 @@ fn the_binder_is_read_ahead_of_the_first_stretch_and_by_no_line_of_the_timed_loo
     };
     let squashed = |text: &str| tokens(text).concat();
     let tenures = squashed(body("pub(crate) fn tenures<T>("));
-    let read = "of.binder.bound(of.state,of.binding,of.boot)?;";
+    let read = "of.binder.bound(of.state,of.binding,of.boot,of.shape.cpus)?;";
     assert_eq!(binders(body("pub(crate) fn tenures<T>(")), 1, "{tenures}");
     assert!(tenures.find(read).unwrap() < tenures.find("driven(of").unwrap());
     let unread = [
@@ -2746,7 +2868,7 @@ fn the_ebs_binder_binds_through_the_binder_and_admits_through_the_device_file() 
     let steps = squashed(&steps[..steps.find("\n}\n").unwrap()]);
     let forwards = [
         "->Result<Option<Recorded>,Unbound>{Binder::bind(self,serial,manifest,allow_no_iommu)}",
-        "->Result<(OwnerLock,Environment),Untenured>{bound(state,binding,boot)}",
+        "->Result<(OwnerLock,Environment),Untenured>{bound(state,binding,boot,cpus)}",
         "->Result<Recorded,String>{Binder::release(self,serial,whole)}",
         "->Result<(),String>{binding::attached(kind)}",
     ];

@@ -50,7 +50,7 @@ fn refused_at_its_end(fixture: Fixture) -> String {
     }
 }
 
-#[ignore = "a process case of the FIS controller; run it with --ignored"]
+#[ignore = "a process case of the FIS controller: it starts the controller and its stand-ins as processes under time limits a loaded gate runner can exceed, so the job fis-controller runs it on the schedule and on dispatch, with --ignored"]
 #[test]
 fn a_lane_supervisor_that_dies_by_a_signal_leaves_custody_unknown_and_exits_held() {
     let mut fixture = Fixture::new("lane-killed");
@@ -81,7 +81,7 @@ fn a_lane_supervisor_that_dies_by_a_signal_leaves_custody_unknown_and_exits_held
     );
 }
 
-#[ignore = "a process case of the FIS controller; run it with --ignored"]
+#[ignore = "a process case of the FIS controller: it starts the controller and its stand-ins as processes under time limits a loaded gate runner can exceed, so the job fis-controller runs it on the schedule and on dispatch, with --ignored"]
 #[test]
 fn an_unconfirmed_fault_end_quarantines_the_host_for_the_next_campaign() {
     let mut fixture = Fixture::new("unconfirmed-end");
@@ -176,7 +176,7 @@ fn an_unconfirmed_fault_end_quarantines_the_host_for_the_next_campaign() {
     );
 }
 
-#[ignore = "a process case of the FIS controller; run it with --ignored"]
+#[ignore = "a process case of the FIS controller: it starts the controller and its stand-ins as processes under time limits a loaded gate runner can exceed, so the job fis-controller runs it on the schedule and on dispatch, with --ignored"]
 #[test]
 fn the_lane_inherits_the_host_reservation() {
     let mut fixture = Fixture::new("reservation");
@@ -225,7 +225,7 @@ fn the_lane_inherits_the_host_reservation() {
     }
 }
 
-#[ignore = "a process case of the FIS controller; run it with --ignored"]
+#[ignore = "a process case of the FIS controller: it starts the controller and its stand-ins as processes under time limits a loaded gate runner can exceed, so the job fis-controller runs it on the schedule and on dispatch, with --ignored"]
 #[test]
 fn a_chatty_case_never_blocks_on_its_output() {
     let mut fixture = Fixture::new("chatty");
@@ -242,7 +242,7 @@ fn a_chatty_case_never_blocks_on_its_output() {
     assert!(log.len() > 1 << 20, "{} bytes", log.len());
 }
 
-#[ignore = "a process case of the FIS controller; run it with --ignored"]
+#[ignore = "a process case of the FIS controller: it starts the controller and its stand-ins as processes under time limits a loaded gate runner can exceed, so the job fis-controller runs it on the schedule and on dispatch, with --ignored"]
 #[test]
 fn the_one_owner_case_check_fails_on_a_case_launched_in_another_role() {
     let mut fixture = Fixture::new("second-role");
@@ -290,7 +290,7 @@ enum Planted {
     Last,
 }
 
-#[ignore = "a process case of the FIS controller; run it with --ignored"]
+#[ignore = "a process case of the FIS controller: it starts the controller and its stand-ins as processes under time limits a loaded gate runner can exceed, so the job fis-controller runs it on the schedule and on dispatch, with --ignored"]
 #[test]
 fn the_no_takeover_check_fails_on_a_planted_attach_request() {
     let wrappers = [
@@ -343,7 +343,7 @@ fn the_no_takeover_check_fails_on_a_planted_attach_request() {
     }
 }
 
-#[ignore = "a process case of the FIS controller; run it with --ignored"]
+#[ignore = "a process case of the FIS controller: it starts the controller and its stand-ins as processes under time limits a loaded gate runner can exceed, so the job fis-controller runs it on the schedule and on dispatch, with --ignored"]
 #[test]
 fn the_request_check_fails_on_a_filtered_describe_and_an_unfiltered_listing() {
     let filtered = format!(

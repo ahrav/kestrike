@@ -628,6 +628,15 @@ impl Binder {
     ) -> Result<Recorded, String> {
         let lock = OwnerLock::acquire(&self.state_dir)
             .map_err(|error| format!("release: the owner lock: {:?}", error.kind()))?;
+        self.release_under(lock, serial, whole)
+    }
+
+    pub(crate) fn release_under(
+        &self,
+        lock: OwnerLock,
+        serial: &str,
+        whole: Option<&Recorded>,
+    ) -> Result<Recorded, String> {
         let (instance, boot) =
             (self.host.instance_and_boot()).ok_or("release: the host's identity")?;
         marked(&self.state_dir, &boot).map_err(|blocked| format!("release: {blocked}"))?;
@@ -873,6 +882,16 @@ impl Record {
     pub(crate) fn restated(&self, serial: &str) -> Option<Self> {
         let _ = serial;
         None
+    }
+
+    pub(crate) fn refusal_of_format_3(key: &str, value: &str) -> String {
+        let _ = value;
+        match key {
+            "nvme.original_driver" => {
+                "the mappings file records another original driver than nvme".to_owned()
+            }
+            _ => format!("the mappings record: Format({key:?})"),
+        }
     }
 
     pub(crate) fn write_in_the_other_format(&self, state: &Path) {

@@ -121,9 +121,8 @@ fn identity(block: &[u8]) -> WriteId {
     }
 }
 
-fn sectored(layout: Layout, block: &[u8]) -> bool {
+fn sectored(block: &[u8]) -> bool {
     block.len() == super::checkpoint::UNIT_LEN
-        && block.len() == layout.unit as usize
         && block[..VERSION_AT] == MAGIC
         && u16::from_le_bytes(field(block, VERSION_AT)) == SECTORED
 }
@@ -133,7 +132,7 @@ fn sectored(layout: Layout, block: &[u8]) -> bool {
 ///
 /// # Errors
 ///
-/// `Invalid` for a block shorter than [`HEAD`] or of another length than `layout.unit`. For a sealed block:
+/// `Invalid` for a block shorter than [`HEAD`] plus [`TRAILER`] or of another length than `layout.unit`. For a sealed block:
 /// `ForeignLayout` for another recorded layout, then `Invalid` for a failed crc, for a sector whose write identity
 /// differs from the header's, and for a wrong role, zero format ID, zero generation or self-index. Every other block
 /// returns the refusal of [`open`].
@@ -144,10 +143,10 @@ pub(crate) fn open_sectored(
     role: Role,
     index: u64,
 ) -> Result<(FormatId, u64, u64), Undecodable> {
-    if block.len() < HEAD || block.len() != layout.unit as usize {
+    if block.len() < HEAD + TRAILER || block.len() != layout.unit as usize {
         return Err(Undecodable::Invalid);
     }
-    if !sectored(layout, block) {
+    if !sectored(block) {
         return open(crc, layout, block, role, index);
     }
     if u32::from_le_bytes(field(block, UNIT_AT)) != layout.unit
@@ -265,8 +264,7 @@ pub(crate) enum Folded {
 }
 
 impl Fold {
-    /// Returns a fold when `first` has exactly `layout.unit` bytes, starts with the root magic, and records a multiple of `layout.unit` greater than `layout.unit` and at most [`WIDER_READ`]. If supplied, `unit` must equal the recorded unit. Otherwise returns `None`.
-    /// `Fold::begin` requires at least [`HEAD`] bytes in `first` to read the block header.
+    /// `begin` returns a fold when `first` has exactly `layout.unit` bytes and at least [`HEAD`] + [`TRAILER`] bytes, starts with the root magic, and records a unit divisible by `layout.unit` in the range `layout.unit < recorded unit <= WIDER_READ`. A supplied `unit` must match the recorded unit. If any check fails, `begin` returns `None`.
     pub(crate) fn begin(
         crc: Crc32c,
         layout: Layout,
@@ -274,7 +272,9 @@ impl Fold {
         role: Role,
         unit: Option<u32>,
     ) -> Option<Self> {
-        if first.len() != layout.unit as usize || first.len() < HEAD || first[..VERSION_AT] != MAGIC
+        if first.len() != layout.unit as usize
+            || first.len() < HEAD + TRAILER
+            || first[..VERSION_AT] != MAGIC
         {
             return None;
         }

@@ -12,16 +12,16 @@ use super::super::device::started;
 use super::super::exercise::{USAGE, identity_serial};
 use super::super::inputs::Reader;
 use super::super::measure::{Reads, Steps, Untenured, command, marked};
-use super::super::owner::Refused;
+use super::super::owner::{Cpus, Refused};
 use super::super::tools::{children_awaited, limits_as_errors};
 use super::{
     Binder, Host, KERNEL_DRIVER, Manifest, OwnerLock, Recorded, Resolved, Unbound, discarded,
     handed, handoff_cleared,
 };
 use crate::bind::{
-    self, BindError, BindRequest, DeviceKind, DeviceRequest, IDENTITIES, IdentityError, Kernel,
-    Mappings, MappingsError, NvmeBinding, SerialRule, Started, SysfsKernel, VfioPosture,
-    is_cache_volume, is_serial, serial_of,
+    self, BindError, BindRequest, DeviceKind, DeviceRequest, IdentityError, Kernel, Mappings,
+    MappingsError, NvmeBinding, SerialRule, Started, SysfsKernel, VfioPosture, is_cache_volume,
+    is_serial, serial_of,
 };
 use crate::native::Environment;
 
@@ -66,7 +66,8 @@ impl Stated {
                 (DeviceKind::Hdd, SerialRule::VolumeId, vol.clone(), vol)
             }
         };
-        let row = (IDENTITIES.iter()).find(|row| row.kind == kind && row.serial == rule);
+        let rows = bind::Host::system().identity_rows();
+        let row = (rows.into_iter()).find(|row| row.kind == kind && row.serial == rule);
         let pci = row
             .map(|row| row.identity.pci)
             .ok_or("the kind's identity row")?;
@@ -283,6 +284,7 @@ impl Steps for Local {
         state: &Path,
         binding: &Recorded,
         boot: &str,
+        cpus: Option<Cpus>,
     ) -> Result<(OwnerLock, Environment), Untenured> {
         let refused = |refused: Refused| Untenured::refused(refused.code);
         let lock = OwnerLock::acquire(state).map_err(|_| refused(Refused::new("lock")))?;
@@ -292,7 +294,7 @@ impl Steps for Local {
         let nvme = self.admitted(&lock, (&instance, &now), serial, Some(binding));
         let nvme = nvme.map_err(refused)?;
         marked(state, boot).map_err(Untenured::marked)?;
-        let env = started(&nvme).map_err(refused)?;
+        let env = started(cpus)(&nvme).map_err(refused)?;
         Ok((lock, env))
     }
 
@@ -328,14 +330,32 @@ impl Owner for Local {
         let recorded = self.recorded()?;
         Ok(recorded.map(|nvme| nvme.serial().to_owned()))
     }
+
+    fn release_under(
+        &self,
+        lock: OwnerLock,
+        serial: &str,
+        whole: Option<&Recorded>,
+    ) -> Result<Recorded, String> {
+        self.released_under(lock, serial, whole)
+    }
 }
 
 impl Local {
     /// `released` holds the owner lock from the stop-mark check through record admission, release on the handoff copy, conditional record removal, and handoff cleanup.
     fn released(&self, serial: &str, whole: Option<&Recorded>) -> Result<Recorded, String> {
-        let state = self.state_dir();
-        let lock = OwnerLock::acquire(state)
+        let lock = OwnerLock::acquire(self.state_dir())
             .map_err(|error| format!("release: the owner lock: {:?}", error.kind()))?;
+        self.released_under(lock, serial, whole)
+    }
+
+    fn released_under(
+        &self,
+        lock: OwnerLock,
+        serial: &str,
+        whole: Option<&Recorded>,
+    ) -> Result<Recorded, String> {
+        let state = self.state_dir();
         let (instance, boot) =
             (self.host().instance_and_boot()).ok_or("release: the host's identity")?;
         marked(state, &boot).map_err(|blocked| format!("release: {blocked}"))?;

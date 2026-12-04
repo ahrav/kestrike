@@ -1405,12 +1405,15 @@ pub(crate) struct HostLog {
     /// names and a process whose host the record names owner while another member holds the cell: the tick steps
     /// the standby's wait alone and ends the other's with no role read. Each entry holds the round since the hosts
     /// started, the shard, the host the record names owner and the standby's host. The `Debug` form leaves the list
-    /// out, so no report line and no digest reads it.
+    /// out, so no report line and no digest reads it. The list is meant to stay out: the host run's digest test holds
+    /// a report that lists a dropped target to the run's digest, and a report's equality, which a replay is compared
+    /// by, covers the list.
     pub(crate) dropped_targets: Vec<(u64, u32, u64, u64)>,
 }
 
 /// The derived form less [`HostLog::dropped_targets`]. A report's hash line reads the report's `Debug` form, so a
-/// field printed here is part of every run's digest.
+/// field printed here is part of every run's digest, and the host run's digest test edits each printed field in
+/// turn: a field this impl stops printing fails its case there.
 impl core::fmt::Debug for HostLog {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         let Self {
@@ -2116,12 +2119,12 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
         let row = report.shards.get(shard.get() as usize - 1);
         let activated = row.map_or(&[][..], |row| &row.activated[..]);
         let published = |record: &ShardRecord| {
-            let session = |tenure: &Tenure| (tenure.g << 32) | tenure.a;
             let own = (record.generation.get() << 32) | (u64::from(record.attempts) * 2);
             report.config.scenario.plans()
                 && record.checkpoint.is_some_and(|named| {
                     named.session <= own
-                        && (activated.iter()).any(|(tenure, _)| session(tenure) == named.session)
+                        && (activated.iter())
+                            .any(|(tenure, _)| super::degraded::fence_of(*tenure) == named.session)
                 })
         };
         let changed = versions.first().is_some_and(|seed| {
@@ -4074,6 +4077,13 @@ impl<'c> Fleet<'c> {
         let mut lost = Vec::new();
         // A tenure whose bring-up is in progress has not served, so its close counts no withdrawal.
         let rising: Vec<usize> = self.rises.iter().map(|rise| rise.at).collect();
+        // A tenure the crash drops before its client session opened entered no activation in its shard's history
+        // and can reach no sweep, so it owes none (`Cell::dropped_rising`). One whose session opened holds an
+        // activation the history judges, and stays a tenure that activated and did not sweep.
+        let unopened: Vec<usize> = (self.rises.iter())
+            .filter(|rise| !rise.opened)
+            .map(|rise| rise.at)
+            .collect();
         for (at, (cell, serving)) in self.cells.iter_mut().zip(live.iter_mut()).enumerate() {
             if cell.holder != member {
                 continue;
@@ -4082,6 +4092,9 @@ impl<'c> Fleet<'c> {
                 && let Some(serving) = serving.take()
             {
                 cell.close(&serving, !rising.contains(&at));
+                if unopened.contains(&at) {
+                    cell.dropped_rising.push(serving.tenure);
+                }
             }
             cell.lost_at = Some(self.round);
             lost.push(at);
@@ -4133,10 +4146,12 @@ impl<'c> Fleet<'c> {
         }
         if up == Up::Down {
             // The crash ends the host's holds: its held entries, its device holds and its held returns.
+            let down = self.topology.members[member].host;
             for cell in &mut self.cells {
                 cell.held.retain(|(of, _)| *of != member);
                 cell.device_holds.remove(&member);
                 cell.attempts.retain(|(of, _)| *of != member);
+                cell.recovery.get_mut().retain(|(of, _)| *of != down);
             }
             self.held_returns.retain(|&(_, of)| of != member);
             while let Some(index) = self.parks.iter().position(|parked| parked.member == member) {
@@ -5074,7 +5089,11 @@ impl<'c> Fleet<'c> {
                         self.queue_rerun(at, member, &exit, true);
                         if let crate::host::Exit::Held { .. } = exit {
                             let role = role.expect("the role an ended incarnation read");
-                            self.held(at, member, super::volumes::Held::of_role(role, refusal));
+                            self.held_as_marked(
+                                at,
+                                member,
+                                super::volumes::Held::of_role(role, refusal),
+                            );
                         }
                         let cell = &mut self.cells[at];
                         cell.flip_requests +=
@@ -5130,7 +5149,7 @@ impl<'c> Fleet<'c> {
                     // the shard's blocker.
                     if let crate::host::Exit::Held { .. } = exit {
                         self.cells[at].refuse(super::owners::blocker(&exit, refusal), false);
-                        self.held(at, member, super::volumes::Held::of_takeover(refusal));
+                        self.held_as_marked(at, member, super::volumes::Held::of_takeover(refusal));
                     }
                     // Under a record that names the member's host owner the process keeps the shard however
                     // its period ended. A period that reads the restart role ends `Rerun(RoleChanged)` ahead of

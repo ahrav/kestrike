@@ -1629,6 +1629,10 @@ fn each_store_error_maps_to_its_verdict() {
             ReconcileError::Retry,
             Verdict::Alarm(Reason::Step(ReconcileError::Retry)),
         ),
+        (
+            ReconcileError::ForeignVolume,
+            Verdict::Alarm(Reason::Step(ReconcileError::ForeignVolume)),
+        ),
     ];
     for (error, verdict) in rows {
         assert_eq!(verdict_of(error), verdict, "{error:?}");
@@ -2746,7 +2750,7 @@ fn two_census_releases_under_one_write_per_tick_take_two_ticks() {
 }
 
 /// The directory the next survey reads: the cell's listing at the next version, with `change` applied to its shards.
-fn relist(cell: &mut Cell, change: impl FnOnce(&mut Vec<ShardEntry>)) {
+pub(super) fn relist(cell: &mut Cell, change: impl FnOnce(&mut Vec<ShardEntry>)) {
     let mut listing = cell.fixture.listing.clone().unwrap();
     listing.version += 1;
     change(&mut listing.shards);
@@ -2817,7 +2821,7 @@ fn a_left_out_shards_stale_slot_is_released_and_its_place_admits_a_listed_shard(
 }
 
 /// The shard and verdict of each `Release` among `outcomes`.
-fn released(outcomes: &[Outcome]) -> Vec<(u32, Verdict)> {
+pub(super) fn released(outcomes: &[Outcome]) -> Vec<(u32, Verdict)> {
     let release = |outcome: &Outcome| match outcome.step {
         Step::Release { shard, .. } => Some((shard.get(), outcome.verdict)),
         _ => None,

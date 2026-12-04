@@ -19,16 +19,10 @@ fn validating(fx: &Fixture, input: &str) -> (Traced, u64) {
         .stdin(File::open(&lines).expect("the ref lines open"))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    // SAFETY: the hook makes one `PTRACE_TRACEME` request, a single system call in glibc that takes
-    // no lock and allocates nothing, and reads `errno`.
+    // SAFETY: between fork and exec the child calls `try_trace_me` alone, whose calls are
+    // async-signal-safe.
     unsafe {
-        command.pre_exec(|| {
-            let none = std::ptr::null_mut::<libc::c_void>();
-            if libc::ptrace(libc::PTRACE_TRACEME, 0, none, none) != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
+        command.pre_exec(crate::restart::try_trace_me);
     }
     let mut tool = Traced(Some(command.spawn().expect("the tool starts")));
     let pid = tool.id();

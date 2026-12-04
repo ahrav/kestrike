@@ -3526,18 +3526,28 @@ class LaneCancellation(unittest.TestCase):
                 said = judged.stdout.rstrip("\n")
                 self.assertEqual(over, [no_peak if data is None else f"{no_peak}: {said}"] * code)
 
-    def test_the_workspace_step_budget_holds_the_lints_the_listings_the_suite_the_census_and_the_contract(self):
+    def test_the_workspace_step_budget_holds_the_lints_the_build_the_listings_the_suite_the_census_and_the_contract(self):
         """The workspace step's `timeout` holds every deadline the lane may spend in sequence, with the margin the
-        Kani and Miri steps keep, so an overrun stops at the step's own deadline and names that step. The protocol
-        contract case runs last, under its own cfg and target directory, and the lane requires its passing line."""
+        Kani and Miri steps keep, so an overrun stops at the step's own deadline and names that step. The build of
+        the test binaries is one of those steps, behind the lints. The deadlines counted in seconds are among them:
+        the unheld case's step and the probe of the suite's hold, which the lane runs between the listings and the
+        suite. The protocol contract case runs last, under its own cfg and target directory, and the lane requires
+        its passing line."""
         script = (ROOT / "scripts/rust-lane.sh").read_text()
         lane = script.split("\nworkspace() {", 1)[1].split("\n}\n", 1)[0]
-        steps = [int(m) for m in re.findall(r"step \S+ deadline (\d+)m ", lane)]
+        named = re.findall(r"step (\S+) deadline (\d+)m ", lane)
+        steps = [int(minutes) for _, minutes in named]
         listings = [int(m) for m in re.findall(r"LIST=\(deadline (\d+)m ", lane)]
         judged = [int(m) for m in re.findall(r"judge (\d+)m --cfg ordinary", lane)]
         self.assertEqual((len(listings), len(judged)), (1, 1), lane)
         nested = [*steps, *listings, *listings, *judged]
-        self.assertEqual(len(steps), 5, nested)
+        self.assertEqual([name for name, _ in named], ["fmt", "check", "clippy", "build", "census", "contract"], nested)
+        self.assertRegex(lane, r"\n  listings --cfg ordinary\n  unheld_case\n  suite_hold\n")
+        self.assertEqual(re.findall(r"\bdeadline \d+s ", lane), [], "the lane's own lines count their deadlines in minutes")
+        helpers = {name: script.split(f"\n{name}() {{", 1)[1].split("\n}\n", 1)[0] for name in ("unheld_case", "suite_hold")}
+        seconds = {name: [int(s) for s in re.findall(r"\bdeadline (\d+)s ", body)] for name, body in helpers.items()}
+        self.assertEqual({name: len(found) for name, found in seconds.items()}, {"unheld_case": 1, "suite_hold": 1}, seconds)
+        self.assertEqual([re.findall(r"\bdeadline \d+m ", body) for body in helpers.values()], [[], []])
         self.assertRegex(lane, r"judge \d+m --cfg ordinary\n(?:  #[^\n]*\n)*  step census ", "the census self-test runs after the suite's evidence is written")
         contract = lane.split("  step contract ", 1)[1]
         self.assertIn('RUSTFLAGS="--cfg protocol_contract"', contract)
@@ -3548,7 +3558,120 @@ class LaneCancellation(unittest.TestCase):
         self.assertEqual(len(cases), 1, cases)
         self.assertIn(f'"{cases[0]}"', (ROOT / "crates/kestrike/src/worker_contract.rs").read_text())
         budgets = [int(m) for m in re.findall(r"--kill-after=\d+s (\d+)m", workflow_jobs(WORKFLOW.read_text())["workspace"])]
-        self.assertGreaterEqual(budgets[1] - sum(nested), 5, (budgets, nested))
+        spent = sum(nested) * 60 + sum(sum(found) for found in seconds.values())
+        self.assertGreaterEqual(budgets[1] * 60 - spent, 5 * 60, (budgets, nested, seconds))
+
+    # The seconds the listing cases give one minute of a cut deadline. At ten, a stand-in listing has 20 s of wall
+    # clock to print its one case, so a host under a load that holds a starting process back by seconds still ends
+    # a sound listing inside its deadline. The case of the long build then takes about 22 s and the case of the
+    # hanging listing about 20 s.
+    LISTING_MINUTE = 10
+
+    def listing_limits(self):
+        """The workspace lane's lines between its clippy step and its `listings`, cut from scripts/rust-lane.sh, and the
+        minutes of the listing's deadline they set."""
+        script = (ROOT / "scripts/rust-lane.sh").read_text()
+        lane = script.split("\nworkspace() {", 1)[1].split("\n}\n", 1)[0]
+        lines = matched(r"(?s)\n  step clippy [^\n]*\n(.*?\n)  listings --cfg ordinary\n", lane).group(1)
+        return lines, int(matched(r"(?m)^  LIST=\(deadline (\d+)m ", lines).group(1))
+
+    def listing_lane(self, compile_seconds, hang=False):
+        """Run the workspace lane's lines between its clippy step and its `listings`, then the lines of `listings`
+        ahead of the listing judge, all cut from scripts/rust-lane.sh under the lane's stop handler, with each
+        minute of a deadline read as `LISTING_MINUTE` seconds. The stand-in Cargo compiles as Cargo does: the first
+        command of a selection, the arguments ahead of `--no-run` or `--`, takes `compile_seconds` and leaves the
+        selection built, and a later command of that selection compiles nothing. Behind the compile a `--no-run`
+        command ends, a listing prints one case and a listing of the ignored cases prints none. With `hang`, the
+        listing prints nothing until it is stopped. The lines have two minutes beyond the compile, so a listing
+        that compiles past its deadline ends as the lane ends it. Return the lane's end, the evidence directory, the
+        stand-in's command lines in order and the seconds the lines took."""
+        script = (ROOT / "scripts/rust-lane.sh").read_text()
+        lines, _ = self.listing_limits()
+        listed = matched(r"(?s)\nlistings\(\) \{\n(.*?\n)  python3 scripts/select-tests\.py listing ", script).group(1)
+        functions = "".join(f"{name}() {{" + script.split(f"\n{name}() {{", 1)[1].split("\n}\n", 1)[0] + "\n}\n"
+                            for name in ("stop_group", "on_signal", "deadline", "fail", "step"))
+        cut = "".join(line for line in (lines + listed).splitlines(keepends=True) if not line.lstrip().startswith("#"))
+        scaled, replaced = re.subn(r"\bdeadline (\d+)m ",
+                                   lambda minutes: f"deadline {int(minutes.group(1)) * self.LISTING_MINUTE}s ", cut)
+        self.assertEqual(replaced, cut.count("deadline "), "every deadline of the cut lines is a count of minutes")
+        program = (f'set -Eeuo pipefail\nmkdir -p "$EVIDENCE"\nSTABLE_CARGO=(cargo "+$STABLE")\nCHILD= TIMER=\n'
+                   f"{functions}trap on_signal TERM INT\n{scaled}")
+        state = self.dir / "stand-in"
+        state.mkdir()
+        (self.dir / "bin/cargo").write_text(textwrap.dedent(f"""\
+            #!/usr/bin/env bash
+            state={shlex.quote(str(state))}
+            printf '%s\\n' "$*" >> "$state/calls"
+            selection=()
+            for argument; do
+              case $argument in --no-run | --) break ;; esac
+              selection+=("$argument")
+            done
+            built=$state/built-$(printf '%s' "${{selection[*]}}" | sha256sum | cut -c1-16)
+            if [ ! -e "$built" ]; then
+              echo "   Compiling member v0.1.0"
+              sleep {compile_seconds}
+              touch "$built"
+            fi
+            echo "    Finished the test profile"
+            case " $* " in
+              *" --no-run "*) exit 0 ;;
+              *" -- --list --ignored "*) printf '\\n0 tests, 0 benchmarks\\n'; exit 0 ;;
+              *" -- --list "*)
+                while [ {int(hang)} = 1 ]; do sleep 0.1; done
+                printf 'member::a_case: test\\n\\n1 test, 0 benchmarks\\n'; exit 0 ;;
+            esac
+            echo "unexpected cargo $*" >&2; exit 97
+            """))
+        began = time.monotonic()
+        ran = subprocess.run(["bash", "-c", program], cwd=ROOT, env=self.env, capture_output=True, text=True,
+                             timeout=compile_seconds + 120, check=False)
+        spent = time.monotonic() - began
+        calls = (state / "calls").read_text().splitlines() if (state / "calls").exists() else []
+        return ran, self.dir / "evidence", calls, spent
+
+    def test_a_build_longer_than_the_listing_s_deadline_passes_the_workspace_lane_s_listings(self):
+        """A runner whose target directory holds no test binary compiles them all in the first Cargo command that
+        needs one. The lane gives that compile a step of its own, `build`, under a deadline of its own, so the
+        listing's deadline bounds a listing and nothing else: with a compile that takes two seconds longer than the
+        listing's deadline, the lane's lines pass, the compile's output is in `build.txt`, and each listing holds the
+        lines of a listing that compiled nothing. The build names the listing's selection, so the listing finds it
+        built."""
+        _, minutes = self.listing_limits()
+        stable = self.env["STABLE"]
+        ran, evidence, calls, _ = self.listing_lane(minutes * self.LISTING_MINUTE + 2)
+        self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+        self.assertEqual(calls, [f"+{stable} test --workspace --no-run", f"+{stable} test --workspace -- --list",
+                                 f"+{stable} test --workspace -- --list --ignored"])
+        finished = "    Finished the test profile\n"
+        self.assertEqual((evidence / "build.txt").read_text(), "   Compiling member v0.1.0\n" + finished)
+        self.assertEqual((evidence / "list.txt").read_text(), finished + "member::a_case: test\n\n1 test, 0 benchmarks\n")
+        self.assertEqual((evidence / "ignored.txt").read_text(), finished + "\n0 tests, 0 benchmarks\n")
+        self.assertFalse((evidence / "exit.txt").exists(), "no step reached its deadline")
+
+    def test_a_listing_that_hangs_behind_the_build_fails_at_the_listing_s_own_deadline(self):
+        """The listing's deadline stays the bound of a listing: shorter than the build's, and what stops a listing
+        that prints nothing. Behind a build that compiles at once, a listing that hangs fails the lane at the
+        listing's deadline, which its last line names, well inside the build's; the exit record is the deadline's
+        124, the reason names the listing, and no process of the listing remains."""
+        lines, minutes = self.listing_limits()
+        stable = self.env["STABLE"]
+        build_minutes = int(matched(r"(?m)^  step build deadline (\d+)m ", lines).group(1))
+        self.assertLess(minutes, build_minutes, "the listing's deadline is shorter than the build's")
+        limit, build = minutes * self.LISTING_MINUTE, build_minutes * self.LISTING_MINUTE
+        ran, evidence, calls, spent = self.listing_lane(0, hang=True)
+        reason = "list failed; see list.txt in the evidence"
+        self.assertEqual(ran.returncode, 1, ran.stdout + ran.stderr)
+        self.assertEqual(calls, [f"+{stable} test --workspace --no-run", f"+{stable} test --workspace -- --list"])
+        self.assertEqual((evidence / "list.txt").read_text(),
+                         f"    Finished the test profile\ndeadline: cargo passed {limit}s; stopping it\n")
+        self.assertEqual(ran.stdout.splitlines()[-1], f"::error::{reason}")
+        self.assertEqual((evidence / "failure.txt").read_text(), f"{reason}\n")
+        self.assertEqual((evidence / "exit.txt").read_text(), "124\n")
+        self.assertGreaterEqual(spent, limit)
+        self.assertLess(spent, build, "the listing was stopped at its own deadline, not at the build's")
+        self.await_untracked(time.monotonic() + SIGINT_GRACE)
+        self.assertEqual(tracked(self.marker), [], "a process of the stopped listing outlived the lane's lines")
 
     def test_the_peak_runner_records_each_test_process_and_ends_as_it_ended(self):
         """scripts/peak-rss.py, as Cargo's target runner, records the binary's file name, its end and its peak
@@ -5566,8 +5689,11 @@ class EventPolicy(unittest.TestCase):
                     self.assertIn("needs: [preflight, workspace]", self.jobs[name])
                 self.assertNotIn(name, self.verify.selected_jobs("schedule"))
         triggers = HARDWARE_WORKFLOW.read_text().partition("\npermissions:")[0]
-        self.assertIn("on:\n  workflow_run:\n    workflows: [agent-checks]\n    types: [completed]\n", triggers,
-                      "the hardware workflow starts from a completed agent-checks run")
+        # A key beside `types` filters the completed runs out before the gate reads one: a `branches` key withholds
+        # the run of a dispatched branch it does not name. The block under `on:` is compared whole.
+        self.assertEqual(triggers.partition("\non:\n")[2],
+                         "  workflow_run:\n    workflows: [agent-checks]\n    types: [completed]\n",
+                         "the hardware workflow starts from a completed agent-checks run and from no other event")
         self.assertNotIn("pull_request", triggers)
         gate = self.jobs["gate"]
         self.assertIn("(github.event.workflow_run.event == 'schedule' ||\n      github.event.workflow_run.event == 'workflow_dispatch') &&\n"
@@ -5720,10 +5846,24 @@ class EventPolicy(unittest.TestCase):
         self.assertNotIn("rust-lane.sh toolchains", job)
         self.assertIn("persist-credentials: false", job)
 
+    def test_build_workflow_starts_on_a_main_push_a_pull_request_the_daily_schedule_and_a_dispatch(self):
+        # The jobs' conditions, the gate, the hardware workflow and the close signal read the event of an agent-checks
+        # run, never its trigger. An `edited` type under `pull_request` starts a run the gate refuses, which cancels
+        # the run in progress; a `branches` key there withholds the run of a pull request whose base it does not
+        # name; without `schedule` and `workflow_dispatch` no run starts the heavy lanes or admits the hardware lane.
+        # The block under `on:` is compared whole.
+        self.assertEqual(WORKFLOW.read_text().partition("\non:\n")[2].partition("\npermissions:")[0],
+                         '  push:\n    branches: [main]\n  pull_request:\n  schedule:\n    - cron: "17 6 * * *"\n'
+                         "  workflow_dispatch:\n")
+
     def test_closed_signal_matches_pr_group_without_running_a_job_or_gate(self):
         text = (ROOT / ".github/workflows/agent-checks-cancel-closed.yml").read_text()
         header, jobs = text.split("\njobs:\n", 1)
-        self.assertIn("on:\n  pull_request:\n    types: [closed]", header)
+        # Each run of this workflow takes the pull request's group and cancels the agent-checks run in it. A second
+        # event under `on:` would cancel on that event too, and a `branches` key would withhold the close of a pull
+        # request whose base it does not name. The block under `on:` is compared whole.
+        self.assertEqual(header.partition("\non:\n")[2].partition("\npermissions:")[0],
+                         "  pull_request:\n    types: [closed]\n")
         for trigger in ("pull_request_target:", "push:", "schedule:", "workflow_dispatch:"):
             self.assertNotIn(trigger, header)
         self.assertIn("permissions: {}", header)

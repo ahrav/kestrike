@@ -1,6 +1,37 @@
 use super::process::Interrupt;
 
 #[test]
+fn a_captured_child_receives_the_last_value_of_a_repeated_name_and_is_found_along_that_path() {
+    use std::ffi::{OsStr, OsString};
+    let scratch = crate::paths::tests::Scratch::new("program-in");
+    let tool = scratch.0.join("tool");
+    std::os::unix::fs::symlink("/usr/bin/env", &tool).expect("the link is made");
+    let pair = |name: &str, value: &OsStr| (OsString::from(name), value.to_os_string());
+    let env = [
+        pair("PATH", OsStr::new("/nowhere")),
+        pair("TWICE", OsStr::new("first")),
+        pair("PATH", scratch.0.as_os_str()),
+        pair("TWICE", OsStr::new("last")),
+    ];
+    let mut found = super::process::program_in(OsStr::new("tool"), &env);
+    assert_eq!(found.get_program(), tool.as_os_str());
+    let output = found.output().expect("the program starts");
+    assert!(output.status.success(), "{output:?}");
+    let mut lines: Vec<String> = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    lines.sort();
+    assert_eq!(
+        lines,
+        [
+            format!("PATH={}", scratch.0.display()),
+            "TWICE=last".to_owned()
+        ]
+    );
+}
+
+#[test]
 fn an_empty_command_fails_and_leaves_both_output_files_unchanged() {
     let scratch = crate::paths::tests::Scratch::new("empty-command");
     let (stdout, stderr) = (scratch.0.join("out"), scratch.0.join("err"));

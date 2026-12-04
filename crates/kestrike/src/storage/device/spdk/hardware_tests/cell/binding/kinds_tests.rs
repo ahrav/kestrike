@@ -633,7 +633,7 @@ fn a_refused_attach_ends_with_its_code_and_one_release_and_an_unproven_stop_hold
     drop(lock);
     let bound = handed
         .local
-        .bound(state, &handed.recorded, &handed.boot)
+        .bound(state, &handed.recorded, &handed.boot, None)
         .map(drop);
     assert!(
         matches!(&bound, Err(untenured) if untenured.is_marked()),
@@ -778,7 +778,7 @@ fn each_entry_refuses_ebs_and_every_word_but_its_own_two_ahead_of_any_write_of_s
     ordered(
         "\npub(crate) fn owner_by(",
         &[
-            "let (word, _, shape) = exercise.kinded(&workload)?;",
+            "let (word, _, mut shape) = exercise.kinded(&workload)?;",
             "let binder = kind(binder(&exercise.base), Some(&word))?;",
             "let serial = identity_serial(&exercise.base.state, &exercise.base)?;",
             "let serial = serial_named(serial, binder.recorded_serial()?)?;",
@@ -1162,6 +1162,7 @@ impl super::super::super::units::Units for Running {
         let shown = |unit: &String| super::super::super::units::Live {
             unit: unit.clone(),
             state: Some("active".to_owned()),
+            named: true,
         };
         Ok(self.live.iter().map(shown).collect())
     }
@@ -1265,7 +1266,10 @@ fn the_attach_s_admission_refuses_a_record_that_is_not_the_whole_admitted_one() 
     let state = &handed.cell.state;
     let before = handed.device();
     let bound = |whole: &Recorded| {
-        let tenure = handed.local.bound(state, whole, &handed.boot).map(drop);
+        let tenure = handed
+            .local
+            .bound(state, whole, &handed.boot, None)
+            .map(drop);
         let refused = tenure.unwrap_err();
         (refused.is_marked(), refused.why().to_owned())
     };
@@ -1467,7 +1471,7 @@ fn the_release_its_guard_the_admission_and_the_read_follow_the_binding_file_s_in
         assert_eq!(binding.matches(label).count(), 1, "{label}");
     }
     let admission = "admitted_record(&lock,(&instance,&boot),serial,whole)";
-    let release = replaced(
+    let locked = replaced(
         between(
             binding,
             "let lock = OwnerLock::acquire(&self.state_dir)",
@@ -1476,11 +1480,20 @@ fn the_release_its_guard_the_admission_and_the_read_follow_the_binding_file_s_in
         &[
             (
                 "OwnerLock::acquire(&self.state_dir)",
-                "OwnerLock::acquire(state)",
+                "OwnerLock::acquire(self.state_dir())",
             ),
+            ("self.release_under(", "self.released_under("),
+        ],
+    );
+    let ours = "let lock = OwnerLock::acquire(self.state_dir())";
+    assert_eq!(between(kinds, ours, "\n    }\n"), locked);
+    let release = replaced(
+        between(binding, "pub(crate) fn release_under(", "\n    }\n"),
+        &[
+            ("pub(crate)fnrelease_under(", "fnreleased_under("),
             (
-                "(self.host.instance_and_boot())",
-                "(self.host().instance_and_boot())",
+                "{let(instance,boot)=(self.host.instance_and_boot())",
+                "{letstate=self.state_dir();let(instance,boot)=(self.host().instance_and_boot())",
             ),
             ("marked(&self.state_dir,&boot)", "marked(state,&boot)"),
             (&format!("={admission}"), &format!("=(self.{admission})")),
@@ -1499,9 +1512,7 @@ fn the_release_its_guard_the_admission_and_the_read_follow_the_binding_file_s_in
             ),
         ],
     );
-    let ours = "let state = self.state_dir();\n        let lock = OwnerLock::acquire(state)";
-    let release = format!("letstate=self.state_dir();{release}");
-    assert_eq!(between(kinds, ours, "\n    }\n"), release);
+    assert_eq!(between(kinds, "fn released_under(", "\n    }\n"), release);
     let guard = replaced(
         between(binding, "let bdf = self.record.bdf();", "\n    }\n"),
         &[

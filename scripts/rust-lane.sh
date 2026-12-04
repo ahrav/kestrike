@@ -400,7 +400,7 @@ suite_hold() {
 # passes without its body; where it runs unheld the suite repeats this run, and the lane makes it all the same: the
 # workspace receipt requires unheld.txt of every completed lane, and `scripts/verify-receipts.py credit` reads the
 # case's passing line there again, so no evidence stands for a suite that ran unheld by lacking the file. The
-# command builds nothing: the listing runs built the workspace's library test binaries, and each but the library's
+# command builds nothing: the lane's `build` step built the workspace's test binaries, and each but the library's
 # selects no case. A run that selects no case anywhere exits 0, so the lane also requires the case's passing line.
 # The command starts each of those binaries outside the hold, EVIDENCE theirs to write, so it stands ahead of the
 # suite: run.txt, report.json, exit.txt and peak-rss.txt do not stand yet, the suite writes them afterwards, and
@@ -436,9 +436,24 @@ workspace() {
   pins
   printf '%s\n' "${PINS[@]}" > "$EVIDENCE/pins.txt"
   step fmt deadline 5m "${STABLE_CARGO[@]}" fmt --all -- --check
-  step check deadline 25m "${STABLE_CARGO[@]}" check --workspace
-  step clippy deadline 25m "${STABLE_CARGO[@]}" clippy --workspace --all-targets -- -D warnings
-  LIST=(deadline 15m "${STABLE_CARGO[@]}" test --workspace)
+  step check deadline 9m "${STABLE_CARGO[@]}" check --workspace
+  step clippy deadline 15m "${STABLE_CARGO[@]}" clippy --workspace --all-targets -- -D warnings
+  # `check` and `clippy` link no test binary, so `build` is the lane's first command that compiles and links
+  # the test binaries, all of them where the target directory holds none. Its deadline is a build's. The
+  # listings behind it name the same selection, so Cargo finds every test binary built and compiles no crate.
+  # A listing still compiles the workspace's doctests: rustdoc builds a crate's doctests each time it lists
+  # them and keeps none, so no earlier step can leave them built. That compile is most of a listing: with the
+  # workspace's 168 doctests a listing took 5.3 s and without them 0.5 s on an m8g.4xlarge aarch64 host
+  # (Neoverse V2, 16 CPUs), 5.3 s again pinned to one CPU, at a peak under 0.5 GiB resident. The listing's
+  # deadline holds 22 times that and is a listing's: a listing that passes it hangs. On an m8g.2xlarge aarch64
+  # host (Neoverse V2, 8 CPUs) at two Cargo jobs, the workflow's count for this lane's step, from an empty
+  # target directory, `check` took 30 s, `clippy` 154 s, the build 1411 s and each listing 5 s; at eight jobs
+  # the build took 493 s. The build's deadline holds twice the build at two jobs and the deadlines of `check`
+  # and `clippy` above five times theirs. The lane's deadlines, the 60 s of the unheld case's step and the 30 s
+  # of the probe of the suite's hold among them, sum to 159.5 of the 165 minutes the workflow gives the lane's
+  # step.
+  step build deadline 50m "${STABLE_CARGO[@]}" test --workspace --no-run
+  LIST=(deadline 2m "${STABLE_CARGO[@]}" test --workspace)
   listings --cfg ordinary
   unheld_case
   suite_hold
@@ -456,10 +471,14 @@ workspace() {
   step census deadline 5m python3 scripts/test-classify-atomics.py
   peak_bound
   # The worker's protocol contract case links the supervisor's parser only under its own cfg, built in a
-  # target directory of its own so the flag leaves the cache the later lanes reuse unchanged. A run that
-  # selects no case exits 0, so the lane also requires the case's passing line. The workspace receipt binds
-  # contract.txt, and credit requires the same whole line there, as `contract_passed` of
-  # scripts/verify-receipts.py reads it.
+  # target directory of its own so the flag leaves the cache the later lanes reuse unchanged. That directory
+  # holds nothing the lane's `build` step built, so where it is empty this step compiles the worker's
+  # dependencies, the library and the worker, whose source is the crate's module tree under `cfg(test)`. From
+  # an empty directory at two Cargo jobs on an m8g.4xlarge aarch64 host (Neoverse V2, 16 CPUs) the step took
+  # 275 s, 264 s of them the compile, at a peak of 5.1 GiB resident in its largest process. The step's deadline
+  # holds twice that, as the build's holds twice the build. A run that selects no case exits 0, so the lane
+  # also requires the case's passing line. The workspace receipt binds contract.txt, and credit requires the
+  # same whole line there, as `contract_passed` of scripts/verify-receipts.py reads it.
   step contract deadline 10m env -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS="--cfg protocol_contract" \
     CARGO_TARGET_DIR="$CARGO_TARGET_DIR-contract" "${STABLE_CARGO[@]}" test -p kestrike --test sim_worker \
     -- --exact "$CONTRACT_CASE"
@@ -1898,7 +1917,17 @@ hardware() {
 # hardware manifest before the build starts. FIS_STEP_SECONDS is the workflow step's `timeout` budget
 # (225 minutes): a campaign runs the profiles of one attachment mode, and the four
 # single-attachment profiles, the largest such set, need 12900 s under a 60 s
-# effect timeout, leaving the build about eight minutes before the campaign is refused.
+# effect timeout. The campaign's budget is FIS_STEP_SECONDS less 120 s for the summary and less
+# the seconds of the build timer, which runs from the start of the kestrike library's test build
+# to the end of the `fis-controller` tool's build through `scripts/tool.sh`. That set fits the
+# budget while the timer counts at most 480 s. The checks ahead of the library's build and the
+# tool's second start for the campaign run outside the timer, so their time stays inside the
+# budget. The builds' deadline is FIS_STEP_SECONDS less those
+# 120 s and FIS_LEAST_BUDGET_SECONDS, and the tool's build gets what the library's build leaves
+# of that deadline. The
+# tool's three cold builds took 28.1 s, 28.7 s and 28.4 s on an aarch64 host with 32
+# processors; each run started with an empty build directory. These timings apply only to the
+# tool build on that host.
 # FIS_KILL_GRACE_SECONDS is the step's `--kill-after`, the time the controller's
 # cleanup has after the step's signal; the controller admits only contracts
 # whose cleanup fits it.

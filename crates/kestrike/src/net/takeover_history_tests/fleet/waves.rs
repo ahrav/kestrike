@@ -180,6 +180,15 @@ pub(crate) struct Transfer {
     pub(crate) to: u64,
     pub(crate) handed: Option<u64>,
     pub(crate) stopped: Option<(u64, crate::oracle::Tenure)>,
+    /// The first recovery the loop read of the target as the shard's owner: the round of the first tick at which
+    /// the report the loop read of the target held the shard's owner entry at the stored record's tenure with a
+    /// recovery kind, then that tenure and the entry's recovery kind and outcome.
+    pub(crate) recovered: Option<(
+        u64,
+        crate::oracle::Tenure,
+        crate::failover::report::RecoveryKind,
+        Option<crate::failover::report::RecoveryOutcome>,
+    )>,
 }
 
 /// One zone controller's progress through the release's colors: whether it opened the deploy phase, and the index
@@ -511,8 +520,10 @@ impl<'c> Fleet<'c> {
 
     /// `duties` with the planned-request driver in a scenario whose duties take planned requests: a capture policy, a
     /// link of their own, which [`Sink`] routes cell `at`'s
-    /// requests to, and the request intake under the holder host's request key with [`DEADLINE_US`] as the cap. Every
-    /// other scenario gets `duties` back as they are.
+    /// requests to, and the request intake under the holder host's request key with [`DEADLINE_US`] as the cap. The
+    /// link carries the recovery status of the holder's owner process as `host::recover` or `host::stand_by` marked
+    /// it for the sequence that acquired the tenure (`Cell::marked`), so the tenure's report entry states that
+    /// sequence's kind and outcome. Every other scenario gets `duties` back as they are.
     ///
     /// # Panics
     ///
@@ -563,7 +574,7 @@ impl<'c> Fleet<'c> {
                 link,
                 run: super::hosts::run(member, at),
                 status_us: 0,
-                recovery: None,
+                recovery: Some(self.cells[at].marked(host)),
             })
             .requesting(key, cap)
     }
@@ -1055,6 +1066,23 @@ impl<'c> Fleet<'c> {
                 if let Some(status) = status.filter(|status| Some(*status) != last) {
                     log.exits.push((round, transfer.shard, status));
                 }
+                let stored = (records.iter())
+                    .map(|(_, record)| record)
+                    .find(|record| record.shard.get() == transfer.shard);
+                let recovered = stored.and_then(|record| {
+                    let report = (view.hosts.iter())
+                        .find(|seen| seen.entry.host.get() == transfer.to)
+                        .and_then(|seen| seen.report.as_ref())?;
+                    let entry = crate::failover::rollout::grade::owner_entry(report, record)?;
+                    let tenure = crate::oracle::Tenure {
+                        g: record.generation.get(),
+                        a: u64::from(record.attempts) * 2,
+                    };
+                    Some((round, tenure, entry.recovery.kind?, entry.recovery.outcome))
+                });
+                if transfer.recovered.is_none() {
+                    log.transfers[index].recovered = recovered;
+                }
             }
         }
         let partnered = outcome.reason.is_some_and(|reason| {
@@ -1144,6 +1172,7 @@ impl<'c> Fleet<'c> {
                     to: target.get(),
                     handed: None,
                     stopped: None,
+                    recovered: None,
                 });
             }
         }

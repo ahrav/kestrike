@@ -424,6 +424,7 @@ fn an_exit_file_reads_as_an_integer_or_none() {
         ("+0_42", Some("42")),
         ("x\n", None),
         ("", None),
+        ("42\n0\n", None),
         ("\u{660}", Some("0")),
         ("-\u{663}", Some("-3")),
         ("\u{10d30}", Some("0")),
@@ -445,16 +446,8 @@ fn an_exit_file_reads_as_an_integer_or_none() {
     }
     // Python 3.9.25's `int` reads 650 code points as one digit, the decimal digits of Unicode 13.0, in
     // 65 runs of ten from zero to nine, and refuses the 110 of the crate's tables that Unicode assigned
-    // later. Each run's zero below is the code point `c` for which Python gives `int(chr(c)) == 0`.
-    #[rustfmt::skip]
-    let zeros: [u32; 65] = [
-        0x30, 0x660, 0x6f0, 0x7c0, 0x966, 0x9e6, 0xa66, 0xae6, 0xb66, 0xbe6, 0xc66, 0xce6, 0xd66,
-        0xde6, 0xe50, 0xed0, 0xf20, 0x1040, 0x1090, 0x17e0, 0x1810, 0x1946, 0x19d0, 0x1a80, 0x1a90,
-        0x1b50, 0x1bb0, 0x1c40, 0x1c50, 0xa620, 0xa8d0, 0xa900, 0xa9d0, 0xa9f0, 0xaa50, 0xabf0,
-        0xff10, 0x104a0, 0x10d30, 0x11066, 0x110f0, 0x11136, 0x111d0, 0x112f0, 0x11450, 0x114d0,
-        0x11650, 0x116c0, 0x11730, 0x118e0, 0x11950, 0x11c50, 0x11d50, 0x11da0, 0x16a60, 0x16b50,
-        0x1d7ce, 0x1d7d8, 0x1d7e2, 0x1d7ec, 0x1d7f6, 0x1e140, 0x1e2f0, 0x1e950, 0x1fbf0,
-    ];
+    // later.
+    let zeros = crate::python::tests::ZEROS;
     let (mut read, mut refused) = (0, 0);
     for code in 0..=0x10_ffff_u32 {
         let Some(digit) = char::from_u32(code).filter(|&c| crate::classes::is_digit(c)) else {
@@ -1212,7 +1205,8 @@ fn a_lane_entry_that_is_no_regular_file_reads_as_no_file() {
 /// The exit file is opened by its name and read to its end, so a FIFO at its path holds the read until
 /// a writer has opened and closed it: after a second with no writer the read still waits, it still
 /// waits while a writer that has written `42` holds the FIFO open, and it gives 42 once that writer
-/// closes. The empty text of a writer that writes nothing is no exit code.
+/// closes. The empty text of a writer that writes nothing is no exit code, and neither is a text of
+/// two lines, `42` and then `0`: the whole text is read as one integer.
 #[test]
 fn an_exit_file_that_is_a_fifo_is_read_once_a_writer_closes_it() {
     use crate::red_green::evidence::tests::mkfifo;
@@ -1241,7 +1235,7 @@ fn an_exit_file_that_is_a_fifo_is_read_once_a_writer_closes_it() {
             }
         }
     };
-    for (written, wanted) in [("42\n", Some("42")), ("", None)] {
+    for (written, wanted) in [("42\n", Some("42")), ("", None), ("42\n0\n", None)] {
         let (sender, receiver) = channel();
         let evidence = scratch.0.clone();
         std::thread::spawn(move || {
