@@ -657,13 +657,21 @@ impl Drop for LastTurnRole {
 /// Makes `<directory>/ends/git`, which prints a revision and leaves a descendant that holds both
 /// streams. The descendant ends once `<directory>/release` exists, once `<directory>/ends` is
 /// gone, which the removal of the case's scratch directory brings, or after 1,500 turns of 0.1
-/// seconds, which is longer than [`LAST_TURN_LIMIT`].
+/// seconds, exceeding [`LAST_TURN_LIMIT`]. The function creates `<directory>/ends/git` exclusively,
+/// requests mode 0755, and closes the writer before returning, so the launcher opens the script
+/// for reading alone.
 fn last_turn_stand_in(directory: &Path) {
     fs::create_dir(directory.join("ends")).expect("the stand-in's directory is made");
     let holds = "turn=0; while [ ! -e \"$state/release\" ] && [ -d \"$state/ends\" ] && \
                  [ \"$turn\" -lt 1500 ]; do /usr/bin/sleep 0.1; turn=$((turn + 1)); done";
     let body = format!("#!/bin/sh\nstate=\"${{0%/*}}/..\"; ({holds}) & printf 'abc123\\n'\n");
-    program(&directory.join("ends").join("git"), &body);
+    fs::File::options()
+        .write(true)
+        .create_new(true)
+        .mode(0o755)
+        .open(directory.join("ends").join("git"))
+        .and_then(|mut file| std::io::Write::write_all(&mut file, body.as_bytes()))
+        .expect("the stand-in is written");
 }
 
 /// Whether this process has no child, by a wait that returns at once and takes no status: it
@@ -746,9 +754,8 @@ fn last_turn(directory: &Path) {
                 behind += 1;
             }
             if behind == 2 {
-                let limit = Instant::now() + Duration::from_secs(20);
                 let mut ids = listed();
-                while ids.len() < 3 && Instant::now() < limit {
+                while ids.len() < 3 {
                     thread::sleep(Duration::from_millis(1));
                     ids.extend(listed());
                 }
@@ -826,11 +833,11 @@ fn a_signal_raised_on_the_turn_that_sees_git_s_end_stands_ahead_of_the_revision(
     if !status.is_some_and(|status| status.success()) {
         drop(role);
         let mut shown = vec![0; 65_536];
-        let read = log.read_at(&mut shown, 0).unwrap_or(0);
-        panic!(
-            "the role ended {status:?} within {LAST_TURN_LIMIT:?}\n{}",
-            String::from_utf8_lossy(&shown[..read])
-        );
+        let shown = match log.read_at(&mut shown, 0) {
+            Ok(read) => String::from_utf8_lossy(&shown[..read]).into_owned(),
+            Err(error) => format!("the role's output file reads: {error}"),
+        };
+        panic!("the role ended {status:?} within {LAST_TURN_LIMIT:?}\n{shown}");
     }
     start.expect_taken();
 }
