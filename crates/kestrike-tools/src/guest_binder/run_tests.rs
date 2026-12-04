@@ -7,14 +7,12 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::check_tests::{args_in, inputs_in};
+use super::check_tests::{VERSION, args_in, inputs_in};
 use super::{Ended, Environment, Outcome, Run, RunFault, Stop, TEST, namespace_ids, remove_tree};
 use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
 use crate::python;
 use crate::text::Text;
-
-const VERSION: &str = "echo 'QEMU emulator version 9.2.0 (stand-in)'\n";
 
 fn environment(tmpdir: Option<&Path>) -> Environment {
     Environment {
@@ -114,11 +112,7 @@ fn a_parent_others_can_rename_entries_in_is_refused_before_the_private_directory
     for (mode, refused) in [(0o777, true), (0o1777, false)] {
         fs::set_permissions(&tmp, fs::Permissions::from_mode(mode)).expect("chmod");
         let mut run = Run::new(args_in(&scratch.0));
-        let ended = run.guest(
-            &environment(Some(&tmp)),
-            |_, _| Ok(Outcome::Failed),
-            remove_tree,
-        );
+        let ended = run.guest(&environment(Some(&tmp)), |_, _| Ok(Outcome::Failed), |_| {});
         assert!(run.dir().is_some(), "the run's directory is made first");
         match ended {
             Err(Ended::Stopped(stop)) if refused => {
@@ -130,10 +124,19 @@ fn a_parent_others_can_rename_entries_in_is_refused_before_the_private_directory
                 assert_eq!(stop, Stop::rejected(reason));
                 assert_eq!(run.record().backing, None);
             }
-            Ok(Outcome::Failed) if !refused => {}
+            Err(Ended::Stopped(stop)) if !refused => {
+                assert!(
+                    stop.reason()
+                        .to_str()
+                        .is_some_and(|reason| reason.starts_with("the host kept"))
+                );
+            }
             other => panic!("mode {mode:o}: {other:?}"),
         }
-        assert_eq!(fs::read_dir(&tmp).expect("the parent lists").count(), 0);
+        let made: Vec<_> = fs::read_dir(&tmp).expect("the parent lists").collect();
+        assert_eq!(made.len(), usize::from(!refused));
+        made.into_iter()
+            .for_each(|entry| remove_tree(&entry.expect("an entry").path()));
         fs::remove_dir_all(run.dir().expect("a directory")).expect("the run's directory");
     }
 }
@@ -199,6 +202,19 @@ static READINGS: AtomicUsize = AtomicUsize::new(0);
 fn counted() -> i64 {
     READINGS.fetch_add(1, Ordering::SeqCst);
     41
+}
+
+#[test]
+fn the_process_environment_holds_this_process_and_the_wall_clock_in_seconds() {
+    let environment = Environment::of_process();
+    assert_eq!(environment.pid, std::process::id());
+    assert_eq!(environment.tmpdir, std::env::var_os("TMPDIR"));
+    let before = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("the clock stands after the epoch")
+        .as_secs();
+    let read = u64::try_from((environment.wall)()).expect("a time after the epoch");
+    assert!((before..=before + 1).contains(&read), "{before} {read}");
 }
 
 #[test]
@@ -295,5 +311,6 @@ fn the_registry_assigns_the_harness_case_to_the_guest_class() {
         .filter(|row| class(row, "hardware-privileged"))
         .map(|row| text(row.get("id")))
         .collect();
+    assert!(!hardware.is_empty());
     assert!(!hardware.contains(&quoted(TEST)));
 }

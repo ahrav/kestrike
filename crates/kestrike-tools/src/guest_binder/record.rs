@@ -24,13 +24,16 @@ pub struct Record {
     pub(super) console_truncated: bool,
     pub(super) console_error: Option<String>,
     pub(super) backing_removed: Option<bool>,
-    pub(super) bounds: Vec<Integer>,
+    pub(super) bounds: [Integer; 5],
     pub(super) accel: Accel,
     pub(super) inputs: Option<Vec<Input>>,
     pub(super) qemu_version: Option<String>,
+    /// The run's id and its attempt.
     pub(super) run: Option<(Text, Text)>,
+    /// The backing's path and its size in bytes.
     pub(super) backing: Option<(Text, u64)>,
     pub(super) argv: Option<Vec<Text>>,
+    /// The outcome `finish` records and its reason.
     pub(super) ending: Option<(Outcome, Option<Text>)>,
 }
 
@@ -59,7 +62,7 @@ impl Record {
             console_truncated: false,
             console_error: None,
             backing_removed: None,
-            bounds: args.bounded().into_iter().cloned().collect(),
+            bounds: args.bounded().map(Clone::clone),
             accel: args.accel,
             inputs: None,
             qemu_version: None,
@@ -130,11 +133,11 @@ impl Record {
             }
         }
         record.insert("cleanup", Value::Object(cleanup));
-        self.later(&mut record);
+        self.step_members(&mut record);
         Value::Object(record)
     }
 
-    fn later(&self, record: &mut Object) {
+    fn step_members(&self, record: &mut Object) {
         if let Some(inputs) = &self.inputs {
             let mut members = Object::new();
             for input in inputs {

@@ -1,8 +1,8 @@
 //! The run uses `<artifacts>/<run>-<attempt>-guest`. If that name is taken, the run tries suffixes in
 //! order: `.2`, `.3` and on. The backing lies in a private directory of mode 0700 that the run makes
 //! under the parent named by `TMPDIR`, or `/tmp` if unset. The run trusts the parent after checking its
-//! status with [`exposed`]. [`Run::guest`] accepts QEMU's supervision and the private directory's
-//! removal as arguments.
+//! status with [`exposed`]. The run trusts the directory `--artifacts` names and makes its entries by
+//! name. [`Run::guest`] accepts QEMU's supervision and the private directory's removal as arguments.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
@@ -78,10 +78,6 @@ impl Run {
         }
     }
 
-    pub fn args(&self) -> &Args {
-        &self.args
-    }
-
     pub fn record(&self) -> &Record {
         &self.record
     }
@@ -96,7 +92,8 @@ impl Run {
 
     /// `open` uses a nonempty `GITHUB_RUN_ID` or falls back to `local-<seconds>-<pid>` from one
     /// reading of `wall`, and `GITHUB_RUN_ATTEMPT` as given, `1` where it is unset. `open` creates
-    /// missing parent directories.
+    /// missing parent directories. Where `mkdir` reports that an entry stands at a name, `open` tries
+    /// the next suffix.
     ///
     /// # Errors
     ///
@@ -158,16 +155,23 @@ impl Run {
     /// `guest` returns the error from the first step that fails. If `supervise` returns an outcome
     /// and `fs::metadata` succeeds after `remove`, `guest` rejects the kept backing. `guest`
     /// propagates a `supervise` error unchanged.
+    ///
+    /// A soft `RLIMIT_FSIZE` below the backing's size ends the process by SIGXFSZ at the backing's
+    /// `set_len` unless the caller first installs [`crate::stream::catch_file_size_signal`].
     pub fn guest(
         &mut self,
         environment: &Environment,
         supervise: impl FnOnce(&mut Run, &[OsString]) -> Result<Outcome, Ended>,
         remove: impl FnOnce(&Path),
     ) -> Result<Outcome, Ended> {
-        let checked = check(&self.args)?;
-        let (version, bytes) = (checked.version().to_owned(), checked.backing_bytes());
+        let Checked {
+            version,
+            kernel,
+            initrd,
+            backing_bytes: bytes,
+        } = check(&self.args)?;
         let inputs = self
-            .inputs(checked)
+            .inputs(kernel, initrd)
             .map_err(|error| Stop::resource(&error))?;
         self.record.inputs = Some(inputs);
         self.record.qemu_version = Some(version);
@@ -195,8 +199,7 @@ impl Run {
         Ok(outcome)
     }
 
-    fn inputs(&self, checked: Checked) -> io::Result<Vec<Input>> {
-        let Checked { kernel, initrd, .. } = checked;
+    pub(super) fn inputs(&self, kernel: File, initrd: File) -> io::Result<Vec<Input>> {
         let named = [
             ("qemu", &self.args.qemu, None),
             ("kernel", &self.args.kernel, Some(kernel)),
@@ -314,9 +317,7 @@ fn mkdir(path: &Path, parents: bool, exist_ok: bool) -> io::Result<()> {
 fn is_dir(path: &Path) -> io::Result<bool> {
     match fs::metadata(path) {
         Ok(status) => Ok(status.is_dir()),
-        Err(error) => match error.raw_os_error() {
-            Some(libc::ENOENT | libc::ENOTDIR | libc::EBADF | libc::ELOOP) => Ok(false),
-            _ => Err(error),
-        },
+        Err(error) if crate::ownership::ignored(&error) => Ok(false),
+        Err(error) => Err(error),
     }
 }

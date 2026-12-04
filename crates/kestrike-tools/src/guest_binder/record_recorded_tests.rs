@@ -13,6 +13,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+use super::check_tests::alive;
 use super::{
     Accel, Args, Ended, Environment, OUTCOMES, Record, Run, RunFault, Stop, check, guest_argv,
     remove_tree,
@@ -142,7 +143,7 @@ impl Bench {
         for (name, body) in stand_ins.iter() {
             let file = format!(
                 "in/qemu-{}",
-                text_of(&Value::String(name.clone())).replace(' ', "-")
+                name.to_str().expect("a UTF-8 name").replace(' ', "-")
             );
             script(&path(&file), &format!("#!/bin/sh\n{}", text_of(body)));
         }
@@ -209,7 +210,7 @@ impl Bench {
             panic!("a row holds its environment");
         };
         let value = |key: &str| match values.get(key) {
-            Some(Value::String(text)) => Some(text_of(&Value::String(text.clone())).into()),
+            Some(Value::String(text)) => Some(text.to_str().expect("UTF-8").into()),
             _ => None,
         };
         Environment {
@@ -274,7 +275,8 @@ fn the_record_document_names_what_it_recorded_the_commit_the_interpreter_and_the
 }
 
 /// The `qemu slow` child records its PID in `in/qemu-slow.pid`; after the loop the case verifies
-/// that `/proc` has no entry for that PID.
+/// that `/proc` has no entry for that PID. The control case is
+/// `ended_kills_and_reaps_the_child_a_failed_capture_left`.
 #[test]
 fn every_recorded_check_gives_the_recorded_refusal_or_version_and_words() {
     let bench = Bench::new();
@@ -284,7 +286,11 @@ fn every_recorded_check_gives_the_recorded_refusal_or_version_and_words() {
         .open("/dev/kvm")
         .is_ok();
     for row in rows("checks") {
-        if skipped(&row) || (name(&row) == "kvm" && kvm) {
+        if skipped(&row) {
+            continue;
+        }
+        if name(&row) == "kvm" && kvm {
+            eprintln!("this host gives read and write access to /dev/kvm: kvm");
             continue;
         }
         let args = bench.args(&row);
@@ -308,7 +314,7 @@ fn every_recorded_check_gives_the_recorded_refusal_or_version_and_words() {
         }
     }
     let pid = fs::read_to_string(bench.scratch.0.join("in/qemu-slow.pid")).expect("the pid");
-    assert!(!Path::new(&format!("/proc/{}", pid.trim())).exists());
+    assert!(!alive(pid.trim().parse().expect("a pid")));
 }
 
 #[test]

@@ -8,6 +8,7 @@ use std::fs::{self, File};
 use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::io::AsRawFd;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
@@ -98,25 +99,46 @@ pub fn check(args: &Args) -> Result<Checked, Ended> {
     })
 }
 
-/// `readable` attempts the open only after `access(2)` reports that the real user may read `path`.
-/// `O_NONBLOCK` keeps the open of a FIFO from waiting for a writer.
+/// `readable` opens `path` only after `access(2)` and the path's status show a regular file the real
+/// user may read, and then judges the opened file again. `O_NONBLOCK` keeps the open of a FIFO put at
+/// the name between the status and the open from waiting for a writer; [`blocking`] clears that flag
+/// on the regular file so the digest's reads block.
 fn readable(flag: &str, path: &Path) -> Result<File, Stop> {
-    let opened = access(path, libc::R_OK)
-        .then(|| {
-            File::options()
-                .read(true)
-                .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-                .open(path)
-                .ok()
-        })
-        .flatten()
-        .filter(|file| file.metadata().is_ok_and(|status| status.is_file()));
-    opened.ok_or_else(|| {
+    let refused = || {
         Stop::rejected(format!(
             "{flag} {} is not a readable file",
             Text::from_os(path.as_os_str())
         ))
-    })
+    };
+    let regular = |status: fs::Metadata| status.is_file();
+    if !access(path, libc::R_OK) || !fs::metadata(path).is_ok_and(regular) {
+        return Err(refused());
+    }
+    let file = File::options()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)
+        .map_err(|_| refused())?;
+    if !file.metadata().is_ok_and(regular) || blocking(&file).is_err() {
+        return Err(refused());
+    }
+    Ok(file)
+}
+
+fn blocking(file: &File) -> io::Result<()> {
+    let descriptor = file.as_raw_fd();
+    // SAFETY: `descriptor` stays open while `file` is borrowed, and `F_GETFL` reads its status flags
+    // and writes no memory of this process.
+    let flags = unsafe { libc::fcntl(descriptor, libc::F_GETFL) };
+    if flags < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `descriptor` stays open while `file` is borrowed, and `F_SETFL` sets its status flags
+    // from an integer argument and writes no memory of this process.
+    if unsafe { libc::fcntl(descriptor, libc::F_SETFL, flags & !libc::O_NONBLOCK) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// `access(2)` answers for the real user and group and follows a link; a path that holds a NUL byte
@@ -157,7 +179,7 @@ fn version(qemu: &Path) -> Result<String, Ended> {
     };
     let stdout =
         String::from_utf8(output.stdout).map_err(|_| RunFault::VersionText("standard output"))?;
-    String::from_utf8(output.stderr).map_err(|_| RunFault::VersionText("standard error"))?;
+    std::str::from_utf8(&output.stderr).map_err(|_| RunFault::VersionText("standard error"))?;
     if !output.status.success() {
         let code = python::returncode(output.status);
         return Err(failed(format!("it exited {code}")).into());
@@ -176,7 +198,7 @@ fn version(qemu: &Path) -> Result<String, Ended> {
 /// A failed capture can leave `child` unreaped. `ended` calls `wait` if `kill` succeeds and reports
 /// either call's error. The standard library treats a kill of a child it has already reaped as a
 /// successful no-op.
-fn ended(child: &mut Child, cause: &dyn std::fmt::Display) -> String {
+pub(super) fn ended(child: &mut Child, cause: &dyn std::fmt::Display) -> String {
     match child.kill().and_then(|()| child.wait()) {
         Ok(_) => format!("its capture failed: {cause}"),
         Err(error) => format!("its capture failed: {cause}, and its end failed: {error}"),
