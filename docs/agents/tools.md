@@ -570,8 +570,9 @@ character Unicode 13.0 marks nonprintable prints quoted, with a byte that is no 
 escape.
 
 The rules stand in the library module `crates/kestrike-tools/src/research_artifacts/`, whose function
-`scan` judges one commit and writes its lines to two descriptors it is given; the root
-`crates/kestrike-tools/src/tools/scan_research_artifacts.rs` catches SIGXFSZ and calls the module's
+`scan` judges one commit and writes its lines to two descriptors it is given; its caller catches or
+ignores SIGXFSZ, ignores SIGPIPE and leaves SIGCHLD at a disposition that keeps a child's status. The
+root `crates/kestrike-tools/src/tools/scan_research_artifacts.rs` catches SIGXFSZ and calls the module's
 command. The cases stand in `crates/kestrike-tools/tests/scan_research_artifacts/`, and the case
 `scan_research_artifacts::reference::this_checkout_s_head_passes_the_research_artifact_scan` holds the
 head to the four classes in each run of the tools test executable that selects it, as the workspace
