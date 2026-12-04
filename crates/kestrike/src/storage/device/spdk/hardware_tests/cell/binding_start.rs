@@ -20,8 +20,8 @@ use super::owner::{Refused, mount_root};
 use super::record::Binding;
 use super::tools::sha256_of;
 use crate::bind::{
-    self, BindError, BindRequest, Controller, Kernel, Mappings, MappingsError, NvmeBinding,
-    Started, SysfsKernel, VfioPosture, WcManifest, serial_of,
+    self, BindError, BindRequest, Controller, IdentityError, Kernel, Mappings, MappingsError,
+    NvmeBinding, Started, SysfsKernel, VfioPosture, WcManifest, serial_of,
 };
 use crate::failover::evidence::Pair;
 use crate::native::ArenaRegistration;
@@ -148,6 +148,13 @@ impl Host {
             .map(Resolved)
             .map_err(|error| format!("{error:?}"))
     }
+
+    fn shown(&self, serial: &str) -> Result<Option<Resolved>, IdentityError> {
+        match self.0.resolve(serial) {
+            Err(IdentityError::NotFound) => Ok(None),
+            found => found.map(|controller| Some(Resolved(controller))),
+        }
+    }
 }
 
 #[inline(always)]
@@ -201,7 +208,7 @@ fn standing(
     };
     match check {
         Ok(()) => Ok((recorded, true)),
-        Err(MappingsError::Boot) => Ok((recorded, false)),
+        Err(MappingsError::Boot) if boot_id(&mappings.boot) => Ok((recorded, false)),
         Err(error) => Err(format!("the mappings file: {error:?}")),
     }
 }
@@ -609,11 +616,11 @@ impl Binder {
         }
     }
 
-    /// `release` acquires the state directory's owner lock internally, checks the stop mark through `marked`, and admits the mappings record for `serial` and, when supplied, `whole`. It runs the product's release on a handoff copy and removes the cell's record only if it still matches the admitted record.
+    /// `release` acquires the state directory's owner lock, checks the stop mark through `marked`, and admits the mappings record for `serial` and optional `whole`. Resolution of `serial` must return `IdentityError::NotFound`, which means no controller listed for `serial`, or a controller matching the admitted record's address and namespace. `release` runs the product's release on a handoff copy and removes the cell's record only if that record still matches the admitted record.
     ///
     /// # Errors
     ///
-    /// If `release` refuses the request before calling the product's release, it leaves the cell's record and every device unchanged. An owner lock, host identity, stop mark or admission refusal returns before `handoff_cleared` runs, so a handoff directory of an earlier run stays in place. A refusal by the product's release before its `mappings` removal step keeps the cell's record, whether or not the handoff copy exists. A failure of that step keeps the cell's record while the copy exists, which is the case when the product failed to unlink it. `release` removes the cell's record when the product's release returned `Ok`, or returned its `Step` error for `mappings` with the copy gone; a record that then reads as another one stays in place and is refused as `mappings-replaced`. After the product's release, `release` removes the handoff directory or names the failed removal.
+    /// If `release` refuses the request before calling the product's release, it leaves the cell's record and every device unchanged. An owner lock, host identity, stop mark, admission or resolution refusal returns before `handoff_cleared` runs, so a handoff directory of an earlier run stays in place. A refusal by the product's release before its `mappings` removal step keeps the cell's record, whether or not the handoff copy exists. A failure of that step keeps the cell's record while the copy exists, which is the case when the product failed to unlink it. `release` removes the cell's record when the product's release returned `Ok`, or returned its `Step` error for `mappings` with the copy gone; a record that then reads as another one stays in place and is refused as `mappings-replaced`. After the product's release, `release` removes the handoff directory or names the failed removal.
     pub(crate) fn release(
         &self,
         serial: &str,
@@ -635,6 +642,12 @@ impl Binder {
         marked(&self.state_dir, &boot).map_err(|blocked| format!("release: {blocked}"))?;
         let (record, admitted) = admitted_record(&lock, (&instance, &boot), serial, whole)
             .map_err(|refused| format!("release: the mappings file: {}", refused.code))?;
+        let live = (self.host.shown(serial))
+            .map_err(|error| format!("release: the admitted serial: {error:?}"))?;
+        if live.is_some_and(|live| !live.sits_at(&admitted)) {
+            let why = "release: the admitted serial resolves at another address or namespace";
+            return Err(why.to_owned());
+        }
         let dir = handed(&lock, &record)
             .map_err(|refused| format!("release: the handoff directory: {refused}"))?;
         let copy = bind::mappings_path(&dir);
