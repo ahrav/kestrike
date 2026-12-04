@@ -15,7 +15,10 @@ The harness is six things:
    `tape.jsonl`, `samples.jsonl` and `workload.json`;
 6. `cell/binding_start.rs` copied over `cell/binding.rs`.
 
-The start checkout also resolves the kind's dependency set, which every later build of the kind is held to.
+The kind's dependency set comes from the `Cargo.lock` the repository tracks at its root. The start commit tracks
+none, so the start checkout takes a copy of the head's tracked file and lets Cargo adapt it once to the start
+tree's manifests. The adapted file is kept as `start-form.lock` in the kind's directory, and every later build
+of the kind is held to the first build's listing of the executable's packages.
 
 `cell/binding.rs` is the one file of the executor that names an item of the crate's `bind` module: the owner
 lock, the host's roots, the mappings record, the controller, the bind request, the manifest and the binder.
@@ -121,6 +124,25 @@ overlaid() {
 bbe11e7d81e091e459bf714ad552aca9cc3a606a28d6d491fd181a29dfa88f2e  $tree/$volume/warm.rs
 EOF
 }
+packages() {
+  awk '/^\[\[package\]\]$/ { if (n != "") print n, v, s, c; n = v = s = c = "" }
+    $1 == "name" { n = $3 } $1 == "version" { v = $3 } $1 == "source" { s = $3 } $1 == "checksum" { c = $3 }
+    END { if (n != "") print n, v, s, c }' | LC_ALL=C sort
+}
+adapted() {
+  local tracked own change
+  tracked="$(git -C "$root" cat-file blob "$head:Cargo.lock" | packages)" || return 1
+  own="$(packages < Cargo.lock)" || return 1
+  change="$(diff <(printf '%s\n' "$tracked") <(printf '%s\n' "$own") | grep '^[<>]')" || true
+  printf 'adapted: packages left out (<) and packages added or moved (>):\n%s\n' "$change" >&2
+  test -n "$own" && test -z "$(grep '^>' <<<"$change")"
+}
+listing() {
+  cargo tree --locked -p kestrike -e normal,build,dev --prefix none -f '{p} {f}' \
+    | ROOT=" ($(pwd -P)/" LC_ALL=C awk '{ at = index($0, ENVIRON["ROOT"]); if (at)
+        $0 = substr($0, 1, at + 1) substr($0, at + length(ENVIRON["ROOT"])); print }' \
+    | sed -e 's/ (\*)$//' -e 's/ *$//' | LC_ALL=C sort -u
+}
 reads() {
   local want="$1" file="$2" text code=0 line
   text="$(timeout 300 "$file" --ignored --exact "$probe" 2>&1 | head -c 65536)" || code=$?
@@ -145,18 +167,26 @@ test ! -L "$tree/$cell/binding.rs"
 cp --remove-destination "$tree/$cell/binding_start.rs" "$tree/$cell/binding.rs"
 overlaid --ignored
 kind="$(cd .. && pwd)/kestrike-kind"
-mkdir "$kind"
 cd "$tree"
 test ! -e Cargo.lock
+test ! -L Cargo.lock
+if test -e "$kind/start-form.lock"; then
+  (set -C; cat "$kind/start-form.lock" > Cargo.lock)
+  listing | cmp - "$kind/closure.txt"
+else
+  mkdir "$kind"
+  (set -C; git -C "$root" cat-file blob "$head:Cargo.lock" > Cargo.lock)
+  cargo metadata --format-version 1 > /dev/null
+  adapted
+  cp Cargo.lock "$kind/start-form.lock.part"
+  mv -T "$kind/start-form.lock.part" "$kind/start-form.lock"
+  printf 'start-form.lock is seeded from the tracked Cargo.lock of %s\n' "$head"
+  listing > "$kind/closure.txt"
+fi
 
 lane="$(CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \
-  cargo test -p kestrike --lib --no-run 2>&1 | built)"
+  cargo test --locked -p kestrike --lib --no-run 2>&1 | built)"
 held="$(sha256sum "$lane")"
-cp Cargo.lock "$kind/Cargo.lock"
-cargo tree --locked -p kestrike -e normal,build,dev --prefix none -f '{p} {f}' \
-  | ROOT=" ($(pwd -P)/" LC_ALL=C awk '{ at = index($0, ENVIRON["ROOT"]); if (at)
-      $0 = substr($0, 1, at + 1) substr($0, at + length(ENVIRON["ROOT"])); print }' \
-  | sed -e 's/ (\*)$//' -e 's/ *$//' | LC_ALL=C sort -u > "$kind/closure.txt"
 CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \
   cargo test --locked -p kestrike --lib -- storage::device::spdk::hardware_tests::cell::
 CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \
@@ -187,19 +217,24 @@ chmod 0755 "$paired"
 second="$(sha256sum < "$paired")"
 clean "$root"
 overlaid
+cmp Cargo.lock "$kind/start-form.lock"
 mv -f -T "$staged" "$copy"
 mv -f -T "$paired" "$kept"
 trap - EXIT
 printf '%s  %s\n' "${digest%% *}" "$copy" "${second%% *}" "$kept"
-sha256sum "$kind/Cargo.lock" Cargo.lock "$kind/closure.txt"
+sha256sum "$kind/start-form.lock" Cargo.lock "$kind/closure.txt"
 ```
 
 ## A later build of the kind
 
-The start checkout is the first build of a kind: it starts with no `Cargo.lock`, and the file its first Cargo
-command leaves is the kind's lock file, kept in `$kind` beside the listing of the executable's packages. Every
-later build of the kind (this commit's tree, each candidate's tree) runs these commands from the root of its own
-checkout, with `kind` set as above:
+The start checkout is the first build of a kind. The start commit tracks no `Cargo.lock`, so its tree starts
+with none. The block writes the head's tracked `Cargo.lock` into the start tree as a working copy, `cargo
+metadata` adapts that copy once to the start tree's manifests, and the block keeps the adapted file as
+`$kind/start-form.lock` beside the listing of the executable's packages. A further tree of the start form is
+the same block run where `$kind/start-form.lock` stands: it copies the kept file, adapts nothing and compares
+its listing with the kind's. Every later build of the kind (this commit's tree, each candidate's tree) builds
+under the `Cargo.lock` its own commit tracks and runs these commands from the root of its own checkout, with
+`kind` set as above:
 
 ```bash
 set -e -o pipefail
@@ -239,8 +274,6 @@ reads() {
 root="$(pwd -P)"
 export CARGO_TARGET_DIR="$root/target" CARGO_BUILD_BUILD_DIR="$root/target"
 clean "$root"
-cp "$kind/Cargo.lock" Cargo.lock
-cargo metadata --format-version 1 > /dev/null
 cargo tree --locked -p kestrike -e normal,build,dev --prefix none -f '{p} {f}' \
   | ROOT=" ($(pwd -P)/" LC_ALL=C awk '{ at = index($0, ENVIRON["ROOT"]); if (at)
       $0 = substr($0, 1, at + 1) substr($0, at + length(ENVIRON["ROOT"])); print }' \
@@ -280,7 +313,7 @@ mv -f -T "$staged" "$copy"
 mv -f -T "$paired" "$kept"
 trap - EXIT
 printf '%s  %s\n' "${digest%% *}" "$copy" "${second%% *}" "$kept"
-sha256sum "$kind/Cargo.lock" Cargo.lock "$kind/closure.txt"
+sha256sum "$kind/start-form.lock" Cargo.lock "$kind/closure.txt"
 ```
 
 ## What each step holds
@@ -336,34 +369,47 @@ sha256sum "$kind/Cargo.lock" Cargo.lock "$kind/closure.txt"
   modified files match the SHA-256 values this text states. A
   changed byte of an overlaid file, a tracked file changed outside the three, a path the archive did not bring
   or a patch that reached its file otherwise ends the block there, and the overlay is then taken by hand. The
-  block runs the same checks again at its second read, with ignored files left out of the status, since its
-  builds leave the lock file and the target directory in the start tree. Where
-  an earlier run of the block left the start tree or the kind's directory, the block ends at the command that
-  makes it: `git worktree add` refuses a directory that holds an entry or is a registered worktree, and `mkdir`
-  refuses one that stands.
-- The repository tracks no `Cargo.lock`. A kind's measured runs are built from one resolved set of the packages
-  the executable links. The start checkout resolves that set: `test ! -e Cargo.lock` fails where a lock file
-  stands ahead of its first build. A later build copies the kind's lock file and lets `cargo metadata` adapt
-  it once without `--locked`: Cargo keeps every locked version and adds or removes only the packages that
-  tree's own manifests ask for. The `cmp` then compares the packages of `kestrike`'s normal, build and dev
-  dependencies, each by name, version, source and enabled features, with the first build's listing, byte for
-  byte, and the build ends there where they differ. A line of the listing is a package as `cargo tree` prints
+  block runs the same checks again at its second read, with ignored files left out of the status, since the
+  start commit's `.gitignore` names the two entries the block leaves in the start tree, the working copy of
+  the lock file and the target directory. Where an earlier run of the block left the start tree, the block
+  ends at `git worktree add`, which refuses a directory that holds an entry or is a registered worktree. Where
+  the kind's directory stands and holds no `start-form.lock`, the block ends at `mkdir`, which refuses a
+  directory that stands.
+- The repository tracks `Cargo.lock` at its root. A kind's measured runs are built from one resolved set of
+  the packages the executable links. A later build runs every Cargo command with `--locked` under the file
+  its commit tracks, and each read of its checkout ends the block where that file is modified. The start
+  commit tracks no `Cargo.lock`, so the first block gives the start tree a working copy: it ends where an
+  entry of that name stands in the tree, and it creates the file exclusively from the head's blob of
+  `Cargo.lock`. `cargo metadata` then adapts the copy once without `--locked`, to the start tree's manifests.
+  The function `adapted` prints each package of the tracked file that the adapted file leaves out, and ends
+  the block where the adapted file holds a package, by name, version, source and checksum, that the tracked
+  file does not hold, so the start tree takes no package from a fresh resolve. The block keeps the adapted
+  file as `$kind/start-form.lock`, outside every tree, and prints the commit whose tracked file seeded it.
+  Every Cargo command behind that carries `--locked`, so Cargo writes no lock file, and at its second read
+  the block compares the working copy with the kept file byte for byte and ends where they differ; a change
+  of the working copy made and taken back ahead of that comparison is not seen.
+- Where `$kind/start-form.lock` stands, the first block builds a further tree of the start form: it creates
+  the working copy exclusively from the kept file, runs no `cargo metadata`, and compares the tree's listing
+  with `$kind/closure.txt` in place of writing it. Its Cargo commands all carry `--locked`, and its second
+  read compares the working copy with the kept file as the first build's does.
+- The `cmp` of a later build, and of a further tree of the start form, compares the packages of `kestrike`'s
+  normal, build and dev dependencies, each by name, version, source and enabled features, with the first
+  build's listing, byte for byte, and the build ends there where they differ. A line of the listing is a
+  package as `cargo tree` prints
   it (`{p}`: the name, the version, the source of a package from a path or a Git revision, and the mark of a
   procedural macro) and its enabled features (`{f}`). The `awk` cuts one thing: the checkout's own root at the
   front of a path source, found as the bytes of ` (`, the root and `/` and compared byte for byte, so a crate
   of the workspace reads alike in every tree, whatever characters the root's path holds. The `sed` cuts the
   mark `(*)` of a package printed before, with the spaces at a line's end. The listing is sorted and its
-  repeated lines dropped by their bytes (`LC_ALL=C`), so it reads alike under every locale. Every Cargo
-  command behind that carries `--locked`, so Cargo refuses a further change of the tree's lock file.
-- A `cmp` that fails means the later tree's manifests change a package of the executable's closure, its source
-  or its features, so that tree cannot be built under the kind's set. Such a candidate is built only by a
-  ruling that names each line that differs.
-- Each build ends with three SHA-256 values: the kind's lock file, the tree's own lock file (the same bytes in
-  the start checkout, the adapted file in a later tree) and the closure listing. Whoever starts a measured run
-  records the tree's lock digest beside the executable's; the command's own `RECORD` holds the executable's.
-  A kind's first build fixes its lock file. A first build made later may resolve other versions of packages
-  outside the closure, so its lock file can read another digest; the listing's digest is the one that must
-  be equal between the two forms, and between the builds of one kind on two hosts.
+  repeated lines dropped by their bytes (`LC_ALL=C`), so it reads alike under every locale.
+- A `cmp` that fails means the later tree's manifests or its tracked lock file change a package of the
+  executable's closure, its source or its features, so that tree cannot be built under the kind's set. Such a
+  candidate is built only with a record that names each package that differs.
+- Each build ends with three SHA-256 values: the kept file `start-form.lock`, the tree's own lock file (the
+  same bytes in a start tree, the tracked file in a later tree) and the closure listing. Whoever starts a
+  measured run records the tree's lock digest beside the executable's; the command's own `RECORD` holds the
+  executable's. A kind's first build fixes `start-form.lock`. The listing's digest is the one that must be
+  equal between the two forms, and between the builds of one kind on two hosts.
 - Each `--no-run` build prints the path of its test executable, and the block reads the path from that output
   and ends where it reads none or more than one. The executable built with the lane's values is the one whose
   plain cases run with the checks on. The measure build writes the path the `--release` build wrote, so when a
@@ -380,7 +426,7 @@ sha256sum "$kind/Cargo.lock" Cargo.lock "$kind/closure.txt"
   `executable_sha256` equals the printed digest and its `warm.install_run` reads 1048576. The same copy is the
   executable the device-tests check of the cell stack runs its case from and whose digest its proof holds; the
   ordinary `--release` test executable is named in no gate file that runs the cache.
-- Each block also builds the binder, `kestrike-bind`, in its tree under the kind's lock: the device-tests check
+- Each block also builds the binder, `kestrike-bind`, in its tree under that tree's lock file: the device-tests check
   of the cell stack binds with the binder of the same tree as the test executable, since the binding record's
   form differs between the start commit and the head. The block reads the binder's path from that build's own
   artifact record and ends where it reads none or more than one, or a path that the record writes with an
