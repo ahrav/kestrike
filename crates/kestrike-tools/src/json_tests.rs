@@ -1428,3 +1428,62 @@ fn a_writer_returns_a_refused_reservation_of_its_sorted_members() {
         Ok(indented_by_nonfinite(&object, 1))
     );
 }
+
+fn quoted_by_code_point(codes: &[u32], ascii: bool) -> String {
+    let mut out = String::from("\"");
+    for &code in codes {
+        match code {
+            0x22 => out.push_str("\\\""),
+            0x5c => out.push_str("\\\\"),
+            0xa => out.push_str("\\n"),
+            0xd => out.push_str("\\r"),
+            0x9 => out.push_str("\\t"),
+            0x8 => out.push_str("\\b"),
+            0xc => out.push_str("\\f"),
+            0x20..=0x7e => out.extend(char::from_u32(code)),
+            0x7f.. if !ascii => out.extend(char::from_u32(code)),
+            0x1_0000.. => {
+                let offset = code - 0x1_0000;
+                let (high, low) = (0xd800 + (offset >> 10), 0xdc00 + (offset & 0x3ff));
+                out.push_str(&format!("\\u{high:04x}\\u{low:04x}"));
+            }
+            _ => out.push_str(&format!("\\u{code:04x}")),
+        }
+    }
+    out.push('"');
+    out
+}
+
+#[test]
+fn a_string_writes_each_code_point_in_its_form_whatever_stands_beside_it() {
+    let edges = [
+        0x0, 0x8, 0x9, 0xa, 0xc, 0xd, 0x1f, 0x20, 0x21, 0x22, 0x23, 0x5b, 0x5c, 0x5d, 0x61, 0x7e,
+        0x7f, 0x80, 0xe9, 0x7ff, 0x800, 0xd7ff, 0xd800, 0xdfff, 0xe000, 0xffff, 0x1_0000,
+        0x10_ffff,
+    ];
+    let mut rows: Vec<Vec<u32>> = vec![Vec::new(), (0..0x180).collect()];
+    for one in edges {
+        rows.push(vec![one]);
+        for two in edges {
+            rows.push(vec![one, two]);
+            rows.push(vec![0x61, one, 0x62, 0x63, two, 0x64]);
+            rows.push(vec![one, 0x61, 0x62, two]);
+        }
+    }
+    for codes in rows {
+        let held = Text::from_code_points(codes.iter().copied()).expect("code points");
+        let value = Value::String(held);
+        assert_eq!(
+            text(&value),
+            quoted_by_code_point(&codes, true),
+            "{codes:x?}"
+        );
+        if codes.iter().all(|code| !(0xd800..=0xdfff).contains(code)) {
+            assert_eq!(
+                indented_unescaped(&value, 1).as_deref(),
+                Ok(quoted_by_code_point(&codes, false).as_str()),
+                "{codes:x?}"
+            );
+        }
+    }
+}

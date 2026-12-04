@@ -1481,33 +1481,55 @@ fn write_items<T>(
     Ok(())
 }
 
+/// `write_string` quotes `text`. It copies each run of printable ASCII other than `"` and `\` in one
+/// push because each ASCII byte encodes a complete code point.
 fn write_string(text: &Text, out: &mut String, ascii: bool) -> Result<(), Unfit> {
+    let bytes = text.as_bytes();
+    let copied = |from: usize, to: usize| std::str::from_utf8(&bytes[from..to]).expect("ASCII");
     push(out, "\"")?;
+    let (mut run, mut at) = (0, 0);
     for code in text.code_points() {
-        let plain = if ascii { 0x20..=0x7e } else { 0x20..=0x10_ffff };
-        // The longest form of one code point is a pair of escapes, 12 bytes, so each write below
-        // fills reserved room.
-        out.try_reserve(12).map_err(|_| Unfit { bytes: 12 })?;
-        match code {
-            0x22 => out.push_str("\\\""),
-            0x5c => out.push_str("\\\\"),
-            0xa => out.push_str("\\n"),
-            0xd => out.push_str("\\r"),
-            0x9 => out.push_str("\\t"),
-            0x8 => out.push_str("\\b"),
-            0xc => out.push_str("\\f"),
-            _ if plain.contains(&code) && char::from_u32(code).is_some() => {
-                out.extend(char::from_u32(code));
-            }
-            0x1_0000.. => {
-                let offset = code - 0x1_0000;
-                let (high, low) = (0xd800 + (offset >> 10), 0xdc00 + (offset & 0x3ff));
-                write!(out, "\\u{high:04x}\\u{low:04x}").expect("a string takes every write");
-            }
-            _ => write!(out, "\\u{code:04x}").expect("a string takes every write"),
+        let width = match code {
+            ..0x80 => 1,
+            ..0x800 => 2,
+            ..0x1_0000 => 3,
+            _ => 4,
+        };
+        if !matches!(code, 0x20..=0x7e) || matches!(code, 0x22 | 0x5c) {
+            push(out, copied(run, at))?;
+            write_escaped(code, out, ascii)?;
+            run = at + width;
         }
+        at += width;
     }
+    debug_assert_eq!(at, bytes.len(), "the widths sum to the text's bytes");
+    push(out, copied(run, at))?;
     push(out, "\"")
+}
+
+/// `write_escaped` expects `code` to be a quote, a backslash, U+0000 to U+001F, or a code point at or
+/// above U+007F.
+fn write_escaped(code: u32, out: &mut String, ascii: bool) -> Result<(), Unfit> {
+    // The longest form of one code point is a pair of escapes, 12 bytes, so each write below fills
+    // reserved room.
+    out.try_reserve(12).map_err(|_| Unfit { bytes: 12 })?;
+    match code {
+        0x22 => out.push_str("\\\""),
+        0x5c => out.push_str("\\\\"),
+        0xa => out.push_str("\\n"),
+        0xd => out.push_str("\\r"),
+        0x9 => out.push_str("\\t"),
+        0x8 => out.push_str("\\b"),
+        0xc => out.push_str("\\f"),
+        0x7f.. if !ascii && char::from_u32(code).is_some() => out.extend(char::from_u32(code)),
+        0x1_0000.. => {
+            let offset = code - 0x1_0000;
+            let (high, low) = (0xd800 + (offset >> 10), 0xdc00 + (offset & 0x3ff));
+            write!(out, "\\u{high:04x}\\u{low:04x}").expect("a string takes every write");
+        }
+        _ => write!(out, "\\u{code:04x}").expect("a string takes every write"),
+    }
+    Ok(())
 }
 
 #[cfg(test)]
