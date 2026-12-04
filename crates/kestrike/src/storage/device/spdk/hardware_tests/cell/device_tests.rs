@@ -1213,6 +1213,86 @@ fn a_removal_cut_behind_a_refused_draw_makes_one_draw_and_no_later_step_installs
     }
 }
 
+#[test]
+fn a_store_whose_removal_ended_behind_its_marker_gives_no_session_until_a_draw_behind_a_zeroing_finishes_it()
+ {
+    let sync = RecordStep::DirectorySync;
+    for fails in [false, true] {
+        let scratch = BuildScratch::new();
+        let dir = scratch.path();
+        let live = dir.join("soak-store");
+        let (mut lock, earlier) = stored(&scratch);
+        let marked = identity_of(&live);
+        let mixed = || VecDeque::from([Ok(()), Err(Refused::new("store"))]);
+        let ahead = RETIREMENT[..SYNC_BEHIND_MARKER].iter();
+        let mut script = vec![(sync, Scripted::Pass); ahead.filter(|step| **step == sync).count()];
+        script.push((sync, Scripted::Errno(libc::EIO)));
+        let (cut, _) = scripted(script, Box::new(|_| {}), || drawn_behind_zero(dir, mixed));
+        assert_eq!(cut, Err(Cut::new("soak-store InputOutputError")));
+        assert_eq!(leftovers(dir), ["soak-store", RETIRING]);
+        let marker = || state::read(dir, RETIRING).unwrap();
+        assert_eq!(
+            marker().as_deref(),
+            Some(marked.as_str()),
+            "premise: the marker names the live store"
+        );
+
+        let standing = || (identity_of(&live), entries(dir));
+        let stands = standing();
+        for draw in authorities(&mut lock, 2) {
+            assert_eq!(draw.err(), Some(Refused::new("store")), "{fails}");
+        }
+        assert_eq!(drawn(&mut lock), Err(Refused::new("store")), "{fails}");
+        assert_eq!(numbers(&taken_authorities(&mut lock, 2)), [0, 0]);
+        assert_eq!(recover_store(dir), Ok(()), "{fails}");
+        assert_eq!(
+            standing(),
+            stands,
+            "a draw or the recovery wrote the state directory: {fails}"
+        );
+        let held = dir.join("held-marker");
+        std::fs::rename(dir.join(RETIRING), &held).unwrap();
+        let next = numbers(&taken_authorities(&mut lock, 1));
+        std::fs::rename(&held, dir.join(RETIRING)).unwrap();
+        assert!(
+            next[0] > earlier[2],
+            "premise: with the marker held aside the same store gives its next session: {next:?}"
+        );
+        assert_eq!(identity_of(&live), marked, "{fails}");
+
+        let mut sessions = Sessions::new(&mut lock);
+        if fails {
+            let script = vec![(sync, Scripted::Errno(libc::EIO))];
+            let (again, _) = scripted(script, Box::new(|_| {}), || sessions.draw(1));
+            assert_eq!(again, Err(Cut::new("soak-store InputOutputError")));
+            assert_eq!(leftovers(dir), ["soak-store.removed", RETIRING]);
+            assert_eq!(identity_of(&dir.join("soak-store.removed")), marked);
+            assert_eq!(
+                marker().as_deref(),
+                Some(marked.as_str()),
+                "the marker stands behind the retry that failed"
+            );
+        }
+        assert_eq!(sessions.draw(1), Ok(()), "{fails}");
+        let taken = numbers(&sessions.take());
+        assert_eq!(taken, &earlier[..2], "a fresh store's sessions: {fails}");
+        assert_ne!(identity_of(&live), marked, "{fails}");
+        let left: &[&str] = match fails {
+            true => &["soak-store", "soak-store.removed", RETIRING],
+            false => &["soak-store"],
+        };
+        assert_eq!(leftovers(dir), left, "{fails}");
+        drop(sessions);
+        assert_eq!(
+            numbers(&taken_authorities(&mut lock, 1)),
+            [earlier[2]],
+            "the live store, which no marker names, gives its next session: {fails}"
+        );
+        assert_eq!(remove_store(dir), Ok(()), "{fails}");
+        assert_eq!(leftovers(dir), Vec::<String>::new(), "{fails}");
+    }
+}
+
 type Plant = fn(&Path);
 
 fn staging_taken(dir: &Path) {

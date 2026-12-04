@@ -1642,12 +1642,48 @@ pub(crate) fn redrawn<T>(
     }
 }
 
-/// Call `drawn_behind_zero` immediately after zeroing completes. `dir` must be the state directory whose store supplies the sessions of `draw`. If any session from `draw` returns `Refused`, `drawn_behind_zero` calls [`remove_store`] on `dir` and, if removal succeeds, calls `draw` once more. It returns `Err(Cut)` if removal fails or any session of the second draw returns `Refused`.
+/// `condemned` returns true when the retirement marker in `dir` holds the identity of the directory at the live store's name: a removal that published its marker and ended ahead of the store's rename leaves that state.
+pub(crate) fn condemned(dir: &Path) -> Result<bool, Cut> {
+    let failed = |error: std::io::Error| Cut::new(format!("soak-store {:?}", error.kind()));
+    let Some(marker) = state::read(dir, RETIRING).map_err(failed)? else {
+        return Ok(false);
+    };
+    match held(&dir.join(crate::soak::STORE_DIR), "soak-store")? {
+        Some(root) => Ok(identity(&root).map_err(failed)?.1 == marker),
+        None => Ok(false),
+    }
+}
+
+/// `retire_marked` resumes removal only when the `RETIRING` marker identifies the admitted live store.
+pub(super) fn retire_marked(dir: &Path, mounted: Mounted<'_>) -> Result<(), Cut> {
+    let failed = |error: std::io::Error| Cut::new(format!("soak-store {:?}", error.kind()));
+    let Some(marker) = state::read(dir, RETIRING).map_err(failed)? else {
+        return Ok(());
+    };
+    let owner = state_owner(dir)?;
+    let (_, live, _) = store_admitted(dir, crate::soak::STORE_DIR, mounted, owner)?;
+    let Some(((line, names), root)) = live else {
+        return Ok(());
+    };
+    if line != marker {
+        return Ok(());
+    }
+    let removed = dir.join(format!("{}.removed", crate::soak::STORE_DIR));
+    aside(&dir.join(crate::soak::STORE_DIR), &removed)
+        .and_then(|()| state::sync_directory(dir))
+        .map_err(failed)?;
+    emptied(dir, &root, names)
+}
+
+/// After zeroing, `drawn_behind_zero` returns the first draw if every session succeeds. `dir` is the state directory whose store supplies the sessions of `draw`. A `Refused` session triggers [`retire_marked`] followed by [`remove_store`] on `dir`. If both succeed, `drawn_behind_zero` retries `draw` once. Either cleanup failure or a second refusal yields `Err(Cut)`.
 pub(crate) fn drawn_behind_zero<T>(
     dir: &Path,
     draw: impl FnMut() -> VecDeque<Result<T, Refused>>,
 ) -> Result<VecDeque<Result<T, Refused>>, Cut> {
-    let retire = || remove_store(dir).map_err(|cut| cut.what);
+    let retire = || {
+        let retired = retire_marked(dir, &mount_root).and_then(|()| remove_store(dir));
+        retired.map_err(|cut| cut.what)
+    };
     redrawn(draw, retire).map_err(Cut::new)
 }
 

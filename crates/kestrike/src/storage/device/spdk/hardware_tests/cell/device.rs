@@ -13,7 +13,8 @@ use super::binding::{Host, OwnerLock, Recorded, admitted_volume, attach};
 use super::cap::Capped;
 use super::measure::{Untenured, marked};
 use super::owner::{
-    CellRig, Cpus, Cut, ENGINE_BUDGET, Refused, Shape, drawn_behind_zero, state_admitted, variant,
+    CellRig, Cpus, Cut, ENGINE_BUDGET, Refused, Shape, condemned, drawn_behind_zero,
+    state_admitted, variant,
 };
 use super::phases::{Bench, Runner, Stretch};
 use crate::native::{ArenaRegistration, DmaPolicy, EnvConfig, Environment, Watchdog};
@@ -77,12 +78,29 @@ pub(crate) fn drawn(lock: &mut OwnerLock) -> Result<u64, Refused> {
     Ok(taken(lock, drawn)?.session().get())
 }
 
+/// A `store` refusal covers both a retirement marker naming the soak store and an error checking the marker.
+fn drawable(lock: &OwnerLock) -> Result<(), Refused> {
+    match condemned(lock.0.state_dir()) {
+        Ok(false) => Ok(()),
+        Ok(true) => {
+            noted("store", &"the retirement marker names the soak store");
+            Err(Refused::new("store"))
+        }
+        Err(cut) => {
+            noted("store", &cut.what);
+            Err(Refused::new("store"))
+        }
+    }
+}
+
 /// The authority of `drawn`, taken under `lock`. A refused draw, and a take that refuses, read `store`.
 fn taken(
     lock: &OwnerLock,
     drawn: Result<super::binding::Draw, Refused>,
 ) -> Result<ServingAuthority, Refused> {
-    let drawn = drawn?.take(&lock.0).map_err(|error| {
+    let drawn = drawn?;
+    drawable(lock)?;
+    let drawn = drawn.take(&lock.0).map_err(|error| {
         noted("store", &error);
         Refused::new("store")
     })?;
@@ -180,8 +198,10 @@ pub(crate) fn authorities(
     lock: &mut OwnerLock,
     count: usize,
 ) -> VecDeque<Result<super::binding::Draw, Refused>> {
+    let admitted = drawable(lock);
     (0..count)
         .map(|_| {
+            admitted.clone()?;
             let pair = crate::storage::gate_fixture::own();
             catch_unwind(AssertUnwindSafe(|| super::binding::draw(&mut lock.0, pair)))
                 .map_err(|_| Refused::new("store"))

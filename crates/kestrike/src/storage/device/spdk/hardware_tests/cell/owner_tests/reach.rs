@@ -935,3 +935,57 @@ fn a_read_step_failure_under_a_fill_s_outstanding_writes_closes_admission_and_se
         "the failing turn read the clock, which a turn reads ahead of its settlement"
     );
 }
+
+#[test]
+fn a_deferred_draw_is_not_taken_from_a_store_whose_removal_ended_behind_its_marker() {
+    let _assumed = crate::storage::device::assume_supplies(crate::bind::DeviceKind::Nvme);
+    use super::super::device::Sessions;
+    let scratch = super::super::device_tests::BuildScratch::new();
+    let dir = scratch.path();
+    super::super::binding::Record::sample().write(dir);
+    let path = super::super::binding::mappings_path(dir);
+    let mut single = crate::bind::Mappings::read_regular(&path).unwrap();
+    single.nvme = single.nvme.map(|nvme| crate::bind::NvmeBinding {
+        kind: crate::bind::DeviceKind::Nvme,
+        pci: (0x1d0f, 0xcd01),
+        serial: "AWS1F2E3D4C5B6A7980".into(),
+        ..nvme
+    });
+    single.write(&path).unwrap();
+    let mut lock = OwnerLock::acquire(dir).unwrap();
+    let store = dir.join(crate::soak::STORE_DIR);
+    let mut sessions = Sessions::new(&mut lock);
+    let refusals = |sessions: &mut Sessions<'_>| -> Vec<Option<Refused>> {
+        sessions.take().into_iter().map(Result::err).collect()
+    };
+    assert_eq!(sessions.draw(1), Ok(()));
+    assert!(
+        !store.exists(),
+        "premise: a single-reach draw leaves the store to its take"
+    );
+    assert_eq!(
+        refusals(&mut sessions),
+        [None, None],
+        "premise: a take enrolls the store"
+    );
+    assert_eq!(sessions.draw(1), Ok(()));
+    let script = vec![(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))];
+    let (cut, _) = scripted(script, Box::new(|_| {}), || owner::remove_store(dir));
+    assert_eq!(cut, Err(Cut::new("soak-store InputOutputError")));
+    assert_eq!(
+        state::read(dir, RETIRING).unwrap(),
+        Some(identity_of(&store)),
+        "premise: the removal ended with its marker naming the live store"
+    );
+    let records = || {
+        let names = std::fs::read_dir(&store).unwrap();
+        let mut names: Vec<_> = names.map(|entry| entry.unwrap().path()).collect();
+        names.sort();
+        let read = |path: std::path::PathBuf| (std::fs::read(&path).unwrap(), path);
+        names.into_iter().map(read).collect::<Vec<_>>()
+    };
+    let before = records();
+    let refused = Some(Refused::new("store"));
+    assert_eq!(refusals(&mut sessions), [refused.clone(), refused]);
+    assert_eq!(records(), before, "a take wrote the marked store");
+}
