@@ -13,6 +13,7 @@ use super::owner_tests::Scratch;
 use super::phases::{Plan, Ran, five_phases};
 use super::phases_tests::{SAMPLES, TAPE, WARM_TAPE, plan, planned, ran};
 use super::record::{Provenance, Released, Unjudged, ended, identity};
+use super::shape::TABLE_DEPTH;
 use super::sim::Sim;
 use super::state;
 use super::tape::Tape;
@@ -221,9 +222,9 @@ pub(crate) const WORKLOAD: &str = r#"{"kind":"made","inputs":[],
 "rates":{"concurrency":2,"requests_per_second":3,"miss_share":0.25,"raw_flush":false},
 "durations":{"steady_s":2,"saturation_s":1,"restart_span_s":3,"refill_cap_s":60},"seeds":[6,5]}"#;
 
-const GOLDEN_WORKLOAD: &[u8] =
+pub(crate) const GOLDEN_WORKLOAD: &[u8] =
     include_bytes!("../../../../../../../kestrike-tools/tests/measure/workload.json");
-const WARM_WORKLOAD: &[u8] = include_bytes!("fixtures/workload.json");
+pub(crate) const WARM_WORKLOAD: &[u8] = include_bytes!("fixtures/workload.json");
 
 fn sized_as(plan: Plan) -> Plan {
     let keys = 8 + 2;
@@ -508,6 +509,7 @@ pub(crate) fn provenance() -> Provenance {
         teardown: None,
         unstopped: false,
         io: None,
+        shape: None,
         cpus: cpus_of(Ok(CpuSet::from_cpus(&[0, 1, 2]).unwrap()), Ok(5)).unwrap(),
     }
 }
@@ -593,6 +595,7 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
         (&6.into(), &2.into(), &0.into())
     );
     assert!(record["verdict"].is_null() && record["cut"].is_null() && record["limit"].is_null());
+    assert_eq!(record.get("shape"), Some(&serde_json::Value::Null));
     assert_eq!(record["opens"].as_array().unwrap().len(), 3);
     assert_eq!(
         record["cpus"],
@@ -1439,7 +1442,8 @@ fn the_judge_starts_behind_published_samples_and_counts_only_inside_the_limit() 
 #[test]
 fn the_record_and_the_usage_text_state_the_io_bounds_of_an_attach() {
     let storage = plan().shape.storage(false).unwrap();
-    let io = io_shape(&storage).unwrap();
+    let arena = plan().shape.arena(TestPlatform::heap(4096));
+    let io = io_shape(&storage, &arena, TABLE_DEPTH).unwrap();
     let expected = serde_json::json!({
         "table_depth": 8,
         "queue_depth_requested": 10,
@@ -1493,12 +1497,13 @@ fn the_record_and_the_usage_text_state_the_io_bounds_of_an_attach() {
 #[test]
 fn the_record_line_stays_within_4096_bytes_whatever_a_step_reports() {
     let storage = plan().shape.storage(false).unwrap();
+    let arena = plan().shape.arena(TestPlatform::heap(4096));
     let scratch = Scratch::new();
     let inputs = inputs(scratch.path());
     let ran = whole(&scratch);
     let long = "\u{e9}".repeat(40_000);
     let noted = Provenance {
-        io: io_shape(&storage).ok(),
+        io: io_shape(&storage, &arena, TABLE_DEPTH).ok(),
         limit_reached: true,
         unstopped: true,
         teardown: Some(long.clone()),
@@ -1523,7 +1528,7 @@ fn the_record_line_stays_within_4096_bytes_whatever_a_step_reports() {
         );
     }
     let judged = Provenance {
-        io: io_shape(&storage).ok(),
+        io: io_shape(&storage, &arena, TABLE_DEPTH).ok(),
         ..provenance()
     };
     let judge = || Err(unjudged(long.clone()));
@@ -1543,13 +1548,14 @@ fn the_record_line_stays_within_4096_bytes_whatever_a_step_reports() {
 #[test]
 fn the_record_line_stays_within_4096_bytes_where_every_note_is_escaped() {
     let storage = plan().shape.storage(false).unwrap();
+    let arena = plan().shape.arena(TestPlatform::heap(4096));
     let scratch = Scratch::new();
     let inputs = inputs(scratch.path());
     let unstarted = || -> Result<Vec<String>, Unjudged> { panic!("the judge started") };
     for (one, width) in [("\u{1}", 6), ("\"", 2), ("\\", 2), ("\n", 2), ("\u{e9}", 2)] {
         let long = one.repeat(40_000);
         let noted = Provenance {
-            io: io_shape(&storage).ok(),
+            io: io_shape(&storage, &arena, TABLE_DEPTH).ok(),
             limit_reached: true,
             unstopped: true,
             teardown: Some(long.clone()),
