@@ -90,6 +90,15 @@ pub(crate) trait Units {
     fn stop(&mut self, unit: &str, limit_us: u64) -> Result<Stopped, String>;
 }
 
+/// `Runner` submits the cycle owner's transient service and supplies the deadline for its open record.
+pub(crate) trait Runner: Units {
+    fn run(&mut self, words: &[String]) -> Result<(), Unlaunched>;
+
+    fn deadline(&self) -> Result<u64, String>;
+
+    fn shows(&mut self, unit: &str, state: &Path, ordinal: u64) -> Result<bool, String>;
+}
+
 pub(crate) fn prefix(base: &Base) -> String {
     format!("{}-{}-", base.run, base.cycle)
 }
@@ -611,12 +620,6 @@ impl Systemd {
         Self { limit_s }
     }
 
-    pub(crate) fn deadline(&self) -> Result<u64, String> {
-        (clock_us().zip(self.limit_s.checked_mul(1_000_000)))
-            .and_then(|(now, window)| now.checked_add(window))
-            .ok_or_else(|| "the clock".to_owned())
-    }
-
     pub(crate) fn ran(
         &self,
         program: &str,
@@ -631,8 +634,16 @@ impl Systemd {
         command.args(words);
         ran(program, command, listing, (&mut clock_us, limit_us)).map_err(String::from)
     }
+}
 
-    pub(crate) fn run(&mut self, words: &[String]) -> Result<(), Unlaunched> {
+impl Runner for Systemd {
+    fn deadline(&self) -> Result<u64, String> {
+        (clock_us().zip(self.limit_s.checked_mul(1_000_000)))
+            .and_then(|(now, window)| now.checked_add(window))
+            .ok_or_else(|| "the clock".to_owned())
+    }
+
+    fn run(&mut self, words: &[String]) -> Result<(), Unlaunched> {
         let limit_us = self.deadline().map_err(Unlaunched::Unstarted)?;
         let mut command = system_tool("systemd-run").map_err(Unlaunched::Unstarted)?;
         command.args(words);
@@ -643,10 +654,8 @@ impl Systemd {
             (&mut clock_us, limit_us),
         ))
     }
-}
 
-impl Systemd {
-    pub(crate) fn shows(&mut self, unit: &str, state: &Path, ordinal: u64) -> Result<bool, String> {
+    fn shows(&mut self, unit: &str, state: &Path, ordinal: u64) -> Result<bool, String> {
         match self.ran("systemctl", &show_words(unit), (true, u64::MAX))? {
             (status, text) if status.success() => Ok(own_unit(&text, state, ordinal)),
             (status, _) => Err(format!("systemctl show {unit}: {status}")),

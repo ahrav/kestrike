@@ -27,8 +27,8 @@ use super::rules::{Case, Event, Opening, Peer};
 use super::state;
 use super::tools::{children_awaited, limits_as_errors, sha256_of};
 use super::units::{
-    OWNER_CASE, POLL, Systemd, Units, Unlaunched, awaited, cased_words, ended, none_above, prefix,
-    ready_digest, ready_name, ready_record, stop_exit, unit_name,
+    OWNER_CASE, POLL, Runner, Systemd, Units, Unlaunched, awaited, cased_words, ended, none_above,
+    prefix, ready_digest, ready_name, ready_record, stop_exit, unit_name,
 };
 use crate::net::serving::Serving;
 use crate::storage::os::clock_ticks;
@@ -188,10 +188,6 @@ pub(crate) trait Owner: Steps {
         serial: &str,
         whole: Option<&Recorded>,
     ) -> Result<Recorded, String>;
-
-    fn releases_whole(&self) -> bool {
-        true
-    }
 }
 
 pub(crate) type Kind<'k> = &'k dyn Fn(Binder, Option<&str>) -> Result<Box<dyn Owner>, String>;
@@ -230,10 +226,6 @@ impl Owner for Binder {
         whole: Option<&Recorded>,
     ) -> Result<Recorded, String> {
         Binder::release_under(self, lock, serial, whole)
-    }
-
-    fn releases_whole(&self) -> bool {
-        false
     }
 }
 
@@ -461,9 +453,8 @@ fn settled(
     binder: &dyn Owner,
     serial: &str,
     whole: Option<&Recorded>,
-    limit_us: u64,
+    timed: (&mut dyn FnMut() -> Option<u64>, u64),
 ) -> (String, Result<(), String>) {
-    let timed: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut clock_us, limit_us);
     settled_on(binder, serial, whole, timed, (kernel_read, unrecorded_read))
 }
 
@@ -479,7 +470,7 @@ pub(crate) fn settled_on(
 ) -> (String, Result<(), String>) {
     let dir = binder.state_dir();
     let (step, read) = settle_held(dir, serial, binder.host().instance_and_boot(), binder);
-    let whole = caller.or(read.as_ref().filter(|_| binder.releases_whole()));
+    let whole = caller.or(read.as_ref());
     let clock = std::cell::RefCell::new(clock);
     let tick = || {
         let mut clock = clock.borrow_mut();
@@ -550,8 +541,13 @@ pub(crate) fn settled_by(
     }
 }
 
-fn released(binder: &dyn Owner, serial: &str, whole: Option<&Recorded>, limit_us: u64) -> bool {
-    let settled = settled(binder, serial, whole, limit_us);
+fn released(
+    binder: &dyn Owner,
+    serial: &str,
+    whole: Option<&Recorded>,
+    timed: (&mut dyn FnMut() -> Option<u64>, u64),
+) -> bool {
+    let settled = settled(binder, serial, whole, timed);
     released_by(settled, &mut std::io::stdout().lock())
 }
 
@@ -843,6 +839,25 @@ pub(crate) fn still_last(dir: &Path, ordinal: u64, _lock: &OwnerLock) -> Result<
     }
 }
 
+/// `held_last` returns `(lock, env)` when `ordinal` identifies the last start under `lock`. Otherwise it publishes
+/// the open refusal with the code from [`still_last`], calls `teardown(env)`, drops `lock` and returns `None`.
+pub(crate) fn held_last<E>(
+    base: &Base,
+    ordinal: u64,
+    (lock, env): (OwnerLock, E),
+    teardown: impl FnOnce(E) -> Result<(), String>,
+) -> Option<(OwnerLock, E)> {
+    let Err(refused) = still_last(&base.state, ordinal, &lock) else {
+        return Some((lock, env));
+    };
+    open_published(base, ordinal, &refusal(&refused.code), &mut state::publish);
+    if let Err(unfinished) = teardown(env) {
+        eprintln!("cell: {unfinished}");
+    }
+    drop(lock);
+    None
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Untaken {
     Custody(Untenured),
@@ -1016,19 +1031,13 @@ fn tenure(
         }
     };
     drop(lock);
-    let Some((mut lock, env)) =
-        hand.attached(binder.bound(dir, &binding, &boot, shape.cpus), &binding)
+    let Some((lock, env)) = hand.attached(binder.bound(dir, &binding, &boot, shape.cpus), &binding)
     else {
         return false;
     };
-    if let Err(refused) = still_last(dir, ordinal, &lock) {
-        noted(&refusal(&refused.code));
-        if let Err(unfinished) = unbound(env) {
-            eprintln!("cell: {unfinished}");
-        }
-        drop(lock);
+    let Some((mut lock, env)) = held_last(base, ordinal, (lock, env), unbound) else {
         return false;
-    }
+    };
     if let Err(refused) = taken(dir, ordinal, &boot, hand.early) {
         eprintln!("cell: {}", refused.why());
         noted(&refusal("custody"));
@@ -1524,36 +1533,57 @@ fn launched(
     let custody = || marked(dir, &boot);
     let handed = |serial: &str, whole: Option<&Recorded>| {
         window(&mut clock_us, base.limit_s)
-            .is_some_and(|limit| released(binder, serial, whole, limit))
+            .is_some_and(|limit| released(binder, serial, whole, (&mut clock_us, limit)))
     };
-    let wrote = held_to(device.step, device.bound.as_ref(), bound.as_ref().ok())
-        .filter(|_| binder.releases_whole())
-        .cloned();
+    let wrote = held_to(device.step, device.bound.as_ref(), bound.as_ref().ok()).cloned();
     let release = |made: Option<&Recorded>| {
         handed(handed_serial(&device.serial, made), made.or(wrote.as_ref()))
     };
     if let Some(exit) = prelaunch(bound, custody, release) {
         return exit;
     }
+    let admitted = (device.serial.as_str(), wrote.as_ref());
+    submitted(
+        var,
+        binder,
+        (base, ordinal, &executable),
+        admitted,
+        units,
+        &clock_us,
+    )
+}
+
+/// `submitted` launches the owner of start `ordinal` as one unit with the kind's variables and waits for its open
+/// record. On a launch, deadline or open-record failure, `submitted` passes [`unwound`] a callback that releases
+/// `serial` against `wrote`.
+pub(crate) fn submitted(
+    var: Var<'_>,
+    binder: &dyn Owner,
+    (base, ordinal, executable): (&Base, u64, &Path),
+    (serial, wrote): (&str, Option<&Recorded>),
+    units: &mut impl Runner,
+    clock: &dyn Fn() -> Option<u64>,
+) -> i32 {
+    let dir = base.state.as_path();
     let mut env = unit_env(var, ordinal);
     env.extend(binder.passed());
     if no_iommu_allowed() {
         env.push(("KESTRIKE_ALLOW_NO_IOMMU".to_owned(), "1".to_owned()));
     }
     let unit = unit_name(base, ordinal);
-    let words = cased_words(&unit, base.limit_s, &env, &executable, binder.case());
+    let words = cased_words(&unit, base.limit_s, &env, executable, binder.case());
     let ran = units.run(&words);
     let unlaunched = ran.as_ref().err().cloned();
     let opened = ran
         .map_err(|unlaunched| unlaunched.to_string())
         .and_then(|()| units.deadline())
-        .and_then(|limit| awaited((dir, base, ordinal), units, (&mut clock_us, limit)));
+        .and_then(|limit| awaited((dir, base, ordinal), units, (&mut || clock(), limit)));
     if opened_by(opened, &mut std::io::stdout().lock()) {
         return 0;
     }
     let ceasing = ceasing(unlaunched.as_ref(), || units.shows(&unit, dir, ordinal));
-    let release = |limit| released(binder, &device.serial, wrote.as_ref(), limit);
-    if let Err(why) = unwound(ceasing, (units, base, ordinal), &mut clock_us, release) {
+    let release = |limit| released(binder, serial, wrote, (&mut || clock(), limit));
+    if let Err(why) = unwound(ceasing, (units, base, ordinal), &mut || clock(), release) {
         eprintln!("cell: {why}");
     }
     1
@@ -1591,7 +1621,7 @@ pub(crate) fn stop_by(
     };
     let boot = boot_id();
     let custody = (boot.as_deref(), no_iommu_allowed());
-    let release = |serial: &str, limit| released(&*binder, serial, None, limit);
+    let release = |serial: &str, limit| released(&*binder, serial, None, (&mut clock_us, limit));
     stop_run(base, units, clock, release, custody)
 }
 

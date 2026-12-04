@@ -15,11 +15,11 @@ use super::owner_tests::Scratch;
 use super::state;
 use super::tools::Watched;
 use super::units::{
-    LISTING_BYTES, Listing, Live, OWNER_CASE, Ran, Stopped, Systemd, TOOL_PATH, Units, Unlaunched,
-    Waited, awaited, census, closed, ended, jobs_words, launched, list_words, live_units, named,
-    none_above, over_budget, own_unit, pending_ready_record, queued_units, ran, ready_digest,
-    ready_record, reaped, run_words, show_words, stop_exit, stop_status, stop_timeout_ms,
-    stop_words, system_tool, unit_name, waited,
+    LISTING_BYTES, Listing, Live, OWNER_CASE, Ran, Runner, Stopped, Systemd, TOOL_PATH, Units,
+    Unlaunched, Waited, awaited, census, closed, ended, jobs_words, launched, list_words,
+    live_units, named, none_above, over_budget, own_unit, pending_ready_record, queued_units, ran,
+    ready_digest, ready_record, reaped, run_words, show_words, stop_exit, stop_status,
+    stop_timeout_ms, stop_words, system_tool, unit_name, waited,
 };
 
 #[derive(Default)]
