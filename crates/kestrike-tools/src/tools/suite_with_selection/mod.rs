@@ -69,7 +69,10 @@
 //! a pipe does not wait, and it looks for a stop signal ahead of each piece and every 20 ms while the
 //! stream takes none, through the crate's [`writable`](crate::stream::writable). A stop then gives up
 //! what is left to write: it reaches the command that runs as above, and where it arrives behind the last
-//! command it ends the tool the same way. A stream that reports an error or a hang-up, a `poll` that
+//! command it ends the tool the same way. The tool reads the stop record at those two places alone, a
+//! pass over a running command and a write. A stop that arrives behind the tool's last write, while it
+//! removes its directory, changes nothing: the four commands have ended and their line is written, and
+//! the tool ends with the status that line names, as the reference script does. A stream that reports an error or a hang-up, a `poll` that
 //! fails, and a stream opened for reading alone do not wait: the write that follows fails, with the end
 //! stated below.
 //!
