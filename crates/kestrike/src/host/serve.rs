@@ -751,8 +751,6 @@ fn record_line<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
 ///   cause named a later tenure. Under this row and the row before it, a `Deposed` verdict with no later tenure
 ///   named finds no exit here, and the tenure's duties rerun it ([`Rerun::Withdrawn`]);
 /// - a withdrawal for a planned exit (`Cause::Planned`), open or closed, reruns ([`Rerun::Planned`]);
-/// - every other withdrawal, and a closed authority with no cause, reruns ([`Rerun::Withdrawn`]). A deposing
-///   command status is one: the Report that judges its holder is the next incarnation's first.
 ///
 /// `ended` inlines into its caller, so a serving turn that shows no exit reads the owner's poisoned, lost and
 /// authority state in place; the rows of a withdrawn or closed authority stay out of line.

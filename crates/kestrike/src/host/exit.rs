@@ -39,9 +39,6 @@ pub enum Exit {
     Refused(Refusal),
     /// The role read found the volume retired ([`Role::Retired`](super::Role::Retired)). The process parks.
     Retired,
-    /// A setup failure: an unreadable configuration, a storage whose facade was already issued, a volume attach,
-    /// storage facade, registration, owner endpoint or coverage install that refused the bring-up's inputs after the
-    /// sequence returned its tenure, or a waiting role given a fencer that had connected. The process ends.
     Fault(String),
 }
 
