@@ -699,7 +699,7 @@ pub fn check_classes(record: &Object, ctx: &Context) -> Result<Object, Refusal> 
         && bound.iter().all(|name| held.contains(&name)))
     {
         return Err(Refusal::refused(text!(
-            "readiness.py binds failure classes to the acceptance classes ",
+            "readiness binds failure classes to the acceptance classes ",
             listed(&bound),
             ", and the acceptance record holds ",
             listed(held.iter().copied())
