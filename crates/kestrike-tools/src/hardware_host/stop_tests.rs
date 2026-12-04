@@ -8,6 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::fs;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -207,12 +208,17 @@ fn a_member_runs_while_any_of_its_tasks_runs() {
         (300, ["T", "T"].as_slice()),
         (301, &["T", "R"]),
         (302, &["Z"]),
+        (303, &["Z", "S"]),
+        (304, &["Z", "T"]),
         (400, &["R"]),
     ] {
         let pgid = if pid < 400 { 300 } else { 400 };
         short(&proc, pid, states[0], pgid, states);
     }
-    assert_eq!(group_running(300, &proc).expect("read"), integers(&[301]));
+    assert_eq!(
+        group_running(300, &proc).expect("read"),
+        integers(&[301, 303])
+    );
     assert_eq!(group_running(400, &proc).expect("read"), integers(&[400]));
     assert_eq!(group_running(500, &proc).expect("read"), []);
 }
@@ -1113,13 +1119,16 @@ fn an_ended_leader_whose_tasks_cannot_be_read_is_an_error() {
     );
     short(&scratch.0.join("unlisted"), pid + 1, "S", pid, &["S"]);
     assert!(
-        matches!(
-            group_alive(&leader, &scratch.0.join("unlisted")),
-            Err(CustodyError::Processes(_))
-        ),
-        "the leader is judged ahead of the scan for other members"
+        group_alive(&leader, &scratch.0.join("unlisted")).expect("read"),
+        "a living member beside a leader whose tasks cannot be listed proves the group alive"
     );
     fs::remove_dir_all(scratch.0.join(format!("unlisted/{}", pid + 1))).expect("removed");
+    let untasked = table("untasked");
+    fs::remove_dir(&untasked).expect("removed");
+    assert!(
+        !group_alive(&leader, &scratch.0.join("untasked")).expect("read"),
+        "a leader in `Z` whose task directory is absent holds no task"
+    );
     let padded = scratch.0.join(format!("padded/0{pid}"));
     fs::create_dir_all(padded.join("task")).expect("made");
     let record = format!("{pid} (kestrike) S 1 {pid} {pid} 0 -1\n");
@@ -1182,11 +1191,11 @@ fn an_ended_leader_whose_tasks_cannot_be_read_is_an_error() {
         group_alive(&leader, &scratch.0.join("unread-member")).expect("read"),
         "a living member beside the unreadable one proves the group alive"
     );
-    spelled("forked", &plain, "Z", &["Z"]);
-    short(&scratch.0.join("forked"), pid + 1, "S", pid, &["S"]);
+    spelled("beside-ended", &plain, "Z", &["Z"]);
+    short(&scratch.0.join("beside-ended"), pid + 1, "S", pid, &["S"]);
     assert!(
-        group_alive(&leader, &scratch.0.join("forked")).expect("read"),
-        "a member that the leader forked is found by the scan behind the leader's read"
+        group_alive(&leader, &scratch.0.join("beside-ended")).expect("read"),
+        "a member beside an ended leader reads as a living group"
     );
     let (mut case, mut held) = (case(None), Vec::new());
     let failed = custody(&scratch, &boot(&scratch), &scratch.0.join("unlisted")).hold(
@@ -1203,6 +1212,180 @@ fn an_ended_leader_whose_tasks_cannot_be_read_is_an_error() {
         "{failed:?}"
     );
     assert!(held.is_empty());
+}
+
+/// `entry_named` writes a record whose process ID and group field are both `pid`, in state `state`,
+/// at `<proc>/<name>/stat`, with one task record per `tasks` entry under `<proc>/<name>/task/`;
+/// `unreadable` writes a directory in the record's place.
+fn entry_named(proc: &Path, name: &str, pid: u32, state: &str, tasks: &[&str], unreadable: bool) {
+    let entry = proc.join(name);
+    fs::create_dir_all(entry.join("task")).expect("made");
+    let line = |id: u32, state: &str| format!("{id} (kestrike) {state} 1 {pid} {pid} 0 -1\n");
+    if unreadable {
+        fs::create_dir(entry.join("stat")).expect("a directory as the record");
+    } else {
+        fs::write(entry.join("stat"), line(pid, state)).expect("written");
+    }
+    for (n, task) in tasks.iter().enumerate() {
+        let id = pid + 100 * u32::try_from(n).expect("a few tasks");
+        let directory = entry.join("task").join(id.to_string());
+        fs::create_dir(&directory).expect("made");
+        fs::write(directory.join("stat"), line(id, task)).expect("written");
+    }
+}
+
+fn listed_ahead(proc: &Path, name: &str, other: &str) -> bool {
+    let names: Vec<_> = fs::read_dir(proc)
+        .expect("listed")
+        .map(|entry| entry.expect("listed").file_name())
+        .collect();
+    let at = |wanted: &str| {
+        names
+            .iter()
+            .position(|name| name.as_bytes() == wanted.as_bytes())
+            .expect("listed")
+    };
+    at(name) < at(other)
+}
+
+#[test]
+fn an_unreadable_spelling_of_the_leader_leaves_the_answer_to_the_spelling_beside_it() {
+    let scratch = Scratch::new("stop-spellings");
+    let child = started("/bin/sleep", &["600"], 0);
+    let leader = Leader::new(&child).expect("the child leads its group");
+    let pid = child.id();
+    let (plain, padded) = (pid.to_string(), format!("0{pid}"));
+    for (state, tasks, alive) in [("S", ["S"], true), ("Z", ["Z"], false)] {
+        let mut orders = Vec::new();
+        for (unread, other) in [(&plain, &padded), (&padded, &plain)] {
+            let proc = scratch.0.join(format!("{state}-{unread}"));
+            entry_named(&proc, &plain, pid, state, &tasks, unread == &plain);
+            entry_named(&proc, &padded, pid, state, &tasks, unread == &padded);
+            orders.push(listed_ahead(&proc, unread, other));
+            let answer = group_alive(&leader, &proc);
+            let row = format!("{unread} unreadable beside {other} in {state}");
+            if alive {
+                assert!(answer.expect("read"), "{row}");
+            } else {
+                assert!(
+                    matches!(&answer, Err(CustodyError::Processes(_))),
+                    "{row}: {answer:?}"
+                );
+            }
+        }
+        assert_ne!(
+            orders[0], orders[1],
+            "the unreadable spelling lists first in one table and last in the other"
+        );
+    }
+}
+
+#[test]
+fn an_entry_under_the_leader_s_pid_lives_by_its_own_record() {
+    let scratch = Scratch::new("stop-own-entry");
+    let child = started("/bin/sleep", &["600"], 0);
+    let leader = Leader::new(&child).expect("the child leads its group");
+    let pid = child.id();
+    for name in [pid.to_string(), format!("0{pid}")] {
+        for (state, alive) in [("S", true), ("Z", false)] {
+            let proc = scratch.0.join(format!("{state}-{name}"));
+            entry_named(&proc, &name, pid, state, &[state], false);
+            assert_eq!(
+                group_alive(&leader, &proc).expect("read"),
+                alive,
+                "{name} in {state}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_unreadable_member_beside_an_ended_leader_leaves_the_answer_to_a_living_member() {
+    let scratch = Scratch::new("stop-unread-member");
+    let child = started("/bin/sleep", &["600"], 0);
+    let leader = Leader::new(&child).expect("the child leads its group");
+    let pid = child.id();
+    let (first, second) = ((pid + 1).to_string(), (pid + 2).to_string());
+    let alone = scratch.0.join("alone");
+    entry_named(&alone, &pid.to_string(), pid, "Z", &["Z"], false);
+    entry_named(&alone, &first, pid, "S", &["S"], true);
+    let answer = group_alive(&leader, &alone);
+    assert!(
+        matches!(&answer, Err(CustodyError::Processes(_))),
+        "{answer:?}"
+    );
+    let mut orders = Vec::new();
+    for (unread, living) in [(&first, &second), (&second, &first)] {
+        let proc = scratch.0.join(format!("unread-{unread}"));
+        entry_named(&proc, &pid.to_string(), pid, "Z", &["Z"], false);
+        entry_named(&proc, &first, pid, "S", &["S"], unread == &first);
+        entry_named(&proc, &second, pid, "S", &["S"], unread == &second);
+        orders.push(listed_ahead(&proc, unread, living));
+        assert!(
+            group_alive(&leader, &proc).expect("read"),
+            "{unread} unreadable beside {living}"
+        );
+    }
+    assert_ne!(
+        orders[0], orders[1],
+        "the living member lists ahead of the unreadable one in one table and behind it in the other"
+    );
+}
+
+/// `serve` waits up to ten seconds on the monotonic clock for a reader of the FIFO at `fifo`, then
+/// writes `line` to it and, before it closes the FIFO, renames `record` over the FIFO's name and
+/// `member` to `joined`; it returns whether a reader came.
+fn serve(fifo: &Path, line: &str, record: &Path, member: &Path, joined: &Path) -> bool {
+    let end = Instant::now() + Duration::from_secs(10);
+    let mut writer = loop {
+        match fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(fifo)
+        {
+            Ok(writer) => break writer,
+            Err(error) if error.raw_os_error() == Some(libc::ENXIO) && Instant::now() < end => {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Err(error) if error.raw_os_error() == Some(libc::ENXIO) => return false,
+            Err(error) => panic!("the FIFO opens: {error}"),
+        }
+    };
+    io::Write::write_all(&mut writer, line.as_bytes()).expect("written");
+    fs::rename(record, fifo).expect("the record replaces the FIFO");
+    fs::rename(member, joined).expect("the member joins the table");
+    true
+}
+
+#[test]
+fn a_member_that_joins_the_table_behind_the_first_pass_proves_the_group_alive() {
+    let scratch = Scratch::new("stop-second-pass");
+    let child = started("/bin/sleep", &["600"], 0);
+    let leader = Leader::new(&child).expect("the child leads its group");
+    let pid = child.id();
+    let (proc, staged) = (scratch.0.join("proc"), scratch.0.join("staged"));
+    short(&proc, pid, "Z", pid, &["Z"]);
+    short(&staged, pid, "Z", pid, &[]);
+    short(&staged, pid + 1, "S", pid, &["S"]);
+    let fifo = proc.join(format!("{pid}/stat"));
+    fs::remove_file(&fifo).expect("removed");
+    let name = std::ffi::CString::new(fifo.as_os_str().as_bytes()).expect("no NUL");
+    // SAFETY: `name` is a NUL-terminated path that lives across the call.
+    let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
+    assert_eq!(made, 0, "mkfifo: {}", io::Error::last_os_error());
+    let line = format!("{pid} (kestrike) Z 1 {pid} {pid} 0 -1\n");
+    let record = staged.join(format!("{pid}/stat"));
+    let (member, joined) = (
+        staged.join((pid + 1).to_string()),
+        proc.join((pid + 1).to_string()),
+    );
+    let server = std::thread::spawn(move || serve(&fifo, &line, &record, &member, &joined));
+    let answer = group_alive(&leader, &proc);
+    assert!(
+        server.join().expect("the server returns"),
+        "the leader's record is read"
+    );
+    assert!(answer.expect("read"));
 }
 
 #[test]
@@ -1396,23 +1579,51 @@ fn a_failed_write_for_an_id_nested_to_the_reader_s_depth_names_the_case_by_its_d
             value = items.pop().unwrap_or(Value::Null);
         }
     }
+    let readable = custody(&scratch, &boot(&scratch), &proc);
+    let mut deep = Value::Array(Vec::new());
+    for _ in 1..crate::json::MAX_DEPTH {
+        deep = Value::Array(vec![deep]);
+    }
+    let mut entry = Object::new();
+    entry.insert("id", deep);
+    let marked = readable
+        .mark_custody(7, &mut entry, Some(&given))
+        .expect("marked");
+    let expected = format!(
+        "the case whose id nests {depth} levels or more's custody marker could not be written under {}: 'case' nests {depth} levels or more, so no custody marker is written",
+        scratch.0.join("custody").display(),
+        depth = crate::json::MAX_DEPTH
+    );
+    assert_eq!(
+        marked,
+        Marked::Failed(Text::from(expected.as_str())),
+        "a readable boot identity"
+    );
+    assert!(!scratch.0.join("custody").exists(), "no marker is written");
+    let mut value = entry.remove("id").expect("the id stands");
+    while let Value::Array(mut items) = value {
+        value = items.pop().unwrap_or(Value::Null);
+    }
     let mut shallow = Value::Array(Vec::new());
     for _ in 1..crate::json::MAX_DEPTH - 1 {
         shallow = Value::Array(vec![shallow]);
     }
     let mut entry = Object::new();
-    entry.insert("id", shallow.clone());
-    let Marked::Failed(named) = unbooted
+    entry.insert("id", shallow);
+    let marked = unbooted
         .mark_custody(7, &mut entry, Some(&given))
-        .expect("marked")
-    else {
-        panic!("the failed write is returned");
-    };
-    assert!(
-        named
-            .to_str()
-            .expect("UTF-8")
-            .starts_with(crate::python::str_of(&shallow).to_str().expect("UTF-8")),
+        .expect("marked");
+    let levels = crate::json::MAX_DEPTH - 1;
+    let expected = format!(
+        "{}{}'s custody marker could not be written under {}: the boot identity at {} is unreadable, so no custody marker can be written",
+        "[".repeat(levels),
+        "]".repeat(levels),
+        scratch.0.join("custody").display(),
+        scratch.0.join("no-boot").display()
+    );
+    assert_eq!(
+        marked,
+        Marked::Failed(Text::from(expected.as_str())),
         "an id within the depth is written whole"
     );
 }

@@ -802,16 +802,12 @@ fn a_start_time_or_an_entry_name_that_reads_as_no_integer_ends_the_read() {
 /// and with no member recorded, the scan of group 800 reads the group field and holds the marker.
 #[test]
 fn a_group_field_and_a_start_time_of_unicode_decimal_digits_read_as_their_numbers() {
-    for members in [r#""800": 7"#, ""] {
+    for (members, group_field) in [
+        (r#""800": 7"#, "\u{668}\u{660}\u{661}"),
+        ("", "\u{668}\u{660}\u{660}"),
+    ] {
         let one = One::new("custody-unicode-fields", &group(800, members));
-        counted(
-            &one.proc(),
-            "800",
-            "S",
-            "\u{668}\u{660}\u{660}",
-            "\u{667}",
-            22,
-        );
+        counted(&one.proc(), "800", "S", group_field, "\u{667}", 22);
         let mut held = "process group 800 of p/r (episode e): c".to_owned();
         if members.is_empty() {
             held.push_str(&format!(

@@ -2,8 +2,10 @@
 //! given until no member runs or the limit has passed. SIGSTOP is the one signal this module sends,
 //! and it goes to the group of a child that its caller holds unreaped as the leader of a group of its
 //! own. The walks match the entries of that table against the IDs that `getpgid` and `killpg` give
-//! and take, and read an absent or unreadable record as a process gone, so a caller that stops a live
-//! group passes a procfs mount for its own PID namespace that exposes every member of the group to
+//! and take. [`group_running`] and the census of [`Custody::mark_custody`] read an absent or
+//! unreadable record as a process gone; [`group_alive`] reads an absent record as a process gone and
+//! returns an unreadable one as an error where no member proved the group alive. A caller that stops a
+//! live group passes a procfs mount for its own PID namespace that exposes every member of the group to
 //! the caller. A hidden member can make a running group appear stopped or a live group appear gone.
 
 use std::fmt;
@@ -184,92 +186,118 @@ pub fn stopped(
     }
 }
 
-/// `group_alive` returns `true` when at least one member of the group that `leader` leads counts in
-/// `proc`; the group's ID is the held leader's PID. `group_alive` searches a single listing of `proc`
-/// for names that parse as that PID and returns `true` on the first entry that satisfies
-/// [`leader_lives`], trying the plain decimal name when the listing has no match. If every leader
-/// check returns `false`, `group_alive` scans for members by the membership rule of
-/// [`group_running`], and a member other than `leader` counts in any state; where no member counts
-/// and a listed entry's record read failed other than as absent, it returns that failure. For a live
-/// group, `proc` is the procfs of the caller's own PID namespace mounted so that every group member
-/// is visible to the caller; a hidden member reads as a process gone.
+/// `group_alive` returns whether a member of `leader`'s group lives in `proc`; the group's ID is the
+/// held leader's PID. It makes one pass over `proc`, and a second where the first found no living
+/// member:
+///
+/// 1. A pass lists `proc` once and reads the `stat` record of each listed entry whose name reads as a
+///    PID. The pass skips records that return `ENOENT` or `ESRCH`. For other read errors, the pass
+///    keeps only the first error and continues. An entry whose group field equals the leader's
+///    PID lives where its name reads as another PID, in any state, or where its name reads as the
+///    leader's PID and its state is other than exactly `Z` or `X`. For such a leader entry in state `Z`
+///    or `X`, the pass lists `<entry>/task/` and reads each task record the same way, and a task in a
+///    state other than exactly `Z` or `X` lives; a listing that fails with `ENOENT` or `ESRCH` holds no
+///    task. The pass handles other task-listing errors like record-read errors. If `proc` lists no name
+///    that reads as the leader's PID, the pass reads the plain decimal name the same way. The pass ends
+///    at the first living entry or task.
+/// 2. `group_alive` returns `true` where a pass found a living entry or task, otherwise the first
+///    error either pass kept, otherwise `false`.
+///
+/// The second pass narrows the window in which a member that hands over to a successor between a
+/// listing and a read goes unseen; a table that changes between the two passes can still hide such a
+/// handoff. For a live group, `proc` is the procfs of the caller's own PID namespace, mounted so that
+/// the caller sees every process of the group.
 ///
 /// # Errors
 ///
-/// `group_alive` propagates errors from `process_root`, the listing of `proc`, [`leader_lives`] and
-/// the membership scan, and returns [`CustodyError::Processes`] for a listed entry whose record read
-/// failed where no member counts.
+/// `group_alive` returns [`CustodyError::Processes`] immediately if `proc` is empty or listing `proc`
+/// fails. It returns that variant with the first retained error if neither pass finds a living
+/// member. It immediately returns [`CustodyError::Undecodable`] for a record containing invalid UTF-8
+/// or [`CustodyError::Number`] for a non-integer group field.
 pub fn group_alive(leader: &Leader<'_>, proc: &Path) -> Result<bool, CustodyError> {
     let root = process_root(proc)?;
     let pgid = Integer::from(u64::from(leader.pid()));
-    let mut spellings: Vec<PathBuf> = listed(&root)
-        .map_err(CustodyError::Processes)?
-        .into_iter()
-        .filter(|name| {
-            let text = Text::from_os(name);
-            is_pid_name(&text) && pid(&text).ok().as_ref() == Some(&pgid)
-        })
-        .map(|name| root.join(name))
-        .collect();
-    if spellings.is_empty() {
-        spellings.push(root.join(leader.pid().to_string()));
-    }
-    for entry in &spellings {
-        if leader_lives(entry, &pgid)? {
+    let plain = leader.pid().to_string();
+    let mut failure = None;
+    for _ in 0..2 {
+        if pass(&root, &pgid, &plain, &mut failure)? {
             return Ok(true);
         }
     }
-    let mut unread = None;
-    for name in listed(&root).map_err(CustodyError::Processes)? {
+    failure.map_or(Ok(false), |error| Err(CustodyError::Processes(error)))
+}
+
+fn pass(
+    root: &Path,
+    pgid: &Integer,
+    plain: &str,
+    failure: &mut Option<io::Error>,
+) -> Result<bool, CustodyError> {
+    let mut listed_leader = false;
+    for name in listed(root).map_err(CustodyError::Processes)? {
         let text = Text::from_os(&name);
         if !is_pid_name(&text) {
             continue;
         }
-        let fields = match present_fields(&root.join(&name).join("stat")) {
-            Ok(Some(fields)) => fields,
-            Ok(None) => continue,
-            Err(CustodyError::Processes(error)) => {
-                unread.get_or_insert(error);
-                continue;
-            }
-            Err(error) => return Err(error),
-        };
-        if fields.len() >= 3 && number(&fields[2])? == pgid && pid(&text)? != pgid {
+        let is_leader = pid(&text)? == *pgid;
+        listed_leader |= is_leader;
+        if lives(&root.join(&name), pgid, is_leader, failure)? {
             return Ok(true);
         }
     }
-    unread.map_or(Ok(false), |error| Err(CustodyError::Processes(error)))
+    Ok(!listed_leader && lives(&root.join(plain), pgid, true, failure)?)
 }
 
-/// `leader_lives` reads the record at `<entry>/stat` through [`present_fields`] and, where it reads
-/// `Z` or `X`, lists `<entry>/task/` and reads the task records the same way. It returns `true` while
-/// the record or one of the tasks reads a state other than exactly `Z` or `X`: a thread group whose
-/// first thread ended keeps its other threads running under a leader that reads `Z`. A record that
-/// [`present_fields`] reads as absent counts as ended. `leader_lives` returns `false` if the leader
-/// record has fewer than three fields or its group field differs from `pgid`.
-///
-/// # Errors
-///
-/// `leader_lives` propagates errors from [`present_fields`] and `number` and returns
-/// [`CustodyError::Processes`] when the listing of the tasks fails.
-fn leader_lives(entry: &Path, pgid: &Integer) -> Result<bool, CustodyError> {
-    let Some(fields) = present_fields(&entry.join("stat"))? else {
+/// `is_leader` says whether the name of `entry` reads as the leader's PID.
+fn lives(
+    entry: &Path,
+    pgid: &Integer,
+    is_leader: bool,
+    failure: &mut Option<io::Error>,
+) -> Result<bool, CustodyError> {
+    let Some(fields) = kept(present_fields(&entry.join("stat")), failure)? else {
         return Ok(false);
     };
     if fields.len() < 3 || number(&fields[2])? != *pgid {
         return Ok(false);
     }
-    if !gone(&fields[0]) {
+    if !is_leader || !gone(&fields[0]) {
         return Ok(true);
     }
     let tasks = entry.join("task");
-    for name in listed(&tasks).map_err(CustodyError::Processes)? {
-        let task = present_fields(&tasks.join(name).join("stat"))?;
+    let names = match listed(&tasks) {
+        Ok(names) => names,
+        Err(error) => {
+            if !absent(&error) {
+                failure.get_or_insert(error);
+            }
+            return Ok(false);
+        }
+    };
+    for name in names {
+        let task = kept(present_fields(&tasks.join(name).join("stat")), failure)?;
         if task.is_some_and(|task| task.first().is_some_and(|state| !gone(state))) {
             return Ok(true);
         }
     }
     Ok(false)
+}
+
+fn kept(
+    read: Result<Option<Vec<Text>>, CustodyError>,
+    failure: &mut Option<io::Error>,
+) -> Result<Option<Vec<Text>>, CustodyError> {
+    match read {
+        Err(CustodyError::Processes(error)) => {
+            failure.get_or_insert(error);
+            Ok(None)
+        }
+        read => read,
+    }
+}
+
+fn absent(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::NotFound || error.raw_os_error() == Some(libc::ESRCH)
 }
 
 fn gone(state: &Text) -> bool {
