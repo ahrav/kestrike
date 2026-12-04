@@ -5,6 +5,7 @@ Usage:
   fold-decisions.py --write
   fold-decisions.py --landing
   fold-decisions.py --check
+  fold-decisions.py --joined
   fold-decisions.py --base BASE [--head TIP]
 
 A decision is one file, `docs/decisions/YYYY-MM-DD-HHMM-<slug>.md`: the UTC time of the decision, then a slug of
@@ -57,8 +58,34 @@ therefore adds entry files and leaves the record as the main branch held it. A c
 landed entry is a new entry file, and a head that reverts a landed change keeps the entry file that change
 brought.
 
-Exit 0 passes, 1 refuses, 2 gives no verdict: a Git failure, a BASE or TIP that names no commit, or two that
-share no history.
+`--joined` reads the commit at `HEAD` through Git and never the work tree, and holds it as the gate of a landing
+finds it. The commit's tree passes what `--check` passes. Where the commit is a landing's merge, the record also
+gives every entry file its bullet: a landing commits the fold with each of its merges, so no file waits behind
+one, and a file that does is refused by name. A landing's merge is a merge commit that stands on the main
+branch: a commit of two parents or more whose first parent is a commit of `origin/main`'s first-parent line,
+the commits that `origin/main` named one after the other, or a merge commit whose first parents reach that line
+through merge commits alone, as the merges of one landing stack. What either side changed plays no part: the
+merge of a head that already held the main branch's tip, which changes no path against the head, is a landing's
+merge and is refused for a file that waits. The merge that `origin/main` itself names is one too, so a run on
+the main branch's tip holds a landing's merge commit as the gate did. Every other commit is held as a head,
+whose entry files wait for their landing: a commit of one parent or none, and a merge commit that stands on a
+head's own commit, which takes the main branch or another head into that head. A merge commit in a clone with
+no `origin/main` is held as a landing's merge. A pull request's test merge has the shape of a landing's merge
+and waits with reason, so it is held with `--base` and never with `--joined`. So has a head that merges another
+head with `--no-ff` while it stands on a commit of the main branch's line: it is held as a landing's merge
+until the head holds a commit of its own ahead of the merge.
+
+The rule reads `origin/main`'s first-parent line as the main branch, which it is while each landing makes a
+merge commit: a landing merges with `--no-ff`. A landing that moves the main branch forward to a head's tip
+makes no commit and puts the head's own commits on that line, and the parents of a head's merge of the main
+branch mirror those of a landing's merge, so Git cannot tell the two apart there. A tip of one parent passes
+with its files named. A tip that is the head's merge of the main branch passed the gate as a head's merge, and
+once `origin/main` names it, it is held as a landing's merge and refused for each file that waits: `--landing`
+writes nothing at it, and the fold of the next landing writes the files. A landing's merge on top of such a tip
+is held as a head's merge, and passes with files waiting, until `origin/main` names the tip.
+
+Exit 0 passes, 1 refuses, 2 gives no verdict: a Git failure, a BASE, a TIP or a `HEAD` that names no commit, or
+a BASE and a TIP that share no history.
 """
 
 import argparse
@@ -96,7 +123,10 @@ HEAD_ADDS = ("a head adds its entry as a file docs/decisions/YYYY-MM-DD-HHMM-<sl
              "main holds it")
 LANDED = ("a landed entry file stays as it landed, also where a head reverts the change that brought it; a correction "
           "or a withdrawal is a new entry file that names the entry")
-
+# What a refusal of `--joined` says beside the file that waits.
+UNFOLDED = ("a landing runs `scripts/fold-decisions.py --landing` on each of its merges and commits the record with "
+            "the merge, a head merges another head on top of a commit of its own, and where the main branch moved "
+            "forward to a head's merge with no merge commit of a landing, the fold of the next landing writes the file")
 
 class Unjudged(Exception):
     """The program cannot give a verdict; the message says why."""
@@ -114,6 +144,19 @@ def git(*args):
     return result.stdout
 
 
+def named(name):
+    """Return the commit that name gives, or None where it names none."""
+    found = subprocess.run(("git", "--no-replace-objects", "rev-parse", "-q", "--verify", f"{name}^{{commit}}"),
+                           capture_output=True)
+    return found.stdout.decode().strip() if found.returncode == 0 else None
+
+
+def main_holds(commit):
+    """Say whether `origin/main` holds commit. A clone with no `origin/main` holds none."""
+    return subprocess.run(("git", "--no-replace-objects", "merge-base", "--is-ancestor", commit, UPSTREAM),
+                          capture_output=True).returncode == 0
+
+
 def taken_from_main():
     """Return the commit that the merge at `HEAD` merges in, where `origin/main` holds that commit, and else None.
 
@@ -121,13 +164,9 @@ def taken_from_main():
     commit of the main branch takes that branch into a head.
     """
     for name in ("MERGE_HEAD", "HEAD^2"):
-        other = subprocess.run(("git", "--no-replace-objects", "rev-parse", "-q", "--verify", f"{name}^{{commit}}"),
-                               capture_output=True)
-        if other.returncode == 0:
-            commit = other.stdout.decode().strip()
-            held = subprocess.run(("git", "--no-replace-objects", "merge-base", "--is-ancestor", commit, UPSTREAM),
-                                  capture_output=True)
-            return commit if held.returncode == 0 else None
+        commit = named(name)
+        if commit:
+            return commit if main_holds(commit) else None
     return None
 
 
@@ -332,6 +371,71 @@ def commit_of(name):
     return git("rev-parse", "--verify", "--end-of-options", f"{name}^{{commit}}").decode().strip()
 
 
+def waiting(found):
+    """Return the path of each entry file of found that its record gives no bullet."""
+    return [f"{ENTRIES}/{name}" for name, _ in found.bullets if name not in found.folded]
+
+
+def stands(found):
+    """Return what a passing run says of the tree that found holds; found has no finding."""
+    if found.text is None:
+        return "the tree holds no record and no entry file"
+    waits = waiting(found)
+    return (f"the record is the fold of the tree's {counted(len(found.bullets), 'entry file', 'entry files')}"
+            + (f" but for {', '.join(waits)}, which the fold of a landing adds" if waits else ""))
+
+
+def main_line():
+    """Return the commits of `origin/main`'s first-parent line, or None in a clone with no `origin/main`.
+
+    The line holds each commit that `origin/main` named: the commit it names, that commit's first parent and so on.
+    """
+    found = subprocess.run(("git", "--no-replace-objects", "rev-list", "--first-parent", UPSTREAM),
+                           capture_output=True)
+    return set(found.stdout.decode().split()) if found.returncode == 0 else None
+
+
+def stands_on(tip):
+    """Return how the merge tip stands, as (whether it is a landing's merge, the words for where it stands).
+
+    tip is a merge commit. It is a landing's merge where its first parent is a commit of `origin/main`'s
+    first-parent line or a merge commit whose first parents reach that line through merge commits alone, and in
+    a clone with no `origin/main`. A commit of one parent or none off that line ends the walk: a head made it,
+    and the merge is the head's.
+    """
+    main = main_line()
+    if main is None:
+        return True, "in a clone with no origin/main"
+    # Each row is a commit and its parents, from tip's first parent back along the first parents.
+    walk = git("rev-list", "--first-parent", "--parents", f"{tip}^1").decode().splitlines()
+    for at, (commit, *above) in enumerate(row.split() for row in walk):
+        if commit in main:
+            return True, ("a commit of origin/main's first-parent line" if at == 0 else
+                          "a merge commit whose first parents reach origin/main's first-parent line through merge "
+                          "commits alone")
+        if len(above) < 2:
+            break
+    return False, ("a commit that neither stands on origin/main's first-parent line nor reaches it through merge "
+                   "commits alone")
+
+
+def joined():
+    """Hold the commit at `HEAD` as `--joined` does; return (findings, the line a passing run prints)."""
+    tip, first, side = commit_of("HEAD"), named("HEAD^1"), named("HEAD^2")
+    lands = False
+    if side is None:
+        held = f"{tip[:12]} is no merge commit, so its entry files may wait for a landing"
+    else:
+        lands, where = stands_on(tip)
+        held = f"{tip[:12]} merges {side[:12]} into {first[:12]}, {where}, so it is held as " + (
+            "a landing's merge" if lands else "a head's merge and its entry files may wait for a landing")
+    found = judged(CommitTree(tip))
+    if found.findings:
+        return found.findings, held
+    return [(path, f"the record gives this file no bullet, and {held}; {UNFOLDED}")
+            for path in (waiting(found) if lands else ())], f"{held}: {stands(found)}"
+
+
 def verdict(args):
     """Run the mode args names; return (findings, the line a passing run prints)."""
     if args.base:
@@ -341,6 +445,8 @@ def verdict(args):
         findings = head_findings(old, new) + judged(new).findings
         added = counted(len(new.names()) - len(old.names()), "entry file", "entry files")
         return findings, f"{tip[:12]} adds {added} to the {len(old.names())} of its base and leaves the record as it is"
+    if args.joined:
+        return joined()
     root = Path(git("rev-parse", "--show-toplevel").decode().rstrip("\n"))
     taken = taken_from_main() if args.landing else None
     if taken:
@@ -349,11 +455,9 @@ def verdict(args):
     found = judged(WorkTree(root))
     held = counted(len(found.bullets), "entry file", "entry files")
     if found.findings or found.text is None:
-        return found.findings, "the tree holds no record and no entry file"
+        return found.findings, stands(found)
     if args.check:
-        waits = [f"{ENTRIES}/{name}" for name, _ in found.bullets if name not in found.folded]
-        return [], (f"the record is the fold of the tree's {held}"
-                    + (f" but for {', '.join(waits)}, which the fold of a landing adds" if waits else ""))
+        return [], stands(found)
     text = found.text if not found.bullets else (
         b"".join(found.standing) + b"".join(written for _, written in found.bullets) + fold_line(found.standing))
     if text == found.text:
@@ -370,12 +474,16 @@ def main(argv):
     parser.add_argument("--landing", action="store_true",
                         help="write as --write, but for a merge that takes the main branch into a head")
     parser.add_argument("--check", action="store_true", help="judge the work tree and write nothing")
+    parser.add_argument("--joined", action="store_true",
+                        help="judge the commit at HEAD, and as a landing's merge where it is a merge commit that "
+                             "stands on origin/main's first-parent line")
     parser.add_argument("--base", help="judge the commit of --head as a head that left the main branch, of which "
                                        "BASE is a commit, at the merge base of the two")
     parser.add_argument("--head", help="the head's commit, HEAD where it is left out")
     args = parser.parse_args(argv)
-    if (args.write, args.landing, args.check, bool(args.base)).count(True) != 1 or (args.head and not args.base):
-        parser.error("name one of --write, --landing, --check and --base BASE; --head goes with --base")
+    if ((args.write, args.landing, args.check, args.joined, bool(args.base)).count(True) != 1
+            or (args.head and not args.base)):
+        parser.error("name one of --write, --landing, --check, --joined and --base BASE; --head goes with --base")
     try:
         findings, passed = verdict(args)
     except Unjudged as error:

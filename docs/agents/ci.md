@@ -2134,10 +2134,26 @@ commits the record with the merge, so no change runs the fold for itself.
 merge that stands in the work tree, or else the merge commit at `HEAD`, where
 `origin/main` holds the commit it merges in. There it writes nothing, so a
 session that runs a landing's merge rules on its own merge of `main` keeps
-the record as `main` holds it. A merge that Git makes by moving the branch
-forward has no second side, and a landing that runs the fold only on a merge
-of two sides leaves that entry file waiting: `--check` names it, and the
-next fold writes it.
+the record as `main` holds it. A landing that runs the fold only where each
+side of its merge changed a path runs none for a head that already held
+`main`'s tip, and leaves that head's entry file waiting. `--check` names the
+file and passes. `--joined` goes by the commit the landing made: a merge
+commit is a landing's merge, whatever its sides changed, and `--joined`
+refuses it for the file at the landing's gate. A landing merges with
+`--no-ff`: the merge commit is what it commits the fold with, and
+`--joined` reads `origin/main`'s first-parent line as `main`, which that
+line is only while each landing makes a merge commit. Where Git moved
+`main` forward to a head's tip and made no commit, the head's own commits
+stand on that line. A tip of one parent passes `--joined` with the file
+named, and the next fold writes it. A tip that is the head's merge of
+`main` passed the gate as a head's merge, and once `origin/main` names it,
+the `push` run and the scheduled runs on `main` hold it as a landing's
+merge and refuse the file until the fold of the next landing writes it;
+`--landing` writes nothing at that tip. A landing's merge on top of such a
+tip, while `origin/main` still names the commit ahead of the tip, passes the
+gate with its files waiting, since the walk of first parents ends at the
+head's commit; once `origin/main` names the tip, the gate holds the merge as
+a landing's merge.
 
 `python3 scripts/fold-decisions.py --check` judges a work tree and writes
 nothing. It passes a record that is the fold of the entry files or of a part
@@ -2150,14 +2166,40 @@ of the two, the commit it left `main` at: the record is the same blob in
 both, every entry file of that commit stands unchanged in TIP, and TIP's
 tree passes `--check`.
 
+`python3 scripts/fold-decisions.py --joined` judges the commit at `HEAD`,
+read through Git, as the gate of a landing finds it. The commit's tree passes
+what `--check` passes. Where the commit is a landing's merge, the record also
+gives every entry file its bullet, and the run refuses each file that waits:
+a landing commits the fold with its merge. A landing's merge is a merge
+commit that stands on `main`: a commit of two parents or more whose first
+parent is a commit of `origin/main`'s first-parent line, the commits that
+`origin/main` named one after the other, or a merge commit whose first
+parents reach that line through merge commits alone, as the merges of one
+landing stack. What either side changed plays no part, so the merge of a
+head that already held `main`'s tip is one. So is the merge that
+`origin/main` itself names: the `push` run on `main` holds a landing's merge
+commit as its gate did. Every other commit passes with its waiting files named: a
+commit of one parent or none, and a merge commit that stands on a head's own
+commit, which is the head's merge of `main` or of another head. A merge
+commit in a clone with no `origin/main` is held as a landing's merge. A pull
+request's test merge has the shape of a landing's merge, so it is held to
+`--base` and never to `--joined`. A head that merges another head with
+`--no-ff` while it stands on a commit of `main`'s line has that shape too,
+and `--joined` refuses it until the head holds a commit of its own ahead of
+the merge.
+
 Three places run those checks. [The pre-push hook](#pre-push-checks) holds
 each pushed tip to `--base` with its merge base with `origin/main`.
 `scripts/test-agent-hooks.py`, which the `comment-policy` job runs in its
 `Hook regression tests` step and a landing's gate runs on the joined tree,
-holds the fold's cases and runs `--check` on its checkout. In a
-`pull_request` run it also holds the checkout, the pull request's test merge,
-to `--base HEAD^1`. The runs of that script are the fold's only runs in CI
-and at a landing's gate.
+holds the fold's cases and runs `--check` on its checkout. Outside a
+`pull_request` run it also holds the checkout's head to `--joined` and writes
+the verdict into its log, a line that opens `fold-decisions:` and says how
+the head was held; at a landing's gate and in the `push` run on `main` that
+is as a landing's merge. In a
+`pull_request` run it holds the checkout, the pull request's test merge, to
+`--base HEAD^1` in place of `--joined`. The runs of that script are the
+fold's only runs in CI and at a landing's gate.
 
 ## Lane evidence and flaky tests
 
@@ -2233,8 +2275,12 @@ pull request that cites a mutation report, follow
   the tree: it refuses a key the reader refuses, a judged kind that no entry
   holds, a pattern that matches no tracked file, a file that a `tools` entry
   and a `maps` entry both match, a `scripts/judge-*.py` that no `tools`
-  entry matches and a `verification/*/expected.json` that no `maps` entry
-  matches. The declarations of the barrier scan and the tag
+  entry matches, `scripts/fold-decisions.py` where no `tools` entry matches
+  it and a `verification/*/expected.json` that no `maps` entry
+  matches. The fold stands under `tools` with an empty `judges`: it decides
+  the decision record, which is no kind of the map, and a landing's gate
+  runs it through its self-test `scripts/test-agent-hooks.py`, so a change
+  to it changes a gate's command. The declarations of the barrier scan and the tag
   comparison stay records, and the case names the two. A tool's `judges`
   holds each kind its own commands decide, and a tool that starts each
   judging command of another tool, or loads it and calls the function that

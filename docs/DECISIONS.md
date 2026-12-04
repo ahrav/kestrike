@@ -1179,6 +1179,37 @@ every figure of spend.
   so the join waits only for the thread's exit. Turning the exit check off
   in the lane was not taken: it removes a check from the lane. The TSan step
   was not run for this change; review of pull request #2958 raised it.
+- 2026-12-04 10:13. `scripts/fold-decisions.py --joined` holds the commit at `HEAD` to the whole
+  fold where it is a landing's merge: there an entry file with no bullet in the
+  record is refused by name, and every other commit passes with its waiting
+  files named. A landing's merge is a merge commit whose first parent is a
+  commit of `origin/main`'s first-parent line or a merge commit whose first
+  parents reach that line through merge commits alone; what either side changed
+  plays no part, so the merge of a head that already held `main`'s tip is one,
+  and so is the merge that `origin/main` itself names. A merge commit that
+  stands on a head's own commit is the head's, of `main` or of another head, and
+  its files wait. `scripts/test-agent-hooks.py` runs the mode on its checkout
+  outside a `pull_request` run and writes the verdict into its log; in a
+  `pull_request` run the checkout, the test merge, stays held to
+  `--base HEAD^1`. Reason: `--check` passes a record that is the fold of a part
+  of the entry files, since a head brings its files unfolded, so it passes a
+  landing's merge whose fold was left out, and it was the one check that the
+  gate of a landing ran on the record. The merge 4ff34363987e on `main` is such
+  a merge: it holds three entry files with no bullet. A landing's merge and a
+  pull request's test merge have one shape, and Git cannot tell an unfolded one
+  from the other, so the run's event names the test merge. The first parent
+  names the landing's merge and not the side merged in: the rule of `--landing`,
+  a second parent that `origin/main` does not hold, passed the merge on `main`'s
+  tip in the `push` run, where `origin/main` holds both parents, and refused a
+  head that merges another head, which no fold of its own can satisfy beside
+  `--base`. The rule reads `origin/main`'s first-parent line as `main`, which it
+  is while each landing makes a merge commit, so a landing merges with
+  `--no-ff`: where `main` moved forward to a head's merge of `main`, the head's
+  commits stand on that line, the parents mirror those of a landing's merge,
+  and the tip that passed the gate as a head's merge is refused in the `push`
+  run until the next landing folds. The mode reads the commit and never the
+  work tree, so an entry file that no commit holds yet fails no run on the tip
+  of `main`.
 - 2026-12-04 11:35. `step` of `scripts/rust-lane.sh` writes one line to the lane's output behind
   each step's command: the step's name, the whole seconds the command took and,
   for a command under `deadline`, its limit. The workspace lane's deadlines stay
@@ -1198,4 +1229,17 @@ every figure of spend.
   no further change: the lane builds the test binaries in three build steps
   ahead of the listings, and the lane-script tests hold a build longer than
   the listing's deadline and a listing that hangs.
+- 2026-12-04 11:46. `verification/artifact-maps.json` holds `scripts/fold-decisions.py` under
+  `tools`, as the kind `decision fold check` with an empty `judges`, and its
+  self-test is `scripts/test-agent-hooks.py`, which the map holds as a tool
+  self-test. The map's case in that file refuses a map whose `tools` no longer
+  match the fold. Reason: the entry of 2026-12-03 17:55 names a tool by the
+  formal artifact its verdict decides, and the fold decides the decision record,
+  which is none, so the map's reader passed over a change to it. A landing's
+  gate runs the fold through that self-test, so the fold is a gate's command,
+  and a change to a gate's command owes its self-test's run like a change to a
+  judge. Its `judges` is empty by the entry of 2026-12-03 21:00: its commands
+  decide no kind of `maps` or `records`. The push hook starts its `--base`
+  alone and the workflow reaches it only through that self-test, and it has no
+  kind to hand on, so `ARTIFACT_MAP_STARTS` takes no row.
 <!-- fold: lines 1 to 920 stand as written (SHA-256 70b77ce7e2858621e3f3c57ce6d4dd5637bc4dc298829e9984594be0899f7c13). scripts/fold-decisions.py writes every line after them from the files under docs/decisions/: add an entry as a file there and leave this file as it is. -->

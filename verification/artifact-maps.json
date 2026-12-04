@@ -69,6 +69,7 @@
     {"kind": "GenMC checker recipe", "files": ["verification/genmc/provision.sh", "verification/genmc/patches/*.patch"],
      "judges": ["GenMC kernel"]},
     {"kind": "model links check", "files": ["scripts/model-links.py"], "judges": ["model links", "TLA+ module"]},
+    {"kind": "decision fold check", "files": ["scripts/fold-decisions.py"], "judges": []},
     {"kind": "TLC runner", "files": ["tla/check.py"], "judges": ["TLA+ module", "TLA+ model configuration"]},
     {"kind": "Quint runner", "files": ["quint/*.py"], "judges": ["Quint model", "model trace"]},
     {"kind": "model trace replay", "files": ["crates/**/*.rs"], "holds": "\\.itf\\.json|#meta",

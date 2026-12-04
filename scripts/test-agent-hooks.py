@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Exercise Git hooks in disposable repositories without changing this checkout, scan this checkout's head for
 what the research-artifact rule keeps out of the tree, and hold this checkout's decision record to the fold of
-its entry files."""
+its entry files and its head, where that is a landing's merge, to the fold of every one of them."""
 
 import ast
 import hashlib
@@ -129,7 +129,8 @@ def artifact_map_faults(root, starts=MappingProxyType(ARTIFACT_MAP_STARTS)):
     pathspec and `holds` as a POSIX extended regular expression that one line of the file fits, and hands both to
     `git grep`; so does this check, over the tracked files of root. A fault is a key the reader refuses, a kind
     under a tool's `judges` that no entry of `maps` or `records` holds, a pattern that matches no file, a judge
-    script (`scripts/judge-*.py`) that no entry of `tools` matches, a checker's declaration
+    script (`scripts/judge-*.py`) or the decision fold (`scripts/fold-decisions.py`), which a landing's gate runs
+    through this file, that no entry of `tools` matches, a checker's declaration
     (`verification/*/expected.json`) that no entry of `maps` matches, and a declaration of `SCAN_DECLARATIONS`
     that an entry of `maps` takes or that no entry of `records` matches. The reader classes a file that two lists
     match under the first of `tools`, `maps`, `records`, so a file that an entry of `tools` and an entry of `maps`
@@ -191,7 +192,8 @@ def artifact_map_faults(root, starts=MappingProxyType(ARTIFACT_MAP_STARTS)):
                              f'{", ".join(json.dumps(one) for one in short)}')
     found += [f"{path}: entries of `tools` and `maps` both match it, and the reader classes a file under the first "
               "of `tools`, `maps`, `records`" for path in sorted(files["tools"] & files["maps"])]
-    for key, pattern in (("tools", "scripts/judge-*.py"), ("maps", "verification/*/expected.json")):
+    for key, pattern in (("tools", "scripts/judge-*.py"), ("tools", "scripts/fold-decisions.py"),
+                         ("maps", "verification/*/expected.json")):
         for path in sorted(listed("ls-files", "-z", "--", f":(glob){pattern}")):
             if path not in SCAN_DECLARATIONS:
                 if path not in files[key]:
@@ -3020,16 +3022,22 @@ class DecisionFold(unittest.TestCase):
         result = self.fold("--base", apart, "--head", self.base)
         self.assertEqual((result.returncode, result.stdout), (2, ""), result.stderr)
         self.assertIn("fold-decisions: git merge-base", result.stderr)
+        # A branch with no commit gives `--joined` no commit to read.
+        self.git("checkout", "-q", "--orphan", "unborn")
+        result = self.fold("--joined")
+        self.assertEqual((result.returncode, result.stdout), (2, ""), result.stderr)
+        self.assertIn("fold-decisions: git rev-parse", result.stderr)
 
     def test_a_run_names_one_mode_and_a_head_only_beside_a_base(self):
         self.entry(self.NINE)
         for args in ((), ("--write", "--check"), ("--landing", "--write"), ("--check", "--base", self.base),
+                     ("--joined", "--check"), ("--joined", "--head", "HEAD"),
                      ("--head", "HEAD"), ("--write", "--head", "HEAD")):
             with self.subTest(args=args):
                 result = self.fold(*args)
                 self.assertEqual((result.returncode, result.stdout), (2, ""), result.stderr)
-                self.assertIn("name one of --write, --landing, --check and --base BASE; --head goes with --base",
-                              result.stderr)
+                self.assertIn("name one of --write, --landing, --check, --joined and --base BASE; --head goes with "
+                              "--base", result.stderr)
                 self.assertEqual(self.record(), self.STANDING)
 
     def test_the_fold_reads_the_whole_tree_from_a_directory_inside_it(self):
@@ -3038,6 +3046,205 @@ class DecisionFold(unittest.TestCase):
         result = self.fold("--write", cwd=self.repo / "docs/inner")
         self.assertEqual((result.returncode, result.stderr), (0, ""))
         self.assertEqual(self.record(), self.folded(self.NINE))
+
+    # What the fold says of a merge commit: the merge, the commit it merges in, its first parent and where that
+    # parent stands.
+    MERGES = "{} merges {} into {}, {}, so it is held as "
+    ON_LINE = "a commit of origin/main's first-parent line"
+    STACKED = "a merge commit whose first parents reach origin/main's first-parent line through merge commits alone"
+    NO_MAIN = "in a clone with no origin/main"
+    OFF_LINE = ("a commit that neither stands on origin/main's first-parent line nor reaches it through merge "
+                "commits alone")
+    UNFOLDED = ("a landing runs `scripts/fold-decisions.py --landing` on each of its merges and commits the record "
+                "with the merge, a head merges another head on top of a commit of its own, and where the main branch "
+                "moved forward to a head's merge with no merge commit of a landing, the fold of the next landing "
+                "writes the file")
+
+    def lands(self, merge, side, first=None, where=ON_LINE):
+        """What the fold says of merge, a landing's merge of side into first; first is the base where left out."""
+        return self.MERGES.format(merge[:12], side[:12], (first or self.base)[:12], where) + "a landing's merge"
+
+    def heads(self, merge, side, first):
+        """What the fold says of merge, a head's merge of side into its own commit first."""
+        return (self.MERGES.format(merge[:12], side[:12], first[:12], self.OFF_LINE)
+                + "a head's merge and its entry files may wait for a landing")
+
+    def joined(self, *entries):
+        """Merge a head that adds entries into the main branch, unfolded; return (the merge, the head's commit)."""
+        self.git("update-ref", "refs/remotes/origin/main", self.base)
+        self.git("checkout", "-q", "-b", "head")
+        self.entry(*entries)
+        head = self.commit()
+        self.git("checkout", "-q", "--detach", self.base)
+        self.git("merge", "-q", "--no-ff", "--no-edit", "head")
+        return self.git("rev-parse", "HEAD"), head
+
+    def waits(self, held, *entries):
+        """The lines `--joined` refuses a landing's merge with, one for each of entries; held is what it says of it."""
+        return [f"docs/decisions/{name}: the record gives this file no bullet, and {held}; {self.UNFOLDED}"
+                for name, *_ in entries]
+
+    def test_a_landing_s_merge_is_refused_for_each_entry_file_that_waits_and_passes_behind_its_fold(self):
+        merge, head = self.joined(self.NINE, self.TEN)
+        self.refused(self.fold("--joined"), *self.waits(self.lands(merge, head), self.NINE, self.TEN))
+        # The commit is read and never the work tree: the fold that stands uncommitted folds nothing of the commit.
+        self.assertEqual(self.fold("--landing").returncode, 0)
+        self.assertEqual(self.fold("--check").stdout, "fold-decisions: the record is the fold of the tree's 2 entry "
+                                                      "files\n")
+        self.refused(self.fold("--joined"), *self.waits(self.lands(merge, head), self.NINE, self.TEN))
+        # A record that is the fold of a part of the files, as a second merge with no fold of its own leaves it.
+        self.write(self.RECORD, self.folded(self.NINE))
+        self.git("commit", "-q", "-a", "--amend", "--no-edit")
+        merge = self.git("rev-parse", "HEAD")
+        self.refused(self.fold("--joined"), *self.waits(self.lands(merge, head), self.TEN))
+        self.assertEqual(self.fold("--landing").returncode, 0)
+        self.git("commit", "-q", "-a", "--amend", "--no-edit")
+        merge = self.git("rev-parse", "HEAD")
+        passed = f"fold-decisions: {self.lands(merge, head)}: the record is the fold of the tree's 2 entry files\n"
+        result = self.fold("--joined")
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, passed, ""))
+        # An entry file that stands in the work tree and in no commit waits there, and the commit holds none of it.
+        self.entry(("2026-12-04-0930-third-ruling.md", self.RULING))
+        self.assertIn("but for docs/decisions/2026-12-04-0930-third-ruling.md", self.fold("--check").stdout)
+        result = self.fold("--joined")
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, passed, ""))
+
+    def test_a_merge_in_a_clone_with_no_origin_main_is_held_as_a_landing_s_merge(self):
+        merge, head = self.joined(self.NINE)
+        self.git("update-ref", "-d", "refs/remotes/origin/main")
+        self.refused(self.fold("--joined"), *self.waits(self.lands(merge, head, where=self.NO_MAIN), self.NINE))
+
+    def test_a_landing_s_merge_is_held_as_one_where_origin_main_names_it_and_where_landings_stack(self):
+        merge, head = self.joined(self.NINE)
+        refusal = self.waits(self.lands(merge, head), self.NINE)
+        self.refused(self.fold("--joined"), *refusal)
+        # The run on the main branch's tip behind the landing: `origin/main` names the merge and so holds each
+        # commit of it, the side it merged in as well.
+        self.git("update-ref", "refs/remotes/origin/main", merge)
+        self.refused(self.fold("--joined"), *refusal)
+        # The main branch moved on by a commit and by a further landing; the commit at `HEAD` is held the same.
+        self.git("checkout", "-q", "-b", "later", merge)
+        later = self.commit({"elsewhere.txt": "main moves\n"})
+        self.git("checkout", "-q", "-b", "second", self.base)
+        self.entry(self.TEN)
+        second = self.commit()
+        self.git("checkout", "-q", "--detach", later)
+        self.git("merge", "-q", "--no-ff", "--no-edit", "second")
+        stacked = self.git("rev-parse", "HEAD")
+        self.git("update-ref", "refs/remotes/origin/main", stacked)
+        self.git("checkout", "-q", "--detach", merge)
+        self.refused(self.fold("--joined"), *refusal)
+        # A landing's second merge stands on its first, which `origin/main` does not name yet.
+        self.git("update-ref", "refs/remotes/origin/main", self.base)
+        self.git("checkout", "-q", "--detach", merge)
+        self.git("merge", "-q", "--no-ff", "--no-edit", "second")
+        both = self.git("rev-parse", "HEAD")
+        self.refused(self.fold("--joined"),
+                     *self.waits(self.lands(both, second, merge, self.STACKED), self.NINE, self.TEN))
+        # A merge on a commit that is no merge and that `origin/main` does not name stands on a head's commit.
+        self.git("checkout", "-q", "--detach", later)
+        self.git("merge", "-q", "--no-ff", "--no-edit", "second")
+        apart = self.git("rev-parse", "HEAD")
+        result = self.fold("--joined")
+        self.assertEqual((result.returncode, result.stderr), (0, ""), result.stdout)
+        self.assertIn(f"fold-decisions: {self.heads(apart, second, later)}: ", result.stdout)
+
+    def test_a_commit_that_is_no_landing_s_merge_passes_with_the_entry_files_that_wait(self):
+        waiting = (": the record is the fold of the tree's 1 entry file but for "
+                   f"docs/decisions/{self.NINE[0]}, which the fold of a landing adds\n")
+        self.git("update-ref", "refs/remotes/origin/main", self.base)
+        self.git("checkout", "-q", "-b", "head")
+        self.entry(self.NINE)
+        head = self.commit()
+        result = self.fold("--joined")
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (0, f"fold-decisions: {head[:12]} is no merge commit, so its entry files may wait for a "
+                             f"landing{waiting}", ""))
+        # The head's own merge of main: it stands on the head's commit.
+        self.git("checkout", "-q", "main")
+        moved = self.commit({"elsewhere.txt": "main moves\n"})
+        self.git("update-ref", "refs/remotes/origin/main", moved)
+        self.git("checkout", "-q", "head")
+        self.git("merge", "-q", "--no-edit", "main")
+        merge = self.git("rev-parse", "HEAD")
+        passed = (0, f"fold-decisions: {self.heads(merge, moved, head)}{waiting}", "")
+        result = self.fold("--joined")
+        self.assertEqual((result.returncode, result.stdout, result.stderr), passed)
+        # The same merge where `origin/main` names an older commit than the one merged in.
+        self.git("update-ref", "refs/remotes/origin/main", self.base)
+        result = self.fold("--joined")
+        self.assertEqual((result.returncode, result.stdout, result.stderr), passed)
+        # The same merge behind the head's landing: `origin/main` holds the head's commit, and its first-parent
+        # line, the commits it named, does not.
+        self.git("checkout", "-q", "--detach", moved)
+        self.git("merge", "-q", "--no-ff", "--no-edit", merge)
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("checkout", "-q", "--detach", merge)
+        result = self.fold("--joined")
+        self.assertEqual((result.returncode, result.stdout, result.stderr), passed)
+        # A landing that moves the main branch forward to the head's merge makes no merge commit, so `origin/main`
+        # names the head's merge and its first-parent line runs through the head's commit. The parents mirror those
+        # of a landing's merge, and the commit that passed the gate is held as one, where `--landing` writes nothing.
+        self.git("update-ref", "refs/remotes/origin/main", merge)
+        self.refused(self.fold("--joined"), *self.waits(self.lands(merge, moved, head), self.NINE))
+        result = self.fold("--landing")
+        self.assertEqual((result.returncode, result.stderr), (0, ""), result.stdout)
+        self.assertIn("nothing is written", result.stdout)
+        # A landing's merge on top of that tip, while `origin/main` names the commit ahead of it: the walk ends at
+        # the head's commit, and the merge passes as a head's with its file waiting.
+        self.git("update-ref", "refs/remotes/origin/main", moved)
+        self.git("checkout", "-q", "-b", "next", self.base)
+        self.entry(self.TEN)
+        later = self.commit()
+        self.git("checkout", "-q", "--detach", merge)
+        self.git("merge", "-q", "--no-ff", "--no-edit", later)
+        result = self.fold("--joined")
+        self.assertEqual((result.returncode, result.stderr), (0, ""), result.stdout)
+        above = self.git("rev-parse", "HEAD")
+        self.assertIn(f"fold-decisions: {self.heads(above, later, merge)}: ", result.stdout)
+        # Once `origin/main` names the tip, the merge on top of it stands on the line and is held as a landing's.
+        self.git("update-ref", "refs/remotes/origin/main", merge)
+        self.refused(self.fold("--joined"), *self.waits(self.lands(above, later, merge), self.NINE, self.TEN))
+        self.git("update-ref", "refs/remotes/origin/main", self.base)
+        # A head that merges another head, as a stacked head takes the head under it: neither side is a commit
+        # of `origin/main`, and both heads' entry files wait.
+        self.git("checkout", "-q", "-b", "child", self.base)
+        self.entry(self.TEN)
+        child = self.commit()
+        self.git("merge", "-q", "--no-edit", head)
+        merge = self.git("rev-parse", "HEAD")
+        result = self.fold("--joined")
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (0, f"fold-decisions: {self.heads(merge, head, child)}: the record is the fold of the "
+                             f"tree's 2 entry files but for docs/decisions/{self.NINE[0]}, "
+                             f"docs/decisions/{self.TEN[0]}, which the fold of a landing adds\n", ""))
+        # A head with no commit of its own that merges another head with `--no-ff` has a landing's shape.
+        self.git("checkout", "-q", "--detach", self.base)
+        self.git("merge", "-q", "--no-ff", "--no-edit", head)
+        merge = self.git("rev-parse", "HEAD")
+        self.refused(self.fold("--joined"), *self.waits(self.lands(merge, head), self.NINE))
+        # A commit whose tree holds neither a record nor an entry file.
+        self.git("rm", "-q", "-r", self.RECORD, "docs/decisions")
+        bare = self.commit()
+        result = self.fold("--joined")
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (0, f"fold-decisions: {bare[:12]} is no merge commit, so its entry files may wait for a "
+                             "landing: the tree holds no record and no entry file\n", ""))
+
+    def test_a_joined_commit_is_refused_for_what_a_check_of_its_tree_refuses(self):
+        self.joined(self.NINE)
+        self.write(self.RECORD, self.folded(self.NINE).replace("lines 1 to 7 ", "lines 1 to 6 "))
+        self.git("commit", "-q", "-a", "--amend", "--no-edit")
+        stale = ("docs/DECISIONS.md:10: the fold line is not the one the fold writes over the lines it counts: the "
+                 "standing text or the fold line was changed by hand")
+        self.refused(self.fold("--joined"), stale)
+        # A commit that is no merge is held to the same refusals.
+        self.git("checkout", "-q", "--detach", "head")
+        self.commit({self.RECORD: self.folded(self.NINE).replace("lines 1 to 7 ", "lines 1 to 6 ")})
+        self.refused(self.fold("--joined"), stale)
+        self.git("checkout", "-q", "--detach", "head")
+        self.commit({"docs/decisions/no-time.md": self.RULING})
+        self.refused(self.fold("--joined"), f"docs/decisions/no-time.md: {self.NAMED}")
 
     def checkout_tree(self):
         """Copy this checkout's record and entry files into the repository; return the record's standing text."""
@@ -3053,6 +3260,19 @@ class DecisionFold(unittest.TestCase):
         result = subprocess.run((sys.executable, str(self.FOLD), "--check"), cwd=ROOT, env=env, text=True,
                                 capture_output=True)
         self.assertEqual((result.returncode, result.stderr), (0, ""), result.stdout)
+
+    def test_this_checkout_s_head_holds_every_entry_file_s_bullet_where_it_is_a_landing_s_merge(self):
+        """Outside a `pull_request` run the checkout's head may be the merge that a landing's gate checks out.
+
+        The verdict goes to the run's log, so a pass says how the head was held.
+        """
+        if os.environ.get("GITHUB_EVENT_NAME") == "pull_request":
+            self.skipTest("the checkout is a pull request's test merge, which is held as a head")
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        result = subprocess.run((sys.executable, str(self.FOLD), "--joined"), cwd=ROOT, env=env, text=True,
+                                capture_output=True)
+        self.assertEqual((result.returncode, result.stderr), (0, ""), result.stdout)
+        print(f"\n{result.stdout}", end="", file=sys.stderr)
 
     def test_the_fold_keeps_every_byte_of_this_checkout_s_standing_text(self):
         standing = self.checkout_tree()
@@ -3072,6 +3292,51 @@ class DecisionFold(unittest.TestCase):
         result = subprocess.run((sys.executable, str(self.FOLD), "--base", "HEAD^1", "--head", "HEAD"), cwd=ROOT,
                                 env=env, text=True, capture_output=True)
         self.assertEqual((result.returncode, result.stderr), (0, ""), result.stdout)
+
+    def checkout_cases(self, event=None):
+        """Run the cases that read this checkout in a child interpreter whose checkout is the repository.
+
+        The child runs a copy of this script beside a copy of the fold, both under the repository's `scripts/`
+        and in no commit of it. event is the child's `GITHUB_EVENT_NAME`; with none the child has no such name.
+        """
+        cases = (DecisionFold.test_this_checkout_s_record_is_the_fold_of_its_entry_files_or_waits_for_some,
+                 DecisionFold.test_this_checkout_s_head_holds_every_entry_file_s_bullet_where_it_is_a_landing_s_merge,
+                 DecisionFold.test_a_pull_request_s_test_merge_adds_entry_files_and_leaves_the_record)
+        (self.repo / "scripts").mkdir(exist_ok=True)
+        for script in (Path(__file__).resolve(), self.FOLD):
+            shutil.copy(script, self.repo / "scripts" / script.name)
+        return subprocess.run(
+            (sys.executable, str(self.repo / "scripts" / Path(__file__).name), *(case.__qualname__ for case in cases)),
+            env={**self.env, **({"GITHUB_EVENT_NAME": event} if event else {})}, capture_output=True, text=True)
+
+    def test_the_checkout_s_cases_refuse_a_landing_s_merge_whose_entry_file_waits_and_pass_it_as_a_test_merge(self):
+        # One commit is both: the merge of a head's entry file into the main branch with the record as the main
+        # branch held it. A landing commits its fold with that merge, and a pull request's test merge waits for it.
+        merge, head = self.joined(self.NINE)
+        result = self.checkout_cases()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(f"refuses docs/decisions/{self.NINE[0]}: the record gives this file no bullet, and "
+                      f"{self.lands(merge, head)};", result.stderr)
+        # A run that names itself a pull request's skips the one case that holds a landing's merge.
+        result = self.checkout_cases("pull_request")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("\nOK (skipped=1)\n", result.stderr)
+        self.assertNotIn("fold-decisions:", result.stderr)
+        # The landing's fold, committed with the merge: the gate's run passes it and says what it held, and a
+        # run that names itself a pull request's refuses the commit as a head that changes the record.
+        self.assertEqual(self.fold("--landing").returncode, 0)
+        self.git("commit", "-q", "-a", "--amend", "--no-edit")
+        merge = self.git("rev-parse", "HEAD")
+        self.assertEqual(self.record(), self.folded(self.NINE))
+        result = self.checkout_cases()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"\nfold-decisions: {self.lands(merge, head)}: the record is the fold of the tree's 1 entry "
+                      "file\n", result.stderr)
+        self.assertIn("\nOK (skipped=1)\n", result.stderr)
+        result = self.checkout_cases("pull_request")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("refuses docs/DECISIONS.md: the head changes the record at line 8; a head adds its entry as a "
+                      "file", result.stderr)
 
 
 class ArtifactMap(unittest.TestCase):
@@ -3142,6 +3407,8 @@ class ArtifactMap(unittest.TestCase):
                 lambda text: text["records"][0].update(files=[]), {}, ('records entry "record"',)),
             "a map that is no JSON": (None, {ARTIFACT_MAP: "{"}, (ARTIFACT_MAP,)),
             "a judge with no entry of tools": (None, judge, ("scripts/judge-herd.py", "`tools`")),
+            "the decision fold with no entry of tools": (
+                None, {"scripts/fold-decisions.py": "pass\n"}, ("scripts/fold-decisions.py", "`tools`")),
             "a judge whose name holds a dot": (
                 None, {"scripts/judge-c11.v2.py": "pass\n"}, ("scripts/judge-c11.v2.py", "`tools`")),
             "a declaration whose directory holds a dot": (
