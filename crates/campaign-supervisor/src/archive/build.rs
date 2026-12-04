@@ -72,7 +72,8 @@ const LOCK_BOUND: u64 = 16 << 20;
 /// # Errors
 ///
 /// [`Error::Build`] when the checkout names no revision, a probe before the build or the
-/// build fails, the workspace root holds no lockfile, the lockfile before the build is unreadable, Cargo prints a message that fails to
+/// build fails, reading the workspace root's `Cargo.lock` before the build returns
+/// `NotFound` or another read error, Cargo prints a message that fails to
 /// parse, or the build reports no single worker executable or native
 /// build identity, or compiles the supervisor;
 /// [`Error::Incomplete`] when the lockfile, the revision or the checkout's
@@ -115,28 +116,24 @@ pub(super) fn build_archiving(
     )
     .map_err(Error::Build)?;
     let lockfile = Path::new(&manifest).with_file_name("Cargo.lock");
-    let cargo_command = || {
-        let mut command = Command::new(cargo);
-        command
-            .env_clear()
-            .envs(vars.iter().cloned())
-            .env("RUSTC", &rustc)
-            .env("CARGO_BUILD_TARGET", &target)
-            .env("CARGO_RESOLVER_LOCKFILE_PATH", &lockfile);
-        command
-    };
     let before = lock(&lockfile)?.ok_or_else(|| {
         Error::Build(format!(
-            "the workspace lockfile {} is absent, and the archive build resolves none: \
-             in a tree of commit c60699f84 or later, restore the tracked `Cargo.lock`; \
-             in a tree of an earlier commit, put in place the lockfile of the build \
-             it is compared with",
+            "the workspace lockfile {} is absent or a dangling link, and the archive build \
+             resolves none: in a tree of commit c60699f84 or later, restore the tracked \
+             `Cargo.lock`; in a tree of an earlier commit, put in place the lockfile of the \
+             build this archive is compared with",
             lockfile.display()
         ))
     })?;
     let checkout = Checkout::read(context).map_err(Error::Build)?;
-    let mut command = cargo_command();
-    command.args(BUILD);
+    let mut command = Command::new(cargo);
+    command
+        .env_clear()
+        .envs(vars.iter().cloned())
+        .env("RUSTC", &rustc)
+        .env("CARGO_BUILD_TARGET", &target)
+        .env("CARGO_RESOLVER_LOCKFILE_PATH", &lockfile)
+        .args(BUILD);
     let built = context
         .run(&mut command, Stderr::Inherit, None)
         .map_err(|failure| Error::Build(format!("cargo: {failure}")))?;

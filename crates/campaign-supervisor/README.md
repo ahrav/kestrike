@@ -1313,10 +1313,11 @@ SIM=/data/dst/sim           # run artifacts of sim commands
 1. **Build the worker archive** from the current checkout. The archive pins
    the worker binary, toolchain, lockfile and revision. The build pins the
    `Cargo.lock` that stands at the workspace root and resolves none of its
-   own: where that path holds no file it names the path and exits 3, and the
+   own: where that path holds no file, or a link whose target is absent, it
+   names the path and exits 3, and the
    remedy is to restore the tracked `Cargo.lock` in a tree of commit
-   `c60699f84` or later, or in a tree of an earlier commit to put in place the
-   lockfile of the build it is compared with.
+   `c60699f84` or later, or, in a tree of an earlier commit, to put in place
+   the lockfile of the build this archive is compared with.
 
    ```sh
    campaign sim archive --output "$ARCHIVE"
@@ -1937,7 +1938,7 @@ records and probes subtract from both, as step 3 states.
 | 0 | the result counts; for `sim archive`, the archive is published and verified |
 | 1 | the run completed with a result that earns no credit |
 | 2 | refused arguments or inputs |
-| 3 | the archive build failed, or the workspace root holds no `Cargo.lock` for `sim archive` |
+| 3 | the archive build failed; for `sim archive`, this includes a workspace root that holds no `Cargo.lock` |
 | 4 | the run ended without a complete result; for `sim archive`, the archive earns no use |
 | 5 | a signal stopped the run |
 | 6 | the run outlived its watchdog |
