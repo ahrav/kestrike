@@ -194,10 +194,12 @@ generations only rise across it.
   can wait and one tick period more. A shorter margin can read `Refused` with `authorization`, which the deviation
   below corrects.
 - **Action:** before each send of the rollback, the first included, read step 1's two lists again and apply its
-  stops; where a list changed, return to step 1. That read excludes no later attach: where the earlier artifact's
-  declared recovery block read range leaves `0x8005` out, a controller's hold on attaches by builds that declare
-  writes of `0x8005`, from that read until the wave reads `Done` or is stopped with every unreleased restart
-  toward the artifact accounted for, is `TBD - BLOCKS EXECUTION`. An `Accepted` decision does not end the hold.
+  stops; where a list changed, return to step 1. That read excludes no later writer. A controller's hold, from
+  that read until the wave reads `Done` or is stopped with every unreleased restart toward the artifact accounted
+  for, is `TBD - BLOCKS EXECUTION`: on runs against `{store_table}` by builds that declare writes of volume
+  format 4, where the earlier artifact's set reads volume formats 2 to 3, and on attaches by builds that declare
+  writes of `0x8005`, where the earlier artifact's declared recovery block read range leaves `0x8005` out. An
+  `Accepted` decision does not end the hold.
   The send: `TBD - BLOCKS EXECUTION`. The
   rollback is `Command::Rollback { release, authorization }` through
   `ZoneLoop::command`.
@@ -218,7 +220,7 @@ generations only rise across it.
 - **Deviation:** `Accepted` with `Held` or `Halted`: the gate admits no restart while the hold or the halt
   stands. Go on to step 3 and read the state there by [RB-wave](RB-wave.md) step 4 or step 5. A hold on a zone
   input clears by itself, and the wave then admits restarts with no further command, so watch an accepted rollback
-  from this tick on. Those admissions read no attach history: the hold of this step's action on attaches stands
+  from this tick on. Those admissions read neither list of step 1 again: the hold of this step's action stands
   through them. Do not send it again to move the state: a rollback sent again can clear whatever halt is
   latched (`Gate::start`) before step 5 has read its cause.
   `Refused` with `digest` or `incompatible`: **the procedure ends**. The rollback restarts no host; do not
@@ -259,7 +261,7 @@ generations only rise across it.
 - **Precondition:** step 2's command reads `Accepted`, whatever state the gate reads.
 - **Target proof:** as [RB-wave](RB-wave.md) step 3.
 - **Action:** follow [RB-wave](RB-wave.md) from step 3. Its steps read neither list of step 1 while the wave
-  admits and delivers restarts: the hold of step 2's action on attaches stands until the wave reads `Done` or is
+  admits and delivers restarts: the hold of step 2's action stands until the wave reads `Done` or is
   stopped with every unreleased restart toward the artifact accounted for. Ahead of a `Resume` of this wave,
   alone or in a batch, [RB-wave](RB-wave.md) step 6 reads its one list: read both lists of step 1 here and apply
   both of its stops to the earlier artifact; where a list cannot be read or a stop holds, send no `Resume`, leave
