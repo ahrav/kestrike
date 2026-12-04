@@ -119,9 +119,10 @@ pub(super) fn build_archiving(
         &["locate-project", "--workspace", "--message-format", "json"],
     )
     .map_err(Error::Build)?;
-    let manifest = serde_json::from_slice::<Location>(&location)
+    let manifest = std::str::from_utf8(&location)
         .ok()
-        .filter(|_| location.trim_ascii_start().starts_with(b"{"))
+        .filter(|reply| reply.trim_ascii_start().starts_with('{'))
+        .and_then(|reply| serde_json::from_str::<Location>(reply).ok())
         .map(|location| location.root)
         .filter(|root| {
             root.is_absolute()

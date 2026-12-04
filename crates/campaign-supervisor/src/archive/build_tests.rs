@@ -126,7 +126,7 @@ fn replying(dir: &Path, reply: &[u8]) -> PathBuf {
     fs::write(dir.join(".git/location"), reply).expect("the reply is written");
     scripted(
         dir,
-        "[ \"$1\" = locate-project ] && cat .git/location && exit",
+        "if [ \"$1\" = locate-project ]; then cat .git/location; exit; fi",
     )
 }
 
@@ -331,6 +331,7 @@ fn a_malformed_workspace_location_refuses_the_build() {
             .current_dir(&dir)
             .output()
             .expect("the stand-in runs");
+        assert!(reply.status.success(), "{flag}: {reply:?}");
         let printed = shown(&reply.stdout);
         let failed = built_in(&dir).expect_err(flag);
         assert!(
@@ -351,6 +352,11 @@ fn a_malformed_workspace_location_refuses_the_build() {
         b"{\"root\":\"ROOT/Cargo.toml\"}\xc2\xa0\n",
         b"{\"root\":\"ROOT/Cargo.toml\"}\xe2\x80\xa8",
         b"\x0c{\"root\":\"ROOT/Cargo.toml\"}\n",
+        b"{\"extra\":\"\xff\",\"root\":\"ROOT/Cargo.toml\"}\n",
+        b"{\"root\":\"ROOT/Cargo.toml\",\"extra\":\"\xff\xfe\"}\n",
+        b"{\"extra\":[[[[\"\xc0\xaf\"]]]],\"root\":\"ROOT/Cargo.toml\"}\n",
+        b"{\"extra\":{\"\xff\":1},\"root\":\"ROOT/Cargo.toml\"}\n",
+        b"{\"root\":\"ROOT/Cargo.toml\"\n",
     ] {
         let case = Case::new();
         let dir = checkout(&case, true);
@@ -366,7 +372,11 @@ fn a_malformed_workspace_location_refuses_the_build() {
             "{printed}: {failed}"
         );
         assert_eq!(failed.exit(), Sim::BuildFailure, "{printed}: {failed}");
-        assert_eq!(started(&dir).len(), 2, "{printed}: {:?}", started(&dir));
+        assert_eq!(
+            started(&dir),
+            ["-V", "locate-project --workspace --message-format json"],
+            "{printed}"
+        );
     }
 }
 
@@ -375,13 +385,34 @@ fn a_long_malformed_workspace_location_is_printed_to_a_bound() {
     let _processes = processes();
     let case = Case::new();
     let dir = checkout(&case, true);
-    for (length, mark) in [(257, "..."), (256, "")] {
-        let tool = replying(&dir, "x".repeat(length).as_bytes());
+    let replies = [
+        (
+            "x".repeat(257).into_bytes(),
+            format!("\"{}\"...", "x".repeat(256)),
+        ),
+        (
+            "x".repeat(256).into_bytes(),
+            format!("\"{}\"", "x".repeat(256)),
+        ),
+        (
+            "\u{e9}".repeat(257).into_bytes(),
+            format!("\"{}\"...", "\u{e9}".repeat(256)),
+        ),
+        (
+            "\u{e9}".repeat(256).into_bytes(),
+            format!("\"{}\"", "\u{e9}".repeat(256)),
+        ),
+        (
+            [&[b'x'; 255][..], b"\xff"].concat(),
+            format!("\"{}\u{fffd}\"", "x".repeat(255)),
+        ),
+    ];
+    for (reply, printed) in replies {
+        let tool = replying(&dir, &reply);
         let failed = in_checkout(&dir, || build(&tool)).expect_err("a reply that is no JSON");
-        let printed = format!("{:?}{mark}", "x".repeat(256));
         assert!(
             matches!(&failed, Error::Build(why) if *why == unlocated(&printed)),
-            "{length}: {failed}"
+            "{printed}: {failed}"
         );
     }
 }
@@ -389,24 +420,29 @@ fn a_long_malformed_workspace_location_is_printed_to_a_bound() {
 #[test]
 fn a_workspace_location_outside_ascii_pins_the_lock_beside_it() {
     let _processes = processes();
-    let case = Case::new();
-    let dir = checkout(&case, true);
-    let workspace = case.root.join("d\u{e9}p\u{f4}t");
-    fs::create_dir(&workspace).expect("the workspace root is made");
-    let lockfile = workspace.join("Cargo.lock");
-    fs::write(&lockfile, "version = 4\n# beside the manifest\n").expect("it is written");
-    let reply = rooted(
-        b"{\"root\":\"ROOT/Cargo.toml\"}\n",
-        workspace.as_os_str().as_bytes(),
-    );
-    let tool = replying(&dir, &reply);
-    let built = in_checkout(&dir, || build(&tool)).expect("the build succeeds");
-    assert_eq!(built.lock, b"version = 4\n# beside the manifest\n");
-    assert_eq!(
-        fs::read(dir.join(".git/lockfile")).expect("lockfile recorded"),
-        [lockfile.as_os_str().as_bytes(), b"\n"].concat()
-    );
-    assert_eq!(calls(&dir).len(), 1);
+    for reply in [
+        &b"{\"root\":\"ROOT/Cargo.toml\"}\n"[..],
+        b"{\"extra\":{\"more\":[\"\xc3\xa9\",1,null]},\"root\":\"ROOT/Cargo.toml\",\"last\":true}\n",
+        b" \t\n\r{\"root\":\"ROOT/Cargo.toml\"}\n",
+    ] {
+        let case = Case::new();
+        let dir = checkout(&case, true);
+        let workspace = case.root.join("d\u{e9}p\u{f4}t");
+        fs::create_dir(&workspace).expect("the workspace root is made");
+        let lockfile = workspace.join("Cargo.lock");
+        fs::write(&lockfile, "version = 4\n# beside the manifest\n").expect("it is written");
+        let reply = rooted(reply, workspace.as_os_str().as_bytes());
+        let label = String::from_utf8_lossy(&reply).into_owned();
+        let tool = replying(&dir, &reply);
+        let built = in_checkout(&dir, || build(&tool)).expect(&label);
+        assert_eq!(built.lock, b"version = 4\n# beside the manifest\n", "{label}");
+        assert_eq!(
+            fs::read(dir.join(".git/lockfile")).expect("lockfile recorded"),
+            [lockfile.as_os_str().as_bytes(), b"\n"].concat(),
+            "{label}"
+        );
+        assert_eq!(calls(&dir).len(), 1, "{label}");
+    }
 }
 
 /// The build pins a regular lockfile of at most 16 MiB, or a link to one,
@@ -508,10 +544,17 @@ fn a_build_in_a_member_directory_pins_the_lockfile_of_the_workspace_root() {
         matches!(&refused, Error::Build(why) if why.contains(path) && why.contains("resolves none")),
         "{refused}"
     );
+    let located = "locate-project --workspace --message-format json";
     assert_eq!(
-        calls(&dir).len(),
-        1,
-        "the refused build starts no Cargo build"
+        started(&dir),
+        [
+            "-V",
+            located,
+            built.provenance.command.as_str(),
+            "-V",
+            located
+        ],
+        "the refused build starts the two probes alone"
     );
     assert_eq!(
         fs::read(member.join("Cargo.lock")).expect("it reads"),
