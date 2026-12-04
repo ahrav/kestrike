@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use kestrike_tools::json::{self, Value};
 use kestrike_tools::process::Interrupt;
-use kestrike_tools::test_run::{INTERRUPTED, Stop};
+use kestrike_tools::test_run::Stop;
 use kestrike_tools::text::Text;
 
 use super::recorded::{array, artifact, bounded_step, object, row_named, state_of, step, string};
@@ -50,6 +50,7 @@ fn published(path: &Path) -> libc::pid_t {
         if let Ok(bytes) = marker(path) {
             return String::from_utf8(bytes)
                 .expect("an id is UTF-8")
+                .trim()
                 .parse()
                 .expect("an id is a number");
         }
@@ -58,9 +59,9 @@ fn published(path: &Path) -> libc::pid_t {
     }
 }
 
-/// `watched` pins the stand-in and its grandchild, waits 100 ms, verifies both still run, records
-/// SIGTERM and returns `(leader, grandchild, timestamp)`, sampling `timestamp` before `interrupt.record`
-/// so that the stop's SIGTERM, which follows the record, comes after it.
+/// `watched` pins the stand-in and its grandchild, waits 100 ms, verifies both still run and returns
+/// `(leader, grandchild, timestamp)`. `watched` samples `timestamp` before its `Recording` records
+/// SIGTERM, so `timestamp` precedes the stop's SIGTERM.
 fn watched(state: &Path, interrupt: &Interrupt) -> (Pinned, Pinned, Instant) {
     let _recording = Recording(interrupt);
     let token = state.as_os_str();
@@ -73,9 +74,7 @@ fn watched(state: &Path, interrupt: &Interrupt) -> (Pinned, Pinned, Instant) {
         !grandchild.ended() && !leader.ended(),
         "both run while no signal is recorded"
     );
-    let recorded = Instant::now();
-    interrupt.record(libc::SIGTERM);
-    (leader, grandchild, recorded)
+    (leader, grandchild, Instant::now())
 }
 
 fn clean_state() -> (super::fixture::State, &'static kestrike_tools::json::Object) {
@@ -106,6 +105,7 @@ fn interrupted_during(call: &str, steps: &[&str]) {
             .join()
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
         let waited = recorded.elapsed();
+        assert_eq!(interrupt.deliveries(), 1, "the watcher records one signal");
         assert_eq!(outcome, Err(interrupted()));
         assert!(leader.ended(), "the stand-in has ended");
         assert!(ends(&grandchild), "the grandchild is gone or a zombie");
@@ -134,7 +134,7 @@ fn interrupted_during(call: &str, steps: &[&str]) {
 
 fn interrupted() -> Stop {
     Stop::Refused {
-        code: INTERRUPTED,
+        code: 5,
         reason: Text::from("interrupted by signal 15"),
     }
 }
@@ -166,7 +166,7 @@ fn a_signal_recorded_before_a_step_refuses_it_at_its_first_child() {
             if recorded_before == Some(name) {
                 interrupt.record(libc::SIGTERM);
             }
-            outcomes.push(bounded_step(&mut run, &interrupt, name));
+            outcomes.push(bounded_step(&mut run, &interrupt, &state.path, name));
             if outcomes.last().is_some_and(Result::is_err) {
                 break;
             }

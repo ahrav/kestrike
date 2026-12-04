@@ -23,15 +23,19 @@ const ROLE: &str = "TEST_RUN_STANDIN";
 const STARTS: &str = "TEST_RUN_STANDIN_STARTS";
 pub const STATE: &str = "TEST_RUN_STANDIN_STATE";
 pub const GRANDCHILD: &str = "TEST_RUN_GRANDCHILD";
+pub const SENTINEL: &str = "TEST_RUN_SENTINEL";
 const ROLE_TEST: &str = "test_run::standins::role";
 /// The longest sleep of a stand-in that hangs and of its grandchild.
 const HANG: Duration = Duration::from_secs(600);
 
-/// `install` writes the wrappers `<state>/cargo` and `<state>/bin/rustc` and makes `<state>/starts`, the
-/// directory of their tokens.
+/// `install` writes the wrappers `<state>/cargo` and `<state>/bin/rustc`, makes `<state>/starts`, the
+/// directory of their tokens, and writes this process's working directory to `<state>/cwd`, which each
+/// stand-in requires as its own.
 pub fn install(state: &Path) {
     fs::create_dir(state.join("starts")).expect("the starts directory is made");
     fs::create_dir_all(state.join("bin")).expect("the bin directory is made");
+    let here = std::env::current_dir().expect("the working directory is named");
+    fs::write(state.join("cwd"), here.as_os_str().as_encoded_bytes()).expect("cwd is written");
     executable(&state.join("cargo"), &wrapper("cargo", state));
     executable(&state.join("bin/rustc"), &wrapper("rustc", state));
 }
@@ -85,6 +89,18 @@ fn role() {
         ],
     };
     assert_eq!(args, passed, "the stand-in gets the library's arguments");
+    let here = std::env::current_dir().expect("the working directory is named");
+    let wanted = fs::read(state.join("cwd")).expect("cwd is read");
+    assert_eq!(
+        here.as_os_str().as_encoded_bytes(),
+        wanted,
+        "the stand-in runs in the caller's directory"
+    );
+    assert_eq!(
+        std::env::var_os(SENTINEL).as_deref(),
+        Some(std::ffi::OsStr::new("given")),
+        "the stand-in gets the run's environment"
+    );
     let hang = fs::read_to_string(state.join("hang")).unwrap_or_default();
     if hang.trim() == call {
         hung(&state);
@@ -125,8 +141,13 @@ fn replayed(state: &Path, call: &str) -> i32 {
             .unwrap_or_else(|error| panic!("{descriptor}: {error}"));
     }
     match answer.get("exit") {
-        Some(Value::Integer(code)) => code.to_string().parse().expect("an exit fits i32"),
-        _ => 0,
+        None => 0,
+        Some(Value::Integer(code)) => code
+            .to_string()
+            .parse::<u8>()
+            .map(i32::from)
+            .unwrap_or_else(|_| panic!("the exit {code} is no status from 0 to 255")),
+        Some(other) => panic!("the exit {other:?} is no integer"),
     }
 }
 
@@ -163,22 +184,26 @@ pub fn raw(value: &Value, state: &Path) -> Vec<u8> {
     out
 }
 
-/// `hung` installs a SIGTERM handler that sets a flag, starts a grandchild that ignores SIGTERM, and
-/// publishes the grandchild and leader PIDs. It writes `leader.term` once if its wait loop observes the
-/// flag and waits at least [`HANG`] before returning.
+/// `hung` installs a SIGTERM handler that sets a flag, starts a grandchild that publishes its own PID
+/// once it ignores SIGTERM, and publishes the leader PID. It writes `leader.term` once if its wait loop
+/// observes the flag and waits at least [`HANG`] before returning.
 fn hung(state: &Path) {
     let termed = Arc::new(AtomicBool::new(false));
     signal_hook::flag::register(libc::SIGTERM, Arc::clone(&termed))
         .expect("the stand-in takes SIGTERM");
     let mut started = Command::new("/bin/sh")
-        .args(["-c", "trap '' TERM; exec /usr/bin/sleep 600"])
+        .args([
+            "-c",
+            "trap '' TERM; echo $$ > \"$TEST_RUN_GRANDCHILD/grandchild.staged\" && \
+             /usr/bin/mv \"$TEST_RUN_GRANDCHILD/grandchild.staged\" \"$TEST_RUN_GRANDCHILD/grandchild.pid\" \
+             && exec /usr/bin/sleep 600",
+        ])
         .env(GRANDCHILD, state)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .expect("the grandchild starts");
-    publish(&state.join("grandchild.pid"), &started.id().to_string());
     publish(&state.join("leader.pid"), &std::process::id().to_string());
     let begun = Instant::now();
     let mut written = false;

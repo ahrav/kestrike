@@ -5,6 +5,10 @@
   "uname": "Linux <node> 6.12.115-140.213.amzn2023.aarch64 #1 SMP Fri Nov 27 01:40:47 UTC 2026 aarch64 aarch64",
   "cpu": "CPU implementer 0x41, CPU part 0xd4f",
   "executable": "#!/bin/sh\nexit 0\n",
+  "large": {
+   "piece": "0123456789abcdef",
+   "count": 65537
+  },
   "plan": {
    "outcomes": [
     "pass"
@@ -271,6 +275,249 @@
        }
       }
      }
+    }
+   ]
+  },
+  {
+   "name": "a third run under the same key takes the suffix .3",
+   "steps": [
+    "open"
+   ],
+   "runs": [
+    {
+     "request": {},
+     "done": [
+      {
+       "step": "open",
+       "outcome": "ok",
+       "after": "{\n  \"attempts\": [],\n  \"attempts_requested\": 1,\n  \"ci_run\": null,\n  \"dirty\": false,\n  \"environment\": {},\n  \"exit\": null,\n  \"host\": {\n    \"cpu\": \"CPU implementer 0x41, CPU part 0xd4f\",\n    \"uname\": \"Linux <node> 6.12.115-140.213.amzn2023.aarch64 #1 SMP Fri Nov 27 01:40:47 UTC 2026 aarch64 aarch64\"\n  },\n  \"isolation\": \"one test by exact ID in one executable, attempts run serially in fresh processes\",\n  \"lane\": \"hardware-p-role-a\",\n  \"package\": \"kestrike\",\n  \"release\": false,\n  \"result\": null,\n  \"revision\": \"<revision>\",\n  \"run_attempt\": \"1\",\n  \"run_id\": \"ci-7\",\n  \"target\": \"lib\",\n  \"test_id\": \"role-a\",\n  \"untracked\": [],\n  \"watchdog_seconds\": null\n}\n"
+      }
+     ],
+     "dir": "ci-7-1-hardware-p-role-a",
+     "files": [
+      "artifact.json",
+      "git-revision.stderr",
+      "git-revision.stdout",
+      "git-status.stderr",
+      "git-status.stdout"
+     ],
+     "replay": {}
+    },
+    {
+     "request": {},
+     "done": [
+      {
+       "step": "open",
+       "outcome": "ok",
+       "after": "{\n  \"attempts\": [],\n  \"attempts_requested\": 1,\n  \"ci_run\": null,\n  \"dirty\": false,\n  \"environment\": {},\n  \"exit\": null,\n  \"host\": {\n    \"cpu\": \"CPU implementer 0x41, CPU part 0xd4f\",\n    \"uname\": \"Linux <node> 6.12.115-140.213.amzn2023.aarch64 #1 SMP Fri Nov 27 01:40:47 UTC 2026 aarch64 aarch64\"\n  },\n  \"isolation\": \"one test by exact ID in one executable, attempts run serially in fresh processes\",\n  \"lane\": \"hardware-p-role-a\",\n  \"package\": \"kestrike\",\n  \"release\": false,\n  \"result\": null,\n  \"revision\": \"<revision>\",\n  \"run_attempt\": \"1\",\n  \"run_id\": \"ci-7\",\n  \"target\": \"lib\",\n  \"test_id\": \"role-a\",\n  \"untracked\": [],\n  \"watchdog_seconds\": null\n}\n"
+      }
+     ],
+     "dir": "ci-7-1-hardware-p-role-a.2",
+     "files": [
+      "artifact.json",
+      "git-revision.stderr",
+      "git-revision.stdout",
+      "git-status.stderr",
+      "git-status.stdout"
+     ],
+     "replay": {}
+    },
+    {
+     "request": {},
+     "done": [
+      {
+       "step": "open",
+       "outcome": "ok",
+       "after": "{\n  \"attempts\": [],\n  \"attempts_requested\": 1,\n  \"ci_run\": null,\n  \"dirty\": false,\n  \"environment\": {},\n  \"exit\": null,\n  \"host\": {\n    \"cpu\": \"CPU implementer 0x41, CPU part 0xd4f\",\n    \"uname\": \"Linux <node> 6.12.115-140.213.amzn2023.aarch64 #1 SMP Fri Nov 27 01:40:47 UTC 2026 aarch64 aarch64\"\n  },\n  \"isolation\": \"one test by exact ID in one executable, attempts run serially in fresh processes\",\n  \"lane\": \"hardware-p-role-a\",\n  \"package\": \"kestrike\",\n  \"release\": false,\n  \"result\": null,\n  \"revision\": \"<revision>\",\n  \"run_attempt\": \"1\",\n  \"run_id\": \"ci-7\",\n  \"target\": \"lib\",\n  \"test_id\": \"role-a\",\n  \"untracked\": [],\n  \"watchdog_seconds\": null\n}\n"
+      }
+     ],
+     "dir": "ci-7-1-hardware-p-role-a.3",
+     "files": [
+      "artifact.json",
+      "git-revision.stderr",
+      "git-revision.stdout",
+      "git-status.stderr",
+      "git-status.stdout"
+     ],
+     "replay": {}
+    }
+   ]
+  },
+  {
+   "name": "a tree that is no Git repository records Git's refusal",
+   "environment": {
+    "GIT_DIR": "<state>/nothing"
+   },
+   "steps": [
+    "open"
+   ],
+   "runs": [
+    {
+     "request": {},
+     "done": [
+      {
+       "step": "open",
+       "outcome": "ok",
+       "after": "{\n  \"attempts\": [],\n  \"attempts_requested\": 1,\n  \"ci_run\": null,\n  \"dirty\": true,\n  \"environment\": {},\n  \"exit\": null,\n  \"host\": {\n    \"cpu\": \"CPU implementer 0x41, CPU part 0xd4f\",\n    \"uname\": \"Linux <node> 6.12.115-140.213.amzn2023.aarch64 #1 SMP Fri Nov 27 01:40:47 UTC 2026 aarch64 aarch64\"\n  },\n  \"isolation\": \"one test by exact ID in one executable, attempts run serially in fresh processes\",\n  \"lane\": \"hardware-p-role-a\",\n  \"package\": \"kestrike\",\n  \"release\": false,\n  \"result\": null,\n  \"revision\": \"fatal: not a git repository: '<state>/nothing'\",\n  \"run_attempt\": \"1\",\n  \"run_id\": \"ci-7\",\n  \"target\": \"lib\",\n  \"test_id\": \"role-a\",\n  \"untracked\": [],\n  \"watchdog_seconds\": null\n}\n"
+      }
+     ],
+     "dir": "ci-7-1-hardware-p-role-a",
+     "files": [
+      "artifact.json",
+      "git-revision.stderr",
+      "git-revision.stdout",
+      "git-status.stderr",
+      "git-status.stdout"
+     ],
+     "replay": {}
+    }
+   ]
+  },
+  {
+   "name": "every listed variable and each KESTRIKE_ variable is recorded",
+   "steps": [
+    "open"
+   ],
+   "environment": {
+    "RUSTFLAGS": "-C opt-level=0",
+    "CARGO_ENCODED_RUSTFLAGS": "",
+    "RUST_BACKTRACE": "1",
+    "RUST_MIN_STACK": "8388608",
+    "CARGO_BUILD_TARGET": "aarch64-unknown-linux-gnu",
+    "CARGO_UNSTABLE_BUILD_STD": "std",
+    "CARGO_PROFILE_DEV_OPT_LEVEL": "1",
+    "CARGO_PROFILE_DEV_DEBUG": "line-tables-only",
+    "SPDK_PKG_CONFIG_PATH": "/opt/spdk",
+    "RUSTC": "<state>/bin/rustc",
+    "RUSTC_WRAPPER": "sccache",
+    "RUSTC_WORKSPACE_WRAPPER": "w",
+    "RUSTUP_TOOLCHAIN": "stable",
+    "ASAN_OPTIONS": "detect_leaks=0",
+    "LOOM_MAX_PREEMPTIONS": "2",
+    "LOOM_MAX_BRANCHES": "1000",
+    "LOOM_CHECKPOINT_FILE": "/tmp/loom",
+    "GITHUB_RUN_ID": "4242",
+    "GITHUB_RUN_ATTEMPT": "3",
+    "GITHUB_JOB": "hardware",
+    "KESTRIKE_X": "x",
+    "kestrike_lower": "y",
+    "RUSTFLAGSX": "z",
+    "XKESTRIKE_A": "w"
+   },
+   "runs": [
+    {
+     "request": {},
+     "done": [
+      {
+       "step": "open",
+       "outcome": "ok",
+       "after": "{\n  \"attempts\": [],\n  \"attempts_requested\": 1,\n  \"ci_run\": null,\n  \"dirty\": false,\n  \"environment\": {\n    \"ASAN_OPTIONS\": \"detect_leaks=0\",\n    \"CARGO_BUILD_TARGET\": \"aarch64-unknown-linux-gnu\",\n    \"CARGO_ENCODED_RUSTFLAGS\": \"\",\n    \"CARGO_PROFILE_DEV_DEBUG\": \"line-tables-only\",\n    \"CARGO_PROFILE_DEV_OPT_LEVEL\": \"1\",\n    \"CARGO_UNSTABLE_BUILD_STD\": \"std\",\n    \"GITHUB_JOB\": \"hardware\",\n    \"GITHUB_RUN_ATTEMPT\": \"3\",\n    \"GITHUB_RUN_ID\": \"4242\",\n    \"KESTRIKE_X\": \"x\",\n    \"LOOM_CHECKPOINT_FILE\": \"/tmp/loom\",\n    \"LOOM_MAX_BRANCHES\": \"1000\",\n    \"LOOM_MAX_PREEMPTIONS\": \"2\",\n    \"RUSTC\": \"<state>/bin/rustc\",\n    \"RUSTC_WORKSPACE_WRAPPER\": \"w\",\n    \"RUSTC_WRAPPER\": \"sccache\",\n    \"RUSTFLAGS\": \"-C opt-level=0\",\n    \"RUSTUP_TOOLCHAIN\": \"stable\",\n    \"RUST_BACKTRACE\": \"1\",\n    \"RUST_MIN_STACK\": \"8388608\",\n    \"SPDK_PKG_CONFIG_PATH\": \"/opt/spdk\"\n  },\n  \"exit\": null,\n  \"host\": {\n    \"cpu\": \"CPU implementer 0x41, CPU part 0xd4f\",\n    \"uname\": \"Linux <node> 6.12.115-140.213.amzn2023.aarch64 #1 SMP Fri Nov 27 01:40:47 UTC 2026 aarch64 aarch64\"\n  },\n  \"isolation\": \"one test by exact ID in one executable, attempts run serially in fresh processes\",\n  \"lane\": \"hardware-p-role-a\",\n  \"package\": \"kestrike\",\n  \"release\": false,\n  \"result\": null,\n  \"revision\": \"<revision>\",\n  \"run_attempt\": \"3\",\n  \"run_id\": \"ci-7\",\n  \"target\": \"lib\",\n  \"test_id\": \"role-a\",\n  \"untracked\": [],\n  \"watchdog_seconds\": null\n}\n"
+      }
+     ],
+     "dir": "ci-7-3-hardware-p-role-a",
+     "files": [
+      "artifact.json",
+      "git-revision.stderr",
+      "git-revision.stdout",
+      "git-status.stderr",
+      "git-status.stdout"
+     ],
+     "replay": {}
+    }
+   ]
+  },
+  {
+   "name": "the request's run id comes ahead of GITHUB_RUN_ID, which names the CI run",
+   "steps": [
+    "open"
+   ],
+   "environment": {
+    "GITHUB_RUN_ID": "4242",
+    "GITHUB_SERVER_URL": "https://github.com",
+    "GITHUB_REPOSITORY": "ahrav/kestrike"
+   },
+   "runs": [
+    {
+     "request": {},
+     "done": [
+      {
+       "step": "open",
+       "outcome": "ok",
+       "after": "{\n  \"attempts\": [],\n  \"attempts_requested\": 1,\n  \"ci_run\": \"https://github.com/ahrav/kestrike/actions/runs/4242\",\n  \"dirty\": false,\n  \"environment\": {\n    \"GITHUB_RUN_ID\": \"4242\"\n  },\n  \"exit\": null,\n  \"host\": {\n    \"cpu\": \"CPU implementer 0x41, CPU part 0xd4f\",\n    \"uname\": \"Linux <node> 6.12.115-140.213.amzn2023.aarch64 #1 SMP Fri Nov 27 01:40:47 UTC 2026 aarch64 aarch64\"\n  },\n  \"isolation\": \"one test by exact ID in one executable, attempts run serially in fresh processes\",\n  \"lane\": \"hardware-p-role-a\",\n  \"package\": \"kestrike\",\n  \"release\": false,\n  \"result\": null,\n  \"revision\": \"<revision>\",\n  \"run_attempt\": \"1\",\n  \"run_id\": \"ci-7\",\n  \"target\": \"lib\",\n  \"test_id\": \"role-a\",\n  \"untracked\": [],\n  \"watchdog_seconds\": null\n}\n"
+      }
+     ],
+     "dir": "ci-7-1-hardware-p-role-a",
+     "files": [
+      "artifact.json",
+      "git-revision.stderr",
+      "git-revision.stdout",
+      "git-status.stderr",
+      "git-status.stdout"
+     ],
+     "replay": {}
+    }
+   ]
+  },
+  {
+   "name": "an empty server names no CI run",
+   "steps": [
+    "open"
+   ],
+   "environment": {
+    "GITHUB_RUN_ID": "4242",
+    "GITHUB_SERVER_URL": "",
+    "GITHUB_REPOSITORY": "ahrav/kestrike"
+   },
+   "runs": [
+    {
+     "request": {},
+     "done": [
+      {
+       "step": "open",
+       "outcome": "ok",
+       "after": "{\n  \"attempts\": [],\n  \"attempts_requested\": 1,\n  \"ci_run\": null,\n  \"dirty\": false,\n  \"environment\": {\n    \"GITHUB_RUN_ID\": \"4242\"\n  },\n  \"exit\": null,\n  \"host\": {\n    \"cpu\": \"CPU implementer 0x41, CPU part 0xd4f\",\n    \"uname\": \"Linux <node> 6.12.115-140.213.amzn2023.aarch64 #1 SMP Fri Nov 27 01:40:47 UTC 2026 aarch64 aarch64\"\n  },\n  \"isolation\": \"one test by exact ID in one executable, attempts run serially in fresh processes\",\n  \"lane\": \"hardware-p-role-a\",\n  \"package\": \"kestrike\",\n  \"release\": false,\n  \"result\": null,\n  \"revision\": \"<revision>\",\n  \"run_attempt\": \"1\",\n  \"run_id\": \"ci-7\",\n  \"target\": \"lib\",\n  \"test_id\": \"role-a\",\n  \"untracked\": [],\n  \"watchdog_seconds\": null\n}\n"
+      }
+     ],
+     "dir": "ci-7-1-hardware-p-role-a",
+     "files": [
+      "artifact.json",
+      "git-revision.stderr",
+      "git-revision.stdout",
+      "git-status.stderr",
+      "git-status.stdout"
+     ],
+     "replay": {}
+    }
+   ]
+  },
+  {
+   "name": "an unset repository names no CI run",
+   "steps": [
+    "open"
+   ],
+   "environment": {
+    "GITHUB_RUN_ID": "4242",
+    "GITHUB_SERVER_URL": "https://github.com"
+   },
+   "runs": [
+    {
+     "request": {},
+     "done": [
+      {
+       "step": "open",
+       "outcome": "ok",
+       "after": "{\n  \"attempts\": [],\n  \"attempts_requested\": 1,\n  \"ci_run\": null,\n  \"dirty\": false,\n  \"environment\": {\n    \"GITHUB_RUN_ID\": \"4242\"\n  },\n  \"exit\": null,\n  \"host\": {\n    \"cpu\": \"CPU implementer 0x41, CPU part 0xd4f\",\n    \"uname\": \"Linux <node> 6.12.115-140.213.amzn2023.aarch64 #1 SMP Fri Nov 27 01:40:47 UTC 2026 aarch64 aarch64\"\n  },\n  \"isolation\": \"one test by exact ID in one executable, attempts run serially in fresh processes\",\n  \"lane\": \"hardware-p-role-a\",\n  \"package\": \"kestrike\",\n  \"release\": false,\n  \"result\": null,\n  \"revision\": \"<revision>\",\n  \"run_attempt\": \"1\",\n  \"run_id\": \"ci-7\",\n  \"target\": \"lib\",\n  \"test_id\": \"role-a\",\n  \"untracked\": [],\n  \"watchdog_seconds\": null\n}\n"
+      }
+     ],
+     "dir": "ci-7-1-hardware-p-role-a",
+     "files": [
+      "artifact.json",
+      "git-revision.stderr",
+      "git-revision.stdout",
+      "git-status.stderr",
+      "git-status.stdout"
+     ],
+     "replay": {}
     }
    ]
   },
@@ -2382,6 +2629,238 @@
    ]
   },
   {
+   "name": "cargo metadata prints packages that are a text",
+   "plan": {
+    "literal": {
+     "metadata": {
+      "stdout": "{\"packages\": \"kestrike\"}\n",
+      "exit": 0
+     }
+    }
+   },
+   "library": {
+    "outcome": {
+     "code": 2,
+     "reason": "cargo metadata exited 0: a package is no object"
+    }
+   },
+   "runs": [
+    {
+     "request": {},
+     "done": [
+      {
+       "step": "open",
+       "outcome": "ok",
+       "after": "{\n  \"attempts\": [],\n  \"attempts_requested\": 1,\n  \"ci_run\": null,\n  \"dirty\": false,\n  \"environment\": {},\n  \"exit\": null,\n  \"host\": {\n    \"cpu\": \"CPU implementer 0x41, CPU part 0xd4f\",\n    \"uname\": \"Linux <node> 6.12.115-140.213.amzn2023.aarch64 #1 SMP Fri Nov 27 01:40:47 UTC 2026 aarch64 aarch64\"\n  },\n  \"isolation\": \"one test by exact ID in one executable, attempts run serially in fresh processes\",\n  \"lane\": \"hardware-p-role-a\",\n  \"package\": \"kestrike\",\n  \"release\": false,\n  \"result\": null,\n  \"revision\": \"<revision>\",\n  \"run_attempt\": \"1\",\n  \"run_id\": \"ci-7\",\n  \"target\": \"lib\",\n  \"test_id\": \"role-a\",\n  \"untracked\": [],\n  \"watchdog_seconds\": null\n}\n"
+      },
+      {
+       "step": "resolve",
+       "outcome": {
+        "code": 2,
+        "reason": "cargo metadata exited 0: string indices must be integers"
+       },
+       "after": "{\n  \"attempts\": [],\n  \"attempts_requested\": 1,\n  \"ci_run\": null,\n  \"dirty\": false,\n  \"environment\": {},\n  \"exit\": null,\n  \"host\": {\n    \"cpu\": \"CPU implementer 0x41, CPU part 0xd4f\",\n    \"uname\": \"Linux <node> 6.12.115-140.213.amzn2023.aarch64 #1 SMP Fri Nov 27 01:40:47 UTC 2026 aarch64 aarch64\"\n  },\n  \"isolation\": \"one test by exact ID in one executable, attempts run serially in fresh processes\",\n  \"lane\": \"hardware-p-role-a\",\n  \"package\": \"kestrike\",\n  \"release\": false,\n  \"result\": null,\n  \"revision\": \"<revision>\",\n  \"run_attempt\": \"1\",\n  \"run_id\": \"ci-7\",\n  \"target\": \"lib\",\n  \"test_id\": \"role-a\",\n  \"untracked\": [],\n  \"watchdog_seconds\": null\n}\n"
+      }
+     ],
+     "dir": "ci-7-1-hardware-p-role-a",
+     "files": [
+      "artifact.json",
+      "git-revision.stderr",
+      "git-revision.stdout",
+      "git-status.stderr",
+      "git-status.stdout",
+      "metadata.stderr",
+      "metadata.stdout"
+     ],
+     "replay": {
+      "metadata": {
+       "stdout": {
+        "text": "{\"packages\": \"kestrike\"}\n"
+       },
+       "stderr": {
+        "text": ""
+       },
+       "exit": 0
+      }
+     }
+    }
+   ]
+  },
+  {
+   "name": "cargo metadata prints packages that are a nonempty object",
+   "plan": {
+    "literal": {
+     "metadata": {
+      "stdout": "{\"packages\": {\"kestrike\": 1}}\n",
+      "exit": 0
+     }
+    }
+   },
+   "library": {
+    "outcome": {
+     "code": 2,
+     "reason": "cargo metadata exited 0: a package is no object"
+    }
+   },
+   "runs": [
+    {
+     "request": {},
+     "done": [
+      {
+       "step": "open",
+       "outcome": "ok",
+       "after": "{\n  \"attempts\": [],\n  \"attempts_requested\": 1,\n  \"ci_run\": null,\n  \"dirty\": false,\n  \"environment\": {},\n  \"exit\": null,\n  \"host\": {\n    \"cpu\": \"CPU implementer 0x41, CPU part 0xd4f\",\n    \"uname\": \"Linux <node> 6.12.115-140.213.amzn2023.aarch64 #1 SMP Fri Nov 27 01:40:47 UTC 2026 aarch64 aarch64\"\n  },\n  \"isolation\": \"one test by exact ID in one executable, attempts run serially in fresh processes\",\n  \"lane\": \"hardware-p-role-a\",\n  \"package\": \"kestrike\",\n  \"release\": false,\n  \"result\": null,\n  \"revision\": \"<revision>\",\n  \"run_attempt\": \"1\",\n  \"run_id\": \"ci-7\",\n  \"target\": \"lib\",\n  \"test_id\": \"role-a\",\n  \"untracked\": [],\n  \"watchdog_seconds\": null\n}\n"
+      },
+      {
+       "step": "resolve",
+       "outcome": {
+        "code": 2,
+        "reason": "cargo metadata exited 0: string indices must be integers"
+       },
+       "after": "{\n  \"attempts\": [],\n  \"attempts_requested\": 1,\n  \"ci_run\": null,\n  \"dirty\": false,\n  \"environment\": {},\n  \"exit\": null,\n  \"host\": {\n    \"cpu\": \"CPU implementer 0x41, CPU part 0xd4f\",\n    \"uname\": \"Linux <node> 6.12.115-140.213.amzn2023.aarch64 #1 SMP Fri Nov 27 01:40:47 UTC 2026 aarch64 aarch64\"\n  },\n  \"isolation\": \"one test by exact ID in one executable, attempts run serially in fresh processes\",\n  \"lane\": \"hardware-p-role-a\",\n  \"package\": \"kestrike\",\n  \"release\": false,\n  \"result\": null,\n  \"revision\": \"<revision>\",\n  \"run_attempt\": \"1\",\n  \"run_id\": \"ci-7\",\n  \"target\": \"lib\",\n  \"test_id\": \"role-a\",\n  \"untracked\": [],\n  \"watchdog_seconds\": null\n}\n"
+      }
+     ],
+     "dir": "ci-7-1-hardware-p-role-a",
+     "files": [
+      "artifact.json",
+      "git-revision.stderr",
+      "git-revision.stdout",
+      "git-status.stderr",
+      "git-status.stdout",
+      "metadata.stderr",
+      "metadata.stdout"
+     ],
+     "replay": {
+      "metadata": {
+       "stdout": {
+        "text": "{\"packages\": {\"kestrike\": 1}}\n"
+       },
+       "stderr": {
+        "text": ""
+       },
+       "exit": 0
+      }
+     }
+    }
+   ]
+  },
+  {
+   "name": "cargo metadata prints packages that are a number",
+   "plan": {
+    "literal": {
+     "metadata": {
+      "stdout": "{\"packages\": 5}\n",
+      "exit": 0
+     }
+    }
+   },
+   "library": {
+    "outcome": {
+     "code": 2,
+     "reason": "cargo metadata exited 0: the member packages is no list"
+    }
+   },
+   "runs": [
+    {
+     "request": {},
+     "done": [
+      {
+       "step": "open",
+       "outcome": "ok",
+       "after": "{\n  \"attempts\": [],\n  \"attempts_requested\": 1,\n  \"ci_run\": null,\n  \"dirty\": false,\n  \"environment\": {},\n  \"exit\": null,\n  \"host\": {\n    \"cpu\": \"CPU implementer 0x41, CPU part 0xd4f\",\n    \"uname\": \"Linux <node> 6.12.115-140.213.amzn2023.aarch64 #1 SMP Fri Nov 27 01:40:47 UTC 2026 aarch64 aarch64\"\n  },\n  \"isolation\": \"one test by exact ID in one executable, attempts run serially in fresh processes\",\n  \"lane\": \"hardware-p-role-a\",\n  \"package\": \"kestrike\",\n  \"release\": false,\n  \"result\": null,\n  \"revision\": \"<revision>\",\n  \"run_attempt\": \"1\",\n  \"run_id\": \"ci-7\",\n  \"target\": \"lib\",\n  \"test_id\": \"role-a\",\n  \"untracked\": [],\n  \"watchdog_seconds\": null\n}\n"
+      },
+      {
+       "step": "resolve",
+       "outcome": {
+        "code": 2,
+        "reason": "cargo metadata exited 0: 'int' object is not iterable"
+       },
+       "after": "{\n  \"attempts\": [],\n  \"attempts_requested\": 1,\n  \"ci_run\": null,\n  \"dirty\": false,\n  \"environment\": {},\n  \"exit\": null,\n  \"host\": {\n    \"cpu\": \"CPU implementer 0x41, CPU part 0xd4f\",\n    \"uname\": \"Linux <node> 6.12.115-140.213.amzn2023.aarch64 #1 SMP Fri Nov 27 01:40:47 UTC 2026 aarch64 aarch64\"\n  },\n  \"isolation\": \"one test by exact ID in one executable, attempts run serially in fresh processes\",\n  \"lane\": \"hardware-p-role-a\",\n  \"package\": \"kestrike\",\n  \"release\": false,\n  \"result\": null,\n  \"revision\": \"<revision>\",\n  \"run_attempt\": \"1\",\n  \"run_id\": \"ci-7\",\n  \"target\": \"lib\",\n  \"test_id\": \"role-a\",\n  \"untracked\": [],\n  \"watchdog_seconds\": null\n}\n"
+      }
+     ],
+     "dir": "ci-7-1-hardware-p-role-a",
+     "files": [
+      "artifact.json",
+      "git-revision.stderr",
+      "git-revision.stdout",
+      "git-status.stderr",
+      "git-status.stdout",
+      "metadata.stderr",
+      "metadata.stdout"
+     ],
+     "replay": {
+      "metadata": {
+       "stdout": {
+        "text": "{\"packages\": 5}\n"
+       },
+       "stderr": {
+        "text": ""
+       },
+       "exit": 0
+      }
+     }
+    }
+   ]
+  },
+  {
+   "name": "cargo metadata prints packages that are null",
+   "plan": {
+    "literal": {
+     "metadata": {
+      "stdout": "{\"packages\": null}\n",
+      "exit": 0
+     }
+    }
+   },
+   "library": {
+    "outcome": {
+     "code": 2,
+     "reason": "cargo metadata exited 0: the member packages is no list"
+    }
+   },
+   "runs": [
+    {
+     "request": {},
+     "done": [
+      {
+       "step": "open",
+       "outcome": "ok",
+       "after": "{\n  \"attempts\": [],\n  \"attempts_requested\": 1,\n  \"ci_run\": null,\n  \"dirty\": false,\n  \"environment\": {},\n  \"exit\": null,\n  \"host\": {\n    \"cpu\": \"CPU implementer 0x41, CPU part 0xd4f\",\n    \"uname\": \"Linux <node> 6.12.115-140.213.amzn2023.aarch64 #1 SMP Fri Nov 27 01:40:47 UTC 2026 aarch64 aarch64\"\n  },\n  \"isolation\": \"one test by exact ID in one executable, attempts run serially in fresh processes\",\n  \"lane\": \"hardware-p-role-a\",\n  \"package\": \"kestrike\",\n  \"release\": false,\n  \"result\": null,\n  \"revision\": \"<revision>\",\n  \"run_attempt\": \"1\",\n  \"run_id\": \"ci-7\",\n  \"target\": \"lib\",\n  \"test_id\": \"role-a\",\n  \"untracked\": [],\n  \"watchdog_seconds\": null\n}\n"
+      },
+      {
+       "step": "resolve",
+       "outcome": {
+        "code": 2,
+        "reason": "cargo metadata exited 0: 'NoneType' object is not iterable"
+       },
+       "after": "{\n  \"attempts\": [],\n  \"attempts_requested\": 1,\n  \"ci_run\": null,\n  \"dirty\": false,\n  \"environment\": {},\n  \"exit\": null,\n  \"host\": {\n    \"cpu\": \"CPU implementer 0x41, CPU part 0xd4f\",\n    \"uname\": \"Linux <node> 6.12.115-140.213.amzn2023.aarch64 #1 SMP Fri Nov 27 01:40:47 UTC 2026 aarch64 aarch64\"\n  },\n  \"isolation\": \"one test by exact ID in one executable, attempts run serially in fresh processes\",\n  \"lane\": \"hardware-p-role-a\",\n  \"package\": \"kestrike\",\n  \"release\": false,\n  \"result\": null,\n  \"revision\": \"<revision>\",\n  \"run_attempt\": \"1\",\n  \"run_id\": \"ci-7\",\n  \"target\": \"lib\",\n  \"test_id\": \"role-a\",\n  \"untracked\": [],\n  \"watchdog_seconds\": null\n}\n"
+      }
+     ],
+     "dir": "ci-7-1-hardware-p-role-a",
+     "files": [
+      "artifact.json",
+      "git-revision.stderr",
+      "git-revision.stdout",
+      "git-status.stderr",
+      "git-status.stdout",
+      "metadata.stderr",
+      "metadata.stdout"
+     ],
+     "replay": {
+      "metadata": {
+       "stdout": {
+        "text": "{\"packages\": null}\n"
+       },
+       "stderr": {
+        "text": ""
+       },
+       "exit": 0
+      }
+     }
+    }
+   ]
+  },
+  {
    "name": "cargo metadata prints a package that is no object",
    "plan": {
     "literal": {
@@ -2896,7 +3375,7 @@
    "plan": {
     "literal": {
      "build": {
-      "stdout": "   Compiling kestrike v0.1.0\n{not json\n{\"reason\": \"compiler-message\"}\n{\"reason\": \"compiler-artifact\", \"target\": {\"name\": \"kestrike\", \"kind\": [\"lib\"]}, \"profile\": {\"test\": true}, \"executable\": null}\n{\"reason\": \"compiler-artifact\", \"target\": {\"name\": \"kestrike\", \"kind\": [\"lib\"]}, \"profile\": {\"test\": false}, \"executable\": \"<state>/kestrike\"}\n{\"reason\": \"compiler-artifact\", \"target\": {\"name\": \"kestrike\", \"kind\": [\"lib\"]}, \"profile\": {}, \"executable\": \"<state>/kestrike\"}\n{\"reason\": \"compiler-artifact\", \"target\": {\"name\": \"kestrike\"}, \"profile\": {\"test\": true}, \"executable\": \"<state>/kestrike\"}\n{\"reason\": \"compiler-artifact\", \"target\": {\"kind\": [\"bin\"]}, \"profile\": {\"test\": true}, \"executable\": \"<state>/kestrike\"}\n{\"reason\": \"compiler-artifact\", \"target\": {\"kind\": \"rlib\"}, \"profile\": {\"test\": true}, \"executable\": \"<state>//./kestrike/\"}\n{\"reason\": \"build-finished\", \"success\": true}\n",
+      "stdout": "   Compiling kestrike v0.1.0\n{not json\n{\"reason\": \"compiler-message\"}\n{\"reason\": \"compiler-artifact\", \"target\": {\"name\": \"kestrike\", \"kind\": [\"lib\"]}, \"profile\": {\"test\": true}, \"executable\": null}\n{\"reason\": \"compiler-artifact\", \"target\": {\"name\": \"kestrike\", \"kind\": [\"lib\"]}, \"profile\": {\"test\": false}, \"executable\": \"<state>/kestrike\"}\n{\"reason\": \"compiler-artifact\", \"target\": {\"name\": \"kestrike\", \"kind\": [\"lib\"]}, \"profile\": {}, \"executable\": \"<state>/kestrike\"}\n{\"reason\": \"compiler-artifact\", \"target\": {\"name\": \"kestrike\"}, \"profile\": {\"test\": true}, \"executable\": \"<state>/kestrike\"}\n{\"reason\": \"compiler-artifact\", \"target\": {\"kind\": [\"bin\"]}, \"profile\": {\"test\": true}, \"executable\": \"<state>/kestrike\"}\n{\"reason\": \"compiler-message\", \"target\": {\"name\": \"kestrike\", \"kind\": [\"lib\"]}, \"profile\": {\"test\": true}, \"executable\": \"<state>/kestrike\"}\n{\"reason\": \"compiler-artifact\", \"target\": {\"kind\": [\"rlib\"]}, \"profile\": {\"test\": true}, \"executable\": \"<state>/kestrike\"}\n{\"reason\": \"compiler-artifact\", \"target\": {\"kind\": [\"lib\"]}, \"executable\": \"<state>/kestrike\"}\n{\"reason\": \"compiler-artifact\", \"profile\": {\"test\": true}, \"executable\": \"<state>/kestrike\"}\n{\"reason\": \"compiler-artifact\", \"target\": {\"kind\": \"rlib\"}, \"profile\": {\"test\": true}, \"executable\": \"<state>//./kestrike/\"}\n{\"reason\": \"build-finished\", \"success\": true}\n",
       "exit": 0
      }
     }
@@ -2960,7 +3439,7 @@
       },
       "build": {
        "stdout": {
-        "text": "   Compiling kestrike v0.1.0\n{not json\n{\"reason\": \"compiler-message\"}\n{\"reason\": \"compiler-artifact\", \"target\": {\"name\": \"kestrike\", \"kind\": [\"lib\"]}, \"profile\": {\"test\": true}, \"executable\": null}\n{\"reason\": \"compiler-artifact\", \"target\": {\"name\": \"kestrike\", \"kind\": [\"lib\"]}, \"profile\": {\"test\": false}, \"executable\": \"<state>/kestrike\"}\n{\"reason\": \"compiler-artifact\", \"target\": {\"name\": \"kestrike\", \"kind\": [\"lib\"]}, \"profile\": {}, \"executable\": \"<state>/kestrike\"}\n{\"reason\": \"compiler-artifact\", \"target\": {\"name\": \"kestrike\"}, \"profile\": {\"test\": true}, \"executable\": \"<state>/kestrike\"}\n{\"reason\": \"compiler-artifact\", \"target\": {\"kind\": [\"bin\"]}, \"profile\": {\"test\": true}, \"executable\": \"<state>/kestrike\"}\n{\"reason\": \"compiler-artifact\", \"target\": {\"kind\": \"rlib\"}, \"profile\": {\"test\": true}, \"executable\": \"<state>//./kestrike/\"}\n{\"reason\": \"build-finished\", \"success\": true}\n"
+        "text": "   Compiling kestrike v0.1.0\n{not json\n{\"reason\": \"compiler-message\"}\n{\"reason\": \"compiler-artifact\", \"target\": {\"name\": \"kestrike\", \"kind\": [\"lib\"]}, \"profile\": {\"test\": true}, \"executable\": null}\n{\"reason\": \"compiler-artifact\", \"target\": {\"name\": \"kestrike\", \"kind\": [\"lib\"]}, \"profile\": {\"test\": false}, \"executable\": \"<state>/kestrike\"}\n{\"reason\": \"compiler-artifact\", \"target\": {\"name\": \"kestrike\", \"kind\": [\"lib\"]}, \"profile\": {}, \"executable\": \"<state>/kestrike\"}\n{\"reason\": \"compiler-artifact\", \"target\": {\"name\": \"kestrike\"}, \"profile\": {\"test\": true}, \"executable\": \"<state>/kestrike\"}\n{\"reason\": \"compiler-artifact\", \"target\": {\"kind\": [\"bin\"]}, \"profile\": {\"test\": true}, \"executable\": \"<state>/kestrike\"}\n{\"reason\": \"compiler-message\", \"target\": {\"name\": \"kestrike\", \"kind\": [\"lib\"]}, \"profile\": {\"test\": true}, \"executable\": \"<state>/kestrike\"}\n{\"reason\": \"compiler-artifact\", \"target\": {\"kind\": [\"rlib\"]}, \"profile\": {\"test\": true}, \"executable\": \"<state>/kestrike\"}\n{\"reason\": \"compiler-artifact\", \"target\": {\"kind\": [\"lib\"]}, \"executable\": \"<state>/kestrike\"}\n{\"reason\": \"compiler-artifact\", \"profile\": {\"test\": true}, \"executable\": \"<state>/kestrike\"}\n{\"reason\": \"compiler-artifact\", \"target\": {\"kind\": \"rlib\"}, \"profile\": {\"test\": true}, \"executable\": \"<state>//./kestrike/\"}\n{\"reason\": \"build-finished\", \"success\": true}\n"
        },
        "stderr": {
         "text": ""
@@ -3070,7 +3549,7 @@
   {
    "name": "an executable reached through a link is digested through the link",
    "links": {
-    "linked": "kestrike"
+    "linked": "other_suite"
    },
    "plan": {
     "literal": {
@@ -3099,7 +3578,7 @@
        "outcome": {
         "returned": "<state>/linked"
        },
-       "after": "{\n  \"attempts\": [],\n  \"attempts_requested\": 1,\n  \"build\": {\n    \"command\": [\n      \"<state>/cargo\",\n      \"test\",\n      \"-p\",\n      \"kestrike\",\n      \"--lib\",\n      \"--no-run\",\n      \"--message-format=json\"\n    ],\n    \"exit\": 0\n  },\n  \"ci_run\": null,\n  \"dependencies\": [\n    \"kestrike 0.1.0\",\n    \"loom 0.7.2 registry+https://github.com/rust-lang/crates.io-index\"\n  ],\n  \"dirty\": false,\n  \"environment\": {},\n  \"executable\": {\n    \"path\": \"<state>/linked\",\n    \"sha256\": \"306c6ca7407560340797866e077e053627ad409277d1b9da58106fce4cf717cb\"\n  },\n  \"exit\": null,\n  \"host\": {\n    \"cpu\": \"CPU implementer 0x41, CPU part 0xd4f\",\n    \"uname\": \"Linux <node> 6.12.115-140.213.amzn2023.aarch64 #1 SMP Fri Nov 27 01:40:47 UTC 2026 aarch64 aarch64\"\n  },\n  \"isolation\": \"one test by exact ID in one executable, attempts run serially in fresh processes\",\n  \"lane\": \"hardware-p-role-a\",\n  \"package\": \"kestrike\",\n  \"package_root\": \"<state>/pkg\",\n  \"release\": false,\n  \"result\": null,\n  \"revision\": \"<revision>\",\n  \"run_attempt\": \"1\",\n  \"run_id\": \"ci-7\",\n  \"target\": \"lib\",\n  \"test_id\": \"role-a\",\n  \"toolchain\": {\n    \"cargo\": \"cargo 1.99.0 (5f94df478 2026-08-27)\",\n    \"rustc\": \"rustc 1.99.0 (00000000 2026-01-01)\"\n  },\n  \"untracked\": [],\n  \"watchdog_seconds\": null\n}\n"
+       "after": "{\n  \"attempts\": [],\n  \"attempts_requested\": 1,\n  \"build\": {\n    \"command\": [\n      \"<state>/cargo\",\n      \"test\",\n      \"-p\",\n      \"kestrike\",\n      \"--lib\",\n      \"--no-run\",\n      \"--message-format=json\"\n    ],\n    \"exit\": 0\n  },\n  \"ci_run\": null,\n  \"dependencies\": [\n    \"kestrike 0.1.0\",\n    \"loom 0.7.2 registry+https://github.com/rust-lang/crates.io-index\"\n  ],\n  \"dirty\": false,\n  \"environment\": {},\n  \"executable\": {\n    \"path\": \"<state>/linked\",\n    \"sha256\": \"87deabf1fc284cfec26f15ac5716c62c172cc1a1d2a910414822275fecc542fd\"\n  },\n  \"exit\": null,\n  \"host\": {\n    \"cpu\": \"CPU implementer 0x41, CPU part 0xd4f\",\n    \"uname\": \"Linux <node> 6.12.115-140.213.amzn2023.aarch64 #1 SMP Fri Nov 27 01:40:47 UTC 2026 aarch64 aarch64\"\n  },\n  \"isolation\": \"one test by exact ID in one executable, attempts run serially in fresh processes\",\n  \"lane\": \"hardware-p-role-a\",\n  \"package\": \"kestrike\",\n  \"package_root\": \"<state>/pkg\",\n  \"release\": false,\n  \"result\": null,\n  \"revision\": \"<revision>\",\n  \"run_attempt\": \"1\",\n  \"run_id\": \"ci-7\",\n  \"target\": \"lib\",\n  \"test_id\": \"role-a\",\n  \"toolchain\": {\n    \"cargo\": \"cargo 1.99.0 (5f94df478 2026-08-27)\",\n    \"rustc\": \"rustc 1.99.0 (00000000 2026-01-01)\"\n  },\n  \"untracked\": [],\n  \"watchdog_seconds\": null\n}\n"
       }
      ],
      "dir": "ci-7-1-hardware-p-role-a",
@@ -3229,6 +3708,186 @@
       "build": {
        "stdout": {
         "text": "{\"reason\": \"compiler-artifact\", \"target\": {\"name\": \"kestrike\", \"kind\": [\"lib\"]}, \"profile\": {\"test\": true}, \"executable\": \"<state>/pkg\"}\n{\"reason\": \"build-finished\", \"success\": true}\n"
+       },
+       "stderr": {
+        "text": ""
+       },
+       "exit": 0
+      },
+      "rustc": {
+       "stdout": {
+        "text": "rustc 1.99.0 (00000000 2026-01-01)\n"
+       },
+       "stderr": {
+        "text": ""
+       }
+      }
+     }
+    }
+   ]
+  },
+  {
+   "name": "an executable path of two leading slashes keeps them",
+   "plan": {
+    "literal": {
+     "build": {
+      "stdout": "{\"reason\": \"compiler-artifact\", \"target\": {\"name\": \"kestrike\", \"kind\": [\"lib\"]}, \"profile\": {\"test\": true}, \"executable\": \"/<state>/kestrike\"}\n{\"reason\": \"build-finished\", \"success\": true}\n",
+      "exit": 0
+     }
+    }
+   },
+   "runs": [
+    {
+     "request": {},
+     "done": [
+      {
+       "step": "open",
+       "outcome": "ok",
+       "after": "{\n  \"attempts\": [],\n  \"attempts_requested\": 1,\n  \"ci_run\": null,\n  \"dirty\": false,\n  \"environment\": {},\n  \"exit\": null,\n  \"host\": {\n    \"cpu\": \"CPU implementer 0x41, CPU part 0xd4f\",\n    \"uname\": \"Linux <node> 6.12.115-140.213.amzn2023.aarch64 #1 SMP Fri Nov 27 01:40:47 UTC 2026 aarch64 aarch64\"\n  },\n  \"isolation\": \"one test by exact ID in one executable, attempts run serially in fresh processes\",\n  \"lane\": \"hardware-p-role-a\",\n  \"package\": \"kestrike\",\n  \"release\": false,\n  \"result\": null,\n  \"revision\": \"<revision>\",\n  \"run_attempt\": \"1\",\n  \"run_id\": \"ci-7\",\n  \"target\": \"lib\",\n  \"test_id\": \"role-a\",\n  \"untracked\": [],\n  \"watchdog_seconds\": null\n}\n"
+      },
+      {
+       "step": "resolve",
+       "outcome": "ok",
+       "after": "{\n  \"attempts\": [],\n  \"attempts_requested\": 1,\n  \"ci_run\": null,\n  \"dependencies\": [\n    \"kestrike 0.1.0\",\n    \"loom 0.7.2 registry+https://github.com/rust-lang/crates.io-index\"\n  ],\n  \"dirty\": false,\n  \"environment\": {},\n  \"exit\": null,\n  \"host\": {\n    \"cpu\": \"CPU implementer 0x41, CPU part 0xd4f\",\n    \"uname\": \"Linux <node> 6.12.115-140.213.amzn2023.aarch64 #1 SMP Fri Nov 27 01:40:47 UTC 2026 aarch64 aarch64\"\n  },\n  \"isolation\": \"one test by exact ID in one executable, attempts run serially in fresh processes\",\n  \"lane\": \"hardware-p-role-a\",\n  \"package\": \"kestrike\",\n  \"package_root\": \"<state>/pkg\",\n  \"release\": false,\n  \"result\": null,\n  \"revision\": \"<revision>\",\n  \"run_attempt\": \"1\",\n  \"run_id\": \"ci-7\",\n  \"target\": \"lib\",\n  \"test_id\": \"role-a\",\n  \"toolchain\": {\n    \"cargo\": \"cargo 1.99.0 (5f94df478 2026-08-27)\",\n    \"rustc\": \"rustc 1.99.0 (00000000 2026-01-01)\"\n  },\n  \"untracked\": [],\n  \"watchdog_seconds\": null\n}\n"
+      },
+      {
+       "step": "build",
+       "outcome": {
+        "returned": "/<state>/kestrike"
+       },
+       "after": "{\n  \"attempts\": [],\n  \"attempts_requested\": 1,\n  \"build\": {\n    \"command\": [\n      \"<state>/cargo\",\n      \"test\",\n      \"-p\",\n      \"kestrike\",\n      \"--lib\",\n      \"--no-run\",\n      \"--message-format=json\"\n    ],\n    \"exit\": 0\n  },\n  \"ci_run\": null,\n  \"dependencies\": [\n    \"kestrike 0.1.0\",\n    \"loom 0.7.2 registry+https://github.com/rust-lang/crates.io-index\"\n  ],\n  \"dirty\": false,\n  \"environment\": {},\n  \"executable\": {\n    \"path\": \"/<state>/kestrike\",\n    \"sha256\": \"306c6ca7407560340797866e077e053627ad409277d1b9da58106fce4cf717cb\"\n  },\n  \"exit\": null,\n  \"host\": {\n    \"cpu\": \"CPU implementer 0x41, CPU part 0xd4f\",\n    \"uname\": \"Linux <node> 6.12.115-140.213.amzn2023.aarch64 #1 SMP Fri Nov 27 01:40:47 UTC 2026 aarch64 aarch64\"\n  },\n  \"isolation\": \"one test by exact ID in one executable, attempts run serially in fresh processes\",\n  \"lane\": \"hardware-p-role-a\",\n  \"package\": \"kestrike\",\n  \"package_root\": \"<state>/pkg\",\n  \"release\": false,\n  \"result\": null,\n  \"revision\": \"<revision>\",\n  \"run_attempt\": \"1\",\n  \"run_id\": \"ci-7\",\n  \"target\": \"lib\",\n  \"test_id\": \"role-a\",\n  \"toolchain\": {\n    \"cargo\": \"cargo 1.99.0 (5f94df478 2026-08-27)\",\n    \"rustc\": \"rustc 1.99.0 (00000000 2026-01-01)\"\n  },\n  \"untracked\": [],\n  \"watchdog_seconds\": null\n}\n"
+      }
+     ],
+     "dir": "ci-7-1-hardware-p-role-a",
+     "files": [
+      "artifact.json",
+      "build.stderr",
+      "build.stdout",
+      "cargo.stderr",
+      "cargo.stdout",
+      "git-revision.stderr",
+      "git-revision.stdout",
+      "git-status.stderr",
+      "git-status.stdout",
+      "metadata.stderr",
+      "metadata.stdout",
+      "rustc.stderr",
+      "rustc.stdout"
+     ],
+     "replay": {
+      "version": {
+       "stdout": {
+        "text": "cargo 1.99.0 (5f94df478 2026-08-27)\n"
+       },
+       "stderr": {
+        "text": ""
+       },
+       "exit": 0
+      },
+      "metadata": {
+       "stdout": {
+        "text": "{\"packages\": [{\"name\": \"loom\", \"version\": \"0.7.2\", \"manifest_path\": \"/registry/loom-0.7.2/Cargo.toml\", \"source\": \"registry+https://github.com/rust-lang/crates.io-index\"}, {\"name\": \"kestrike\", \"version\": \"0.1.0\", \"manifest_path\": \"<state>/pkg/Cargo.toml\"}]}\n"
+       },
+       "stderr": {
+        "text": ""
+       },
+       "exit": 0
+      },
+      "build": {
+       "stdout": {
+        "text": "{\"reason\": \"compiler-artifact\", \"target\": {\"name\": \"kestrike\", \"kind\": [\"lib\"]}, \"profile\": {\"test\": true}, \"executable\": \"/<state>/kestrike\"}\n{\"reason\": \"build-finished\", \"success\": true}\n"
+       },
+       "stderr": {
+        "text": ""
+       },
+       "exit": 0
+      },
+      "rustc": {
+       "stdout": {
+        "text": "rustc 1.99.0 (00000000 2026-01-01)\n"
+       },
+       "stderr": {
+        "text": ""
+       }
+      }
+     }
+    }
+   ]
+  },
+  {
+   "name": "an executable that is a socket is refused",
+   "sockets": [
+    "socket"
+   ],
+   "plan": {
+    "literal": {
+     "build": {
+      "stdout": "{\"reason\": \"compiler-artifact\", \"target\": {\"name\": \"kestrike\", \"kind\": [\"lib\"]}, \"profile\": {\"test\": true}, \"executable\": \"<state>/socket\"}\n{\"reason\": \"build-finished\", \"success\": true}\n",
+      "exit": 0
+     }
+    }
+   },
+   "runs": [
+    {
+     "request": {},
+     "done": [
+      {
+       "step": "open",
+       "outcome": "ok",
+       "after": "{\n  \"attempts\": [],\n  \"attempts_requested\": 1,\n  \"ci_run\": null,\n  \"dirty\": false,\n  \"environment\": {},\n  \"exit\": null,\n  \"host\": {\n    \"cpu\": \"CPU implementer 0x41, CPU part 0xd4f\",\n    \"uname\": \"Linux <node> 6.12.115-140.213.amzn2023.aarch64 #1 SMP Fri Nov 27 01:40:47 UTC 2026 aarch64 aarch64\"\n  },\n  \"isolation\": \"one test by exact ID in one executable, attempts run serially in fresh processes\",\n  \"lane\": \"hardware-p-role-a\",\n  \"package\": \"kestrike\",\n  \"release\": false,\n  \"result\": null,\n  \"revision\": \"<revision>\",\n  \"run_attempt\": \"1\",\n  \"run_id\": \"ci-7\",\n  \"target\": \"lib\",\n  \"test_id\": \"role-a\",\n  \"untracked\": [],\n  \"watchdog_seconds\": null\n}\n"
+      },
+      {
+       "step": "resolve",
+       "outcome": "ok",
+       "after": "{\n  \"attempts\": [],\n  \"attempts_requested\": 1,\n  \"ci_run\": null,\n  \"dependencies\": [\n    \"kestrike 0.1.0\",\n    \"loom 0.7.2 registry+https://github.com/rust-lang/crates.io-index\"\n  ],\n  \"dirty\": false,\n  \"environment\": {},\n  \"exit\": null,\n  \"host\": {\n    \"cpu\": \"CPU implementer 0x41, CPU part 0xd4f\",\n    \"uname\": \"Linux <node> 6.12.115-140.213.amzn2023.aarch64 #1 SMP Fri Nov 27 01:40:47 UTC 2026 aarch64 aarch64\"\n  },\n  \"isolation\": \"one test by exact ID in one executable, attempts run serially in fresh processes\",\n  \"lane\": \"hardware-p-role-a\",\n  \"package\": \"kestrike\",\n  \"package_root\": \"<state>/pkg\",\n  \"release\": false,\n  \"result\": null,\n  \"revision\": \"<revision>\",\n  \"run_attempt\": \"1\",\n  \"run_id\": \"ci-7\",\n  \"target\": \"lib\",\n  \"test_id\": \"role-a\",\n  \"toolchain\": {\n    \"cargo\": \"cargo 1.99.0 (5f94df478 2026-08-27)\",\n    \"rustc\": \"rustc 1.99.0 (00000000 2026-01-01)\"\n  },\n  \"untracked\": [],\n  \"watchdog_seconds\": null\n}\n"
+      },
+      {
+       "step": "build",
+       "outcome": {
+        "code": 2,
+        "reason": "the build named 1 executables for lib: ['<state>/socket']"
+       },
+       "after": "{\n  \"attempts\": [],\n  \"attempts_requested\": 1,\n  \"ci_run\": null,\n  \"dependencies\": [\n    \"kestrike 0.1.0\",\n    \"loom 0.7.2 registry+https://github.com/rust-lang/crates.io-index\"\n  ],\n  \"dirty\": false,\n  \"environment\": {},\n  \"exit\": null,\n  \"host\": {\n    \"cpu\": \"CPU implementer 0x41, CPU part 0xd4f\",\n    \"uname\": \"Linux <node> 6.12.115-140.213.amzn2023.aarch64 #1 SMP Fri Nov 27 01:40:47 UTC 2026 aarch64 aarch64\"\n  },\n  \"isolation\": \"one test by exact ID in one executable, attempts run serially in fresh processes\",\n  \"lane\": \"hardware-p-role-a\",\n  \"package\": \"kestrike\",\n  \"package_root\": \"<state>/pkg\",\n  \"release\": false,\n  \"result\": null,\n  \"revision\": \"<revision>\",\n  \"run_attempt\": \"1\",\n  \"run_id\": \"ci-7\",\n  \"target\": \"lib\",\n  \"test_id\": \"role-a\",\n  \"toolchain\": {\n    \"cargo\": \"cargo 1.99.0 (5f94df478 2026-08-27)\",\n    \"rustc\": \"rustc 1.99.0 (00000000 2026-01-01)\"\n  },\n  \"untracked\": [],\n  \"watchdog_seconds\": null\n}\n"
+      }
+     ],
+     "dir": "ci-7-1-hardware-p-role-a",
+     "files": [
+      "artifact.json",
+      "build.stderr",
+      "build.stdout",
+      "cargo.stderr",
+      "cargo.stdout",
+      "git-revision.stderr",
+      "git-revision.stdout",
+      "git-status.stderr",
+      "git-status.stdout",
+      "metadata.stderr",
+      "metadata.stdout",
+      "rustc.stderr",
+      "rustc.stdout"
+     ],
+     "replay": {
+      "version": {
+       "stdout": {
+        "text": "cargo 1.99.0 (5f94df478 2026-08-27)\n"
+       },
+       "stderr": {
+        "text": ""
+       },
+       "exit": 0
+      },
+      "metadata": {
+       "stdout": {
+        "text": "{\"packages\": [{\"name\": \"loom\", \"version\": \"0.7.2\", \"manifest_path\": \"/registry/loom-0.7.2/Cargo.toml\", \"source\": \"registry+https://github.com/rust-lang/crates.io-index\"}, {\"name\": \"kestrike\", \"version\": \"0.1.0\", \"manifest_path\": \"<state>/pkg/Cargo.toml\"}]}\n"
+       },
+       "stderr": {
+        "text": ""
+       },
+       "exit": 0
+      },
+      "build": {
+       "stdout": {
+        "text": "{\"reason\": \"compiler-artifact\", \"target\": {\"name\": \"kestrike\", \"kind\": [\"lib\"]}, \"profile\": {\"test\": true}, \"executable\": \"<state>/socket\"}\n{\"reason\": \"build-finished\", \"success\": true}\n"
        },
        "stderr": {
         "text": ""

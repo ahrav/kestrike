@@ -41,8 +41,9 @@ const ENVIRONMENT: [&str; 20] = [
 const ISOLATION: &str =
     "one test by exact ID in one executable, attempts run serially in fresh processes";
 
-/// `artifacts` is the parent of the run directory. A nonempty `run_id` takes precedence when naming the
-/// run directory.
+/// `open` joins `artifacts` with `<run id>-<attempt>-<lane>`, appending `.2`, `.3`, and so on for
+/// collisions. Separators split the name into path components, and a component equal to `..` refers to
+/// the parent directory. A nonempty `run_id` takes precedence when naming the run directory.
 #[derive(Clone, Debug)]
 pub struct Request {
     pub test: Text,
@@ -126,7 +127,9 @@ impl<'a> Run<'a> {
 
     /// `open` makes the run directory `<artifacts>/<run id>-<attempt>-<lane>` with its parents, or, where
     /// that name is taken, the same name with `.2`, `.3` and so on, then probes the tree with Git in the
-    /// working directory, records the run's identity, tree, environment and `host`, and saves.
+    /// working directory, records the run's identity, tree, environment and `host`, and saves. The Git
+    /// probes' output stands in the record whatever their status: a failed `git status` with no output
+    /// reads as a clean tree.
     ///
     /// `open` uses the first nonempty value from `request.run_id` and `GITHUB_RUN_ID`, or uses `fallback`
     /// verbatim if neither supplies one; the attempt is `GITHUB_RUN_ATTEMPT`, or `1` where that variable
@@ -278,13 +281,16 @@ impl<'a> Run<'a> {
         self.save()
     }
 
-    /// `save` writes the record to `artifact.json` of the run directory by truncation, and writes nothing
-    /// before [`Run::open`] has made that directory.
+    /// `save` writes the record to `artifact.json` of the run directory by truncation: JSON formatted like
+    /// `json.dumps(record, indent=2, sort_keys=True)`, including `NaN`, `Infinity` and `-Infinity`, and a
+    /// line feed. Before [`Run::open`] creates the run directory, `save` returns `Ok(())` immediately. The
+    /// caller ignores or catches SIGXFSZ, so a write past the soft file size limit returns `EFBIG`; under
+    /// the signal's default action that write ends the process.
     ///
     /// # Errors
     ///
-    /// `save` returns a fault if opening or writing `artifact.json` fails. A failed write can leave the
-    /// file empty or partially written.
+    /// `save` returns a fault if opening, writing or closing `artifact.json` fails. A failed write can
+    /// leave the file empty or partially written.
     pub fn save(&self) -> Result<(), Stop> {
         let Some(dir) = &self.dir else {
             return Ok(());
@@ -293,33 +299,28 @@ impl<'a> Run<'a> {
         let failed = |error: &dyn std::fmt::Display| {
             Stop::Fault(text!("save: ", &path, ": ", error.to_string()))
         };
-        let mut written =
-            json::indented(&Value::Object(self.record.clone())).map_err(|error| failed(&error))?;
+        let mut written = json::indented_by_nonfinite(&Value::Object(self.record.clone()), 2);
         written.push('\n');
-        fs::File::create(&path)
-            .and_then(|mut file| file.write_all(written.as_bytes()))
-            .map_err(|error| failed(&error))
+        let mut file = fs::File::create(&path).map_err(|error| failed(&error))?;
+        let wrote = file.write_all(written.as_bytes());
+        let closed = crate::fixtures::close(file);
+        wrote.and(closed).map_err(|error| failed(&error))
     }
 }
 
-/// `probe` runs `argv` through [`supervise`] into `<name>.stdout` and `<name>.stderr` of the run directory
-/// and returns standard output when nonempty, otherwise standard error, decoded with U+FFFD for each
-/// invalid UTF-8 sequence, with `\r\n` and `\r` normalized to `\n`, and stripped. A child that cannot
-/// start gives `unavailable: <error>`.
+/// `probe` runs `argv` through [`supervise()`] into `<name>.stdout` and `<name>.stderr` of the run
+/// directory, `name` being one file name, and returns standard output when nonempty, otherwise standard
+/// error, decoded with U+FFFD for each invalid UTF-8 sequence, with `\r\n` and `\r` normalized to `\n`,
+/// and stripped. `probe` uses the same output selection for every child exit status. A child that
+/// cannot start gives `unavailable: <error>`.
 ///
 /// # Errors
 ///
-/// `probe` propagates the refusals and faults of [`supervise`], and returns a fault before
+/// `probe` propagates the refusals and faults of [`supervise()`], and returns a fault before
 /// [`Run::open`] and for a file it cannot read.
 pub fn probe(run: &Run<'_>, name: &str, argv: &[OsString]) -> Result<Text, Stop> {
-    let dir = run.dir_or_fault("probe")?;
-    let (out, err) = (
-        dir.join(format!("{name}.stdout")),
-        dir.join(format!("{name}.stderr")),
-    );
-    if let Supervised::Unstarted(error) =
-        supervise(run.interrupt, argv, &out, &err, None, run.environ)?
-    {
+    let (supervised, out, err) = started(run, name, argv)?;
+    if let Supervised::Unstarted(error) = supervised {
         return Ok(text!("unavailable: ", error.to_string()));
     }
     let stdout = decoded(&read("probe", &out)?);
@@ -329,10 +330,24 @@ pub fn probe(run: &Run<'_>, name: &str, argv: &[OsString]) -> Result<Text, Stop>
     Ok(decoded(&read("probe", &err)?).strip())
 }
 
+fn started(
+    run: &Run<'_>,
+    name: &str,
+    argv: &[OsString],
+) -> Result<(Supervised, PathBuf, PathBuf), Stop> {
+    let dir = run.dir_or_fault(name)?;
+    let out = dir.join(format!("{name}.stdout"));
+    let err = dir.join(format!("{name}.stderr"));
+    let supervised = supervise(run.interrupt, argv, &out, &err, None, run.environ)?;
+    Ok((supervised, out, err))
+}
+
 pub(super) fn decoded(bytes: &[u8]) -> Text {
     Text::from(newlines(String::from_utf8_lossy(bytes).into_owned()))
 }
 
+/// The caller supplies a trusted `path`. If `fs::read(path)` fails, `read` returns a fault containing
+/// `step`, `path`, and the I/O error.
 pub(super) fn read(step: &str, path: &Path) -> Result<Vec<u8>, Stop> {
     fs::read(path).map_err(|error| Stop::Fault(text!(step, ": ", path, ": ", error.to_string())))
 }
@@ -345,20 +360,17 @@ fn string(text: &str) -> Value {
     Value::String(Text::from(text))
 }
 
-/// `exited` runs `argv` through [`supervise`] into `<step>.stdout` and `<step>.stderr` of the run
+/// `exited` runs `argv` through [`supervise()`] into `<step>.stdout` and `<step>.stderr` of the run
 /// directory and returns the child's status and the path of its standard output.
 ///
 /// # Errors
 ///
-/// `exited` propagates the refusals and faults of [`supervise`], and returns a fault before
+/// `exited` propagates the refusals and faults of [`supervise()`], and returns a fault before
 /// [`Run::open`] and for a program that cannot start.
 pub(super) fn exited(run: &Run<'_>, step: &str, argv: &[OsString]) -> Result<(i32, PathBuf), Stop> {
-    let dir = run.dir_or_fault(step)?;
-    let out = dir.join(format!("{step}.stdout"));
-    let err = dir.join(format!("{step}.stderr"));
-    match supervise(run.interrupt, argv, &out, &err, None, run.environ)? {
-        Supervised::Exited(status) => Ok((status, out)),
-        Supervised::Unstarted(error) => Err(Stop::Fault(text!(
+    match started(run, step, argv)? {
+        (Supervised::Exited(status), out, _) => Ok((status, out)),
+        (Supervised::Unstarted(error), ..) => Err(Stop::Fault(text!(
             step,
             ": ",
             argv.first().map_or(OsStr::new(""), OsString::as_os_str),
@@ -401,11 +413,6 @@ pub(super) fn made(artifacts: &Path, name: &Text) -> Result<PathBuf, Stop> {
         artifacts.as_os_str().as_bytes(),
         encoded.as_bytes(),
     ));
-    let (_, names) = paths::parts_os(&base);
-    let Some(last) = names.last().map(|last| last.to_vec()) else {
-        return Err(fault(&base, &"the path names no directory"));
-    };
-    let parent = paths::parent_os(&base);
     let mut candidate = base.clone();
     let mut suffix: u64 = 1;
     loop {
@@ -415,8 +422,7 @@ pub(super) fn made(artifacts: &Path, name: &Text) -> Result<PathBuf, Stop> {
         suffix = suffix
             .checked_add(1)
             .ok_or_else(|| fault(&base, &"every suffix is taken"))?;
-        let named = [last.as_slice(), b".", suffix.to_string().as_bytes()].concat();
-        candidate = paths::join(&parent, &named);
+        candidate = [base.as_slice(), b".", suffix.to_string().as_bytes()].concat();
     }
 }
 

@@ -3,11 +3,7 @@ use std::ffi::OsString;
 use super::run::{Run, decoded, exited, read};
 use super::{REJECTED, Stop};
 use crate::json::{self, Value};
-use crate::python;
 use crate::text::{Text, text};
-
-/// The members of a package that [`metadata`] requires as texts, in the order it checks them.
-const MEMBERS: [&str; 3] = ["name", "version", "manifest_path"];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Package {
@@ -49,8 +45,9 @@ pub fn metadata(run: &Run<'_>) -> Result<Vec<Package>, Stop> {
     })
 }
 
-/// `packages` checks each package's members in the order of [`MEMBERS`] and stops at the first that
-/// is absent or no text.
+/// `packages` checks each package's `name`, `version` and `manifest_path` in that order and stops at the
+/// first that is absent or no text. An empty object or text under `packages` holds no package, and any
+/// other object or text yields the error `a package is no object`.
 fn packages(output: &Text) -> Result<Vec<Package>, Text> {
     let parsed = output
         .to_str()
@@ -61,9 +58,11 @@ fn packages(output: &Text) -> Result<Vec<Package>, Text> {
         return Err(text!("the output is no JSON object"));
     };
     let listed = match top.remove("packages") {
-        Some(listed) => python::iterated(&listed)
-            .ok_or_else(|| text!("the member packages is no list"))?
-            .into_owned(),
+        Some(Value::Array(listed)) => listed,
+        Some(Value::Object(object)) if object.is_empty() => Vec::new(),
+        Some(Value::String(text)) if text.is_empty() => Vec::new(),
+        Some(Value::Object(_) | Value::String(_)) => return Err(text!("a package is no object")),
+        Some(_) => return Err(text!("the member packages is no list")),
         None => return Err(text!("the output has no member packages")),
     };
     let mut packages = Vec::with_capacity(listed.len());
@@ -71,16 +70,14 @@ fn packages(output: &Text) -> Result<Vec<Package>, Text> {
         let Value::Object(mut package) = package else {
             return Err(text!("a package is no object"));
         };
-        let mut texts = Vec::with_capacity(MEMBERS.len());
-        for key in MEMBERS {
-            match package.remove(key) {
-                Some(Value::String(member)) => texts.push(member),
-                Some(_) => return Err(text!("a package lacks a name, version or manifest_path")),
-                None => return Err(text!("a package has no member ", key)),
-            }
-        }
-        let [name, version, manifest_path] =
-            <[Text; 3]>::try_from(texts).expect("one text for each member");
+        let mut member = |key: &str| match package.remove(key) {
+            Some(Value::String(member)) => Ok(member),
+            Some(_) => Err(text!("a package lacks a name, version or manifest_path")),
+            None => Err(text!("a package has no member ", key)),
+        };
+        let name = member("name")?;
+        let version = member("version")?;
+        let manifest_path = member("manifest_path")?;
         packages.push(Package {
             name,
             version,

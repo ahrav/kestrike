@@ -2,10 +2,13 @@
 //! the tree and the toolchain, `cargo metadata` and the build of the library's test executable run as
 //! supervised children, and `artifact.json` holds the record.
 //!
-//! Each child leads its own session and writes stdout and stderr to separate files in the run directory.
-//! [`supervise`] checks the caller's [`Interrupt`](crate::process::Interrupt) after it holds the child and
-//! on each wait iteration. If `Interrupt` holds a signal, including one recorded before the call,
-//! `supervise` stops the child's process group and returns a refusal with code [`INTERRUPTED`].
+//! Each child leads its own session, runs in this process's working directory, and writes stdout and
+//! stderr to separate files in the run directory. [`supervise()`] checks the caller's
+//! [`Interrupt`](crate::process::Interrupt) after it holds the child and on each wait iteration. If
+//! `Interrupt` holds a signal, including one recorded before the call, `supervise` stops the child's
+//! process group and returns a refusal with code [`INTERRUPTED`]. Every step that starts a child
+//! requires the caller to be the child's sole waiter and to use either the default SIGCHLD disposition
+//! or a SIGCHLD handler, with `SA_NOCLDWAIT` clear in either case.
 //!
 //! [`Run::save`] writes the record in Python's `json.dumps(record, indent=2, sort_keys=True)` format,
 //! followed by a line feed, to `artifact.json` in place.
@@ -21,7 +24,7 @@ mod supervise;
 use std::fmt;
 
 pub use self::build::build;
-pub use self::metadata::metadata;
+pub use self::metadata::{Package, metadata};
 pub use self::run::{Host, Request, Run, probe};
 pub use self::supervise::{Supervised, supervise};
 pub use crate::red_green::runner::{BUILD_FAILURE, INTERRUPTED, REJECTED};
@@ -57,7 +60,3 @@ impl fmt::Display for Stop {
 }
 
 impl std::error::Error for Stop {}
-
-#[cfg(test)]
-#[path = "supervise_tests.rs"]
-mod tests;

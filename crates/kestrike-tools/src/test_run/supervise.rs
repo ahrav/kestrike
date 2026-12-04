@@ -9,7 +9,7 @@ use std::time::Duration;
 use super::{REJECTED, Stop};
 use crate::environ::Environ;
 use crate::git;
-use crate::process::{self, GroupStop, GroupStopped, Interrupt, Leader, POLL};
+use crate::process::{self, GroupStop, GroupStopped, Interrupt, POLL};
 use crate::text::text;
 
 /// Each group-stop grace period starts when `stop_group` sends the corresponding signal and uses the
@@ -26,20 +26,23 @@ pub enum Supervised {
 /// `supervise` truncates `stdout`, then `stderr`, starts `argv` in `cwd` as the leader of a new session
 /// with inherited stdin, output redirected to `stdout` and `stderr`, and exactly `environ` as its
 /// environment, and waits indefinitely for the leader to exit without reaping it. It then stops the
-/// remaining group members via [`process::stop_group`], allowing two grace periods of [`GRACE`] each,
-/// and returns the leader's status.
+/// remaining group members via [`process::stop_group`] with SIGTERM, then SIGKILL, each followed by a
+/// grace of up to [`GRACE`], then a final SIGKILL, reaps the leader with no bound and returns its status.
 ///
 /// The caller must remain the child's sole waiter until `supervise` returns and use `SIG_DFL` or a
 /// handler for SIGCHLD with `SA_NOCLDWAIT` clear. The leader's PID then identifies its group throughout
 /// shutdown.
+///
+/// A spawn that fails, or an environment name that holds `=` after its first byte, gives
+/// `Ok(Supervised::Unstarted(error))` with both files truncated and no child started.
 ///
 /// # Errors
 ///
 /// If `supervise` cannot open `stdout` or `stderr`, it returns `the artifact directory refused <path>:
 /// <error>` with code [`REJECTED`] before spawning a child. If `supervise` finds a signal in `interrupt`
 /// after acquiring the child, on any wait iteration, or after stopping the group, it returns the refusal
-/// `interrupted by signal <n>`. An ignored SIGCHLD, a failed read of the leader's state, a failed stop
-/// and a leader that another waiter reaped are faults.
+/// `interrupted by signal <n>`. An empty `argv`, an ignored SIGCHLD, a failed read of the leader's
+/// state, a failed stop and a leader that another waiter reaped are faults.
 pub fn supervise(
     interrupt: &Interrupt,
     argv: &[OsString],
@@ -51,7 +54,8 @@ pub fn supervise(
     supervised(interrupt, argv, stdout, stderr, cwd, environ, &mut |_| ())
 }
 
-/// `supervised` behaves like [`supervise`] but calls `held(&child)` immediately after a successful spawn.
+/// `supervised` behaves like [`supervise()`] but calls `held(&child)` immediately after a successful
+/// spawn.
 pub(crate) fn supervised(
     interrupt: &Interrupt,
     argv: &[OsString],
@@ -70,6 +74,9 @@ pub(crate) fn supervised(
     };
     process::refuse_ignored_sigchld()
         .map_err(|reason| Stop::Fault(text!("supervise: ", reason)))?;
+    if let Err(error) = crate::environ::check(environ) {
+        return Ok(Supervised::Unstarted(error));
+    }
     let spawned = {
         let mut command = git::command(environ, program);
         command
@@ -89,11 +96,7 @@ pub(crate) fn supervised(
     };
     held(&child);
     let ended = || interrupt.recorded().is_some();
-    let waited = if ended() {
-        Ok(Leader::Running)
-    } else {
-        process::leader_left_by(child.id(), None, POLL, &ended)
-    };
+    let waited = process::leader_left_by(child.id(), None, POLL, &ended);
     let stop = GroupStop::new(GRACE, None, None, POLL).with_second_grace();
     let failed = |error: &dyn std::fmt::Display| {
         Stop::Fault(text!(
@@ -111,7 +114,14 @@ pub(crate) fn supervised(
         Ok(GroupStopped::Running) => return Err(failed(&"its leader outlived the stop")),
         Err(error) => return Err(failed(&error)),
     };
-    waited.map_err(|error| failed(&error))?;
+    waited.map_err(|error| {
+        Stop::Fault(text!(
+            "supervise: the state of the leader ",
+            program.as_os_str(),
+            " cannot be read: ",
+            error.to_string()
+        ))
+    })?;
     if let Some(signal) = interrupt.recorded() {
         return Err(Stop::interrupted(signal));
     }
@@ -132,8 +142,9 @@ fn truncated(path: &Path) -> Result<File, Stop> {
     })
 }
 
-/// `session` makes the child lead its own session and start with SIGINT, SIGTERM and SIGHUP at their
-/// default actions and unblocked, and SIGXFSZ at its default action.
+/// `session` makes the child lead its own session, sets each of SIGINT, SIGTERM and SIGHUP that has a
+/// handler to its default action, keeps an ignored one ignored, unblocks the three, and sets SIGXFSZ to
+/// its default action.
 fn session(command: &mut std::process::Command) {
     let handled = process::handled_set();
     // SAFETY: the hook runs in the forked child before `exec` and calls `setsid`, `child_defaults` and
@@ -149,3 +160,7 @@ fn session(command: &mut std::process::Command) {
         });
     }
 }
+
+#[cfg(test)]
+#[path = "supervise_tests.rs"]
+mod tests;

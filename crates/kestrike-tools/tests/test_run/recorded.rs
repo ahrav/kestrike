@@ -8,6 +8,7 @@
 //! outcomes, bytes, name and files.
 
 use std::fs;
+use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::LazyLock;
@@ -21,6 +22,7 @@ use kestrike_tools::test_run::{Run, Stop, build};
 use kestrike_tools::text::Text;
 
 use super::fixture::{self, FALLBACK, State};
+use super::standins::raw;
 use crate::restart::{Start, bounded, started_again};
 
 const LIMITED: &str = "TEST_RUN_LIMITED_STATE";
@@ -82,7 +84,21 @@ fn host() -> kestrike_tools::test_run::Host {
 }
 
 pub(super) fn state_of(row: &Object) -> State {
-    State::new(row, string(recorded().get("executable")).as_bytes())
+    let executable = string(recorded().get("executable")).into_bytes();
+    let large = object(recorded().get("large"));
+    let count = match large.get("count") {
+        Some(Value::Integer(count)) => count.to_string().parse().expect("a count fits usize"),
+        other => panic!("the large executable's count is an integer, not {other:?}"),
+    };
+    let other = string(large.get("piece")).repeat(count).into_bytes();
+    State::new(
+        row,
+        &[
+            ("kestrike", executable.clone()),
+            ("store_history", executable),
+            ("other_suite", other),
+        ],
+    )
 }
 
 pub(super) fn step(run: &mut Run<'_>, name: &str) -> Result<Option<PathBuf>, Stop> {
@@ -94,24 +110,44 @@ pub(super) fn step(run: &mut Run<'_>, name: &str) -> Result<Option<PathBuf>, Sto
     }
 }
 
-/// `bounded_step` runs the step `name` beside a watchdog that records SIGTERM in `interrupt` where the
-/// step runs past [`STEP_LIMIT`], so a stand-in that hangs ends the step with a refusal.
+/// `bounded_step` runs the step `name` beside a watchdog. Where the step runs past [`STEP_LIMIT`], the
+/// watchdog records SIGTERM in `interrupt` and attempts a nonblocking write-open on each FIFO it finds in
+/// `state` to release blocked readers, and the case fails.
 pub(super) fn bounded_step(
     run: &mut Run<'_>,
     interrupt: &Interrupt,
+    state: &Path,
     name: &str,
 ) -> Result<Option<PathBuf>, Stop> {
-    thread::scope(|scope| {
+    let (outcome, timed_out) = thread::scope(|scope| {
         let (done, finished) = mpsc::channel::<()>();
-        scope.spawn(move || {
-            if let Err(RecvTimeoutError::Timeout) = finished.recv_timeout(STEP_LIMIT) {
-                interrupt.record(libc::SIGTERM);
-            }
+        let watchdog = scope.spawn(move || {
+            let Err(RecvTimeoutError::Timeout) = finished.recv_timeout(STEP_LIMIT) else {
+                return false;
+            };
+            interrupt.record(libc::SIGTERM);
+            let held: Vec<fs::File> = fs::read_dir(state)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_fifo()))
+                .filter_map(|entry| {
+                    fs::OpenOptions::new()
+                        .write(true)
+                        .custom_flags(libc::O_NONBLOCK)
+                        .open(entry.path())
+                        .ok()
+                })
+                .collect();
+            drop(held);
+            true
         });
         let outcome = step(run, name);
         drop(done);
-        outcome
-    })
+        (outcome, watchdog.join().expect("the watchdog returns"))
+    });
+    assert!(!timed_out, "{name} ran past {STEP_LIMIT:?}");
+    outcome
 }
 
 fn wanted(state: &State, outcome: &Value) -> Result<Option<PathBuf>, Stop> {
@@ -189,7 +225,7 @@ fn replayed(row: &Object, state: &State) {
         for (at, recorded_step) in done.iter().enumerate() {
             let recorded_step = object(Some(recorded_step));
             let step_name = string(recorded_step.get("step"));
-            let outcome = bounded_step(&mut run, &interrupt, &step_name);
+            let outcome = bounded_step(&mut run, &interrupt, &state.path, &step_name);
             let last = index + 1 == runs.len() && at + 1 == done.len();
             let recorded_outcome = match library {
                 Some(Value::Object(library)) if last && library.get("outcome").is_some() => {
@@ -211,6 +247,30 @@ fn replayed(row: &Object, state: &State) {
                 replaced(state, library, after),
                 "{name}: run {index}, artifact.json behind {step_name}"
             );
+            if step_name == "build" && matches!(outcome, Err(Stop::Refused { code: 3, .. })) {
+                let answer = object(object(recorded_run.get("replay")).get("build"));
+                let entry = object(run.record().get("build"));
+                assert_eq!(
+                    entry.get("exit"),
+                    answer.get("exit"),
+                    "{name}: the build's exit"
+                );
+                let command: Vec<String> = array(entry.get("command"))
+                    .iter()
+                    .map(|word| string(Some(word)))
+                    .collect();
+                let cargo = state.marked("<state>/cargo");
+                let wanted = [
+                    cargo.as_str(),
+                    "test",
+                    "-p",
+                    "kestrike",
+                    "--lib",
+                    "--no-run",
+                    "--message-format=json",
+                ];
+                assert_eq!(command, wanted, "{name}: the build's command");
+            }
         }
         let artifacts = state.path.join("artifacts");
         match recorded_run.get("dir") {
@@ -221,7 +281,32 @@ fn replayed(row: &Object, state: &State) {
                     .iter()
                     .map(|file| string(Some(file)))
                     .collect();
-                assert_eq!(names_in(&artifacts.join(dir)), files, "{name}: run {index}");
+                assert_eq!(
+                    names_in(&artifacts.join(&dir)),
+                    files,
+                    "{name}: run {index}"
+                );
+                let replay = object(recorded_run.get("replay"));
+                for (call, stem) in [
+                    ("version", "cargo"),
+                    ("metadata", "metadata"),
+                    ("build", "build"),
+                    ("rustc", "rustc"),
+                ] {
+                    let Some(Value::Object(answer)) = replay.get(call) else {
+                        continue;
+                    };
+                    for stream in ["stdout", "stderr"] {
+                        let file = artifacts.join(&dir).join(format!("{stem}.{stream}"));
+                        let written = fs::read(&file).expect("a child's file is read");
+                        let recorded = answer.get(stream).expect("a stream is recorded");
+                        assert_eq!(
+                            written,
+                            raw(recorded, &state.path),
+                            "{name}: {stem}.{stream}"
+                        );
+                    }
+                }
             }
             _ => assert_eq!(run.dir(), None, "{name}: run {index}"),
         }
@@ -335,4 +420,63 @@ fn role_of_the_limited_open() {
     assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &limit) }, 0);
     fs::write(state.path.join("limited.outcome"), format!("{outcome:?}"))
         .expect("the outcome is written");
+}
+
+const CLEAN_ROW: &str = "builds_once_and_stops_exactly_at_n_clean_attempts";
+
+#[test]
+fn the_callers_steps_read_and_change_the_record_between_steps() {
+    let row = row_named(CLEAN_ROW);
+    let recorded_run = object(array(row.get("runs")).first());
+    let state = state_of(row);
+    let replay = json::text(&Value::Object(object(recorded_run.get("replay")).clone()));
+    fs::write(state.path.join("replay.json"), replay).expect("the replay is written");
+    let environ = state.environ(row.get("environment"));
+    let interrupt = Interrupt::new();
+    let mut run = state.run(None, &interrupt, &environ);
+    let no_directory =
+        |step: &str| Stop::Fault(Text::from(format!("{step}: the run has no directory")));
+    assert_eq!(run.save(), Ok(()));
+    assert_eq!(run.resolve(), Err(no_directory("metadata")));
+    assert_eq!(build(&mut run), Err(no_directory("build")));
+    assert_eq!(
+        kestrike_tools::test_run::probe(&run, "git-status", &["git".into()]),
+        Err(no_directory("git-status"))
+    );
+    assert!(
+        !state.path.join("artifacts").exists(),
+        "the steps ahead of open write nothing"
+    );
+    assert_eq!(
+        bounded_step(&mut run, &interrupt, &state.path, "open"),
+        Ok(None)
+    );
+    assert_eq!(run.package_root(), None);
+    for (key, value) in [
+        ("result", f64::NAN),
+        ("exit", f64::INFINITY),
+        ("watchdog_seconds", f64::NEG_INFINITY),
+    ] {
+        run.record_mut().insert(key, Value::Float(value));
+    }
+    assert_eq!(run.save(), Ok(()));
+    let saved = artifact(&run).expect("artifact.json is written");
+    for line in [
+        "  \"exit\": Infinity,\n",
+        "  \"result\": NaN,\n",
+        "  \"watchdog_seconds\": -Infinity\n",
+    ] {
+        assert!(saved.contains(line), "{line:?} stands in {saved}");
+    }
+    assert_eq!(
+        bounded_step(&mut run, &interrupt, &state.path, "resolve"),
+        Ok(None)
+    );
+    let root = state.path.join("pkg");
+    assert_eq!(
+        run.package_root(),
+        Some(&Text::from(root.to_str().expect("UTF-8")))
+    );
+    let resolved = artifact(&run).expect("artifact.json is written");
+    assert!(resolved.contains("  \"result\": NaN,\n"), "{resolved}");
 }

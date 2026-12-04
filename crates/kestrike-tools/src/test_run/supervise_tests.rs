@@ -10,14 +10,14 @@ use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::run::made;
-use super::supervise::{Supervised, supervised};
-use super::{REJECTED, Stop};
+use super::{Supervised, supervised};
 use crate::environ::Environ;
 use crate::paths::tests::Scratch;
 use crate::process::Interrupt;
 use crate::process_support::{Pinned, marker};
 use crate::restart::{Start, started_again};
+use crate::test_run::run::made;
+use crate::test_run::{REJECTED, Stop};
 use crate::text::Text;
 
 const TOKEN: &str = "TEST_RUN_SUPERVISE_TOKEN";
@@ -120,7 +120,6 @@ fn supervise_sweeps_the_group_while_the_child_is_still_registered() {
 fn an_interruption_during_the_spawn_still_stops_the_command() {
     let scratch = Scratch::new("test-run-spawn");
     let interrupt = Interrupt::new();
-    interrupt.record(libc::SIGTERM);
     let mut pinned = None;
     let outcome = supervise_in(
         &scratch,
@@ -129,15 +128,101 @@ fn an_interruption_during_the_spawn_still_stops_the_command() {
         &mut |child| {
             let held = Pinned::child(child);
             assert!(!held.ended(), "the child runs once it is held");
+            assert_eq!(interrupt.recorded(), None, "no signal stands at the spawn");
+            interrupt.record(libc::SIGTERM);
             pinned = Some(held);
         },
     );
     assert_eq!(
-        outcome.map(drop).map_err(|stop| stop.to_string()),
-        Err("interrupted by signal 15".to_owned())
+        outcome.map(drop),
+        Err(Stop::Refused {
+            code: 5,
+            reason: Text::from("interrupted by signal 15")
+        })
     );
     let held = pinned.expect("the hook ran");
     assert!(held.reaped(), "the stop ended and reaped the child");
+}
+
+#[test]
+fn a_leader_ended_by_a_signal_gives_the_negated_number() {
+    let scratch = Scratch::new("test-run-killed");
+    let outcome = supervise_in(
+        &scratch,
+        &Interrupt::new(),
+        &words(&["/bin/sh", "-c", "kill -KILL $$"]),
+        &mut |_| (),
+    );
+    assert_eq!(exited(outcome), -libc::SIGKILL);
+}
+
+#[test]
+fn an_environment_name_that_holds_an_equals_sign_starts_nothing() {
+    let scratch = Scratch::new("test-run-equals");
+    for (name, starts) in [("A=B", false), ("A", true)] {
+        let mut started = false;
+        let outcome = supervised(
+            &Interrupt::new(),
+            &words(&["/usr/bin/env"]),
+            &scratch.0.join("out"),
+            &scratch.0.join("err"),
+            None,
+            &vec![(name.into(), "x=y".into())],
+            &mut |_| started = true,
+        );
+        assert_eq!(started, starts, "{name}");
+        if starts {
+            assert_eq!(exited(outcome), 0);
+            let out = fs::read_to_string(scratch.0.join("out")).expect("out is read");
+            assert_eq!(out, "A=x=y\n");
+        } else {
+            assert!(
+                matches!(outcome, Ok(Supervised::Unstarted(ref error)) if error.kind() == std::io::ErrorKind::InvalidInput),
+                "{outcome:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_child_leads_a_session_with_the_three_signals_unblocked() {
+    let scratch = Scratch::new("test-run-session");
+    let outcome = supervise_in(
+        &scratch,
+        &Interrupt::new(),
+        &words(&["/usr/bin/cat", "/proc/self/stat", "/proc/self/status"]),
+        &mut |_| (),
+    );
+    assert_eq!(exited(outcome), 0);
+    let out = fs::read_to_string(scratch.0.join("out")).expect("out is read");
+    let stat = out.lines().next().expect("the stat record stands first");
+    let fields: Vec<&str> = stat
+        .rsplit_once(')')
+        .expect("the record names its command")
+        .1
+        .split_whitespace()
+        .collect();
+    let pid = out
+        .split_whitespace()
+        .next()
+        .expect("the record opens with the id");
+    assert_eq!(
+        (fields[2], fields[3]),
+        (pid, pid),
+        "the child leads its group and session"
+    );
+    let blocked = out
+        .lines()
+        .find_map(|line| line.strip_prefix("SigBlk:"))
+        .map(|mask| u64::from_str_radix(mask.trim(), 16).expect("a mask is hexadecimal"))
+        .expect("the status names the blocked signals");
+    for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+        assert_eq!(
+            blocked & (1 << (signal - 1)),
+            0,
+            "signal {signal} is unblocked"
+        );
+    }
 }
 
 #[test]
@@ -260,7 +345,7 @@ fn in_role(name: &str, mode: &str, scratch: &Scratch, input: Stdio) {
     command
         .args([
             "--exact",
-            &format!("test_run::tests::{name}"),
+            &format!("test_run::supervise::tests::{name}"),
             "--test-threads=1",
         ])
         .env(ROLE, role)

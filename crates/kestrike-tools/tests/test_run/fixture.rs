@@ -34,14 +34,24 @@ pub struct State {
 }
 
 impl State {
-    /// `new` makes the state a row's `tree`, `links` and `artifacts` members name, with `executable` as the
-    /// bytes of each executable the build can name.
-    pub fn new(row: &Object, executable: &[u8]) -> Self {
+    /// `new` makes the state a row's `tree`, `links`, `fifos`, `sockets` and `artifacts` members name,
+    /// with `executables` as the name and the bytes of each executable the build can name.
+    pub fn new(row: &Object, executables: &[(&str, Vec<u8>)]) -> Self {
         let path = fresh(scratch_root(), "test-run-");
+        let plain = path.to_str().is_some_and(|path| {
+            path.bytes()
+                .all(|byte| byte.is_ascii_graphic() && !b"\"\\:".contains(&byte))
+        });
+        assert!(
+            plain,
+            "the scratch path {} holds a byte outside printable ASCII, a quote, a backslash or a colon, \
+             which the recorded texts and PATH cannot carry as they are",
+            path.display()
+        );
         standins::install(&path);
         fs::create_dir(path.join("pkg")).expect("the package directory is made");
-        for name in ["kestrike", "store_history", "other_suite"] {
-            fs::write(path.join(name), executable).expect("an executable is written");
+        for (name, bytes) in executables {
+            fs::write(path.join(name), bytes).expect("an executable is written");
         }
         if let Some(Value::Object(links)) = row.get("links") {
             for (name, target) in links.iter() {
@@ -63,6 +73,15 @@ impl State {
                     bounded(made, GIT_LIMIT).status.success(),
                     "the FIFO is made"
                 );
+            }
+        }
+        if let Some(Value::Array(sockets)) = row.get("sockets") {
+            for name in sockets {
+                let Value::String(name) = name else {
+                    panic!("a socket is named by a text");
+                };
+                std::os::unix::net::UnixListener::bind(path.join(name.to_string()))
+                    .expect("the socket is bound");
             }
         }
         let kind = match row.get("tree") {
@@ -98,7 +117,8 @@ impl Drop for State {
 impl State {
     /// `environ` puts `<state>/bin` first in `PATH`, ahead of `/usr/bin` and `/bin`. Git uses
     /// `<state>/tree` as its work tree, skips system configuration, and reads global configuration from
-    /// `/dev/null`. `environ` appends variables from the `extra` object, replacing each `<state>` in
+    /// `/dev/null`. The stand-ins require [`standins::SENTINEL`] set to `given`. `environ` sets each
+    /// variable of the `extra` object in place of one of the same name, replacing each `<state>` in
     /// their values with the state's path.
     pub fn environ(&self, extra: Option<&Value>) -> Environ {
         let state = self.path.to_str().expect("the scratch path is UTF-8");
@@ -109,16 +129,18 @@ impl State {
             ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
             ("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()),
             ("HOME".into(), state.into()),
+            (standins::SENTINEL.into(), "given".into()),
         ];
         if let Some(Value::Object(extra)) = extra {
             for (name, value) in extra.iter() {
                 let Value::String(value) = value else {
                     panic!("a variable's value is a text");
                 };
-                environ.push((
-                    OsString::from(name.to_string()),
+                kestrike_tools::environ::set(
+                    &mut environ,
+                    &name.to_string(),
                     OsString::from(value.to_string().replace("<state>", state)),
-                ));
+                );
             }
         }
         environ

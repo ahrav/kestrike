@@ -1,8 +1,8 @@
 use std::ffi::OsString;
-use std::fs::OpenOptions;
+use std::fs::{self, OpenOptions};
 use std::io::{self, Read};
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
@@ -13,7 +13,7 @@ use crate::python::{self, truthy};
 use crate::text::{Text, text};
 
 /// `build` runs `<cargo> test -p <package> --lib --no-run --message-format=json` through
-/// [`supervise`](super::supervise)
+/// [`supervise()`](super::supervise())
 /// into `build.stdout` and `build.stderr` of the run directory, joins the record with the command and
 /// the status, finds the one library test executable the output names, joins the record with its path
 /// and the SHA-256 of its bytes, saves and returns the path.
@@ -89,20 +89,21 @@ pub fn build(run: &mut Run<'_>) -> Result<PathBuf, Stop> {
         _ => return Err(refused()),
     };
     let spelled = pure(path);
-    let Some(digest) = digested(&spelled)
+    let Some(encoded) = spelled.to_os().map(PathBuf::from) else {
+        return Err(refused());
+    };
+    let Some(digest) = digested(&encoded)
         .map_err(|error| Stop::Fault(text!("build: ", &spelled, ": ", error.to_string())))?
     else {
         return Err(refused());
     };
     let mut executable = Object::new();
-    executable.insert("path", Value::String(spelled.clone()));
+    executable.insert("path", Value::String(spelled));
     executable.insert("sha256", Value::String(Text::from(digest)));
     run.record_mut()
         .insert("executable", Value::Object(executable));
     run.save()?;
-    Ok(PathBuf::from(
-        spelled.to_os().expect("a path that opened encodes"),
-    ))
+    Ok(encoded)
 }
 
 fn integer(value: i32) -> Integer {
@@ -173,21 +174,19 @@ fn named(output: &Text) -> Result<Vec<Value>, Stop> {
 
 /// `digested` opens `path` once, following links, checks that the opened file is a regular file and
 /// returns the SHA-256 of the bytes read through that descriptor. `O_NONBLOCK` makes the open of a FIFO
-/// return immediately. `digested` returns `None` if path encoding fails or the opened descriptor
-/// identifies a non-regular file.
+/// return immediately, and `O_NOCTTY` keeps a terminal from becoming the caller's controlling terminal.
+/// `digested` returns `None` where the opened descriptor identifies a non-regular file.
 ///
 /// # Errors
 ///
-/// `digested` returns `Ok(None)` for open errors `InvalidInput`, `ENOENT`, `ENOTDIR`, and `ELOOP`. It
-/// propagates other open errors.
-fn digested(path: &Text) -> io::Result<Option<String>> {
-    let Some(encoded) = path.to_os() else {
-        return Ok(None);
-    };
+/// `digested` returns `Ok(None)` for open errors `InvalidInput`, `ENOENT`, `ENOTDIR`, and `ELOOP`, and
+/// for another open error where the entry, links followed, is absent or no regular file. It propagates
+/// other open errors.
+fn digested(path: &Path) -> io::Result<Option<String>> {
     let opened = OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(&encoded);
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path);
     let mut file = match opened {
         Ok(file) => file,
         Err(error)
@@ -199,7 +198,13 @@ fn digested(path: &Text) -> io::Result<Option<String>> {
         {
             return Ok(None);
         }
-        Err(error) => return Err(error),
+        Err(error) => {
+            return match fs::metadata(path) {
+                Ok(status) if !status.is_file() => Ok(None),
+                Err(missing) if missing.kind() == io::ErrorKind::NotFound => Ok(None),
+                _ => Err(error),
+            };
+        }
     };
     if !file.metadata()?.is_file() {
         return Ok(None);
