@@ -3,9 +3,10 @@
 ## Backend
 
 GitHub Issues in `ahrav/kestrike`. Every command below carries
-`-R ahrav/kestrike`. Do not use another tracker or migrate historical tasks
-without explicit approval. Specifications, plans, and issue state live here;
-local planning files are not a second tracker.
+`-R ahrav/kestrike`. Before switching trackers or migrating historical tasks,
+record the need, the chosen tracker or the migration's scope, and why the
+change is warranted in `docs/DECISIONS.md`. Specifications, plans, and
+issue state live here; local planning files are not a second tracker.
 
 Write issue content as public-safe material regardless of repository visibility.
 Exclude private implementation names, internal URLs, credentials, and local-only
@@ -22,7 +23,7 @@ needed.
 
 Find an issue by its work-item marker, including closed issues:
 
-`gh issue list -R ahrav/kestrike --state all --search "in:body $MARKER" --json number,title,url,createdAt`
+`gh issue list -R ahrav/kestrike --state all --search "in:body $MARKER" --json number,title,url,state,createdAt,body`
 
 GitHub search can lag after creation. An empty result does not prove absence.
 
@@ -33,7 +34,9 @@ Every created body ends with:
 Generate one UUID per item with `uuidgen` or
 `python3 -c 'import uuid; print(uuid.uuid4())'`. Show every marker in the
 mutation preview. Before applying a preview, search for each marker and require
-zero hits. Never reuse a marker across items or previews.
+zero hits. Never reuse a marker across items or previews; the one exception is
+the recreate of step 3 of [Failure Recovery](#failure-recovery), which keeps
+its item's marker.
 
 ## Create A Specification
 
@@ -153,10 +156,13 @@ Resolve each unknown item by its exact marker:
 
 1. Run the marker search from Read Operations. One hit resolves the item to
    that URL. Two or more hits mean the marker was reused; report every URL.
-   Where every hit's title and body equal the preview's, keep the lowest number
-   as the item's; otherwise resolve nothing, keep the outcome unknown and go on
-   with the items that do not reference it. Closing another hit is a mutation
-   of its own under the Mutation Gate.
+   Where a hit's title or body differs from the preview's, resolve nothing,
+   keep the outcome unknown and go on with the items that do not reference it.
+   Where every hit's title and body equal the preview's, keep as the item's the
+   lowest number among the hits that are open, or the lowest number of all
+   where none is open, preview the close of each other hit that is still open
+   as a mutation of its own under the Mutation Gate, and report every hit's URL
+   and which of them stay open.
 2. Zero hits do not prove failure because GitHub search lag has no documented
    bound. Also run:
 
@@ -165,12 +171,36 @@ Resolve each unknown item by its exact marker:
    Resolve only an issue whose body contains the exact marker line. Matching
    title or creation time alone is insufficient.
 3. If both checks fail, report the marker, exact title, and attempt time.
-   Keep the outcome unknown. Recreate only after a read of every issue number
-   above the highest number the repository held before the run's first create
-   command, each fetched by its number and none found through search, shows no
-   issue whose body holds the marker line; a number that cannot be read keeps
-   the outcome unknown. Report the numbers read; where absence cannot be shown,
-   report the outcome as unknown and do not retry.
+   Keep the outcome unknown. Recreate only after a read of every number of a
+   range shows no issue whose body holds the marker line. The recreate uses
+   the item's previewed title and body, with its marker, as an item of the
+   fresh preview that the resume rule below asks; where that preview's marker
+   search shows a hit, resolve the item as step 1 says and do not recreate it.
+   Start the read no sooner than one minute after the create command ended:
+   the command can send its request at any moment before it ends, GitHub ends
+   a request it has processed for ten seconds, and a request can wait ahead of
+   that. The range runs from one above the number the run's journal holds from
+   before the first create command through the highest number the repository
+   holds when the read starts, the higher of the two that the Mutation Gate's
+   commands then print. A run whose journal holds no such number keeps the
+   outcome unknown. Fetch each number by itself:
+
+   `gh issue view -R ahrav/kestrike <number> --json number,body`
+
+   The command prints a pull request under its number as well. Do not put a
+   search's results in the place of a read by number. After the last fetch,
+   read the highest number again and fetch each number above the range's end
+   the same way. A number that cannot be read, in the range or above it, one
+   that names no issue or pull request included, keeps the outcome unknown.
+   The read shows that no issue held the marker when it ended. A create that
+   commits behind it leaves a second issue with the marker, and a run whose
+   recreate prints its URL does not search the marker again. State this limit
+   in the report of the run, with the marker as one a later run searches: the
+   recreated issue's URL stays the item's, and the close of the copy is
+   previewed as a mutation of its own under the Mutation Gate. Report the
+   numbers read and each number that could not be read; where absence cannot
+   be shown, report the outcome as unknown, do not retry, and go on with the
+   items that do not reference it.
 
 Resume only after every unknown outcome is resolved or stands reported as
 unknown under the steps above, the remaining mutation set is recomputed
