@@ -12,6 +12,7 @@ use std::process::{Command, Output};
 use std::time::Duration;
 
 use kestrike_tools::json::{self, Integer, Object, Value};
+use kestrike_tools::python::hexdigest;
 use kestrike_tools::qualified_envelope::{Basis, Domain, FACTORS, deadline_gaps};
 use kestrike_tools::temp_dir::make_temp_dir;
 use kestrike_tools::text::Text;
@@ -71,9 +72,13 @@ fn text(bytes: Vec<u8>) -> String {
 }
 
 fn started(args: &[OsString], environ: &[(&str, &str)]) -> Output {
+    started_on(&tree(), args, environ)
+}
+
+fn started_on(top: &Path, args: &[OsString], environ: &[(&str, &str)]) -> Output {
     let mut command = Command::new(BINARY);
     command
-        .arg(tree())
+        .arg(top)
         .arg("qualified-envelope")
         .args(args)
         .env_clear()
@@ -190,6 +195,108 @@ fn the_command_writes_json_or_reports_its_refusal() {
     );
 }
 
+fn sorted(value: &Value) -> String {
+    json::indented_by_nonfinite(value, 1)
+}
+
+fn parsed(written: &[u8]) -> Value {
+    json::parse(std::str::from_utf8(written).expect("UTF-8")).expect("the envelope is JSON")
+}
+
+fn at<'a>(written: &'a Value, path: &[&str]) -> &'a Value {
+    path.iter().fold(written, |value, name| {
+        member(object(value, "a record of the envelope"), name)
+    })
+}
+
+fn texts(pairs: &[(&str, &str)]) -> Value {
+    let mut record = Object::new();
+    for (name, value) in pairs {
+        record.insert(*name, Value::String(Text::from(*value)));
+    }
+    Value::Object(record)
+}
+
+fn integers(pairs: &[(&str, u64)]) -> Value {
+    let mut record = Object::new();
+    for (name, value) in pairs {
+        record.insert(*name, Value::Integer(Integer::from(*value)));
+    }
+    Value::Object(record)
+}
+
+fn utf8(path: &Path) -> &str {
+    path.to_str().expect("the scratch path is UTF-8")
+}
+
+fn recorded_line<'a>(text: &'a str, prefix: &str) -> &'a str {
+    let found: Vec<&str> = text
+        .lines()
+        .filter_map(|line| line.strip_prefix(prefix))
+        .collect();
+    let [value] = found.as_slice() else {
+        panic!("one line opens with {prefix}: {found:?}");
+    };
+    value
+}
+
+#[test]
+fn each_asan_option_reaches_its_member_of_the_envelope() {
+    let scratch = Scratch::new();
+    let ran = started(&asan_args(&scratch, "15"), &[]);
+    assert_eq!(ran.status.code(), Some(0), "{}", text(ran.stderr));
+    let written = parsed(&ran.stdout);
+    let string = |value: &str| Value::String(Text::from(value));
+    let runtime = scratch.0.join("librustc-nightly_rt.asan.a");
+    let record = scratch.0.join("x86_64-unknown-linux-gnu-native-asan");
+    let install = record.strip_prefix(tree()).unwrap_or(&record).to_owned();
+    for (path, expected) in [
+        (&["domain"][..], string("asan")),
+        (&["target"][..], string("x86_64-unknown-linux-gnu")),
+        (&["rustflags"][..], string("-Zsanitizer=address")),
+        (&["sanitizer"][..], string("address")),
+        (&["install"][..], string(utf8(&install))),
+        (&["generated"][..], string(utf8(&scratch.0))),
+        (
+            &["generator"][..],
+            string("bindgen 0.73.2, clang version 15.0.7, rustfmt 1.10.0-stable"),
+        ),
+        (
+            &["native"][..],
+            texts(&[
+                ("compilers", "GCC"),
+                ("configure", &"c".repeat(64)),
+                ("archives", &"a".repeat(64)),
+                ("lineage", "unrecorded"),
+            ]),
+        ),
+        (
+            &["runtime"][..],
+            texts(&[
+                ("archive", utf8(&runtime)),
+                ("sha256", &hexdigest(b"!<arch>\n")),
+                ("rustc", "rustc (stub)"),
+                ("llvm", "22.1.8"),
+            ]),
+        ),
+        (
+            &["deadlines"][..],
+            integers(&[
+                ("build_minutes", 15),
+                ("build_factor", 4),
+                ("run_minutes", 20),
+                ("run_factor", 10),
+            ]),
+        ),
+    ] {
+        assert_eq!(sorted(at(&written, path)), sorted(&expected), "{path:?}");
+    }
+    assert_eq!(
+        sorted(at(&written, &["measured"])),
+        sorted(&measured(Domain::Asan))
+    );
+}
+
 /// `assigned` returns the value of the one line `<name>=<digits>` of the lane script.
 fn assigned(lane: &str, name: &str) -> u64 {
     let prefix = format!("{name}=");
@@ -289,32 +396,7 @@ fn the_committed_qemu_measurement_moves_with_the_pending_job() {
     assert!(pending.contains(&"barriers".to_owned()), "{pending:?}");
     if !tree().join("verification/qemu/measurement.json").exists() {
         assert!(pending.contains(&"qemu".to_owned()), "{pending:?}");
-        let mut args = vec![OsString::from("qemu")];
-        for name in [
-            "artifact",
-            "compilers",
-            "configure",
-            "lineage",
-            "host-kernel",
-            "host-machine",
-            "runner",
-            "inputs",
-            "executable",
-            "initrd",
-        ] {
-            args.extend([format!("--{name}").into(), "x".into()]);
-        }
-        for (name, value) in [
-            ("accel", "kvm"),
-            ("cpus", "2"),
-            ("memory-mib", "2048"),
-            ("backing-mib", "64"),
-            ("handshake-minutes", "5"),
-            ("run-minutes", "15"),
-        ] {
-            args.extend([format!("--{name}").into(), value.into()]);
-        }
-        let ran = started(&args, &[]);
+        let ran = started(&qemu_args(&QEMU_PLACEHOLDERS), &[]);
         assert_eq!(ran.status.code(), Some(1));
         assert!(text(ran.stderr).contains("unreadable measurement"));
         return;
@@ -327,6 +409,188 @@ fn the_committed_qemu_measurement_moves_with_the_pending_job() {
     assert_eq!(gaps(Domain::Qemu, &measured, [minutes[0], 1]).len(), 1);
     let peak = figure(&measured, "build_peak_rss_mib").max(figure(&measured, "peak_rss_mib"));
     assert!(peak < figure(&measured, "memory_mib"), "{peak}");
+}
+
+const QEMU_PLACEHOLDERS: [(&str, &str); 16] = [
+    ("artifact", "x"),
+    ("compilers", "x"),
+    ("configure", "x"),
+    ("lineage", "x"),
+    ("host-kernel", "x"),
+    ("host-machine", "x"),
+    ("runner", "x"),
+    ("inputs", "x"),
+    ("executable", "x"),
+    ("initrd", "x"),
+    ("accel", "kvm"),
+    ("cpus", "2"),
+    ("memory-mib", "2048"),
+    ("backing-mib", "64"),
+    ("handshake-minutes", "5"),
+    ("run-minutes", "15"),
+];
+
+fn qemu_args(options: &[(&str, &str)]) -> Vec<OsString> {
+    let mut args = vec![OsString::from("qemu")];
+    for (name, value) in options {
+        args.extend([format!("--{name}").into(), (*value).into()]);
+    }
+    args
+}
+
+#[test]
+fn a_top_without_the_qemu_measurement_refuses_its_read() {
+    let scratch = Scratch::new();
+    let ran = started_on(&scratch.0, &qemu_args(&QEMU_PLACEHOLDERS), &[]);
+    let path = scratch.0.join("verification/qemu/measurement.json");
+    assert_eq!(
+        (ran.status.code(), text(ran.stdout), text(ran.stderr)),
+        (
+            Some(1),
+            String::new(),
+            format!(
+                "qualified-envelope: unreadable measurement {}: No such file or directory (os error 2)\n",
+                path.display()
+            )
+        )
+    );
+}
+
+#[test]
+fn each_qemu_option_reaches_its_member_of_the_envelope() {
+    let generated = "crates/spdk-sys/src/generated";
+    let installs = format!("{generated}/installs/x86_64-unknown-linux-gnu-x86-64-v2");
+    let record = read(&installs);
+    let output = recorded_line(&record, "Output: ");
+    let bindings = read(&format!("{generated}/outputs/{output}/bindings.rs"));
+    let (target, _) = recorded_line(&record, "Target: ")
+        .split_once(". ")
+        .expect("the target ends at a full stop");
+    let reference = texts(&[
+        ("target", target),
+        ("rustflags", "-Ctarget-cpu=x86-64-v2"),
+        ("generated", "x86_64-unknown-linux-gnu-x86-64-v2"),
+        ("header_digest", recorded_line(&record, "Header digest: ")),
+        (
+            "generator_digest",
+            recorded_line(&bindings, "// Generator digest: "),
+        ),
+        ("archives", &"a".repeat(64)),
+        ("install", "/opt/spdk-v25.05.1-x86-64-v2"),
+        ("source", "a build of the portable install"),
+    ]);
+    let scratch = Scratch::new();
+    let artifact = scratch.planted(
+        "artifact.json",
+        json::indented_by_nonfinite(&reference, 1).as_bytes(),
+    );
+    let inputs = scratch.planted(
+        "guest-inputs.env",
+        b"KESTRIKE_GUEST_QEMU=/usr/bin/qemu-system-x86_64\n",
+    );
+    let executable = scratch.planted("kestrike-0123abcd", b"\x7fELF test executable");
+    let initrd = scratch.planted("guest-initrd.img", b"070701 base and appended archives");
+    let measured = measured(Domain::Qemu);
+    let host = |name: &str| match at(&measured, &["host", name]) {
+        Value::String(value) => value.to_str().expect("UTF-8").to_owned(),
+        Value::Array(runners) => match &runners[0] {
+            Value::String(runner) => runner.to_str().expect("UTF-8").to_owned(),
+            other => panic!("a runner is a text, not {other:?}"),
+        },
+        other => panic!("the measured host's {name} is a text, not {other:?}"),
+    };
+    let guest = |name: &str| at(&measured, &["guest", name]).clone();
+    let (machine, runner, accel) = (host("machine"), host("runners"), host("accel"));
+    let [cpus, memory, backing] =
+        ["cpus", "memory_mib", "backing_mib"].map(|name| match guest(name) {
+            Value::Integer(integer) => integer.to_string(),
+            other => panic!("the measured guest's {name} is an integer, not {other:?}"),
+        });
+    let lane = read("scripts/rust-lane.sh");
+    let [handshake, run] =
+        ["QEMU_HANDSHAKE_MINUTES", "QEMU_RUN_MINUTES"].map(|name| assigned(&lane, name));
+    let (handshake_text, run_text) = (handshake.to_string(), run.to_string());
+    let configure = "c".repeat(64);
+    let args = qemu_args(&[
+        ("artifact", utf8(&artifact)),
+        ("compilers", "GCC"),
+        ("configure", &configure),
+        ("lineage", "unrecorded"),
+        ("host-kernel", "6.12.0"),
+        ("host-machine", &machine),
+        ("runner", &runner),
+        ("inputs", utf8(&inputs)),
+        ("executable", utf8(&executable)),
+        ("initrd", utf8(&initrd)),
+        ("accel", &accel),
+        ("cpus", &cpus),
+        ("memory-mib", &memory),
+        ("backing-mib", &backing),
+        ("handshake-minutes", &handshake_text),
+        ("run-minutes", &run_text),
+    ]);
+    let ran = started(&args, &[]);
+    assert_eq!(ran.status.code(), Some(0), "{}", text(ran.stderr));
+    let written = parsed(&ran.stdout);
+    let string = |value: &str| Value::String(Text::from(value));
+    let digest = |path: &Path| {
+        fs::read(path)
+            .map(|bytes| hexdigest(&bytes))
+            .expect("the file reads")
+    };
+    let file = |path: &Path| texts(&[("path", utf8(path)), ("sha256", &digest(path))]);
+    let mut guest_record = Object::new();
+    for name in ["cpus", "memory_mib", "backing_mib"] {
+        guest_record.insert(name, guest(name));
+    }
+    for (path, expected) in [
+        (&["domain"][..], string("qemu")),
+        (&["target"][..], string(target)),
+        (&["rustflags"][..], string("-Ctarget-cpu=x86-64-v2")),
+        (&["install"][..], string(&installs)),
+        (
+            &["generated"][..],
+            string(&format!(
+                "{}/{generated}/outputs/{output}",
+                tree().display()
+            )),
+        ),
+        (&["artifact"][..], reference.clone()),
+        (
+            &["native"][..],
+            texts(&[
+                ("compilers", "GCC"),
+                ("configure", &configure),
+                ("archives", &"a".repeat(64)),
+                ("lineage", "unrecorded"),
+            ]),
+        ),
+        (
+            &["host"][..],
+            texts(&[
+                ("kernel", "6.12.0"),
+                ("machine", &machine),
+                ("runner", &runner),
+                ("accel", &accel),
+            ]),
+        ),
+        (&["guest"][..], Value::Object(guest_record)),
+        (&["inputs"][..], file(&inputs)),
+        (&["executable"][..], file(&executable)),
+        (&["initrd"][..], file(&initrd)),
+        (
+            &["deadlines"][..],
+            integers(&[
+                ("handshake_minutes", handshake),
+                ("handshake_factor", 4),
+                ("run_minutes", run),
+                ("run_factor", 10),
+            ]),
+        ),
+    ] {
+        assert_eq!(sorted(at(&written, path)), sorted(&expected), "{path:?}");
+    }
+    assert_eq!(sorted(at(&written, &["measured"])), sorted(&measured));
 }
 
 fn help(word: Option<&str>) -> String {
@@ -371,6 +635,13 @@ fn each_usage_fault_exits_2_with_the_script_s_words_behind_error() {
         other => panic!("a row's {name} is a text, not {other:?}"),
     };
     assert_eq!(rows.len(), 26);
+    let usages = [None, Some("asan"), Some("qemu")].map(|word| {
+        let usage = help(word)
+            .split_once("\n\n")
+            .map(|(usage, _)| usage.to_owned())
+            .expect("the help opens with the usage");
+        (word.unwrap_or("top"), usage)
+    });
     for row in rows {
         let row = object(row, "a row");
         let name = field(row, "row");
@@ -386,13 +657,13 @@ fn each_usage_fault_exits_2_with_the_script_s_words_behind_error() {
             .collect();
         let parser = field(row, "parser");
         let (word, program) = match parser.as_str() {
-            "top" => (None, "qualified-envelope".to_owned()),
-            word => (Some(word), format!("qualified-envelope {word}")),
+            "top" => ("top", "qualified-envelope".to_owned()),
+            word => (word, format!("qualified-envelope {word}")),
         };
-        let usage = help(word)
-            .split_once("\n\n")
-            .map(|(usage, _)| usage.to_owned())
-            .expect("the help opens with the usage");
+        let (_, usage) = usages
+            .iter()
+            .find(|(parser, _)| *parser == word)
+            .unwrap_or_else(|| panic!("{name}: the parser {word} is top, asan or qemu"));
         let exit = match row.get("exit") {
             Some(Value::Integer(exit)) => exit.to_string().parse::<i32>().expect("an exit fits"),
             other => panic!("{name}: the exit is an integer, not {other:?}"),
@@ -451,4 +722,31 @@ fn help_past_the_file_size_limit_exits_120_and_leaves_the_file_s_length() {
         (Some(0), String::new())
     );
     assert_eq!(length, LIMIT + help(None).len());
+}
+
+/// With descriptor 2 opened for reading, the write of a usage fault's text or of a refusal's line
+/// fails, and the run exits 120 where a pipe on descriptor 2 gives 2 and 1.
+#[test]
+fn a_failed_write_to_standard_error_exits_120() {
+    let scratch = Scratch::new();
+    let reading = scratch.planted("err", b"");
+    let refused = asan_args(&scratch, "1");
+    for (args, written) in [(vec![OsString::from("frob")], 2), (refused, 1)] {
+        let mut command = Command::new("/bin/sh");
+        command
+            .args(["-c", "exec \"$@\" 2<\"$0\""])
+            .arg(&reading)
+            .arg(BINARY)
+            .arg(tree())
+            .arg("qualified-envelope")
+            .args(&args)
+            .env_clear();
+        let ran = bounded(command, WITHIN);
+        assert_eq!(
+            (ran.status.code(), text(ran.stdout)),
+            (Some(120), String::new()),
+            "{args:?}"
+        );
+        assert_eq!(started(&args, &[]).status.code(), Some(written), "{args:?}");
+    }
 }

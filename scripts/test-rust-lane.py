@@ -316,18 +316,41 @@ def committed_record(name):
     }
 
 
-# The lane's first call of the qualified-envelope tool's help runs under this bound.
-ENVELOPE_HELP_SECONDS = 180
+def envelope_help_seconds():
+    """The bound, in seconds, of the one first call of the qualified-envelope tool's help that each of the asan and
+    qemu lanes of rust-lane.sh makes."""
+    bounds = set(re.findall(r"\n  deadline (\d+)s bash scripts/tool\.sh qualified-envelope --help ",
+                            (ROOT / "scripts/rust-lane.sh").read_text()))
+    assert len(bounds) == 1, bounds
+    return int(bounds.pop())
 
 
 @functools.cache
+def envelope_build():
+    """Build the qualified-envelope tool once per process through the launcher, in a session of its own under the
+    lane's first call's bound, and return the failure's text, or None for a build that passed."""
+    process = subprocess.Popen(["bash", "scripts/tool.sh", "qualified-envelope", "--help"], cwd=ROOT, text=True,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+    bound = envelope_help_seconds()
+    try:
+        _, err = process.communicate(timeout=bound)
+    except subprocess.TimeoutExpired:
+        os.killpg(process.pid, signal.SIGKILL)
+        process.communicate()
+        return f"the qualified-envelope tool did not build within {bound} s"
+    return None if process.returncode == 0 else f"the qualified-envelope tool did not build: {err}"
+
+
 def built_envelope_tool():
-    """Build the qualified-envelope tool once per process through the launcher, under the lane's first call's
-    bound, so each lane run that follows starts the built binary inside the lane's own deadline."""
-    built = subprocess.run(["bash", "scripts/tool.sh", "qualified-envelope", "--help"], cwd=ROOT, capture_output=True,
-                           text=True, timeout=ENVELOPE_HELP_SECONDS, check=False)
-    if built.returncode != 0:
-        raise AssertionError(f"the qualified-envelope tool did not build: {built.stderr}")
+    """Fail the case where the build of `envelope_build` failed, so each lane run that follows starts the built
+    binary inside the lane's own deadline."""
+    failure = envelope_build()
+    if failure is not None:
+        raise AssertionError(failure)
+
+
+# The rows of the ASan lane's refusals that plant a runtime archive with no read permission.
+UNREADABLE_ROWS = ("refused envelope",)
 
 
 def default_sigint():
@@ -2814,6 +2837,7 @@ class LaneCancellation(unittest.TestCase):
     @unittest.skipUnless(platform.machine() == "x86_64", "the stub install records x86_64 flags")
     def test_the_asan_lane_refuses_an_unsanitized_install_a_missing_runtime_a_refused_envelope_a_missing_control_and_a_cut_run(self):
         kwargs: Dict[str, Any]
+        skipped = []
         for name, kwargs, failure, codes in (
             ("unsanitized install", dict(sanitizer=False), "links no -lasan",
              {"tool-failure", "missing-provenance", "zero-executions", "unqualified", "missing-result"}),
@@ -2832,8 +2856,10 @@ class LaneCancellation(unittest.TestCase):
              "run", {"selection-refused", "raw-failed", "unqualified", "missing-result"}),
         ):
             with self.subTest(case=name):
-                if name == "refused envelope" and os.geteuid() == 0:
-                    self.skipTest("the superuser reads a runtime archive with no read permission, so the tool writes its envelope")
+                # The superuser reads a runtime archive with no read permission, so the tool writes its envelope.
+                if name in UNREADABLE_ROWS and os.geteuid() == 0:
+                    skipped.append(name)
+                    continue
                 shutil.rmtree(self.dir / "evidence", ignore_errors=True)
                 shutil.rmtree(self.dir / "install", ignore_errors=True)
                 shutil.rmtree(self.dir / "sysroot", ignore_errors=True)
@@ -2854,6 +2880,7 @@ class LaneCancellation(unittest.TestCase):
                     self.assertIn(f"qualified-envelope: unreadable {archive}: Permission denied", lane.stderr)
                     self.assertFalse((evidence / "qualified.json").exists(), "a refused envelope leaves no qualified.json")
                     self.assertIsNone(json.loads((evidence / "receipt.json").read_text())["qualified"])
+        self.assertEqual(skipped, list(UNREADABLE_ROWS) if os.geteuid() == 0 else [])
 
     def test_the_asan_step_refuses_a_host_other_than_x86_64_before_any_work(self):
         """The sanitized lane builds for x86_64-unknown-linux-gnu against the record of an x86-64 install, so under a
@@ -3593,6 +3620,22 @@ class LaneCancellation(unittest.TestCase):
         budgets = [int(m) for m in re.findall(r"--kill-after=\d+s (\d+)m", workflow_jobs(WORKFLOW.read_text())["asan"])]
         self.assertGreaterEqual(budgets[1] - sum(nested), 5, (budgets, nested))
         self.assertGreaterEqual(budgets[1] * 60 - sum(nested) * 60 - first, 0, (budgets, nested, first))
+
+    def test_the_qemu_step_budget_holds_the_listings_the_build_the_first_call_and_the_guest_run(self):
+        """The guest lane's step holds its two host listings, its build, the tool's first call and the guest run's
+        deadline in sequence, so a step that runs out of time ends at one of its own deadlines."""
+        script = (ROOT / "scripts/rust-lane.sh").read_text()
+        lane = script.split("\nqemu() {", 1)[1].split("\n}\n", 1)[0]
+        self.assertEqual(len(re.findall(r"\bdeadline ", lane)), 4, "the listing, the build, the first call and the run")
+        listing = int(matched(r"\n  LIST=\(deadline (\d+)m ", lane).group(1))
+        build = int(matched(r"\n  step build deadline (\d+)m ", lane).group(1))
+        self.assertIn('\n  deadline "$((QEMU_RUN_MINUTES + 1))m" "${RUN[@]}"', lane)
+        run = int(matched(r"(?m)^QEMU_RUN_MINUTES=(\d+)$", script).group(1)) + 1
+        first = envelope_help_seconds()
+        self.assertIn(f"\n  deadline {first}s bash scripts/tool.sh qualified-envelope --help ", lane)
+        budgets = [int(m) for m in re.findall(r"--kill-after=\d+s (\d+)m", workflow_jobs(WORKFLOW.read_text())["qemu"])]
+        nested = (listing * 2 + build + run) * 60 + first
+        self.assertGreaterEqual(budgets[1] * 60 - nested, 0, (budgets, nested))
 
     def test_the_contract_step_fails_a_run_that_selects_no_case(self):
         """A run whose filter selects no case exits 0, so the lane's guard on the contract case's passing line is

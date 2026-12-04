@@ -1427,4 +1427,33 @@ fn the_verifiers_envelope_tables_name_the_writers_fields() {
         .split_once("\"artifact\": (")
         .expect("the qemu table holds artifact");
     assert_eq!(strings(artifact), ARTIFACT_FIELDS);
+    let asan_found = group("the_asan_envelope_names_every_qualified_field_from_its_inputs");
+    let asan = written(named(&asan_found, "the asan envelope").expect("the row locks nothing"));
+    let qemu_found = group(
+        "the_qemu_envelope_binds_the_artifact_reference_to_the_committed_record_and_bindings",
+    );
+    let qemu_written =
+        written(named(&qemu_found, "the qemu envelope").expect("the row locks nothing"));
+    for (written, table, name) in [
+        (&asan, envelope, "native"),
+        (&asan, enveloped, "runtime"),
+        (&qemu_written, envelope, "native"),
+        (&qemu_written, qemu, "artifact"),
+        (&qemu_written, qemu, "host"),
+        (&qemu_written, qemu, "inputs"),
+        (&qemu_written, qemu, "executable"),
+        (&qemu_written, qemu, "initrd"),
+    ] {
+        let (_, tuple) = table
+            .split_once(&format!("\"{name}\": ("))
+            .unwrap_or_else(|| panic!("the table holds {name}"));
+        let mut subfields = strings(tuple);
+        subfields.sort_unstable();
+        let mut members: Vec<String> = object(member(written, &[name]), name)
+            .iter()
+            .map(|(key, _)| key.to_string())
+            .collect();
+        members.sort_unstable();
+        assert_eq!(members, subfields, "{name}");
+    }
 }

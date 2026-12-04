@@ -4836,6 +4836,34 @@ class Aggregate(unittest.TestCase):
         self.assertEqual(verify.GUEST_PASS, guest.OUTCOMES[guest.PASSED])
         self.assertEqual(set(verify.ENVELOPED), set(verify.DEADLINES))
 
+    def test_the_gap_rules_give_every_row_recorded_for_the_rust_module(self):
+        """Each row of the gap rules' recorded document, which the Rust module's cases read, gives its recorded
+        return or exception through this verifier's copy of the rules: the recorded sentences are the copy's, so an
+        edit of one side that the other lacks fails here or in the Rust cases. A deadline row reads the inventory
+        the row names under a scratch `ROOT`, and an exception's text writes that root as the recording did."""
+        document = json.loads((ROOT / "crates/kestrike-tools/src/qualified_envelope/gaps_recorded.json")
+                              .read_text(encoding="utf-8"))
+        parameters = {"measurement_gaps": ("measured", "domain"), "deadline_gaps": ("measured", "deadlines", "domain"),
+                      "host_gaps": ("measured", "host"), "guest_resource_gaps": ("measured", "resources")}
+        root = Path(tempfile.mkdtemp(prefix="kestrike-gap-rows-"))
+        self.addCleanup(shutil.rmtree, root)
+        (root / "scripts").mkdir()
+        inventory = root / "scripts/test-inventory.json"
+        self.assertEqual(len(document["rows"]), 382)
+        for row in document["rows"]:
+            with self.subTest(group=row["group"], row=row["row"], function=row["function"]):
+                inventory.unlink(missing_ok=True)
+                text = document["inventories"].get(row["args"].get("inventory"))
+                if text is not None:
+                    inventory.write_text(text, encoding="utf-8")
+                rule = getattr(verify, row["function"])
+                with mock.patch.object(verify, "ROOT", root):
+                    try:
+                        found = {"returns": rule(*(row["args"][name] for name in parameters[row["function"]]))}
+                    except Exception as error:
+                        found = {"raises": f"{type(error).__name__}: {error}".replace(f"{root}/", "")}
+                self.assertEqual(found, {key: row[key] for key in ("returns", "raises") if key in row})
+
     def test_an_advisory_receipt_on_a_pull_request_is_incomplete(self):
         self.fast()
         self.lane("evidence-asan-7-1", "asan", executed=["x"])

@@ -560,7 +560,7 @@ pub struct Word<'a> {
 }
 
 /// [`Commands::parse`] reads a command word and the options after it, as `argparse` reads a parser with
-/// required subparsers named `command`.
+/// required subparsers whose `dest` is `command`, or the `dest` that [`Commands::named`] takes.
 pub struct Commands<'a> {
     top: Reader<'a>,
     words: &'a [Word<'a>],

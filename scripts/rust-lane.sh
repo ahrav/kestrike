@@ -653,9 +653,8 @@ ASAN_RUSTFLAGS="-Zsanitizer=address -Cforce-frame-pointers=yes"
 # Deadlines in minutes for each of the two sanitized build steps, for each
 # sanitized listing, which builds nothing, and for the run;
 # verification/asan/measurement.json records the measurements behind the build and run deadlines. The
-# five deadlines sum to 50 minutes, as the lane's three did while its first
-# listing built, so the workflow's 55-minute step keeps five minutes beyond
-# them and a step that runs out of time ends at its own deadline.
+# five deadlines sum to 50 minutes, and the workflow's 55-minute step keeps
+# five minutes beyond them, including three minutes for the qualified-envelope tool's first call.
 ASAN_BUILD_MINUTES=13
 ASAN_LIST_MINUTES=2
 ASAN_RUN_MINUTES=20

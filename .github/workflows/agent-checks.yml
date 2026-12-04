@@ -635,8 +635,8 @@ jobs:
         run: >-
           exec timeout --kill-after=60s 10m
           bash scripts/rust-lane.sh toolchains
-      # The step holds both listings' deadlines (15 minutes each), the run's (20) and the qualified-envelope
-      # tool's first call (3).
+      # The step holds both builds' deadlines (13 minutes each), both listings' (2 each), the run's (20) and
+      # the qualified-envelope tool's first call (3).
       - name: Address-sanitized library tests
         run: >-
           exec timeout --kill-after=60s 55m
