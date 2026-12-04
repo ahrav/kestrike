@@ -352,9 +352,32 @@ fn blank_unnamed(sources: &mut [Source]) {
     }
 }
 
-/// The end of the string, character literal, lifetime or line comment that
-/// starts at `at` in `text`, or `at` itself for any other byte.
+/// `skip` returns the inclusive end index of the string, raw string,
+/// character literal, lifetime or line comment that starts at `at` in `text`,
+/// or `at` itself for any other byte. A raw string opens at an `r` that no
+/// identifier byte precedes, other than the `b` of a raw byte string, and
+/// ends with the first `"` followed by as many `#` bytes as the opener
+/// contains.
 fn skip(text: &[u8], at: usize) -> usize {
+    let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let before = at.checked_sub(1).map(|i| text[i]);
+    let opens_raw = text[at] == b'r'
+        && before.is_none_or(|b| {
+            !word(b) || (b == b'b' && at.checked_sub(2).is_none_or(|i| !word(text[i])))
+        });
+    if opens_raw {
+        let hashes = text[at + 1..].iter().take_while(|&&b| b == b'#').count();
+        if text.get(at + 1 + hashes) == Some(&b'"') {
+            let close: Vec<u8> = std::iter::once(b'"')
+                .chain(std::iter::repeat_n(b'#', hashes))
+                .collect();
+            let from = at + 2 + hashes;
+            let found = text[from..]
+                .windows(close.len())
+                .position(|run| run == close.as_slice());
+            return from + found.unwrap() + close.len() - 1;
+        }
+    }
     match text[at] {
         b'"' => {
             let mut end = at + 1;
