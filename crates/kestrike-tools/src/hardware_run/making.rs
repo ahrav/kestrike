@@ -1,0 +1,247 @@
+//! The role's environment file and the longest wait for the role ahead of it, as the lane reads them
+//! before it makes the run directory.
+
+use std::collections::BTreeSet;
+use std::ffi::OsStr;
+use std::fs::{self, File};
+use std::io::Read;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
+
+use crate::fis_controller::SystemError;
+use crate::fixtures::close;
+use crate::hardware_lane::{CHANNEL, OBSERVER_SECONDS, is_environment_name, waits};
+use crate::json::{Object, Value};
+use crate::paths;
+use crate::python::{hexdigest, iterated};
+use crate::text::{Text, newlines, text};
+
+/// The observer operations a case may wait on, each bounded by [`OBSERVER_SECONDS`]: the readiness
+/// poll that overruns its deadline, the acknowledgement, the start, the readiness and the exit events.
+pub const OBSERVER_OPERATIONS: u32 = 5;
+
+/// The role a [`role_environment`] file must supply, with the label its refusal names.
+#[derive(Clone, Copy, Debug)]
+pub struct Supplied<'a> {
+    pub role: &'a Object,
+    pub label: &'a Text,
+}
+
+/// `role_environment` reads the `KESTRIKE_` assignments of the file at `path`, one `NAME=value` per
+/// line. Each name keeps its first position and its last value. `role_environment` decodes UTF-8
+/// and converts each `\r\n` and lone `\r` to `\n`. It skips lines that Python's `str.strip` leaves
+/// empty. Each remaining line must match `ENVIRONMENT_NAME` up to its first `=`. With `supplied`,
+/// the file names every input of the role's cases but the two of [`CHANNEL`], and every name of the
+/// role's `env`.
+///
+/// `role_environment` follows links for the first regular-file check, opens the file in nonblocking
+/// mode, and checks that the opened file is regular before reading it to its end.
+///
+/// # Errors
+///
+/// `role environment <path> ` and then `is not an absolute path`, `is not a regular file`,
+/// `is unreadable: <error>`, `line <n> is not an KESTRIKE_ assignment` or
+/// `lacks <names> for <label>`; or `UnicodeDecodeError: <text>` for bytes that are no UTF-8.
+pub fn role_environment(path: &OsStr, supplied: Option<Supplied<'_>>) -> Result<Object, Text> {
+    let named = text!("role environment ", Text::from_os(path), " ");
+    if !path.as_bytes().starts_with(b"/") {
+        return Err(text!(named, "is not an absolute path"));
+    }
+    let irregular = || text!(named, "is not a regular file");
+    if !fs::metadata(path).is_ok_and(|status| status.is_file()) {
+        return Err(irregular());
+    }
+    let pure = paths::pure_os(path.as_bytes());
+    let pure = Path::new(OsStr::from_bytes(&pure));
+    let unreadable = |error: SystemError| text!(named, "is unreadable: ", error.to_string());
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(pure)
+        .map_err(|error| unreadable(SystemError::of(&error, &[pure])))?;
+    let regular = file
+        .metadata()
+        .map_err(|error| unreadable(SystemError::of(&error, &[])))?;
+    if !regular.is_file() {
+        return Err(irregular());
+    }
+    let mut bytes = Vec::new();
+    let read = file.read_to_end(&mut bytes);
+    let closed = close(file);
+    read.and(closed)
+        .map_err(|error| unreadable(SystemError::of(&error, &[])))?;
+    let decoded =
+        String::from_utf8(bytes).map_err(|error| undecodable(error.as_bytes(), &error))?;
+    let mut pairs = Object::new();
+    for (number, line) in newlines(decoded).split('\n').enumerate() {
+        let line = Text::from(line);
+        if line.strip().is_empty() {
+            continue;
+        }
+        let (name, value) = line.partition(b'=');
+        if !line.as_bytes().contains(&b'=') || !is_environment_name(&name) {
+            return Err(text!(
+                named,
+                "line ",
+                number + 1,
+                " is not an KESTRIKE_ assignment"
+            ));
+        }
+        pairs.insert(name, Value::String(value));
+    }
+    if let Some(Supplied { role, label }) = supplied {
+        let missing = missing(role, &pairs)?;
+        if !missing.is_empty() {
+            let listed: Vec<String> = missing.iter().map(Text::repr).collect();
+            return Err(text!(named, "lacks [", listed.join(", "), "] for ", label));
+        }
+    }
+    Ok(pairs)
+}
+
+/// `missing` lists, sorted, each name that `role` asks of an environment file and `pairs` lacks.
+fn missing(role: &Object, pairs: &Object) -> Result<Vec<Text>, Text> {
+    let unread = |member: &str| text!("the role's ", member, " cannot be read by item");
+    let mut required = BTreeSet::new();
+    let cases = role
+        .get("cases")
+        .and_then(iterated)
+        .ok_or_else(|| unread("cases"))?;
+    for case in cases.iter() {
+        let inputs = match case {
+            Value::Object(case) => case.get("inputs").and_then(iterated),
+            _ => None,
+        };
+        for name in inputs.ok_or_else(|| unread("inputs"))?.iter() {
+            let Value::String(name) = name else {
+                return Err(unread("inputs"));
+            };
+            if !CHANNEL.iter().any(|end| name == end) {
+                required.insert(name.clone());
+            }
+        }
+    }
+    if let Some(env) = role.get("env") {
+        let Value::Object(env) = env else {
+            return Err(unread("env"));
+        };
+        required.extend(env.iter().map(|(name, _)| name.clone()));
+    }
+    Ok(required
+        .into_iter()
+        .filter(|name| pairs.get_text(name).is_none())
+        .collect())
+}
+
+/// `undecodable` formats the first UTF-8 error in `bytes` as a Python `UnicodeDecodeError`. The
+/// message gives a single invalid byte in hex with its zero-based offset, or an inclusive offset
+/// range for several bytes.
+pub(super) fn undecodable(bytes: &[u8], error: &std::string::FromUtf8Error) -> Text {
+    let fault = error.utf8_error();
+    let start = fault.valid_up_to();
+    let (end, reason) = match fault.error_len() {
+        None => (bytes.len(), "unexpected end of data"),
+        Some(1) if matches!(bytes[start], 0x80..=0xc1 | 0xf5..=0xff) => {
+            (start + 1, "invalid start byte")
+        }
+        Some(length) => (start + length, "invalid continuation byte"),
+    };
+    let place = if end - start == 1 {
+        format!("byte 0x{:02x} in position {start}", bytes[start])
+    } else {
+        format!("bytes in position {start}-{}", end - 1)
+    };
+    text!(
+        "UnicodeDecodeError: 'utf-8' codec can't decode ",
+        place,
+        ": ",
+        reason
+    )
+}
+
+/// `environment_digest` is the SHA-256 of the file at `path`, as 64 lowercase hexadecimal digits.
+/// Each call opens the file independently.
+///
+/// # Errors
+///
+/// If opening, reading or closing the file fails, `environment_digest` returns `<class>: <error>`
+/// with the corresponding Python `OSError` class.
+pub fn environment_digest(path: &OsStr) -> Result<Text, Text> {
+    let pure = paths::pure_os(path.as_bytes());
+    let pure = Path::new(OsStr::from_bytes(&pure));
+    let failed = |error: &std::io::Error, names: &[&Path]| {
+        let class = crate::host_stop_controller::os_error_class(error.raw_os_error().unwrap_or(0));
+        text!(class, ": ", SystemError::of(error, names).to_string())
+    };
+    let mut file = File::open(pure).map_err(|error| failed(&error, &[pure]))?;
+    let mut bytes = Vec::new();
+    let read = file.read_to_end(&mut bytes);
+    let closed = close(file);
+    read.and(closed).map_err(|error| failed(&error, &[]))?;
+    Ok(Text::from(hexdigest(&bytes)))
+}
+
+/// `readiness_wait` returns the maximum readiness wait for the role `name` of `profile`: for each
+/// role in its `after` chain, the sum of each case's `deadline` and [`OBSERVER_OPERATIONS`] waits of
+/// [`OBSERVER_SECONDS`], added role by role in chain order.
+///
+/// # Errors
+///
+/// `readiness_wait` formats a `waits` fault as `role <role>: <sentence>` and returns
+/// `role <name> waits on itself` when `waits` returns `None`. It also returns an error if `roles` is
+/// not an object, a chain step lacks a string `after`, the role it names lacks a `cases` array, or a
+/// case lacks a `deadline` that `seconds_of` accepts.
+pub fn readiness_wait(profile: &Object, name: &Text) -> Result<f64, Text> {
+    let Some(Value::Object(roles)) = profile.get("roles") else {
+        return Err(Text::from("the profile's roles are no object"));
+    };
+    let count = waits(roles, name)
+        .map_err(|fault| text!("role ", fault.role, ": ", fault.sentence))?
+        .ok_or_else(|| text!("role ", name, " waits on itself"))?;
+    let allowance = f64::from(OBSERVER_OPERATIONS) * OBSERVER_SECONDS;
+    let mut seconds = 0.0;
+    let mut at = name;
+    for _ in 0..count {
+        let after = match roles.get_text(at) {
+            Some(Value::Object(role)) => role.get("after"),
+            _ => None,
+        };
+        let Some(Value::String(after)) = after else {
+            return Err(text!("role ", at, " names no role after it"));
+        };
+        at = after;
+        let cases = match roles.get_text(at) {
+            Some(Value::Object(role)) => role.get("cases"),
+            _ => None,
+        };
+        let Some(Value::Array(cases)) = cases else {
+            return Err(text!("role ", at, " holds no array of cases"));
+        };
+        let mut role_seconds = 0.0;
+        for case in cases {
+            let deadline = match case {
+                Value::Object(case) => case.get("deadline").and_then(seconds_of),
+                _ => None,
+            };
+            let deadline =
+                deadline.ok_or_else(|| text!("role ", at, " holds a case with no deadline"))?;
+            role_seconds += deadline + allowance;
+        }
+        seconds += role_seconds;
+    }
+    Ok(seconds)
+}
+
+/// `seconds_of` is a JSON number as a double, an integer as the double nearest it.
+fn seconds_of(value: &Value) -> Option<f64> {
+    match value {
+        Value::Integer(integer) => integer.to_string().parse().ok(),
+        Value::Float(float) => Some(*float),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+#[path = "making_tests.rs"]
+mod tests;

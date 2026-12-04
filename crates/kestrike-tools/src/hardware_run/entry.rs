@@ -1,0 +1,673 @@
+use std::ffi::{OsStr, OsString};
+use std::fmt;
+use std::fs;
+use std::io::{self, IsTerminal, Write};
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use super::making::{Supplied, environment_digest, readiness_wait, role_environment};
+use super::options::{Options, parsed};
+use crate::args::Parsed;
+use crate::cpuinfo::cpu_model;
+use crate::environ::Environ;
+use crate::fis_controller::SystemError;
+use crate::fixtures::close;
+use crate::hardware_host::{Kernel, Observer, System, host_facts};
+use crate::hardware_lane::{
+    ENVELOPE, Error, OBSERVER_SECONDS, PLATFORM_NAMED_BY, platform_defect, platform_refusal,
+    read_checked, stray_untracked,
+};
+use crate::host_stop::{Delivered, Record};
+use crate::host_stop_controller::os_error_class;
+use crate::json::{self, Integer, Object, Value};
+use crate::process::{self, Interrupt};
+use crate::python::{repr, str_of};
+use crate::test_run::{self, INTERRUPTED, Request, Run, Stop};
+use crate::text::{Text, text};
+
+/// The names of the run record's environment that change what a build produces; the roles of a
+/// profile share them.
+const BUILD_ENVIRONMENT: [&str; 9] = [
+    "RUSTFLAGS",
+    "CARGO_ENCODED_RUSTFLAGS",
+    "CARGO_BUILD_TARGET",
+    "CARGO_PROFILE_DEV_OPT_LEVEL",
+    "CARGO_PROFILE_DEV_DEBUG",
+    "RUSTC",
+    "RUSTC_WRAPPER",
+    "RUSTC_WORKSPACE_WRAPPER",
+    "SPDK_PKG_CONFIG_PATH",
+];
+
+const UNCREDITED: u8 = 1;
+
+/// The record the handlers of SIGTERM and SIGINT keep for the role: [`run`] installs them once and the
+/// steps of its run read it.
+static LANE: Interrupt = Interrupt::new();
+
+#[derive(Clone, Copy, Debug)]
+pub struct FactSources<'a> {
+    proc: &'a Path,
+    sys: &'a Path,
+    kernel: &'a Kernel,
+}
+
+impl<'a> FactSources<'a> {
+    pub fn new(proc: &'a Path, sys: &'a Path, kernel: &'a Kernel) -> Self {
+        Self { proc, sys, kernel }
+    }
+}
+
+/// Standard output of one run: each line goes to a terminal as it is said, and to any other stream
+/// when `finish` writes the buffered lines.
+struct Said<'w, W: Write + IsTerminal> {
+    out: &'w mut W,
+    terminal: bool,
+    kept: Vec<u8>,
+}
+
+impl<'w, W: Write + IsTerminal> Said<'w, W> {
+    fn new(out: &'w mut W) -> Self {
+        let terminal = out.is_terminal();
+        Self {
+            out,
+            terminal,
+            kept: Vec::new(),
+        }
+    }
+
+    fn line(&mut self, line: &Text) -> io::Result<()> {
+        let mut bytes = line.to_string().into_bytes();
+        bytes.push(b'\n');
+        if self.terminal {
+            self.out.write_all(&bytes)?;
+            self.out.flush()
+        } else {
+            self.kept.extend_from_slice(&bytes);
+            Ok(())
+        }
+    }
+
+    fn finish(self) -> io::Result<()> {
+        self.out.write_all(&self.kept)?;
+        self.out.flush()
+    }
+}
+
+/// How the role ends ahead of its lane.
+#[derive(Debug)]
+enum Short {
+    /// The event `end` with status 2, then `rejected input: <sentence>` and exit 2.
+    Rejected(Text),
+    /// The role writes one line `hardware-lane: <message>` to standard error and exits with status 1.
+    Unhandled(Text),
+}
+
+struct Made {
+    document: Object,
+    request: Request,
+    observer: Observer,
+    receipt: Object,
+}
+
+/// `os_fault` writes `error` as Python writes an `OSError` behind its class name, with `names` as the
+/// files the failed call named.
+fn os_fault(error: &io::Error, names: &[&Path]) -> Text {
+    let class = os_error_class(error.raw_os_error().unwrap_or(0));
+    text!(class, ": ", SystemError::of(error, names).to_string())
+}
+
+/// `resolved` is the absolute form of `path` with every link it reaches resolved.
+///
+/// # Errors
+///
+/// [`Short::Rejected`] with the `os_fault` text of an error that `raw_os_error` names, and
+/// [`Short::Unhandled`] with the error's own text otherwise.
+fn resolved(path: &OsStr) -> Result<PathBuf, Short> {
+    crate::paths::resolve(Path::new(path)).map_err(|error| match error.raw_os_error() {
+        Some(_) => Short::Rejected(os_fault(&error, &[])),
+        None => Short::Unhandled(Text::from(error.to_string())),
+    })
+}
+
+/// `made` reads and checks the manifest, finds the profile, the role and the platform row, checks
+/// `--controller` and the role's environment file, and builds the run's request, the observer and the
+/// receipt's first ten members, in the order of those steps.
+fn made(options: &Options) -> Result<Made, Short> {
+    let pure = crate::paths::pure_os(options.manifest.as_os_str().as_bytes());
+    let (document, digest) = read_checked(&options.manifest, close).map_err(|error| {
+        Short::Rejected(match error {
+            Error::System(error) => os_fault(&error, &[Path::new(OsStr::from_bytes(&pure))]),
+            Error::Refused(sentence) => sentence,
+            Error::NoNumber => Text::from(error.to_string()),
+        })
+    })?;
+    let (profile, role) = role_of(&document, &options.profile, &options.role).ok_or_else(|| {
+        Short::Rejected(text!(
+            "no role ",
+            options.role.repr(),
+            " in profile ",
+            options.profile.repr()
+        ))
+    })?;
+    let platforms = checked(&document, "platforms");
+    let named = options.platform.as_ref();
+    if named.is_none_or(|name| platforms.get_text(name).is_none()) {
+        let refusal = platform_refusal(named, PLATFORM_NAMED_BY);
+        return Err(Short::Rejected(Text::from(refusal.to_string())));
+    }
+    if let Some(controller) = &options.controller {
+        match crate::shell::split(controller) {
+            Err(error) => {
+                let reason = match error {
+                    crate::shell::Error::UnclosedQuotation => "No closing quotation",
+                    crate::shell::Error::TrailingBackslash => "No escaped character",
+                };
+                return Err(Short::Rejected(text!(
+                    "--controller is not a shell command: ",
+                    reason
+                )));
+            }
+            Ok(words) if words.is_empty() => {
+                return Err(Short::Rejected(Text::from("--controller names no command")));
+            }
+            Ok(_) => {}
+        }
+    }
+    readiness_wait(profile, &options.role).map_err(Short::Rejected)?;
+    let label = options.label();
+    if let Some(path) = &options.environment {
+        let supplied = Supplied {
+            role,
+            label: &label,
+        };
+        role_environment(path, Some(supplied)).map_err(Short::Rejected)?;
+    }
+    let request = Request {
+        test: options.role.clone(),
+        package: Text::from("kestrike"),
+        cargo: options.cargo.clone(),
+        artifacts: resolved(&options.artifacts)?,
+        run_id: options.run_id.clone(),
+        lane: format!("hardware-{}-{}", options.profile, options.role),
+    };
+    let observer = lane_observer(options);
+    let environment_file = match &options.environment {
+        Some(path) => {
+            let mut file = Object::new();
+            file.insert("path", Value::String(Text::from_os(path)));
+            let digest = environment_digest(path).map_err(Short::Rejected)?;
+            file.insert("sha256", Value::String(digest));
+            Value::Object(file)
+        }
+        None => Value::Null,
+    };
+    let mut section = Object::new();
+    for (key, value) in [
+        ("profile", Value::String(options.profile.clone())),
+        ("role", Value::String(options.role.clone())),
+        ("episode", Value::String(Text::from_os(&options.episode))),
+        ("attempts_allowed", Value::Integer(Integer::from(1_u64))),
+        ("retries", Value::Integer(Integer::from(0_u64))),
+        ("cases", Value::Array(Vec::new())),
+        ("first_failure", Value::Null),
+        ("credited", Value::Bool(false)),
+        ("manifest_sha256", Value::String(digest)),
+        ("environment_file", environment_file),
+    ] {
+        section.insert(key, value);
+    }
+    let mut receipt = Object::new();
+    receipt.insert("envelope", ENVELOPE.clone());
+    receipt.insert("hardware", Value::Object(section));
+    Ok(Made {
+        document,
+        request,
+        observer,
+        receipt,
+    })
+}
+
+/// `role_of` is the profile `profile` of a checked manifest and its role `role`.
+fn role_of<'d>(
+    document: &'d Object,
+    profile: &Text,
+    role: &Text,
+) -> Option<(&'d Object, &'d Object)> {
+    let Some(Value::Object(profile)) = checked(document, "profiles").get_text(profile) else {
+        return None;
+    };
+    let Some(Value::Object(roles)) = profile.get("roles") else {
+        return None;
+    };
+    match roles.get_text(role) {
+        Some(Value::Object(role)) => Some((profile, role)),
+        _ => None,
+    }
+}
+
+/// `checked` is the object `key` of a manifest that `check_manifest` accepted, which holds its
+/// `platforms` and `profiles` as objects.
+fn checked<'d>(document: &'d Object, key: &str) -> &'d Object {
+    match document.get(key) {
+        Some(Value::Object(object)) => object,
+        _ => unreachable!("a checked manifest's platforms and profiles are objects"),
+    }
+}
+
+fn lane_observer(options: &Options) -> Observer {
+    Observer::new(
+        &options.observer,
+        &options.episode,
+        options.profile.clone(),
+        options.role.clone(),
+        Duration::from_secs_f64(OBSERVER_SECONDS),
+    )
+}
+
+/// `ended` appends the event `end` with `status` to `observer`'s log under the system's clocks and a
+/// fresh unarmed signal record, so a lock wait runs to its own deadline.
+fn ended(observer: &Observer, status: u8) -> Result<(), crate::hardware_host::ObserverError> {
+    let delivered = Delivered::new();
+    let mut record = Record::new(&delivered);
+    let mut fields = Object::new();
+    fields.insert("status", Value::Integer(Integer::from(u64::from(status))));
+    observer
+        .append(&mut System, &mut record, "end", fields)
+        .map(drop)
+}
+
+/// The run of one role and its receipt, whose member `hardware` each step fills.
+struct Carried<'r> {
+    run: Run<'r>,
+    receipt: Object,
+}
+
+/// How [`execute`] ends short of its code.
+enum Exit {
+    Stop(Stop),
+    Unhandled(Text),
+}
+
+impl From<Stop> for Exit {
+    fn from(stop: Stop) -> Self {
+        Self::Stop(stop)
+    }
+}
+
+impl Carried<'_> {
+    fn section(&mut self) -> &mut Object {
+        match self.receipt.get_mut("hardware") {
+            Some(Value::Object(section)) => section,
+            _ => unreachable!("the receipt holds its hardware section from its making"),
+        }
+    }
+
+    /// Later failures preserve the first recorded reason.
+    fn fail(&mut self, reason: Text) {
+        let section = self.section();
+        if section.get("first_failure") == Some(&Value::Null) {
+            section.insert("first_failure", Value::String(reason));
+        }
+    }
+
+    fn recorded(&self, key: &str) -> Value {
+        self.run.record().get(key).cloned().unwrap_or(Value::Null)
+    }
+
+    /// If the run has a directory, `save` writes the receipt to `receipt.json` there and returns that
+    /// file's path.
+    ///
+    /// # Errors
+    ///
+    /// The `OSError` text of a failed open, write or close.
+    fn save(&self) -> Result<Option<PathBuf>, Text> {
+        let Some(dir) = self.run.dir() else {
+            return Ok(None);
+        };
+        let path = dir.join("receipt.json");
+        let failed = |error: &io::Error, names: &[&Path]| {
+            Text::from(SystemError::of(error, names).to_string())
+        };
+        let mut written = json::indented_by_nonfinite(&Value::Object(self.receipt.clone()), 2);
+        written.push('\n');
+        let mut file = fs::File::create(&path).map_err(|error| failed(&error, &[&path]))?;
+        let wrote = file.write_all(written.as_bytes());
+        let closed = close(file);
+        wrote.and(closed).map_err(|error| failed(&error, &[]))?;
+        Ok(Some(path))
+    }
+}
+
+/// `stopped` is the first failure and the code of a step of the run that ended in `stop`.
+fn stopped(stop: Stop) -> (Text, u8) {
+    match stop {
+        Stop::Refused { code, reason } if code == INTERRUPTED => (reason, 5),
+        Stop::Refused { reason, .. } | Stop::Fault(reason) => (reason, 2),
+    }
+}
+
+fn relative(path: &Path, start: &Path) -> Text {
+    let names = |path: &Path| -> Vec<Vec<u8>> {
+        path.as_os_str()
+            .as_bytes()
+            .split(|&byte| byte == b'/')
+            .filter(|name| !name.is_empty())
+            .map(<[u8]>::to_vec)
+            .collect()
+    };
+    let (path, start) = (names(path), names(start));
+    let common = path.iter().zip(&start).take_while(|(a, b)| a == b).count();
+    let mut parts: Vec<Vec<u8>> = vec![b"..".to_vec(); start.len() - common];
+    parts.extend(path[common..].iter().cloned());
+    if parts.is_empty() {
+        return Text::from(".");
+    }
+    Text::from_os(OsStr::from_bytes(&parts.join(&b'/')))
+}
+
+/// `execute` opens the run directory and goes through these stages in order: the tree record, the
+/// host's facts and the platform check, the toolchain and the dependencies, the clean tree, the
+/// untracked files outside the artifacts, and the build. It returns the code of a role that a check
+/// ends, with its first failure set. If execution reaches the build, `execute` returns `1` afterward.
+fn execute(
+    carried: &mut Carried<'_>,
+    document: &Object,
+    options: &Options,
+    sources: FactSources<'_>,
+) -> Result<u8, Exit> {
+    let kernel = sources.kernel;
+    let cpu = cpu_model(None, sources.proc, kernel.machine(), kernel.processor())
+        .map_err(|error| Stop::Fault(super::making::undecodable(error.as_bytes(), &error)))?;
+    let wall = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    let fallback = text!(
+        "local-",
+        wall.to_string(),
+        "-",
+        std::process::id().to_string()
+    );
+    let host = test_run::Host {
+        uname: kernel.uname(),
+        cpu,
+    };
+    carried.run.open(&fallback, host)?;
+    if let Some(Value::Object(environment)) = carried.run.record_mut().get_mut("environment") {
+        let kept: Vec<(Text, Value)> = environment
+            .iter()
+            .filter(|(name, _)| !name.starts_with(&Text::from("KESTRIKE_")))
+            .cloned()
+            .collect();
+        *environment = Object::new();
+        for (name, value) in kept {
+            environment.insert(name, value);
+        }
+    }
+    carried.run.save()?;
+    let name = options
+        .platform
+        .as_ref()
+        .expect("the making refused a role with no platform row");
+    let Some(Value::Object(row)) = checked(document, "platforms").get_text(name) else {
+        unreachable!("the making refused a platform row the manifest lacks");
+    };
+    let facts = host_facts(
+        sources.proc,
+        sources.sys,
+        kernel,
+        &Value::Object(row.clone()),
+    )
+    .map_err(|fault| match fault.handled() {
+        true => Exit::Stop(Stop::Fault(Text::from(fault.to_string()))),
+        false => Exit::Unhandled(Text::from(fault.to_string())),
+    })?;
+    let revision = carried.recorded("revision");
+    let mut build_environment = Object::new();
+    if let Some(Value::Object(environment)) = carried.run.record().get("environment") {
+        for (key, value) in environment.iter() {
+            if BUILD_ENVIRONMENT.iter().any(|listed| key == listed) {
+                build_environment.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    let dirty = carried.recorded("dirty");
+    let mut platform = Object::new();
+    platform.insert("row", Value::String(name.clone()));
+    for (key, value) in row.iter() {
+        platform.insert(key.clone(), value.clone());
+    }
+    let section = carried.section();
+    section.insert("revision", revision);
+    section.insert("build_environment", Value::Object(build_environment));
+    section.insert("host", Value::Object(facts.clone()));
+    section.insert("dirty", dirty.clone());
+    section.insert("platform", Value::Object(platform));
+    let Some(Value::Object(profile)) = checked(document, "profiles").get_text(&options.profile)
+    else {
+        unreachable!("the making refused a profile the manifest lacks");
+    };
+    if let Some(defect) = platform_defect(name, row, profile, &facts).map_err(Stop::Fault)? {
+        carried.fail(defect);
+        return Ok(UNCREDITED);
+    }
+    carried.run.resolve()?;
+    let (toolchain, dependencies) = (
+        carried.recorded("toolchain"),
+        carried.recorded("dependencies"),
+    );
+    let section = carried.section();
+    section.insert("toolchain", toolchain);
+    section.insert("dependencies", dependencies);
+    if crate::python::truthy(&dirty) {
+        carried.fail(Text::from("the role ran from a modified tree"));
+        return Ok(UNCREDITED);
+    }
+    let artifacts = resolved(&options.artifacts).map_err(|short| match short {
+        Short::Rejected(fault) => Exit::Stop(Stop::Fault(fault)),
+        Short::Unhandled(message) => Exit::Unhandled(message),
+    })?;
+    let here = std::env::current_dir().map_err(|error| Stop::Fault(os_fault(&error, &[])))?;
+    let artifacts = Value::String(relative(&artifacts, &here));
+    let untracked = carried.recorded("untracked");
+    let section = carried.section();
+    section.insert("untracked", untracked.clone());
+    section.insert("artifacts", artifacts.clone());
+    let stray = stray_untracked(&untracked, &artifacts).map_err(Stop::Fault)?;
+    if !stray.is_empty() {
+        carried.fail(text!(
+            "the tree holds untracked files ",
+            repr(&Value::Array(stray)),
+            " outside the artifacts"
+        ));
+        return Ok(UNCREDITED);
+    }
+    test_run::build(&mut carried.run)?;
+    let executable = carried.recorded("executable");
+    carried.section().insert("executable", executable);
+    carried.fail(text!(
+        "no case of ",
+        options.label(),
+        " ran: this library does not run a role's cases yet"
+    ));
+    Ok(UNCREDITED)
+}
+
+/// `install` registers handlers that record the number of a SIGTERM or a SIGINT in [`LANE`],
+/// whatever disposition the process inherited, and unblocks the two in the calling thread. The two
+/// stay blocked while the handlers register; the unblock lets a signal pending in the thread arrive.
+///
+/// # Errors
+///
+/// A mask change or a registration fails; once the block succeeds, the unblock runs either way.
+fn install() -> io::Result<()> {
+    // SAFETY: `sigemptyset` initializes `set`, and `sigaddset` adds two valid signal numbers to it.
+    let set = unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        libc::sigaddset(&mut set, libc::SIGTERM);
+        libc::sigaddset(&mut set, libc::SIGINT);
+        set
+    };
+    process::mask(libc::SIG_BLOCK, &set)?;
+    let registered = [libc::SIGTERM, libc::SIGINT]
+        .into_iter()
+        .try_for_each(|signal| {
+            // SAFETY: `Interrupt::record` runs a lock-free compare-exchange and a lock-free bounded
+            // increment on the static `LANE`, so the action is async-signal-safe.
+            unsafe { signal_hook::low_level::register(signal, move || LANE.record(signal)) }
+                .map(drop)
+        });
+    let unblocked = process::mask(libc::SIG_UNBLOCK, &set);
+    registered.and(unblocked)
+}
+
+/// `close_on_exec` sets `FD_CLOEXEC` on every descriptor from 3 up and keeps each open. A
+/// successful `exec` closes each descriptor that has `FD_CLOEXEC` set.
+///
+/// # Errors
+///
+/// `close_on_exec` returns the OS error of a failed `close_range`. `CLOSE_RANGE_CLOEXEC` requires
+/// Linux 5.11 or later.
+fn close_on_exec() -> io::Result<()> {
+    // SAFETY: `close_range` with `CLOSE_RANGE_CLOEXEC` changes the flags of the calling process's own
+    // descriptors and reads no memory of the caller.
+    let status = unsafe {
+        libc::syscall(
+            libc::SYS_close_range,
+            3_u32,
+            u32::MAX,
+            libc::CLOSE_RANGE_CLOEXEC,
+        )
+    };
+    if status == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Before the role starts its first child, `started` rejects an ignored SIGCHLD disposition,
+/// installs the handlers of SIGTERM and SIGINT, and marks descriptors 3 and above close-on-exec.
+fn started(made: Made) -> Result<Made, Short> {
+    process::refuse_ignored_sigchld().map_err(|reason| Short::Rejected(Text::from(reason)))?;
+    install().map_err(|error| {
+        Short::Rejected(text!(
+            "the signal handlers cannot be installed: ",
+            error.to_string()
+        ))
+    })?;
+    close_on_exec().map_err(|error| {
+        Short::Rejected(text!(
+            "the descriptors above 2 cannot be set close-on-exec: ",
+            error.to_string()
+        ))
+    })?;
+    Ok(made)
+}
+
+fn unhandled<W: Write + IsTerminal>(
+    err: &mut dyn Write,
+    said: Said<'_, W>,
+    message: &Text,
+) -> io::Result<u8> {
+    err.write_all(format!("hardware-lane: {message}\n").as_bytes())?;
+    err.flush()?;
+    said.finish()?;
+    Ok(1)
+}
+
+pub fn run<E: fmt::Display, W: Write + IsTerminal>(
+    top: &Path,
+    arguments: &[OsString],
+    sources: FactSources<'_>,
+    registry: impl FnOnce(&Value) -> Result<Object, E>,
+    out: &mut W,
+    err: &mut dyn Write,
+) -> io::Result<u8> {
+    let options = match parsed(top, arguments) {
+        Parsed::Run(options) => options,
+        Parsed::Help(help) => {
+            out.write_all(help.as_bytes())?;
+            out.flush()?;
+            return Ok(0);
+        }
+        Parsed::Refused { code, text } => {
+            err.write_all(text.as_bytes())?;
+            err.flush()?;
+            return Ok(code);
+        }
+    };
+    let mut said = Said::new(out);
+    let made = match made(&options).and_then(started) {
+        Ok(made) => made,
+        Err(Short::Rejected(sentence)) => {
+            let _ = ended(&lane_observer(&options), 2);
+            said.line(&text!("rejected input: ", sentence))?;
+            said.finish()?;
+            return Ok(2);
+        }
+        Err(Short::Unhandled(message)) => return unhandled(err, said, &message),
+    };
+    let environ: Environ = std::env::vars_os().collect();
+    let mut carried = Carried {
+        run: Run::new(made.request.clone(), &LANE, &environ),
+        receipt: made.receipt.clone(),
+    };
+    let profiles = made.document.get("profiles").unwrap_or(&Value::Null);
+    let mut code = match registry(profiles) {
+        Err(error) => {
+            carried.fail(Text::from(error.to_string()));
+            2
+        }
+        Ok(_) => match execute(&mut carried, &made.document, &options, sources) {
+            Ok(code) => code,
+            Err(Exit::Stop(stop)) => {
+                let (reason, code) = stopped(stop);
+                carried.fail(reason);
+                code
+            }
+            Err(Exit::Unhandled(message)) => return unhandled(err, said, &message),
+        },
+    };
+    if let Some(signal) = LANE.recorded() {
+        carried.fail(text!("interrupted by signal ", signal));
+        code = 5;
+    }
+    if let Err(error) = ended(&made.observer, code) {
+        carried.fail(text!(
+            "the role could not record its end: ",
+            error.to_string()
+        ));
+    }
+    carried.section().insert("credited", Value::Bool(false));
+    match carried.save() {
+        Err(error) => {
+            said.line(&text!(
+                "rejected input: receipt.json could not be written (",
+                error,
+                ")"
+            ))?;
+            code = 2;
+        }
+        Ok(saved) => {
+            let failure = carried
+                .section()
+                .get("first_failure")
+                .map_or_else(|| Text::from("None"), str_of);
+            said.line(&text!(options.label(), ": not credited: ", failure))?;
+            if let Some(path) = saved {
+                err.write_all(
+                    format!("receipt: {}\n", Text::from_os(path.as_os_str())).as_bytes(),
+                )?;
+                err.flush()?;
+            }
+        }
+    }
+    said.finish()?;
+    Ok(code)
+}
+
+#[cfg(test)]
+#[path = "entry_tests.rs"]
+mod tests;

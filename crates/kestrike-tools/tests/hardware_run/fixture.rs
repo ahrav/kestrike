@@ -1,0 +1,414 @@
+//! The scratch state of one row: a directory of its own with the stand-ins' wrappers, the scratch
+//! `proc` and `sys` roots, the package directory, the row's manifest and replay, and a Git checkout
+//! `tree` in which the role runs. Dropping the state removes the directory.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::LazyLock;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use kestrike_tools::json::{self, Object, Value};
+
+use crate::pre_push_checks::push::fresh;
+use crate::restart::{bounded, executable, shell_token, shell_word};
+use crate::scratch_support::scratch_root;
+
+pub const STATE: &str = "HARDWARE_RUN_STATE";
+pub const STARTS: &str = "HARDWARE_RUN_STARTS";
+pub const STANDIN_STARTS: &str = "HARDWARE_RUN_STANDIN_STARTS";
+pub const STANDIN: &str = "HARDWARE_RUN_STANDIN";
+pub const HELD: &str = "HARDWARE_RUN_HELD";
+pub const RAISE: &str = "HARDWARE_RUN_RAISE";
+pub const ROLE_TEST: &str = "hardware_run::roles::role";
+pub const STANDIN_TEST: &str = "hardware_run::roles::standin";
+const GIT_LIMIT: Duration = Duration::from_secs(60);
+/// The longest run of one role, its stand-ins included.
+pub const ROLE_LIMIT: Duration = Duration::from_secs(120);
+
+pub static DOCUMENT: LazyLock<Object> = LazyLock::new(|| {
+    match json::parse(include_str!("run_recorded.json")).expect("the document is JSON") {
+        Value::Object(document) => document,
+        other => panic!("the document is an object, not {other:?}"),
+    }
+});
+
+pub fn object(value: Option<&Value>) -> &Object {
+    match value {
+        Some(Value::Object(object)) => object,
+        other => panic!("an object, not {other:?}"),
+    }
+}
+
+pub fn array(value: Option<&Value>) -> &[Value] {
+    match value {
+        Some(Value::Array(items)) => items,
+        other => panic!("an array, not {other:?}"),
+    }
+}
+
+pub fn string(value: Option<&Value>) -> String {
+    match value {
+        Some(Value::String(text)) => text.to_string(),
+        other => panic!("a text, not {other:?}"),
+    }
+}
+
+/// Each entry pairs a path under the state directory (`proc`, `sys` or `pkg`) with the file's text.
+const HOST_FILES: [(&str, &str); 9] = [
+    (
+        "proc/cpuinfo",
+        "processor\t: 0\nBogoMIPS\t: 2000.00\nFeatures\t: fp asimd sve\nCPU implementer\t: 0x41\n\
+         CPU architecture: 8\nCPU variant\t: 0x0\nCPU part\t: 0xd4f\nCPU revision\t: 1\n\n",
+    ),
+    (
+        "proc/meminfo",
+        "MemTotal:        1024 kB\nHugePages_Total:       0\nHugepagesize:       2048 kB\n",
+    ),
+    ("proc/cmdline", "console=ttyS0\n"),
+    ("sys/devices/virtual/dmi/id/product_name", "test.large\n"),
+    ("sys/devices/virtual/dmi/id/bios_version", "1.0\n"),
+    ("sys/devices/system/node/online", "0\n"),
+    ("sys/bus/pci/devices/0000:00:1f.0/vendor", "0x1d0f\n"),
+    ("sys/bus/pci/devices/0000:00:1f.0/device", "0x8061\n"),
+    ("pkg/kestrike-fake", "#!/bin/sh\nexit 0\n"),
+];
+
+pub struct State {
+    pub path: PathBuf,
+    pub revision: String,
+}
+
+impl Drop for State {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn top() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn committed() -> Value {
+    let text = fs::read_to_string(top().join("scripts/hardware-profiles.json"))
+        .expect("the committed manifest reads");
+    json::parse(&text).expect("the committed manifest is JSON")
+}
+
+fn step<'a>(target: &'a mut Value, key: &Value) -> &'a mut Value {
+    match (target, key) {
+        (Value::Object(object), Value::String(key)) => object
+            .get_mut(&key.to_string())
+            .unwrap_or_else(|| panic!("the edit's path names {key}")),
+        (Value::Array(items), Value::Integer(at)) => {
+            &mut items[at.to_string().parse::<usize>().expect("an index")]
+        }
+        (target, key) => panic!("no step {key:?} into {target:?}"),
+    }
+}
+
+fn at<'a>(document: &'a mut Value, path: &[Value]) -> &'a mut Value {
+    path.iter().fold(document, |target, key| step(target, key))
+}
+
+/// `edited` is the committed manifest with each op of `ops` applied in order: `set`, `del`,
+/// `append`, `copy` from another path, and `keys`, which replaces an object with the list of its
+/// keys.
+pub fn edited(ops: &[Value]) -> Value {
+    let mut document = committed();
+    for op in ops {
+        let op = array(Some(op));
+        let name = string(op.first());
+        let path = array(op.get(1));
+        let (last, parents) = path.split_last().expect("an edit names a key");
+        let value = match name.as_str() {
+            "copy" => Some(at(&mut document, array(op.get(2))).clone()),
+            _ => op.get(2).cloned(),
+        };
+        let target = at(&mut document, parents);
+        match (name.as_str(), target) {
+            ("set" | "copy", Value::Object(object)) => {
+                let Value::String(key) = last else {
+                    panic!("an object's key is a text");
+                };
+                object.insert(key.clone(), value.expect("the edit holds a value"));
+            }
+            ("set", Value::Array(items)) => {
+                let at: usize = match last {
+                    Value::Integer(at) => at.to_string().parse().expect("an index"),
+                    other => panic!("an index, not {other:?}"),
+                };
+                items[at] = value.expect("the edit holds a value");
+            }
+            ("del", Value::Object(object)) => {
+                object
+                    .remove(&string(Some(last)))
+                    .expect("the deleted key stands");
+            }
+            ("append", target) => match step(target, last) {
+                Value::Array(items) => items.push(value.expect("the edit holds a value")),
+                other => panic!("an array, not {other:?}"),
+            },
+            ("keys", target) => {
+                let keyed = step(target, last);
+                let keys = object(Some(keyed))
+                    .iter()
+                    .map(|(key, _)| Value::String(key.clone()))
+                    .collect();
+                *keyed = Value::Array(keys);
+            }
+            (name, target) => panic!("no op {name} on {target:?}"),
+        }
+    }
+    document
+}
+
+/// `repository` makes a Git checkout at `tree` with one commit of `tracked.txt`, then changes that
+/// file for `dirty` or adds an untracked `build-input.toml` for `untracked`, and returns the
+/// revision of the commit.
+fn repository(tree: &Path, kind: &str) -> String {
+    fs::create_dir(tree).expect("the tree is made");
+    fs::write(tree.join("tracked.txt"), "one\n").expect("the tracked file is written");
+    git(tree, &["init", "-q"]);
+    git(tree, &["add", "tracked.txt"]);
+    git(tree, &["commit", "-q", "-m", "init"]);
+    let head = git(tree, &["rev-parse", "HEAD"]);
+    match kind {
+        "dirty" => fs::write(tree.join("tracked.txt"), "two\n").expect("the tracked file changes"),
+        "untracked" => {
+            fs::write(tree.join("build-input.toml"), "stray\n").expect("the file is written")
+        }
+        "clean" => {}
+        other => panic!("no tree {other}"),
+    }
+    String::from_utf8(head)
+        .expect("a revision is UTF-8")
+        .trim()
+        .to_owned()
+}
+
+fn git(tree: &Path, args: &[&str]) -> Vec<u8> {
+    let mut command = Command::new("git");
+    command
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "init.defaultBranch=main",
+            "-C",
+        ])
+        .arg(tree)
+        .args(args)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", tree.parent().expect("the tree has a parent"))
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_AUTHOR_DATE", "2026-01-01T00:00:00Z")
+        .env("GIT_COMMITTER_DATE", "2026-01-01T00:00:00Z")
+        .stdin(Stdio::null());
+    let output = bounded(command, GIT_LIMIT);
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output.stdout
+}
+
+pub struct Ended {
+    pub code: Option<i32>,
+    pub out: String,
+    pub err: String,
+}
+
+impl State {
+    /// `new` defaults `tree` to `clean`, overlays `row`'s `replay` answers on the defaults, applies
+    /// the `manifest` edits, and writes `files` under the state directory.
+    pub fn new(row: &Object) -> Self {
+        let path = fresh(scratch_root(), "hardware-run-");
+        let plain = path.to_str().is_some_and(|path| {
+            path.bytes()
+                .all(|byte| byte.is_ascii_graphic() && !b"\"'\\:".contains(&byte))
+        });
+        assert!(
+            plain,
+            "the scratch path {} holds a byte that the recorded texts and PATH cannot carry",
+            path.display()
+        );
+        for (name, text) in HOST_FILES {
+            let file = path.join(name);
+            fs::create_dir_all(file.parent().expect("a host file has a parent"))
+                .expect("the host directory is made");
+            fs::write(&file, text).expect("the host file is written");
+        }
+        for directory in ["bin", "starts", "standin-starts"] {
+            fs::create_dir(path.join(directory)).expect("the directory is made");
+        }
+        executable(&path.join("cargo"), &wrapper("cargo"));
+        executable(&path.join("bin/rustc"), &wrapper("rustc"));
+        let kind = match row.get("tree") {
+            Some(Value::String(kind)) => kind.to_string(),
+            _ => "clean".to_owned(),
+        };
+        let revision = repository(&path.join("tree"), &kind);
+        let mut replay = object(DOCUMENT.get("replay")).clone();
+        if let Some(Value::Object(answers)) = row.get("replay") {
+            for (call, answer) in answers.iter() {
+                replay.insert(call.clone(), answer.clone());
+            }
+        }
+        fs::write(path.join("replay.json"), json::text(&Value::Object(replay)))
+            .expect("the replay is written");
+        if let Some(Value::Array(ops)) = row.get("manifest") {
+            fs::write(path.join("manifest.json"), json::line(&edited(ops)))
+                .expect("the manifest is written");
+        }
+        if let Some(Value::Object(files)) = row.get("files") {
+            for (name, text) in files.iter() {
+                fs::write(path.join(name.to_string()), string(Some(text)))
+                    .expect("the row's file is written");
+            }
+        }
+        Self { path, revision }
+    }
+
+    pub fn marked(&self, text: &str) -> String {
+        text.replace(
+            "<state>",
+            self.path.to_str().expect("the scratch path is UTF-8"),
+        )
+        .replace("<revision>", &self.revision)
+    }
+
+    /// `command` configures `/bin/sh` to run the role in `tree` with the marked `arguments` after
+    /// the shell text `ahead`, with `redirects` on the role's own `exec`. The role's environment is
+    /// the state's `PATH` and Git settings, `RUSTFLAGS`, `KESTRIKE_PEER`, the variables of the
+    /// stand-ins and each pair of `extra`.
+    pub fn command(
+        &self,
+        arguments: &[String],
+        extra: &[(String, String)],
+        ahead: &str,
+        redirects: &str,
+    ) -> Command {
+        let exe = std::env::current_exe().expect("the test executable is known");
+        let state = self.path.to_str().expect("the scratch path is UTF-8");
+        let mut command = Command::new("/bin/sh");
+        command
+            .arg("-c")
+            .arg(format!(
+                "{ahead}{}exec \"$0\" \"$@\" 3>&1 4>&2 1>/dev/null 2>/dev/null{redirects}",
+                shell_token(STARTS)
+            ))
+            .arg(&exe)
+            .args(["--exact", ROLE_TEST, "--test-threads", "1", "--"])
+            .args(arguments.iter().map(|argument| self.marked(argument)))
+            .current_dir(self.path.join("tree"))
+            .env_clear()
+            .env("PATH", format!("{state}/bin:/usr/bin:/bin"))
+            .env("HOME", state)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("RUSTFLAGS", "-C debuginfo=1")
+            .env("KESTRIKE_PEER", "10.0.1.9")
+            .env(STATE, state)
+            .env(STARTS, self.path.join("starts"))
+            .env(STANDIN_STARTS, self.path.join("standin-starts"))
+            .stdin(Stdio::null());
+        for (name, value) in extra {
+            command.env(name, self.marked(value));
+        }
+        command
+    }
+
+    /// `role` runs the role to its end within [`ROLE_LIMIT`].
+    pub fn role(&self, arguments: &[String], extra: &[(String, String)]) -> Ended {
+        let output = bounded(self.command(arguments, extra, "", ""), ROLE_LIMIT);
+        let failed = self.path.join("role.failed");
+        assert!(
+            !failed.exists(),
+            "the role panicked: {}",
+            fs::read_to_string(&failed).unwrap_or_default()
+        );
+        Ended {
+            code: output.status.code(),
+            out: String::from_utf8(output.stdout).expect("the role writes UTF-8"),
+            err: String::from_utf8(output.stderr).expect("the role writes UTF-8"),
+        }
+    }
+
+    /// `events` returns the objects of `observer/<episode>.jsonl` in line order, or none where the
+    /// read fails.
+    pub fn events(&self, episode: &str) -> Vec<Object> {
+        let log = self.path.join("observer").join(format!("{episode}.jsonl"));
+        let Ok(text) = fs::read_to_string(log) else {
+            return Vec::new();
+        };
+        text.lines()
+            .map(|line| match json::parse(line).expect("an event is JSON") {
+                Value::Object(event) => event,
+                other => panic!("an event is an object, not {other:?}"),
+            })
+            .collect()
+    }
+
+    pub fn calls(&self) -> Vec<String> {
+        fs::read_to_string(self.path.join("calls.txt"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
+/// `wrapper` returns a shell script that starts this test executable as the stand-in `role` with
+/// the caller's arguments after `--`, hands the real standard output and standard error to the
+/// stand-in as descriptors 3 and 4, and sends libtest's own lines to `/dev/null`.
+fn wrapper(role: &str) -> String {
+    let exe = std::env::current_exe().expect("the test executable is known");
+    format!(
+        "#!/bin/sh\n{STANDIN}={role}\nexport {STANDIN}\n{}exec {} --exact {STANDIN_TEST} --test-threads 1 -- \"$@\" \
+         3>&1 4>&2 1>/dev/null 2>/dev/null\n",
+        shell_token(STANDIN_STARTS),
+        shell_word(&exe)
+    )
+}
+
+/// `published` returns the text at `path` once it ends in a newline and panics if the wait reaches
+/// [`ROLE_LIMIT`].
+pub fn published(path: &Path) -> String {
+    let begun = Instant::now();
+    loop {
+        if let Ok(text) = fs::read_to_string(path)
+            && text.ends_with('\n')
+        {
+            return text;
+        }
+        assert!(
+            begun.elapsed() < ROLE_LIMIT,
+            "{} is published",
+            path.display()
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// `waited` reaps `child` within [`ROLE_LIMIT`], or kills it and panics.
+pub fn waited(mut child: Child) -> std::process::Output {
+    let begun = Instant::now();
+    loop {
+        if child.try_wait().expect("the role's state reads").is_some() {
+            return child.wait_with_output().expect("the role's output reads");
+        }
+        if begun.elapsed() >= ROLE_LIMIT {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("the role ran past {ROLE_LIMIT:?}");
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
