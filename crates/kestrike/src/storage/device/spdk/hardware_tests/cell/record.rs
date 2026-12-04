@@ -42,7 +42,8 @@ fn clipped(text: &str) -> &str {
 /// `line` is a judge line whose JSON object ends with its last character, `}`.
 pub(crate) fn membered(line: &str, install_run: usize) -> String {
     let body = line.strip_suffix('}').unwrap_or(line);
-    format!("{body}, \"members\": {{\"warm_install_run\": {install_run}}}}}")
+    let comma = if body.ends_with('{') { "" } else { ", " };
+    format!("{body}{comma}\"members\": {{\"warm_install_run\": {install_run}}}}}")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

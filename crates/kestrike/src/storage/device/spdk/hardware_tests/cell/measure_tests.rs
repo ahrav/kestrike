@@ -1344,6 +1344,19 @@ fn the_single_extent_fixture_gives_its_tape_and_its_plan() {
     assert_eq!(sized, sized_as(planned(200_000)));
 }
 
+#[test]
+fn membered_writes_the_member_behind_a_comma_where_the_object_holds_a_member_and_alone_where_it_holds_none()
+ {
+    assert_eq!(
+        membered("MEASURE {}", 16),
+        r#"MEASURE {"members": {"warm_install_run": 16}}"#
+    );
+    assert_eq!(
+        membered(r#"MEASURE {"target": "made.steady-p99", "value": 2}"#, 16),
+        r#"MEASURE {"target": "made.steady-p99", "value": 2, "members": {"warm_install_run": 16}}"#
+    );
+}
+
 /// A record that syncs is the state directory's `cell-record` line and leaves the end as it was; a record that fails to sync ends with exit 1, no `MEASURE` line and a record that says so.
 #[test]
 fn an_unsynced_record_ends_with_exit_1_and_no_line() {
