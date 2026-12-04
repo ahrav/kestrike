@@ -748,30 +748,39 @@ fn the_real_lane_admits_two_receipts_the_hardware_lane_wrote_once_its_roles_name
     let samples = utf8(at(&LANE_RUN, "samples"));
     file(&scratch.0.join("run.samples"), samples.as_bytes());
     let revision = string(at(&LANE_RUN, "revision"));
-    let admitted = |label: &str, instances: [&str; 2]| {
-        let run = object_of(vec![
-            ("receipts", lane_receipts(&scratch.0, label, instances)),
-            ("workload", text("request-weighted")),
-        ]);
-        admit(
-            &lane,
-            &document,
-            &Text::from(digest.as_str()),
-            members(&run),
-            &Text::from("gate-1"),
-            revision,
-            7,
-        )
-    };
-    let refusal = admitted("shared", ["i-one", "i-one"])
-        .expect_err("roles on one instance give no run of a remote client");
+    let (digest, id) = (Text::from(digest.as_str()), Text::from("gate-1"));
+    let shared = object_of(vec![
+        (
+            "receipts",
+            lane_receipts(&scratch.0, "shared", ["i-one", "i-one"]),
+        ),
+        ("workload", text("request-weighted")),
+    ]);
+    let refusal = admit(
+        &lane,
+        &document,
+        &digest,
+        members(&shared),
+        &id,
+        revision,
+        7,
+    )
+    .expect_err("roles on one instance give no run of a remote client");
     assert_eq!(refusal.kind(), Kind::Refused, "{refusal}");
     let sentence = refusal.sentence().to_string();
     assert!(
         sentence.contains("roles share the host 'i-one'"),
         "{sentence}"
     );
-    let run = admitted("apart", ["i-owner", "i-client"]).expect("the lane's run is admitted");
+    let apart = object_of(vec![
+        (
+            "receipts",
+            lane_receipts(&scratch.0, "apart", ["i-owner", "i-client"]),
+        ),
+        ("workload", text("request-weighted")),
+    ]);
+    let run = admit(&lane, &document, &digest, members(&apart), &id, revision, 7)
+        .expect("the lane's run is admitted");
     assert_eq!(
         run.file(),
         &Text::from(python::hexdigest(samples.as_bytes()))
