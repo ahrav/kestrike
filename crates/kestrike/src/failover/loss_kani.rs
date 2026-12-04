@@ -1,7 +1,9 @@
 //! Kani proof of the loss decision [`decide`](super::loss::decide) and of the replacement receipt's successor rule,
 //! [`Receipt::succeeds`](super::loss::Receipt::succeeds), which the store client checks before every replacement of an
 //! existing receipt ([`Client::replace`] and [`Client::replace_all`] return `Successor` before any request). A receipt
-//! create has no predecessor; the client checks its admission, its namespace and its encoding.
+//! create has no predecessor; the client checks its admission, its namespace and its encoding. A third proof covers
+//! the two judgments of the shard a volume record names, `belongs` and `nameable` of
+//! [`reconcile`](super::reconcile), which the retirement, the spare naming and the flip make before they write.
 //!
 //! [`Client::replace`]: crate::storage::store::Client::replace
 //! [`Client::replace_all`]: crate::storage::store::Client::replace_all
@@ -18,23 +20,47 @@
 //!   without the previous attempt's volume and later record another.
 //! - Authorized hold release: within one generation the hold clears exactly in the write that first marks the
 //!   receipt released.
+//! - RETIRE-UNDER-NAMED-SHARD and NAME-UNDER-NAMED-SHARD, the judgment alone: `belongs` admits exactly a volume
+//!   record that names the shard the step was given, and refuses `ForeignVolume` for one that names another shard
+//!   and for one that names none; `nameable` refuses `ForeignVolume` exactly for a record that names another shard,
+//!   and admits one that names the shard or none. The proof covers one call of each over any named shard, any given
+//!   shard and any volume state. Where each step makes the call, before which write and after which refusal, is
+//!   outside it. A second harness plants four misreadings of the named shard and shows that each answers some
+//!   record otherwise than the rule.
 //!
-//! Bounds: both functions are loop-free, and the harness's only loops run a constant count: the volume name check
-//! builds its 16-byte lane word in 16 iterations, and the shard record generator fills `MAX_CHAIN` suffixes. Each
-//! proof covers one call at Kani's default unwinding. The shard record
+//! Bounds of the proofs of `decide` and `succeeds`: both functions are loop-free, and the harness's only loops run a
+//! constant count: the volume name check builds its 16-byte lane word in 16 iterations, and the shard record
+//! generator fills `MAX_CHAIN` suffixes. Each of the two proofs covers one call at Kani's default unwinding. The
+//! shard record
 //! is any value of every field (`super::symbolic_kani`), the evidence names the active volume or another with any
 //! health, `others` is any `usize`, and each receipt's namespace, shard, generation, attempt, layout, phase and flags
 //! take every value their types admit, receipts the decoder refuses included. Volume names enter both functions only
-//! through equality and are drawn from three distinct names. Two premises stay outside the proof: `others` is the
+//! through equality and are drawn from three distinct names. Two premises stay outside both proofs: `others` is the
 //! caller's count of the other impaired or lost volumes of the AZ, and the release mark is written only by
 //! `Reconciler::release_hold`, whose `OperatorRelease` argument only test builds construct.
+//!
+//! Bounds of the two harnesses of `belongs` and `nameable`: both judgments are loop-free and read the shard a
+//! record names and no other field, so no volume name reaches either. The proof makes one call of each judgment,
+//! and the planted harness makes six, three of `belongs` and three of `nameable`, all at Kani's default unwinding.
 
 #[cfg(kani)]
 mod verification {
-    use super::super::loss::{Decision, Health, Phase, Receipt, Request, decide};
-    use super::super::records::{Layout, Reach, Record, SuccessorRule};
-    use super::super::symbolic_kani::values::{generation, namespace, shard, shard_record, volume};
-    use crate::net::ownership::ShardGeneration;
+    use super::super::loss::{
+        Decision, Evidence, Health, Phase, Receipt, Request, decide, single_reach,
+    };
+    use super::super::reconcile::{ReconcileError, belongs, nameable};
+    use super::super::records::{
+        CreationSource, Label, LabelState, Layout, Lineage, Reach, Record, ShardRecord,
+        SuccessorRule, TenureBinding, VolumeId, VolumeRecord, VolumeState,
+    };
+    use super::super::retire::Target;
+    use super::super::symbolic_kani::values::{
+        binding_of_either_instance, generation, namespace, shard, shard_record, target, volume,
+    };
+    use super::super::zone_loop::evidence::{InstanceState, VolumeJudgement};
+    use super::super::zone_loop::observe::ShardRecords;
+    use crate::net::ownership::{Shard, ShardGeneration};
+    use crate::storage::{FormatId, GateRefusal, GateStep, LoadRefusal, MetadataOutcome, Slot};
 
     fn health() -> Health {
         let health = match kani::any::<u8>() % 3 {
@@ -91,6 +117,447 @@ mod verification {
             assert!(record.reach == Reach::Shared);
             assert_eq!(request.generation.get(), record.generation.get() + 1);
             assert!(request.generation.get() < u64::from(u32::MAX));
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    enum Made {
+        Opened(Option<Label>, Target),
+        Instance(TenureBinding, InstanceState),
+        Volume(VolumeId, usize, Target),
+    }
+
+    fn instance_state() -> InstanceState {
+        let state = match kani::any::<u8>() % 6 {
+            0 => InstanceState::Pending,
+            1 => InstanceState::Running,
+            2 => InstanceState::Stopping,
+            3 => InstanceState::Stopped,
+            4 => InstanceState::ShuttingDown,
+            _ => InstanceState::Terminated,
+        };
+        match state {
+            InstanceState::Pending
+            | InstanceState::Running
+            | InstanceState::Stopping
+            | InstanceState::Stopped
+            | InstanceState::ShuttingDown
+            | InstanceState::Terminated => state,
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    enum Absent {
+        Outcome(MetadataOutcome),
+        Volume {
+            whole: bool,
+            lost: bool,
+            complete: bool,
+            run: bool,
+            short: bool,
+            floor: bool,
+            unread: bool,
+        },
+    }
+
+    fn gate_refusal() -> GateRefusal {
+        let step = match kani::any::<u8>() % 3 {
+            0 => GateStep::Register,
+            1 => GateStep::Acquire,
+            _ => GateStep::Report,
+        };
+        match step {
+            GateStep::Register | GateStep::Acquire | GateStep::Report => {}
+        }
+        let refusal = match kani::any::<u8>() % 9 {
+            0 => GateRefusal::Unsupported,
+            1 => GateRefusal::CommandFailed(step),
+            2 => GateRefusal::AuthorityLost,
+            3 => GateRefusal::ReportUnreadable,
+            4 => GateRefusal::ReservationType,
+            5 => GateRefusal::ForeignHolder,
+            6 => GateRefusal::ForeignRegistrant,
+            7 => GateRefusal::DuplicateOwnRecord,
+            _ => GateRefusal::NotHolder,
+        };
+        match refusal {
+            GateRefusal::Unsupported
+            | GateRefusal::CommandFailed(_)
+            | GateRefusal::AuthorityLost
+            | GateRefusal::ReportUnreadable
+            | GateRefusal::ReservationType
+            | GateRefusal::ForeignHolder
+            | GateRefusal::ForeignRegistrant
+            | GateRefusal::DuplicateOwnRecord
+            | GateRefusal::NotHolder => refusal,
+        }
+    }
+
+    fn load_refusal() -> LoadRefusal {
+        let refusal = match kani::any::<u8>() % 12 {
+            0 => LoadRefusal::Limits,
+            1 => LoadRefusal::Memory,
+            2 => LoadRefusal::Bounds,
+            3 => LoadRefusal::Key,
+            4 => LoadRefusal::Slot,
+            5 => LoadRefusal::Overlap,
+            6 => LoadRefusal::Units,
+            7 => LoadRefusal::Entries,
+            8 => LoadRefusal::StaleWrite,
+            9 => LoadRefusal::Unreadable,
+            10 => LoadRefusal::Unrestorable,
+            _ => LoadRefusal::OtherEncoding,
+        };
+        match refusal {
+            LoadRefusal::Limits
+            | LoadRefusal::Memory
+            | LoadRefusal::Bounds
+            | LoadRefusal::Key
+            | LoadRefusal::Slot
+            | LoadRefusal::Overlap
+            | LoadRefusal::Units
+            | LoadRefusal::Entries
+            | LoadRefusal::StaleWrite
+            | LoadRefusal::Unreadable
+            | LoadRefusal::Unrestorable
+            | LoadRefusal::OtherEncoding => refusal,
+        }
+    }
+
+    fn outcome() -> MetadataOutcome {
+        let slot = if kani::any() { Slot::A } else { Slot::B };
+        let version: u16 = kani::any();
+        let outcome = match kani::any::<u8>() % 16 {
+            0 => MetadataOutcome::Bootstrapping,
+            1 => MetadataOutcome::Unformatted,
+            2 => MetadataOutcome::Open,
+            3 => MetadataOutcome::SlotUnreadable { slot },
+            4 => MetadataOutcome::Unsupported { slot, version },
+            5 => MetadataOutcome::FormatMismatch,
+            6 => MetadataOutcome::TiedRoots,
+            7 => MetadataOutcome::StaleSession,
+            8 => MetadataOutcome::Unfenced(gate_refusal()),
+            9 => MetadataOutcome::EntropyUnavailable,
+            10 => MetadataOutcome::MetadataFailed,
+            11 => MetadataOutcome::Collided,
+            12 => MetadataOutcome::ForeignFormat { slot, version },
+            13 => MetadataOutcome::Unloadable(load_refusal()),
+            14 => MetadataOutcome::OtherDevice,
+            _ => MetadataOutcome::BlankDevice,
+        };
+        match outcome {
+            MetadataOutcome::Bootstrapping
+            | MetadataOutcome::Unformatted
+            | MetadataOutcome::Open
+            | MetadataOutcome::SlotUnreadable { .. }
+            | MetadataOutcome::Unsupported { .. }
+            | MetadataOutcome::FormatMismatch
+            | MetadataOutcome::TiedRoots
+            | MetadataOutcome::StaleSession
+            | MetadataOutcome::Unfenced(_)
+            | MetadataOutcome::EntropyUnavailable
+            | MetadataOutcome::MetadataFailed
+            | MetadataOutcome::Collided
+            | MetadataOutcome::ForeignFormat { .. }
+            | MetadataOutcome::Unloadable(_)
+            | MetadataOutcome::OtherDevice
+            | MetadataOutcome::BlankDevice => outcome,
+        }
+    }
+
+    fn judged() -> VolumeJudgement {
+        VolumeJudgement {
+            health: if kani::any() { Some(health()) } else { None },
+            others: kani::any(),
+            complete: kani::any(),
+            streak: kani::any(),
+            confirmed: kani::any(),
+        }
+    }
+
+    fn observed(
+        record: &ShardRecord,
+        lost: VolumeId,
+        beside: Target,
+        judgement: VolumeJudgement,
+    ) -> ShardRecords {
+        let layout = Layout {
+            units: 0,
+            slots: 0,
+            slot_units: 0,
+            entries: 0,
+        };
+        ShardRecords {
+            record: ShardRecord {
+                active: lost,
+                generation: beside.generation,
+                owner: beside.owner,
+                attempts: beside.attempts,
+                ..*record
+            },
+            active: VolumeRecord {
+                volume: lost,
+                state: VolumeState::Active,
+                source: CreationSource::Provisioned,
+                lineage: Lineage::None,
+                modification: None,
+                layout,
+                next: 0,
+                forced: false,
+                fence: 0,
+                pairs: Vec::new(),
+                events: Vec::new(),
+                shard: None,
+            },
+            spare: None,
+            receipt: None,
+            replacement: None,
+            entries: Vec::new(),
+            held: kani::any(),
+            judgement,
+        }
+    }
+
+    fn evidence(record: &ShardRecord) -> Result<(Made, Evidence), Absent> {
+        match kani::any::<u8>() % 3 {
+            0 => {
+                let label = match kani::any::<u8>() % 3 {
+                    0 => record.label,
+                    1 => None,
+                    _ => Some(Label {
+                        state: if kani::any() {
+                            LabelState::Committed
+                        } else {
+                            LabelState::Pending
+                        },
+                        id: FormatId(kani::any()),
+                    }),
+                };
+                let tenure = if kani::any() {
+                    Target::of(record)
+                } else {
+                    target()
+                };
+                let outcome = outcome();
+                let made = Evidence::opened(outcome, label, tenure);
+                let loss = matches!(
+                    outcome,
+                    MetadataOutcome::OtherDevice | MetadataOutcome::BlankDevice
+                );
+                assert_eq!(made.is_some(), loss);
+                made.map(|made| (Made::Opened(label, tenure), made))
+                    .ok_or(Absent::Outcome(outcome))
+            }
+            1 => {
+                let binding = match record.binding {
+                    Some(held) if kani::any() => held,
+                    _ => binding_of_either_instance(),
+                };
+                let state = instance_state();
+                Ok((
+                    Made::Instance(binding, state),
+                    Evidence::instance(binding, state),
+                ))
+            }
+            _ => {
+                let lost = if kani::any() { record.active } else { volume() };
+                let judged = judged();
+                let ticks: u32 = kani::any();
+                let unread: usize = kani::any();
+                let beside = if kani::any() {
+                    Target::of(record)
+                } else {
+                    target()
+                };
+                let row = observed(record, lost, beside, judged);
+                let made = Evidence::volume(&row, ticks, unread);
+                let run = judged.streak >= ticks && judged.streak >= 2;
+                let whole = judged.health == Some(Health::Lost) && judged.complete;
+                assert_eq!(made.is_some(), whole && run && unread == 0);
+                made.map(|made| (Made::Volume(lost, judged.others, beside), made))
+                    .ok_or(Absent::Volume {
+                        whole,
+                        lost: judged.health == Some(Health::Lost),
+                        complete: judged.complete,
+                        run,
+                        short: judged.streak >= 2 && judged.streak.checked_add(1) == Some(ticks),
+                        floor: judged.streak < 2 && judged.streak >= ticks,
+                        unread: unread != 0,
+                    })
+            }
+        }
+    }
+
+    #[kani::proof]
+    fn a_single_reach_generation_follows_only_its_three_evidence_forms() {
+        let record = shard_record();
+        let (made, evidence) = match evidence(&record) {
+            Ok(made) => made,
+            Err(absent) => {
+                kani::cover!(matches!(
+                    absent,
+                    Absent::Outcome(MetadataOutcome::FormatMismatch)
+                ));
+                kani::cover!(matches!(
+                    absent,
+                    Absent::Outcome(MetadataOutcome::Unfenced(GateRefusal::CommandFailed(
+                        GateStep::Report
+                    )))
+                ));
+                kani::cover!(matches!(
+                    absent,
+                    Absent::Outcome(MetadataOutcome::Unloadable(LoadRefusal::OtherEncoding))
+                ));
+                kani::cover!(matches!(
+                    absent,
+                    Absent::Volume {
+                        lost: true,
+                        complete: false,
+                        run: true,
+                        unread: false,
+                        ..
+                    }
+                ));
+                kani::cover!(matches!(
+                    absent,
+                    Absent::Volume {
+                        whole: true,
+                        floor: true,
+                        unread: false,
+                        ..
+                    }
+                ));
+                kani::cover!(matches!(
+                    absent,
+                    Absent::Volume {
+                        whole: true,
+                        run: true,
+                        unread: true,
+                        ..
+                    }
+                ));
+                kani::cover!(matches!(
+                    absent,
+                    Absent::Volume {
+                        whole: true,
+                        short: true,
+                        unread: false,
+                        ..
+                    }
+                ));
+                kani::cover!(matches!(
+                    absent,
+                    Absent::Volume {
+                        whole: false,
+                        complete: true,
+                        run: true,
+                        unread: false,
+                        ..
+                    }
+                ));
+                return;
+            }
+        };
+        let decision = single_reach(&record, &evidence);
+        let single = record.reach != Reach::Shared;
+        let lost = match made {
+            Made::Opened(label, tenure) => {
+                single
+                    && record.label == label
+                    && label.is_some_and(|label| label.state == LabelState::Committed)
+                    && (record.generation, record.owner, record.attempts)
+                        == (tenure.generation, tenure.owner, tenure.attempts)
+            }
+            Made::Instance(binding, state) => {
+                record.reach == Reach::Instance
+                    && record.binding == Some(binding)
+                    && (state == InstanceState::Stopped || state == InstanceState::Terminated)
+            }
+            Made::Volume(lost, others, beside) => {
+                record.reach == Reach::Attached
+                    && lost == record.active
+                    && others == 0
+                    && (record.generation, record.owner, record.attempts)
+                        == (beside.generation, beside.owner, beside.attempts)
+            }
+        };
+        let next = record.generation.get() + 1;
+        let reference = if !lost {
+            Decision::Retain
+        } else if next >= u64::from(u32::MAX) {
+            Decision::Hold(None)
+        } else {
+            Decision::Provision(Request {
+                namespace: record.namespace,
+                shard: record.shard,
+                generation: ShardGeneration::new(next).unwrap(),
+            })
+        };
+        assert_eq!(decision, reference);
+        let provisions = matches!(decision, Decision::Provision(_));
+        let usable = next < u64::from(u32::MAX);
+        let opened = matches!(made, Made::Opened(..));
+        kani::cover!(provisions && opened && record.reach == Reach::Instance);
+        kani::cover!(provisions && opened && record.reach == Reach::Attached);
+        kani::cover!(provisions && matches!(made, Made::Instance(..)));
+        kani::cover!(provisions && matches!(made, Made::Volume(..)));
+        kani::cover!(decision == Decision::Hold(None) && opened);
+        kani::cover!(decision == Decision::Hold(None) && matches!(made, Made::Instance(..)));
+        kani::cover!(decision == Decision::Hold(None) && matches!(made, Made::Volume(..)));
+        kani::cover!(
+            decision == Decision::Retain
+                && usable
+                && matches!(made, Made::Instance(binding, InstanceState::Stopping) if record.binding == Some(binding))
+                && record.reach == Reach::Instance
+        );
+        kani::cover!(
+            decision == Decision::Retain
+                && usable
+                && record.reach == Reach::Instance
+                && matches!(
+                    made,
+                    Made::Instance(binding, InstanceState::Stopped | InstanceState::Terminated)
+                        if record.binding.is_some_and(|held| {
+                            held.instance == binding.instance && held.execution != binding.execution
+                        })
+                )
+        );
+        kani::cover!(
+            decision == Decision::Retain
+                && usable
+                && record.reach == Reach::Shared
+                && matches!(
+                    made,
+                    Made::Opened(label, tenure)
+                        if record.label == label
+                            && label.is_some_and(|label| label.state == LabelState::Committed)
+                            && Target::of(&record) == tenure
+                )
+        );
+        kani::cover!(
+            decision == Decision::Retain
+                && usable
+                && record.reach == Reach::Attached
+                && matches!(
+                    made,
+                    Made::Volume(lost, 0, beside)
+                        if lost == record.active
+                            && (beside.generation, beside.owner) == (record.generation, record.owner)
+                            && beside.attempts != record.attempts
+                )
+        );
+        if provisions {
+            assert!(single);
+            assert!(!matches!(
+                made,
+                Made::Instance(
+                    _,
+                    InstanceState::Stopping
+                        | InstanceState::ShuttingDown
+                        | InstanceState::Running
+                        | InstanceState::Pending
+                )
+            ));
         }
     }
 
@@ -227,5 +694,114 @@ mod verification {
                 assert_eq!(next.phase, Phase::Created(made));
             }
         }
+    }
+
+    fn volume_state() -> VolumeState {
+        let state = match kani::any::<u8>() % 5 {
+            0 => VolumeState::Provisioning,
+            1 => VolumeState::Fresh,
+            2 => VolumeState::Active,
+            3 => VolumeState::Retired,
+            _ => VolumeState::Deleted,
+        };
+        // A new variant fails to compile here; the selector above then needs an arm for it.
+        match state {
+            VolumeState::Provisioning
+            | VolumeState::Fresh
+            | VolumeState::Active
+            | VolumeState::Retired
+            | VolumeState::Deleted => state,
+        }
+    }
+
+    /// A volume record in any state that names `named`. Its other fields are fixed: neither judgment reads them.
+    fn volume_record(named: Option<Shard>) -> VolumeRecord {
+        VolumeRecord {
+            volume: volume(),
+            state: volume_state(),
+            source: CreationSource::Provisioned,
+            lineage: Lineage::None,
+            modification: None,
+            layout: Layout {
+                units: 1,
+                slots: 1,
+                slot_units: 1,
+                entries: 1,
+            },
+            next: 0,
+            forced: false,
+            fence: 0,
+            pairs: Vec::new(),
+            events: Vec::new(),
+            shard: named,
+        }
+    }
+
+    /// Over a volume record in any state that names any shard or none, and any shard a step is given: `belongs`
+    /// returns `Ok` exactly when the record names the given shard, `nameable` returns `Ok` exactly when it names the
+    /// given shard or none, and each refusal is `ForeignVolume`. Bounds: one loop-free call of each at the default
+    /// unwinding.
+    #[kani::proof]
+    fn a_step_judges_a_volume_record_by_the_shard_it_names() {
+        let named = kani::any::<bool>().then(shard);
+        let given = shard();
+        let held = volume_record(named);
+        let belonging = belongs(&held, given);
+        let naming = nameable(&held, given);
+        let foreign = Err(ReconcileError::ForeignVolume);
+        assert_eq!(
+            belonging,
+            if named == Some(given) {
+                Ok(())
+            } else {
+                foreign
+            }
+        );
+        assert_eq!(
+            naming,
+            if named.is_none() || named == Some(given) {
+                Ok(())
+            } else {
+                foreign
+            }
+        );
+        kani::cover!(belonging.is_ok());
+        kani::cover!(belonging == foreign && named.is_none());
+        kani::cover!(belonging == foreign && named.is_some());
+        kani::cover!(naming.is_ok() && named.is_none());
+        kani::cover!(naming.is_ok() && named.is_some());
+        kani::cover!(naming == foreign);
+        // "a retirement step writes for a volume only where the volume record names the shard the step was given"
+        if belonging.is_ok() {
+            assert_eq!(held.shard, Some(given));
+        }
+        // "no step names a volume spare, activates it or displaces it for another shard than the one its record
+        // names"
+        if naming.is_ok() {
+            assert!(held.shard.is_none_or(|own| own == given));
+        }
+    }
+
+    /// Each planted judgment answers a record otherwise than the rule does, so the comparison of the proof above
+    /// tells each plant from the rule. The plants read a record that names no shard as naming the given shard, read
+    /// a record that names another shard as naming the given one, forget the name before the flip's judgment, and
+    /// read a record that names no shard as naming another shard before the flip's judgment.
+    #[kani::proof]
+    fn each_planted_judgment_of_a_named_shard_differs_from_the_rule() {
+        let named = kani::any::<bool>().then(shard);
+        let given = shard();
+        let another = shard();
+        kani::assume(another != given);
+        let belonging = belongs(&volume_record(named), given);
+        let naming = nameable(&volume_record(named), given);
+        let foreign = Err(ReconcileError::ForeignVolume);
+        let unnamed_as_own = belongs(&volume_record(named.or(Some(given))), given);
+        let other_as_own = belongs(&volume_record(named.map(|_| given)), given);
+        let name_forgotten = nameable(&volume_record(None), given);
+        let unnamed_as_other = nameable(&volume_record(named.or(Some(another))), given);
+        kani::cover!(unnamed_as_own.is_ok() && belonging == foreign);
+        kani::cover!(other_as_own.is_ok() && belonging == foreign);
+        kani::cover!(name_forgotten.is_ok() && naming == foreign);
+        kani::cover!(unnamed_as_other == foreign && naming.is_ok());
     }
 }

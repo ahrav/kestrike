@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use super::ops::{Class, SHARDS};
+use super::shape::{Record, Values};
 use super::state;
 use crate::failover::records::{
     Ancestry, Layout, MAX_ROOT_UNIT, MIN_SLOTS, ShardRecord, prefix_floor, slot_units,
@@ -22,17 +23,16 @@ use crate::storage::recovery::checkpoint::Checkpoint;
 use crate::storage::volume_fixture::fenced;
 use crate::storage::warm_cycle::{Captured, Rig, RigVolume, warmed};
 use crate::storage::{
-    BufferArena, EXTENT_PAYLOAD, EngineBudget, IO_UNIT, MetadataOutcome, PlacementConfig,
+    BufferArena, CpuSet, EXTENT_PAYLOAD, EngineBudget, IO_UNIT, MetadataOutcome, PlacementConfig,
     QuiesceProgress, ReadEvent, Readiness, ServingAuthority, Storage, StorageConfig, UnitDone,
-    WarmSource,
+    ValidatedBufferConfig, WarmSource,
 };
 
 pub(crate) const FORM: u64 = 1;
 const DELTA_UNITS: u64 = 32;
 const EVENTS: usize = 16;
 const GUARD_LIMIT: usize = 1 << 26;
-pub(crate) const READ_COMMANDS: u32 = 4;
-pub(crate) const READ_AHEAD: u8 = 0;
+pub(crate) const ENGINE_BUDGET: usize = 1 << 28;
 pub(crate) const BUFFER_BYTES: u32 = 16_384;
 
 /// `code` identifies the open or attach refusal; `stop` names the teardown step that failed while handling it.
@@ -118,16 +118,82 @@ impl Cut {
     }
 }
 
-/// What sizes a tenure's storage and arena: the byte count the owner may write, the most keys it holds, the size classes and the operations in flight.
+/// The owner's byte and key limits, the size classes and the operations in flight size the tenure's storage and arena. The CPU pair places the environment's start on its owner CPU and the recovery on its recovery set.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Shape {
     pub(crate) bytes: u64,
     pub(crate) keys: u64,
     pub(crate) classes: Vec<Class>,
     pub(crate) concurrency: u32,
+    pub(crate) record: Option<Record>,
+    /// `Some(pair)` sets every plan's recovery CPUs to `pair.recovery()`; `None` keeps the fixture's set. The closure that `started` returns initializes the environment on `pair.owner()` for `Some(pair)` and returns `recovery-cpus` for `None`.
+    pub(crate) cpus: Option<Cpus>,
+}
+
+/// `cpus_of` builds the pair: `owner` is the reading thread's CPU, and `recovery` holds its other permitted CPUs, at least one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Cpus {
+    owner: u32,
+    recovery: CpuSet,
+}
+
+impl Cpus {
+    pub(crate) fn owner(&self) -> u32 {
+        self.owner
+    }
+
+    pub(crate) fn recovery(&self) -> CpuSet {
+        self.recovery
+    }
+}
+
+/// The thread that runs the owner's loop calls `cpus` before the environment's start pins it to `owner`. `cpus` samples the thread's permitted set and then its current CPU, once each. An affinity change between the two samples can place the CPU outside the set.
+pub(crate) fn cpus() -> Result<Cpus, String> {
+    let set = CpuSet::current();
+    // SAFETY: Any thread may call `sched_getcpu` to query its current CPU.
+    let cpu = unsafe { libc::sched_getcpu() };
+    let cpu = u32::try_from(cpu).map_err(|_| std::io::Error::last_os_error());
+    cpus_of(set, cpu)
+}
+
+/// When `cpu` falls outside a nonempty `set`, the recovery uses the entire set. Errors start with `recovery-cpus:` and identify the failed read or, when the recovery set is empty, the owner's CPU.
+pub(crate) fn cpus_of(
+    set: std::io::Result<CpuSet>,
+    cpu: std::io::Result<u32>,
+) -> Result<Cpus, String> {
+    let read = |what: &str, error: std::io::Error| {
+        format!(
+            "recovery-cpus: the read of the thread's {what}: {:?}",
+            error.kind()
+        )
+    };
+    let mut recovery = set.map_err(|error| read("permitted CPUs", error))?;
+    let owner = cpu.map_err(|error| read("CPU", error))?;
+    recovery.remove(usize::try_from(owner).unwrap_or(usize::MAX));
+    if recovery.is_empty() {
+        return Err(format!(
+            "recovery-cpus: the thread may use the owner's CPU {owner} alone"
+        ));
+    }
+    Ok(Cpus { owner, recovery })
+}
+
+/// Driver environment startup requires `cpus.owner` to be below `spdk_sys::RTE_MAX_LCORE`.
+pub(crate) fn startable(cpus: &Cpus) -> Result<(), String> {
+    let (owner, bound) = (cpus.owner, spdk_sys::RTE_MAX_LCORE);
+    if owner >= bound {
+        return Err(format!(
+            "recovery-cpus: the thread runs on CPU {owner}, at or past the driver's lcore bound {bound}"
+        ));
+    }
+    Ok(())
 }
 
 impl Shape {
+    pub(crate) fn values(&self) -> Values {
+        (self.record.as_ref()).map_or_else(|| Values::absent(self.concurrency), Record::values)
+    }
+
     fn largest(&self) -> Result<usize, String> {
         let sizes = (self.classes.iter()).map(|class| class.metadata.checked_add(class.body));
         let largest = sizes.collect::<Option<Vec<_>>>().ok_or("classes: a size")?;
@@ -200,15 +266,17 @@ impl Shape {
         roots.ok_or_else(|| "classes: the sequence arena".to_owned())
     }
 
-    pub(crate) fn try_arena(
-        &self,
-        platform: TestPlatform,
-    ) -> Result<BufferArena<TestPlatform>, String> {
+    pub(crate) fn pools(&self) -> Result<ValidatedBufferConfig, String> {
         use crate::storage::device::{BufferConfig, PoolKind, PoolSpec};
-        let slots = self.concurrency.max(4).checked_add(4);
+        let values = self.values();
+        let slots = values.read_buffers();
         let receive = slots.and_then(|slots| slots.checked_mul(2));
         let (Some(slots), Some(receive)) = (slots, receive) else {
-            return Err("concurrency: the buffer pools".to_owned());
+            let source = match self.record {
+                Some(_) => "read_ops, read_ahead",
+                None => "concurrency",
+            };
+            return Err(format!("{source}: the buffer pools"));
         };
         let pool = |kind, count, buffer_len| PoolSpec {
             kind,
@@ -216,18 +284,29 @@ impl Shape {
             buffer_len,
         };
         let pools = [
-            pool(PoolKind::ReadResponse, slots, BUFFER_BYTES),
-            pool(PoolKind::ReceiveWrite, receive, BUFFER_BYTES),
-            pool(PoolKind::Maintenance, 1, BUFFER_BYTES),
+            pool(PoolKind::ReadResponse, slots, values.buffer_bytes),
+            pool(PoolKind::ReceiveWrite, receive, values.buffer_bytes),
+            pool(
+                PoolKind::Maintenance,
+                values.metadata_commands,
+                values.buffer_bytes,
+            ),
             pool(PoolKind::Reservation, 2, IO_UNIT as u32),
         ];
-        let validated = BufferConfig {
+        BufferConfig {
             hugepage: crate::storage::os::HugepageSize::TwoMiB,
             nodes: crate::storage::placement::NodeMask::from_nodes(&[0]).ok_or("arena: node 0")?,
             pools: &pools,
         }
         .validate()
-        .map_err(|error| format!("arena config: {error:?}"))?;
+        .map_err(|error| format!("arena config: {error:?}"))
+    }
+
+    pub(crate) fn try_arena(
+        &self,
+        platform: TestPlatform,
+    ) -> Result<BufferArena<TestPlatform>, String> {
+        let validated = self.pools()?;
         BufferArena::initialize(&validated, platform, &mut EngineBudget::new(usize::MAX))
             .map_err(|error| format!("arena: {error:?}"))
     }
@@ -259,19 +338,32 @@ impl Shape {
         let record_units = (largest / IO_UNIT) as u64 + 2;
         volume.alloc_search_words =
             crate::storage::work_bound((payload / IO_UNIT) as u64, slots, record_units.min(64));
-        volume.read_ops = self.concurrency.max(2);
-        volume.read_commands = READ_COMMANDS;
-        volume.read_ahead = READ_AHEAD;
+        let values = self.values();
+        volume.read_ops = values.read_ops;
+        volume.read_commands = values.read_commands;
+        volume.read_ahead = values.read_ahead;
+        volume.metadata_commands = values.metadata_commands;
         volume.block_roots = self.roots()?;
         let jobs = (crate::storage::checkpoint::WINDOWS + 2) as u32;
         (volume.recovery.jobs, volume.recovery.adopt) = (jobs, jobs);
+        if let Some(cpus) = self.cpus {
+            volume.recovery.cpus = cpus.recovery();
+        }
+        // A warm load reads windows bounded by both the maintenance buffer size and `checkpoint::READ_LEN`. Attach
+        // requires the recovery limits to hold one window's input and output.
+        let recovery = &mut volume.recovery;
+        let window =
+            (values.buffer_bytes as usize).min(crate::storage::checkpoint::READ_LEN as usize);
+        let output = window.saturating_mul(recovery.output_bytes / recovery.input_bytes);
+        recovery.input_bytes = recovery.input_bytes.max(window);
+        recovery.output_bytes = recovery.output_bytes.max(output);
         if warm {
             let guard = self.guard()?.ok_or("bytes: the warm load's guard")?;
-            volume.recovery.input_bytes = volume.recovery.input_bytes.max(guard);
+            recovery.input_bytes = recovery.input_bytes.max(guard);
         }
         let config = StorageConfig {
             page_size: 4096,
-            engine_budget: 1 << 28,
+            engine_budget: ENGINE_BUDGET,
             body_cap: (self.classes.iter())
                 .map(|class| class.body)
                 .max()
@@ -692,7 +784,7 @@ pub(super) fn placed(shape: &Shape, layout: Layout, file: &OwnerFile) -> Result<
     Ok(())
 }
 
-fn sourced(
+pub(super) fn sourced(
     layout: Layout,
     file: &OwnerFile,
     authority: &ServingAuthority,

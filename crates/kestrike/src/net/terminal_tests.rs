@@ -102,14 +102,49 @@ pub(crate) fn record_controls<'o>(
         .collect()
 }
 
-/// The tests the inventory's `kestrike` witness lists by name. The
-/// selector refuses a listed test that a workspace record also cites.
-pub(crate) fn anchors(inventory: &Value) -> BTreeSet<&str> {
+/// The tests the inventory lists by name for the crate's two unit-test
+/// targets that no workspace record cites. The `kestrike` witness lists
+/// only such tests: the selector refuses a test listed there that a
+/// workspace record also cites. The `net_unit` witness also lists the cited
+/// tests that target holds, since the selector requires a record's tests of
+/// `kestrike` unless another target lists them, so those are left out
+/// here.
+pub(crate) fn anchors<'i>(inventory: &'i Value, obligations: &Value) -> BTreeSet<&'i str> {
+    let cited = workspace_tests(obligations);
+    let required = &inventory["ordinary"]["kestrike"]["required"];
     test_ids(
-        &inventory["ordinary"]["kestrike"]["required"]["kestrike"]["tests"],
-        "the crate's witness tests",
+        &required["kestrike"]["tests"],
+        "the library target's witness tests",
+    )
+    .chain(
+        test_ids(
+            &required["net_unit"]["tests"],
+            "the witness tests of net_unit",
+        )
+        .filter(|test| !cited.contains(test)),
     )
     .collect()
+}
+
+/// An anchor is a test either unit-test target's witness lists that no
+/// workspace record cites: `net_unit`'s list also holds its cited tests,
+/// and a cited test is no anchor.
+#[test]
+fn the_anchors_are_the_listed_tests_of_both_targets_that_no_record_cites() {
+    let inventory: Value = serde_json::from_str(
+        r#"{"ordinary":{"kestrike":{"required":{
+        "kestrike":{"tests":["a::library_anchor"]},
+        "net_unit":{"tests":["net::cited","net::anchor"]}}}}}"#,
+    )
+    .unwrap();
+    let catalog: Value = serde_json::from_str(
+        r#"{"records":[{"id":"first","job":"workspace","tests":["net::cited"],"controls":[]}]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        anchors(&inventory, &catalog),
+        BTreeSet::from(["a::library_anchor", "net::anchor"])
+    );
 }
 
 /// Each reader takes a record's fields from that record alone, whatever
@@ -292,7 +327,7 @@ fn every_terminal_family_has_an_actual_width_probe_the_inventory_requires() {
             "{family} has no actual-width probe"
         );
     }
-    let anchors = anchors(&INVENTORY);
+    let anchors = anchors(&INVENTORY, &OBLIGATIONS);
     let cited = workspace_tests(&OBLIGATIONS);
     let credited = record_tests(
         &OBLIGATIONS,

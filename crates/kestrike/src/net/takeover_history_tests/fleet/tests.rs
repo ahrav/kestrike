@@ -3678,6 +3678,46 @@ fn a_first_fresh_activation_drops_each_status_a_wait_published_on_the_displaced_
     ran.expect("a run inside the limits");
 }
 
+/// A first fresh activation ends every recovery status kept for the volume its replacement displaces: a status
+/// counts one volume's attempts. s3's volume is lost alone, and with the activation of its replacement due the test
+/// writes a status of three attempts for the replacement's owner and for H1 on s3, and for H1 on s0. Once the
+/// activation ran, H1's status on s3 reads no attempt, the owner's reads the activation's own sequence as its first
+/// attempt, a completed fresh acquisition, and H1's status on s0 stands.
+#[test]
+fn a_first_fresh_activation_ends_each_recovery_status_of_the_displaced_volume() {
+    use crate::failover::report::{RecoveryKind, RecoveryOutcome, RecoveryStatus};
+    let config = Config::lost_alone(1);
+    let at = hosts::FAULTED;
+    let ran = at_the_due_fresh_activation(&config, |fleet, live, slots| {
+        let owner = fleet.record_now(at).owner;
+        let waiter = fleet.topology.members[1].host;
+        assert_ne!(owner, waiter);
+        let mut aged = RecoveryStatus::NO_ATTEMPT;
+        for _ in 0..3 {
+            aged.start(RecoveryKind::Restart, 0);
+        }
+        for (cell, host) in [(at, owner), (at, waiter), (0, waiter)] {
+            fleet.cells[cell].mark(host, aged);
+        }
+        fleet.run_hosts(live, slots)?;
+        assert_eq!(fleet.volumes.cold, [at as u32 + 1]);
+        assert_eq!(fleet.cells[at].marked(waiter), RecoveryStatus::NO_ATTEMPT);
+        let first = fleet.cells[at].marked(owner).recovery(0);
+        assert_eq!(
+            (first.kind, first.outcome, first.attempts),
+            (
+                Some(RecoveryKind::Fresh),
+                Some(RecoveryOutcome::Completed),
+                Some(1)
+            ),
+            "the activation's own attempt"
+        );
+        assert_eq!(fleet.cells[0].marked(waiter), aged, "another cell's volume");
+        Ok(())
+    });
+    ran.expect("a run inside the limits");
+}
+
 /// Commits `record` as the next version of its volume's stored record.
 fn commit_volume(fleet: &Fleet<'_>, record: &VolumeRecord) {
     let key = Key::Volume(record.volume);
@@ -3750,6 +3790,86 @@ fn a_reclaim_is_due_by_the_ended_entries_of_the_volume_the_shard_record_names_ac
     });
     assert!(ran.is_ok(), "{ran:?}");
     assert_eq!(due, Some((false, false, true, false)));
+}
+
+/// The end of a live attach is due by the entries of the volume the shard record names active, for a down host
+/// outside the shard record's roles, and only at `E > 0` (`Fleet::end_due`). With the fresh activation of s3 due,
+/// the record reads `E = 0` and names the replacement active and H0 owner with no standby. The test gives the
+/// replacement's record a live attach of H3, the displaced owner, marks H3 down and commits the record at `E = 1`,
+/// as the activation's bump leaves it: the end of that attach is due. Controls, each one change to that state: at
+/// `E = 0` none is due; with H3 running, or paused, none is; with the record naming H3 standby none is; and with
+/// H3's entry ended none is, while the reclaim of that entry is (`Fleet::unwinding`). The end stays due with H3
+/// down for `LOSS_ROUNDS` rounds, and one round more than that none is due.
+#[test]
+fn the_end_of_a_live_attach_is_due_for_a_down_host_outside_the_shard_record_s_roles() {
+    use crate::failover::records::{AttachmentEvent, EventKind};
+    let config = Config::lost_alone(1);
+    let at = hosts::FAULTED;
+    let mut due = None;
+    let ran = at_the_due_fresh_activation(&config, |fleet, _, _| {
+        let record = fleet.record_now(at);
+        assert_eq!(record.attempts, 0, "the flip's record");
+        let displaced = fleet.cells[at].placement.volume;
+        let stored = |volume| fleet.volume_record(volume);
+        let old = stored(displaced).expect("the displaced volume's record");
+        let new = stored(record.active).expect("the replacement's record");
+        let member = fleet.cells[at].placement.owner;
+        let other = fleet.topology.members[member].host;
+        assert!(other != record.owner && record.standby != Some(other));
+        let (_, attach) = old
+            .latest(other)
+            .expect("H3's attach of the displaced volume");
+        assert_eq!(attach.kind, EventKind::Attach);
+        assert_eq!(fleet.hosts[member].up, hosts::Up::Running);
+        let holding = |kind| {
+            let mut held = new.clone();
+            held.events.push(AttachmentEvent {
+                seq: new.next,
+                kind,
+                ..*attach
+            });
+            held.next += 1;
+            held
+        };
+        commit_volume(fleet, &holding(EventKind::Attach));
+        fleet.hosts[member].up = hosts::Up::Down;
+        fleet.hosts[member].stopped = fleet.round;
+        let unbumped = fleet.end_due();
+        let bumped = ShardRecord {
+            attempts: 1,
+            ..record
+        };
+        commit_shard(fleet, &bumped);
+        let down = (fleet.end_due(), fleet.unwinding());
+        let crashed = fleet.round;
+        fleet.hosts[member].stopped = crashed - reconcile::LOSS_ROUNDS;
+        let at_the_bound = fleet.end_due();
+        fleet.hosts[member].stopped = crashed - reconcile::LOSS_ROUNDS - 1;
+        let past_the_bound = fleet.end_due();
+        fleet.hosts[member].stopped = crashed;
+        fleet.hosts[member].up = hosts::Up::Running;
+        let running = fleet.end_due();
+        fleet.hosts[member].up = hosts::Up::Paused;
+        let paused = fleet.end_due();
+        fleet.hosts[member].up = hosts::Up::Down;
+        let named = ShardRecord {
+            standby: Some(other),
+            ..bumped
+        };
+        commit_shard(fleet, &named);
+        let standby = fleet.end_due();
+        commit_shard(fleet, &bumped);
+        commit_volume(fleet, &holding(EventKind::Ended));
+        let ended = (fleet.end_due(), fleet.unwinding());
+        fleet.hosts[member].up = hosts::Up::Running;
+        let bound = (at_the_bound, past_the_bound);
+        due = Some((unbumped, down, bound, running, paused, standby, ended));
+        Ok(())
+    });
+    assert!(ran.is_ok(), "{ran:?}");
+    let (down, bound, ended) = ((true, false), (true, false), (false, true));
+    let expected = (false, down, bound, false, false, false, ended);
+    assert_eq!(due, Some(expected));
 }
 
 /// A first fresh activation that waits for a tenure slot holds the host loop open, as a held restart's rerun does.

@@ -1,7 +1,7 @@
 """Tenure model cases: typecheck, each safety invariant, reachability witnesses, the directed runs, the negative
 recipes, the mutated runs that must pass, the prefixed takeover search with its reach companion and the planted
-mutations, with the restart and takeover schedules for the invariants that check there, and the reclaim and handoff
-schedules' prefix roots, runs and mutants.
+mutations, with the restart and takeover schedules for the invariants that check there, the reclaim and handoff
+schedules' prefix roots, runs and mutants, and the Rust replay of the traces `tenure_fixtures.py` regenerates.
 
 A run is a recipe of model actions that restricts the scheduler to one schedule; it passes only when TLC checks
 `safety` over the whole recipe, one state per action after `init`, and its last state holds the end its `RUNS` entry
@@ -29,6 +29,9 @@ standbys_checks = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(standbys_checks)
 items = standbys_checks.items
 
+# The ignored replay test, which regenerates the traces of `tenure_fixtures.py`, requires them to equal the committed
+# ones and replays them against the fencer's sequences and the serving authority.
+REPLAY_TEST = "failover::tenure_replay_tests::generated_tenure_traces_replay"
 CONSTANTS = {"BOUND": "9"}
 INVARIANTS = ("OneActiveVolumePerShard", "NoEpochReuse", "NoBumpAfterFlip", "OneFlipPerGeneration",
               "ReplacedSpareNeverActive", "AttachOutsideDesiredStateRetires", "RecordedAttachRetiresNothing", "FreshIsEmpty",
@@ -334,6 +337,21 @@ UNKNOWN_RESTART = FRESH_H1 + ['takeoverStart("h2")', "decideAny", "timeout(2)", 
 # B's CAS commits and B stops before its preempt; B's restart takes Report #1 with A holding.
 CRASHED_RESTART = FRESH_H1 + ['takeoverStart("h2")', "decideAny", "reply(2)", "takeoverCrash(2)", 'restartRecords("h2")',
                               "restartReady(3)", "restartReport1(3)"]
+# B's CAS commits, B registers at its Report #1 and stops before its preempt; B's restart takes Report #1 with A
+# holding and B's own key registered.
+REGISTERED_CRASH_RESTART = FRESH_H1 + ['takeoverStart("h2")', "decideAny", "reply(2)", "takeoverReport1(2)",
+                                       "takeoverCrash(2)", 'restartRecords("h2")', "restartReady(3)",
+                                       "restartReport1(3)"]
+# The arm's Register issues a command only where the restart's Report #1 listed no registration of its own key.
+REGISTER_ISSUES = "val issues = not(q.registered)"
+# The arm's Register always issues its command.
+REGISTERS_ALWAYS = (REGISTER_ISSUES, "val issues = true")
+# The arm's Register issues its command only where Report #1 listed the own key.
+REGISTER_INVERTED = (REGISTER_ISSUES, "val issues = q.registered")
+# The arm's Register reads the registrations of its own step in place of the ones Report #1 listed.
+REGISTER_READS_TABLE = (REGISTER_ISSUES, "val issues = not(rc.regs.contains(q.key))")
+# A device step fails from `bumped` on an arm whose Report #1 listed the own key, where the arm issues no command.
+LISTED_REGISTER_FAILS = ('val commands = not(q.phase == "bumped" and q.registered)', "val commands = true")
 # The arm's bump commits with its reply lost, and h2 restarts again through Report #1.
 ARM_BUMP_UNKNOWN_RERUN = UNKNOWN_RESTART + ["restartBump(3)", "decideAny", "timeout(3)", 'restartRecords("h2")',
                                             "restartReady(4)", "restartReport1(4)"]
@@ -525,6 +543,26 @@ RUNS = {
     "takeoverCrashRestartReachesFb": (CRASHED_RESTART + arm(3),
                                       'fb.keys().contains(3) and holder == "h2" and preempts == Set(("h2", "h1", true)) '
                                       'and rec.owner == "h2" and rec.e == 3 and not(retired.contains("v1"))'),
+    # A successor that registered at its Report #1 and then stopped recovers through its own restart, whose Report #1
+    # lists the own key: the arm issues no Register and reaches FB through its preempt of A's key.
+    "takeoverRegisteredCrashRestartReachesFb": (REGISTERED_CRASH_RESTART + arm(3),
+                                                'fb.keys().contains(3) and procs.get(3).registered and holder == "h2" '
+                                                'and preempts == Set(("h2", "h1", true)) and rec.owner == "h2" '
+                                                'and rec.e == 3 and not(retired.contains("v1"))'),
+    # The arm's Register over a Report #1 that listed no registration of the own key: the restart registers, a
+    # fencing command after its acknowledged bump.
+    "armRegistersOverUnlistedKey": (UNKNOWN_RESTART + ["restartBump(3)", "decideAny", "reply(3)", "restartRegister(3)"],
+                                    'procs.get(3).phase == "registered" and not(procs.get(3).registered) '
+                                    'and fencing.contains(3) and rc.regs == Set("h1", "h2")'),
+    # The arm's Register step over a Report #1 that listed the own key issues no command, so the restart joins
+    # `fencing` only at its preempt, and no device step of it fails there: of the two steps the recipe's last step
+    # offers, the failed device step and the Register step, the Register step alone is enabled.
+    "armIssuesNoRegisterOverListedKey": (REGISTERED_CRASH_RESTART
+                                         + ["restartBump(3)", "decideAny", "reply(3)",
+                                            "any { restartDeviceFail(3), restartRegister(3) }"],
+                                         'ev.act == "restartRegister" and procs.get(3).phase == "registered" '
+                                         'and procs.get(3).registered and not(fencing.contains(3)) '
+                                         'and rc.regs == Set("h1", "h2")'),
     # The deposed tenure of reusedAttachmentKey, withdrawn by its Report's hold while the record names it
     # owner, reaches its FB again through its own restart: the arm bumps, preempts B's key and takes Report #2.
     "reusedAttachmentKeyRestartReachesFb": (REUSED_KEY + ['restartRecords("h1")', "restartReady(5)", "restartReport1(5)"]
@@ -710,6 +748,19 @@ PAIR_DROPPED_ARM = (['takeoverStart("h2")', "decideAny", "timeout(2)", 'restartR
 UNREGISTERED_ARM_END = ('procs.get(6).phase == "refused" and fencing.contains(6) and holder == "h1" '
                         'and not(rc.regs.contains("h2")) and preempts.contains(("h3", "h2", true)) '
                         'and not(retired.contains("v1"))')
+# The schedule of UNREGISTERED_ARM with h2's last takeover acknowledged: it registers h2's key at its Report #1 and
+# stops, so the Report #1 of h2's restart lists that key. h3's paused preempt removes the registration between the
+# arm's acknowledged bump and its Register step, which issues no command, and the arm's reread and preempt follow.
+LISTED_KEY_REMOVED_ARM = (r_takeover("h2", 2) + ['nameStandby("h3")'] + r_cas("h3", 3)
+                          + ["takeoverReport1(3)", 'nameStandby("h1")'] + r_cas("h1", 4)
+                          + ["takeoverReport1(4)", "takeoverPreempt(4)", 'nameStandby("h2")'] + r_cas("h2", 5)
+                          + ["takeoverReport1(5)", "takeoverCrash(5)", 'observe(2, "laterTenure")',
+                             'restartRecords("h2")', "restartReady(6)", "restartReport1(6)", "restartBump(6)",
+                             "decideAny", "reply(6)", "takeoverPreempt(3)", "restartRegister(6)", "restartReread(6)",
+                             "restartLineagePreempt(6)"])
+LISTED_KEY_REMOVED_END = ('procs.get(6).phase == "refused" and procs.get(6).registered and holder == "h1" '
+                          'and not(rc.regs.contains("h2")) and rc.rereads == Set((6, true)) '
+                          'and preempts.contains(("h3", "h2", true)) and not(retired.contains("v1"))')
 UNREGISTERED_END = ('procs.get(2).phase == "refused" and not(preempts.exists(x => x._1 == "h2")) and holder == "h3" '
                     'and not(retired.contains("v1"))')
 MISSING_OWNER = (['nameStandby("h3")', "endRead(2)", 'nameStandby("h2")', 'takeoverStart("h2")', "endWrite(2)"]
@@ -996,6 +1047,11 @@ RECLAIM_RUNS = {
     # h3's paused takeover preempt removes the registration of h2's key after h2's arm registered and reread: the
     # arm's preempt refuses with no effect, and h1 keeps the reservation.
     "armPreemptAfterOwnKeyRemovedRefuses": (UNREGISTERED_ARM, UNREGISTERED_ARM_END,
+                                            [constant("EMAX", 3, 6), constant("REQUESTS", 4, 6)]),
+    # The arm reads the registrations its Report #1 listed, not the ones of its Register step: h3's paused takeover
+    # preempt removes h2's key after that Report listed it, the arm registers nothing, and its preempt refuses
+    # with no effect while h1 keeps the reservation.
+    "armOwnKeyRemovedAfterReport1Refuses": (LISTED_KEY_REMOVED_ARM, LISTED_KEY_REMOVED_END,
                                             [constant("EMAX", 3, 6), constant("REQUESTS", 4, 6)]),
     # Between the arm's reread and its preempt, h1 loses its pair. The preempt's recorded evidence stays admitted,
     # because Report #1 showed h1's key as a recorded pair. h3 holds the reservation, so the preempt leaves h3 as
@@ -1614,6 +1670,13 @@ def reclaim_cases(Case):
                            'deviceStep(p, "reread", if (issuerRegistered) "preempted" else "refused", '
                            'if (issuerRegistered) q.prkey else "h3", true),')],
                trace=len(recipe) + 1, extra=RECLAIM_INIT)
+    # The arm's Register reads the registrations of its own step: with h2's key removed after Report #1 listed it,
+    # the arm registers the key again and its preempt takes the reservation, so the run's end is unreached.
+    recipe, end, mutations = RECLAIM_RUNS["armOwnKeyRemovedAfterReport1Refuses"]
+    yield Case("tenure-run-armOwnKeyRemovedAfterReport1Refuses-reads-table", invariant="refusedEnd",
+               expected="violation", family="tenure", recipe=recipe, settings={"BOUND": str(len(recipe))},
+               mutations=[*mutations, REGISTER_READS_TABLE], trace=len(recipe) + 1,
+               extra=RECLAIM_INIT + f"  val refusedEnd = turn == {len(recipe)} implies ({end})\n")
     # The poll's record read judges under a later tenure than the one that read the listing: the run's end, the poll
     # superseded with no verdict, is unreached on the branch that judges.
     recipe, end, _ = RECLAIM_RUNS["pollSupersededAtLaterE"]
@@ -2165,8 +2228,7 @@ def cases(Case):
              [("val lineageHolder = holding and holder != q.key and paired(holder) and keyHost(holder) != q.host",
                "val lineageHolder = holding and holder != q.key and keyHost(holder) != q.host")]),
             ("armPreemptsUnshownKey", "NoPreemptOfForeignKey", bumped + ["restartLineagePreempt(3)"],
-             [('deviceStep(p, "ready", dest, if (lineageHolder) holder else "", false)',
-               'deviceStep(p, "ready", dest, if (lineageHolder) "h3" else "", false)')]),
+             [('prkey: if (lineageHolder) holder else "",', 'prkey: if (lineageHolder) "h3" else "",')]),
             ("armPreemptsBeforeBump", "NoPreemptOfForeignKey",
              UNKNOWN_RESTART + ["restartRegister(3)", "restartReread(3)", "restartLineagePreempt(3)"],
              [MUTANTS["target-activates-on-read"][1], (named, named.replace("rec.e == q.n + 1", "rec.e == q.n"))]),
@@ -2184,6 +2246,19 @@ def cases(Case):
         yield Case(f"tenure-run-{name}", invariant=prop, family="tenure", recipe=recipe,
                    expected="violation", settings={"BOUND": str(len(recipe))}, mutations=[EMAX_FOUR, *mutations],
                    trace=len(recipe) + 1)
+    # The controls of the arm's Register, each leaving its run's end unreached. A Register issued over a Report #1
+    # that listed the own key puts the restart in `fencing` before its preempt; a device step that fails from
+    # `bumped` on that arm fails a command the arm does not issue; and a Register issued only where Report #1
+    # listed the own key leaves an unlisted key unregistered.
+    for name, run, mutation in (("armIssuesNoRegisterOverListedKey-registers", "armIssuesNoRegisterOverListedKey",
+                                 REGISTERS_ALWAYS),
+                                ("armIssuesNoRegisterOverListedKey-register-fails", "armIssuesNoRegisterOverListedKey",
+                                 LISTED_REGISTER_FAILS),
+                                ("armRegistersOverUnlistedKey-inverted", "armRegistersOverUnlistedKey", REGISTER_INVERTED)):
+        recipe, end = RUNS[run]
+        yield Case(f"tenure-run-{name}", invariant="registerEnd", expected="violation", family="tenure", recipe=recipe,
+                   settings={"BOUND": str(len(recipe))}, mutations=[mutation], trace=len(recipe) + 1,
+                   extra=f"  val registerEnd = turn == {len(recipe)} implies ({end})\n")
     # A takeover whose Report #1 left it `reported` takes the restart's bump: a second store write beside its CAS.
     recipe = FRESH_H1 + r_cas("h2", 2) + ["takeoverReport1(2)", "restartBump(2)"]
     yield Case("tenure-run-takeoverBumpsAfterReport1", invariant="TakeoverIssuesNoBump", family="tenure", recipe=recipe,
@@ -2217,6 +2292,7 @@ def cases(Case):
                    **schedule(name))
     yield from reclaim_cases(Case)
     yield from handoff_cases(Case)
+    yield Case("tenure-replay", command="replay", family="tenure")
 
 
 # The items a case's instance drops when nothing the case checks names them. Constants, types and variables stay.
@@ -2277,12 +2353,12 @@ def mutated(text, mutations, case_name):
 
 
 def inputs(case, source):
-    """The case's instance files. A case other than the typecheck has its model pruned to what the case reaches
+    """The case's instance files. A case other than the typecheck and the replay has its model pruned to what the case reaches
     (`prune`), and each of its mutations must change that instance by itself: a mutation whose omission leaves the
     same instance, or leaves a later mutation's target absent or repeated, raises ValueError."""
     original = (source / "tenure.qnt").read_text()
     text = mutated(original, case.mutations, case.name)
-    if case.command != "typecheck":
+    if case.command not in ("typecheck", "replay"):
         keep = entries(case)
         text = prune(text, keep, case.name)
         for at in range(len(case.mutations)):
@@ -2305,6 +2381,8 @@ def inputs(case, source):
 
 
 def command(case, quint, directory, port):
+    if case.command == "replay":
+        return ["cargo", "test", "-p", "kestrike", "--lib", "--", "--ignored", "--exact", REPLAY_TEST, "--nocapture"]
     if case.command == "typecheck":
         return [quint, "typecheck", "tenure.qnt"]
     if case.recipe:

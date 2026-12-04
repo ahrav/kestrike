@@ -182,7 +182,10 @@ impl RecoveryTimes {
     /// clock, which the owner's poll passes the volume; the conversion subtracts them as they are and rescales none. A
     /// milestone out of the recorder's order, as a backward clock step leaves it, reads unavailable: live, retained
     /// readiness, first hit and fill each follow the load, the first hit and the fill follow live, and retained
-    /// readiness equals live, so it reads unavailable while live does. The result is one the entry codec accepts.
+    /// readiness equals live, so it reads unavailable while live does. The result is one the entry codec accepts. The
+    /// conversion is its own function, so the builder of the entry that calls it (`Owner::report_entry_at`) holds
+    /// none of the milestones' ticks in its registers.
+    #[inline(never)]
     pub fn of(report: &RecoveryReport) -> Self {
         let Some(base) = report.phase(RecoveryPhase::Initialization).start else {
             return Self::UNAVAILABLE;

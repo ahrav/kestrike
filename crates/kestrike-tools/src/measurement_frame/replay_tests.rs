@@ -1,0 +1,75 @@
+use std::fs::{self, DirBuilder};
+use std::os::unix::fs::DirBuilderExt;
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+use super::replay;
+use crate::json::{self, Value};
+use crate::paths::tests::{Scratch, names_in};
+use crate::text::Text;
+
+/// `printed` starts the stand-in at `cargo` with no argument and an empty standard input, and
+/// returns its standard output.
+fn printed(cargo: &Path) -> Vec<u8> {
+    let output = Command::new(cargo)
+        .stdin(Stdio::null())
+        .output()
+        .expect("the stand-in starts");
+    assert!(
+        output.status.success(),
+        "{}: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output.stdout
+}
+
+/// An apostrophe closes a single-quoted shell segment, a quotation mark and a backslash need an
+/// escape inside a JSON string, and U+2028 ends a line where the frame splits Cargo's output. Under
+/// a directory whose name holds all four, and under a plain name beside it, the stand-in prints one
+/// line of ASCII that decodes to the record of the lister that `replay` wrote, and a hard link of
+/// the stand-in at another path prints the same bytes.
+#[test]
+fn the_cargo_stand_in_prints_one_record_whatever_characters_its_path_holds() {
+    let scratch = Scratch::new("replay-path");
+    for name in ["it's \"q\\u\u{2028}x", "plain"] {
+        let directory = scratch.0.join(name);
+        DirBuilder::new()
+            .mode(0o700)
+            .create(&directory)
+            .expect("the directory is made");
+        let cargo = replay(&directory);
+        assert_eq!(names_in(&directory.join("cargo")), ["cargo"], "{name}");
+        let lister = directory.join("rust/replay");
+        assert!(lister.is_file(), "{name}: the replaying lister stands");
+        let stdout = printed(&cargo);
+        assert!(stdout.is_ascii(), "{name}: {stdout:?}");
+        let text = String::from_utf8(stdout.clone()).expect("ASCII is UTF-8");
+        assert!(text.ends_with('\n'), "{name}: {text:?}");
+        assert_eq!(Text::from(text.as_str()).splitlines().len(), 1, "{name}");
+        let expected = format!(
+            r#"{{"reason":"compiler-artifact","target":{{"name":"source-anchors"}},"executable":{}}}"#,
+            json::text(&Value::String(Text::from_os(lister.as_os_str())))
+        );
+        let line = text.trim_end_matches('\n');
+        assert_eq!(line, expected, "{name}");
+        let Ok(Value::Object(record)) = json::parse(line) else {
+            panic!("{name}: the line is one JSON object: {text:?}");
+        };
+        let Some(Value::String(executable)) = record.get("executable") else {
+            panic!("{name}: the record names its executable: {text:?}");
+        };
+        assert_eq!(
+            executable.to_os().as_deref(),
+            Some(lister.as_os_str()),
+            "{name}"
+        );
+        let linked = scratch.0.join(format!("linked-{}", name.len()));
+        fs::hard_link(&cargo, &linked).expect("the stand-in is linked");
+        assert_eq!(
+            printed(&linked),
+            stdout,
+            "{name}: the link prints the record"
+        );
+    }
+}

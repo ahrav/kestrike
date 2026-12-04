@@ -20,9 +20,9 @@ use super::owner_tests::{Scratch, scripted};
 use super::record::{Binding, Provenance, Unjudged, ended};
 use super::tools::sha256_of;
 
-const SERIAL: &str = "vol0123456789abcdef0";
+pub(crate) const SERIAL: &str = "vol0123456789abcdef0";
 const OTHER_SERIAL: &str = "vol0123456789abcdef1";
-const THIRD_SERIAL: &str = "vol0123456789abcdef2";
+pub(crate) const THIRD_SERIAL: &str = "vol0123456789abcdef2";
 pub(crate) const BDF: &str = "0000:00:1f.0";
 const OTHER_BDF: &str = "0000:00:1e.0";
 const HANDOFF: &str = "cell-release";
@@ -58,7 +58,7 @@ pub(crate) fn planted(
     node(host, &format!("{name}n1"), serial);
 }
 
-fn stated(host: &Host, name: &str, serial: &str) {
+pub(crate) fn stated(host: &Host, name: &str, serial: &str) {
     let class = host.sys().join("class/nvme").join(name);
     written(class.join("serial"), &format!("{serial:<20}\n"));
 }
@@ -75,7 +75,7 @@ fn named(inputs: &Inputs, namespace: &str) -> Inputs {
     }
 }
 
-fn locked(state: &std::path::Path) -> OwnerLock {
+pub(crate) fn locked(state: &std::path::Path) -> OwnerLock {
     freed(|| OwnerLock::acquire(state).map_err(|_| "the owner lock".to_owned())).unwrap()
 }
 
@@ -143,7 +143,7 @@ fn a_mappings_file_swapped_behind_the_admission_is_refused_at_the_bind_and_the_a
     on_driver(&host, BDF, "vfio-pci");
     on_driver(&host, OTHER_BDF, "vfio-pci");
     let lock = locked(&state);
-    let device = probed(&inputs, &host, &lock).unwrap();
+    let device = probed(&inputs.base(), &host, &lock).unwrap();
     assert_eq!(
         (device.step, device.serial.as_str()),
         (Binding::Reuse, SERIAL)
@@ -155,7 +155,7 @@ fn a_mappings_file_swapped_behind_the_admission_is_refused_at_the_bind_and_the_a
     mappings.swapped(OTHER_SERIAL, recorded.bdf()).write(&state);
     let refused = admitted_volume(&lock, pair, &device.serial, Some(&recorded));
     assert_eq!(refused, Err(Refused::new("mappings-volume")));
-    assert_ne!(probed(&inputs, &host, &lock).as_ref(), Ok(&device));
+    assert_ne!(probed(&inputs.base(), &host, &lock).as_ref(), Ok(&device));
 
     mappings.swapped(SERIAL, OTHER_BDF).write(&state);
     let refused = admitted_volume(&lock, pair, &device.serial, Some(&recorded));
@@ -165,7 +165,7 @@ fn a_mappings_file_swapped_behind_the_admission_is_refused_at_the_bind_and_the_a
     let mut now = clock();
     let limit: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut now, u64::MAX);
     let manifest = mappings.manifest();
-    let bound = bind(&device, &manifest, &binder, lock, limit, &inputs);
+    let bound = bind(&device, &manifest, &binder, lock, limit, &inputs.base());
     let changed = "the device changed behind its admission".to_owned();
     assert_eq!(bound, Err((changed, Standing::Unrestored)));
     assert_eq!((std::fs::read(&path).unwrap(), listing(&state)), before);
@@ -191,7 +191,7 @@ fn a_controller_of_another_kind_is_refused_and_an_ebs_controller_is_admitted_for
         ),
         ("nvme1n1", "0000:00:1f.0", 64 << 30)
     );
-    let device = probed(&inputs, &host, &lock).unwrap();
+    let device = probed(&inputs.base(), &host, &lock).unwrap();
     assert_eq!(
         (device.step, device.serial.as_str()),
         (Binding::Bind, SERIAL)
@@ -200,7 +200,7 @@ fn a_controller_of_another_kind_is_refused_and_an_ebs_controller_is_admitted_for
     assert_eq!(device.resolved, Some(controller));
 
     assert!(host.resolved(OTHER_SERIAL).is_err());
-    let local = probed(&named(&inputs, "nvme2n1"), &host, &lock).unwrap_err();
+    let local = probed(&named(&inputs, "nvme2n1").base(), &host, &lock).unwrap_err();
     assert!(local.starts_with("the controller: "), "{local}");
 }
 
@@ -218,11 +218,11 @@ fn a_device_whose_serial_resolves_to_no_controller_or_to_another_node_is_refused
     let before = listing(&state);
 
     assert!(host.resolved(OTHER_SERIAL).is_err());
-    let absent = probed(&named(&inputs, "nvme3n1"), &host, &lock).unwrap_err();
+    let absent = probed(&named(&inputs, "nvme3n1").base(), &host, &lock).unwrap_err();
     assert!(absent.starts_with("the controller: "), "{absent}");
-    let elsewhere = probed(&named(&inputs, "nvme4n1"), &host, &lock).unwrap_err();
+    let elsewhere = probed(&named(&inputs, "nvme4n1").base(), &host, &lock).unwrap_err();
     assert_eq!(elsewhere, "the serial resolves to nvme1n1");
-    let unread = probed(&named(&inputs, "nvme5n1"), &host, &lock).unwrap_err();
+    let unread = probed(&named(&inputs, "nvme5n1").base(), &host, &lock).unwrap_err();
     assert_eq!(unread, "the serial is unreadable");
     assert_eq!(held(&lock, (INSTANCE, BOOT)), Ok(None));
     assert_eq!(listing(&state), before);
@@ -290,7 +290,7 @@ const FORWARD: &str = "forward";
 const VERDICT: &str = "verdict";
 
 /// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's single-reach forward and its test.
-const REPLACEMENTS: [(&str, &str, &str); 30] = [
+const REPLACEMENTS: [(&str, &str, &str); 33] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -307,6 +307,7 @@ const REPLACEMENTS: [(&str, &str, &str); 30] = [
             "    Started, SysfsKernel, VfioPosture, WcManifest, serial_of,\n",
         ),
     ),
+    (ADAPTER, "mod kinds;\n\n", ""),
     (
         ADAPTER,
         "pub(crate) struct Recorded(NvmeBinding);\n",
@@ -347,11 +348,21 @@ const REPLACEMENTS: [(&str, &str, &str); 30] = [
         concat!(
             "\n",
             "mod verdict_tests {\n",
+            "    use super::super::ops::{Op, Outcome};\n",
+            "    use super::super::owner::{CellRig, Opened, Storages, stop};\n",
+            "    use super::super::owner_tests::{\n",
+            "        KEYS, Scratch, all, clean_stop, drive, opened, private, put, shape, zero,\n",
+            "    };\n",
+            "    use super::super::sim::Sim;\n",
+            "    use super::super::state;\n",
             "    use super::{area, seal};\n",
             "    use crate::failover::records::ACTIVATION_UNIT;\n",
+            "    use crate::storage::Disk;\n",
             "    use crate::storage::PersistenceProfile;\n",
             "    use crate::storage::device::BlockWrite;\n",
+            "    use crate::storage::owner_fixture::TestPlatform;\n",
             "    use crate::storage::recovery::AreaRefusal;\n",
+            "    use crate::storage::volume_fixture::OneBlock;\n",
             "\n",
             "    #[test]\n",
             "    fn the_seal_holds_no_verdict_until_the_storage_does_and_then_the_storage_s() {\n",
@@ -375,6 +386,47 @@ const REPLACEMENTS: [(&str, &str, &str); 30] = [
             "        facts.block_write = BlockWrite::Sealed;\n",
             "        let sealed = area(profile, units, &facts).map(|area| area.block_write());\n",
             "        assert_eq!(sealed, Err(AreaRefusal::SealedUnit { unit: 4096 }));\n",
+            "    }\n",
+            "\n",
+            "    #[test]\n",
+            "    fn zeroing_under_the_sealed_verdict_leaves_no_saved_state() {\n",
+            "        let _facts = OneBlock::hold(BlockWrite::Sealed);\n",
+            "        let scratch = Scratch::new();\n",
+            "        let arena = shape().arena(TestPlatform::heap(4096));\n",
+            "        let mut rig = Sim::new(&arena, shape().bytes);\n",
+            "        let storages = Storages::default();\n",
+            "        let (record, mut tenure) = opened(&mut rig, scratch.path(), &storages);\n",
+            "        assert_eq!((record.open, record.owner_file), (Opened::Cold, false));\n",
+            "        let filled = drive(&mut rig, scratch.path(), &mut tenure, &all(Op::Fill));\n",
+            "        assert_eq!(filled, vec![Outcome::Acked; KEYS as usize]);\n",
+            "        clean_stop(&mut rig, tenure).unwrap();\n",
+            "        let disk = rig.driver().unwrap();\n",
+            "        let held = disk.attach_facts().map(|facts| facts.block_write);\n",
+            "        rig.stop_driver(disk).unwrap();\n",
+            "        assert_eq!(held, Some(BlockWrite::Sealed));\n",
+            "        assert!(state::read(scratch.path(), state::OWNER).unwrap().is_some());\n",
+            "        let store = scratch.path().join(crate::soak::STORE_DIR);\n",
+            "        private(&store);\n",
+            "        put(&store.join(\"watermark\"), b\"x\").unwrap();\n",
+            "        let prefix = shape().layout().unwrap().units as usize * crate::storage::IO_UNIT;\n",
+            "        let marked = prefix + 4 * crate::storage::IO_UNIT;\n",
+            "        rig.media.borrow_mut()[..marked].fill(0xA5);\n",
+            "        let payload = rig.media.borrow()[prefix..].to_vec();\n",
+            "\n",
+            "        zero(&mut rig, scratch.path(), &shape()).unwrap();\n",
+            "        assert!(rig.media.borrow()[..prefix].iter().all(|&byte| byte == 0));\n",
+            "        assert!(rig.media.borrow()[prefix..] == payload[..]);\n",
+            "        assert_eq!(state::read(scratch.path(), state::OWNER).unwrap(), None);\n",
+            "        assert!(!store.exists());\n",
+            "        assert!(!scratch.path().join(\"soak-store.removed\").exists());\n",
+            "        let storages = Storages::default();\n",
+            "        let (record, tenure) = opened(&mut rig, scratch.path(), &storages);\n",
+            "        assert_eq!(\n",
+            "            (record.open, record.owner_file, record.fallback),\n",
+            "            (Opened::Cold, false, false)\n",
+            "        );\n",
+            "        assert!(rig.media.borrow()[..prefix].iter().any(|&byte| byte != 0));\n",
+            "        stop(&mut rig, tenure).unwrap();\n",
             "    }\n",
             "}\n",
         ),
@@ -453,6 +505,11 @@ const REPLACEMENTS: [(&str, &str, &str); 30] = [
     ),
     (
         ADAPTER,
+        "/// format 4 record that `standing` admits or a valid format 3 record. It returns `Err` for every other record.\n",
+        "/// format 3 record that `standing` admits. It returns `Err` for every other record.\n",
+    ),
+    (
+        ADAPTER,
         "        device: Some(DeviceRequest::ebs(serial)),\n",
         "        volume: Some(serial),\n",
     ),
@@ -524,6 +581,19 @@ const REPLACEMENTS: [(&str, &str, &str); 30] = [
             "        Some(Self(other))\n",
         ),
         concat!("        let _ = serial;\n", "        None\n"),
+    ),
+    (
+        ADAPTER,
+        "        format!(\"the mappings record of format 3: {key}={value}\")\n",
+        concat!(
+            "        let _ = value;\n",
+            "        match key {\n",
+            "            \"nvme.original_driver\" => {\n",
+            "                \"the mappings file records another original driver than nvme\".to_owned()\n",
+            "            }\n",
+            "            _ => format!(\"the mappings record: Format({key:?})\"),\n",
+            "        }\n",
+        ),
     ),
     (
         ADAPTER,
@@ -651,6 +721,40 @@ fn the_patch_of_warmed_adds_the_lines_of_this_tree_s_function() {
 }
 
 #[test]
+fn private_state_dir_admits_a_private_directory_and_names_a_group_or_other_writable_entry() {
+    use std::os::unix::fs::MetadataExt;
+    let scratch = Scratch::new();
+    let owner = std::fs::metadata(scratch.path()).unwrap().uid();
+    let (parent, state) = (
+        scratch.path().join("parent"),
+        scratch.path().join("parent/state"),
+    );
+    let mode = |path: &PathBuf, mode| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    std::fs::create_dir(&parent).unwrap();
+    std::fs::create_dir(&state).unwrap();
+    mode(&parent, 0o700);
+    mode(&state, 0o700);
+    let checked = |path: &PathBuf| super::binding::private_state_dir(path, owner);
+    if checked(&scratch.path().to_path_buf()).is_err() {
+        assert!(
+            checked(&state).is_err(),
+            "an ancestor of the scratch directory is shared"
+        );
+        return;
+    }
+    assert_eq!(checked(&state), Ok(()));
+    mode(&parent, 0o770);
+    assert_eq!(checked(&state), Err(parent.clone()));
+    mode(&parent, 0o700);
+    mode(&state, 0o702);
+    assert_eq!(checked(&state), Err(state.clone()));
+    mode(&state, 0o700);
+    assert_eq!(checked(&state), Ok(()));
+}
+
+#[test]
 fn a_kind_this_form_does_not_attach_is_refused_by_name() {
     assert_eq!(attached("ebs"), Ok(()));
     for kind in ["nvme", "hdd", "ebs-io2", ""] {
@@ -720,7 +824,7 @@ fn a_mappings_file_of_the_other_format_is_refused_and_left_in_place() {
     assert_eq!(admitted, Err(Refused::new("mappings")));
     let inputs = inputs(&state);
     let host = made_host(scratch.path(), pair.0, pair.1);
-    let probe = probed(&inputs, &host, &lock).unwrap_err();
+    let probe = probed(&inputs.base(), &host, &lock).unwrap_err();
     assert_eq!(probe, "the mappings file: Version");
     drop(lock);
     let binder = Binder::new(host, state.clone());
@@ -739,10 +843,10 @@ fn a_bind_request_names_the_volume_alone_and_a_request_for_an_eni_is_refused() {
         assert!(requests_a_volume_alone(serial, &manifest), "{serial}");
     }
     assert_eq!(without_eni(&|_| None), Ok(()));
-    let asked = |name: &str| (name == "KESTRIKE_CELL_ENI").then(|| "eni-0abc".to_owned());
+    let asked = |name: &str| (name == "KESTRIKE_CELL_ENI").then(|| "eni-0abc".into());
     let refused = without_eni(&asked).unwrap_err();
     assert!(refused.starts_with("KESTRIKE_CELL_ENI: "), "{refused}");
-    let empty = |name: &str| (name == "KESTRIKE_CELL_ENI").then(String::new);
+    let empty = |name: &str| (name == "KESTRIKE_CELL_ENI").then(std::ffi::OsString::new);
     assert!(without_eni(&empty).is_err());
 }
 
@@ -767,20 +871,20 @@ fn a_standing_binding_is_reused_only_under_its_recorded_manifest_on_a_matching_h
     let recorded = mappings.manifest();
     assert_eq!(reusable(&lock, &host, &recorded), Err("Kernel".to_owned()));
 
-    let device = probed(&inputs, &host, &lock).unwrap();
+    let device = probed(&inputs.base(), &host, &lock).unwrap();
     assert_eq!(device.step, Binding::Reuse);
     let binder = Binder::new(host, state.clone());
     let before = (std::fs::read(&path).unwrap(), listing(&state));
     let mut now = clock();
     let limit: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut now, u64::MAX);
-    let bound = bind(&device, &other, &binder, lock, limit, &inputs);
+    let bound = bind(&device, &other, &binder, lock, limit, &inputs.base());
     let named = "wc-manifest: the standing binding records another manifest".to_owned();
     assert_eq!(bound, Err((named, Standing::Unrestored)));
     let taken = || OwnerLock::acquire(&state).map_err(|_| "the owner lock".to_owned());
     let lock = freed(taken).unwrap();
     let mut now = clock();
     let limit: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut now, u64::MAX);
-    let bound = bind(&device, &recorded, &binder, lock, limit, &inputs);
+    let bound = bind(&device, &recorded, &binder, lock, limit, &inputs.base());
     let named = "wc-manifest: Kernel".to_owned();
     assert_eq!(bound, Err((named, Standing::Unrestored)));
     assert_eq!((std::fs::read(&path).unwrap(), listing(&state)), before);
@@ -807,20 +911,20 @@ fn a_standing_binding_under_its_manifest_on_a_matching_host_is_reused() {
         reusable(&lock, &host, &unapproved),
         Err("the standing binding records another manifest".to_owned())
     );
-    let device = probed(&inputs, &host, &lock).unwrap();
+    let device = probed(&inputs.base(), &host, &lock).unwrap();
     assert_eq!(device.step, Binding::Reuse);
     let binder = Binder::new(host.clone(), state.clone());
     let before = (std::fs::read(&path).unwrap(), listing(&state));
     let mut now = clock();
     let limit: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut now, u64::MAX);
-    let bound = bind(&device, &manifest, &binder, lock, limit, &inputs);
+    let bound = bind(&device, &manifest, &binder, lock, limit, &inputs.base());
     assert_eq!(bound.as_ref(), Ok(device.bound.as_ref().unwrap()));
     assert_eq!((std::fs::read(&path).unwrap(), listing(&state)), before);
 
     let mark = state.join("cell-unstopped");
     std::fs::write(&mark, "").unwrap();
     let lock = locked(&state);
-    let unstopped = probed(&inputs, &host, &lock).unwrap_err();
+    let unstopped = probed(&inputs.base(), &host, &lock).unwrap_err();
     assert!(unstopped.contains("reboot the host"), "{unstopped}");
     assert_eq!(std::fs::read(&mark).unwrap(), b"");
     assert_eq!(std::fs::read(&path).unwrap(), before.0);
@@ -833,7 +937,7 @@ fn a_standing_binding_under_its_manifest_on_a_matching_host_is_reused() {
     assert_eq!(reusable(&lock, &host, &manifest), Err("Kernel".to_owned()));
     let mut now = clock();
     let limit: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut now, u64::MAX);
-    let bound = bind(&device, &manifest, &binder, lock, limit, &inputs);
+    let bound = bind(&device, &manifest, &binder, lock, limit, &inputs.base());
     let named = "wc-manifest: Kernel".to_owned();
     assert_eq!(bound, Err((named, Standing::Unrestored)));
     let loaded = host.sys().join("module/vfio_pci/srcversion");
@@ -985,7 +1089,7 @@ fn a_covered_or_malformed_boot_or_instance_entry_gives_no_identity() {
         std::fs::write(&table, mounts).unwrap();
         assert_eq!(host.instance_and_boot(), None, "{}", covered.display());
         let lock = locked(&state);
-        let refused = probed(&inputs, &host, &lock).unwrap_err();
+        let refused = probed(&inputs.base(), &host, &lock).unwrap_err();
         assert_eq!(refused, "the host's identity");
         drop(lock);
         let binder = Binder::new(host.clone(), state.clone());
@@ -997,17 +1101,17 @@ fn a_covered_or_malformed_boot_or_instance_entry_gives_no_identity() {
     let pair = (INSTANCE.to_owned(), BOOT.to_owned());
     assert_eq!(host.instance_and_boot(), Some(pair));
     let lock = locked(&state);
-    let held_off = probed(&inputs, &host, &lock).unwrap_err();
+    let held_off = probed(&inputs.base(), &host, &lock).unwrap_err();
     assert!(held_off.contains("unproven in this boot"), "{held_off}");
     assert_eq!((std::fs::read(&path).unwrap(), listing(&state)), before);
 }
 
 /// A state directory whose record is approved on its host, with the recorded controller and a second EBS controller on the kernel driver, the state in which the product's release restores a device with one override write.
-struct Bound {
+pub(crate) struct Bound {
     scratch: Scratch,
-    state: PathBuf,
+    pub(crate) state: PathBuf,
     host: Host,
-    mappings: Record,
+    pub(crate) mappings: Record,
     recorded: Recorded,
     restored: PathBuf,
     untouched: PathBuf,
@@ -1025,7 +1129,7 @@ pub(crate) fn on_driver(host: &Host, bdf: &str, driver: &str) -> PathBuf {
 }
 
 impl Bound {
-    fn on(driver: &str) -> Self {
+    pub(crate) fn on(driver: &str) -> Self {
         let scratch = Scratch::new();
         let state = scratch.path().join("state");
         std::fs::create_dir(&state).unwrap();
@@ -1053,7 +1157,7 @@ impl Bound {
         }
     }
 
-    fn binder(&self) -> Binder {
+    pub(crate) fn binder(&self) -> Binder {
         Binder::new(self.host.clone(), self.state.clone())
     }
 
@@ -1065,18 +1169,18 @@ impl Bound {
         std::fs::read(mappings_path(dir)).unwrap()
     }
 
-    fn overrides(&self) -> (String, String) {
+    pub(crate) fn overrides(&self) -> (String, String) {
         let read = |path: &PathBuf| std::fs::read_to_string(path).unwrap();
         (read(&self.restored), read(&self.untouched))
     }
 
-    fn record(&self) -> Option<Vec<u8>> {
+    pub(crate) fn record(&self) -> Option<Vec<u8>> {
         std::fs::read(mappings_path(&self.state)).ok()
     }
 }
 
-const UNRESTORED: &str = "(null)\n";
-const RESTORED: &str = "\n";
+pub(crate) const UNRESTORED: &str = "(null)\n";
+pub(crate) const RESTORED: &str = "\n";
 
 fn names(entries: &[&str]) -> Vec<std::ffi::OsString> {
     entries.iter().map(std::ffi::OsString::from).collect()
@@ -1369,7 +1473,7 @@ fn the_release_of_either_form_runs_the_product_s_release_on_the_handoff_under_on
         let length = source[start..].find(to).unwrap_or_else(|| panic!("{to}"));
         &source[start..start + length + to.len()]
     }
-    let release = |source| between(source, "    pub(crate) fn release(\n", "\n    }\n");
+    let release = |source| between(source, "    pub(crate) fn release(\n", "\n    }\n}\n");
     let helpers = |source| between(source, "fn admitted_record(\n", "\npub(crate) fn reusable(");
     let (built, start) = (include_str!("binding.rs"), include_str!("binding_start.rs"));
     assert_eq!(release(built), release(start));
@@ -1380,6 +1484,8 @@ fn the_release_of_either_form_runs_the_product_s_release_on_the_handoff_under_on
     assert!(cleared(built).contains("Mappings::discard(&bind::mappings_path(lock.0.state_dir()))"));
     let order = [
         "let lock = OwnerLock::acquire(&self.state_dir)",
+        "self.release_under(lock, serial, whole)",
+        "pub(crate) fn release_under(\n        &self,\n        lock: OwnerLock,",
         "marked(&self.state_dir, &boot)",
         "admitted_record(&lock, (&instance, &boot), serial, whole)",
         "let dir = handed(&lock, &record)",
@@ -1524,13 +1630,13 @@ fn a_record_left_over_a_restored_controller_is_refused_at_the_admission_and_remo
     let before = listing(&bound.state);
     let inputs = named(&inputs(&bound.state), "nvme1n1");
     let lock = locked(&bound.state);
-    let refused = probed(&inputs, &bound.host, &lock);
+    let refused = probed(&inputs.base(), &bound.host, &lock);
     drop(lock);
     let live = "nvme1n1 is a live node beside the bound volume";
     assert_eq!(refused, Err(live.to_owned()));
     let renumbered = named(&inputs, "nvme7n1");
     let lock = locked(&bound.state);
-    let refused = probed(&renumbered, &bound.host, &lock);
+    let refused = probed(&renumbered.base(), &bound.host, &lock);
     drop(lock);
     let off = format!(
         "the recorded controller {} is off vfio-pci beside the bound volume",
@@ -1641,6 +1747,112 @@ fn a_release_under_a_stop_mark_of_this_boot_is_refused_with_the_mark_the_record_
 }
 
 #[test]
+fn recorded_serial_reads_a_record_of_format_3_and_of_this_form_s_writer_and_refuses_a_broken_one() {
+    let scratch = Scratch::new();
+    let state = scratch.path();
+    let read = || super::binding::recorded_serial(state);
+    assert_eq!(read(), Ok(None));
+    Record::sample().write(state);
+    assert_eq!(read(), Ok(Some(SERIAL.to_owned())));
+    let format_3 = [
+        "format=3",
+        "instance=i-0123456789abcdef0",
+        "boot=6f2a9a1c-0000-4000-8000-000000000001",
+        "wc.kernel=6.1.0-wc",
+        &format!("wc.config_sha256={}", "aa".repeat(32)),
+        "wc.patch=wc-1",
+        &format!(
+            "wc.modules=vfio_pci:/lib/modules/6.1.0-wc/extra/vfio-pci.ko:{}:4C1D2E3F4A5B6C7D8E9F0A1",
+            "bb".repeat(32)
+        ),
+        "nvme.volume=vol-0123456789abcdef0",
+        "nvme.bdf=0000:00:1f.0",
+        "nvme.nsid=1",
+        "nvme.sector_size=512",
+        "nvme.capacity=68719476736",
+        "nvme.original_driver=nvme",
+        "nvme.original_override=",
+    ]
+    .map(|line| format!("{line}\n"))
+    .concat();
+    let path = mappings_path(state);
+    std::fs::write(&path, &format_3).unwrap();
+    assert_eq!(read(), Ok(Some(SERIAL.to_owned())));
+    let module = format!(
+        "vfio_pci:/lib/modules/6.1.0-wc/extra/vfio-pci.ko:{}:4C1D2E3F4A5B6C7D8E9F0A1",
+        "bb".repeat(32)
+    );
+    let listed = format!("wc.modules={module}\n");
+    let two = format!(
+        "wc.modules={module};{}\n",
+        module.replace("vfio_pci:", "vfio:")
+    );
+    for modules in ["wc.modules=\n", two.as_str()] {
+        std::fs::write(&path, format_3.replace(&listed, modules)).unwrap();
+        assert_eq!(read(), Ok(Some(SERIAL.to_owned())), "{modules}");
+    }
+    let base = super::exercise_tests::base(state);
+    let identity = super::record::identity(&base, SERIAL, "nvme1n1");
+    super::state::publish(state, super::record::IDENTITY, identity.as_bytes()).unwrap();
+    let held = || super::exercise::serial_held(state, &base);
+    std::fs::write(&path, &format_3).unwrap();
+    assert_eq!(held().as_deref(), Ok(SERIAL));
+    let unsigned = module.replace(":4C1D2E3F4A5B6C7D8E9F0A1", "");
+    let dashed = module.replace("vfio_pci:", "vfio-pci:");
+    let trailed = format!("{module};");
+    let drivers = ["vfio-pci", "Nvme", "nvme0", "nvm", "nvme-"];
+    let refused = [unsigned.as_str(), dashed.as_str(), trailed.as_str()]
+        .map(|modules| ("wc.modules", module.as_str(), modules))
+        .into_iter()
+        .chain(drivers.map(|driver| ("nvme.original_driver", "nvme", driver)));
+    for (key, valid, value) in refused {
+        let text = format_3.replace(&format!("{key}={valid}\n"), &format!("{key}={value}\n"));
+        assert_ne!(text, format_3, "{key}={value}");
+        std::fs::write(&path, &text).unwrap();
+        let refusal = Record::refusal_of_format_3(key, value);
+        assert_eq!(held(), Err(refusal), "{key}={value}");
+    }
+    let broken = [
+        format_3.replace(":4C1D2E3F4A5B6C7D8E9F0A1", ""),
+        format_3.replace("wc.modules=vfio_pci:", "wc.modules=vfio-pci:"),
+        format_3.replace(&listed, &format!("wc.modules={module};\n")),
+        format_3.replace("nvme.original_driver=nvme", "nvme.original_driver=vfio-pci"),
+        format!("{format_3}nvme.bdf=0000:00:1e.0\n"),
+        format!("{format_3}nvme.serial={SERIAL}\n"),
+        format_3.replace("nvme.capacity=68719476736\n", ""),
+        format_3.replace("vol-0123456789abcdef0", "vol-x"),
+        format!("{format_3}eni.id=eni-0123456789abcdef0\n"),
+        format_3.replace("nvme.nsid=1", "nvme.nsid=one"),
+        format_3.replace("nvme.bdf=0000:00:1f.0", "nvme.bdf=0000:00:1F.0"),
+        format_3.replace("nvme.original_driver=nvme", "nvme.original_driver="),
+        format_3.replace("instance=i-0123456789abcdef0\n", ""),
+        format_3.replace("nvme.capacity=68719476736", "nvme.capacity=68719476736=0"),
+    ];
+    for text in broken {
+        std::fs::write(&path, &text).unwrap();
+        assert!(read().is_err(), "{text}");
+    }
+    Record::sample().with_eni().write(state);
+    assert!(read().is_err(), "a record with a volume and an ENI");
+    Record::sample().with_eni().without_volume().write(state);
+    assert!(read().is_err(), "a record with no volume");
+    let refusal = |why: &str| Err(format!("the mappings file records {why}"));
+    if let Some(forged) = Record::sample().restated(OTHER_SERIAL) {
+        forged.write(state);
+        assert_eq!(read(), refusal("a serial of another volume ID"));
+    }
+    if let Some(local) = Record::sample().of_another_kind() {
+        local.write(state);
+        assert_eq!(read(), refusal("a device of another kind"));
+    }
+    Record::sample().restored_to("vfio-pci").write(state);
+    assert_eq!(read(), refusal("another original driver than nvme"));
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    assert!(read().is_err(), "a directory at the record's path");
+}
+
+#[test]
 fn a_handoff_copy_that_vanishes_ahead_of_the_product_s_read_keeps_the_record_and_the_device_bound()
 {
     let _quiet = spawn_quiet();
@@ -1695,7 +1907,10 @@ fn a_record_whose_serial_names_another_volume_than_its_volume_id_is_refused_at_e
     assert_eq!(held(&lock, forged.pair()), Err(refusal.clone()));
     let unattached = admitted_volume(&lock, forged.pair(), OTHER_SERIAL, None);
     assert_eq!(unattached, Err(Refused::new("mappings")));
-    assert_eq!(probed(&inputs, &bound.host, &lock), Err(refusal.clone()));
+    assert_eq!(
+        probed(&inputs.base(), &bound.host, &lock),
+        Err(refusal.clone())
+    );
     drop(lock);
     let binder = bound.binder();
     for serial in [SERIAL, OTHER_SERIAL] {
@@ -1709,7 +1924,7 @@ fn a_record_whose_serial_names_another_volume_than_its_volume_id_is_refused_at_e
     let later = made_host(bound.scratch.path(), forged.pair().0, BOOT);
     assert_ne!(forged.pair().1, BOOT);
     let lock = locked(&bound.state);
-    assert_eq!(probed(&inputs, &later, &lock), Err(refusal));
+    assert_eq!(probed(&inputs.base(), &later, &lock), Err(refusal));
     drop(lock);
     assert_eq!((bound.record(), listing(&bound.state)), before);
 }
@@ -1830,7 +2045,108 @@ fn the_kernel_read_takes_the_volume_at_the_released_record_s_address_and_namespa
     std::fs::write(size, "8\n").unwrap();
     assert_eq!(returned(&bound.host, SERIAL, &bound.recorded), None);
     let source = include_str!("measure.rs");
-    let read =
-        "    let controller = returned(host, serial, whole)?;\n    let file = OpenOptions::new()";
+    let read = concat!(
+        "    let controller = returned(host, serial, whole)?;\n",
+        "    node_read(host, controller.namespace(), |rdev| {\n",
+        "        same_node(host.host().sys(), rdev, serial, whole)\n",
+        "    })\n",
+    );
     assert_eq!(source.matches(read).count(), 1);
+    let opened = &source[source.find("\nfn node_read(").unwrap()..];
+    let opened = &opened[..opened.find("\n}\n").unwrap()];
+    let steps = [
+        "    let meta = file.metadata().ok()?;\n",
+        "        || !same(meta.rdev())\n    {\n        return None;\n    }\n",
+        "file.read_at(",
+    ];
+    let at = steps.map(|step| opened.find(step));
+    assert!(
+        at[0].is_some() && at[0] < at[1] && at[1] < at[2],
+        "{opened}"
+    );
+    let rdev = libc::makedev(259, 3);
+    let entry = super::measure::node_entry(bound.host.sys(), rdev);
+    let (nsid, sectors) = (bound.recorded.nsid(), bound.recorded.capacity() / 512);
+    written(entry.join("nsid"), &format!("{nsid}\n"));
+    written(entry.join("size"), &format!("{sectors}\n"));
+    let function = format!("PCI_SLOT_NAME={}\n", bound.recorded.bdf());
+    written(entry.join("device/device/uevent"), &function);
+    let shows = |serial: &str| {
+        written(entry.join("device/serial"), &format!("{serial:<20}\n"));
+        super::measure::same_node(bound.host.sys(), rdev, SERIAL, &bound.recorded)
+    };
+    assert!(shows(SERIAL), "the opened node shows the released serial");
+    assert!(!shows(OTHER_SERIAL), "the opened node shows another volume");
+}
+
+fn kinds_named(tree: &[(String, String)]) -> Vec<(String, String)> {
+    use crate::oracle::guard_tests::tokens;
+    let own = ["binding/kinds.rs", "binding/kinds_tests.rs"];
+    let mut named = Vec::new();
+    for (path, text) in tree
+        .iter()
+        .filter(|(path, _)| !own.contains(&path.as_str()))
+    {
+        let tokens = tokens(text);
+        let loads = |at: usize| {
+            let (before, after) = (at.checked_sub(1).map(|at| tokens[at]), tokens.get(at + 1));
+            match tokens[at] {
+                "kinds" => true,
+                "path" => before == Some("[") && after == Some(&"="),
+                "include" => after == Some(&"!"),
+                _ => false,
+            }
+        };
+        for at in (0..tokens.len()).filter(|&at| loads(at)) {
+            let around = &tokens[at.saturating_sub(1)..tokens.len().min(at + 2)];
+            named.push((path.clone(), around.concat()));
+        }
+    }
+    named
+}
+
+/// `binding/kinds.rs` and `binding/kinds_tests.rs` may use `kinds` freely. Across the remaining sources, the case requires exactly one `kinds` token (`mod kinds;` in `binding.rs`) when `binding.rs` differs from `binding_start.rs`, and zero when the files match.
+#[test]
+fn the_binding_file_names_the_other_kinds_module_in_its_one_mod_line_alone() {
+    let cell = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/storage/device/spdk/hardware_tests/cell");
+    let mut tree = Vec::new();
+    crate::oracle::guard_tests::sources(&cell, &cell, &mut tree);
+    assert!(tree.iter().any(|(path, _)| path == "binding_start.rs"));
+    let expected = match include_str!("binding.rs") == include_str!("binding_start.rs") {
+        true => Vec::new(),
+        false => vec![("binding.rs".to_owned(), "modkinds;".to_owned())],
+    };
+    assert_eq!(kinds_named(&tree), expected);
+
+    let source = |path: &str, text: &str| (path.to_owned(), text.to_owned());
+    let planted = [
+        source("commands.rs", "use super::binding::kinds::Local;"),
+        source("binding.rs", "mod kinds;\nfn of() { kinds::measure(); }"),
+        source("binding/kinds.rs", "pub(crate) fn measure() {}"),
+        source(
+            "binding/kinds_tests.rs",
+            "use super::super::kinds::measure;",
+        ),
+        source(
+            "measure.rs",
+            "// kinds::measure\nconst NAME: &str = \"kinds\";",
+        ),
+        source("mod.rs", "#[path = \"binding/kinds.rs\"]\nmod alternate;"),
+        source("exercise.rs", "include!(\"binding/kinds.rs\");"),
+        source(
+            "measure_tests.rs",
+            "const TEXT: &str = include_str!(\"binding/kinds.rs\");",
+        ),
+    ];
+    assert_eq!(
+        kinds_named(&planted),
+        [
+            source("commands.rs", "::kinds::"),
+            source("binding.rs", "modkinds;"),
+            source("binding.rs", "{kinds::"),
+            source("mod.rs", "[path="),
+            source("exercise.rs", "include!"),
+        ]
+    );
 }

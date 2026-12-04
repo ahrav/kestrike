@@ -3693,6 +3693,9 @@ fn a_withdrawn_client_refuses_each_tenure_writer_before_its_own_refusal() {
             writer.designate(&read, target, owner).map(drop),
             writer.flip(&read).map(drop),
             writer.retire(&read, &retirement).map(drop),
+            writer
+                .supersede(&read, read.value().active, owner)
+                .map(drop),
         ]
     };
     let commits = store.0.borrow().commit_count(&key);
@@ -3707,6 +3710,7 @@ fn a_withdrawn_client_refuses_each_tenure_writer_before_its_own_refusal() {
             stale,
             Err(StoreError::Flip(FlipRefusal::NoSpare)),
             stale,
+            Err(StoreError::Flip(FlipRefusal::Shared)),
         ]
     );
     unused_arm(&store);
@@ -3716,7 +3720,7 @@ fn a_withdrawn_client_refuses_each_tenure_writer_before_its_own_refusal() {
         Err(StoreError::Namespace)
     );
     store.schedule(Arm::Unavailable);
-    assert_eq!(calls(&mut writer), [Err(StoreError::Withdrawn); 6]);
+    assert_eq!(calls(&mut writer), [Err(StoreError::Withdrawn); 7]);
     unused_arm(&store);
     assert_eq!(store.0.borrow().commit_count(&key), commits);
 }

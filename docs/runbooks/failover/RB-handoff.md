@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 21 |
+| Revision | 23 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -57,8 +57,9 @@
 - **Expected invariant:** the record leaves room for two attempt bumps: `E + 2` at most `ATTEMPTS_MAX`.
 - **Timeout:** none.
 - **Deviation:** a shard record that states single reach (`Reach::Instance` or `Reach::Attached`), or whose reach
-  this read did not show: stop here, before any later step of this guide, and escalate to `{escalation_owner}` with
-  the shard row ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)).
+  this read did not show: stop here, before any later step of this guide, release `{directory_lock}`, which this
+  step holds from its read of `{directory_file}`, with no edit made under it, and escalate to `{escalation_owner}`
+  with the shard row ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)).
   On a shard of shared reach, no standby, or the target's entry reads ended or unenrolled: the owner would resume
   `standby`; wait for enrollment and stop.
 - **Retry or reconcile:** none.
@@ -72,7 +73,8 @@
   until this step's decision and its admitted target are recorded, so no drain edit lands between the target's
   proof and its admission.
   Single reach: this handoff step is for a shard of shared reach (`Reach::Shared`); for a shard whose record states
-  single reach (`Reach::Instance` or `Reach::Attached`), stop and escalate as [RB-blocker's single-reach
+  single reach (`Reach::Instance` or `Reach::Attached`), send no request, release `{directory_lock}` with no
+  decision to record, stop and escalate as [RB-blocker's single-reach
   stop](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one) states.
 - **Target proof:** the request names the shard and the `(g, E)` of step 1's read.
 - **Action:** `TBD - BLOCKS EXECUTION`. The request is the deploy gate's
@@ -156,10 +158,10 @@
   when a record read issued after the outcome still names its tenure; a record naming the target at `E + 1` ends it
   `Deposed`, and the target's restart takes over.
   `restarting-transfer-refused`: the owner restarts once on its own tenure; the shard stays. The gate still holds
-  the handoff's action: an owner that restarted on its own tenure leaves a target that never serves at `E + 2`, so
-  the action never reads verified (`grade` in `failover/rollout/grade.rs`). It keeps its handoff slot, the gate
-  refuses a `Start` or `Rollback` `busy` while it stands, and once `{wave_progress_us}` passes the gate halts
-  `progress-unverified` ([RB-wave](RB-wave.md) step 5). Only an approved `Abandon` releases it
+  the handoff's action. While the restarted owner keeps the shard, the record names it at `E + 1` and the target
+  never serves, so the action does not read verified (`grade` in `failover/rollout/grade.rs`): it keeps its handoff
+  slot, the gate refuses a `Start` or `Rollback` `busy` while it stands, and once `{wave_progress_us}` passes the
+  gate halts `progress-unverified` ([RB-wave](RB-wave.md) step 5), and only an approved `Abandon` releases it
   ([RB-wave](RB-wave.md) step 7); for a live host whose action will not verify, the target proof of that abandon
   reads `TBD - BLOCKS EXECUTION`. The `Abandon` releases the action and leaves the halt latched (`Command::Abandon`
   in `failover/rollout/gate.rs`): once the gate reads `Halted` with `progress-unverified` it refuses every handoff
@@ -168,6 +170,11 @@
   the gate takes on an earlier tick than the `Abandon` is undone in that tick: the same halt latches again while
   the action stands unreleased. The same holds after `restarting-transfer-unknown` when the record still names the
   owner's tenure.
+  An owner that is lost after that restart ends all of this: the target, still the record's standby, takes the
+  shard over at `E + 2`, the attempt counter a completed transfer ends on, and the gate grades the target's entry
+  there as [step 4](#step-4-verify-the-target-serves)'s Deviation states. It halts `takeover` and keeps the slot
+  where the entry reads `entries.recovery.kind` `takeover`, and it releases the action on step 4's conditions, with
+  no `Abandon`, where the entry reads no kind, `restart` or `lineage`.
   `restarting-planned` is never this handoff's status. A transfer's withdrawal leads to `exited`,
   `restarting-transfer-refused` or `restarting-transfer-unknown` and to no other restart; the machine restarts
   `planned` only for a requested same-host restart or a roll (`Planned::withdrawn` in
@@ -230,10 +237,11 @@
   admitted generation and the entry stands at the record's tenure, halts `takeover` at any attempt counter above
   `E` (the Deviation below); `entries.recovery.outcome` `refused` or `entries.hold` `held` halts
   `restart-refused`; an `entries.withdrawal` other than `planned` halts `withdrawal`; and, once the record stands at
-  the admitted generation and at `E + 2` or above with the entry at the record's tenure, an `entries.retention`
-  with `first_damage` set, `suffix_damage` above 0 or `omitted` above 0 halts `load-damage`. So a target that reads
-  `serving` with a served count and one of these is not released: read those five fields with condition 4, and
-  follow [RB-wave](RB-wave.md) step 5 for the halt.
+  the admitted generation and at `E + 2` or above with the entry at the record's tenure, an `entries.load_refusal`,
+  or an `entries.retention` with `first_damage` set, `suffix_damage` above 0 or `omitted` above 0, halts
+  `load-damage`. So a target that reads `serving` with a served count and one of these is not released, and neither
+  is a target whose warm load ended refused, which holds and serves nothing: read those six fields with condition
+  4, and follow [RB-wave](RB-wave.md) step 5 for the halt.
 
   A target that completes no read at its tenure keeps `entries.served` at 0: the action then stays unreleased
   whatever else holds. Until its release the action keeps its slot, the gate refuses a `Start`, a `Rollback` and a
@@ -253,7 +261,10 @@
   a transfer write that did not commit (step 3), and was then lost: its named standby, the target, took the shard
   over. Above `E + 1` the kind is the gate's only reading of a takeover (`took_over` in
   `failover/rollout/grade.rs`): a target that took the shard over there and reports no `entries.recovery.kind`, or
-  that restarted after its takeover and reports `restart`, is released as a completed transfer's target is.
+  that restarted after its takeover and reports `restart` or `lineage`, is released as a completed transfer's
+  target is. That restart reads `lineage` where it preempted the former owner's recorded holder, as the restart
+  does that follows a takeover whose attempt ended behind its committed write, and `restart` where the target's own
+  pair already held.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** a second handoff once enrollment names the former owner standby.
 - **Evidence:** the target's entry and the record.
@@ -281,8 +292,10 @@
   5. Under the lock, read the zone's shard records ([reading a store record](README.md#reading-a-store-record)) and
      record which name the host owner and which name it standby.
      Where a record the host owns states single reach (`Reach::Instance` or `Reach::Attached`), or its reach is
-     unread, make no edit: release `{directory_lock}`, keep the records as evidence and escalate to
-     `{escalation_owner}`; such a shard has no standby to take its tenure.
+     unread, make no edit: release `{directory_lock}`; end the hold that check 1 turned on for this drain and read
+     it back off (`TBD - BLOCKS EXECUTION`, as the hold itself), leaving on a hold that stood before check 1 or
+     that another operation needs, and recording who keeps it and until when; keep the records as evidence and
+     escalate to `{escalation_owner}`; such a shard has no standby to take its tenure.
 
   The order is part of the proof. A handoff by steps 1 and 2 holds `{directory_lock}` from step 1's read of
   `{directory_file}` until step 2's decision is recorded, so the reads under the lock see every handoff admitted on

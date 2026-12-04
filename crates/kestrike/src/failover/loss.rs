@@ -49,11 +49,23 @@
 //!   generation's receipt only over a receipt that is not issued, so the receipt keeps the token until the volume it
 //!   made is recorded.
 //!   A create over a receipt that records its volume returns `Stale` once the shard record holds its generation.
+//! - SINGLE-REACH-LOSS: [`single_reach`] returns [`Decision::Provision`] for a record of `Instance` or `Attached`
+//!   reach only on [`Evidence`] of three forms: `OtherDevice` or `BlankDevice` read by the record's own
+//!   `(g, owner, E)` under its committed label; `Stopped` or `Terminated` for the record's binding, on `Instance`
+//!   reach; and loss of the active volume on `Attached` reach when the judgement reads the volume lost on a complete
+//!   view whose streak of complete views is at least `loss_run`, the caller's unread-shard count is zero on that
+//!   tick, the judgement's count of other impaired or lost volumes is zero, and the judgement's `(g, owner, E)`
+//!   matches the record's.
 
+use std::marker::PhantomData;
+
+use crate::failover::flip::next_generation;
 use crate::failover::records::{
-    CodecError, Layout, Namespace, Reach, Reader, Record, ShardRecord, SuccessorRule, VOLUME,
-    VolumeId, head,
+    CodecError, Host, Label, LabelState, Layout, Namespace, Reach, Reader, Record, ShardRecord,
+    SuccessorRule, TenureBinding, VOLUME, VolumeId, head,
 };
+use crate::failover::retire::Target;
+use crate::failover::zone_loop::evidence::InstanceState;
 use crate::net::ownership::{Shard, ShardGeneration};
 
 /// The control plane's evidence about one volume.
@@ -93,16 +105,180 @@ pub fn decide(record: &ShardRecord, evidence: (VolumeId, Health), others: usize)
     if record.reach != Reach::Shared || evidence != (record.active, Health::Lost) {
         return Decision::Retain;
     }
-    let request = ShardGeneration::new(record.generation.get() + 1)
-        .filter(|next| next.get() < u64::from(u32::MAX))
-        .map(|generation| Request {
-            namespace: record.namespace,
-            shard: record.shard,
-            generation,
-        });
-    match request {
+    match next(record) {
         Some(request) if others == 0 => Decision::Provision(request),
         request => Decision::Hold(request),
+    }
+}
+
+/// `next` returns the request for generation `g + 1` of `record` when `g + 1 <= 2^32 - 2`, the last generation a
+/// session activates, and `None` otherwise.
+fn next(record: &ShardRecord) -> Option<Request> {
+    next_generation(record).map(|generation| Request {
+        namespace: record.namespace,
+        shard: record.shard,
+        generation,
+    })
+}
+
+/// Loss evidence about the device of a single-reach shard. [`single_reach`] reads three forms: an open outcome
+/// with the shard record's label and the tenure of the bring-up that read the outcome; the control plane's state of
+/// one instance and execution incarnation; and the zone loop's judgement of one lost volume.
+///
+/// The external `compile_fail` doctests enforce the constructors' configuration boundary. `Evidence` is move-only
+/// and bound to its originating thread.
+///
+/// ```compile_fail,E0277
+/// # use kestrike::failover::loss::Evidence;
+/// fn sent<T: Send>() {}
+/// sent::<Evidence>();
+/// ```
+///
+/// ```compile_fail,E0277
+/// # use kestrike::failover::loss::Evidence;
+/// fn cloned<T: Clone>() {}
+/// cloned::<Evidence>();
+/// ```
+///
+/// ```
+/// # use kestrike::failover::loss::Evidence;
+/// let owner = Evidence::owner;
+/// ```
+///
+/// ```compile_fail,E0599
+/// # use kestrike::failover::loss::Evidence;
+/// let opened = Evidence::opened;
+/// ```
+///
+/// ```compile_fail,E0599
+/// # use kestrike::failover::loss::Evidence;
+/// let ended = Evidence::instance;
+/// ```
+///
+/// ```compile_fail,E0599
+/// # use kestrike::failover::loss::Evidence;
+/// let lost = Evidence::volume;
+/// ```
+#[derive(Debug)]
+pub struct Evidence {
+    form: Form,
+    unsent: PhantomData<*const ()>,
+}
+
+#[derive(Debug, Clone, Copy)]
+#[cfg_attr(not(any(test, kani)), expect(dead_code))]
+enum Form {
+    Opened {
+        label: Option<Label>,
+        tenure: Target,
+    },
+    Instance {
+        binding: TenureBinding,
+        state: InstanceState,
+    },
+    Volume {
+        volume: VolumeId,
+        others: usize,
+        tenure: Target,
+    },
+}
+
+impl Evidence {
+    #[cfg(any(test, kani))]
+    fn of(form: Form) -> Self {
+        Self {
+            form,
+            unsent: PhantomData,
+        }
+    }
+
+    /// `label` is the shard record's label when the bring-up of `tenure` read `outcome`. `opened` accepts
+    /// `OtherDevice` and `BlankDevice`.
+    ///
+    /// Public visibility makes `#[cfg(any(test, kani))]` the access boundary for the external `compile_fail`
+    /// doctest on [`Evidence`]. Removing the attribute lets the constructor compile, which fails the doctest.
+    #[cfg(any(test, kani))]
+    pub fn opened(
+        outcome: crate::storage::MetadataOutcome,
+        label: Option<Label>,
+        tenure: Target,
+    ) -> Option<Self> {
+        use crate::storage::MetadataOutcome;
+        let foreign = matches!(
+            outcome,
+            MetadataOutcome::OtherDevice | MetadataOutcome::BlankDevice
+        );
+        foreign.then(|| Self::of(Form::Opened { label, tenure }))
+    }
+
+    /// `state` is the control plane's state of the instance and execution incarnation that `binding` names.
+    #[cfg(any(test, kani))]
+    pub fn instance(binding: TenureBinding, state: InstanceState) -> Self {
+        Self::of(Form::Instance { binding, state })
+    }
+
+    /// `records` describes one shard; `unread` counts unread shards on the same zone-loop tick.
+    #[cfg(any(test, kani))]
+    pub fn volume(
+        records: &crate::failover::zone_loop::observe::ShardRecords,
+        loss_ticks: u32,
+        unread: usize,
+    ) -> Option<Self> {
+        let judged = &records.judgement;
+        let run = crate::failover::zone_loop::evidence::loss_run(loss_ticks);
+        let complete = crate::failover::zone_loop::plan::complete_loss(judged, run);
+        (complete && unread == 0).then(|| {
+            Self::of(Form::Volume {
+                volume: records.record.active,
+                others: judged.others,
+                tenure: Target::of(&records.record),
+            })
+        })
+    }
+
+    pub fn owner(&self) -> Option<Host> {
+        match self.form {
+            Form::Opened { tenure, .. } => Some(tenure.owner),
+            Form::Instance { .. } | Form::Volume { .. } => None,
+        }
+    }
+}
+
+pub fn single_reach(record: &ShardRecord, evidence: &Evidence) -> Decision {
+    let lost = match (record.reach, evidence.form) {
+        (Reach::Instance | Reach::Attached, Form::Opened { label, tenure }) => {
+            let committed = label.is_some_and(|label| label.state == LabelState::Committed);
+            committed && record.label == label && Target::of(record) == tenure
+        }
+        (Reach::Instance, Form::Instance { binding, state }) => {
+            let ended = matches!(state, InstanceState::Stopped | InstanceState::Terminated);
+            #[cfg(test)]
+            let ended = ended
+                || (tests::planted(tests::Plant::ProvisionsOnStopping)
+                    && state == InstanceState::Stopping);
+            let bound = record.binding == Some(binding);
+            #[cfg(test)]
+            let bound = bound
+                || (tests::planted(tests::Plant::ComparesInstanceAlone)
+                    && record
+                        .binding
+                        .is_some_and(|held| held.instance == binding.instance));
+            ended && bound
+        }
+        (
+            Reach::Attached,
+            Form::Volume {
+                volume,
+                others,
+                tenure,
+            },
+        ) => volume == record.active && others == 0 && Target::of(record) == tenure,
+        _ => false,
+    };
+    match (lost, next(record)) {
+        (false, _) => Decision::Retain,
+        (true, Some(request)) => Decision::Provision(request),
+        (true, None) => Decision::Hold(None),
     }
 }
 

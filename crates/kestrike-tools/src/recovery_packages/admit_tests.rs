@@ -2,7 +2,10 @@
 //! an admitted repeat's record, bound set and identity, a refusal's sentence, or the class of a fault,
 //! with the scratch directory as `{dir}`. Where the script's sentence holds the interpreter's reason
 //! behind `is unreadable: ` or `is not JSON: `, the case checks the script's sentence through that
-//! marker and the library's whole sentence from [`SENTENCES`] or [`REASONED`]. A row changes the
+//! marker and the library's whole sentence from [`SENTENCES`] or [`REASONED`]. For a receipt nested
+//! 1,000 levels deep and for 1,000 nested arrays the script refuses at its interpreter's recursion
+//! limit and the library reads the document: those two cases assert that a refusal is recorded and
+//! hold the library's own outcome. A row changes the
 //! inputs its name states; a row of [`ordered`] holds two defects, so its sentence shows which check
 //! runs first.
 
@@ -11,16 +14,17 @@ use std::path::Path;
 use super::{Repeat, admit, carried, complete, complete_lines, copied, lines, named, parse, stem};
 use crate::hardware_lane::artifact_name;
 use crate::heap::asked;
-use crate::hit_gate::run_support::parsed;
+use crate::hit_gate::run_support::{as_object_mut, at_mut, parsed};
 use crate::hit_gate::statistics::tests::granting;
 use crate::hit_gate::test_support::DIGEST;
 use crate::hit_gate::{Kind, Lane, Refusal};
 use crate::json::{self, Object, Value};
+use crate::measurement_frame::test_support::Opens;
 use crate::paths::tests::Scratch;
 use crate::recovery_packages::repeat_support::{
-    MANIFEST, MAPPINGS, RECORDED, REVISION, Run, SUMMARY, Written, base, campaign, counts, entry,
-    mappings, object, package, rewrite, row, run_id, stand_in, start, string, table, text,
-    write_run,
+    MANIFEST, MAPPINGS, RECORDED, REVISION, Row, Run, SUMMARY, Written, base, campaign, counts,
+    entry, mappings, object, package, rewrite, row, run_id, spelled, stand_in, start, string,
+    table, text, write_run,
 };
 use crate::recovery_packages::test_support::lines as example_lines;
 use crate::recovery_packages::{Injection, Lines};
@@ -54,6 +58,8 @@ fn raises(
 /// One repeat the builder writes, with the inputs its row's name states changed: the run, the files
 /// behind the write, the manifest (also handed to the builder where `built` holds), the package, the
 /// lane, the receipt's path as given, the repeat written and the repeat whose identity `admit` takes.
+/// A `pinned` case's row records the digests of the manifest parts and of the package handed to
+/// `admit`.
 struct Case {
     name: &'static str,
     package: &'static str,
@@ -61,6 +67,7 @@ struct Case {
     after: fn(&Written),
     manifest: fn(&mut Value),
     built: bool,
+    pinned: bool,
     spec: fn(&mut Object),
     lane: &'static Lane<'static>,
     path: fn(&Path) -> String,
@@ -69,7 +76,7 @@ struct Case {
 }
 
 fn receipt_path(directory: &Path) -> String {
-    format!("{}/receipt.json", directory.display())
+    format!("{}/receipt.json", spelled(directory))
 }
 
 fn case_of(name: &'static str) -> Case {
@@ -80,6 +87,7 @@ fn case_of(name: &'static str) -> Case {
         after: |_| {},
         manifest: |_| {},
         built: false,
+        pinned: false,
         spec: |_| {},
         lane: &stand_in,
         path: receipt_path,
@@ -88,14 +96,63 @@ fn case_of(name: &'static str) -> Case {
     }
 }
 
-fn digest(path: &Path) -> Value {
-    match std::fs::symlink_metadata(path) {
-        Ok(found) if found.file_type().is_symlink() => string("link"),
-        Ok(_) => string(&crate::python::hexdigest(
-            &std::fs::read(path).expect("the file reads"),
-        )),
-        Err(_) => Value::Null,
+fn tabled_case(row: Row) -> Case {
+    Case {
+        package: row.package,
+        build: row.build,
+        after: row.after,
+        ..case_of(row.name)
     }
+}
+
+fn digest(path: &Path) -> Value {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let opened = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path);
+    let mut file = match opened {
+        Ok(file) => file,
+        Err(error) if error.raw_os_error() == Some(libc::ELOOP) => return string("link"),
+        Err(error) if error.raw_os_error() == Some(libc::ENOENT) => return Value::Null,
+        Err(error) => panic!("{}: {error}", path.display()),
+    };
+    let status = file.metadata().expect("the opened entry has a status");
+    assert!(status.is_file(), "{} is a regular file", path.display());
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).expect("the file reads");
+    string(&crate::python::hexdigest(&bytes))
+}
+
+fn held_files(name: &str, written: &Written) {
+    let files = object([
+        ("receipt", digest(&written.receipt)),
+        ("stdout", digest(&written.stdout)),
+        ("stderr", digest(&written.stderr)),
+    ]);
+    let recorded = member(row(name), "files").expect("the row records its files");
+    assert_eq!(
+        json::line(&files),
+        json::line(recorded),
+        "{name}: the written files"
+    );
+}
+
+/// `read_parts` returns the parts of `document` that `admit` reads for the package `spec`: the
+/// manifest's platforms and the profile the package names, or `None` where the manifest holds no
+/// such member.
+fn read_parts(document: &Value, spec: &Object) -> Option<Value> {
+    let Some(Value::String(profile)) = spec.get("profile") else {
+        return None;
+    };
+    let Some(Value::Object(profiles)) = member(document, "profiles") else {
+        return None;
+    };
+    Some(object([
+        ("platforms", member(document, "platforms")?.clone()),
+        ("profile", profiles.get_text(profile)?.clone()),
+    ]))
 }
 
 /// `admitted` returns the outcome of admitting the repeat `case` writes into a new scratch directory,
@@ -114,19 +171,30 @@ fn admitted_in(scratch: &Scratch, case: &Case, name: &str) -> (Result<Repeat, Re
     }
     let written = write_run(&scratch.0, campaign(case.package), case.repeat, &run);
     (case.after)(&written);
-    let files = object([
-        ("receipt", digest(&written.receipt)),
-        ("stdout", digest(&written.stdout)),
-        ("stderr", digest(&written.stderr)),
-    ]);
-    let recorded = member(row(name), "files").expect("the row records its files");
-    assert_eq!(
-        json::line(&files),
-        json::line(recorded),
-        "{name}: the written files"
-    );
+    held_files(name, &written);
     let mut spec = package(&document, case.package);
     (case.spec)(&mut spec);
+    let handed = [
+        ("manifest", read_parts(&document, &spec)),
+        ("spec", Some(Value::Object(spec.clone()))),
+    ];
+    for (key, handed) in handed {
+        let pinned = member(row(name), key);
+        assert_eq!(
+            pinned.is_some(),
+            case.pinned,
+            "{name}: a pinned row holds its {key}"
+        );
+        if let Some(pinned) = pinned {
+            let handed = handed.expect("a pinned row's package names a profile of the manifest");
+            let digest = crate::python::hexdigest(json::line_sorted(&handed).as_bytes());
+            assert_eq!(
+                string(&digest),
+                *pinned,
+                "{name}: the {key} handed to admit"
+            );
+        }
+    }
     let path = Text::from((case.path)(&scratch.0));
     let identity = format!(
         "{}-{}-r{}",
@@ -143,7 +211,7 @@ fn admitted_in(scratch: &Scratch, case: &Case, name: &str) -> (Result<Repeat, Re
         &path,
         &Text::from(REVISION),
     );
-    (outcome, scratch.0.display().to_string())
+    (outcome, spelled(&scratch.0))
 }
 
 fn member<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
@@ -176,9 +244,10 @@ fn expanded(sentence: &str, directory: &str) -> String {
 }
 
 /// `refused_as` holds `refusal` to the recorded `template`, with `directory` in place of `{dir}` where
-/// one is given. Where the template holds a marker of [`REASONS`], the library's sentence starts with
-/// the expanded template through that marker and equals `whole`; otherwise it equals the expanded
-/// template.
+/// one is given. A row with `whole` holds the interpreter's reason behind the first marker of
+/// [`REASONS`] in its template: the library's sentence starts with the expanded template through that
+/// marker and equals `whole`. Every other row's sentence equals the expanded template, a marker that
+/// the sentence quotes included.
 fn refused_as(
     name: &str,
     refusal: &Refusal,
@@ -189,17 +258,43 @@ fn refused_as(
     assert_eq!(refusal.kind(), Kind::Refused, "{name}: {refusal}");
     let sentence = refusal.to_string();
     let expand = |text: &str| directory.map_or_else(|| text.to_owned(), |at| expanded(text, at));
-    match REASONS.iter().find_map(|reason| {
-        template
-            .find(reason)
-            .map(|at| &template[..at + reason.len()])
-    }) {
-        Some(head) => {
-            assert!(sentence.starts_with(&expand(head)), "{name}: {sentence}");
-            assert_eq!(Some(sentence), whole, "{name}");
-        }
-        None => assert_eq!(sentence, expand(template), "{name}"),
-    }
+    let Some(whole) = whole else {
+        assert_eq!(sentence, expand(template), "{name}");
+        return;
+    };
+    let head = REASONS
+        .iter()
+        .filter_map(|reason| {
+            template
+                .find(reason)
+                .map(|at| &template[..at + reason.len()])
+        })
+        .min_by_key(|head| head.len())
+        .unwrap_or_else(|| panic!("{name}: {template:?} holds a marker of a reason"));
+    assert!(sentence.starts_with(&expand(head)), "{name}: {sentence}");
+    assert_eq!(sentence, whole, "{name}");
+}
+
+/// The residual line quotes a marker from [`REASONS`] as witness text, so the template comparison
+/// must include the text after the marker.
+#[test]
+fn a_sentence_that_quotes_a_reason_marker_is_held_whole() {
+    let quoted = "the residual line does not carry the declared witness 'x is not JSON: y'";
+    let refusal = Refusal::refused(Text::from(quoted));
+    refused_as("quoted", &refusal, quoted, None, None);
+    let held = |template: &'static str, whole: Option<&'static str>| {
+        let refusal = refusal.clone();
+        std::panic::catch_unwind(move || {
+            refused_as("held", &refusal, template, None, whole.map(str::to_owned));
+        })
+        .is_ok()
+    };
+    let other = "the residual line does not carry the declared witness 'x is not JSON: z'";
+    assert!(!held(other, None));
+    assert!(held(other, Some(quoted)));
+    assert!(!held(other, Some(other)));
+    let unmarked = "the residual line does not carry the declared witness 'x'";
+    assert!(!held(unmarked, Some(quoted)));
 }
 
 #[test]
@@ -210,6 +305,16 @@ fn each_placeholder_of_a_sentence_takes_the_directory() {
         "at /d'e/a and \"/d'e/b\" and /d'e/c"
     );
     assert_eq!(expanded(sentence, "/d"), "at /d/a and '/d/b' and /d/c");
+}
+
+/// `spelled` returns a UTF-8 path's own text and panics for a path that holds the byte 0xFF, so a
+/// fixture names the path its files stand at.
+#[test]
+#[should_panic(expected = "is a path in UTF-8")]
+fn a_path_outside_utf8_has_no_spelling() {
+    use std::os::unix::ffi::OsStrExt;
+    assert_eq!(spelled(Path::new("/d/\u{e9}")), "/d/\u{e9}");
+    spelled(Path::new(std::ffi::OsStr::from_bytes(b"/d/\xff")));
 }
 
 fn agrees(name: &str, outcome: &Result<Repeat, Refusal>, directory: &str) {
@@ -261,13 +366,7 @@ fn each_row_of_the_table_is_refused_with_its_recorded_sentence() {
         .collect();
     assert_eq!(names, recorded);
     for tabled in rows {
-        let case = Case {
-            name: tabled.name,
-            package: tabled.package,
-            build: tabled.build,
-            after: tabled.after,
-            ..case_of(tabled.name)
-        };
+        let case = tabled_case(tabled);
         let name = format!("table/{}", case.name);
         let (outcome, directory) = admitted(&case, &name);
         assert!(member(row(&name), "refused").is_some(), "{name}");
@@ -360,7 +459,7 @@ fn unreadable(path: &Path) {
 }
 
 fn doubled(directory: &Path) -> String {
-    format!("{}//./receipt.json", directory.display())
+    format!("{}//./receipt.json", spelled(directory))
 }
 
 /// `printed` returns the four lines of repeat 1 of CR-1 in the run builder's order and appends `end`
@@ -674,6 +773,7 @@ fn further_shapes() -> Vec<Case> {
             manifest: |document| listed_roles(document, 2),
             spec: |spec| spec.insert("role", parsed("-1")),
             build: |run| run.edit = Some(|section| start(section, "role", parsed("-1"))),
+            pinned: true,
             ..case_of("a list of three roles read by -1")
         },
         Case {
@@ -721,17 +821,20 @@ fn further_shapes() -> Vec<Case> {
             ..case_of("an injection of a number")
         },
         Case {
+            manifest: |document| {
+                let Some(Value::Object(roles)) = cr1_profile(document).get_mut("roles") else {
+                    panic!("the profile's roles are an object");
+                };
+                let owner = roles.get("owner").expect("the owner role").clone();
+                roles.insert("0", owner);
+            },
             spec: |spec| spec.insert("role", Value::Integer(0_u64.into())),
             build: |run| {
                 run.edit = Some(|section| start(section, "role", Value::Integer(0_u64.into())));
             },
+            pinned: true,
             ..case_of("an integer role over an object of roles")
         },
-        Case {
-            after: |written| nested(&written.receipt, 999),
-            ..case_of("a receipt nested 1001 levels deep")
-        },
-        case_of("the admitted control of the nested receipts"),
         Case {
             after: |written| {
                 let data = std::fs::read(&written.stderr).expect("stderr reads");
@@ -741,9 +844,7 @@ fn further_shapes() -> Vec<Case> {
             ..case_of("a summary line behind a unit separator at the start of stderr")
         },
         Case {
-            manifest: |document| {
-                witnesses(document).extend([string("out=\u{fffd}"), string("err=\u{fffd}")]);
-            },
+            manifest: replaced,
             built: true,
             build: |run| {
                 run.edit = Some(|section| {
@@ -756,6 +857,7 @@ fn further_shapes() -> Vec<Case> {
                 appended(&written.stdout, b"out=\xff\n");
                 appended(&written.stderr, b"err=\xff\n");
             },
+            pinned: true,
             ..case_of("a replacement character in each artifact counted as a witness")
         },
         Case {
@@ -813,6 +915,101 @@ fn further_shapes() -> Vec<Case> {
 
 const OTHER: &str =
     "test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.50s";
+
+fn replaced(document: &mut Value) {
+    witnesses(document).extend([string("out=\u{fffd}"), string("err=\u{fffd}")]);
+}
+
+fn absent_witnesses(document: &mut Value, names: [&str; 2]) {
+    let declared = names.map(|name| (name, Value::Integer(1_u64.into())));
+    manifest_case(document).insert("witnesses", object(declared));
+}
+
+fn start_without_case(section: &mut Object) {
+    match entry(section).get_mut("start") {
+        Some(Value::Object(start)) => {
+            start.remove("case");
+        }
+        other => panic!("the start event is an object, not {other:?}"),
+    }
+}
+
+/// `follow` returns the recorder's final cases: a two-item summary starting with the printed summary, a
+/// declared witness that the receipt counts once more than the artifacts hold, an object of two
+/// absent witnesses in each order, and a package case of null beside a defect that `admit` checks
+/// before validating the case text and another that `admit` checks afterward.
+fn follow() -> Vec<Case> {
+    vec![
+        Case {
+            build: |run| {
+                run.edit = Some(|section| {
+                    let summary = vec![string(SUMMARY), Value::Integer(1_u64.into())];
+                    entry(section).insert("summary", Value::Array(summary));
+                });
+            },
+            ..case_of("a summary item that is no text behind the printed summary")
+        },
+        Case {
+            build: |run| {
+                run.edit = Some(|section| {
+                    let surrogate = Text::from_code_points([0xdc80]).expect("a code point");
+                    let summary = vec![string(SUMMARY), Value::String(surrogate)];
+                    entry(section).insert("summary", Value::Array(summary));
+                });
+            },
+            ..case_of("a summary item with a lone surrogate behind the printed summary")
+        },
+        Case {
+            manifest: replaced,
+            built: true,
+            build: |run| {
+                run.edit = Some(|section| {
+                    for (witness, count) in [("out=\u{fffd}", 2_u64), ("err=\u{fffd}", 1)] {
+                        counts(section).insert(witness, Value::Integer(count.into()));
+                    }
+                });
+            },
+            after: |written| {
+                appended(&written.stdout, b"out=\xff\n");
+                appended(&written.stderr, b"err=\xff\n");
+            },
+            pinned: true,
+            ..case_of("a replacement character counted twice by the receipt")
+        },
+        Case {
+            manifest: |document| {
+                absent_witnesses(document, ["an absent witness", "another absent witness"]);
+            },
+            pinned: true,
+            ..case_of("witnesses that are an object of two absent witnesses")
+        },
+        Case {
+            manifest: |document| {
+                absent_witnesses(document, ["another absent witness", "an absent witness"]);
+            },
+            pinned: true,
+            ..case_of("witnesses that are an object of two absent witnesses in the other order")
+        },
+        Case {
+            spec: |spec| spec.insert("case", Value::Null),
+            build: |run| {
+                run.edit = Some(|section| {
+                    start_without_case(section);
+                    mappings(section).remove("volume");
+                });
+            },
+            pinned: true,
+            ..case_of("a package case of null and no bound volume")
+        },
+        Case {
+            spec: |spec| spec.insert("case", Value::Null),
+            build: |run| run.edit = Some(start_without_case),
+            after: |written| std::fs::remove_file(&written.stdout).expect("stdout is removed"),
+            pinned: true,
+            ..case_of("a package case of null and no raw stdout artifact")
+        },
+    ]
+}
 
 fn both_summaries(section: &mut Object) {
     let summary = Value::Array(vec![string(SUMMARY), string(OTHER)]);
@@ -987,14 +1184,7 @@ fn manifest_faults() -> Vec<Case> {
         },
         Case {
             spec: |spec| spec.insert("case", Value::Null),
-            build: |run| {
-                run.edit = Some(|section| match entry(section).get_mut("start") {
-                    Some(Value::Object(start)) => {
-                        start.remove("case");
-                    }
-                    other => panic!("the start event is an object, not {other:?}"),
-                });
-            },
+            build: |run| run.edit = Some(start_without_case),
             ..case_of("a package case of null and a start without a case")
         },
         Case {
@@ -1052,6 +1242,7 @@ fn each_further_row_gives_the_scripts_outcome() {
         .chain(further_bindings())
         .chain(ordered())
         .chain(further_shapes())
+        .chain(follow())
         .collect();
     let mut expected: Vec<String> = recorded_rows("admit/")
         .into_iter()
@@ -1069,11 +1260,14 @@ fn each_further_row_gives_the_scripts_outcome() {
     }
 }
 
-/// Separate cases hold these rows, where the script and the library differ.
-const STATED: [&str; 3] = [
+/// Separate cases hold these rows: the first three where the script and the library differ, and the
+/// last two beside the nested receipt that the library admits, with the count of the lane's calls.
+const STATED: [&str; 5] = [
     "a receipt in UTF-16",
     "a list of profiles read by an integer",
     "a receipt nested 1000 levels deep",
+    "a receipt nested 1001 levels deep",
+    "the admitted control of the nested receipts",
 ];
 
 /// `checked` holds the outcome of the row `name` under `admit/` to the recorded one, and a fault to
@@ -1124,11 +1318,7 @@ fn a_scratch_name_that_holds_each_reason_marker_gives_the_recorded_refusals() {
         .into_iter()
         .find(|row| row.name == "a receipt with a repeated key")
         .expect("the table holds the row");
-    let repeated = Case {
-        build: tabled.build,
-        after: tabled.after,
-        ..case_of(tabled.name)
-    };
+    let repeated = tabled_case(tabled);
     let absent = faults()
         .into_iter()
         .find(|case| case.name == "an absent receipt")
@@ -1229,26 +1419,56 @@ fn a_refused_reservation_is_a_fault_that_names_its_text() {
     }
 }
 
+fn under<'a>(rows: &'a Object, prefix: &str) -> Vec<(&'a str, &'a Value)> {
+    rows.iter()
+        .filter_map(|(name, value)| {
+            let name = name
+                .to_str()
+                .unwrap_or_else(|| panic!("a recorded row's name is no UTF-8 text: {name:?}"));
+            name.strip_prefix(prefix).map(|name| (name, value))
+        })
+        .collect()
+}
+
 fn recorded_rows(prefix: &str) -> Vec<(&'static str, &'static Value)> {
     let Some(Value::Object(rows)) = member(&RECORDED, "rows") else {
         panic!("the recorded document holds its rows");
     };
-    let rows: Vec<_> = rows
-        .iter()
-        .filter_map(|(name, value)| {
-            name.to_str()?
-                .strip_prefix(prefix)
-                .map(|name| (name, value))
-        })
-        .collect();
+    let rows = under(rows, prefix);
     assert!(!rows.is_empty(), "{prefix}");
     rows
+}
+
+#[test]
+#[should_panic(expected = "a recorded row's name is no UTF-8 text")]
+fn a_row_name_with_a_lone_surrogate_fails_every_read_of_the_rows() {
+    let mut rows = Object::new();
+    rows.insert("admit/a row", Value::Null);
+    let surrogate = Text::from_code_points([0x61, 0xd800]).expect("code points");
+    rows.insert(surrogate, Value::Null);
+    under(&rows, "lines/");
 }
 
 fn text_of(value: &Value) -> &Text {
     match value {
         Value::String(text) => text,
         other => panic!("a text, not {other:?}"),
+    }
+}
+
+/// [`agrees`] and [`outcome_of`] read the member that fits the library's outcome, so a row that
+/// holds both a success expectation and a `refused` expectation can pass whichever one matches the
+/// result. Both helpers check `fault` only when those two members are absent.
+#[test]
+fn every_recorded_row_holds_one_outcome() {
+    let rows = recorded_rows("");
+    assert!(rows.len() > 200, "{} rows", rows.len());
+    for (name, recorded) in rows {
+        let held: Vec<&str> = ["admitted", "refused", "fault", "value"]
+            .into_iter()
+            .filter(|key| member(recorded, key).is_some())
+            .collect();
+        assert_eq!(held.len(), 1, "{name} holds {held:?}");
     }
 }
 
@@ -1404,11 +1624,19 @@ fn the_ranges_and_the_complete_lines_are_those_splitlines_gives_at_each_line_bre
         ranges(&[0x61, 0x2028, 0x85, 0x62, 0xa, 0x63]),
         [0..1, 4..4, 6..7]
     );
+    // Each empty line behind a lone line feed and behind CR LF starts behind that break's last byte.
+    assert_eq!(ranges(&[0xa, 0xa]), [0..0, 1..1]);
+    assert_eq!(ranges(&[0xd, 0xa, 0xd, 0xa]), [0..0, 2..2]);
+    assert_eq!(
+        ranges(&[0x61, 0xa, 0xa, 0x62, 0xd, 0xa, 0xd, 0xa, 0x63, 0xa]),
+        [0..1, 2..2, 3..4, 6..6, 8..9]
+    );
 }
 
 /// The byte total detects allocation requests that exceed the range's byte length in aggregate. The
-/// last range is `usize::MAX` bytes long, above a reservation's capacity limit, so `copied` returns
-/// `Kind::Fault` before calling the allocator.
+/// range `0..usize::MAX` is above a reservation's capacity limit, so `copied` returns `Kind::Fault`
+/// before calling the allocator. With no reservation granted, `copied` returns the same fault for a
+/// range of three bytes, and with one granted it returns the copy.
 #[test]
 fn a_copy_asks_for_exactly_the_bytes_of_its_range() {
     let codes = [u32::from(b'a'), 0xe9, 0xd800, 0x1_f600, u32::from(b'b')];
@@ -1429,15 +1657,27 @@ fn a_copy_asks_for_exactly_the_bytes_of_its_range() {
     let refusal = copied(&text, &(0..usize::MAX), "the bytes").expect_err("no such allocation");
     assert_eq!(refusal.kind(), Kind::Fault);
     assert_eq!(refusal.to_string(), "the bytes do not fit in memory");
-    let (short, long) = (Text::from("abc\n"), Text::from("abcdefghi\n"));
-    let (lines, few) = asked(|| complete_lines(&short));
-    assert_eq!(lines, [Text::from("abc")]);
-    let (lines, many) = asked(|| complete_lines(&long));
-    assert_eq!(lines, [Text::from("abcdefghi")]);
+    let refused = granting(0, || copied(&text, &(0..3), "the bytes"));
+    let refusal = refused.expect_err("the reservation of three bytes is refused");
+    assert_eq!(refusal.kind(), Kind::Fault);
+    assert_eq!(refusal.to_string(), "the bytes do not fit in memory");
+    let granted = granting(1, || copied(&text, &(0..3), "the bytes"));
+    assert_eq!(granted.expect("one grant"), Text::from("a\u{e9}"));
+    let asked_by = |text: &str, lines: &[&str]| {
+        let text = Text::from(text);
+        let (found, bytes) = asked(|| complete_lines(&text));
+        let lines: Vec<Text> = lines.iter().copied().map(Text::from).collect();
+        assert_eq!(found, lines);
+        bytes
+    };
+    let one = asked_by("abc\n", &["abc"]);
+    assert_eq!(asked_by("abcdefghi\n", &["abcdefghi"]), one + 6);
+    let two = asked_by("abc\nabcdefghi\n", &["abc", "abcdefghi"]);
+    let three = asked_by("abc\nabcdefghi\nabcde\n", &["abc", "abcdefghi", "abcde"]);
     assert_eq!(
-        few + 6,
-        many,
-        "a line of complete_lines takes its own bytes"
+        (two, three),
+        (one + 9, one + 9 + 5),
+        "each further line of complete_lines takes its own bytes"
     );
 }
 
@@ -1603,8 +1843,12 @@ fn lines_asks_for_the_same_bytes_whatever_the_count_of_lines_or_of_matches_in_a_
         measured(&entry, &stdout, &with(&noise, &stderr, "")),
         (Ok(moved), bytes)
     );
-    let again = "observe: retained x\n";
-    let twice = |count: usize| measured(&entry, &stdout, &with("", &stderr, &again.repeat(count)));
+    let again = |count: usize| -> String {
+        (0..count)
+            .map(|at| format!("observe: retained x{at}\n"))
+            .collect()
+    };
+    let twice = |count: usize| measured(&entry, &stdout, &with("", &stderr, &again(count)));
     let held = |count: usize| {
         Err(format!(
             "the raw stderr artifact holds {count} retained lines, not one"
@@ -1613,8 +1857,7 @@ fn lines_asks_for_the_same_bytes_whatever_the_count_of_lines_or_of_matches_in_a_
     let (few, few_bytes) = twice(9);
     assert_eq!(few, held(10));
     assert_eq!(twice(89), (held(90), few_bytes));
-    let printed =
-        |count: usize| measured(&entry, &with("", &stdout, &again.repeat(count)), &stderr);
+    let printed = |count: usize| measured(&entry, &with("", &stdout, &again(count)), &stderr);
     let on_stdout = Err("the raw stdout artifact holds a retained line".to_owned());
     let (one, one_bytes) = printed(1);
     assert_eq!(one, on_stdout);
@@ -1623,6 +1866,36 @@ fn lines_asks_for_the_same_bytes_whatever_the_count_of_lines_or_of_matches_in_a_
         few_bytes < 1024 && one_bytes < 1024,
         "{few_bytes} and {one_bytes} bytes asked for a refusal"
     );
+}
+
+/// One counter holds the retained-event count. The counter uses fixed space as the event count
+/// grows.
+#[test]
+fn the_events_of_one_name_are_counted_in_the_same_bytes_whatever_their_count() {
+    let (entry, stdout, stderr) = lines_input("lines/three observed events of one name");
+    let Some(Value::Array(events)) = entry.get("observed") else {
+        panic!("the row holds its observed events");
+    };
+    let further = |at: usize| {
+        object([
+            ("kind", string("observed")),
+            ("name", string("retained")),
+            ("detail", string(&format!("another detail {at}"))),
+        ])
+    };
+    let with = |count: usize| {
+        let mut events = events[..4].to_vec();
+        events.extend((1..count).map(further));
+        let mut entry = entry.clone();
+        entry.insert("observed", Value::Array(events));
+        let (found, bytes) = measured(&entry, &stdout, &stderr);
+        let sentence = format!(
+            "the receipt records {count} retained lines, not the one the raw stderr artifact holds"
+        );
+        assert_eq!(found, Err(sentence));
+        bytes
+    };
+    assert_eq!(with(10), with(99));
 }
 
 /// For a 1 MiB detail, the test allows fewer than 4096 extra bytes, ruling out a second full copy.
@@ -1987,7 +2260,11 @@ fn ordered() -> Vec<Case> {
 
 /// `FAULTS` maps each case name to the expected library error message when the script raises an
 /// exception other than its refusal.
-const FAULTS: [(&str, &str); 35] = [
+const FAULTS: [(&str, &str); 36] = [
+    (
+        "a package case of null and no raw stdout artifact",
+        "the package's case is no text: None",
+    ),
     (
         "a receipt that is a list",
         "the receipt has no item 'hardware': list",
@@ -2191,7 +2468,7 @@ fn the_lane_judges_the_one_receipt_under_the_manifest_digest_and_revision_once()
             &Text::from(digest.as_str()),
             &spec,
             &Text::from(run_id(name)),
-            &Text::from(written.receipt.display().to_string()),
+            &Text::from(spelled(&written.receipt)),
             &Text::from(revision.as_str()),
         );
         match name {
@@ -2239,7 +2516,7 @@ fn the_receipt_digest_is_of_the_bytes_the_lane_judged() {
         &Text::from(DIGEST),
         &package(&MANIFEST, "CR-1"),
         &Text::from(run_id("CR-1")),
-        &Text::from(written.receipt.display().to_string()),
+        &Text::from(spelled(&written.receipt)),
         &Text::from(REVISION),
     )
     .expect("the repeat is admitted");
@@ -2252,6 +2529,17 @@ fn the_receipt_digest_is_of_the_bytes_the_lane_judged() {
     assert_eq!(member(receipt, "sha256"), Some(&Value::String(first)));
 }
 
+/// `cased` returns a run of CR-1 under the committed manifest with the package's case set to
+/// `case_id`, which names the run's raw artifacts.
+fn cased(case_id: &str) -> Run {
+    let mut document = MANIFEST.clone();
+    let packages = at_mut(at_mut(&mut document, "packages"), "packages");
+    as_object_mut(at_mut(packages, "CR-1")).insert("case", string(case_id));
+    let mut run = Run::new("CR-1");
+    run.document = Some(document);
+    run
+}
+
 /// `write_run` refuses a case ID whose artifact name leaves its directory before it writes a file. In
 /// the control arm, the write to the same `escaped` path shows that the destination is writable.
 #[test]
@@ -2261,22 +2549,13 @@ fn the_run_builder_writes_inside_its_directory_alone() {
     for (directory, case_id, writes) in [
         (
             Scratch::new("recovery-admit"),
-            format!("{}/x", outside.0.display()),
+            format!("{}/x", spelled(&outside.0)),
             false,
         ),
         (Scratch::new("recovery-admit"), "x".to_owned(), true),
     ] {
         let target = if writes { &outside.0 } else { &directory.0 };
-        let mut document = MANIFEST.clone();
-        if let Value::Object(top) = &mut document
-            && let Some(Value::Object(packages)) = top.get_mut("packages")
-            && let Some(Value::Object(packages)) = packages.get_mut("packages")
-            && let Some(Value::Object(spec)) = packages.get_mut("CR-1")
-        {
-            spec.insert("case", string(&case_id));
-        }
-        let mut run = Run::new("CR-1");
-        run.document = Some(document);
+        let run = cased(&case_id);
         let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             write_run(target, campaign("CR-1"), 1, &run)
         }));
@@ -2306,16 +2585,7 @@ fn the_run_builder_refuses_each_artifact_name_that_is_no_single_name() {
         if inner {
             std::fs::create_dir(directory.0.join("x")).expect("the inner directory is made");
         }
-        let mut document = MANIFEST.clone();
-        if let Value::Object(top) = &mut document
-            && let Some(Value::Object(packages)) = top.get_mut("packages")
-            && let Some(Value::Object(packages)) = packages.get_mut("packages")
-            && let Some(Value::Object(spec)) = packages.get_mut("CR-1")
-        {
-            spec.insert("case", string(&case_id));
-        }
-        let mut run = Run::new("CR-1");
-        run.document = Some(document);
+        let run = cased(&case_id);
         let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             write_run(&directory.0, campaign("CR-1"), 1, &run)
         }));
@@ -2366,12 +2636,7 @@ fn a_nested_receipt_reaches_the_lane_within_the_readers_depth() {
         if let Some(depth) = depth {
             nested(&written.receipt, depth);
         }
-        let recorded = member(row(&row_name), "files").expect("the row records its files");
-        assert_eq!(
-            member(recorded, "receipt"),
-            Some(&digest(&written.receipt)),
-            "{name}"
-        );
+        held_files(&row_name, &written);
         CALLS.with(|count| count.set(0));
         let outcome = admit(
             &counting,
@@ -2379,12 +2644,12 @@ fn a_nested_receipt_reaches_the_lane_within_the_readers_depth() {
             &Text::from(DIGEST),
             &package(&MANIFEST, "CR-1"),
             &Text::from(run_id("CR-1")),
-            &Text::from(written.receipt.display().to_string()),
+            &Text::from(spelled(&written.receipt)),
             &Text::from(REVISION),
         );
         assert_eq!(CALLS.with(std::cell::Cell::get), calls, "{name}");
         let script_calls = member(row(&row_name), "lane_calls").expect("the row counts its calls");
-        let directory = scratch.0.display().to_string();
+        let directory = spelled(&scratch.0);
         if depth == Some(998) {
             assert_eq!(script_calls, &Value::Integer(0_u64.into()), "{name}");
             assert!(member(row(&row_name), "refused").is_some(), "{name}");
@@ -2426,9 +2691,22 @@ fn a_code_point_of_a_text_is_read_by_its_index_from_either_end() {
 #[test]
 fn an_assembly_fills_exactly_the_space_its_sizing_reserved() {
     for (first, second, joined) in [
-        (&[][..], &["x"][..], None),
-        (&["xy"][..], &["x"][..], None),
-        (&["x", "y"][..], &["x", "y"][..], Some("xy")),
+        (
+            &[][..],
+            &["x"][..],
+            Err("the pieces outgrow their reserved 0 bytes"),
+        ),
+        (
+            &["x"][..],
+            &["x", "y"][..],
+            Err("the pieces outgrow their reserved 1 bytes"),
+        ),
+        (
+            &["xy"][..],
+            &["x"][..],
+            Err("the pieces fill 1 of their reserved 2 bytes"),
+        ),
+        (&["x", "y"][..], &["x", "y"][..], Ok("xy")),
     ] {
         let calls = std::cell::Cell::new(0);
         let pieces = || {
@@ -2437,32 +2715,39 @@ fn an_assembly_fills_exactly_the_space_its_sizing_reserved() {
             pieces.iter().copied()
         };
         let found = super::assembled(pieces, "the pieces");
-        match joined {
-            Some(joined) => assert_eq!(found.expect(joined), joined),
-            None => assert_eq!(found.expect_err("a fault").kind(), Kind::Fault),
-        }
+        let found = found.map_err(|refusal| (refusal.kind(), refusal.to_string()));
+        let joined = joined
+            .map(str::to_owned)
+            .map_err(|sentence: &str| (Kind::Fault, sentence.to_owned()));
+        assert_eq!(found, joined);
     }
 }
 
 /// The decoded artifacts and their joined text each fill the capacity reserved for them: a
 /// replacement character takes three bytes, stripping removes each end's white space, and the join
 /// adds one line feed. Each length here is below 8 bytes, the least capacity a growing `Vec<u8>`
-/// takes, so a reservation that fell short would leave a capacity of 8 or more.
+/// takes, so a reservation that fell short would leave a capacity of 8 or more. Each call asks the
+/// allocator for the bytes of its text alone, so a copy made beside the reservation would show.
 #[test]
 fn each_decoded_text_fills_the_capacity_reserved_for_it() {
     for (raw, decoded) in [
         (&b"a\xffb"[..], "a\u{fffd}b"),
         (b" x\xff ", " x\u{fffd} "),
         (b"\xff\xfe", "\u{fffd}\u{fffd}"),
+        (b"abc", "abc"),
+        ("a\u{e9}\u{20ac}".as_bytes(), "a\u{e9}\u{20ac}"),
     ] {
-        let found = super::lossy(raw, "the raw bytes").expect("the reservation is granted");
+        let (found, bytes) = asked(|| super::lossy(raw, "the raw bytes"));
+        let found = found.expect("the reservation is granted");
         assert_eq!(found, String::from_utf8_lossy(raw), "{raw:?}");
         assert_eq!(found, decoded, "{raw:?}");
         assert_eq!(found.capacity(), found.len(), "{raw:?}");
+        assert_eq!(bytes, decoded.len(), "{raw:?}");
     }
-    let joined = super::output(" x\u{fffd} ", "\ty\n").expect("the reservation is granted");
+    let (joined, bytes) = asked(|| super::output(" x\u{fffd} ", "\ty\n"));
+    let joined = joined.expect("the reservation is granted");
     assert_eq!(joined, "x\u{fffd}\ny");
-    assert_eq!((joined.len(), joined.capacity()), (6, 6));
+    assert_eq!((joined.len(), joined.capacity(), bytes), (6, 6, 6));
 }
 
 #[test]
@@ -2476,71 +2761,6 @@ fn the_reads_of_both_artifacts_run_ahead_of_the_reservations() {
     agrees(name, &outcome, &directory);
 }
 
-/// `Opens` watches one directory for `IN_OPEN`, `IN_ACCESS` and `IN_CLOSE_NOWRITE` events. The queue
-/// merges an event into an identical event queued just before it, so an `IN_ACCESS` between two opens
-/// of one file keeps the two opens apart.
-struct Opens(std::fs::File);
-
-impl Opens {
-    fn of(directory: &Path) -> Self {
-        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-        use std::os::unix::ffi::OsStrExt;
-        let name = std::ffi::CString::new(directory.as_os_str().as_bytes())
-            .expect("a path without a NUL byte");
-        // SAFETY: `inotify_init1` takes these flags by value and returns a new descriptor that the
-        // caller owns.
-        let queue = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
-        assert!(
-            queue >= 0,
-            "inotify_init1: {}",
-            std::io::Error::last_os_error()
-        );
-        // SAFETY: `queue` is the open descriptor that `inotify_init1` returned, owned here alone.
-        let queue = unsafe { OwnedFd::from_raw_fd(queue) };
-        let events = libc::IN_OPEN | libc::IN_ACCESS | libc::IN_CLOSE_NOWRITE;
-        // SAFETY: `queue` is open, and `name` is a NUL-terminated string that outlives the call.
-        let watch = unsafe { libc::inotify_add_watch(queue.as_raw_fd(), name.as_ptr(), events) };
-        assert!(
-            watch >= 0,
-            "inotify_add_watch: {}",
-            std::io::Error::last_os_error()
-        );
-        Self(std::fs::File::from(queue))
-    }
-
-    /// `opened` returns the names of the entries opened since its last call, in order.
-    fn opened(&mut self) -> Vec<String> {
-        use std::io::Read;
-        let mut names = Vec::new();
-        let mut records = vec![0_u8; 1 << 16];
-        loop {
-            let read = match self.0.read(&mut records) {
-                Ok(read) => read,
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return names,
-                Err(error) => panic!("the watch's queue reads: {error}"),
-            };
-            assert!(read > 0, "the watch's queue ended");
-            let head = std::mem::size_of::<libc::inotify_event>();
-            let mut at = 0;
-            while at < read {
-                let field = |offset: usize| {
-                    let bytes = &records[at + offset..at + offset + 4];
-                    u32::from_ne_bytes(bytes.try_into().expect("four bytes"))
-                };
-                let mask = field(std::mem::offset_of!(libc::inotify_event, mask));
-                let length = usize::try_from(field(std::mem::offset_of!(libc::inotify_event, len)))
-                    .expect("a name length fits in usize");
-                let name = &records[at + head..at + head + length];
-                if mask & libc::IN_OPEN != 0 {
-                    let end = name.iter().position(|&byte| byte == 0).unwrap_or(length);
-                    names.push(String::from_utf8_lossy(&name[..end]).into_owned());
-                }
-                at += head + length;
-            }
-        }
-    }
-}
-
 #[test]
 fn an_admission_opens_each_of_its_three_files_once() {
     let scratch = Scratch::new("recovery-admit");
@@ -2549,14 +2769,14 @@ fn an_admission_opens_each_of_its_three_files_once() {
     let case_id = text(spec.get("case").expect("the package names its case"));
     let recorded = format!("artifact_name/{}", json::line(&string(case_id)));
     let stem = text(member(row(&recorded), "value").expect("the row holds the name"));
-    let mut opens = Opens::of(&scratch.0);
+    let mut opens = Opens::own(&scratch.0);
     let outcome = admit(
         &stand_in,
         &MANIFEST,
         &Text::from(DIGEST),
         &spec,
         &Text::from(run_id("CR-1")),
-        &Text::from(written.receipt.display().to_string()),
+        &Text::from(spelled(&written.receipt)),
         &Text::from(REVISION),
     );
     assert!(outcome.is_ok(), "{outcome:?}");

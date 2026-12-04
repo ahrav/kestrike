@@ -8,15 +8,17 @@ use sha2::{Digest, Sha256};
 use super::device::io_shape;
 use super::inputs::{Inputs, USAGE, Workload};
 use super::measure::{checked, finished, guarded, load_figures, published, sealed, sealed_by};
-use super::owner::{Cut, Opened, Shape};
+use super::owner::{Cut, Opened, Shape, cpus_of, startable};
 use super::owner_tests::Scratch;
 use super::phases::{Plan, Ran, five_phases};
 use super::phases_tests::{SAMPLES, TAPE, WARM_TAPE, plan, planned, ran};
 use super::record::{Provenance, Released, Unjudged, ended, identity};
+use super::shape::TABLE_DEPTH;
 use super::sim::Sim;
 use super::state;
 use super::tape::Tape;
 use super::tools::{Tools, judged, sha256_of, sha256_through, taped};
+use crate::storage::CpuSet;
 use crate::storage::owner_fixture::TestPlatform;
 
 pub(crate) fn variables(state: &Path) -> HashMap<String, String> {
@@ -45,7 +47,30 @@ pub(crate) fn variables(state: &Path) -> HashMap<String, String> {
 }
 
 fn read(variables: &HashMap<String, String>) -> Result<Inputs, String> {
-    Inputs::read(&|name| variables.get(name).cloned())
+    Inputs::read(&|name| variables.get(name).cloned().map(Into::into))
+}
+
+/// `run` executes on a scoped thread restricted to the first three CPUs in the caller's permitted set, or all of them if fewer than three are permitted. The caller retains its affinity mask.
+pub(crate) fn on_low_cpus<T: Send>(run: impl FnOnce() -> T + Send) -> T {
+    let masked = || {
+        let lowest: Vec<usize> = CpuSet::current().unwrap().cpus().take(3).collect();
+        let mask = CpuSet::from_cpus(&lowest).unwrap();
+        mask.apply_current().unwrap();
+        run()
+    };
+    std::thread::scope(|scope| match scope.spawn(masked).join() {
+        Ok(ran) => ran,
+        Err(panic) => std::panic::resume_unwind(panic),
+    })
+}
+
+#[test]
+fn a_run_on_low_cpus_holds_the_three_lowest_permitted_cpus_and_leaves_its_starter_s_mask() {
+    let permitted = CpuSet::current().unwrap();
+    let lowest: Vec<usize> = permitted.cpus().take(3).collect();
+    let held = on_low_cpus(|| CpuSet::current().unwrap());
+    assert_eq!(held, CpuSet::from_cpus(&lowest).unwrap());
+    assert_eq!(CpuSet::current().unwrap(), permitted);
 }
 
 pub(crate) fn inputs(state: &Path) -> Inputs {
@@ -197,9 +222,9 @@ pub(crate) const WORKLOAD: &str = r#"{"kind":"made","inputs":[],
 "rates":{"concurrency":2,"requests_per_second":3,"miss_share":0.25,"raw_flush":false},
 "durations":{"steady_s":2,"saturation_s":1,"restart_span_s":3,"refill_cap_s":60},"seeds":[6,5]}"#;
 
-const GOLDEN_WORKLOAD: &[u8] =
+pub(crate) const GOLDEN_WORKLOAD: &[u8] =
     include_bytes!("../../../../../../../kestrike-tools/tests/measure/workload.json");
-const WARM_WORKLOAD: &[u8] = include_bytes!("fixtures/workload.json");
+pub(crate) const WARM_WORKLOAD: &[u8] = include_bytes!("fixtures/workload.json");
 
 fn sized_as(plan: Plan) -> Plan {
     let keys = 8 + 2;
@@ -484,6 +509,8 @@ pub(crate) fn provenance() -> Provenance {
         teardown: None,
         unstopped: false,
         io: None,
+        shape: None,
+        cpus: cpus_of(Ok(CpuSet::from_cpus(&[0, 1, 2]).unwrap()), Ok(5)).unwrap(),
     }
 }
 
@@ -568,7 +595,12 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
         (&6.into(), &2.into(), &0.into())
     );
     assert!(record["verdict"].is_null() && record["cut"].is_null() && record["limit"].is_null());
+    assert_eq!(record.get("shape"), Some(&serde_json::Value::Null));
     assert_eq!(record["opens"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        record["cpus"],
+        serde_json::json!({"owner": 5, "recovery": 3})
+    );
     let filled = "wc_manifest_sha256: (manifest.as_ref().ok()).map(|manifest| manifest.sha256().to_owned()),";
     assert_eq!(include_str!("measure.rs").matches(filled).count(), 1);
     let words = std::fs::read_to_string(scratch.path().join("words")).unwrap();
@@ -903,7 +935,17 @@ fn a_cut_run_a_refused_release_and_a_failed_judge_end_with_exit_1_and_no_line() 
 #[test]
 fn the_identity_line_differs_in_each_of_run_cycle_byte_count_serial_and_namespace() {
     let scratch = Scratch::new();
-    let inputs = inputs(scratch.path());
+    let inputs = inputs(scratch.path()).base();
+    let whole = super::inputs::Base {
+        run: "made-run-1".to_owned(),
+        cycle: 0,
+        device: "/dev/nvme1n1".into(),
+        bytes: 1 << 30,
+        state: scratch.path().to_path_buf(),
+        limit_s: 600,
+        wc_manifest: "/etc/kestrike/wc.json".into(),
+    };
+    assert_eq!(inputs, whole);
     let line = identity(&inputs, "vol0abc", "nvme1n1");
     assert_eq!(
         line,
@@ -937,7 +979,7 @@ fn a_refused_input_is_named_before_any_effect() {
     let refusal = |name: &str, value: &str| {
         let mut changed = whole.clone();
         changed.insert(format!("KESTRIKE_CELL_{name}"), value.to_owned());
-        checked(&|name| changed.get(name).cloned()).err()
+        checked(&|name| changed.get(name).cloned().map(Into::into)).err()
     };
     for own in [
         "cell-tape",
@@ -956,7 +998,8 @@ fn a_refused_input_is_named_before_any_effect() {
         assert_eq!(refusal("TOP", inside), Some("KESTRIKE_CELL_TOP".to_owned()));
     }
     let before_us = monotonic_us();
-    let read = checked(&|name| whole.get(name).cloned()).ok().unwrap();
+    let read = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into)))
+        .unwrap_or_else(|why| panic!("{why}"));
     let after_us = monotonic_us();
     let first_us = read.plan.limit_us - 600 * 1_000_000;
     assert!((before_us..=after_us).contains(&first_us), "{first_us}");
@@ -978,7 +1021,7 @@ fn a_refused_input_is_named_before_any_effect() {
         "KESTRIKE_CELL_TARGETS".to_owned(),
         "/nonexistent/t".to_owned(),
     );
-    let refused = checked(&|name| candidate.get(name).cloned()).err();
+    let refused = checked(&|name| candidate.get(name).cloned().map(Into::into)).err();
     assert_eq!(refused, named("TARGETS"));
     let crowded = WORKLOAD
         .replace(
@@ -988,15 +1031,258 @@ fn a_refused_input_is_named_before_any_effect() {
         .replace("1048576", "1073741568")
         .replace(r#""concurrency":2"#, r#""concurrency":1"#);
     std::fs::write(&workload, crowded).unwrap();
-    let unplaced = checked(&|name| whole.get(name).cloned()).err().unwrap();
+    let unplaced = checked(&|name| whole.get(name).cloned().map(Into::into))
+        .err()
+        .unwrap();
     assert_eq!(unplaced, "KESTRIKE_CELL_WORKLOAD: keys: the entry cap");
     std::fs::write(&workload, "{").unwrap();
-    let malformed = checked(&|name| whole.get(name).cloned()).err().unwrap();
+    let malformed = checked(&|name| whole.get(name).cloned().map(Into::into))
+        .err()
+        .unwrap();
     assert!(
         malformed.starts_with("KESTRIKE_CELL_WORKLOAD: "),
         "{malformed}"
     );
     assert!(!state.exists());
+}
+
+/// The test isolates its affinity changes on a spawned thread, so the test runner's threads keep their CPU masks.
+#[test]
+fn the_input_check_gives_the_recovery_the_thread_s_cpus_less_the_owner_s_and_refuses_the_owner_s_cpu_alone()
+ {
+    let scratch = Scratch::new();
+    let state = scratch.path().join("state");
+    let mut whole = variables(&state);
+    let workload = scratch.path().join("workload.json");
+    std::fs::write(&workload, WORKLOAD).unwrap();
+    whole.insert(
+        "KESTRIKE_CELL_WORKLOAD".to_owned(),
+        workload.to_str().unwrap().to_owned(),
+    );
+    let check = || checked(&|name| whole.get(name).cloned().map(Into::into));
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                let permitted = CpuSet::current().unwrap();
+                let lowest: Vec<usize> = permitted.cpus().take(3).collect();
+                let mask = CpuSet::from_cpus(&lowest).unwrap();
+                mask.apply_current().unwrap();
+                let read = check().unwrap_or_else(|why| panic!("{why}"));
+                let cpus = (read.plan.shape.cpus).expect("the checked plan's shape holds the pair");
+                let owner = usize::try_from(cpus.owner()).unwrap();
+                let mut recovery = mask;
+                recovery.remove(owner);
+                assert!(mask.contains(owner), "{cpus:?} {mask:?}");
+                assert_eq!((cpus.recovery(), read.cpus), (recovery, cpus));
+                let tape = Tape::parse(TAPE).unwrap();
+                let sized = read.workload.sized(&read.plan, &tape).unwrap();
+                assert_eq!(sized.shape.cpus, Some(cpus));
+                let unset = Shape {
+                    cpus: None,
+                    ..read.plan.shape.clone()
+                };
+                let spare = recovery.cpus().next().unwrap();
+                let both = CpuSet::from_cpus(&[owner, spare]).unwrap();
+                let two = cpus_of(Ok(both), Ok(cpus.owner())).unwrap();
+                let of_two = Shape {
+                    cpus: Some(two),
+                    ..unset.clone()
+                };
+                let lone = CpuSet::from_cpus(&[spare]).unwrap();
+                let four = CpuSet::from_cpus(&[3, 7, 11, 200]).unwrap();
+                let of_four = Shape {
+                    cpus: Some(cpus_of(Ok(four), Ok(7)).unwrap()),
+                    ..unset.clone()
+                };
+                let three = CpuSet::from_cpus(&[3, 11, 200]).unwrap();
+                for (shape, held) in [(&unset, mask), (&of_two, lone), (&of_four, three)] {
+                    for warm in [false, true] {
+                        let (_, config, _) = shape.plan(warm).unwrap();
+                        assert_eq!(config.volume().recovery.cpus, held, "warm: {warm}");
+                    }
+                }
+                CpuSet::from_cpus(&[owner])
+                    .unwrap()
+                    .apply_current()
+                    .unwrap();
+                for (shape, warm) in [&read.plan.shape, &sized.shape]
+                    .into_iter()
+                    .flat_map(|shape| [(shape, false), (shape, true)])
+                {
+                    let (_, config, _) = shape.plan(warm).unwrap();
+                    assert_eq!(config.volume().recovery.cpus, recovery, "warm: {warm}");
+                }
+                let refused = check().err().unwrap();
+                let alone =
+                    format!("recovery-cpus: the thread may use the owner's CPU {owner} alone");
+                assert_eq!(refused, alone);
+                CpuSet::from_cpus(&[spare])
+                    .unwrap()
+                    .apply_current()
+                    .unwrap();
+                let moved =
+                    format!("recovery-cpus: the thread may use the owner's CPU {spare} alone");
+                assert_eq!(super::owner::cpus().err(), Some(moved));
+            })
+            .join()
+            .unwrap();
+    });
+    assert!(!state.exists());
+    let source = include_str!("measure.rs");
+    let from = source.find("pub(crate) fn checked(").unwrap();
+    let body = &source[from..];
+    let body = &body[..body.find("\n}\n").unwrap()];
+    let read_at = body.find("let cpus = cpus()?;").unwrap();
+    assert_eq!(body.matches("cpus()").count(), 1);
+    assert!(body.find("sha256_through(&file)").unwrap() < read_at);
+    let tail: Vec<&str> = body[read_at..].lines().take(4).collect();
+    let set = [
+        "let cpus = cpus()?;",
+        "    startable(&cpus)?;",
+        "    plan.shape.cpus = Some(cpus);",
+        "    Ok(Checked {",
+    ];
+    assert_eq!(tail, set);
+}
+
+#[test]
+fn an_owner_cpu_at_or_past_the_lcore_bound_is_refused_and_one_below_it_is_admitted() {
+    let bound = spdk_sys::RTE_MAX_LCORE;
+    let others = CpuSet::from_cpus(&[0, 1]).unwrap();
+    let pair = |owner| cpus_of(Ok(others), Ok(owner)).unwrap();
+    for owner in [bound, bound + 1, u32::MAX] {
+        let refused = format!(
+            "recovery-cpus: the thread runs on CPU {owner}, at or past the driver's lcore bound {bound}"
+        );
+        assert_eq!(startable(&pair(owner)), Err(refused));
+    }
+    assert_eq!(startable(&pair(bound - 1)), Ok(()));
+}
+
+#[test]
+fn under_one_mask_the_pair_s_owner_is_each_cpu_the_thread_is_moved_to() {
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                let permitted = CpuSet::current().unwrap();
+                let lowest: Vec<usize> = permitted.cpus().take(3).collect();
+                let mask = CpuSet::from_cpus(&lowest).unwrap();
+                assert!(mask.len() >= 2, "the thread may use {mask:?} alone");
+                // SAFETY: Any thread may call `sched_getcpu` to query its current CPU.
+                let running = || usize::try_from(unsafe { libc::sched_getcpu() }).ok();
+                for &target in &lowest {
+                    let mut recovery = mask;
+                    recovery.remove(target);
+                    let turn = || {
+                        CpuSet::from_cpus(&[target])
+                            .unwrap()
+                            .apply_current()
+                            .unwrap();
+                        mask.apply_current().unwrap();
+                        let (before, read, after) = (running(), super::owner::cpus(), running());
+                        (before == Some(target) && after == Some(target)).then_some(read)
+                    };
+                    let held: Vec<_> = (0..512)
+                        .filter_map(|_| turn())
+                        .take(8)
+                        .map(|read| read.unwrap_or_else(|why| panic!("{why}")))
+                        .collect();
+                    let stayed = held.len();
+                    assert_eq!(stayed, 8, "{stayed} of 512 turns stayed on CPU {target}");
+                    let named = |owner: u32| usize::try_from(owner) == Ok(target);
+                    let others = (held.iter()).filter(|pair| !named(pair.owner())).count();
+                    assert!(
+                        others < 2,
+                        "{others} of eight turns on CPU {target} name another owner"
+                    );
+                    for pair in held.iter().filter(|pair| named(pair.owner())) {
+                        assert_eq!(pair.recovery(), recovery, "{mask:?}");
+                    }
+                }
+            })
+            .join()
+            .unwrap();
+    });
+}
+
+#[test]
+fn the_pair_is_the_cpu_and_the_set_less_it_and_an_empty_remainder_or_a_failed_read_is_refused() {
+    let set = |cpus: &[usize]| CpuSet::from_cpus(cpus).unwrap();
+    let failed = || std::io::Error::from_raw_os_error(libc::EINVAL);
+    let pair = |set, cpu| cpus_of(set, cpu).map(|pair| (pair.owner(), pair.recovery()));
+    assert_eq!(pair(Ok(set(&[2, 3])), Ok(3)), Ok((3, set(&[2]))));
+    assert_eq!(pair(Ok(set(&[0, 4, 9])), Ok(4)), Ok((4, set(&[0, 9]))));
+    assert_eq!(pair(Ok(set(&[0, 1])), Ok(7)), Ok((7, set(&[0, 1]))));
+    assert_eq!(pair(Ok(set(&[5])), Ok(1024)), Ok((1024, set(&[5]))));
+    let ends = set(&[0, 1023]);
+    assert_eq!(pair(Ok(ends), Ok(1024)), Ok((1024, ends)));
+    assert_eq!(pair(Ok(ends), Ok(u32::MAX)), Ok((u32::MAX, ends)));
+    let alone = cpus_of(Ok(set(&[6])), Ok(6)).unwrap_err();
+    assert_eq!(
+        alone,
+        "recovery-cpus: the thread may use the owner's CPU 6 alone"
+    );
+    let unread = cpus_of(Err(failed()), Ok(6)).unwrap_err();
+    assert!(
+        unread.starts_with("recovery-cpus: the read of the thread's permitted CPUs: "),
+        "{unread}"
+    );
+    let unread = cpus_of(Ok(set(&[0, 1])), Err(failed())).unwrap_err();
+    assert!(
+        unread.starts_with("recovery-cpus: the read of the thread's CPU: "),
+        "{unread}"
+    );
+    let source = include_str!("owner.rs");
+    let from = source.find("pub(crate) fn cpus() -> Result<Cpus, String> {\n");
+    let body = &source[from.unwrap()..];
+    let body = &body[..body.find("\n}\n").unwrap()];
+    let code = (body.lines().skip(1)).filter(|line| !line.trim_start().starts_with("//"));
+    let read = [
+        "    let set = CpuSet::current();",
+        "    let cpu = unsafe { libc::sched_getcpu() };",
+        "    let cpu = u32::try_from(cpu).map_err(|_| std::io::Error::last_os_error());",
+        "    cpus_of(set, cpu)",
+    ];
+    assert_eq!(code.collect::<Vec<_>>(), read);
+}
+
+#[test]
+fn the_usage_text_states_the_cpu_policy_with_the_refusal_s_word_and_the_record_s_key() {
+    let alone = cpus_of(Ok(CpuSet::from_cpus(&[6]).unwrap()), Ok(6)).unwrap_err();
+    let word = alone.split(':').next().unwrap();
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let unbound = Err("bind: Posture".to_owned());
+    let judge = || Ok::<_, Unjudged>(Vec::new());
+    let own = Provenance {
+        cpus: cpus_of(Ok(CpuSet::from_cpus(&[4, 9]).unwrap()), Ok(9)).unwrap(),
+        ..provenance()
+    };
+    let end = ended((&inputs, "made"), unbound, released(), judge, own);
+    let pair = serde_json::json!({"owner": 9, "recovery": 1});
+    let record = end.record.as_object().unwrap();
+    let keys: Vec<&String> = (record.iter())
+        .filter(|(_, value)| **value == pair)
+        .map(|(key, _)| key)
+        .collect();
+    assert_eq!(keys, ["cpus"]);
+    let sentence = format!(
+        "\nThe recovery helpers and the warm load's scoped workers are placed on the CPUs the invoking thread may use, less
+the CPU it runs on at the input check, which the driver's environment pins the owner to; a scoped worker's
+placement is best effort. A thread that may use that CPU alone is refused with {word} at the input check,
+ahead of the state directory's creation, and RECORD states that CPU and the count of the others under {}.\n",
+        keys[0]
+    );
+    assert_eq!(USAGE.matches(&sentence).count(), 1, "{sentence}");
+    let lcores = spdk_sys::RTE_MAX_LCORE;
+    let beyond = cpus_of(Ok(CpuSet::from_cpus(&[0]).unwrap()), Ok(lcores)).unwrap();
+    let past = startable(&beyond).unwrap_err();
+    assert_eq!(past.split(':').next(), Some(word));
+    let bound = format!(
+        "\nThe driver's environment starts on a CPU below {lcores}, its lcore bound: a thread that runs on CPU {lcores} or above at the input
+check is refused there with {word}, ahead of the state directory's creation.\n"
+    );
+    assert_eq!(USAGE.matches(&bound).count(), 1, "{bound}");
 }
 
 /// The fixture tape's header holds the digest of the fixture workload file, its kind and one of its seeds, and the file's plan is the one the warm five-phase test runs.
@@ -1156,7 +1442,8 @@ fn the_judge_starts_behind_published_samples_and_counts_only_inside_the_limit() 
 #[test]
 fn the_record_and_the_usage_text_state_the_io_bounds_of_an_attach() {
     let storage = plan().shape.storage(false).unwrap();
-    let io = io_shape(&storage).unwrap();
+    let arena = plan().shape.arena(TestPlatform::heap(4096));
+    let io = io_shape(&storage, &arena, TABLE_DEPTH).unwrap();
     let expected = serde_json::json!({
         "table_depth": 8,
         "queue_depth_requested": 10,
@@ -1210,12 +1497,13 @@ fn the_record_and_the_usage_text_state_the_io_bounds_of_an_attach() {
 #[test]
 fn the_record_line_stays_within_4096_bytes_whatever_a_step_reports() {
     let storage = plan().shape.storage(false).unwrap();
+    let arena = plan().shape.arena(TestPlatform::heap(4096));
     let scratch = Scratch::new();
     let inputs = inputs(scratch.path());
     let ran = whole(&scratch);
     let long = "\u{e9}".repeat(40_000);
     let noted = Provenance {
-        io: io_shape(&storage).ok(),
+        io: io_shape(&storage, &arena, TABLE_DEPTH).ok(),
         limit_reached: true,
         unstopped: true,
         teardown: Some(long.clone()),
@@ -1240,7 +1528,7 @@ fn the_record_line_stays_within_4096_bytes_whatever_a_step_reports() {
         );
     }
     let judged = Provenance {
-        io: io_shape(&storage).ok(),
+        io: io_shape(&storage, &arena, TABLE_DEPTH).ok(),
         ..provenance()
     };
     let judge = || Err(unjudged(long.clone()));
@@ -1260,13 +1548,14 @@ fn the_record_line_stays_within_4096_bytes_whatever_a_step_reports() {
 #[test]
 fn the_record_line_stays_within_4096_bytes_where_every_note_is_escaped() {
     let storage = plan().shape.storage(false).unwrap();
+    let arena = plan().shape.arena(TestPlatform::heap(4096));
     let scratch = Scratch::new();
     let inputs = inputs(scratch.path());
     let unstarted = || -> Result<Vec<String>, Unjudged> { panic!("the judge started") };
     for (one, width) in [("\u{1}", 6), ("\"", 2), ("\\", 2), ("\n", 2), ("\u{e9}", 2)] {
         let long = one.repeat(40_000);
         let noted = Provenance {
-            io: io_shape(&storage).ok(),
+            io: io_shape(&storage, &arena, TABLE_DEPTH).ok(),
             limit_reached: true,
             unstopped: true,
             teardown: Some(long.clone()),

@@ -3,13 +3,13 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 18 |
+| Revision | 20 |
 | Status | DRAFT |
 | Outcome | A shard that needs only a standby keeps serving without one, in a named state. A shard with a fresh need, whose owner was lost, has no serving owner until the census admits a fresh host for it: that outage is the expected reading and no part of a met outcome. The census admits each once the cap is raised or an entry is released by its recorded rule; no entry is evicted. A shard whose candidates fail another of the planner's checks then reads that blocker, which the full census had masked, and the procedure the Verification row names for that blocker takes it from there. A shard whose enrollment names no blocker shows its host-side blocker where it has one, which the full census had masked as well, and the procedure step 3's Deviation opens for that blocker takes it from there. A shard whose owner reads lost and that the raise leaves `Protected` with `QuorumUnreachable` goes by the procedure step 3's Deviation opens for that blocker. |
 | Applies to / excludes | A zone whose standby census lists `population_cap` shards; a configured cap below the zone's shard count; and a census that is full under a cap at or above the directory's shard count, where `cap_below` reads null because entries of shards the directory does not list hold places (step 3). Excludes a shard with a slot that cannot attach ([RB-attach-slots](RB-attach-slots.md)). |
 | Entry conditions | One of the entry points below. |
 | Global abort | A step would remove a census entry by hand or edit the census record. |
-| Required access | `{state_dir}`, `{config}` and control of the unit `kestrike-reconciler` on `{reconciler_host}`; for step 3 the zone's directory lock `{directory_lock}` and `{directory_file}`, its modification time and its `version` for the target proof; `{store_read_role}` (the census read of step 1 and the shard and volume records of step 2); `{report_viewer}` (the owner entries of step 2); for step 3's read of the planner's other checks, what the capacity proof of [RB-host-replacement](RB-host-replacement.md#the-capacity-proof-of-step-4) reads: the content of `{directory_file}`, `{store_read_role}` for the shard, volume and census records and the replacement receipts, `{report_viewer}` for the candidates' reports, and `{ec2_read_role}` for its instance and attachment reads; for step 3's check that no deploy work is in flight, the read of each command's decision and of the gate's unreleased actions, as [RB-wave](RB-wave.md)'s row names it, and of the installed release's color order and its colors done: `TBD - BLOCKS EXECUTION`; and where that check passes on a non-null `gate`, the controller's stop of the zone's deploy dispatch, `{controller_stop}`, and its resume. |
+| Required access | `{state_dir}`, `{config}` and control of the unit `kestrike-reconciler` on `{reconciler_host}`; for step 3 the zone's directory lock `{directory_lock}` and `{directory_file}`, its modification time and its `version` for the target proof; `{store_read_role}` (the census read of step 1 and the shard and volume records of step 2); `{report_viewer}` (the owner entries of step 2); for step 3's read of the planner's other checks, what the capacity proof of [RB-host-replacement](RB-host-replacement.md#the-capacity-proof-of-step-4) reads: the content of `{directory_file}`, `{store_read_role}` for the shard, volume and census records and the replacement receipts, `{report_viewer}` for the candidates' reports, and `{ec2_read_role}` for its instance and attachment reads; for step 3's check that no deploy work is in flight, the read of each command's decision and of the gate's unreleased actions, as [RB-wave](RB-wave.md)'s row names it, and of the installed release's color order and its colors done: `TBD - BLOCKS EXECUTION`; and where that check passes on a non-null `gate`, the controller's stop of the zone's deploy dispatch, `{controller_stop}`, and its resume, and the read of whether that dispatch is already stopped and of the procedure that stopped it: `TBD - BLOCKS EXECUTION`; and on a non-null `gate` the read of the controller's action log for each `Abandon` it sent for the zone, as [RB-emergency-stop](RB-emergency-stop.md) step 1 reads it: `TBD - BLOCKS EXECUTION`. |
 | Decision authority | `{oncall}` reads; `{oncall}` and `{approver}` change the cap. |
 | Highest effect and overlays | IRREVERSIBLE, TWO-PERSON-REQUIRED (step 3) |
 | Execution ownership | `{oncall}` executes. |
@@ -139,16 +139,45 @@
   `gate.state` `Idle`, which the gate gives only while no wave is installed and no action is unreleased
   (`Gate::advance`); and on `gate.state` `Done` where the controller's record shows the installed color to be the
   last of its release's color order and no action is unreleased. On each, every command the controller sent has
-  its decision read. That read holds for its tick alone. A `gate` that reads null needs no more: the loop then holds
+  its decision read. On a non-null `gate` the check asks one thing more: no emergency stop of the zone waits at
+  its accounts ([RB-emergency-stop](RB-emergency-stop.md) step 4). The gate's state does not show that:
+  `Gate::unreleased` leaves out an abandoned action, so the gate reads `Idle` or `Done` while a request of that
+  action can still withdraw its owner, and that runbook keeps the zone's dispatch stopped until each abandoned
+  action is accounted for. An `Abandon` needs no emergency stop: the controller can send one by itself, and it
+  frees the action's slot and cancels no request ([RB-emergency-stop](RB-emergency-stop.md) step 1). So the check
+  also reads the controller's action log for every `Abandon` it sent for the zone: `TBD - BLOCKS EXECUTION`, as
+  that step reads it. Each is accounted for where the evidence of a run of RB-emergency-stop step 4 holds a proof
+  for its action, where the evidence of [RB-wave](RB-wave.md) step 7 holds the target proof it was sent under, or
+  where one of the three proofs of RB-emergency-stop step 4's Action shows for its action now. One that is not is
+  an abandoned action whose request can still withdraw its owner: stop here and return once such a proof shows.
+  That read holds for its tick alone. A `gate` that reads null needs no more: the loop then holds
   no deploy phase and refuses every command. While `gate` reads non-null the loop accepts a controller's command at
   any time and decides it on a later tick (`ZoneLoop::command`), so a `Start` sent after the read is either
   discarded undecided by the restart, or decided first, and the restart then finds a wave in flight. Where the
-  check passes on a non-null `gate`, stop the zone's deploy dispatch at the controller with `{controller_stop}`, as
-  [RB-emergency-stop](RB-emergency-stop.md) step 1 names it, and take the check again on the document of a tick
-  after the stop, with the decision read of every command sent before the stop. Keep the dispatch stopped through
-  the restart and resume it after the first document that follows. Where the second check does not pass, a command
-  went out ahead of the stop: this step has sent no `Abandon`, so resume the dispatch, stop here and return as the
-  end of this paragraph states. A gate that installed a wave keeps one installed and never reads `Idle` again in that
+  check passes on a non-null `gate`, read first whether the zone's dispatch is already stopped and which
+  procedure stopped it: `TBD - BLOCKS EXECUTION` (the read is the controller's, whose contract
+  [RB-emergency-stop](RB-emergency-stop.md)'s Required access leaves open). Where another procedure stopped it,
+  stop here and leave it stopped: that procedure resumes the dispatch by its own rule, as RB-emergency-stop does
+  only after its step 4's accounts. Otherwise stop the zone's deploy dispatch at the controller with
+  `{controller_stop}`, as [RB-emergency-stop](RB-emergency-stop.md) step 1 names it, and take the check again on
+  a document that follows the deploy phase which decided the last command sent before the stop, with the decision
+  read of every command sent before the stop. A document's `gate` is the outcome of the last deploy phase that ran
+  before its tick (`fn status` in `failover/zone_loop/deploy.rs`), so the document of the tick whose deploy phase
+  decides a command still shows the gate from before it, and a tick after the stop is not enough. An accepted
+  `Start`, `Rollback` or `Handoff` among those decisions fails the second check, whatever the document reads.
+  The decision reads the same where the command installed a wave or admitted a transfer and where it repeats one
+  the gate already holds: the gate accepts a `Start` or `Rollback` of the installed release under the installed
+  authorization, or of an earlier color of that release, and changes nothing, and it answers a repeated `Handoff`
+  with the action its first copy admitted (`Gate::start`, `Gate::command`). `status.json` prints neither the
+  release nor the color, so this step does not tell a repeat from an install and fails on both. An accepted
+  `Abandon` among those decisions is one of that read, and the second check passes only where it is accounted
+  for. Keep the
+  dispatch stopped through the restart and resume the dispatch from the stop this step set after the first
+  document that follows. Where the second check does not pass, a command went out ahead of the stop: this step has
+  sent no `Abandon`, so resume the dispatch from the stop this step set, stop here and return as the end of this
+  paragraph states. A repeat leaves the
+  gate as the first check read it, so behind one that return is due at once and the repeat costs one more pass of
+  this step. A gate that installed a wave keeps one installed and never reads `Idle` again in that
   process: once the installed color settles it reads `Done`, after an earlier color as after the last, unless a
   latched halt or a hold input reads first, and `status.json` prints neither the release nor the color. The
   restart discards the loop's command queue and starts a new gate, which rebuilds the admitted actions from the
@@ -176,8 +205,12 @@
   its configuration once, at its start ([the reconciler guide](../../agents/reconciler.md#configuration-file)).
   Whatever `cap_below` reads, the new value is at least the directory's shard count plus the entries of shards the
   directory does not list that the census keeps. The cap counts every entry, those among them (What the code
-  does). `census` less the shard rows that print a `target` is the number of all unlisted entries, those the
-  census's own rule frees included: it bounds the kept ones from above and does not count them. An unlisted
+  does). On a document with no `Unobserved` row, `census` less the shard rows that print a `target` is the number
+  of all unlisted entries, those the census's own rule frees included: it bounds the kept ones from above and
+  does not count them. An `Unobserved` row prints a null `target` whatever entry its shard holds (`plan` in
+  `failover/zone_loop/plan.rs`), and this step's target proof admits one of source `Store`: there the difference
+  reads above that number by one for each such row whose shard holds an entry, so on such a document take the
+  number from the census record's read below alone. An unlisted
   entry beside a shard record of shared reach that the rule frees is no reason for a raise. Each tick that plans steps gives one unlisted entry a
   release step, and the turns run over every unlisted entry in shard order, the kept ones included: over an
   unchanged census, `n` such ticks in a row give each of `n` unlisted entries one turn (`Zone::release_outside`
@@ -206,7 +239,8 @@
   This step takes no smaller value, because the operator cannot fix which shards a smaller one admits. Each tick
   the plan takes the shards that have no census entry in its own order: a fresh need first, then the longer
   `exposure_us`, then the owner with more shards past `E = 0` that lack a live named standby whose pair is
-  enrolled, then the lower shard number.
+  enrolled, then the lower shard number. The owner's count takes its shards past `E = 0` that `Zone::protected`
+  reads unprotected, which leaves out every shard of `Instance` or `Attached` reach.
   Each one whose candidate passes the planner's other checks takes a place, until the census reaches the cap
   (`plan` and `Zone::admit` in `failover/zone_loop/plan.rs`). A shard that comes to need a standby between the
   approver's read and the restart, or after it, takes its turn in that order, a fresh need ahead of every row read

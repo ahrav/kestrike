@@ -9,8 +9,8 @@
 //! operation's first message. [`Op::answer`] sends the reply to the pending request and waits, up to [`WAIT`], for
 //! the next message: a request, or the operation's result. The replay thread waits for each message and the
 //! operation waits for each reply, so each production request falls on the step that answers it. [`Op::read_of`]
-//! and [`Op::write_of`] match the pending request against the record a model step names, and [`Op::call`] matches a
-//! pending provider create.
+//! and [`Op::write_of`] match the pending request against the record a model step names, [`Op::call`] matches a
+//! pending provider create, and [`Op::asked`] a pending device wait.
 //!
 //! # Traces
 //!
@@ -26,6 +26,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use crate::failover::evidence::Registrant;
 use crate::failover::loss::{CreateError, Provider};
 use crate::failover::records::{Layout, Namespace, VolumeId};
 use crate::storage::store::sim::NAMESPACE;
@@ -36,11 +37,12 @@ use crate::storage::store::{Item, Key, Outcome, Store, Unavailable, Write};
 pub(in crate::failover) const WAIT: Duration = Duration::from_secs(20);
 
 /// What an operation's thread sends the thread that holds the store: a store request, a provider create with its
-/// token and layout, or the operation's result string.
+/// token and layout, a wait of its device half, or the operation's result string.
 pub(in crate::failover) enum Message {
     Read(Key),
     Write(Key, Write),
     Call(String, Layout),
+    Device(Asked),
     Done(String),
 }
 
@@ -48,6 +50,23 @@ pub(in crate::failover) enum Reply {
     Read(Result<Option<Item>, Unavailable>),
     Write(Outcome),
     Call(Result<VolumeId, CreateError>),
+    Device(Shown),
+}
+
+/// A wait of an operation's device half: the device call it stands before, by the name the operation gives it,
+/// and every device event the operation's driver double logged so far, in order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::failover) struct Asked {
+    pub(in crate::failover) call: &'static str,
+    pub(in crate::failover) log: Vec<String>,
+}
+
+/// The answer to a device wait: the registrant table and reservation type the call's commands execute on, `None` to
+/// keep the table the operation's driver double holds, and whether the call's first command fails.
+#[derive(Debug, Clone, Default)]
+pub(in crate::failover) struct Shown {
+    pub(in crate::failover) table: Option<(Vec<Registrant>, u8)>,
+    pub(in crate::failover) fails: bool,
 }
 
 /// The store and the provider of one operation: each store request and each provider create crosses the channel and
@@ -65,6 +84,17 @@ impl Proxy {
         Self {
             calls,
             replies: Rc::new(replies),
+        }
+    }
+}
+
+impl Proxy {
+    /// Sends the device wait `asked` and blocks for its answer, `None` once the thread that answers dropped its end.
+    pub(in crate::failover) fn device(&self, asked: Asked) -> Option<Shown> {
+        let _ = self.calls.send(Message::Device(asked));
+        match self.replies.recv() {
+            Ok(Reply::Device(shown)) => Some(shown),
+            _ => None,
         }
     }
 }
@@ -187,11 +217,24 @@ impl Op {
         }
     }
 
+    /// Requires the pending message to be a device wait and returns it.
+    ///
+    /// # Errors
+    ///
+    /// The texts of [`Op::read_of`] when the pending message is a store request, a create or the operation's result.
+    pub(in crate::failover) fn asked(&self) -> Result<&Asked, String> {
+        match &self.pending {
+            Message::Device(asked) => Ok(asked),
+            _ => Err(self.mismatch()),
+        }
+    }
+
     fn mismatch(&self) -> String {
         match &self.pending {
             Message::Read(asked) => format!("the operation reads {asked:?}"),
             Message::Write(asked, _) => format!("the operation writes {asked:?}"),
             Message::Call(token, _) => format!("the operation calls the provider under {token}"),
+            Message::Device(asked) => format!("the operation waits at its device's {}", asked.call),
             Message::Done(result) => format!("the operation ended {result}"),
         }
     }

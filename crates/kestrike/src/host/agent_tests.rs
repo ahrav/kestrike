@@ -3852,16 +3852,12 @@ pub(crate) fn held_final(record: &ShardRecord, run: Run) -> Status {
     };
     let mut recovery = crate::failover::report::RecoveryStatus::NO_ATTEMPT;
     recovery.start(crate::failover::report::RecoveryKind::Restart, 0);
+    recovery.refuse(unknown_bump(Target::of(record)));
     let exit = Exit::Held {
         recovery: Target::of(record),
     };
-    super::super::recover::held_status(
-        (&holder, record.shard, run),
-        (&exit, Some(unknown_bump(Target::of(record)))),
-        recovery,
-        5,
-    )
-    .expect("a held restart's final status")
+    super::super::recover::held_status((&holder, record.shard, run), &exit, &recovery, 5)
+        .expect("a held restart's final status")
 }
 
 /// The report entries the agent seals at `now` with `statuses` received at that turn and, when given, `records`
@@ -3935,10 +3931,10 @@ fn a_held_restart_s_final_status_seals_its_entry_past_the_freshness_bound_with_n
     }
 }
 
-/// HELD-RESTART-LATCH's clearings and its successor rule: a later status of the volume, a new incarnation's
-/// `Starting` status, a sync that no longer names this host owner of the volume at the read target or one above it,
-/// and the agent's restart each clear the latch; a late final status of a process a successor replaced latches
-/// nothing.
+/// HELD-RESTART-LATCH's clearings and its successor rule: a later status of the volume, with a tenure or without
+/// one, a new incarnation's `Starting` status, a sync that no longer names this host owner of the volume at the
+/// read target or one above it, and the agent's restart each clear the latch; a late final status of a process a
+/// successor replaced latches nothing.
 #[test]
 fn the_held_restart_latch_clears_on_each_of_its_four_events_and_takes_no_late_final_status() {
     let records = [record(1, OWN, None)];
@@ -3951,6 +3947,19 @@ fn the_held_restart_latch_clears_on_each_of_its_four_events_and_takes_no_late_fi
     let mut agent = synced(&records, &[held]);
     let later = Status::idle(held.shard, held.volume, run(7), Phase::Recovering);
     assert!(!latched(&mut agent, REPORT_US, &[later], None));
+    // A later status of the volume that names a tenure, an owner's and a `Standby` one.
+    for phase in [Phase::Serving, Phase::Standby] {
+        let mut agent = synced(&records, &[held]);
+        let tenured = Status {
+            tenure: status(1, Phase::Serving).tenure,
+            ..Status::idle(held.shard, held.volume, run(7), phase)
+        };
+        assert!(tenured.tenure.is_some(), "the status names a tenure");
+        assert!(
+            !latched(&mut agent, REPORT_US, &[tenured], None),
+            "{phase:?}"
+        );
+    }
     // A new incarnation's first status, which it publishes before its sequence can bump.
     let mut agent = synced(&records, &[held]);
     let starting = Status::idle(held.shard, held.volume, run(8), Phase::Starting);
@@ -4069,6 +4078,57 @@ fn the_held_restart_latch_clears_on_each_of_its_four_events_and_takes_no_late_fi
     assert!(latched(&mut unsynced, REPORT_US, &[held], None));
     // The agent keeps the latch in memory only, so an agent that starts again holds none until a final status
     // reaches it.
+}
+
+/// A turn applies its sync ahead of its statuses, so a final held status is judged against the sync of its own turn.
+/// One that arrives with the first sync that lists its record, after a sync of another shard alone, latches and
+/// seals its entry in that turn's report. One that arrives with a sync that does not support it sets no latch,
+/// though the sync before that turn supported it.
+#[test]
+fn a_final_held_status_is_judged_against_the_sync_of_its_own_turn() {
+    let records = [record(1, OWN, None), record(2, OWN, None)];
+    let held = held_final(&records[0], run(7));
+    let latched = |agent: &mut Agent, statuses: &[Status], sync: &[ShardRecord]| {
+        let entries = sealed_entries(agent, REPORT_US, statuses, Some(sync));
+        entries.iter().any(VolumeEntry::held_restart)
+    };
+    let mut agent = synced(&records[1..], &[]);
+    assert!(
+        latched(&mut agent, &[held], &records),
+        "the status and the first sync that lists its record, in one turn"
+    );
+    let generation = records[0].generation.get() + 1;
+    let later_generation = ShardRecord {
+        generation: ShardGeneration::new(generation).unwrap(),
+        ..records[0]
+    };
+    let mut agent = synced(&records[..1], &[]);
+    assert!(
+        !latched(&mut agent, &[held], &[later_generation]),
+        "the status and a sync that does not support it, in one turn"
+    );
+    // A sync the detector refuses, here for a named standby its placement lacks, leaves the kept sync to judge the
+    // status.
+    let mut agent = synced(&records[..1], &[]);
+    let unplaced = [ShardRecord {
+        standby: Some(host(11)),
+        ..later_generation
+    }];
+    let refused = Synced {
+        records: &unplaced,
+        placement: &[],
+    };
+    let out = agent.turn(
+        REPORT_US,
+        Inputs {
+            statuses: &[held],
+            sync: Some(refused),
+            clock: clock(REPORT_US),
+            ..Inputs::NONE
+        },
+    );
+    assert_eq!(out.refused.len(), 1, "{:?}", out.refused);
+    assert_eq!(agent.latched.len(), 1, "the kept sync supports the status");
 }
 
 /// A final held status is judged against the last sync alone. After a sync whose record moved two attempts past the
@@ -4810,8 +4870,9 @@ fn a_final_status_replaced_untaken_by_a_successor_leaves_the_agent_as_both_in_or
     }
 }
 
-/// `held_status` builds a final status only for a restart held after a bump whose reply is unknown: another exit,
-/// another bump error, no refusal, no started attempt and a read at `E = 0` give none.
+/// `held_status` builds a final status only from a recovery status whose last attempt is a restart held after a
+/// bump whose reply is unknown, as `recover` leaves it: another exit, another bump error, an attempt that still
+/// runs, a completed attempt, an attempt of another kind, no attempt and a read at `E = 0` give none.
 #[test]
 fn held_status_builds_only_the_held_restart_s_final_status() {
     use super::super::recover::held_status;
@@ -4824,52 +4885,54 @@ fn held_status_builds_only_the_held_restart_s_final_status() {
         volume: read.active,
         ..crate::failover::takeover::tests::holder_of(host(OWN))
     };
-    let mut started = RecoveryStatus::NO_ATTEMPT;
-    started.start(RecoveryKind::Restart, 0);
+    let mut running = RecoveryStatus::NO_ATTEMPT;
+    running.start(RecoveryKind::Restart, 0);
     let held = Exit::Held { recovery: target };
     let unavailable = RecoveryRefusal::from(&Refused {
         check: Check::Bump(StoreError::Unavailable),
         flip: None,
         recovery: Some(target),
     });
-    let built = |exit: &Exit, refusal, recovery| {
-        held_status((&holder, read.shard, run(7)), (exit, refusal), recovery, 5)
+    let refused = |mut status: RecoveryStatus, refusal| {
+        status.refuse(refusal);
+        status
     };
-    let status = built(&held, Some(unknown_bump(target)), started).unwrap();
+    let unknown = refused(running, unknown_bump(target));
+    let built = |exit: &Exit, recovery: RecoveryStatus| {
+        held_status((&holder, read.shard, run(7)), exit, &recovery, 5)
+    };
+    let status = built(&held, unknown).unwrap();
     assert_eq!(
         (status.phase, status.tenure, status.target, status.ended),
         (Phase::Held, None, Some(target), Some(Ended::Held))
     );
     assert_eq!((status.io, status.completions, status.pending), (0, 0, 0));
     assert!(status.entry.unwrap().held_restart());
+    assert_eq!(built(&Exit::Stopped, unknown), None);
     assert_eq!(
-        built(&Exit::Stopped, Some(unknown_bump(target)), started),
-        None
-    );
-    assert_eq!(built(&held, Some(unavailable), started), None);
-    assert_eq!(built(&held, None, started), None);
-    assert_eq!(
-        built(
-            &held,
-            Some(unknown_bump(target)),
-            RecoveryStatus::NO_ATTEMPT
-        ),
-        None
-    );
-    let mut ended = started;
-    ended.refuse(unavailable);
-    assert_eq!(
-        built(&held, Some(unknown_bump(target)), ended),
+        built(&held, refused(running, unavailable)),
         None,
         "an attempt another refusal ended"
     );
+    assert_eq!(built(&held, running), None, "an attempt that still runs");
+    let mut completed = running;
+    completed.complete();
+    assert_eq!(built(&held, completed), None, "a completed attempt");
+    let mut fresh = RecoveryStatus::NO_ATTEMPT;
+    fresh.start(RecoveryKind::Fresh, 0);
+    assert_eq!(
+        built(&held, refused(fresh, unknown_bump(target))),
+        None,
+        "an attempt of another kind"
+    );
+    assert_eq!(built(&held, RecoveryStatus::NO_ATTEMPT), None);
     let unread = Exit::Held {
         recovery: Target {
             attempts: 0,
             ..target
         },
     };
-    assert_eq!(built(&unread, Some(unknown_bump(target)), started), None);
+    assert_eq!(built(&unread, unknown), None);
 }
 
 /// The control: a latch that seals only while its status is fresh drops the held restart's entry from the report
@@ -4968,4 +5031,233 @@ fn a_prober_answers_a_declaration_declared_until_a_healthy_heartbeat_then_gray()
         (Reading::Dead(Failure::Gray), vec![]),
         "a healthy heartbeat admitted since the close"
     );
+}
+
+/// The final status [`held_load_status`](super::super::recover::held_load_status) builds for the run `run` of
+/// `record`'s shard whose restart wrote `record` and whose bring-up held on a warm load refused `unreadable` before
+/// its stage.
+pub(crate) fn held_load_final(record: &ShardRecord, run: Run) -> Status {
+    use crate::failover::report::{RecoveryKind, RecoveryStatus, RefusedLoad};
+    let holder = crate::failover::poll::Holder {
+        volume: record.active,
+        ..crate::failover::takeover::tests::holder_of(host(OWN))
+    };
+    let mut recovery = RecoveryStatus::NO_ATTEMPT;
+    recovery.start(RecoveryKind::Restart, 0);
+    recovery.complete();
+    let exit = Exit::Held {
+        recovery: Target::of(record),
+    };
+    let load = RefusedLoad {
+        refusal: crate::storage::LoadRefusal::Unreadable,
+        retention: None,
+        served: 0,
+    };
+    super::super::recover::held_load_status(
+        (&holder, record.shard, run),
+        (&exit, Some(load)),
+        recovery,
+        5,
+    )
+    .expect("a held load's final status")
+}
+
+/// HELD-RESTART-LATCH for a bring-up held on a refused warm load: its final status seals its entry, at the tenure
+/// `(g, 2E)` its restart's bump wrote and with the load's refusal, in every report while the latch stands, past the
+/// status's freshness bound; it gives no heartbeat entry and no progress credit. The latch clears on the next
+/// incarnation's `Starting` status and on a sync that names another owner.
+#[test]
+fn a_held_load_s_final_status_seals_its_entry_past_the_freshness_bound_with_no_heartbeat_entry() {
+    let records = [record(1, OWN, None), record(2, OWN, None)];
+    let held = Status {
+        io: 50,
+        completions: 5,
+        ..held_load_final(&records[0], run(7))
+    };
+    let serving = status(2, Phase::Serving);
+    let mut agent = synced(&records, &[held, serving]);
+    let fresh = at(&mut agent, H, &[]);
+    let (header, beats) = beat_to(&fresh, 11);
+    let shards: Vec<u32> = beats.iter().map(|entry| entry.shard.get()).collect();
+    assert_eq!(shards, [2], "only the tenured twin gives a heartbeat entry");
+    assert_eq!(
+        (header.io, header.completions),
+        (serving.io, serving.completions),
+        "the held status adds no progress credit"
+    );
+    let tenure = Some((
+        records[0].generation,
+        ActivatedEpoch::new(2 * records[0].attempts).unwrap(),
+    ));
+    let of_shard = |entries: Vec<VolumeEntry>| -> Vec<VolumeEntry> {
+        let own = entries.into_iter().filter(|entry| entry.shard.get() == 1);
+        own.collect()
+    };
+    for now in [REPORT_US, STALE_US + REPORT_US, 10 * STALE_US] {
+        let entries = of_shard(sealed_entries(&mut agent, now, &[], None));
+        assert_eq!(entries.len(), 1, "at {now}: {entries:?}");
+        let entry = entries[0];
+        assert!(entry.held_load(), "at {now}: {entry:?}");
+        assert_eq!((entry.tenure, entry.phase), (tenure, Some(Phase::Held)));
+        let refusal = Some(crate::storage::LoadRefusal::Unreadable);
+        assert_eq!((entry.load_refusal, entry.served), (refusal, Some(0)));
+    }
+    let starting = Status::idle(held.shard, held.volume, run(8), Phase::Starting);
+    let next = 11 * STALE_US;
+    let after = of_shard(sealed_entries(&mut agent, next, &[starting], None));
+    assert_eq!(after, [], "the next incarnation's Starting status");
+    let mut agent = synced(&records, &[held]);
+    let moved = ShardRecord {
+        owner: host(11),
+        attempts: records[0].attempts + 1,
+        ..records[0]
+    };
+    let taken = of_shard(sealed_entries(&mut agent, REPORT_US, &[], Some(&[moved])));
+    assert_eq!(taken, [], "a sync that names another owner one attempt on");
+}
+
+/// A `Held` status with no tenure seals an entry that carries one only in a closed shape. The held load's final
+/// status seals its entry; the same status with a serving state on the entry, a served count above zero, no
+/// refusal, a tenure other than its target's, no exit label or no target seals none.
+#[test]
+fn a_held_status_with_no_tenure_seals_a_held_load_s_entry_in_its_shape_alone() {
+    let records = [record(1, OWN, None)];
+    let held = held_load_final(&records[0], run(7));
+    let entry = held.entry.expect("the held load's entry");
+    let sealed = |status: Status| {
+        let mut agent = synced(&records, &[status]);
+        let entries = sealed_entries(&mut agent, REPORT_US, &[], None);
+        entries
+            .iter()
+            .filter(|entry| entry.shard.get() == 1)
+            .count()
+    };
+    assert_eq!(sealed(held), 1, "the held load's final status");
+    let with = |entry: VolumeEntry| Status {
+        entry: Some(entry),
+        ..held
+    };
+    let later = ActivatedEpoch::new(2 * records[0].attempts + 2).unwrap();
+    let rows = [
+        (
+            "a serving state",
+            with(VolumeEntry {
+                serving: Some(crate::failover::serving::State::Recovering),
+                ..entry
+            }),
+        ),
+        (
+            "a served count above zero",
+            with(VolumeEntry {
+                served: Some(1),
+                ..entry
+            }),
+        ),
+        (
+            "no refusal",
+            with(VolumeEntry {
+                load_refusal: None,
+                ..entry
+            }),
+        ),
+        (
+            "a tenure other than the target's",
+            with(VolumeEntry {
+                tenure: Some((records[0].generation, later)),
+                ..entry
+            }),
+        ),
+        (
+            "no exit label",
+            Status {
+                ended: None,
+                ..held
+            },
+        ),
+        (
+            "no target",
+            Status {
+                target: None,
+                ..held
+            },
+        ),
+    ];
+    for (row, status) in rows {
+        assert_eq!(sealed(status), 0, "{row}");
+    }
+}
+
+/// `held_load_status` builds a final status only for a hold beside a refused warm load: another exit, no refused
+/// load, a served count above zero, the recovery part of an unknown-bump hold and a target at `E = 0` give none.
+/// The status it builds has the held restart's form: phase `Held`, no tenure, the held target, the exit label and
+/// no count.
+#[test]
+fn held_load_status_builds_only_the_held_load_s_final_status() {
+    use super::super::recover::held_load_status;
+    use crate::failover::report::{Metadata, RecoveryKind, RecoveryStatus, RefusedLoad};
+    use crate::storage::LoadRefusal;
+    let wrote = record(1, OWN, None);
+    let target = Target::of(&wrote);
+    let holder = crate::failover::poll::Holder {
+        volume: wrote.active,
+        ..crate::failover::takeover::tests::holder_of(host(OWN))
+    };
+    let mut completed = RecoveryStatus::NO_ATTEMPT;
+    completed.start(RecoveryKind::Restart, 0);
+    let mut unknown = completed;
+    completed.complete();
+    unknown.refuse(unknown_bump(target));
+    let held = Exit::Held { recovery: target };
+    let load = RefusedLoad {
+        refusal: LoadRefusal::StaleWrite,
+        retention: None,
+        served: 0,
+    };
+    let built = |exit: &Exit, load, recovery| {
+        held_load_status((&holder, wrote.shard, run(7)), (exit, load), recovery, 5)
+    };
+    let status = built(&held, Some(load), completed).unwrap();
+    assert_eq!(
+        (status.phase, status.tenure, status.target, status.ended),
+        (Phase::Held, None, Some(target), Some(Ended::Held))
+    );
+    assert_eq!((status.io, status.completions, status.pending), (0, 0, 0));
+    let entry = status.entry.unwrap();
+    assert!(entry.held_load());
+    assert_eq!(
+        (
+            entry.metadata,
+            entry.load_refusal,
+            entry.retention,
+            entry.served
+        ),
+        (
+            Some(Metadata::Unloadable),
+            Some(LoadRefusal::StaleWrite),
+            None,
+            Some(0)
+        )
+    );
+    assert_eq!(
+        entry.tenure,
+        crate::failover::report::held_tenure(target),
+        "the tenure the restart's bump wrote"
+    );
+    assert_eq!(built(&Exit::Stopped, Some(load), completed), None);
+    assert_eq!(built(&Exit::Retire(target), Some(load), completed), None);
+    assert_eq!(built(&held, None, completed), None);
+    let served = RefusedLoad { served: 1, ..load };
+    assert_eq!(built(&held, Some(served), completed), None);
+    assert_eq!(
+        built(&held, Some(load), unknown),
+        None,
+        "the recovery part of a restart held after an unknown bump"
+    );
+    let unread = Exit::Held {
+        recovery: Target {
+            attempts: 0,
+            ..target
+        },
+    };
+    assert_eq!(built(&unread, Some(load), completed), None);
 }

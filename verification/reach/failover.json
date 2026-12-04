@@ -94,6 +94,8 @@
 {"enum":"failover::detect::probe::ProbeError","variant":"Untracked","sites":[["host/agent.rs","Agent::answer","path"]],"state":"unmeasured"},
 {"enum":"failover::flip::FlipRefusal","variant":"NoSpare","sites":[["failover/flip.rs","flipped","eager"]],"state":"unreached","count":0,"measured":"function-not-entered","reason":"function-not-entered:shard-flip"},
 {"enum":"failover::flip::FlipRefusal","variant":"GenerationExhausted","sites":[["failover/flip.rs","flipped","eager"]],"state":"unreached","count":0,"measured":"function-not-entered","reason":"function-not-entered:shard-flip"},
+{"enum":"failover::flip::FlipRefusal","variant":"Shared","sites":[["failover/flip.rs","superseded","path"]],"state":"unmeasured"},
+{"enum":"failover::flip::FlipRefusal","variant":"Active","sites":[["failover/flip.rs","superseded","path"]],"state":"unmeasured"},
 {"enum":"failover::flip::TenureRefusal","variant":"AttemptsExhausted","sites":[["failover/flip.rs","consumed","path"]],"state":"unreached","count":0,"measured":"not-constructed","reason":"not-constructed:attempt-limit"},
 {"enum":"failover::flip::TenureRefusal","variant":"Target","sites":[["failover/flip.rs","taken_over","path"],["failover/flip.rs","designated","path"]],"state":"unreached","count":0,"measured":"function-not-entered","reason":"function-not-entered:tenure-target"},
 {"enum":"failover::identity::IdentityError","variant":"ExhidZero","sites":[["failover/identity.rs","Exhid::new","path"],["storage/device/reservation.rs","parse_extended_report","path"]],"state":"unreached","count":0,"measured":"not-constructed","reason":"not-constructed:zero-host-id"},

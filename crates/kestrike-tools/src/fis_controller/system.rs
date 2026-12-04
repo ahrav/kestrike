@@ -49,7 +49,7 @@ impl Seam for Real {
         self.aws.as_ref().map(drop).map_err(Clone::clone)
     }
 
-    fn starts(&mut self, record: &mut Record<'_>, words: &[OsString]) -> Result<bool, Failure> {
+    fn starts(&mut self, record: &mut Record<'_>, words: &[OsString]) -> Result<bool, Interrupted> {
         match &self.aws {
             Ok(aws) => aws.starts(record, words),
             Err(_) => Ok(false),

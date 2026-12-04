@@ -187,6 +187,42 @@ fn the_authority_report_judges_every_field_at_one_clock_reading() {
     dev.volume.close();
 }
 
+/// The report reads one GET gate for its refusal and its withhold. While the availability withhold holds over an
+/// open window, that gate refuses `Withheld` and the read gate admits: the report names the withhold and no
+/// refusal.
+#[test]
+fn the_authority_report_of_a_withheld_tenure_names_no_refusal() {
+    use crate::failover::serving::{Denial, Operation};
+    use crate::failover::withhold::{M_US, W_US};
+    let storage = storage_with(|_| {});
+    let arena = arena_with(4, 5);
+    let mut dev = Device::new(&storage, &arena);
+    let time = clock(&mut dev);
+    let token = dev
+        .volume
+        .serving_token()
+        .expect("the fixture holds a token");
+    dev.volume.authority_event(Event::Refresh { at: 1 });
+    dev.volume.authority_event(Event::ReadFailed { sent_at: 2 });
+    dev.volume.authority_event(Event::Peer {
+        read_at: Some(2 + M_US + 1),
+    });
+    time.set(1 + W_US + 1);
+    let report = dev.volume.authority_report();
+    assert_eq!(
+        (
+            report.state,
+            report.refusal,
+            report.withheld,
+            dev.volume.admit_authority(Operation::Read, Some(token)),
+            dev.volume.admit_authority(Operation::Get, Some(token)),
+        ),
+        (State::Serving, None, true, Ok(token), Err(Denial::Withheld)),
+        "a withheld tenure admits a read, refuses a GET and reports the withhold alone"
+    );
+    dev.volume.close();
+}
+
 #[test]
 fn authority_report_carries_the_freshness_age() {
     let storage = storage_with(|_| {});
@@ -200,6 +236,98 @@ fn authority_report_carries_the_freshness_age() {
     time.set(80);
     assert_eq!(dev.volume.authority_report().freshness_age_us, Some(60));
     dev.volume.close();
+}
+
+/// The report's refusal is the read gate's at the report's reading. A serving tenure whose periodic Report passes
+/// its deadline with no terminal refuses a read, and its report names `ReportTimeout`, the cause the deadline pass
+/// stored. The next Report certifies and renews the window: a read is admitted and the report names no refusal,
+/// with the cause still stored.
+#[test]
+fn the_authority_report_names_a_refusal_only_while_the_read_gate_refuses() {
+    use super::gate_fixture::{arena, attach_reserving, storage, ticks};
+    use crate::failover::serving::{Denial, Operation, Readiness};
+    let arena = arena();
+    let storage = storage();
+    let (mut volume, control, registry) = attach_reserving(
+        &storage,
+        &arena,
+        crate::storage::ServingAuthority::fixture(),
+    );
+    let time = Rc::new(Cell::new(10));
+    volume.set_serving_clock(Box::new(Clock(Rc::clone(&time))));
+    ticks(&mut volume, &control, 8);
+    let token = volume.serving_token().expect("the fixture holds a token");
+    volume
+        .authority
+        .machine
+        .step(Event::Readiness(Readiness::ReadReady { token }));
+    volume.authority_effects();
+    let report = volume.authority_report();
+    assert_eq!(
+        (
+            report.state,
+            report.refusal,
+            volume.admit_authority(Operation::Read, Some(token))
+        ),
+        (State::Serving, None, Ok(token)),
+        "premise: the tenure serves reads and no cause is stored"
+    );
+
+    let period = volume.authority.bounds.report_period();
+    let deadline = volume.authority.bounds.report_deadline();
+    registry.borrow_mut().budget = Some(0);
+    let submitted = 10 + period;
+    time.set(submitted);
+    ticks(&mut volume, &control, 1);
+    assert_eq!(
+        volume.authority.report.map(|(_, _, at)| at),
+        Some(submitted),
+        "premise: the periodic Report is out and its terminal withheld"
+    );
+    time.set(submitted + deadline + 1);
+    ticks(&mut volume, &control, 1);
+    let report = volume.authority_report();
+    assert_eq!(
+        (
+            report.state,
+            report.refusal,
+            volume.admit_authority(Operation::Read, Some(token))
+        ),
+        (
+            State::Serving,
+            Some(AuthorityRefusal::ReportTimeout),
+            Err(Denial::WindowExpired)
+        ),
+        "past the Report's deadline the read gate refuses and the report names the stored cause"
+    );
+
+    registry.borrow_mut().budget = None;
+    time.set(submitted + deadline + 2);
+    let mut rounds = 0;
+    while volume.authority.machine.window_start() <= Some(submitted) {
+        ticks(&mut volume, &control, 1);
+        rounds += 1;
+        assert!(
+            rounds < 8,
+            "the next Report certifies and renews the window"
+        );
+    }
+    assert_eq!(
+        volume.authority.refusal,
+        Some(AuthorityRefusal::ReportTimeout),
+        "premise: the renewal keeps the stored cause"
+    );
+    let report = volume.authority_report();
+    assert_eq!(
+        (
+            report.state,
+            report.refusal,
+            volume.admit_authority(Operation::Read, Some(token))
+        ),
+        (State::Serving, None, Ok(token)),
+        "after the renewal the read gate admits and the report names no refusal"
+    );
+    volume.close();
 }
 
 #[test]
@@ -4653,6 +4781,91 @@ fn a_root_read_dated_inside_the_window_a_clock_fault_closed_is_refused_on_the_re
             volume.authority_report().refusal,
             Some(AuthorityRefusal::Clock),
             "{fault:?}: the pass recorded the clock fault"
+        );
+    }
+}
+
+#[test]
+fn a_root_read_dated_before_a_recorded_clock_fault_stays_refused_on_later_passes_of_the_report_basis()
+ {
+    use super::gate_fixture::{arena, attach_reserving, ticks};
+    use crate::failover::serving::{MetadataKind, Outcome};
+    for fault in [None, Some(1_040)] {
+        let arena = arena();
+        let storage = super::gate_fixture::storage();
+        let authority = super::ServingAuthority::fixture();
+        let (mut volume, control, _registry) = attach_reserving(&storage, &arena, authority);
+        let time = Rc::new(Cell::new(Some(0)));
+        volume.set_serving_clock(Box::new(Faulty(Rc::clone(&time))));
+        ticks(&mut volume, &control, 64);
+        assert_eq!(
+            volume.window_basis(),
+            Some(crate::storage::Basis::Report),
+            "premise: the volume crossed on the Report basis"
+        );
+        let token = volume.serving_token().expect("a serving token");
+        let root = |now| Event::Metadata {
+            token,
+            now,
+            kind: MetadataKind::CheckpointRoot,
+        };
+        let admitted = |outcome: Outcome| matches!(outcome, Outcome::Admitted(_));
+        time.set(Some(1_000));
+        ticks(&mut volume, &control, 8);
+        time.set(Some(1_060));
+        assert!(
+            admitted(volume.authority_event(root(1_055))),
+            "{fault:?}: premise: a root read inside the window is admitted"
+        );
+        time.set(fault);
+        assert!(
+            volume.authority_deadlines(),
+            "{fault:?}: a pass of its own records the fault"
+        );
+        let (start, end, _) = volume.serving_window();
+        assert_eq!(
+            (start <= Some(1_055), end),
+            (true, Some(1_060)),
+            "{fault:?}: premise: the fault cut the window's end and kept its start"
+        );
+        time.set(Some(1_061));
+        assert!(
+            !volume.authority_deadlines(),
+            "{fault:?}: premise: the next pass reads a healthy clock"
+        );
+        let stale: Vec<u64> = [1_055, 1_057, 1_059, 1_060, 1_061]
+            .into_iter()
+            .filter(|now| admitted(volume.authority_event(root(*now))))
+            .collect();
+        assert_eq!(
+            stale,
+            Vec::<u64>::new(),
+            "{fault:?}: a healthy later pass admits no root read before a new Report"
+        );
+        let due = 1_061 + volume.authority.bounds.report_period();
+        time.set(Some(due));
+        ticks(&mut volume, &control, 8);
+        assert_eq!(
+            volume
+                .poll_report()
+                .map(|polled| polled.report().submitted_at),
+            Ok(due),
+            "{fault:?}: premise: a Report submitted behind the fault is the poll's evidence"
+        );
+        let (_, end, _) = volume.serving_window();
+        let end = end.expect("the new Report's window");
+        assert!(
+            admitted(volume.authority_event(root(due))),
+            "{fault:?}: the new Report's window admits a root read dated inside it"
+        );
+        let outside: Vec<u64> = [1_055, 1_057, 1_060, end, u64::MAX]
+            .into_iter()
+            .filter(|now| admitted(volume.authority_event(root(*now))))
+            .collect();
+        assert_eq!(
+            outside,
+            Vec::<u64>::new(),
+            "{fault:?}: a root read dated before the fault or at the new window's end stays outside it"
         );
     }
 }

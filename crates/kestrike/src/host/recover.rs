@@ -16,6 +16,15 @@
 //! - RecordsBeforeDevice: `recover` issues no device command of its own; the fencer connects at the sequence's first
 //!   device step.
 //! - HOST-LOSS-KEEPS-VOLUME: an exit requests a flip only where the sequence's refusal requested it.
+//! - STATUS-FOLLOWS-SEQUENCE: [`recover`] and [`stand_by`] mark the volume's [`RecoveryStatus`] themselves, so the
+//!   kind a report states is the sequence that ran and no caller's label. Each run of a sequence starts one attempt
+//!   of that sequence's kind: `restart` or `fresh` by the role [`recover`] was given, `takeover` for a nomination
+//!   [`stand_by`] accepted. A refusal ends the attempt with its class. The attempt reads completed only once the
+//!   sequence's tenure is built, and `lineage` only when that tenure's restart went through its lineage arm or the
+//!   refusal names the arm's own hold. A role or a view period that runs no sequence marks nothing, and so does an
+//!   end with neither a refusal nor a tenure: a sequence that unwound, and one that succeeded while its fencer kept
+//!   a command, leave the attempt running. The status confers nothing: no sequence, exit or authority reads it
+//!   (`ReportsConferNoAuthority`).
 //! - NAMED-STANDBY, DETECTION-CARRIES-NO-SAFETY: [`stand_by`] starts a takeover only from a witness that names its
 //!   shard and has yet to expire, and the takeover's own step 1 and compare-and-swap decide.
 //! - ENROLL-BEFORE-REGISTER: [`stand_by`] makes an attached unnamed host's local record durable before its one
@@ -38,7 +47,7 @@ use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::{ControlPlane, InstanceId, Peer};
 use crate::failover::detect::host::Revalidated;
 use crate::failover::flip::{VolumeMismatch, volume_state};
-use crate::failover::fresh::{self, LocalRecords, Refusals};
+use crate::failover::fresh::{self, Refusals};
 use crate::failover::identity::Key as ReservationKey;
 use crate::failover::poll::Holder;
 use crate::failover::reconcile::{StandbyGate, enroll_standby, records_admit_standby};
@@ -48,8 +57,8 @@ use crate::failover::records::{
     Execution, Label, LabelState, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::report::{
-    Ended as Exited, Phase, RecordedRole, RecoveryNext, RecoveryRefusal, RecoveryStatus,
-    VolumeEntry, held_tenure,
+    Ended as Exited, Metadata, Phase, RecordedRole, RecoveryKind, RecoveryNext, RecoveryRefusal,
+    RecoveryStatus, RefusedLoad, VolumeEntry, held_tenure,
 };
 use crate::failover::restart::{self, Check, Local, LocalSource};
 use crate::failover::retire::Target;
@@ -160,7 +169,8 @@ pub fn role<S: Store, L: WatermarkLog>(
 
 /// [`role`] with the two records its reads returned: the volume record, which a waiting host judges its attach and
 /// peers by, and the shard record, which with the volume record decides whether an unnamed host calls its
-/// enrollment.
+/// enrollment. The volume read goes through the client's volume memo ([`Client::read_volume`]), so a wait's reads of
+/// an unchanged record decode it once.
 ///
 /// # Errors
 ///
@@ -170,7 +180,7 @@ pub fn survey<S: Store, L: WatermarkLog>(
     shard: Shard,
     holder: &Holder,
 ) -> Result<(Role, VolumeRecord, ShardRecord), StoreError> {
-    let volume = client.read::<VolumeRecord>(Key::Volume(holder.volume))?;
+    let volume = client.read_volume(holder.volume)?;
     let record = client.read::<ShardRecord>(Key::Shard(shard))?;
     let role = classify(holder, record.value(), volume.value());
     Ok((role, volume.into_value(), record.into_value()))
@@ -283,8 +293,8 @@ impl Enrollment {
 }
 
 impl<P: Platform, D> Tenure<'_, P, D> {
-    /// Whether the restart reached its fencing boundary through its lineage arm ([`Restarted::lineage`]), which a
-    /// recovery report records as `RecoveryStatus::lineage`.
+    /// Whether the restart reached its fencing boundary through its lineage arm ([`Restarted::lineage`]), which the
+    /// volume's recovery status records as kind `lineage` (STATUS-FOLLOWS-SEQUENCE).
     ///
     /// [`Restarted::lineage`]: crate::failover::restart::Restarted::lineage
     pub fn lineage(&self) -> bool {
@@ -359,6 +369,11 @@ pub struct Sources<'r, S: Store, L: WatermarkLog, R, K> {
 /// restart and fresh reservation sequences refuse shard records with `Instance` or `Attached` reach on their first
 /// read.
 ///
+/// `recovery` is the volume's recovery status, which the supervisor keeps for its report writer's boot, and
+/// `now_us` the time of this incarnation's start on the owner's turn clock. A restart or fresh role starts one
+/// attempt of its kind at `now_us` before its sequence runs, and the call ends it as STATUS-FOLLOWS-SEQUENCE
+/// states; every other role leaves `recovery` as it is.
+///
 /// [`Restart::run`]: crate::failover::restart::Restart::run
 /// [`Fresh::run`]: crate::failover::fresh::Fresh::run
 pub fn recover<'a, P, D, C, S, L, R, K>(
@@ -368,6 +383,7 @@ pub fn recover<'a, P, D, C, S, L, R, K>(
     sources: Sources<'_, S, L, R, K>,
     mut fencer: Fencer<'a, P, D, C>,
     clock: Box<dyn ServingClock>,
+    (recovery, now_us): (&mut RecoveryStatus, u64),
 ) -> Recovery<'a, P, D>
 where
     P: Platform,
@@ -375,7 +391,7 @@ where
     C: Connect<D>,
     S: Store,
     L: WatermarkLog,
-    R: LocalSource + LocalRecords,
+    R: single_reach::HoldSource + single_reach::HoldRecords,
     K: ControlPlane,
 {
     let Sources {
@@ -389,6 +405,11 @@ where
             Ok(fencer) => fencer,
             Err(ended) => return Recovery::Ended(ended),
         };
+    }
+    match role {
+        Role::Restart => recovery.start(RecoveryKind::Restart, now_us),
+        Role::Fresh => recovery.start(RecoveryKind::Fresh, now_us),
+        Role::Retired | Role::Standby { .. } | Role::Unnamed => {}
     }
     let sequence = match (role, reached.single()) {
         (Role::Restart, Some(single)) => contain(|| {
@@ -460,17 +481,21 @@ where
     };
     // An unwound sequence resumes nothing; the fencer's release keeps every command it still owns.
     let acquired = sequence.unwrap_or(Err((Exit::Rerun(Rerun::Unwound), None)));
-    match finish(acquired, fencer) {
+    match finish(acquired, fencer, recovery) {
         Ok(tenure) => Recovery::Tenure(tenure),
         Err(ended) => Recovery::Ended(ended),
     }
 }
 
 /// Ends a recovery over what its sequence acquired: the tenure with the driver `fencer` releases and the arena it
-/// built its table over, or the exit with whatever `fencer` releases.
+/// built its table over, or the exit with whatever `fencer` releases. It ends the running attempt of `recovery` as
+/// STATUS-FOLLOWS-SEQUENCE states: completed with the tenure, through the lineage arm when the restart took it, or
+/// refused with the refusal the exit carries. A success whose fencer keeps a command, and an exit with no refusal,
+/// leave `recovery` as it is.
 fn finish<'a, P, D, C>(
     acquired: Result<Taken, (Exit, Option<RecoveryRefusal>)>,
     fencer: Fencer<'a, P, D, C>,
+    recovery: &mut RecoveryStatus,
 ) -> Result<Box<Tenure<'a, P, D>>, Box<Ended<'a, D>>>
 where
     P: Platform,
@@ -481,6 +506,10 @@ where
     let (exit, device, refusal) = match acquired {
         Ok((authority, fencing, lineage, enrolled)) => match fencer.release() {
             Release::Driver(disk) => {
+                if lineage {
+                    recovery.lineage();
+                }
+                recovery.complete();
                 return Ok(Box::new(Tenure {
                     authority,
                     fencing,
@@ -499,7 +528,12 @@ where
                 None,
             ),
         },
-        Err((exit, refusal)) => (exit, fencer.release(), refusal),
+        Err((exit, refusal)) => {
+            if let Some(refusal) = refusal {
+                recovery.refuse(refusal);
+            }
+            (exit, fencer.release(), refusal)
+        }
     };
     Err(Box::new(Ended {
         exit,
@@ -561,6 +595,11 @@ pub struct Signals<'w, W, N, T> {
     /// window shorter than the role read, as one of a few microseconds is, starts none under any wait. A window
     /// below twice [`STATUS_US`] wakes the wait twice a window.
     pub window_us: u64,
+    /// The volume's recovery status, which the supervisor keeps for its report writer's boot. The arm starts one
+    /// attempt of kind `takeover` on it for each takeover it runs, at the reading of `now` the nomination was
+    /// accepted at, and ends that attempt as STATUS-FOLLOWS-SEQUENCE states; a view period that runs no takeover
+    /// leaves it as it is.
+    pub recovery: &'w mut RecoveryStatus,
 }
 
 /// The standby arm and the unnamed arm of the recovery: holds a host the records name standby, or name in no role,
@@ -595,7 +634,8 @@ pub struct Signals<'w, W, N, T> {
 ///   [`ServingAuthority::restarted`], when `fencer` releases its driver, and otherwise ends [`Exit::Held`] at the
 ///   new session's `(g, owner, E)` with the released device in the caller's custody. A refusal whose
 ///   [`Takeover::next`] is `Stop` issued no device command and returns to the wait, where a later witness starts
-///   another takeover; `Restart` ends the incarnation with [`Rerun::Takeover`].
+///   another takeover; `Restart` ends the incarnation with [`Rerun::Takeover`]. Each takeover the arm runs is one
+///   attempt of `signals.recovery` (STATUS-FOLLOWS-SEQUENCE).
 ///
 /// The wait and the enrollment issue no Register and no device command, and the wait issues no store write
 /// (ENROLL-BEFORE-REGISTER): the takeover registers the own pair at its own step. A role read raises the client's
@@ -666,6 +706,7 @@ where
         status,
         run,
         window_us,
+        recovery,
     } = signals;
     let holder = *inputs.holder();
     let now = RefCell::new(now);
@@ -731,12 +772,18 @@ where
             Ok((Role::Standby { .. }, volume, _)) => {
                 let witness = witness()?;
                 let peers = inputs::peers(&holder, &volume, instance)?;
-                let takeover = inputs::takeover(inputs, &peers, &witness, now())?;
+                let accepted_us = now();
+                let takeover = inputs::takeover(inputs, &peers, &witness, accepted_us)?;
+                recovery.start(RecoveryKind::Takeover, accepted_us);
                 // An unwound takeover resumes nothing; the fencer's release keeps every command it still owns.
                 match contain(|| takeover.run(client, local, &mut fencer)) {
                     Ok(Ok(restarted)) => Some(Ok(Ok(restarted))),
                     Ok(Err(refused)) => match takeover.next(&refused) {
-                        Next::Stop => None,
+                        // The wait goes on, so the refusal ends its attempt here; the others end in `finish`.
+                        Next::Stop => {
+                            recovery.refuse(RecoveryRefusal::from(&refused));
+                            None
+                        }
                         Next::Restart(_) => Some(Ok(Err((
                             Exit::Rerun(Rerun::Takeover),
                             Some(RecoveryRefusal::from(&refused)),
@@ -762,7 +809,7 @@ where
         Ok(Err(refused)) => Err(refused),
         Err(exit) => Err((exit, None)),
     };
-    finish(acquired, fencer)
+    finish(acquired, fencer, recovery)
 }
 
 /// The status a waiting host publishes for one view period's role read: phase `Standby` at the shard record's
@@ -800,10 +847,12 @@ pub(crate) fn standing(
 /// The final status of an incarnation whose restart held after a bump whose reply is unknown (HELD-RESTART), for the
 /// volume of `holder` and the run `run`, its process id and incarnation: phase `Held` with no tenure, `target` the
 /// `(g, owner, E)` the restart read, the exit label `held`, and the diagnostic entry [`VolumeEntry::held_restart`]
-/// names, whose tenure is `(g, 2E)` and whose recovery part is `recovery` once `refusal` ends its running attempt at
-/// `now_us`. The status carries no tenure, so no heartbeat entry, progress baseline or count derives from it. `None`
-/// for every other end: an exit other than [`Exit::Held`], a hold of another refusal class, no refusal, a `recovery`
-/// with no running attempt for the refusal to end, and a read at `E = 0`.
+/// names, whose tenure is `(g, 2E)` and whose recovery part is what `recovery` reads at `now_us`. `recovery` is the
+/// volume's recovery status as [`recover`] left it for the incarnation that ended with `exit`, its last attempt
+/// refused with the incarnation's refusal. The status carries no tenure, so no heartbeat entry, progress baseline or
+/// count derives from it. `None` for every other end: an exit other than [`Exit::Held`], a `recovery` whose last
+/// attempt is no restart held at an unknown bump (another refusal class, an attempt that still runs, as after a
+/// success whose fencer kept a command, a completed attempt, and no attempt), and a read at `E = 0`.
 ///
 /// The caller hands the status over with [`hand_over`] and finishes or abandons the hand-over before the volume's
 /// next incarnation starts (the STARTING-ORDER rule of [`super`]), so the hand-over never replaces a successor's
@@ -811,17 +860,13 @@ pub(crate) fn standing(
 /// a successor's status.
 pub fn held_status(
     (holder, shard, run): (&Holder, Shard, Run),
-    (exit, refusal): (&Exit, Option<RecoveryRefusal>),
-    mut recovery: RecoveryStatus,
+    exit: &Exit,
+    recovery: &RecoveryStatus,
     now_us: u64,
 ) -> Option<Status> {
     let Exit::Held { recovery: target } = *exit else {
         return None;
     };
-    if !recovery.running() {
-        return None;
-    }
-    recovery.refuse(refusal?);
     let entry = VolumeEntry {
         role: Some(RecordedRole::Owner),
         tenure: Some(held_tenure(target)?),
@@ -831,6 +876,53 @@ pub fn held_status(
         ..VolumeEntry::unobserved(holder.volume, shard)
     };
     entry.held_restart().then(|| Status {
+        target: Some(target),
+        entry: Some(entry),
+        ended: Some(Exited::Held),
+        ..Status::idle(shard, holder.volume, run, Phase::Held)
+    })
+}
+
+/// The final status of an incarnation whose bring-up held on a warm load that ended refused (HELD-LOAD), for the
+/// volume of `holder` and the run `run`: phase `Held` with no tenure, `target` the `(g, owner, E)` of the tenure the
+/// incarnation's own sequence acquired, the exit label `held`, and the entry [`VolumeEntry::held_load`] names. The
+/// entry's tenure is the `(g, 2E)` of that tenure's session, and it carries metadata `unloadable`, the refusal and
+/// the retention account of `load`, a served count of zero and the recovery part `recovery` reads at `now_us`.
+/// `None` for every other end: an exit other than [`Exit::Held`], no refused load, a load whose tenure completed
+/// a read, a target at `E = 0`, and a `recovery` that reads the unknown-bump hold, whose final status
+/// [`held_status`] builds.
+///
+/// The status carries no tenure, so no heartbeat entry, progress baseline or count derives from it
+/// (REPORTS-CONFER-NO-AUTHORITY). [`bring_up`](super::serve::bring_up) is the caller: it reads `load` from the
+/// owner it returns in custody ([`Unbrought::refused_load`](super::serve::Unbrought::refused_load)), takes
+/// `recovery` as [`recover`] or [`stand_by`] left it for the sequence that acquired the tenure, and hands the
+/// status over with [`hand_over`] before it returns, so before its caller tears the owner down. The supervisor
+/// finishes or abandons a hand-over that failed
+/// ([`Unbrought::unpublished`](super::serve::Unbrought::unpublished)) before the volume's next incarnation starts,
+/// as for [`held_status`].
+pub fn held_load_status(
+    (holder, shard, run): (&Holder, Shard, Run),
+    (exit, load): (&Exit, Option<RefusedLoad>),
+    recovery: RecoveryStatus,
+    now_us: u64,
+) -> Option<Status> {
+    let Exit::Held { recovery: target } = *exit else {
+        return None;
+    };
+    let load = load?;
+    let entry = VolumeEntry {
+        role: Some(RecordedRole::Owner),
+        tenure: Some(held_tenure(target)?),
+        phase: Some(Phase::Held),
+        ended: Some(Exited::Held),
+        metadata: Some(Metadata::Unloadable),
+        load_refusal: Some(load.refusal),
+        retention: load.retention,
+        recovery: recovery.recovery(now_us),
+        served: Some(load.served),
+        ..VolumeEntry::unobserved(holder.volume, shard)
+    };
+    entry.held_load().then(|| Status {
         target: Some(target),
         entry: Some(entry),
         ended: Some(Exited::Held),
@@ -1087,7 +1179,8 @@ pub(crate) fn single_exit(
         | C::Reread(_)
         | C::Unsupplied
         | C::Attach(crate::storage::SpdkAttachError::Config)
-        | C::Named => parked(),
+        | C::Named
+        | C::Unconfirmed => parked(),
         C::AttachPending
         | C::Persist(_)
         | C::EnrollWrite(_)
@@ -1098,7 +1191,9 @@ pub(crate) fn single_exit(
         | C::Mapped(_)
         | C::Bump(_)
         | C::Mint
-        | C::Confirm(_) => rerun,
+        | C::Confirm(_)
+        | C::Hold(_)
+        | C::Release(_) => rerun,
     };
     let next = match (&exit, &refused.check) {
         (Exit::Held { .. }, _) => RecoveryNext::Hold,

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 13 |
+| Revision | 16 |
 | Status | DRAFT |
 | Outcome | The stranded volume reads retired, the receipt its count latched is released, and the zone's later losses are judged on their own evidence again; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume recorded as it is. |
 | Applies to / excludes | A volume whose record is short of retired, which EC2 lists impaired or lost, and which no shard record names active or spare and no pending replacement receipt names created (a receipt is pending while its request's generation is above its shard record's and that record states shared reach): the displaced volume of a flip that committed and whose retirement did not finish, or a volume that a create left `Provisioning` with no receipt to record it ([RB-orphan-cleanup](RB-orphan-cleanup.md) names that class and holds the delete of a retired volume). Excludes an orphan that no volume record holds (the orphan cleanup procedure [RB-orphan-cleanup](RB-orphan-cleanup.md)), and the volume of a replacement create still in flight: one whose `kestrike:create-token` names a generation above its shard record's, or the generation and attempt of a receipt that reads `Issued`. The loop's retry of that create records the volume only where the receipt is pending, its request's generation one above the shard record's (`replace` in `failover/zone_loop/replace.rs`, `pending` in `failover/zone_loop/plan.rs`); a receipt at or below its shard record's generation gets no retry, and the call that settles its token, `Reconciler::create_replacement`, has no production command (step 2's Deviation). A volume that a create left `Provisioning` is in flight only while its shard's receipt reads `Open` or `Issued` at the token's own generation and attempt: once that receipt has moved past the token (step 2), no retry records the volume, and it is in scope whatever generation its shard record reads. |
@@ -42,10 +42,15 @@ A replacement create writes the new volume's record before its receipt names the
 (`failover/reconcile.rs`). A create that stops between the two writes leaves a record short of retired beside a
 receipt that still reads `Issued` and names no volume, so a listing that reads the volume `creating` or `error`
 counts it as unnamed too. That volume is not stranded: the retry of the create, under the same token, gets the
-token's volume from the provider and records it in the receipt. `Reconciler::retire` reads the volume record and
-the shard record and no receipt, so it retires such a volume when asked. The retry then refuses `Conflict` on
-every repeat, the receipt stays `Issued`, and no later replacement of the shard starts over an `Issued` receipt.
-Step 2's read of the receipt is the one guard against that.
+token's volume from the provider and records it in the receipt. Over a retired record that retry would refuse
+`Conflict` on every repeat, the receipt would stay `Issued`, and no later replacement of the shard starts over
+an `Issued` receipt. So for a volume record short of active, `Reconciler::retire` reads the receipt of the shard
+the record names, after its check of that name, and refuses `Conflict` before any write while that receipt reads
+`Issued` (RETIRE-AFTER-ISSUED-CREATE in `failover/reconcile.rs`). An `Issued` receipt names no volume, so the
+act cannot tell the volume of that create from another one: beside an `Issued` receipt it refuses every volume
+short of active that names the receipt's shard and that the shard record names in no role, until the create's
+retry has recorded its volume. A record at or past active, as a flip leaves the volume it displaces, meets no
+receipt read. Step 2's read of the receipt stays the procedure's own check ahead of the act.
 
 Once EC2 has dropped the token, the retry makes a second volume, which the receipt records, and the first keeps
 its `Provisioning` record with no receipt to record it. No later retry records it: the create step returns the
@@ -60,7 +65,8 @@ Steps 2 to 4 therefore take such a volume once its shard's receipt has moved pas
 the shard record reads: step 3 retires it, and step 4 releases the receipts its count latched, its own shard's
 among them.
 
-`Reconciler::retire` reads the volume record and the record of the one shard it is given. It refuses `Named`
+`Reconciler::retire` reads the volume record and the record of the one shard it is given, and for a volume
+record short of active that shard's receipt, as the paragraph above states. It refuses `Named`
 while that shard names the volume, and then refuses `ForeignVolume`, before any write, unless the volume record
 names that shard (RETIRE-UNDER-NAMED-SHARD in `failover/reconcile.rs`). A volume record names a shard only where
 a replacement's create or a flip wrote it: a flip names its shard on the spare it activates and on the volume it
@@ -68,13 +74,26 @@ displaces, a create names its receipt's shard, and `provision` alone names none.
 displaced volume names the shard that displaced it, `retire` under any other shard writes nothing, and a shard
 typed by hand cannot retire a volume that a flip of another shard made active. A record that names no shard is
 refused under every shard: no retire act exists for it. That is the record of a shard's first volume that no
-flip displaced, which its shard names active, and of a replacement whose create finished under a build that
-names no shard, until the flip that activates it. The check reads the volume's own record and no other shard's
-record. It does not show that no shard record names the volume: `Reconciler::create_shard` and
-`Reconciler::add_spare` name a volume on their caller's word, and the `kestrike:create-token` tag is the
+flip displaced, which its shard names active, of a replacement whose create finished under a build that
+names no shard, until the flip that activates it, and of a volume of a shard of single reach
+(`Reach::Instance` or `Reach::Attached`) that `Reconciler::supersede` created through `provision`, while it is
+the successor and after a later supersession left it behind, since no flip names a volume of single reach
+([RB-retirement](RB-retirement.md#a-single-reach-shard)). A rerun of that step can complete over a record that
+names its own shard and keeps the name; only a writer outside this build's production paths leaves such a
+record, and the name is no permission to retire: steps 2 and 3 keep their shard and receipt checks, their
+approvals and their command gate. The flip that activates a replacement whose record names no shard follows
+only where the shard record already names the replacement spare, since `Reconciler::add_spare` names no volume
+whose record names another shard or none (NAME-UNDER-NAMED-SHARD). The check reads the volume's own record and
+no other shard's record. It does not show that no shard record names the volume: `Reconciler::create_shard`
+names a volume on its caller's word, a shard record can name a spare that a build without the check of
+`add_spare` named, and the `kestrike:create-token` tag is the
 volume's own text, which can be stale or copied from another volume. So the proof that no shard names the
 volume stays a read of every shard record and receipt of the store table, the ones of a shard the directory
 file omits among them.
+
+The refusal is for a volume that names no shard and that the shard record names in no role.
+`Reconciler::retire_spare` still retires a spare the shard record names, whatever the volume record names, and a
+shard of single reach takes no spare.
 
 On this tree the loop retires only the displaced volumes in its own memory, through `ZoneLoop::actuate`, which no
 production command calls, so the operator retires a stranded volume by the steps below (`Reconciler::retire`).
@@ -175,7 +194,10 @@ production command calls, so the operator retires a stranded volume by the steps
   and its shard's receipt has moved past the token. The second test reads the receipt of the shard the tag
   names, and neither the record nor the scan ties the volume to that tag's token: the record holds no token, and
   the shard it names ties it to no generation and attempt, a tag can be stale or copied, and a receipt that reads
-  `Issued` under the volume's real token names no volume. That receipt's retry would still get this volume and refuse `Conflict` over a retired record. So the
+  `Issued` under the volume's real token names no volume. That receipt's retry would still get this volume.
+  Step 3's act refuses while the receipt of the shard the record names reads `Issued`, by its own read at the
+  time of the act; that read names no token and is no proof, ahead of the approvals, of which create made the
+  volume. So the
   second test also needs the provider's audit record of the volume's `CreateVolume` to name the reconciler's
   principal and the tag's token as its client token. The read of that audit record and its access:
   `TBD - BLOCKS EXECUTION`; without it, stop and escalate to `{escalation_owner}` with the tag value, the
@@ -233,13 +255,21 @@ production command calls, so the operator retires a stranded volume by the steps
   command that reaches it.
 - **Expected invariant:** `retire` refuses `Named` while the record of the shard it is given names the volume
   active, or spare before the volume reads retired; it then refuses `ForeignVolume` unless the volume record
-  names that shard, for a volume already retired too; it settles a volume already retired, and otherwise writes
-  the volume's retired state and the settling shard write. A refusal writes nothing. The volume stays attached.
+  names that shard, for a volume already retired too; for a volume record short of active it then reads that
+  shard's receipt and refuses `Conflict` while the receipt reads `Issued`; it settles a volume already retired,
+  and otherwise writes the volume's retired state and the settling shard write. A refusal writes nothing. The
+  volume stays attached.
 - **Timeout:** one store request per write.
 - **Deviation:** `Named`: stop and reread step 2. `ForeignVolume`: the volume record does not name the shard the
   act was given; nothing was written. Stop and reread step 2: a record that names another shard takes that
   shard, and a record that names none has no retire act, so escalate to `{escalation_owner}` with the volume
-  record.
+  record. `Conflict`: the receipt of the shard the volume record names reads `Issued`, and the volume record
+  reads short of active; nothing was written. A create of that shard is in flight, and the act refuses every
+  such volume until the receipt records the volume that create made. Stop and reread step 2, whose Deviation
+  states what the retry of a create in flight needs: the loop retries it only for a pending receipt, the
+  release of a pending receipt that reads `held` is [RB-correlated-hold](RB-correlated-hold.md)'s and does not
+  wait for this volume, and a receipt at or below its shard record's generation has no production command that
+  settles it. Once the receipt reads `Created`, this procedure starts again at step 1 for the volume.
 - **Retry or reconcile:** reread the volume record; a repeat over a record that reads retired settles the shard
   write the first attempt may have left undone.
 - **Rollback or roll-forward:** none: a retired record stays retired (RETIRED-IS-FINAL).

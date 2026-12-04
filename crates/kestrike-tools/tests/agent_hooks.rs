@@ -12,7 +12,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::mpsc;
+use std::sync::{OnceLock, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::pre_push_checks::push::{
@@ -27,25 +27,134 @@ const MARKER: &str = concat!("commentlin", "t: allow(JUDGE)");
 /// A Git repository in a fresh owner-only directory under `CARGO_TARGET_TMPDIR`, removed when the
 /// value drops.
 struct Repo {
+    /// The repository's directory, or a symbolic link to it.
     path: PathBuf,
+    /// The directory that drop removes: the repository, or the one that holds it and its link.
+    made: PathBuf,
+}
+
+/// `reads_global` takes the line `git version` prints. Git reads `GIT_CONFIG_GLOBAL` from 2.32
+/// on; under an older Git a case's `git config --global` could write the user's own
+/// configuration. A line whose version is older, or cannot be read, is an error that names the
+/// line.
+fn reads_global(line: &str) -> Result<(), String> {
+    let version = line
+        .trim_end()
+        .strip_prefix("git version ")
+        .and_then(|rest| {
+            let mut fields = rest.split('.');
+            let major: u32 = fields.next()?.parse().ok()?;
+            let minor = fields.next()?;
+            let digits = minor
+                .find(|character: char| !character.is_ascii_digit())
+                .unwrap_or(minor.len());
+            Some((major, minor[..digits].parse::<u32>().ok()?))
+        });
+    match version {
+        Some(version) if version >= (2, 32) => Ok(()),
+        _ => Err(format!(
+            "{line:?} names no Git from 2.32 on, the first that reads GIT_CONFIG_GLOBAL, so a \
+             case's `git config --global` could write the user's own configuration"
+        )),
+    }
+}
+
+/// `isolating_git` panics unless the `git` on `PATH` passes [`reads_global`]. The process runs
+/// `git version` once.
+fn isolating_git() {
+    static READ: OnceLock<Result<(), String>> = OnceLock::new();
+    let read = READ.get_or_init(|| {
+        let done = Command::new("git")
+            .arg("version")
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|error| format!("git version: {error}"))?;
+        reads_global(&String::from_utf8_lossy(&done.stdout))
+    });
+    if let Err(sentence) = read {
+        panic!("{sentence}");
+    }
+}
+
+#[test]
+fn a_git_that_reads_no_global_file_variable_is_refused() {
+    for taken in [
+        "git version 2.32.0\n",
+        "git version 2.50.1\n",
+        "git version 2.39.3 (Apple Git-146)\n",
+        "git version 3.0.0",
+    ] {
+        assert_eq!(reads_global(taken), Ok(()), "{taken:?}");
+    }
+    for refused in [
+        "git version 2.31.9\n",
+        "git version 1.9.5\n",
+        "git version two\n",
+        "git version 2\n",
+        "version 2.50.1\n",
+        "",
+    ] {
+        let sentence = reads_global(refused).expect_err(refused);
+        assert!(
+            sentence.starts_with(&format!("{refused:?} names no Git from 2.32 on")),
+            "{sentence}"
+        );
+    }
 }
 
 impl Repo {
-    /// `Repo::new` retries name collisions to preserve directories left by interrupted runs.
-    fn new(case: &str) -> Self {
+    /// `fresh` retries name collisions to preserve directories left by interrupted runs. It
+    /// calls [`isolating_git`] ahead of the directory, so each `Repo` runs a Git that reads
+    /// `GIT_CONFIG_GLOBAL`.
+    fn fresh(case: &str) -> PathBuf {
+        isolating_git();
         let scratch = crate::scratch_support::scratch_root();
         let mut at = 0_usize;
-        let path = loop {
+        loop {
             let path = scratch.join(format!("agent-hooks-{case}-{}-{at}", std::process::id()));
             match DirBuilder::new().mode(0o700).create(&path) {
                 Ok(()) => break path,
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => at += 1,
                 Err(error) => panic!("{}: {error}", path.display()),
             }
+        }
+    }
+
+    fn new(case: &str) -> Self {
+        let made = Self::fresh(case);
+        let repo = Self {
+            path: made.clone(),
+            made,
         };
-        let repo = Self { path };
         repo.git(&["init", "-q"]);
         repo
+    }
+
+    /// `linked` creates `repository[ci]` inside a fresh directory and names it by the symbolic
+    /// link `link` beside it. Where the link's creation fails with `EPERM`, the function prints
+    /// the link and the error on standard output and returns `None`.
+    fn linked(case: &str) -> Option<Self> {
+        let made = Self::fresh(case);
+        let mut repo = Self {
+            path: made.join("repository[ci]"),
+            made,
+        };
+        DirBuilder::new()
+            .mode(0o700)
+            .create(&repo.path)
+            .expect("the repository's directory is made");
+        let link = repo.made.join("link");
+        match symlink("repository[ci]", &link) {
+            Ok(()) => {}
+            Err(error) if error.raw_os_error() == Some(libc::EPERM) => {
+                println!("no symbolic link is made: {}: {error}", link.display());
+                return None;
+            }
+            Err(error) => panic!("{}: {error}", link.display()),
+        }
+        repo.path = link;
+        repo.git(&["init", "-q"]);
+        Some(repo)
     }
 
     fn command(&self, program: &str) -> Command {
@@ -58,14 +167,30 @@ impl Repo {
         let above = self.path.parent().expect("the repository has a parent");
         // Upward discovery stops at the repository's parent, so a child that starts in or below the
         // repository finds this repository. Setting `XDG_CONFIG_HOME` to the repository redirects
-        // Git's default user-wide ignore and attributes lookups there.
+        // Git's default user-wide ignore and attributes lookups there. Clearing `PWD` makes the
+        // child's shell set it to the kernel's name of the working directory, and clearing
+        // `BASH_ENV` gives it Bash's default noninteractive startup behavior.
         command
+            .env_remove("PWD")
+            .env_remove("BASH_ENV")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", self.path.join("global-config"))
             .env("GIT_CEILING_DIRECTORIES", above)
             .env("XDG_CONFIG_HOME", &self.path)
             .current_dir(&self.path)
             .stdin(Stdio::null());
+        command
+    }
+
+    /// `authored` is a `git` in the repository that carries the identity a commit needs.
+    fn authored(&self) -> Command {
+        let mut command = self.command("git");
+        command.envs([
+            ("GIT_AUTHOR_NAME", "t"),
+            ("GIT_AUTHOR_EMAIL", "t@example.com"),
+            ("GIT_COMMITTER_NAME", "t"),
+            ("GIT_COMMITTER_EMAIL", "t@example.com"),
+        ]);
         command
     }
 
@@ -88,10 +213,10 @@ impl Repo {
 
 impl Drop for Repo {
     fn drop(&mut self) {
-        if let Err(error) = fs::remove_dir_all(&self.path)
+        if let Err(error) = fs::remove_dir_all(&self.made)
             && !std::thread::panicking()
         {
-            panic!("{}: {error}", self.path.display());
+            panic!("{}: {error}", self.made.display());
         }
     }
 }
@@ -258,6 +383,66 @@ fn pre_commit_runs_repository_check() {
     assert_eq!(done.code, Some(1), "{done}");
 }
 
+/// The branch `other` stands on the commit before the first snapshot, so the switch to it adds no ref.
+/// A detached `HEAD` and the switch to `other` then each change the snapshot's part `status` alone,
+/// whose branch header names `first`, a detached `HEAD` and `other` in turn. The control is a snapshot
+/// taken twice with no step between, which changes no part.
+#[test]
+fn a_detached_head_and_a_switch_of_branch_on_one_commit_change_the_status_alone() {
+    let repo = Repo::new("branch-snapshot");
+    let git = || repo.authored();
+    let passes = |args: &[&str]| {
+        let done = run(git().args(args));
+        assert_eq!(done.code, Some(0), "git {args:?}: {done}");
+    };
+    passes(&["symbolic-ref", "HEAD", "refs/heads/first"]);
+    fs::write(repo.path.join("tracked.txt"), "tracked\n").expect("the file is written");
+    passes(&["add", "--", "tracked.txt"]);
+    passes(&["commit", "-q", "-m", "base"]);
+    passes(&["branch", "other"]);
+    let snapshot = || index_and_worktree(&repo.path, &git);
+    let head_of = |state: &State| {
+        let heads: Vec<String> = state["status"]
+            .split(|byte| *byte == 0 || *byte == b'\n')
+            .filter_map(|entry| entry.strip_prefix(b"# branch.head "))
+            .map(|name| String::from_utf8_lossy(name).into_owned())
+            .collect();
+        heads
+    };
+    let on_first = snapshot();
+    assert_eq!(head_of(&on_first), ["first"]);
+    assert_eq!(
+        changed(&on_first, &snapshot()),
+        Vec::<String>::new(),
+        "a second snapshot with no step between"
+    );
+    passes(&["checkout", "-q", "--detach"]);
+    let detached = snapshot();
+    assert_eq!(head_of(&detached), ["(detached)"]);
+    assert_eq!(
+        changed(&on_first, &detached),
+        ["status"],
+        "{}",
+        shown(&on_first, &detached)
+    );
+    passes(&["checkout", "-q", "-B", "other"]);
+    let on_other = snapshot();
+    assert_eq!(head_of(&on_other), ["other"]);
+    assert_eq!(
+        changed(&detached, &on_other),
+        ["status"],
+        "{}",
+        shown(&detached, &on_other)
+    );
+    assert_eq!(
+        changed(&on_first, &on_other),
+        ["status"],
+        "{}",
+        shown(&on_first, &on_other)
+    );
+    assert_eq!(on_first["HEAD"], on_other["HEAD"], "the commit stays");
+}
+
 fn planted(before: &State, row: &str) {
     assert!(!before["staged"].is_empty(), "{row}");
     assert!(!before["unstaged"].is_empty(), "{row}");
@@ -299,16 +484,7 @@ fn unchanged(before: &State, after: &State, row: &str) {
 #[test]
 fn a_refused_commit_leaves_the_index_and_the_worktree_as_they_were() {
     let repo = Repo::new("refused-commit");
-    let git = || {
-        let mut command = repo.command("git");
-        command.envs([
-            ("GIT_AUTHOR_NAME", "t"),
-            ("GIT_AUTHOR_EMAIL", "t@example.com"),
-            ("GIT_COMMITTER_NAME", "t"),
-            ("GIT_COMMITTER_EMAIL", "t@example.com"),
-        ]);
-        command
-    };
+    let git = || repo.authored();
     let passes = |args: &[&str]| {
         let done = run(git().args(args));
         assert_eq!(done.code, Some(0), "git {args:?}: {done}");
@@ -462,45 +638,124 @@ impl Repo {
         };
         (read("tool.args"), read("tool.input"))
     }
-}
 
-#[test]
-fn pre_push_preserves_global_guard_arguments_input_and_failure() {
-    let repo = Repo::new("pre-push-guard");
-    let hooks = repo.path.join("shared hooks");
-    fs::create_dir(&hooks).expect("the directory is made");
-    let guard = hooks.join("pre-push");
-    executable(&guard, "#!/bin/sh\nprintf \"%s\\n\" \"$@\"\ncat\nexit 37\n");
-    let config = repo.path.join("global-config");
-    let hooks_path = hooks.to_str().expect("the path is UTF-8");
-    for mode in ["direct", "include", "includeIf"] {
-        fs::write(&config, "").expect("the configuration is emptied");
-        if mode == "direct" {
-            repo.git(&["config", "--global", "core.hooksPath", hooks_path]);
-        } else {
-            let included = repo.path.join("included-config");
-            let included = included.to_str().expect("the path is UTF-8");
-            repo.git(&["config", "--file", included, "core.hooksPath", hooks_path]);
-            let key = if mode == "include" {
-                "include.path".to_owned()
-            } else {
-                format!("includeIf.gitdir:{}/.path", repo.path.display())
-            };
-            repo.git(&["config", "--global", &key, included]);
-        }
-        let done = repo.push(&["origin", "remote-url"], DELETION);
-        assert_eq!(done.code, Some(37), "{mode}: {done}");
+    /// `push_under` removes the tool's records, empties the global configuration and names `hooks`
+    /// as `core.hooksPath` where `placement` gives. `push_under` then runs the hook with arguments
+    /// `origin` and `remote-url` and input `DELETION`.
+    fn push_under(&self, hooks: &Path, placement: &Placement<'_>) -> Run {
+        Self::forget(&[self.path.join("tool.args"), self.path.join("tool.input")]);
+        fs::write(self.path.join("global-config"), "").expect("the configuration is emptied");
+        let hooks = hooks.to_str().expect("the path is UTF-8");
+        let included = self.path.join("included-config");
+        let included = included.to_str().expect("the path is UTF-8");
+        let key = match placement {
+            Placement::Direct => {
+                self.git(&["config", "--global", "core.hooksPath", hooks]);
+                return self.push(&["origin", "remote-url"], DELETION);
+            }
+            Placement::Include => "include.path".to_owned(),
+            Placement::IncludeIf(gitdir) => {
+                format!("includeIf.gitdir:{}/.path", literal(gitdir))
+            }
+        };
+        self.git(&["config", "--file", included, "core.hooksPath", hooks]);
+        self.git(&["config", "--global", &key, included]);
+        self.push(&["origin", "remote-url"], DELETION)
+    }
+
+    /// The repository's path with each symbolic link resolved, the name Git gives `.git`'s
+    /// directory when it tests a `gitdir:` condition.
+    fn resolved(&self) -> PathBuf {
+        self.path.canonicalize().expect("the repository resolves")
+    }
+
+    /// `guarded` checks the tool's recorded arguments and input, the arguments and input echoed
+    /// by [`GUARD`], and exit status 37.
+    fn guarded(&self, done: &Run, row: &str) {
+        assert_eq!(done.code, Some(37), "{row}: {done}");
         assert_eq!(
             done.stdout,
             format!("origin\nremote-url\n{DELETION}"),
-            "{mode}: {done}"
+            "{row}: {done}"
         );
         assert_eq!(
-            repo.launched(),
+            self.launched(),
             ("pre-push-checks\norigin\n".to_owned(), DELETION.to_owned()),
-            "{mode}"
+            "{row}"
         );
     }
+}
+
+const GUARD: &str = "#!/bin/sh\nprintf \"%s\\n\" \"$@\"\ncat\nexit 37\n";
+
+/// Where a row of the guard's case names the hooks directory as `core.hooksPath`.
+enum Placement<'a> {
+    /// In the global file.
+    Direct,
+    /// In a file the global file includes.
+    Include,
+    /// In a file the global file includes under the condition `gitdir:` with this directory and
+    /// a final `/`, which matches a repository whose `.git` stands below the directory.
+    IncludeIf(&'a Path),
+}
+
+/// `literal` writes `path` as a `gitdir:` pattern that matches `path` alone: a backslash stands
+/// ahead of each `\`, `[`, `*` and `?`, the characters Git's pattern match reads as its own.
+fn literal(path: &Path) -> String {
+    let mut pattern = String::new();
+    for character in path.to_str().expect("the path is UTF-8").chars() {
+        if matches!(character, '\\' | '[' | '*' | '?') {
+            pattern.push('\\');
+        }
+        pattern.push(character);
+    }
+    pattern
+}
+
+/// The guard runs with the hook's arguments and input, and the hook ends with its status, where
+/// the global `core.hooksPath` stands in the global file, in a file it includes, or in a file it
+/// includes for a `gitdir:` condition that names the repository's resolved path. Git tests the
+/// condition against the resolved path of `.git` and against the absolute path it builds from
+/// `PWD` where `PWD` names the working directory. The hook's shell starts without `PWD`, so for
+/// a repository named through a symbolic link both are the resolved path: that condition selects
+/// the guard. With the link-name condition, the hook runs the tool and exits 0. The linked
+/// repository's directory holds `[`, which [`literal`] escapes in the condition.
+#[test]
+fn pre_push_preserves_global_guard_arguments_input_and_failure() {
+    let repo = Repo::new("pre-push-guard");
+    let hooks = repo.install_guard(GUARD);
+    let resolved = repo.resolved();
+    for (row, placement) in [
+        ("direct", Placement::Direct),
+        ("include", Placement::Include),
+        ("includeIf", Placement::IncludeIf(&resolved)),
+    ] {
+        let done = repo.push_under(&hooks, &placement);
+        repo.guarded(&done, row);
+    }
+
+    let Some(repo) = Repo::linked("pre-push-guard-linked") else {
+        return;
+    };
+    let hooks = repo.install_guard(GUARD);
+    let resolved = repo.resolved();
+    assert_ne!(
+        resolved, repo.path,
+        "the repository is named through a link"
+    );
+    let done = repo.push_under(&hooks, &Placement::IncludeIf(&resolved));
+    repo.guarded(&done, "the resolved path of a linked repository");
+    let done = repo.push_under(&hooks, &Placement::IncludeIf(&repo.path));
+    assert_eq!(
+        (done.code, done.stdout.as_str()),
+        (Some(0), ""),
+        "the link's name: {done}"
+    );
+    assert_eq!(
+        repo.launched(),
+        ("pre-push-checks\norigin\n".to_owned(), DELETION.to_owned()),
+        "the link's name"
+    );
 }
 
 #[test]
@@ -587,6 +842,7 @@ fn pre_push_ends_with_the_tool_s_failing_code_before_the_global_guard() {
 
 #[test]
 fn a_refused_push_leaves_the_index_and_the_worktree_as_they_were() {
+    isolating_git();
     let mut fx = Fixture::new();
     let base = fx.commit(&[
         ("obligations.json", &records()),
@@ -1024,12 +1280,17 @@ impl Repo {
         command
     }
 
-    /// `guard` writes `text` as the global hook in the directory `shared hooks`, names that directory as
-    /// the global `core.hooksPath`, and returns it.
-    fn guard(&self, text: &str) -> PathBuf {
+    fn install_guard(&self, text: &str) -> PathBuf {
         let hooks = self.path.join("shared hooks");
         fs::create_dir(&hooks).expect("the directory is made");
         executable(&hooks.join("pre-push"), text);
+        hooks
+    }
+
+    /// `guard` writes `text` as the global hook in the directory `shared hooks`, names that directory as
+    /// the global `core.hooksPath`, and returns it.
+    fn guard(&self, text: &str) -> PathBuf {
+        let hooks = self.install_guard(text);
         self.git(&[
             "config",
             "--global",

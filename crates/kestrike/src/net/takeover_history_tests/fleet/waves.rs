@@ -5,10 +5,11 @@
 //! In a scenario whose duties take planned requests ([`Scenario::plans`](super::hosts::Scenario::plans)), every
 //! tenure's serving duties run the production planned-request driver: [`Fleet::planned_duties`] builds them with a
 //! capture policy ([`Duties::capturing`](crate::host::Duties::capturing)), a link of their own whose inbox the
-//! request sink fills ([`Duties::linked`](crate::host::Duties::linked)) and the request intake under the host's
-//! request key ([`Duties::requesting`](crate::host::Duties::requesting)), and [`Fleet::advance_clocks`] moves each
-//! tenure's storage clock with the round, so a suffix step certifies its blocks. Every other scenario builds the
-//! base duties over the storage's fixed clock.
+//! request sink fills ([`Duties::linked`](crate::host::Duties::linked)), the request intake under the host's
+//! request key ([`Duties::requesting`](crate::host::Duties::requesting)) and the roll cap
+//! ([`Duties::rolling`](crate::host::Duties::rolling)), and [`Fleet::advance_clocks`] moves each
+//! tenure's storage clock with the round, so a suffix step certifies its blocks. Every other scenario builds its
+//! duties with the capture policy and the roll cap alone (`Fleet::duties_of`), over the storage's fixed clock.
 //!
 //! - ONE-ROUTE: [`Sink::deliver`] hands a request to the inbox of the tenure that serves the request's shard on the
 //!   addressed host, the route a host's link side takes, and reports every other request as an unknown delivery,
@@ -24,7 +25,7 @@ use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::rc::Rc;
 
-use crate::failover::planned::{Deadline, RequestKey};
+use crate::failover::planned::RequestKey;
 use crate::failover::records::{Host, ShardRecord};
 use crate::failover::rollout::{
     Action, Authorization, Bounds, Command, FormatSet, Release, State, Wave,
@@ -34,7 +35,7 @@ use crate::failover::zone_loop::sources::Delivery;
 use crate::failover::zone_loop::sources::RequestSink;
 use crate::host::link::{Inbound, Link, Request};
 use crate::net::ownership::Shard;
-use crate::storage::{CaptureConfig, CapturePolicy, EngineBudget};
+use crate::storage::EngineBudget;
 
 use super::super::{ROUND_US, Serving};
 use super::reconcile::loop_now;
@@ -64,10 +65,6 @@ pub(crate) const RETRIED: usize = 0;
 const STARTED_S: u32 = 1;
 /// The `Reason` labels of a hold for a shard with no ready standby.
 pub(crate) const UNPROTECTED_HOLDS: [&str; 2] = ["NoStandby", "Enrolling"];
-
-/// The capture policy's time ceiling of a tenure that opened before its zone's wave started: longer than any run, so
-/// such a tenure publishes only for its planned exit.
-const BOOT_CEILING_NS: u64 = 1 << 50;
 
 /// The gate's bounds at simulation scale: `hosts` hosts and one handoff in flight per zone, an observation window
 /// of four report periods, a progress bound of 600 rounds, a hold alarm after 400 rounds, a retry backoff of 40 rounds
@@ -180,6 +177,15 @@ pub(crate) struct Transfer {
     pub(crate) to: u64,
     pub(crate) handed: Option<u64>,
     pub(crate) stopped: Option<(u64, crate::oracle::Tenure)>,
+    /// The first recovery the loop read of the target as the shard's owner: the round of the first tick at which
+    /// the report the loop read of the target held the shard's owner entry at the stored record's tenure with a
+    /// recovery kind, then that tenure and the entry's recovery kind and outcome.
+    pub(crate) recovered: Option<(
+        u64,
+        crate::oracle::Tenure,
+        crate::failover::report::RecoveryKind,
+        Option<crate::failover::report::RecoveryOutcome>,
+    )>,
 }
 
 /// One zone controller's progress through the release's colors: whether it opened the deploy phase, and the index
@@ -258,6 +264,27 @@ pub(crate) struct WaveLog {
     pub(crate) down_rounds: u64,
     /// The binding each tenure's ledger gave a request its intake decoded, in order over the run.
     pub(crate) bound: Vec<crate::failover::planned::Binding>,
+    /// Each change of the owner and attempt count a zone's loop read in the shard record of a transfer's shard: the
+    /// round, the shard, the owner and the attempt count of the record the tick's survey read. A tick whose survey
+    /// read no record of the shard adds no row, so two adjacent rows of a shard are two successive reads of its
+    /// zone's loop.
+    pub(crate) owners: Vec<(u64, u32, u64, u32)>,
+    /// Each transfer a deploy phase released, in the order its gate released them.
+    pub(crate) released: Vec<Released>,
+}
+
+/// A transfer a deploy phase released: the gate of `zone` listed an unreleased transfer of `shard` to host `to` from
+/// the tick of round `admitted` on, listed none after the tick of round `round`, and the zone's controller had sent
+/// no `Abandon` by then. A gate lists an action it admitted until it grades the action verified, a retry on the same
+/// shard replaces it or an `Abandon` ends it, so such a transfer left flight on the gate's own grade. The rows hold
+/// while a zone's loop keeps its gate: no scenario whose duties take planned requests replaces a loop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Released {
+    pub(crate) round: u64,
+    pub(crate) zone: u16,
+    pub(crate) shard: u32,
+    pub(crate) to: u64,
+    pub(crate) admitted: u64,
 }
 
 /// One admitted restart that no retry replaced: its zone and release, the admitted host with its place in the
@@ -307,12 +334,21 @@ pub(crate) struct Waves {
     halted: std::collections::BTreeSet<u16>,
     /// The transfer whose target's attach the duty stores end, in the planned handoff's ended form.
     pub(super) ends: EndAt,
+    /// The transfers each zone's gate listed unreleased after its loop's last tick, by shard: the transfer's target
+    /// and the round of the tick that first listed it.
+    flying: BTreeMap<u16, BTreeMap<u32, (u64, u64)>>,
     /// The handoff fault cell's hook, which the duty stores share.
     pub(super) fault: super::handoff_faults::FaultHook,
     log: Rc<RefCell<WaveLog>>,
 }
 
 impl Waves {
+    /// Whether a report a zone's loop read showed `status` as the exit status of a transfer's shard on its outgoing
+    /// host.
+    pub(super) fn exit_read(&self, status: crate::failover::report::ExitStatus) -> bool {
+        (self.log.borrow().exits.iter()).any(|(.., read)| *read == status)
+    }
+
     /// The waves of a run that starts. The intake's bindings are a record of the thread, so the ones an earlier run
     /// of the thread left are dropped here.
     pub(crate) fn start() -> Self {
@@ -511,8 +547,10 @@ impl<'c> Fleet<'c> {
 
     /// `duties` with the planned-request driver in a scenario whose duties take planned requests: a capture policy, a
     /// link of their own, which [`Sink`] routes cell `at`'s
-    /// requests to, and the request intake under the holder host's request key with [`DEADLINE_US`] as the cap. Every
-    /// other scenario gets `duties` back as they are.
+    /// requests to, the request intake under the holder host's request key and the roll cap, each exit capped at
+    /// [`DEADLINE_US`]. The link carries the recovery status of the holder's owner process as `host::recover` or
+    /// `host::stand_by` marked it for the sequence that acquired the tenure (`Cell::marked`), so the tenure's
+    /// report entry states that sequence's kind and outcome. Every other scenario gets `duties` back as they are.
     ///
     /// # Panics
     ///
@@ -528,44 +566,32 @@ impl<'c> Fleet<'c> {
         }
         let member = self.cells[at].holder;
         let host = self.topology.members[member].host;
-        let now_ns = (serving.turn * ROUND_US).saturating_mul(1_000);
-        // A tenure that opens once its zone's wave has started takes the time since the run's start as its ceiling,
-        // counted from zero, so its first pass is due at its open and names a checkpoint of its own tenure.
+        let now_us = serving.turn * ROUND_US;
+        // A tenure that opens once its zone's wave has started takes the policy whose first pass is due at its open,
+        // so the record names a checkpoint of its own tenure. One that opened before the wave publishes only for
+        // its planned exit.
         let zone = self.cells[at].placement.zone.0;
         let waving = (self.waves.controllers.get(&zone)).is_some_and(|c| c.started.is_some());
-        let (ceiling_ns, start_ns) = match waving {
-            true => (now_ns.max(1), 0),
-            false => (BOOT_CEILING_NS, now_ns),
+        let policy = match waving {
+            true => super::open_policy(now_us),
+            false => super::standing_policy(now_us),
         };
-        let config = CaptureConfig {
-            n_max: 1 << 12,
-            slot_bound: 1 << 12,
-            byte_trigger: u64::MAX,
-            time_ceiling_ns: ceiling_ns,
-            paced_unit_ns: 1_000,
-            fast_unit_ns: 1_000,
-            decision_ns: 1,
-            max_removals_per_second: 1,
-            q_cap: 1 << 12,
-            extent_words: 1 << 12,
-        };
-        let policy = CapturePolicy::new(config, start_ns, &mut EngineBudget::unlimited());
-        let policy = policy.expect("the wave's capture policy");
         let Ok(duties) = duties.capturing(policy, EngineBudget::unlimited()) else {
             panic!("cell {at}'s duties refused the wave's capture policy");
         };
         let link: &'static Link = Box::leak(Box::default());
         self.waves.links.borrow_mut().insert(at, link);
         let key = RequestKey::derive(&super::hosts::host_key(host));
-        let cap = Deadline::new(u64::from(DEADLINE_US)).expect("a nonzero deadline");
+        let cap = super::roll_cap();
         duties
             .linked(crate::host::duties::Linked {
                 link,
                 run: super::hosts::run(member, at),
                 status_us: 0,
-                recovery: None,
+                recovery: Some(self.cells[at].marked(host)),
             })
             .requesting(key, cap)
+            .rolling(cap)
     }
 
     /// Sets each live tenure's storage clock to the round's time, in a scenario whose duties take planned requests.
@@ -1055,6 +1081,23 @@ impl<'c> Fleet<'c> {
                 if let Some(status) = status.filter(|status| Some(*status) != last) {
                     log.exits.push((round, transfer.shard, status));
                 }
+                let stored = (records.iter())
+                    .map(|(_, record)| record)
+                    .find(|record| record.shard.get() == transfer.shard);
+                let recovered = stored.and_then(|record| {
+                    let report = (view.hosts.iter())
+                        .find(|seen| seen.entry.host.get() == transfer.to)
+                        .and_then(|seen| seen.report.as_ref())?;
+                    let entry = crate::failover::rollout::grade::owner_entry(report, record)?;
+                    let tenure = crate::oracle::Tenure {
+                        g: record.generation.get(),
+                        a: u64::from(record.attempts) * 2,
+                    };
+                    Some((round, tenure, entry.recovery.kind?, entry.recovery.outcome))
+                });
+                if transfer.recovered.is_none() {
+                    log.transfers[index].recovered = recovered;
+                }
             }
         }
         let partnered = outcome.reason.is_some_and(|reason| {
@@ -1144,6 +1187,7 @@ impl<'c> Fleet<'c> {
                     to: target.get(),
                     handed: None,
                     stopped: None,
+                    recovered: None,
                 });
             }
         }
@@ -1171,6 +1215,49 @@ impl<'c> Fleet<'c> {
                 ));
             }
         }
+        // What the tick read of each transfer's shard record, the tick's own admission included: the owner and the
+        // attempt count of the record its survey read.
+        for index in 0..log.transfers.len() {
+            let shard = log.transfers[index].shard;
+            let read = (survey.observation.zone.as_ref().ok())
+                .and_then(|view| view.shards.iter().find(|seen| seen.shard.get() == shard))
+                .and_then(|seen| seen.records.as_ref().ok()?.as_ref())
+                .map(|records| (records.record.owner.get(), records.record.attempts));
+            let last = (log.owners.iter().rev())
+                .find(|(_, of, ..)| *of == shard)
+                .map(|&(_, _, owner, attempts)| (owner, attempts));
+            if let Some((owner, attempts)) = read.filter(|read| Some(*read) != last) {
+                log.owners.push((round, shard, owner, attempts));
+            }
+        }
+        // The transfers the zone's gate lists unreleased after this tick, each with its target and the round of the
+        // tick that first listed it. A transfer the tick before listed and this one does not left flight.
+        let gate = (self.reconcilers[r].zone_loop.as_ref()).and_then(|zone_loop| zone_loop.gate());
+        let before = self.waves.flying.remove(&zone.0).unwrap_or_default();
+        let flying: BTreeMap<u32, (u64, u64)> = (gate.into_iter())
+            .flat_map(|gate| gate.unreleased())
+            .filter_map(|action| match action.kind {
+                crate::failover::rollout::ActionKind::Transfer { target } => {
+                    let shard = action.shard.0.get();
+                    let listed = before.get(&shard).map_or(round, |&(_, listed)| listed);
+                    Some((shard, (target.get(), listed)))
+                }
+                crate::failover::rollout::ActionKind::Restart { .. } => None,
+            })
+            .collect();
+        let abandoned = (self.waves.controllers.get(&zone.0)).is_some_and(|c| c.abandoned);
+        for (&shard, &(to, admitted)) in &before {
+            if !flying.contains_key(&shard) && !abandoned {
+                log.released.push(Released {
+                    round,
+                    zone: zone.0,
+                    shard,
+                    to,
+                    admitted,
+                });
+            }
+        }
+        self.waves.flying.insert(zone.0, flying);
         let reason = outcome.reason.map(|reason| format!("{reason:?}"));
         let last = (log.states.iter().rev()).find(|(_, of, ..)| *of == zone.0);
         let changed =
@@ -1221,8 +1308,11 @@ impl<'c> Fleet<'c> {
 /// ([`WAVE_APART`](super::oracles::WAVE_APART)), an admission of a host that owned a shard with no live standby
 /// holding an enrolled pair ([`WAVE_UNPROTECTED`](super::oracles::WAVE_UNPROTECTED)), a deploy phase that read an
 /// admitted restart held or refused while its gate did not halt
-/// ([`WAVE_REFUSAL_UNHALTED`](super::oracles::WAVE_REFUSAL_UNHALTED)), and an admitted restart before the checkpoint
-/// of a new tenure it waits for ([`WAVE_EARLY`](super::oracles::WAVE_EARLY)). The log is that of any scenario whose
+/// ([`WAVE_REFUSAL_UNHALTED`](super::oracles::WAVE_REFUSAL_UNHALTED)), an admitted restart before the checkpoint
+/// of a new tenure it waits for ([`WAVE_EARLY`](super::oracles::WAVE_EARLY)), and a released transfer whose target
+/// took its shard over ([`WAVE_RELEASED_TAKEOVER`](super::oracles::WAVE_RELEASED_TAKEOVER)): the hosts' takeover
+/// log holds a takeover of the shard by the transfer's target that acquired its tenure, logged after the round of
+/// the transfer's admission and no later than the round of its release. The log is that of any scenario whose
 /// duties take planned requests, the deploy waves and the planned handoffs alike.
 pub(crate) fn checked(report: &super::Report) -> Option<super::Verdict> {
     use super::oracles::{WAVE_APART, WAVE_ONE_LOAD, WAVE_UNRESTARTED};
@@ -1253,6 +1343,28 @@ pub(crate) fn checked(report: &super::Report) -> Option<super::Verdict> {
     if let Some((round, zone, shard, earlier)) = log.early.first() {
         let at = format!("round {round} zone {zone} shard {shard} before shard {earlier}");
         return Some(super::Verdict::Fail(super::oracles::WAVE_EARLY, at));
+    }
+    let taken = log.released.iter().find_map(|released| {
+        let attempt = (report.hosts.takeovers.iter()).find(|attempt| {
+            attempt.shard == released.shard
+                && attempt.host == released.to
+                && attempt.refused.is_none()
+                && attempt.round > released.admitted
+                && attempt.round <= released.round
+        })?;
+        let Released {
+            round, zone, shard, ..
+        } = released;
+        let (host, taken) = (attempt.host, attempt.round);
+        Some(format!(
+            "round {round} zone {zone} shard {shard} taken over by host {host} at round {taken}"
+        ))
+    });
+    if let Some(at) = taken {
+        return Some(super::Verdict::Fail(
+            super::oracles::WAVE_RELEASED_TAKEOVER,
+            at,
+        ));
     }
     None
 }
@@ -1653,7 +1765,8 @@ pub(crate) fn fault_witnesses(
     use super::handoff_faults::{Boundary, HandoffFault};
     use super::hosts::{
         DESIGNATED_RECOVERED, FAULT_MET, FRESH_DESIGNATED, HANDOFF_RESUMED, HANDOFF_TARGET_SERVED,
-        OUTGOING_CRASHED, REQUEST_REFUSED, RESTART_AFTER_WITHDRAWAL, TARGET_DIED,
+        OUTGOING_CRASHED, OUTGOING_LOST, REQUEST_REFUSED, RESTART_AFTER_WITHDRAWAL,
+        TAKEOVER_UNREAD, TARGET_DIED,
     };
     use crate::failover::report::ExitStatus;
     let log = &report.waves;
@@ -1705,6 +1818,24 @@ pub(crate) fn fault_witnesses(
                 *of == shard && *exit == crate::host::Exit::Rerun(crate::host::Rerun::Planned)
             });
             witnesses.push((restarted && served_by(from), RESTART_AFTER_WITHDRAWAL));
+        }
+        HandoffFault::UnreadTakeover => {
+            // The crash fires once the tenure of the outgoing owner's restart in place serves
+            // (`handoff_faults::restarted_serves`). The target then took the shard over, the loop read the owner's
+            // exit withdrawn, and its two first reads of the record name the outgoing host and then the target two
+            // attempts higher: no tick read the tenure of the restart between them.
+            witnesses.push((report.crashes > 0, OUTGOING_LOST));
+            let taken = (report.hosts.takeovers.iter()).any(|attempt| {
+                attempt.shard == shard && attempt.host == to && attempt.refused.is_none()
+            });
+            let withdrawn = statuses().any(|status| status == ExitStatus::Withdrawn);
+            let mut owners = (log.owners.iter())
+                .filter(|(_, of, ..)| *of == shard)
+                .map(|&(_, _, owner, attempts)| (owner, attempts));
+            let unread = (owners.next().zip(owners.next())).is_some_and(|(admitted, next)| {
+                admitted.0 == from && next == (to, admitted.1.saturating_add(2))
+            });
+            witnesses.push((withdrawn && taken && unread, TAKEOVER_UNREAD));
         }
         HandoffFault::TransferUnknown | HandoffFault::Crash(Boundary::TransferSent) => {
             if fault != HandoffFault::TransferUnknown {

@@ -26,7 +26,7 @@
 use super::extent::work_bound;
 use super::{
     ConfigError, ExtentLocator, IO_UNIT, LOCATOR_LEN_LIMIT, LOCATOR_START_LIMIT, LocatorError,
-    StorageConfig, test_volume,
+    PREFIX_UNIT_MAX, StorageConfig, test_volume,
 };
 
 /// Lengths inside the length limit, its ends included.
@@ -142,5 +142,37 @@ fn a_volume_of_the_limit_validates_and_one_unit_more_is_too_large() {
         past,
         Some(ConfigError::VolumeTooLarge { units: limit + 1 }),
         "volume: a volume of 2^37 + 1 units was not refused as too large"
+    );
+}
+
+#[test]
+fn a_prefix_that_leaves_two_payload_units_validates_and_one_that_leaves_one_is_refused() {
+    let prefixed = |metadata_units: u64| {
+        let mut config = config(LOCATOR_START_LIMIT);
+        config.body_cap = 1;
+        config.metadata_cap = Some(0);
+        config.volume.metadata_units = metadata_units;
+        config.volume.reserve_units = 1;
+        config.validate().map(|valid| {
+            (
+                valid.geometry().payload_units(),
+                valid.largest_geometry().total_units(),
+            )
+        })
+    };
+    assert_eq!(
+        prefixed(PREFIX_UNIT_MAX),
+        Ok((2, 1)),
+        "prefix: a volume of 2^37 units with the smallest reserve and a one-unit record did not validate \
+         with two payload units"
+    );
+    assert_eq!(
+        prefixed(PREFIX_UNIT_MAX + 1),
+        Err(ConfigError::ReserveExceedsPayload {
+            reserve_units: 1,
+            record_units: 1,
+            payload_units: 1
+        }),
+        "prefix: one payload unit was not refused for the reserve beside the record"
     );
 }

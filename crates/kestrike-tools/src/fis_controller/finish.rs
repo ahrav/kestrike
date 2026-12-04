@@ -1,8 +1,19 @@
 //! [`Episode::finish`] ends the case and judges the lane receipt. [`Episode::complete`] runs the
 //! watch and then [`Episode::finish`].
+//!
+//! The last `receipt: ` line in the case log names the receipt file. `read_receipt` opens it once
+//! with `O_NONBLOCK` and reads through that descriptor only if it refers to a regular file. A path
+//! that names a FIFO, a device or a directory yields no readable receipt, as a missing file does,
+//! so the lane takes no credit, and the open of a FIFO returns without waiting for a writer. The
+//! read takes the whole file: the lane writes the receipt with the run's authority. Invalid UTF-8
+//! sequences, including surrogate encodings, make the receipt unreadable. The JSON reader refuses
+//! a leading byte order mark, so a receipt that starts with one is unreadable. Under `O_NONBLOCK`
+//! the open fails at once for a file under another process's write lease, and that file yields no
+//! readable receipt.
 
-use std::fs::File;
-use std::io::{self, BufRead, BufReader};
+use std::fs::{File, OpenOptions};
+use std::io::{self, BufRead, BufReader, Read};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::time::Duration;
 
@@ -14,7 +25,7 @@ use super::marks::Marks;
 use super::run::remove_mark;
 use super::seam::{Case, Seam};
 use super::seconds::{Seconds, whole_float};
-use super::section::{Verdict, read_closed};
+use super::section::Verdict;
 use super::whole::pure;
 use crate::fixtures::close;
 use crate::hardware_lane::HELD;
@@ -49,13 +60,16 @@ impl<C: Case> Episode<'_, C> {
     ///
     /// # Errors
     ///
-    /// The errors of [`Episode::watch`] and [`Episode::finish`].
+    /// `complete` returns [`Failure::Refused`] before calling [`Episode::watch`] or
+    /// [`Episode::finish`] once [`Episode::cleanup`] has started. `complete` propagates errors
+    /// from [`Episode::watch`] and [`Episode::finish`].
     pub fn complete<S: Seam<Case = C>>(
         &mut self,
         seam: &mut S,
         files: &impl Files,
         record: &mut Record<'_>,
     ) -> Result<(), Failure> {
+        self.uncleaned()?;
         if self.section.contains("case_exit") {
             return Err(ended_already());
         }
@@ -69,11 +83,27 @@ impl<C: Case> Episode<'_, C> {
 
     /// # Errors
     ///
+    /// `finish` returns [`Failure::Refused`] before any wait once [`Episode::cleanup`] has
+    /// started.
     /// [`Failure::Refused`] for a section that holds `case_exit`; the system error of a wait, a
     /// signal or a mark; [`Failure::Interrupted`] from a wait, the judge or a read of `record`;
-    /// [`Failure::Unreadable`] for a credited receipt without `manifest_sha256`; the error of the
-    /// observer log's read.
+    /// [`Failure::Unreadable`] for a credited receipt without `manifest_sha256` or for a
+    /// `case_seconds` that is not a number; [`Failure::Overflow`] for a `case_seconds` or an effect
+    /// timeout whose whole seconds pass the largest float, returned before the wait it bounds;
+    /// the error of the observer log's read.
     pub fn finish<S: Seam<Case = C>>(
+        &mut self,
+        seam: &mut S,
+        files: &impl Files,
+        record: &mut Record<'_>,
+        abandon_first: bool,
+    ) -> Result<(), Failure> {
+        self.uncleaned()?;
+        self.finish_unguarded(seam, files, record, abandon_first)
+    }
+
+    /// Cleanup uses `finish_unguarded` to end the case and judge the lane receipt.
+    pub(super) fn finish_unguarded<S: Seam<Case = C>>(
         &mut self,
         seam: &mut S,
         files: &impl Files,
@@ -296,11 +326,12 @@ impl<C: Case> Episode<'_, C> {
     }
 }
 
-fn ended_already() -> Failure {
+pub(super) fn ended_already() -> Failure {
     Failure::Refused(Text::from("the episode's case has already been ended"))
 }
 
 fn case_bound(seconds: f64) -> Duration {
+    // A `nan` bound never compares as elapsed, so the wait is open-ended.
     if seconds.is_nan() {
         Duration::MAX
     } else {
@@ -325,7 +356,7 @@ fn abandon<C: Case>(
 }
 
 fn past(_: super::error::Error) -> Failure {
-    Failure::Refused(Text::from("a wait's seconds pass the largest float"))
+    Failure::Overflow(Text::from("a wait's seconds pass the largest float"))
 }
 
 /// The text behind the last receipt line of the log at `log`. `close` takes the log's file once the
@@ -340,6 +371,7 @@ fn receipt_line(log: &Path, close: impl FnOnce(File) -> io::Result<()>) -> Optio
 
 /// A line ends at `\n` or `\r`, and `line` holds the bytes of one line at a time.
 fn last_receipt(mut log: impl BufRead, line: &mut Vec<u8>) -> io::Result<Option<Text>> {
+    line.clear();
     let mut receipt = None;
     loop {
         let filled = match log.fill_buf() {
@@ -365,13 +397,14 @@ fn last_receipt(mut log: impl BufRead, line: &mut Vec<u8>) -> io::Result<Option<
 }
 
 /// The reading of the lane receipt that `receipt` names. `close` takes the receipt's file once its
-/// bytes are read; a failed open, read or close gives none, as bytes that hold no reading do.
+/// bytes are read; an open, read, or close error or a nonregular file yields `None`. Invalid
+/// UTF-8, malformed JSON, or a missing or null `hardware.credited` also yields `None`.
 fn read_receipt(
     receipt: Option<&Text>,
     close: impl FnOnce(File) -> io::Result<()>,
 ) -> Option<Reading> {
     let named = receipt.filter(|receipt| !receipt.is_empty())?.to_os()?;
-    let data = read_closed(&pure(Path::new(&named)), close).ok()?;
+    let data = regular_closed(&pure(Path::new(&named)), close).ok()?;
     let Value::Object(mut document) = json::parse(std::str::from_utf8(&data).ok()?).ok()? else {
         return None;
     };
@@ -439,6 +472,36 @@ fn read_receipt(
         first_failure,
         manifest_sha256,
     })
+}
+
+/// `regular_closed` opens `path` with `O_NONBLOCK | O_NOCTTY`, so the FIFO open returns without
+/// waiting for a writer and a terminal's open leaves the process's controlling terminal as it
+/// was, and passes the opened file to `read_checked`.
+fn regular_closed(path: &Path, close: impl FnOnce(File) -> io::Result<()>) -> io::Result<Vec<u8>> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)?;
+    read_checked(file, close)
+}
+
+/// `read_checked` checks the type of `file`'s descriptor before reading and rejects nonregular
+/// files with [`io::ErrorKind::InvalidInput`]. It reads a regular file whole through that
+/// descriptor. `close` takes the file after a failed type check or a completed read attempt. A
+/// `close` error overrides the check or read result.
+fn read_checked(mut file: File, close: impl FnOnce(File) -> io::Result<()>) -> io::Result<Vec<u8>> {
+    let read = file.metadata().and_then(|metadata| {
+        if !metadata.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "not a regular file",
+            ));
+        }
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).map(|_| bytes)
+    });
+    close(file)?;
+    read
 }
 
 fn whole(number: i64) -> Integer {

@@ -924,6 +924,12 @@ fn each_standby_state_counts_under_its_name() {
         records.record.attempts = attempts;
         (status, Some(records))
     };
+    let mut unread = row(
+        9,
+        ShardState::Unobserved(Source::Store(StoreError::Unavailable)),
+        Some(9),
+    );
+    unread.overdue = true;
     let shards = [
         (row(1, ShardState::Protected, None), None),
         (row(2, enrolling, Some(1)), None),
@@ -933,9 +939,10 @@ fn each_standby_state_counts_under_its_name() {
         (row(6, ShardState::Initial, None), None),
         impaired(7, 0),
         impaired(8, 1),
+        (unread, None),
     ];
     let part = build(&hosts, &shards, &mut Memory::default(), &wide(), 5);
-    assert_eq!(part.standby, [1, 1, 1, 2, 1]);
+    assert_eq!(part.standby, [1, 1, 1, 2, 2]);
     assert_eq!(part.blockers[Blocker::CensusFull.position()], 1);
     let standbys: Vec<(u32, Standby)> = (part.rows.iter())
         .map(|row| (row.shard.get(), row.standby))
@@ -1241,6 +1248,75 @@ fn a_shard_enrolling_past_the_stuck_bound_counts_from_the_start_of_its_enrollmen
     assert_eq!(tick(&mut run, past, &both, false), (2, 1), "shard 1 alone");
     assert_eq!(tick(&mut run, bound + STUCK_US, &both, false), (2, 1));
     assert_eq!(tick(&mut run, past + STUCK_US, &both, false), (2, 2));
+}
+
+/// ENROLLING-PAST keeps one run a shard, ascending by shard, whatever order a tick feeds its shards in and however
+/// often it feeds one: a tick that feeds shards 3, 3, 1, 2 and 2, each enrolling with its exposure clock open,
+/// leaves the runs of shards 1, 2 and 3 from that tick's time. The next builder searches that list by shard, so a
+/// tick past the bound that feeds 2, 4, 3 and 1 finds the three runs and counts their shards, and shard 4, which
+/// enrolls on that tick, starts a run of its own between them and counts nothing.
+#[test]
+fn an_enrollment_run_is_kept_once_a_shard_whatever_order_a_tick_feeds_its_shards_in() {
+    let reserved = ShardState::Enrolling {
+        need: Need::Standby,
+        phase: EnrollPhase::Reserved,
+        host: host(12),
+    };
+    let tick = |memory: &mut Memory, now_us: u64, fed: &[u32]| {
+        let open = Some(10 * STUCK_US);
+        let rows: Vec<_> = (fed.iter())
+            .map(|&number| (row(number, reserved, open), None))
+            .collect();
+        build(&[], &rows, memory, &wide(), now_us).enrolling_past
+    };
+    let runs = |held: &[(u32, u64)]| -> Vec<(Shard, u64)> {
+        (held.iter().map(|&(number, since)| (shard(number), since))).collect()
+    };
+    let (start, past) = (5, 6 + STUCK_US);
+    let mut memory = Memory::default();
+    assert_eq!(tick(&mut memory, start, &[3, 3, 1, 2, 2]), 0);
+    assert_eq!(
+        memory.enrolling,
+        runs(&[(1, start), (2, start), (3, start)])
+    );
+    assert_eq!(tick(&mut memory, past, &[2, 4, 3, 1]), 3);
+    let kept = runs(&[(1, start), (2, start), (3, start), (4, past)]);
+    assert_eq!(memory.enrolling, kept);
+}
+
+/// A settled tick allocates nothing for its ENROLLING-PAST runs. The memory hands each builder the run list the
+/// last tick replaced, so from the third tick on the builder of eight shards that keep their runs allocates what
+/// the builder of eight enrolling shards with closed exposure clocks allocates, which hold no run. The runs are
+/// still read: the third tick is past the bound and counts the eight.
+#[test]
+fn a_settled_tick_allocates_nothing_for_its_enrollment_runs() {
+    let reserved = ShardState::Enrolling {
+        need: Need::Standby,
+        phase: EnrollPhase::Reserved,
+        host: host(12),
+    };
+    // The allocations of one tick of eight shards, the builder's and the fixture's, which every tick makes alike,
+    // and the tick's count of shards enrolling past the bound.
+    let tick = |memory: &mut Memory, now_us: u64, exposure_us: Option<u64>| {
+        let rows: Vec<_> = (1..=8)
+            .map(|number| (row(number, reserved, exposure_us), None))
+            .collect();
+        let bounds = wide();
+        let before = crate::instrument::allocations();
+        let part = build(&[], &rows, memory, &bounds, now_us);
+        let allocations = crate::instrument::allocations() - before;
+        (allocations, part.enrolling_past)
+    };
+    let open = Some(10 * STUCK_US);
+    let (mut runs, mut none) = (Memory::default(), Memory::default());
+    for now_us in [5, 6] {
+        assert_eq!(tick(&mut runs, now_us, open).1, 0);
+        assert_eq!(tick(&mut none, now_us, None).1, 0);
+    }
+    let past = 6 + STUCK_US;
+    let (without, counted) = tick(&mut none, past, None);
+    assert_eq!(counted, 0, "a closed exposure clock holds no run");
+    assert_eq!(tick(&mut runs, past, open), (without, 8));
 }
 
 /// Each fed step result counts once under its label, a duplicate report and a retained volume count nothing, and

@@ -280,6 +280,65 @@ fn a_rollback_or_wave_toward_an_unreadable_build_is_refused_before_any_action() 
     );
 }
 
+/// The build check's answer over every assignment of five builds to the zone's four hosts: the present build, the
+/// target, a third build the release lists with the present sets, a build whose volume records the target cannot
+/// read, and a build the release lists no set for. A start is refused with the reason of the first host in zone
+/// order whose build fails, `Incompatible` or `Digest`, and accepted when every build passes. An installed wave
+/// latches the same reason as its halt on the tick that reads the builds, and no halt when every build passes.
+#[test]
+fn the_build_check_answers_for_the_first_failing_host_under_every_assignment_of_builds() {
+    const THIRD: [u8; 32] = [0x3C; 32];
+    const AHEAD: [u8; 32] = [0x4A; 32];
+    const UNLISTED: [u8; 32] = [0x77; 32];
+    let current = FormatSet::current();
+    let volume = current.versions(Family::VolumeRecord);
+    let next = volume.reads.1 + 1;
+    let ahead = with_volume(current, (volume.reads.0, next), (next, next));
+    let builds = [OLD, NEW, THIRD, AHEAD, UNLISTED];
+    let refusal = |build: [u8; 32]| match build {
+        AHEAD => Some(Reason::Incompatible),
+        UNLISTED => Some(Reason::Digest),
+        _ => None,
+    };
+    let listed = || {
+        let mut listed = release(1, NEW);
+        listed.formats.extend([(THIRD, current), (AHEAD, ahead)]);
+        listed
+    };
+    let mut refused = [0, 0];
+    for code in 0..builds.len().pow(4) {
+        let assigned: [[u8; 32]; 4] =
+            std::array::from_fn(|at| builds[code / builds.len().pow(at as u32) % builds.len()]);
+        let assign = |world: &mut World| {
+            for (number, build) in (1..).zip(assigned) {
+                world.hosts.get_mut(&host(number)).unwrap().digest = Some(build);
+            }
+        };
+        let declared = assigned.iter().find_map(|&build| refusal(build));
+        let mut world = World::new();
+        assign(&mut world);
+        let outcome = tick(&mut gate(), &mut world, vec![start(A, listed())]);
+        let decision = declared.map_or(Decision::Accepted, Decision::Refused);
+        assert_eq!(outcome.decisions, [decision], "{assigned:x?}");
+        let mut world = World::new();
+        let mut gate = gate();
+        let outcome = tick(&mut gate, &mut world, vec![start(A, listed())]);
+        assert_eq!(outcome.decisions, [Decision::Accepted]);
+        world.later(1);
+        assign(&mut world);
+        tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(gate.halt(), declared, "{assigned:x?}");
+        match declared {
+            Some(Reason::Incompatible) => refused[0] += 1,
+            Some(_) => refused[1] += 1,
+            None => {}
+        }
+    }
+    // Of the 625 assignments 81 hold passing builds alone; the first failing build is the unreadable one in half
+    // of the others.
+    assert_eq!(refused, [272, 272]);
+}
+
 #[test]
 fn control_cold_on_mismatch_fails_the_compatibility_scenario() {
     let (failures, _) = with_plant(Plant::ColdOnMismatch, compatibility_failures);
@@ -292,6 +351,12 @@ fn control_cold_on_mismatch_fails_the_compatibility_scenario() {
 #[test]
 fn the_format_table_reads_from_the_codecs_and_admits_itself() {
     let current = FormatSet::current();
+    let rows = Family::ALL.map(|family| current.versions(family));
+    assert_eq!(
+        FormatSet::new(rows),
+        Ok(current),
+        "the table passes the rule of a set a release lists"
+    );
     assert_eq!(compatible(&current, &current), Ok(()));
     let volume = current.versions(Family::VolumeRecord);
     assert_eq!((volume.reads, volume.writes), ((2, 4), (2, 4)));
@@ -324,6 +389,55 @@ fn the_format_table_reads_from_the_codecs_and_admits_itself() {
         FormatSet::new(rows),
         Err(FormatRefusal::Range(Family::Census))
     );
+}
+
+/// The gate compares the target's set with the set of each build a host reports, the target's own once a restarted
+/// host reports it, so a set whose row writes a version outside that row's reads names a build [`compatible`]
+/// refuses beside itself. [`FormatSet::new`] refuses such a row, whether its writes end above its reads, start
+/// below them or run high to low, so no release lists one. Beside a present build that reads the volume record in
+/// 2 to 3 and writes 2, a target that reads 2 and writes 3 passes both comparisons of [`compatible`] and fails the
+/// one against itself. A row whose writes end at either end of its reads is admitted.
+#[test]
+fn a_format_row_that_writes_outside_its_own_reads_is_refused() {
+    let current = FormatSet::current();
+    let with_row = |reads, writes| {
+        let mut rows = Family::ALL.map(|family| current.versions(family));
+        rows[Family::VolumeRecord.position()] = Versions { reads, writes };
+        FormatSet::new(rows)
+    };
+    let refused = [
+        (
+            "a target that writes the version above its reads",
+            (2, 2),
+            (3, 3),
+        ),
+        ("writes that end above the reads", (2, 2), (2, 3)),
+        ("writes that start below the reads", (3, 3), (2, 3)),
+        ("writes below the reads", (3, 3), (2, 2)),
+        (
+            "writes that run high to low inside the reads",
+            (2, 4),
+            (4, 2),
+        ),
+    ];
+    for (row, reads, writes) in refused {
+        assert_eq!(
+            with_row(reads, writes),
+            Err(FormatRefusal::Range(Family::VolumeRecord)),
+            "{row}"
+        );
+    }
+    let admitted = [
+        ("writes at the low end of the reads", (2, 3), (2, 2)),
+        ("writes at the high end of the reads", (2, 3), (3, 3)),
+        ("writes that equal the reads", (2, 3), (2, 3)),
+    ];
+    for (row, reads, writes) in admitted {
+        let set = with_row(reads, writes).unwrap_or_else(|refusal| panic!("{row}: {refusal:?}"));
+        let versions = set.versions(Family::VolumeRecord);
+        assert_eq!((versions.reads, versions.writes), (reads, writes), "{row}");
+        assert_eq!(compatible(&set, &set), Ok(()), "{row}");
+    }
 }
 
 /// A build that reads volume format 4 and writes none is admitted beside the build before it, which reads and

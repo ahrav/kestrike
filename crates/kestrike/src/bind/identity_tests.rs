@@ -17,6 +17,7 @@ use super::fixture::{
 };
 use super::host::Host;
 use super::identity::{Controller, ControllerIdentity, IdentityError};
+use super::joined_threads::joined;
 use super::kind::{DeviceKind, DeviceRequest};
 use super::rings::Kernel;
 use super::walk::Node;
@@ -2313,18 +2314,13 @@ fn a_ring_pass_beside_exiting_threads_completes() {
     symlink("/proc/self", own).unwrap();
     let stop = AtomicBool::new(false);
     std::thread::scope(|scope| {
+        // Each of these handles drops at its spawn, which detaches a thread
+        // that runs until `stop`. This thread sets `stop` behind the pass,
+        // so no detach here runs beside its thread's exit.
         for _ in 0..4 {
             scope.spawn(|| {
                 while !stop.load(Ordering::Relaxed) {
-                    std::thread::scope(|short| {
-                        let short: Vec<_> = (0..8)
-                            .map(|_| short.spawn(|| drop(fs::File::open("/proc/self/stat"))))
-                            .collect();
-                        // Joining waits for every worker in the batch to finish exiting before the next batch starts.
-                        for thread in short {
-                            thread.join().unwrap();
-                        }
-                    });
+                    burst();
                 }
             });
         }
@@ -2343,6 +2339,28 @@ fn a_ring_pass_beside_exiting_threads_completes() {
             (0..2000).all(|_| reads()) && (0..16).all(|_| fixture.host.registered(every).is_some());
         stop.store(true, Ordering::Relaxed);
         assert!(complete, "a pass beside exiting threads completes");
+    });
+}
+
+/// The threads one [`burst`] starts.
+pub(super) const BURST: usize = 8;
+
+/// Starts [`BURST`] threads that each open a procfs file of this process
+/// and exit, and returns once each of them has exited.
+///
+/// Each handle is kept and joined through [`joined`], so no handle goes
+/// before its thread has exited. A handle that drops unjoined detaches its
+/// thread, and the C library's detach reads the thread's descriptor after
+/// it has published the detached state, while a thread that is exiting
+/// frees that descriptor with its stack. A burst that left its handles to
+/// the scope would make that call on each of its threads as the thread
+/// exits.
+pub(super) fn burst() {
+    thread::scope(|short| {
+        let started = (0..BURST)
+            .map(|_| short.spawn(|| drop(fs::File::open("/proc/self/stat"))))
+            .collect();
+        joined(started, || ());
     });
 }
 
@@ -7230,5 +7248,221 @@ fn a_mount_at_a_path_outside_utf8_stays_a_row_of_the_table_and_covers_what_lies_
             fixture.root.join("proc"),
             fixture.root.join("mnt").join(OsStr::from_bytes(b"p\xff"))
         ]
+    );
+}
+
+/// A mount over the controller listing, or over a directory above it, shows the mount's entries in place of the
+/// kernel's, and a listing that exists and fails to open is unread. Either way no scan read the kernel's controllers,
+/// so resolution answers `Unverifiable("controllers")`, which keeps an unread listing apart from a device that is
+/// gone.
+#[test]
+fn a_controller_listing_under_a_mount_or_that_fails_to_open_is_unverifiable() {
+    let fixture = Fixture::new(4096);
+    assert!(
+        fixture.host.resolve(&DeviceRequest::ebs(VOLUME)).is_ok(),
+        "premise: the stock fixture resolves"
+    );
+    fixture.file(
+        "proc/self/mounts",
+        "/dev/nvme0n1p1 / xfs rw 0 0\ntmpfs /sys/fs/x tmpfs rw 0 0\n",
+    );
+    assert!(
+        fixture.host.resolve(&DeviceRequest::ebs(VOLUME)).is_ok(),
+        "premise: a mount beside the listing leaves it read"
+    );
+    for cover in ["/sys/class/nvme", "/sys/class"] {
+        fixture.file(
+            "proc/self/mounts",
+            &format!("/dev/nvme0n1p1 / xfs rw 0 0\ntmpfs {cover} tmpfs rw 0 0\n"),
+        );
+        assert_eq!(
+            fixture.host.resolve(&DeviceRequest::ebs(VOLUME)),
+            Err(IdentityError::Unverifiable("controllers")),
+            "a mount at {cover}"
+        );
+    }
+    let unopened = Fixture::new(4096);
+    let class = unopened.host.sys.join("class/nvme");
+    fs::remove_dir_all(&class).unwrap();
+    fs::write(&class, "").unwrap();
+    assert_eq!(
+        unopened.host.resolve(&DeviceRequest::ebs(VOLUME)),
+        Err(IdentityError::Unverifiable("controllers")),
+        "a listing that is a file fails its open with an error other than not found"
+    );
+}
+
+/// An absent controller listing that no mount covers is the kernel's own absence: the kernel lists no controller,
+/// so no controller holds the serial. Under a mount the same absence is the mount's, and resolution answers
+/// `Unverifiable("controllers")`.
+#[test]
+fn an_absent_controller_listing_is_not_found_with_no_mount_over_it_and_unverifiable_under_one() {
+    let fixture = Fixture::new(4096);
+    fs::remove_dir_all(fixture.host.sys.join("class/nvme")).unwrap();
+    assert_eq!(
+        fixture.host.resolve(&DeviceRequest::ebs(VOLUME)),
+        Err(IdentityError::NotFound)
+    );
+    for cover in ["/sys/class/nvme", "/sys/class"] {
+        fixture.file(
+            "proc/self/mounts",
+            &format!("/dev/nvme0n1p1 / xfs rw 0 0\ntmpfs {cover} tmpfs rw 0 0\n"),
+        );
+        assert_eq!(
+            fixture.host.resolve(&DeviceRequest::ebs(VOLUME)),
+            Err(IdentityError::Unverifiable("controllers")),
+            "an absent listing under a mount at {cover}"
+        );
+    }
+}
+
+/// The scan answers a match or not found only behind a read of every entry: an entry that fails to read, behind a
+/// controller that holds the serial or behind one that does not, leaves unknown whether another controller holds
+/// it, and the scan answers `Unverifiable("controllers")`.
+#[test]
+fn the_controller_scan_refuses_an_entry_that_fails_to_read_behind_a_good_one() {
+    let serial = "vol0123456789abcdef0";
+    let (good, other) = (Path::new("/c/nvme1"), Path::new("/c/nvme2"));
+    let unreadable = Path::new("/c/nvme3");
+    let twin = Path::new("/c/nvme4");
+    let identity = |path: &Path| {
+        let controller = path.parent()?;
+        if controller == unreadable {
+            return None;
+        }
+        Some(
+            if controller == good || controller == twin {
+                serial
+            } else {
+                "vol0aaaaaaaaaaaaaaaaa"
+            }
+            .to_owned(),
+        )
+    };
+    let failed = || Err(io::Error::other("the listing's read failed"));
+    let scan =
+        |listed: Vec<io::Result<std::path::PathBuf>>| Host::serial_match(listed, serial, identity);
+    assert_eq!(
+        scan(vec![Ok(good.into()), Ok(other.into())]),
+        Ok(good.into()),
+        "premise: a whole scan finds the controller"
+    );
+    assert_eq!(
+        scan(vec![Ok(other.into())]),
+        Err(IdentityError::NotFound),
+        "premise: a whole scan with no match is not found"
+    );
+    assert_eq!(
+        scan(vec![Ok(good.into()), failed()]),
+        Err(IdentityError::Unverifiable("controllers")),
+        "a failed entry behind the matching controller"
+    );
+    assert_eq!(
+        scan(vec![Ok(other.into()), failed()]),
+        Err(IdentityError::Unverifiable("controllers")),
+        "a failed entry behind a controller of another serial"
+    );
+    assert_eq!(
+        scan(vec![Ok(unreadable.into()), failed()]),
+        Err(IdentityError::Attribute("serial")),
+        "an unreadable serial ahead of a failed entry: the first refusal in listing order"
+    );
+    assert_eq!(
+        scan(vec![Ok(good.into()), Ok(unreadable.into())]),
+        Err(IdentityError::Attribute("serial")),
+        "an unreadable serial behind the matching controller"
+    );
+    assert_eq!(
+        scan(vec![Ok(good.into()), Ok(twin.into()), failed()]),
+        Err(IdentityError::Duplicate),
+        "a second match ahead of a failed entry: the first refusal in listing order"
+    );
+}
+
+/// Installs a seccomp filter that returns `EIO` for every `getdents64` call of the calling thread, so a directory
+/// the thread opens yields a failed read. The filter lasts for the thread's life.
+fn fail_directory_reads() {
+    let statement = |code: u32, jt: u8, k: u32| libc::sock_filter {
+        code: code as u16,
+        jt,
+        jf: 0,
+        k,
+    };
+    // The system call's number is the first word of `seccomp_data`.
+    let mut filter = [
+        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0),
+        statement(
+            libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K,
+            1,
+            libc::SYS_getdents64 as u32,
+        ),
+        statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW),
+        statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ERRNO | libc::EIO as u32),
+    ];
+    let program = libc::sock_fprog {
+        len: filter.len() as u16,
+        filter: filter.as_mut_ptr(),
+    };
+    let (set, unused): (libc::c_ulong, libc::c_ulong) = (1, 0);
+    let (mode, flags): (libc::c_long, libc::c_long) = (libc::SECCOMP_SET_MODE_FILTER.into(), 0);
+    let address = (&raw const program) as usize as libc::c_long;
+    // SAFETY: `PR_SET_NO_NEW_PRIVS` takes only scalar arguments.
+    let unprivileged =
+        unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, set, unused, unused, unused) };
+    assert_eq!(
+        unprivileged,
+        0,
+        "premise: this thread sets no_new_privs: {}",
+        io::Error::last_os_error()
+    );
+    // SAFETY: the kernel copies the filter `program` points at during the call.
+    let installed = unsafe { libc::syscall(libc::SYS_seccomp, mode, flags, address) };
+    assert_eq!(
+        installed,
+        0,
+        "premise: this thread installs a seccomp filter: {}",
+        io::Error::last_os_error()
+    );
+}
+
+/// `resolve` returns `Err(IdentityError::Unverifiable("controllers"))` when the controller listing opens and its
+/// first read fails. A fresh child runs this case alone, so a host that refuses the filter ends that child.
+#[test]
+fn a_controller_listing_that_opens_and_whose_read_fails_is_unverifiable() {
+    exact_child::run(
+        "bind::identity_tests::a_controller_listing_that_opens_and_whose_read_fails_is_unverifiable",
+        CHILD_DEADLINE,
+        a_listing_read_under_the_filter_is_unverifiable,
+    );
+}
+
+fn a_listing_read_under_the_filter_is_unverifiable() {
+    let fixture = Fixture::new(4096);
+    let request = DeviceRequest::ebs(VOLUME);
+    assert!(
+        fixture.host.resolve(&request).is_ok(),
+        "premise: the stock fixture resolves"
+    );
+    let listing = fixture.host.sys.join("class/nvme");
+    let (first, resolved) = thread::scope(|scope| {
+        let filtered = scope.spawn(|| {
+            fail_directory_reads();
+            let first = fs::read_dir(&listing).map(|mut entries| {
+                let first = entries.next().map(|entry| entry.map(|entry| entry.path()));
+                first.map(|entry| entry.map_err(|error| error.raw_os_error()))
+            });
+            (first.ok(), fixture.host.resolve(&request))
+        });
+        filtered.join().expect("the filtered thread returns")
+    });
+    assert_eq!(
+        first,
+        Some(Some(Err(Some(libc::EIO)))),
+        "premise: under the filter the listing opens and its first read fails"
+    );
+    assert_eq!(
+        resolved,
+        Err(IdentityError::Unverifiable("controllers")),
+        "a listing that opens and whose read fails"
     );
 }
