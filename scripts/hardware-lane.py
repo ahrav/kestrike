@@ -131,8 +131,8 @@ counts, all from one clean tree, episode, revision, toolchain and resolved
 dependency set, and from
 the revision `--revision` names, the checkout's HEAD by default. Each role
 builds its own executable, so the receipts' digests identify what ran on
-each host; the toolchain and the dependency versions Cargo resolved, which the
-tracked `Cargo.lock` fixes while it matches the manifests, are what the roles must share. It recomputes
+each host; the toolchain and the dependency versions Cargo resolved, which an
+ignored `Cargo.lock` leaves to each host, are what the roles must share. It recomputes
 every credit condition from the manifest and the evidence each receipt
 recorded: the platform row against the receipt's host, the
 episode, revision, toolchain, dependencies and executable digest, the inputs, the readiness acknowledgement, which must
