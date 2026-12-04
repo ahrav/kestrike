@@ -55,10 +55,12 @@ const SENDERS: &str =
 const DEPLOY: &str =
     "a_committed_deploy_guide_reads_roll_due_as_a_bound_that_only_capturing_and_rolling_duties_end";
 const RECOVERY: &str = "a_committed_recovery_guide_gives_no_roll_and_no_publication_to_an_owner_with_no_capture_policy";
+const NAMED: &str =
+    "a_committed_deploy_guide_reads_the_named_standby_behind_a_protected_row_from_a_waiting_entry";
 
 /// `READ` lists `(table, case, label, keys)` for each hand row read by [`words`], with `keys` the
 /// key set of the row's `words`.
-const READ: [(&str, &str, &str, &[&str]); 23] = [
+const READ: [(&str, &str, &str, &[&str]); 24] = [
     (
         "RB-activation",
         RETIRE,
@@ -186,6 +188,7 @@ const READ: [(&str, &str, &str, &[&str]); 23] = [
         &["document", "region", "holding", "keys"],
     ),
     ("runbooks", RECOVERY, "anchor", &["document", "anchor"]),
+    ("runbooks", NAMED, "written", &["document", "in"]),
 ];
 
 /// `words` is the `words` of the hand row `label` of `case` in `tables/<name>.json`.
@@ -1291,4 +1294,16 @@ fn a_committed_recovery_guide_gives_no_roll_and_no_publication_to_an_owner_with_
 fn a_committed_wave_runbook_names_the_owner_whose_roll_refusal_does_not_clear_by_itself() {
     roll_fields(&words("RB-wave", ROLL, "roll fields"));
     anchored(&words("RB-wave", ROLL, "anchor"));
+}
+
+/// Each `in` mark of the hand row `written` must occur as a substring of the serialized document;
+/// a match can span JSON token boundaries.
+#[test]
+fn a_committed_deploy_guide_reads_the_named_standby_behind_a_protected_row_from_a_waiting_entry() {
+    let written = words("runbooks", NAMED, "written");
+    let path = string(at(&written, "document"));
+    let line = json::line(&parsed(path));
+    for mark in marks(at(&written, "in")) {
+        assert!(line.contains(mark), "{path}: the document lacks {mark:?}");
+    }
 }

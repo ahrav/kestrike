@@ -348,10 +348,70 @@ class LossCases(unittest.TestCase):
 
     def test_every_mutation_target_occurs_once_in_the_model(self):
         loss = check.loss_checks
-        for name, (_, _, mutations) in {**loss.MUTANTS, **loss.RUN_MUTANTS}.items():
+        declared = {name: row[2] for name, row in {**loss.MUTANTS, **loss.RUN_MUTANTS}.items()}
+        declared |= {f"guard {name}": row[2] for name, row in {**loss.GUARDS, **loss.GUARD_RUNS}.items()}
+        declared |= {f"block {name}": row[2] for name, row in loss.BLOCKS.items()}
+        self.assertEqual(len(declared), len(loss.MUTANTS) + len(loss.RUN_MUTANTS) + len(loss.GUARDS)
+                         + len(loss.GUARD_RUNS) + len(loss.BLOCKS))
+        for name, mutations in declared.items():
+            self.assertTrue(mutations, name)
             for old, _ in mutations:
                 with self.subTest(mutant=name, target=old):
                     self.assertEqual(self.MODEL.count(old), 1)
+
+    def test_each_guarded_case_keeps_its_statement_under_mutations_a_violating_mutant_extends(self):
+        """A guarded case completes under its mutations with its statement kept, from a root or a recipe whose state
+        it checks, and reaches the refusal or the ending it names; a mutant that must violate the same statement from
+        the same root or recipe makes those replacements and one more, so the guard differs from it by one
+        judgment."""
+        loss = check.loss_checks
+        self.assertEqual(set(loss.GUARDS) & set(loss.GUARD_RUNS), set())
+        for name, (statement, root, mutations, refusal) in loss.GUARDS.items():
+            with self.subTest(guard=name):
+                prefix, free = loss.ROOTS[root]
+                kept, reached = CASES[f"loss-guard-{name}"], CASES[f"loss-guard-{name}-reached"]
+                self.assertIn(statement, loss.STATEMENTS)
+                self.assertEqual((kept.expected, kept.depth, kept.mutations, kept.invariant),
+                                 ("ok", len(prefix) + free + 1, mutations, "guarded"))
+                self.assertEqual((reached.expected, reached.after, reached.mutations),
+                                 ("violation", len(prefix) + 1, mutations))
+                rendered = check.inputs(kept, ROOT / "quint")
+                self.assertIn(f"\n  val guarded = {statement} and (turn == {len(prefix)} implies "
+                              f"({loss.STANDS[root]}))\n", rendered["case.qnt"])
+                self.assertIn(f"all {{ turn >= {len(prefix)}, step }}", rendered["case.qnt"])
+                self.assertNotEqual(rendered["loss.qnt"], self.MODEL)
+                self.assertIn(f"\n  val unreached = not({refusal})\n", check.inputs(reached, ROOT / "quint")["case.qnt"])
+                self.assertTrue(any(kind == statement and at == root and set(mutations) < set(more)
+                                    for kind, at, more in loss.MUTANTS.values()))
+        for name, (statement, recipe, mutations, outcome) in loss.GUARD_RUNS.items():
+            with self.subTest(guard=name):
+                kept, reached = CASES[f"loss-guard-{name}"], CASES[f"loss-guard-{name}-reached"]
+                self.assertIn(statement, loss.STATEMENTS)
+                self.assertEqual((kept.expected, kept.recipe, kept.mutations), ("ok", recipe, mutations))
+                self.assertEqual((reached.expected, reached.recipe, reached.mutations), ("violation", recipe, mutations))
+                rendered = check.inputs(kept, ROOT / "quint")
+                self.assertIn(f"\n  val guarded = {statement} and (turn == {len(recipe)} implies ({outcome}))\n",
+                              rendered["case.qnt"])
+                self.assertNotEqual(rendered["loss.qnt"], self.MODEL)
+                self.assertIn(f"\n  val unreached = not(turn == {len(recipe)} and ({outcome}))\n",
+                              check.inputs(reached, ROOT / "quint")["case.qnt"])
+                self.assertTrue(any(kind == statement and steps == recipe and set(mutations) < set(more)
+                                    for kind, steps, more in loss.RUN_MUTANTS.values()))
+
+    def test_each_blocked_case_leaves_unreached_a_witness_the_unchanged_model_reaches_from_the_same_root(self):
+        loss = check.loss_checks
+        for name, (witness, root, mutations) in loss.BLOCKS.items():
+            with self.subTest(block=name):
+                prefix, free = loss.ROOTS[root]
+                case = CASES[f"loss-block-{name}"]
+                self.assertEqual(loss.WITNESSES[witness], root)
+                self.assertEqual((case.expected, case.depth, case.mutations, case.invariant),
+                                 ("ok", len(prefix) + free + 1, mutations, "blocked"))
+                rendered = check.inputs(case, ROOT / "quint")
+                self.assertIn(f"\n  val blocked = not({witness}) and (turn == {len(prefix)} implies "
+                              f"({loss.STANDS[root]}))\n", rendered["case.qnt"])
+                self.assertIn(f"all {{ turn >= {len(prefix)}, step }}", rendered["case.qnt"])
+                self.assertNotEqual(rendered["loss.qnt"], self.MODEL)
 
     def test_every_rooted_case_pins_its_root_prefix_and_steps_under_the_rooted_scheduler(self):
         loss = check.loss_checks

@@ -1231,7 +1231,7 @@ fn a_measure_opens_each_position_s_evidence_and_the_calibration_s_two_files_once
     let policy = records.get(RecordKind::Policy).document();
     let place = Scratch::new("measure-opens");
     let part = campaign(members(member(taken, "recipe")), frame, &place);
-    let mut opens = Opens::of(&place.0);
+    let mut opens = Opens::own(&place.0);
     measure(
         &part,
         string(member(taken, "seed")),
@@ -1293,7 +1293,7 @@ fn a_campaign_without_a_contrast_faults_ahead_of_any_evidence_read() {
         if dropped {
             edit(&mut part, "drop", &[step("contrast")], None);
         }
-        let mut opens = Opens::of(&place.0);
+        let mut opens = Opens::own(&place.0);
         let measured = measure(&part, seed, &hosts, &frame, &statistics, &policy);
         let opened = opens.opened();
         if dropped {
@@ -1596,7 +1596,7 @@ fn a_file_two_positions_name_is_read_once_for_each_of_them() {
         let recorded = row(name);
         let place = Scratch::new("measure-twice");
         let part = campaign(members(member(recorded, "recipe")), &frame, &place);
-        let mut opens = Opens::of(&place.0);
+        let mut opens = Opens::own(&place.0);
         let seed = string(member(recorded, "seed"));
         let hosts = hosts(member(recorded, "hosts"));
         measure(&part, seed, &hosts, &frame, &statistics, &policy)

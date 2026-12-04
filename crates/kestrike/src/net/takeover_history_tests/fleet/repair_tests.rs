@@ -838,6 +838,12 @@ fn a_volume_at_three_attaches_redesignates_its_surviving_attached_host_or_closes
     );
     assert!(closed.evidence.attached.iter().all(|(_, live)| *live <= 3));
     assert_ne!(blocked(&closed, 3), Some(Blocker::AttachClosed));
+    // The third-attach witness reads s2's seeded record from the history row that names s2: a copy with that row
+    // in another place among the rows is judged as the run is.
+    assert_eq!(hosts::expected(&closed), Verdict::Pass);
+    let mut moved = closed.clone();
+    moved.evidence.histories.swap(0, hosts::ATTACH_CELL);
+    assert_eq!(hosts::expected(&moved), Verdict::Pass);
 }
 
 /// An unknown registrant on s0's reservation makes the owner withdraw with a flip request; s0 carries

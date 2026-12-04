@@ -605,10 +605,19 @@ fn stale_view_of(isolated: &Report) -> Report {
         let fence = super::degraded::fence_of(next);
         of.withdrawal = Some(Cause::NewerFence { page: 0, fence });
         of.reports.1 = of.reports.0;
+        // The exit's turn met the first version of the record that names the successor's tenure.
+        let at = of.shard as usize - 1;
+        let versions = report.evidence.histories[at].1.iter();
+        let first = versions.into_iter().position(|version| {
+            (version.generation.get(), u64::from(version.attempts) * 2) == (next.g, next.a)
+        });
+        let stored = &report.evidence.shard_versions[at].1;
         let records = ExitRecords {
             named: Some((next.g, next.a)),
             held_by_other: true,
+            version: first.map(|first| stored[first]),
             closed: (next.g, next.a),
+            roll_due: false,
         };
         let exit = crate::host::Exit::Deposed;
         (report.duties.exits).push((of.shard, of.tenure, exit, records));
@@ -4160,13 +4169,14 @@ fn owner_read(r: &mut Report) {
 }
 
 /// The last version of s0's record at the count its takeover read is of another generation, its spare on the
-/// takeover's host.
+/// takeover's host, and names no checkpoint, as the first record of a generation does.
 fn other_generation(r: &mut Report) {
     let (from, host) = (s0_takeover(r).from, s0_takeover(r).host);
     let host = crate::failover::records::Host::new(host).expect("the takeover's host");
     let read = s0_record(r).iter_mut().rfind(|of| of.attempts == from);
     let read = read.expect("the record the takeover read");
     read.generation = crate::net::ownership::ShardGeneration::new(9).expect("a generation");
+    read.checkpoint = None;
     let spare = crate::failover::records::VolumeId::new("vol-0f00000000000000f").expect("a volume");
     read.spare = Some((spare, host));
     reread(r, s0(r));
