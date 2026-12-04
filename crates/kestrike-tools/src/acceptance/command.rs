@@ -252,7 +252,7 @@ fn delivered(
 /// stands ahead of a later one's. The record and inputs file digests come from the bytes that
 /// `commanded` parses. Behind a named `--output`, `commanded` returns the receipt after
 /// `write_receipt` succeeds and propagates any write refusal. If `commanded` cannot reserve memory
-/// while parsing the record or the inputs file, or while it builds the `check` or receipt text, it
+/// while parsing the record or the inputs file, or while it renders the `check` or receipt text, it
 /// returns [`Refusal::unfit`].
 fn commanded(
     top: &Path,

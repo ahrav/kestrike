@@ -1508,6 +1508,19 @@ fn an_inputs_file_whose_value_finds_no_room_is_refused_and_the_earlier_receipt_s
         "--output",
         &format!("{dir}/out.json"),
     ]);
+    let unpadded = owned(&[
+        "judge",
+        "--inputs",
+        &format!("{dir}/in.json"),
+        "--output",
+        &format!("{dir}/fitting.json"),
+    ]);
+    let fitting = limited(UNFIT_LIMIT, || ran(twin.root(), &unpadded, &mut sources));
+    assert_eq!(
+        fitting,
+        expect(1, "", ""),
+        "the inputs file without its padding is judged under the limit"
+    );
     let before = listing(&scratch.0);
     let refused = limited(UNFIT_LIMIT, || ran(twin.root(), &args, &mut sources));
     assert_eq!(refused, expect(2, "", "acceptance: refused: \n"));
