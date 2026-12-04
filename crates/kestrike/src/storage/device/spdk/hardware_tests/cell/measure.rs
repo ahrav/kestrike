@@ -13,7 +13,7 @@ pub(crate) use super::binding::{cleared, stale_step};
 use super::device::{
     Bound, Sessions, arena, bound, drawn, finish, no_iommu_allowed, reported, unbound,
 };
-use super::inputs::{Inputs, USAGE, Workload};
+use super::inputs::{Base, Inputs, USAGE, Workload};
 use super::owner::{Cpus, Shape, cpus, recover_store, startable};
 use super::phases::{Plan, Ran, five_phases};
 use super::record::{Binding, Ended, JUDGE_LATE, Provenance, Released, Unjudged, ended, identity};
@@ -29,7 +29,7 @@ use crate::native::Environment;
 use crate::storage::owner_fixture::TestPlatform;
 
 const BLOCK: usize = 4096;
-const NODE_POLL: Duration = Duration::from_millis(50);
+pub(crate) const NODE_POLL: Duration = Duration::from_millis(50);
 const FILE_BYTES: u64 = 1 << 20;
 const ATTRIBUTE_BYTES: usize = 4096;
 const UNSTOPPED: &str = "cell-unstopped";
@@ -146,7 +146,7 @@ fn load() -> Option<String> {
     load_of(source.parent()?, source)
 }
 
-fn tagged(out: &mut impl Write, tag: &str, text: &str) -> io::Result<()> {
+pub(crate) fn tagged(out: &mut impl Write, tag: &str, text: &str) -> io::Result<()> {
     write!(out, "\n{tag} {text}\n").and_then(|()| out.flush())
 }
 
@@ -239,7 +239,7 @@ pub(crate) fn marked(state: &Path, boot: &str) -> Result<(), String> {
     stale_mark(state, boot).map(drop)
 }
 
-pub(crate) fn device(inputs: &Inputs, host: &Host, lock: &OwnerLock) -> Result<Device, String> {
+pub(crate) fn device(inputs: &Base, host: &Host, lock: &OwnerLock) -> Result<Device, String> {
     let namespace = (inputs.device.file_name())
         .and_then(|name| name.to_str())
         .ok_or("the device's name")?
@@ -439,7 +439,7 @@ pub(crate) struct Admitted {
 }
 
 pub(crate) fn admit(
-    inputs: &Inputs,
+    inputs: &Base,
     owner: u32,
     probe: impl FnOnce(&OwnerLock) -> Result<Device, String>,
 ) -> Result<Admitted, String> {
@@ -447,7 +447,7 @@ pub(crate) fn admit(
 }
 
 pub(crate) fn admit_by(
-    inputs: &Inputs,
+    inputs: &Base,
     owner: u32,
     probe: impl FnOnce(&OwnerLock) -> Result<Device, String>,
     claim: impl FnOnce(&Path, &str) -> Result<bool, Unclaimed>,
@@ -460,7 +460,7 @@ pub(crate) fn admit_by(
     if !fits(inputs.bytes, device.size) {
         return Err("KESTRIKE_CELL_BYTES".to_owned());
     }
-    let line = identity(&inputs.base(), &device.serial, &device.namespace);
+    let line = identity(inputs, &device.serial, &device.namespace);
     let claim = || claim(&inputs.state, &line);
     let left = match admitted_by(&inputs.state, &line, device.step, claim) {
         Ok(()) => None,
@@ -515,10 +515,10 @@ pub(crate) fn stood(binder: &Binder) -> Standing {
     }
 }
 
-pub(crate) fn handed_back(
+pub(crate) fn handed_back<T>(
     standing: Standing,
-    release: impl FnOnce(Option<&Recorded>) -> Released,
-) -> Released {
+    release: impl FnOnce(Option<&Recorded>) -> Result<T, String>,
+) -> Result<T, String> {
     match standing {
         Standing::None => Err("no bind stood".to_owned()),
         Standing::Stale => Err("a mappings file of another boot stands".to_owned()),
@@ -543,7 +543,7 @@ pub(crate) fn bind(
     binder: &Binder,
     lock: OwnerLock,
     (clock, limit_us): (&mut dyn FnMut() -> Option<u64>, u64),
-    inputs: &Inputs,
+    inputs: &Base,
 ) -> Result<Recorded, (String, Standing)> {
     let standing = standing_of(device.step);
     let again = self::device(inputs, binder.host(), &lock);
@@ -676,6 +676,31 @@ pub(crate) fn custody_ended<T>(
         }
         (Ok((ran, Stopped::Clean)), Err(error)) => Ok((ran, Stopped::Unfinished(error))),
         (Err(refused), Err(error)) => Err(refused.left(error)),
+    }
+}
+
+pub(crate) const MARK_PAUSE: Duration = Duration::from_secs(1);
+
+pub(crate) fn mark_written(
+    state: &Path,
+    mut boot: impl FnMut() -> Option<String>,
+    mut pause: impl FnMut(),
+) {
+    let mut printed = false;
+    loop {
+        let written = match boot() {
+            Some(boot) => mark(state, &boot).map_err(|error| format!("{:?}", error.kind())),
+            None => Err("the host's boot id is unreadable".to_owned()),
+        };
+        let Err(failed) = written else {
+            return;
+        };
+        if !std::mem::replace(&mut printed, true) {
+            let mut err = std::io::stderr().lock();
+            let held = "the process keeps the owner lock and writes the mark again; ending it is a killed owner";
+            let _ = writeln!(err, "{UNSTOPPED}: {failed}: {held}").and_then(|()| err.flush());
+        }
+        pause();
     }
 }
 
@@ -900,12 +925,14 @@ pub(crate) struct Concluded {
     pub(crate) released: Released,
     pub(crate) teardown: Option<String>,
     pub(crate) unstopped: bool,
+    pub(crate) unproven: bool,
 }
 
 pub(crate) fn concluded(
     ran: Result<(Ran, Stopped), Untenured>,
     release: impl FnOnce() -> Released,
 ) -> Concluded {
+    let unproven = matches!(&ran, Ok((_, Stopped::Unproven(_))));
     let (ran, teardown, unstopped) = match ran {
         Ok((ran, Stopped::Clean)) => (Ok(ran), None, false),
         Ok((ran, Stopped::Unfinished(what))) => (Ok(ran), Some(what), false),
@@ -922,6 +949,7 @@ pub(crate) fn concluded(
         released,
         teardown,
         unstopped,
+        unproven,
     }
 }
 
@@ -979,17 +1007,31 @@ pub(crate) fn returned(host: &Host, serial: &str, whole: &Recorded) -> Option<Re
 /// `kernel_read` reads only after verifying that the opened block node matches `whole`.
 fn kernel_read(host: &Host, serial: &str, whole: &Recorded) -> Option<String> {
     let controller = returned(host, serial, whole)?;
+    node_read(host, controller.namespace(), |rdev| {
+        same_node(host.sys(), rdev, serial, whole)
+    })
+}
+
+/// `unrecorded_read` reads only after verifying that the opened block node shows `serial`.
+pub(crate) fn unrecorded_read(host: &Host, serial: &str) -> Option<String> {
+    let controller = host.resolved(serial).ok()?;
+    node_read(host, controller.namespace(), |rdev| {
+        shown_attribute(host.sys(), &node_serial(host.sys(), rdev)).as_deref() == Some(serial)
+    })
+}
+
+fn node_read(host: &Host, namespace: &str, same: impl FnOnce(u64) -> bool) -> Option<String> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_DIRECT | libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(host.dev().join(controller.namespace()))
+        .open(host.dev().join(namespace))
         .ok()?;
     let meta = file.metadata().ok()?;
     let number = format!("{}:{}", libc::major(meta.rdev()), libc::minor(meta.rdev()));
-    let named = (host.sys().join("block")).join(controller.namespace());
+    let named = (host.sys().join("block")).join(namespace);
     if !meta.file_type().is_block_device()
         || shown_attribute(host.sys(), &named.join("dev")) != Some(number)
-        || !same_node(host.sys(), meta.rdev(), serial, whole)
+        || !same(meta.rdev())
     {
         return None;
     }
@@ -1364,11 +1406,12 @@ fn command(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
     if let Err(reason) = settled(&inputs.state, 0) {
         return usage(&reason);
     }
-    let Admitted { device, lock, left } =
-        match admit(&inputs, 0, |lock| device(&inputs, &host, lock)) {
-            Ok(admitted) => admitted,
-            Err(reason) => return usage(&reason),
-        };
+    let Admitted { device, lock, left } = match admit(&inputs.base(), 0, |lock| {
+        device(&inputs.base(), &host, lock)
+    }) {
+        Ok(admitted) => admitted,
+        Err(reason) => return usage(&reason),
+    };
     let workload_sha256 = sha256_of(&bytes);
     let mut provenance = Provenance {
         executable_sha256: Some(executable_sha256),
@@ -1396,19 +1439,21 @@ fn command(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
         }),
         teardown: None,
         unstopped: false,
+        unproven: false,
     };
     let Concluded {
         ran,
         released,
         teardown,
         unstopped,
+        unproven,
     } = match begun(&inputs.state, &device, left)
         .and_then(|()| timely(&mut now, limit_us, &device, lock))
         .and_then(|lock| {
             let tools = runnable(&tools, device.step)?;
             let manifest = approved(&manifest, device.step)?;
             let clock: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut now, limit_us);
-            let binding = bind(&device, manifest, &binder, lock, clock, &inputs)?;
+            let binding = bind(&device, manifest, &binder, lock, clock, &inputs.base())?;
             Ok((binding, tools))
         }) {
         Ok((binding, tools)) => {
@@ -1473,6 +1518,10 @@ fn command(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
     );
     let locked = sealing.is_some();
     let exit = finished(&inputs, ended, locked, &mut std::io::stdout().lock());
+    if unproven {
+        let boot = || Some(device.boot.clone());
+        mark_written(&inputs.state, boot, || std::thread::sleep(MARK_PAUSE));
+    }
     parted(sealing, unstopped);
     drop(tools);
     exit

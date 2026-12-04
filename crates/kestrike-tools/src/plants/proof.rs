@@ -1,8 +1,9 @@
 //! Steps 1 and 2 of a plant: the check that its patch applies in its worktree, and the proof's reruns on
 //! the head and on the plant in the proof's worktree.
 //!
-//! The proof's worktree, `<work>/proof/tree`, holds the run's `Cargo.lock`; the proof reruns use the
-//! target directory `<work>/proof/target`, resolve from that lockfile, and start the head's helper from
+//! The proof's worktree, `<work>/proof/tree`, holds the run's `Cargo.lock`, written by the run or
+//! tracked by the head with the same bytes; the proof reruns use the target directory
+//! `<work>/proof/target`, resolve from that lockfile, and start the head's helper from
 //! its copy under `<work>/proof/scripts/`, beside the copy of the selector, outside the tree a patch
 //! changes. The verdict check is the staged helper's own: once the helpers are copied, and after each
 //! rerun that exits 0 or 1, the run asks the helper, loaded from the bytes the setup read once; a
@@ -161,7 +162,8 @@ impl Run<'_> {
         Ok(Some(tree))
     }
 
-    /// `setup` makes the proof's worktree with the run's `Cargo.lock`, copies the head's helpers out of
+    /// `setup` makes the proof's worktree, has [`Run::write_lock`] leave the run's `Cargo.lock` in it,
+    /// copies the head's helpers out of
     /// it and asks the staged helper for its verdict texts. A signal recorded before the question starts
     /// no question, and one recorded during it ends the run after it.
     fn setup(&mut self) -> Result<PathBuf, Step> {

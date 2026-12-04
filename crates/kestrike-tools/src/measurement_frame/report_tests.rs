@@ -498,34 +498,77 @@ fn hosts_up_to(c: &mut Campaign, count: usize) {
 }
 
 fn cells_up_to(c: &mut Campaign, count: usize) {
-    let cells = (0..count)
-        .map(|at| {
-            let samples = missing(c, &format!("samples-{at}"));
-            parsed(&format!(
-                r#"{{"class": "warm-takeover", "field": "hit_latency", "stratum": "idle-{at}",
-                    "evidence": "hardware", "host": "h1", "samples": {}}}"#,
-                json::line(&samples)
-            ))
-        })
-        .collect();
+    let mut cells = items(at(&c.value, "cells")).to_vec();
+    for at in cells.len()..count {
+        let samples = missing(c, &format!("samples-{at}"));
+        cells.push(parsed(&format!(
+            r#"{{"class": "warm-takeover", "field": "hit_latency", "stratum": "idle-{at}",
+                "evidence": "hardware", "host": "h1", "samples": {}}}"#,
+            json::line(&samples)
+        )));
+    }
     c.fields().insert("cells", Value::Array(cells));
 }
 
 #[test]
 fn host_and_cell_lists_past_their_bounds_are_refused_before_any_evidence_is_read() {
-    let bound = usize::try_from(crate::measurement_frame::vocabulary::MAX_HOSTS).expect("a count");
+    let limit = usize::try_from(crate::measurement_frame::vocabulary::MAX_HOSTS).expect("a count");
     for (key, fill) in [
         ("hosts", hosts_up_to as fn(&mut Campaign, usize)),
         ("cells", cells_up_to),
     ] {
         let mut c = campaign();
-        fill(&mut c, bound);
-        let receipt = taken(c.report(log(), manifest(), Seams::default()));
-        assert_eq!(members(at(&receipt, key)).len(), bound, "{key}");
-        fill(&mut c, bound + 1);
-        let found = refused(c.report(log(), manifest(), Seams::default()));
+        let cell = c.hit(None, &[]);
+        hosts_up_to(&mut c, 3);
+        let absent = format!(
+            "host x2 outcome file {} is unreadable: No such file or directory",
+            quoted(at(&missing(&c, "x2"), "path"))
+        );
+        fill(&mut c, limit);
+        let calls = Cell::new(0);
+        let seams = Seams::default().pair(bound(&cell)).reader(counted(&calls));
+        let receipt = taken(c.report(log(), manifest(), seams));
+        assert_eq!(
+            calls.get(),
+            1,
+            "{key}: the samples reader is called for the bound cell"
+        );
+        assert_eq!(members(at(&receipt, key)).len(), limit, "{key}");
+        holds(&host_reasons(&receipt, "x2"), &absent);
+        let unreadable = parsed(&format!(
+            r#"{{"path": "/proc/self/mem", "sha256": "{}"}}"#,
+            "0".repeat(64)
+        ));
+        let Some(Value::Array(hosts)) = c.fields().get_mut("hosts") else {
+            panic!("{key}: the campaign lists its hosts");
+        };
+        assert_eq!(at(&hosts[2], "id"), &word("x2"), "{key}");
+        for host in hosts.iter_mut() {
+            object(host).insert("outcome", unreadable.clone());
+        }
+        let calls = Cell::new(0);
+        let seams = Seams::default().pair(bound(&cell)).reader(counted(&calls));
+        let fault = c
+            .report(log(), manifest(), seams)
+            .expect_err("the outcome read faults within the bounds");
+        assert_eq!(fault.kind(), Kind::Fault, "{key}: {fault}");
+        assert!(
+            fault
+                .to_string()
+                .contains("outcome file '/proc/self/mem' cannot be read"),
+            "{key}: {fault}"
+        );
+        fill(&mut c, limit + 1);
+        let calls = Cell::new(0);
+        let seams = Seams::default().pair(bound(&cell)).reader(counted(&calls));
+        let found = refused(c.report(log(), manifest(), seams));
         let expected = format!("the campaign's ['{key}'] are off their types");
         assert!(found.starts_with(&expected), "{key}: {found}");
+        assert_eq!(
+            calls.get(),
+            0,
+            "{key}: the refusal calls no samples reader and reads no listed host's outcome file"
+        );
     }
 }
 

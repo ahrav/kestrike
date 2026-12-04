@@ -20,11 +20,11 @@ pub(crate) struct Scratch(std::path::PathBuf);
 
 impl Scratch {
     pub(crate) fn new() -> Self {
-        Self(crate::scratch::own_dir(
-            &std::env::temp_dir(),
-            "cell",
-            0o700,
-        ))
+        Self::under(&std::env::temp_dir())
+    }
+
+    pub(crate) fn under(root: &std::path::Path) -> Self {
+        Self(crate::scratch::own_dir(root, "cell", 0o700))
     }
 
     pub(crate) fn path(&self) -> &std::path::Path {

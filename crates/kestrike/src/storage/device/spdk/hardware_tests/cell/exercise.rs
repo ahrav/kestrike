@@ -27,20 +27,28 @@ check refills each key that missed and whose last ledger line is a fill, appends
 the ledger and reads those keys again, so a later check reads the ledger an earlier one extended. An owner
 whose session is below the ledger's last row's gets no refill, and a check with no event, of a cut or of a
 replace then exits 1.
+The unit's stop timeout is half of KESTRIKE_CELL_LIMIT_S: the owner drains for at most a quarter of the limit,
+which leaves it a quarter for its clean stop before the service manager kills it, and stop waits one whole
+limit for the unit's end.
 Required variables:
   KESTRIKE_CELL_RUN          the run's name: 1 to 64 of A-Z a-z 0-9 . _ -
   KESTRIKE_CELL_CYCLE        the cycle, a whole number
   KESTRIKE_CELL_DEVICE       the volume's block node, /dev/<name>
   KESTRIKE_CELL_BYTES        the bytes the owner may write: a multiple of 4096, sizes.volume_gib * 2^30,
                              and at least 4096 below the device's size
-  KESTRIKE_CELL_STATE        the state directory: mode 0700 under root-only ancestors, outside /run;
+  KESTRIKE_CELL_STATE        the state directory: mode 0700 under root-only ancestors, outside /run and
+                             /var/run as spelled and as resolved;
+                             its path spelled as its components, with no parent step, no final link
+                             and no white space;
                              its path with /owner.sock fits a Unix socket address, 107 bytes at most
-  KESTRIKE_CELL_LIMIT_S      seconds of CLOCK_MONOTONIC each wait of a command may take, 1 to 604800. The
-                             owner refuses a limit whose eighth is below twice its rig's patience, one
+  KESTRIKE_CELL_LIMIT_S      seconds of CLOCK_MONOTONIC each wait of a command may take, 1 to 604800. start
+                             and the owner refuse a limit whose eighth is below twice its rig's patience, one
                              for a checkpoint's last write and one for the close:
                              below 160 on a bound volume
   KESTRIKE_CELL_WC_MANIFEST  the write-combining manifest a bind checks
-  KESTRIKE_CELL_WORKLOAD     the workload file, for its sizes and weights: a regular file of 1 MiB at most
+  KESTRIKE_CELL_WORKLOAD     the workload file, for its sizes and weights: a regular file of 1 MiB at most.
+                             The owner records the SHA-256 of the file it loaded, and fill and check
+                             refuse a file of another digest than the last start's owner recorded
   KESTRIKE_CELL_SEED         the pattern's seed
 Optional:
   KESTRIKE_CELL_KEYS         the pattern's key count, 1 to 16777216; 2048 where unset. The owner lays out
@@ -55,20 +63,46 @@ Optional:
 Set by start for the owner alone:
   KESTRIKE_CELL_ORDINAL      the start's ordinal, which names its records and its unit
 Every command exits 2 for this text, a refused input or a state directory of another identity.
+An input file (the workload, the manifest, the peer's two files) whose path lies in the state directory or
+passes through an entry of it is refused with exit 2 by each command that reads it.
 start exits 0 for a warm or cold open, 1 for a refused open or a unit that ended with no open record, 2 for
-a unit of the cycle still active. fill exits 0 at the pattern's end, 2 where the ledger already holds an
+a unit of the cycle still active or a start or stop of the state directory still running. start exits 1
+too where the units' listing, the start record, the bind, the custody check, the launch or the wait for the
+open record fails, and where an identity record that start wrote stays behind a failed sync of the state
+directory; a failed sync behind a standing identity record is a refused state directory, exit 2.
+Behind a failed launch or wait, start releases the device only
+where its unit never started or is shown ended; else it releases nothing, names the unit and exits 1, and
+stop ends the unit and releases. start refuses a state directory that does not exist with exit 2
+and creates none. fill exits 0 at the pattern's end, 2 where the ledger already holds an
 act (a cycle's pattern is written once, and a cut fill leaves its cycle to check), and 1 where the owner
-refuses, answers under another session than its open record's, or the channel ends.
-stop exits 0 in three cases, each with the device released before the limit:
+refuses, answers under another session than its open record's, the channel ends, or a ledger or a pattern
+record that fill finds behind its connect refuses it. fill
+and check exit 2 where a record of the cycle that they read is refused: an
+open, end, tenure, took or ready record above the last start; the last start's start, open, tenure or ready
+record, an open record of the last start with no tenure record, and a warm or cold open with no ready record;
+and, where the last open names no owner file, a record of an earlier start. stop exits 0 in three cases, each with the device released before the limit:
 stop ended the unit now and the last start's end record reads status 0; it found no unit and that end record
-reads status 0; or no start of the cycle left an open record and stop ended no unit now. On a host with no
-IOMMU, stop exits 1 while a custody mark of this boot stands, which a start writes ahead of its owner's attach
-and a proven stop removes. stop exits 1 otherwise. At a stop the owner drains its operations in flight for a
+reads status 0; or no start of the cycle left an open record and stop ended no unit now. stop exits 1
+while a custody mark of this boot stands, and while any mark stands where the boot id is unreadable: the
+owner writes it ahead of its attach on a host with no IOMMU and
+behind an unproven driver stop on every host, and a proven stop of the cycle's last start removes it. Where
+the stop mark cannot be written behind an unproven stop, the owner does not end: it keeps the owner lock and
+writes the mark again each second, and ending it there is a killed owner. A record that stop reads and
+refuses ends stop with 1 behind the unit's end and the release: stop reads the names of the start, open, end,
+tenure, took and ready records, each tenure record, the open record of each ready record, and the last start's
+start, open and end records. Over a state directory of another
+identity stop ends the cycle's units and releases nothing: it exits 1 where it ended a unit now or a unit's
+end failed, and 2 where it ended none and no custody mark holds it at 1. While a start of the state directory
+runs, stop ends the cycle's units
+and waits one limit for that start's end; where the start still runs then, stop exits 1 and releases
+nothing. stop exits 1 otherwise. At a stop the owner drains its operations in flight for a
 quarter of the limit and admits each step of its checkpoint ahead of three eighths of it; that deadline bounds
 the admission of a step, and a step admitted ahead of it may complete behind it.
-check exits 0 where it printed both RESULT and CLOCK. Behind inputs it took, check exits 1, with no RESULT
-unless standard output took RESULT and refused CLOCK: the last start's owner has ended or its end record is
-unreadable; behind a refused open, the socket's probe fails or an owner listens and the connect fails; no owner
+check exits 0 where it printed both RESULT and CLOCK, whether RESULT's ok reads true or false: a rule that
+fails stands in RESULT's reason_code and leaves the exit at 0. Behind inputs it took, check exits 1, with no RESULT
+unless standard output took RESULT and refused CLOCK: the last start's end record is unreadable; behind a warm
+or cold open, the last start's owner has ended; behind a refused open, a clean end record stands, the socket's
+probe fails or an owner listens and the connect fails; no owner
 answers within the limit, the channel ends or a wait reaches the limit; the owner answers another run or cycle,
 answers an accepted open under another session than its open record's, refuses or fails the read of a key,
 acknowledges a read or answers a refill with anything but an acknowledgment; the ledger's lines are not the
@@ -76,6 +110,8 @@ pattern's; a check with no event, of a cut or of a replace finds its open under 
 line's; a check of a cut or of a replace finds a pattern line under its open's session; a ledger append fails; or
 standard output refuses RESULT or CLOCK. A ledger whose rows the reader refuses is a refused input; a row under
 a session below the session of the row before it, or under a session no tenure activated, is such a row.
+Behind a refused open, check reads the end record ahead of the ledger, so a clean end record ends check with
+the ledger as it stood.
 first_hit_ms runs from the start's reading to the owner's reading of the first counted hit. refill_s, behind a
 cold open that rule 3 admits, runs from the start's reading to check's own reading at the last counted hit. A
 hit counts where its bytes are the pattern's at the version of its key's last ledger fill, and a refill counts
@@ -86,6 +122,13 @@ the same of the reading in each hit reply, and check tests its own); for first_h
 carries a reading no earlier than check's reading ahead of its request and no later than check's reading at its
 receipt; and, for refill_s, check read its clock at the last counted hit and every key whose last ledger line is
 a fill answers a counted hit. A kernel with no time namespaces counts as the host's.";
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static SNAPSHOTS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+pub(crate) const WORKLOAD_BYTES: u64 = 1 << 20;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Exercise {
@@ -141,10 +184,19 @@ impl Exercise {
         Header::new(&self.base.run, self.base.cycle, self.seed, self.keys)
     }
 
+    pub(crate) fn snapshot(&self) -> Result<Vec<u8>, String> {
+        #[cfg(test)]
+        SNAPSHOTS.set(SNAPSHOTS.get() + 1);
+        super::binding::read_bytes(&self.workload, WORKLOAD_BYTES, |_| true)
+            .map_err(|_| Reader::name("WORKLOAD"))
+    }
+
     pub(crate) fn loaded(&self) -> Result<(Pattern, Shape), String> {
-        let bytes =
-            super::measure::regular(&self.workload).map_err(|_| Reader::name("WORKLOAD"))?;
-        let workload = Workload::parse(&bytes)
+        self.shaped(&self.snapshot()?)
+    }
+
+    pub(crate) fn shaped(&self, bytes: &[u8]) -> Result<(Pattern, Shape), String> {
+        let workload = Workload::parse(bytes)
             .map_err(|error| format!("{}: {error}", Reader::name("WORKLOAD")))?;
         let classes = workload.classes().ok_or(Reader::name("WORKLOAD"))?;
         let pattern = Pattern::new(self.seed, self.keys, classes.clone(), workload.weights())
@@ -175,9 +227,8 @@ impl Exercise {
     }
 }
 
-/// `serial_held` returns the identity record's serial only if the record matches `base` and a mappings record
-/// in `dir`, if present, names the same NVMe serial.
-pub(crate) fn serial_held(dir: &Path, base: &Base) -> Result<String, String> {
+/// `identity_serial` returns the identity record's serial only if the record matches `base`.
+pub(crate) fn identity_serial(dir: &Path, base: &Base) -> Result<String, String> {
     let text = state::read(dir, super::record::IDENTITY)
         .map_err(|error| format!("the identity record: {:?}", error.kind()))?
         .ok_or("the state directory holds no identity record")?;
@@ -189,8 +240,15 @@ pub(crate) fn serial_held(dir: &Path, base: &Base) -> Result<String, String> {
     if super::record::identity(base, serial, namespace) != text {
         return Err("the state directory is of another run, cycle, size or device".to_owned());
     }
+    Ok(serial.to_owned())
+}
+
+/// `serial_held` returns the identity record's serial only if the record matches `base` and a mappings record
+/// in `dir`, if present, names the same NVMe serial.
+pub(crate) fn serial_held(dir: &Path, base: &Base) -> Result<String, String> {
+    let serial = identity_serial(dir, base)?;
     match super::binding::recorded_serial(dir)? {
-        None if !formed(serial) => {
+        None if !formed(&serial) => {
             return Err(
                 "the identity record's serial is empty or holds a byte outside A-Z a-z 0-9 -"
                     .to_owned(),
@@ -200,7 +258,7 @@ pub(crate) fn serial_held(dir: &Path, base: &Base) -> Result<String, String> {
         Some(recorded) if recorded == serial => {}
         Some(_) => return Err("the mappings record names another device".to_owned()),
     }
-    Ok(serial.to_owned())
+    Ok(serial)
 }
 
 fn formed(serial: &str) -> bool {
@@ -212,7 +270,7 @@ pub(crate) fn record_name(kind: &str, ordinal: u64) -> String {
     format!("cell-{kind}.{ordinal}")
 }
 
-fn ordinals(dir: &Path, kind: &str) -> std::io::Result<Vec<u64>> {
+pub(crate) fn ordinals(dir: &Path, kind: &str) -> std::io::Result<Vec<u64>> {
     use std::os::unix::ffi::OsStrExt;
     let prefix = format!("cell-{kind}.");
     let invalid = |what: String| std::io::Error::new(std::io::ErrorKind::InvalidData, what);
@@ -443,19 +501,28 @@ pub(crate) fn clean(dir: &Path, ordinal: u64, open: &Opening, base: &Base) -> Re
         ordinals(dir, kind).map_err(|error| format!("the {kind} records: {:?}", error.kind()))
     };
     let mut before = listed("open")?;
-    before.extend(listed("start")?);
-    before.extend(listed("tenure")?);
-    before.extend(listed("end")?);
+    for kind in ["start", "tenure", "end", "ready", "took"] {
+        before.extend(listed(kind)?);
+    }
     before.retain(|&before| before < ordinal);
     before.sort_unstable_by(|a, b| b.cmp(a));
     before.dedup();
     for before in before {
         started(dir, before, base)?;
+        let tenured = entered(dir, before, base)?;
+        let owned = ["open", "ready", "took", "end"].into_iter().find(|kind| {
+            let record = std::fs::symlink_metadata(dir.join(record_name(kind, before)));
+            !matches!(record, Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+        });
+        if let (false, Some(kind)) = (tenured, owned) {
+            let name = record_name(kind, before);
+            return Err(format!("{name} stands with no tenure record of its start"));
+        }
         let ended = end_status(dir, before, base)?;
         let entered = match opening(dir, before, base)? {
             Some((open, _)) if open.open == Opened::Refused => false,
             Some(_) => return Ok(ended == Some(0)),
-            None => entered(dir, before, base)?,
+            None => tenured,
         };
         if ended == Some(0) {
             let name = record_name("end", before);
@@ -470,7 +537,7 @@ pub(crate) fn clean(dir: &Path, ordinal: u64, open: &Opening, base: &Base) -> Re
     Ok(false)
 }
 
-fn entered(dir: &Path, ordinal: u64, base: &Base) -> Result<bool, String> {
+pub(crate) fn entered(dir: &Path, ordinal: u64, base: &Base) -> Result<bool, String> {
     let name = record_name("tenure", ordinal);
     Ok(one_of(dir, &name, &[tenure_record(base, ordinal)])?.is_some())
 }
@@ -619,14 +686,15 @@ pub(crate) fn fill(
     (header, session): (&Header, u64),
     pattern: &Pattern,
 ) -> Result<(), String> {
-    let mut book = match Book::open(dir, header)? {
-        None => Book::create(dir, header)?,
-        Some((ledger, book)) if ledger.lines.is_empty() => book,
-        Some(_) => {
-            return Err("the ledger holds acts: a cycle's pattern is written once".to_owned());
-        }
-    };
-    filled(call, &mut book, session, pattern)
+    filled(call, &mut blank_book(dir, header)?, session, pattern)
+}
+
+pub(crate) fn blank_book(dir: &Path, header: &Header) -> Result<Book, String> {
+    match Book::open(dir, header)? {
+        None => Book::create(dir, header),
+        Some((ledger, book)) if ledger.lines.is_empty() => Ok(book),
+        Some(_) => Err("the ledger holds acts: a cycle's pattern is written once".to_owned()),
+    }
 }
 
 pub(super) fn filled(

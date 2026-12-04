@@ -421,7 +421,7 @@ fn left(clock: &mut impl FnMut() -> Option<u64>, end_us: u64) -> Result<Duration
 }
 
 /// Connects a nonblocking socket to `path` and returns it blocking. A full backlog returns `WouldBlock` at once, so the caller's loop bounds the wait for it.
-fn dial(path: &Path) -> std::io::Result<UnixStream> {
+pub(crate) fn dial(path: &Path) -> std::io::Result<UnixStream> {
     use std::os::fd::{FromRawFd, OwnedFd};
     let address = addressed(path)?;
     let kind = libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC;
