@@ -1244,7 +1244,14 @@ fn a_foreign_format_owner_entry_of_a_single_reach_shard_requests_no_retirement()
         Some(Blocker::RetirementRequested),
     );
     for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
-        for serving in [State::PreBoundary, State::Recovering, State::Serving] {
+        for serving in [
+            State::PreBoundary,
+            State::Recovering,
+            State::Serving,
+            State::Withdrawn,
+            State::Closed,
+        ] {
+            let stands = !matches!(serving, State::Withdrawn | State::Closed);
             for flip in [false, true] {
                 let mut scene = Scene::standby_needs(1);
                 scene.shards[0].record.reach = reach;
@@ -1257,7 +1264,7 @@ fn a_foreign_format_owner_entry_of_a_single_reach_shard_requests_no_retirement()
                 let state = state_of(&plan, 1);
                 assert_eq!(
                     state == retirement,
-                    reach == Reach::Shared || flip,
+                    (reach == Reach::Shared && stands) || flip,
                     "{reach:?} {serving:?} flip {flip}: {state:?}"
                 );
                 if state == retirement {

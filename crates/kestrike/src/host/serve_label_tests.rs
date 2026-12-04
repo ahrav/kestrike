@@ -1508,8 +1508,10 @@ fn a_single_reach_bring_up_s_last_turn_entry_over_a_recorded_view_reads_foreign_
         let mut reads = crate::storage::store_tests::client(&world.store);
         let shard = reads.read::<ShardRecord>(key()).expect("the shard record");
         let active = shard.value().active;
-        let volume = reads.read::<VolumeRecord>(Key::Volume(active)).ok();
-        owner.observe_shard_view(active, Some(&shard), volume.as_ref(), None, world.now());
+        let volume = reads
+            .read::<VolumeRecord>(Key::Volume(active))
+            .expect("the active volume's record");
+        owner.observe_shard_view(active, Some(&shard), Some(&volume), None, world.now());
         let (rising, built) = inline(|| {
             let mut built = Vec::new();
             for _ in 0..4_000 {
@@ -1548,6 +1550,11 @@ fn a_single_reach_bring_up_s_last_turn_entry_over_a_recorded_view_reads_foreign_
         let last = last
             .as_ref()
             .expect("the last turn's entry over the recorded view");
+        assert_eq!(
+            (last.volume, last.volume_state),
+            (active, Some(crate::failover::records::VolumeState::Active)),
+            "{held:?}: the entry is built over the view of the active volume's record"
+        );
         assert_eq!(
             (last.serving, last.metadata, last.flip),
             (
