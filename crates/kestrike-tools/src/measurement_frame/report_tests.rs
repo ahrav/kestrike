@@ -2585,6 +2585,7 @@ fn a_refusal_or_a_fault_of_the_samples_reader_is_the_cells_reason() {
             Refusal::fault(Text::from("the reader faults")),
             "the reader faults",
         ),
+        (Refusal::unfit(), "MemoryError: "),
     ] {
         let failing = move |_: &[u8], _: &Text, _: &Value, _: &Value, _: f64| Err(failure.clone());
         let seams = Seams::default().pair(bound(&cell)).reader(failing);
@@ -2643,7 +2644,7 @@ fn the_rendered_receipt_is_the_recorded_one_byte_for_byte() {
     let receipt = taken(c.report(log(), &supported(), Seams::default().pair((result, runs))));
     let recorder = at(&RECORDED, "recorder");
     assert_eq!(at(recorder, "python"), &word("3.9.25"));
-    let rendered = crate::hit_gate::render(&receipt);
+    let rendered = crate::hit_gate::render(&receipt).expect("the text fits");
     let expected = string(at(&RECORDED, "receipt"));
     assert!(
         rendered == expected,

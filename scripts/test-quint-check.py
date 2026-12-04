@@ -1163,10 +1163,10 @@ def loss_fixtures():
 
 def loss_state(ev, procs=None, shards=None, vrecs=None):
     """A loss model state as `loss_fixtures.plain` returns it, holding the fields `left_out` reads."""
-    idle = {"op": "idle", "pc": "", "vol": 0, "shard": 0, "rc": {"vol": 0}}
+    idle = {"op": "idle", "pc": "", "vol": 0, "shard": 0, "rc": {"vol": 0}, "dver": 0}
     held = {p: {**idle, **(procs or {}).get(p, {})} for p in (0, 1, 2)}
     rows = {1: {"ver": 1, "spare": 0}, 2: {"ver": 1, "spare": 0}, **(shards or {})}
-    volumes = {1: {"state": 2}, 2: {"state": 2}, 3: {"state": 1}, **(vrecs or {})}
+    volumes = {1: {"state": 1}, 2: {"state": 2}, 3: {"state": 1}, **(vrecs or {})}
     event = {"proc": 0, "act": "", "op": "", "pc": "", "res": "", "shard": 1, **ev}
     return {"lossCase::loss::st": {"ev": event, "procs": held, "shards": rows, "vrecs": volumes}}
 
@@ -1278,6 +1278,40 @@ class LossGenerator(unittest.TestCase):
                          procs={2: {"op": "flip", "vol": 3, "shard": 1, "pc": "unused"}}),
               loss_state({"proc": 2, "act": "write", "op": "flip", "pc": "flip", "res": "flip"})]),
         )
+        # The operator's typed flip under shard 2 attaches volume 1, shard 1's first volume, while reconciler 2's flip
+        # of shard 1 holds its read of that volume and owes it the naming write.
+        typed_begins = {"proc": 0, "act": "typed", "op": "flip", "pc": "shard", "shard": 2}
+        typing = {0: {"op": "flip", "vol": 1, "shard": 2, "pc": "shard"}}
+        fencing = {2: {"op": "flip", "vol": 3, "shard": 1, "pc": "fence", "dver": 1}}
+        displacing = {2: {**fencing[2], "pc": "displace"}}
+        attached = [loss_state({}, procs=fencing), loss_state(typed_begins, procs={**fencing, **typing})]
+        names = {"proc": 2, "act": "write", "op": "flip", "pc": "displace"}
+        named_first = {1: {"state": 2}}
+        rows += (
+            ("the attach of volume 1 precedes the naming write of process 2",
+             [*attached, loss_state({**names, "res": "ok"}, procs={2: {**fencing[2], "pc": "recheck"}}, vrecs=named_first)],
+             [*attached, loss_state({**names, "res": "condition"})]),
+            ("the attach of volume 1 precedes the naming write of process 2",
+             [*attached, loss_state({**names, "act": "unknown", "res": "unknown"}, vrecs=named_first)],
+             [*attached, loss_state({**names, "act": "unknown", "res": "unknown"})]),
+            ("the attach of volume 1 precedes the naming write of process 2",
+             [loss_state({}, procs=displacing), loss_state(typed_begins, procs={**displacing, **typing}),
+              loss_state({**names, "res": "ok"}, vrecs=named_first)],
+             [loss_state({}, procs=displacing), loss_state(typed_begins, procs={**displacing, **typing}),
+              loss_state({"proc": 2, "act": "crash", "op": "flip", "pc": "displace", "res": "crash"})]),
+        )
+        # The flip owes the volume it displaces no write, or is a flip of the other shard, or the volume's record no
+        # longer reads provisioned, so the typed flip writes no attach: each trace is kept.
+        unowed = {2: {**fencing[2], "dver": 0}}
+        elsewhere = {2: {**fencing[2], "shard": 2}}
+        landed = loss_state({**names, "res": "ok"}, vrecs=named_first)
+        for kept in (
+                [loss_state({}, procs=unowed), loss_state(typed_begins, procs={**unowed, **typing}), landed],
+                [loss_state({}, procs=elsewhere), loss_state(typed_begins, procs={**elsewhere, **typing}), landed],
+                [loss_state({}, procs=fencing, vrecs=named_first),
+                 loss_state(typed_begins, procs={**fencing, **typing}, vrecs=named_first), landed]):
+            with self.subTest(kept=kept[0]["lossCase::loss::st"]["procs"][2]):
+                self.assertIsNone(module.left_out([start, *kept]))
         for reason, refused, kept in rows:
             with self.subTest(reason=reason):
                 self.assertIn(reason, module.left_out([start, *refused]) or "")

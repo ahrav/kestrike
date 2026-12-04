@@ -475,13 +475,14 @@ impl Host {
         };
         let checked = std::thread::scope(|scope| {
             // A failed spawn leaves its jobs to the threads that run `work()`.
-            let helpers: Vec<_> = (0..HELPERS.min(jobs.len()))
-                .filter_map(|_| std::thread::Builder::new().spawn_scoped(scope, work).ok())
-                .collect();
+            let mut helpers = [const { None }; HELPERS];
+            for helper in helpers.iter_mut().take(jobs.len()) {
+                *helper = std::thread::Builder::new().spawn_scoped(scope, work).ok();
+            }
             // Every helper is joined before its handle goes, also where this
             // thread's share below panics: a handle that drops unjoined
             // detaches a helper that may be exiting.
-            joined(helpers, || {
+            joined(&mut helpers, || {
                 let checked = self.check_wc_running(manifest);
                 if checked.is_err() {
                     // A refusal empties the queue, so each helper stops after its current file.

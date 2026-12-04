@@ -11,6 +11,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use super::{Custody, Leader, Marked, StopError, group_alive, group_running, refused, stopped};
@@ -1349,11 +1350,20 @@ fn a_group_field_of_no_integer_leaves_the_answer_to_a_living_leader() {
     }
 }
 
-/// `serve` waits up to ten seconds on the monotonic clock for a reader of the FIFO at `fifo`, then
-/// writes `line` to it and, before it closes the FIFO, renames `record` over the FIFO's name and
-/// `member` to `joined`; it returns whether a reader came.
-fn serve(fifo: &Path, line: &str, record: &Path, member: &Path, joined: &Path) -> bool {
-    let end = Instant::now() + Duration::from_secs(10);
+/// `serve` waits for a reader of the FIFO at `fifo` until `done` is set. With a reader, it writes
+/// `line`, renames `record` over the FIFO's name and `member` to `joined`, and closes the FIFO; where
+/// a step fails, `serve` attempts to remove `fifo` before closing the writer and returns the original
+/// error. With no reader and `done` set, it holds the FIFO open for writing while it renames `record`
+/// over the name, so an open of the FIFO finds a writer during the rename attempt. `serve` then closes
+/// the holder and returns `Ok(false)` on success or the rename error on failure.
+fn serve(
+    fifo: &Path,
+    line: &str,
+    record: &Path,
+    member: &Path,
+    joined: &Path,
+    done: &AtomicBool,
+) -> io::Result<bool> {
     let mut writer = loop {
         match fs::OpenOptions::new()
             .write(true)
@@ -1361,17 +1371,31 @@ fn serve(fifo: &Path, line: &str, record: &Path, member: &Path, joined: &Path) -
             .open(fifo)
         {
             Ok(writer) => break writer,
-            Err(error) if error.raw_os_error() == Some(libc::ENXIO) && Instant::now() < end => {
+            Err(error) if error.raw_os_error() == Some(libc::ENXIO) => {
+                if done.load(Ordering::SeqCst) {
+                    let holder = fs::OpenOptions::new()
+                        .read(true)
+                        .write(true)
+                        .custom_flags(libc::O_NONBLOCK)
+                        .open(fifo)?;
+                    let replaced = fs::rename(record, fifo);
+                    drop(holder);
+                    return replaced.map(|()| false);
+                }
                 std::thread::sleep(Duration::from_millis(1));
             }
-            Err(error) if error.raw_os_error() == Some(libc::ENXIO) => return false,
-            Err(error) => panic!("the FIFO opens: {error}"),
+            Err(error) => return Err(error),
         }
     };
-    io::Write::write_all(&mut writer, line.as_bytes()).expect("written");
-    fs::rename(record, fifo).expect("the record replaces the FIFO");
-    fs::rename(member, joined).expect("the member joins the table");
-    true
+    let served = io::Write::write_all(&mut writer, line.as_bytes())
+        .and_then(|()| fs::rename(record, fifo))
+        .and_then(|()| fs::rename(member, joined));
+    let removed = match served {
+        Ok(()) => Ok(()),
+        Err(_) => fs::remove_file(fifo),
+    };
+    drop(writer);
+    served.and(removed).map(|()| true)
 }
 
 #[test]
@@ -1396,12 +1420,13 @@ fn a_member_that_joins_the_table_behind_the_first_pass_proves_the_group_alive() 
         staged.join((pid + 1).to_string()),
         proc.join((pid + 1).to_string()),
     );
-    let server = std::thread::spawn(move || serve(&fifo, &line, &record, &member, &joined));
+    let done = std::sync::Arc::new(AtomicBool::new(false));
+    let flag = std::sync::Arc::clone(&done);
+    let server = std::thread::spawn(move || serve(&fifo, &line, &record, &member, &joined, &flag));
     let answer = group_alive(&leader, &proc);
-    assert!(
-        server.join().expect("the server returns"),
-        "the leader's record is read"
-    );
+    done.store(true, Ordering::SeqCst);
+    let served = server.join().expect("the server returns");
+    assert!(served.expect("served"), "the leader's record is read");
     assert!(answer.expect("read"));
 }
 
