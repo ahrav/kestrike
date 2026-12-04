@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 17 |
+| Revision | 18 |
 | Status | DRAFT |
 | Outcome | The operator knows what the recovery alarm means and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `replacement-held` and `volume-unnamed` name their procedures directly. An owner entry that reads `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch` or `slot-unreadable` fires no row of this guide; [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported) routes it. An owner entry that reads `other-device` or `blank-device` fires no row either; [its section below](#an-owner-entry-that-reads-entriesmetadata-other-device-or-blank-device) routes it. |
@@ -133,9 +133,11 @@ version is unread, with any request it raised standing and the volume retained, 
 An entry that reads `entries.metadata` `format-mismatch` holds a volume a cold attach refused for its recorded
 layout: a root slot records another block length or prefix than the attach derived, or the two slots hold roots of
 two format IDs; on a sealed area the label also reads for a root of this version under a longer unit, in slot A
-or at a longer layout's slot B position, whose crc matched. A warm attach's root gate does not refuse on it and
-goes on to its load, except on a shard of single reach whose two nominal slots read invalid, where the warm attach
-reads the longer layouts' slot B positions as a cold attach does and refuses on such a root there. The attach writes nothing, the bring-up holds and raises no retirement request. The shard
+or at a longer layout's slot B position, whose crc matched. On a shard of shared reach a warm attach's root gate
+does not refuse on it and goes on to its load. On a shard of single reach a warm attach refuses on it at the two
+nominal slots under no label or a pending label, and under a committed label where neither nominal slot holds a
+valid root; where its two nominal slots read invalid on a sealed area, the warm attach reads slot A's longer root
+and the longer layouts' slot B positions as a cold attach does and refuses on such a root there. The attach writes nothing, the bring-up holds and raises no retirement request. The shard
 counts in `shard-blocked` while the entry reads `entries.phase` held. Open RB-blocker at step 1 for the shard the
 same way: its step 3 sends the entry to step M1, which says what the label shows on each area and ends at an
 escalation.
@@ -145,8 +147,12 @@ slot's probe read failed, which shows nothing about what the slot holds. A cold 
 whose read failed, slot A first, whatever the other slot holds. A warm attach on a shard of shared reach ends so
 only where the other slot holds a whole root of another root encoding version: the unread slot may hold a valid root
 of this build's version, so no read decided the pair (the root gate that section of RB-blocker describes, which names
-the code of both rules). On a shard of single reach a warm attach under a committed label also ends so beside an
-invalid slot, and at slot B where a wider root read or a slot B candidate read fails. The attach writes nothing, the
+the code of both rules). On a shard of single reach a warm attach under no label or a pending label ends so at
+the first slot whose read failed, slot A first, whatever the other slot holds. Under a committed label it ends so
+where neither slot holds a valid root, goes on to its load beside a valid root that carries the label's format ID,
+and reads `other-device` beside a valid root of another ID. On such a shard under any label, where the two nominal
+slots read invalid on a sealed area, a failed read of slot A's longer root ends so at slot A, and a failed read of
+a slot B candidate ends so at slot B. The attach writes nothing, the
 bring-up holds, the refusal raises no retirement request, and the next
 attach probes both slots again. The shard counts in `shard-blocked` while the entry reads `entries.phase` held.
 Open RB-blocker at step 1 for the shard the same way: its step 3 sends the entry to step M1, which reads the next
