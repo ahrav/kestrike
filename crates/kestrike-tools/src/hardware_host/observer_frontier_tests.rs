@@ -116,3 +116,60 @@ fn every_recorded_frontier_row_gives_the_script_s_event_or_its_fault() {
         }
     }
 }
+
+const DEEP_AFTER: &str = "hardware_host::observer::frontier::deep_after_probe";
+
+#[test]
+fn deep_after_probe() {
+    use crate::hardware_host::probe::{chosen, finished};
+    let Some(directory) = chosen(DEEP_AFTER) else {
+        return;
+    };
+    let log = directory.clone();
+    let appends = move || {
+        let fields = || {
+            let mut fields = Object::new();
+            let deep = (0..100_000).fold(Value::Null, |value, _| Value::Array(vec![value]));
+            fields.insert("after", deep);
+            fields.insert("name", Value::String(Text::from("n")));
+            fields
+        };
+        let observer = |directory: &OsStr| {
+            Observer::new(
+                directory,
+                OsStr::new("e1"),
+                Text::from("host-pair"),
+                Text::from("client"),
+                Duration::from_secs(5),
+            )
+        };
+        let delivered = Delivered::new();
+        let mut record = Record::new(&delivered);
+        let logged =
+            observer(log.as_os_str()).append_after(&mut System, &mut record, "observed", fields());
+        let unlogged =
+            observer(OsStr::new("")).append_after(&mut System, &mut record, "observed", fields());
+        let after = match logged {
+            Ok(Some(event)) => format!("{:?}", event.get("after")),
+            other => format!("{other:?}"),
+        };
+        format!("{after}\nno log: {}", matches!(unlogged, Ok(None)))
+    };
+    let outcome = std::thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(appends)
+        .expect("the thread starts")
+        .join()
+        .expect("the appends return");
+    fs::write(directory.join("outcome"), outcome).expect("the outcome is written");
+    finished(&directory);
+}
+
+#[test]
+fn a_deep_after_of_the_caller_is_replaced_without_recursion() {
+    let scratch = Scratch::new("observer-deep-after");
+    crate::hardware_host::probe::alone(DEEP_AFTER, &scratch.0, None);
+    let outcome = fs::read_to_string(scratch.0.join("outcome")).expect("the probe ran");
+    let empty = Value::Object(Object::new());
+    assert_eq!(outcome, format!("{:?}\nno log: true", Some(&empty)));
+}
