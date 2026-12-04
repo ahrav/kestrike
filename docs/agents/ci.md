@@ -233,7 +233,8 @@ when the step's test selection or the nightly pin changes.
   (`MALLOC_ARENA_MAX=2`); `KANI_JOBS` sets another count within the bound.
   Every figure here is from an aarch64 host, a whole Graviton4 socket unless
   another is named, on 2026-11-23 and 2026-11-24, on 2026-11-26 for the
-  45-harness `pr` runs and on 2026-12-03 for the 47-harness ones; none is
+  45-harness `pr` runs, on 2026-12-03 for the 47-harness ones and on
+  2026-12-04 for the 48-harness ones; none is
   from the x86-64 runner, which took 0.82
   of that host's seconds over the 193 harnesses of its nightly run of
   2026-11-20. The heavy runner's limits are a four-CPU quota on eight
@@ -350,10 +351,17 @@ when the step's test selection or the nightly pin changes.
   measured `pr` runs and a change of that test first. The test's rule of two
   such proofs in a batch at most came with the single-reach generation
   proof, and its rule for the ownership proof's batch with the 48-harness
-  cut. A credit run of the 48-harness cut, outside the runner's limits on
-  a 32-vCPU Graviton4 host with the workspace's checks at work beside it,
-  verified the five batches in 1,077 seconds. The cut's three measured runs
-  under the runner's limits are owed.
+  cut. Under the runner's limits (one scope with a four-CPU quota, the 11
+  GiB memory-high threshold, the 12 GiB maximum and no swap, at two workers
+  under the workflow's `CARGO_BUILD_JOBS` of 4), alone on a 32-processor
+  aarch64 host, three runs of the 48-harness cut verified the five batches
+  and peaked at 9.87, 8.90 and 8.82 GiB in 975.1, 966.1 and 959.1 seconds
+  with no memory-high event, each inside the 30-minute deadline at 896.9,
+  888.7 and 884.3 seconds on the lane's clock. Each of the three built the
+  crate inside its memory scope, where the series of the 43-, 45-, 46- and
+  47-harness cuts each built it in their first run alone. The runner is
+  x86-64 with eight processors. This repository states no swap setting of
+  the runner; these runs had no swap.
   No time of a single harness inside those runs is
   recorded here. Measured alone, the CBMC process of the pending-count proof
   took 256 seconds, and those of its role-only control, its inverted-role
