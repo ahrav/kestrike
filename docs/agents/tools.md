@@ -479,7 +479,7 @@ the tool runs, and its write to that stream fails with `EBADF`. The commands of 
 hit gate, the measurement frame, the recovery packages and the sizing worksheet, which were measured, return 120
 where they write that stream and their ordinary exit where they do not.
 
-A tool asks a path's status through the standard library's `statx`, which mounts an idle automount point at the path's last name, links followed, where the script's `stat` reads the status of the automount point itself; a failed mount whose error the tool does not read as absent is a fault in the tool.
+A tool asks a path's status through the standard library, whose call is `statx` where the kernel provides it. That call mounts an idle automount point at the path's last name, links followed, where the script's `stat` reads the status of the automount point itself. A mount that fails gives the status call an error, and the tool treats it as it treats that error at any other path.
 
 A Rust judge's `judge_sha256` is the SHA-256 that the build script computed over the judge's own
 production source files, the files of `src/<judge>/`, and compiled into the binary, so it is equal on every
