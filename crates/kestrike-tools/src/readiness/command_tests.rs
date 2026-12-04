@@ -908,8 +908,9 @@ fn library(twin: &mut Twin) -> String {
 }
 
 /// `check` prints the report with an indent of one and its members in the base row's order, then
-/// `NOT READY`. The report matches the base row's recorded values outside the three members of
-/// `open` in [`COMPUTED`], and the whole text equals the library's over the same tree.
+/// `NOT READY`. The report matches the base row's recorded values, each member of `open` as
+/// [`check::tests::spoken`] words it, outside the three members of `open` in [`COMPUTED`], and the
+/// whole text equals the library's over the same tree.
 #[test]
 fn check_prints_the_open_gates_and_the_line_not_ready() {
     let mut twin = twin();
@@ -960,7 +961,7 @@ fn check_prints_the_open_gates_and_the_line_not_ready() {
     for (key, value) in opened.iter() {
         let name = key.to_string();
         if !COMPUTED.contains(&name.as_str()) {
-            assert_eq!(member(open, &name), value, "{name}");
+            assert_eq!(member(open, &name), &check::tests::spoken(value), "{name}");
         }
     }
 }
