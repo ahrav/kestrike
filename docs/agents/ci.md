@@ -135,13 +135,16 @@ The selection entry at a landing reads three files, each holding both streams
 of its command: the listings `cargo test --workspace -- --list` and
 `cargo test --workspace -- --list --ignored`, taken in the target directory
 and profile the suite ran in so that they build nothing, and the suite's
-output. `ARCH` is the gate host's `uname -m`. An aarch64 build does not
-compile `entropy::syscall_tests`, which `scripts/test-inventory.json` declares
-under `unbuilt`, and with `--arch aarch64` the judge requires no control of
-that module and refuses a listing that holds one. The lanes pass no `--arch`
-and require every control, so on an aarch64 host
-`bash scripts/rust-lane.sh workspace` fails at its listing judge, and the
-two-hour run of that lane needs an x86-64 host. The
+output. `ARCH` is the gate host's `uname -m`, `x86_64` or `aarch64`. With
+`--arch` the judge requires no control of a module that
+`scripts/test-inventory.json` declares under `unbuilt` for that architecture,
+no runnable test of a required module at or below it and no ignored test of
+the registry under it, and refuses a listing that holds a test of one; the
+lanes pass no `--arch` and require every control, module and ignore. The
+inventory declares no module unbuilt, so the
+two judgments ask the same of a host of either architecture, as
+[the lane evidence rules](#lane-evidence-and-flaky-tests) state with the
+rule for such a declaration. The
 workspace lane's `cargo fmt --all -- --check` reads the workspace's packages
 alone, so the `rust-format` entry is the one cover of the Rust sources outside
 them. The peak bound is stated for four test threads, the workflow's
@@ -643,9 +646,12 @@ the runner, classify it under the
 [simulation guide's class table](simulation.md#classify-every-result) before
 any change. A race on guarded cache memory breaks that site's invariant, a
 race in a test fixture is a minor bug, and a report whose exclusion the
-sanitizer cannot see is a harness result. Change no code until the owner
-answers: a stand-in and a named skip beside the filters each need the
-owner's approval. Every invocation of the step, a refused one included,
+sanitizer cannot see is a harness result. Change no code ahead of the
+decision on a stand-in or a named skip beside the filters: decide each
+yourself, as the section "Ownership and autonomy" of `AGENTS.md` gives you
+to, and add the decision and its reason to `docs/DECISIONS.md` in the pull
+request that first rests on it, where the reviewers of "Landing" read it
+before it lands. Every invocation of the step, a refused one included,
 first clears `tsan-run/`, `tsan-control/` and the step's record files in its
 evidence directory, so copy a hand run's evidence directory aside before
 running the step again there. Give a hand run its own `EVIDENCE`, as the job
@@ -653,7 +659,8 @@ does: the step's record names are the names every lane writes.
 
 A stand-in is a stronger ordering compiled only under the sanitizer so that
 it can see an order a fence provides. A stand-in enters production code only
-for a classified report that needs it, with the owner's approval.
+for a classified report that needs it, with that decision and its reason
+added to `docs/DECISIONS.md` in the pull request that brings the stand-in.
 
 ## Hardware and FIS
 
@@ -1786,7 +1793,8 @@ cases, its fixtures, the held fixture or a file they read, as
 
 Put expensive formal verification, model checking, fuzzing, and long-running
 tests on schedule and manual events after the workspace. Add nothing long to
-the pull-request or push path without explicit user approval. Keep the small
+the pull-request or push path without a specific reason recorded in
+`docs/DECISIONS.md` in the same change. Keep the small
 RC11 lane in the fast tier. Preserve pinned tools, negative controls,
 deadlines, receipts, and artifacts when changing a lane's schedule.
 
@@ -3176,6 +3184,56 @@ pull request that cites a mutation report, follow
   a `policy gap`; report it without blocking the pull request. The nightly
   quarantine job over that registry is the one repeat path for an ignored
   test.
+- The selection judge asks a host of either architecture for the same rows:
+  x86-64, the architecture of the workflow's runners, and aarch64, which
+  the production build targets. A control the ordinary cfg requires, one that
+  `scripts/test-inventory.json` lists for a target or a `workspace` record
+  of the catalog cites, compiles in the lane's test build on both, and a
+  host's listing that omits one is refused on both. A test of code both
+  compile, behind an entry that differs by architecture, compiles on both
+  and answers each entry in its own form, as the entropy script answers
+  `libc::getrandom` and the aarch64 `svc`. A control of code that one
+  architecture alone compiles is the exception, and the inventory names
+  it: the target's witnesses declare its module under `unbuilt` for the
+  other architecture. `scripts/select-tests.py` with `--arch ARCH` then
+  asks an ARCH listing for no control of that module, no runnable test
+  of a required module at or below it and no ignored test of the registry
+  under it, and refuses one that holds a test of it. It refuses a
+  declaration under which no cited test of a record of the target's
+  catalog job is a runnable control of that architecture, each being under
+  the declared modules or ignored by the registry, since nothing would
+  hold that record there; a
+  record whose every test one architecture alone compiles is a record of
+  that architecture's `isa` lane, whose inventory entry names its `arch`.
+  The lanes and the receipts pass no `--arch` and require every control,
+  so the workspace lane refuses on an architecture a module is declared
+  unbuilt for, and only a command that names `--arch` judges a listing
+  there. The inventory declares no module unbuilt.
+  `scripts/test-select-tests.py` holds the declarations to the sources:
+  for each libtest target whose witnesses the inventory declares, it
+  reads the `cfg` attributes on the way to each required control and each
+  test the registry ignores for that target, on each `mod` declaration
+  above it, in each module scope's inner attributes and on the test,
+  builds the listing each architecture's build compiles and has the
+  judge credit it under `--arch`. For a required module that listing
+  names a `#[test]` fn the sources declare at or below the module and the
+  build compiles, and no name where they hold none. A module declared
+  unbuilt is borne out by a `cfg` on the way to the module, which keeps
+  every test under it from the build. Where the build compiles the module,
+  the listing names such a fn under it and the judge refuses the listing
+  for it, and where the self-test finds none it fails, since it cannot
+  tell that from tests a macro declares. A `cfg` that excludes an architecture
+  with no declaration, and a declaration the sources do not bear out, each
+  fail that case. Those targets are a crate's library and its
+  `tests/*.rs` roots. It refuses a `cfg` option it holds no value for and
+  a `cfg_attr` that applies a `cfg`. It does not read the case table of a
+  custom-harness target such as `sim_worker`, an ignored test of a target
+  that declares no witnesses, such as `campaign_supervisor`, a `cfg` a
+  macro applies, or a test a macro declares, as `include!` does; for those
+  the lane's listing judgment on each host is the check. The values it
+  holds for `target_os`, `target_pointer_width` and `target_has_atomic` on
+  each architecture are compared with those `rustc --print cfg` prints for
+  that architecture's Linux target.
 
 ### Intake
 
@@ -3402,7 +3460,8 @@ records with `"outcome": "timeout"`, without a class:
   in it takes its class from the table; a file compiled only under a gate
   takes one exclusion with its reason.
 - A triage rerun replaces the test selection with `--tests=ARGS`, for example
-  `--tests="--test sim_worker"`, and uses Miri only with the owner's approval.
+  `--tests="--test sim_worker"`, and uses Miri only under the conditions
+  `AGENTS.md` gives for a Miri run.
 - A pull request that cites sharded runs (`--shard K/N`) cites all N reports,
   one for each K from 0 to N-1, the tool's shard index range. The N reports
   hold one `base`, one `head`, one N, one `tests` selection, one

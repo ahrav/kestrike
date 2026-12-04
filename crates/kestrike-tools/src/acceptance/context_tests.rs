@@ -393,6 +393,11 @@ fn defects() -> Vec<Defect> {
             fault("catalog holds record 0 of type str, where an object with an id is read"),
         ),
         defect(
+            "records that are a text",
+            &[(OBLIGATIONS, Bytes(b"{\"records\": \"ab\"}"))],
+            fault("catalog holds record 0 of type str, where an object with an id is read"),
+        ),
+        defect(
             "a record without an id",
             &[(OBLIGATIONS, Bytes(b"{\"records\": [{\"id\": \"a\"}, {}]}"))],
             fault("catalog holds record 1 without an id"),
@@ -501,6 +506,17 @@ fn each_refusal_and_fault_fires_alone_beside_the_unedited_documents() {
         let mut case = Case::new(&defect.edits);
         let found = case.refusal();
         judged(defect.name, defect.expected, &mut case, &found);
+    }
+}
+
+#[test]
+fn an_empty_object_or_text_of_records_reads_as_an_empty_list() {
+    let refusal =
+        |records: &'static [u8]| Case::new(&[(OBLIGATIONS, Edit::Bytes(records))]).refusal();
+    let listed = refusal(b"{\"records\": []}");
+    assert!(!listed.to_string().starts_with("catalog holds"), "{listed}");
+    for empty in [&b"{\"records\": {}}"[..], b"{\"records\": \"\"}"] {
+        assert_eq!(refusal(empty), listed);
     }
 }
 
