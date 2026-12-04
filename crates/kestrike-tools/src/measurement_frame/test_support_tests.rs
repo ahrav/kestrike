@@ -66,6 +66,7 @@ fn a_read_that_holds_an_overflow_event_fails_the_case() {
 const ROLE: &str = "KESTRIKE_OPENS_ROLE";
 const STARTED: &str = "KESTRIKE_OPENS_STARTED";
 const ROLE_CASE: &str = "role_of_the_opens_cases";
+const ROLE_LIMIT: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// `Bench` is a scratch directory that holds the watched directory `watched` with the file `file`
 /// of four bytes in it. The role writes its record beside `watched`, outside the watch.
@@ -108,7 +109,7 @@ impl Bench {
             .env(ROLE, &self.scratch.0)
             .stdin(Stdio::null());
         let start = Start::of(&mut command, STARTED);
-        let output = command.output().expect("the role starts");
+        let output = crate::restart::bounded(command, ROLE_LIMIT);
         assert!(
             output.status.success(),
             "{}",
@@ -117,7 +118,7 @@ impl Bench {
         start.expect_taken();
         assert_eq!(
             fs::read_to_string(&record).expect("the role wrote its record"),
-            "4"
+            "read"
         );
         fs::remove_file(&record).expect("the record is removed");
     }
@@ -130,7 +131,8 @@ fn role_of_the_opens_cases() {
     }
     let bench = PathBuf::from(std::env::var_os(ROLE).expect("the role is given a directory"));
     let read = fs::read(bench.join("watched/file")).expect("the watched file is read");
-    fs::write(bench.join("read"), read.len().to_string()).expect("the role records its read");
+    let mut record = fs::File::create_new(bench.join("read")).expect("the role's record is new");
+    io::Write::write_all(&mut record, &read).expect("the role records its read");
 }
 
 /// `every` counts the opens of every process, so its list holds `least` entries where the test
@@ -167,11 +169,10 @@ fn own_returns_this_process_s_two_opens_of_a_file_that_a_second_process_opens_on
     for ahead in 0..=2 {
         let bench = Bench::new("opens-twice");
         let (mut every, mut own) = (Opens::of(&bench.watched), Opens::own(&bench.watched));
-        for at in 0..=2 {
-            if at == ahead {
+        for slot in 0..3 {
+            if slot == ahead {
                 bench.read_by_a_second_process();
-            }
-            if at < 2 {
+            } else {
                 bench.read();
             }
         }
@@ -196,6 +197,17 @@ fn own_keeps_adjacent_opens_of_a_file_apart() {
     drop(held);
     assert_eq!(own.opened(), ["file", "file"]);
     counted_by_every_process(&mut every, 2);
+}
+
+#[test]
+fn own_keeps_the_writing_open_of_a_file_made_behind_the_watch_apart_from_a_later_open() {
+    let bench = Bench::new("opens-late");
+    fs::remove_file(&bench.file).expect("the file is removed");
+    let mut own = Opens::own(&bench.watched);
+    fs::write(&bench.file, b"read").expect("the file is written behind the watch");
+    bench.read_by_a_second_process();
+    bench.read();
+    assert_eq!(own.opened(), ["file", "file"]);
 }
 
 #[test]
@@ -292,6 +304,14 @@ fn an_open_s_event_is_this_process_s_by_its_process_id_and_an_overflow_fails_the
         message(refused.expect_err("an open without a name is refused")),
         "an open's event names its file"
     );
+    let mut empty = group_event(libc::FAN_ACCESS, 41, None);
+    empty[..4].fill(0);
+    empty[6..8].fill(0);
+    let refused = std::panic::catch_unwind(|| owners_in(&empty, 41));
+    assert_eq!(
+        message(refused.expect_err("an event of no length is refused")),
+        "an event of the group is at least as long as its metadata"
+    );
     records.extend(group_event(libc::FAN_Q_OVERFLOW, 0, None));
     let refused = std::panic::catch_unwind(|| owners_in(&records, 41));
     assert_eq!(
@@ -372,6 +392,10 @@ fn the_opens_role_runs_only_with_the_token_of_its_start() {
             3,
         ),
         ("own_keeps_adjacent_opens_of_a_file_apart", 1),
+        (
+            "own_keeps_the_writing_open_of_a_file_made_behind_the_watch_apart_from_a_later_open",
+            1,
+        ),
     ] {
         crate::restart::runs_its_own_rows(module_path!(), name, STARTED, &[ROLE], claims);
     }

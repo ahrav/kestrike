@@ -2089,6 +2089,7 @@ fn ticket_compares_and_digests_the_bytes_of_its_one_read_of_the_receipt() {
     assert!(found.out.contains(&line), "{}", found.out);
     let sibling = twin.scratch.0.join("derived.json");
     written(&sibling, &read);
+    drop(opens);
     let mut opens = Opens::own(&twin.scratch.0);
     let mut restoring = observed(|_, _, _, _, _| {
         std::fs::rename(&sibling, &path).expect("the derived receipt is put in place");

@@ -103,7 +103,8 @@ pub(crate) struct Opens {
     owners: Option<File>,
 }
 
-/// `SETTLED` bounds the reads of [`Opens::opened`] for a watch that [`Opens::own`] made.
+/// `SETTLED` bounds the repeated passes of [`Opens::opened`] for a watch that [`Opens::own`] made,
+/// from the first pass in which the group holds an event.
 const SETTLED: Duration = Duration::from_secs(10);
 
 impl Opens {
@@ -113,7 +114,7 @@ impl Opens {
     /// that reads each new file adds one entry for each file it opens.
     pub(crate) fn of(directory: &Path) -> Self {
         Self {
-            queue: watched(directory),
+            queue: watched(directory, 0),
             owners: None,
         }
     }
@@ -124,7 +125,8 @@ impl Opens {
     /// file's name, and merges into an unread event each further open of that file by that process.
     /// An event carries this process's id where any thread of this process opened the file. For
     /// other processes (including children), the event carries zero, or the opening process's id
-    /// where this process holds `CAP_SYS_ADMIN`.
+    /// where this process holds `CAP_SYS_ADMIN`. A case that counts a child's opens takes
+    /// [`Opens::of`].
     ///
     /// The inotify watch stands before the group's mark, so an open between the two enters the
     /// inotify queue alone. `own` reads both queues as [`Opens::opened`] does before it returns and
@@ -132,8 +134,12 @@ impl Opens {
     ///
     /// `own` also gives each regular file that stands in `directory` an inotify watch of its own in
     /// the same queue. An open of such a file queues the directory's event and then the file's, so
-    /// two opens of it are never adjacent events and the queue holds each of them. A file made
-    /// after `own` returns has the directory's watch alone.
+    /// two opens of it that do not overlap are never adjacent events and the queue holds each of
+    /// them. Two processes that open the file at the same instant can queue both directory events
+    /// ahead of both file events, and the queue then merges the two directory events. A file made
+    /// after `own` returns has the directory's watch alone, which `own` also sets for `IN_MODIFY`
+    /// and `IN_CLOSE_WRITE`: a write or the close of a writing open stands between that open and
+    /// the next.
     ///
     /// # Panics
     ///
@@ -141,9 +147,11 @@ impl Opens {
     /// fails. A kernel before Linux 5.13 and a seccomp filter refuse `fanotify_init` to a process
     /// without `CAP_SYS_ADMIN`, and `fanotify_init` fails with `EMFILE` where the user holds
     /// `fs.fanotify.max_user_groups` groups. `fanotify_mark` fails where the file system of
-    /// `directory` gives no file handle for it.
+    /// `directory` gives no file handle for it. `own` also panics where a file's watch cannot be
+    /// added: each regular file of `directory` takes one of the user's
+    /// `fs.inotify.max_user_watches`, must be readable and must still stand when it is watched.
     pub(crate) fn own(directory: &Path) -> Self {
-        let queue = watched(directory);
+        let queue = watched(directory, libc::IN_MODIFY | libc::IN_CLOSE_WRITE);
         let name = spelled(directory);
         let flags = libc::FAN_CLASS_NOTIF
             | libc::FAN_REPORT_DFID_NAME
@@ -194,27 +202,32 @@ impl Opens {
     /// before the last read of the group. `opened` returns [`own_among`] of the two lists.
     ///
     /// After [`Opens::own`] installs a regular file's own `IN_OPEN` watch, the inotify queue holds
-    /// each subsequent open of the file as an event of its own, so the count for its name is at
+    /// each subsequent open of the file that overlaps no other open of it as an event of its own,
+    /// so the count for its name is at
     /// least the test process's opens of it: an event of another process stands for at least one
     /// open by that process, and [`own_among`] leaves out one entry for each such event. Another
     /// process that opens one file twice between two reads of the group makes one event, and one
     /// of its two opens stays in the count. For a file made later, the inotify queue merges two
     /// adjacent `IN_OPEN` events of its name, as it does for [`Opens::of`]: where another process
-    /// opens the file directly behind an open by this process, with no read or close between them,
+    /// opens the file directly behind an open by this process, with no read, write or close between
+    /// them,
     /// the queue holds one entry for the two, and the count can be one below the test process's
-    /// opens.
+    /// opens. An open by another process whose two events fall on either side of the last reads of
+    /// a call is split between two calls: the call that holds its group event alone can count one
+    /// below this process's opens, and the call that holds its inotify event alone one above.
     ///
     /// # Panics
     ///
     /// For a watch that [`Opens::own`] made, `opened` panics where the group's queue overflowed, and
-    /// where the group still holds an event at each read for [`SETTLED`].
+    /// where the group still holds an event at each pass for [`SETTLED`]. Each drain inside a pass
+    /// ends at the queue's `WouldBlock`.
     pub(crate) fn opened(&mut self) -> Vec<String> {
         let Some(group) = &mut self.owners else {
             return drained(&mut self.queue, opened_in);
         };
         let own = libc::pid_t::try_from(std::process::id()).expect("a process id fits in pid_t");
         let (mut names, mut events) = (Vec::new(), Vec::new());
-        let end = Instant::now() + SETTLED;
+        let mut end = None;
         loop {
             let mut read = drained(&mut self.queue, opened_in);
             // An event of a file's own watch carries no name.
@@ -225,8 +238,9 @@ impl Opens {
                 return own_among(names, &events);
             }
             events.extend(read);
+            let now = Instant::now();
             assert!(
-                Instant::now() < end,
+                now < *end.get_or_insert(now + SETTLED),
                 "the group still holds an event at each read after {SETTLED:?}"
             );
         }
@@ -238,8 +252,8 @@ fn spelled(path: &Path) -> CString {
 }
 
 /// `watched` returns a non-blocking inotify queue that watches `directory` for `IN_OPEN`,
-/// `IN_ACCESS` and `IN_CLOSE_NOWRITE` events.
-fn watched(directory: &Path) -> File {
+/// `IN_ACCESS`, `IN_CLOSE_NOWRITE` and the `further` events.
+fn watched(directory: &Path, further: u32) -> File {
     // SAFETY: `inotify_init1` takes these flags by value and returns a new descriptor that the
     // caller owns.
     let queue = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
@@ -247,7 +261,7 @@ fn watched(directory: &Path) -> File {
     // SAFETY: `queue` is the open descriptor that `inotify_init1` returned, owned here alone.
     let queue = File::from(unsafe { OwnedFd::from_raw_fd(queue) });
     let events = libc::IN_OPEN | libc::IN_ACCESS | libc::IN_CLOSE_NOWRITE;
-    watch(&queue, directory, events);
+    watch(&queue, directory, events | further);
     queue
 }
 
@@ -341,6 +355,10 @@ fn owners_in(records: &[u8], own: libc::pid_t) -> Vec<(String, bool)> {
         let head = u16::from_ne_bytes(bytes(records, at + offset_of!(Metadata, metadata_len)));
         let mask = u64::from_ne_bytes(bytes(records, at + offset_of!(Metadata, mask)));
         let pid = libc::pid_t::from_ne_bytes(bytes(records, at + offset_of!(Metadata, pid)));
+        assert!(
+            usize::from(head) >= size_of::<Metadata>() && length >= usize::from(head),
+            "an event of the group is at least as long as its metadata"
+        );
         assert!(
             mask & libc::FAN_Q_OVERFLOW == 0,
             "the group's queue overflowed and dropped events"

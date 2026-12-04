@@ -1145,6 +1145,7 @@ fn cited_opens_the_receipt_once_and_a_null_target_opens_nothing() {
         "a null target is a problem"
     );
     assert_eq!(opens.opened(), Vec::<String>::new());
+    drop(opens);
     let unparsed = Scratch::new("verdict-opens");
     let place = unparsed.0.to_str().expect("the scratch path is UTF-8");
     let row = named("cited", "a receipt whose bytes are no JSON");
