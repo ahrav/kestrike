@@ -688,7 +688,9 @@ fn a_doubled_history_whose_first_row_holds_the_transfer_scripts_no_wait_exit() {
     assert_eq!(hosts::expected(&rewritten), unscripted);
     let mut doubled = rewritten.clone();
     doubled.evidence.histories.insert(0, transferred);
-    assert_eq!(hosts::expected(&doubled), unscripted);
+    assert_eq!(hosts::unscripted_wait(&doubled), Some(unscripted));
+    let unpublished = Verdict::Fail(hosts::CHECKPOINT, format!("shard {}", HANDED + 1));
+    assert_eq!(hosts::expected(&doubled), unpublished);
 }
 
 #[test]

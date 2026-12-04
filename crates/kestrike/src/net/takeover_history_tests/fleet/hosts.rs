@@ -1869,14 +1869,6 @@ fn captures_of(
     row.map_or(&[][..], |row| &row[..])
 }
 
-/// The store version of each committed version of shard `shard`'s record, in the order of [`versions_of`], from
-/// the row of `Evidence::shard_versions` that names the shard; none for a shard the report holds no such row of.
-fn stored_of(report: &super::Report, shard: u32) -> &[u64] {
-    let rows = report.evidence.shard_versions.iter();
-    let row = rows.into_iter().find(|(of, _)| of.get() == shard);
-    row.map_or(&[][..], |(_, stored)| &stored[..])
-}
-
 /// The entry count of the capture of `named` that shard `shard`'s history recorded, where the capture stands ahead
 /// of the Publish that names it: the capture's row equals `named` whole, by slot, session, capture and units, and
 /// the store version its last unit landed at (`Evidence::captures`) lies below the store version of the record's
@@ -1893,10 +1885,21 @@ fn captured_by(
 ) -> Option<usize> {
     let captures = captures_of(report, shard);
     let &(_, entries, landed) = captures.iter().find(|(of, ..)| *of == named)?;
-    let versions = versions_of(report, shard).iter();
-    let mut stored = versions.zip(stored_of(report, shard));
-    let (_, &published) = stored.find(|(version, _)| version.checkpoint == Some(named))?;
+    let mut stored = paired(report, shard)?;
+    let (_, published) = stored.find(|(version, _)| version.checkpoint == Some(named))?;
     (landed? < published).then_some(entries)
+}
+
+/// `paired` yields each version of shard `shard`'s record with its store version. One history row and one version
+/// row name the shard, and the version row counts up by one from the store's first version through at most the
+/// history's length; any other report yields `None`.
+fn paired(report: &super::Report, shard: u32) -> Option<impl Iterator<Item = (&ShardRecord, u64)>> {
+    let mut histories = (report.evidence.histories.iter()).filter(|(of, _)| of.get() == shard);
+    let (Some((id, versions)), None) = (histories.next(), histories.next()) else {
+        return None;
+    };
+    let stored = stored_prefix(report, *id, versions.len())?;
+    Some(versions.iter().zip(stored.iter().copied()))
 }
 
 /// The returning tenures the fence-before-admission check judged: those with a logged first admission.
@@ -2123,11 +2126,11 @@ fn named_a_standby(report: &super::Report, at: u32, tenure: Tenure, met: u64) ->
 }
 
 /// The versions of shard `at`'s record that the store had committed by the store version `met`, each paired with
-/// its store version through the row of `Evidence::shard_versions` that names the shard ([`stored_of`]).
+/// its store version through the row of `Evidence::shard_versions` that names the shard ([`paired`]).
 fn versions_by(report: &super::Report, at: u32, met: u64) -> impl Iterator<Item = &ShardRecord> {
-    let versions = versions_of(report, at).iter().zip(stored_of(report, at));
+    let versions = paired(report, at).into_iter().flatten();
     versions
-        .filter(move |&(_, &version)| version <= met)
+        .filter(move |&(_, version)| version <= met)
         .map(|(version, _)| version)
 }
 
@@ -3359,6 +3362,14 @@ fn stored_versions(
     shard: crate::net::ownership::Shard,
     records: usize,
 ) -> Option<&[u64]> {
+    stored_prefix(report, shard, records).filter(|stored| stored.len() == records)
+}
+
+fn stored_prefix(
+    report: &super::Report,
+    shard: crate::net::ownership::Shard,
+    records: usize,
+) -> Option<&[u64]> {
     let mut rows = (report.evidence.shard_versions.iter()).filter(|(of, _)| *of == shard);
     let (Some((_, stored)), None) = (rows.next(), rows.next()) else {
         return None;
@@ -3368,7 +3379,7 @@ fn stored_versions(
         .all(|pair| pair[0].checked_add(1) == Some(pair[1]));
     let first = crate::storage::store::Version::FIRST.get();
     let storable = stored.first().is_none_or(|&version| version == first);
-    (stored.len() == records && consecutive && storable).then_some(&stored[..])
+    (stored.len() <= records && consecutive && storable).then_some(&stored[..])
 }
 
 pub(super) fn handed_off(report: &super::Report) -> Vec<(bool, &'static str)> {

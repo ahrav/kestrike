@@ -6102,6 +6102,82 @@ fn control_a_loop_that_never_ends_a_down_host_s_attach_and_writes_nothing_meets_
     assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
 }
 
+#[test]
+fn a_version_list_that_pairs_with_no_history_proves_no_publication_and_scripts_no_roll() {
+    let mut script = Scenario::LostAlone.episodes(false);
+    script.push(Episode {
+        trigger: Trigger::When(the_replacement_s_first_tenure_rolled),
+        scope: Vec::new(),
+        action: Action::Drop(Vec::new()),
+        heal: None,
+    });
+    let (report, _) = scripted_restoring(&Config::lost_alone(1), script, hosts::FAULTED);
+    assert_eq!(hosts::checkpoint_outcome(&report), None);
+    assert_eq!(hosts::unscripted_exit(&report), None);
+    let shard = hosts::FAULTED as u32 + 1;
+    let (id, stored) = &report.evidence.shard_versions[hosts::FAULTED];
+    assert_eq!(id.get(), shard);
+    assert_eq!(
+        stored.len(),
+        report.evidence.histories[hosts::FAULTED].1.len()
+    );
+    let unpublished = Some(Verdict::Fail(hosts::CHECKPOINT, format!("shard {shard}")));
+    let unpaired: [(&str, fn(&mut Report)); 3] = [
+        ("a second version row of the shard", |report| {
+            let row = report.evidence.shard_versions[hosts::FAULTED].clone();
+            report.evidence.shard_versions.push(row);
+        }),
+        ("a gap ahead of the last store version", |report| {
+            let stored = &mut report.evidence.shard_versions[hosts::FAULTED].1;
+            *stored.last_mut().expect("a store version") += 1;
+        }),
+        ("a store version more than the history holds", |report| {
+            let stored = &mut report.evidence.shard_versions[hosts::FAULTED].1;
+            let next = stored.last().expect("a store version") + 1;
+            stored.push(next);
+        }),
+    ];
+    let mut proved = Vec::new();
+    for (name, edit) in unpaired {
+        let mut edited = report.clone();
+        edit(&mut edited);
+        let published = hosts::checkpoint_outcome(&edited);
+        if published != unpublished {
+            proved.push(format!("{name}: the checkpoint rule reads {published:?}"));
+        }
+        let rolled = hosts::unscripted_exit(&edited).and_then(|verdict| verdict.rule());
+        if rolled != Some(hosts::DUTY_EXIT) {
+            proved.push(format!("{name}: the duty-exit rule reads {rolled:?}"));
+        }
+    }
+    let mut shifted = report.clone();
+    for version in &mut shifted.evidence.shard_versions[hosts::FAULTED].1 {
+        *version += 1;
+    }
+    let published = hosts::checkpoint_outcome(&shifted);
+    if published != unpublished {
+        proved.push(format!(
+            "a list that starts above the store's first version: {published:?}"
+        ));
+    }
+    assert!(proved.is_empty(), "{proved:#?}");
+    // A list shorter than the history pairs its prefix. A Publish past its end has no store version.
+    let versions = &report.evidence.histories[hosts::FAULTED].1;
+    let third = versions
+        .iter()
+        .position(|version| version.checkpoint.is_some_and(|named| named.capture == 3))
+        .expect("a version that names capture 3");
+    let mut short = report.clone();
+    short.evidence.shard_versions[hosts::FAULTED]
+        .1
+        .truncate(third);
+    assert_eq!(hosts::checkpoint_outcome(&short), unpublished);
+    let mut behind = report.clone();
+    behind.evidence.shard_versions[hosts::FAULTED].1.pop();
+    assert_eq!(hosts::checkpoint_outcome(&behind), None);
+    assert_eq!(hosts::unscripted_exit(&behind), None);
+}
+
 /// Whether s3's replacement has a tenure that followed a planned exit: a tenure of the cell ended its duties
 /// `Rerun(Planned)`, and the restart at `(g 4, a 4)` served.
 fn the_replacement_s_first_tenure_rolled(fleet: &Fleet<'_>) -> bool {
