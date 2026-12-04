@@ -212,6 +212,7 @@ fn a_suite_tool_input_runs_its_cases_at_a_tip_that_holds_them() {
         [
             "cargo",
             "test",
+            "--locked",
             "--package",
             "kestrike-tools",
             "--test",

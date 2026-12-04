@@ -2803,7 +2803,7 @@ require:
   `crates/kestrike-tools/tests/host_stop_controller/mod.rs`, so a branch cut
   before the cases runs nothing for this row;
 - the suite tool's Rust cases,
-  `cargo test --package kestrike-tools --test tools -- suite_with_selection::`,
+  `cargo test --locked --package kestrike-tools --test tools -- suite_with_selection::`,
   built into `target/tools` as the host stop controller's row above is. A
   change at or under the tool's directory
   `crates/kestrike-tools/src/tools/suite_with_selection/` or the cases'

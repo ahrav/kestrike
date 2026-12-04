@@ -190,7 +190,7 @@ const SUITE_CASES: &str = "crates/kestrike-tools/tests/suite_with_selection/mod.
 /// The line the stand-in `cargo` logs for the suite tool's row.
 #[cfg(target_os = "linux")]
 const SUITE_RUN: &str =
-    "cargo test --package kestrike-tools --test tools -- suite_with_selection::";
+    "cargo test --locked --package kestrike-tools --test tools -- suite_with_selection::";
 
 /// A push that changes a file the selection judge loads runs the suite tool's cases only at a tip that
 /// holds them, with a base or with none, in the launcher's target directory under the checkout's top, and

@@ -79,6 +79,7 @@ fn the_rows_hold_the_hooks_checks_in_run_order() {
         &[
             "cargo",
             "test",
+            "--locked",
             "--package",
             "kestrike-tools",
             "--test",

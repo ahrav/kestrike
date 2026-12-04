@@ -188,6 +188,7 @@ pub const ORDER: [Row; 11] = [
         argv: &[
             "cargo",
             "test",
+            "--locked",
             "--package",
             "kestrike-tools",
             "--test",
