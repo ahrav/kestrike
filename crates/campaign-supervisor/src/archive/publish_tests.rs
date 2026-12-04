@@ -64,11 +64,28 @@ fn sha256(path: &Path) -> Digest {
     Digest::of(&fs::read(path).expect("the file reads"))
 }
 
-/// How many reads `op` makes through the step seam.
-pub(super) fn reads<T>(op: impl FnOnce() -> T) -> (T, usize) {
+/// `traced` returns `op`'s result and each step it takes through the
+/// step seam, in order.
+pub(super) fn traced<T>(op: impl FnOnce() -> T) -> (T, Vec<Step>) {
     let (value, reached) = scripted([], op);
-    let reads = reached.iter().filter(|&&step| step == Step::Read).count();
-    (value.expect("nothing is scripted"), reads)
+    (value.expect("nothing is scripted"), reached)
+}
+
+pub(super) fn reads(steps: &[Step]) -> usize {
+    steps.iter().filter(|&&step| step == Step::Read).count()
+}
+
+/// A verification that takes the steps of `first`, in order, runs the
+/// full check; `what` names the verification `later` traces.
+pub(super) fn assert_full(first: &[Step], later: &[Step], what: &str) {
+    assert!(
+        later == first,
+        "{what} takes {} steps with {} reads, the first {} with {}",
+        later.len(),
+        reads(later),
+        first.len(),
+        reads(first)
+    );
 }
 
 /// Makes `path` writable by its owner, as a tamperer would.
@@ -189,7 +206,7 @@ fn a_published_record_names_every_file_and_the_archive_verifies() {
         format!("{}-linux", std::env::consts::ARCH)
     );
     assert_eq!(pins.toolchain.as_str(), "rustc 1.0.0 (fake)");
-    let (first, full) = reads(|| archive.verify().map(drop));
+    let (first, full) = traced(|| archive.verify().map(drop));
     first.expect("it verifies");
     let approved = archive.verify().expect("it verifies");
     let canonical = output.canonicalize().expect("it resolves");
@@ -201,15 +218,13 @@ fn a_published_record_names_every_file_and_the_archive_verifies() {
     let ran = command.status().expect("the archived executable runs");
     assert!(ran.success(), "{ran}");
     approved.finish().expect("it verifies after the use");
-    let (again, after) = reads(|| archive.verify().map(drop));
+    let (again, after) = traced(|| archive.verify().map(drop));
     again.expect("it verifies again");
-    assert_eq!(
-        after, full,
-        "the verification after a finish reads every file"
-    );
+    assert_full(&full, &after, "the verification after a finish");
 }
 
-/// A second verification in one process reads as many times as the first.
+/// A second verification in one process takes the steps of the first,
+/// file reads included.
 /// A same-size rewrite of the record, the executable, the lockfile or a
 /// library with its modification time restored fails the file's digest,
 /// and a new file in the library directory fails the library listing.
@@ -226,12 +241,12 @@ fn a_second_verification_reads_as_the_first_and_a_restored_mtime_is_refused() {
         let case = Case::new();
         let output = published(&case);
         let mut archive = Archive::load(&output).expect("it loads");
-        let (first, full) = reads(|| archive.verify().map(drop));
+        let (first, full) = traced(|| archive.verify().map(drop));
         first.expect("the first verification passes");
-        assert!(full > 0, "the first verification reads the files");
-        let (second, again) = reads(|| archive.verify().map(drop));
+        assert!(reads(&full) > 0, "the first verification reads the files");
+        let (second, again) = traced(|| archive.verify().map(drop));
         second.expect("the second verification passes");
-        assert_eq!(again, full, "the second verification reads as the first");
+        assert_full(&full, &again, "the second verification");
         let path = output.join(entry);
         if path.exists() {
             flip_keeping_mtime(&path);
@@ -355,7 +370,7 @@ fn a_change_during_a_use_makes_the_use_incomplete_even_when_restored() {
     let library = output.join("lib/libc.so.6");
     let original = fs::read(&library).expect("it reads");
     let mut archive = Archive::load(&output).expect("it loads");
-    let (first, baseline) = reads(|| archive.verify().map(drop));
+    let (first, baseline) = traced(|| archive.verify().map(drop));
     first.expect("the first verification passes");
     let approved = archive.verify().expect("it verifies");
     writable(&library);
@@ -365,9 +380,9 @@ fn a_change_during_a_use_makes_the_use_incomplete_even_when_restored() {
     assert!(matches!(refused, Err(Unfinished(Invalid::Changed))));
     let refused = Error::from(refused.expect_err("it is unfinished"));
     assert_eq!(Exit::Sim(refused.exit()).code(), 4);
-    let (again, full) = reads(|| archive.verify().map(drop));
+    let (again, full) = traced(|| archive.verify().map(drop));
     again.expect("the restored archive verifies in full");
-    assert_eq!(full, baseline, "the next use reads as the first");
+    assert_full(&baseline, &full, "the next use's verification");
     let approved = archive.verify().expect("it verifies");
     fs::write(&library, b"changed").expect("it is rewritten");
     let refused = approved.finish();
