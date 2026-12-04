@@ -2098,8 +2098,8 @@ on a host whose lanes run under a umask of 002, run
 The cases of the tools crate's library tests that count the opens of a
 scratch directory's files take `Opens::own` of
 `crates/kestrike-tools/src/measurement_frame/test_support.rs`, which counts
-the opens of the test process, so a program of the host that reads each new
-file adds none. They need a host that gives a process without
+the opens of the test process, so a program of the host that opens each new
+file once adds none. They need a host that gives a process without
 `CAP_SYS_ADMIN` an fanotify group that reports a directory's handle and a
 name (`FAN_REPORT_DFID_NAME`: Linux 5.13 or later, and no seccomp filter on
 `fanotify_init`), a free group under the user's

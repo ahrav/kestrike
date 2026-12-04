@@ -107,6 +107,9 @@ pub(crate) struct Opens {
 /// from the first pass in which the group holds an event.
 const SETTLED: Duration = Duration::from_secs(10);
 
+pub(crate) const NEEDS: &str =
+    "docs/agents/ci.md states what a host needs for the cases that take Opens::own";
+
 impl Opens {
     /// `of` watches `directory` and counts an open by any process: a thread of the test process, a
     /// child the case starts and every other program of the host. A case that counts by `of` needs
@@ -160,7 +163,11 @@ impl Opens {
         // SAFETY: `fanotify_init` takes both flag words by value and returns a new descriptor that
         // the caller owns.
         let group = unsafe { libc::fanotify_init(flags, 0) };
-        assert!(group >= 0, "fanotify_init: {}", io::Error::last_os_error());
+        assert!(
+            group >= 0,
+            "fanotify_init: {} ({NEEDS})",
+            io::Error::last_os_error()
+        );
         // SAFETY: `group` is the open descriptor that `fanotify_init` returned, owned here alone.
         let group = unsafe { OwnedFd::from_raw_fd(group) };
         // SAFETY: `group` is open, and `name` is a NUL-terminated string that outlives the call.
@@ -173,7 +180,11 @@ impl Opens {
                 name.as_ptr(),
             )
         };
-        assert!(marked == 0, "fanotify_mark: {}", io::Error::last_os_error());
+        assert!(
+            marked == 0,
+            "fanotify_mark: {} ({NEEDS})",
+            io::Error::last_os_error()
+        );
         for entry in std::fs::read_dir(directory).expect("the watched directory lists") {
             let entry = entry.expect("the watched directory lists");
             if entry.file_type().expect("an entry has a type").is_file() {
@@ -400,8 +411,9 @@ fn owners_in(records: &[u8], own: libc::pid_t) -> Vec<(String, bool)> {
 /// open of the name.
 ///
 /// `own_among` keeps only names with a `true` event, and every entry of a kept name without a
-/// `false` event. The first entry of such a name is this process's first open of it and fixes the
-/// place of its `true` event among the entries. For each `false` event of a kept name,
+/// `false` event. The first entry of a kept name whose `true` event precedes each of its `false`
+/// events is this process's first open of it and fixes the place of that `true` event among the
+/// entries. For each `false` event of a kept name,
 /// `own_among` takes as candidates the remaining entries of that name between the fixed places
 /// around the event. Behind the name's `true` event it reserves the name's first remaining entry.
 /// `own_among` skips the event if fewer than two entries of the name remain or the candidate set
@@ -410,23 +422,26 @@ fn owners_in(records: &[u8], own: libc::pid_t) -> Vec<(String, bool)> {
 /// # Panics
 ///
 /// `own_among` panics where the order of this process's opens is undecided: behind the name's
-/// `true` event, the candidates outnumber the `false` events that remain for the name, and an
-/// entry of another kept name lies between two of them.
+/// `true` event, the candidates outnumber the `false` events of the name from this one to the next
+/// fixed place, and an entry of another kept name lies between two of them.
 fn own_among(names: Vec<String>, events: &[(String, bool)]) -> Vec<String> {
-    let named = |own: bool| -> HashSet<&str> {
-        let of = events.iter().filter(|(_, mine)| *mine == own);
-        of.map(|(name, _)| name.as_str()).collect()
-    };
-    let (own, foreign) = (named(true), named(false));
+    let own: HashSet<&str> = events
+        .iter()
+        .filter_map(|(name, mine)| mine.then_some(name.as_str()))
+        .collect();
     let mut left_out: Vec<bool> = names
         .iter()
         .map(|name| !own.contains(name.as_str()))
         .collect();
-    let mut fixed = HashSet::new();
+    let (mut fixed, mut shared) = (HashSet::new(), HashSet::new());
     let places: Vec<Option<usize>> = events
         .iter()
         .map(|(name, mine)| {
-            let first = *mine && !foreign.contains(name.as_str()) && fixed.insert(name.as_str());
+            if !*mine {
+                shared.insert(name.as_str());
+                return None;
+            }
+            let first = !shared.contains(name.as_str()) && fixed.insert(name.as_str());
             first
                 .then(|| names.iter().position(|entry| entry == name))
                 .flatten()
@@ -455,7 +470,8 @@ fn own_among(names: Vec<String>, events: &[(String, bool)]) -> Vec<String> {
         let Some((&entry, &last)) = candidates.first().zip(candidates.last()) else {
             continue;
         };
-        let remaining = events[at..]
+        let next = places[at + 1..].iter().position(Option::is_some);
+        let remaining = events[at..next.map_or(events.len(), |next| at + 1 + next)]
             .iter()
             .filter(|(other, mine)| !*mine && other == name)
             .count();

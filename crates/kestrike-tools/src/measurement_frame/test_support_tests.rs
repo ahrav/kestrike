@@ -261,8 +261,9 @@ fn own_fails_the_case_with_the_call_and_its_error_where_the_mark_is_refused() {
     assert_eq!(
         message(refused),
         format!(
-            "fanotify_mark: {}",
-            io::Error::from_raw_os_error(libc::ENOTDIR)
+            "fanotify_mark: {} ({})",
+            io::Error::from_raw_os_error(libc::ENOTDIR),
+            super::NEEDS
         )
     );
     let mut every = Opens::of(&bench.file);
@@ -394,8 +395,24 @@ fn own_among_keeps_this_process_s_entries_at_their_places() {
         ),
         (&["a"], &[("a", true), ("a", false), ("a", false)], &["a"]),
         (
+            &["a", "a", "b", "a", "b"],
+            &[("a", true), ("a", false), ("b", true), ("b", false)],
+            &["a", "b", "a"],
+        ),
+        (
             &["a", "b", "a"],
             &[("a", true), ("a", false), ("b", true), ("b", false)],
+            &["a", "b", "a"],
+        ),
+        (
+            &["a", "a", "b", "b", "a"],
+            &[
+                ("a", false),
+                ("a", true),
+                ("b", false),
+                ("b", true),
+                ("a", false),
+            ],
             &["a", "b"],
         ),
         (
@@ -412,14 +429,36 @@ fn own_among_keeps_this_process_s_entries_at_their_places() {
             .collect();
         assert_eq!(own_among(owned, &events), *kept, "{names:?} {events:?}");
     }
-    let names = ["a", "b", "a", "b", "a"].map(str::to_owned).to_vec();
-    let events = [("a", true), ("b", true), ("a", false)].map(|(name, own)| (name.to_owned(), own));
-    let undecided = std::panic::catch_unwind(|| own_among(names, &events));
-    assert_eq!(
-        message(undecided.expect_err("an order that two histories share is refused")),
-        "another process opened a between this process's opens of it and of another file, so the \
-         order of this process's opens is undecided"
-    );
+    type Undecided<'a> = (&'a [&'a str], &'a [(&'a str, bool)]);
+    let undecided: &[Undecided<'_>] = &[
+        (
+            &["a", "b", "a", "b", "a"],
+            &[("a", true), ("b", true), ("a", false)],
+        ),
+        (
+            &["a", "b", "a", "b", "a", "c", "a"],
+            &[
+                ("a", true),
+                ("b", true),
+                ("a", false),
+                ("c", true),
+                ("a", false),
+            ],
+        ),
+    ];
+    for (names, events) in undecided {
+        let names: Vec<String> = names.iter().map(|name| (*name).to_owned()).collect();
+        let events: Vec<(String, bool)> = events
+            .iter()
+            .map(|(name, own)| ((*name).to_owned(), *own))
+            .collect();
+        let refused = std::panic::catch_unwind(|| own_among(names, &events));
+        assert_eq!(
+            message(refused.expect_err("an order that two histories share is refused")),
+            "another process opened a between this process's opens of it and of another file, so \
+             the order of this process's opens is undecided"
+        );
+    }
 }
 
 #[test]
