@@ -8,7 +8,7 @@ use super::super::recovery::{HostShare, Labeled, MetadataOutcome, ROOT_AREA, Slo
 use super::super::volume_fixture::{MEDIA, OneBlock, Unit, maintenance_len, unit};
 use super::RecoveryReport;
 use super::bootstrap_tests::{
-    FORMAT, arena, arena_maintaining, attach_with, over, read_starts, storage_at,
+    FORMAT, arena, arena_maintaining, attach_with, over, read_starts, storage_at, writes,
 };
 use super::sealed_older_root_tests::{ADMITTED, older_root, pieces};
 use super::sealed_sim_tests::{CANDIDATES, ROUNDS, constructed_as, planted, refusals, wide_root};
@@ -30,6 +30,8 @@ struct Polled {
     outcome: MetadataOutcome,
     /// The poll clock's tick and the device start of each read, in submit order.
     reads: Vec<(u64, u64)>,
+    /// The device start of each write, in submit order.
+    writes: Vec<u64>,
     report: RecoveryReport,
     refused: u64,
     /// `closed` and `readiness` record state after the final `poll_storage` call, whether the bootstrap leaves
@@ -82,7 +84,8 @@ fn polled_with(
     let authority = crate::storage::ServingAuthority::fixture().labeled(label);
     let mut volume = attach_with(&storage, &buffers, disk, authority);
     let mut out = Vec::with_capacity(16);
-    let (mut reads, mut allocations, mut refusing) = (Vec::new(), 0, false);
+    let (mut reads, mut written, mut allocations, mut refusing) =
+        (Vec::new(), Vec::new(), 0, false);
     for now in 1..=ROUNDS as u64 {
         if volume.metadata_outcome() != MetadataOutcome::Bootstrapping {
             break;
@@ -97,11 +100,13 @@ fn polled_with(
         allocations = allocations.max(crate::instrument::allocations() - before);
         out.clear();
         reads.extend(read_starts(&control).into_iter().map(|start| (now, start)));
+        written.extend(writes(&control));
         control.clear_capture();
     }
     Polled {
         outcome: volume.metadata_outcome(),
         reads,
+        writes: written,
         report: volume.recovery_report(),
         refused: volume.report().metadata_refused,
         closed: storage.is_closed(),
@@ -179,7 +184,7 @@ fn paced(store: &Media, label: Labeled, scan: &[u64]) -> Result<(), String> {
     if (paced.outcome, &paced.starts()[..]) != (MetadataOutcome::Open, scan) {
         return Err(format!("{:?} after {:?}", paced.outcome, paced.reads));
     }
-    let ticks: Vec<u64> = paced.reads.iter().map(|&(tick, _)| tick).collect();
+    let ticks = paced.ticks();
     if ticks[1] - ticks[0] >= DRAIN {
         return Err(format!("slot B's probe waited: {ticks:?}"));
     }
@@ -568,9 +573,7 @@ fn a_sealed_cold_bootstrap_above_the_recovery_io_share_defers_each_piece_of_a_wh
         Ok(())
     };
     assert_eq!(run(), Ok(()));
-    IGNORE.with(|plant| plant.set(true));
-    let ignored = run();
-    IGNORE.with(|plant| plant.set(false));
+    let ignored = ignoring(run);
     assert!(
         ignored
             .as_ref()
@@ -615,9 +618,9 @@ fn a_candidate_read_the_device_refuses_at_its_submit_returns_its_charge_to_the_r
         "a candidate read refused for good at its submit ends the bootstrap"
     );
     assert_eq!(
-        (gone.closed, gone.readiness),
-        (true, State::Withheld),
-        "the submit that ends the bootstrap closes admission and withholds readiness"
+        (gone.closed, gone.readiness, &gone.writes[..]),
+        (true, State::Withheld, &[][..]),
+        "the submit that ends the bootstrap closes admission, withholds readiness and follows no write"
     );
     assert_eq!(
         gone.report.io_peak_bytes, 0,
@@ -748,13 +751,13 @@ fn a_continuation_piece_the_device_refuses_at_its_submit_returns_its_charge_to_t
         refused.report
     );
     let (clean, deep, nth) = continuation_refused(DEEP);
-    let drain = DEEP.bytes / DEEP.interval;
+    let bytes_per_tick = DEEP.bytes / DEEP.interval;
     let charged = (clean.ticks()[1..].windows(2))
         .take_while(|pair| pair[1] == pair[0] + 1)
         .count() as u64
         + 1;
     let room = (charged * PIECE)
-        .checked_sub((charged - 1) * drain)
+        .checked_sub((charged - 1) * bytes_per_tick)
         .expect("the drain between the clean run's back-to-back charges stays below their bytes");
     assert_eq!(
         (room, charged as usize),
@@ -766,7 +769,7 @@ fn a_continuation_piece_the_device_refuses_at_its_submit_returns_its_charge_to_t
     let mut expected = clean.ticks()[..nth].to_vec();
     while expected.len() < deep.reads.len() {
         tick += 1;
-        held = held.saturating_sub(drain);
+        held = held.saturating_sub(bytes_per_tick);
         if held + PIECE <= room {
             held += PIECE;
             expected.push(tick);
