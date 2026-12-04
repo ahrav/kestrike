@@ -405,7 +405,7 @@ fn a_fault_of_the_evidence_read_leaves_the_calibration_with_it() {
     );
     let end = scratch.0.join("end");
     let end = end.to_str().expect("a path of UTF-8");
-    let mut opens = Opens::of(&scratch.0);
+    let mut opens = Opens::own(&scratch.0);
     run("/proc/self/mem").expect_err("the read faults");
     assert_eq!(opens.opened(), Vec::<String>::new());
     let (_, (observed, reasons)) = run(end).expect("a problem");
@@ -454,7 +454,7 @@ fn calibrated(name: &str, place: &Path) -> Result<(Object, Control), Refusal> {
 #[test]
 fn calibrate_opens_each_phase_evidence_once_the_start_ahead_of_the_end() {
     let scratch = evidence();
-    let mut opens = Opens::of(&scratch.0);
+    let mut opens = Opens::own(&scratch.0);
     calibrated("taken", &scratch.0).expect("a calibration of the shape");
     assert_eq!(opens.opened(), ["start", "end"]);
     calibrated("one evidence file", &scratch.0).expect("a calibration of the shape");
