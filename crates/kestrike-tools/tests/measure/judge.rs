@@ -1449,7 +1449,9 @@ fn each_shape_word_s_usage_fault_exits_2_with_its_flags_and_fio_s_command() {
                 "no measured bound of the sum",
                 "It takes no --targets",
                 "exits. Of an output, fio-shape alone refuses a filename among the global options \
-                 and a job whose groupid is not its section's. It shares its other refusals of an \
+                 and a job whose groupid is not its section's. It reads past no notice line ahead \
+                 of the JSON, where measure-judge fio reads past those of an unaligned split, \
+                 since no shape job holds bs_unaligned, and it shares its other refusals of an \
                  output with measure-judge fio, these among them: another release than fio-3.32, \
                  a global option other than size and filename, a size other than the span, jobs \
                  other",

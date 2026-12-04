@@ -131,15 +131,17 @@ each device's identity, that nothing else uses it and that no two share a block,
   fio --size=BYTES --output-format=json --output='FILE' './JOBFILE'
 Each name stays bound to the same verified disposable device, with nothing else using it, until fio
 exits. Of an output, fio-shape alone refuses a filename among the global options and a job whose
-groupid is not its section's. It shares its other refusals of an output with measure-judge fio,
-these among them: another release than fio-3.32, a global option other than size and filename, a
-size other than the span, jobs other than the job file's in count, order or name, a job whose error
-is not 0 or whose options differ from the job file's in count, order, key or value, a short or
-dropped transfer, an undriven side that moved, a driven side whose lat_ns.N is not its total_ios, a
-prefill whose bytes are not the span and a timed job outside the run-time bounds of measure-judge
-fio. It takes no --targets, exits as measure-judge fio does, reads the shape and devices
-files up to 1 MiB, and exits 1 for what measure-tape fio-shape-job refuses, a table_depth -
-read_commands below 1, and a workload whose raw_flush is true among them.
+groupid is not its section's. It reads past no notice line ahead of the JSON, where measure-judge
+fio reads past those of an unaligned split, since no shape job holds bs_unaligned, and it shares
+its other refusals of an output with measure-judge fio, these among them: another release than
+fio-3.32, a global option other than size and filename, a size other than the span, jobs other than
+the job file's in count, order or name, a job whose error is not 0 or whose options differ from the
+job file's in count, order, key or value, a short or dropped transfer, an undriven side that moved,
+a driven side whose lat_ns.N is not its total_ios, a prefill whose bytes are not the span and a
+timed job outside the run-time bounds of measure-judge fio. It takes no --targets, exits as
+measure-judge fio does, reads the shape and devices files up to 1 MiB, and exits 1 for what
+measure-tape fio-shape-job refuses, a table_depth - read_commands below 1, and a workload whose
+raw_flush is true among them.
 A samples file is read up to 8 GiB, each of its lines up to 4,096 bytes, an fio output up to 16 MiB
 and a workload or targets file up to 1 MiB; a larger file or line is refused with exit 1. So is a
 file that yields more bytes than the length it reported, whether it grew or its file system reports

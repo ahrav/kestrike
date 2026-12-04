@@ -3316,6 +3316,20 @@ fn a_devices_file_reads_its_names_in_order_and_refuses_every_other_form() {
 }
 
 #[test]
+fn the_shape_judge_reads_past_no_unaligned_notice_ahead_of_the_json() {
+    let judged = shape_judge(&made(), &shape(), &devices(), SHAPED.as_bytes());
+    assert!(judged.is_ok(), "{judged:?}");
+    for count in 1..=6 {
+        let noted = format!("{}{SHAPED}", NOTICE.repeat(count));
+        let refusal = shape_refused(&noted);
+        assert!(
+            matches!(refusal, Refusal::Unreadable(_)),
+            "{count}: {refusal:?}"
+        );
+    }
+}
+
+#[test]
 fn both_words_refuse_a_shape_or_workload_the_raw_mode_at_a_shape_cannot_run() {
     let flushed = workload_with(&[("\"raw_flush\": false", "\"raw_flush\": true")]);
     let cases = [
