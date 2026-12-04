@@ -1,14 +1,5 @@
 //! One Python child checks the hardware lane's registry rows against a manifest's profiles. The child
-//! loads `scripts/hardware-lane.py`.
-//!
-//! The child runs in `root` and takes `root` joined with `scripts/hardware-lane.py` as its argument,
-//! so a caller of `registry_rows` passes an absolute `root`; `registry_rows_recorded` resolves its
-//! `root` against the caller's working directory. The call is
-//! the child's one waiter: until the child is reaped, its caller keeps SIGCHLD at its default
-//! disposition or at a handler, with `SA_NOCLDWAIT` clear in both cases, and keeps SIGPIPE ignored
-//! while the profiles are written. `profiles` nests at most [`json::MAX_DEPTH`] levels deep:
-//! [`json::text`] recurses once for each level. The child runs the checkout's own lane file with the
-//! caller's authority.
+//! runs the checkout's `scripts/hardware-lane.py` with the caller's authority.
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;
@@ -84,8 +75,16 @@ with os.fdopen(out, "w") as stream:
 /// [`REGISTRY`] in `root` with `environ` and `limit`, passing the lane file's path
 /// `<root>/scripts/hardware-lane.py`. Each call starts its own child; the caller keeps a check that
 /// passed. The limit counts from the spawn's return over the write of the input, the end of both
-/// output streams and the child's exit; at the limit the child alone takes SIGKILL and the wait for it
-/// has no bound.
+/// output streams and the child's exit; at the limit a child that has not exited takes SIGKILL, and
+/// the call can wait indefinitely to reap it.
+///
+/// # Preconditions
+///
+/// `root` is absolute, since the child runs in `root` and takes the lane file's path from it. The call
+/// is the child's one waiter: until the child is reaped, the caller keeps SIGCHLD at its default
+/// disposition or at a handler, with `SA_NOCLDWAIT` clear in both cases, and keeps SIGPIPE ignored
+/// while the profiles are written. `profiles` nests at most [`json::MAX_DEPTH`] levels deep, since
+/// [`json::text`] recurses once for each level.
 ///
 /// # Errors
 ///
@@ -234,15 +233,20 @@ fn fault(words: impl fmt::Display) -> Checked {
 /// `python3` that the `PATH` of `environ` names runs [`REGISTRY`] in `root` with `environ` alone, a
 /// writer thread writes `profiles` to its standard input through a pipe, and
 /// [`host_stop::output`] waits for the child under `record` and `limit`. At the limit or a raised
-/// signal `output` sends SIGKILL to the child and reaps it. `root` and the path that the `PATH`
-/// search gives take their absolute form
-/// against the caller's working directory ahead of the spawn, since the child runs in `root`. The
-/// reply that `registry_rows_recorded` reads is the reply text `output` returns, with `\r\n` and
-/// `\r` read as `\n`.
+/// signal `output` sends SIGKILL to a child it has not reaped and then can wait indefinitely to reap
+/// it; a descendant that holds one of the child's streams can outlive the call. `root` and the path
+/// that the `PATH` search gives take their lexical absolute form against the caller's working
+/// directory ahead of the spawn, since the child runs in `root`; a path that passes through
+/// `/proc/self/cwd` names its file from `root`. `registry_rows_recorded` reads the reply text
+/// `output` returns, with `\r\n` and `\r` read as `\n`. If `output` reports a signal,
+/// `registry_rows_recorded` returns `Checked::Interrupted` at once.
 ///
-/// If the calling process ignores `SIGPIPE` or its handler returns, a `write_all` to a pipe whose
-/// last reader has closed returns `EPIPE` to the writer; under the default action of `SIGPIPE` that
-/// write ends the process.
+/// # Preconditions
+///
+/// Those of [`registry_rows`], but for `root`, which can be relative. SIGPIPE stays ignored until the
+/// writer thread's write returns. If the calling process ignores `SIGPIPE` or its handler returns, a
+/// `write_all` to a pipe whose last reader has closed returns `EPIPE` to the writer; under the
+/// default action of `SIGPIPE` that write ends the process.
 ///
 /// # Errors
 ///
@@ -251,7 +255,7 @@ fn fault(words: impl fmt::Display) -> Checked {
 /// environment name holding `=` past its first byte, no `python3`
 /// on the `PATH`, a `root` or program path with no absolute form, a pipe or writer that fails to
 /// start, a [`host_stop::Ended::Failed`] error from `output`, and
-/// a reply behind a write of the profiles that failed or did not end in the grace.
+/// a reply whose write of the profiles failed or still runs 2 s after `output` returns.
 pub fn registry_rows_recorded(
     record: &mut Record<'_>,
     environ: &Environ,

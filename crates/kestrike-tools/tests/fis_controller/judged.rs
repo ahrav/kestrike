@@ -211,7 +211,7 @@ fn lane_plan(changes: Vec<(&str, Value)>) -> Value {
     observe_with(&["timeout", "restored"], changes)
 }
 
-fn unjudged(fixture: &mut Fixture, name: &str, checks: usize, parts: &[&str]) -> String {
+fn unjudged(fixture: &mut Fixture, name: &str, checks: usize, parts: &[&str]) -> (String, String) {
     let ran = run_checked(fixture, checks);
     assert_eq!(
         verdict(&ran),
@@ -233,7 +233,7 @@ fn unjudged(fixture: &mut Fixture, name: &str, checks: usize, parts: &[&str]) ->
         .filter(|key| ran.get(key).is_some())
         .collect();
     assert_eq!(named, Vec::<&str>::new(), "{name}: no binding of a credit");
-    failure
+    (failure, ran.stdout)
 }
 
 #[ignore = "a process case of the FIS controller: it starts the controller and its stand-ins as processes under time limits a loaded gate runner can exceed, so the job fis-controller runs it on the schedule and on dispatch, with --ignored"]
@@ -325,8 +325,13 @@ fn a_credited_lane_receipt_holds_only_when_the_judge_validates_it_under_the_laun
             "the hardware judge rejects the case's lane receipt: the case's lane receipt cannot be judged against the hardware manifest {}: malformed hardware manifest: {why}",
             fixture.hardware_manifest.display()
         );
-        let failure = unjudged(&mut fixture, name, 0, &[&whole]);
+        let (failure, stdout) = unjudged(&mut fixture, name, 0, &[]);
         assert_eq!(failure, whole, "{name}");
+        assert_eq!(
+            stdout,
+            format!("fis-read-latency: INCONCLUSIVE: {whole}\n"),
+            "{name}"
+        );
     }
 }
 
