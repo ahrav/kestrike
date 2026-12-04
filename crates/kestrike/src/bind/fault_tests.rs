@@ -48,6 +48,7 @@ use super::lock::OwnerLock;
 use super::mappings::Mappings;
 use super::mappings_tests::{eni, sample};
 use super::record_step::{RecordStep, SCRIPT, Script, Scripted, StepWriter, step};
+use super::walk::ENTRY;
 
 /// The errnos each per-step fault sweep scripts: an I/O error, two
 /// exhaustion errors, and an interruption. Some pairs are defensive faults
@@ -59,6 +60,20 @@ use super::record_step::{RecordStep, SCRIPT, Script, Scripted, StepWriter, step}
 const ERRNOS: [i32; 4] = [libc::EIO, libc::ENOSPC, libc::EDQUOT, libc::EINTR];
 
 const DEADLINE: Duration = Duration::from_secs(10);
+
+/// The waits of [`ENTRY`] no bind of a volume ends without: the in-use
+/// check before the controller's move waits once behind the closing pass
+/// of each of its ring readings and of its walk. The early check makes no
+/// closing pass.
+const BIND_WAITS: u32 = 3;
+
+/// The record-removal steps `rollback/discard-failed` fails, each under
+/// every errno of [`ERRNOS`], with one bind of the volume for each pair.
+const DISCARD_STEPS: [RecordStep; 3] = [
+    RecordStep::Unlink,
+    RecordStep::DirectoryOpen,
+    RecordStep::DirectorySync,
+];
 
 /// [`Fixture::new`] with its tree under [`tmpfs_or_temp_dir`].
 fn tmpfs_fixture() -> Fixture {
@@ -142,7 +157,11 @@ const CASES: [Case; 29] = [
     case("rollback/eni-step", rollback_eni_step),
     case("rollback/second-eni-check", rollback_second_eni_check),
     case("rollback/restore-failed", rollback_restore_failed),
-    case("rollback/discard-failed", rollback_discard_failed),
+    binding(
+        "rollback/discard-failed",
+        DISCARD_STEPS.len() * ERRNOS.len(),
+        rollback_discard_failed,
+    ),
     case("exclusion/live-owner", exclusion_live_owner),
     case("exclusion/competitor", exclusion_competitor),
     case("exclusion/group-holder", exclusion_group_holder),
@@ -160,6 +179,19 @@ const fn case(name: &'static str, run: fn()) -> Case {
     Case {
         name,
         deadline: DEADLINE,
+        run,
+    }
+}
+
+/// A case that binds a volume `binds` times. Those binds wait
+/// [`BIND_WAITS`] times [`ENTRY`] each whatever the host's load, so the
+/// case's deadline is [`DEADLINE`] for its steps beside those waits.
+const fn binding(name: &'static str, binds: usize, run: fn()) -> Case {
+    // A case binds a few dozen times at the most, so the count fits.
+    let waits = ENTRY.saturating_mul(BIND_WAITS * binds as u32);
+    Case {
+        name,
+        deadline: DEADLINE.saturating_add(waits),
         run,
     }
 }
@@ -1095,13 +1127,9 @@ fn rollback_restore_failed() {
 /// directory open or sync passes, so the scripted errno falls on the
 /// removal's.
 fn rollback_discard_failed() {
-    for (at, code) in [
-        RecordStep::Unlink,
-        RecordStep::DirectoryOpen,
-        RecordStep::DirectorySync,
-    ]
-    .into_iter()
-    .flat_map(|at| ERRNOS.map(|code| (at, code)))
+    for (at, code) in DISCARD_STEPS
+        .into_iter()
+        .flat_map(|at| ERRNOS.map(|code| (at, code)))
     {
         let outcomes = match at {
             RecordStep::Unlink => vec![errno(at, code)],
@@ -1170,6 +1198,22 @@ fn a_second_eni_check_refusal_rolls_back_the_moved_controller_alone() {
 #[test]
 fn a_failed_rollback_is_unrestored_with_both_causes_and_keeps_the_record() {
     run_case("rollback/restore-failed");
+}
+
+/// `rollback/discard-failed` binds the volume twelve times, and each bind
+/// waits three times [`ENTRY`] before its controller moves: 3.6 s that no
+/// host makes shorter. Its deadline leaves the shared ten seconds for the
+/// case's steps beside those waits, so load on the host has the same room
+/// in this case as in a case that binds once.
+#[test]
+fn the_case_that_binds_twelve_times_declares_its_waits_beside_the_shared_deadline() {
+    let case = CASES
+        .iter()
+        .find(|case| case.name == "rollback/discard-failed")
+        .unwrap();
+    assert_eq!(case.deadline, Duration::from_millis(13_600));
+    let shared = CASES.iter().filter(|case| case.deadline == DEADLINE);
+    assert_eq!(shared.count(), CASES.len() - 1, "every other case");
 }
 
 #[test]

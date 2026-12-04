@@ -949,6 +949,34 @@ every figure of spend.
   root reaches a flip that displaces it. With both provisioned no search
   holds an active first volume that names no shard, the record a retirement
   and a flip meet for a volume in use.
+- 2026-12-04 03:30. A bind's early in-use check ends each reading of the
+  process table with its rounds, and the check before the controller's
+  move keeps the closing passes. Reason: a bind made six closing guards
+  where the three before the move decide what the move may do, and each
+  guard is a pass over every table and a wait. The early check gives up
+  one refusal: a namespace held only in the copy of a table whose task the
+  host has yet to enter passes it, and the bind is refused at the second
+  capture, with its record removed, in place of ahead of its locks. The
+  entry
+  `docs/decisions/2026-12-03-2203-the-recheck-makes-no-comparison-of-its-own.md`
+  says that a closing pass follows every round; that holds of the check
+  before the move, and the early check leaves the read it names to that
+  check. Other forms were weighed by measure and a panel: one check a bind,
+  held by its claim, gives up a plain open made between the two captures,
+  which the claim does not refuse; a shorter wait gives up a task the host
+  counts later than the wait.
+- 2026-12-04 03:30. The early check's form travels as one flag, `closing`,
+  from `Binder::preflight` through `Host::check_unused_through` to
+  `Host::opened_through` and `Host::registered_through`, and the walk's
+  `ended` takes its guard as an option. Reason: the other shape, each
+  reading split into its rounds and its closing guard as two calls that
+  the check composes, moves the walk's state between two calls and
+  touches every caller of the three readings; the flag touches four
+  functions and one test call. The debt it leaves: two functions forward
+  the flag without reading it. A form of the guard that shares one wait
+  among the three readings needs the split and should take it then. No
+  ticket is published for it: this run has no approver, and its report
+  holds the draft.
 - 2026-12-04 04:11. `Walker::threads` keeps comparing a process's threads in listing order, and
   the recheck of a closing pass reads the answer of the first listed thread
   alone. A copy that a leader installs between that comparison and a later
@@ -960,6 +988,14 @@ every figure of spend.
   lies between two `kcmp` calls on one process, where the premise that stays
   either way, an install behind the last comparison, spans the rest of the
   pass and the wait of `ENTRY` behind it.
+- 2026-12-04 04:50. The binder's fault case `rollback/discard-failed`
+  declares, beside the deadline every case shares for its steps, the waits
+  its binds cannot run without: three waits of the entry span for each of
+  its twelve binds. Reason: a deadline that a sound tree misses under load
+  reads as missing evidence, and the case's floor of waits took most of
+  the shared deadline. Giving every case its own count of waits was
+  weighed and left: no other case waits more than a quarter of the shared
+  deadline.
 - 2026-12-04 05:48. A decision is recorded as one new file,
   `docs/decisions/YYYY-MM-DD-HHMM-<slug>.md`, named by its UTC time, and a head
   leaves `docs/DECISIONS.md` as `main` holds it. `scripts/fold-decisions.py`

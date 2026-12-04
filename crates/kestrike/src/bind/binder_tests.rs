@@ -38,7 +38,7 @@ pub(super) fn new_binder(fixture: &Fixture) -> Binder<FakeKernel> {
 }
 
 /// Binds `volume` alone under the fixture's approved write-combining module.
-fn bind_volume(
+pub(super) fn bind_volume(
     binder: &Binder<FakeKernel>,
     volume: &str,
     posture: VfioPosture,
