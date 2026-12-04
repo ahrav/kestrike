@@ -211,18 +211,51 @@ fn an_altered_drop_fails_the_checkpoint_rule_and_an_altered_cold_recovery_misses
         }
     }
     let last = versions(&legal).len() - 1;
-    let own = altered(&|report| {
-        record(report, last, &|cold| {
-            let session = (cold.generation.get() << 32) | (u64::from(cold.attempts) * 2);
-            cold.checkpoint =
-                seeded.map(|named| crate::failover::records::NamedCheckpoint { session, ..named });
-        })
-    });
-    assert_eq!(
-        hosts::expected(&own).rule(),
-        Some(checkpoint),
-        "a later checkpoint of the cold tenure's own session, which no capture row publishes"
+    let cold = versions(&legal)[last];
+    let session = (cold.generation.get() << 32) | (u64::from(cold.attempts) * 2);
+    let seed = seeded.expect("a seeded checkpoint");
+    let later = crate::failover::records::NamedCheckpoint { session, ..seed };
+    assert!(later.session > seed.session);
+    let shard = FAULTED as u32 + 1;
+    assert_eq!(legal.duties.plain, [shard]);
+    let activated = &legal.shards[FAULTED].activated;
+    assert!(
+        activated
+            .iter()
+            .any(|(tenure, _)| *tenure == tenure_of(&cold))
     );
+    let published = legal.evidence.shard_versions[FAULTED].1[last];
+    // The cold tenure's last version names a checkpoint of its own session in a report whose faulted cell holds a
+    // capture policy. `landed` is the landing of the capture row the copy records of it.
+    let named = |landed: Option<Option<u64>>| {
+        altered(&|report| {
+            report.duties.plain.clear();
+            record(report, last, &|cold| cold.checkpoint = Some(later));
+            if let Some(landed) = landed {
+                report.evidence.captures[FAULTED].push((later, 0, landed));
+            }
+        })
+    };
+    let unpublished = Some(Verdict::Fail(checkpoint, format!("shard {shard}")));
+    assert_eq!(
+        hosts::checkpoint_outcome(&named(Some(Some(published - 1)))),
+        None,
+        "a capture that landed ahead of its Publish"
+    );
+    for (name, landed) in [
+        ("no capture row", None),
+        ("a capture row with no landing", Some(None)),
+        (
+            "a capture that landed at its Publish",
+            Some(Some(published)),
+        ),
+    ] {
+        assert_eq!(
+            hosts::checkpoint_outcome(&named(landed)),
+            unpublished,
+            "{name}"
+        );
+    }
     // The record moves to a higher generation behind the clear and then back to the seeded one, where it names the
     // dropped checkpoint again.
     let returned = altered(&|report| {
