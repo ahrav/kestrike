@@ -1124,6 +1124,7 @@
             "net::takeover_history_tests::fleet::serving_tests::each_owner_rule_fails_on_its_altered_report",
             "net::takeover_history_tests::fleet::serving_tests::each_serving_witness_reads_unrun_without_its_event",
             "net::takeover_history_tests::fleet::serving_tests::the_coverage_mark_reads_the_stored_interval_the_fence_and_the_write_each_reply_acknowledged",
+            "net::takeover_history_tests::fleet::successive_tests::a_returning_wait_behind_a_takeover_whose_own_read_did_not_admit_it_reads_its_witness_unreached",
             "net::takeover_history_tests::fleet::successive_tests::a_successive_report_cut_to_three_shard_rows_fails_the_shard_row_rule_behind_its_own_rules",
             "net::takeover_history_tests::fleet::successive_tests::a_successive_report_of_more_shards_than_its_layout_places_fails_the_seeded_rule",
             "net::takeover_history_tests::fleet::successive_tests::a_successive_report_relabeled_to_a_layout_of_other_counts_fails_the_seeded_rule",
