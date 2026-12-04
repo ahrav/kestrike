@@ -535,6 +535,66 @@ every figure of spend.
   identities for one action. The cost that stays: while a replaced row leads
   its release, each check of another action derives that row's retry
   identity.
+- 2026-12-03 22:50. No handle of a thread is dropped in product code: a
+  handle is joined, or kept by a value that joins it later. The two helpers
+  of `kestrike-aws`, the credential refresh and the name lookup, run on
+  long-lived worker threads that their owner keeps (`workers::Workers`): at
+  most two for a `Role` and four for a `Lookup`, started when a call finds
+  none idle. A call that finds every worker busy is refused with
+  `WouldBlock`. The owner's drop joins its idle workers and leaves a worker
+  that is inside a request to a process list, which a later drop joins.
+  Reason: a dropped `JoinHandle` calls `pthread_detach`, which in glibc 2.34
+  to 2.42 reads the thread's descriptor after it has marked the thread
+  detached, and a helper that exits in between has freed it; with a thread
+  held there, both sites died by signal 11. Of the shapes that drop no
+  handle, the workers read fastest on the measuring host, faster than
+  `main` and than a thread created detached through `pthread_create`, and
+  they need no `unsafe` code; the rule that a fix makes nothing slower
+  decides for them. The cost: each client keeps its workers for its
+  lifetime, one refresh worker and one lookup worker in the steady state,
+  and a refresh that would have had a thread of its own on `main` is
+  refused while both of its role's workers are still inside requests of
+  earlier refreshes.
+- 2026-12-03 23:15. `blotter`'s teardown and failure paths hand the handles
+  of the threads they cannot wait for to one process list, `net::unjoined`,
+  in place of dropping them: the shutdown coordinator's own handle, the
+  error logger's, the gateway resolver's, a detached pool's workers, and
+  the threads of an abandoned bus, connector chain, gateway and replica.
+  The coordinator, the error logger and the resolver join the list's
+  finished threads as their last act, after they have published what a
+  caller waits for, and a list that reaches 256 handles starts a thread of
+  its own to drain it. A pool whose worker cannot start joins the workers
+  it started. Reason: those paths must not join where they stand, since
+  the caller can be one of the threads and a join waits for thread-local
+  destructors, which are caller code; a dropped handle detaches a thread
+  that may be exiting, which is the fault of the entry of 22:50. The cost:
+  a kept thread's stack stays allocated until a drain joins it, and each
+  shutdown runs one join more on its coordinator. The last drop of a pool
+  without `close` still drops its workers' handles: keeping them read
+  slower in a loop that creates and drops a pool, so that change waits for
+  the owner's word.
+- 2026-12-04 00:50. The worker sets of `kestrike-aws` hold four more
+  rules. A lookup's timeout runs from its call, and a new worker's thread
+  starts outside its set's lock, so no call lasts longer for another call's
+  thread start. A call joins no thread: a worker whose thread has ended
+  leaves its set for the process's orphans, and only the drop of a set and
+  the making of one join. No set starts a worker while sixteen orphans are
+  still inside their jobs (`workers::LIVE_ORPHANS`), so a process whose
+  owners alive at one time hold `n` workers has at most `n + 15` worker
+  threads. A join forgets the payload of the panic that ended its thread.
+  Reason: three readers of the module's drop and exit paths found that a
+  lookup could last its timeout plus the time of a thread start or a join;
+  that a join, which waits for thread-local destructors that nothing
+  bounds, ran on a call's path under the set's lock; that the cap of a set
+  is of one owner, as the count of `Lookup` on `main` is, so owners made
+  and dropped while their jobs hang kept a cap's worth of threads each; and
+  that a payload whose drop panics unwound through the joining code and
+  dropped the handles it held. The cost: a call that needs a new worker is
+  refused with `WouldBlock` while sixteen orphans are in their jobs,
+  whichever owners left them; a finished thread's stack stays allocated
+  until a set is made or dropped; a forgotten payload's memory is not given
+  back; and a worker whose job's payload panics as it drops still ends its
+  thread, which its set replaces.
 - 2026-12-04 00:58. Step K2 of `RB-attach-slots` starts the stopped process
   again at once whichever role the shard record read after the stop names
   its host in, and states by the host's latest entry on the volume record
@@ -544,3 +604,42 @@ every figure of spend.
   device command, so the start brings back no registration, while a standby's
   start that waits for the owner's pair drop waits for a write the owner
   withholds as long as the record names the host.
+- 2026-12-04 03:30. The last drop of a `blotter` pool without `close`
+  keeps its workers' handles in `net::unjoined` too, and a worker that
+  reads its queue disconnected drains that list as it leaves. This
+  replaces the last sentence of the entry of 2026-12-03 23:15: the cost
+  it names was ruled on in the owner's place, under the rule that a fix
+  makes nothing slower. Reason: the site was the one place left in the
+  crate that detached a thread which could be exiting, the fault of the
+  entry of 22:50; the path runs once in a pool's life; and measured end
+  to end the change read within a tenth of a percent of `main`. The cost:
+  a loop that starts a pool, runs one task and drops the pool reads
+  slower, because a kept thread's stack is not free for the next thread
+  until a join. The pull request that made the change holds the figures.
+- 2026-12-04 03:31. The drain that `net::unjoined` starts at 256 handles
+  runs once and is not rescheduled for threads that finish after it. Such
+  a thread stays in the list until the next drain: the next `keep` at the
+  bound, or the last act of the coordinator, the error logger, the
+  resolver or a pool's worker whose queue has disconnected. So the stacks
+  the list holds between two drains are bounded by the threads that ran at
+  the first and those kept since, not by 256. Two shapes were refused. A
+  drain that stays scheduled must poll, since a kept thread tells nobody
+  when it ends, and it would poll for as long as 256 handed-over threads
+  run, which are the threads that may never end. A drain that blocks in a
+  join hangs behind the first thread that never ends and holds off every
+  later drain. The cost: a process that hands over many running threads
+  and then never keeps a handle or runs one of the draining threads again
+  holds those threads' stacks until it ends.
+- 2026-12-04 03:58. The rule of 2026-12-03 22:50 holds on every return
+  path of product code. It does not hold on four paths where a panic
+  unwinds through code that holds handles, which drops them:
+  `campaign-monitor`'s `parallel::each`, `campaign-supervisor`'s
+  `campaign/threads.rs`, and `kestrike`'s `bind/rings.rs` with
+  `bind/walk.rs` and `bind/identity.rs`. The three threads of
+  `campaign-monitor`'s event loop keep their handles now, in the late list
+  of `source`. Reason: the input reader ends at once when a read fails, so
+  a handle dropped at its start could detach a thread that is exiting,
+  which is the fault the rule exists for. The four panic paths are reached
+  only by a panic of the thread that holds the handles, and the change
+  that closed the return paths did not rework unwinding; they stay named
+  here so that the rule is not read as wider than the code.
