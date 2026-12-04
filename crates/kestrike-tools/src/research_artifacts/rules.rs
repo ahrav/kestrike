@@ -183,24 +183,35 @@ fn attribute(line: &str) -> Option<&'static str> {
     }
 }
 
-/// `findings` returns the refusals of the tree sorted. Each manifest of `manifests` gives
-/// `bench-target` for each target lacking an [`Admission::Target`] with the same manifest and name,
-/// with the target's name or `(unnamed)`. Each path of `entries`, split at `/` into its directories
-/// and its base name, gives `benches-path` where a directory is `benches`; `bench-path` for `bench`,
-/// then `benchmarks`, where any component of the path equals that name; and `bench-line` with the
-/// detail `marked` holds for the path. `findings` suppresses these three classes when an admission
-/// [`covers`] the regular file and marks each covering admission as used. Every path also gives
-/// `profile-output` for each row of [`PROFILE_OUTPUT`] that matches the whole base name. A harness
-/// crate gives `bench-crate` if its table starts with `workspace.` or its manifest lacks a used
-/// target admission. Each unused admission gives `stale-admission`.
+/// `findings` returns the refusals of the tree sorted: those of [`targets`], of [`paths`] for each
+/// entry, of [`harness_crates`] and of [`stale`]. [`paths`] reads the builds [`targets`] returns, and
+/// [`harness_crates`] and [`stale`] read the indexes in `used` that [`targets`] and [`paths`] add.
 pub fn findings(
     entries: &[Entry],
     marked: &HashMap<Vec<u8>, String>,
     admitted: &[Admission],
     manifests: &[(Text, Manifest)],
 ) -> Vec<Finding> {
-    let mut found = Vec::new();
     let mut used = HashSet::new();
+    let (mut found, builds) = targets(manifests, admitted, &mut used);
+    for entry in entries {
+        found.extend(paths(entry, marked, admitted, &builds, &mut used));
+    }
+    found.extend(harness_crates(manifests, admitted, &used));
+    found.extend(stale(admitted, &used));
+    found.sort();
+    found
+}
+
+/// `targets` gives `bench-target` for each target of `manifests` lacking an [`Admission::Target`]
+/// with the same manifest and name, with the target's name or `(unnamed)`, adds the index of the
+/// first matching admission to `used`, and returns each manifest's [`Build`].
+fn targets(
+    manifests: &[(Text, Manifest)],
+    admitted: &[Admission],
+    used: &mut HashSet<usize>,
+) -> (Vec<Finding>, HashMap<Text, Build>) {
+    let mut found = Vec::new();
     let mut builds = HashMap::new();
     for (manifest, read) in manifests {
         let mut declared = HashMap::new();
@@ -227,45 +238,71 @@ pub fn findings(
         let finds = read.finds;
         builds.insert(manifest.clone(), Build { declared, finds });
     }
-    for entry in entries {
-        let path = &entry.path;
-        let shown_path = Text::from_os(OsStr::from_bytes(path));
-        let components: Vec<&[u8]> = path.split(|&byte| byte == b'/').collect();
-        let (base, directories) = components
-            .split_last()
-            .expect("a split yields at least one component");
-        let mut refused = Vec::new();
-        if directories.contains(&BENCHES) {
-            refused.push(("benches-path", "lies under a benches directory".to_owned()));
+    (found, builds)
+}
+
+/// `paths` splits the path of `entry` at `/` into its directories and its base name. It gives
+/// `benches-path` where a directory is `benches`; `bench-path` for `bench`, then `benchmarks`, where
+/// any component of the path equals that name; and `bench-line` with the detail `marked` holds for
+/// the path. It suppresses these three classes when an admission [`covers`] the regular file and adds
+/// each covering admission's index to `used`. It also gives `profile-output` for each row of
+/// [`PROFILE_OUTPUT`] that matches the whole base name.
+fn paths(
+    entry: &Entry,
+    marked: &HashMap<Vec<u8>, String>,
+    admitted: &[Admission],
+    builds: &HashMap<Text, Build>,
+    used: &mut HashSet<usize>,
+) -> Vec<Finding> {
+    let path = &entry.path;
+    let shown_path = Text::from_os(OsStr::from_bytes(path));
+    let components: Vec<&[u8]> = path.split(|&byte| byte == b'/').collect();
+    let (base, directories) = components
+        .split_last()
+        .expect("a split yields at least one component");
+    let mut refused = Vec::new();
+    if directories.contains(&BENCHES) {
+        refused.push(("benches-path", "lies under a benches directory".to_owned()));
+    }
+    for name in BENCH_COMPONENTS {
+        if components.contains(&name.as_bytes()) {
+            refused.push(("bench-path", format!("has a component named {name}")));
         }
-        for name in BENCH_COMPONENTS {
-            if components.contains(&name.as_bytes()) {
-                refused.push(("bench-path", format!("has a component named {name}")));
-            }
+    }
+    if let Some(detail) = marked.get(path) {
+        refused.push(("bench-line", detail.clone()));
+    }
+    if !refused.is_empty() && entry.regular {
+        let covering: Vec<usize> = (0..admitted.len())
+            .filter(|&at| covers(&admitted[at], &shown_path, builds))
+            .collect();
+        if !covering.is_empty() {
+            used.extend(covering);
+            refused.clear();
         }
-        if let Some(detail) = marked.get(path) {
-            refused.push(("bench-line", detail.clone()));
+    }
+    for (kind, pattern) in PROFILES.iter() {
+        if pattern.is_match(base) {
+            refused.push(("profile-output", format!("is named as {kind}")));
         }
-        if !refused.is_empty() && entry.regular {
-            let covering: Vec<usize> = (0..admitted.len())
-                .filter(|&at| covers(&admitted[at], &shown_path, &builds))
-                .collect();
-            if !covering.is_empty() {
-                used.extend(covering);
-                refused.clear();
-            }
-        }
-        for (kind, pattern) in PROFILES.iter() {
-            if pattern.is_match(base) {
-                refused.push(("profile-output", format!("is named as {kind}")));
-            }
-        }
-        found.extend(refused.into_iter().map(|(class, detail)| Finding {
+    }
+    refused
+        .into_iter()
+        .map(|(class, detail)| Finding {
             class,
             path: shown_path.clone(),
             detail,
-        }));
-    }
+        })
+        .collect()
+}
+
+/// `harness_crates` gives `bench-crate` for a harness crate whose table starts with `workspace.` or
+/// whose manifest has no target admission with an index in `used`.
+fn harness_crates(
+    manifests: &[(Text, Manifest)],
+    admitted: &[Admission],
+    used: &HashSet<usize>,
+) -> Vec<Finding> {
     let homes: HashSet<&Text> = used
         .iter()
         .filter_map(|&at| match &admitted[at] {
@@ -273,6 +310,7 @@ pub fn findings(
             Admission::Path(_) => None,
         })
         .collect();
+    let mut found = Vec::new();
     for (manifest, read) in manifests {
         for (name, table) in &read.crates {
             if !homes.contains(manifest) || table.starts_with("workspace.") {
@@ -288,11 +326,16 @@ pub fn findings(
             }
         }
     }
-    for (at, admission) in admitted.iter().enumerate() {
-        if used.contains(&at) {
-            continue;
-        }
-        found.push(match admission {
+    found
+}
+
+/// `stale` gives `stale-admission` for each admission whose index `used` lacks.
+fn stale(admitted: &[Admission], used: &HashSet<usize>) -> Vec<Finding> {
+    admitted
+        .iter()
+        .enumerate()
+        .filter(|(at, _)| !used.contains(at))
+        .map(|(_, admission)| match admission {
             Admission::Target { manifest, name } => Finding {
                 class: "stale-admission",
                 path: manifest.clone(),
@@ -303,10 +346,8 @@ pub fn findings(
                 path: path.clone(),
                 detail: "admits no path the scan refuses".to_owned(),
             },
-        });
-    }
-    found.sort();
-    found
+        })
+        .collect()
 }
 
 #[cfg(test)]
