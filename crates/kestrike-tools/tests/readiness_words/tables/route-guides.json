@@ -1057,5 +1057,21 @@
    "document": "docs/runbooks/failover/RB-orphan-cleanup.md",
    "region": [{"step": "1", "field": "Deviation"}],
    "in": ["A volume, alone under its token or beside a duplicate, is a candidate as well where, by the two records the Action reads, the receipt of its token's shard records it as created at a generation above the shard record's and that record states single reach (`Reach::Instance` or `Reach::Attached`): no step of the loop settles that receipt, and step 2 stops for the volume and escalates.",
-          "Where either record cannot be read, the step names no such candidate and its evidence says which volumes stayed unread."]}
+          "Where either record cannot be read, the step names no such candidate and its evidence says which volumes stayed unread."]},
+  {"case": "the_committed_recovery_guide_tells_a_held_loads_class_from_a_serving_cold_successors",
+   "document": "docs/runbooks/failover/RB-route-recovery.md",
+   "region": [{"cells": "load-refused", "cell": 2}],
+   "in": ["A held load's shard reads class `blocked`, and a cold successor that serves reads `served` while this row fires on its entry",
+          "hands over no held final status where its clear commits",
+          "beside `entries.metadata` `open`"],
+   "out": ["The shard's class reads `blocked`"]},
+  {"case": "the_committed_recovery_guide_tells_a_held_loads_class_from_a_serving_cold_successors",
+   "document": "docs/runbooks/failover/RB-route-recovery.md",
+   "region": [{"section": "## An owner entry that reads `entries.metadata` `unsupported`"}],
+   "in": ["an owner's entry carries beside `entries.metadata` `unloadable`, and beside `open` on an attach that opened cold behind the cold fallback's drop"],
+   "out": ["carries only beside `entries.metadata` `unloadable`"]},
+  {"case": "the_committed_recovery_guide_holds_no_html_comment",
+   "document": "docs/runbooks/failover/RB-route-recovery.md",
+   "region": [],
+   "out": ["<!--"]}
 ]}
