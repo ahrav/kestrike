@@ -10,6 +10,7 @@ use super::command::{Command, TOOL, Word, read};
 use super::episode::{Invocation, Stopped};
 use super::error::{Error, Rejected};
 use super::failure::{Failure, SystemError};
+use super::judge::{WORD, child};
 use super::operator::{Operator, check_operator};
 use super::profiles::{Manifest, check_attachments, check_episode, check_manifest};
 use super::seam::Seam;
@@ -41,12 +42,18 @@ enum Ended {
 
 pub fn entry(
     top: &Path,
+    image: &Path,
     arguments: &[OsString],
     environ: &Environ,
     out: &mut dyn Write,
     err: &mut dyn Write,
     delivered: &Delivered,
 ) -> u8 {
+    if let Some((word, words)) = arguments.split_first()
+        && word == WORD
+    {
+        return child(top, words, environ, (out, err), delivered);
+    }
     let command = match read(top, environ, arguments) {
         Parsed::Run(command) => command,
         Parsed::Help(help) => {
@@ -61,7 +68,7 @@ pub fn entry(
             return if refused.is_ok() { code } else { STREAM_FAILED };
         }
     };
-    let mut seam = Real::new(&command.aws);
+    let mut seam = Real::new(&command.aws, image);
     run(
         &mut seam, &Disk, top, &command, environ, out, err, delivered,
     )

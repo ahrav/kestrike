@@ -2218,7 +2218,7 @@ fn the_seam_s_own_close_leaves_the_number_of_the_case_s_log_vacant() {
 
     let made =
         |name: &str| File::create_new(scene.scratch.path().join(name)).expect("the file is made");
-    let mut real = Real::new(&Text::from("aws"));
+    let mut real = Real::new(&Text::from("aws"), crate::fis_support::image());
     let file = made("given");
     let number = file.as_raw_fd();
     assert_eq!(unread_flags(number), None, "the file stands open");

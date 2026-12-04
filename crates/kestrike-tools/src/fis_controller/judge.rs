@@ -1,66 +1,44 @@
-//! [`judge`] starts one `python3` child that asks `scripts/hardware-lane.py` whether a receipt
-//! credits a launch.
-//!
-//! Each receive of the receipt writer's result waits at most one [`SLICE`] and at most the time
-//! left of `WRITER_GRACE` when the receive starts. A timeout of a receive that started with at
-//! most one `SLICE` left ends the wait. A receive that starts after the grace's end still takes a
-//! result the writer has already queued, so scheduling delay can extend the grace.
-
+use std::ffi::OsString;
 use std::fmt;
-use std::io::{self, Write};
+use std::fs::{self, File};
+use std::io::{self, Read, Seek, Write};
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::Command;
-use std::sync::mpsc;
+use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use super::command::TOOL;
 use crate::environ::{self, Environ};
-use crate::host_stop::{self, Ended, Interrupted, Record, SLICE};
+use crate::hardware_host::{Checked, registry_rows_recorded};
+use crate::hardware_lane::{self, LaunchError, judge_launch};
+use crate::host_stop::{Delivered, Interrupted, Record, SLICE};
 use crate::json::{self, Value};
-use crate::text::{Text, text};
+use crate::process::{
+    FIRST_PAUSE, GroupStop, GroupStopped, Leader, leader, refuse_ignored_sigchld, stop_group,
+};
+use crate::python::returncode;
+use crate::text::Text;
 
-const PYTHON: &str = "python3";
+/// With `WORD` as the first argument of the controller's command line, [`entry`](super::entry)
+/// runs [`child`].
+pub(crate) const WORD: &str = "--judge-child-of-the-controller";
 
-const LANE: &str = "scripts/hardware-lane.py";
+/// [`child`] refuses a standard input that does not open with `HANDED`, which [`judge_at`] writes
+/// ahead of the receipt.
+const HANDED: &[u8] = b"kestrike hardware judge input\n";
 
-/// The child runs `python3 -I -c LINES <lane file> <hardware manifest> <identity>`
-/// with the receipt on standard input. Ahead of the lane file's load it duplicates descriptor 1
-/// for its answer and points descriptor 1 at descriptor 2, so what `scripts/hardware-lane.py`
-/// prints at its load or inside `judge_launch` reaches the child's standard error and the answer
-/// stands alone on its standard output. A process forked through `os.fork` closes its copy of the
-/// duplicate. Where the duplicate's number names another file at the answer's write, the program
-/// raises `OSError` and exits nonzero.
-pub const LINES: &str = r#"import importlib.util, io, json, os, sys
-kept = [os.dup(1)]
-held = os.fstat(kept[0])
-def released():
-    while kept:
-        os.close(kept.pop())
-os.register_at_fork(after_in_child=released)
-os.dup2(2, 1)
-sys.stdout = sys.__stdout__ = io.TextIOWrapper(
-    io.FileIO(1, "w", closefd=False), sys.stdout.encoding, sys.stdout.errors, write_through=True)
-spec = importlib.util.spec_from_file_location("hardware_lane", sys.argv[1])
-lane = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(lane)
-receipt, expected = json.loads(sys.stdin.buffer.read()), json.loads(sys.argv[3])
-try:
-    answer = lane.judge_launch(sys.argv[2], receipt, expected)
-except (*lane.FAULTS, RecursionError, lane.Stop) as error:
-    answer = {"raised": str(error)}
-out = kept.pop()
-if not os.path.samestat(os.fstat(out), held):
-    raise OSError("the answer's descriptor names another file than the child's standard output")
-with os.fdopen(out, "w") as stream:
-    json.dump(answer, stream)
-"#;
+/// The child's answer may hold `ANSWER_BASE` bytes and `ANSWER_FACTOR` more for each byte of the
+/// receipt and of the identity's text. A reason quotes a value of either through `repr` and JSON
+/// with at most 4.5 bytes for each byte it quotes, beside its own words and the manifest's names.
+const ANSWER_BASE: usize = 16 << 20;
+const ANSWER_FACTOR: usize = 64;
 
-const NAMED: [&str; 1] = ["the hardware judge"];
+/// [`judge_at`] waits at most `REAP` to reap the child after the group's SIGKILL.
+const REAP: Duration = Duration::from_secs(2);
 
-/// `WRITER_GRACE` bounds the wait for the writer thread's result after `host_stop::output` returns.
-const WRITER_GRACE: Duration = Duration::from_secs(2);
-
-const QUOTED: usize = 200;
+const STOP: GroupStop<'static> = GroupStop::new(Duration::ZERO, None, Some(REAP), SLICE);
 
 #[derive(Clone, Copy)]
 pub struct Judgment<'a> {
@@ -94,119 +72,315 @@ pub enum Judged {
     Unjudged(Text),
 }
 
-/// If the calling process ignores `SIGPIPE` or its handler returns, a `write_all` to a pipe whose last
-/// reader has closed returns `EPIPE` to the writing thread; under the default action of `SIGPIPE` that
-/// write ends the process.
-///
-/// `judge` returns [`Judged::Unjudged`] without a further read of `record` when the `PATH` search,
-/// the pipe or the writer thread's start fails. A signal stored after the entry read then stays in
-/// the record, and [`Episode::finish`](super::Episode::finish) reads `record` after the judge.
-///
 /// # Errors
 ///
-/// [`Interrupted`] carries the signal that a read of `record` raised.
-pub fn judge(record: &mut Record<'_>, judgment: &Judgment<'_>) -> Result<Judged, Interrupted> {
+/// `judge` propagates [`Interrupted`] when a read of `record` raises a signal.
+pub fn judge(
+    record: &mut Record<'_>,
+    image: &Path,
+    judgment: &Judgment<'_>,
+) -> Result<Judged, Interrupted> {
+    judge_at(record, image, judgment, Instant::now)
+}
+
+pub fn judge_at(
+    record: &mut Record<'_>,
+    image: &Path,
+    judgment: &Judgment<'_>,
+    mut now: impl FnMut() -> Instant,
+) -> Result<Judged, Interrupted> {
     record.read()?;
-    let Some(program) = host_stop::find(judgment.environ, PYTHON) else {
-        return Ok(unjudged("no directory of PATH holds an executable python3"));
+    let begun = now();
+    let judged = if judgment.limit.is_zero() {
+        outlasted(judgment.limit)
+    } else {
+        started(record, image, judgment, begun, &mut now)?
     };
-    let (reader, writer) = match io::pipe() {
-        Ok(ends) => ends,
-        Err(error) => return Ok(unjudged(format_args!("the receipt's pipe failed: {error}"))),
+    record.read()?;
+    Ok(judged)
+}
+
+fn started(
+    record: &mut Record<'_>,
+    image: &Path,
+    judgment: &Judgment<'_>,
+    begun: Instant,
+    now: &mut dyn FnMut() -> Instant,
+) -> Result<Judged, Interrupted> {
+    let (mut child, bound) = match spawned(image, judgment) {
+        Ok(spawned) => spawned,
+        Err(judged) => return Ok(judged),
     };
-    let mut command = Command::new(program);
-    command
-        .args(["-I", "-c", LINES])
-        .arg(judgment.top.join(LANE))
-        .arg(judgment.hardware_manifest)
-        .arg(json::text(judgment.identity))
-        .env_clear()
-        .stdin(reader);
-    environ::give(&mut command, judgment.environ);
-    let bytes = judgment.receipt.to_vec();
-    let (done, written) = mpsc::channel();
-    let spawned = thread::Builder::new().spawn(move || {
-        let mut writer = writer;
-        // `writer` closes when this closure returns, after the send of the `write_all` result.
-        let _ = done.send(writer.write_all(&bytes));
-    });
-    if let Err(error) = spawned {
-        return Ok(unjudged(format_args!(
-            "the receipt's writer did not start: {error}"
-        )));
+    let stdout = child.stdout.take().expect("a piped standard output");
+    let mut answer = Vec::new();
+    let limit = (begun, judgment.limit);
+    let waited = waited(record, child.id(), stdout, (&mut answer, bound), limit, now);
+    let stopped = stop_group(&mut child, &STOP);
+    Ok(ended(waited?, stopped, &answer))
+}
+
+/// `spawned` starts the child with three descriptors open across its exec: the memory file that
+/// holds [`HANDED`] and the receipt as standard input, the answer's pipe as standard output and the
+/// null device as standard error. The child's hook marks every descriptor from 3 up close-on-exec.
+fn spawned(image: &Path, judgment: &Judgment<'_>) -> Result<(Child, usize), Judged> {
+    if let Err(error) = environ::check(judgment.environ) {
+        let reason = format_args!("the registry's check gave no answer: {error}");
+        return Err(unjudged(reason));
     }
-    record.read()?;
-    // `output` takes `command`, which owns this process's copy of `reader`. Once `output` drops it
-    // and all other read handles close, a pending `write_all` in the writer thread fails with a
-    // broken pipe.
-    let answered = match host_stop::output(record, command, &NAMED, judgment.limit) {
-        Err(Ended::Interrupted(signal)) => return Err(signal),
-        Err(Ended::Failed(failed)) => Err(failed),
-        Ok(answer) => Ok(answer),
-    };
-    let unwritten = match wait_written(record, &written)? {
-        Some(Ok(())) => None,
-        Some(Err(error)) => Some(format!("ended with: {error}")),
-        None => Some("did not end".to_owned()),
-    };
-    record.read()?;
-    match (answered, unwritten) {
-        (Err(failed), None) => Ok(unjudged(failed)),
-        (Err(failed), Some(write)) => Ok(unjudged(format_args!(
-            "{failed}; the receipt's write {write}"
-        ))),
-        (Ok(_), Some(write)) => Ok(unjudged(format_args!(
-            "the receipt's bytes did not reach the judge whole: the write {write}"
-        ))),
-        (Ok(answer), None) => Ok(read(&answer)),
+    if let Err(reason) = refuse_ignored_sigchld() {
+        let reason = format_args!("the hardware judge gave no answer: {reason}");
+        return Err(unjudged(reason));
+    }
+    let input = handed(judgment.receipt).map_err(|error| {
+        unjudged(format_args!(
+            "the receipt's copy for the hardware judge failed: {error}"
+        ))
+    })?;
+    let (limit, identity) = (judgment.limit, json::text(judgment.identity));
+    let mut command = Command::new(image);
+    command
+        .arg(judgment.top)
+        .args([TOOL, WORD])
+        .arg(judgment.hardware_manifest)
+        .arg(&identity)
+        .arg(format!("{}.{:09}", limit.as_secs(), limit.subsec_nanos()))
+        .env_clear()
+        .process_group(0)
+        .stdin(input)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    environ::give(&mut command, judgment.environ);
+    // SAFETY: the hook runs in the forked child before `exec`. It calls `close_range`, an
+    // async-signal-safe system call that takes integers, and on its failure reads `errno` through
+    // `io::Error::last_os_error`.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::close_range(
+                3,
+                libc::c_uint::MAX,
+                libc::CLOSE_RANGE_CLOEXEC.cast_signed(),
+            ) == -1
+            {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let child = command
+        .spawn()
+        .map_err(|error| unjudged(format_args!("the hardware judge did not start: {error}")))?;
+    let bound = (judgment.receipt.len().saturating_add(identity.len()))
+        .saturating_mul(ANSWER_FACTOR)
+        .saturating_add(ANSWER_BASE);
+    Ok((child, bound))
+}
+
+fn ended(waited: Option<Judged>, stopped: io::Result<GroupStopped>, answer: &[u8]) -> Judged {
+    match (waited, stopped) {
+        (Some(judged), Ok(GroupStopped::Reaped(_))) => judged,
+        (None, Ok(GroupStopped::Reaped(status))) => answered(answer, status),
+        (_, Ok(GroupStopped::Running)) => unjudged(format_args!(
+            "the hardware judge outlived the reap's {REAP:?} behind its group's SIGKILL"
+        )),
+        (_, Ok(GroupStopped::ReapedElsewhere)) => {
+            unjudged("another waiter reaped the hardware judge")
+        }
+        (_, Err(error)) => unjudged(format_args!(
+            "the hardware judge's group was not stopped: {error}"
+        )),
     }
 }
 
-/// `wait_written` returns `None` if `WRITER_GRACE` elapses from the call before the writer sends a
-/// result, and reads `record` before each slice of at most [`SLICE`].
-fn wait_written(
+/// `waited` returns `Ok(None)` once `stdout` has reached its end and the leader has exited or been
+/// reaped with `answer` within `bound` and time left, `Err` for a signal `record` raised, and
+/// `Ok(Some(judged))` for each other end.
+fn waited(
     record: &mut Record<'_>,
-    written: &mpsc::Receiver<io::Result<()>>,
-) -> Result<Option<io::Result<()>>, Interrupted> {
-    let end = Instant::now() + WRITER_GRACE;
+    pid: u32,
+    mut stdout: ChildStdout,
+    (answer, bound): (&mut Vec<u8>, usize),
+    (begun, limit): (Instant, Duration),
+    now: &mut dyn FnMut() -> Instant,
+) -> Result<Option<Judged>, Interrupted> {
+    let fault = |error: io::Error| {
+        let reason = format_args!("the hardware judge gave no answer: {error}");
+        Ok(Some(unjudged(reason)))
+    };
+    if let Err(error) = nonblocking(&stdout) {
+        return fault(error);
+    }
+    let (mut pause, mut ended) = (FIRST_PAUSE, false);
     loop {
+        let read = if ended {
+            Ok(true)
+        } else {
+            drained(&mut stdout, answer, bound)
+        };
+        let state = leader(pid);
         record.read()?;
-        let left = end.saturating_duration_since(Instant::now());
-        match written.recv_timeout(left.min(SLICE)) {
-            Ok(result) => return Ok(Some(result)),
-            Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(None),
-            Err(mpsc::RecvTimeoutError::Timeout) if left <= SLICE => return Ok(None),
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        let left = limit.saturating_sub(now().saturating_duration_since(begun));
+        if left.is_zero() {
+            return Ok(Some(outlasted(limit)));
+        }
+        ended = match read {
+            Ok(ended) => ended,
+            Err(error) => return fault(error),
+        };
+        match state {
+            Err(error) => return fault(error),
+            Ok(_) if answer.len() > bound => {
+                let reason = format_args!("the hardware judge's answer passed {bound} bytes");
+                return Ok(Some(unjudged(reason)));
+            }
+            Ok(Leader::Exited | Leader::Reaped) if ended => return Ok(None),
+            Ok(_) => {}
+        }
+        thread::sleep(pause.min(left));
+        pause = (pause * 2).min(SLICE);
+    }
+}
+
+/// `drained` returns true once a read of `stdout` returns 0 bytes, and false once a read would
+/// block or `answer` holds more than `bound` bytes.
+fn drained(stdout: &mut ChildStdout, answer: &mut Vec<u8>, bound: usize) -> io::Result<bool> {
+    let mut chunk = [0; 8192];
+    while answer.len() <= bound {
+        match stdout.read(&mut chunk) {
+            Ok(0) => return Ok(true),
+            Ok(read) => answer.extend_from_slice(&chunk[..read]),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(false),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
         }
     }
+    Ok(false)
 }
 
-fn read(answer: &str) -> Judged {
-    match json::parse(answer) {
-        Ok(Value::Array(items)) => items
+fn nonblocking(stdout: &ChildStdout) -> io::Result<()> {
+    let fd = stdout.as_raw_fd();
+    // SAFETY: `stdout` holds `fd` open across both `fcntl` calls, and each takes integers alone.
+    let set = unsafe {
+        let flags = libc::fcntl(fd, libc::F_GETFL);
+        flags != -1 && libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) != -1
+    };
+    if set {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+fn handed(receipt: &[u8]) -> io::Result<File> {
+    // SAFETY: `memfd_create` reads the NUL-terminated literal name, which outlives the call.
+    let fd = unsafe { libc::memfd_create(c"kestrike-judge".as_ptr(), libc::MFD_CLOEXEC) };
+    if fd == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `fd` is the open descriptor that `memfd_create` returned, and `input` owns it alone.
+    let mut input = unsafe { File::from_raw_fd(fd) };
+    input.write_all(HANDED)?;
+    input.write_all(receipt)?;
+    input.rewind()?;
+    Ok(input)
+}
+
+fn answered(answer: &[u8], status: ExitStatus) -> Judged {
+    let code = returncode(status);
+    if code != 0 {
+        return unjudged(format_args!("the hardware judge exited {code}"));
+    }
+    let read = std::str::from_utf8(answer)
+        .ok()
+        .and_then(|answer| json::parse(answer).ok());
+    let reasons = match read {
+        Some(Value::String(why)) => return Judged::Unjudged(why),
+        Some(Value::Array(items)) => items
             .into_iter()
             .map(|item| match item {
                 Value::String(reason) => Some(reason),
                 _ => None,
             })
-            .collect::<Option<Vec<Text>>>()
-            .map_or_else(|| shapeless(answer), Judged::Reasons),
-        Ok(Value::Object(mut fields)) if fields.len() == 1 => match fields.remove("raised") {
-            Some(Value::String(raised)) => Judged::Unjudged(raised),
-            _ => shapeless(answer),
-        },
-        _ => shapeless(answer),
-    }
+            .collect(),
+        _ => None,
+    };
+    reasons.map_or_else(
+        || unjudged("the hardware judge's answer holds neither its reasons nor its sentence"),
+        Judged::Reasons,
+    )
+}
+pub(crate) fn child(
+    top: &Path,
+    words: &[OsString],
+    environ: &Environ,
+    (out, err): (&mut dyn Write, &mut dyn Write),
+    delivered: &Delivered,
+) -> u8 {
+    let started = Instant::now();
+    let Some((manifest, identity, limit, receipt)) = input(words) else {
+        let _ = writeln!(err, "{TOOL}: {WORD} takes the controller's input alone");
+        return 2;
+    };
+    let mut record = Record::new(delivered);
+    let judged = parsed(&receipt).map(|receipt| {
+        judge_launch(manifest, &receipt, &identity, |profiles| {
+            let left = limit.saturating_sub(started.elapsed());
+            registry_rows_recorded(&mut record, environ, left, top, profiles)
+        })
+    });
+    let answer = match judged {
+        Err(why) | Ok(Err(LaunchError::Fault(why))) => Value::String(why),
+        Ok(Ok(reasons)) => Value::Array(reasons.into_iter().map(Value::String).collect()),
+        Ok(Err(LaunchError::Manifest(error))) => Value::String(sentence(&error)),
+        Ok(Err(LaunchError::Registry(Checked::Refused(said) | Checked::Fault(said)))) => {
+            Value::String(said)
+        }
+        Ok(Err(LaunchError::Registry(Checked::Interrupted(raised)))) => {
+            Value::String(Text::from(raised.to_string()))
+        }
+    };
+    let written = out.write_all(json::text(&answer).as_bytes());
+    u8::from(written.and_then(|()| out.flush()).is_err())
 }
 
-fn shapeless(answer: &str) -> Judged {
-    let shown: String = answer.chars().take(QUOTED).collect();
-    Judged::Unjudged(text!(
-        "the hardware judge answered neither its reasons nor its refusal: ",
-        Text::from(shown).repr()
-    ))
+fn input(words: &[OsString]) -> Option<(&Path, Value, Duration, Vec<u8>)> {
+    let [manifest, identity, limit] = words else {
+        return None;
+    };
+    let (seconds, nanoseconds) = limit.to_str()?.split_once('.')?;
+    let limit = Duration::from_secs(seconds.parse().ok()?)
+        .checked_add(Duration::from_nanos(nanoseconds.parse().ok()?))?;
+    let identity = json::parse(identity.to_str()?).ok()?;
+    let held = fs::read_link("/proc/self/fd/0").ok()?;
+    let mut bytes = Vec::new();
+    if held != Path::new("/memfd:kestrike-judge (deleted)")
+        || io::stdin().lock().read_to_end(&mut bytes).is_err()
+        || !bytes.starts_with(HANDED)
+    {
+        return None;
+    }
+    bytes.drain(..HANDED.len());
+    Some((Path::new(manifest), identity, limit, bytes))
 }
 
 fn unjudged(words: impl fmt::Display) -> Judged {
     Judged::Unjudged(Text::from(words.to_string()))
+}
+
+fn outlasted(limit: Duration) -> Judged {
+    unjudged(format_args!(
+        "the hardware judge gave no answer: timed out after {limit:?}"
+    ))
+}
+
+fn parsed(receipt: &[u8]) -> Result<Value, Text> {
+    let text = std::str::from_utf8(receipt)
+        .map_err(|error| Text::from(format!("the lane receipt is no UTF-8: {error}")))?;
+    json::parse(text).map_err(|error| Text::from(format!("the lane receipt is no JSON: {error}")))
+}
+
+fn sentence(error: &hardware_lane::Error) -> Text {
+    error
+        .sentence()
+        .cloned()
+        .unwrap_or_else(|| Text::from(error.to_string()))
 }

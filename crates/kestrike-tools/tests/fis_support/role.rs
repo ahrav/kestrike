@@ -126,13 +126,13 @@ fn python(starts: &Path, args: &[OsString], out: &mut dyn Write) -> i32 {
     let mut input = Vec::new();
     std::io::stdin()
         .read_to_end(&mut input)
-        .expect("the receipt reads");
+        .expect("the profiles read");
     let log = std::env::var_os("FAKE_STATE").map_or_else(
         || starts.join("python3.log"),
         |state| PathBuf::from(state).join("python3.log"),
     );
     append(&log, &format!("stand-in {} {}\n", args.len(), input.len()));
-    write!(out, "[]").expect("the answer is written");
+    writeln!(out, "{{}}").expect("the answer is written");
     0
 }
 
@@ -141,7 +141,15 @@ fn controller(args: &[OsString], out: &mut dyn Write, err: &mut dyn Write) -> i3
     install_each(&DELIVERED, &[Signal::Terminate, Signal::Interrupt])
         .expect("the handlers are installed");
     let environ: Vec<(OsString, OsString)> = std::env::vars_os().collect();
-    i32::from(entry(&super::tree(), args, &environ, out, err, &DELIVERED))
+    i32::from(entry(
+        &super::tree(),
+        super::image(),
+        args,
+        &environ,
+        out,
+        err,
+        &DELIVERED,
+    ))
 }
 
 fn ignore_file_size_signal() {
@@ -178,7 +186,7 @@ fn a_wrapper_in_a_directory_with_an_apostrophe_starts_its_role() {
     let output = started("python3");
     assert_eq!(
         (output.status.code(), output.stdout.as_slice()),
-        (Some(0), &b"[]"[..]),
+        (Some(0), &b"{}\n"[..]),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
