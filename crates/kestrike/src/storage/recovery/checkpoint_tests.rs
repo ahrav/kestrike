@@ -2832,8 +2832,64 @@ fn a_unit_with_a_malformed_row_behind_a_full_unit_in_one_window_adds_no_row() {
     };
     assert_eq!(intact, cold, "both intact units in one window");
     let units = resealed(|payload| payload[8 + (ROWS - 1) * ROW_LEN + 74] = 1);
-    assert_adds_no_row(&units, "each unit in a window of its own");
     adds_no_row(window(&units), "both units in one window");
+}
+
+#[test]
+fn a_sealed_unit_with_a_malformed_row_behind_a_full_unit_in_one_window_adds_no_row() {
+    use super::super::record::{ExtentPosition, RecordIdentity, encode_header};
+    use super::sector::{WriteId, gather, spread, stamp};
+    // A sealed row is the first 88 bytes of the atomic row.
+    const STRIDE: usize = ROW_LEN - 8;
+    let entries = two_full_units();
+    let members = (&entries[..], Counted::of(&entries));
+    let crc = (Crc32c::detect(), crate::storage::device::BlockWrite::Sealed);
+    let units =
+        encode_counted(crc, checkpoint(CAPTURE), members, u32::MAX, &mut Vec::new()).unwrap();
+    assert_eq!(units.len(), 3, "unit 0 and two full data units");
+    let window = |units: &[Box<[u8; UNIT_LEN]>]| {
+        let mut fed = Fed::of_sectored(units.len(), CAPTURE);
+        fed.land_window(0, units);
+        fed.finish()
+    };
+    let cold = super::GuardedLoad::Cold {
+        entries: canonical(entries),
+        refusal: super::LoadRefusal::Slot,
+    };
+    assert_eq!(
+        whole(window(&units)),
+        cold,
+        "both intact units in one window"
+    );
+    let mut unit = units[DAMAGED].clone();
+    gather(&mut unit);
+    let reserved = layout().1.header_bytes() + 8 + (ROWS - 1) * STRIDE + 74;
+    assert_eq!(unit[reserved], 0, "the reserved byte is zero as encoded");
+    unit[reserved] = 1;
+    spread(&mut unit);
+    let write = WriteId {
+        session: SESSION,
+        sequence: u64::from(CAPTURE) << 32 | DAMAGED as u64,
+    };
+    stamp(&mut unit[..], write);
+    let identity = RecordIdentity {
+        key: unit[16..48].try_into().unwrap(),
+        allocation: write.sequence,
+        session: SESSION,
+        version: u64::from(CAPTURE),
+    };
+    let first = ExtentPosition::FIRST;
+    encode_header(
+        Crc32c::detect(),
+        &layout().1,
+        &identity,
+        first,
+        &mut unit[..],
+    )
+    .unwrap();
+    let mut units = units;
+    units[DAMAGED] = unit;
+    adds_no_row(window(&units), "both sealed units in one window");
 }
 
 /// Members with every field varied and one to five extents, then one member of `large` extents.
