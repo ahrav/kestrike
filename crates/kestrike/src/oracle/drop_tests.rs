@@ -350,6 +350,29 @@ fn control_a_drop_behind_a_load_refused_for_the_clock_keeps_the_retained_set() {
         matches!(verdict, Verdict::Violation(failed) if failed.rule == lost),
         "{verdict:?}"
     );
+    for cause in [LoadCause::Saved, LoadCause::Limit] {
+        let admitted = check(&cold_behind_an_empty_cut(cause));
+        assert!(
+            matches!(admitted, Verdict::Pass(_)),
+            "{cause:?}: {admitted:?}"
+        );
+    }
+    let unadmitted = cold_behind_an_empty_cut(LoadCause::Clock);
+    assert!(cold_at(&unadmitted, 1), "{:?}", check(&unadmitted));
+}
+
+/// `CUT` is recorded and captures nothing, so `T1` owes no restore and drops `CUT` for `cause`. `OTHER_CUT`'s earlier
+/// capture of `(K, A)` is the capture behind which the cold start of `T1_SECOND` is judged.
+fn cold_behind_an_empty_cut(cause: LoadCause) -> History {
+    let mut s = Script::new();
+    s.publish(K, A, BODY);
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    s.cut_recorded(RECOVERED, CUT);
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), cause);
+    s.activate(RECOVERED, Some(T1_SECOND), None);
+    s.lookup(K, MISSING, None);
+    s.finish()
 }
 
 #[test]
