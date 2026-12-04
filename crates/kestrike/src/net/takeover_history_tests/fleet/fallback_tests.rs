@@ -251,7 +251,19 @@ fn an_altered_drop_fails_the_checkpoint_rule_and_an_altered_cold_recovery_misses
         }
         report.evidence.drops[0].version += 1;
     };
+    let first = legal.evidence.shard_versions[FAULTED].1[0];
+    assert_eq!(first, crate::storage::store::Version::FIRST.get());
+    let from_zero: Edit<'_> = &|report| {
+        for version in &mut report.evidence.shard_versions[FAULTED].1 {
+            *version -= first;
+        }
+        report.evidence.drops[0].version -= first;
+    };
     let edits = [
+        (
+            "stored versions that begin below the first version",
+            from_zero,
+        ),
         (
             "a clear whose store version does not follow the named version",
             apart,

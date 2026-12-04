@@ -3160,7 +3160,9 @@ fn stored_versions(
     let consecutive = stored
         .windows(2)
         .all(|pair| pair[0].checked_add(1) == Some(pair[1]));
-    (stored.len() == records && consecutive).then_some(&stored[..])
+    let first = crate::storage::store::Version::FIRST.get();
+    let storable = stored.first().is_none_or(|&version| version >= first);
+    (stored.len() == records && consecutive && storable).then_some(&stored[..])
 }
 
 fn handed_off(report: &super::Report) -> Vec<(bool, &'static str)> {
