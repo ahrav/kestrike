@@ -7,7 +7,8 @@ use std::io::{self, Read};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use super::held::{Held, held};
 use super::lane::Error;
@@ -51,7 +52,10 @@ impl Controller {
             .iter()
             .map(Text::to_os)
             .collect::<Option<Vec<_>>>()
-            .ok_or_else(|| Error::refused(Text::from("--controller holds a word of no bytes")))?;
+            .ok_or_else(|| {
+                let encodes = "--controller holds a word that no byte string encodes";
+                Error::refused(Text::from(encodes))
+            })?;
         let window = Duration::try_from_secs_f64(seconds).map_err(|_| {
             Error::refused(text!(
                 repr_float(seconds),
@@ -80,8 +84,8 @@ pub enum Asked {
 /// directory and standard input. It reads both pipes until both end and the leader has exited, or
 /// until `controller`'s window expires; `ask` measures the window on `clocks` starting after `spawn`
 /// returns. It then sends SIGKILL to the controller's group and reaps the controller within
-/// [`REAP`]. With SIGCHLD ignored or set with `SA_NOCLDWAIT`, or where the spawn fails, it starts
-/// nothing and gives `unavailable: <reason>`.
+/// [`REAP`] on the standard library's monotonic clock. With SIGCHLD ignored or set with
+/// `SA_NOCLDWAIT`, or where the spawn fails, it starts nothing and gives `unavailable: <reason>`.
 ///
 /// # Errors
 ///
@@ -115,7 +119,7 @@ pub fn ask(
         }
     };
     let answer = answered(&mut child, controller, clocks);
-    let ended = ended(&mut child, clocks);
+    let ended = ended(&mut child);
     answer.and_then(|answer| ended.map(|()| answer))
 }
 
@@ -225,26 +229,23 @@ fn pull(stream: &mut Option<impl Read>, into: Option<&mut Vec<u8>>) -> io::Resul
     Ok(())
 }
 
-fn ended(child: &mut Child, clocks: &mut impl Clocks) -> Result<(), Error> {
+fn ended(child: &mut Child) -> Result<(), Error> {
     let sent = Leader::new(child)
         .and_then(|leader| send(&leader, GroupSignal::Kill))
         .map_err(Error::Custody);
-    if sent.is_err() {
+    if sent.is_err() && matches!(held(child.id()), Ok(Held::Running | Held::Ended(_))) {
         let _ = child.kill();
     }
-    let start = clocks.monotonic_ns().map_err(Error::Clock)?;
-    let deadline = u128::from(start).saturating_add(REAP.as_nanos());
-    let delivered = Delivered::new();
-    let mut record = Record::new(&delivered);
+    let deadline = Instant::now() + REAP;
     loop {
         if child.try_wait().map_err(Error::Process)?.is_some() {
             return sent;
         }
-        if u128::from(clocks.monotonic_ns().map_err(Error::Clock)?) >= deadline {
+        if Instant::now() >= deadline {
             let outlived = "the controller outlived the SIGKILL to its group";
             return sent.and(Err(Error::Process(io::Error::other(outlived))));
         }
-        clocks.sleep(&mut record, POLL).map_err(Error::Sleep)?;
+        thread::sleep(POLL);
     }
 }
 

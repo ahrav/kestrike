@@ -191,4 +191,11 @@ fn the_kill_relays_past_the_supervision_s_offsets_and_the_ending_step_reaps_the_
         2,
         "a relay from 0 records the line again"
     );
+    let again = lane.finish(&case, &closing("5"), &mut supervised, &mut entry);
+    let refused = format!("process group {pid} names no open case of this lane");
+    assert!(
+        matches!(&again, Err(crate::hardware_run::Error::Refused { reason, .. })
+            if reason.to_string() == refused),
+        "{again:?}"
+    );
 }

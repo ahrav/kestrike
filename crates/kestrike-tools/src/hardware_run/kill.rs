@@ -42,8 +42,9 @@ impl<C: Clocks> Lane<'_, C> {
         relayed: &mut [(PathBuf, u64)],
         entry: &mut Object,
     ) -> Result<Option<i32>, Error> {
+        let state = self.status(child)?;
         let leader = Leader::new(child).map_err(Error::Custody)?;
-        if let Held::Ended(status) = self.status(child)?
+        if let Held::Ended(status) = state
             && !group_alive(&leader, &self.proc).map_err(Error::Processes)?
         {
             return Ok(Some(status));

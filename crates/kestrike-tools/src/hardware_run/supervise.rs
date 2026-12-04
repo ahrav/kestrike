@@ -440,7 +440,7 @@ impl<C: Clocks> Lane<'_, C> {
         outcome
     }
 
-    pub(super) fn holds(&self, pid: u32) -> bool {
+    fn holds(&self, pid: u32) -> bool {
         self.held.iter().any(|(group, _)| *group == pid)
     }
 

@@ -84,8 +84,10 @@ fn role_of_the_closed_cases() {
     }
     let directory = PathBuf::from(std::env::var_os(ROLE).expect("the role is given a directory"));
     let mode = fs::read_to_string(directory.join("mode")).expect("the mode is read");
-    // SAFETY: `prctl` takes integer arguments and reads no memory of the caller.
-    let set = unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong) };
+    let signal = libc::c_ulong::try_from(libc::SIGKILL).expect("a signal number");
+    // SAFETY: `prctl` receives five integer arguments, the last three zero, so its variadic reads
+    // each read a passed value; it reads no memory of the caller.
+    let set = unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, signal, 0_u64, 0_u64, 0_u64) };
     assert_eq!(set, 0, "the parent-death signal is set");
     let ran = || fs::write(directory.join("ran"), "").expect("the role records its run");
     match mode.as_str() {
@@ -163,7 +165,9 @@ fn controlled(directory: &Path, mode: &str) -> ! {
             0
         }
         "helper" => {
-            std::mem::forget(helper(open("/proc/self/fd/3")));
+            let helper = helper(open("/proc/self/fd/3"));
+            fs::write(directory.join("helper"), helper.id().to_string()).expect("helper");
+            std::mem::forget(helper);
             0
         }
         "signal" => {
@@ -650,14 +654,24 @@ pub(crate) fn replay<C: Clocks>(
         );
     }
     if let Some(asking) = &asking
-        && let Ok(pid) = fs::read_to_string(asking.directory.join("pid"))
+        && member(row, "asked") != &Value::Null
     {
+        let pid = fs::read_to_string(asking.directory.join("pid")).expect("the controller's pid");
         let pid = pid.parse().expect("the controller's pid");
         assert_eq!(
             held(pid).ok(),
             Some(Held::Gone),
             "{name}: the controller is reaped"
         );
+        if let Ok(helper) = fs::read_to_string(asking.directory.join("helper")) {
+            let stat = format!("/proc/{helper}/stat");
+            until("the helper ends with its group", || {
+                fs::read_to_string(&stat).map_or(true, |stat| {
+                    let state = stat.rsplit_once(')').map(|(_, rest)| rest.trim_start());
+                    state.is_some_and(|state| state.starts_with('Z'))
+                })
+            });
+        }
     }
 }
 
@@ -810,4 +824,74 @@ fn the_census_of_an_exited_leader_s_group_reads_it_behind_a_proved_stop() {
         crate::hardware_run::lane::tests::entry(),
         "an empty group's entry"
     );
+    let place = Place::new("close-census-running");
+    let kept = started(&place, "exit-0");
+    let pid = kept.child.id();
+    record(&place.proc, pid, "Z", pid);
+    record(&place.proc, OUTSIDE, "R", pid);
+    let host = place.host(&place.proc, OsStr::new(""));
+    let role = role("owner", "{}");
+    let mut lane = Lane::new(&host, role, &interrupt, Fast::default()).expect("a lane");
+    let mut entry = crate::hardware_run::lane::tests::entry();
+    assert!(
+        lane.survivors(&kept.child, &mut entry)
+            .expect("the census reads"),
+        "a member that runs past the proof counts as left"
+    );
+    assert_eq!(entry.get("descendants"), Some(&left));
+}
+
+#[test]
+fn an_acknowledged_kill_waits_to_its_bound_and_leaves_the_group_to_the_ending_step() {
+    let place = Place::new("close-killed-bound");
+    let kept = started(&place, "wait");
+    let pid = kept.child.id();
+    record(&place.proc, pid, "T", pid);
+    record(&place.proc, OUTSIDE, "T", pid);
+    let asking = asking(&place.scratch.0, "ack", 1000.0);
+    let declared = r#"{"grace": 5, "closes_on_sigterm": false, "restoration": null}"#;
+    let Value::Object(declared) = json::parse(declared).expect("JSON") else {
+        panic!("an object");
+    };
+    let closing = Closing::new(&declared, Some(asking.controller.clone())).expect("admitted");
+    let interrupt = Interrupt::new();
+    let host = place.host(&place.proc, OsStr::new(""));
+    let role = role("owner", "{}");
+    let mut lane = Lane::new(&host, role, &interrupt, Fast::default()).expect("a lane");
+    let mut entry = crate::hardware_run::lane::tests::entry();
+    let case = crate::hardware_run::lane::tests::case("30");
+    lane.contain_or_hold(&case, &closing, &kept.child, &mut entry)
+        .expect("the containment ends");
+    let Some(Value::Object(containment)) = entry.get("containment") else {
+        panic!("the containment is recorded");
+    };
+    assert_eq!(containment.get("acknowledged"), Some(&Value::Bool(true)));
+    assert!(lane.held().is_empty(), "the wait holds nothing");
+    until("the killed leader ends", || {
+        held(pid).is_ok_and(|state| state == Held::Ended(-libc::SIGKILL))
+    });
+}
+
+#[test]
+fn a_close_declaration_out_of_its_bounds_is_refused() {
+    let refused = |declared: &str| {
+        let Value::Object(declared) = json::parse(declared).expect("JSON") else {
+            panic!("an object");
+        };
+        match Closing::new(&declared, None) {
+            Err(crate::hardware_run::Error::Refused { reason, .. }) => reason.to_string(),
+            other => panic!("{declared:?}: {other:?}"),
+        }
+    };
+    let grace = "x's grace is no count of seconds above 0";
+    for value in ["0", "-1", "\"5\"", "true", "1e300"] {
+        let declared = format!(
+            r#"{{"id": "x", "grace": {value}, "closes_on_sigterm": true, "restoration": 1}}"#
+        );
+        assert_eq!(refused(&declared), grace, "{value}");
+    }
+    let declared = r#"{"id": "x", "grace": 1, "closes_on_sigterm": 1, "restoration": 1}"#;
+    assert_eq!(refused(declared), "x's closes_on_sigterm is no boolean");
+    let declared = r#"{"id": "x", "grace": 1, "closes_on_sigterm": false}"#;
+    assert_eq!(refused(declared), "x names no restoration");
 }

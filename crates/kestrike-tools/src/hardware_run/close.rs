@@ -11,7 +11,7 @@
 
 use std::io;
 use std::process::Child;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::controller::{Asked, Controller, ask};
 use super::held::{Held, held};
@@ -43,7 +43,8 @@ impl Closing {
     /// # Errors
     ///
     /// `new` returns a `REJECTED` refusal unless `grace` is a finite number above 0 that a
-    /// [`Duration`] holds, `closes_on_sigterm` is a boolean, and `restoration` is present.
+    /// [`Duration`] holds and the monotonic clock can add to its present reading,
+    /// `closes_on_sigterm` is a boolean, and `restoration` is present.
     pub fn new(case: &Object, controller: Option<Controller>) -> Result<Self, Error> {
         let id = case.get("id").map_or_else(Text::new, python::str_of);
         let grace = match case.get("grace") {
@@ -53,6 +54,7 @@ impl Closing {
         }
         .filter(|grace: &f64| *grace > 0.0)
         .and_then(|grace| Duration::try_from_secs_f64(grace).ok())
+        .filter(|grace| Instant::now().checked_add(*grace).is_some())
         .ok_or_else(|| Error::refused(text!(&id, "'s grace is no count of seconds above 0")))?;
         let Some(Value::Bool(closes_on_sigterm)) = case.get("closes_on_sigterm") else {
             return Err(Error::refused(text!(
@@ -82,7 +84,9 @@ impl<C: Clocks> Lane<'_, C> {
     ///
     /// # Errors
     ///
-    /// `finish` calls [`Lane::end`] even if the selected step fails. It returns the first error.
+    /// `finish` calls [`Lane::end`] even if the selected step fails. It returns the first error. If
+    /// `self.running` differs from `Some(supervised.pid())`, `finish` returns `REJECTED` before it
+    /// sends a signal.
     pub fn finish(
         &mut self,
         case: &Case,
@@ -90,6 +94,11 @@ impl<C: Clocks> Lane<'_, C> {
         supervised: &mut Supervised,
         entry: &mut Object,
     ) -> Result<Option<i32>, Error> {
+        if self.running != Some(supervised.pid()) {
+            let pid = supervised.pid().to_string();
+            let open = " names no open case of this lane";
+            return Err(Error::refused(text!("process group ", pid, open)));
+        }
         let status = match supervised.ended().ok().cloned() {
             Some(Ended::Exited {
                 status,
@@ -149,17 +158,19 @@ impl<C: Clocks> Lane<'_, C> {
                 "exited within grace"
             };
             entry.insert("grace", Value::String(Text::from(grace)));
-            match held(child.id()).map_err(Error::Process)? {
-                Held::Gone => {
-                    return Err(Error::Process(io::Error::from_raw_os_error(libc::ECHILD)));
-                }
-                Held::Ended(0) => {
-                    if self.survivors(child, entry)? {
-                        self.contain_or_hold(case, closing, child, entry)?;
+            if left != process::Leader::Running {
+                match held(child.id()).map_err(Error::Process)? {
+                    Held::Gone => {
+                        return Err(Error::Process(io::Error::from_raw_os_error(libc::ECHILD)));
                     }
-                    return Ok(());
+                    Held::Ended(0) => {
+                        if self.survivors(child, entry)? {
+                            self.contain_or_hold(case, closing, child, entry)?;
+                        }
+                        return Ok(());
+                    }
+                    Held::Ended(_) | Held::Running => {}
                 }
-                Held::Ended(_) | Held::Running => {}
             }
         } else {
             let grace = if closing.closes_on_sigterm {
