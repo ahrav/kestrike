@@ -780,8 +780,9 @@ The campaign supervisor's episode starts `bash <--fis> fis-controller episode`
 with the controller's options, so `--fis` names the launcher,
 `scripts/tool.sh` by default; a sweep still starts `python3` with the lane,
 and a fleet target (`--fleet`) is refused with exit 2 before the supervisor
-stages or starts anything, because the lane holds no fleet command. The
-launcher's build, where one is due, runs inside `--wall`, and a
+allocates a run, stages the fleet document or starts a process, because the
+lane holds no fleet command; an earlier held run still answers exit 4 first.
+The launcher's build, where one is due, runs inside `--wall`, and a
 stop of the supervisor during that build ends `bash` and records the run as
 Held, which takes a disposition. Building the tool before the run
 (`bash scripts/tool.sh fis-controller --help`) leaves the episode's time to the
