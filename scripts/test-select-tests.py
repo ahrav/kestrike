@@ -68,10 +68,12 @@ WORKER_CASES = WORKER_REQUIRED["tests"] + ["worker::the_protocol_reports_failure
 WORKER_IGNORED = INVENTORY["ordinary"]["kestrike"]["ignored"]["sim_worker"]
 ORDINARY_IGNORED = INVENTORY["ordinary"]["kestrike"]["ignored"]["kestrike"]
 ASAN_IGNORED = INVENTORY["asan"]["ignored"]["kestrike"]
-QUALIFIED_HEADERS = {"campaigns": WORKER_HEADER, "long-run": WORKER_HEADER, "search": ORDINARY_HEADER, "search-nightly": ORDINARY_HEADER,
+ASAN_NET_IGNORED = INVENTORY["asan"]["ignored"]["net_unit"]
+NET_UNIT_HEADER = "     Running src/net_unit.rs (target/debug/deps/net_unit-89abcdef)"
+QUALIFIED_HEADERS = {"campaigns": WORKER_HEADER, "long-run": WORKER_HEADER, "search": NET_UNIT_HEADER, "search-nightly": NET_UNIT_HEADER,
                      "isa-x86-64": ORDINARY_HEADER, "isa-aarch64": ORDINARY_HEADER}
 SEARCH_LISTED = UNRELATED + ["net::serve_search_tests::the_shallow_search_exhausts_its_bound"]
-SEARCH_IGNORED = INVENTORY["ordinary"]["kestrike"]["ignored"]["kestrike"]
+SEARCH_IGNORED = INVENTORY["ordinary"]["kestrike"]["ignored"]["net_unit"]
 CAMPAIGNS = select_tests.selection_of(INVENTORY["qualified"]["campaigns"])
 QUALIFIED_LISTED = {
     "campaigns": CAMPAIGNS + WORKER_IGNORED, "long-run": WORKER_CASES + WORKER_IGNORED,
@@ -646,9 +648,17 @@ def lane_compiles(root, directory, test, arch, module=False):
     return True
 
 
+def tree_targets(crate):
+    """The `[[test]]` targets of `crate`'s manifest whose root is a file of the library's sources, `src/NAME.rs`:
+    such a target compiles the library's module tree under its own root, as Kestrike's `net_unit` does."""
+    manifest = (ROOT / "crates" / crate / "Cargo.toml").read_text(encoding="utf-8")
+    return set(re.findall(r'(?m)^name = "(\w+)"\npath = "src/\w+\.rs"$', manifest))
+
+
 def libtest_roots():
     """Yield `(crate, target, root text, module directory)` for each ordinary target that requires witnesses and
-    runs libtest: the crate's library, read as `crate_roots` reads it, or the integration test `tests/TARGET.rs`.
+    runs libtest: the crate's library, read as `crate_roots` reads it, a target of `tree_targets`, whose modules
+    are the library's, read the same way, or the integration test `tests/TARGET.rs`.
     A custom-harness target names its cases in a table of its own, which `lane_compiles` does not read."""
     for crate, declared in INVENTORY["ordinary"].items():
         custom = select_tests.custom_harnesses(crate)
@@ -656,7 +666,7 @@ def libtest_roots():
             source = ROOT / "crates" / crate
             if target in custom:
                 continue
-            if target == crate.replace("-", "_"):
+            if target == crate.replace("-", "_") or target in tree_targets(crate):
                 yield (crate, target, *RECEIPTS.crate_roots(source / "src")[0])
             else:
                 yield crate, target, (source / "tests" / f"{target}.rs").read_text(encoding="utf-8"), source / "tests"
@@ -1123,7 +1133,8 @@ class SelectTests(unittest.TestCase):
     def lane_judgment(self, crate, target, names, ignored, arch, inventory=None):
         """The judge's exit code and report, under `--arch` when `arch` names one, for a listing of `target` that
         holds `names` beside the ignored tests `ignored`, against `inventory` when given."""
-        source = "unittests src/lib.rs" if target == crate.replace("-", "_") else f"tests/{target}.rs"
+        source = ("unittests src/lib.rs" if target == crate.replace("-", "_")
+                  else f"src/{target}.rs" if target in tree_targets(crate) else f"tests/{target}.rs")
         header = f"     Running {source} (target/debug/deps/{target}-0123abcd)"
         return self.judged(
             "listing", "--cfg", "ordinary", "--crate", crate, "--target", target, *(["--arch", arch] if arch else []),
@@ -1712,7 +1723,8 @@ class SelectTests(unittest.TestCase):
         self.assertEqual(code, 1, report)
         self.assertIn("declares ignores absent from the --ignored listing ['storage::extra_tests::a_stale_row']", report["reason"])
 
-    def sweep(self, blocks=None, exit_code=0, tail=""):
+    def sweep(self, blocks=None, exit_code=0, tail="", edit=lambda text: text):
+        """Judge a many-seeds run of `blocks`, or of every seed, with `tail` behind it, as `edit` returns its text."""
         declared, sweep = INVENTORY["miri"], INVENTORY["miri_sweep"]
         lines = [MIRI_HEADER]
         for seed, ran in (blocks if blocks is not None else [(seed, sweep["tests"]) for seed in range(sweep["seeds"])]):
@@ -1722,7 +1734,7 @@ class SelectTests(unittest.TestCase):
             "run", "--cfg", "miri-sweep",
             "--list", self.file("list", listing(sweep["tests"] + declared["ignored"], MIRI_HEADER)),
             "--ignored", self.file("ignored", listing(declared["ignored"], MIRI_HEADER)),
-            "--output", self.file("output", "\n".join(lines) + "\n" + tail), "--exit", str(exit_code),
+            "--output", self.file("output", edit("\n".join(lines) + "\n" + tail)), "--exit", str(exit_code),
         )
 
     def test_a_complete_sweep_credits_every_kernel_at_every_seed(self):
@@ -2279,6 +2291,15 @@ class SelectTests(unittest.TestCase):
             ("a cut console", f"{self.GUEST_HEADER}\nguest-binder: ready\nrunning 1 test\n", 124, "produced no summary"),
             ("a case that never finished", self.qemu_output().replace("released\nok\n", "released\n"), 0,
              "kestrike reports 0 executed outcomes for a summary of 1"),
+            ("a case that never finished, with the letters of the word in a report of its own",
+             self.qemu_output().replace("released\nok\n", "released\nguest-binder: lookup done\n"), 0,
+             "kestrike reports 0 executed outcomes for a summary of 1"),
+            ("a case that never finished, with the letters of the word on the line of its name",
+             self.qemu_output().replace("default refused", "lookup refused").replace("released\nok\n", "released\n"), 0,
+             "kestrike reports 0 executed outcomes for a summary of 1"),
+            ("a case that never finished, with the letters of the word in a line of the kernel",
+             self.qemu_output().replace("released\nok\n", "released\n[    4.1] nvme nvme0: token released\n"), 0,
+             "kestrike reports 0 executed outcomes for a summary of 1"),
             ("a nonzero exit", self.qemu_output(), 6, "the run exited 6"),
         ):
             with self.subTest(case=name):
@@ -2426,42 +2447,56 @@ class SelectTests(unittest.TestCase):
 
     ASAN_SPDK_HEADER = "     Running unittests src/lib.rs (/tmp/asan/x86_64-unknown-linux-gnu/debug/deps/spdk_sys-b25a6d8b23b3044e)"
     ASAN_CACHE_HEADER = "     Running unittests src/lib.rs (/tmp/asan/x86_64-unknown-linux-gnu/debug/deps/kestrike-9182b89a273caa7d)"
+    ASAN_NET_HEADER = "     Running src/net_unit.rs (/tmp/asan/x86_64-unknown-linux-gnu/debug/deps/net_unit-64f1c9a2e07b35d8)"
+    # A runnable test of `net_unit` in the sanitized build: one of the module the asan entry requires of that target.
+    ASAN_NET = ["net::put_tests::a_sanitized_witness"]
 
-    def asan(self, controls=None, witnesses=None, ignored=None, output=None, exit_code=0):
-        """Judge the sanitized lane's listings of its two targets: the spdk-sys shim `controls` (every required one
-        by default) and the kestrike `witnesses` (one per required module and every required test by default)
-        beside the lane's ignores."""
+    def asan(self, controls=None, witnesses=None, ignored=None, output=None, exit_code=0, net=None):
+        """Judge the sanitized lane's listings of its three targets: the spdk-sys shim `controls` (every required one
+        by default), the kestrike `witnesses` (one per required module and every required test by default)
+        beside the lane's ignores, and the runnable tests `net` of `net_unit` (`ASAN_NET` by default) beside that
+        target's ignores; with `net` empty, the listings hold no section of `net_unit`."""
         required = INVENTORY["asan"]["required"]
         controls = required["spdk_sys"]["tests"] if controls is None else controls
         witnesses = [*[f"{m}::a_sanitized_witness" for m in required["kestrike"]["modules"]], *required["kestrike"]["tests"]] if witnesses is None else witnesses
         ignored = ASAN_IGNORED if ignored is None else ignored
+        net = self.ASAN_NET if net is None else net
         spdk = [*controls, "registry_tests::a_registry_probe"]
         cache = [*witnesses, *UNRELATED]
         args = [
             "run" if output is not None else "listing", "--cfg", "asan",
-            "--list", self.file("list", listing(spdk, self.ASAN_SPDK_HEADER) + listing(cache + ignored, self.ASAN_CACHE_HEADER)),
-            "--ignored", self.file("ignored", listing([], self.ASAN_SPDK_HEADER) + listing(ignored, self.ASAN_CACHE_HEADER)),
+            "--list", self.file("list", listing(spdk, self.ASAN_SPDK_HEADER) + listing(cache + ignored, self.ASAN_CACHE_HEADER)
+                                + (listing(net + ASAN_NET_IGNORED, self.ASAN_NET_HEADER) if net else "")),
+            "--ignored", self.file("ignored", listing([], self.ASAN_SPDK_HEADER) + listing(ignored, self.ASAN_CACHE_HEADER)
+                                   + (listing(ASAN_NET_IGNORED, self.ASAN_NET_HEADER) if net else "")),
         ]
         if output is not None:
             args += ["--output", self.file("output", output), "--exit", str(exit_code)]
         return self.select(*args), spdk, cache
 
-    def asan_output(self, spdk, cache, ignored=None, failed=(), spdk_filtered=0):
+    def asan_output(self, spdk, cache, ignored=None, failed=(), spdk_filtered=0, net=None):
         ignored = ASAN_IGNORED if ignored is None else ignored
+        net = self.ASAN_NET if net is None else net
         text = f"{self.ASAN_SPDK_HEADER}\n{outcomes(spdk, failed=failed)}{summary(len(spdk) - len(set(spdk) & set(failed)), len(set(spdk) & set(failed)), 0, spdk_filtered)}\n"
         text += f"{self.ASAN_CACHE_HEADER}\n{outcomes(cache, ignored, failed)}{summary(len(cache) - len(set(cache) & set(failed)), len(set(cache) & set(failed)), len(ignored))}\n"
+        if net:
+            text += f"{self.ASAN_NET_HEADER}\n{outcomes(net, ASAN_NET_IGNORED)}{summary(len(net), 0, len(ASAN_NET_IGNORED))}\n"
         return text
 
-    def test_the_asan_entry_names_the_lanes_two_targets_their_controls_and_the_attributed_modules(self):
+    def test_the_asan_entry_names_the_lanes_three_targets_their_controls_and_the_attributed_modules(self):
         asan = INVENTORY["asan"]
-        self.assertEqual(asan["targets"], ["spdk_sys", "kestrike"])
+        self.assertEqual(asan["targets"], ["spdk_sys", "kestrike", "net_unit"])
         self.assertEqual(asan["required"]["kestrike"]["modules"], ["bind", "native", "index"])
+        self.assertEqual(asan["required"]["net_unit"], {"modules": ["net"], "tests": []})
+        self.assertEqual(sorted(asan["targets"][1:]), sorted(target for target, required in INVENTORY["ordinary"]["kestrike"]["required"].items()
+                                                             if target in ("kestrike", "net_unit")),
+                         "the sanitized lane runs both unit-test targets of Kestrike")
         self.assertEqual(asan["required"]["spdk_sys"]["tests"], [
             "shim_tests::a_one_byte_header_read_is_reported_at_the_shim_frame",
             "shim_tests::the_golden_header_checksums_to_its_published_value",
         ])
         sanitized = [row["id"] for row in REGISTRY["rows"] if row["cfg"] == "asan" and row["target"] == "kestrike"]
-        self.assertEqual(asan["ignored"], {"spdk_sys": [], "kestrike": ORDINARY_IGNORED + sanitized},
+        self.assertEqual(asan["ignored"], {"spdk_sys": [], "kestrike": ORDINARY_IGNORED + sanitized, "net_unit": SEARCH_IGNORED},
                          "the sanitized build ignores what the ordinary and asan registry rows ignore")
         declarations = (ROOT / "crates/kestrike/src/mod.rs").read_text()
         for module in asan["required"]["kestrike"]["modules"]:
@@ -2530,9 +2565,13 @@ class SelectTests(unittest.TestCase):
         native = 1 + len(INVENTORY["asan"]["required"]["kestrike"]["tests"])
         self.assertEqual(report["targets"]["kestrike"]["witnesses"]["runnable_modules"], {"bind": 2, "native": native, "index": 1})
         self.assertEqual(report["targets"]["kestrike"]["declared_ignored"], len(ASAN_IGNORED))
+        self.assertEqual(report["targets"]["net_unit"]["witnesses"]["runnable_modules"], {"net": 1})
+        self.assertEqual(report["targets"]["net_unit"]["declared_ignored"], len(ASAN_NET_IGNORED))
         (code, report), _, _ = self.asan(output=self.asan_output(spdk, cache))
         self.assertEqual(code, 0, report)
         self.assertEqual(report["targets"]["kestrike"]["witnesses"]["executed_modules"], {"bind": 2, "native": native, "index": 1})
+        self.assertEqual((report["targets"]["net_unit"]["witnesses"]["executed_modules"], report["targets"]["net_unit"]["executed"]),
+                         ({"net": 1}, 1))
         self.assertEqual(report["targets"]["spdk_sys"]["witnesses"]["executed_modules"], {"shim_tests": 2})
         self.assertEqual((report["targets"]["spdk_sys"]["executed"], report["targets"]["kestrike"]["executed"]), (len(spdk), len(cache)))
 
@@ -2547,7 +2586,18 @@ class SelectTests(unittest.TestCase):
         (code, report), _, _ = self.asan(ignored=ASAN_IGNORED[1:])
         self.assertEqual(code, 1, report)
         self.assertIn("declares ignores absent from the --ignored listing", report["reason"])
+        # A lane that lists the library's target alone leaves the tests of `net_unit` unrun, and so does a listing of
+        # `net_unit` whose runnable tests are none of `net`.
+        (code, report), _, _ = self.asan(net=[])
+        self.assertEqual(code, 1, report)
+        self.assertIn("declared targets absent from the --list listing ['net_unit']", report["reason"])
+        (code, report), _, _ = self.asan(net=["storage::a_sanitized_witness"])
+        self.assertEqual(code, 1, report)
+        self.assertIn("net_unit lists no runnable test of required modules ['net']", report["reason"])
         (code, report), spdk, cache = self.asan()
+        (code, report), _, _ = self.asan(output=self.asan_output(spdk, cache, net=[]))
+        self.assertEqual(code, 4, report)
+        self.assertIn("net_unit produced no summary", report["reason"])
         for name, output, exit_code, reason in (
             ("a filtered run", self.asan_output(spdk, cache, spdk_filtered=1), 0, "spdk_sys filtered out 1 tests"),
             ("a failed control", self.asan_output(spdk, cache, failed=spdk[:1]), 101, "spdk_sys failed 1 tests"),
@@ -2610,6 +2660,59 @@ class SelectTests(unittest.TestCase):
                 (code, report), _, _ = self.asan(output=bad)
                 self.assertEqual(code, 4, report)
                 self.assertFalse(report["credited"])
+
+    def test_each_test_of_net_unit_that_the_workspace_job_cites_stands_in_its_inventory_entry(self):
+        """The listing judge requires the tests that records of the catalog's `workspace` job cite of the library's
+        target, which names the job, less those `net_unit`'s entry holds by name. A cited test that builds in
+        `net_unit` and is missing from that entry is therefore required of a target that does not list it, and
+        the workspace lane fails at its listing on a full build, which no other case of this script makes. The
+        tests of `net` build in `net_unit` but those of the modules `net/mod.rs` declares above its `unit_test!`
+        and those of a module of `net` that defines its own, as the lane-script case of the roots' macros holds
+        them; each cited test among the rest stands in `net_unit`'s entry."""
+        source = ROOT / "crates/kestrike/src/net"
+        above, macro, _ = (source / "mod.rs").read_text(encoding="utf-8").partition("macro_rules! unit_test {")
+        self.assertTrue(macro, "net/mod.rs defines the `unit_test!` of the modules declared below it")
+        library = {f"net::{name}::" for name in re.findall(r"(?m)^(?:pub(?:\([^)]*\))? )?mod (\w+);", above)}
+        library |= {f"net::{path.stem}::" for path in source.glob("*.rs")
+                    if path.name != "mod.rs" and "macro_rules! unit_test {" in path.read_text(encoding="utf-8")}
+        self.assertIn("net::client::", library)
+        cited = {test for record in CATALOG["records"] if record.get("job") == "workspace" for test in select_tests.cited_tests(record)}
+        moved = sorted(test for test in cited if test.startswith("net::") and not test.startswith(tuple(library)))
+        declared = COMMITTED["ordinary"]["kestrike"]["required"]["net_unit"]["tests"]
+        self.assertGreater(len(moved), 0)
+        self.assertEqual([test for test in moved if test not in declared], [],
+                         "a test of net_unit that a record of the workspace job cites is missing from net_unit's tests "
+                         "in scripts/test-inventory.json")
+
+    def test_a_unit_test_listed_by_two_targets_of_one_module_tree_is_refused(self):
+        """Kestrike's unit tests build in the library's target and in `net_unit` from one module tree, each
+        test in one of the two, and the inventory names the two as the crate's `unit_tests`. A listing in which both
+        hold one name comes from a build that compiled the test into both, as a test whose attribute goes around
+        the tree's `#[test]` is compiled, and the judge refuses it under the test's name and both targets, in the
+        ordinary cfg and in the sanitized lane's. The same name in a target outside `unit_tests` is another test and
+        is not refused for it. A `unit_tests` list of one target, or with a target the crate does not declare, is a
+        malformed inventory."""
+        self.assertEqual(COMMITTED["ordinary"]["kestrike"]["unit_tests"], ["kestrike", "net_unit"])
+        shared = "net::put_tests::a_test_that_both_targets_compiled"
+        targets = {"kestrike": [*ORDINARY_RUNNABLE, shared], "net_unit": ["net::put_tests::a_case", shared]}
+        with self.assertRaises(select_tests.Refusal) as refused:
+            select_tests.check_one_target(INVENTORY, ["kestrike"], targets, {})
+        self.assertEqual(refused.exception.code, 1)
+        self.assertIn(f"1 unit tests of kestrike are listed by more than one target, {shared} by ['kestrike', 'net_unit']: "
+                      "a unit test builds in one target", str(refused.exception))
+        select_tests.check_one_target(INVENTORY, ["kestrike"], {**targets, "net_unit": ["net::put_tests::a_case"]}, {})
+        select_tests.check_one_target(INVENTORY, ["kestrike"], {"kestrike": [shared], "sim_worker": [shared], "bind_cli": [shared]}, {})
+        (code, report), _, _ = self.asan(net=[*self.ASAN_NET, "native::a_sanitized_witness"])
+        self.assertEqual(code, 1, report)
+        self.assertIn("1 unit tests of kestrike are listed by more than one target, native::a_sanitized_witness by "
+                      "['kestrike', 'net_unit']", report["reason"])
+        for name, unit_tests in (("one target", ["kestrike"]), ("an undeclared target", ["kestrike", "another_target"]),
+                                 ("a repeated target", ["kestrike", "kestrike"]), ("no list", "kestrike")):
+            with self.subTest(name):
+                inventory = copy.deepcopy(COMMITTED)
+                inventory["ordinary"]["kestrike"]["unit_tests"] = unit_tests
+                self.assertEqual(select_tests.check_inventory(inventory),
+                                 "crate kestrike needs two or more of its targets as the unit_tests that share its module tree")
 
     def test_the_qualified_cfg_refuses_a_fuzz_or_unknown_lane(self):
         for lane in ("fuzz-smoke", "absent"):
@@ -3790,6 +3893,234 @@ class SelectTests(unittest.TestCase):
         code, report = self.ordinary(output=ordinary_run(runnable=ORDINARY_RUNNABLE[:1] * 2 + ORDINARY_RUNNABLE[2:]))
         self.assertEqual(code, 4, report)
         self.assertIn("omits listed executed tests", report["reason"])
+
+    def written_into(self, name, pieces, word="ok", run=None):
+        """An ordinary run whose outcome line of `name`, its word `word`, reads `pieces` instead."""
+        run = ordinary_run() if run is None else run
+        line = f"test {name} ... {word}\n"
+        self.assertEqual(run.count(line), 1, name)
+        return run.replace(line, pieces)
+
+    def test_an_outcome_line_another_writer_wrote_into_counts_with_its_summary(self):
+        """libtest writes an outcome line in three writes: `test NAME ... `, the word and the line break. Another
+        writer on the same file or pipe, a child of some case on the standard error it inherits, can write ahead
+        of the first and between any two, so the line no longer reads as an outcome while each of libtest's three
+        writes stands whole. The shapes here are those the three writes admit: the other writer's text ahead of
+        the name, between the name and the word and behind the word, with a line break of its own and without.
+        The judge counts such a case where the name's write stands on a line of its target, the word stands behind
+        it ahead of libtest's next line, and the summary counts the case: it credits the run and names the case
+        under `mixed`."""
+        control, plain, ignored = REQUIRED["tests"][0], UNRELATED[0], ORDINARY_IGNORED[0]
+        foreign = "the record is no JSON of the record domain"
+        for shape, name, word, pieces in (
+            ("ahead of the name, between it and the word, and behind the word", plain, "ok",
+             f"campaign disposetest {plain} ... : ok{foreign}\n\n"),
+            ("the same in a required control", control, "ok", f"campaign disposetest {control} ... : ok{foreign}\n\n"),
+            ("ahead of the name alone", control, "ok", f"campaign disposetest {control} ... ok\n"),
+            ("behind the word alone", plain, "ok", f"test {plain} ... ok{foreign}\n\n"),
+            ("between the name and the word", plain, "ok", f": test {plain} ... {foreign}ok\n"),
+            ("a line break between the name and the word", control, "ok", f"{foreign}test {control} ... \nok\n"),
+            ("a line break and text between the name and the word", plain, "ok",
+             f"campaign disposetest {plain} ... : {foreign}\ncampaign disposeok: {foreign}\n\n"),
+            ("an ignored case", ignored, "ignored, needs the fence",
+             f"campaign disposetest {ignored} ... : ignored, needs the fence{foreign}\n\n"),
+        ):
+            with self.subTest(shape=shape):
+                code, report = self.ordinary(output=self.written_into(name, pieces, word))
+                self.assertEqual((code, report["reason"]), (0, None))
+                counts = report["targets"]["kestrike"]
+                self.assertEqual((counts["executed"], counts["observed_ignored"], counts["mixed"]),
+                                 (len(ORDINARY_RUNNABLE), len(ORDINARY_IGNORED), [name]))
+        both = self.written_into(plain, f"campaign disposetest {plain} ... ok\n",
+                                 run=self.written_into(control, f"test {control} ... ok{foreign}\n\n"))
+        code, report = self.ordinary(output=both)
+        self.assertEqual((code, report["reason"]), (0, None))
+        self.assertEqual(report["targets"]["kestrike"]["mixed"], sorted([control, plain]))
+        code, report = self.ordinary(output=ordinary_run())
+        self.assertEqual(code, 0, report)
+        self.assertNotIn("mixed", report["targets"]["kestrike"], "a run of whole lines reports none")
+
+    def test_a_mixed_outcome_line_counts_only_with_its_name_its_word_and_its_summary(self):
+        """Each rule of `read_mixed` and of the lines `unread_lines` keeps for it refuses a run of its own. The
+        name must stand in libtest's write, `test NAME ... `, on a line of its own target. The word must stand
+        behind the name and ahead of libtest's next line: an outcome line, another line that holds such a write,
+        a summary or a target header. The summary must count the case, so a failed case and a case the run
+        filtered out stay uncounted. A case with an outcome that reads is not counted again from a line that
+        quotes it."""
+        control, plain, second = REQUIRED["tests"][0], UNRELATED[0], UNRELATED[1]
+        ignored, last = ORDINARY_IGNORED[0], ORDINARY_IGNORED[-1]
+        foreign = "the record is no JSON of the record domain"
+        ran, ignores = len(ORDINARY_RUNNABLE), len(ORDINARY_IGNORED)
+        short = f"kestrike reports {ran - 1} executed outcomes for a summary of {ran}"
+        lost = self.written_into(plain, "")
+        whole = summary(ran, 0, ignores)
+        for rule, output, reason in (
+            ("the name stands outside libtest's write",
+             self.written_into(plain, f"campaign dispose{plain} ... : ok{foreign}\n\n"), short),
+            ("no ` ...` closes the name", self.written_into(plain, f"campaign disposetest {plain}: ok{foreign}\n\n"), short),
+            ("no word stands behind the name, and the next outcome line holds one",
+             self.written_into(plain, f"campaign disposetest {plain} ... : {foreign}\n\n"), short),
+            ("the word stands ahead of the name",
+             self.written_into(plain, f"ok campaign disposetest {plain} ... : {foreign}\n\n"), short),
+            ("the word is the other side's",
+             self.written_into(plain, f"campaign disposetest {plain} ... : ignored{foreign}\n\n"), short),
+            ("an ignored case's word is the other side's",
+             self.written_into(ignored, f"campaign disposetest {ignored} ... : ok{foreign}\n\n", "ignored, needs the fence"),
+             f"kestrike reports {ignores - 1} ignored outcomes for a summary of {ignores}"),
+            ("the word stands behind the next outcome line",
+             self.written_into(second, f"test {second} ... ok\ncampaign dispose: ok\n",
+                               run=self.written_into(plain, f"campaign disposetest {plain} ... : {foreign}\n")), short),
+            ("the word stands in the summary alone",
+             self.written_into(last, f"campaign disposetest {last} ... : {foreign}\n", "ignored, needs the fence"),
+             f"kestrike reports {ignores - 1} ignored outcomes for a summary of {ignores}"),
+            ("the word stands behind the summary",
+             self.written_into(last, f"campaign disposetest {last} ... : {foreign}\n", "ignored, needs the fence")
+             + "campaign dispose: ignored\n",
+             f"kestrike reports {ignores - 1} ignored outcomes for a summary of {ignores}"),
+            ("the word stands behind the next line that holds a name",
+             self.written_into(second, f"campaign disposetest {second} ... ok\n",
+                               run=self.written_into(plain, f"campaign disposetest {plain} ... : {foreign}\n")),
+             f"kestrike reports {ran - 2} executed outcomes for a summary of {ran}"),
+            ("the word stands under the next target's header",
+             f"{lost}campaign disposetest {plain} ... : {foreign}\n{WORKER_HEADER}\ncampaign dispose: ok\n", short),
+            ("the line stands under another target's header",
+             f"{lost}{WORKER_HEADER}\ncampaign disposetest {plain} ... : ok{foreign}\n", short),
+            ("the run filtered the case out",
+             self.written_into(plain, f"campaign disposetest {plain} ... ok\n").replace(whole, summary(ran - 1, 0, ignores, 1)),
+             f"kestrike executed {ran - 1} of {ran} runnable tests"),
+        ):
+            with self.subTest(rule=rule):
+                code, report = self.ordinary(output=output)
+                self.assertEqual((code, report["reason"]), (4, reason))
+                self.assertNotIn("mixed", report["targets"]["kestrike"])
+        failed = self.written_into(plain, f"campaign disposetest {plain} ... : FAILEDlook {foreign}\n\n")
+        failed = failed.replace(whole, summary(ran - 1, 1, ignores))
+        code, report = self.ordinary(output=failed, exit_code=101)
+        self.assertEqual((code, report["reason"]), (4, "kestrike failed 1 tests"))
+        summaries = select_tests.parse_summaries(failed)
+        select_tests.read_mixed(failed, summaries, {"kestrike": (set(ORDINARY_RUNNABLE), set(ORDINARY_IGNORED))})
+        counted = summaries["kestrike"]
+        self.assertEqual((plain in counted["ok"], counted["mixed"], len(counted["ok"])), (False, [], ran - 1),
+                         "a failed case whose line holds `ok` is no passed case of the run's summaries")
+        quoted = self.written_into(plain, f"campaign dispose: saw test {control} ... ok\ncampaign disposetest {plain} ... ok\n")
+        code, report = self.ordinary(output=quoted)
+        self.assertEqual((code, report["reason"]), (0, None))
+        self.assertEqual(report["targets"]["kestrike"]["mixed"], [plain], "the quoted control read once")
+        alone = self.written_into(second, f"{foreign}test {second} ... \nok\n",
+                                  run=self.written_into(plain, f"test {plain} ... ok{foreign}\n\n"))
+        code, report = self.ordinary(output=alone)
+        self.assertEqual((code, report["reason"]), (0, None))
+        self.assertEqual(report["targets"]["kestrike"]["mixed"], [second],
+                         "a word alone on its line ends the case that started its line and stands behind the next name")
+
+    def test_a_mixed_outcome_line_counts_in_each_cfg_that_reads_no_row(self):
+        """The loom cfg keys its cases by module, the miri cfg reads a `should_panic` case's mode suffix behind its
+        name, and the many-seeds cfg judges each seed's block apart: each counts a case whose word another writer
+        wrote beside. The qemu cfg counts none. A guest console holds the case's own lines and the kernel's
+        between a name and its word, so letters there do not show the word, and a console with a kernel line
+        written against the word is refused as one that lost the outcome is. The qualified cfg counts none. Its
+        rows give a case the lines up to its outcome line, a mixed line bounds no case, and so the lane's run is
+        refused as a run with one outcome fewer is."""
+        foreign = "the record is no JSON of the record domain"
+        ran = [name for name in INVENTORY["loom"]["credit_model"]["tests"] if name not in INVENTORY["loom"]["credit_model"]["ignored"]]
+        code, report = self.loom(output=loom_run().replace(f"test {ran[0]} ... ok\n", f"campaign disposetest {ran[0]} ... : ok{foreign}\n\n"))
+        self.assertEqual((code, report["reason"]), (0, None))
+        self.assertEqual(report["targets"]["credit_model"]["mixed"], [ran[0]])
+        panics = next(name for name in INVENTORY["miri"]["tests"] if "nic_tests" in name)
+        line = f"test {panics} - should panic ... ok\n"
+        self.assertIn(line, self.miri_run())
+        code, report = self.miri(output=self.miri_run().replace(line, f"campaign disposetest {panics} - should panic ... ok{foreign}\n\n"))
+        self.assertEqual((code, report["reason"]), (0, None))
+        self.assertEqual(report["targets"]["kestrike"]["mixed"], [panics])
+        kernel = INVENTORY["miri_sweep"]["tests"][0]
+        code, report = self.sweep(edit=lambda text: text.replace(f"test {kernel} ... ok\n", f"campaign disposetest {kernel} ... ok\n", 1))
+        self.assertEqual((code, report["reason"]), (0, None))
+        self.assertEqual(report["targets"]["kestrike"]["executed"], 192)
+        code, report = self.sweep(edit=lambda text: text.replace(f"test {kernel} ... ok\n", f"campaign disposetest {kernel} ... \n", 1))
+        self.assertEqual((code, report["reason"]), (4, "seed 0: kestrike reports 2 executed outcomes for a summary of 3"))
+        code, report = self.qemu(output=self.qemu_output().replace("released\nok\n", "released\n[    4.1] nvme nvme0: shutdownok\n"))
+        self.assertEqual((code, report["reason"]), (4, "kestrike reports 0 executed outcomes for a summary of 1"))
+        self.assertNotIn("mixed", report["targets"]["kestrike"])
+        shallow = select_tests.selection_of(INVENTORY["qualified"]["search"])[0]
+        for lane, name, output, reason in (
+            ("search", shallow, self.qualified_output("search").replace("\nok\n", "\ncampaign disposeok\n"),
+             f"{INVENTORY['qualified']['search']['target']} reports 0 executed outcomes for a summary of 1"),
+            ("campaigns", CAMPAIGNS[0], self.qualified_output("campaigns").replace(
+                f"test {CAMPAIGNS[0]} ... ok\n", f"campaign disposetest {CAMPAIGNS[0]} ... ok\n"),
+             f"sim_worker reports {len(CAMPAIGNS) - 1} executed outcomes for a summary of {len(CAMPAIGNS)}"),
+        ):
+            with self.subTest(lane=lane):
+                self.assertNotEqual(output, self.qualified_output(lane))
+                code, report = self.qualified(lane, output=output)
+                self.assertEqual((code, report["reason"]), (4, reason))
+                self.assertIn(f"tests ['{name}'] did not pass", [text for row in report["rows"] for text in row["reasons"]])
+                self.assertNotIn("mixed", next(iter(report["targets"].values())))
+
+    def test_a_line_that_holds_many_names_costs_the_judge_its_length(self):
+        """A line another writer wrote can hold `test ` and ` ...` many times, as a case that prints a nested
+        run's lines as one does. `named_on` reads each `test ` for the ` ...` within the reach of the longest name
+        sought, so the names it yields grow with the line's length and not with the pairs of its `test ` and
+        ` ...`. A case whose name stands behind such text is found all the same."""
+        plain = UNRELATED[0]
+        many = "campaign dispose: " + "saw test nested::case ... ok, " * 400
+        text = self.written_into(plain, f"{many}\n{many}test {plain} ... ok\n")
+        yielded, original = [], select_tests.named_on
+
+        def counting(*arguments):
+            for found in original(*arguments):
+                yielded.append(found)
+                yield found
+
+        summaries = select_tests.parse_summaries(text)
+        with unittest.mock.patch.object(select_tests, "named_on", counting):
+            select_tests.read_mixed(text, summaries, {"kestrike": (set(ORDINARY_RUNNABLE), set(ORDINARY_IGNORED))})
+        self.assertEqual(summaries["kestrike"]["mixed"], [plain])
+        fit = (len(plain) + len(" - should panic ...")) // len(" ...")
+        self.assertLessEqual(len(yielded), (2 * many.count("test ") + 1) * fit,
+                             "each `test ` yields at most the names that end within the longest name sought")
+        code, report = self.ordinary(output=text)
+        self.assertEqual((code, report["reason"]), (0, None))
+        self.assertEqual(report["targets"]["kestrike"]["mixed"], [plain])
+
+    def test_text_ahead_of_a_listed_name_a_header_or_in_a_summary_refuses_the_run(self):
+        """The judge reads a mixed outcome line and no other mixed line. A listing line is one write of libtest, so
+        another writer's text can stand ahead of a listed name alone: the listing then names a test the run does
+        not execute, or lacks a required control. A target header with text ahead of it is no header, so the
+        target's lines count for the target ahead of it, and a summary with text in it is malformed. Each run is
+        refused."""
+        control, plain = REQUIRED["tests"][0], UNRELATED[0]
+
+        def listed(name):
+            return listing(ORDINARY_RUNNABLE + ORDINARY_IGNORED, ORDINARY_HEADER).replace(f"{name}: test\n", f"warning: unused{name}: test\n")
+
+        def judged(*files):
+            return self.select("run", "--cfg", "ordinary", "--crate", "kestrike", "--target", "kestrike", *files,
+                               "--ignored", self.file("ignored", listing(ORDINARY_IGNORED, ORDINARY_HEADER)), "--exit", "0")
+
+        whole = ("--list", self.file("whole", listing(ORDINARY_RUNNABLE + ORDINARY_IGNORED, ORDINARY_HEADER)))
+        for name, code, reason in (
+            (plain, 4, f"kestrike executed tests outside the listing ['{plain}']"),
+            (control, 1, f"kestrike omits required controls ['{control}']"),
+        ):
+            with self.subTest(listed=name):
+                self.assertEqual(listed(name).count("warning: unused"), 1)
+                found, report = judged("--list", self.file("mixed", listed(name)), "--output", self.file("output", ordinary_run()))
+                self.assertEqual((found, report["reason"]), (code, reason))
+        worker = f"{WORKER_HEADER}\n{outcomes(WORKER_CASES, WORKER_IGNORED)}{summary(len(WORKER_CASES), 0, len(WORKER_IGNORED))}\n"
+        both = ["run", "--cfg", "ordinary", "--crate", "kestrike", "--target", "kestrike", "--target", "sim_worker",
+                "--list", self.file("l", listing(ORDINARY_RUNNABLE + ORDINARY_IGNORED, ORDINARY_HEADER)
+                                    + listing(WORKER_CASES + WORKER_IGNORED, WORKER_HEADER)),
+                "--ignored", self.file("i", listing(ORDINARY_IGNORED, ORDINARY_HEADER) + listing(WORKER_IGNORED, WORKER_HEADER)),
+                "--exit", "0"]
+        code, report = self.select(*both, "--output", self.file("o", ordinary_run() + worker))
+        self.assertEqual(code, 0, report)
+        code, report = self.select(*both, "--output", self.file("o", ordinary_run() + "campaign dispose" + worker))
+        self.assertEqual((code, report["reason"]), (4, "kestrike produced 2 summaries"))
+        mixed = ordinary_run().replace("test result: ok. ", "test result: campaign disposeok. ")
+        self.assertNotEqual(mixed, ordinary_run())
+        code, report = judged(*whole, "--output", self.file("output", mixed))
+        self.assertEqual(code, 4, report)
+        self.assertIn("malformed summary in kestrike", report["reason"])
 
     def test_strips_cargo_color_from_every_input(self):
         def colored(text):
