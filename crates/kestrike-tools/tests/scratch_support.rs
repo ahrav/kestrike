@@ -310,7 +310,9 @@ fn the_guards_refuse_a_shared_root_until_narrow_clears_its_write_bits() {
     assert!(shared.contains(&root), "{shared:?}");
     let reached = format!(
         "is reached through {}, which is writable by its group or by other users and has no sticky bit",
-        root.display()
+        fs::canonicalize(&root)
+            .expect("the root resolves")
+            .display()
     );
     let refused = probe(&root);
     assert_eq!(refused.code, Some(2), "{}", refused.stderr);

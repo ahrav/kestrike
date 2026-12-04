@@ -117,7 +117,11 @@ pub const GAMEDAY_RUN: &str =
 fn a_game_day_input_push_runs_the_isolated_self_test_and_its_failure_blocks() {
     let fx = Fixture::new();
     let cases = "crates/kestrike-tools/tests/gameday_judge.rs";
-    let target = fx.top.join("target/tools").to_string_lossy().into_owned();
+    let target = fs::canonicalize(&fx.top)
+        .expect("the checkout's top resolves")
+        .join("target/tools")
+        .to_string_lossy()
+        .into_owned();
     let head = fx.commit(&[("verification/readiness/gamedays.json", "{}\n")]);
     assert_eq!(fx.push(&[(&head, &fx.base)]).code, Some(0));
     assert!(
