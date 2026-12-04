@@ -449,15 +449,6 @@ pub(crate) fn crosses(state: &Path, path: &Path) -> std::io::Result<bool> {
     Ok(false)
 }
 
-fn settled(
-    binder: &dyn Owner,
-    serial: &str,
-    whole: Option<&Recorded>,
-    timed: (&mut dyn FnMut() -> Option<u64>, u64),
-) -> (String, Result<(), String>) {
-    settled_on(binder, serial, whole, timed, (kernel_read, unrecorded_read))
-}
-
 pub(crate) fn settled_on(
     binder: &dyn Owner,
     serial: &str,
@@ -547,7 +538,7 @@ fn released(
     whole: Option<&Recorded>,
     timed: (&mut dyn FnMut() -> Option<u64>, u64),
 ) -> bool {
-    let settled = settled(binder, serial, whole, timed);
+    let settled = settled_on(binder, serial, whole, timed, (kernel_read, unrecorded_read));
     released_by(settled, &mut std::io::stdout().lock())
 }
 

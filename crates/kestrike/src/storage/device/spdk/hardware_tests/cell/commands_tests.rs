@@ -627,13 +627,21 @@ fn a_superseded_owner_ends_with_its_refusal_and_hands_nothing_back() {
         assert_eq!(super::exercise::opening(state, 1, &base), Ok(None));
         plant(state);
         let before = standing();
+        let files = tree(state);
         assert!(
             before.0.is_some() && before.2,
             "{code}: the record and the mark stand"
         );
         let teardowns = std::cell::Cell::new(0);
         let teardown = |()| {
-            assert!(OwnerLock::acquire(state).is_err(), "the lock is held");
+            let held = OwnerLock::acquire(state)
+                .map(drop)
+                .map_err(|error| error.kind());
+            assert_eq!(
+                held,
+                Err(std::io::ErrorKind::WouldBlock),
+                "the lock is held"
+            );
             teardowns.set(teardowns.get() + 1);
             Ok(())
         };
@@ -643,6 +651,14 @@ fn a_superseded_owner_ends_with_its_refusal_and_hands_nothing_back() {
         let published = published.map(|(opening, _)| (opening.open, opening.reason_code));
         assert_eq!(published, Some((Opened::Refused, code.to_owned())));
         assert_eq!(standing(), before, "{code}");
+        let open = state.join(record_name("open", 1));
+        let after: Vec<_> = (tree(state).into_iter())
+            .filter(|(path, ..)| *path != open)
+            .collect();
+        assert_eq!(
+            after, files,
+            "{code}: the state directory beside the open record"
+        );
         assert!(
             OwnerLock::acquire(state).is_ok(),
             "{code}: the lock is free"
@@ -2838,7 +2854,7 @@ fn the_read_behind_a_release_with_no_record_holds_the_opened_node_to_the_held_se
         "        },\n",
     );
     assert_eq!(settled.matches(fallback).count(), 1);
-    let reads = "    settled_on(binder, serial, whole, timed, (kernel_read, unrecorded_read))\n";
+    let reads = "    let settled = settled_on(binder, serial, whole, timed, (kernel_read, unrecorded_read));\n";
     assert_eq!(settled.matches(reads).count(), 1);
     let scratch = Scratch::new();
     let sys = scratch.path().join("sys");
@@ -3013,6 +3029,22 @@ fn a_record_replaced_behind_the_settle_step_s_read_is_refused_by_stop_s_release(
     assert_eq!(std::fs::read_to_string(moved).unwrap(), UNRESTORED);
     let unrestored = (UNRESTORED.to_owned(), UNRESTORED.to_owned());
     assert_eq!(bound.overrides(), unrestored);
+
+    let source = include_str!("commands.rs");
+    let tokens = |text: &str| crate::oracle::guard_tests::tokens(text).concat();
+    let body = |from: &str| {
+        let text = &source[source.find(from).unwrap()..];
+        tokens(&text[..text.find("\n}\n").unwrap()])
+    };
+    let settle = body("\npub(crate) fn settled_on(");
+    let whole = "letwhole=caller.or(read.as_ref());";
+    assert_eq!(settle.matches(whole).count(), 1, "{settle}");
+    let stop = body("\npub(crate) fn stop_by(");
+    let release = "released(&*binder,serial,None,(&mutclock_us,limit))";
+    assert_eq!(stop.matches(release).count(), 1, "{stop}");
+    let owner = body("pub(crate) trait Owner: Steps {");
+    assert!(owner.ends_with("->Result<Recorded,String>;"), "{owner}");
+    assert!(!source.contains("releases_whole"));
 }
 
 #[test]
@@ -5647,7 +5679,7 @@ struct Told<'h>(
 
 struct Recording<'h> {
     ran: Vec<Vec<String>>,
-    shown: Vec<String>,
+    shown: Vec<(String, std::path::PathBuf, u64)>,
     stopped: Vec<String>,
     launch: &'h dyn Fn() -> Result<(), Unlaunched>,
 }
@@ -5684,8 +5716,9 @@ impl super::units::Runner for Recording<'_> {
         Ok(9 * 1_000_000)
     }
 
-    fn shows(&mut self, unit: &str, _: &Path, _: u64) -> Result<bool, String> {
-        self.shown.push(unit.to_owned());
+    fn shows(&mut self, unit: &str, state: &Path, ordinal: u64) -> Result<bool, String> {
+        self.shown
+            .push((unit.to_owned(), state.to_owned(), ordinal));
         Ok(true)
     }
 }
@@ -5751,13 +5784,14 @@ fn start_submits_one_unit_with_its_kind_s_variables_once_and_unwinds_that_unit()
     let ordinal: Vec<_> = ordinal.collect();
     assert_eq!(ordinal, ["--setenv=KESTRIKE_CELL_ORDINAL=1"], "{words:?}");
     let at = words.iter().position(|word| word == "/opt/cell/cell-tests");
-    let lane = at.map(|at| &words[at + 1..at + 3]);
+    let lane = at.and_then(|at| words.get(at + 1..at + 3));
     assert_eq!(
         lane,
         Some(&["--exact".to_owned(), PAIRED_CASE.to_owned()][..]),
         "{words:?}"
     );
-    assert_eq!(units.shown, [unit], "shows names the submitted unit");
+    let shown = [(unit.to_owned(), bound.state.clone(), 1)];
+    assert_eq!(units.shown, shown, "shows names the submitted unit");
     assert_eq!(units.stopped, [unit], "the unwind stops the submitted unit");
     assert_eq!(
         bound.record(),
@@ -5766,6 +5800,27 @@ fn start_submits_one_unit_with_its_kind_s_variables_once_and_unwinds_that_unit()
     );
     let released = released_steps(&steps);
     assert_eq!(released, ["release whole"], "{:?}", steps.borrow());
+
+    let bound = Bound::on("nvme");
+    let (base, binding) = admitted_on(&bound);
+    let steps = std::rc::Rc::default();
+    let binder = paired(&bound, &steps);
+    let mut units = Recording::new(&launch);
+    let exit = submitted(
+        &var,
+        &binder,
+        (&base, 1, executable),
+        (SERIAL, Some(&binding)),
+        &mut units,
+        &|| None,
+    );
+    assert_eq!(exit, 1, "an unreadable clock");
+    assert!(units.stopped.is_empty(), "{:?}", units.stopped);
+    assert!(released_steps(&steps).is_empty(), "{:?}", steps.borrow());
+    assert!(
+        bound.record().is_some(),
+        "an unreadable clock releases nothing"
+    );
 }
 
 fn released_steps(steps: &std::rc::Rc<std::cell::RefCell<Vec<&'static str>>>) -> Vec<&'static str> {
