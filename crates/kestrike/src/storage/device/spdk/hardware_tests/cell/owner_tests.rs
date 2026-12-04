@@ -2771,10 +2771,11 @@ fn a_checkpoint_written_under_another_prefix_is_not_loaded() {
         keys: 2 * shape().keys,
         ..shape()
     };
-    assert_ne!(
-        wider.layout().unwrap().units,
-        shape().layout().unwrap().units
-    );
+    // `Layout` is four-byte aligned, so each `units` is copied out before the comparison takes its
+    // reference.
+    let wide = wider.layout().unwrap().units;
+    let narrow = shape().layout().unwrap().units;
+    assert_ne!(wide, narrow);
     for wiped in [false, true] {
         let scratch = Scratch::new();
         let arena = shape().arena(TestPlatform::heap(4096));
