@@ -1046,7 +1046,7 @@ fn every_recorded_row_gives_the_script_s_outcome_or_its_stated_difference() {
             "every row runs for a user other than the superuser"
         );
     }
-    assert_eq!(rows.len(), 222);
+    assert_eq!(rows.len(), 242);
     for (name, _, _) in OTHERWISE {
         let named = rows.iter().filter(|row| row.name == name).count();
         assert_eq!(named, 1, "the row {name} stands once");
@@ -1816,7 +1816,7 @@ fn each_accelerator_a_run_names_is_one_a_measurement_admits() {
 fn the_recorded_documents_first_member_names_its_recording() {
     const COMMIT: &str = "at commit 1859e27627db57b342bc9350aa97f05c0f4ba745,";
     const INTERPRETER: &str = "under Python 3.9.25 (Unicode 13.0.0) started as python3 -I -B";
-    const RECORDER: &str = "e194f9ed8eb38948de4435d5ef58d2da251e20b334e1388550cb5aaec166b6e3";
+    const RECORDER: &str = "14734e1a03f200a9d3e0abe62c63e53c637ec851627d55c6318b230d25515e56";
     let (key, value) = document()
         .iter()
         .next()
