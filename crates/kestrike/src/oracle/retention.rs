@@ -57,7 +57,7 @@
 use super::action::ActionKind;
 use super::candidates::landings;
 use super::coverage::Cover;
-use super::ids::{CutId, OpId, Ordinal, Tenure};
+use super::ids::{CutId, KeyId, OpId, Ordinal, Tenure};
 use super::key_model::expired;
 use super::ledger::REVIVED;
 use super::obligation::Obligation;
@@ -184,6 +184,18 @@ fn would_revoke(
         && precedes(rows, row, publication, segment, log)
 }
 
+fn selects_published(used: &Row, key: Option<KeyId>) -> bool {
+    let reads = used.kind == ActionKind::Lookup
+        && matches!(used.outcome, Some(Outcome::Hit | Outcome::Expired))
+        && used.acquired_key() == key;
+    let recorded = matches!(
+        used.kind,
+        ActionKind::Restore | ActionKind::Expire | ActionKind::Evict
+    ) && used.records_event()
+        && used.key() == key;
+    reads || recorded
+}
+
 /// A hit or expired lookup, recorded restore, or recorded expiry or
 /// eviction of a label with a publication that may take hold, covered by
 /// invalidation `row`, rules out `row` taking effect in `segment` when the
@@ -203,15 +215,7 @@ fn omission_forced(
     let covered_in = covered
         .map(|covered| segments(rows, covered, log).map_or(log.domain(covered), |(low, _)| low));
     rows.iter().any(|used| {
-        let reads = used.kind == ActionKind::Lookup
-            && matches!(used.outcome, Some(Outcome::Hit | Outcome::Expired))
-            && used.acquired_key() == row.key();
-        let recorded = matches!(
-            used.kind,
-            ActionKind::Restore | ActionKind::Expire | ActionKind::Evict
-        ) && used.records_event()
-            && used.key() == row.key();
-        if !(reads || recorded) {
+        if !selects_published(used, row.key()) {
             return false;
         }
         let used_in = log.tag(used);
@@ -610,16 +614,10 @@ impl Member<'_> {
     }
 
     fn used(&self, row: &Row) -> bool {
-        match row.kind {
-            ActionKind::Lookup => {
-                matches!(row.outcome, Some(Outcome::Hit | Outcome::Expired)) && self.names_hit(row)
-            }
-            ActionKind::Restore
-            | ActionKind::Expire
-            | ActionKind::Evict
-            | ActionKind::VisibilityEnded => row.records_event() && self.names(row),
-            _ => false,
-        }
+        let key = self.entry.key();
+        let ended =
+            row.kind == ActionKind::VisibilityEnded && row.records_event() && row.key() == key;
+        (selects_published(row, key) || ended) && row.label == self.entry.label
     }
 
     fn held_while(
