@@ -382,6 +382,14 @@ fn a_bring_up_that_ended_elsewhere_than_the_hold_at_its_tenure_drops_nothing() {
             });
             assert_eq!((fallen, requests(&store)), (Fallback::Kept, at), "{exit:?}");
             assert_eq!(unbrought.exit, exit);
+            let held = unbrought
+                .unpublished
+                .as_ref()
+                .and_then(|status| status.entry);
+            assert!(
+                held.is_some_and(|entry| entry.held_load()),
+                "{exit:?}: the held status comes back before any request"
+            );
         }
         assert_eq!(shard_now(&store), bumped(before));
         unbrought.exit = hold;
