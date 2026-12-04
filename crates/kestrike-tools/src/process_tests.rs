@@ -388,8 +388,8 @@ fn a_command_name_with_a_parenthesis_and_a_space_is_read() {
 /// The probe reads a procfs whose `self/status` holds an `NStgid` line of this process's id alone, before
 /// it reads the leader's record: a view that names another id, more than one id or none ends each read
 /// with an error that names `self/status`, whether the leader's record is present or gone; in the
-/// process's own view a gone record is a reaped leader, and a failed read of either file keeps its kind
-/// and names its own path.
+/// process's own view a gone record of an id that names no child of this process is a reaped leader,
+/// and a failed read of either file keeps its kind and names its own path.
 #[test]
 fn a_procfs_of_another_pid_namespace_is_refused_and_each_error_names_its_path() {
     use super::{Leader, leader_under};
@@ -517,7 +517,6 @@ fn a_leader_that_outlives_sigterm_is_killed_as_the_stop_s_values_say() {
     assert!(matches!(stopped, super::GroupStopped::Reaped(_)));
 }
 
-/// A leader whose state file is gone was reaped by a wait outside the stop, which then sends no signal.
 #[test]
 fn a_leader_reaped_elsewhere_ends_the_stop_with_no_signal() {
     let mut child = group_leader("exit 0");
@@ -536,7 +535,7 @@ fn a_leader_reaped_elsewhere_ends_the_stop_with_no_signal() {
 #[test]
 fn a_failed_signal_an_empty_group_and_a_reap_past_its_bound() {
     let mut child = ignoring_term();
-    let group = pid_of(&child);
+    let pinned = Pinned::child(&child);
     let mut sent = Vec::new();
     let mut failing = |at: libc::pid_t, signal: i32| {
         sent.push(signal);
@@ -549,14 +548,8 @@ fn a_failed_signal_an_empty_group_and_a_reap_past_its_bound() {
     let error = stop_sending(&mut child, &stop, &mut failing).expect_err("the signal fails");
     assert_eq!(error.raw_os_error(), Some(libc::EPERM));
     assert_eq!(sent, [libc::SIGTERM, libc::SIGKILL]);
-    assert_eq!(
-        super::leader(child.id()).expect("the state reads"),
-        super::Leader::Reaped
-    );
-    assert!(
-        std::fs::metadata(format!("/proc/{group}")).is_err(),
-        "the child is reaped"
-    );
+    assert!(pinned.reaped(), "the child is reaped");
+    pinned.released();
 
     let mut child = group_leader("exit 3");
     let state = super::leader_left_within(child.id(), WAIT, PAUSE, &|| false);
@@ -658,7 +651,7 @@ fn orphaned_member(scratch: &Path) -> (Held, Member) {
 fn a_failed_signal_while_the_leader_is_a_zombie_still_kills_its_group() {
     let scratch = crate::paths::tests::Scratch::new("zombie-group");
     let (mut child, member) = orphaned_member(&scratch.0);
-    let pid = child.id();
+    let (pid, pinned) = (child.id(), Pinned::child(&child));
     let mut sent = Vec::new();
     let mut send = |group: libc::pid_t, signal: i32| {
         sent.push((signal, super::leader(pid).expect("the state reads")));
@@ -669,7 +662,8 @@ fn a_failed_signal_while_the_leader_is_a_zombie_still_kills_its_group() {
     };
     let stop = super::GroupStop::new(WAIT, None, Some(WAIT), PAUSE);
     let error = stop_sending(&mut child, &stop, &mut send).expect_err("the signal fails");
-    let reaped = !Path::new(&format!("/proc/{pid}")).exists();
+    let reaped = pinned.reaped();
+    pinned.released();
     let killed = member.gone(GONE, LIFETIME);
     assert_eq!(error.raw_os_error(), Some(libc::EPERM));
     assert_eq!(
@@ -2696,35 +2690,31 @@ fn held_ended(pid: u32) -> super::Held {
         .unwrap_or(super::Held::Running)
 }
 
-/// `state_letter` searches from the right because the command name can contain `)`.
-fn state_letter(pid: u32) -> Option<u8> {
-    let stat = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
-    let close = stat.iter().rposition(|&byte| byte == b')')?;
-    stat.get(close + 2).copied()
-}
-
 /// `held` reports `Ended(code)` for a normal exit. A child that is running or stopped by `SIGSTOP`
-/// yields `Running`; a child killed by `SIGKILL` yields the negated signal number; and a reaped child
-/// yields `Gone`. Two reads in a row give the same end, and a subsequent `try_wait` reaps the child and
-/// returns its status.
+/// yields `Running`; a child killed by `SIGKILL` yields the negated signal number. Two reads in a row
+/// give the same end, and a subsequent `try_wait` reaps the child and returns its status. The id 1
+/// names a process that is never a child of this one, so `held` yields `Gone` for it.
 #[test]
 fn the_kernel_s_answer_for_a_child_names_its_end_and_leaves_its_status_for_the_reap() {
     use super::Held as Kernel;
+    assert_eq!(super::held(1).expect("the kernel answers"), Kernel::Gone);
     for code in [0, 7] {
         let mut child = Held(group_leader(&format!("exit {code}")));
-        let pid = child.id();
+        let (pid, pinned) = (child.id(), Pinned::child(&child));
         assert_eq!(held_ended(pid), Kernel::Ended(code));
         assert_eq!(
             super::held(pid).expect("the kernel answers"),
             Kernel::Ended(code),
             "a second read finds the status the first one left"
         );
+        assert!(!pinned.reaped(), "two reads left the child unreaped");
         let status = child.try_wait().expect("the wait runs");
         assert_eq!(status.and_then(|status| status.code()), Some(code));
-        assert_eq!(super::held(pid).expect("the kernel answers"), Kernel::Gone);
+        assert!(pinned.reaped(), "the wait reaped the child");
+        pinned.released();
     }
     let mut child = Held(group_leader("exec sleep 120"));
-    let pid = child.id();
+    let (pid, pinned) = (child.id(), Pinned::child(&child));
     assert_eq!(
         super::held(pid).expect("the kernel answers"),
         Kernel::Running
@@ -2737,7 +2727,11 @@ fn the_kernel_s_answer_for_a_child_names_its_end_and_leaves_its_status_for_the_r
     let stopping = unsafe { libc::kill(pid_of(&child), libc::SIGSTOP) };
     assert_eq!(stopping, 0, "the child the case holds takes SIGSTOP");
     let start = Instant::now();
-    while state_letter(pid) != Some(b'T') {
+    let stopped = || {
+        let record = Stat::read(pid_of(&child)).ok().flatten();
+        record.is_some_and(|record| record.state == b'T')
+    };
+    while !stopped() {
         assert!(start.elapsed() < WAIT, "the child stops within {WAIT:?}");
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -2757,7 +2751,8 @@ fn the_kernel_s_answer_for_a_child_names_its_end_and_leaves_its_status_for_the_r
         status.and_then(|status| status.signal()),
         Some(libc::SIGKILL)
     );
-    assert_eq!(super::held(pid).expect("the kernel answers"), Kernel::Gone);
+    assert!(pinned.reaped(), "the wait reaped the child");
+    pinned.released();
 }
 
 /// `reported` returns `Running` when `signal` is zero. An exit carries its code and a fatal signal its
@@ -2769,6 +2764,7 @@ fn a_report_reads_as_an_end_only_for_an_exit_or_a_fatal_signal() {
     let child = libc::SIGCHLD;
     for (signal, code, status, read) in [
         (0, 0, 0, Kernel::Running),
+        (0, libc::CLD_EXITED, 3, Kernel::Running),
         (child, libc::CLD_EXITED, 0, Kernel::Ended(0)),
         (child, libc::CLD_EXITED, 3, Kernel::Ended(3)),
         (child, libc::CLD_KILLED, libc::SIGKILL, Kernel::Ended(-9)),
@@ -2797,13 +2793,20 @@ fn a_leader_whose_state_file_is_hidden_reads_as_the_kernel_holds_it() {
     let elsewhere = stat_line("sh", &stat_fields("S", own + 1, pid, 1));
     std::fs::write(record.join("stat"), elsewhere).expect("written");
     assert_eq!(read(), Leader::Reaped, "a record that names another parent");
-    std::fs::remove_dir_all(&record).expect("removed");
+    std::fs::remove_file(record.join("stat")).expect("removed");
     assert_eq!(read(), Leader::Running, "the record is hidden again");
+    let pinned = Pinned::child(&child);
     child.kill().expect("the child is killed");
     assert_eq!(held_ended(pid), super::Held::Ended(-libc::SIGKILL));
     assert_eq!(read(), Leader::Exited, "an ended child held unreaped");
     child.wait().expect("the child is reaped");
-    assert_eq!(read(), Leader::Reaped, "a reaped child");
+    assert!(pinned.reaped(), "the wait reaped the child");
+    pinned.released();
+    assert_eq!(
+        leader_under(&root.0, 1, own).expect("the state reads"),
+        Leader::Reaped,
+        "an id with no record that names no child of this process"
+    );
 }
 
 /// A group member can outlive the leader and ignore `SIGTERM`. With the exited leader's `stat` hidden,
@@ -2813,20 +2816,63 @@ fn an_exited_leader_whose_state_file_is_hidden_still_gets_its_group_signalled() 
     let scratch = crate::paths::tests::Scratch::new("hidden-group");
     let root = hiding("hidden-view");
     let (mut child, member) = orphaned_member(&scratch.0);
+    let pid = pid_of(&child);
     let mut sent = Vec::new();
     let mut send = |group: libc::pid_t, signal: i32| {
-        sent.push(signal);
+        sent.push((group, signal, waitable(pid, false)));
         super::signal_group(group, signal)
     };
     let stop = super::GroupStop::new(WAIT, None, Some(WAIT), PAUSE);
     let kill = &mut std::process::Child::kill;
     let stopped = super::stop_with(&mut child, &stop, &root.0, &mut send, kill);
     let killed = member.gone(GONE, LIFETIME);
-    assert_eq!(sent, [libc::SIGTERM, libc::SIGKILL]);
+    let unreaped = Some(true);
+    assert_eq!(
+        sent,
+        [
+            (pid, libc::SIGTERM, unreaped),
+            (pid, libc::SIGKILL, unreaped)
+        ],
+        "each signal goes to the leader's group while the kernel holds the ended leader"
+    );
     assert_eq!(killed, Ok(()), "the member is killed");
     assert!(
         matches!(stopped, Ok(super::GroupStopped::Reaped(status)) if status.code() == Some(0)),
         "the stop reaps the leader: {stopped:?}"
+    );
+}
+
+/// A record that names another parent reads as reaped while the child it was written for runs. The
+/// stop returns `InvalidData` and leaves the group and child untouched: the PID may identify a process
+/// outside the stop's control.
+#[test]
+fn a_leader_that_reads_as_reaped_while_its_child_runs_gets_no_signal() {
+    let root = hiding("reaped-view");
+    let mut child = Held(group_leader("exec sleep 120"));
+    let record = root.0.join(child.id().to_string());
+    std::fs::create_dir(&record).expect("made");
+    let elsewhere = stat_line(
+        "sh",
+        &stat_fields("S", std::process::id() + 1, child.id(), 1),
+    );
+    std::fs::write(record.join("stat"), elsewhere).expect("written");
+    let (mut sent, mut kills) = (Vec::new(), 0);
+    let mut send = |_: libc::pid_t, signal: i32| {
+        sent.push(signal);
+        Ok(true)
+    };
+    let mut kill = |_: &mut std::process::Child| {
+        kills += 1;
+        Ok(())
+    };
+    let stop = super::GroupStop::new(WAIT, None, None, PAUSE);
+    let stopped = super::stop_with(&mut child, &stop, &root.0, &mut send, &mut kill);
+    let error = stopped.expect_err("a running child whose leader reads as reaped is a fault");
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+    assert_eq!((sent, kills), (Vec::new(), 0));
+    assert!(
+        matches!(child.try_wait(), Ok(None)),
+        "the child runs on, unreaped"
     );
 }
 
@@ -2843,12 +2889,14 @@ fn lingerer(alive: &Path) -> Held {
     Held(leader.expect("the leader starts"))
 }
 
-/// `unbounded` runs a stop with a grace of 50 ms and an unbounded reap on a thread of its own and
-/// returns `Some(result)` if the thread reports a result within [`WAIT`]. On timeout, `unbounded`
-/// removes `alive`, which ends the child, so the waiting stop returns before `unbounded` does.
+/// `unbounded` runs a stop with a grace of 50 ms and an unbounded reap on a thread of its own, with a
+/// second grace where `second` is true, and returns `Some(result)` if the thread reports a result
+/// within [`WAIT`]. On timeout, `unbounded` removes `alive`, which ends the child, so the waiting stop
+/// returns before `unbounded` does.
 fn unbounded(
     child: &mut std::process::Child,
     alive: &Path,
+    second: bool,
     send: &mut (dyn FnMut(libc::pid_t, i32) -> std::io::Result<bool> + Send),
     kill: &mut (dyn FnMut(&mut std::process::Child) -> std::io::Result<()> + Send),
 ) -> Option<std::io::Result<super::GroupStopped>> {
@@ -2856,6 +2904,11 @@ fn unbounded(
         let (done, returned) = std::sync::mpsc::channel();
         scope.spawn(move || {
             let stop = super::GroupStop::new(Duration::from_millis(50), None, None, PAUSE);
+            let stop = if second {
+                stop.with_second_grace()
+            } else {
+                stop
+            };
             done.send(super::stop_with(
                 child,
                 &stop,
@@ -2866,7 +2919,7 @@ fn unbounded(
         });
         let result = returned.recv_timeout(WAIT).ok();
         if result.is_none() {
-            std::fs::remove_dir_all(alive).expect("the child's directory is removed");
+            std::fs::remove_dir(alive).expect("the child's directory is removed");
         }
         result
     })
@@ -2878,8 +2931,9 @@ fn refusal(code: i32) -> std::io::Error {
 
 /// A caller may lack permission to signal a leader that runs under another user id. With the group's
 /// signals and the leader's own `SIGKILL` refused, the stop returns the first refusal while the child
-/// continues running. When the leader receives `SIGKILL`, the stop reaps the child before it returns
-/// that refusal.
+/// continues running. A stop with a bounded reap returns that refusal before the bound passes. When
+/// the leader receives `SIGKILL`, the stop reaps the child before it returns that refusal. The stop's
+/// final `try_wait` reaps the leader if the leader exits between the `SIGKILL` refusal and that call.
 #[test]
 fn a_stop_whose_signals_are_refused_returns_its_first_error() {
     let scratch = crate::paths::tests::Scratch::new("refused-stop");
@@ -2889,6 +2943,7 @@ fn a_stop_whose_signals_are_refused_returns_its_first_error() {
     let stopped = unbounded(
         &mut child,
         &alive,
+        false,
         &mut |_, signal| {
             sent.push(signal);
             Err(refusal(libc::EPERM))
@@ -2913,20 +2968,78 @@ fn a_stop_whose_signals_are_refused_returns_its_first_error() {
 
     let alive = scratch.0.join("killed");
     let mut child = lingerer(&alive);
+    let pinned = Pinned::child(&child);
     let stopped = unbounded(
         &mut child,
         &alive,
+        false,
         &mut |_, _| Err(refusal(libc::EPERM)),
         &mut std::process::Child::kill,
     );
     let stopped = stopped.expect("the stop returns once the killed child is reaped");
     let error = stopped.expect_err("the refused signal is the stop's error");
     assert_eq!(error.raw_os_error(), Some(libc::EPERM));
-    assert_eq!(
-        waitable(pid_of(&child), false),
-        None,
+    assert!(
+        pinned.reaped(),
         "the stop reaped the child before it returned"
     );
+    pinned.released();
+    let status = child.try_wait().expect("the wait runs");
+    let status = status.expect("the stop holds the child's status");
+    assert_eq!(status.signal(), Some(libc::SIGKILL));
+
+    let bounded = super::GroupStop::new(WAIT, None, Some(WAIT), PAUSE);
+    let alive = scratch.0.join("bounded");
+    let mut child = lingerer(&alive);
+    let mut kills = 0;
+    let start = Instant::now();
+    let stopped = super::stop_with(
+        &mut child,
+        &bounded,
+        Path::new("/proc"),
+        &mut |_, _| Err(refusal(libc::EPERM)),
+        &mut |_| {
+            kills += 1;
+            Err(refusal(libc::EACCES))
+        },
+    );
+    let took = start.elapsed();
+    let error = stopped.expect_err("the refused signal is the stop's error");
+    assert_eq!(error.raw_os_error(), Some(libc::EPERM));
+    assert_eq!(kills, 1);
+    assert!(
+        took < WAIT / 3,
+        "the stop returned {took:?} after its start, where its reap's bound is {WAIT:?}"
+    );
+    assert!(
+        matches!(child.try_wait(), Ok(None)),
+        "the child runs on, unreaped"
+    );
+    child.kill().expect("the case kills its child");
+    child.wait().expect("the case reaps its child");
+
+    let alive = scratch.0.join("ended");
+    let mut child = lingerer(&alive);
+    let pinned = Pinned::child(&child);
+    let stopped = super::stop_with(
+        &mut child,
+        &bounded,
+        Path::new("/proc"),
+        &mut |_, _| Err(refusal(libc::EPERM)),
+        &mut |child| {
+            child.kill()?;
+            let ended = held_ended(child.id());
+            assert_eq!(ended, super::Held::Ended(-libc::SIGKILL));
+            Err(refusal(libc::EACCES))
+        },
+    );
+    let error = stopped.expect_err("the refused signal is the stop's error");
+    assert_eq!(error.raw_os_error(), Some(libc::EPERM));
+    assert!(
+        pinned.reaped(),
+        "the wait behind the refusal reaped the ended child"
+    );
+    pinned.released();
     let status = child.try_wait().expect("the wait runs");
     let status = status.expect("the stop holds the child's status");
     assert_eq!(status.signal(), Some(libc::SIGKILL));
@@ -2935,8 +3048,10 @@ fn a_stop_whose_signals_are_refused_returns_its_first_error() {
 /// `killpg` succeeds when one member of the group takes the signal, so a group signal that succeeds
 /// can leave the leader running. Here each group signal reports success and delivers nothing. When the
 /// leader's own `SIGKILL` is refused, the stop returns that refusal while the child continues running.
-/// When it is delivered, the stop reaps the killed leader. When it finds the leader reaped by another
-/// wait, `ESRCH`, the stop reports `ReapedElsewhere`.
+/// When the leader receives `SIGKILL`, the stop reaps it. If the leader-directed signal returns
+/// `ESRCH`, the stop returns that error while the leader still runs. If the leader has ended, the stop
+/// returns its reaped status. If the leader has already exited, the stop returns its exit status
+/// directly.
 #[test]
 fn an_unbounded_reap_follows_a_sigkill_to_the_leader_itself() {
     let scratch = crate::paths::tests::Scratch::new("own-kill");
@@ -2946,6 +3061,7 @@ fn an_unbounded_reap_follows_a_sigkill_to_the_leader_itself() {
     let stopped = unbounded(
         &mut child,
         &alive,
+        false,
         &mut |_, signal| {
             sent.push(signal);
             Ok(true)
@@ -2973,6 +3089,7 @@ fn an_unbounded_reap_follows_a_sigkill_to_the_leader_itself() {
     let stopped = unbounded(
         &mut child,
         &alive,
+        false,
         &mut |_, signal| {
             sent.push(signal);
             Ok(true)
@@ -2986,16 +3103,115 @@ fn an_unbounded_reap_follows_a_sigkill_to_the_leader_itself() {
     );
     assert_eq!(sent, [libc::SIGTERM, libc::SIGKILL]);
 
-    let alive = scratch.0.join("elsewhere");
+    let alive = scratch.0.join("unfound");
     let mut child = lingerer(&alive);
-    let stopped = unbounded(&mut child, &alive, &mut |_, _| Ok(true), &mut |child| {
-        child.kill()?;
-        reap_outside(pid_of(child));
+    let mut kills = 0;
+    let stopped = unbounded(&mut child, &alive, false, &mut |_, _| Ok(true), &mut |_| {
+        kills += 1;
         Err(refusal(libc::ESRCH))
     });
-    let stopped = stopped.expect("the stop returns once its wait finds no child");
-    assert_eq!(
-        stopped.expect("a leader that is gone is no refusal"),
-        super::GroupStopped::ReapedElsewhere
+    let stopped = stopped.expect("the stop returns while the leader no signal found runs");
+    let error = stopped.expect_err("a leader that still runs behind ESRCH is a fault");
+    assert_eq!(error.raw_os_error(), Some(libc::ESRCH));
+    assert_eq!(kills, 2, "ahead of the reap and behind the error");
+    assert!(
+        matches!(child.try_wait(), Ok(None)),
+        "the child runs on, unreaped"
     );
+    child.kill().expect("the case kills its child");
+    child.wait().expect("the case reaps its child");
+
+    let alive = scratch.0.join("ended");
+    let mut child = lingerer(&alive);
+    let stopped = unbounded(
+        &mut child,
+        &alive,
+        false,
+        &mut |_, _| Ok(true),
+        &mut |child| {
+            child.kill()?;
+            let ended = held_ended(child.id());
+            assert_eq!(ended, super::Held::Ended(-libc::SIGKILL));
+            Err(refusal(libc::ESRCH))
+        },
+    );
+    let stopped = stopped.expect("the stop returns the status of the ended leader");
+    assert!(
+        matches!(stopped, Ok(super::GroupStopped::Reaped(status)) if status.signal() == Some(libc::SIGKILL)),
+        "{stopped:?}"
+    );
+
+    let alive = scratch.0.join("exited");
+    std::fs::create_dir(&alive).expect("made");
+    let mut child = Held(group_leader("exit 3"));
+    assert_eq!(held_ended(child.id()), super::Held::Ended(3));
+    let mut kills = 0;
+    let stopped = unbounded(&mut child, &alive, false, &mut |_, _| Ok(true), &mut |_| {
+        kills += 1;
+        Ok(())
+    });
+    let stopped = stopped.expect("the stop returns the status of the exited leader");
+    assert!(
+        matches!(stopped, Ok(super::GroupStopped::Reaped(status)) if status.code() == Some(3)),
+        "{stopped:?}"
+    );
+    assert_eq!(kills, 0, "an exited leader gets no signal of its own");
+}
+
+/// A signal that finds the group empty leads to the reap. With an unbounded reap, a leader that still
+/// runs after leaving its group receives `SIGKILL` at its own PID. The stop returns
+/// `GroupStopped::Reaped` with signal `SIGKILL` whether `SIGTERM` or the `SIGKILL` before the second
+/// grace finds the group empty.
+#[test]
+fn a_leader_that_runs_behind_an_empty_group_is_killed_ahead_of_an_unbounded_reap() {
+    let scratch = crate::paths::tests::Scratch::new("empty-group");
+    for (second, empty, signals) in [
+        (false, libc::SIGTERM, &[libc::SIGTERM][..]),
+        (true, libc::SIGKILL, &[libc::SIGTERM, libc::SIGKILL][..]),
+    ] {
+        let alive = scratch.0.join(format!("empty-{empty}"));
+        let mut child = lingerer(&alive);
+        let mut sent = Vec::new();
+        let stopped = unbounded(
+            &mut child,
+            &alive,
+            second,
+            &mut |_, signal| {
+                sent.push(signal);
+                Ok(signal != empty)
+            },
+            &mut std::process::Child::kill,
+        );
+        let stopped = stopped.expect("the stop returns once the killed leader is reaped");
+        assert!(
+            matches!(stopped, Ok(super::GroupStopped::Reaped(status)) if status.signal() == Some(libc::SIGKILL)),
+            "{empty}: {stopped:?}"
+        );
+        assert_eq!(sent, signals, "{empty}");
+    }
+}
+
+/// If adding the grace or reap bound to the monotonic clock reading overflows, the stop returns
+/// `InvalidInput` ahead of SIGTERM. The stop's cleanup then sends `SIGKILL` to the group and to the
+/// leader.
+#[test]
+fn a_bound_past_the_clock_s_range_is_refused_ahead_of_the_first_signal() {
+    let scratch = crate::paths::tests::Scratch::new("clock-range");
+    for (name, grace, reap) in [
+        ("grace", Duration::MAX, Some(WAIT)),
+        ("reap", WAIT, Some(Duration::MAX)),
+    ] {
+        let mut child = lingerer(&scratch.0.join(name));
+        let mut sent = Vec::new();
+        let mut send = |group: libc::pid_t, signal: i32| {
+            sent.push(signal);
+            super::signal_group(group, signal)
+        };
+        let stop = super::GroupStop::new(grace, None, reap, PAUSE);
+        let error = stop_sending(&mut child, &stop, &mut send).expect_err(name);
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{name}");
+        assert_eq!(sent, [libc::SIGKILL], "{name}");
+        let status = child.wait().expect("the case reaps its child");
+        assert_eq!(status.signal(), Some(libc::SIGKILL), "{name}");
+    }
 }
