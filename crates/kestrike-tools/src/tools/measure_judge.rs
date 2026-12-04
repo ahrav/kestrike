@@ -130,13 +130,14 @@ no absolute path from the directory it starts in. Before fio runs, the operator 
 each device's identity, that nothing else uses it and that no two share a block, and then runs
   fio --size=BYTES --output-format=json --output='FILE' './JOBFILE'
 Each name stays bound to the same verified disposable device, with nothing else using it, until fio
-exits. fio-shape refuses another release than fio-3.32, global options other than size alone at the
-span, a filename among them, jobs other than the job file's in count, order or name, a job whose
-error is not 0, whose options differ from the job file's in count, order, key or value or whose
-groupid is not its section's, a short or dropped transfer, an undriven side that moved, a driven
-side whose lat_ns.N is not its total_ios, a prefill whose bytes are not the span and a timed job
-outside the run-time bounds of measure-judge fio.
-It takes no --targets, exits as measure-judge fio does, reads the shape and devices
+exits. Of an output, fio-shape alone refuses a filename among the global options and a job whose
+groupid is not its section's. It shares its other refusals of an output with measure-judge fio,
+these among them: another release than fio-3.32, a global option other than size and filename, a
+size other than the span, jobs other than the job file's in count, order or name, a job whose error
+is not 0 or whose options differ from the job file's in count, order, key or value, a short or
+dropped transfer, an undriven side that moved, a driven side whose lat_ns.N is not its total_ios, a
+prefill whose bytes are not the span and a timed job outside the run-time bounds of measure-judge
+fio. It takes no --targets, exits as measure-judge fio does, reads the shape and devices
 files up to 1 MiB, and exits 1 for what measure-tape fio-shape-job refuses, a table_depth -
 read_commands below 1, and a workload whose raw_flush is true among them.
 A samples file is read up to 8 GiB, each of its lines up to 4,096 bytes, an fio output up to 16 MiB

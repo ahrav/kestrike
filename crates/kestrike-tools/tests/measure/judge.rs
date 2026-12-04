@@ -1443,8 +1443,11 @@ fn each_shape_word_s_usage_fault_exits_2_with_its_flags_and_fio_s_command() {
             for sentence in [
                 "no measured bound of the sum",
                 "It takes no --targets",
-                "global options other than size alone at the span, a filename among them",
-                "whose groupid is not its section's",
+                "exits. Of an output, fio-shape alone refuses a filename among the global options \
+                 and a job whose groupid is not its section's. It shares its other refusals of an \
+                 output with measure-judge fio, these among them: another release than fio-3.32, \
+                 a global option other than size and filename, a size other than the span, jobs \
+                 other",
                 "a driven side whose lat_ns.N is not its total_ios",
             ] {
                 assert!(flat.contains(sentence), "{sentence}: {text}");
@@ -1454,6 +1457,9 @@ fn each_shape_word_s_usage_fault_exits_2_with_its_flags_and_fio_s_command() {
                 "It exits 1 for a shape or devices file refused or unread, a buffer_bytes that is 0",
                 "The devices file begins with no byte order mark and holds 1 to 64 names",
                 "of at most 4,095 bytes",
+                "admit with no '$': in an option's value fio replaces ${NAME} with the \
+                 environment's value of NAME, the empty string where NAME is unset, and the \
+                 keywords $pagesize, $mb_memory and $ncpus with the system's values. The job file",
                 "each job holds filename=DEVICE and description=workload_sha256=DIGEST \
                  shape_sha256=DIGEST, the SHA-256 of the workload file and of the shape file.",
                 "above 2,147,418,112 bytes or no divisor of the span",
