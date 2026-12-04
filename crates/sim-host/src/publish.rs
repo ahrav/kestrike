@@ -232,7 +232,13 @@ fn once(paths: &Paths, bucket: &Bucket, skipped: &mut Option<String>) -> Result<
     let built = run(
         Path::new("cargo"),
         checkout,
-        &["build", "--release", "-p", "campaign-supervisor"],
+        &[
+            "build",
+            "--locked",
+            "--release",
+            "-p",
+            "campaign-supervisor",
+        ],
         &[],
         BUILD_WAIT,
     );

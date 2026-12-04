@@ -2537,7 +2537,7 @@ fn a_cell_that_repeats_a_run_identity_is_passed_over_before_its_samples_are_read
         cells_mut(&mut c).insert(0, first.clone());
         let parses = Cell::new(0);
         let seams = Seams::default().pair(bound(&read)).reader(counted(&parses));
-        let mut opens = Opens::of(c.dir());
+        let mut opens = Opens::own(c.dir());
         let receipt = taken(c.report(log(), &supported(), seams));
         let opened = opens
             .opened()

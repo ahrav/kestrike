@@ -211,6 +211,7 @@ impl Exercise {
             keys: self.keys.checked_mul(2).ok_or(Reader::name("KEYS"))?,
             classes,
             concurrency: 1,
+            record: None,
             cpus: None,
         };
         if self.base.bytes != workload.volume_bytes() {

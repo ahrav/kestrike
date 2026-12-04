@@ -367,8 +367,10 @@ branch was cut from, and takes a test of the condition as its `proof`. The
 score counts both kinds in `n`. No crate compiles a plant. The runner refuses
 a plant whose
 files differ from the commit it scores. Commit the plants, then run the store
-from a checkout of the head, with that head's `campaign` on `PATH` and a
-`Cargo.lock` built there:
+from a checkout of the head, with that head's `campaign` on `PATH` and the
+checkout's `Cargo.lock` as the head tracks it, unchanged: the runner writes
+that file into each worktree that holds none and refuses a worktree whose own
+`Cargo.lock` differs from it:
 
 ```sh
 bash scripts/tool.sh plant-runner
@@ -491,7 +493,10 @@ profile gives a catch. Classify each such suspect by
 
 `net::takeover_history_tests::fleet` runs several shards on several hosts
 over the production host agent, owner processes, serving duties and zone
-loop, with doubles for the store, the devices and the control plane. A
+loop, with doubles for the store, the devices and the control plane. Every
+tenure's serving duties hold a capture policy and a roll cap, as a deployed
+owner's do (`Fleet::duties_of`); a case that needs an owner with neither
+names its cell in `Fleet::plain`. A
 scenario is a fault script and the outcome it requires, and
 `fleet::catalog` lists, with that outcome, the scenarios `catalog::catalog`
 names and each cell of the crash, replacement, unknown-reply, restart,

@@ -548,10 +548,10 @@ class LaneCancellation(unittest.TestCase):
         controller = jobs["fis-controller"]
         self.assertIn("github.event_name == 'schedule' ||\n      github.event_name == 'workflow_dispatch'", controller)
         self.assertIn("needs: workspace", controller)
-        cases = "test -p kestrike-tools --test tools -- --ignored fis_controller::"
+        cases = "test --locked -p kestrike-tools --test tools -- --ignored fis_controller::"
         toolchains = controller.index("bash scripts/rust-lane.sh toolchains")
         self.assertGreater(controller.index(cases), toolchains, "the toolchains step runs before the cases")
-        self.assertNotIn(cases, jobs["lane-script"])
+        self.assertNotIn("--ignored fis_controller::", jobs["lane-script"])
         ignored = sum(path.read_text().count('#[ignore = "a process case of the FIS controller')
                       for path in (ROOT / "crates/kestrike-tools/tests/fis_controller").glob("*.rs"))
         self.assertTrue((ROOT / "crates/kestrike-tools/tests/fis_controller/mod.rs").is_file())
@@ -1252,7 +1252,7 @@ class LaneCancellation(unittest.TestCase):
     def test_the_tsan_step_runs_the_selection_then_requires_the_control_to_race(self):
         step, evidence, calls, executions = self.tsan_lane()
         self.assertEqual(step.returncode, 0, step.stdout + step.stderr)
-        build = "+nightly-2026-07-27 test -Zbuild-std --target aarch64-unknown-linux-gnu -p kestrike --lib --"
+        build = "+nightly-2026-07-27 test --locked -Zbuild-std --target aarch64-unknown-linux-gnu -p kestrike --lib --"
         self.assertIn(f"{build} --list | RUSTFLAGS=-Zsanitizer=thread -C target-feature=+lse |", calls)
         self.assertIn(f"{build} storage:: index:: net::client::route --skip {self.TSAN_CONTROL} |", calls)
         self.assertIn("TSAN_OPTIONS=halt_on_error=0 allocator_may_return_null=1 log_path=" + str(evidence / "tsan-run/report"), calls)
@@ -1271,7 +1271,7 @@ class LaneCancellation(unittest.TestCase):
              f"CARGO_TARGET_DIR={target}", f"SPDK_PKG_CONFIG_PATH={self.env['SPDK_PKG_CONFIG_PATH']}",
              "RUSTFLAGS=-Zsanitizer=thread -C target-feature=+lse",
              f"TSAN_OPTIONS=halt_on_error=0 allocator_may_return_null=1 log_path={evidence / 'tsan-run/report'}",
-             "cargo", "+nightly-2026-07-27", "test", "-Zbuild-std", "--target", "aarch64-unknown-linux-gnu", "-p", "kestrike",
+             "cargo", "+nightly-2026-07-27", "test", "--locked", "-Zbuild-std", "--target", "aarch64-unknown-linux-gnu", "-p", "kestrike",
              "--lib", "--", "storage::", "index::", "net::client::route", "--skip", self.TSAN_CONTROL],
             ["env", f"TSAN_OPTIONS=halt_on_error=1 allocator_may_return_null=1 log_path={evidence / 'tsan-control/report'}",
              str(evidence.parent / "kestrike-0000000000000003"), "--exact", self.TSAN_CONTROL]])
@@ -1512,8 +1512,8 @@ class LaneCancellation(unittest.TestCase):
         # The ambient flag and profile variables conflict with the lane's; each Cargo call runs without the flag
         # variables, at the lane's profile, in the target cache pins selected.
         flags = r"RUSTFLAGS=unset \| encoded=unset \| opt=1 \| debug=line-tables-only \| target=([^|\n]+)"
-        build = matched(rf"^\+1\.99\.0 test -p kestrike --lib --no-run \| {flags}$", calls, re.MULTILINE)
-        arguments = ["+1.99.0", "test", "-p", "kestrike", "--lib", "--", "--ignored", "--nocapture", "--test-threads=1",
+        build = matched(rf"^\+1\.99\.0 test --locked -p kestrike --lib --no-run \| {flags}$", calls, re.MULTILINE)
+        arguments = ["+1.99.0", "test", "--locked", "-p", "kestrike", "--lib", "--", "--ignored", "--nocapture", "--test-threads=1",
                      "--exact", *(test for test, _ in self.LITMUS)]
         run = matched(rf"^{re.escape(' '.join(arguments))} \| {flags}$", calls, re.MULTILINE)
         self.assertLess(build.start(), run.start())
@@ -1737,7 +1737,7 @@ class LaneCancellation(unittest.TestCase):
     def checker_prerequisite(self, version, exit_code=0, lane="herdtools"):
         stub = self.dir / "checker-bin"
         stub.mkdir(exist_ok=True)
-        tools = {name: shutil.which(name) for name in ("bash", "mkdir")}
+        tools = {name: shutil.which(name) for name in ("bash", "mkdir", "sha256sum")}
         for name, found in tools.items():
             if found is None:
                 self.fail(f"{name} is not on PATH")
@@ -1838,9 +1838,9 @@ class LaneCancellation(unittest.TestCase):
         step = subprocess.run(["bash", "scripts/rust-lane.sh", "fis"], cwd=root, env=env, capture_output=True, text=True)
         self.assertEqual(step.returncode, 0, step.stderr)
         at_campaign = (self.dir / "at-campaign").read_text().splitlines()
-        self.assertIn("encoded unset +1.99.0 test -p kestrike --lib --no-run", at_campaign,
+        self.assertIn("encoded unset +1.99.0 test --locked -p kestrike --lib --no-run", at_campaign,
                       "the library tests were built before the campaign started")
-        self.assertIn("encoded unset +1.99.0 test -p kestrike --lib --no-run",
+        self.assertIn("encoded unset +1.99.0 test --locked -p kestrike --lib --no-run",
                       (self.dir / "help").read_text().splitlines(), "the tool's build follows the library tests'")
         campaign = next(line for line in at_campaign if line.startswith("fis-controller campaign"))
         cargo_env = env_dump(self.dir / "cargo-env")
@@ -2580,7 +2580,7 @@ class LaneCancellation(unittest.TestCase):
                 self.assertEqual(credit["obligations"], obligations)
                 run = [call for call in calls if " --exact " in call]
                 self.assertEqual(len(run), 1, calls)
-                self.assertTrue(run[0].endswith(f"+1.99.0 test -p kestrike {command} {' '.join(selection)}"), run)
+                self.assertTrue(run[0].endswith(f"+1.99.0 test --locked -p kestrike {command} {' '.join(selection)}"), run)
                 self.assertTrue(all(call.startswith("encoded unset ") for call in calls), calls)
                 dumped = (self.dir / "cargo-env.txt").read_text().splitlines()
                 self.assertIn("CARGO_PROFILE_DEV_OPT_LEVEL=1", dumped)
@@ -2750,7 +2750,7 @@ class LaneCancellation(unittest.TestCase):
         self.assertIn("qualified.json", receipt["inputs"])
         runs = [call for call in calls if " --no-fail-fast" in call]
         self.assertEqual(len(runs), 1, calls)
-        self.assertTrue(runs[0].endswith("+nightly-2026-07-27 test -Zbuild-std --target x86_64-unknown-linux-gnu -p spdk-sys -p kestrike --lib --no-fail-fast"), runs)
+        self.assertTrue(runs[0].endswith("+nightly-2026-07-27 test --locked -Zbuild-std --target x86_64-unknown-linux-gnu -p spdk-sys -p kestrike --lib --no-fail-fast"), runs)
         self.assertTrue(all(call.startswith("encoded unset ") for call in calls), calls)
         dumped = env_dump(self.dir / "cargo-env.txt")
         self.assertEqual(dumped.get("RUSTFLAGS"), "-Zsanitizer=address -Cforce-frame-pointers=yes")
@@ -2760,7 +2760,7 @@ class LaneCancellation(unittest.TestCase):
         self.assertIn(f"- llvm-symbolizer {self.dir / 'bin' / 'llvm-symbolizer'}; LLVM (http://llvm.org/): LLVM version 22.1.8\n",
                       (evidence / "pins.txt").read_text())
         self.assertIn("CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only SPDK_PKG_CONFIG_PATH=", (evidence / "replay.txt").read_text())
-        self.assertIn("ASAN_OPTIONS=detect_leaks=0 cargo +nightly-2026-07-27 test -Zbuild-std", (evidence / "replay.txt").read_text())
+        self.assertIn("ASAN_OPTIONS=detect_leaks=0 cargo +nightly-2026-07-27 test --locked -Zbuild-std", (evidence / "replay.txt").read_text())
         step = subprocess.run(["bash", "scripts/rust-lane.sh", "summary", "asan"], cwd=ROOT, env=self.env, capture_output=True, text=True)
         self.assertEqual(step.returncode, 0, step.stderr)
         summary = (self.dir / "summary.md").read_text()
@@ -3201,7 +3201,7 @@ class LaneCancellation(unittest.TestCase):
         for line in replay:
             self.assertTrue(line.startswith('CARGO_ENCODED_RUSTFLAGS= MIRIFLAGS="-Zmiri-seed=0 -Zmiri-permissive-provenance" cargo +nightly-2026-07-27 miri test '), line)
         self.assertIn(
-            f'CARGO_ENCODED_RUSTFLAGS= MIRIFLAGS="-Zmiri-seed=0 -Zmiri-permissive-provenance" cargo +nightly-2026-07-27 miri test -p kestrike '
+            f'CARGO_ENCODED_RUSTFLAGS= MIRIFLAGS="-Zmiri-seed=0 -Zmiri-permissive-provenance" cargo +nightly-2026-07-27 miri test --locked -p kestrike '
             f"--lib -- --exact {failing} --test-threads=1",
             replay,
         )
@@ -3279,7 +3279,7 @@ class LaneCancellation(unittest.TestCase):
         evidence = self.dir / "evidence"
         self.assertTrue((evidence / "failure.txt").exists(), step.stderr)
         replay = (evidence / "replay.txt").read_text().splitlines()
-        exact = f"cargo +nightly-2026-07-27 miri test -p kestrike --lib -- --exact {' '.join(kernels)} --test-threads=1"
+        exact = f"cargo +nightly-2026-07-27 miri test --locked -p kestrike --lib -- --exact {' '.join(kernels)} --test-threads=1"
         self.assertEqual(replay, [
             f'CARGO_ENCODED_RUSTFLAGS= MIRIFLAGS="-Zmiri-many-seeds=0..64 -Zmiri-permissive-provenance -Zthreads=1" {exact}',
             f'CARGO_ENCODED_RUSTFLAGS= MIRIFLAGS="-Zmiri-seed=1 -Zmiri-permissive-provenance" {exact}',
@@ -3561,6 +3561,20 @@ class LaneCancellation(unittest.TestCase):
         spent = sum(nested) * 60 + sum(sum(found) for found in seconds.values())
         self.assertGreaterEqual(budgets[1] * 60 - spent, 5 * 60, (budgets, nested, seconds))
 
+    def test_the_workspace_lane_s_first_cargo_step_and_the_reach_build_refuse_a_lock_file_the_manifests_have_outgrown(self):
+        """`check` is the workspace lane's first step that resolves the dependencies, and it runs under `--locked`:
+        where a manifest asks for more than the tracked Cargo.lock holds, Cargo ends that step with an error and
+        writes no lock file, so such a head fails the lane. A `check` that passes leaves the later steps of the lane
+        the same resolution, which they read and do not write. The build of verification/reach/measure.sh runs under
+        `--locked` too, so it ends ahead of the first batch and leaves the tracked file as it is."""
+        script = (ROOT / "scripts/rust-lane.sh").read_text()
+        lane = script.split("\nworkspace() {", 1)[1].split("\n}\n", 1)[0]
+        cargo = re.findall(r'"\$\{STABLE_CARGO\[@\]\}" ([^\n]*)', lane)
+        self.assertEqual(cargo[:2], ["fmt --all -- --check", "check --locked --workspace"], cargo)
+        measure = (ROOT / "verification/reach/measure.sh").read_text()
+        self.assertEqual(re.findall(r"\bcargo build [^|\n]*", measure),
+                         ["cargo build --locked --release -p campaign-supervisor --message-format=json-render-diagnostics "])
+
     # The seconds the listing cases give one minute of a cut deadline. At ten, a stand-in listing has 20 s of wall
     # clock to print its one case, so a host under a load that holds a starting process back by seconds still ends
     # a sound listing inside its deadline. The case of the long build then takes about 22 s and the case of the
@@ -3641,8 +3655,8 @@ class LaneCancellation(unittest.TestCase):
         stable = self.env["STABLE"]
         ran, evidence, calls, _ = self.listing_lane(minutes * self.LISTING_MINUTE + 2)
         self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
-        self.assertEqual(calls, [f"+{stable} test --workspace --no-run", f"+{stable} test --workspace -- --list",
-                                 f"+{stable} test --workspace -- --list --ignored"])
+        self.assertEqual(calls, [f"+{stable} test --locked --workspace --no-run", f"+{stable} test --locked --workspace -- --list",
+                                 f"+{stable} test --locked --workspace -- --list --ignored"])
         finished = "    Finished the test profile\n"
         self.assertEqual((evidence / "build.txt").read_text(), "   Compiling member v0.1.0\n" + finished)
         self.assertEqual((evidence / "list.txt").read_text(), finished + "member::a_case: test\n\n1 test, 0 benchmarks\n")
@@ -3662,7 +3676,7 @@ class LaneCancellation(unittest.TestCase):
         ran, evidence, calls, spent = self.listing_lane(0, hang=True)
         reason = "list failed; see list.txt in the evidence"
         self.assertEqual(ran.returncode, 1, ran.stdout + ran.stderr)
-        self.assertEqual(calls, [f"+{stable} test --workspace --no-run", f"+{stable} test --workspace -- --list"])
+        self.assertEqual(calls, [f"+{stable} test --locked --workspace --no-run", f"+{stable} test --locked --workspace -- --list"])
         self.assertEqual((evidence / "list.txt").read_text(),
                          f"    Finished the test profile\ndeadline: cargo passed {limit}s; stopping it\n")
         self.assertEqual(ran.stdout.splitlines()[-1], f"::error::{reason}")
@@ -4395,7 +4409,7 @@ class LaneCancellation(unittest.TestCase):
         lane = script.split("\nworkspace() {", 1)[1].split("\n}\n", 1)[0]
         self.assertIn('\n  runner_variable\n  RUN=(env "$RUNNER=scripts/peak-rss.py run" '
                       'PEAK_RSS_RECORD="$EVIDENCE/peak-rss.txt" "${HELD[@]}"\n'
-                      '    "${STABLE_CARGO[@]}" test --workspace --no-fail-fast)\n'
+                      '    "${STABLE_CARGO[@]}" test --locked --workspace --no-fail-fast)\n'
                       '  rm -f "$EVIDENCE/peak-rss.txt"\n  judge 60m --cfg ordinary\n', lane)
         self.assertRegex(lane, r"\n  suite_hold\n(?:  #[^\n]*\n)*  runner_variable\n")
         self.assertEqual(lane.count("unheld_case"), 1, "the case runs outside the hold once, ahead of the suite")
@@ -4404,7 +4418,7 @@ class LaneCancellation(unittest.TestCase):
         probe = matched(r"(?m)^PROBE_SECONDS = (\d+)$", (ROOT / "scripts/peak-rss.py").read_text())
         self.assertGreater(int(limit.group(1)), int(probe.group(1)), "the probe's own bound answers ahead of the lane's")
         again = script.split("\nunheld_case() {", 1)[1].split("\n}\n", 1)[0]
-        second = matched(r'\n  step unheld deadline (\d+)s "\$\{STABLE_CARGO\[@\]\}" test --workspace --lib -- --exact '
+        second = matched(r'\n  step unheld deadline (\d+)s "\$\{STABLE_CARGO\[@\]\}" test --locked --workspace --lib -- --exact '
                          r'"\$MOUNT_CASE"\n', again)
         self.assertNotIn("HELD", again, "the lane runs the case in every run, held or not")
         self.assertLessEqual(int(limit.group(1)) + int(second.group(1)), 90,
@@ -4456,6 +4470,278 @@ class LaneCancellation(unittest.TestCase):
                 self.assertRegex(reds[-1], rf"\A- red: {reason}\Z")
                 if once:
                     self.assertEqual(len(reds), 1, reds)
+
+    def lock_lane(self, cargo, held=True, stop=False, name="root", link=False, stubs=()):
+        """Runs the `toolchains` lane in a fresh directory `name`, holding a Cargo.lock at the start where `held` is
+        true, under a stand-in Cargo whose body is `cargo`. `toolchains` starts Cargo once where the stand-in prints the
+        pinned cargo-fuzz version. With `link`, the starting Cargo.lock is a link to the regular file `target.lock`
+        beside the directory. `stubs` holds further stand-ins as (name, body) pairs, found on PATH ahead of the
+        host's programs. With `stop`, the case sends SIGTERM to the lane once the stand-in has written its marker, and
+        then lets the stand-in end."""
+        stub = self.dir / "lock-bin"
+        stub.mkdir()
+        for program, body in (("rustup", "exit 0\n"), ("cargo", cargo), *stubs):
+            (stub / program).write_text(f"#!/usr/bin/env bash\n{body}")
+            (stub / program).chmod(0o755)
+        root = self.dir / name
+        root.mkdir(mode=0o700)
+        if link:
+            (self.dir / "target.lock").write_text("# tracked\n")
+            (root / "Cargo.lock").symlink_to(self.dir / "target.lock")
+        elif held:
+            (root / "Cargo.lock").write_text("# tracked\n")
+        env = dict(self.env, PATH=f"{stub}:{os.environ['PATH']}", LOCK_MARK=str(self.dir / "mark"),
+                   LOCK_GO=str(self.dir / "go"))
+        lane = subprocess.Popen(["bash", str(ROOT / "scripts/rust-lane.sh"), "toolchains"], cwd=root, env=env,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        if stop:
+            deadline = time.monotonic() + 30
+            while not (self.dir / "mark").exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertTrue((self.dir / "mark").exists(), "the stand-in Cargo started")
+            lane.send_signal(signal.SIGTERM)
+            (self.dir / "go").touch()
+        stdout, stderr = lane.communicate(timeout=60)
+        return subprocess.CompletedProcess(lane.args, lane.returncode, stdout, stderr), root
+
+    APPEND = 'printf "# resolved\\n" >> Cargo.lock\n'
+    SAME_LENGTH = 'printf "# changed\\n" > Cargo.lock\n'
+    VERSION = 'echo "cargo-fuzz $CARGO_FUZZ"\n'
+    LOCK_REASON = "Cargo.lock changed during the lane; a command resolved the workspace without --locked"
+
+    def test_a_lane_fails_where_the_starting_directory_s_lock_changed_under_it(self):
+        """A lane whose arm returns 0 with the starting directory's Cargo.lock changed exits 1, with the lock's reason
+        as its last line and in failure.txt."""
+        step, root = self.lock_lane(self.APPEND + self.VERSION)
+        self.assertIn("# resolved\n", (root / "Cargo.lock").read_text(), "the stand-in Cargo wrote the lock")
+        self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
+        self.assertEqual(step.stdout.splitlines()[-1], f"::error::{self.LOCK_REASON}")
+        self.assertEqual((self.dir / "evidence" / "failure.txt").read_text(), f"{self.LOCK_REASON}\n")
+
+    def test_a_lane_that_starts_with_no_lock_passes_where_a_command_writes_one(self):
+        """The same stand-in Cargo in a directory that holds no Cargo.lock at the start writes one, and the lane
+        passes: the check compares a digest only where the start kept one."""
+        step, root = self.lock_lane(self.APPEND + self.VERSION, held=False)
+        self.assertIn("# resolved\n", (root / "Cargo.lock").read_text(), "the stand-in Cargo wrote the lock")
+        self.assertEqual(step.returncode, 0, step.stdout + step.stderr)
+        self.assertFalse((self.dir / "evidence" / "failure.txt").exists())
+
+    def test_a_lock_removed_during_the_lane_counts_as_changed(self):
+        """A stand-in Cargo that removes the starting directory's Cargo.lock fails the lane with the lock's reason,
+        and the shell's own error text of the failed read stays out of the lane's standard error."""
+        step, root = self.lock_lane("rm Cargo.lock\n" + self.VERSION)
+        self.assertFalse((root / "Cargo.lock").exists())
+        self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
+        self.assertEqual((self.dir / "evidence" / "failure.txt").read_text(), f"{self.LOCK_REASON}\n")
+        self.assertNotIn("Cargo.lock", step.stderr)
+
+    def test_a_lane_that_fails_keeps_its_own_reason_over_a_changed_lock(self):
+        """A lane whose step fails after its stand-in Cargo changed the lock exits through `fail` with the step's
+        reason, which failure.txt keeps; the check behind the dispatch does not run. The changed-lock case above is
+        its control, with a stand-in that exits 0."""
+        step, root = self.lock_lane(self.APPEND + "exit 3\n")
+        self.assertIn("# resolved\n", (root / "Cargo.lock").read_text(), "the stand-in Cargo wrote the lock")
+        self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
+        self.assertEqual((self.dir / "evidence" / "failure.txt").read_text(),
+                         "toolchains failed; see toolchains.txt in the evidence\n")
+
+    def test_a_stopped_lane_exits_143_with_no_lock_check(self):
+        """SIGTERM to a lane whose stand-in Cargo changed the lock ends it with 143 in exit.txt and no failure.txt:
+        the stop handler exits ahead of the check. The changed-lock case above is its control, with no signal."""
+        wait = 'touch "$LOCK_MARK"\nfor _ in $(seq 600); do [ -e "$LOCK_GO" ] && break; sleep 0.05; done\n'
+        step, root = self.lock_lane(self.APPEND + wait + self.VERSION, stop=True)
+        self.assertIn("# resolved\n", (root / "Cargo.lock").read_text(), "the stand-in Cargo wrote the lock")
+        self.assertEqual(step.returncode, 143, step.stdout + step.stderr)
+        self.assertEqual((self.dir / "evidence" / "exit.txt").read_text(), "143\n")
+        self.assertFalse((self.dir / "evidence" / "failure.txt").exists())
+
+    def test_a_lane_whose_lock_stays_as_it_was_passes(self):
+        """A stand-in Cargo that leaves the starting directory's Cargo.lock as it was lets the lane pass with no
+        failure.txt. It is the control of the cases below that replace the lock or start in a directory whose name
+        ends in a newline."""
+        step, root = self.lock_lane(self.VERSION)
+        self.assertEqual((root / "Cargo.lock").read_text(), "# tracked\n")
+        self.assertEqual(step.returncode, 0, step.stdout + step.stderr)
+        self.assertFalse((self.dir / "evidence" / "failure.txt").exists())
+
+    def test_a_lock_rewritten_to_bytes_of_the_same_length_counts_as_changed(self):
+        """A stand-in Cargo that rewrites the lock to other bytes of the same length fails the lane with the lock's
+        reason: the check compares contents, and a comparison of sizes would pass it. The no-lock case below runs
+        the same stand-in and passes."""
+        step, root = self.lock_lane(self.SAME_LENGTH + self.VERSION)
+        self.assertEqual((root / "Cargo.lock").read_text(), "# changed\n", "the stand-in Cargo rewrote the lock")
+        self.assertEqual((root / "Cargo.lock").stat().st_size, len("# tracked\n"))
+        self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
+        self.assertEqual(step.stdout.splitlines()[-1], f"::error::{self.LOCK_REASON}")
+        self.assertEqual((self.dir / "evidence" / "failure.txt").read_text(), f"{self.LOCK_REASON}\n")
+
+    def test_a_lane_that_starts_with_no_lock_passes_where_a_command_writes_one_of_the_same_length(self):
+        """The same-length stand-in in a directory that holds no Cargo.lock at the start writes one, and the lane
+        passes."""
+        step, root = self.lock_lane(self.SAME_LENGTH + self.VERSION, held=False)
+        self.assertEqual((root / "Cargo.lock").read_text(), "# changed\n", "the stand-in Cargo wrote the lock")
+        self.assertEqual(step.returncode, 0, step.stdout + step.stderr)
+        self.assertFalse((self.dir / "evidence" / "failure.txt").exists())
+
+    def test_a_lock_replaced_by_a_fifo_fails_the_lane_in_place_of_blocking_it(self):
+        """A stand-in Cargo that leaves a FIFO with no writer at Cargo.lock fails the lane with the lock's reason
+        inside the case's bound of 60 seconds."""
+        step, root = self.lock_lane("rm Cargo.lock && mkfifo Cargo.lock\n" + self.VERSION)
+        self.assertTrue(stat.S_ISFIFO((root / "Cargo.lock").lstat().st_mode), "the stand-in Cargo left a FIFO")
+        self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
+        self.assertEqual((self.dir / "evidence" / "failure.txt").read_text(), f"{self.LOCK_REASON}\n")
+
+    def test_a_lock_replaced_by_a_link_to_equal_bytes_counts_as_changed(self):
+        """A stand-in Cargo that replaces the lock with a link to a copy of its bytes fails the lane with the lock's
+        reason."""
+        step, root = self.lock_lane("cp Cargo.lock ../equal.lock && rm Cargo.lock && ln -s ../equal.lock Cargo.lock\n"
+                                    + self.VERSION)
+        self.assertTrue((root / "Cargo.lock").is_symlink(), "the stand-in Cargo left a link")
+        self.assertEqual((root / "Cargo.lock").read_text(), "# tracked\n")
+        self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
+        self.assertEqual((self.dir / "evidence" / "failure.txt").read_text(), f"{self.LOCK_REASON}\n")
+
+    def test_a_lane_started_in_a_directory_whose_name_ends_in_a_newline_checks_that_directory_s_lock(self):
+        """Started in `root` followed by a newline, beside a `root` that holds another lock no command changes, a
+        lane whose stand-in Cargo changes the starting directory's lock fails with the lock's reason."""
+        (self.dir / "root").mkdir(mode=0o700)
+        (self.dir / "root" / "Cargo.lock").write_text("# sibling\n")
+        step, root = self.lock_lane(self.APPEND + self.VERSION, name="root\n")
+        self.assertIn("# resolved\n", (root / "Cargo.lock").read_text(), "the stand-in Cargo wrote the lock")
+        self.assertEqual((self.dir / "root" / "Cargo.lock").read_text(), "# sibling\n")
+        self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
+        self.assertEqual((self.dir / "evidence" / "failure.txt").read_text(), f"{self.LOCK_REASON}\n")
+
+    def test_an_unchanged_lock_in_a_directory_whose_name_ends_in_a_newline_passes(self):
+        """Started in `root` followed by a newline, with no `root` beside it, a lane whose stand-in Cargo leaves the
+        lock as it was passes."""
+        step, _ = self.lock_lane(self.VERSION, name="root\n")
+        self.assertFalse((self.dir / "root").exists())
+        self.assertEqual(step.returncode, 0, step.stdout + step.stderr)
+        self.assertFalse((self.dir / "evidence" / "failure.txt").exists())
+
+    def test_a_lane_that_starts_with_a_linked_lock_runs_no_check(self):
+        """A starting Cargo.lock that is a link to a regular file keeps no digest: a stand-in Cargo that appends
+        through the link changes the file it names, and the lane passes. The changed-lock case above is its control,
+        with a regular file at the start."""
+        step, _ = self.lock_lane(self.APPEND + self.VERSION, link=True)
+        self.assertEqual((self.dir / "target.lock").read_text(), "# tracked\n# resolved\n")
+        self.assertEqual(step.returncode, 0, step.stdout + step.stderr)
+        self.assertFalse((self.dir / "evidence" / "failure.txt").exists())
+
+    def test_a_lane_whose_starting_digest_fails_or_prints_nothing_ends_ahead_of_the_dispatch(self):
+        """A stand-in sha256sum that exits 1, or exits 0 and prints nothing, ends the lane at its start with exit 1
+        and the start's reason in failure.txt, and neither the stand-in Cargo nor the toolchains step starts. The
+        case with a lock that stays as it was is the control, with the host's sha256sum."""
+        for case, body in (("fails", "exit 1\n"), ("prints nothing", "exit 0\n")):
+            with self.subTest(case):
+                shutil.rmtree(self.dir / "evidence", ignore_errors=True)
+                shutil.rmtree(self.dir / "lock-bin", ignore_errors=True)
+                shutil.rmtree(self.dir / "root", ignore_errors=True)
+                step, _ = self.lock_lane('touch "$LOCK_MARK"\n' + self.VERSION, stubs=(("sha256sum", body),))
+                self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
+                self.assertEqual((self.dir / "evidence" / "failure.txt").read_text(),
+                                 "sha256sum cannot read Cargo.lock at the lane's start\n")
+                self.assertFalse((self.dir / "mark").exists(), "the stand-in Cargo started")
+                self.assertFalse((self.dir / "evidence" / "toolchains.txt").exists())
+
+    def checker_lane(self, lane, python, herd7=None, **env):
+        """Runs `lane` from a fresh directory that holds a regular Cargo.lock and links to the checkout's
+        `scripts`, `verification` and `quint`, under a stand-in `python3` whose case arms come first in `python` and
+        which hands every other call to this interpreter, and a stand-in `herd7` of body `herd7` where one is given.
+        LOCK_FILE names the directory's Cargo.lock for the stand-ins."""
+        stub = self.dir / "lock-bin"
+        stub.mkdir()
+        (stub / "python3").write_text(f'#!/usr/bin/env bash\ncase "$1 $2" in\n{python}esac\nexec {sys.executable} "$@"\n')
+        (stub / "python3").chmod(0o755)
+        if herd7 is not None:
+            (stub / "herd7").write_text(f"#!/usr/bin/env bash\n{herd7}")
+            (stub / "herd7").chmod(0o755)
+        root = self.dir / "root"
+        root.mkdir(mode=0o700)
+        for name in ("scripts", "verification", "quint"):
+            (root / name).symlink_to(ROOT / name)
+        (root / "Cargo.lock").write_text("# tracked\n")
+        ran = subprocess.run(["bash", str(ROOT / "scripts/rust-lane.sh"), *lane], cwd=root, capture_output=True,
+                             text=True, timeout=120, check=False,
+                             env=dict(self.env, PATH=f"{stub}:{self.env['PATH']}", LOCK_FILE=str(root / "Cargo.lock"),
+                                      STUB_EVIDENCE=str(self.dir / "evidence"), **env))
+        return ran, root
+
+    def test_a_checker_lane_whose_lock_changed_ends_ahead_of_its_judgment(self):
+        """An RC11 lane whose stand-in herd7 appends to the starting directory's Cargo.lock ends with the lock's
+        reason in failure.txt before its judge starts: the stand-in judge, which writes receipt.json, never runs."""
+        herd7 = ('case "$1" in -version) echo "7.58, Rev: stub"; exit 0 ;; -libdir) echo /nonexistent; exit 0 ;; esac\n'
+                 'printf "# resolved\\n" >> "$LOCK_FILE"\n')
+        python = ('  *"judge-rc11.py identity" | *"judge-rc11.py options") exit 0 ;;\n'
+                  '  *"judge-rc11.py judge") printf "{}\\n" > "$STUB_EVIDENCE/receipt.json"\n'
+                  '    printf \'{"reason": "stub"}\\n\' > "$STUB_EVIDENCE/report.json"; exit 0 ;;\n')
+        step, root = self.checker_lane(["rc11"], python, herd7)
+        self.assertIn("# resolved\n", (root / "Cargo.lock").read_text(), "the stand-in herd7 wrote the lock")
+        self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
+        self.assertEqual((self.dir / "evidence" / "failure.txt").read_text(), f"{self.LOCK_REASON}\n")
+        self.assertFalse((self.dir / "evidence" / "receipt.json").exists())
+
+    def test_a_quint_shard_whose_lock_changed_ends_ahead_of_its_exit_record(self):
+        """A Quint shard whose stand-in runner appends to the starting directory's Cargo.lock and exits 0 ends with
+        the lock's reason in failure.txt, and the shard holds no quint.exit."""
+        expected = json.loads((ROOT / "verification/quint/expected.json").read_text())
+        digests = [expected[tool]["sha256"][:12] for tool in ("java", "node", "apalache", "quint")]
+        home = self.dir / "home"
+        quint = home / ".cache/kestrike-quint" / "-".join([*digests, expected["quint"]["install"][:12]])
+        quint = quint / "npm/node_modules/.bin/quint"
+        quint.parent.mkdir(parents=True)
+        quint.write_text("#!/usr/bin/env bash\nexit 0\n")
+        quint.chmod(0o755)
+        python = ('  "scripts/judge-quint.py shard") echo one-case; exit 0 ;;\n'
+                  '  "scripts/judge-quint.py identity") exit 0 ;;\n'
+                  '  "quint/check.py --quint") printf "# resolved\\n" >> "$LOCK_FILE"; exit 0 ;;\n')
+        step, root = self.checker_lane(["quint", "1"], python, HOME=str(home))
+        self.assertIn("# resolved\n", (root / "Cargo.lock").read_text(), "the stand-in runner wrote the lock")
+        self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
+        self.assertEqual((self.dir / "evidence" / "failure.txt").read_text(), f"{self.LOCK_REASON}\n")
+        self.assertTrue((self.dir / "evidence" / "quint.argv").exists(), "the shard reached its runner")
+        self.assertFalse((self.dir / "evidence" / "quint.exit").exists())
+
+    def test_each_resolving_cargo_command_of_the_lane_script_passes_locked_behind_its_subcommand(self):
+        """Every `test`, `check`, `clippy`, `build` and `tree` start of Cargo in the lane script, Miri's `test`
+        among them, holds `--locked` as the word directly behind the subcommand. Comment lines and the Verus arm's
+        message line, which quotes `cargo check` in a Python string, are left out, and every other match is judged.
+        The controls are flagless lines of each spelling the matcher reads, a `-p NAME` start, a start with the flag
+        behind `-p NAME` and a start whose first argument is a test filter, each of which it reports, beside the
+        same lines flagged, which it passes."""
+        start = re.compile(r'(?:"\$\{STABLE_CARGO\[@\]\}"|\bcargo(?: "\+\$NIGHTLY"| \+%s)?)(?: miri)? '
+                           r'(?:test|check|clippy|build|tree)\b( \S+)?')
+        message = 'sys.exit(f"cargo check reported '
+
+        def judged(text):
+            return [(line, found) for line in text.splitlines()
+                    if not line.lstrip().startswith("#") and message not in line for found in start.finditer(line)]
+
+        def unflagged(text):
+            return [line for line, found in judged(text) if found.group(1) != " --locked"]
+
+        script = (ROOT / "scripts/rust-lane.sh").read_text()
+        self.assertEqual(unflagged(script), [])
+        spellings = ["STABLE_CARGO" if "STABLE_CARGO" in found.group(0) else "NIGHTLY" if "NIGHTLY" in found.group(0)
+                     else "+%s" if "+%s" in found.group(0) else "cargo" for _, found in judged(script)]
+        self.assertEqual({name: spellings.count(name) for name in set(spellings)},
+                         {"STABLE_CARGO": 22, "NIGHTLY": 9, "+%s": 2, "cargo": 1},
+                         'starts of "${STABLE_CARGO[@]}", of cargo "+$NIGHTLY", of the printed cargo +%s miri '
+                         "replay lines and of the GenMC arm's bare cargo check")
+        for flagged, bare in (
+                ('  step check deadline 9m "${STABLE_CARGO[@]}" check --locked --workspace',
+                 '  step check deadline 9m "${STABLE_CARGO[@]}" check --workspace'),
+                ('  "${STABLE_CARGO[@]}" test --locked -p kestrike --lib', '  "${STABLE_CARGO[@]}" test -p kestrike --lib'),
+                ('  "${STABLE_CARGO[@]}" test --locked -p kestrike --lib',
+                 '  "${STABLE_CARGO[@]}" test -p kestrike --locked --lib'),
+                ('  "${STABLE_CARGO[@]}" test --locked registry_tests', '  "${STABLE_CARGO[@]}" test registry_tests'),
+                ('  cargo "+$NIGHTLY" miri test --locked -p kestrike', '  cargo "+$NIGHTLY" miri test -p kestrike'),
+                ("  printf 'cargo +%s miri test --locked -p kestrike'", "  printf 'cargo +%s miri test -p kestrike'"),
+                ('  cargo check --locked --manifest-path x', '  cargo check --manifest-path x')):
+            with self.subTest(bare):
+                self.assertEqual(unflagged(flagged), [])
+                self.assertEqual(unflagged(bare), [bare])
 
     def test_cargo_starts_the_workspace_lane_s_runner_from_a_checkout_path_that_holds_whitespace(self):
         """The workspace lane names its runner by the path from the checkout's root in one variable, whose value
@@ -4712,8 +4998,8 @@ class LaneCancellation(unittest.TestCase):
         (stub / "cargo").chmod(0o755)
         log = self.dir / "kani-runs.txt"
         log.unlink(missing_ok=True)
-        # The lane copies the workspace lock file, which a fresh clone lacks. A planted one is removed afterwards while
-        # it is still the file and the bytes this helper wrote; a lock file written in its place stays.
+        # The lane copies the workspace Cargo.lock. The helper supplies one where the checkout holds none and removes
+        # its copy only while it is still the file and the bytes this helper wrote; a lock file written in its place stays.
         lock, text = ROOT / "Cargo.lock", '[[package]]\nname = "kestrike"\nversion = "0.1.0"\n'
         planted = plant_lock(lock, text)
         try:

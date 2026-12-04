@@ -101,6 +101,9 @@ fn count(value: &Value) -> Option<u64> {
 ///
 /// [`Refusal::refused`] holds the message of the first condition that fails; [`Refusal::fault`]
 /// names a field that is missing or of another kind than the condition reads.
+/// A preservation `obligation` of type array or object yields the refusal `preservation names no
+/// catalog obligation`. `check` faults if the cell case's `witnesses` is no list, or if a non-text
+/// member precedes the first match for the interface's witness, or stands in a list with no match.
 pub fn check(document: &Value, ids: &ObligationIds) -> Result<Vec<Text>, Refusal> {
     let Value::Object(top) = document else {
         return Err(fault(format!(
@@ -715,6 +718,8 @@ fn open_items(
 }
 
 /// `q` is the manifest's `qualification` object.
+/// `undeclared` returns [`Refusal::fault`] where a member it reads is missing, or where `q`,
+/// `protocol` or `protocol.tolerance_ms` is no object.
 pub fn undeclared(q: &Value) -> Result<Vec<Text>, Refusal> {
     match q {
         Value::Object(q) => undeclared_in(q),
@@ -766,6 +771,9 @@ fn undeclared_in(q: &Object) -> Result<Vec<Text>, Refusal> {
 
 /// `q` is the manifest's `qualification` object. Each cell is a workload, a phase and a share in
 /// permille, in that order.
+/// `declared_cells` returns [`Refusal::fault`] where a member it reads is missing, where `q`,
+/// `pacing` or `workloads` is no object, where `pacing.phase` is no text, or where
+/// `pacing.ladder_permille` is no list of integers from 0 to 2⁶⁴ − 1.
 pub fn declared_cells(q: &Value) -> Result<Vec<(Text, Text, u64)>, Refusal> {
     let Value::Object(q) = q else {
         return Err(fault(format!("qualification is no object: {}", shown(q))));

@@ -46,6 +46,7 @@ pub(crate) fn shape() -> Shape {
         keys: 2 * KEYS,
         classes: classes(),
         concurrency: 1,
+        record: None,
         cpus: None,
     }
 }

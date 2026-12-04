@@ -1122,7 +1122,7 @@ fn cited_opens_the_receipt_once_and_a_null_target_opens_nothing() {
     let scratch = Scratch::new("verdict-opens");
     let place = scratch.0.to_str().expect("the scratch path is UTF-8");
     let target = target_in(named("cited", CITED), place);
-    let mut opens = Opens::of(&scratch.0);
+    let mut opens = Opens::own(&scratch.0);
     assert!(
         matches!(cited(&target), Ok(Ok(_))),
         "the cited row resolves"
@@ -1145,11 +1145,12 @@ fn cited_opens_the_receipt_once_and_a_null_target_opens_nothing() {
         "a null target is a problem"
     );
     assert_eq!(opens.opened(), Vec::<String>::new());
+    drop(opens);
     let unparsed = Scratch::new("verdict-opens");
     let place = unparsed.0.to_str().expect("the scratch path is UTF-8");
     let row = named("cited", "a receipt whose bytes are no JSON");
     let target = target_in(row, place);
-    let mut opens = Opens::of(&unparsed.0);
+    let mut opens = Opens::own(&unparsed.0);
     let found = cited(&target).expect("the citation is judged");
     assert_eq!(opens.opened(), ["cited.json"]);
     let (result, kept) = cut(
