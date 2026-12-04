@@ -73,7 +73,7 @@ fn table() -> Result<usize, String> {
     let mut drops = 0;
     for outcome in outcomes {
         for cause in causes {
-            for (unread_units, unread_blocks) in [(0, 0), (1, 0), (0, 1)] {
+            for (unread_units, unread_blocks) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
                 for authority in states {
                     for bits in 0..8_u8 {
                         let account = Account {
@@ -929,7 +929,7 @@ fn a_suffix_recorded_past_its_region_drops_when_every_read_passes_and_holds_behi
     let (inside, next) = (block_unit(lap + 1), block_unit(lap + 2));
     let named = shard_now(&overlong_volume().0).checkpoint;
     let row = row_unit(named.expect("the record names a checkpoint"), 0);
-    let rows: [(&str, Faults<'_>, (u32, u64)); 5] = [
+    let rows: [(&str, Faults<'_>, (u32, u64)); 6] = [
         ("every read passes", &[], (0, 0)),
         ("a status failure of one block", &[(inside, STATUS)], (0, 1)),
         ("a short read of one block", &[(inside, SHORT)], (0, 1)),
@@ -942,6 +942,11 @@ fn a_suffix_recorded_past_its_region_drops_when_every_read_passes_and_holds_behi
             "a status failure of a checkpoint unit",
             &[(row, STATUS)],
             (1, 0),
+        ),
+        (
+            "a status failure of a checkpoint unit and of one block",
+            &[(row, STATUS), (inside, STATUS)],
+            (1, 1),
         ),
     ];
     for (name, faults, unread) in rows {

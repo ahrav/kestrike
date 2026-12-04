@@ -2,7 +2,7 @@ use super::tests::{
     Planted, commits, limit_volume, other_encoding_block, other_encoding_volume, overlong_volume,
     owner,
 };
-use super::{Fallback, Held, Plant, fall_back};
+use super::{Decided, Fallback, Held, Plant, Verdict, fall_back, verdict};
 use crate::failover::fresh::tests::registrant;
 use crate::failover::records::{Ancestry, CoveragePage, ShardRecord};
 use crate::failover::restart::tests::{own, shard_now};
@@ -236,6 +236,13 @@ fn an_authority_that_closed_or_withdrew_behind_a_droppable_refusal_holds() {
             assert_eq!(warm.cause, Some(LoadCause::Saved));
             assert!(warm.cold_root);
             assert_eq!(unbrought.exit, hold);
+            // The decision over this load's account reads the authority's state at the decision.
+            let expected = match end {
+                State::Recovering => Verdict::Drop,
+                _ => Verdict::Hold(Held::Authority),
+            };
+            let over_account = verdict(unbrought).map(|decided| decided.verdict());
+            assert_eq!(over_account, Some(expected), "{end:?}");
             let at = requests(&store);
             let fallen = fall_back(&gate, unbrought, &mut client(&store), &mut {
                 crate::failover::report::RecoveryStatus::NO_ATTEMPT
@@ -299,6 +306,9 @@ fn a_fencing_that_a_later_fence_withdrew_holds_on_coverage_under_a_standing_auth
         assert_eq!(warm.cause, Some(LoadCause::Saved));
         assert!(warm.cold_root);
         assert_eq!(unbrought.exit, hold);
+        // The decision over this load's account reads the owner's coverage at the decision.
+        let over_account = verdict(unbrought).map(|decided| decided.verdict());
+        assert_eq!(over_account, Some(Verdict::Hold(Held::Coverage)));
         let at = requests(&store);
         let fallen = fall_back(&gate, unbrought, &mut client(&store), &mut {
             crate::failover::report::RecoveryStatus::NO_ATTEMPT
@@ -452,7 +462,13 @@ fn a_read_of_another_tenure_volume_or_of_no_checkpoint_drops_nothing() {
             ("another active volume", moved),
         ];
         for (row, foreign) in reads {
-            unbrought.name(foreign);
+            unbrought.name(foreign.clone());
+            assert_eq!(verdict(unbrought), None, "{row}: no verdict over the read");
+            // A stored drop bound to the foreign read reaches the fallback's own check of the read's tenure.
+            unbrought.decide(Decided {
+                verdict: Verdict::Drop,
+                read: foreign,
+            });
             let at = requests(&store);
             let fallen = fall_back(&gate, unbrought, &mut client(&store), &mut {
                 crate::failover::report::RecoveryStatus::NO_ATTEMPT
@@ -461,6 +477,9 @@ fn a_read_of_another_tenure_volume_or_of_no_checkpoint_drops_nothing() {
             assert_eq!(shard_now(&store), own, "{row}");
         }
         unbrought.name(read.clone());
+        let decided = verdict(unbrought).expect("a verdict over the tenure's own read");
+        assert_eq!(decided.verdict(), Verdict::Drop);
+        unbrought.decide(decided);
         let fallen = fall_back(&gate, unbrought, &mut client(&store), &mut {
             crate::failover::report::RecoveryStatus::NO_ATTEMPT
         });
