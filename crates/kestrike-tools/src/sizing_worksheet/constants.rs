@@ -231,17 +231,14 @@ fn rust_constants(
     }
     let mut items = Items::new();
     for row in listed("item") {
-        if !row
-            .text()
-            .to_str()
-            .is_some_and(|line| CONSTANT_ITEM.is_match(line))
-        {
-            continue;
-        }
-        let Some(name) = row.text().split().pop() else {
+        let line = row.text().to_str();
+        let Some(line) = line.filter(|line| CONSTANT_ITEM.is_match(line)) else {
             continue;
         };
-        items.entry(name).or_default().push(Item {
+        let Some((_, name)) = line.rsplit_once(' ') else {
+            continue;
+        };
+        items.entry(Text::from(name)).or_default().push(Item {
             symbol: row.text().clone(),
             value: values.get(row.text()).cloned(),
         });
@@ -297,7 +294,11 @@ fn production(
 ///
 /// `declared` returns a fault for a root or a blob limit other than the one `constants` holds and
 /// for a production `value` row without ` = `. A refusal of the
-/// read or of the lister becomes `Rust source <path>: <sentence>`, with `path` as given. The faults
+/// read or of the lister while `declared` collects the file's constants becomes
+/// `Rust source <path>: <sentence>`, with `path` as given. A refusal that [`resolve`] meets while
+/// it checks a declaration's anchor, of the file's read, of the lister or of the walk of the
+/// file's parent modules, becomes that anchor's problem, and [`resolve`] returns a problem for
+/// that declaration. The faults
 /// of the read, the lister and [`resolve`] pass through.
 pub fn declared(
     sources: &mut Sources,
@@ -317,7 +318,9 @@ pub fn declared(
 /// stand in the order of their names below the crate's directory, compared name by name. The crate
 /// is the nearest ancestor of `path` strictly below the root of `sources`
 /// that holds a regular file `Cargo.toml`; without one the table is empty. Each read of a file
-/// stands under the blob limit of `sources`.
+/// stands under the blob limit of `sources`. The table holds the files that [`walked`] finds: a
+/// directory whose listing fails with `EACCES` or `EPERM` adds no file, and a kind query that
+/// fails with one of them ends the descent of its directory at that entry.
 ///
 /// # Errors
 ///
@@ -337,15 +340,19 @@ fn crate_constants(
     }
     let named = Text::from("Rust source");
     let mut holders = Holders::new();
-    for (names, file) in rust_files(&directory)? {
+    for (names, file) in walked(&directory, listed, fs::DirEntry::file_type)? {
         let data = read_file(&file, Form::Path, &named, Some(sources.blob_limit()))?;
         let mut held = shown.clone();
         for name in &names {
             held.push_str("/");
             held.push_text(name);
         }
-        for name in constant_names(&String::from_utf8_lossy(&data)) {
-            holders.entry(name).or_default().push(held.clone());
+        let content = String::from_utf8_lossy(&data);
+        for name in constant_names(&content) {
+            holders
+                .entry(Text::from(name))
+                .or_default()
+                .push(held.clone());
         }
     }
     let holders = Arc::new(holders);
@@ -405,12 +412,31 @@ fn regular(path: &Path) -> Result<bool, Refusal> {
     is_file(path).map_err(|error| Refusal::fault(Text::from(error.to_string())))
 }
 
+/// `listed` returns the entries of `folder` in the order the system lists them.
+fn listed(folder: &Path) -> io::Result<Vec<fs::DirEntry>> {
+    fs::read_dir(folder)?.collect()
+}
+
+/// `walked` returns each regular file, links followed, whose name ends in `.rs` in `directory`
+/// and in the directories below it, with its names below `directory`, sorted by those names.
+/// `list` returns the entries of a directory, and `walked` iterates over them in the returned order.
+/// `kind` reports a symlink as a symlink. The walk enters each entry whose reported kind is
+/// a directory. A `kind`
+/// error of `EACCES` or `EPERM` ends further calls to `kind` in that directory; the walk still
+/// tests each of that directory's `.rs` names. The walk processes all pending directories,
+/// including earlier entries whose kind was a directory. If listing a directory fails
+/// with `EACCES` or `EPERM`, the walk skips that directory.
+///
 /// # Errors
 ///
-/// `rust_files` returns a fault for directory-listing errors other than `EACCES` and `EPERM`,
-/// `file_type()` errors outside `crate::ownership::ignored`, and errors from `is_file` on `.rs`
-/// entries.
-fn rust_files(directory: &Path) -> Result<Vec<(Vec<Text>, PathBuf)>, Refusal> {
+/// `walked` returns a fault for a directory-listing error other than `EACCES` and `EPERM`, for
+/// an error of `kind` other than those two and outside `crate::ownership::ignored`, and for
+/// an error from `is_file` on a `.rs` entry.
+fn walked(
+    directory: &Path,
+    list: impl Fn(&Path) -> io::Result<Vec<fs::DirEntry>>,
+    kind: impl Fn(&fs::DirEntry) -> io::Result<fs::FileType>,
+) -> Result<Vec<(Vec<Text>, PathBuf)>, Refusal> {
     let fault = |error: io::Error, path: &Path| {
         Refusal::fault(text!(
             Text::from_os(path.as_os_str()).repr(),
@@ -421,23 +447,26 @@ fn rust_files(directory: &Path) -> Result<Vec<(Vec<Text>, PathBuf)>, Refusal> {
     let mut pending = vec![(directory.to_path_buf(), Vec::new())];
     let mut found = Vec::new();
     while let Some((folder, names)) = pending.pop() {
-        let entries = match fs::read_dir(&folder).and_then(Iterator::collect::<io::Result<Vec<_>>>)
-        {
+        let entries = match list(&folder) {
             Ok(entries) => entries,
             Err(error) if error.kind() == io::ErrorKind::PermissionDenied => continue,
             Err(error) => return Err(fault(error, &folder)),
         };
+        let mut descending = true;
         for entry in entries {
             let path = entry.path();
             let mut inner = names.clone();
             inner.push(Text::from_os(&entry.file_name()));
-            let entered = match entry.file_type() {
-                Ok(kind) => kind.is_dir(),
-                Err(error) if crate::ownership::ignored(&error) => false,
-                Err(error) => return Err(fault(error, &path)),
-            };
-            if entered {
-                pending.push((path.clone(), inner.clone()));
+            if descending {
+                match kind(&entry).map(|kind| kind.is_dir()) {
+                    Ok(true) => pending.push((path.clone(), inner.clone())),
+                    Ok(false) => {}
+                    Err(error) if crate::ownership::ignored(&error) => {}
+                    Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                        descending = false;
+                    }
+                    Err(error) => return Err(fault(error, &path)),
+                }
             }
             if entry.file_name().as_encoded_bytes().ends_with(b".rs") && regular(&path)? {
                 found.push((inner, path));
@@ -451,14 +480,13 @@ fn rust_files(directory: &Path) -> Result<Vec<(Vec<Text>, PathBuf)>, Refusal> {
 /// `constant_names` returns each name that `\bconst\s+([A-Z][A-Z0-9_]*)\b` captures in `content`.
 /// A word character at either boundary is one of [`is_word`], the word class of Python 3.9 over the
 /// code points that Unicode 13.0 had assigned, and white space is [`is_space`].
-fn constant_names(content: &str) -> BTreeSet<Text> {
-    let word = |c: char| is_word(c);
+fn constant_names(content: &str) -> BTreeSet<&str> {
     let named = |c: char| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_';
     let mut found = BTreeSet::new();
     found.extend(
         content
             .match_indices("const")
-            .filter(|(at, _)| !content[..*at].chars().next_back().is_some_and(word))
+            .filter(|(at, _)| !content[..*at].chars().next_back().is_some_and(is_word))
             .filter_map(|(at, keyword)| {
                 let behind = &content[at + keyword.len()..];
                 let name = behind.trim_start_matches(|c: char| is_space(u32::from(c)));
@@ -468,7 +496,7 @@ fn constant_names(content: &str) -> BTreeSet<Text> {
                 }
                 let end = name.find(|c: char| !named(c)).unwrap_or(name.len());
                 let (name, rest) = name.split_at(end);
-                (!rest.starts_with(word)).then(|| Text::from(name))
+                (!rest.starts_with(is_word)).then_some(name)
             }),
     );
     found
@@ -734,7 +762,9 @@ fn value(
 /// read of a Rust file stands under the blob limit of `sources`. A bare name in a value
 /// text is the constant of the declaring file, and a path whose first name is `crate` is the single
 /// production declaration of its last name among the files of the declaring file's crate, each one
-/// declaration deeper. The crate's table files a name that starts with an ASCII upper-case letter
+/// declaration deeper. The crate's files are those its walk finds: the walk skips a directory whose
+/// listing fails with `EACCES` or `EPERM`, and a query for an entry's kind that fails with one of
+/// them ends the descent of that entry's directory there. The crate's table files a name that starts with an ASCII upper-case letter
 /// and continues with ASCII upper-case letters, digits and `_`, so a path whose last name has
 /// another form has no value. A path of declarations holds at most eight of them and at most 200
 /// parentheses open at once, and each value text holds at most
@@ -767,8 +797,12 @@ fn value(
 /// a production `value` row without ` = `, and where the status of a `Cargo.toml` above `path` or
 /// above a file that declares a constant on the path of declarations
 /// fails with an error other than `ENOENT`, `ENOTDIR`, `EBADF` or `ELOOP`. A refusal of a Rust
-/// file's read or listing becomes `Rust source <path>: <sentence>`, with `path` as given, and the
-/// refusal of a read of a crate's file passes through unchanged. The faults of the reads, the walk
+/// file's read or listing while `constant` collects that file's constants becomes
+/// `Rust source <path>: <sentence>`, with `path` as given, and the
+/// refusal of a read of a crate's file passes through unchanged. A refusal that [`resolve`] meets
+/// while it checks a declaration's anchor, of the file's read, of the lister or of the walk of the
+/// file's parent modules, becomes that anchor's problem, and [`resolve`] returns a problem for
+/// that declaration. The faults of the reads, the walk
 /// of a crate, the lister and [`resolve`] pass through.
 pub fn constant(
     sources: &mut Sources,

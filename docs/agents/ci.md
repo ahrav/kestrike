@@ -1795,7 +1795,8 @@ cases, its fixtures, the held fixture or a file they read, as
 
 Put expensive formal verification, model checking, fuzzing, and long-running
 tests on schedule and manual events after the workspace. Add nothing long to
-the pull-request or push path without explicit user approval. Keep the small
+the pull-request or push path without a specific reason recorded in
+`docs/DECISIONS.md` in the same change. Keep the small
 RC11 lane in the fast tier. Preserve pinned tools, negative controls,
 deadlines, receipts, and artifacts when changing a lane's schedule.
 

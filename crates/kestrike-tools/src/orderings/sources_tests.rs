@@ -6040,7 +6040,9 @@ fn an_item_of_a_root_wrapper_counts_at_the_crate_root() {
 /// `lib.rs` is the library target's root by `crates/kestrike/Cargo.toml`: Cargo builds that target
 /// from `src/lib.rs` when `package.autolib` is omitted or Boolean and the manifest has a `lib` table
 /// with an implicit `path` or one that normalizes to `src/lib.rs`, or has no `lib` table and
-/// `autolib` is omitted or `true`.
+/// `autolib` is omitted or `true`. The test targets Linux because the manifest reader
+/// `measurement_frame::manifest_roots` is Linux-only.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_root_wrappers_are_the_files_that_include_the_module_tree() {
     let rooted = |manifest: &str| {
