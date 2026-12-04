@@ -1,5 +1,5 @@
 {
- "recorded": "the envelopes of scripts/qualified-envelope.py at commit 2cc1fd9fb7f5a8725aaf6d0ef2fae37fa4b99239, with scripts/test-inventory.json, the committed install record crates/spdk-sys/src/generated/installs/x86_64-unknown-linux-gnu-x86-64-v2 and the first 14 lines of its output's bindings.rs at that commit, under Python 3.9.25 (Unicode 13.0.0) started as python3 -I -B, by the recorder the pull request's body gives: each row's envelope is the text json.dumps(envelope, indent=2, sort_keys=True) wrote, its refuses the refusal's sentence with cause the text of the exception it was raised from, and its raises the exception the script raised, each path of the scratch top written as <top> and of the case's own directory as <case>; the recorder's own text has the SHA-256 a6a74ac87878b20da2e9e0c17e2564e1c050e15abac93c70f666329aa9c5b9f2",
+ "recorded": "the envelopes of scripts/qualified-envelope.py at commit 2cc1fd9fb7f5a8725aaf6d0ef2fae37fa4b99239, with scripts/test-inventory.json, the committed install record crates/spdk-sys/src/generated/installs/x86_64-unknown-linux-gnu-x86-64-v2 and the first 14 lines of its output's bindings.rs at that commit, under Python 3.9.25 (Unicode 13.0.0) started as python3 -I -B, by the recorder the pull request's body gives: each row's envelope is the text json.dumps(envelope, indent=2, sort_keys=True) wrote, its refuses the refusal's sentence with cause the text of the exception it was raised from, and its raises the exception the script raised; each resolved row's returns is what checkout_path returned for its path or its raises the exception it raised; each path of the scratch top written as <top> and of the case's own directory as <case>; the recorder's own text has the SHA-256 59d78bf6c06a0f868b4f1f94d44bba42e3b5189633c49fc5add27dcc8df4ca04",
  "layout": [
   {
    "path": "<top>/scripts/test-inventory.json",
@@ -5314,6 +5314,587 @@
    "envelope": "{\n  \"attempt\": \"local\",\n  \"deadlines\": {\n    \"build_factor\": 4,\n    \"build_minutes\": 15,\n    \"run_factor\": 10,\n    \"run_minutes\": 20\n  },\n  \"domain\": \"asan\",\n  \"generated\": \"<case>/outputs/cebb931293040bd0\",\n  \"generator\": \"bindgen 0.73.2, clang version 15.0.7, rustfmt 1.10.0-stable\",\n  \"generator_digest\": \"0000000000000000000000000000000000000000000000000000000000000002\",\n  \"header_digest\": \"0000000000000000000000000000000000000000000000000000000000000001\",\n  \"install\": \"<case>/installs/x86_64-unknown-linux-gnu-native-asan\",\n  \"measured\": {\n    \"build_peak_rss_mib\": 3468,\n    \"build_seconds\": 175,\n    \"cpus\": 4,\n    \"date\": \"2026-10-16\",\n    \"domain\": \"asan\",\n    \"host\": \"stub\",\n    \"memory_mib\": 12288,\n    \"peak_rss_mib\": 8815,\n    \"run_seconds\": 61\n  },\n  \"native\": {\n    \"archives\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n    \"compilers\": \"GCC: (GNU) 11.5.0\",\n    \"configure\": \"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\n    \"lineage\": \"unrecorded\"\n  },\n  \"run\": \"local\",\n  \"runtime\": {\n    \"archive\": \"<case>/librustc-nightly_rt.asan.a\",\n    \"llvm\": \"22.1.8\",\n    \"rustc\": \"rustc 1.99.0-nightly (dc3f85158 2026-07-26)\",\n    \"sha256\": \"f0a17a43c74d2fe5474fa2fd29c8f14799e777d7d75a2cc4d11c20a6e7b161c5\"\n  },\n  \"rustflags\": \"-Zsanitizer=address -Cforce-frame-pointers=yes\",\n  \"sanitizer\": \"address\",\n  \"target\": \"x86_64-unknown-linux-gnu\"\n}"
   },
   {
+   "group": "faults and states of the qemu order",
+   "row": "an installs directory that cannot be searched",
+   "domain": "qemu",
+   "args": {
+    "artifact": "<case>/artifact.json",
+    "compilers": "GCC: (GNU) 11.5.0",
+    "configure": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "lineage": "unrecorded",
+    "host_kernel": "6.12.0",
+    "host_machine": "x86_64",
+    "runner": "kestrike-heavy-1",
+    "accel": "kvm",
+    "inputs": "<case>/guest-inputs.env",
+    "executable": "<case>/kestrike-0123abcd",
+    "initrd": "<case>/guest-initrd.img",
+    "cpus": 2,
+    "memory_mib": 2048,
+    "backing_mib": 64,
+    "handshake_minutes": 5,
+    "run_minutes": 15
+   },
+   "environ": {},
+   "measurement": "<case>/qemu-measurement.json",
+   "plants": [
+    {
+     "path": "<top>/crates/spdk-sys/src/generated/installs",
+     "mode": 0
+    }
+   ],
+   "raises": "PermissionError: [Errno 13] Permission denied: '<top>/crates/spdk-sys/src/generated/installs/x86_64-unknown-linux-gnu-x86-64-v2'"
+  },
+  {
+   "group": "faults and states of the qemu order",
+   "row": "a missing field and an installs directory that cannot be searched",
+   "domain": "qemu",
+   "args": {
+    "artifact": "<case>/artifact.json",
+    "compilers": "GCC: (GNU) 11.5.0",
+    "configure": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "lineage": "unrecorded",
+    "host_kernel": "6.12.0",
+    "host_machine": "x86_64",
+    "runner": "kestrike-heavy-1",
+    "accel": "kvm",
+    "inputs": "<case>/guest-inputs.env",
+    "executable": "<case>/kestrike-0123abcd",
+    "initrd": "<case>/guest-initrd.img",
+    "cpus": 2,
+    "memory_mib": 2048,
+    "backing_mib": 64,
+    "handshake_minutes": 5,
+    "run_minutes": 15
+   },
+   "environ": {},
+   "measurement": "<case>/qemu-measurement.json",
+   "plants": [
+    {
+     "path": "<case>/artifact.json",
+     "text": "{\"target\": \"x86_64-unknown-linux-gnu\", \"rustflags\": \"-Ctarget-cpu=x86-64-v2\", \"generated\": \"x86_64-unknown-linux-gnu-x86-64-v2\", \"header_digest\": \"5db5edc8e4819fdc9f78b843bc6843002137e872626f2b14eb7a786d7fbe1957\", \"generator_digest\": \"bd0154033a020295da69a8fd462e38b7f5ba70d07c499faa19c0091619a0ddf8\", \"archives\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"install\": \"/opt/spdk-v25.05.1-x86-64-v2\", \"source\": \"\"}"
+    },
+    {
+     "path": "<top>/crates/spdk-sys/src/generated/installs",
+     "mode": 0
+    }
+   ],
+   "refuses": "the artifact reference <case>/artifact.json lacks ['source']"
+  },
+  {
+   "group": "faults and states of the qemu order",
+   "row": "an outputs directory that cannot be searched",
+   "domain": "qemu",
+   "args": {
+    "artifact": "<case>/artifact.json",
+    "compilers": "GCC: (GNU) 11.5.0",
+    "configure": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "lineage": "unrecorded",
+    "host_kernel": "6.12.0",
+    "host_machine": "x86_64",
+    "runner": "kestrike-heavy-1",
+    "accel": "kvm",
+    "inputs": "<case>/guest-inputs.env",
+    "executable": "<case>/kestrike-0123abcd",
+    "initrd": "<case>/guest-initrd.img",
+    "cpus": 2,
+    "memory_mib": 2048,
+    "backing_mib": 64,
+    "handshake_minutes": 5,
+    "run_minutes": 15
+   },
+   "environ": {},
+   "measurement": "<case>/qemu-measurement.json",
+   "plants": [
+    {
+     "path": "<top>/crates/spdk-sys/src/generated/outputs",
+     "mode": 0
+    }
+   ],
+   "raises": "PermissionError: [Errno 13] Permission denied: '<top>/crates/spdk-sys/src/generated/outputs/649a72e0cb52d21e/bindings.rs'"
+  },
+  {
+   "group": "faults and states of the qemu order",
+   "row": "no output line and an outputs directory that cannot be searched",
+   "domain": "qemu",
+   "args": {
+    "artifact": "<case>/artifact.json",
+    "compilers": "GCC: (GNU) 11.5.0",
+    "configure": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "lineage": "unrecorded",
+    "host_kernel": "6.12.0",
+    "host_machine": "x86_64",
+    "runner": "kestrike-heavy-1",
+    "accel": "kvm",
+    "inputs": "<case>/guest-inputs.env",
+    "executable": "<case>/kestrike-0123abcd",
+    "initrd": "<case>/guest-initrd.img",
+    "cpus": 2,
+    "memory_mib": 2048,
+    "backing_mib": 64,
+    "handshake_minutes": 5,
+    "run_minutes": 15
+   },
+   "environ": {},
+   "measurement": "<case>/qemu-measurement.json",
+   "plants": [
+    {
+     "path": "<top>/crates/spdk-sys/src/generated/installs/x86_64-unknown-linux-gnu-x86-64-v2",
+     "text": "Target: x86_64-unknown-linux-gnu. Flags: -I/opt/spdk-v25.05.1-x86-64-v2/include -include rte_config.h -march=x86-64-v2 -mrtm -Inative\nHeader digest: 5db5edc8e4819fdc9f78b843bc6843002137e872626f2b14eb7a786d7fbe1957\n"
+    },
+    {
+     "path": "<top>/crates/spdk-sys/src/generated/outputs",
+     "mode": 0
+    }
+   ],
+   "refuses": "<top>/crates/spdk-sys/src/generated/installs/x86_64-unknown-linux-gnu-x86-64-v2 records no output line"
+  },
+  {
+   "group": "faults and states of the qemu order",
+   "row": "committed bindings that are no UTF-8",
+   "domain": "qemu",
+   "args": {
+    "artifact": "<case>/artifact.json",
+    "compilers": "GCC: (GNU) 11.5.0",
+    "configure": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "lineage": "unrecorded",
+    "host_kernel": "6.12.0",
+    "host_machine": "x86_64",
+    "runner": "kestrike-heavy-1",
+    "accel": "kvm",
+    "inputs": "<case>/guest-inputs.env",
+    "executable": "<case>/kestrike-0123abcd",
+    "initrd": "<case>/guest-initrd.img",
+    "cpus": 2,
+    "memory_mib": 2048,
+    "backing_mib": 64,
+    "handshake_minutes": 5,
+    "run_minutes": 15
+   },
+   "environ": {},
+   "measurement": "<case>/qemu-measurement.json",
+   "plants": [
+    {
+     "path": "<top>/crates/spdk-sys/src/generated/outputs/649a72e0cb52d21e/bindings.rs",
+     "hex": "2f2a206175746f6d61746963616c6c792067656e65726174656420627920727573742d62696e6467656e20302e37332e32202a2f0a0a2f2f2047656e657261746564206279206372617465732f7370646b2d7379732f726567656e65726174652e73683b206564697420746865207363726970742c206e6f7420746869732066696c652e0a2f2f0a2f2f20535044582d4c6963656e73652d4964656e7469666965723a204253442d332d436c617573652e20446572697665642066726f6d20746865205350444b20616e64204450444b2068656164657273206c69737465642062656c6f772c0a2f2f20436f707972696768742028432920496e74656c20436f72706f726174696f6e20616e6420746865205350444b20616e64204450444b20636f6e7472696275746f72732e0a2f2f0a2f2f205350444b207632352e30352e312c20636f6d6d697420343462323362653763333534363962633061626134623934326330386339333531323565323331352e0a2f2f2042756e646c6564204450444b2032352e30332e302c20636f6d6d697420636633363739396334373361363836666131346664653961663937663931376132313235643364352e0a2f2f20486561646572733a206e61746976652f62696e64696e67732e6820287370646b2f656e762e68207370646b2f6e766d652e68207370646b2f6e766d655f737065632e68207274655f65616c2e68207274655f6572726e6f2e680a2f2f207274655f6c636f72652e68207274655f6d656d6f72792e68207274655f7666696f2e68207274655f6275732e68207274655f6574686465762e68207274655f6d6275662e68207274655f6d656d706f6f6c2e68207274655f65746865722e680a2f2f207274655f6970342e68207274655f7564702e68207274655f74696d65722e68207274655f76657273696f6e2e682920616e64206e61746976652f7368696d2e682e0a2f2f2047656e657261746f72206469676573743a20626430313534303333613032303239356461363961386664343632653338623766356261373064303763343939666161313963303039313631396130646466380a2f2f2062696e6467656e20302e37332e322c20636c616e672076657273696f6e2031352e302e3720284157532031352e302e372d332e616d7a6e323032332e302e34292c2072757374666d7420312e31302e302d737461626c6520286239343030383464376520323032362d30392d3238292e0afe0a"
+    }
+   ],
+   "raises": "UnicodeDecodeError: 'utf-8' codec can't decode byte 0xfe in position 909: invalid start byte"
+  },
+  {
+   "group": "faults and states of the qemu order",
+   "row": "committed bindings that are no UTF-8 and another generator digest",
+   "domain": "qemu",
+   "args": {
+    "artifact": "<case>/artifact.json",
+    "compilers": "GCC: (GNU) 11.5.0",
+    "configure": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "lineage": "unrecorded",
+    "host_kernel": "6.12.0",
+    "host_machine": "x86_64",
+    "runner": "kestrike-heavy-1",
+    "accel": "kvm",
+    "inputs": "<case>/guest-inputs.env",
+    "executable": "<case>/kestrike-0123abcd",
+    "initrd": "<case>/guest-initrd.img",
+    "cpus": 2,
+    "memory_mib": 2048,
+    "backing_mib": 64,
+    "handshake_minutes": 5,
+    "run_minutes": 15
+   },
+   "environ": {},
+   "measurement": "<case>/qemu-measurement.json",
+   "plants": [
+    {
+     "path": "<top>/crates/spdk-sys/src/generated/outputs/649a72e0cb52d21e/bindings.rs",
+     "hex": "2f2a206175746f6d61746963616c6c792067656e65726174656420627920727573742d62696e6467656e20302e37332e32202a2f0a0a2f2f2047656e657261746564206279206372617465732f7370646b2d7379732f726567656e65726174652e73683b206564697420746865207363726970742c206e6f7420746869732066696c652e0a2f2f0a2f2f20535044582d4c6963656e73652d4964656e7469666965723a204253442d332d436c617573652e20446572697665642066726f6d20746865205350444b20616e64204450444b2068656164657273206c69737465642062656c6f772c0a2f2f20436f707972696768742028432920496e74656c20436f72706f726174696f6e20616e6420746865205350444b20616e64204450444b20636f6e7472696275746f72732e0a2f2f0a2f2f205350444b207632352e30352e312c20636f6d6d697420343462323362653763333534363962633061626134623934326330386339333531323565323331352e0a2f2f2042756e646c6564204450444b2032352e30332e302c20636f6d6d697420636633363739396334373361363836666131346664653961663937663931376132313235643364352e0a2f2f20486561646572733a206e61746976652f62696e64696e67732e6820287370646b2f656e762e68207370646b2f6e766d652e68207370646b2f6e766d655f737065632e68207274655f65616c2e68207274655f6572726e6f2e680a2f2f207274655f6c636f72652e68207274655f6d656d6f72792e68207274655f7666696f2e68207274655f6275732e68207274655f6574686465762e68207274655f6d6275662e68207274655f6d656d706f6f6c2e68207274655f65746865722e680a2f2f207274655f6970342e68207274655f7564702e68207274655f74696d65722e68207274655f76657273696f6e2e682920616e64206e61746976652f7368696d2e682e0a2f2f2047656e657261746f72206469676573743a20626430313534303333613032303239356461363961386664343632653338623766356261373064303763343939666161313963303039313631396130646466380a2f2f2062696e6467656e20302e37332e322c20636c616e672076657273696f6e2031352e302e3720284157532031352e302e372d332e616d7a6e323032332e302e34292c2072757374666d7420312e31302e302d737461626c6520286239343030383464376520323032362d30392d3238292e0afe0a"
+    },
+    {
+     "path": "<case>/artifact.json",
+     "text": "{\"target\": \"x86_64-unknown-linux-gnu\", \"rustflags\": \"-Ctarget-cpu=x86-64-v2\", \"generated\": \"x86_64-unknown-linux-gnu-x86-64-v2\", \"header_digest\": \"5db5edc8e4819fdc9f78b843bc6843002137e872626f2b14eb7a786d7fbe1957\", \"generator_digest\": \"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\", \"archives\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"install\": \"/opt/spdk-v25.05.1-x86-64-v2\", \"source\": \"ahrav/kestrike#664 build 12\"}"
+    }
+   ],
+   "raises": "UnicodeDecodeError: 'utf-8' codec can't decode byte 0xfe in position 909: invalid start byte"
+  },
+  {
+   "group": "faults and states of the qemu order",
+   "row": "a committed record without a header digest line",
+   "domain": "qemu",
+   "args": {
+    "artifact": "<case>/artifact.json",
+    "compilers": "GCC: (GNU) 11.5.0",
+    "configure": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "lineage": "unrecorded",
+    "host_kernel": "6.12.0",
+    "host_machine": "x86_64",
+    "runner": "kestrike-heavy-1",
+    "accel": "kvm",
+    "inputs": "<case>/guest-inputs.env",
+    "executable": "<case>/kestrike-0123abcd",
+    "initrd": "<case>/guest-initrd.img",
+    "cpus": 2,
+    "memory_mib": 2048,
+    "backing_mib": 64,
+    "handshake_minutes": 5,
+    "run_minutes": 15
+   },
+   "environ": {},
+   "measurement": "<case>/qemu-measurement.json",
+   "plants": [
+    {
+     "path": "<top>/crates/spdk-sys/src/generated/installs/x86_64-unknown-linux-gnu-x86-64-v2",
+     "text": "Target: x86_64-unknown-linux-gnu. Flags: -I/opt/spdk-v25.05.1-x86-64-v2/include -include rte_config.h -march=x86-64-v2 -mrtm -Inative\nOutput: 649a72e0cb52d21e\n"
+    }
+   ],
+   "refuses": "<top>/crates/spdk-sys/src/generated/installs/x86_64-unknown-linux-gnu-x86-64-v2 records no header digest line"
+  },
+  {
+   "group": "faults and states of the qemu order",
+   "row": "a committed record without a header digest line and another generator digest",
+   "domain": "qemu",
+   "args": {
+    "artifact": "<case>/artifact.json",
+    "compilers": "GCC: (GNU) 11.5.0",
+    "configure": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "lineage": "unrecorded",
+    "host_kernel": "6.12.0",
+    "host_machine": "x86_64",
+    "runner": "kestrike-heavy-1",
+    "accel": "kvm",
+    "inputs": "<case>/guest-inputs.env",
+    "executable": "<case>/kestrike-0123abcd",
+    "initrd": "<case>/guest-initrd.img",
+    "cpus": 2,
+    "memory_mib": 2048,
+    "backing_mib": 64,
+    "handshake_minutes": 5,
+    "run_minutes": 15
+   },
+   "environ": {},
+   "measurement": "<case>/qemu-measurement.json",
+   "plants": [
+    {
+     "path": "<top>/crates/spdk-sys/src/generated/installs/x86_64-unknown-linux-gnu-x86-64-v2",
+     "text": "Target: x86_64-unknown-linux-gnu. Flags: -I/opt/spdk-v25.05.1-x86-64-v2/include -include rte_config.h -march=x86-64-v2 -mrtm -Inative\nOutput: 649a72e0cb52d21e\n"
+    },
+    {
+     "path": "<case>/artifact.json",
+     "text": "{\"target\": \"x86_64-unknown-linux-gnu\", \"rustflags\": \"-Ctarget-cpu=x86-64-v2\", \"generated\": \"x86_64-unknown-linux-gnu-x86-64-v2\", \"header_digest\": \"5db5edc8e4819fdc9f78b843bc6843002137e872626f2b14eb7a786d7fbe1957\", \"generator_digest\": \"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\", \"archives\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"install\": \"/opt/spdk-v25.05.1-x86-64-v2\", \"source\": \"ahrav/kestrike#664 build 12\"}"
+    }
+   ],
+   "refuses": "<top>/crates/spdk-sys/src/generated/installs/x86_64-unknown-linux-gnu-x86-64-v2 records no header digest line"
+  },
+  {
+   "group": "faults and states of the qemu order",
+   "row": "a committed record without a target line",
+   "domain": "qemu",
+   "args": {
+    "artifact": "<case>/artifact.json",
+    "compilers": "GCC: (GNU) 11.5.0",
+    "configure": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "lineage": "unrecorded",
+    "host_kernel": "6.12.0",
+    "host_machine": "x86_64",
+    "runner": "kestrike-heavy-1",
+    "accel": "kvm",
+    "inputs": "<case>/guest-inputs.env",
+    "executable": "<case>/kestrike-0123abcd",
+    "initrd": "<case>/guest-initrd.img",
+    "cpus": 2,
+    "memory_mib": 2048,
+    "backing_mib": 64,
+    "handshake_minutes": 5,
+    "run_minutes": 15
+   },
+   "environ": {},
+   "measurement": "<case>/qemu-measurement.json",
+   "plants": [
+    {
+     "path": "<top>/crates/spdk-sys/src/generated/installs/x86_64-unknown-linux-gnu-x86-64-v2",
+     "text": "Flags: -I/opt/spdk-v25.05.1-x86-64-v2/include -include rte_config.h -march=x86-64-v2 -mrtm -Inative\nHeader digest: 5db5edc8e4819fdc9f78b843bc6843002137e872626f2b14eb7a786d7fbe1957\nOutput: 649a72e0cb52d21e\n"
+    }
+   ],
+   "refuses": "<top>/crates/spdk-sys/src/generated/installs/x86_64-unknown-linux-gnu-x86-64-v2 records no target line"
+  },
+  {
+   "group": "faults and states of the qemu order",
+   "row": "a committed output line holding a unit separator",
+   "domain": "qemu",
+   "args": {
+    "artifact": "<case>/artifact.json",
+    "compilers": "GCC: (GNU) 11.5.0",
+    "configure": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "lineage": "unrecorded",
+    "host_kernel": "6.12.0",
+    "host_machine": "x86_64",
+    "runner": "kestrike-heavy-1",
+    "accel": "kvm",
+    "inputs": "<case>/guest-inputs.env",
+    "executable": "<case>/kestrike-0123abcd",
+    "initrd": "<case>/guest-initrd.img",
+    "cpus": 2,
+    "memory_mib": 2048,
+    "backing_mib": 64,
+    "handshake_minutes": 5,
+    "run_minutes": 15
+   },
+   "environ": {},
+   "measurement": "<case>/qemu-measurement.json",
+   "plants": [
+    {
+     "path": "<top>/crates/spdk-sys/src/generated/installs/x86_64-unknown-linux-gnu-x86-64-v2",
+     "text": "Target: x86_64-unknown-linux-gnu. Flags: -I/opt/spdk-v25.05.1-x86-64-v2/include -include rte_config.h -march=x86-64-v2 -mrtm -Inative\nHeader digest: 5db5edc8e4819fdc9f78b843bc6843002137e872626f2b14eb7a786d7fbe1957\nOutput: 649a\u001f72e0cb52d21e\n"
+    }
+   ],
+   "refuses": "<top>/crates/spdk-sys/src/generated/installs/x86_64-unknown-linux-gnu-x86-64-v2 records no output line"
+  },
+  {
+   "group": "faults and states of the qemu order",
+   "row": "an inputs path holding a NUL",
+   "domain": "qemu",
+   "args": {
+    "artifact": "<case>/artifact.json",
+    "compilers": "GCC: (GNU) 11.5.0",
+    "configure": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "lineage": "unrecorded",
+    "host_kernel": "6.12.0",
+    "host_machine": "x86_64",
+    "runner": "kestrike-heavy-1",
+    "accel": "kvm",
+    "inputs": "<case>/guest-inputs.env\u0000",
+    "executable": "<case>/kestrike-0123abcd",
+    "initrd": "<case>/guest-initrd.img",
+    "cpus": 2,
+    "memory_mib": 2048,
+    "backing_mib": 64,
+    "handshake_minutes": 5,
+    "run_minutes": 15
+   },
+   "environ": {},
+   "measurement": "<case>/qemu-measurement.json",
+   "plants": [],
+   "raises": "ValueError: embedded null byte"
+  },
+  {
+   "group": "faults and states of the qemu order",
+   "row": "another guest cpu count and an inputs path holding a NUL",
+   "domain": "qemu",
+   "args": {
+    "artifact": "<case>/artifact.json",
+    "compilers": "GCC: (GNU) 11.5.0",
+    "configure": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "lineage": "unrecorded",
+    "host_kernel": "6.12.0",
+    "host_machine": "x86_64",
+    "runner": "kestrike-heavy-1",
+    "accel": "kvm",
+    "inputs": "<case>/guest-inputs.env\u0000",
+    "executable": "<case>/kestrike-0123abcd",
+    "initrd": "<case>/guest-initrd.img",
+    "cpus": 3,
+    "memory_mib": 2048,
+    "backing_mib": 64,
+    "handshake_minutes": 5,
+    "run_minutes": 15
+   },
+   "environ": {},
+   "measurement": "<case>/qemu-measurement.json",
+   "plants": [],
+   "refuses": "guest cpus 3 differs from measured 2"
+  },
+  {
+   "group": "faults and states of the qemu order",
+   "row": "an initrd path holding a lone surrogate",
+   "domain": "qemu",
+   "args": {
+    "artifact": "<case>/artifact.json",
+    "compilers": "GCC: (GNU) 11.5.0",
+    "configure": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "lineage": "unrecorded",
+    "host_kernel": "6.12.0",
+    "host_machine": "x86_64",
+    "runner": "kestrike-heavy-1",
+    "accel": "kvm",
+    "inputs": "<case>/guest-inputs.env",
+    "executable": "<case>/kestrike-0123abcd",
+    "initrd": "<case>/guest-initrd.img\ud800",
+    "cpus": 2,
+    "memory_mib": 2048,
+    "backing_mib": 64,
+    "handshake_minutes": 5,
+    "run_minutes": 15
+   },
+   "environ": {},
+   "measurement": "<case>/qemu-measurement.json",
+   "plants": [],
+   "raises": "UnicodeEncodeError: 'utf-8' codec can't encode character '\\ud800' in position 54: surrogates not allowed"
+  },
+  {
+   "group": "paths and lookups",
+   "row": "a record path holding a lone surrogate",
+   "domain": "asan",
+   "args": {
+    "record": "<case>/installs/x86_64-unknown-linux-gnu-native-asan\ud800",
+    "bindings": "<case>/outputs/cebb931293040bd0/bindings.rs",
+    "target": "x86_64-unknown-linux-gnu",
+    "rustflags": "-Zsanitizer=address -Cforce-frame-pointers=yes",
+    "sanitizer": "address",
+    "compilers": "GCC: (GNU) 11.5.0",
+    "configure": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "archives": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "lineage": "unrecorded",
+    "runtime": "<case>/librustc-nightly_rt.asan.a",
+    "rustc": "rustc 1.99.0-nightly (dc3f85158 2026-07-26)",
+    "llvm": "22.1.8",
+    "build_minutes": 15,
+    "run_minutes": 20
+   },
+   "environ": {},
+   "measurement": "<case>/measurement.json",
+   "plants": [],
+   "raises": "UnicodeEncodeError: 'utf-8' codec can't encode character '\\ud800' in position 83: surrogates not allowed"
+  },
+  {
+   "group": "paths and lookups",
+   "row": "a runtime path holding a NUL",
+   "domain": "asan",
+   "args": {
+    "record": "<case>/installs/x86_64-unknown-linux-gnu-native-asan",
+    "bindings": "<case>/outputs/cebb931293040bd0/bindings.rs",
+    "target": "x86_64-unknown-linux-gnu",
+    "rustflags": "-Zsanitizer=address -Cforce-frame-pointers=yes",
+    "sanitizer": "address",
+    "compilers": "GCC: (GNU) 11.5.0",
+    "configure": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "archives": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "lineage": "unrecorded",
+    "runtime": "<case>/librustc-nightly_rt.asan.a\u0000",
+    "rustc": "rustc 1.99.0-nightly (dc3f85158 2026-07-26)",
+    "llvm": "22.1.8",
+    "build_minutes": 15,
+    "run_minutes": 20
+   },
+   "environ": {},
+   "measurement": "<case>/measurement.json",
+   "plants": [],
+   "refuses": "the sanitizer runtime <case>/librustc-nightly_rt.asan.a\u0000 is missing"
+  },
+  {
+   "group": "paths and lookups",
+   "row": "a runtime under a regular file",
+   "domain": "asan",
+   "args": {
+    "record": "<case>/installs/x86_64-unknown-linux-gnu-native-asan",
+    "bindings": "<case>/outputs/cebb931293040bd0/bindings.rs",
+    "target": "x86_64-unknown-linux-gnu",
+    "rustflags": "-Zsanitizer=address -Cforce-frame-pointers=yes",
+    "sanitizer": "address",
+    "compilers": "GCC: (GNU) 11.5.0",
+    "configure": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "archives": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "lineage": "unrecorded",
+    "runtime": "<case>/librustc-nightly_rt.asan.a/x",
+    "rustc": "rustc 1.99.0-nightly (dc3f85158 2026-07-26)",
+    "llvm": "22.1.8",
+    "build_minutes": 15,
+    "run_minutes": 20
+   },
+   "environ": {},
+   "measurement": "<case>/measurement.json",
+   "plants": [],
+   "refuses": "the sanitizer runtime <case>/librustc-nightly_rt.asan.a/x is missing"
+  },
+  {
+   "group": "paths and lookups",
+   "row": "a runtime that is a loop of links",
+   "domain": "asan",
+   "args": {
+    "record": "<case>/installs/x86_64-unknown-linux-gnu-native-asan",
+    "bindings": "<case>/outputs/cebb931293040bd0/bindings.rs",
+    "target": "x86_64-unknown-linux-gnu",
+    "rustflags": "-Zsanitizer=address -Cforce-frame-pointers=yes",
+    "sanitizer": "address",
+    "compilers": "GCC: (GNU) 11.5.0",
+    "configure": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "archives": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "lineage": "unrecorded",
+    "runtime": "<case>/librustc-nightly_rt.asan.a",
+    "rustc": "rustc 1.99.0-nightly (dc3f85158 2026-07-26)",
+    "llvm": "22.1.8",
+    "build_minutes": 15,
+    "run_minutes": 20
+   },
+   "environ": {},
+   "measurement": "<case>/measurement.json",
+   "plants": [
+    {
+     "path": "<case>/librustc-nightly_rt.asan.a",
+     "remove": true
+    },
+    {
+     "path": "<case>/librustc-nightly_rt.asan.a",
+     "link": "<case>/librustc-nightly_rt.asan.a"
+    }
+   ],
+   "refuses": "the sanitizer runtime <case>/librustc-nightly_rt.asan.a is missing"
+  },
+  {
+   "group": "paths and lookups",
+   "row": "a runtime named under a root of two slashes",
+   "domain": "asan",
+   "args": {
+    "record": "<case>/installs/x86_64-unknown-linux-gnu-native-asan",
+    "bindings": "<case>/outputs/cebb931293040bd0/bindings.rs",
+    "target": "x86_64-unknown-linux-gnu",
+    "rustflags": "-Zsanitizer=address -Cforce-frame-pointers=yes",
+    "sanitizer": "address",
+    "compilers": "GCC: (GNU) 11.5.0",
+    "configure": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "archives": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "lineage": "unrecorded",
+    "runtime": "/<case>/librustc-nightly_rt.asan.a",
+    "rustc": "rustc 1.99.0-nightly (dc3f85158 2026-07-26)",
+    "llvm": "22.1.8",
+    "build_minutes": 15,
+    "run_minutes": 20
+   },
+   "environ": {},
+   "measurement": "<case>/measurement.json",
+   "plants": [],
+   "envelope": "{\n  \"attempt\": \"local\",\n  \"deadlines\": {\n    \"build_factor\": 4,\n    \"build_minutes\": 15,\n    \"run_factor\": 10,\n    \"run_minutes\": 20\n  },\n  \"domain\": \"asan\",\n  \"generated\": \"<case>/outputs/cebb931293040bd0\",\n  \"generator\": \"bindgen 0.73.2, clang version 15.0.7, rustfmt 1.10.0-stable\",\n  \"generator_digest\": \"0000000000000000000000000000000000000000000000000000000000000002\",\n  \"header_digest\": \"0000000000000000000000000000000000000000000000000000000000000001\",\n  \"install\": \"<case>/installs/x86_64-unknown-linux-gnu-native-asan\",\n  \"measured\": {\n    \"build_peak_rss_mib\": 3468,\n    \"build_seconds\": 175,\n    \"cpus\": 4,\n    \"date\": \"2026-10-16\",\n    \"domain\": \"asan\",\n    \"host\": \"stub\",\n    \"memory_mib\": 12288,\n    \"peak_rss_mib\": 8815,\n    \"run_seconds\": 61\n  },\n  \"native\": {\n    \"archives\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n    \"compilers\": \"GCC: (GNU) 11.5.0\",\n    \"configure\": \"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\n    \"lineage\": \"unrecorded\"\n  },\n  \"run\": \"local\",\n  \"runtime\": {\n    \"archive\": \"/<case>/librustc-nightly_rt.asan.a\",\n    \"llvm\": \"22.1.8\",\n    \"rustc\": \"rustc 1.99.0-nightly (dc3f85158 2026-07-26)\",\n    \"sha256\": \"f0a17a43c74d2fe5474fa2fd29c8f14799e777d7d75a2cc4d11c20a6e7b161c5\"\n  },\n  \"rustflags\": \"-Zsanitizer=address -Cforce-frame-pointers=yes\",\n  \"sanitizer\": \"address\",\n  \"target\": \"x86_64-unknown-linux-gnu\"\n}"
+  },
+  {
+   "group": "paths and lookups",
+   "row": "a target line holding a file separator",
+   "domain": "asan",
+   "args": {
+    "record": "<case>/installs/x86_64-unknown-linux-gnu-native-asan",
+    "bindings": "<case>/outputs/cebb931293040bd0/bindings.rs",
+    "target": "x86_64-unknown-linux-gnu",
+    "rustflags": "-Zsanitizer=address -Cforce-frame-pointers=yes",
+    "sanitizer": "address",
+    "compilers": "GCC: (GNU) 11.5.0",
+    "configure": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "archives": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "lineage": "unrecorded",
+    "runtime": "<case>/librustc-nightly_rt.asan.a",
+    "rustc": "rustc 1.99.0-nightly (dc3f85158 2026-07-26)",
+    "llvm": "22.1.8",
+    "build_minutes": 15,
+    "run_minutes": 20
+   },
+   "environ": {},
+   "measurement": "<case>/measurement.json",
+   "plants": [
+    {
+     "path": "<case>/installs/x86_64-unknown-linux-gnu-native-asan",
+     "text": "Target: x86_64\u001cunknown-linux-gnu. Sanitizer: address. Flags: -I/opt/asan/include -Inative\nHeader digest: 0000000000000000000000000000000000000000000000000000000000000001\nOutput: cebb931293040bd0\n"
+    }
+   ],
+   "refuses": "<case>/installs/x86_64-unknown-linux-gnu-native-asan records no target line"
+  },
+  {
    "group": "line ends",
    "row": "a record and bindings with carriage-return line feeds",
    "domain": "asan",
@@ -5478,6 +6059,64 @@
     }
    ],
    "envelope": "{\n  \"artifact\": {\n    \"archives\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n    \"generated\": \"x86_64-unknown-linux-gnu-x86-64-v2\",\n    \"generator_digest\": \"bd0154033a020295da69a8fd462e38b7f5ba70d07c499faa19c0091619a0ddf8\",\n    \"header_digest\": \"5db5edc8e4819fdc9f78b843bc6843002137e872626f2b14eb7a786d7fbe1957\",\n    \"install\": \"/opt/spdk-v25.05.1-x86-64-v2\",\n    \"rustflags\": \"-Ctarget-cpu=x86-64-v2\",\n    \"source\": \"ahrav/kestrike#664 build 12\",\n    \"target\": \"x86_64-unknown-linux-gnu\"\n  },\n  \"attempt\": \"local\",\n  \"deadlines\": {\n    \"handshake_factor\": 4,\n    \"handshake_minutes\": 5,\n    \"run_factor\": 10,\n    \"run_minutes\": 15\n  },\n  \"domain\": \"qemu\",\n  \"executable\": {\n    \"path\": \"<case>/kestrike-0123abcd\",\n    \"sha256\": \"79e49e48fd629797b1a686071a8538af28c124f102869bed7ca1db481f14269f\"\n  },\n  \"generated\": \"<top>/crates/spdk-sys/src/generated/outputs/649a72e0cb52d21e\",\n  \"generator\": \"bindgen 0.73.2, clang version 15.0.7 (AWS 15.0.7-3.amzn2023.0.4), rustfmt 1.10.0-stable (b940084d7e 2026-09-28).\",\n  \"generator_digest\": \"bd0154033a020295da69a8fd462e38b7f5ba70d07c499faa19c0091619a0ddf8\",\n  \"guest\": {\n    \"backing_mib\": 64,\n    \"cpus\": 2,\n    \"memory_mib\": 2048\n  },\n  \"header_digest\": \"5db5edc8e4819fdc9f78b843bc6843002137e872626f2b14eb7a786d7fbe1957\",\n  \"host\": {\n    \"accel\": \"kvm\",\n    \"kernel\": \"6.12.0\",\n    \"machine\": \"x86_64\",\n    \"runner\": \"kestrike-heavy-1\"\n  },\n  \"initrd\": {\n    \"path\": \"<case>/guest-initrd.img\",\n    \"sha256\": \"9faa0a9b2653418a321dc516fb0e45bb64abcec1ce6c5f38711bff855241170a\"\n  },\n  \"inputs\": {\n    \"path\": \"<case>/guest-inputs.env\",\n    \"sha256\": \"f98211c4c228932b0cd46c11535393d0472a41ef1ed3c7aa8d9dca93025b73c7\"\n  },\n  \"install\": \"crates/spdk-sys/src/generated/installs/x86_64-unknown-linux-gnu-x86-64-v2\",\n  \"measured\": {\n    \"build_peak_rss_mib\": 3500,\n    \"cpus\": 4,\n    \"date\": \"2026-10-16\",\n    \"domain\": \"qemu\",\n    \"guest\": {\n      \"backing_mib\": 64,\n      \"cpus\": 2,\n      \"memory_mib\": 2048\n    },\n    \"handshake_seconds\": 40,\n    \"host\": {\n      \"accel\": \"kvm\",\n      \"machine\": \"x86_64\",\n      \"runners\": [\n        \"kestrike-heavy-1\",\n        \"kestrike-heavy-2\"\n      ]\n    },\n    \"memory_mib\": 12288,\n    \"peak_rss_mib\": 3000,\n    \"run_seconds\": 30\n  },\n  \"native\": {\n    \"archives\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n    \"compilers\": \"GCC: (GNU) 11.5.0\",\n    \"configure\": \"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\n    \"lineage\": \"unrecorded\"\n  },\n  \"run\": \"local\",\n  \"rustflags\": \"-Ctarget-cpu=x86-64-v2\",\n  \"target\": \"x86_64-unknown-linux-gnu\"\n}"
+  }
+ ],
+ "resolved": [
+  {
+   "row": "a loop of links",
+   "path": "<case>/a",
+   "plants": [
+    {
+     "path": "<case>/a",
+     "link": "<case>/b"
+    },
+    {
+     "path": "<case>/b",
+     "link": "<case>/a"
+    }
+   ],
+   "raises": "RuntimeError: Symlink loop from '<case>/a'"
+  },
+  {
+   "row": "the top itself",
+   "path": "<top>",
+   "plants": [],
+   "returns": "."
+  },
+  {
+   "row": "an absent path inside the top",
+   "path": "<top>/x/y",
+   "plants": [],
+   "returns": "x/y"
+  },
+  {
+   "row": "a path outside the top",
+   "path": "<case>/x",
+   "plants": [],
+   "returns": "<case>/x"
+  },
+  {
+   "row": "a path that leaves the top by a parent step",
+   "path": "<top>/../outside",
+   "plants": [],
+   "returns": "<top>/../outside"
+  },
+  {
+   "row": "a link into the top",
+   "path": "<case>/to-top/x",
+   "plants": [
+    {
+     "path": "<case>/to-top",
+     "link": "<top>"
+    }
+   ],
+   "returns": "x"
+  },
+  {
+   "row": "a path holding a lone surrogate",
+   "path": "<top>/x\ud800",
+   "plants": [],
+   "raises": "UnicodeEncodeError: 'utf-8' codec can't encode character '\\ud800' in position 38: surrogates not allowed"
   }
  ]
 }

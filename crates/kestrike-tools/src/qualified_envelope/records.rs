@@ -21,7 +21,7 @@ use crate::text::{Text, newlines, text};
 
 use super::refusal::{Refusal, WriterFault};
 
-pub const ARTIFACT_FIELDS: [&str; 8] = [
+pub(super) const ARTIFACT_FIELDS: [&str; 8] = [
     "target",
     "rustflags",
     "generated",
@@ -32,7 +32,7 @@ pub const ARTIFACT_FIELDS: [&str; 8] = [
     "source",
 ];
 
-pub const RECORDED: [(&str, [(&str, &str); 2]); 2] = [
+pub(super) const RECORDED: [(&str, [(&str, &str); 2]); 2] = [
     (
         "record",
         [
@@ -53,10 +53,11 @@ pub const RECORDED: [(&str, [(&str, &str); 2]); 2] = [
 ];
 
 /// The line of an install record that names its generated output.
-pub const OUTPUT: &str = r"(?m)^Output: ([^\s\x1c-\x1f]+)$";
+pub(super) const OUTPUT: &str = r"(?m)^Output: ([^\s\x1c-\x1f]+)$";
 
 /// A line of the controlled native build's lineage in an install record.
-pub const LINEAGE_LINE: &str = r"(?m)^(Source|Patches|Build inputs|Compilers|Configure|Archive): ";
+pub(super) const LINEAGE_LINE: &str =
+    r"(?m)^(Source|Patches|Build inputs|Compilers|Configure|Archive): ";
 
 static RECORDED_PATTERNS: LazyLock<[[Regex; 2]; 2]> =
     LazyLock::new(|| RECORDED.map(|(_, lines)| lines.map(|(_, pattern)| compiled(pattern))));
@@ -69,17 +70,17 @@ const OUTPUTS: &str = "crates/spdk-sys/src/generated/outputs";
 /// The target and header digest an install record records, and the generator digest and generator
 /// line its output's bindings file records.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Recorded {
-    pub target: Text,
-    pub header_digest: Text,
-    pub generator_digest: Text,
-    pub generator: Text,
+pub(super) struct Recorded {
+    pub(super) target: Text,
+    pub(super) header_digest: Text,
+    pub(super) generator_digest: Text,
+    pub(super) generator: Text,
 }
 
 /// An artifact reference whose members are each a nonempty text, with the committed install record it
 /// names and that record's bindings file, both as pure paths under the top.
 #[derive(Clone, Debug)]
-pub struct Artifact {
+pub(super) struct Artifact {
     reference: Object,
     record: Text,
     bindings: Text,
@@ -87,15 +88,15 @@ pub struct Artifact {
 
 impl Artifact {
     /// The members of [`ARTIFACT_FIELDS`], in that order.
-    pub fn reference(&self) -> &Object {
+    pub(super) fn reference(&self) -> &Object {
         &self.reference
     }
 
-    pub fn record(&self) -> &Text {
+    pub(super) fn record(&self) -> &Text {
         &self.record
     }
 
-    pub fn bindings(&self) -> &Text {
+    pub(super) fn bindings(&self) -> &Text {
         &self.bindings
     }
 
@@ -103,7 +104,7 @@ impl Artifact {
     ///
     /// `member` panics if `reference` lacks `name` or its value is not a `Value::String`;
     /// [`artifact_reference`] fills each name of [`ARTIFACT_FIELDS`] with a text.
-    pub fn member(&self, name: &str) -> &Text {
+    pub(super) fn member(&self, name: &str) -> &Text {
         match self.reference.get(name) {
             Some(Value::String(member)) => member,
             _ => panic!("an artifact reference holds the text {name}"),
@@ -140,7 +141,7 @@ pub(super) fn pure(path: &Text) -> Text {
     assembled(root, &names)
 }
 
-pub(super) fn joined(base: &Text, name: &Text) -> Text {
+fn joined(base: &Text, name: &Text) -> Text {
     if name.as_bytes().first() == Some(&b'/') {
         return pure(name);
     }
@@ -156,12 +157,12 @@ pub(super) fn parent(path: &Text) -> Text {
 }
 
 /// The directory of the committed install records under `top`.
-pub fn installs(top: &Path) -> Text {
+fn installs(top: &Path) -> Text {
     joined(&Text::from_os(top.as_os_str()), &Text::from(INSTALLS))
 }
 
 /// The directory of the generated outputs under `top`.
-pub fn outputs(top: &Path) -> Text {
+fn outputs(top: &Path) -> Text {
     joined(&Text::from_os(top.as_os_str()), &Text::from(OUTPUTS))
 }
 
@@ -173,7 +174,7 @@ fn os_path(path: &Text) -> Option<PathBuf> {
 }
 
 /// Why a read of a file gave no text.
-pub(super) enum Unread {
+enum Unread {
     Os(io::Error),
     Unencodable,
     Undecoded,
@@ -181,7 +182,7 @@ pub(super) enum Unread {
 
 impl Unread {
     /// The words behind the colon of a sentence that reports the read.
-    pub(super) fn reason(&self) -> String {
+    fn reason(&self) -> String {
         match self {
             Self::Os(error) => error.to_string(),
             Self::Unencodable => {
@@ -229,7 +230,7 @@ fn read_record(path: &Text, unreadable: impl FnOnce(String) -> Text) -> Result<S
 ///
 /// `sha256` refuses with `unreadable <path>: <error>` where the read fails, and faults for a path the
 /// file system cannot encode.
-pub fn sha256(path: &Text) -> Result<Text, Refusal> {
+pub(super) fn sha256(path: &Text) -> Result<Text, Refusal> {
     match read_bytes(path) {
         Ok(bytes) => Ok(Text::from(hexdigest(&bytes))),
         Err(Unread::Os(error)) => Err(Refusal::Sentence(text!(
@@ -238,15 +239,16 @@ pub fn sha256(path: &Text) -> Result<Text, Refusal> {
             ": ",
             error.to_string()
         ))),
-        Err(_) => Err(WriterFault::Unencodable { path: path.clone() }.into()),
+        Err(Unread::Unencodable) => Err(WriterFault::Unencodable { path: path.clone() }.into()),
+        Err(Unread::Undecoded) => unreachable!("a read of bytes decodes nothing"),
     }
 }
 
-/// Whether `path`, links followed, names a regular file. `is_file` returns `false` for a path the
-/// file system cannot encode and for a lookup that fails with `ENOENT`, `ENOTDIR`, `EBADF` or
+/// Whether `path` in pure form, links followed, names a regular file. `is_file` returns `false` for a
+/// path the file system cannot encode and for a lookup that fails with `ENOENT`, `ENOTDIR`, `EBADF` or
 /// `ELOOP`; another lookup error gives [`WriterFault::Unchecked`].
 pub(super) fn is_file(path: &Text) -> Result<bool, Refusal> {
-    let Some(looked_up) = os_path(path) else {
+    let Some(looked_up) = os_path(&pure(path)) else {
         return Ok(false);
     };
     match fs::metadata(looked_up) {
@@ -275,7 +277,7 @@ pub(super) fn is_file(path: &Text) -> Result<bool, Refusal> {
 /// `recorded` refuses with `unreadable <kind> <path>: <error>` where a read fails and with
 /// `<path> records no <name> line` for the first line it misses, and faults where a file's bytes are
 /// no UTF-8.
-pub fn recorded(record: &Text, bindings: &Text) -> Result<Recorded, Refusal> {
+pub(super) fn recorded(record: &Text, bindings: &Text) -> Result<Recorded, Refusal> {
     let mut found = Vec::with_capacity(4);
     for (((kind, lines), patterns), path) in RECORDED
         .iter()
@@ -311,7 +313,7 @@ pub fn recorded(record: &Text, bindings: &Text) -> Result<Recorded, Refusal> {
 /// `lineage` returns `identity` if it matches the install record's lineage identity: the SHA-256 of
 /// the record's bytes if its text matches [`LINEAGE_LINE`], or `unrecorded` otherwise. On a match,
 /// `lineage` reads the record again to compute the digest.
-pub fn lineage(record: &Text, identity: &Text) -> Result<Text, Refusal> {
+pub(super) fn lineage(record: &Text, identity: &Text) -> Result<Text, Refusal> {
     let read = read_record(record, |error| {
         text!("unreadable record ", record, ": ", error)
     })?;
@@ -334,7 +336,7 @@ pub fn lineage(record: &Text, identity: &Text) -> Result<Text, Refusal> {
     Ok(identity.clone())
 }
 
-pub fn output_bindings(record: &Text, outputs: &Text) -> Result<Text, Refusal> {
+pub(super) fn output_bindings(record: &Text, outputs: &Text) -> Result<Text, Refusal> {
     let read = read_record(record, |error| {
         text!("unreadable record ", record, ": ", error)
     })?;
@@ -374,7 +376,7 @@ pub fn output_bindings(record: &Text, outputs: &Text) -> Result<Text, Refusal> {
 ///
 /// `artifact_reference` faults if the JSON root is an array, a string, a number, a boolean or null,
 /// and propagates the faults of the readers it calls.
-pub fn artifact_reference(path: &Text, top: &Path) -> Result<Artifact, Refusal> {
+pub(super) fn artifact_reference(path: &Text, top: &Path) -> Result<Artifact, Refusal> {
     let document = read_json(path, "artifact reference")?;
     let Value::Object(document) = document else {
         return Err(WriterFault::Reference {
@@ -400,17 +402,13 @@ pub fn artifact_reference(path: &Text, top: &Path) -> Result<Artifact, Refusal> 
             repr(&Value::Array(missing))
         )));
     }
+    let filled =
+        |name: &str| field(name).expect("every member is a nonempty text behind the check");
     let mut reference = Object::new();
     for name in ARTIFACT_FIELDS {
-        let member = field(name).expect("every member is a nonempty text behind the check");
-        reference.insert(name, Value::String(member.clone()));
+        reference.insert(name, Value::String(filled(name).clone()));
     }
-    let artifact = |record, bindings| Artifact {
-        reference,
-        record,
-        bindings,
-    };
-    let name = field("generated").expect("every member is a nonempty text behind the check");
+    let name = filled("generated");
     let installs = installs(top);
     let record = joined(&installs, name);
     let named = parts(name).1.pop().unwrap_or_default();
@@ -429,7 +427,7 @@ pub fn artifact_reference(path: &Text, top: &Path) -> Result<Artifact, Refusal> 
         ("header_digest", &found.header_digest, &record),
         ("generator_digest", &found.generator_digest, &bindings),
     ] {
-        let written = field(member).expect("every member is a nonempty text behind the check");
+        let written = filled(member);
         if written != committed {
             return Err(Refusal::Sentence(text!(
                 "the artifact's ",
@@ -443,7 +441,11 @@ pub fn artifact_reference(path: &Text, top: &Path) -> Result<Artifact, Refusal> 
             )));
         }
     }
-    Ok(artifact(record, bindings))
+    Ok(Artifact {
+        reference,
+        record,
+        bindings,
+    })
 }
 
 /// `checkout_path` returns the resolution of `path` relative to `top` where it lies under `top`, `.`
@@ -454,7 +456,7 @@ pub fn artifact_reference(path: &Text, top: &Path) -> Result<Artifact, Refusal> 
 /// # Errors
 ///
 /// `checkout_path` faults for a path the file system cannot encode and if the resolution fails.
-pub fn checkout_path(path: &Text, top: &Path) -> Result<Text, Refusal> {
+pub(super) fn checkout_path(path: &Text, top: &Path) -> Result<Text, Refusal> {
     let spelled = pure(path);
     if os_path(&spelled).is_none() {
         return Err(WriterFault::Unencodable { path: path.clone() }.into());

@@ -9,14 +9,14 @@ use super::fault::Fault;
 
 /// [`envelope`](super::envelope) returns `Sentence` for the first failed check in the writer's order,
 /// and `Fault` for the check at which an input prevents evaluation.
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refusal {
     Sentence(Text),
     Fault(WriterFault),
 }
 
 /// Identifies the input that prevents the writer from evaluating a check.
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WriterFault {
     /// A gap rule's fault, the inventory's among them.
     Gap(Fault),
@@ -24,8 +24,8 @@ pub enum WriterFault {
     Undecoded { path: Text },
     /// A NUL or a surrogate outside U+DC80 to U+DCFF makes `path` invalid as a file system path.
     Unencodable { path: Text },
-    /// A status lookup of `path` failed with an error other than a missing entry, a component that is
-    /// a file, or a loop of links.
+    /// A status lookup of `path` failed with an error other than `ENOENT`, `ENOTDIR`, `EBADF` and
+    /// `ELOOP`.
     Unchecked { path: Text, error: String },
     /// The resolution of the install record's path failed.
     Unresolved { path: Text, error: String },

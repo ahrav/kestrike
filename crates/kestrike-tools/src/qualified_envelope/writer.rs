@@ -3,9 +3,12 @@
 //!
 //! If several checks fail, the earliest in the following order determines the refusal. For `asan`:
 //! the measurement, the runtime archive, the lineage, the record's and the bindings' lines, the
-//! target, the deadlines, the runtime's digest. For `qemu`: the measurement, the artifact reference,
-//! the lineage, the record's and the bindings' lines, the target, the deadlines, the host and then the
-//! guest settings, and the digests of the inputs file, the executable and the initrd.
+//! target, the resolution of the record's path, the deadlines, the runtime's digest. For `qemu`: the
+//! measurement, the artifact reference, the lineage, the record's and the bindings' lines, the target,
+//! the resolution of the record's path, the deadlines, the host and then the guest settings, and the
+//! digests of the inputs file, the executable and the initrd. A relative path among the arguments is
+//! read from the working directory, and the install records, the outputs and the inventory under the
+//! top.
 
 use std::fs;
 use std::path::Path;
@@ -150,24 +153,21 @@ fn string(text: &Text) -> Value {
     Value::String(text.clone())
 }
 
-fn record(members: impl IntoIterator<Item = (&'static str, Value)>) -> Value {
+fn record(members: impl IntoIterator<Item = (&'static str, Value)>) -> Object {
     let mut record = Object::new();
     for (name, value) in members {
         record.insert(name, value);
     }
-    Value::Object(record)
+    record
 }
 
 fn native(compilers: &Text, configure: &Text, archives: &Text, lineage: Text) -> Object {
-    let Value::Object(native) = record([
+    record([
         ("compilers", string(compilers)),
         ("configure", string(configure)),
         ("archives", string(archives)),
         ("lineage", Value::String(lineage)),
-    ]) else {
-        unreachable!("record builds an object");
-    };
-    native
+    ])
 }
 
 fn named(variable: Option<&Text>) -> Value {
@@ -194,7 +194,7 @@ fn core(
     let install = checkout_path(shared.record, top)?;
     let generated = parent(shared.bindings);
     let deadlines = deadlines(measured.basis, shared.minutes, top)?;
-    let Value::Object(envelope) = record([
+    Ok(record([
         (
             "domain",
             Value::String(Text::from(measured.basis.domain().name())),
@@ -211,10 +211,7 @@ fn core(
         ("native", Value::Object(shared.native)),
         ("deadlines", deadlines),
         ("measured", measured.value.clone()),
-    ]) else {
-        unreachable!("record builds an object");
-    };
-    Ok(envelope)
+    ]))
 }
 
 /// `deadlines` pairs `minutes` with the deadline names in the domain's order and looks up each name
@@ -291,12 +288,12 @@ fn asan_envelope(
     let digest = sha256(&runtime)?;
     envelope.insert(
         "runtime",
-        record([
+        Value::Object(record([
             ("archive", Value::String(runtime)),
             ("sha256", Value::String(digest)),
             ("rustc", string(&args.rustc)),
             ("llvm", string(&args.llvm)),
-        ]),
+        ])),
     );
     Ok(envelope)
 }
@@ -324,19 +321,17 @@ fn qemu_envelope(
     };
     let mut envelope = core(shared, top, run, measured)?;
     envelope.insert("artifact", Value::Object(artifact.reference().clone()));
-    let Value::Object(host) = record([
+    let host = record([
         ("kernel", string(&args.host_kernel)),
         ("machine", string(&args.host_machine)),
         ("runner", string(&args.runner)),
         ("accel", Value::String(Text::from(args.accel.name()))),
-    ]) else {
-        unreachable!("record builds an object");
-    };
-    let guest = record([
+    ]);
+    let guest = Value::Object(record([
         ("cpus", Value::Integer(args.cpus.clone())),
         ("memory_mib", Value::Integer(args.memory_mib.clone())),
         ("backing_mib", Value::Integer(args.backing_mib.clone())),
-    ]);
+    ]));
     let mut gaps = host_gaps(measured.basis, &host)?;
     gaps.extend(guest_resource_gaps(measured.value, &guest));
     if let Some(gap) = gaps.into_iter().next() {
@@ -352,7 +347,10 @@ fn qemu_envelope(
         let digest = sha256(path)?;
         envelope.insert(
             name,
-            record([("path", string(path)), ("sha256", Value::String(digest))]),
+            Value::Object(record([
+                ("path", string(path)),
+                ("sha256", Value::String(digest)),
+            ])),
         );
     }
     Ok(envelope)

@@ -12,9 +12,10 @@ use std::sync::LazyLock;
 
 use crate::json::{self, Integer, Object, Value};
 use crate::python::{hexdigest, truthy};
+use crate::qualified_envelope::records::checkout_path;
 use crate::qualified_envelope::{
-    Accel, Args, AsanArgs, Basis, Domain, QemuArgs, Refusal, Run, deadline_gaps, envelope,
-    envelope_text, measurement_gaps,
+    ACCELERATORS, Accel, Args, AsanArgs, Basis, Domain, QemuArgs, Refusal, Run, deadline_gaps,
+    envelope, envelope_text, measurement_gaps,
 };
 use crate::temp_dir::make_temp_dir;
 use crate::text::Text;
@@ -358,151 +359,225 @@ fn found(row: &Row) -> Option<Found> {
 /// fault where the script raised, or where it computed on an inventory entry whose deadline is a float,
 /// a sentence where the script's recursion ended it, and a code point unassigned in Unicode 13.0
 /// written as itself.
-const OTHERWISE: [(&str, Expected); 25] = [
+const OTHERWISE: [(&str, &str, Expected); 32] = [
+    (
+        "an installs directory that cannot be searched",
+        "PermissionError: ",
+        Expected::Fault(
+            "the status of <top>/crates/spdk-sys/src/generated/installs/x86_64-unknown-linux-gnu-x86-64-v2 is unread: Permission denied (os error 13)",
+        ),
+    ),
+    (
+        "an outputs directory that cannot be searched",
+        "PermissionError: ",
+        Expected::Fault(
+            "the status of <top>/crates/spdk-sys/src/generated/outputs/649a72e0cb52d21e/bindings.rs is unread: Permission denied (os error 13)",
+        ),
+    ),
+    (
+        "committed bindings that are no UTF-8",
+        "UnicodeDecodeError: ",
+        Expected::Fault(
+            "<top>/crates/spdk-sys/src/generated/outputs/649a72e0cb52d21e/bindings.rs holds bytes that are no UTF-8",
+        ),
+    ),
+    (
+        "committed bindings that are no UTF-8 and another generator digest",
+        "UnicodeDecodeError: ",
+        Expected::Fault(
+            "<top>/crates/spdk-sys/src/generated/outputs/649a72e0cb52d21e/bindings.rs holds bytes that are no UTF-8",
+        ),
+    ),
+    (
+        "an inputs path holding a NUL",
+        "ValueError: ",
+        Expected::Fault(
+            "the path '<case>/guest-inputs.env\\x00' holds a code point the file system cannot encode",
+        ),
+    ),
+    (
+        "an initrd path holding a lone surrogate",
+        "UnicodeEncodeError: ",
+        Expected::Fault(
+            "the path '<case>/guest-initrd.img\\ud800' holds a code point the file system cannot encode",
+        ),
+    ),
+    (
+        "a record path holding a lone surrogate",
+        "UnicodeEncodeError: ",
+        Expected::Fault(
+            "the path '<case>/installs/x86_64-unknown-linux-gnu-native-asan\\ud800' holds a code point the file system cannot encode",
+        ),
+    ),
     (
         "a runtime under a directory that cannot be searched",
+        "PermissionError: ",
         Expected::Fault(
             "the status of <case>/locked/librustc-nightly_rt.asan.a is unread: Permission denied (os error 13)",
         ),
     ),
     (
         "a record that is no UTF-8",
+        "UnicodeDecodeError: ",
         Expected::Fault(
             "<case>/installs/x86_64-unknown-linux-gnu-native-asan holds bytes that are no UTF-8",
         ),
     ),
     (
         "bindings that are no UTF-8",
+        "UnicodeDecodeError: ",
         Expected::Fault(
             "<case>/outputs/cebb931293040bd0/bindings.rs holds bytes that are no UTF-8",
         ),
     ),
     (
         "a record path holding a NUL",
+        "ValueError: ",
         Expected::Fault(
             "the path '<case>/installs/x86_64-unknown-linux-gnu-native-asan\\x00' holds a code point the file system cannot encode",
         ),
     ),
     (
         "an artifact reference that is a list",
+        "AttributeError: ",
         Expected::Fault(
             "the artifact reference <case>/artifact.json holds list, where a record is required",
         ),
     ),
     (
         "an artifact reference that is a text",
+        "AttributeError: ",
         Expected::Fault(
             "the artifact reference <case>/artifact.json holds str, where a record is required",
         ),
     ),
     (
         "an artifact reference naming a code point unassigned in Unicode 13.0",
+        "the artifact reference names install record '\\u0378', which <top>/crates/spdk-sys/src/generated/installs lacks",
         Expected::Sentence(
             "the artifact reference names install record '\u{378}', which <top>/crates/spdk-sys/src/generated/installs lacks",
         ),
     ),
     (
         "a committed record that is no UTF-8",
+        "UnicodeDecodeError: ",
         Expected::Fault(
             "<top>/crates/spdk-sys/src/generated/installs/x86_64-unknown-linux-gnu-x86-64-v2 holds bytes that are no UTF-8",
         ),
     ),
     (
         "a runtime under a directory that cannot be searched and an absent record",
+        "PermissionError: ",
         Expected::Fault(
             "the status of <case>/locked/librustc-nightly_rt.asan.a is unread: Permission denied (os error 13)",
         ),
     ),
     (
         "a record that is no UTF-8 and absent bindings",
+        "UnicodeDecodeError: ",
         Expected::Fault(
             "<case>/installs/x86_64-unknown-linux-gnu-native-asan holds bytes that are no UTF-8",
         ),
     ),
     (
         "bindings that are no UTF-8 and another target",
+        "UnicodeDecodeError: ",
         Expected::Fault(
             "<case>/outputs/cebb931293040bd0/bindings.rs holds bytes that are no UTF-8",
         ),
     ),
     (
         "an artifact reference that is a list and a stale lineage",
+        "AttributeError: ",
         Expected::Fault(
             "the artifact reference <case>/artifact.json holds list, where a record is required",
         ),
     ),
     (
         "a committed record that is no UTF-8 and a stale lineage",
+        "UnicodeDecodeError: ",
         Expected::Fault(
             "<top>/crates/spdk-sys/src/generated/installs/x86_64-unknown-linux-gnu-x86-64-v2 holds bytes that are no UTF-8",
         ),
     ),
     (
         "a handshake deadline gap and an absent inventory",
+        "FileNotFoundError: ",
         Expected::Fault(
             "the inventory's qemu entry is unread: scripts/test-inventory.json under the top is unread: No such file or directory (os error 2)",
         ),
     ),
     (
         "an absent inventory and another runner",
+        "FileNotFoundError: ",
         Expected::Fault(
             "the inventory's qemu entry is unread: scripts/test-inventory.json under the top is unread: No such file or directory (os error 2)",
         ),
     ),
     (
         "a measurement member nested past 1000 levels",
+        "RecursionError: ",
         Expected::Sentence(
             "unreadable measurement <case>/measurement.json: nesting deeper than the reader takes at byte 1187",
         ),
     ),
     (
         "an artifact member nested past 1000 levels",
+        "RecursionError: ",
         Expected::Sentence(
             "unreadable artifact reference <case>/artifact.json: nesting deeper than the reader takes at byte 1473",
         ),
     ),
     (
         "an absent inventory",
+        "FileNotFoundError: ",
         Expected::Fault(
             "the inventory's qemu entry is unread: scripts/test-inventory.json under the top is unread: No such file or directory (os error 2)",
         ),
     ),
     (
         "an unreadable inventory",
+        "PermissionError: ",
         Expected::Fault(
             "the inventory's qemu entry is unread: scripts/test-inventory.json under the top is unread: Permission denied (os error 13)",
         ),
     ),
     (
         "an inventory that is no UTF-8",
+        "UnicodeDecodeError: ",
         Expected::Fault(
             "the inventory's qemu entry is unread: scripts/test-inventory.json holds bytes that are no UTF-8",
         ),
     ),
     (
         "an inventory that is no JSON",
+        "JSONDecodeError: ",
         Expected::Fault(
             "the inventory's qemu entry is unread: scripts/test-inventory.json is no JSON: expected a key at byte 1",
         ),
     ),
     (
         "an inventory that is a list",
+        "TypeError: ",
         Expected::Fault(
             "the inventory's qemu entry is unread: scripts/test-inventory.json holds list, where a record is required",
         ),
     ),
     (
         "an inventory without qemu",
+        "KeyError: ",
         Expected::Fault(
             "the inventory's qemu entry is unread: scripts/test-inventory.json holds no qemu member",
         ),
     ),
     (
         "an inventory whose qemu entry is a list",
+        "TypeError: ",
         Expected::Fault("the inventory's qemu entry holds list, where a record is required"),
     ),
     (
         "an inventory with a float deadline",
+        "{",
         Expected::Fault(
             "the inventory's qemu entry.namespace_cases[0].deadline_seconds holds 30.5, where an integer is required",
         ),
@@ -515,26 +590,55 @@ enum Expected {
     Sentence(&'static str),
 }
 
-/// The text of the error behind the colon of a sentence, as the writer writes it for a recorded cause.
-fn reason(cause: &Cause) -> Option<String> {
+/// `TAILS` maps row names to the text the writer places behind the colon: the JSON reader's error.
+const TAILS: [(&str, &str); 3] = [
+    (
+        "an unreadable artifact reference",
+        "expected a key at byte 1",
+    ),
+    ("a measurement that is no JSON", "expected a key at byte 1"),
+    (
+        "a measurement with an integer of 4301 digits",
+        "an integer of more digits than the reader takes at byte 189",
+    ),
+];
+
+/// `reason` returns the writer's error text behind the colon for a recorded cause: the system's text
+/// of an errno, the writer's text of bytes that are no UTF-8, or the row's entry in [`TAILS`].
+fn reason(row: &Row, cause: &Cause) -> Option<String> {
     match (cause.errno, cause.class) {
         (Some(errno), _) => Some(io::Error::from_raw_os_error(errno).to_string()),
         (None, "UnicodeDecodeError") => Some("the bytes are no UTF-8".to_owned()),
-        _ => None,
+        _ => TAILS
+            .iter()
+            .find(|(name, _)| *name == row.name)
+            .map(|(_, tail)| (*tail).to_owned()),
     }
 }
 
-/// `checked` compares the writer's outcome on `row` with the script's, or with the outcome
-/// [`OTHERWISE`] names for the row, and returns the outcome or the difference.
+fn script(recorded: &Recorded) -> &'static str {
+    match recorded {
+        Recorded::Envelope(written) => written,
+        Recorded::Refuses { sentence, .. } => sentence,
+        Recorded::Raises(raised) => raised,
+    }
+}
+
+/// `checked` compares the writer's outcome on `row` with the script's. For a row of [`OTHERWISE`] it
+/// requires the script's outcome to start with the entry's second member and the writer's to equal
+/// the entry's third.
 fn checked(row: &Row) -> Option<Result<Found, String>> {
     let found = found(row)?;
-    let otherwise = OTHERWISE.iter().find(|(name, _)| *name == row.name);
+    let otherwise = OTHERWISE.iter().find(|(name, _, _)| *name == row.name);
     let agrees = match (otherwise, &row.recorded, &found) {
-        (Some((_, Expected::Fault(fault))), _, Found::Fault(written)) => written == fault,
-        (Some((_, Expected::Sentence(sentence))), _, Found::Sentence(written)) => {
-            written == sentence
+        (Some((_, start, expected)), recorded, found) => {
+            script(recorded).starts_with(start)
+                && match (expected, found) {
+                    (Expected::Fault(fault), Found::Fault(written)) => written == fault,
+                    (Expected::Sentence(sentence), Found::Sentence(written)) => written == sentence,
+                    _ => false,
+                }
         }
-        (Some(_), _, _) => false,
         (None, Recorded::Envelope(recorded), Found::Envelope(written)) => written == recorded,
         (
             None,
@@ -557,10 +661,7 @@ fn checked(row: &Row) -> Option<Result<Found, String>> {
                 .expect("a sentence ends with the text of its cause");
             written
                 .strip_prefix(head)
-                .is_some_and(|rest| match reason(cause) {
-                    Some(reason) => rest == reason,
-                    None => !rest.is_empty(),
-                })
+                .is_some_and(|rest| reason(row, cause).is_some_and(|reason| rest == reason))
         }
         (None, _, _) => false,
     };
@@ -598,8 +699,8 @@ fn every_recorded_row_gives_the_script_s_outcome_or_its_stated_difference() {
         .filter_map(Result::err)
         .collect();
     assert!(differences.is_empty(), "{}", differences.join("\n"));
-    assert_eq!(rows.len(), 173);
-    for (name, _) in OTHERWISE {
+    assert_eq!(rows.len(), 192);
+    for (name, _, _) in OTHERWISE {
         let named = rows.iter().filter(|row| row.name == name).count();
         assert_eq!(named, 1, "the row {name} stands once");
     }
@@ -608,7 +709,7 @@ fn every_recorded_row_gives_the_script_s_outcome_or_its_stated_difference() {
         .filter(|row| matches!(row.recorded, Recorded::Raises(raised) if !raised.is_empty()))
         .count();
     assert_eq!(
-        raised, 23,
+        raised, 30,
         "every row the script raised on stands in OTHERWISE"
     );
 }
@@ -1051,11 +1152,76 @@ fn the_inventory_is_read_behind_a_positive_run_deadline_of_the_guest_lane_alone(
     );
 }
 
+/// Each tuple holds the row name, the script's exception prefix and the writer's fault text, in that
+/// order.
+const UNRESOLVED: [(&str, &str, &str); 2] = [
+    (
+        "a loop of links",
+        "RuntimeError: ",
+        "the resolution of <case>/a fails: symlink loop from <case>/a",
+    ),
+    (
+        "a path holding a lone surrogate",
+        "UnicodeEncodeError: ",
+        "the path '<top>/x\\ud800' holds a code point the file system cannot encode",
+    ),
+];
+
+#[test]
+fn the_install_record_is_named_relative_to_the_top_where_it_resolves_under_it() {
+    let resolved = document()
+        .get("resolved")
+        .expect("the document holds its resolved rows");
+    let mut faults = 0;
+    for row in list(resolved, "the resolved rows") {
+        let row = object(row, "a resolved row");
+        let member = |key: &str| row.get(key).map(|value| utf8(text(value, key)));
+        let name = member("row").expect("a resolved row names itself");
+        let mut scratch = Scratch::new();
+        let plants = row.get("plants").expect("a resolved row holds its plants");
+        for plant in list(plants, "a resolved row's plants") {
+            scratch.plant(plant);
+        }
+        let path = text(
+            row.get("path").expect("a resolved row holds its path"),
+            "a path",
+        );
+        let found = checkout_path(&scratch.place(path), &scratch.top)
+            .map(|resolved| scratch.mark(&resolved.to_string()))
+            .map_err(|refusal| scratch.mark(&refusal.to_string()));
+        match (member("returns"), member("raises")) {
+            (Some(returned), None) => {
+                assert_eq!(found.as_ref().map(String::as_str), Ok(returned), "{name}")
+            }
+            (None, Some(raised)) => {
+                let (_, start, fault) = UNRESOLVED
+                    .iter()
+                    .find(|(row, _, _)| *row == name)
+                    .unwrap_or_else(|| panic!("the row {name} stands in UNRESOLVED"));
+                assert!(raised.starts_with(start), "{name}: {raised}");
+                assert_eq!(
+                    found.as_ref().map_err(String::as_str),
+                    Err(*fault),
+                    "{name}"
+                );
+                faults += 1;
+            }
+            _ => panic!("the resolved row {name} holds one outcome"),
+        }
+    }
+    assert_eq!(faults, UNRESOLVED.len());
+}
+
+#[test]
+fn each_accelerator_a_run_names_is_one_a_measurement_admits() {
+    assert_eq!([Accel::Kvm, Accel::Tcg].map(Accel::name), ACCELERATORS);
+}
+
 #[test]
 fn the_recorded_documents_first_member_names_its_recording() {
     const COMMIT: &str = "at commit 2cc1fd9fb7f5a8725aaf6d0ef2fae37fa4b99239,";
     const INTERPRETER: &str = "under Python 3.9.25 (Unicode 13.0.0) started as python3 -I -B";
-    const RECORDER: &str = "a6a74ac87878b20da2e9e0c17e2564e1c050e15abac93c70f666329aa9c5b9f2";
+    const RECORDER: &str = "59d78bf6c06a0f868b4f1f94d44bba42e3b5189633c49fc5add27dcc8df4ca04";
     let (key, value) = document()
         .iter()
         .next()
