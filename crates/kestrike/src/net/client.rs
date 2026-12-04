@@ -9,6 +9,15 @@
 //! - The caller's thread owns the client and runs it to completion: it calls [`poll`](Client::poll) in its own loop, and [`next_deadline_us`](Client::next_deadline_us) names the earliest retry, expiry or bootstrap deadline, or 0 while a frame is due and the transport takes sends; a refused send is due again one retry interval later, so every due frame has a finite deadline.
 //! - Fragment leases borrow the caller's receive pool and release board, which outlive the client, so a lease stays valid after poll, timeout, cancel and close until the application drops it.
 
+// The tests of this module and of the modules below it build in the
+// library's test target, where `net`'s own `unit_test!` would give them to
+// `net_unit`: the ThreadSanitizer step and the Loom lane run tests of
+// `client::route_tests` and `client::route_model` there by name.
+#[cfg(test)]
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
+}
+
 use std::collections::VecDeque;
 use std::ops::Range;
 use std::sync::Arc;

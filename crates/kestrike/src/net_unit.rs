@@ -1,0 +1,45 @@
+//! The `net` module's unit tests: the crate's module tree compiled under
+//! `cfg(test)` with the test harness, keeping the tests the tree hands to
+//! `net_unit_test!` and dropping the ones it hands to `library_unit_test!`,
+//! which the library's test target keeps. Each test of the tree is therefore
+//! a test of exactly one of the two targets, under the same path in both
+//! listings' terms, and neither compiler type-checks, monomorphises or
+//! generates code for the other's tests.
+//!
+//! The dropped tests' fixtures compile here without the tests that use
+//! them, so the target allows the dead code and the unused imports and
+//! macros they leave. Under `cfg(clippy)` the library's target keeps every
+//! test and this one keeps none, so Clippy lints each fixture once, beside
+//! its users.
+
+#![allow(
+    dead_code,
+    unused_imports,
+    unused_macros,
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    reason = "the target compiles the fixtures of the library target's unit tests without those tests, and unit tests can exercise host code outside the simulation harness"
+)]
+
+::core::include!("mod.rs");
+
+// The attribute and the root macros stand behind the module tree, as in the
+// library's root, so the tree's guard is the first item here too.
+#[macro_use]
+extern crate unit_test_attribute;
+
+macro_rules! library_unit_test {
+    ($($test:tt)*) => {};
+}
+pub(crate) use library_unit_test;
+
+#[cfg(not(clippy))]
+macro_rules! net_unit_test {
+    ($($test:tt)*) => { #[::core::prelude::v1::test] $($test)* };
+}
+
+#[cfg(clippy)]
+macro_rules! net_unit_test {
+    ($($test:tt)*) => {};
+}
+pub(crate) use net_unit_test;
