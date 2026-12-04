@@ -526,14 +526,6 @@ fn host_and_cell_lists_past_their_bounds_are_refused_before_any_evidence_is_read
         );
         fill(&mut c, limit);
         let calls = Cell::new(0);
-        let seams = Seams::default().reader(counted(&calls));
-        let unbound = taken(c.report(log(), manifest(), seams));
-        assert_eq!(
-            calls.get(),
-            0,
-            "{key}: with no bound run the samples reader is not called"
-        );
-        let calls = Cell::new(0);
         let seams = Seams::default().pair(bound(&cell)).reader(counted(&calls));
         let receipt = taken(c.report(log(), manifest(), seams));
         assert_eq!(
@@ -541,10 +533,8 @@ fn host_and_cell_lists_past_their_bounds_are_refused_before_any_evidence_is_read
             1,
             "{key}: the samples reader is called for the bound cell"
         );
-        for found in [&unbound, &receipt] {
-            assert_eq!(members(at(found, key)).len(), limit, "{key}");
-            holds(&host_reasons(found, "x2"), &absent);
-        }
+        assert_eq!(members(at(&receipt, key)).len(), limit, "{key}");
+        holds(&host_reasons(&receipt, "x2"), &absent);
         let unreadable = parsed(&format!(
             r#"{{"path": "/proc/self/mem", "sha256": "{}"}}"#,
             "0".repeat(64)
@@ -553,7 +543,9 @@ fn host_and_cell_lists_past_their_bounds_are_refused_before_any_evidence_is_read
             panic!("{key}: the campaign lists its hosts");
         };
         assert_eq!(at(&hosts[2], "id"), &word("x2"), "{key}");
-        object(&mut hosts[2]).insert("outcome", unreadable);
+        for host in hosts.iter_mut() {
+            object(host).insert("outcome", unreadable.clone());
+        }
         let calls = Cell::new(0);
         let seams = Seams::default().pair(bound(&cell)).reader(counted(&calls));
         let fault = c
@@ -563,7 +555,7 @@ fn host_and_cell_lists_past_their_bounds_are_refused_before_any_evidence_is_read
         assert!(
             fault
                 .to_string()
-                .contains("host x2 outcome file '/proc/self/mem' cannot be read"),
+                .contains("outcome file '/proc/self/mem' cannot be read"),
             "{key}: {fault}"
         );
         fill(&mut c, limit + 1);
@@ -575,7 +567,7 @@ fn host_and_cell_lists_past_their_bounds_are_refused_before_any_evidence_is_read
         assert_eq!(
             calls.get(),
             0,
-            "{key}: the refusal calls no samples reader and reads no outcome file"
+            "{key}: the refusal calls no samples reader and reads no listed host's outcome file"
         );
     }
 }

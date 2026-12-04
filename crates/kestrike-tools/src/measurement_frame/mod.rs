@@ -56,7 +56,8 @@
 //! SHA-256 digest of its bytes differs from the corresponding value in the latest revision log
 //! entry for its kind. A value change, such as an `accepted` status for a provisional alpha or
 //! power, changes the record's digest, so the log's last entry must hold the new digest; with
-//! `--base REV` that entry must be a new version behind the entries REV holds. With `--base REV`,
+//! `--base REV`, a successful lookup of the log at REV requires the changed record to have a new
+//! version after the logged versions. With `--base REV`,
 //! the log committed at REV must be a prefix of the current log; `check` exits 2 where REV names no
 //! commit, or where the log Git finds at REV is no readable blob, passes the blob limit, is no JSON
 //! or lacks a kind, and skips the prefix check where Git's lookup of the log's path at REV exits
@@ -119,8 +120,8 @@
 //! `test`, is no string literal, a `mod.rs` that a `#[path]` attribute names, and a file declared
 //! from inside an inline module; a `mod.rs` whose module directory holds a tracked `Cargo.toml` and
 //! that has no tracked file above it is a root. `check` reads a declaration that only a macro
-//! expansion produces as absent, and an item under a `cfg` predicate that depends on options other
-//! than `test` as production, a predicate no build satisfies included.
+//! expansion produces as absent, and an item under a `cfg` predicate whose value without `test`
+//! other options decide as production, a predicate no build satisfies included.
 //!
 //! Resolving a Rust source builds `crates/source-anchors` for the host (`cargo build --quiet
 //! --release --message-format=json-render-diagnostics --package source-anchors --target
@@ -320,8 +321,8 @@
 //! The receipt also holds `columns`, one object for each evidence kind in the order `model`,
 //! `simulation`, `hardware` and `store`, of `header`, `label` and `rows`. `header` holds the
 //! campaign header's values of the keys that apply to that kind. The store column's `label` is
-//! always `Conditional: #123 records no ST1 to ST8 qualification`, and the hardware column's is
-//! `Inconclusive: platform row unsupported` unless the header's platform row and the effective
+//! always the label that the store entry of [`COLUMNS`] holds, and the hardware column's is the
+//! hardware entry's label unless the header's platform row and the effective
 //! row of every hardware cell whose entry holds its effective header are supported manifest
 //! rows; the other labels are null. `rows` holds, for each class, one row `<field>/<stratum>`
 //! for each required term and stratum of the frame's `comparison.cells` whose term admits the
@@ -332,8 +333,9 @@
 //!
 //! `ranking` holds `withheld`, one reason for each frame control, a control that reports or
 //! derives its declared outcome included, since `report` takes each outcome as the driver's
-//! declaration, so every such receipt withholds the ranking. `sizing` holds `owner`, the text
-//! `#141`, and `cells`, the keys of the cells whose field the frame's `comparison.sizing.fields`
+//! declaration, so every such receipt withholds the ranking. `sizing` holds `owner`, the owner
+//! the frame names, [`SIZING`], and `cells`, the keys of the cells whose field the frame's
+//! `comparison.sizing.fields`
 //! names (`store_requests` and `checkpoint_units`). For a contrast, `comparison` holds the
 //! contrast, the measured revision and baseline, the block counts by class, posture and set, the
 //! calibration, the bounds by class and posture, the reasons and `declared`, the sentence that the
