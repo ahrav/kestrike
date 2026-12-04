@@ -837,9 +837,10 @@ pub(crate) fn substitute(media: &Media, with: &Media, devices: &[&SimControl]) {
     );
     assert!(
         devices.iter().all(|device| {
-            (device.0.borrow().pending.iter()).all(|command| command.progress != Progress::Waiting)
+            let core = device.0.borrow();
+            core.pending.is_empty() && core.posted.is_empty()
         }),
-        "every named device has executed each command it accepted"
+        "every named device has delivered each command it accepted"
     );
     media.borrow_mut().copy_from_slice(&with.borrow());
     for device in devices {

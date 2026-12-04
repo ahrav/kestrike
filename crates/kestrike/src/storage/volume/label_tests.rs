@@ -216,10 +216,21 @@ fn a_sealed_cold_attach_under_a_label_decides_its_label_once_the_scan_finds_no_w
         refuses(&sealed(format), label, None, MetadataOutcome::OtherDevice);
     }
     for label in [Pending(FORMAT), Committed(FORMAT)] {
+        let store = sealed(FORMAT);
         assert_eq!(
-            opened(&sealed(FORMAT), label),
+            opened(&store, label),
             (MetadataOutcome::Open, 2),
             "{label:?}: the own roots reset"
+        );
+        let reset = Root::reset(
+            crate::storage::session_at(1, 7).get(),
+            crate::storage::TEST_CLOCK.encode(),
+            crate::storage::TEST_FEED.encode(),
+        );
+        assert_eq!(
+            super::super::volume_fixture::decoded_roots(&store, LAYOUT),
+            [Some((FORMAT, reset.clone())), Some((FORMAT, reset))],
+            "{label:?}: each written slot decodes to the session's RESET root under the label's ID"
         );
     }
     let beside = media(MEDIA);

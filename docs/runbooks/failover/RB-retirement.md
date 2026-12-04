@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 21 |
+| Revision | 24 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
 | Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked on a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). A request whose active volume also reads lost is served here, and step 3 names its exit by the zone's list of impaired and lost volumes, except a `foreign-format` request whose root version reads `0x8005` or is unread, or a newer build's root while a rollback is open, which step 3 holds at no exit with the volume retained: the plan reads the request ahead of the receipt and of the volume's health, so the shard's row reads `RetirementRequested` and no replacement advances while the request stands (`assess` in `failover/zone_loop/plan.rs`). Excludes a loss the reconciler judged from EC2 evidence with no retirement request beside it ([RB-correlated-hold](RB-correlated-hold.md)), a planned withdrawal, which keeps the volume, and a single-reach open that ended `other-device` or `blank-device`, which holds with no request ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). |
@@ -115,7 +115,8 @@ release and its escalation.
     entry stands with its request and the volume retained, and step M1 escalates it. A
     `foreign-format` entry whose `entries.serving` reads `withdrawn` or `closed` with `entries.flip` false held and
     is no request; step M1 routes it. On a shard of single reach (`Reach::Instance` or `Reach::Attached`), the same
-    label is no request: the bring-up ended `entries.ended` `fault` with no flip (`short_of_live` in `host/serve.rs`),
+    label is no request: the bring-up ended as a fault with no flip (`short_of_live` in `host/serve.rs`), which the report carries as
+    `entries.serving` `recovering` and `entries.flip` false with no `entries.ended`,
     the zone loop reads no request for it (`assess` in `failover/zone_loop/plan.rs`), and step M1 routes it.
   - A restart or fresh acquisition that parked with `entries.recovery.next` `flip` sets no withdrawal label: its
     cause is `entries.recovery.check`. For a restart (`fn disposition` in `failover/restart.rs`): `volume` (a
@@ -183,8 +184,9 @@ release and its escalation.
     asks for nothing. A `persist` entry is therefore a retained refusal, a failed write, or another refusal of
     `FreshRecords::persist` (`bind/authority.rs`): the state directory check, the instance or mappings reads, the
     volume the mappings name, the binding, a mapped device the driver's attach refuses before its connect
-    (`Unattached`: a kind and PCI pair with no mechanism for a supply, a serial that breaks its identity row's
-    rule, or a namespace ID of 0 on a single-reach mapping), an unreadable or mismatched marker file, the key, a
+    (`Unattached`: a kind and PCI pair that no row of the identity table lists or that has no mechanism for a
+    supply, a serial that breaks its identity row's rule, a namespace ID of 0 or 0xFFFFFFFF, or a recorded
+    sector size and capacity no attach accepts), an unreadable or mismatched marker file, the key, a
     consumed attempt,
     the record codec or entropy. The entry does not say which. An earlier
     entry of the same host and volume, kept in `{evidence_store}`, that reads `bump` with store class `unknown`
