@@ -106,8 +106,10 @@ pub struct Run {
 /// A sentence and the `path` members of `inputs`, `executable` and `initrd` write a path of `args` as
 /// given, and the sentences of the runtime and `runtime.archive` write the runtime's pure form.
 /// `generated` is the pure parent of the bindings path, and `install` is the record's resolution
-/// relative to `top` where it lies under `top`, else the record's path as given. For `qemu` the record
-/// and the bindings are the paths under `top` that the artifact reference names.
+/// relative to `top` where it lies under `top`, else the record's path as given. For `qemu` the
+/// reference's `generated` names the record under the top's installs directory, and the record's
+/// `Output` line names the bindings. An absolute `Output` path selects the bindings directly; a relative
+/// `Output` path starts at the outputs directory, and a `..` component can lead outside `top`.
 ///
 /// # Errors
 ///

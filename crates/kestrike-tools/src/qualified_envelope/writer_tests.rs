@@ -4,7 +4,7 @@
 //! fresh scratch top and a fresh directory of its own, runs the writer with each marker replaced by its
 //! directory, and compares the outcome with each directory written back as its marker.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
@@ -138,7 +138,7 @@ fn rows() -> Vec<Row> {
 struct Scratch {
     top: PathBuf,
     case: PathBuf,
-    locked: Vec<PathBuf>,
+    locked: Vec<(Root, Vec<OsString>)>,
     _owned: Owned,
 }
 
@@ -150,19 +150,19 @@ enum Root {
 
 #[derive(Debug, PartialEq, Eq)]
 enum Action {
-    Text { written: Text, placed: bool },
-    Hex(Vec<u8>),
+    Write(Vec<u8>),
     Remove,
     Directory,
     Link(Text),
     Mode(u32),
 }
 
-/// The runner decodes every `Plant` in a row before any plant acts.
+/// The runner decodes every `Plant` in a row, converting path components to `OsString`, before
+/// applying any action.
 #[derive(Debug)]
 struct Plant {
     root: Root,
-    names: Vec<Text>,
+    names: Vec<OsString>,
     action: Action,
 }
 
@@ -182,9 +182,10 @@ fn components(written: &Text) -> Vec<Text> {
 }
 
 /// `decoded` requires a path starting with `<top>/` or `<case>/` followed by one or more names, and
-/// panics for a name that is empty, equals `.` or `..`, or contains NUL. It accepts only `path`,
-/// `placed` and keys from `ACTIONS`, and requires exactly one action key and the value `true` for each
-/// supplied flag.
+/// panics for a name that is empty, equals `.` or `..`, contains NUL or has no file system bytes. It
+/// accepts only `path` and keys from `ACTIONS`, requires exactly one action key and the value `true`
+/// for each supplied flag, and panics for a text that is no UTF-8 and for a link target with no file
+/// system bytes.
 fn decoded(plant: &Value) -> Plant {
     let plant = object(plant, "a plant");
     let written = text(plant.get("path").expect("a plant names its path"), "a path");
@@ -205,10 +206,13 @@ fn decoded(plant: &Value) -> Plant {
         "a plant names one or more single names below its directory: {written}"
     );
     for (key, _) in plant.iter() {
-        let known =
-            *key == "path" || *key == "placed" || ACTIONS.iter().any(|action| key == action);
+        let known = *key == "path" || ACTIONS.iter().any(|action| key == action);
         assert!(known, "a plant holds no key {key}: {plant:?}");
     }
+    let names: Vec<OsString> = names
+        .iter()
+        .map(|name| name.to_os().expect("a planted name is encodable"))
+        .collect();
     let actions: Vec<&str> = ACTIONS
         .into_iter()
         .filter(|action| plant.get(action).is_some())
@@ -217,22 +221,13 @@ fn decoded(plant: &Value) -> Plant {
         panic!("a plant names one action: {plant:?}");
     };
     let flag = |key: &str| match plant.get(key) {
-        Some(Value::Bool(true)) => true,
-        None if key == "placed" => false,
+        Some(Value::Bool(true)) => {}
         other => panic!("the plant's {key} is true, not {other:?}"),
     };
-    let placed = flag("placed");
-    assert!(
-        !placed || action == "text",
-        "a placed plant writes a text: {plant:?}"
-    );
     let value = plant.get(action).expect("the plant holds its action");
     let action = match action {
-        "text" => Action::Text {
-            written: text(value, "a planted text").clone(),
-            placed,
-        },
-        "hex" => Action::Hex(unhex(text(value, "hex"))),
+        "text" => Action::Write(utf8(text(value, "a planted text")).as_bytes().to_vec()),
+        "hex" => Action::Write(unhex(text(value, "hex"))),
         "remove" => {
             flag("remove");
             Action::Remove
@@ -241,7 +236,11 @@ fn decoded(plant: &Value) -> Plant {
             flag("directory");
             Action::Directory
         }
-        "link" => Action::Link(text(value, "a link's target").clone()),
+        "link" => {
+            let target = text(value, "a link's target");
+            assert!(target.to_os().is_some(), "a link's target is encodable");
+            Action::Link(target.clone())
+        }
         _ => match value {
             Value::Integer(mode) => {
                 Action::Mode(mode.to_string().parse().expect("a mode fits a u32"))
@@ -258,6 +257,14 @@ fn decoded(plant: &Value) -> Plant {
 
 fn is_link(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|status| status.file_type().is_symlink())
+}
+
+fn unlinked(root: &Path, names: &[OsString]) -> bool {
+    let mut path = root.to_path_buf();
+    names.iter().all(|name| {
+        path.push(name);
+        fs::symlink_metadata(&path).is_ok_and(|status| !status.file_type().is_symlink())
+    })
 }
 
 impl Scratch {
@@ -321,16 +328,20 @@ impl Scratch {
         )
     }
 
+    fn root(&self, root: Root) -> &Path {
+        match root {
+            Root::Top => &self.top,
+            Root::Case => &self.case,
+        }
+    }
+
     /// `inside` joins the plant's names to its directory and panics where a directory above the plant's
     /// own entry is a symlink, whose target can lie outside the plant's root.
     fn inside(&self, plant: &Plant) -> PathBuf {
-        let mut path = match plant.root {
-            Root::Top => self.top.clone(),
-            Root::Case => self.case.clone(),
-        };
+        let mut path = self.root(plant.root).to_path_buf();
         let (leaf, parents) = plant.names.split_last().expect("a plant names a name");
         for name in parents {
-            path.push(name.to_os().expect("a planted name is encodable"));
+            path.push(name);
             match fs::symlink_metadata(&path) {
                 Ok(status) => assert!(
                     !status.file_type().is_symlink(),
@@ -341,7 +352,7 @@ impl Scratch {
                 Err(error) => panic!("the status of {} is read: {error}", path.display()),
             }
         }
-        path.push(leaf.to_os().expect("a planted name is encodable"));
+        path.push(leaf);
         path
     }
 
@@ -424,19 +435,7 @@ impl Scratch {
                 .expect("a planted file is written");
         };
         match &plant.action {
-            Action::Text { written, placed } => {
-                let placed = placed.then(|| self.place(written));
-                match placed {
-                    Some(placed) => write(
-                        placed
-                            .to_os()
-                            .expect("a placed text is encodable")
-                            .as_bytes(),
-                    ),
-                    None => write(utf8(written).as_bytes()),
-                }
-            }
-            Action::Hex(bytes) => write(bytes),
+            Action::Write(bytes) => write(bytes),
             Action::Remove => {
                 let status = fs::symlink_metadata(&path).expect("a removed entry stands");
                 if status.is_dir() {
@@ -459,7 +458,7 @@ impl Scratch {
             Action::Mode(mode) => {
                 assert!(!is_link(&path), "a mode plant names no link");
                 fs::set_permissions(&path, Permissions::from_mode(*mode)).expect("a mode is set");
-                self.locked.push(path);
+                self.locked.push((plant.root, plant.names.clone()));
             }
         }
     }
@@ -475,8 +474,12 @@ impl Scratch {
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        for path in &self.locked {
-            if !is_link(path) {
+        for (root, names) in &self.locked {
+            let root = self.root(*root);
+            if unlinked(root, names) {
+                let path: PathBuf = names
+                    .iter()
+                    .fold(root.to_path_buf(), |path, name| path.join(name));
                 let _ = fs::set_permissions(path, Permissions::from_mode(0o700));
             }
         }
@@ -988,7 +991,7 @@ fn row_named<'a>(rows: &'a [Row], name: &str) -> &'a Row {
 }
 
 /// The rows that plant a mode, which the superuser reads past.
-const LOCKING: [&str; 19] = [
+const LOCKING: [&str; 20] = [
     "an unreadable measurement",
     "a runtime under a directory that cannot be searched",
     "an unreadable record",
@@ -1008,6 +1011,7 @@ const LOCKING: [&str; 19] = [
     "a missing field and an installs directory that cannot be searched",
     "an outputs directory that cannot be searched",
     "no output line and an outputs directory that cannot be searched",
+    "a parent directory and an installs directory that cannot be searched",
 ];
 
 #[test]
@@ -1046,7 +1050,7 @@ fn every_recorded_row_gives_the_script_s_outcome_or_its_stated_difference() {
             "every row runs for a user other than the superuser"
         );
     }
-    assert_eq!(rows.len(), 242);
+    assert_eq!(rows.len(), 245);
     for (name, _, _) in OTHERWISE {
         let named = rows.iter().filter(|row| row.name == name).count();
         assert_eq!(named, 1, "the row {name} stands once");
@@ -1212,7 +1216,7 @@ fn a_plant_outside_its_directories_or_of_no_single_action_is_refused() {
     let root = parsed(REFUSED[2]);
     let outcome = catch_unwind(AssertUnwindSafe(|| scratch.planted([&root])));
     assert!(outcome.is_err() && scratch.top.is_dir());
-    let accepted = parsed(r#"{"path": "<case>/x", "text": "x", "placed": true}"#);
+    let accepted = parsed(r#"{"path": "<case>/x", "text": "x"}"#);
     scratch.planted([&accepted]);
     assert_eq!(fs::read(scratch.case.join("x")).ok(), Some(b"x".to_vec()));
 }
@@ -1228,6 +1232,12 @@ fn a_plant_through_a_planted_link_is_refused() {
         .create(&sentinel)
         .expect("the sentinel is made");
     written_file(&sentinel.join("kept"), b"kept");
+    let mode = |path: &Path| {
+        fs::metadata(path)
+            .map(|status| status.permissions().mode() & 0o7777)
+            .ok()
+    };
+    let before = mode(&sentinel);
     let target = json::text(&Value::String(Text::from_os(sentinel.as_os_str())));
     let mut scratch = Scratch::within(owned);
     let link = parsed(&format!(r#"{{"path": "<case>/out", "link": {target}}}"#));
@@ -1246,10 +1256,86 @@ fn a_plant_through_a_planted_link_is_refused() {
         .collect();
     assert_eq!(entries, [OsStr::new("kept")]);
     assert_eq!(fs::read(sentinel.join("kept")).ok(), Some(b"kept".to_vec()));
-    let mode = fs::metadata(&sentinel).map(|status| status.permissions().mode() & 0o7777);
-    assert_eq!(mode.ok(), Some(0o700));
+    assert!(before.is_some() && mode(&sentinel) == before);
     scratch.planted([&parsed(r#"{"path": "<case>/real/planted", "text": "x"}"#)]);
     assert!(scratch.case.join("real/planted").is_file());
+}
+
+/// When a plant replaces `d` by a link to a directory outside the scratch after a mode plant on
+/// `<case>/d/f`, the outside file `f` keeps its mode once the scratch is dropped.
+#[test]
+fn a_mode_whose_parent_a_link_replaced_is_left_as_it_stands() {
+    let keeper = Owned::new("envelope-outside");
+    let outside = keeper.0.join("outside");
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&outside)
+        .expect("the outside directory is made");
+    written_file(&outside.join("f"), b"outside");
+    fs::set_permissions(outside.join("f"), Permissions::from_mode(0o400)).expect("a mode is set");
+    let target = json::text(&Value::String(Text::from_os(outside.as_os_str())));
+    let scratch_of = |owned| {
+        let mut scratch = Scratch::within(owned);
+        let plants = [
+            r#"{"path": "<case>/d/f", "text": "x"}"#.to_owned(),
+            r#"{"path": "<case>/d/f", "mode": 256}"#.to_owned(),
+            r#"{"path": "<case>/d", "remove": true}"#.to_owned(),
+            format!(r#"{{"path": "<case>/d", "link": {target}}}"#),
+        ];
+        let plants: Vec<Value> = plants.iter().map(|plant| parsed(plant)).collect();
+        scratch.planted(&plants);
+        scratch
+    };
+    drop(scratch_of(Owned::new("envelope-restore")));
+    let mode = fs::metadata(outside.join("f")).map(|status| status.permissions().mode() & 0o777);
+    assert_eq!(mode.ok(), Some(0o400));
+}
+
+/// A good plant ahead of one whose name has no file system bytes leaves nothing on disk, since
+/// `planted` decodes the whole batch before the first plant acts.
+#[test]
+fn a_batch_with_a_malformed_plant_plants_nothing() {
+    let mut scratch = Scratch::new();
+    let plants = [
+        parsed(r#"{"path": "<case>/good", "text": "x"}"#),
+        parsed(r#"{"path": "<case>/bad\ud800", "text": "x"}"#),
+    ];
+    let outcome = catch_unwind(AssertUnwindSafe(|| scratch.planted(&plants)));
+    assert!(outcome.is_err());
+    assert!(fs::symlink_metadata(scratch.case.join("good")).is_err());
+    scratch.planted(&plants[..1]);
+    assert!(scratch.case.join("good").is_file());
+}
+
+/// Under the 16 KiB heap limit, an inventory whose qemu entry is followed by a 4,000-element list
+/// exhausts the heap during parsing. `inventory` reports the file as unparsed under the limit and
+/// returns its `qemu` entry once the limit lifts.
+#[test]
+fn an_inventory_that_finds_no_room_is_unparsed() {
+    let mut scratch = Scratch::new();
+    let written = format!(
+        r#"{{"qemu": {{"namespace_cases": [], "member_drain_seconds": 10}}, "pad": [{}1]}}"#,
+        "1,".repeat(3999)
+    );
+    let plant = Value::Object({
+        let mut plant = Object::new();
+        plant.insert("path", string("<top>/scripts/test-inventory.json"));
+        plant.insert("text", string(&written));
+        plant
+    });
+    scratch.planted([&plant]);
+    let unparsed = heap::limited(16 * 1024, || super::inventory(&scratch.top));
+    let reason = unparsed.expect_err("the inventory finds no room");
+    assert!(
+        reason.starts_with(&Text::from("scripts/test-inventory.json is unparsed: ")),
+        "{reason}"
+    );
+    assert_eq!(
+        super::inventory(&scratch.top),
+        Ok(parsed(
+            r#"{"namespace_cases": [], "member_drain_seconds": 10}"#
+        ))
+    );
 }
 
 /// `checkout_path` returns `x` when the path's top prefix matches `scratch.top` code point for code
@@ -1816,7 +1902,7 @@ fn each_accelerator_a_run_names_is_one_a_measurement_admits() {
 fn the_recorded_documents_first_member_names_its_recording() {
     const COMMIT: &str = "at commit 1859e27627db57b342bc9350aa97f05c0f4ba745,";
     const INTERPRETER: &str = "under Python 3.9.25 (Unicode 13.0.0) started as python3 -I -B";
-    const RECORDER: &str = "14734e1a03f200a9d3e0abe62c63e53c637ec851627d55c6318b230d25515e56";
+    const RECORDER: &str = "df0ed25f56f0c3f30cad619bba40e20ae200407b4e21cc3dc41a26f1877ef80e";
     let (key, value) = document()
         .iter()
         .next()
