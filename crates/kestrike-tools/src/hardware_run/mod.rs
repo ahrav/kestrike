@@ -29,6 +29,7 @@
 //! process may signal the controller's group: a refused SIGKILL to that group is an error that
 //! takes the place of the controller's answer.
 
+mod channel;
 mod close;
 mod controller;
 mod held;
@@ -36,6 +37,7 @@ mod kill;
 mod lane;
 mod supervise;
 
+pub use channel::{Channel, Closed, Files};
 pub use close::Closing;
 pub use controller::{Asked, Controller, ask};
 pub use kill::kill_verdict;
