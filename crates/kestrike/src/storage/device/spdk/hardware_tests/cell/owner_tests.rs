@@ -5653,6 +5653,7 @@ fn the_usage_text_states_the_helper_wait_for_one_receive_and_the_receives_of_one
 
 #[test]
 fn a_get_submits_commands_ahead_only_under_a_record_with_a_read_ahead() {
+    use crate::storage::device::sim::Captured as Seen;
     let cap = u64::from(crate::storage::MAX_READ_AHEAD);
     for ahead in [0u64, 2, 4].into_iter().filter(|&ahead| ahead <= cap) {
         let text = format!(
@@ -5671,8 +5672,10 @@ fn a_get_submits_commands_ahead_only_under_a_record_with_a_read_ahead() {
         let fill = [request(Op::Fill, 1)];
         let acked = together(&mut rig, scratch.path(), &mut tenure, (&tuned, &fill));
         assert_eq!(acked, [Outcome::Acked]);
+        let control = rig.control().unwrap().clone();
         let mut ops = Local::new(&mut rig, &mut tenure, SEED, &tuned.classes).unwrap();
         let before = ops.report();
+        control.clear_capture();
         assert_eq!(ops.start(0, request(Op::Get, 1)), None);
         assert_eq!(ops.report().reads_ahead, ahead, "ahead of the first poll");
         let mut ended = Vec::new();
@@ -5693,6 +5696,23 @@ fn a_get_submits_commands_ahead_only_under_a_record_with_a_read_ahead() {
             ops.step(&mut ended);
         }
         assert_eq!(ended, [(0, Outcome::Hit)]);
+        let capture = control.capture();
+        assert!(!capture.overflow);
+        let (mut outstanding, mut most) = (std::collections::HashSet::new(), 0);
+        for event in &capture.events {
+            match *event {
+                Seen::Submitted {
+                    token,
+                    operation: Operation::Read,
+                    ..
+                } => outstanding.insert(token),
+                Seen::Delivered { token, .. } => outstanding.remove(&token),
+                Seen::Submitted { .. } => false,
+            };
+            most = most.max(outstanding.len());
+        }
+        let whole = usize::try_from(1 + ahead).unwrap();
+        assert_eq!(most, whole, "the get's read commands on the device at once");
         drop(ops);
         let get = [request(Op::Get, 1)];
         let hit = together(&mut rig, scratch.path(), &mut tenure, (&tuned, &get));
@@ -6072,7 +6092,8 @@ fn looped(ahead: u8, keys: &[u64], release: Option<u64>, cut_us: u64) -> Looped 
 #[test]
 fn the_timed_loop_starts_no_get_and_closes_no_section_while_an_ended_get_drains() {
     const RELEASE: u64 = 400;
-    let (ran, samples, stopped, processed) = looped(1, &[1, 3], Some(RELEASE), u64::MAX);
+    const CUT: u64 = 100_000;
+    let (ran, samples, stopped, processed) = looped(1, &[1, 3], Some(RELEASE), CUT);
     assert!(processed.is_some_and(|at| at < RELEASE), "{processed:?}");
     let read: Vec<_> = (samples.iter())
         .map(|sample| (sample.key, sample.outcome))
@@ -6081,7 +6102,7 @@ fn the_timed_loop_starts_no_get_and_closes_no_section_while_an_ended_get_drains(
     assert!(samples[0].end_us > RELEASE, "{:?}", samples[0]);
     assert!(samples[1].start_us > RELEASE, "{:?}", samples[1]);
     assert_eq!((ran, stopped), (Ok(samples[1].end_us), Ok(())));
-    let (ran, samples, stopped, processed) = looped(1, &[1], Some(RELEASE), u64::MAX);
+    let (ran, samples, stopped, processed) = looped(1, &[1], Some(RELEASE), CUT);
     assert!(processed.is_some_and(|at| at < RELEASE), "{processed:?}");
     let read: Vec<_> = (samples.iter())
         .map(|sample| (sample.key, sample.outcome))
@@ -6089,7 +6110,7 @@ fn the_timed_loop_starts_no_get_and_closes_no_section_while_an_ended_get_drains(
     assert_eq!(read, [(1, Outcome::Error)]);
     assert!(samples[0].end_us > RELEASE, "{:?}", samples[0]);
     assert_eq!((ran, stopped), (Ok(samples[0].end_us), Ok(())));
-    let (ran, samples, stopped, processed) = looped(0, &[1, 3], None, u64::MAX);
+    let (ran, samples, stopped, processed) = looped(0, &[1, 3], None, CUT);
     assert!(processed.is_some(), "the corrupted command was delivered");
     let read: Vec<_> = (samples.iter())
         .map(|sample| (sample.key, sample.outcome))
@@ -6158,6 +6179,69 @@ fn a_get_beyond_the_read_operations_reads_refused_while_an_ended_get_drains() {
     );
     assert_eq!(ops.start(2, request(Op::Get, 3)), None);
     assert_eq!(drained(&mut ops, || {}), [(2, Outcome::Hit)]);
+    drop(ops);
+    stop(&mut rig, tenure).unwrap();
+}
+
+#[test]
+fn two_gets_that_end_in_error_are_each_reported_in_the_turn_their_own_read_drains() {
+    use crate::storage::device::sim::{Fault, Stage};
+    let tuned = Shape {
+        concurrency: 2,
+        ..wide(1)
+    };
+    let scratch = Scratch::new();
+    let arena = tuned.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::shaped(&arena, &tuned);
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, scratch.path(), &tuned, &storages, &mut || Ok(()));
+    let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+    for key in [1, 3] {
+        let fill = [request(Op::Fill, key)];
+        let acked = together(&mut rig, scratch.path(), &mut tenure, (&tuned, &fill));
+        assert_eq!(acked, [Outcome::Acked]);
+    }
+    let control = rig.control().unwrap().clone();
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &tuned.classes).unwrap();
+    let (mut ended, mut held) = (Vec::new(), Vec::new());
+    for (id, key) in [(0, 1), (1, 3)] {
+        let decided = mismatches(&ops);
+        assert_eq!(ops.start(id, request(Op::Get, key)), None);
+        let commands = control.ready(Stage::Execute);
+        assert_eq!(commands.len(), 2, "the get's command and its command ahead");
+        control.fault(commands[0], Fault::CorruptSuccess);
+        control.hold(commands[1]);
+        held.push(commands[1]);
+        for _ in 0..65536 {
+            if mismatches(&ops) > decided {
+                break;
+            }
+            ops.step(&mut ended);
+        }
+        assert_eq!(
+            mismatches(&ops),
+            decided + 1,
+            "the read's `Done` is decided"
+        );
+    }
+    for turn in 0..64 {
+        let read = (ended.len(), ops.in_flight(), control.pending());
+        assert_eq!(read, (0, 2, 2), "both held at turn {turn}");
+        ops.step(&mut ended);
+    }
+    control.release(held[1]);
+    ops.step(&mut ended);
+    for turn in 0..64 {
+        let read = (ended.as_slice(), ops.in_flight(), control.pending());
+        assert_eq!(read, (&[(1, Outcome::Error)][..], 1, 1), "at turn {turn}");
+        ops.step(&mut ended);
+    }
+    control.release(held[0]);
+    ops.step(&mut ended);
+    assert_eq!(
+        (ended.as_slice(), ops.in_flight()),
+        (&[(1, Outcome::Error), (0, Outcome::Error)][..], 0)
+    );
     drop(ops);
     stop(&mut rig, tenure).unwrap();
 }

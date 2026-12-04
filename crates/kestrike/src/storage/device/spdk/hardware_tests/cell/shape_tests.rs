@@ -16,7 +16,7 @@ use super::phases_tests::{TAPE, WARM_TAPE, plan};
 use super::record::{Provenance, Unjudged, ended};
 use super::shape::{
     DRY_BACKING, Dry, IO_QUEUE, REFUSED, Record, TABLE_DEPTH, VARIABLE, Values, charged,
-    dry_checked, held, warm_at,
+    dry_checked, held,
 };
 use super::sim::Sim;
 use super::tape::Tape;
@@ -303,7 +303,10 @@ fn the_dry_driver_refuses_each_submit_and_reads_as_stopped() {
         (wide.geometry().max_transfer, wide.geometry().queue_depth),
         (32768, 12)
     );
-    for dry in [&disk, &wide] {
+    let large = recorded(&member(WIDE, "buffer_bytes", "524288")).values();
+    let large = Dry::new(64 << 20, &large, limits).unwrap();
+    assert_eq!(large.geometry().max_transfer, 256 << 10);
+    for dry in [&disk, &wide, &large] {
         let stated = dry
             .attach_facts()
             .map(|facts| facts.identify.transfer().command);
@@ -525,8 +528,17 @@ fn a_workload_a_tenure_cannot_hold_is_named_ahead_of_a_record_the_attach_refuses
     let workload = scratch.path().join("heavy.json");
     std::fs::write(&workload, heavy).unwrap();
     let workload = ("WORKLOAD", workload.to_str().unwrap());
+    let broken = scratch.path().join("broken.json");
+    std::fs::write(&broken, "[]").unwrap();
+    let broken = ("SHAPE", broken.to_str().unwrap());
+    let parsed = refusal(&whole, &[broken]).unwrap_or_default();
+    assert!(parsed.starts_with(VARIABLE), "{parsed}");
     let unheld = "KESTRIKE_CELL_WORKLOAD: sizes.population_objects: its 2000 objects";
-    for changes in [&[workload][..], &[workload, shape][..]] {
+    for changes in [
+        &[workload][..],
+        &[workload, shape][..],
+        &[workload, broken][..],
+    ] {
         let refused = refusal(&whole, changes).unwrap_or_default();
         assert!(refused.starts_with(unheld), "{refused}");
     }
@@ -603,9 +615,17 @@ fn a_malformed_record_is_refused_by_the_variable_s_name_and_its_member() {
     std::fs::write(&plain, DEFAULT).unwrap();
     assert_eq!(refusal(&whole, &[("SHAPE", &plain)]), None);
     assert_eq!(refusal(&whole, &[("SHAPE", "")]), named);
-    use std::os::unix::ffi::OsStringExt;
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    let odd = [scratch.path().as_os_str().as_bytes(), b"/odd-\xff.json"].concat();
+    let odd = std::ffi::OsString::from_vec(odd);
+    let lossy = odd.to_string_lossy().into_owned();
+    for path in [std::path::Path::new(&odd), std::path::Path::new(&lossy)] {
+        std::fs::write(path, DEFAULT).unwrap();
+        assert_eq!(std::fs::read(path).unwrap(), DEFAULT.as_bytes());
+    }
+    assert_eq!(refusal(&whole, &[("SHAPE", &lossy)]), None);
     let raw = |asked: &str| match asked == VARIABLE {
-        true => Some(std::ffi::OsString::from_vec(vec![b'/', 0xff])),
+        true => Some(odd.clone()),
         false => whole.get(asked).cloned().map(Into::into),
     };
     assert_eq!(checked(&raw).err(), named);
@@ -791,25 +811,50 @@ fn the_dry_charge_of_a_shape_with_a_warm_guard_holds_the_warm_plan_s_recovery_li
     assert!(charged(&vast).is_ok());
 }
 
-fn charge_of(shape: &Shape, units: Option<u32>) -> usize {
+fn charges_of(shape: &Shape, units: &[Option<u32>]) -> Vec<usize> {
+    use crate::failover::records::{Ancestry, NamedCheckpoint, ShardRecord};
     use crate::storage::portable::scripted::ScriptedClock;
-    use crate::storage::{ServingAuthority, Volume};
+    use crate::storage::volume_fixture::fenced;
+    use crate::storage::warm_cycle::warmed;
+    use crate::storage::{ServingAuthority, Volume, WarmSource};
     let (values, limits) = (shape.values(), super::device::limits().unwrap());
     let arena = shape.arena(TestPlatform::heap(4096));
-    let mut authority = ServingAuthority::fixture_limits(limits);
-    if let Some(units) = units {
-        authority = warm_at(shape.admitted().unwrap(), units, authority).unwrap();
-    }
-    let charge = Volume::attach_charge(
-        &shape.storage(true).unwrap(),
-        &arena,
-        &Dry::new(shape.bytes, &values, limits).unwrap(),
-        &*ScriptedClock::trusted(),
-        &authority,
-        values.table_depth,
-        super::super::TICK,
-    );
-    charge.unwrap()
+    let storage = shape.storage(true).unwrap();
+    let disk = Dry::new(shape.bytes, &values, limits).unwrap();
+    let charge = |units: &Option<u32>| {
+        let mut authority = ServingAuthority::fixture_limits(limits);
+        if let Some(units) = *units {
+            let record = ShardRecord {
+                shard: authority.session().shard(),
+                generation: authority.session().generation(),
+                checkpoint: Some(NamedCheckpoint {
+                    units,
+                    ..NamedCheckpoint::default()
+                }),
+                cut: 0,
+                ancestry: Ancestry::default(),
+                ..crate::storage::store_tests::record()
+            };
+            let layout = shape.admitted().unwrap();
+            let source = WarmSource::new(&record, layout, authority.session(), &fenced(&[]));
+            authority = warmed(authority, source.unwrap());
+        }
+        let charge = Volume::attach_charge(
+            &storage,
+            &arena,
+            &disk,
+            &*ScriptedClock::trusted(),
+            &authority,
+            values.table_depth,
+            super::super::TICK,
+        );
+        charge.unwrap()
+    };
+    units.iter().map(charge).collect()
+}
+
+fn charge_of(shape: &Shape, units: Option<u32>) -> usize {
+    charges_of(shape, &[units])[0]
 }
 
 /// For a shape with a warm guard, the dry charge equals the one-unit warm attach charge, the minimum over `1..=slot_units`. The input check refuses the record with `Envelope` if the bare charge fits `ENGINE_BUDGET` but the one-unit charge exceeds it.
@@ -834,9 +879,8 @@ fn the_dry_charge_of_a_shape_with_a_warm_guard_holds_a_warm_source_of_one_unit()
     for shape in [&default, &wide] {
         assert!(shape.guard().unwrap().is_some());
         let slot = shape.admitted().unwrap().slot_units;
-        let charges: Vec<usize> = (1..=slot)
-            .map(|units| charge_of(shape, Some(units)))
-            .collect();
+        let units: Vec<Option<u32>> = (1..=slot).map(Some).collect();
+        let charges = charges_of(shape, &units);
         assert!(slot > 1 && charges.is_sorted(), "{charges:?}");
         assert_eq!(charged(shape), Ok(charges[0]));
         assert!(charge_of(shape, None) < charges[0]);
