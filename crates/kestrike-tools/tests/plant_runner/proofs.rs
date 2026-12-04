@@ -4,10 +4,11 @@
 
 use kestrike_tools::json::{self, Value};
 
-use super::fixture::{CAUSE, Fixture, patch_of, quoted, shown, text_of, write_plant};
+use super::fixture::{
+    CAUSE, CHECKOUT_LOCK, Fixture, json_text, patch_of, quoted, shown, text_of, write_plant,
+};
 
 const OTHER_PROOF: [(&str, &str); 1] = [("proof", "\"b::test\"")];
-const CHECKOUT_LOCK: &str = "# the checkout's resolution\n";
 
 /// `other_proof` writes `p-otherproof`, whose proof is `b::test`, and commits it.
 fn other_proof(fx: &mut Fixture) {
@@ -19,6 +20,24 @@ fn other_proof(fx: &mut Fixture) {
         None,
     );
     fx.commit("another proof");
+}
+
+/// `track_lock` commits the checkout's `Cargo.lock`, so every worktree of the head holds it.
+fn track_lock(fx: &mut Fixture) {
+    std::fs::write(fx.repo.join(".gitignore"), "").expect("written");
+    fx.git(&["add", "--force", "Cargo.lock"]);
+    fx.commit("a head that tracks its Cargo.lock");
+}
+
+/// `reruns` pairs each proof rerun's mode with the lockfile its tree held, in the log's order.
+fn reruns(fx: &Fixture) -> Vec<(String, String)> {
+    let pair = |proof: &Vec<Value>| (text_of(&proof[0]), text_of(&proof[4]));
+    fx.proof_log().iter().map(pair).collect()
+}
+
+fn on_checkout_lock(modes: &[&str]) -> Vec<(String, String)> {
+    let pair = |mode: &&str| ((*mode).to_owned(), CHECKOUT_LOCK.to_owned());
+    modes.iter().map(pair).collect()
 }
 
 /// A plant whose proof passes on the plant is not live, gets no archive, and stays out of `n`; each
@@ -63,13 +82,7 @@ fn a_plant_whose_proof_passes_on_the_plant_is_not_live_and_leaves_n() {
                 target.display().to_string()
             ]
         );
-        assert_eq!(
-            texts[4..6],
-            [
-                "# the checkout's resolution\n".to_owned(),
-                "true".to_owned()
-            ]
-        );
+        assert_eq!(texts[4..6], [CHECKOUT_LOCK.to_owned(), "true".to_owned()]);
         assert_eq!(
             texts[6..14],
             [
@@ -701,7 +714,7 @@ fn a_run_where_no_patch_applies_reruns_no_proof() {
 /// same plants get on a head that tracks none, and each proof rerun and each archive build reads those
 /// bytes.
 #[test]
-fn a_tracked_lockfile_of_the_run_s_bytes_is_taken_in_the_proof_s_worktree_and_both_archives() {
+fn a_head_that_tracks_the_checkout_s_lockfile_is_scored_on_it() {
     let names = ["p-miss", "p-catch"];
     let judged = |fx: &mut Fixture| {
         let done = fx.run(&names, &[]);
@@ -711,19 +724,14 @@ fn a_tracked_lockfile_of_the_run_s_bytes_is_taken_in_the_proof_s_worktree_and_bo
         (done.code, verdicts)
     };
     let mut fx = Fixture::new();
-    std::fs::write(fx.repo.join(".gitignore"), "").expect("written");
-    fx.git(&["add", "--force", "Cargo.lock"]);
-    fx.commit("a head that tracks its Cargo.lock");
+    track_lock(&mut fx);
     assert_eq!(fx.git(&["ls-files", "Cargo.lock"]), "Cargo.lock\n");
-    assert_eq!(judged(&mut fx), judged(&mut Fixture::new()));
+    let scored = judged(&mut fx);
+    assert_eq!(scored.0, 0);
+    assert_eq!(scored, judged(&mut Fixture::new()));
+    fx.verdict("p-miss", "missed", "each expected profile reached 300 runs");
     fx.verdict("p-catch", "caught", "violation: a rule in run 7 of b");
-    let proofs = fx.proof_log();
-    assert_eq!(proofs.len(), 3);
-    assert!(
-        proofs
-            .iter()
-            .all(|proof| text_of(&proof[4]) == CHECKOUT_LOCK)
-    );
+    assert_eq!(reruns(&fx), on_checkout_lock(&["base", "catch", "pass"]));
     for place in ["base", "plants/p-miss", "plants/p-catch"] {
         let env = fx.work.join(place).join("archive/env");
         let text = std::fs::read_to_string(env).expect("the archive's environment reads");
@@ -747,32 +755,110 @@ fn a_tracked_lockfile_of_the_run_s_bytes_is_taken_in_the_proof_s_worktree_and_bo
     assert_eq!(fx.git(&status), "");
 }
 
-/// A plant whose patch edits a tracked `Cargo.lock` that its rerun writes back to the run's bytes
-/// passes its rerun and reads no verdict at its planted tree, which keeps the patch's bytes and builds
-/// no archive. The runner judges `p-miss` next. When the patch preserves `Cargo.lock`, the runner
-/// builds the archive and reports `caught` for `p-lockedit`.
+/// `lock_plant` tracks the checkout's `Cargo.lock` and commits `p-a-lockpatch`, whose patch changes
+/// that file alone.
+fn lock_plant(fx: &mut Fixture) {
+    track_lock(fx);
+    let patch = format!(
+        "--- a/Cargo.lock\n+++ b/Cargo.lock\n@@ -1 +1 @@\n-{CHECKOUT_LOCK}+# another resolution\n"
+    );
+    write_plant(
+        &fx.store,
+        "p-a-lockpatch",
+        ("pass", &["a"], CAUSE, "base"),
+        &[("files", "[\"Cargo.lock\"]")],
+        Some(&patch),
+    );
+    fx.commit("a plant that changes the tracked lockfile");
+}
+
+/// When a patch changes the head's tracked `Cargo.lock`, the runner reports `no verdict` for the
+/// plant and skips its rerun. The proof log records the head's rerun and the next plant's rerun,
+/// both on the checkout's lockfile. The runner judges `p-miss` next and builds that plant's archive
+/// alone.
 #[test]
-fn a_lock_edit_the_rerun_writes_back_is_refused_at_the_planted_tree() {
+fn a_patch_that_changes_a_tracked_lockfile_has_no_verdict_and_no_rerun_and_the_next_plant_is_judged()
+ {
+    let mut fx = Fixture::new();
+    lock_plant(&mut fx);
+    let done = fx.run(&["p-a-lockpatch", "p-miss"], &[]);
+    assert_eq!(done.code, 3, "{}", done.stderr);
+    fx.verdict(
+        "p-a-lockpatch",
+        "no verdict",
+        "the patch of the plant p-a-lockpatch changes the run's Cargo.lock",
+    );
+    fx.verdict("p-miss", "missed", "each expected profile reached 300 runs");
+    assert_eq!(reruns(&fx), on_checkout_lock(&["base", "pass"]));
+    assert_eq!(fx.calls(&["sim", "archive"]).len(), 1);
+}
+
+/// When the reset fails after a patch changed the tracked `Cargo.lock`, the plant reports the
+/// failed reset and the next plant reports that the proof's worktree left the head's tree. The
+/// proof log records the head's rerun alone.
+#[test]
+fn a_failed_reset_behind_a_patch_that_changes_a_tracked_lockfile_judges_no_later_plant() {
+    let mut fx = Fixture::new();
+    lock_plant(&mut fx);
+    let marker = fx.scratch.join("fail-reset");
+    std::fs::write(&marker, "").expect("the marker is written");
+    let once = format!(
+        "if [ -e {0} ]; then rm {0}; echo \"the index is locked\" >&2; exit 128; fi",
+        marker.display()
+    );
+    let (name, path) = fx.git_shim("reset", &once);
+    let done = fx.run(&["p-a-lockpatch", "p-miss"], &[(name, &path)]);
+    assert_eq!(done.code, 3, "{}", done.stderr);
+    assert!(!marker.exists());
+    fx.verdict(
+        "p-a-lockpatch",
+        "no verdict",
+        "`git reset` exited 128; its error is in plants/p-a-lockpatch/git.err",
+    );
+    fx.verdict(
+        "p-miss",
+        "no verdict",
+        "the proof's worktree is no longer the head's tree: `git reset` exited 128 at the plant \
+         p-a-lockpatch",
+    );
+    assert_eq!(reruns(&fx), on_checkout_lock(&["base"]));
+    assert!(fx.calls(&["sim", "archive"]).is_empty());
+}
+
+/// The runner reports `no verdict` for a plant when its patch changes the tracked `Cargo.lock` in
+/// the proof's worktree. The runner skips the plant's rerun, and the plant's own worktree keeps the
+/// checkout's bytes and builds no archive. A lock edit that the rerun writes into the staged patch
+/// reaches the planted tree, which refuses it, keeps the patch's bytes and builds no archive. The
+/// runner judges `p-miss` next in both runs. When the patch preserves `Cargo.lock`, the runner builds
+/// the archive and reports `caught` for `p-lockedit`.
+#[test]
+fn a_lock_edit_is_settled_ahead_of_its_rerun_or_refused_at_its_planted_tree() {
     const PLANTED: &str = "# a planted resolution\n";
-    let run = |edits_lock: bool| {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Edit {
+        Patch,
+        Staged,
+        Absent,
+    }
+    let run = |edit: Edit| {
         let mut fx = Fixture::new();
         std::fs::write(fx.repo.join(".gitignore"), "").expect("written");
-        let mut patch = patch_of("catch", "base");
-        let mut files = "[\"mode\"]";
-        if edits_lock {
-            let edit = format!("-{}+{PLANTED}", CHECKOUT_LOCK);
-            patch.push_str(&format!(
-                "--- a/Cargo.lock\n+++ b/Cargo.lock\n@@ -1 +1 @@\n{edit}"
-            ));
-            files = "[\"mode\", \"Cargo.lock\"]";
-        }
+        let plain = patch_of("catch", "base");
+        let edited = format!(
+            "{plain}--- a/Cargo.lock\n+++ b/Cargo.lock\n@@ -1 +1 @@\n-{CHECKOUT_LOCK}+{PLANTED}"
+        );
+        let (patch, files) = if edit == Edit::Patch {
+            (&edited, "[\"mode\", \"Cargo.lock\"]")
+        } else {
+            (&plain, "[\"mode\"]")
+        };
         let planted = ("catch", &["a", "b"][..], "null", "base");
         write_plant(
             &fx.store,
             "p-lockedit",
             planted,
             &[("files", files)],
-            Some(&patch),
+            Some(patch),
         );
         fx.git(&["add", "--force", "Cargo.lock"]);
         fx.commit("a head that tracks its Cargo.lock and a plant");
@@ -784,10 +870,13 @@ fn a_lock_edit_the_rerun_writes_back_is_refused_at_the_planted_tree() {
             quoted(&kept)
         );
         let (name, path) = fx.git_shim(&quoted(&tree), &action);
-        let rewrite = format!(
-            "[\"Cargo.lock\", {}]",
-            super::fixture::json_text(CHECKOUT_LOCK)
-        );
+        let staged = fx.work.join("plants/p-lockedit/plant.patch");
+        let rewrite = if edit == Edit::Staged {
+            let staged = json_text(&staged.display().to_string());
+            format!("[{staged}, {}]", json_text(&edited))
+        } else {
+            format!("[\"Cargo.lock\", {}]", json_text(CHECKOUT_LOCK))
+        };
         let env = [
             (name, path.as_str()),
             ("STANDIN_REWRITE", rewrite.as_str()),
@@ -803,17 +892,28 @@ fn a_lock_edit_the_rerun_writes_back_is_refused_at_the_planted_tree() {
         let built = fx.calls(&["sim", "archive", "--output", &output]).len();
         (fx, done.code, kept, built)
     };
-    let (fx, code, kept, built) = run(true);
+    let (fx, code, kept, built) = run(Edit::Patch);
+    assert_eq!(code, 3);
+    let plant = fx.verdict("p-lockedit", "no verdict", "the patch of the plant");
+    assert_eq!(
+        text_of(plant.get("reason").expect("a reason")),
+        "the patch of the plant p-lockedit changes the run's Cargo.lock"
+    );
+    assert_eq!(shown(plant.get("proof_exits")), "null");
+    assert_eq!(reruns(&fx), on_checkout_lock(&["base", "pass"]));
+    assert_eq!((kept.as_str(), built), (CHECKOUT_LOCK, 0));
+    fx.verdict("p-miss", "missed", "each expected profile reached 300 runs");
+    let (fx, code, kept, built) = run(Edit::Staged);
     assert_eq!(code, 3);
     let plant = fx.verdict("p-lockedit", "no verdict", "the planted tree");
     assert_eq!(
         text_of(plant.get("reason").expect("a reason")),
-        "the planted tree holds a Cargo.lock that is no regular file equal to the checkout's Cargo.lock"
+        "the planted tree holds another Cargo.lock than the checkout's"
     );
     assert_eq!(shown(plant.get("proof_exits")), r#"{"head":0,"plant":1}"#);
     assert_eq!((kept.as_str(), built), (PLANTED, 0));
     fx.verdict("p-miss", "missed", "each expected profile reached 300 runs");
-    let (fx, code, kept, built) = run(false);
+    let (fx, code, kept, built) = run(Edit::Absent);
     assert_eq!(code, 0);
     fx.verdict("p-lockedit", "caught", "violation: a rule in run 7 of b");
     assert_eq!((kept.as_str(), built), (CHECKOUT_LOCK, 1));
@@ -823,8 +923,7 @@ fn a_lock_edit_the_rerun_writes_back_is_refused_at_the_planted_tree() {
 /// added once and removed.
 #[test]
 fn a_failed_proof_setup_is_kept_and_every_plant_reports_its_first_cause() {
-    const REASON: &str = "the proof's worktree holds a Cargo.lock that is no regular file equal to \
-                          the checkout's Cargo.lock";
+    const REASON: &str = "the proof's worktree holds another Cargo.lock than the checkout's";
     let past = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1);
     for row in ["other bytes", "a link", "a directory"] {
         let mut fx = Fixture::new();
@@ -846,7 +945,7 @@ fn a_failed_proof_setup_is_kept_and_every_plant_reports_its_first_cause() {
         fx.git(&["add", "--force", "Cargo.lock"]);
         fx.commit("a head that tracks Cargo.lock");
         let working = if row == "other bytes" {
-            "# another resolution\n"
+            "# a resolution the head does not track\n"
         } else {
             CHECKOUT_LOCK
         };

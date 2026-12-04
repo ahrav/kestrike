@@ -239,6 +239,8 @@ impl Drop for Held {
 }
 
 pub const CAUSE: &str = r#"{"cause": "workload", "evidence": "No run reaches the planted state."}"#;
+/// The bytes of the fixture checkout's `Cargo.lock`.
+pub const CHECKOUT_LOCK: &str = "# the checkout's resolution\n";
 
 /// A plant of the store: the mode its patch writes, its expected profiles, its `miss_cause` as JSON and
 /// the line its patch replaces.
@@ -564,10 +566,7 @@ impl Fixture {
         fixture.git(&["init", "--quiet"]);
         write(&fixture.repo.join("mode"), "base\n");
         write(&fixture.repo.join(".gitignore"), "Cargo.lock\n");
-        write(
-            &fixture.repo.join("Cargo.lock"),
-            "# the checkout's resolution\n",
-        );
+        write(&fixture.repo.join("Cargo.lock"), CHECKOUT_LOCK);
         executable(
             &fixture.repo.join(".git/hooks/post-checkout"),
             &format!(

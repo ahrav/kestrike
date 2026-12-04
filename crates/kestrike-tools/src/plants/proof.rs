@@ -13,6 +13,8 @@
 //! worktree that fails, and a rerun that leaves the tree without the run's lockfile are kept, so every
 //! later plant reports that cause. The lockfile is checked after a rerun whose output is UTF-8 text; a
 //! rerun that prints no UTF-8 text gets that no verdict first, and the next proof still reruns.
+//! When an applied patch leaves the tree without the run's lockfile, the run gives that plant no
+//! verdict, skips its rerun, resets the tree and judges the next plant.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{DirBuilder, OpenOptions};
@@ -347,10 +349,13 @@ impl Run<'_> {
         self.git(tree, &args).and_then(Done::checked)
     }
 
-    /// `live` returns the proof's exits on the head and on the plant. The staged `plant.patch`, as the
-    /// file stands at the apply, is applied to the proof's worktree, its proof rerun, and the tree reset. An apply or a reset
-    /// that fails, or a rerun that leaves the tree without the run's lockfile, is kept for every later
-    /// plant; the reset's failure outranks the rerun's ending.
+    /// `live` returns the proof's exits on the head and on the plant. It applies the staged
+    /// `plant.patch`, as read at apply time, to the proof's worktree, reruns the proof when the
+    /// tree still holds the run's `Cargo.lock`, and resets the tree. When the patched tree no longer
+    /// holds the run's `Cargo.lock`, `live` skips the rerun and gives that plant alone no verdict.
+    /// `live` records a proof failure for every later plant when an apply or a reset returns an error
+    /// other than `CallError::Interrupted`, or when a rerun leaves the tree without the run's lockfile.
+    /// A failed reset outranks the rerun's ending and the patch's no verdict.
     pub(super) fn live(&mut self, plant: &Plant) -> Result<(u8, u8), Step> {
         if let Some(failure) = &self.proof_failure {
             return Err(failure.clone().into());
@@ -388,11 +393,20 @@ impl Run<'_> {
         if let Err(error) = self.git(&tree, &args).and_then(Done::checked) {
             return Err(broken(error, self));
         }
-        let planted = self.proof(
-            &tree,
-            plant.proof(),
-            &text!("plant-", plant.id()).to_string(),
-        );
+        let planted = if self.holds_lock(&tree) {
+            self.proof(
+                &tree,
+                plant.proof(),
+                &text!("plant-", plant.id()).to_string(),
+            )
+        } else {
+            Err(NoVerdict::plain(text!(
+                "the patch of the plant ",
+                plant.id(),
+                " changes the run's Cargo.lock"
+            ))
+            .into())
+        };
         if let Err(Stopped::Halt(halt)) = planted {
             return Err(halt.into());
         }
