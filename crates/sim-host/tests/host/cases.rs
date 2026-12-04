@@ -1365,9 +1365,13 @@ fn the_wait_for_a_lock_lasts_while_another_open_file_holds_it() {
         drop(held);
     });
     wait_unlocked(&path);
+    assert_eq!(
+        unlocked(&path),
+        Ok(true),
+        "the wait returned on a free lock"
+    );
     assert!(entered.elapsed() >= hold, "the wait outlasts the hold");
     holder.join().expect("the holder ends");
-    assert_eq!(unlocked(&path), Ok(true));
     drop(sim_host::file::lock(&path).expect("a probe releases its lock"));
     let below = path.join("below");
     let error = unlocked(&below).expect_err("a path below a file");
