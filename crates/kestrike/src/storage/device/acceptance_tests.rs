@@ -1401,8 +1401,31 @@ fn no_sealed_verdict_row_attaches_outside_the_assumed_supplies_so_the_recovery_b
     );
     let versions = FormatSet::current().versions(Family::RecoveryBlock);
     let atomic = u32::from(crate::storage::RECOVERY_BLOCK_VERSION);
-    assert_eq!(versions.reads, (atomic, atomic));
+    let sealed = u32::from(crate::storage::RECOVERY_SEALED_VERSION);
+    assert_eq!(versions.reads, (atomic, sealed));
     assert_eq!(versions.writes, (atomic, atomic));
+}
+
+#[test]
+fn no_sealed_verdict_row_of_shared_reach_attaches_under_the_assumed_supplies() {
+    let mut attached = Vec::new();
+    for (kind, pci) in IDENTITIES {
+        let _assumed = super::acceptance::assume_supplies(kind);
+        for shared in [false, true] {
+            let record = record_at(kind, pci, &sharing(NVME_CD01, shared), true);
+            let sealed = record.block_write() == BlockWrite::Sealed;
+            if sealed && attaches_kind(kind, pci) && !record.unsupplied() {
+                assert_eq!(record.ownership().verdict(), SINGLE_REACH, "{record}");
+                attached.push((kind, shared));
+            }
+        }
+    }
+    let (nvme, hdd) = ((DeviceKind::Nvme, false), (DeviceKind::Hdd, false));
+    assert_eq!(
+        attached,
+        [nvme, hdd, hdd],
+        "premise: each single-reach row attaches"
+    );
 }
 
 /// `sharing` derives `AttachFacts` from `fields` with NMIC bit 0 of the Identify Namespace structure set to `shared`.
