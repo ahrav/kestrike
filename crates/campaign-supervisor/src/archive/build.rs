@@ -64,6 +64,7 @@ const ENVIRONMENT_PREFIXES: [&str; 7] = [
 
 /// The most bytes a lockfile may hold.
 const LOCK_BOUND: u64 = 16 << 20;
+const REPLY_SHOWN: usize = 256;
 
 /// Builds the worker with `cargo` and returns it with its provenance. The
 /// caller gives this function ownership of the process's SIGCHLD
@@ -72,7 +73,8 @@ const LOCK_BOUND: u64 = 16 << 20;
 /// # Errors
 ///
 /// [`Error::Build`] when the checkout names no revision, a probe before the build or the
-/// build fails, `cargo locate-project` names no absolute `Cargo.toml`, the workspace root's
+/// build fails, the reply of `cargo locate-project` breaks its required form (one JSON
+/// object whose `root` starts at `/` and ends in `/Cargo.toml`), the workspace root's
 /// `Cargo.lock` before the build is absent, a dangling link or unreadable, Cargo prints a
 /// message that fails to
 /// parse, or the build reports no single worker executable or native
@@ -111,15 +113,15 @@ pub(super) fn build_archiving(
         .filter(|target| target != "host-tuple")
         .unwrap_or_else(|| host.to_owned());
     let version = probe(context, cargo, &["-V"]).map_err(Error::Build)?;
-    let location = probe(
+    let location = printed(
         context,
         cargo,
         &["locate-project", "--workspace", "--message-format", "json"],
     )
     .map_err(Error::Build)?;
-    let manifest = serde_json::from_str::<Location>(&location)
+    let manifest = serde_json::from_slice::<Location>(&location)
         .ok()
-        .filter(|_| location.starts_with('{'))
+        .filter(|_| location.trim_ascii_start().starts_with(b"{"))
         .map(|location| location.root)
         .filter(|root| {
             root.is_absolute()
@@ -129,9 +131,12 @@ pub(super) fn build_archiving(
                     .ends_with(b"/Cargo.toml")
         })
         .ok_or_else(|| {
+            let reply = String::from_utf8_lossy(&location);
+            let shown: String = reply.chars().take(REPLY_SHOWN).collect();
+            let cut = if shown.len() < reply.len() { "..." } else { "" };
             Error::Build(format!(
-                "cargo locate-project printed {location:?}, which names no absolute path of a \
-                 Cargo.toml"
+                "cargo locate-project printed {shown:?}{cut}, and the archive build takes one \
+                 JSON object whose `root` starts at `/` and ends in `/Cargo.toml`"
             ))
         })?;
     let lockfile = manifest.with_file_name("Cargo.lock");
@@ -255,13 +260,24 @@ pub(super) fn revised(revision: &str) -> bool {
     matches!(revision.len(), 40 | 64) && hex
 }
 
-/// The trimmed standard output of `program` run with `args`; its standard
-/// error goes to this process's.
+/// The standard output of `program` run with `args`, lossily decoded and
+/// trimmed; its standard error goes to this process's.
 fn probe(
     context: &Context,
     program: impl AsRef<std::ffi::OsStr>,
     args: &[&str],
 ) -> Result<String, String> {
+    let printed = printed(context, program, args)?;
+    Ok(String::from_utf8_lossy(&printed).trim().to_owned())
+}
+
+/// The exact standard output bytes of `program` run with `args`; its
+/// standard error goes to this process's.
+fn printed(
+    context: &Context,
+    program: impl AsRef<std::ffi::OsStr>,
+    args: &[&str],
+) -> Result<Vec<u8>, String> {
     let mut command = Command::new(program);
     command.args(args);
     let label = format!("{:?}", command.get_program());
@@ -271,7 +287,7 @@ fn probe(
     if !ran.status.success() {
         return Err(format!("{label} exited {}", ran.status));
     }
-    Ok(String::from_utf8_lossy(&ran.stdout).trim().to_owned())
+    Ok(ran.stdout)
 }
 
 /// Cargo's JSON messages in `stdout`. A line that starts no JSON object,
