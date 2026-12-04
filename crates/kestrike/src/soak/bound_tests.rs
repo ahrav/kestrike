@@ -1081,6 +1081,13 @@ fn a_binding_of_a_namespace_or_a_geometry_no_attach_accepts_refuses_before_the_s
         ),
         (
             NvmeBinding {
+                sector_size: 256,
+                ..ebs.clone()
+            },
+            "sector size 256 and capacity 1073741824,",
+        ),
+        (
+            NvmeBinding {
                 sector_size: 512,
                 capacity: 4097,
                 ..ebs.clone()

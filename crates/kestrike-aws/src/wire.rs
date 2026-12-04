@@ -112,8 +112,9 @@ pub trait Wire {
 /// ureq gives each socket write of a body larger than the socket buffer
 /// the time left when the body write began.
 ///
-/// The agent resolves the host through `Lookup`, on a helper thread with at
-/// most `LOOKUPS` alive, a send that reuses the idle connection included.
+/// The agent resolves the host through `Lookup`, on one of its at most
+/// `LOOKUPS` helper threads, a send that reuses the idle connection
+/// included.
 /// Each new connection builds its own TLS client configuration and runs a
 /// full handshake.
 ///

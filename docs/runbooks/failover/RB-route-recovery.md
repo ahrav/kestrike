@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 21 |
+| Revision | 24 |
 | Status | DRAFT |
 | Outcome | The operator knows what the recovery alarm means and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `replacement-held` and `volume-unnamed` name their procedures directly. An owner entry that reads `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch` or `slot-unreadable` fires no row of this guide; [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported) routes it. An owner entry that reads `other-device` or `blank-device` fires no row either; [its section below](#an-owner-entry-that-reads-entriesmetadata-other-device-or-blank-device) routes it. |
@@ -88,8 +88,12 @@ with that alarm record.
 
 No row reads either label. A single-reach open compared the shard record's label with the device's roots and
 found a root pair the label does not admit (`other-device`), or two invalid root slots under a committed label
-(`blank-device`); it wrote nothing and the bring-up holds with no retirement request, cold or warm. At `E > 0`
-the shard counts in `shard-blocked` while the entry reads `entries.phase` held on a fresh owner report: open
+(`blank-device`); it wrote nothing and the bring-up holds with no retirement request, cold or warm. A bring-up
+that holds at its root gate hands over no final status: the bring-up hands one over for a warm load that ended
+refused, and the serving loop builds its entries over a volume that opened. So no host report of
+this build carries an owner entry with either label, and `shard-blocked` counts no shard for it. Where a report
+carries such an entry, at `E > 0` the shard can count in `shard-blocked` while the owner's report is fresh and
+its entry at the record's tenure reads `entries.phase` held: where that ticket fires, open
 RB-blocker at step 1 for the shard, whose step 3 sends the entry to
 [its single-reach section](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one). An entry read by
 hand with no ticket opens that section directly. Neither label alone shows which device stands behind the name:
@@ -125,13 +129,16 @@ RB-blocker describes), so the entry reads the same label cold and warm, and neit
 `load-refused` arises for it. The one exception is the root of a longer
 unit on a sealed area that the paragraph above names: a cold attach reads it whole and refuses, a warm attach on a
 shard of shared reach reads it as invalid, and a warm attach on a shard of single reach whose two nominal slots read
-invalid reads it whole and refuses as the cold attach does. On a shard of single reach (`Instance` or `Attached`) the bring-up ends as a fault
-with no retirement request, since the record names no spare, and the report holds no `entries.ended` for it: the
-entry reads `entries.serving` `recovering` and `entries.flip` false; open RB-blocker at step 1 the same way. On a shard of
-shared reach its bring-up parks with a retirement request while its serving machine stands:
-`entries.serving` reads a state other than `withdrawn` or `closed`, and the shard's row reads `RetirementRequested`. A
-bring-up whose authority withdrew with no flip request, or closed, holds with no request, and the tenure that next
-attaches the volume raises it. Open RB-blocker at step 1 for the shard the same way: its step M1 tells the two
+invalid reads it whole and refuses as the cold attach does. On a shard of single reach (`Instance` or `Attached`) a bring-up whose authority stands ends as a fault
+with no retirement request, since the record names no spare. Which entry of that bring-up reaches the host report is the supervisor's, which
+ships on no tree, as RB-blocker's section states for every bring-up that parked, held or faulted: where its end is
+published the entry reads `entries.ended` `fault` beside the label with `entries.flip` false, and a report with no
+such entry shows nothing either way. Open RB-blocker at step 1 the same way. On a shard of
+shared reach a bring-up whose serving machine stands parks with a retirement request:
+`entries.serving` reads a state other than `withdrawn` or `closed`, and the shard's row reads `RetirementRequested`. On
+either reach a bring-up whose authority withdrew with no flip request, or closed, holds with no request. On a shard
+of shared reach the tenure that next attaches the volume raises it; on a shard of single reach that tenure ends as
+the fault above while its authority stands, and raises none. Open RB-blocker at step 1 for the shard the same way: its step M1 tells the two
 apart, and its step M3 serves a request that stands through [RB-retirement](RB-retirement.md). A root of this
 build's sealed encoding (`0x8005`) on a device whose attach now admits it as atomic reads `foreign-format` too,
 and an attach that admits the device as sealed reads it again: step M1 holds such an entry, and one whose root
@@ -143,9 +150,12 @@ two format IDs; on a sealed area the label also reads for a root of this version
 or at a longer layout's slot B position, whose crc matched. On a shard of shared reach a warm attach's root gate
 does not refuse on it and goes on to its load. On a shard of single reach a warm attach refuses on it at the two
 nominal slots under no label or a pending label, and under a committed label where neither nominal slot holds a
-valid root; two valid roots of two format IDs under a committed label read `other-device`. Where its two nominal
-slots read invalid on a sealed area, the warm attach reads slot A's longer root
-and the longer layouts' slot B positions as a cold attach does and refuses on such a root there. The attach writes nothing, the bring-up holds and raises no retirement request. The shard
+valid root; two valid roots of two format IDs under a committed label read `other-device`. Under a committed label
+the warm attach goes on to its load where a valid nominal root carries the label's format ID. Where its two nominal
+slots read invalid on a sealed area, the warm attach reads slot A's longer root where slot A's header records
+one. A whole root there sends one probe to slot B at that layout's offset, and the gate decides the pair again;
+with no longer root held, or one that decodes invalid, the attach reads the longer layouts' slot B positions as
+a cold attach's scan does. It refuses on such a root at either read. The attach writes nothing, the bring-up holds and raises no retirement request. The shard
 counts in `shard-blocked` while the entry reads `entries.phase` held. Open RB-blocker at step 1 for the shard the
 same way: its step 3 sends the entry to step M1, which says what the label shows on each area and ends at an
 escalation.
@@ -159,9 +169,9 @@ the code of both rules). On a shard of single reach a warm attach under no label
 the first slot whose read failed, slot A first, whatever the other slot holds. Under a committed label it ends so
 where neither slot holds a valid root, goes on to its load beside a valid root that carries the label's format ID,
 and reads `other-device` beside a valid root of another ID. On such a shard under any label, where the two nominal
-slots read invalid on a sealed area, a read of slot A's longer root that fails, or that the device refuses for
-good, ends so at slot A, and such a read at a longer layout's slot B position or of a slot B candidate ends so at
-slot B. The entry's label carries no slot. The attach writes nothing, the
+slots read invalid on a sealed area, a read of slot A's longer root that fails, or that a present device refuses
+for good, ends so at slot A, and such a read at a longer layout's slot B position or of a slot B candidate ends so
+at slot B; a refusal that reports the device lost ends the attach as a lost device, with no slot's label. The entry's label carries no slot. The attach writes nothing, the
 bring-up holds, the refusal raises no retirement request, and the next
 attach probes both slots again. The shard counts in `shard-blocked` while the entry reads `entries.phase` held.
 Open RB-blocker at step 1 for the shard the same way: its step 3 sends the entry to step M1, which reads the next

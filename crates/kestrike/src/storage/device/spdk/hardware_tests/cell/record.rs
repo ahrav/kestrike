@@ -72,6 +72,7 @@ pub(crate) struct Provenance {
     pub(crate) teardown: Option<String>,
     pub(crate) unstopped: bool,
     pub(crate) io: Option<Value>,
+    pub(crate) shape: Option<Value>,
     pub(crate) cpus: Cpus,
 }
 
@@ -144,6 +145,7 @@ pub(crate) fn ended(
         "wc_manifest_sha256": provenance.wc_manifest_sha256,
         "samples_sha256": provenance.samples_sha256,
         "io": provenance.io,
+        "shape": provenance.shape,
         "cpus": {
             "owner": provenance.cpus.owner(),
             "recovery": provenance.cpus.recovery().len(),

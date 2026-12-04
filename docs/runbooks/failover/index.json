@@ -3,24 +3,6 @@
  "version": 2,
  "sections": [
   {
-   "anchor": "failover-runbooks",
-   "sources": [
-    {
-     "path": "scripts/readiness.py",
-     "symbol": "def check"
-    }
-   ]
-  },
-  {
-   "anchor": "rehearsal",
-   "sources": [
-    {
-     "path": "scripts/readiness.py",
-     "symbol": "def entry_digest"
-    }
-   ]
-  },
-  {
    "anchor": "changing-a-runbook-or-the-rows-it-answers",
    "sources": [
     {
@@ -160,8 +142,8 @@
      "sha256": null
     },
     {
-     "path": "scripts/readiness.py",
-     "symbol": "def judge",
+     "path": "crates/kestrike-tools/src/readiness/receipt.rs",
+     "symbol": "pub fn judge",
      "sha256": null
     },
     {
@@ -322,6 +304,21 @@
     {
      "path": "crates/kestrike/src/failover/flip.rs",
      "symbol": "pub fn transferred",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/restart.rs",
+     "symbol": "pub(crate) fn disposition",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/lane.rs",
+     "symbol": "pub enum Job",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/replace.rs",
+     "symbol": "fn attach_replacement",
      "sha256": null
     }
    ],
@@ -2145,6 +2142,26 @@
     {
      "path": "crates/kestrike/src/failover/zone_loop/observe.rs",
      "symbol": "fn unknown",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/duties.rs",
+     "symbol": "fn client_withdrawn",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/duties_roll.rs",
+     "symbol": "pub(super) fn transfer_done",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/recover.rs",
+     "symbol": "pub fn role",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/exit.rs",
+     "symbol": "pub enum Rerun",
      "sha256": null
     }
    ],

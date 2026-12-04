@@ -268,8 +268,9 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) reads: Records<ReadRecord<'a>>,
     /// Table slots reads may hold at once, `1 <= read_commands < depth`.
     pub(super) read_commands: u32,
-    /// Read commands the table holds under a mapped token, from an accepted submit to its applied terminal; at most `read_commands`.
-    pub(super) read_held: u32,
+    /// Table slots of the read share no read command holds: `read_commands` less the read commands the table holds under a mapped token, from an accepted submit to its applied terminal.
+    /// It is zero exactly while reads hold every command of the share, so [`share_full`](Self::share_full) reads this one field.
+    pub(super) read_free: u32,
     /// Commands a read may submit ahead of its current one, under the conditions [`can_read_ahead`](Self::can_read_ahead) checks.
     pub(super) read_ahead: u8,
     /// The write share: table slots the fills' writes may hold whatever the metadata commands claim, `depth - read_commands - metadata_commands` minus the driver's reservation share. The writes also hold each metadata slot no metadata command claims, as [`write_room`](Self::write_room) counts.
@@ -454,7 +455,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             header_max,
             reads: Records::new(read_ops),
             read_commands: storage.read_commands,
-            read_held: 0,
+            read_free: storage.read_commands,
             read_ahead: storage.read_ahead,
             write_commands: u32::from(depth)
                 - storage.read_commands
@@ -1225,7 +1226,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     #[inline]
     pub(super) fn share_full(&self) -> bool {
-        self.read_held >= self.read_commands
+        self.read_free == 0
     }
 
     /// Records `token`'s binding, or marks the record incomplete once its reserved room is full.
@@ -1351,7 +1352,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 if let Some(generation) = self.reads.generation_of(slot) {
                     self.record_bound(token, Bound::Read { slot, generation });
                 }
-                self.read_held += 1;
+                self.read_free -= 1;
                 self.report.reads_submitted += 1;
                 Ok(())
             }
