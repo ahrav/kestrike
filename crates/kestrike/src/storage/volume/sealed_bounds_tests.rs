@@ -526,7 +526,6 @@ fn a_sealed_cold_bootstrap_charges_every_piece_of_a_slot_b_above_the_cap_to_the_
 
 #[test]
 fn a_sealed_cold_bootstrap_above_the_recovery_io_share_defers_each_piece_of_a_whole_slot_b_fold() {
-    const DRAIN: u64 = TIGHT.interval / 2;
     let _facts = OneBlock::hold(BlockWrite::Sealed);
     let run = || -> Result<(), String> {
         let paced = polled(&whole_pair(), TIGHT);
@@ -588,6 +587,25 @@ fn a_candidate_read_the_device_refuses_at_its_submit_returns_its_charge_to_the_r
         refused.report.io_peak_bytes,
         CANDIDATES.len() as u64 * PIECE,
         "the refused submit's charge was returned: three candidate reads, 12,288 bytes"
+    );
+    let gone = polled_refusing(
+        &valid_pair(BlockWrite::Sealed),
+        AMPLE,
+        Labeled::Shared,
+        (2, RefusalReason::InvalidRange),
+    );
+    assert_eq!(
+        (gone.outcome, gone.starts(), gone.refused),
+        (
+            MetadataOutcome::SlotUnreadable { slot: Slot::B },
+            vec![0, PIECE],
+            1
+        ),
+        "a candidate read refused for good at its submit ends the bootstrap"
+    );
+    assert_eq!(
+        gone.report.io_peak_bytes, 0,
+        "the charge of the candidate read refused for good was returned"
     );
 }
 
@@ -713,18 +731,33 @@ fn a_continuation_piece_the_device_refuses_at_its_submit_returns_its_charge_to_t
         "{:?}",
         refused.report
     );
-    let (_, deep, _) = continuation_refused(DEEP);
-    let ticks: Vec<u64> = deep.reads.iter().map(|&(tick, _)| tick).collect();
+    let (clean, deep, nth) = continuation_refused(DEEP);
+    let ticks = |run: &Polled| -> Vec<u64> { run.reads.iter().map(|&(tick, _)| tick).collect() };
+    let filled = (ticks(&clean)[1..].windows(2))
+        .take_while(|pair| pair[1] == pair[0] + 1)
+        .count()
+        + 1;
+    let room = (filled as u64 * PIECE - (filled as u64 - 1) * (DEEP.bytes / DEEP.interval)) / PIECE;
     assert_eq!(
-        ticks,
-        [1, 2, 3, 4, 5, 7, 8, 10],
-        "the bucket holds three pieces at the refusal at tick 6 and two behind its refund, so the retry fits at \
-         tick 7, slot B's third piece at tick 8 and its fourth at tick 10"
+        (room, filled),
+        (3, nth),
+        "behind slot A's exempt first piece the clean run charges one piece a tick until the bulk room holds no \
+         more, so the room holds the pieces it charged less the drain between them, and the refused piece is the one \
+         that fills it"
+    );
+    let refused: Vec<u64> = (1..=filled as u64)
+        .chain([2, 3, 5].map(|later| filled as u64 + later))
+        .collect();
+    assert_eq!(
+        ticks(&deep),
+        refused,
+        "the bucket holds {room} pieces at the refusal and {} behind its refund, so the retry fits one poll behind \
+         the refusal, slot B's third piece at the next poll and its fourth two polls later",
+        room - 1
     );
     let (_, brim, _) = continuation_refused(BRIM);
-    let ticks: Vec<u64> = brim.reads.iter().map(|&(tick, _)| tick).collect();
     assert_eq!(
-        ticks,
+        ticks(&brim),
         [1, 2, 3, 4, 5, 7, 8, 10],
         "behind the refund, slot B's fourth piece misses the bulk room by one byte-tick at tick 9 and fits at tick 10"
     );

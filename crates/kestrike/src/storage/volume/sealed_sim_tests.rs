@@ -488,6 +488,24 @@ pub(super) fn cold_on(
     let outcome = volume.metadata_outcome();
     if !matches!(
         outcome,
+        MetadataOutcome::Open | MetadataOutcome::Unformatted | MetadataOutcome::Bootstrapping
+    ) {
+        let ending = match outcome {
+            MetadataOutcome::Unfenced(_) => "a withdrawn attach",
+            _ => "a refused bootstrap",
+        };
+        assert!(
+            storage.is_closed(),
+            "{ending} closes admission in the call that ends it: {outcome:?}"
+        );
+        assert_eq!(
+            volume.readiness(),
+            State::Withheld,
+            "{ending} withholds readiness in the call that ends it: {outcome:?}"
+        );
+    }
+    if !matches!(
+        outcome,
         MetadataOutcome::Open | MetadataOutcome::Unformatted
     ) {
         assert_eq!(
@@ -640,9 +658,10 @@ pub(super) fn refusals(other_version: bool, slot: Slot) -> MetadataOutcome {
     }
 }
 
-pub(super) const FAILS: [Fault; 2] = [
+pub(super) const FAILS: [Fault; 3] = [
     Fault::Status(DeviceStatus::Kernel(-5)),
     Fault::Short { units: 0 },
+    Fault::Status(DeviceStatus::Kernel(512)),
 ];
 
 #[test]
@@ -1757,6 +1776,12 @@ fn a_whole_older_root_at_byte_12288_between_two_blank_sealed_slots_ends_the_scan
 
 #[test]
 fn a_format_request_during_the_slot_b_scan_is_refused_and_changes_nothing() {
+    for held in 0..CANDIDATES.len() {
+        format_refused_while_held(held);
+    }
+}
+
+fn format_refused_while_held(held: usize) {
     let _facts = OneBlock::hold(BlockWrite::Sealed);
     let store = media(MEDIA);
     let before = store.borrow().clone();
@@ -1766,13 +1791,13 @@ fn a_format_request_during_the_slot_b_scan_is_refused_and_changes_nothing() {
     let mut outstanding = None;
     for _ in 0..ROUNDS {
         tick(&mut volume, &control);
-        if let [_, _, candidate] = submitted(&control, Operation::Read)[..] {
+        if let Some(&candidate) = submitted(&control, Operation::Read).get(2 + held) {
             outstanding = Some(candidate);
             break;
         }
     }
-    let (token, start) = outstanding.expect("the scan submits its first candidate");
-    assert_eq!(start, CANDIDATES[0]);
+    let (token, start) = outstanding.expect("the scan submits the held candidate");
+    assert_eq!(start, CANDIDATES[held]);
     control.hold(token);
     assert_eq!(
         volume.format_from(|_| panic!("a refused format request draws no entropy")),
@@ -1781,14 +1806,18 @@ fn a_format_request_during_the_slot_b_scan_is_refused_and_changes_nothing() {
     assert_eq!(
         volume.readiness(),
         State::Loading,
-        "the refused request leaves the readiness word at the bootstrap's state"
+        "the candidate at byte {start} held: the refused request leaves the readiness word at the bootstrap's state"
     );
     for _ in 0..8 {
         tick(&mut volume, &control);
     }
     assert_eq!(
         (volume.metadata_outcome(), read_starts(&control)),
-        (MetadataOutcome::Bootstrapping, vec![0, 4096, CANDIDATES[0]])
+        (
+            MetadataOutcome::Bootstrapping,
+            [&[0, 4096][..], &CANDIDATES[..=held]].concat()
+        ),
+        "the candidate at byte {start} held"
     );
     assert!(
         super::bootstrap_tests::writes(&control).is_empty(),
@@ -1831,5 +1860,13 @@ fn a_format_request_during_the_slot_b_scan_is_refused_and_changes_nothing() {
         super::bootstrap_tests::writes(&control),
         [0, 4096],
         "the two RESET writes, slot A's first"
+    );
+    for _ in 0..8 {
+        tick(&mut volume, &control);
+    }
+    assert_eq!(
+        super::bootstrap_tests::writes(&control),
+        [0, 4096],
+        "eight polls behind the first `Open`, the two RESET writes alone"
     );
 }
