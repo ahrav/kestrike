@@ -1289,6 +1289,7 @@ fn exited_first(place: &Place) -> Hooked<'static> {
         while !matches!(held(pid), Ok(Held::Ended(_))) && begun.elapsed() < LIMIT {
             thread::sleep(Duration::from_millis(2));
         }
+        assert!(matches!(held(pid), Ok(Held::Ended(_))), "the leader exits");
     });
     clocks
 }
