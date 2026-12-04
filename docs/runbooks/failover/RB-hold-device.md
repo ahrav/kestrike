@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 17 |
+| Revision | 18 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -90,18 +90,21 @@ the device acceptance record refused ends by none of these events: step D1 route
   entry reached through the blocker: a check `recorded-holder` of kind `lineage` is the arm's refusal or a full
   table; go to [step L1](#step-l1-read-the-arms-refusal). A check `driver` on a shard whose record states single
   reach (`Reach::Instance` or `Reach::Attached`): the single-reach sequence reports each attach error the driver
-  returned as `driver` (`failover/report/recovery.rs`), among them `SpdkAttachError::Unsupplied`, the acceptance
-  record's refusal before the bootstrap, which the entry does not tell from a held address, lock or binding. Read
-  the record's slot lines, `S1` to `S4`, each starting with its verdict. The command that prints a held owner's
-  record reads `TBD - BLOCKS EXECUTION`: the soak's acceptance mode (`KESTRIKE_DEVICE_ACCEPTANCE=1` of
-  `kestrike-soak`) prints one, and no step names its target proof and lock order beside a held owner. A line
+  returned as `driver` (`failover/report/recovery.rs`), and reports the same label where the single-reach fencer
+  refused `SingleReachCheck::Unsupplied` before its connect, which the entry does not tell from a held address,
+  lock or binding. Outside the crate's test build the build attaches no `nvme` or `hdd` kind, so that refusal
+  ends every single-reach sequence before a connect, and the held owner's host formed no device acceptance record:
+  no record of the held owner exists to read. The soak's acceptance mode (`KESTRIKE_DEVICE_ACCEPTANCE=1` of
+  `kestrike-soak`) forms and prints a record of the mapped device by an attach of its own, with slot lines `S1`
+  to `S4`, each starting with its verdict. Running it beside a held owner reads `TBD - BLOCKS EXECUTION`: no step
+  names its target proof and lock order there. In a record that mode printed, a line
   starting `S4 SupplyRefusal::NoMechanism`: the build has no label-at-open mechanism for the kind and PCI pair
-  outside the crate's test build, so every attach refuses alike. A line starting `S3 SupplyRefusal::SharedNamespace`,
+  outside the crate's test build, so every single-reach sequence refuses the kind before its connect. A line starting `S3 SupplyRefusal::SharedNamespace`,
   with `shared_namespace=true`: the namespace's Identify data sets NMIC bit 0, sharing, which every single-reach
-  attach of the namespace refuses. For either, retain the volume, open no provider case by step D2 for it, and
-  escalate to `{escalation_owner}` with the entry and the slot line. A record with neither line keeps the routes
-  below; a record left unread leaves the cause unknown: escalate the entry to `{escalation_owner}` before step D2's
-  provider case. Any other check outside the
+  attach of the namespace refuses. For either, and for a `driver` entry of a single-reach shard whose device no
+  such record was printed for, retain the volume, open no provider case by step D2 for it, and
+  escalate to `{escalation_owner}` with the entry and the slot line where one was read. A record with neither line keeps the routes
+  below. Any other check outside the
   nine above, such as `bump` with a store label or `coverage`, names no device step: the planner prints this blocker
   for every held entry but a recorded holder's, one of an `unheld` or `unverified` withdrawal, one whose recovery
   check reads `unheld` and the diagnostic entry of an unknown bump (`device_hold` in `failover/zone_loop/plan.rs`).

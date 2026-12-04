@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 36 |
+| Revision | 37 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) whose root version step M1 read, other than `0x8005`, is retired to the spare through [RB-retirement](RB-retirement.md) exit B under step M1's rollback check; a `foreign-format` entry whose root version reads `0x8005`, this build's sealed encoding, or cannot be read is held and escalated, and every other refusal is escalated, with the volume retained and unchanged. For a held single-reach open that ends `other-device` or `blank-device`, the operator knows which device the record's label binds and has escalated, as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a held single-reach open whose owner entry reads `entries.metadata` `other-device` or `blank-device` on a host report with no alarm ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). |
@@ -114,7 +114,15 @@ A takeover refusal never reads `next = hold`: after its compare-and-swap it reru
   `failover/restart.rs`).
 - **Timeout:** none.
 - **Deviation:** no report entry exists for the owner: the host is silent. Read the telemetry route's rows
-  (`shard-silent`, `host-silent`) and its guide `RB-route-telemetry`.
+  (`shard-silent`, `host-silent`) and its guide `RB-route-telemetry`. The owner host reports and its report holds
+  no entry for the shard, on a shard whose record states single reach (`Reach::Instance` or `Reach::Attached`):
+  read the exit text of the owner's last incarnation. Where it reads
+  `duties: the holder names another volume than the bump committed`, the duties' guard ended the incarnation
+  ahead of any entry for the shard (`Duties::turn` in `host/duties.rs`): open
+  [Withdrawn with no flip request](#a-tenure-withdrawn-with-no-flip-request-and-no-hold) at its `holder-volume`
+  item, which escalates with the fault text, the shard record's `active` volume and the host's mappings file. The
+  command that shows an incarnation's exit text reads `TBD - BLOCKS EXECUTION`: where the text is unread, record
+  the report with no entry for the shard and escalate to `{escalation_owner}` with it and the shard record.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the entry's fields and sequence.
@@ -133,7 +141,7 @@ A takeover refusal never reads `next = hold`: after its compare-and-swap it reru
   | none, with `entries.withdrawal` `unverified` | | [Unverified registrant](#a-tenure-withdrawn-on-an-unverified-registrant) |
   | none, with `entries.withdrawal` `conflict` or `preempt-aborted` and `entries.flip` false | | [Withdrawn with no flip request](#a-tenure-withdrawn-with-no-flip-request-and-no-hold): a deposing command status withdrew the tenure, and `entries.hold` tells its cases apart. |
   | none, with `entries.withdrawal` `holder-volume` | | [Withdrawn with no flip request](#a-tenure-withdrawn-with-no-flip-request-and-no-hold): a record-basis tenure whose holder named another volume than its bump withdrew and ended `fault`. |
-  | none, with `entries.metadata` `foreign-format` | | [Unsupported volume format](#a-volume-whose-stored-format-this-build-refuses): on a shard of shared reach the bring-up requested the volume's retirement where `entries.serving` reads a state other than `withdrawn` or `closed`, on a shard of single reach it ended `fault` with no request, and step M1 tells a bring-up that held apart. |
+  | none, with `entries.metadata` `foreign-format` | | [Unsupported volume format](#a-volume-whose-stored-format-this-build-refuses): on a shard of shared reach the bring-up requested the volume's retirement where `entries.serving` reads a state other than `withdrawn` or `closed`; on a shard of single reach a bring-up in that state ended `fault` with no request, and the volume is kept; step M1 tells a bring-up that held, on either reach, apart. |
   | none, with `entries.metadata` `unsupported` | | [Unsupported volume format](#a-volume-whose-stored-format-this-build-refuses) |
   | none, with `entries.metadata` `other-device` or `blank-device` | | [A single-reach device that is not the recorded one](#a-single-reach-device-that-is-not-the-recorded-one) |
   | none, with `entries.metadata` `format-mismatch` | | [Unsupported volume format](#a-volume-whose-stored-format-this-build-refuses): a slot records another block length or prefix than this attach derived, or the slots hold roots of two format IDs; the bring-up holds with no retirement request, and step M1 ends it at an escalation. |
@@ -658,14 +666,17 @@ The code tells a volume of another format from a damaged one by the root pair:
   probes both slots again and decides by what it reads: it raises the request once both reads succeed over a root
   pair of another format.
 - The sealed items below state what the bootstrap does on a device the driver admitted. On a device of kind `nvme`
-  or `hdd` the driver's attach ends at the device acceptance record: these kinds have no S4 mechanism outside the
-  crate's test build, the record's S4 slot reads `SupplyRefusal::NoMechanism`, and the attach returns
-  `SpdkAttachError::Unsupplied` with the record before any root read, RESET or format. A namespace whose Identify
-  data sets NMIC bit 0, sharing, reads `SupplyRefusal::SharedNamespace` in the S3 slot and ends the attach the same
-  way. The owner's entry reads that refusal as `entries.recovery.check` `driver` (`SingleReachCheck::Attach` in
-  `failover/report/recovery.rs`), with no `entries.metadata` label, since no bootstrap ran; step M1 states its
-  route. Where such a device's atomic unit is below 4096 bytes the record's S2 slot
-  reads `Mechanism::Sealed` and its verdict line still reads `verdict=refused`, so no bootstrap runs on that device.
+  or `hdd` no host sequence reaches the bootstrap outside the crate's test build: these kinds have no S4 mechanism
+  there, so the build attaches neither (`attaches_kind`), the single-reach
+  fencer refuses `SingleReachCheck::Unsupplied` before its connect (`Fencer::single_reach`),
+  and each single-reach attach entry refuses before the device lock (`single_entry` of the SPDK driver). The host forms no device acceptance record on that path, and no root read,
+  RESET or format runs. The owner's entry reads the fencer's refusal as `entries.recovery.check` `driver`
+  (`SingleReachCheck::Unsupplied` in `failover/report/recovery.rs`), with no `entries.metadata` label, since no
+  bootstrap ran; step M1 states its route. Under the test build's assumed supplies the attach connects and forms
+  the record: a namespace whose Identify data sets NMIC bit 0, sharing, reads `SupplyRefusal::SharedNamespace` in
+  the S3 slot, and the attach returns `SpdkAttachError::Unsupplied` with the record before any root read, RESET or
+  format. Where such a device's atomic unit is below 4096 bytes the record's S2 slot
+  reads `Mechanism::Sealed`.
 - On a device of kind `nvme` or `hdd` whose atomic unit is below 4096 bytes the metadata area is admitted as
   sealed blocks (`Area::new` in `storage/recovery/persisted.rs`), and a root write can tear in 512-byte sectors. On
   such an area a root whose magic matches, whose version or recorded layout differs from this build's and whose crc
@@ -881,8 +892,10 @@ While the remedy is open, the operator does not:
   it, also one that keeps the root version.
 - **Expected invariant:** one of six readings. A volume of another format: `entries.metadata` `foreign-format`,
   `entries.readiness` `withheld` and `entries.recovery.outcome` `completed`; where `entries.serving` reads a state
-  other than `withdrawn` or `closed`, `entries.ended` reads `retire` once the incarnation's end is published and the
-  shard row reads `RetirementRequested`; the version, where it can be read, is `0x8003` for a volume an earlier build
+  other than `withdrawn` or `closed`, on a shard of shared reach `entries.ended` reads `retire` once the
+  incarnation's end is published and the shard row reads `RetirementRequested`, and on a shard of single reach
+  `entries.ended` reads `fault`, `entries.flip` reads false and the label gives the shard row no
+  `RetirementRequested`; the version, where it can be read, is `0x8003` for a volume an earlier build
   formatted. A damaged root, or an intact root of another version beside a valid root of this one:
   `entries.metadata` `unsupported`, `entries.readiness` `withheld` and `entries.flip`
   false, and `entries.ended` `held`; the deviation tells the two apart on a sealed area alone, where a damaged
@@ -904,8 +917,15 @@ While the remedy is open, the operator does not:
   `entries.serving` reads `withdrawn` or `closed` and whose `entries.flip` reads false: its authority withdrew, or
   closed, by the turn that read the refusal, so the bring-up held (`entries.ended` `held`) and raised no request,
   and the shard row reads no `RetirementRequested` for it. Do not take step M3 on it. Read the next incarnation's
-  entry and route it through step 3 by its own labels: the tenure that next attaches the volume raises the request
-  once its authority stands at the refusal. Where `entries.flip` reads true, the withdrawal requested the flip,
+  entry and route it through step 3 by its own labels: on a shard of shared reach the tenure that next attaches the
+  volume raises the request once its authority stands at the refusal, and on a shard of single reach that tenure
+  ends `fault` with no request. A `foreign-format` entry on a shard whose record states single reach (`Reach::Instance` or
+  `Reach::Attached`), with `entries.serving` other than `withdrawn` or `closed` and `entries.ended` `fault`: the
+  tenure ended as the section states for single reach, with the exit text
+  `serve: a single-reach tenure found a foreign format and requests no flip`. It raised no request, the process
+  ended, and the volume, its generation and its records are kept. Steps M2 and M3 do not serve it, and no step
+  retires or formats the volume: escalate to `{escalation_owner}` with the entry and the shard row, and stop.
+  Where `entries.flip` reads true, the withdrawal requested the flip,
   and [RB-retirement](RB-retirement.md) step 2 reads its cause from `entries.withdrawal`. A withdrawal submits no
   further root probe: where it lands before slot B's probe is submitted, the entry reads `entries.metadata`
   `bootstrapping` beside `entries.serving` `withdrawn` and is no entry of this step. A `foreign-format` entry whose version reads
@@ -963,7 +983,8 @@ While the remedy is open, the operator does not:
   `unloadable` names a slot, which the recovery guide's row `load-refused` covers. Read the device's persistence
   unit where it can be read, and escalate to `{escalation_owner}` with the label and both readings. Where the last
   serving build or its format set cannot be read, an `unsupported` or `unloadable` entry has an unknown cause:
-  record that and escalate with both readings. An `entries.ended` `fault` beside any `entries.metadata` label, or
+  record that and escalate with both readings. An `entries.ended` `fault` beside any `entries.metadata` label
+  other than the single-reach `foreign-format` entry above, or
   whose exit text names no `RootArea` or `Layout` with a unit above 16384 bytes: another setup fault, which this
   procedure does not cover; escalate to `{escalation_owner}` with the text, and do not return to step 3, whose
   `fault` row matches the entry again. Where the exit text cannot be read, an `entries.ended` `fault` with no
@@ -976,12 +997,11 @@ While the remedy is open, the operator does not:
   most 16384 bytes, a warm source's slot read, a power of two up to 262144 bytes, or one 4096-byte unit
   (`AttachError::RecoveryLimits` in `storage/volume/config.rs`, `read_len` in `storage/volume/warm.rs`).
   An entry with `entries.recovery.check` `driver` on a shard whose record states single reach is no entry of this
-  step: the attach can end at the device acceptance record before the bootstrap reads a root, and the report names
-  no slot. The record's printed slot line routes it: `S4 SupplyRefusal::NoMechanism`, no label-at-open mechanism
-  for the kind outside the crate's test build, or `S3 SupplyRefusal::SharedNamespace` with
-  `shared_namespace=true`, a namespace whose NMIC bit 0 is set. Neither shows another format, so step M3 does not
+  step: outside the crate's test build the single-reach sequence refuses before its connect, since the build
+  attaches no `nvme` or `hdd` kind, so no bootstrap reads a root, the host forms no device acceptance record, and
+  the report names no slot. The refusal shows no other format, so step M3 does not
   serve it: retain the volume and take it by
-  [RB-hold-device step D1](RB-hold-device.md#step-d1-read-the-hold), which escalates either line and keeps it out
+  [RB-hold-device step D1](RB-hold-device.md#step-d1-read-the-hold), which escalates it and keeps it out
   of the provider case.
 - **Retry or reconcile:** read the next report.
 - **Rollback or roll-forward:** none.
@@ -1002,7 +1022,9 @@ While the remedy is open, the operator does not:
   build's version is unread: the tool that prints a build's format set reads `TBD - BLOCKS EXECUTION` (step M1), so
   until it exists the list holds every such `stale-write` and `unreadable` entry of the zone with that mark and the
   two builds' `build.digest`. Mark each `foreign-format` entry that held, with `entries.serving` `withdrawn` or
-  `closed` and `entries.flip` false: it raised no request (step M1). List apart again every shard whose entry
+  `closed` and `entries.flip` false: it raised no request (step M1). Mark each `foreign-format` entry of a shard
+  whose record states single reach: it raised no request, its row reads `RetirementRequested` only where
+  `entries.flip` reads true, and step M3 does not serve it (step M1). List apart again every shard whose entry
   reads `entries.recovery.check` `volume` with `next` `flip`: the label names no trigger, so a prefix below this
   build's floor reads as the check's other triggers do, and step 3's row for `next` `flip` opens
   [RB-retirement](RB-retirement.md) for each. Read the zone's replacements in flight and its correlated hold on
@@ -1016,10 +1038,11 @@ While the remedy is open, the operator does not:
   alone, whose read is `TBD - BLOCKS EXECUTION`. A receipt behind a `RetirementRequested` row shows on no row:
   read `replacement#<shard>` of each such shard as
   [RB-correlated-hold step 1](RB-correlated-hold.md#step-1-list-the-zones-impaired-and-lost-volumes) does.
-- **Expected invariant:** a `foreign-format` entry whose bring-up parked with its request stays at the same
-  `(g, owner, E)`: no bump follows until the request is served. A held entry rises by one `E` each incarnation and
-  reads the same refusal; a `foreign-format` entry that held rises the same way, until an incarnation whose
-  authority stands at the refusal parks with the request.
+- **Expected invariant:** on a shard of shared reach a `foreign-format` entry whose bring-up parked with its
+  request stays at the same `(g, owner, E)`: no bump follows until the request is served. A held entry rises by
+  one `E` each incarnation and reads the same refusal; a `foreign-format` entry that held rises the same way,
+  until an incarnation whose authority stands at the refusal parks with the request on a shard of shared reach,
+  or ends `fault` with no request on a shard of single reach.
 - **Timeout:** `{recovery_wait}`.
 - **Deviation:** a held entry with no later incarnation or report of its owner within the timeout: the rerun is
   the supervisor's ([RB-activation](RB-activation.md)), and one incarnation shows no recurrence. Record the entry
@@ -1038,7 +1061,8 @@ While the remedy is open, the operator does not:
 ### Step M3: Retire the refused volume
 
 - **Effect:** IRREVERSIBLE, TWO-PERSON-REQUIRED; HIGH-BLAST-RADIUS where step M2's list holds more than one shard
-- **Precondition:** step M1 read a volume of another format whose request stands, and step M2 listed it; step M1
+- **Precondition:** step M1 read a volume of another format whose request stands, on a shard whose record states
+  shared reach, and step M2 listed it; step M1
   read the root version, and it is not `0x8005`, this build's sealed encoding, in a zone with a rollback open or
   without. That reading covers both slots. `ForeignFormat` names the first slot that holds a whole root of
   another version, slot A first, and that slot's version alone, so an outcome that names slot B shows slot A

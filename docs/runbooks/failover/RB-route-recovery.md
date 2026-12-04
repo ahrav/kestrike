@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 18 |
+| Revision | 19 |
 | Status | DRAFT |
 | Outcome | The operator knows what the recovery alarm means and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `replacement-held` and `volume-unnamed` name their procedures directly. An owner entry that reads `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch` or `slot-unreadable` fires no row of this guide; [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported) routes it. An owner entry that reads `other-device` or `blank-device` fires no row either; [its section below](#an-owner-entry-that-reads-entriesmetadata-other-device-or-blank-device) routes it. |
@@ -135,8 +135,12 @@ version is unread, with any request it raised standing and the volume retained, 
 An entry that reads `entries.metadata` `format-mismatch` holds a volume a cold attach refused for its recorded
 layout: a root slot records another block length or prefix than the attach derived, or the two slots hold roots of
 two format IDs; on a sealed area the label also reads for a root of this version under a longer unit, in slot A
-or at a longer layout's slot B position, whose crc matched. A warm attach's root gate does not refuse on it and
-goes on to its load, except on a shard of single reach whose two nominal slots read invalid, where the warm attach
+or at a longer layout's slot B position, whose crc matched. On a shard of shared reach a warm attach's root gate
+does not refuse on it and goes on to its load. On a shard of single reach the warm attach's gate reads the record's
+label (`warm_gate_under`): under no label or a pending label it refuses
+`format-mismatch` where the two nominal slots give that refusal, and under a committed label it refuses so where
+neither nominal slot holds a valid root, and goes on to its load where a valid root carries the label's format
+ID. Where the two nominal slots read invalid on a sealed area, the warm attach
 reads the longer layouts' slot B positions as a cold attach does and refuses on such a root there. The attach writes nothing, the bring-up holds and raises no retirement request. The shard
 counts in `shard-blocked` while the entry reads `entries.phase` held. Open RB-blocker at step 1 for the shard the
 same way: its step 3 sends the entry to step M1, which says what the label shows on each area and ends at an
