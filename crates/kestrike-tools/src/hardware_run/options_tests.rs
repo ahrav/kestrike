@@ -1,9 +1,10 @@
 use std::ffi::OsString;
 use std::path::Path;
 
-use super::{HELP, parsed};
+use super::{HELP, parsed, seconds};
 use crate::args::Parsed;
 use crate::hardware_lane::manifest_path;
+use crate::text::Text;
 
 fn arguments(words: &[&str]) -> Vec<OsString> {
     words.iter().map(OsString::from).collect()
@@ -66,4 +67,31 @@ fn an_empty_environment_file_names_none_and_an_empty_controller_stands() {
         options.controller.map(|text| text.to_string()),
         Some(String::new())
     );
+}
+
+#[test]
+fn controller_seconds_reads_the_spellings_python_s_float_reads() {
+    for spelled in ["30", "1_0", "\u{0661}\u{0660}", " 1.5 ", "-0.0", "1e3"] {
+        assert_eq!(seconds(&Text::from(spelled)), Ok(()), "{spelled}");
+    }
+    for unspelled in ["abc", "1__0", "_1", "1_", "1_e1", ""] {
+        assert_eq!(
+            seconds(&Text::from(unspelled)),
+            Err(format!(
+                "invalid finite_seconds value: {}",
+                Text::from(unspelled).repr()
+            )),
+            "{unspelled}"
+        );
+    }
+    for refused in ["-1_0", "nan", "inf", "-1"] {
+        assert_eq!(
+            seconds(&Text::from(refused)),
+            Err(format!(
+                "{} is not a finite duration of zero or more seconds",
+                Text::from(refused).repr()
+            )),
+            "{refused}"
+        );
+    }
 }

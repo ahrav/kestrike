@@ -90,10 +90,8 @@ fn every_recorded_row_of_run_gives_the_lane_s_exit_lines_events_and_receipt() {
                             .and_then(|dir| dir.file_name())
                             .is_some_and(|dir| *dir == *run_dir) =>
                     {
-                        let got =
-                            json::parse(&fs::read_to_string(path).expect("the receipt reads"))
-                                .expect("the receipt is JSON");
                         let text = fs::read_to_string(path).expect("the receipt reads");
+                        let got = json::parse(&text).expect("the receipt is JSON");
                         if text != format!("{}\n", json::indented_by_nonfinite(&got, 2)) {
                             found.push(
                                 "the receipt's bytes are not its indented form and a line feed"
@@ -113,6 +111,49 @@ fn every_recorded_row_of_run_gives_the_lane_s_exit_lines_events_and_receipt() {
             }
             None if !receipts.is_empty() => found.push(format!("receipts {receipts:?}, not none")),
             None => {}
+        }
+        let failure = result.get("receipt").map(|receipt| {
+            string(object(object(Some(receipt)).get("hardware")).get("first_failure"))
+        });
+        let calls: Vec<String> = state
+            .calls()
+            .iter()
+            .map(|call| call.split(' ').next().unwrap_or_default().to_owned())
+            .collect();
+        let made = run_directories(&state);
+        let taken: Vec<String> = match row.get("dirs") {
+            Some(Value::Array(dirs)) => dirs.iter().map(|dir| string(Some(dir))).collect(),
+            _ => Vec::new(),
+        };
+        let new: Vec<&String> = made
+            .iter()
+            .filter(|name| !taken.iter().any(|dir| dir.ends_with(name.as_str())))
+            .collect();
+        let unwritten = name == "a receipt that cannot be written";
+        let expected_calls: Option<&[&str]> = match failure.as_deref() {
+            None if unwritten => Some(&["metadata", "rustc", "version", "build"]),
+            None => Some(&[]),
+            Some(failure) if failure.starts_with("Inconclusive: ") => Some(&[]),
+            Some(failure) if failure.starts_with("cargo metadata ") => Some(&["metadata"]),
+            Some("the role ran from a modified tree") => Some(&["metadata", "rustc", "version"]),
+            Some(failure) if failure.starts_with("the tree holds untracked files") => {
+                Some(&["metadata", "rustc", "version"])
+            }
+            Some(failure) if failure.starts_with("the build ") => {
+                Some(&["metadata", "rustc", "version", "build"])
+            }
+            Some(_) => None,
+        };
+        match expected_calls {
+            Some(expected) if calls != expected => {
+                found.push(format!("stand-in calls {calls:?}, not {expected:?}"));
+            }
+            None if !calls.is_empty() => found.push(format!("stand-in calls {calls:?}, not none")),
+            _ => {}
+        }
+        let runs = usize::from(failure.is_some() || unwritten);
+        if new.len() != runs {
+            found.push(format!("new run directories {new:?}, not {runs}"));
         }
         let left = state.left();
         if !left.is_empty() {
@@ -147,6 +188,23 @@ fn receipts(state: &State) -> Vec<PathBuf> {
             if receipt.is_file() {
                 found.push(receipt);
             }
+        }
+    }
+    found
+}
+
+fn run_directories(state: &State) -> Vec<String> {
+    let mut found = Vec::new();
+    for root in [
+        state.path.join("artifacts"),
+        state.path.join("tree/target/hardware"),
+    ] {
+        let Ok(entries) = fs::read_dir(&root) else {
+            continue;
+        };
+        for entry in entries {
+            let name = entry.expect("the artifacts list").file_name();
+            found.push(name.to_string_lossy().into_owned());
         }
     }
     found

@@ -1,7 +1,7 @@
 //! The role's environment file and the longest wait for the role ahead of it, as the lane reads them
 //! before it makes the run directory.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::Read;
@@ -47,7 +47,7 @@ pub(super) struct Supplied<'a> {
 pub(super) fn role_environment(
     path: &OsStr,
     supplied: Option<Supplied<'_>>,
-) -> Result<Object, Text> {
+) -> Result<Vec<(Text, Text)>, Text> {
     let named = text!("role environment ", Text::from_os(path), " ");
     if !path.as_bytes().starts_with(b"/") {
         return Err(text!(named, "is not an absolute path"));
@@ -77,7 +77,8 @@ pub(super) fn role_environment(
         .map_err(|error| unreadable(SystemError::of(&error, &[])))?;
     let decoded =
         String::from_utf8(bytes).map_err(|error| undecodable(error.as_bytes(), &error))?;
-    let mut pairs = Object::new();
+    let mut pairs: Vec<(Text, Text)> = Vec::new();
+    let mut places: HashMap<Text, usize> = HashMap::new();
     for (number, line) in newlines(decoded).split('\n').enumerate() {
         let line = Text::from(line);
         if line.strip().is_empty() {
@@ -92,10 +93,16 @@ pub(super) fn role_environment(
                 " is not an KESTRIKE_ assignment"
             ));
         }
-        pairs.insert(name, Value::String(value));
+        match places.get(&name) {
+            Some(&at) => pairs[at].1 = value,
+            None => {
+                places.insert(name.clone(), pairs.len());
+                pairs.push((name, value));
+            }
+        }
     }
     if let Some(Supplied { role, label }) = supplied {
-        let missing = missing(role, &pairs)?;
+        let missing = missing(role, &places)?;
         if !missing.is_empty() {
             let listed: Vec<String> = missing.iter().map(Text::repr).collect();
             return Err(text!(named, "lacks [", listed.join(", "), "] for ", label));
@@ -104,8 +111,8 @@ pub(super) fn role_environment(
     Ok(pairs)
 }
 
-/// `missing` lists, sorted, each name that `role` asks of an environment file and `pairs` lacks.
-fn missing(role: &Object, pairs: &Object) -> Result<Vec<Text>, Text> {
+/// `missing` lists, sorted, each name that `role` asks of an environment file and `places` lacks.
+fn missing(role: &Object, places: &HashMap<Text, usize>) -> Result<Vec<Text>, Text> {
     let unread = |member: &str| text!("the role's ", member, " cannot be read by item");
     let mut required = BTreeSet::new();
     let cases = role
@@ -134,7 +141,7 @@ fn missing(role: &Object, pairs: &Object) -> Result<Vec<Text>, Text> {
     }
     Ok(required
         .into_iter()
-        .filter(|name| pairs.get_text(name).is_none())
+        .filter(|name| !places.contains_key(name))
         .collect())
 }
 

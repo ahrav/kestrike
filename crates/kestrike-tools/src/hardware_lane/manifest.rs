@@ -548,6 +548,7 @@ fn predecessors<'a>(
     }
 }
 
+#[cfg(any(test, target_os = "linux"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct WaitFault {
     pub(crate) role: Text,
@@ -557,6 +558,13 @@ pub(crate) struct WaitFault {
 /// `waits` counts the `after` links from `name` in `roles`, and returns `None` when the count exceeds
 /// `roles.len()`. The caller passes the `roles` of a profile that [`check_manifest`] accepted, and
 /// `name` is a key of `roles`.
+///
+/// # Errors
+///
+/// `waits` returns a [`WaitFault`] whose `role` is `name` when `roles` lacks `name`, and otherwise
+/// the role whose entry is no object or whose `after` names no key of `roles`; `sentence` is that
+/// fault's `Display` text.
+#[cfg(any(test, target_os = "linux"))]
 pub(crate) fn waits(roles: &Object, name: &Text) -> Result<Option<usize>, WaitFault> {
     let faulted = |role: &Text, fault: Fault| WaitFault {
         role: role.clone(),

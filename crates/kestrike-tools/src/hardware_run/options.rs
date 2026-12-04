@@ -4,6 +4,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, any};
 use crate::hardware_lane::{Error, episode_name, finite_seconds, manifest_path};
+use crate::python::ascii_digits;
 use crate::text::{Text, text};
 
 const TOOL: &str = "hardware-lane.py run";
@@ -65,10 +66,27 @@ fn episode(text: &Text) -> Result<(), String> {
 }
 
 fn seconds(text: &Text) -> Result<(), String> {
-    finite_seconds(text).map(drop).map_err(|error| match error {
-        Error::Refused(sentence) => sentence.to_string(),
-        _ => format!("invalid finite_seconds value: {}", text.repr()),
-    })
+    let unspelled = || format!("invalid finite_seconds value: {}", text.repr());
+    let digits = ascii_digits(text.to_str().ok_or_else(unspelled)?);
+    let bytes = digits.as_bytes();
+    let digit = |at: Option<usize>| {
+        at.and_then(|at| bytes.get(at))
+            .is_some_and(u8::is_ascii_digit)
+    };
+    let joined = (0..bytes.len())
+        .filter(|&at| bytes[at] == b'_')
+        .all(|at| digit(at.checked_sub(1)) && digit(Some(at + 1)));
+    if !joined {
+        return Err(unspelled());
+    }
+    match finite_seconds(&Text::from(digits.replace('_', ""))) {
+        Ok(_) => Ok(()),
+        Err(Error::Refused(_)) => Err(format!(
+            "{} is not a finite duration of zero or more seconds",
+            text.repr()
+        )),
+        Err(_) => Err(unspelled()),
+    }
 }
 
 const OPTIONS: [Opt; 14] = [

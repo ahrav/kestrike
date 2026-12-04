@@ -14,7 +14,7 @@ use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::text::Text;
 
 use super::fixture::{
-    HELD, RAISE, ROLE_TEST, STANDIN, STANDIN_STARTS, STANDIN_TEST, STARTS, STATE,
+    HELD, NUL, RAISE, ROLE_TEST, STANDIN, STANDIN_STARTS, STANDIN_TEST, STARTS, STATE,
 };
 use crate::restart::{role_needs_its_token, started_by_shell};
 
@@ -66,12 +66,29 @@ fn role() {
     let (proc, sys) = (state.join("proc"), state.join("sys"));
     let refused = state.join("registry.refused");
     let seen = state.join("registry.seen");
+    let held = std::env::var(HELD).ok();
+    let flags = |held: &str| -> String {
+        held.split(',')
+            .map(|held| {
+                let number: libc::c_int = held.parse().expect("a descriptor is a number");
+                // SAFETY: `fcntl` with `F_GETFD` reads the flags of descriptor `number` and no memory.
+                let state = match unsafe { libc::fcntl(number, libc::F_GETFD) } {
+                    -1 => "closed",
+                    flags if flags & libc::FD_CLOEXEC != 0 => "open close-on-exec",
+                    _ => "open inherited by children",
+                };
+                format!("{held} {state}\n")
+            })
+            .collect()
+    };
+    let report = |name: &str| {
+        if let Some(held) = &held {
+            fs::write(state.join(name), flags(held)).expect("the report is written");
+        }
+    };
     let registry = |profiles: &Value| -> Result<Object, String> {
-        let names: Vec<String> = match profiles {
-            Value::Object(profiles) => profiles.iter().map(|(name, _)| name.to_string()).collect(),
-            other => vec![format!("{other:?}")],
-        };
-        fs::write(&seen, names.join("\n")).expect("the profiles are written");
+        fs::write(&seen, json::text(profiles)).expect("the profiles are written");
+        report("held.registry");
         let raised = std::env::var(RAISE).unwrap_or_default();
         for signal in raised.split(',').filter(|signal| !signal.is_empty()) {
             let signal: libc::c_int = signal.parse().expect("a signal is a number");
@@ -90,31 +107,15 @@ fn role() {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let boot = state.join("boot_id");
     let sources = FactSources::new(&proc, &sys, &kernel, &boot);
-    let held = std::env::var(HELD).ok();
-    let flags = |held: &str| {
-        let held: libc::c_int = held.parse().expect("a descriptor is a number");
-        // SAFETY: `fcntl` with `F_GETFD` reads the flags of descriptor `held` and no memory.
-        match unsafe { libc::fcntl(held, libc::F_GETFD) } {
-            -1 => "closed\n",
-            flags if flags & libc::FD_CLOEXEC != 0 => "open close-on-exec\n",
-            _ => "open inherited by children\n",
-        }
-    };
-    if let Some(held) = &held {
-        fs::write(state.join("held.before"), flags(held)).expect("the report is written");
+    report("held.before");
+    let mut arguments = passed_arguments();
+    if std::env::var_os(NUL).is_some() {
+        arguments.push(OsString::from("--artifacts"));
+        arguments.push(OsString::from("x\0y/../a"));
     }
-    let code = run(
-        &top,
-        &passed_arguments(),
-        sources,
-        registry,
-        &mut out,
-        &mut err,
-    )
-    .expect("the streams take the role's lines");
-    if let Some(held) = &held {
-        fs::write(state.join("held.report"), flags(held)).expect("the report is written");
-    }
+    let code = run(&top, &arguments, sources, registry, &mut out, &mut err)
+        .expect("the streams take the role's lines");
+    report("held.report");
     std::process::exit(i32::from(code));
 }
 
@@ -150,6 +151,28 @@ fn standin() {
         ("cargo", _) => "build",
         other => panic!("no stand-in plays {other:?}"),
     };
+    let failed = state.join("standin.failed");
+    let shown = format!("{role} {arguments:?}");
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = fs::write(&failed, format!("{shown}: {info}\n"));
+    }));
+    let passed: &[&str] = match call {
+        "rustc" => &["-vV"],
+        "version" => &["-V"],
+        "metadata" => &["metadata", "--format-version", "1"],
+        _ => &[
+            "test",
+            "-p",
+            "kestrike",
+            "--lib",
+            "--no-run",
+            "--message-format=json",
+        ],
+    };
+    assert_eq!(
+        arguments, passed,
+        "the stand-in gets the library's arguments"
+    );
     let mut calls = OpenOptions::new()
         .create(true)
         .append(true)

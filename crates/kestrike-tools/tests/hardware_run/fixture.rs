@@ -21,6 +21,7 @@ pub const STANDIN_STARTS: &str = "HARDWARE_RUN_STANDIN_STARTS";
 pub const STANDIN: &str = "HARDWARE_RUN_STANDIN";
 pub const HELD: &str = "HARDWARE_RUN_HELD";
 pub const RAISE: &str = "HARDWARE_RUN_RAISE";
+pub const NUL: &str = "HARDWARE_RUN_NUL";
 pub const ROLE_TEST: &str = "hardware_run::roles::role";
 pub const STANDIN_TEST: &str = "hardware_run::roles::standin";
 const GIT_LIMIT: Duration = Duration::from_secs(60);
@@ -38,7 +39,7 @@ pub static DOCUMENT: LazyLock<Object> = LazyLock::new(|| {
     assert_eq!(
         kestrike_tools::python::hexdigest(&manifest),
         string(object(document.get("recorded")).get("manifest_sha256")),
-        "the committed manifest moved since the recording; record the rows again"
+        "the committed manifest moved since the recording; run the recorder that the document's member `recorded` names once more at the base"
     );
     document
 });
@@ -239,13 +240,14 @@ impl State {
     /// the `manifest` edits, and writes `files` under the state directory.
     pub fn new(row: &Object) -> Self {
         let path = fresh(scratch_root(), "hardware-run-");
+        let path = path.canonicalize().expect("the scratch path resolves");
         let plain = path.to_str().is_some_and(|path| {
             path.bytes()
-                .all(|byte| byte.is_ascii_graphic() && !b"\"'\\:".contains(&byte))
+                .all(|byte| (byte == b' ' || byte.is_ascii_graphic()) && !b"\"'\\:".contains(&byte))
         });
         assert!(
             plain,
-            "the scratch path {} holds a byte that the recorded texts and PATH cannot carry",
+            "the scratch path {} holds a byte outside printable ASCII, a quote, an apostrophe, a backslash or a colon, which the recorded texts and PATH cannot carry",
             path.display()
         );
         for (name, text) in HOST_FILES {
@@ -288,6 +290,12 @@ impl State {
                     .expect("the row's file is written");
             }
         }
+        if let Some(Value::Object(links)) = row.get("links") {
+            for (name, target) in links.iter() {
+                std::os::unix::fs::symlink(string(Some(target)), path.join(name.to_string()))
+                    .expect("the row's link is made");
+            }
+        }
         Self { path, revision }
     }
 
@@ -310,13 +318,24 @@ impl State {
         ahead: &str,
         redirects: &str,
     ) -> Command {
+        self.command_via(arguments, extra, ahead, "", redirects)
+    }
+
+    pub fn command_via(
+        &self,
+        arguments: &[String],
+        extra: &[(String, String)],
+        ahead: &str,
+        via: &str,
+        redirects: &str,
+    ) -> Command {
         let exe = std::env::current_exe().expect("the test executable is known");
         let state = self.path.to_str().expect("the scratch path is UTF-8");
         let mut command = Command::new("/bin/sh");
         command
             .arg("-c")
             .arg(format!(
-                "{ahead}{}exec \"$0\" \"$@\" 3>&1 4>&2 1>/dev/null 2>/dev/null{redirects}",
+                "{ahead}{}exec {via}\"$0\" \"$@\" 3>&1 4>&2 1>/dev/null 2>/dev/null{redirects}",
                 shell_token(STARTS)
             ))
             .arg(&exe)
@@ -343,12 +362,14 @@ impl State {
     /// `role` runs the role to its end within [`ROLE_LIMIT`].
     pub fn role(&self, arguments: &[String], extra: &[(String, String)]) -> Ended {
         let output = bounded(self.command(arguments, extra, "", ""), ROLE_LIMIT);
-        let failed = self.path.join("role.failed");
-        assert!(
-            !failed.exists(),
-            "the role panicked: {}",
-            fs::read_to_string(&failed).unwrap_or_default()
-        );
+        for name in ["role.failed", "standin.failed"] {
+            let failed = self.path.join(name);
+            assert!(
+                !failed.exists(),
+                "{name}: {}",
+                fs::read_to_string(&failed).unwrap_or_default()
+            );
+        }
         Ended {
             code: output.status.code(),
             out: String::from_utf8(output.stdout).expect("the role writes UTF-8"),
@@ -441,17 +462,30 @@ pub fn published(path: &Path) -> String {
 }
 
 /// `waited` reaps `child` within [`ROLE_LIMIT`], or kills it and panics.
-pub fn waited(mut child: Child) -> std::process::Output {
+pub fn waited(mut child: Child) -> std::process::ExitStatus {
     let begun = Instant::now();
     loop {
-        if child.try_wait().expect("the role's state reads").is_some() {
-            return child.wait_with_output().expect("the role's output reads");
+        if let Some(status) = child.try_wait().expect("the role's state reads") {
+            return status;
         }
         if begun.elapsed() >= ROLE_LIMIT {
-            let _ = child.kill();
-            let _ = child.wait();
-            panic!("the role ran past {ROLE_LIMIT:?}");
+            let reaped = killed(&mut child);
+            panic!("the role ran past {ROLE_LIMIT:?}; reaped behind SIGKILL: {reaped}");
         }
         thread::sleep(Duration::from_millis(10));
     }
+}
+
+const REAP: Duration = Duration::from_secs(10);
+
+pub fn killed(child: &mut Child) -> bool {
+    let _ = child.kill();
+    let begun = Instant::now();
+    while begun.elapsed() < REAP {
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            return true;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    false
 }

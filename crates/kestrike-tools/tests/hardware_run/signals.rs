@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 use kestrike_tools::json::{self, Object, Value};
 
 use super::fixture::{
-    DOCUMENT, Ended, RAISE, ROLE_LIMIT, STANDIN_STARTS, STATE, State, array, object, published,
-    string, waited,
+    DOCUMENT, Ended, RAISE, ROLE_LIMIT, STANDIN_STARTS, STATE, State, array, killed, object,
+    published, string, waited,
 };
 use crate::process_support::Pinned;
 use crate::restart::bounded;
@@ -64,9 +64,9 @@ fn statuses(state: &State) -> Vec<(String, String)> {
 /// `interrupted by signal 15`, one `end` event with status 5, and the stand-in's end.
 fn interrupted_during(call: &str) {
     let state = State::new(clean());
-    let (role, standin) = hung(&state, call);
+    let (role, standin, pid) = hung(&state, call, "");
     assert!(
-        !state.left().is_empty(),
+        state.left().contains(&pid.to_string()),
         "the hung stand-in is found among the role's processes"
     );
     let status = signalled(role, libc::SIGTERM);
@@ -91,22 +91,21 @@ struct Role(Option<Child>);
 impl Drop for Role {
     fn drop(&mut self) {
         if let Some(mut child) = self.0.take() {
-            let _ = child.kill();
-            let _ = child.wait();
+            let _ = killed(&mut child);
         }
     }
 }
 
-fn hung(state: &State, call: &str) -> (Role, Pinned) {
+fn hung(state: &State, call: &str, via: &str) -> (Role, Pinned, libc::pid_t) {
     fs::write(state.path.join("hang"), call).expect("the hang is written");
-    let mut command = state.command(&arguments(), &[], "", "");
+    let mut command = state.command_via(&arguments(), &[], "", via, "");
     command.stdout(Stdio::null()).stderr(Stdio::null());
     let role = Role(Some(command.spawn().expect("the role starts")));
     let pid = published(&state.path.join(format!("{call}.pid")));
     let pid: libc::pid_t = pid.trim().parse().expect("an id is a number");
     let standin =
         Pinned::carrying(pid, STATE, state.path.as_os_str()).expect("the stand-in is pinned");
-    (role, standin)
+    (role, standin, pid)
 }
 
 fn signalled(mut role: Role, signal: libc::c_int) -> ExitStatus {
@@ -118,7 +117,7 @@ fn signalled(mut role: Role, signal: libc::c_int) -> ExitStatus {
         0,
         "the role takes the signal"
     );
-    waited(child).status
+    waited(child)
 }
 
 fn ends(pinned: &Pinned) {
@@ -132,7 +131,7 @@ fn ends(pinned: &Pinned) {
 #[test]
 fn a_hangup_takes_its_default_action_and_leaves_no_end_event() {
     let state = State::new(clean());
-    let (role, standin) = hung(&state, "build");
+    let (role, standin, _) = hung(&state, "build", "/usr/bin/env --default-signal=HUP ");
     let status = signalled(role, libc::SIGHUP);
     assert_eq!(status.signal(), Some(libc::SIGHUP), "{status:?}");
     assert!(
@@ -141,7 +140,7 @@ fn a_hangup_takes_its_default_action_and_leaves_no_end_event() {
     );
     drop(standin);
     let control = State::new(clean());
-    let (role, standin) = hung(&control, "build");
+    let (role, standin, _) = hung(&control, "build", "/usr/bin/env --default-signal=HUP ");
     let status = signalled(role, libc::SIGTERM);
     assert_eq!(status.code(), Some(5), "{status:?}");
     assert_eq!(statuses(&control), [("end".to_owned(), "5".to_owned())]);
@@ -207,7 +206,13 @@ fn the_role_keeps_the_first_of_two_signals() {
 fn a_start_with_sigchld_ignored_is_refused_ahead_of_the_first_child() {
     let state = State::new(clean());
     let output = bounded(
-        state.command(&arguments(), &[], "trap '' CHLD; ", ""),
+        state.command_via(
+            &arguments(),
+            &[],
+            "",
+            "/usr/bin/env --ignore-signal=CHLD ",
+            "",
+        ),
         ROLE_LIMIT,
     );
     let out = String::from_utf8(output.stdout).expect("the role writes UTF-8");
@@ -223,7 +228,16 @@ fn a_start_with_sigchld_ignored_is_refused_ahead_of_the_first_child() {
         "no run directory is made"
     );
     let control = State::new(clean());
-    let output = bounded(control.command(&arguments(), &[], "", ""), ROLE_LIMIT);
+    let output = bounded(
+        control.command_via(
+            &arguments(),
+            &[],
+            "",
+            "/usr/bin/env --default-signal=CHLD ",
+            "",
+        ),
+        ROLE_LIMIT,
+    );
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     assert!(
         !control.calls().is_empty(),
@@ -251,11 +265,9 @@ fn holders(state: &State) -> Vec<String> {
 fn no_child_of_the_role_holds_a_descriptor_the_role_inherited() {
     let state = State::new(clean());
     fs::write(state.path.join("held"), "").expect("the held file is written");
-    let held = [(super::fixture::HELD.to_owned(), "5".to_owned())];
-    let output = bounded(
-        state.command(&arguments(), &held, "", " 5<\"$HARDWARE_RUN_STATE/held\""),
-        ROLE_LIMIT,
-    );
+    let held = [(super::fixture::HELD.to_owned(), "5,6,9".to_owned())];
+    let opened = " 5<\"$HARDWARE_RUN_STATE/held\" 6<\"$HARDWARE_RUN_STATE/held\" 9<\"$HARDWARE_RUN_STATE/held\"";
+    let output = bounded(state.command(&arguments(), &held, "", opened), ROLE_LIMIT);
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     for call in ["version", "metadata", "rustc", "build"] {
         assert!(
@@ -271,8 +283,10 @@ fn no_child_of_the_role_holds_a_descriptor_the_role_inherited() {
     let report = |name: &str| {
         fs::read_to_string(state.path.join(name)).expect("the role reports its descriptor")
     };
-    assert_eq!(report("held.before"), "open inherited by children\n");
-    assert_eq!(report("held.report"), "open close-on-exec\n");
+    let each = |state: &str| format!("5 {state}\n6 {state}\n9 {state}\n");
+    assert_eq!(report("held.before"), each("open inherited by children"));
+    assert_eq!(report("held.registry"), each("open close-on-exec"));
+    assert_eq!(report("held.report"), each("open close-on-exec"));
     let mut control = Command::new("/bin/sh");
     control
         .arg("-c")
@@ -305,4 +319,69 @@ fn under_one_pipe_the_receipt_line_stands_ahead_of_the_verdict() {
         lines[1],
         "spdk-volume/owner: not credited: the build exited 101"
     );
+}
+
+#[test]
+fn a_signal_the_role_started_with_ignored_is_recorded_all_the_same() {
+    for (trap, signal) in [("TERM", "15"), ("INT", "2")] {
+        let state = State::new(clean());
+        let via = format!("/usr/bin/env --ignore-signal={trap} ");
+        let raise = [(RAISE.to_owned(), signal.to_owned())];
+        let output = bounded(
+            state.command_via(&arguments(), &raise, "", &via, ""),
+            ROLE_LIMIT,
+        );
+        assert_eq!(output.status.code(), Some(5), "{trap}: {output:?}");
+        assert_eq!(
+            string(section(&state).get("first_failure")),
+            format!("interrupted by signal {signal}")
+        );
+        assert_eq!(statuses(&state), [("end".to_owned(), "5".to_owned())]);
+    }
+}
+
+#[test]
+fn a_signal_blocked_at_the_start_is_recorded_once_the_handlers_stand() {
+    let state = State::new(clean());
+    let raise = [(RAISE.to_owned(), "15".to_owned())];
+    let blocked = "/usr/bin/env --block-signal=TERM ";
+    let output = bounded(
+        state.command_via(&arguments(), &raise, "", blocked, ""),
+        ROLE_LIMIT,
+    );
+    assert_eq!(output.status.code(), Some(5), "{output:?}");
+    assert_eq!(
+        string(section(&state).get("first_failure")),
+        "interrupted by signal 15"
+    );
+}
+
+#[test]
+fn a_recorded_signal_turns_a_refused_registry_into_exit_5() {
+    let state = State::new(clean());
+    fs::write(
+        state.path.join("registry.refused"),
+        "the registry was refused: no",
+    )
+    .expect("the answer is written");
+    let ended = state.role(&arguments(), &[(RAISE.to_owned(), "15".to_owned())]);
+    assert_eq!(ended.code, Some(5), "{}{}", ended.out, ended.err);
+    assert_eq!(
+        ended.out,
+        "spdk-volume/owner: not credited: the registry was refused: no\n"
+    );
+    assert_eq!(statuses(&state), [("end".to_owned(), "5".to_owned())]);
+    assert!(
+        !state.path.join("artifacts").exists(),
+        "no run directory is made"
+    );
+    let control = State::new(clean());
+    fs::write(
+        control.path.join("registry.refused"),
+        "the registry was refused: no",
+    )
+    .expect("the answer is written");
+    let ended = control.role(&arguments(), &[]);
+    assert_eq!(ended.code, Some(2), "{}{}", ended.out, ended.err);
+    assert_eq!(statuses(&control), [("end".to_owned(), "2".to_owned())]);
 }

@@ -118,26 +118,36 @@ fn every_recorded_role_environment_row_gives_the_lane_s_pairs_or_refusal() {
         let label = row
             .get("label")
             .map(|label| Text::from(string(Some(label))));
-        let supplied = match (row.get("role"), &label) {
-            (Some(Value::Object(role)), Some(label)) => Some(Supplied { role, label }),
-            _ => None,
-        };
         let result = object(row.get("result"));
         let wanted = match (result.get("pairs"), result.get("refused")) {
-            (Some(Value::Array(pairs)), None) => {
-                let mut object = Object::new();
-                for pair in pairs {
+            (Some(Value::Array(pairs)), None) => Ok(pairs
+                .iter()
+                .map(|pair| {
                     let pair = array(Some(pair));
-                    object.insert(Text::from(string(pair.first())), pair[1].clone());
-                }
-                Ok(object)
-            }
+                    (
+                        Text::from(string(pair.first())),
+                        Text::from(string(pair.get(1))),
+                    )
+                })
+                .collect::<Vec<_>>()),
             (None, Some(refused)) => Err(Text::from(
                 string(Some(refused)).replace("<state>", scratch.0.to_str().expect("UTF-8")),
             )),
             other => panic!("a result holds pairs or a refusal, not {other:?}"),
         };
-        let got = role_environment(std::ffi::OsStr::new(&path), supplied);
+        let (sent, received) = std::sync::mpsc::channel();
+        let (read, role) = (path.clone(), row.get("role").cloned());
+        let read_label = label.clone();
+        std::thread::spawn(move || {
+            let supplied = match (&role, &read_label) {
+                (Some(Value::Object(role)), Some(label)) => Some(Supplied { role, label }),
+                _ => None,
+            };
+            let _ = sent.send(role_environment(std::ffi::OsStr::new(&read), supplied));
+        });
+        let got = received
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .unwrap_or_else(|_| panic!("{name}: the read of {path} returns within its bound"));
         if let Some(Value::Object(file)) = row.get("file")
             && file.get("mode").is_some()
         {

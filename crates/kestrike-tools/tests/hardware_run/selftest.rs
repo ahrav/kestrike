@@ -527,14 +527,24 @@ const MALFORMED: [(Edit, &str); 31] = [
     (|m| removed(m, &["version"]), "top-level keys"),
 ];
 
-const UNCOVERED: &str = "the profiles and the hardware-privileged registry rows differ: \
-                         ['storage::init::tests::native_a_second_allowed_node_takes_a_moved_page']";
+fn uncovered() -> String {
+    let row = array(DOCUMENT.get("process_rows"))
+        .iter()
+        .map(|row| object(Some(row)))
+        .find(|row| string(row.get("name")) == "a registry the profiles do not cover")
+        .expect("the document holds the uncovered registry's row");
+    let out = string(object(row.get("result")).get("out"));
+    out.strip_prefix("spdk-volume/owner: not credited: ")
+        .and_then(|rest| rest.strip_suffix('\n'))
+        .expect("the row's line names its sentence")
+        .to_owned()
+}
 
 #[test]
 fn a_malformed_manifest_or_uncovered_registry_row_is_rejected() {
     let mut wrong = Vec::new();
+    let state = State::new(supported());
     for (at, (edit, reason)) in MALFORMED.iter().enumerate() {
-        let state = State::new(supported());
         let mut manifest = base();
         edit(&mut manifest);
         write(&state, &manifest);
@@ -551,28 +561,27 @@ fn a_malformed_manifest_or_uncovered_registry_row_is_rejected() {
     let mut manifest = base();
     removed(&mut manifest, &["profiles", "prerequisites"]);
     write(&state, &manifest);
-    fs::write(state.path.join("registry.refused"), UNCOVERED).expect("the answer is written");
+    let uncovered = uncovered();
+    assert!(
+        uncovered.contains("hardware-privileged registry rows differ"),
+        "{uncovered}"
+    );
+    fs::write(state.path.join("registry.refused"), &uncovered).expect("the answer is written");
     let ended = state.role(&lane_arguments("spdk-volume", "owner"), &[]);
     assert_eq!(ended.code, Some(2), "{}{}", ended.out, ended.err);
-    assert!(
-        ended
-            .out
-            .contains("hardware-privileged registry rows differ"),
-        "{}",
-        ended.out
+    assert_eq!(
+        ended.out,
+        format!("spdk-volume/owner: not credited: {uncovered}\n")
     );
     let seen =
         fs::read_to_string(state.path.join("registry.seen")).expect("the check saw the profiles");
-    let seen: Vec<&str> = seen.lines().collect();
-    let Value::Object(profiles) = node(&mut manifest, &["profiles"]) else {
-        panic!("the profiles are an object");
-    };
-    let written: Vec<String> = profiles.iter().map(|(name, _)| name.to_string()).collect();
-    assert_eq!(seen, written, "the check takes the manifest's profiles");
-    assert!(
-        !seen.contains(&"prerequisites") && seen.contains(&"spdk-volume"),
-        "{seen:?}"
+    let seen = json::parse(&seen).expect("the seen profiles are JSON");
+    assert_eq!(
+        &seen,
+        node(&mut manifest, &["profiles"]),
+        "the check takes the manifest's profiles"
     );
+    assert!(object(Some(&seen)).get("prerequisites").is_none());
     let top = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let arguments = ["--profile", "spdk-volume", "--manifest"].map(std::ffi::OsString::from);
     let mut arguments = arguments.to_vec();
@@ -582,7 +591,7 @@ fn a_malformed_manifest_or_uncovered_registry_row_is_rejected() {
     let code = judge(
         &top,
         &arguments,
-        |_| Err(UNCOVERED),
+        |_| Err(uncovered.clone()),
         || Ok::<_, String>("revision".to_owned()),
         &mut out,
         &mut err,
@@ -593,10 +602,7 @@ fn a_malformed_manifest_or_uncovered_registry_row_is_rejected() {
         code, 2,
         "judge applies the registry check before reading any receipt: {out}"
     );
-    assert!(
-        out.contains("hardware-privileged registry rows differ"),
-        "{out}"
-    );
+    assert_eq!(out, format!("rejected input: {uncovered}\n"));
 }
 
 fn clean_supported() -> Object {
@@ -666,6 +672,18 @@ fn a_host_fact_the_lane_does_not_handle_ends_the_role_with_one_line_and_no_event
         1,
         "with a readable meminfo the role appends its end"
     );
+    let receipt = |state: &State| {
+        let run = state
+            .path
+            .join("artifacts/ci-7-1-hardware-spdk-volume-owner");
+        assert!(run.is_dir(), "the run directory is made");
+        run.join("receipt.json").exists()
+    };
+    assert!(!receipt(&state), "the role writes no receipt");
+    assert!(
+        receipt(&control),
+        "with a readable meminfo the role writes its receipt"
+    );
 }
 
 #[test]
@@ -697,24 +715,23 @@ fn an_artifacts_path_in_a_link_loop_ends_the_role_with_one_line_and_no_event() {
 
 #[test]
 fn a_host_fact_the_lane_handles_is_the_first_failure_with_exit_2() {
-    use std::os::unix::fs::PermissionsExt;
-    // SAFETY: `geteuid` takes no argument and always succeeds.
-    if unsafe { libc::geteuid() } == 0 {
-        eprintln!(
-            "skipped under the superuser, for whom the status of an entry in a closed directory reads"
-        );
-        return;
-    }
     let state = State::new(&clean_supported());
-    let kernel = state.path.join("sys/kernel");
-    fs::create_dir(&kernel).expect("the directory is made");
-    fs::set_permissions(&kernel, fs::Permissions::from_mode(0o000)).expect("the mode is set");
-    let ended = state.role(&lane_arguments("spdk-volume", "owner"), &[]);
-    fs::set_permissions(&kernel, fs::Permissions::from_mode(0o700)).expect("the mode is set");
-    assert_eq!(ended.code, Some(2), "{}{}", ended.out, ended.err);
-    let failure = state.marked(
-        "iommu_groups: the status of <state>/sys/kernel/iommu_groups cannot be read: Permission denied (os error 13)",
+    let mut manifest = base();
+    set(
+        &mut manifest,
+        &[
+            "platforms",
+            "x86_64-nitro-ebs",
+            "envelope",
+            "devices",
+            "0000:00:1f.\0",
+        ],
+        parsed("\"0x1d0f:0x8061\""),
     );
+    write(&state, &manifest);
+    let ended = state.role(&lane_arguments("spdk-volume", "owner"), &[]);
+    assert_eq!(ended.code, Some(2), "{}{}", ended.out, ended.err);
+    let failure = "devices: the name '0000:00:1f.\\x00' names no path";
     assert_eq!(
         ended.out,
         format!("spdk-volume/owner: not credited: {failure}\n")
@@ -723,10 +740,205 @@ fn a_host_fact_the_lane_handles_is_the_first_failure_with_exit_2() {
     assert_eq!(string(section.get("first_failure")), failure);
     assert_eq!(section.get("credited"), Some(&Value::Bool(false)));
     assert!(section.get("host").is_none(), "the receipt holds no host");
-    let ends: Vec<String> = state
+    assert_eq!(end_statuses(&state), ["2"]);
+}
+
+fn end_statuses(state: &State) -> Vec<String> {
+    state
         .events("ep-1")
         .iter()
         .map(|event| json::text(event.get("status").expect("an end holds its status")))
+        .collect()
+}
+
+#[test]
+fn a_cpuinfo_that_is_no_utf_8_ends_the_role_ahead_of_its_run_directory() {
+    let state = State::new(&clean_supported());
+    fs::write(state.path.join("proc/cpuinfo"), b"model name\t: \xff\n")
+        .expect("cpuinfo is written");
+    let ended = state.role(&lane_arguments("spdk-volume", "owner"), &[]);
+    assert_eq!(ended.code, Some(2), "{}{}", ended.out, ended.err);
+    assert_eq!(
+        ended.out,
+        "spdk-volume/owner: not credited: UnicodeDecodeError: 'utf-8' codec can't decode byte 0xff in \
+         position 13: invalid start byte\n"
+    );
+    assert_eq!(ended.err, "");
+    assert_eq!(end_statuses(&state), ["2"]);
+    assert!(
+        !state.path.join("artifacts").exists(),
+        "no run directory is made"
+    );
+}
+
+#[test]
+fn an_artifacts_directory_under_a_file_is_the_first_failure_with_exit_2() {
+    let state = State::new(&clean_supported());
+    let mut arguments = lane_arguments("spdk-volume", "owner");
+    arguments.extend(["--artifacts", "<state>/replay.json/x"].map(str::to_owned));
+    let ended = state.role(&arguments, &[]);
+    assert_eq!(ended.code, Some(2), "{}{}", ended.out, ended.err);
+    assert_eq!(
+        ended.out,
+        state.marked(
+            "spdk-volume/owner: not credited: open: the run directory \
+             <state>/replay.json/x/ci-7-1-hardware-spdk-volume-owner cannot be made: Not a directory (os \
+             error 20)\n"
+        )
+    );
+    assert_eq!(ended.err, "", "no receipt is named");
+    assert_eq!(end_statuses(&state), ["2"]);
+}
+
+#[test]
+fn a_cargo_that_cannot_start_is_the_first_failure_with_exit_2() {
+    let state = State::new(&clean_supported());
+    let mut arguments = lane_arguments("spdk-volume", "owner");
+    arguments.extend(["--cargo", "<state>/absent-cargo"].map(str::to_owned));
+    let ended = state.role(&arguments, &[]);
+    assert_eq!(ended.code, Some(2), "{}{}", ended.out, ended.err);
+    assert_eq!(
+        ended.out,
+        state.marked(
+            "spdk-volume/owner: not credited: metadata: <state>/absent-cargo cannot start: No such file \
+             or directory (os error 2)\n"
+        )
+    );
+    let section = receipt_section(&ended.err);
+    for member in ["revision", "host", "dirty", "platform"] {
+        assert!(section.get(member).is_some(), "the receipt holds {member}");
+    }
+    for member in ["toolchain", "dependencies", "executable"] {
+        assert!(
+            section.get(member).is_none(),
+            "the receipt holds no {member}"
+        );
+    }
+    assert_eq!(section.get("credited"), Some(&Value::Bool(false)));
+    assert_eq!(end_statuses(&state), ["2"]);
+}
+
+#[test]
+fn the_run_record_loses_each_kestrike_name_and_the_receipt_keeps_the_build_names() {
+    let mut arguments: Vec<String> = lane_arguments("spdk-volume", "owner");
+    let at = arguments
+        .iter()
+        .position(|argument| argument == "--run-id")
+        .expect("the run id");
+    arguments.drain(at..at + 2);
+    let at = arguments
+        .iter()
+        .position(|argument| argument == "x86_64-nitro-ebs")
+        .expect("the row");
+    arguments[at] = "aarch64-r8gb-8xlarge-ebs".to_owned();
+    let state = State::new(&clean_supported());
+    let job = [("GITHUB_JOB".to_owned(), "lane".to_owned())];
+    let ended = state.role(&arguments, &job);
+    assert_eq!(ended.code, Some(1), "{}{}", ended.out, ended.err);
+    let section = receipt_section(&ended.err);
+    assert_eq!(
+        json::text(
+            section
+                .get("build_environment")
+                .expect("the build environment")
+        ),
+        r#"{"RUSTFLAGS":"-C debuginfo=1"}"#
+    );
+    let receipt = ended
+        .err
+        .strip_prefix("receipt: ")
+        .and_then(|rest| rest.strip_suffix('\n'))
+        .expect("the run names its receipt");
+    let run = std::path::Path::new(receipt)
+        .parent()
+        .expect("the run directory");
+    let name = run
+        .file_name()
+        .expect("the run's name")
+        .to_string_lossy()
+        .into_owned();
+    let middle = name
+        .strip_prefix("local-")
+        .and_then(|rest| rest.strip_suffix("-1-hardware-spdk-volume-owner"))
+        .expect("the fallback run id names the run directory");
+    let (seconds, pid) = middle.split_once('-').expect("seconds and a process id");
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    assert!(
+        digits(seconds) && digits(pid) && seconds.len() >= 10,
+        "{name}"
+    );
+    let artifact = fs::read_to_string(run.join("artifact.json")).expect("the record reads");
+    let artifact = json::parse(&artifact).expect("the record is JSON");
+    let record = object(Some(&artifact));
+    let environment = object(record.get("environment"));
+    let mut names: Vec<String> = environment
+        .iter()
+        .map(|(name, _)| name.to_string())
         .collect();
-    assert_eq!(ends, ["2"]);
+    names.sort();
+    assert_eq!(
+        names,
+        ["GITHUB_JOB", "RUSTFLAGS"],
+        "the saved record keeps the recorded names and no KESTRIKE_ name"
+    );
+    let host = object(record.get("host"));
+    assert_eq!(
+        string(host.get("uname")),
+        "Linux test-node 6.12.0-test #1 SMP test aarch64 aarch64"
+    );
+    assert_eq!(
+        string(host.get("cpu")),
+        "CPU implementer 0x41, CPU part 0xd4f"
+    );
+}
+
+#[test]
+fn the_help_is_written_to_standard_output_with_exit_0() {
+    let state = State::new(supported());
+    let arguments = ["-h", "--observer", "<state>/observer"].map(str::to_owned);
+    let ended = state.role(&arguments, &[]);
+    assert_eq!(ended.code, Some(0), "{}{}", ended.out, ended.err);
+    assert!(
+        ended.out.starts_with("usage: hardware-lane.py run [-h]"),
+        "{}",
+        ended.out
+    );
+    assert!(
+        ended.out.contains("optional arguments:\n  -h, --help"),
+        "{}",
+        ended.out
+    );
+    assert_eq!(ended.err, "");
+    assert!(
+        !state.path.join("observer").exists(),
+        "no event is appended"
+    );
+}
+
+#[test]
+fn an_artifacts_path_that_holds_a_nul_is_rejected_ahead_of_the_lane() {
+    let state = State::new(supported());
+    let nul = [(super::fixture::NUL.to_owned(), "1".to_owned())];
+    let ended = state.role(&lane_arguments("spdk-volume", "owner"), &nul);
+    assert_eq!(ended.code, Some(2), "{}{}", ended.out, ended.err);
+    assert_eq!(
+        ended.out,
+        "rejected input: ValueError: embedded null byte\n"
+    );
+    assert_eq!(end_statuses(&state), ["2"]);
+    assert!(
+        !state.path.join("registry.seen").exists(),
+        "the registry check is not called"
+    );
+    assert!(
+        !state.path.join("tree/a").exists(),
+        "no directory is made under the resolved tail"
+    );
+    let control = State::new(supported());
+    let ended = control.role(&lane_arguments("spdk-volume", "owner"), &[]);
+    assert_eq!(ended.code, Some(1), "{}{}", ended.out, ended.err);
+    assert!(
+        control.path.join("registry.seen").exists(),
+        "with no NUL the registry check is called"
+    );
 }

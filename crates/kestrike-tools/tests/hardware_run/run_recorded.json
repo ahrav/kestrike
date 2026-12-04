@@ -1,47 +1,9 @@
 {
  "recorded": {
-  "commit": "2b6c4d47544e7e3f6ef345ceda1b53de8da9d712",
+  "commit": "2cc1fd9fb7f5a8725aaf6d0ef2fae37fa4b99239",
   "interpreter": "3.9.25",
   "manifest_sha256": "59c6fa29977e65a781ee3f9190e77f544563dc5175c35a59d716cd226e2c4f12",
   "command": "python3 -I -B record.py <checkout> <output>"
- },
- "facts": {
-  "instance_type": "test.large",
-  "cpu_features": [
-   "asimd",
-   "fp",
-   "sve"
-  ],
-  "cpu_family": {
-   "CPU implementer": "0x41",
-   "CPU part": "0xd4f"
-  },
-  "kernel": "6.12.0-test",
-  "vfio": "unavailable",
-  "numa_nodes": "0",
-  "page_size": 4096,
-  "hugepage_size": "2048 kB",
-  "devices": {},
-  "machine": "aarch64",
-  "uname": "Linux test-node 6.12.0-test #1 SMP test aarch64 aarch64",
-  "cpu": "CPU implementer 0x41, CPU part 0xd4f",
-  "kernel_cmdline": "console=ttyS0",
-  "instance": null,
-  "firmware": "1.0",
-  "vfio_pci_loaded": false,
-  "vfio_noiommu": null,
-  "iommu_groups": 0,
-  "hugepages": [
-   "HugePages_Total:       0",
-   "Hugepagesize:       2048 kB"
-  ],
-  "memlock": [
-   65536,
-   65536
-  ]
- },
- "devices": {
-  "0000:00:1f.0": "0x1d0f:0x8061"
  },
  "replay": {
   "version": {
@@ -2230,6 +2192,370 @@
    "result": {
     "exit": 2,
     "out": "rejected input: role environment <state>/owner.env lacks ['KESTRIKE_MAPPINGS'] for spdk-volume/owner\n",
+    "err": "",
+    "events": [
+     {
+      "episode": "ep-1",
+      "ordinal": 1,
+      "profile": "spdk-volume",
+      "role": "owner",
+      "kind": "end",
+      "status": 2
+     }
+    ]
+   }
+  },
+  {
+   "name": "a role the profile lacks and a platform row the manifest lacks",
+   "args": [
+    "--profile",
+    "spdk-volume",
+    "--role",
+    "owner",
+    "--role",
+    "nobody",
+    "--manifest",
+    "<state>/manifest.json",
+    "--platform",
+    "nowhere",
+    "--cargo",
+    "<state>/cargo",
+    "--artifacts",
+    "<state>/artifacts",
+    "--custody",
+    "<state>/custody",
+    "--observer",
+    "<state>/observer",
+    "--episode",
+    "ep-1",
+    "--run-id",
+    "ci-7",
+    "--controller",
+    "a 'b"
+   ],
+   "manifest": [
+    [
+     "set",
+     [
+      "platforms",
+      "x86_64-nitro-ebs"
+     ],
+     {
+      "machine": "aarch64",
+      "supported": true,
+      "owner": "test owner",
+      "envelope": {
+       "address_mode": "test address_mode",
+       "volume": "test volume",
+       "eni": "test eni",
+       "limits": "test limits",
+       "coherence": "test coherence",
+       "disposable_resources": "test disposable_resources",
+       "reset_blast_radius": "test reset_blast_radius",
+       "fis_blast_radius": "test fis_blast_radius",
+       "restoration_authority": "test restoration_authority",
+       "containment_authority": "test containment_authority",
+       "instance_type": "test.large",
+       "cpu_features": [
+        "asimd",
+        "fp",
+        "sve"
+       ],
+       "cpu_family": {
+        "CPU implementer": "0x41",
+        "CPU part": "0xd4f"
+       },
+       "kernel": "6.12.0-test",
+       "firmware": "1.0",
+       "vfio": "unavailable",
+       "numa_nodes": "0",
+       "page_size": 4096,
+       "hugepage_size": "2048 kB",
+       "devices": {
+        "0000:00:1f.0": "0x1d0f:0x8061"
+       }
+      }
+     }
+    ]
+   ],
+   "result": {
+    "exit": 2,
+    "out": "rejected input: no role 'nobody' in profile 'spdk-volume'\n",
+    "err": "",
+    "events": [
+     {
+      "episode": "ep-1",
+      "ordinal": 1,
+      "profile": "spdk-volume",
+      "role": "nobody",
+      "kind": "end",
+      "status": 2
+     }
+    ]
+   }
+  },
+  {
+   "name": "a platform row the manifest lacks and a controller with an unclosed quotation",
+   "args": [
+    "--profile",
+    "spdk-volume",
+    "--role",
+    "owner",
+    "--manifest",
+    "<state>/manifest.json",
+    "--platform",
+    "nowhere",
+    "--cargo",
+    "<state>/cargo",
+    "--artifacts",
+    "<state>/artifacts",
+    "--custody",
+    "<state>/custody",
+    "--observer",
+    "<state>/observer",
+    "--episode",
+    "ep-1",
+    "--run-id",
+    "ci-7",
+    "--controller",
+    "a 'b",
+    "--environment",
+    "owner.env"
+   ],
+   "manifest": [
+    [
+     "set",
+     [
+      "platforms",
+      "x86_64-nitro-ebs"
+     ],
+     {
+      "machine": "aarch64",
+      "supported": true,
+      "owner": "test owner",
+      "envelope": {
+       "address_mode": "test address_mode",
+       "volume": "test volume",
+       "eni": "test eni",
+       "limits": "test limits",
+       "coherence": "test coherence",
+       "disposable_resources": "test disposable_resources",
+       "reset_blast_radius": "test reset_blast_radius",
+       "fis_blast_radius": "test fis_blast_radius",
+       "restoration_authority": "test restoration_authority",
+       "containment_authority": "test containment_authority",
+       "instance_type": "test.large",
+       "cpu_features": [
+        "asimd",
+        "fp",
+        "sve"
+       ],
+       "cpu_family": {
+        "CPU implementer": "0x41",
+        "CPU part": "0xd4f"
+       },
+       "kernel": "6.12.0-test",
+       "firmware": "1.0",
+       "vfio": "unavailable",
+       "numa_nodes": "0",
+       "page_size": 4096,
+       "hugepage_size": "2048 kB",
+       "devices": {
+        "0000:00:1f.0": "0x1d0f:0x8061"
+       }
+      }
+     }
+    ]
+   ],
+   "result": {
+    "exit": 2,
+    "out": "rejected input: no platform row 'nowhere'; name the host's row with --platform or KESTRIKE_HARDWARE_PLATFORM\n",
+    "err": "",
+    "events": [
+     {
+      "episode": "ep-1",
+      "ordinal": 1,
+      "profile": "spdk-volume",
+      "role": "owner",
+      "kind": "end",
+      "status": 2
+     }
+    ]
+   }
+  },
+  {
+   "name": "a controller with an unclosed quotation and a relative role environment file",
+   "args": [
+    "--profile",
+    "spdk-volume",
+    "--role",
+    "owner",
+    "--manifest",
+    "<state>/manifest.json",
+    "--platform",
+    "x86_64-nitro-ebs",
+    "--cargo",
+    "<state>/cargo",
+    "--artifacts",
+    "<state>/artifacts",
+    "--custody",
+    "<state>/custody",
+    "--observer",
+    "<state>/observer",
+    "--episode",
+    "ep-1",
+    "--run-id",
+    "ci-7",
+    "--controller",
+    "a 'b",
+    "--environment",
+    "owner.env",
+    "--artifacts",
+    "<state>/loop"
+   ],
+   "manifest": [
+    [
+     "set",
+     [
+      "platforms",
+      "x86_64-nitro-ebs"
+     ],
+     {
+      "machine": "aarch64",
+      "supported": true,
+      "owner": "test owner",
+      "envelope": {
+       "address_mode": "test address_mode",
+       "volume": "test volume",
+       "eni": "test eni",
+       "limits": "test limits",
+       "coherence": "test coherence",
+       "disposable_resources": "test disposable_resources",
+       "reset_blast_radius": "test reset_blast_radius",
+       "fis_blast_radius": "test fis_blast_radius",
+       "restoration_authority": "test restoration_authority",
+       "containment_authority": "test containment_authority",
+       "instance_type": "test.large",
+       "cpu_features": [
+        "asimd",
+        "fp",
+        "sve"
+       ],
+       "cpu_family": {
+        "CPU implementer": "0x41",
+        "CPU part": "0xd4f"
+       },
+       "kernel": "6.12.0-test",
+       "firmware": "1.0",
+       "vfio": "unavailable",
+       "numa_nodes": "0",
+       "page_size": 4096,
+       "hugepage_size": "2048 kB",
+       "devices": {
+        "0000:00:1f.0": "0x1d0f:0x8061"
+       }
+      }
+     }
+    ]
+   ],
+   "links": {
+    "loop": "loop"
+   },
+   "result": {
+    "exit": 2,
+    "out": "rejected input: --controller is not a shell command: No closing quotation\n",
+    "err": "",
+    "events": [
+     {
+      "episode": "ep-1",
+      "ordinal": 1,
+      "profile": "spdk-volume",
+      "role": "owner",
+      "kind": "end",
+      "status": 2
+     }
+    ]
+   }
+  },
+  {
+   "name": "a relative role environment file and an artifacts path in a link loop",
+   "args": [
+    "--profile",
+    "spdk-volume",
+    "--role",
+    "owner",
+    "--manifest",
+    "<state>/manifest.json",
+    "--platform",
+    "x86_64-nitro-ebs",
+    "--cargo",
+    "<state>/cargo",
+    "--artifacts",
+    "<state>/artifacts",
+    "--custody",
+    "<state>/custody",
+    "--observer",
+    "<state>/observer",
+    "--episode",
+    "ep-1",
+    "--run-id",
+    "ci-7",
+    "--environment",
+    "owner.env",
+    "--artifacts",
+    "<state>/loop"
+   ],
+   "manifest": [
+    [
+     "set",
+     [
+      "platforms",
+      "x86_64-nitro-ebs"
+     ],
+     {
+      "machine": "aarch64",
+      "supported": true,
+      "owner": "test owner",
+      "envelope": {
+       "address_mode": "test address_mode",
+       "volume": "test volume",
+       "eni": "test eni",
+       "limits": "test limits",
+       "coherence": "test coherence",
+       "disposable_resources": "test disposable_resources",
+       "reset_blast_radius": "test reset_blast_radius",
+       "fis_blast_radius": "test fis_blast_radius",
+       "restoration_authority": "test restoration_authority",
+       "containment_authority": "test containment_authority",
+       "instance_type": "test.large",
+       "cpu_features": [
+        "asimd",
+        "fp",
+        "sve"
+       ],
+       "cpu_family": {
+        "CPU implementer": "0x41",
+        "CPU part": "0xd4f"
+       },
+       "kernel": "6.12.0-test",
+       "firmware": "1.0",
+       "vfio": "unavailable",
+       "numa_nodes": "0",
+       "page_size": 4096,
+       "hugepage_size": "2048 kB",
+       "devices": {
+        "0000:00:1f.0": "0x1d0f:0x8061"
+       }
+      }
+     }
+    ]
+   ],
+   "links": {
+    "loop": "loop"
+   },
+   "result": {
+    "exit": 2,
+    "out": "rejected input: role environment owner.env is not an absolute path\n",
     "err": "",
     "events": [
      {

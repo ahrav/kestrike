@@ -15,14 +15,14 @@ use crate::fis_controller::SystemError;
 use crate::fixtures::close;
 use crate::hardware_host::{Kernel, Observer, System, host_facts};
 use crate::hardware_lane::{
-    ENVELOPE, Error, OBSERVER_SECONDS, PLATFORM_NAMED_BY, platform_defect, platform_refusal,
-    read_checked, stray_untracked,
+    ENVELOPE, Error, INTERRUPTED, OBSERVER_SECONDS, PLATFORM_NAMED_BY, platform_defect,
+    platform_refusal, read_checked, stray_untracked,
 };
 use crate::host_stop::{Delivered, Record};
 use crate::json::{self, Integer, Object, Value};
 use crate::process::{self, Interrupt};
 use crate::python::{repr, str_of};
-use crate::test_run::{self, INTERRUPTED, Request, Run, Stop};
+use crate::test_run::{self, Request, Run, Stop};
 use crate::text::{Text, text};
 
 /// The names of the run record's environment that change what a build produces; the roles of a
@@ -40,6 +40,7 @@ const BUILD_ENVIRONMENT: [&str; 9] = [
 ];
 
 const UNCREDITED: u8 = 1;
+const REJECTED: u8 = 2;
 
 /// The record that the handlers `install` registers for SIGTERM and SIGINT keep for the role, and
 /// that the steps of its run read.
@@ -72,15 +73,14 @@ impl<'a> FactSources<'a> {
 
 /// Standard output of one run: each line goes to a terminal as it is said, and to any other stream
 /// when `finish` writes the buffered lines.
-struct Said<'w, W: Write + IsTerminal> {
+struct Said<'w, W: Write> {
     out: &'w mut W,
     terminal: bool,
     kept: Vec<u8>,
 }
 
-impl<'w, W: Write + IsTerminal> Said<'w, W> {
-    fn new(out: &'w mut W) -> Self {
-        let terminal = out.is_terminal();
+impl<'w, W: Write> Said<'w, W> {
+    fn new(out: &'w mut W, terminal: bool) -> Self {
         Self {
             out,
             terminal,
@@ -129,6 +129,11 @@ struct Made {
 /// [`Short::Rejected`] with the `os_fault` text of an error that `raw_os_error` names, and
 /// [`Short::Unhandled`] with the error's own text otherwise.
 fn resolved(path: &OsStr) -> Result<PathBuf, Short> {
+    if path.as_bytes().contains(&0) {
+        return Err(Short::Rejected(Text::from(
+            "ValueError: embedded null byte",
+        )));
+    }
     crate::paths::resolve(Path::new(path)).map_err(|error| match error.raw_os_error() {
         Some(_) => Short::Rejected(os_fault(&error, &[])),
         None => Short::Unhandled(Text::from(error.to_string())),
@@ -136,8 +141,8 @@ fn resolved(path: &OsStr) -> Result<PathBuf, Short> {
 }
 
 /// `made` reads and checks the manifest, finds the profile, the role and the platform row, checks
-/// `--controller` and the role's environment file, and builds the run's request, the observer and the
-/// receipt's first ten members, in the order of those steps.
+/// `--controller`, the readiness wait and the role's environment file, and builds the run's request,
+/// the observer and the receipt's first ten members, in the order of those steps.
 fn made(options: &Options) -> Result<Made, Short> {
     let pure = crate::paths::pure_os(options.manifest.as_os_str().as_bytes());
     let (document, digest) = read_checked(&options.manifest, close).map_err(|error| {
@@ -325,8 +330,9 @@ impl Carried<'_> {
         }
     }
 
-    fn recorded(&self, key: &str) -> Value {
-        self.run.record().get(key).cloned().unwrap_or(Value::Null)
+    fn recorded(&self, key: &str) -> Result<Value, Stop> {
+        let member = self.run.record().get(key).cloned();
+        member.ok_or_else(|| Stop::Fault(text!("the run's record holds no ", key)))
     }
 
     /// If the run has a directory, `save` writes the receipt to `receipt.json` there and returns that
@@ -356,8 +362,8 @@ impl Carried<'_> {
 /// `stopped` is the first failure and the code of a step of the run that ended in `stop`.
 fn stopped(stop: Stop) -> (Text, u8) {
     match stop {
-        Stop::Refused { code, reason } if code == INTERRUPTED => (reason, 5),
-        Stop::Refused { reason, .. } | Stop::Fault(reason) => (reason, 2),
+        Stop::Refused { code, reason } if code == test_run::INTERRUPTED => (reason, INTERRUPTED),
+        Stop::Refused { reason, .. } | Stop::Fault(reason) => (reason, REJECTED),
     }
 }
 
@@ -436,7 +442,7 @@ fn execute(
         true => Exit::Stop(Stop::Fault(Text::from(fault.to_string()))),
         false => Exit::Unhandled(Text::from(fault.to_string())),
     })?;
-    let revision = carried.recorded("revision");
+    let revision = carried.recorded("revision")?;
     let mut build_environment = Object::new();
     if let Some(Value::Object(environment)) = carried.run.record().get("environment") {
         for (key, value) in environment.iter() {
@@ -445,7 +451,7 @@ fn execute(
             }
         }
     }
-    let dirty = carried.recorded("dirty");
+    let dirty = carried.recorded("dirty")?;
     let mut platform = Object::new();
     platform.insert("row", Value::String(name.clone()));
     for (key, value) in row.iter() {
@@ -467,8 +473,8 @@ fn execute(
     }
     carried.run.resolve()?;
     let (toolchain, dependencies) = (
-        carried.recorded("toolchain"),
-        carried.recorded("dependencies"),
+        carried.recorded("toolchain")?,
+        carried.recorded("dependencies")?,
     );
     let section = carried.section();
     section.insert("toolchain", toolchain);
@@ -480,7 +486,7 @@ fn execute(
     let artifacts = resolved(&options.artifacts)?;
     let here = std::env::current_dir().map_err(|error| Stop::Fault(os_fault(&error, &[])))?;
     let artifacts = Value::String(relative(&artifacts, &here));
-    let untracked = carried.recorded("untracked");
+    let untracked = carried.recorded("untracked")?;
     let section = carried.section();
     section.insert("untracked", untracked.clone());
     section.insert("artifacts", artifacts.clone());
@@ -494,13 +500,8 @@ fn execute(
         return Ok(UNCREDITED);
     }
     test_run::build(&mut carried.run)?;
-    let executable = carried.recorded("executable");
+    let executable = carried.recorded("executable")?;
     carried.section().insert("executable", executable);
-    carried.fail(text!(
-        "no case of ",
-        options.label(),
-        " ran: this library does not run a role's cases yet"
-    ));
     Ok(UNCREDITED)
 }
 
@@ -533,8 +534,9 @@ fn install() -> io::Result<()> {
     registered.and(unblocked)
 }
 
-/// `close_on_exec` sets `FD_CLOEXEC` on every descriptor from 3 up and keeps each open. A
-/// successful `exec` closes each descriptor that has `FD_CLOEXEC` set.
+/// `close_on_exec` sets `FD_CLOEXEC` on every descriptor from 3 up and keeps each open, so the role
+/// holds a lock it inherited, such as a host reservation, for its own life. A successful `exec`
+/// closes each descriptor that has `FD_CLOEXEC` set.
 ///
 /// # Errors
 ///
@@ -576,26 +578,27 @@ fn started(made: Made) -> Result<Made, Short> {
     Ok(made)
 }
 
-fn unhandled<W: Write + IsTerminal>(
-    err: &mut dyn Write,
-    said: Said<'_, W>,
-    message: &Text,
-) -> io::Result<u8> {
+fn unhandled(err: &mut dyn Write, message: &Text) -> io::Result<u8> {
     err.write_all(format!("hardware-lane: {message}\n").as_bytes())?;
     err.flush()?;
-    said.finish()?;
     Ok(1)
 }
 
-/// `run` builds the hardware role named by the lane's `run` arguments and returns the exit code: 1
-/// for a role a check ends or whose build succeeds, 2 for rejected input and a failed step, 5 for a
-/// recorded SIGTERM or SIGINT. `top` holds the manifest that `--manifest` defaults to, and `sources`
+/// `run` builds the hardware role named by the lane's `run` arguments and returns the exit code: 0
+/// for `-h`, 1 for a role a check ends or whose build succeeds, 2 for a usage fault, rejected input
+/// and a failed step, 5 for a recorded SIGTERM or SIGINT. An artifacts path in a link loop and an
+/// unhandled host fact return 1 behind one line `hardware-lane: <message>` on `err`, with the `end`
+/// event and `receipt.json` left unwritten. `top` holds the manifest that `--manifest` defaults to;
+/// the Git probes, Cargo and a relative `--artifacts` use the process's working directory. `sources`
 /// supplies the host facts. After `made` and `started` succeed, `run` calls `registry` with the
 /// manifest's `profiles`; its error is the role's first failure.
 ///
-/// The caller ignores SIGXFSZ, so a write past the soft file size limit fails with `EFBIG`, and
-/// calls `run` at most once in a process, from the one thread that can receive SIGTERM and SIGINT:
-/// `started` registers the two handlers on the static [`LANE`] and they stay registered.
+/// The caller ignores SIGXFSZ, so a write past the soft file size limit fails with `EFBIG`. The
+/// caller is the one waiter of each child `run` starts, from the Git probes through the build, until
+/// `run` returns; `started` rejects an ignored SIGCHLD and `SA_NOCLDWAIT` alone. The caller calls
+/// `run` at most once in a process, from the one thread that can receive SIGTERM and SIGINT, with no
+/// handler of its own installed for either: `started` registers a handler for each signal, which
+/// calls `LANE.record(signal)` behind any handler that stands, and both stay registered.
 ///
 /// # Errors
 ///
@@ -621,16 +624,17 @@ pub fn run<E: fmt::Display, W: Write + IsTerminal>(
             return Ok(code);
         }
     };
-    let mut said = Said::new(out);
+    let terminal = out.is_terminal();
+    let mut said = Said::new(out, terminal);
     let made = match made(&options).and_then(started) {
         Ok(made) => made,
         Err(Short::Rejected(sentence)) => {
-            let _ = ended(&lane_observer(&options), 2);
+            let _ = ended(&lane_observer(&options), REJECTED);
             said.line(&text!("rejected input: ", sentence))?;
             said.finish()?;
-            return Ok(2);
+            return Ok(REJECTED);
         }
-        Err(Short::Unhandled(message)) => return unhandled(err, said, &message),
+        Err(Short::Unhandled(message)) => return unhandled(err, &message),
     };
     let environ: Environ = std::env::vars_os().collect();
     let mut carried = Carried {
@@ -641,7 +645,7 @@ pub fn run<E: fmt::Display, W: Write + IsTerminal>(
     let mut code = match registry(profiles) {
         Err(error) => {
             carried.fail(Text::from(error.to_string()));
-            2
+            REJECTED
         }
         Ok(_) => match execute(&mut carried, &made.document, &options, sources) {
             Ok(code) => code,
@@ -650,18 +654,32 @@ pub fn run<E: fmt::Display, W: Write + IsTerminal>(
                 carried.fail(reason);
                 code
             }
-            Err(Exit::Unhandled(message)) => return unhandled(err, said, &message),
+            Err(Exit::Unhandled(message)) => return unhandled(err, &message),
         },
     };
     if let Some(signal) = LANE.recorded() {
         carried.fail(text!("interrupted by signal ", signal));
-        code = 5;
+        code = INTERRUPTED;
     }
+    carried.fail(text!(
+        "no case of ",
+        options.label(),
+        " ran: this library does not run a role's cases yet"
+    ));
     if let Err(error) = ended(&made.observer, code) {
         carried.fail(text!(
             "the role could not record its end: ",
             error.to_string()
         ));
+        if code == 0 {
+            code = REJECTED;
+        }
+    }
+    if code == 0
+        && let Some(signal) = LANE.recorded()
+    {
+        carried.fail(text!("interrupted by signal ", signal));
+        code = INTERRUPTED;
     }
     carried.section().insert("credited", Value::Bool(code == 0));
     match carried.save() {
@@ -671,14 +689,18 @@ pub fn run<E: fmt::Display, W: Write + IsTerminal>(
                 error,
                 ")"
             ))?;
-            code = 2;
+            code = REJECTED;
         }
         Ok(saved) => {
             let failure = carried
                 .section()
                 .get("first_failure")
                 .map_or_else(|| Text::from("None"), str_of);
-            said.line(&text!(options.label(), ": not credited: ", failure))?;
+            let verdict = match (&options.platform, code) {
+                (Some(row), 0) => text!("credited on platform row ", row),
+                _ => text!("not credited: ", failure),
+            };
+            said.line(&text!(options.label(), ": ", verdict))?;
             if let Some(path) = saved {
                 err.write_all(
                     format!("receipt: {}\n", Text::from_os(path.as_os_str())).as_bytes(),
