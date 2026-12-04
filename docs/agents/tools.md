@@ -550,8 +550,8 @@ scan-research-artifacts.py of the repository's history at commit
 - `bench-path`: a component of the path, a directory or the file itself, is named `bench` or `benchmarks`.
 - `bench-line`: a file whose name ends in `.rs` holds a line that opens, behind white space alone, with
   `#[bench]` or with `#![feature(..)]` whose list holds `test`. The detail names the file's first such
-  line. A blob Git cannot read, such as one a partial clone has not fetched, gives `git grep` an error
-  and no line, so that file is judged by its path alone, as the script judges it.
+  line. Where `git grep` exits 0 or 1 beside an error for a blob Git cannot read, such as one a partial
+  clone has not fetched, that file is judged by its path alone, as the script judges it.
 - `profile-output`: the file's base name is one a profiler writes, a row of `PROFILE_OUTPUT` in
   `crates/kestrike-tools/src/research_artifacts/rules.rs`.
 

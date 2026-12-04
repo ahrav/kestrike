@@ -270,7 +270,7 @@ fn host_git() -> PathBuf {
     std::env::split_paths(&path)
         .map(|directory| directory.join("git"))
         .find(|git| git.is_file())
-        .and_then(|git| fs::canonicalize(git).ok())
+        .and_then(|git| std::path::absolute(git).ok())
         .expect("git stands on PATH")
 }
 

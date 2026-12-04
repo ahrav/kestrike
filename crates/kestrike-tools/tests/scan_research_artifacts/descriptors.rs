@@ -20,7 +20,7 @@ const REFUSALS: &str = "SCAN_RESEARCH_ARTIFACTS_REFUSALS";
 /// The role scans with standard error as the summary's descriptor: `HEAD` with the stream [`REFUSALS`]
 /// names as the refusals' descriptor, then `HEAD` with `/dev/null` opened for reading as the refusals'
 /// descriptor, then `HEAD` with the write end of a pipe whose read end is closed as the refusals'
-/// descriptor. It then hands that unwritable descriptor as the summary's, with standard error for the
+/// descriptor. It then hands the `/dev/null` descriptor as the summary's, with standard error for the
 /// refusals, to a scan of `HEAD` and of a revision Git cannot read. Each scan whose write fails
 /// returns 120.
 fn role() {
