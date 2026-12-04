@@ -169,8 +169,9 @@ impl Run {
     /// writes into the same record and keeps `dir` until `open` sets it again.
     ///
     /// A soft `RLIMIT_FSIZE` below the backing's size ends the process by SIGXFSZ at the backing's
-    /// `set_len` unless the caller first installs [`crate::stream::catch_file_size_signal`]. The
-    /// caller keeps the SIGCHLD disposition as [`check`](fn@check) requires it.
+    /// `set_len` where SIGXFSZ keeps its default action; the caller ignores it or installs a handler
+    /// such as [`crate::stream::catch_file_size_signal`] first. The caller keeps the SIGCHLD
+    /// disposition as [`check`](fn@check) requires it.
     ///
     /// # Errors
     ///
@@ -197,8 +198,9 @@ impl Run {
         let supervised = panic::catch_unwind(AssertUnwindSafe(|| -> Result<Outcome, Ended> {
             let file = File::create_new(&backing).map_err(|error| Stop::resource(&error))?;
             let sized = file.set_len(bytes);
-            let closed = (self.close)(file);
-            sized.and(closed).map_err(|error| Stop::resource(&error))?;
+            sized
+                .and_then(|()| (self.close)(file))
+                .map_err(|error| Stop::resource(&error))?;
             let argv = guest_argv(&self.args, &backing);
             self.record.argv = Some(argv.iter().map(|word| Text::from_os(word)).collect());
             supervise(self, &argv)
@@ -229,8 +231,7 @@ impl Run {
             let absolute = abspath(path)?;
             let file = File::open(path)?;
             let digest = regular(&file).and_then(|()| sha256(&file));
-            let closed = (self.close)(file);
-            let digest = digest.and_then(|digest| closed.map(|()| digest))?;
+            let digest = digest.and_then(|digest| (self.close)(file).map(|()| digest))?;
             inputs.push(Input {
                 name,
                 path: Text::from_os(absolute.as_os_str()),
@@ -243,8 +244,9 @@ impl Run {
     /// `finish` writes `guest.json` into a directory [`Run::open`] made, by an exclusive create, as
     /// `json.dumps(record, indent=2, sort_keys=True)` and a line feed.
     ///
-    /// A soft `RLIMIT_FSIZE` below the record's size ends the process by SIGXFSZ at the write unless
-    /// the caller first installs [`crate::stream::catch_file_size_signal`].
+    /// A soft `RLIMIT_FSIZE` below the record's size ends the process by SIGXFSZ at the write where
+    /// SIGXFSZ keeps its default action; the caller ignores it or installs a handler such as
+    /// [`crate::stream::catch_file_size_signal`] first, and the write then fails with `EFBIG`.
     ///
     /// # Errors
     ///
@@ -263,8 +265,7 @@ impl Run {
                         let wrote = file
                             .write_all(text.as_bytes())
                             .and_then(|()| file.write_all(b"\n"));
-                        let closed = (self.close)(file);
-                        wrote.and(closed)
+                        wrote.and_then(|()| (self.close)(file))
                     })
                     .map_err(|error| RunFault::Record(path.clone(), error))?;
                 Some(text!("record: ", path))

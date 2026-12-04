@@ -275,10 +275,15 @@ fn a_stopped_status_has_its_child_killed_and_reaped_by_its_id() {
     );
     let stopped = ExitStatus::from_raw(libc::SIGSTOP << 8 | 0x7f);
     assert_eq!(stopped.stopped_signal(), Some(libc::SIGSTOP));
-    settled_after(Ok(Some(stopped)), id, || {
+    let ended = settled_after(Ok(Some(stopped)), id, || {
         panic!("a stop is ended by its id")
-    })
-    .expect("ended");
+    });
+    // `settled_after` reaped the child by its id, so its number can name another child of this
+    // process; `forget` keeps the guard's drop from polling or signalling it.
+    if ended.is_ok() {
+        std::mem::forget(held);
+    }
+    ended.expect("ended");
     assert!(!alive(id), "the child is reaped");
 }
 
@@ -493,5 +498,48 @@ fn a_version_child_stopped_by_its_trace_is_killed_and_reaped() {
     assert!(
         !alive(pid.trim().parse().expect("a pid")),
         "the child is reaped"
+    );
+}
+
+pub(super) const ENOEXEC_ROLE: &str = "GUEST_ENOEXEC_STARTED";
+
+#[test]
+fn a_bare_qemu_name_stops_at_a_path_candidate_the_kernel_refuses() {
+    if started_again(ENOEXEC_ROLE).is_none() {
+        return;
+    }
+    let here = std::env::current_dir().expect("the working directory");
+    let checked = check(&Args {
+        qemu: "qemu-bare".into(),
+        ..args_in(&here)
+    });
+    let Err(Ended::Stopped(stop)) = checked else {
+        panic!("the start is refused: {checked:?}");
+    };
+    let reason = stop.reason().to_str().expect("a UTF-8 reason").to_owned();
+    let prefix = "--qemu qemu-bare --version failed: it did not start: ";
+    assert!(reason.starts_with(prefix), "{reason}");
+}
+
+#[test]
+fn a_bare_qemu_name_is_refused_at_a_first_candidate_with_no_interpreter_line() {
+    let scratch = Scratch::new("guest-enoexec");
+    let here = scratch.0.join("here");
+    let first = scratch.0.join("first");
+    let bin = scratch.0.join("bin");
+    for dir in [&here, &first, &bin] {
+        fs::create_dir(dir).expect("a directory is made");
+    }
+    inputs_in(&here, VERSION);
+    script(&here.join("qemu-bare"), &format!("#!/bin/sh\n{VERSION}"));
+    script(&first.join("qemu-bare"), "echo 'no interpreter line'\n");
+    script(&bin.join("qemu-bare"), &format!("#!/bin/sh\n{VERSION}"));
+    let chdir = format!("--chdir={}", here.display());
+    let path = format!("PATH={}:{}:/usr/bin:/bin", first.display(), bin.display());
+    restarted(
+        module_path!(),
+        "a_bare_qemu_name_stops_at_a_path_candidate_the_kernel_refuses",
+        ENOEXEC_ROLE,
+        &[chdir.as_str(), path.as_str()],
     );
 }

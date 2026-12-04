@@ -44,7 +44,9 @@ impl Checked {
 /// each must be a regular file the real user can read. `--qemu` must name a regular file the real user
 /// can execute. `kvm` requires read and write access to `/dev/kvm`. `check` rejects a SIGCHLD
 /// disposition that ignores the signal or enables automatic child reaping. It also rejects a
-/// `<qemu> --version` that does not start, exits other than 0 or runs past [`VERSION_LIMIT`].
+/// `<qemu> --version` that does not start, exits other than 0 or runs past [`VERSION_LIMIT`]. When
+/// `--qemu` contains no slash, `posix_spawnp` searches `PATH` and stops at the first candidate the
+/// kernel refuses with `ENOEXEC`.
 ///
 /// From the disposition check to the reap of the version's child, SIGCHLD keeps its disposition and
 /// `check` is the child's sole waiter: the capture and its cleanup poll and signal the child by its
@@ -153,11 +155,11 @@ fn version(qemu: &Path) -> Result<String, Ended> {
     Ok(first.to_owned())
 }
 
-/// A poll that fails with `ECHILD` shows that another waiter reaped the version's child, so its id
-/// may name another process. `capture_failed` then returns the `ECHILD` diagnostic at once, and
-/// hands every other error to [`ended`].
+/// A poll that fails with `ECHILD`, or a kill that fails with `ESRCH`, shows that another waiter
+/// reaped the version's child, so its id may name another process. `capture_failed` then returns that
+/// diagnostic at once, and hands every other error to [`ended`].
 pub(super) fn capture_failed(child: &mut Child, error: &io::Error) -> String {
-    if error.raw_os_error() == Some(libc::ECHILD) {
+    if matches!(error.raw_os_error(), Some(libc::ECHILD | libc::ESRCH)) {
         return format!("its capture failed: {error}");
     }
     ended(child, error)

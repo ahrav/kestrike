@@ -14,7 +14,9 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, UNIX_EPOCH};
 
-use super::check_tests::{BARE_ROLE, STOPPED_ROLE, VERSION, args_in, inputs_in, restarted};
+use super::check_tests::{
+    BARE_ROLE, ENOEXEC_ROLE, STOPPED_ROLE, VERSION, args_in, inputs_in, restarted,
+};
 use super::run::{abspath, parent_named, seconds_since_epoch};
 use super::{
     Ended, Environment, Outcome, Record, Run, RunFault, Stop, TEST, namespace_ids, remove_tree,
@@ -529,7 +531,8 @@ const FSIZE_ROLE: &str = "GUEST_FSIZE_STARTED";
 
 /// `set_len` of the backing fails with `EFBIG` under a soft file-size limit of 1 MiB and SIGXFSZ
 /// ignored: the run refuses with a harness resource, the supervision does not run, the private
-/// directory is removed, and `guest.json` names the backing with no `argv`.
+/// directory is removed, and `guest.json` names the backing with no `argv`. Under a soft limit of
+/// 64 bytes the write of another run's `guest.json` fails with `EFBIG`, a `RunFault::Record`.
 #[test]
 fn a_backing_that_cannot_be_sized_is_a_refused_harness_resource() {
     let Some(place) = started_again(FSIZE_ROLE) else {
@@ -583,6 +586,24 @@ fn a_backing_that_cannot_be_sized_is_a_refused_harness_resource() {
     assert!(written.get("argv").is_none());
     let cleanup = members(written.get("cleanup").expect("cleanup"));
     assert_eq!(cleanup.get("backing_removed"), Some(&Value::Bool(true)));
+    limit.rlim_cur = limit.rlim_max.min(64);
+    // SAFETY: `setrlimit` reads one `rlimit` through the pointer, which refers to a live local.
+    assert_eq!(
+        unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &raw const limit) },
+        0
+    );
+    let mut small = Run::new(args_in(&place));
+    small
+        .open(&environment(None))
+        .expect("the directory is made");
+    let record = small.dir().expect("a directory").join("guest.json");
+    match small.finish(Outcome::Failed, None) {
+        Err(RunFault::Record(path, error)) => {
+            assert_eq!(path, record);
+            assert_eq!(error.raw_os_error(), Some(libc::EFBIG));
+        }
+        other => panic!("a record past the limit is a fault: {other:?}"),
+    }
     limit.rlim_cur = inherited;
     // SAFETY: `setrlimit` reads one `rlimit` through the pointer, which refers to a live local.
     assert_eq!(
@@ -656,6 +677,11 @@ fn the_guest_roles_run_only_behind_their_start_tokens() {
             BARE_ROLE,
         ),
         (checks, "role_of_a_stopped_version", STOPPED_ROLE),
+        (
+            checks,
+            "a_bare_qemu_name_stops_at_a_path_candidate_the_kernel_refuses",
+            ENOEXEC_ROLE,
+        ),
     ] {
         crate::restart::runs_its_own_rows(module, case, role, &[], 0);
     }
@@ -726,7 +752,8 @@ fn the_process_environment_reads_its_three_variables_and_the_wall_clock() {
 }
 
 /// With a per-request limit of half the byte length of `guest.json`, `finish` returns
-/// `RunFault::Memory` before it creates `guest.json`. With a limit of four times that length,
+/// `RunFault::Memory` before it creates `guest.json`. With a limit two bytes below twice the length
+/// of the JSON text, a request that grows the full text for its line feed exceeds the limit, and
 /// `finish` writes the text of an unlimited `finish`. The text ends in one line feed.
 #[test]
 fn finish_returns_a_memory_fault_for_a_text_beyond_its_reservation() {
@@ -751,7 +778,8 @@ fn finish_returns_a_memory_fault_for_a_text_beyond_its_reservation() {
     assert!(matches!(finished, Err(RunFault::Memory(_))), "{finished:?}");
     assert!(written(&tight).is_err());
     let mut roomy = made("roomy");
-    let finished = crate::heap::limited(4 * text.len(), || roomy.finish(Outcome::Failed, None));
+    let limit = 2 * (text.len() - 1) - 2;
+    let finished = crate::heap::limited(limit, || roomy.finish(Outcome::Failed, None));
     assert!(finished.is_ok(), "{finished:?}");
     assert_eq!(written(&roomy).expect("guest.json reads"), text);
 }
