@@ -27,4 +27,4 @@ mod entry;
 mod making;
 mod options;
 
-pub use entry::{FactSources, run};
+pub use entry::{FactSources, Made, run};

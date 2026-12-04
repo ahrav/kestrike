@@ -9,6 +9,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
+use crate::environ::{Environ, first_of_each};
 use crate::fis_controller::SystemError;
 use crate::fixtures::close;
 use crate::hardware_lane::{CHANNEL, OBSERVER_SECONDS, is_environment_name, waits};
@@ -109,6 +110,19 @@ pub(super) fn role_environment(
         }
     }
     Ok(pairs)
+}
+
+pub(super) fn overlaid(environ: &Environ, pairs: Vec<(Text, Text)>) -> Environ {
+    let mut overlaid = first_of_each(environ.clone());
+    for (name, value) in pairs {
+        let name = OsStr::from_bytes(name.as_bytes()).to_os_string();
+        let value = OsStr::from_bytes(value.as_bytes()).to_os_string();
+        match overlaid.iter_mut().find(|(held, _)| *held == name) {
+            Some((_, held)) => *held = value,
+            None => overlaid.push((name, value)),
+        }
+    }
+    overlaid
 }
 
 /// `missing` lists, sorted, each name that `role` asks of an environment file and `places` lacks.

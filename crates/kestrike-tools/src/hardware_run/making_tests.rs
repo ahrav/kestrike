@@ -7,7 +7,9 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
 use std::sync::LazyLock;
 
-use super::{OBSERVER_OPERATIONS, Supplied, environment_digest, readiness_wait, role_environment};
+use super::{
+    OBSERVER_OPERATIONS, Supplied, environment_digest, overlaid, readiness_wait, role_environment,
+};
 use crate::hardware_lane::{OBSERVER_SECONDS, manifest_path, read_checked};
 use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
@@ -252,5 +254,37 @@ fn the_environment_digest_is_the_sha256_of_a_read_of_its_own() {
             "FileNotFoundError: [Errno 2] No such file or directory: '{}'",
             absent.display()
         )))
+    );
+}
+
+#[test]
+fn a_pair_of_the_file_wins_over_the_process_s_value_and_a_name_it_lacks_keeps_the_process_s() {
+    let os = |text: &str| std::ffi::OsString::from(text);
+    let environ = vec![
+        (os("PATH"), os("/bin")),
+        (os("KESTRIKE_PEER"), os("process")),
+        (os("KESTRIKE_KEPT"), os("process")),
+        (os("KESTRIKE_PEER"), os("later")),
+    ];
+    let pairs = vec![
+        (Text::from("KESTRIKE_PEER"), Text::from("file")),
+        (Text::from("KESTRIKE_NEW"), Text::from("1")),
+    ];
+    assert_eq!(
+        overlaid(&environ, pairs),
+        vec![
+            (os("PATH"), os("/bin")),
+            (os("KESTRIKE_PEER"), os("file")),
+            (os("KESTRIKE_KEPT"), os("process")),
+            (os("KESTRIKE_NEW"), os("1")),
+        ]
+    );
+    assert_eq!(
+        overlaid(&environ, Vec::new()),
+        vec![
+            (os("PATH"), os("/bin")),
+            (os("KESTRIKE_PEER"), os("process")),
+            (os("KESTRIKE_KEPT"), os("process")),
+        ]
     );
 }

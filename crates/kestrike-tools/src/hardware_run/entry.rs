@@ -6,7 +6,9 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use super::making::{Supplied, environment_digest, os_fault, readiness_wait, role_environment};
+use super::making::{
+    Supplied, environment_digest, os_fault, overlaid, readiness_wait, role_environment,
+};
 use super::options::{Options, parsed};
 use crate::args::Parsed;
 use crate::cpuinfo::cpu_model;
@@ -115,11 +117,21 @@ enum Short {
     Unhandled(Text),
 }
 
-struct Made {
+/// The role as [`made`] makes it from `run`'s options, ahead of its first child.
+pub struct Made {
     document: Object,
     request: Request,
     observer: Observer,
     receipt: Object,
+    environment: Environ,
+}
+
+impl Made {
+    /// `environment` is the `environ` given to [`made`], with the pairs of the role's environment
+    /// file over it.
+    pub fn environment(&self) -> &Environ {
+        &self.environment
+    }
 }
 
 /// `resolved` is the absolute form of `path` with every link it reaches resolved.
@@ -142,8 +154,9 @@ fn resolved(path: &OsStr) -> Result<PathBuf, Short> {
 
 /// `made` reads and checks the manifest, finds the profile, the role and the platform row, checks
 /// `--controller`, the readiness wait and the role's environment file, and builds the run's request,
-/// the observer and the receipt's first ten members, in the order of those steps.
-fn made(options: &Options) -> Result<Made, Short> {
+/// the observer, the receipt's first ten members and the role's environment over `environ`, in the
+/// order of those steps.
+fn made(options: &Options, environ: &Environ) -> Result<Made, Short> {
     let pure = crate::paths::pure_os(options.manifest.as_os_str().as_bytes());
     let (document, digest) = read_checked(&options.manifest, close).map_err(|error| {
         Short::Rejected(match error {
@@ -186,12 +199,14 @@ fn made(options: &Options) -> Result<Made, Short> {
     }
     readiness_wait(profile, &options.role).map_err(Short::Rejected)?;
     let label = options.label();
+    let mut environment = overlaid(environ, Vec::new());
     if let Some(path) = &options.environment {
         let supplied = Supplied {
             role,
             label: &label,
         };
-        role_environment(path, Some(supplied)).map_err(Short::Rejected)?;
+        let pairs = role_environment(path, Some(supplied)).map_err(Short::Rejected)?;
+        environment = overlaid(environ, pairs);
     }
     let request = Request {
         test: options.role.clone(),
@@ -235,6 +250,7 @@ fn made(options: &Options) -> Result<Made, Short> {
         request,
         observer,
         receipt,
+        environment,
     })
 }
 
@@ -627,7 +643,8 @@ pub fn run<E: fmt::Display, W: Write + IsTerminal>(
     };
     let terminal = out.is_terminal();
     let mut said = Said::new(out, terminal);
-    let made = match made(&options).and_then(started) {
+    let environ: Environ = std::env::vars_os().collect();
+    let made = match made(&options, &environ).and_then(started) {
         Ok(made) => made,
         Err(Short::Rejected(sentence)) => {
             let _ = ended(&lane_observer(&options), REJECTED);
@@ -637,7 +654,6 @@ pub fn run<E: fmt::Display, W: Write + IsTerminal>(
         }
         Err(Short::Unhandled(message)) => return unhandled(err, &message),
     };
-    let environ: Environ = std::env::vars_os().collect();
     let mut carried = Carried {
         run: Run::new(made.request.clone(), &LANE, &environ),
         receipt: made.receipt.clone(),
