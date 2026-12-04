@@ -1546,6 +1546,7 @@ fn a_schedule_on_a_standard_output_that_refuses_the_write_exits_120() {
     assert!(block < length && length < 8192, "{block} {length}");
     let full = OpenOptions::new()
         .write(true)
+        .custom_flags(libc::O_NONBLOCK)
         .open(utf8(at(row, "refusing")))
         .expect("the full device opens for writing");
     let device = full.metadata().expect("the opened device has a status");
