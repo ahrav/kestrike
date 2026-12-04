@@ -989,7 +989,10 @@ impl Case {
                 ));
             }
             if Instant::now() >= until {
-                return Err(format!("timed out waiting for {what}: {:#?}", self.log()));
+                return Err(format!(
+                    "timed out after {WAIT:?} waiting for {what}: {:#?}",
+                    self.log()
+                ));
             }
             std::thread::sleep(Duration::from_millis(50));
         }
