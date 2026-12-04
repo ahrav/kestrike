@@ -747,6 +747,78 @@ fn a_tracked_lockfile_of_the_run_s_bytes_is_taken_in_the_proof_s_worktree_and_bo
     assert_eq!(fx.git(&status), "");
 }
 
+/// A plant whose patch edits a tracked `Cargo.lock` that its rerun writes back to the run's bytes
+/// passes its rerun and reads no verdict at its planted tree, which keeps the patch's bytes and builds
+/// no archive. The runner judges `p-miss` next. When the patch preserves `Cargo.lock`, the runner
+/// builds the archive and reports `caught` for `p-lockedit`.
+#[test]
+fn a_lock_edit_the_rerun_writes_back_is_refused_at_the_planted_tree() {
+    const PLANTED: &str = "# a planted resolution\n";
+    let run = |edits_lock: bool| {
+        let mut fx = Fixture::new();
+        std::fs::write(fx.repo.join(".gitignore"), "").expect("written");
+        let mut patch = patch_of("catch", "base");
+        let mut files = "[\"mode\"]";
+        if edits_lock {
+            let edit = format!("-{}+{PLANTED}", CHECKOUT_LOCK);
+            patch.push_str(&format!(
+                "--- a/Cargo.lock\n+++ b/Cargo.lock\n@@ -1 +1 @@\n{edit}"
+            ));
+            files = "[\"mode\", \"Cargo.lock\"]";
+        }
+        let planted = ("catch", &["a", "b"][..], "null", "base");
+        write_plant(
+            &fx.store,
+            "p-lockedit",
+            planted,
+            &[("files", files)],
+            Some(&patch),
+        );
+        fx.git(&["add", "--force", "Cargo.lock"]);
+        fx.commit("a head that tracks its Cargo.lock and a plant");
+        let tree = fx.work.join("plants/p-lockedit/tree");
+        let kept = fx.scratch.join("kept.lock");
+        let action = format!(
+            "case \" $* \" in *\" remove \"*) cp -P {}/Cargo.lock {} ;; esac",
+            quoted(&tree),
+            quoted(&kept)
+        );
+        let (name, path) = fx.git_shim(&quoted(&tree), &action);
+        let rewrite = format!(
+            "[\"Cargo.lock\", {}]",
+            super::fixture::json_text(CHECKOUT_LOCK)
+        );
+        let env = [
+            (name, path.as_str()),
+            ("STANDIN_REWRITE", rewrite.as_str()),
+            ("STANDIN_REWRITE_IN", "catch"),
+        ];
+        let done = fx.run(&["p-lockedit", "p-miss"], &env);
+        let kept = std::fs::read_to_string(&kept).expect("the planted tree's lockfile was kept");
+        let output = fx
+            .work
+            .join("plants/p-lockedit/archive")
+            .display()
+            .to_string();
+        let built = fx.calls(&["sim", "archive", "--output", &output]).len();
+        (fx, done.code, kept, built)
+    };
+    let (fx, code, kept, built) = run(true);
+    assert_eq!(code, 3);
+    let plant = fx.verdict("p-lockedit", "no verdict", "the planted tree");
+    assert_eq!(
+        text_of(plant.get("reason").expect("a reason")),
+        "the planted tree holds a Cargo.lock that is no regular file equal to the checkout's Cargo.lock"
+    );
+    assert_eq!(shown(plant.get("proof_exits")), r#"{"head":0,"plant":1}"#);
+    assert_eq!((kept.as_str(), built), (PLANTED, 0));
+    fx.verdict("p-miss", "missed", "each expected profile reached 300 runs");
+    let (fx, code, kept, built) = run(false);
+    assert_eq!(code, 0);
+    fx.verdict("p-lockedit", "caught", "violation: a rule in run 7 of b");
+    assert_eq!((kept.as_str(), built), (CHECKOUT_LOCK, 1));
+}
+
 /// A proof setup that fails is kept, and every plant reports its first cause; the proof's worktree is
 /// added once and removed.
 #[test]
