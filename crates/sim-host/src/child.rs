@@ -175,7 +175,7 @@ fn tail(path: &Path) -> Option<String> {
 mod tests {
     use std::process::{Command, Stdio};
 
-    use super::{ORPHANED, arm};
+    use super::arm;
 
     const ABOVE_EVERY_PID: u32 = u32::MAX;
 
@@ -191,10 +191,6 @@ mod tests {
             .spawn()
             .expect("the hook returns no error to its parent");
         let status = child.wait().expect("the child is reaped");
-        assert_eq!(
-            status.code(),
-            Some(ORPHANED),
-            "`true` exits 0 where it runs"
-        );
+        assert_eq!(status.code(), Some(127), "`true` exits 0 where it runs");
     }
 }

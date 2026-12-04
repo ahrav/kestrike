@@ -1411,7 +1411,7 @@ fn a_lock_held_past_half_a_gap_fails_the_guarded_wait() {
     let lock = case.dir.join("held.lock");
     let held = sim_host::file::lock(&lock).expect("the lock is taken");
     let holder = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(GAP_MS / 2 + 100));
+        std::thread::sleep(Duration::from_millis(GAP_MS));
         drop(held);
     });
     let waited = wait_unlocked(&lock);
@@ -1427,6 +1427,10 @@ fn a_lock_held_past_half_a_gap_fails_the_guarded_wait() {
     );
     let waited = wait_unlocked(&lock);
     assert_eq!(gap_guard(&lock, waited, GAP_MS), Ok(()), "{waited:?}");
+    let half = Duration::from_millis(GAP_MS / 2);
+    assert!(gap_guard(&lock, half, GAP_MS).is_err(), "half the gap");
+    let below = half - Duration::from_nanos(1);
+    assert_eq!(gap_guard(&lock, below, GAP_MS), Ok(()));
 }
 
 fn another_instance_id_opens_a_new_root_and_leaves_the_old_one() {
