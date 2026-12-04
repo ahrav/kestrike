@@ -2,7 +2,7 @@
 
 This directory holds the operator procedures and investigation guides of the
 EBS kestrike failover system. `index.json` lists one entry per runbook
-slug, and `python3 scripts/readiness.py check` checks the entries against the
+slug, and `bash scripts/tool.sh readiness check` checks the entries against the
 alarm catalog `crates/kestrike/src/failover/report/alarms.json`, as
 [the readiness section of the CI guide](../../agents/ci.md) states. An alarm
 row's `runbook` is the `id` of an index entry. A paging alarm is a row with
@@ -114,7 +114,7 @@ path order, by its path, the section anchor and the symbol of each declaration
 links, each behind a NUL byte, a NUL byte and the 32-byte SHA-256 of the
 file. The entry so records those files and the declaration each linked section
 names in them as its own rehearsal met them, and reads `STALE` when one of
-them changes afterwards or moves to another section. `python3 scripts/readiness.py digest docs/runbooks/failover/<file>`
+them changes afterwards or moves to another section. `bash scripts/tool.sh readiness digest docs/runbooks/failover/<file>`
 prints the digest of a runbook as it stands; a rehearsal record takes its
 `verified_sha256` from that command. A pass of `check` does not show that a procedure
 works; only a non-author rehearsal does, for the paths it lists.

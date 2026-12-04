@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-1226",
+  "kind": "contract-change",
+  "pull_request": 1226,
+  "changed": "The invariant and the reference of the obligation record readiness-admits-a-gd2-record-on-its-pinned-seal-and-the-game-day-judges-rerun. The readiness script and its Python self-test are deleted: the invariant's LIMITS clause names the readiness cases of the tools crate, which the workspace lane runs, as the cases that exercise the grade, the inputs entry's shape, the seal compared with the pin, the judge's refusals, the receipt's rerun identity and the output guard in place of the deleted self-test, and the reference names the module documentation of crates/kestrike-tools/src/readiness/mod.rs in place of the deleted script's header.",
+  "property_action": {
+    "action": "none",
+    "reason": "The property the record states is unchanged: the cases it credits, their verdicts and their controls stand as they were, and the tool readiness-admission and the readiness library give the same confirmation over the same rerun. The change names the Rust cases and the module documentation that replace the deleted Python self-test and the deleted script's header."
+  }
+}

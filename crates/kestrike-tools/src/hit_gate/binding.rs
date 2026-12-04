@@ -105,6 +105,9 @@ pub(crate) fn read_named(path: &Value, what: &str) -> Result<Vec<u8>, Refusal> {
     read_file(Path::new(&name), Form::Text, &Text::from(what), None)
 }
 
+/// `bound_samples` returns [`Refusal::fault`] where `qualification.workloads` is no object, where
+/// the protocol's `requests` or the qualification's `offered_rate` is no integer, and where a weight
+/// of the run's workload is no integer from 0 to 2⁶⁴ − 1.
 pub fn bound_samples(
     section: &Object,
     run: &Object,

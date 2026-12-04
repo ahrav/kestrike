@@ -231,7 +231,7 @@ const REGISTRY: &str = "verification/models/links.json";
 const LINKS: [&str; 1] = ["links child"];
 #[cfg(target_os = "linux")]
 const LINKS_RUN: &str =
-    "cargo test --package kestrike-tools --lib --test tools -- links:: model_links::";
+    "cargo test --locked --package kestrike-tools --lib --test tools -- links:: model_links::";
 #[cfg(target_os = "linux")]
 const LINKS_FAILED: &str = "failed: bash scripts/tool.sh model-links check";
 #[cfg(target_os = "linux")]
