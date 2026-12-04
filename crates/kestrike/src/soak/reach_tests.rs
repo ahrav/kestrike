@@ -3114,6 +3114,7 @@ fn the_device_failure_mark_follows_the_device_s_verdict_and_not_a_closed_window_
             }
             close_by_an_unavailable_read(scene, lock);
             assert!(scene.soak.paused(), "premise: the window reads closed");
+            let recorded = scene.soak.volume.report();
             control.release(token);
             let outstanding = |soak: &SimSoak<'_, '_>| {
                 let fill = soak
@@ -3132,6 +3133,15 @@ fn the_device_failure_mark_follows_the_device_s_verdict_and_not_a_closed_window_
                 soak.volume.poll_storage(now, &mut soak.events);
             }
             assert_eq!(outstanding(&scene.soak), 0, "premise: the terminal arrived");
+            let report = scene.soak.volume.report();
+            assert_eq!(
+                (
+                    report.writes_failed - recorded.writes_failed,
+                    report.writes_done - recorded.writes_done
+                ),
+                (1, 0),
+                "failing={failing}: the terminal's own record counts one failed write"
+            );
             let fill = scene.soak.filling.as_ref().unwrap();
             assert!(
                 fill.fill.progress(&scene.soak.volume).failed,
