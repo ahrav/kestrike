@@ -49,7 +49,7 @@ use crate::measurement_frame::{
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
 use crate::recovery_packages as rp;
-use crate::sizing_worksheet::check_support::command_support::one_tree;
+use crate::sizing_worksheet::check_support::command_support::one_tree_under;
 use crate::sizing_worksheet::check_support::word;
 use crate::sizing_worksheet::{COUNTS, WORKSHEET};
 use crate::stream::Unbuffered;
@@ -1015,15 +1015,19 @@ fn the_cli_checks_and_judges_through_the_real_judges_and_refuses_with_exit_2() {
     judged_again(&twin, &bench, &mut sources);
 }
 
-/// `one_tree` builds its tree from the frame recorded in the worksheet's `command_recorded.json` and
-/// the structural sources recorded in its `check_recorded.json`, so the case holds while those
-/// recordings satisfy the committed documents written over the tree. A committed frame that names an
-/// anchor the tree lacks makes `judge` exit with status 2, and a committed worksheet that names a
-/// structural input the tree lacks leaves the worksheet's refusal under `evidence.sizing`; either
-/// failure requires an updated recording of the worksheet's command and check documents.
+/// `one_tree_under` builds its tree from the structural sources recorded in the worksheet's
+/// `check_recorded.json` for the anchors of the committed frame: it plants each anchor the committed
+/// frame names and the recorded files lack, and the tree holds only the recorded replies that the
+/// committed frame's anchors reach. A committed worksheet that names a structural input the tree
+/// lacks leaves the worksheet's refusal under `evidence.sizing`, which requires an updated recording
+/// of the worksheet's check document.
 #[test]
 fn judge_over_the_worksheet_s_tree_gives_both_classes_their_sizing_scenarios() {
-    let tree = one_tree();
+    let frame = committed("verification/measurement/frame.json");
+    let tree = one_tree_under(
+        &json::parse_unique(std::str::from_utf8(&frame).expect("the committed frame is UTF-8"))
+            .expect("the committed frame is JSON"),
+    );
     for path in DOCUMENTS {
         added(&tree.root.join(path), &committed(path));
     }

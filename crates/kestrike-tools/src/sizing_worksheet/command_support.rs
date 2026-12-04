@@ -131,7 +131,13 @@ pub(crate) struct OneTree {
 }
 
 pub(crate) fn one_tree() -> OneTree {
-    let frame = json::parse_unique(input("frame")).expect("the recorded frame is JSON");
+    one_tree_under(&json::parse_unique(input("frame")).expect("the recorded frame is JSON"))
+}
+
+/// `one_tree_under` builds the recorded tree for the producers and anchors of `frame`, where
+/// [`one_tree`] takes those of the recorded frame. It plants a file and a reply for each anchor of
+/// `frame` that the recorded files lack.
+pub(crate) fn one_tree_under(frame: &Value) -> OneTree {
     let mut files: Vec<(String, String)> = items(check_support::recorded("files"))
         .iter()
         .map(|pair| match items(pair) {
@@ -148,7 +154,7 @@ pub(crate) fn one_tree() -> OneTree {
     let held = |files: &[(String, String)], path: &Path| {
         files.iter().any(|(known, _)| Path::new(known) == path)
     };
-    for path in producers(&frame) {
+    for path in producers(frame) {
         let place = Path::new(&path);
         let parent = place.with_file_name("mod.rs");
         let Some(at) = files
@@ -179,7 +185,7 @@ pub(crate) fn one_tree() -> OneTree {
         files[at].1 = after;
     }
     let mut manifests = Vec::new();
-    for (path, symbols) in anchors(&frame) {
+    for (path, symbols) in anchors(frame) {
         if let Some((_, text)) = files.iter().find(|(known, _)| *known == path) {
             framed.push(hexdigest(text.as_bytes()));
             let rows = rust

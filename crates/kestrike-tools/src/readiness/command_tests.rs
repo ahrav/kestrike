@@ -44,6 +44,7 @@ use crate::readiness::{
 use crate::recovery_packages;
 use crate::restart::{rerun, started_again};
 use crate::sizing_worksheet::WORKSHEET;
+use crate::sizing_worksheet::check_support as recorded_worksheet;
 use crate::text::Text;
 use crate::tools::gameday_judge;
 
@@ -701,8 +702,11 @@ fn a_stale_file_named_two_dashes_in_the_starting_directory_is_not_opened() {
     assert_eq!(fs::read(&stale).expect("the stale file reads"), STALE);
 }
 
-/// `twin` copies these documents from the checkout for each path the row's pinned files leave
-/// empty.
+/// `twin` writes these documents for each path the row's pinned files leave empty: the worksheet and
+/// the four measurement records from the texts of the worksheet's `check_recorded.json`, which the
+/// row's recorded acceptance record pins, and `verification/obligations.json` and
+/// `verification/quint/expected.json` from the checkout. The row's pinned files write
+/// `scripts/hardware-profiles.json` from the recorded pins.
 const ACCEPTANCE_DOCUMENTS: [&str; 8] = [
     MANIFEST,
     OBLIGATIONS,
@@ -714,6 +718,18 @@ const ACCEPTANCE_DOCUMENTS: [&str; 8] = [
     "verification/measurement/revisions.json",
 ];
 
+/// `recorded_document` returns the text the worksheet's `check_recorded.json` holds for `path`, the
+/// worksheet or one of the four measurement records.
+fn recorded_document(path: &str) -> Option<&'static str> {
+    if path == WORKSHEET {
+        return Some(recorded_worksheet::worksheet_text());
+    }
+    let name = path.strip_prefix("verification/measurement/")?;
+    object_of(recorded_worksheet::recorded("records"))
+        .get(name)
+        .map(word)
+}
+
 /// The tree of the whole check's base row and the `Sources` of its stand-ins, with the row's record
 /// as the entry's `pin` left it.
 struct Twin {
@@ -722,7 +738,8 @@ struct Twin {
     record: Vec<u8>,
 }
 
-/// `twin` builds the frame's committed tree with each pinned file of the [`BASE_CASE`] row's context
+/// `twin` builds the tree of the frame that the worksheet's `check_recorded.json` holds, with each
+/// pinned file of the [`BASE_CASE`] row's context
 /// at its path in [`PINS`], the game-day catalog that the row's context parses in place of its pinned
 /// bytes, each document of [`ACCEPTANCE_DOCUMENTS`] that the pinned files leave unwritten, and the
 /// row's record at [`RECORD`], which the entry's `pin` then pins to the catalog's bytes. The catalog
@@ -746,7 +763,10 @@ fn twin() -> Twin {
     }
     for path in ACCEPTANCE_DOCUMENTS {
         if !files.iter().any(|(written, _)| *written == path) {
-            let data = fs::read(top().join(path)).expect("the committed document reads");
+            let data = match recorded_document(path) {
+                Some(text) => text.as_bytes().to_vec(),
+                None => fs::read(top().join(path)).expect("the committed document reads"),
+            };
             files.push((path, data));
         }
     }
@@ -755,7 +775,9 @@ fn twin() -> Twin {
         .iter()
         .map(|(path, data)| (*path, &data[..]))
         .collect();
-    let tree = Tree::committed(&[], &files);
+    let frame = recorded_document("verification/measurement/frame.json").expect("a recorded frame");
+    let frame = json::parse_unique(frame).expect("the recorded frame is JSON");
+    let tree = Tree::new(&frame, &[], &files);
     let mut sources = tree.sources();
     let (code, out, err) = ran(&["pin"], &mut sources);
     assert_eq!((code, err.as_str()), (0, ""), "the twin's pin");
