@@ -1512,19 +1512,65 @@ fn a_written_escape_reserves_the_bytes_of_its_form() {
     );
 }
 
+/// Each token of `folded` exceeds 64 bytes to exercise the reader's folded-text reservation. The
+/// reader folds the 65-byte token `over` to `1.0e0` (5 bytes) and parses the 64-byte token `at`
+/// directly with a zero-byte reservation cost.
 #[test]
 fn a_long_float_token_returns_a_refused_reservation_of_its_folded_text() {
-    let long = format!("1.{}", "0".repeat(200_000));
-    for read in [try_parse, |text: &str| {
+    type Read = fn(&str) -> Result<Result<Value, crate::json::Error>, Unfit>;
+    let readers: [Read; 2] = [try_parse, |text| {
         try_parse_unique(text).map(|read| read.map_err(|_| unreachable!("no repeat")))
-    }] {
-        let refused = limited(LIMIT, || read(&long).map(|read| read.is_ok()));
-        assert_eq!(refused.map_err(Unfit::bytes), Err(long.len()));
-        assert_eq!(read(&long), Ok(Ok(Value::Float(1.0))));
-    }
+    }];
+    let zeros = |count: usize| "0".repeat(count);
+    let long = format!("1.{}", zeros(200_000));
     let short = format!("-12.{}e3", "5".repeat(100));
-    let read = limited(LIMIT, || try_parse(&short));
-    assert_eq!(read, Ok(Ok(Value::Float(-12555.555555555555))));
+    let folded = [
+        (
+            "a fraction of zeros",
+            long.clone(),
+            1.0,
+            "1.".len() + 200_000 + "0e0".len(),
+        ),
+        (
+            "a minus and a negative exponent of three digits",
+            format!("-0.{}125e-50", zeros(70)),
+            -1.25e-121,
+            "-1.250e-121".len(),
+        ),
+        (
+            "an exponent of two digits",
+            format!("1{}.5", zeros(70)),
+            1e70,
+            "1.".len() + 70 + "50e70".len(),
+        ),
+    ];
+    let (over, at) = (format!("1e+{}", zeros(62)), format!("1e+{}", zeros(61)));
+    assert_eq!((over.len(), at.len()), (65, 64));
+    for read in readers {
+        let refused = limited(LIMIT, || read(&long).map(|read| read.is_ok()));
+        assert_eq!(refused.map_err(Unfit::bytes), Err(folded[0].3));
+        for (name, token, value, length) in &folded {
+            assert_eq!(read(token), Ok(Ok(Value::Float(*value))), "{name}");
+            let exact = limited(*length, || read(token));
+            assert_eq!(
+                exact,
+                Ok(Ok(Value::Float(*value))),
+                "{name}, under a limit of the folded text's length"
+            );
+            let under = limited(length - 1, || read(token).map(|read| read.is_ok()));
+            assert_eq!(
+                under.map_err(Unfit::bytes),
+                Err(*length),
+                "{name}, under one byte less"
+            );
+        }
+        let fitting = limited(LIMIT, || read(&short));
+        assert_eq!(fitting, Ok(Ok(Value::Float(-12555.555555555555))));
+        for token in [&over, &at] {
+            let small = limited(8, || read(token));
+            assert_eq!(small, Ok(Ok(Value::Float(1.0))), "{token} under 8 bytes");
+        }
+    }
 }
 
 #[test]

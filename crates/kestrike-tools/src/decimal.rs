@@ -12,7 +12,6 @@
 
 use std::alloc::{Layout, handle_alloc_error};
 use std::cmp::Ordering;
-use std::collections::TryReserveError;
 use std::fmt::Write as _;
 use std::ops::{Add, Sub};
 
@@ -429,16 +428,31 @@ const SHORT_NUMBER: usize = 64;
 /// to cancel an exponent that Rust's float parser cuts short, and that parser reads it. In a longer token
 /// the written exponent, the digits' position and the leading zeros fold into one exponent before the
 /// conversion, so a long run of digits and an exponent that cancel it read as the value they spell.
-/// A failed reservation for a long token's folded text invokes the allocation error handler.
+/// A failed reservation for a long token's folded text invokes the allocation error handler with a
+/// layout for the requested byte count if `Layout::array::<u8>` succeeds, or `Layout::new::<u8>()`
+/// if it fails.
 pub(crate) fn nearest_double(token: &str) -> f64 {
-    try_nearest_double(token).unwrap_or_else(|_| {
-        handle_alloc_error(Layout::array::<u8>(token.len()).unwrap_or(Layout::new::<u8>()))
+    try_nearest_double(token).unwrap_or_else(|unfolded| {
+        handle_alloc_error(Layout::array::<u8>(unfolded.bytes).unwrap_or(Layout::new::<u8>()))
     })
+}
+
+/// A failed reservation of a long token's folded text. `bytes` is the count the reservation asked
+/// for: the folded text's length, capped at `usize::MAX`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Unfolded {
+    pub(crate) bytes: usize,
 }
 
 /// `try_nearest_double` converts as [`nearest_double`] does and returns a failed reservation for a
 /// long token's folded text to its caller.
-pub(crate) fn try_nearest_double(token: &str) -> Result<f64, TryReserveError> {
+///
+/// # Errors
+///
+/// [`Unfolded`] where the one reservation of the folded text fails. The reservation asks for the
+/// folded text's length, capped at `usize::MAX`. The text contains an optional `-`, the first
+/// significant digit, `.`, the remaining digits, `0e` and the adjusted exponent with its sign.
+pub(crate) fn try_nearest_double(token: &str) -> Result<f64, Unfolded> {
     if token.len() <= SHORT_NUMBER {
         return Ok(token
             .parse()
@@ -475,10 +489,22 @@ pub(crate) fn try_nearest_double(token: &str) -> Result<f64, TryReserveError> {
     if adjusted < -400 {
         return Ok(zero);
     }
-    // The folded text holds the significant digits and at most 8 more bytes: a sign, the point, `0e`
-    // and an exponent of at most four bytes.
+    // The folded text contains an optional `-`, the first significant digit, `.`, the remaining
+    // digits, `0e` and the adjusted exponent, whose magnitude is at most 400, with its sign. A sum
+    // past `usize::MAX` asks for `usize::MAX` bytes, which every reservation refuses.
+    let exponent = match adjusted.unsigned_abs() {
+        ..10 => 1,
+        10..100 => 2,
+        _ => 3,
+    } + usize::from(adjusted < 0);
+    let length = [usize::from(negative), significant, ".0e".len(), exponent]
+        .into_iter()
+        .try_fold(0_usize, usize::checked_add)
+        .unwrap_or(usize::MAX);
     let mut folded = String::new();
-    folded.try_reserve(significant + 8)?;
+    folded
+        .try_reserve_exact(length)
+        .map_err(|_| Unfolded { bytes: length })?;
     if negative {
         folded.push('-');
     }
@@ -487,6 +513,11 @@ pub(crate) fn try_nearest_double(token: &str) -> Result<f64, TryReserveError> {
     folded.push('.');
     folded.extend(rest);
     write!(folded, "0e{adjusted}").expect("a string takes every write");
+    debug_assert_eq!(
+        folded.len(),
+        length,
+        "the folded text fills its reservation"
+    );
     Ok(folded.parse().expect("a folded decimal parses as an f64"))
 }
 
