@@ -7,6 +7,7 @@ use std::path::Path;
 
 use super::{CATCH_CLASSES, PANIC, REPLAY_DIFFERS, test_source_panic};
 use crate::json::{self, Value};
+use crate::orderings::check_guard::KEYWORDS;
 use crate::rust_tokens::{self, Bracket, Kind, LiteralKind, Tokens};
 use crate::text::Text;
 
@@ -537,13 +538,16 @@ impl<'a> Source<'a> {
         })
     }
 
-    /// `expands` holds for a group that is a macro call's input or a `macro_rules` body.
+    /// `expands` holds for a group that is a macro call's input or a `macro_rules` body. A `!`
+    /// after a keyword, as in `if !(..)`, is a unary operator.
     fn expands(&self, at: usize) -> bool {
         let entries = self.tokens.entries();
         let (siblings, place) = (self.inside(entries[at].group()), entries[at].place());
         let back = |by: usize| place.checked_sub(by).map(|at| siblings[at]);
         let word = |by: usize, word: &str| back(by).is_some_and(|at| self.word(at) == word);
-        let named = back(2).is_some_and(|at| matches!(entries[at].kind(), Kind::Ident { .. }));
+        let named = back(2).is_some_and(|at| {
+            matches!(entries[at].kind(), Kind::Ident { .. }) && !KEYWORDS.contains(&self.word(at))
+        });
         word(1, "!") && named || word(2, "!") && word(3, "macro_rules")
     }
 
@@ -1132,7 +1136,18 @@ fn each_clause_of_the_statement_rule_decides_whether_a_return_leaves_its_functio
     let held = |plants: &[(&str, &str)]| {
         class_words(&plant(&live, plants), CATCH_CLASSES, PANIC, REPLAY_DIFFERS)
     };
-    let passing: [(&str, &[Plant]); 3] = [
+    let passing: [(&str, &[Plant]); 4] = [
+        (
+            "a group behind a ! that follows a keyword is the operand of a unary !",
+            &[
+                (SUMMARY, "let summary = if !(match &self.run {"),
+                (
+                    SUMMARY_END,
+                    "None => return Ending::Suspect(\"no terminal\".into()),\n        })\n        \
+                     .counts\n        {\n            return Ending::Pass;\n        };",
+                ),
+            ],
+        ),
         (
             "a sibling => starts a statement",
             &[
