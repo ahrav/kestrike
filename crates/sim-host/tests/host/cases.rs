@@ -1321,13 +1321,19 @@ fn a_wait_on_a_refused_runner_fails_with_its_exit_and_its_refusal() {
         case.current()["stints"] == 1 && case.health_now()["phase"] == "sweeping"
     });
     let mut second = case.start();
+    let second_pid = u64::from(second.id());
     let entered = Instant::now();
     let error = case
         .awaits(&mut second, "a second sweep", |case| {
-            case.events("sweep", "start").len() >= 2
+            case.events("sweep", "start")
+                .iter()
+                .any(|entry| entry["parent"] == second_pid)
         })
         .expect_err("a refused runner exits before a sweep");
-    assert!(entered.elapsed() < WAIT, "the wait ended at the exit");
+    assert!(
+        entered.elapsed() < WAIT,
+        "the wait ended at the exit: {error}"
+    );
     let refusal = format!(
         "the process ended with exit status: 2 before a second sweep; its standard error:\n\
          sim-host run: another runner holds {}\n",
