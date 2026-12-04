@@ -83,7 +83,10 @@ fn unheld<T>(mut step: impl FnMut() -> Result<T, String>) -> Result<T, String> {
     let began = Instant::now();
     loop {
         match step() {
-            Err(refused) if refused == held && began.elapsed() < HELD => {
+            Err(refused) if refused == held => {
+                if began.elapsed() >= HELD {
+                    return Err(format!("{refused}, and stayed so for {HELD:?}"));
+                }
                 std::thread::sleep(Duration::from_millis(1));
             }
             done => return done,
@@ -891,21 +894,25 @@ fn fill_ends_where_the_owner_refuses_and_check_where_no_owner_answers() {
     let pattern = pattern();
     let (warm, refused) = cycle.tenure(&mut rig, End::Clean, |call| {
         let call = call.unwrap();
+        let held = std::fs::read(cycle.dir().join(LEDGER)).unwrap();
+        let mut counted = Counted(0);
         let again = unheld(|| {
             fill(
-                &mut *call,
+                &mut counted,
                 cycle.dir(),
                 (&header(&cycle.base), cycle.session()),
                 &pattern,
             )
         });
-        assert!(again.unwrap_err().contains("written once"));
+        let once = "the ledger holds acts: a cycle's pattern is written once";
+        assert_eq!((again, counted.0), (Err(once.to_owned()), 0));
+        assert_eq!(std::fs::read(cycle.dir().join(LEDGER)).unwrap(), held);
         let mut other = cycle.base.clone();
         other.run = "made-run-2".to_owned();
         let another = unheld(|| Book::open(cycle.dir(), &header(&other)).map(drop));
         let form = "the ledger is of another form, run, cycle, seed or key count";
         assert_eq!(another, Err(form.to_owned()));
-        let held = std::fs::read(cycle.dir().join(LEDGER)).unwrap();
+        assert_eq!(std::fs::read(cycle.dir().join(LEDGER)).unwrap(), held);
         std::fs::remove_file(cycle.dir().join(LEDGER)).unwrap();
         let refused = fill(
             call,
@@ -2714,6 +2721,37 @@ impl Call for Counted {
             replied: Replied::Acked,
         })
     }
+}
+
+#[test]
+fn a_held_ledger_is_opened_once_its_lock_ends_and_refused_where_the_lock_stays() {
+    let scratch = Scratch::new();
+    let (dir, header) = (scratch.path(), header(&base(scratch.path())));
+    drop(Book::create(dir, &header).unwrap());
+    let copy = std::fs::File::open(dir.join(LEDGER)).unwrap();
+    let lock = || copy.try_lock().map_err(lock_refusal);
+    unheld(lock).unwrap();
+    let open = || Book::open(dir, &header).map(drop);
+    assert_eq!(open(), Err("the ledger has another writer".to_owned()));
+    let tries = Cell::new(0u32);
+    let ended = unheld(|| {
+        tries.set(tries.get() + 1);
+        if tries.get() == 3 {
+            copy.unlock().unwrap();
+        }
+        open()
+    });
+    assert_eq!((ended, tries.get()), (Ok(()), 3));
+    let other = unheld(|| {
+        tries.set(tries.get() + 1);
+        Err::<(), _>("another refusal".to_owned())
+    });
+    assert_eq!((other, tries.get()), (Err("another refusal".to_owned()), 4));
+    unheld(lock).unwrap();
+    let began = Instant::now();
+    let stayed = "the ledger has another writer, and stayed so for 2s";
+    assert_eq!(unheld(open), Err(stayed.to_owned()));
+    assert!(began.elapsed() >= HELD);
 }
 
 #[test]
