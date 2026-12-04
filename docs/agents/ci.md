@@ -2768,7 +2768,7 @@ require:
   On a host other than Linux the row prints that the cases run on Linux alone
   and runs nothing.
 
-The three rows that run Rust cases name their inputs by one rule: the row's
+The four rows that run Rust cases name their inputs by one rule: the row's
 own modules and tool root, the directories its cases and their support are
 written in, the files those cases read from the tree, and the directories of
 the helper through which its cases start a test executable again, as the row's
@@ -2776,7 +2776,13 @@ test executables compile them. The library's
 unit cases compile `crates/kestrike-tools/src/restart/`, which takes six files
 of `crates/kestrike-tools/tests/restart/` by path, so the links row and the
 game-day row, which run with `--lib`, name both directories, and the host stop
-row, which runs the `tools` test executable alone, names the second. A library
+row, which runs the `tools` test executable alone, names the second. The suite
+row runs the `tools` test executable alone as well. Its lists hold the tool's
+root directory `crates/kestrike-tools/src/tools/suite_with_selection/`, its
+cases' directory `crates/kestrike-tools/tests/suite_with_selection/` and the
+four files those cases read from the tree: the selection judge and the
+inventory, the registry and the catalog that judge loads. Its cases start the
+tool's binary and the stand-ins they write, so the lists end there. A library
 module outside those lists that the cases compile against (`text`, `json`,
 `paths` and the like) selects no row of cases: the `workspace` job runs every
 case of the crate on a change to it once its workflow is enabled, and no CI
