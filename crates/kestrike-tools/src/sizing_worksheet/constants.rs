@@ -320,7 +320,8 @@ pub fn declared(
 /// that holds a regular file `Cargo.toml`; without one the table is empty. Each read of a file
 /// stands under the blob limit of `sources`. The table holds the files that [`walked`] finds: a
 /// directory whose listing fails with `EACCES` or `EPERM` adds no file, and a kind query that
-/// fails with one of them ends the descent of its directory at that entry.
+/// fails with one of them ends the descent of its directory at that entry, as does a symlink
+/// whose target's status fails with one of them.
 ///
 /// # Errors
 ///
@@ -340,7 +341,7 @@ fn crate_constants(
     }
     let named = Text::from("Rust source");
     let mut holders = Holders::new();
-    for (names, file) in walked(&directory, listed, fs::DirEntry::file_type)? {
+    for (names, file) in walked(&directory, listed, fs::DirEntry::file_type, fs::metadata)? {
         let data = read_file(&file, Form::Path, &named, Some(sources.blob_limit()))?;
         let mut held = shown.clone();
         for name in &names {
@@ -420,10 +421,13 @@ fn listed(folder: &Path) -> io::Result<Vec<fs::DirEntry>> {
 /// `walked` returns each regular file, links followed, whose name ends in `.rs` in `directory`
 /// and in the directories below it, with its names below `directory`, sorted by those names.
 /// `list` returns the entries of a directory, and `walked` iterates over them in the returned order.
-/// `kind` reports a symlink as a symlink. On entering a directory the walk lists it once and tests
+/// `kind` reports a symlink as a symlink, and `status` returns a path's status, links followed.
+/// On entering a directory the walk lists it once and tests
 /// each `.rs` name of the listing for a regular file. It then asks `kind` for each entry of the
 /// listing and walks an entry whose kind is a directory, with every directory below it, before it
-/// asks for the next entry. A `kind` error of `EACCES` or `EPERM` ends the walk of the directory
+/// asks for the next entry. For an entry whose kind is a symlink the walk asks `status` and stays
+/// out of the entry. A `kind` error of `EACCES` or `EPERM`, or such an error of `status`, ends the
+/// walk of the directory
 /// that holds the entry, and the walk goes on with the next entry of the directory above. If
 /// listing a directory fails with `EACCES` or `EPERM`, the walk skips that directory.
 ///
@@ -436,7 +440,9 @@ fn walked(
     directory: &Path,
     list: impl Fn(&Path) -> io::Result<Vec<fs::DirEntry>>,
     kind: impl Fn(&fs::DirEntry) -> io::Result<fs::FileType>,
+    status: impl Fn(PathBuf) -> io::Result<fs::Metadata>,
 ) -> Result<Vec<(Vec<Text>, PathBuf)>, Refusal> {
+    let refused = |error: &io::Error| error.kind() == io::ErrorKind::PermissionDenied;
     let fault = |error: io::Error, path: &Path| {
         Refusal::fault(text!(
             Text::from_os(path.as_os_str()).repr(),
@@ -451,7 +457,7 @@ fn walked(
         if let Some((folder, names)) = entered.take() {
             let entries = match list(&folder) {
                 Ok(entries) => entries,
-                Err(error) if error.kind() == io::ErrorKind::PermissionDenied => continue,
+                Err(error) if refused(&error) => continue,
                 Err(error) => return Err(fault(error, &folder)),
             };
             for entry in &entries {
@@ -471,15 +477,20 @@ fn walked(
             frames.pop();
             continue;
         };
-        match kind(&entry).map(|kind| kind.is_dir()) {
-            Ok(true) => {
+        match kind(&entry) {
+            Ok(kind) if kind.is_dir() => {
                 let mut inner = names.clone();
                 inner.push(Text::from_os(&entry.file_name()));
                 entered = Some((entry.path(), inner));
             }
-            Ok(false) => {}
+            Ok(kind) if kind.is_symlink() => {
+                if status(entry.path()).is_err_and(|error| refused(&error)) {
+                    frames.pop();
+                }
+            }
+            Ok(_) => {}
             Err(error) if crate::ownership::ignored(&error) => {}
-            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            Err(error) if refused(&error) => {
                 frames.pop();
             }
             Err(error) => return Err(fault(error, &entry.path())),
@@ -776,7 +787,8 @@ fn value(
 /// production declaration of its last name among the files of the declaring file's crate, each one
 /// declaration deeper. The crate's files are those its walk finds: the walk skips a directory whose
 /// listing fails with `EACCES` or `EPERM`, and a query for an entry's kind that fails with one of
-/// them ends the descent of that entry's directory there. The crate's table files a name that starts with an ASCII upper-case letter
+/// them ends the descent of that entry's directory there, as does a symlink whose target's status
+/// fails with one of them. The crate's table files a name that starts with an ASCII upper-case letter
 /// and continues with ASCII upper-case letters, digits and `_`, so a path whose last name has
 /// another form has no value. A path of declarations holds at most eight of them and at most 200
 /// parentheses open at once, and each value text holds at most
