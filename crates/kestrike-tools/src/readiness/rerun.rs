@@ -6,10 +6,12 @@
 //! scratch directory exists, [`rerun`] attempts to remove it before every return, and a failed removal
 //! replaces the result with a fault. A signal that ends this process during the wait on the child
 //! leaves the scratch directory in place. Each of the child's two output streams goes to a file that
-//! has no name by the time the child starts: [`rerun`] opens the file as an anonymous file of the
-//! scratch directory and, where that open fails, creates it exclusively under a fresh name there and
-//! unlinks the name. The scratch directory holds `build`, `catalog.json`, `profiles.json` and what the
-//! child writes there.
+//! [`rerun`] opens before the child starts: as an anonymous file of the scratch directory or, where
+//! that open fails, as a file it creates exclusively under a fresh name there and unlinks. The
+//! creation's name is gone when the child starts. A file system that renames an open file on unlink,
+//! as an NFS client does, keeps the renamed entry in the scratch directory until the file's last
+//! close. Beside such an entry, the scratch directory holds `build`, `catalog.json`, `profiles.json`
+//! and what the child writes there.
 //! [`ended`] reads the results of a child that has already ended.
 
 use std::ffi::{OsStr, OsString};
@@ -625,9 +627,11 @@ fn unnamed(scratch: &Path) -> io::Result<File> {
 }
 
 /// `capture` returns a file for one output stream of the child. The file comes from `first(scratch)`
-/// on success; [`rerun`]'s `first` is [`unnamed`], whose file is anonymous. On any error of `first`,
-/// `capture` returns the result of [`unlinked`], which creates the file under a fresh name in
-/// `scratch` and removes that name before it returns the file.
+/// on success; [`rerun`]'s `first` is [`unnamed`], whose file is anonymous. `capture` makes its
+/// second attempt on any error of `first`, because the error number of an unsupported anonymous open
+/// varies by kernel and file system: it drops that error and returns the result of [`unlinked`],
+/// which creates the file under a fresh name in `scratch` and unlinks that name before it returns
+/// the file. A fault of the second attempt holds the second attempt's error.
 fn capture(scratch: &Path, first: &dyn Fn(&Path) -> io::Result<File>) -> Result<File, Refusal> {
     match first(scratch) {
         Ok(file) => Ok(file),
@@ -638,13 +642,17 @@ fn capture(scratch: &Path, first: &dyn Fn(&Path) -> io::Result<File>) -> Result<
 /// `unlinked` creates a file in `scratch` under `output-` and eight letters that `letters` draws, with
 /// `O_CREAT`, `O_EXCL` and `O_NOFOLLOW` and requested mode 0600, and draws a new name while one is
 /// taken, so every successful open creates a new entry. It returns the creating descriptor once
-/// `unlink` has removed the name; the filesystem reclaims the file when its last descriptor closes.
+/// `unlink` has returned success for the name. `unlinked` relies on that result alone: where `unlink`
+/// removes the file's one name, the filesystem reclaims the file when its last descriptor closes, and
+/// where the file system renames an open file on unlink, the renamed entry stays in `scratch` until
+/// that close.
 ///
 /// # Errors
 ///
 /// `unlinked` returns a [`Refusal::fault`] with the error of a failed draw or of a creation that fails
 /// with another error than a taken name, and one if 10,000 names are all taken. If `unlink` fails,
-/// `unlinked` closes the descriptor and returns a fault with that error; the entry stays in `scratch`.
+/// `unlinked` returns a fault with that error and closes the descriptor as it returns; the entry stays
+/// in `scratch`.
 fn unlinked(
     scratch: &Path,
     letters: impl FnMut(&mut [u8]) -> io::Result<()>,
@@ -659,29 +667,18 @@ fn unlinked(
             .custom_flags(libc::O_NOFOLLOW)
             .open(path)
     };
-    let unmade = |reason: &str| {
-        Refusal::fault(text!(
-            "an output file in ",
-            Text::from_os(scratch.as_os_str()).repr(),
-            " cannot be made: ",
-            reason
-        ))
-    };
+    let unmade =
+        |error: &io::Error| failed("an output file in ", scratch, " cannot be made: ", error);
     let (path, file) =
         fresh(OUTPUT_PREFIX, scratch, letters, create).map_err(|error| match error {
-            TempDirError::Create(error) => unmade(&strerror(error.error())),
-            TempDirError::Random(error) => unmade(&strerror(&error)),
-            TempDirError::Exhausted => unmade("no usable temporary file name found"),
+            TempDirError::Create(error) => unmade(error.error()),
+            TempDirError::Random(error) => unmade(&error),
+            TempDirError::Exhausted => {
+                unmade(&io::Error::other("no usable temporary file name found"))
+            }
         })?;
-    if let Err(error) = unlink(&path) {
-        drop(file);
-        return Err(failed(
-            "the output file ",
-            &path,
-            " cannot be unlinked: ",
-            &error,
-        ));
-    }
+    unlink(&path)
+        .map_err(|error| failed("the output file ", &path, " cannot be unlinked: ", &error))?;
     Ok(file)
 }
 

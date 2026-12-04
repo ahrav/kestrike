@@ -2733,10 +2733,10 @@ fn a_scratch_file_holds_a_value_nested_to_the_readers_depth() {
     }
 }
 
-fn refusing(calls: &std::cell::Cell<u64>) -> impl Fn(&Path) -> io::Result<File> + '_ {
+fn refusing(calls: &std::cell::Cell<u64>, number: i32) -> impl Fn(&Path) -> io::Result<File> + '_ {
     move |_| {
         calls.set(calls.get() + 1);
-        Err(io::Error::from_raw_os_error(libc::EOPNOTSUPP))
+        Err(io::Error::from_raw_os_error(number))
     }
 }
 
@@ -2744,11 +2744,13 @@ const NAMED_ROLE: &str = "KESTRIKE_TOOLS_READINESS_RERUN_NAMED_ROLE";
 const NAMED_STARTED: &str = "KESTRIKE_TOOLS_READINESS_RERUN_NAMED_STARTED";
 
 /// The stand-in writes to `$0.seen` the entries of the scratch directory and, for each of its two
-/// output streams, the mode and the link count of the stream's file and that file's link text with
-/// the scratch directory's path stripped. It prints an image line, writes a refusal and exits with 2.
+/// output streams, three lines: the mode and the link count of the stream's file, its device and
+/// inode numbers, and its link text with the scratch directory's path stripped. It prints an image
+/// line, writes a refusal and exits with 2.
 const NAMED_BODY: &str = "for arg do\n  case $arg in --record=*) record=${arg#--record=} ;; esac\ndone\n\
      d=${record%/*}\nexec 3> \"$0.seen\"\nls -A \"$d\" >&3\nfor n in 1 2; do\n  \
-     stat -L -c '%a %h' /proc/$$/fd/$n >&3\n  l=$(readlink /proc/$$/fd/$n)\n  l=${l#\"$d\"/}\n  \
+     stat -L -c '%a %h' /proc/$$/fd/$n >&3\n  stat -L -c '%d %i' /proc/$$/fd/$n >&3\n  \
+     l=$(readlink /proc/$$/fd/$n)\n  l=${l#\"$d\"/}\n  \
      printf '%s\\n' \"$l\" >&3\ndone\nexec 3>&-\n\
      printf 'sha256 efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef\\n'\n\
      echo 'gameday-judge: the stand-in refuses; no record written' >&2\nexit 2\n";
@@ -2760,10 +2762,11 @@ fn named_input(top: &Path) {
     put(&top.join("stand-in.sh"), NAMED_BODY.as_bytes());
 }
 
-/// The role reruns twice over one stand-in, first with [`unnamed`] as the first open and then with
-/// [`refusing`]. It reports for each rerun the outcome, what the stand-in saw, or null where the
-/// stand-in wrote nothing, and the entries left in `target`, and then the count of the refusing
-/// open's calls.
+/// The role creates a control file in `target` with requested mode 0600 and removes it. It then
+/// reruns twice over one stand-in, first with [`unnamed`] as the first open and then with
+/// [`refusing`]. It reports the control file's mode, for each rerun the outcome, what the stand-in
+/// saw, or null where the stand-in wrote nothing, and the entries left in `target`, and then the
+/// count of the refusing open's calls.
 #[test]
 fn named_role() {
     if started_again(NAMED_STARTED).is_none() {
@@ -2775,8 +2778,18 @@ fn named_role() {
     let (evidence, target) = (text_of(&top.join("evidence")), top.join("target"));
     let environ = environ();
     let calls = std::cell::Cell::new(0);
-    let refusing = refusing(&calls);
-    let mut report = Vec::new();
+    let refusing = refusing(&calls, libc::EOPNOTSUPP);
+    let control = target.join("control");
+    let made = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&control)
+        .expect("the control file is made");
+    let status = made.metadata().expect("the control file has a status");
+    drop(made);
+    fs::remove_file(&control).expect("the control file is removed");
+    let mut report = vec![count(u64::from(status.permissions().mode() & 0o7777))];
     for refuses in [false, true] {
         let request = Request {
             unnamed: if refuses { &refusing } else { &unnamed },
@@ -2816,12 +2829,20 @@ fn the_named_role_runs_only_with_the_token_of_its_start() {
 /// the same result, which holds the digest the stand-in printed and the refusal it wrote: the
 /// stand-in writes each stream through a copy of the descriptor that made the stream's file, and
 /// the rerun reads it through that descriptor. While the stand-in runs, the scratch directory lists
-/// `build` and the two JSON files alone, and each stream's file has a link count of 0. Under umask 0
-/// the file's mode is the requested 0600. Under umask 0777 the mode is 0, so an open of the file by
-/// its name fails for a user the mode binds.
+/// `build` and the two JSON files alone, the two streams' files differ in their inode, and each has
+/// a link count of 0 and the mode of the role's control file, which grants no bit outside 0600.
+/// Under umask 0 that mode is the requested 0600. Under umask 0777 with no default ACL it is 0, so
+/// an open of the file by its name fails for a user the mode binds.
 #[test]
 fn a_capture_file_created_by_name_has_no_name_while_the_child_runs() {
-    for (mask, status) in [("0", "600 0"), ("0777", "0 0")] {
+    fn numbered(name: &str) -> bool {
+        !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_digit())
+    }
+    fn drawn(name: &str) -> bool {
+        let letter = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_';
+        name.len() == 8 && name.bytes().all(letter)
+    }
+    for mask in ["0", "0777"] {
         let scratch = Scratch::new("readiness-rerun");
         named_input(&scratch.0);
         let masked = format!("umask {mask}; exec \"$@\"");
@@ -2834,39 +2855,56 @@ fn a_capture_file_created_by_name_has_no_name_while_the_child_runs() {
         );
         let image = Value::String(Text::from(FILES_IMAGE));
         let ran = outcome(Ok(with_image(sentence, image)));
-        let [control, named, calls] = items(&reported) else {
-            panic!("the role reports two reruns and a count: {reported:?}");
+        let [mode, control, named, calls] = items(&reported) else {
+            panic!("the role reports a mode, two reruns and a count: {reported:?}");
         };
-        assert_eq!(calls, &count(2), "umask {mask}");
-        for (rerun, prefix) in [(control, "#"), (named, "output-")] {
+        let mode = number(mode);
+        assert_eq!(
+            mode & !0o600,
+            0,
+            "umask {mask}: the control's mode {mode:o}"
+        );
+        if mask == "0" {
+            assert_eq!(mode, 0o600, "the control's mode under umask 0");
+        }
+        let status = format!("{mode:o} 0");
+        let shapes = [
+            (control, "#", numbered as fn(&str) -> bool),
+            (named, "output-", drawn),
+        ];
+        for (rerun, lead, shaped) in shapes {
             let [result, saw, left] = items(rerun) else {
                 panic!("a rerun reports three values: {rerun:?}");
             };
-            assert_eq!(result, &ran, "umask {mask}, {prefix}");
-            assert_eq!(left, &Value::Array(Vec::new()), "umask {mask}, {prefix}");
+            assert_eq!(result, &ran, "umask {mask}, {lead}");
+            assert_eq!(left, &Value::Array(Vec::new()), "umask {mask}, {lead}");
             let saw: Vec<&str> = plain(saw).lines().collect();
-            let [entries @ .., out_status, out, err_status, err] = &saw[..] else {
+            let [
+                entries @ ..,
+                out_status,
+                out_file,
+                out,
+                err_status,
+                err_file,
+                err,
+            ] = &saw[..]
+            else {
                 panic!("the stand-in saw {saw:?}");
             };
             assert_eq!(entries, ["build", "catalog.json", "profiles.json"]);
-            assert_eq!([*out_status, *err_status], [status; 2], "umask {mask}");
-            assert_ne!(out, err, "the two streams share one file");
+            assert_eq!([*out_status, *err_status], [&status; 2], "umask {mask}");
+            assert_ne!(out_file, err_file, "the two streams share one file");
             for link in [out, err] {
                 let name = link
                     .strip_suffix(" (deleted)")
-                    .and_then(|name| name.strip_prefix(prefix))
-                    .unwrap_or_else(|| panic!("umask {mask}: a stream's file is {link}"));
-                let drawn = name.len() == 8
-                    && name.bytes().all(|byte| {
-                        byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_'
-                    });
-                let numbered = !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_digit());
+                    .and_then(|name| name.strip_prefix(lead));
                 assert!(
-                    if prefix == "#" { numbered } else { drawn },
+                    name.is_some_and(shaped),
                     "umask {mask}: a stream's file is {link}"
                 );
             }
         }
+        assert_eq!(calls, &count(2), "umask {mask}");
     }
 }
 
@@ -2877,6 +2915,7 @@ fn drawing<'a>(
     let mut turn = letters.iter().cycle();
     move |name| {
         draws.set(draws.get() + 1);
+        assert!(draws.get() <= 10_000, "a draw past the 10,000th");
         name.fill(*turn.next().expect("a letter is given"));
         Ok(())
     }
@@ -2888,19 +2927,97 @@ fn drawing<'a>(
 fn held(path: &Path) -> usize {
     let named = path.as_os_str().as_bytes();
     let gone = [named, b" (deleted)"].concat();
-    fs::read_dir("/proc/self/fd")
-        .expect("the descriptors are listed")
-        .filter_map(|entry| fs::read_link(entry.ok()?.path()).ok())
-        .filter(|link| {
-            let link = link.as_os_str().as_bytes();
-            link == named || link == gone
-        })
-        .count()
+    let mut held = 0;
+    for entry in fs::read_dir("/proc/self/fd").expect("the descriptors are listed") {
+        let entry = entry.expect("a descriptor is listed").path();
+        let link = match fs::read_link(&entry) {
+            Ok(link) => link,
+            // Another test thread closed this descriptor behind the listing.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => panic!("{} is read: {error}", entry.display()),
+        };
+        let link = link.as_os_str().as_bytes();
+        held += usize::from(link == named || link == gone);
+    }
+    held
+}
+
+/// `Watch` queues an event for each open and each close of an entry of one directory. The queue
+/// merges an event into an identical event queued just before it, so a second open of an entry
+/// reads as an event of its own once a close stands between the two.
+struct Watch(File);
+
+impl Watch {
+    fn of(directory: &Path) -> Self {
+        use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
+        let name = std::ffi::CString::new(directory.as_os_str().as_bytes())
+            .expect("a path without a NUL byte");
+        // SAFETY: `inotify_init1` takes these flags by value and returns a new descriptor that the
+        // caller owns.
+        let queue = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+        assert!(queue >= 0, "inotify_init1: {}", io::Error::last_os_error());
+        // SAFETY: `queue` is the open descriptor that `inotify_init1` returned, owned here alone.
+        let queue = unsafe { OwnedFd::from_raw_fd(queue) };
+        let events = libc::IN_OPEN | libc::IN_CLOSE;
+        // SAFETY: `queue` is open, and `name` is a NUL-terminated string that outlives the call.
+        let watch = unsafe { libc::inotify_add_watch(queue.as_raw_fd(), name.as_ptr(), events) };
+        assert!(
+            watch >= 0,
+            "inotify_add_watch: {}",
+            io::Error::last_os_error()
+        );
+        Self(File::from(queue))
+    }
+
+    /// `events` reads the queue until a read returns `WouldBlock` and returns, in queue order,
+    /// `open` or `close` for each event of the file `entry`. It drops the events of other entries:
+    /// the kernel queues the close of a file that a case wrote earlier once a child that another
+    /// test thread forked gives up its copy of the descriptor.
+    ///
+    /// # Panics
+    ///
+    /// A read fails with another error, or an event's mask contains `IN_Q_OVERFLOW`.
+    fn events(&mut self, entry: &str) -> Vec<&'static str> {
+        let head = std::mem::size_of::<libc::inotify_event>();
+        let (mut events, mut records) = (Vec::new(), vec![0_u8; 1 << 12]);
+        loop {
+            let read = match self.0.read(&mut records) {
+                Ok(read) => read,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return events,
+                Err(error) => panic!("the watch's queue reads: {error}"),
+            };
+            let mut at = 0;
+            while at < read {
+                let field = |offset: usize| {
+                    let bytes = &records[at + offset..at + offset + 4];
+                    u32::from_ne_bytes(bytes.try_into().expect("four bytes"))
+                };
+                let mask = field(std::mem::offset_of!(libc::inotify_event, mask));
+                let length = field(std::mem::offset_of!(libc::inotify_event, len));
+                let length = usize::try_from(length).expect("a name length fits in usize");
+                assert!(
+                    mask & libc::IN_Q_OVERFLOW == 0,
+                    "the watch's queue overflowed"
+                );
+                let name = &records[at + head..at + head + length];
+                let end = name.iter().position(|&byte| byte == 0).unwrap_or(length);
+                if mask & libc::IN_ISDIR == 0 && &name[..end] == entry.as_bytes() {
+                    events.push(if mask & libc::IN_OPEN == 0 {
+                        "close"
+                    } else {
+                        "open"
+                    });
+                }
+                at += head + length;
+            }
+        }
+    }
 }
 
 /// [`unlinked`] creates its file exclusively, so an entry at a drawn name keeps its content. At unlink
-/// time, the new file is an empty regular file with one descriptor of this process on it. The
-/// returned descriptor reads what a copy of it wrote.
+/// time, the new file is an empty regular file with one descriptor of this process on it, and the
+/// directory's watch has queued one open of the new name and no close. The returned descriptor
+/// reads what a copy of it wrote.
 #[test]
 fn a_taken_name_stays_as_it_stands_and_the_next_free_name_is_created_and_unlinked() {
     let scratch = Scratch::new("readiness-rerun");
@@ -2908,18 +3025,21 @@ fn a_taken_name_stays_as_it_stands_and_the_next_free_name_is_created_and_unlinke
         ["a", "b", "c"].map(|letter| scratch.0.join(format!("output-{}", letter.repeat(8))));
     put(&taken, b"planted\n");
     symlink("absent", &linked).expect("the link is made");
+    let mut watch = Watch::of(&scratch.0);
     let draws = std::cell::Cell::new(0);
     let unlinks = std::cell::RefCell::new(Vec::new());
     let unlink = |path: &Path| {
         let status = fs::symlink_metadata(path)?;
-        let seen = (path.to_owned(), status.is_file(), status.len(), held(path));
-        unlinks.borrow_mut().push(seen);
+        let seen = (path.to_owned(), status.is_file(), status.len());
+        unlinks
+            .borrow_mut()
+            .push((seen, held(path), watch.events("output-cccccccc")));
         fs::remove_file(path)
     };
     let file =
         unlinked(&scratch.0, drawing(b"abc", &draws), unlink).expect("the third name is free");
     assert_eq!(draws.get(), 3);
-    assert_eq!(unlinks.into_inner(), [(free, true, 0, 1)]);
+    assert_eq!(unlinks.into_inner(), [((free, true, 0), 1, vec!["open"])]);
     assert_eq!(fs::read(&taken).expect("the file reads"), b"planted\n");
     assert_eq!(
         fs::read_link(&linked).expect("the link stands"),
@@ -2959,13 +3079,78 @@ fn a_failed_unlink_is_a_fault_that_closes_the_file() {
     assert_eq!(draws.get(), 2);
 }
 
-/// The first open fails with `EOPNOTSUPP` in both arms and, in the tested arm, removes the scratch
-/// directory first, so the creation by name fails with `ENOENT`. The fault's sentence holds the
-/// creation's error, the first open has one call and the stand-in stays unstarted. In the control
-/// arm the creation by name succeeds for both files and the stand-in runs.
+fn link_count_and_identity(file: &File) -> (u64, (u64, u64)) {
+    use std::os::unix::fs::MetadataExt as _;
+    let status = file.metadata().expect("the file has a status");
+    (status.nlink(), (status.dev(), status.ino()))
+}
+
+/// With a first open that fails, [`capture`] returns each file with a link count of 0 and leaves the
+/// scratch directory empty, so both names are gone when the second capture returns, ahead of any
+/// child. The two files differ in their inode. In the control, whose unlink reports success and
+/// leaves the name, the directory lists the entry and the file's link count is 1.
+#[test]
+fn a_capture_returns_its_file_with_its_name_unlinked() {
+    let scratch = Scratch::new("readiness-rerun");
+    let calls = std::cell::Cell::new(0);
+    let refusing = refusing(&calls, libc::EOPNOTSUPP);
+    let out = capture(&scratch.0, &refusing).expect("the first file is created by name");
+    let err = capture(&scratch.0, &refusing).expect("the second file is created by name");
+    assert_eq!(calls.get(), 2);
+    assert_eq!(names_in(&scratch.0), Vec::<String>::new());
+    let (out, err) = (link_count_and_identity(&out), link_count_and_identity(&err));
+    assert_eq!((out.0, err.0), (0, 0));
+    assert_ne!(out.1, err.1, "the two captures share one file");
+    let draws = std::cell::Cell::new(0);
+    let kept = unlinked(&scratch.0, drawing(b"a", &draws), |_| Ok(()));
+    let kept = kept.expect("the control returns its file");
+    assert_eq!(names_in(&scratch.0), ["output-aaaaaaaa"]);
+    assert_eq!(link_count_and_identity(&kept).0, 1);
+}
+
+/// Two files created one after the other under one drawn name, each unlinked by `fs::remove_file`,
+/// are both open under the link text of that name and have distinct inodes.
+#[test]
+fn two_files_unlinked_from_one_name_are_two_files() {
+    let scratch = Scratch::new("readiness-rerun");
+    let draws = std::cell::Cell::new(0);
+    let [first, second] = [(); 2].map(|()| {
+        let unlink = |path: &Path| fs::remove_file(path);
+        unlinked(&scratch.0, drawing(b"a", &draws), unlink).expect("the name is free")
+    });
+    let path = scratch.0.join("output-aaaaaaaa");
+    assert_eq!((draws.get(), held(&path), stands(&path)), (2, 2, false));
+    let (first, second) = (
+        link_count_and_identity(&first),
+        link_count_and_identity(&second),
+    );
+    assert_eq!((first.0, second.0), (0, 0));
+    assert_ne!(first.1, second.1);
+}
+
+/// [`unlinked`] relies on the result of its unlink alone. An unlink that renames the entry inside
+/// the scratch directory and reports success, as a file system does that keeps an unlinked open
+/// file under another name, gives the file with a link count of 1 and the renamed entry in place.
+#[test]
+fn an_unlink_that_renames_the_entry_and_reports_success_leaves_the_renamed_entry() {
+    let scratch = Scratch::new("readiness-rerun");
+    let draws = std::cell::Cell::new(0);
+    let hidden = scratch.0.join(".hidden");
+    let renaming = |path: &Path| fs::rename(path, &hidden);
+    let file = unlinked(&scratch.0, drawing(b"a", &draws), renaming);
+    let file = file.expect("the unlink reports success");
+    assert_eq!(names_in(&scratch.0), [".hidden"]);
+    assert_eq!((link_count_and_identity(&file).0, held(&hidden)), (1, 1));
+}
+
+/// The first open returns `EISDIR` in every arm. Removing the scratch directory on its call 1 or 2
+/// makes that stream's creation by name fail with `ENOENT`. The fault's sentence reports `ENOENT`,
+/// which distinguishes the creation's error from `EISDIR`, and stream setup stops at the failing
+/// creation, before the child starts. In the control, the creation by name succeeds for both files
+/// and the stand-in runs.
 #[test]
 fn a_failed_creation_by_name_is_a_fault_with_its_own_error_ahead_of_the_child() {
-    for removes in [false, true] {
+    for removing in [None, Some(1), Some(2)] {
         let bench = Bench::new();
         let command = bench.launcher(&format!("{STARTING}exit 0\n"));
         let (program, words) = command.split_first().expect("the launcher has words");
@@ -2973,9 +3158,9 @@ fn a_failed_creation_by_name_is_a_fault_with_its_own_error_ahead_of_the_child() 
         let made = bench.scratch.0.join("made");
         folder(&made);
         let calls = std::cell::Cell::new(0);
-        let refusing = refusing(&calls);
+        let refusing = refusing(&calls, libc::EISDIR);
         let first = |scratch: &Path| {
-            if removes {
+            if removing == Some(calls.get() + 1) {
                 fs::remove_dir_all(scratch)?;
             }
             refusing(scratch)
@@ -2985,21 +3170,20 @@ fn a_failed_creation_by_name_is_a_fault_with_its_own_error_ahead_of_the_child() 
             ..request(&bench.target, &command, &evidence, &environ)
         };
         let result = inside(&request, program, words, &made);
-        assert_eq!(stands(&bench.marker()), !removes);
-        if !removes {
+        assert_eq!(stands(&bench.marker()), removing.is_none(), "{removing:?}");
+        assert_eq!(calls.get(), removing.unwrap_or(2), "{removing:?}");
+        if removing.is_none() {
             assert_eq!(result.ok(), Some(exit_zero(&evidence)));
-            assert_eq!(calls.get(), 2);
             continue;
         }
         let refused = result.expect_err("the creation by name fails");
-        assert_eq!(refused.kind(), Kind::Fault);
+        assert_eq!(refused.kind(), Kind::Fault, "{removing:?}");
         let sentence = text!(
             "an output file in ",
             text_of(&made).repr(),
             " cannot be made: No such file or directory"
         );
-        assert_eq!(refused.sentence(), &sentence);
-        assert_eq!(calls.get(), 1);
+        assert_eq!(refused.sentence(), &sentence, "{removing:?}");
     }
 }
 
