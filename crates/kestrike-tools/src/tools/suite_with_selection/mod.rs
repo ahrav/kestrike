@@ -447,7 +447,8 @@ mod linux {
 
     /// Writes `line` to standard error in pieces of at most `PIPE_BUF` bytes, each where the stream takes
     /// data at once, as [`put`] writes its pieces: a pipe that takes data takes such a piece whole, so no
-    /// write waits. Where the stream takes no data, or a write fails, the rest of the line is dropped.
+    /// write waits. Where the stream takes no data, or a write fails or moves no byte, the rest of the line
+    /// is dropped.
     fn say(line: &str) {
         let mut left = line.as_bytes();
         while !left.is_empty() && takes() {
@@ -455,6 +456,7 @@ mod linux {
             // SAFETY: `piece` is a live slice, and the call reads at most `piece.len()` bytes from its start.
             let wrote = unsafe { libc::write(ERR, piece.as_ptr().cast(), piece.len()) };
             match usize::try_from(wrote) {
+                Ok(0) => return,
                 Ok(wrote) => left = &left[wrote..],
                 Err(_) if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted => {}
                 Err(_) => return,
