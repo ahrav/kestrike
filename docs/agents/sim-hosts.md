@@ -182,7 +182,7 @@ directory.
 
 `sim-host publish` fetches `main` every `--interval` seconds. For a head
 with no `commits/<sha>.json` it checks the head out detached, builds
-`campaign` with `cargo build --release -p campaign-supervisor`, runs
+`campaign` with `cargo build --locked --release -p campaign-supervisor`, runs
 `campaign sim archive` with `CARGO_PROFILE_DEV_OPT_LEVEL=3` (optimized,
 debug assertions on), stores the archive and the binary, writes the
 commit record and then replaces `current.json`. A write that finds its
@@ -199,7 +199,10 @@ with any code but 4 or 5, an archive whose build record's
 `record.provenance` does not name the head as its `revision` with `dirty`
 false and `untracked` 0, and an `archive.tar` past 5,000,000,000 bytes or a
 binary past 4 GiB publish nothing, and that head is tried again only after `main` moves or the
-publisher restarts. A `campaign sim archive` that exits 4 (a host fault)
+publisher restarts. Under `--locked` a head whose manifests ask for more
+than its tracked `Cargo.lock` holds is such a build: Cargo exits 101 and
+leaves the lock file as it is, so the checkout stays clean for the next
+head. A `campaign sim archive` that exits 4 (a host fault)
 or 5 (interrupted), a build step ended by a signal, one that outlives its
 wait, and a failed `git` or store call are tried again at the next
 interval. A checkout that a kill cut off

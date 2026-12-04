@@ -2015,17 +2015,14 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             .client
             .read::<VolumeRecord>(Key::Volume(read.value().active))?;
         nameable(active.value(), after.shard)?;
-        let activated = VolumeRecord {
-            shard: Some(after.shard),
-            ..spare.value().clone()
-        };
+        let shard = Some(after.shard);
+        let mut activated = spare.value().clone();
+        activated.shard = shard;
         self.client.replace(&spare, activated)?;
-        let displaced = VolumeRecord {
-            state: active.value().state.max(VolumeState::Active),
-            shard: Some(after.shard),
-            ..active.value().clone()
-        };
-        if displaced != *active.value() {
+        if active.value().state < VolumeState::Active || active.value().shard != shard {
+            let mut displaced = active.value().clone();
+            displaced.state = displaced.state.max(VolumeState::Active);
+            displaced.shard = shard;
             self.client.replace(&active, displaced)?;
         }
         let receipt = self.unheld(after.shard, after.active)?;
@@ -2121,8 +2118,13 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// [`ReconcileError::Conflict`], before any write, for a volume record short of active while the shard's
     /// receipt reads issued.
     pub fn retire(&mut self, shard: Shard, volume: VolumeId) -> Result<Retired, ReconcileError> {
-        let read = self.client.read::<VolumeRecord>(Key::Volume(volume))?;
-        let record = self.client.read::<ShardRecord>(Key::Shard(shard))?;
+        // Each read stays in the client's result and the step borrows it there. `?` on the result would move the
+        // `Read` to a second place on the stack, which copies the record's inline bytes, and the step only reads
+        // both records and hands them on by reference.
+        let read = self.client.read::<VolumeRecord>(Key::Volume(volume));
+        let read = read.as_ref().map_err(|&error| error)?;
+        let record = self.client.read::<ShardRecord>(Key::Shard(shard));
+        let record = record.as_ref().map_err(|&error| error)?;
         let retired = read.value().state >= VolumeState::Retired;
         if record.value().active == volume || (!retired && named(record.value(), volume)) {
             return Err(ReconcileError::Named);
@@ -2130,9 +2132,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         belongs(read.value(), shard)?;
         self.unissued(shard, read.value())?;
         if !retired {
-            self.write_retired(&read)?;
+            self.write_retired(read)?;
         }
-        self.settle_on(&record, volume)
+        self.settle_on(record, volume)
     }
 
     /// Removes the spare `request` names and retires it. The step reads the volume record before the shard record, as
@@ -2568,7 +2570,7 @@ fn serving<S: Store, L: WatermarkLog>(
 /// # Errors
 ///
 /// [`ReconcileError::ForeignVolume`] for a record that names another shard, and for one that names none.
-fn belongs(held: &VolumeRecord, shard: Shard) -> Result<(), ReconcileError> {
+pub(super) fn belongs(held: &VolumeRecord, shard: Shard) -> Result<(), ReconcileError> {
     match held.shard {
         Some(named) if named == shard => Ok(()),
         Some(_) | None => Err(ReconcileError::ForeignVolume),
@@ -2581,7 +2583,7 @@ fn belongs(held: &VolumeRecord, shard: Shard) -> Result<(), ReconcileError> {
 /// # Errors
 ///
 /// [`ReconcileError::ForeignVolume`] for a record that names another shard.
-fn nameable(held: &VolumeRecord, shard: Shard) -> Result<(), ReconcileError> {
+pub(super) fn nameable(held: &VolumeRecord, shard: Shard) -> Result<(), ReconcileError> {
     match held.shard {
         Some(named) if named != shard => Err(ReconcileError::ForeignVolume),
         Some(_) | None => Ok(()),
