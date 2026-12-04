@@ -73,21 +73,25 @@ pub(crate) enum Step {
     Closed { store: Option<StoreClass> },
 }
 
-/// After a due read, authority withdrawal takes precedence over the read result and yields
-/// [`SoakFailure::Withdrawn`]. While the tenure stands, `StoreError::Unavailable` maps to [`Step::Closed`].
+/// `read_step` sends a read when one is due, or when `superseded` is true: the handle answers [`Own::Superseded`]
+/// on the record basis. After a read, authority withdrawal takes precedence over the read result and yields
+/// [`SoakFailure::Withdrawn`]. While the tenure stands, `StoreError::Unavailable` yields [`Step::Closed`] when
+/// `superseded` is false and [`SoakFailure::Records`] when `superseded` is true.
 ///
 /// # Errors
 ///
 /// [`SoakFailure::Label`] when the handle lacks an enrolled read on the record basis, its enrolled read names
-/// another tenure, or the handle answers [`Own::Foreign`]; [`SoakFailure::Records`] when the handle's client read
-/// fails or the due read returns a store error other than `StoreError::Unavailable`; [`SoakFailure::Withdrawn`] on
-/// a read that withdrew the tenure.
+/// another tenure, the handle answers [`Own::Foreign`], or `superseded` is true and the read succeeds without a
+/// withdrawal; [`SoakFailure::Records`] when the handle's client read fails, the read returns a store error other
+/// than `StoreError::Unavailable`, or `superseded` is true and the read returns any store error;
+/// [`SoakFailure::Withdrawn`] on a read that withdrew the tenure.
 pub(crate) fn read_step<P: Platform, D: Disk>(
     volume: &mut Volume<'_, '_, P, D>,
     records: &mut Renewal<'_>,
 ) -> Result<Step, SoakFailure> {
-    enrolled_for(volume, records, false)?;
-    if !records.due(volume, 0) {
+    let superseded = enrolled_for(volume, records, false)? == Some(Own::Superseded)
+        && volume.window_basis() == Some(Basis::Record);
+    if !superseded && !records.due(volume, 0) {
         return Ok(Step::Idle);
     }
     let read = records.read(volume, 0);
@@ -95,10 +99,11 @@ pub(crate) fn read_step<P: Platform, D: Disk>(
         return Err(SoakFailure::Withdrawn { cause });
     }
     match read {
-        Err(error) if error != StoreError::Unavailable => Err(self::records(&error)),
+        Err(error) if superseded || error != StoreError::Unavailable => Err(self::records(&error)),
         Err(error) => Ok(Step::Closed {
             store: Some(StoreClass::from(&error)),
         }),
+        Ok(()) if superseded => Err(SoakFailure::Label),
         Ok(()) if window_open(volume) => Ok(Step::Renewed),
         Ok(()) => Ok(Step::Closed { store: None }),
     }

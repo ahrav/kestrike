@@ -103,12 +103,17 @@ thread_local! {
     /// `(n, at)`: the serving clock's `n`th reading from the arming sets the scene's time to `at` ahead of that
     /// reading.
     static STEP_AT: Cell<Option<(u32, u64)>> = const { Cell::new(None) };
+    /// The serving clock runs the hook just before its next sample.
+    static AT_READING: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
 }
 
 struct Stepped(OwnerClock);
 
 impl crate::storage::ServingClock for Stepped {
     fn now_us(&self) -> Option<u64> {
+        if let Some(step) = AT_READING.take() {
+            step();
+        }
         if let Some((n, at)) = STEP_AT.get() {
             if n <= 1 {
                 self.0.now.set(at);
@@ -2920,6 +2925,176 @@ fn unformatted_under_an_open_window(scene: &mut Scene<'_, '_, '_, '_>) {
     }
     assert!(unformatted(&scene.soak), "premise: unformatted");
     assert!(scene.soak.volume.record_window_open(), "premise: open");
+}
+
+/// Returns the later tenure's open and the handle's `sent_at`. The scene stands unformatted under an open window
+/// inside the report period, and the format's read of the shard record has answered for the later tenure.
+fn superseded_inside_the_period(
+    scene: &mut Scene<'_, '_, '_, '_>,
+    lock: &mut OwnerLock,
+) -> (Opened, Option<u64>) {
+    unformatted_under_an_open_window(scene);
+    let sent = scene.records.sent_at();
+    assert!(sent.is_some(), "premise: the first naming read was sent");
+    let successor = open(lock, &nvme()).unwrap();
+    scene.now.set(PERIOD - 1);
+    let kept = super::open::read_step(&mut scene.soak.volume, scene.records);
+    assert_eq!(
+        (kept, scene.records.sent_at()),
+        (Ok(super::open::Step::Idle), sent),
+        "premise: a handle that keeps its first match sends no read inside the period"
+    );
+    let formatted = super::open::format(&mut scene.soak.volume, Some(&mut *scene.records));
+    assert_eq!(formatted, Ok(()), "premise: the format reads the record");
+    assert_eq!(
+        scene.soak.volume.metadata_outcome(),
+        MetadataOutcome::Unformatted,
+        "premise: the format starts no RESET"
+    );
+    assert!(
+        !scene.records.due(&mut scene.soak.volume, 0),
+        "premise: no read is due"
+    );
+    assert!(
+        scene.soak.volume.record_window_open(),
+        "premise: the earlier tenure's window reads open"
+    );
+    (successor, sent)
+}
+
+#[test]
+fn a_later_tenure_the_ownership_check_read_withdraws_the_run_at_the_next_read_step_inside_the_period()
+ {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    let withdrawn = SoakFailure::Withdrawn {
+        cause: Cause::Flipped,
+    };
+    for turn in [false, true] {
+        let (state, mut lock) = scratch("reach-superseded-step");
+        let device = media(MEDIA);
+        let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
+            let (successor, sent) = superseded_inside_the_period(scene, lock);
+            let control = scene.soak.device.clone().unwrap();
+            let before = accepted_and_pending(&control);
+            if turn {
+                scene.step();
+                assert_eq!(scene.soak.failure(), Some(withdrawn), "the turn");
+            } else {
+                let step = super::open::read_step(&mut scene.soak.volume, scene.records);
+                assert_eq!(step, Err(withdrawn), "the step");
+            }
+            assert_eq!(
+                scene.records.sent_at(),
+                Some(PERIOD - 1),
+                "the naming read was sent at this step's sample, {sent:?} being the first read's"
+            );
+            assert_eq!(
+                scene.soak.volume.authority_withdrawal(),
+                Some(Cause::Flipped),
+                "the naming read's record supplies the cause"
+            );
+            assert!(
+                !scene.soak.volume.record_window_open(),
+                "the earlier tenure's window reads closed"
+            );
+            assert_eq!(
+                accepted_and_pending(&control),
+                before,
+                "the device takes no command: turn {turn}"
+            );
+            drop(successor);
+        })
+        .unwrap();
+        assert_eq!(run.writes, 0, "no root was written: turn {turn}, {run:?}");
+        if turn {
+            assert_eq!(run.failure, Some(withdrawn), "{run:?}");
+        }
+        assert_eq!(run.attempts.0, run.attempts.1 + 1, "the later tenure");
+        drop(lock);
+        remove(&state);
+    }
+}
+
+#[test]
+fn a_superseded_handle_whose_naming_read_finds_the_store_unavailable_ends_the_step_records() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    let (state, mut lock) = scratch("reach-superseded-unavailable");
+    let device = media(MEDIA);
+    let unavailable = SoakFailure::Records {
+        class: crate::failover::report::StoreClass::Unavailable,
+        error: crate::storage::store::StoreError::Unavailable,
+    };
+    run_over(&mut lock, &device, WINDOW, |scene, lock| {
+        let (successor, _) = superseded_inside_the_period(scene, lock);
+        let shard = lock.state_dir().join(super::STORE_DIR).join("shard-1");
+        AT_READING.set(Some(Box::new(move || {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(shard, std::fs::Permissions::from_mode(0o644)).unwrap();
+        })));
+        let step = super::open::read_step(&mut scene.soak.volume, scene.records);
+        let sampled = AT_READING.take().is_none();
+        shard_mode(lock, 0o600);
+        assert!(sampled, "the step sampled the clock for a naming read");
+        assert_eq!(
+            step,
+            Err(unavailable),
+            "the step ends with the read's error"
+        );
+        assert_eq!(
+            scene.soak.volume.authority_withdrawal(),
+            None,
+            "no record withdrew the tenure"
+        );
+        assert!(
+            !scene.soak.volume.record_window_open(),
+            "the failed read closed the window"
+        );
+        drop(successor);
+    })
+    .unwrap();
+    drop(lock);
+    remove(&state);
+}
+
+struct NamesAny;
+impl NamesAny {
+    fn planted() -> Self {
+        crate::storage::store::plant::NAMES_ANY.set(true);
+        Self
+    }
+}
+impl Drop for NamesAny {
+    fn drop(&mut self) {
+        crate::storage::store::plant::NAMES_ANY.set(false);
+    }
+}
+
+#[test]
+fn a_superseded_handle_whose_read_is_taken_as_naming_the_tenure_ends_the_step_label() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    let (state, mut lock) = scratch("reach-superseded-named");
+    let device = media(MEDIA);
+    run_over(&mut lock, &device, WINDOW, |scene, lock| {
+        let (successor, _) = superseded_inside_the_period(scene, lock);
+        let planted = NamesAny::planted();
+        let step = super::open::read_step(&mut scene.soak.volume, scene.records);
+        drop(planted);
+        assert_eq!(
+            scene.records.sent_at(),
+            Some(PERIOD - 1),
+            "premise: the read was sent"
+        );
+        assert_eq!(
+            scene.soak.volume.authority_withdrawal(),
+            None,
+            "premise: the planted comparison withdrew nothing"
+        );
+        assert_eq!(step, Err(SoakFailure::Label));
+        drop(successor);
+    })
+    .unwrap();
+    drop(lock);
+    remove(&state);
 }
 
 #[test]
