@@ -323,6 +323,21 @@
      "path": "crates/kestrike/src/failover/flip.rs",
      "symbol": "pub fn transferred",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/restart.rs",
+     "symbol": "pub(crate) fn disposition",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/lane.rs",
+     "symbol": "pub enum Job",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/replace.rs",
+     "symbol": "fn attach_replacement",
+     "sha256": null
     }
    ],
    "alarms": [

@@ -4594,12 +4594,34 @@ class Runbooks(unittest.TestCase):
         failed = self.step("RB-attach-slots.md", 1).partition("**Deviation:**")[2].partition(
             "- **Retry or reconcile:**")[0]
         for mark in ("The phase is no mark of a refusal", "before the loop has sent an attach request",
-                     "(`Zone::enroll` in `failover/zone_loop/plan.rs`)", "Collect every such row of the zone",
+                     "(`Zone::enroll` in `failover/zone_loop/plan.rs`)",
                      "attribute the refusal to no one of them", "with every candidate"):
             with self.subTest(mark=mark):
                 self.assertIn(mark, failed)
         with self.subTest("no single row stands for the refused request"):
             self.assertNotIn("the step's one observation of a request that did not land", failed)
+        # The loop counts a replacement's refused attach on the line that counts an enrollment's, and the shard
+        # of that request reads `Replacing` in phase `Created` with the replacement volume and no host.
+        for mark in ("A replacement's attach counts in the same field",
+                     "a shard row that reads `Replacing` in phase `Created`",
+                     "(`attach_replacement` in `failover/zone_loop/replace.rs`)",
+                     "`ZoneLoop::count` counts its refusal on the line that counts an enrollment's",
+                     "Such a row prints the replacement volume as `volume` and no host",
+                     "the host of the first entry of that volume's record, an attach entry (`ZoneLoop::replace`)",
+                     "a record that holds no entry has had no request",
+                     "That phase is no mark of a refusal either",
+                     "Collect every row of both kinds of the zone",
+                     "for a `Replacing` row the row's `volume` and the host of its record's first entry"):
+            with self.subTest("a replacement's row is a candidate too", mark=mark):
+                self.assertIn(mark, failed)
+        with self.subTest("the candidates are not the `Enrolling` rows alone"):
+            self.assertNotIn("Collect every such row of the zone", failed)
+        slots = (ROOT / rd.RUNBOOKS / "RB-attach-slots.md").read_text(encoding="utf-8")
+        access = re.search(r"^\| Required access \|.*$", slots, re.M)
+        assert access is not None
+        with self.subTest("the Deviation's read of a host's instance has its access"):
+            self.assertIn("`{directory_file}` on `{reconciler_host}` (a host's instance), for step 1's Deviation and "
+                          "for step K2", access.group())
 
     def test_a_committed_slot_runbook_sends_an_ended_pair_at_the_entry_cap_to_the_owners_recovery(self):
         # The owner's drop asks for an ended pair and a serving owner and for no bound, so an ended entry that
@@ -4636,7 +4658,8 @@ class Runbooks(unittest.TestCase):
                      "or the record no longer holds it and holds a later attach entry",
                      "sheds the gone entry in the same write (`standby_successor` in `failover/reconcile.rs`)",
                      f"`attach-failed`: no completed check until a read binds the refused request's target (`{rd.TBD}`",
-                     "A candidate row of step 1 that leaves phase `Recorded` supports the recovery",
+                     "A candidate row of step 1 that leaves its phase, `Recorded` for an `Enrolling` row and "
+                     "`Created` for a `Replacing` one, supports the recovery",
                      "a row that stays in it is no deviation"):
             with self.subTest(mark=mark):
                 self.assertIn(mark, row)
@@ -4889,7 +4912,9 @@ class Runbooks(unittest.TestCase):
                      "can have read false between the stop and the report",
                      "once a later sync dropped the role from the agent's view",
                      "read every shard record again as the Target proof does",
-                     "A shard whose owner or `E` differs from its record read before the stop",
+                     "A shard whose owner or `(g, E)` differs from its record read before the stop",
+                     "Compare `g` beside `E`: a flip starts `E` again at 0 in the next generation (`flipped` in "
+                     "`failover/flip.rs`), so a record can read the same owner and the same `E` at another `g`",
                      "a shard record the earlier scan did not return",
                      "The two reads cannot tell such a shard from an unrelated restart or takeover",
                      "treat it as a possible committed takeover: take the second case of the Rollback",
@@ -4901,6 +4926,8 @@ class Runbooks(unittest.TestCase):
             self.assertNotIn("had turned the bit false at no time up to that report", after)
         with self.subTest("no comparison asks for an owner that the first read cannot hold"):
             self.assertNotIn("a shard whose owner moved off this host", after)
+        with self.subTest("the comparison reads the generation, as the invariant and the Verification row do"):
+            self.assertNotIn("owner or `E` differs", after)
 
     def test_a_committed_slot_runbook_matches_stall_2_only_by_a_bound_an_unpaired_ended_entry_can_free(self):
         # The bullets are tried in order, so the stall 2 bullet names the two bounds an unpaired `Ended` entry
@@ -5121,18 +5148,79 @@ class Runbooks(unittest.TestCase):
         for mark in ("Roll forward by the role the shard record read after the stop names the host in",
                      "Owner: start the process again at once: `TBD - BLOCKS EXECUTION`",
                      "`classify` and `recover` in `host/recover.rs`", "`receive` in `host/agent.rs`",
+                     "What that restart ends in goes by the host's latest entry on the volume record",
+                     "Where it reads `Ended`, as step K1 read it, the restart refuses `Local::Ended`",
+                     "the incarnation ends `Exit::Refused` and parks",
+                     "`Restart::run` and `disposition` in `failover/restart.rs`",
+                     "`restart_exit` in `host/recover.rs`",
+                     "no report reads the volume's entry `serving`, and no wait brings it",
+                     "Another host's takeover recovers the shard: that of a standby the record names with its pair "
+                     "enrolled on a live attach",
+                     "that of a host the loop attaches fresh to the retained volume and designates, which "
+                     "`need-fresh` counts",
+                     "`owner-attach-ended` counts the shard in both cases",
+                     "[a transfer to an ended target](RB-handoff.md#a-transfer-to-an-ended-target)",
+                     "Where the host holds a live attach again under a new entry, the restart can serve",
                      "reads the volume's entry `entries.phase` `serving`",
-                     "Standby: start the process again once the owner dropped the pair",
+                     "an entry in another phase, or no entry of the volume, past `{recovery_wait}`",
+                     "Standby: start the process again at once: `TBD - BLOCKS EXECUTION`, and do not wait for the "
+                     "owner to drop the pair",
+                     "NAMED-PAIR-KEPT, `droppable` in `host/duties.rs`",
+                     "that drop cannot come while this branch applies",
                      "ENROLL-BEFORE-REGISTER in `host/recover.rs`",
+                     "Where it reads `Ended`, the process publishes `entries.role` `unrecorded` and starts no takeover",
+                     "`standing` and `stand_by` in `host/recover.rs`",
+                     "the shard has no standby that can take it over",
+                     "`need_of` in `failover/standbys.rs`",
+                     "the owner drops the pair only after a designation names another host",
+                     "the process takes a nomination once its `standby` status is fresh",
                      "start no planned transfer of the shard to this host",
                      "a planned transfer names the host owner while its process is stopped"):
             self.assertIn(mark, forward)
+        self.assertNotIn("once the owner dropped the pair", forward)
+        self.assertNotIn("an entry in another phase past `{recovery_wait}`", forward)
         self.assertIn("the shard record read after the stop",
                       stop.partition("**Evidence:**")[2])
         verified = re.search(r"^\| Verification \|.*$", slots, re.M)
         assert verified is not None
         self.assertIn("a shard record read after the stop that names the host owner", verified.group())
-        self.assertIn("`entries.phase` `serving`", verified.group())
+        self.assertIn("where the host holds a live attach again under a new entry, a host report issued after step "
+                      "K2's roll-forward reads the volume's entry `entries.phase` `serving`", verified.group())
+        self.assertIn("where the host's latest entry reads `Ended`, no report reads the entry `serving`",
+                      verified.group())
+        self.assertIn("for one that names the host standby, a host report issued after the roll-forward reads the "
+                      "volume's entry `entries.role` `standby` where the host holds a live attach again under a new "
+                      "entry, and `unrecorded` where its latest entry reads `Ended`", verified.group())
+
+    def test_a_committed_slot_runbook_reads_a_standby_named_behind_the_stop_as_a_late_designation_too(self):
+        stop = self.step("RB-attach-slots.md", "K2")
+        missed = stop.partition("**Deviation:**")[2].partition("- **Retry or reconcile:**")[0]
+        for mark in ("No write names this step's host owner of the volume behind a target proof that held, while the "
+                     "host's latest entry reads `Ended`",
+                     "and neither commits for such a host",
+                     "Its own process starts no takeover without its enrolled pair on a live attach (`stand_by` in "
+                     "`host/recover.rs`)",
+                     "the owner's transfer reads the volume record behind the shard read its write conditions on and "
+                     "refuses a target with none (ENDED-GRANTS-NOTHING in `host/lane.rs`)",
+                     "A read after the stop that names the host standby is one of two",
+                     "a target proof that did not hold, or a designation computed before the end of the host's "
+                     "attach that committed behind a proof that held",
+                     "A designation tests the host's enrolled pair on a volume record it reads ahead of its shard "
+                     "read",
+                     "writes by a compare-and-swap on the shard record alone (`Reconciler::designate` in "
+                     "`failover/reconcile.rs`)",
+                     "the end of an attach writes the volume record alone (`Reconciler::end_attach`)",
+                     "fails no condition of its write",
+                     "Roll forward by that role in both",
+                     "record in the evidence the `ver` of the shard record's item",
+                     "an equal `ver` shows a proof read wrong",
+                     "a changed one a write that committed behind the read"):
+            self.assertIn(mark, missed)
+        for withdrawn in ("host owner or standby of the volume behind a target proof that held",
+                          "failed the target proof the same way",
+                          "a designation needs the host's enrolled pair on a live attach"):
+            with self.subTest(withdrawn=withdrawn):
+                self.assertNotIn(withdrawn, missed)
 
     def test_a_committed_slot_runbook_stops_no_host_its_record_names_in_a_role_and_compares_two_scans(self):
         slots = (ROOT / rd.RUNBOOKS / "RB-attach-slots.md").read_text(encoding="utf-8")
@@ -5197,6 +5285,74 @@ class Runbooks(unittest.TestCase):
                 self.assertIn(mark, orphan)
         with self.subTest("the retry is not promised to every receipt"):
             self.assertNotIn("the retry of the create under it gets this volume", orphan)
+
+    def test_a_committed_orphan_listing_finds_a_volume_left_alone_under_a_token_the_receipt_holds_with_another(self):
+        # A dropped token leaves two volumes under one value, and the receipt records the second. Once that one
+        # is retired and deleted, the first stands alone under a token equal to the receipt's, which records
+        # another volume: the listing takes it as a candidate, and the orphan test reads the receipt the same way.
+        listed = self.step("RB-orphan-cleanup.md", 1)
+        held = listed.partition("**Expected invariant:**")[2].partition("- **Timeout:**")[0]
+        with self.subTest("the invariant reads the receipt beside the count"):
+            self.assertIn("one volume per token value, which the receipt of the token's shard records wherever that "
+                          "receipt reads `Created` at the token's generation and attempt", held)
+        found = listed.partition("**Deviation:**")[2].partition("- **Retry or reconcile:**")[0]
+        for mark in ("two or more volumes under one token value: a forgotten token",
+                     "Once the receipt has recorded one of them, each other one is a candidate",
+                     "A volume alone under its token is a candidate as well where the receipt of its token's shard "
+                     "reads `Created` at the token's own generation and attempt with another volume",
+                     "the volume the receipt records was retired and deleted, and the receipt keeps it",
+                     "Step 2 proves it an orphan, or a volume left `Provisioning` when its record reads so"):
+            with self.subTest("the listing's candidates", mark=mark):
+                self.assertIn(mark, found)
+        with self.subTest("a third volume under one token is no less a candidate"):
+            self.assertNotIn("two volumes under one token value", found)
+        with self.subTest("each unrecorded volume is a candidate, not one of a pair"):
+            self.assertNotIn("the other is the candidate", found)
+        proved = self.step("RB-orphan-cleanup.md", 2).partition("**Expected invariant:**")[2].partition(
+            "- **Timeout:**")[0]
+        with self.subTest("the orphan test names the receipt's volume by the token"):
+            self.assertIn("or it reads `Created` at the token's generation and attempt with another volume", proved)
+        with self.subTest("the orphan test asks for no pair in the listing"):
+            self.assertNotIn("the other volume of the token's pair", proved)
+
+    def test_a_committed_orphan_listing_reads_the_receipt_of_each_token_ahead_of_its_candidates(self):
+        # The listing shows two or more volumes under one token and nothing else. Every other candidate of the
+        # step, and its invariant, compare a token with the receipt of the token's shard, the candidate under a
+        # superseded receipt reads the shard record too, and step 2 takes only a candidate this step chose: the
+        # Action holds both reads, for a group of one volume too.
+        listed = self.step("RB-orphan-cleanup.md", 1)
+        action = listed.partition("**Action:**")[2].partition("- **Expected invariant:**")[0]
+        for mark in ("Parse each token value as step 2's Target proof states and read the receipt "
+                     "`replacement#<shard>` of its shard, with the receipt's `request`, `attempt` and `phase`, and "
+                     "the shard record `shard#<shard>`, with its generation and its active and spare volumes "
+                     "([reading a store record](README.md#reading-a-store-record))",
+                     "the invariant and each rule of this step's Deviation read that receipt, and the rule of a "
+                     "superseded receipt reads the shard record beside it, for a group of one volume as for a "
+                     "larger one",
+                     "by the listing alone only a token value that two or more volumes carry stands out"):
+            with self.subTest("the listing's Action reads the receipts and the shard records", mark=mark):
+                self.assertIn(mark, action)
+        with self.subTest("the receipt alone does not serve every rule"):
+            self.assertNotIn("each rule of this step's Deviation read that receipt, for a group of one", action)
+        found = listed.partition("**Deviation:**")[2].partition("- **Retry or reconcile:**")[0]
+        with self.subTest("the rule that reads the shard record"):
+            self.assertIn("that receipt is superseded (its generation is at or below the shard record's; step 2) "
+                          "and the shard record names the volume in no role", found)
+        with self.subTest("the read stands ahead of the untagged listing"):
+            read = action.find("read the receipt `replacement#<shard>` of its shard")
+            untagged = action.find("Then run the same command without the tag filter")
+            self.assertTrue(-1 < read < untagged, (read, untagged))
+        with self.subTest("the step's access holds the store read"):
+            row = re.search(r"^\| Required access \|.*$",
+                            (ROOT / rd.RUNBOOKS / "RB-orphan-cleanup.md").read_text(encoding="utf-8"), re.M)
+            self.assertIn("`{store_read_role}`", row.group(0))
+        proof = self.step("RB-orphan-cleanup.md", 2).partition("**Target proof:**")[2].partition("- **Action:**")[0]
+        with self.subTest("step 2's Target proof states the parse the listing uses"):
+            self.assertIn("the namespace (32 hexadecimal digits), then the shard, generation and attempt", proof)
+        candidate = self.step("RB-orphan-cleanup.md", 2).partition("**Precondition:**")[2].partition(
+            "- **Target proof:**")[0]
+        with self.subTest("step 2 takes only what the listing chose"):
+            self.assertIn("a candidate volume from step 1, or a volume whose record reads retired", candidate)
 
     def test_a_committed_release_of_a_create_in_flight_is_the_release_of_a_pending_receipt(self):
         # RB-correlated-hold releases only a receipt whose request's generation is one above its shard record's,
@@ -5773,6 +5929,52 @@ class Runbooks(unittest.TestCase):
         self.assertIn("and of the installed release's color order and its colors done: `" + rd.TBD,
                       self.census_row("Required access"))
 
+    def test_a_committed_cap_raise_accounts_for_each_abandon_the_controller_sent_ahead_of_the_restart(self):
+        # An `Abandon` frees its action's slot and cancels no request, and the controller can send one with no
+        # emergency stop in progress. The gate then reads `Idle` or `Done` over a request that can still withdraw
+        # its owner, so the check reads the controller's action log and passes only on abandons accounted for,
+        # at the first check and, with the decisions of the commands sent before the stop, at the second.
+        raised = self.step("RB-census.md", 3).partition("**Precondition:**")[2].partition("- **Target proof:**")[0]
+        for mark in ("An `Abandon` needs no emergency stop: the controller can send one by itself, and it frees "
+                     "the action's slot and cancels no request ([RB-emergency-stop](RB-emergency-stop.md) step 1)",
+                     "So the check also reads the controller's action log for every `Abandon` it sent for the "
+                     f"zone: `{rd.TBD}`, as that step reads it",
+                     "Each is accounted for where the evidence of a run of RB-emergency-stop step 4 holds a proof "
+                     "for its action, where the evidence of [RB-wave](RB-wave.md) step 7 holds the target proof it "
+                     "was sent under, or where one of the three proofs of RB-emergency-stop step 4's Action shows "
+                     "for its action now",
+                     "One that is not is an abandoned action whose request can still withdraw its owner: stop here "
+                     "and return once such a proof shows",
+                     "An accepted `Abandon` among those decisions is one of that read, and the second check passes "
+                     "only where it is accounted for"):
+            with self.subTest("the check reads the abandons", mark=mark):
+                self.assertIn(mark, raised)
+        with self.subTest("the log's read stands ahead of the step's own stop, and the decisions' rule behind it"):
+            order = [raised.find(mark) for mark in (
+                "So the check also reads the controller's action log",
+                "Otherwise stop the zone's deploy dispatch at the controller",
+                "An accepted `Abandon` among those decisions")]
+            self.assertEqual(order, sorted(order))
+            self.assertNotIn(-1, order)
+        with self.subTest("the access row holds the log's read"):
+            self.assertIn("the read of the controller's action log for each `Abandon` it sent for the zone, as "
+                          f"[RB-emergency-stop](RB-emergency-stop.md) step 1 reads it: `{rd.TBD}`",
+                          self.census_row("Required access"))
+        stop = self.step("RB-emergency-stop.md", 1).partition("**Action:**")[2].partition("- **Expected")[0]
+        for mark in ("An abandon frees its action's slot and cancels no request, so one the controller sends by "
+                     "itself adds an action step 4 must account for",
+                     "read the controller's action log for every `Abandon` it sent for the zone before the stop "
+                     "that no earlier run of step 4 accounted for",
+                     f"That readback is `{rd.TBD}`"):
+            with self.subTest("the emergency stop's step 1 states what the check cites", mark=mark):
+                self.assertIn(mark, stop)
+        account = self.step("RB-emergency-stop.md", 4).partition("**Action:**")[2].partition("- **Expected")[0]
+        with self.subTest("the account's Action holds three proofs"):
+            self.assertEqual([f" {n}. " in account for n in (1, 2, 3, 4)], [True, True, True, False])
+        abandon = self.step("RB-wave.md", 7).partition("**Expected invariant:**")[2].partition("- **Timeout:**")[0]
+        with self.subTest("an approved abandon goes out under a proof that ends its request"):
+            self.assertIn("under each proof the action's request can no longer withdraw its owner", abandon)
+
     def test_a_committed_cap_raise_holds_the_controllers_dispatch_stopped_from_the_gate_check_to_the_restart(self):
         raised = self.step("RB-census.md", 3).partition("**Precondition:**")[2].partition("- **Target proof:**")[0]
         for mark in ("That read holds for its tick alone",
@@ -5782,20 +5984,53 @@ class Runbooks(unittest.TestCase):
                      "on a later tick (`ZoneLoop::command`)",
                      "a `Start` sent after the read is either discarded undecided by the restart, or decided first, "
                      "and the restart then finds a wave in flight",
-                     "Where the check passes on a non-null `gate`, stop the zone's deploy dispatch at the controller "
+                     "On a non-null `gate` the check asks one thing more: no emergency stop of the zone waits at its "
+                     "accounts ([RB-emergency-stop](RB-emergency-stop.md) step 4)",
+                     "`Gate::unreleased` leaves out an abandoned action",
+                     "the gate reads `Idle` or `Done` while a request of that action can still withdraw its owner",
+                     "Where the check passes on a non-null `gate`, read first whether the zone's dispatch is already "
+                     f"stopped and which procedure stopped it: `{rd.TBD}`",
+                     "Where another procedure stopped it, stop here and leave it stopped",
+                     "Otherwise stop the zone's deploy dispatch at the controller "
                      "with `{controller_stop}`, as [RB-emergency-stop](RB-emergency-stop.md) step 1 names it",
-                     "take the check again on the document of a tick after the stop, with the decision read of "
-                     "every command sent before the stop",
-                     "Keep the dispatch stopped through the restart and resume it after the first document that "
-                     "follows",
+                     "take the check again on a document that follows the deploy phase which decided the last "
+                     "command sent before the stop, with the decision read of every command sent before the stop",
+                     "A document's `gate` is the outcome of the last deploy phase that ran before its tick "
+                     "(`fn status` in `failover/zone_loop/deploy.rs`)",
+                     "the document of the tick whose deploy phase decides a command still shows the gate from "
+                     "before it",
+                     "An accepted `Start`, `Rollback` or `Handoff` among those decisions fails the second check, "
+                     "whatever the document reads",
+                     "The decision reads the same where the command installed a wave or admitted a transfer and "
+                     "where it repeats one the gate already holds",
+                     "the gate accepts a `Start` or `Rollback` of the installed release under the installed "
+                     "authorization, or of an earlier color of that release, and changes nothing",
+                     "it answers a repeated `Handoff` with the action its first copy admitted (`Gate::start`, "
+                     "`Gate::command`)",
+                     "this step does not tell a repeat from an install and fails on both",
+                     "A repeat leaves the gate as the first check read it, so behind one that return is due at once "
+                     "and the repeat costs one more pass of this step",
+                     "Keep the dispatch stopped through the restart and resume the dispatch from the stop this "
+                     "step set after the first document that follows",
                      "Where the second check does not pass, a command went out ahead of the stop: this step has "
-                     "sent no `Abandon`, so resume the dispatch, stop here"):
+                     "sent no `Abandon`, so resume the dispatch from the stop this step set, stop here"):
             self.assertIn(mark, raised)
+        with self.subTest("the step resumes the dispatch, and a stop is not resumed"):
+            self.assertNotIn("resume the stop", raised)
+        with self.subTest("a tick after the stop does not bind the document to the commands' deploy phase"):
+            self.assertNotIn("on the document of a tick after the stop", raised)
+        with self.subTest("an accepted decision does not show that its command installed or admitted anything"):
+            self.assertNotIn("behind it a wave is installed or a transfer was admitted", raised)
+        for unowned in ("resume it after the first document that follows", "so resume the dispatch, stop here"):
+            with self.subTest("the step resumes no stop it did not set", unowned=unowned):
+                self.assertNotIn(unowned, raised)
         stop = self.step("RB-emergency-stop.md", 1).partition("**Action:**")[2].partition("- **Expected")[0]
         self.assertIn("stop the zone's deploy dispatch at the deployment controller", stop)
         self.assertIn("with `{controller_stop}`, the controller's command the operator file names", stop)
         self.assertIn("where that check passes on a non-null `gate`, the controller's stop of the zone's deploy "
                       "dispatch, `{controller_stop}`, and its resume", self.census_row("Required access"))
+        self.assertIn("and the read of whether that dispatch is already stopped and of the procedure that stopped "
+                      f"it: `{rd.TBD}`", self.census_row("Required access"))
 
     def test_a_committed_census_read_takes_each_shards_owner_and_need_from_its_records(self):
         confirm = self.step("RB-census.md", 2)
@@ -5870,9 +6105,14 @@ class Runbooks(unittest.TestCase):
                      "Set the explicit value in both cases",
                      "Whatever `cap_below` reads, the new value is at least the directory's shard count plus the "
                      "entries of shards the directory does not list",
-                     "The cap counts every entry, those among them (What the code does). `census` less the shard "
-                     "rows that print a `target` is the number of all unlisted entries, those the census's own "
-                     "rule frees included",
+                     "The cap counts every entry, those among them (What the code does). On a document with no "
+                     "`Unobserved` row, `census` less the shard rows that print a `target` is the number of all "
+                     "unlisted entries, those the census's own rule frees included",
+                     "An `Unobserved` row prints a null `target` whatever entry its shard holds (`plan` in "
+                     "`failover/zone_loop/plan.rs`)",
+                     "this step's target proof admits one of source `Store`",
+                     "the difference reads above that number by one for each such row whose shard holds an entry",
+                     "on such a document take the number from the census record's read below alone",
                      "it bounds the kept ones from above and does not count them",
                      "that the census keeps",
                      "An unlisted entry that the rule frees is no reason for a raise",
@@ -5901,6 +6141,8 @@ class Runbooks(unittest.TestCase):
                      "No operator act of this runbook moves any of the three",
                      "this raise is irreversible"):
             self.assertIn(mark, action)
+        with self.subTest("the count of step 3 stands under the condition What the code does gives it"):
+            self.assertNotIn("(What the code does). `census` less the shard rows", action)
         for gone in ("No rule releases such an entry", "no rule releases it",
                      "the plan releases an entry only of a shard the directory lists",
                      "and they number `census` less the shard rows that print a `target`. An unlisted",

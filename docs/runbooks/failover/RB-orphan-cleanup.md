@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 15 |
+| Revision | 16 |
 | Status | DRAFT |
 | Outcome | Each orphan that carries a token tag and each retired volume is found and proven by its tag and by the store's records, and is deleted under two-person control once the delete step names its command; until then the procedure ends with the proof recorded. A tagged volume left `Provisioning` is found and proven the same way, and joins the retired volumes once its record reads retired: by step 4 under two-person control, which names no command yet, or by [RB-volume-unnamed](RB-volume-unnamed.md) for one that lists impaired or lost. |
 | Applies to / excludes | A cache volume that no volume record or receipt records (an orphan), a tagged volume whose record still reads `Provisioning` as its create wrote it, which no shard record names and no pending receipt records (a volume left `Provisioning`), and a volume whose record reads retired. Excludes a displaced volume still recorded active ([RB-volume-unnamed](RB-volume-unnamed.md)); the retirement of a volume left `Provisioning` that lists impaired or lost, which the same runbook holds, so that such a volume enters here once its record reads retired; and an untagged volume that no volume record holds: neither its tag nor a record ties it to this cache, so step 1 records it and escalates. |
@@ -59,7 +59,13 @@
 - **Precondition:** the entry conditions.
 - **Target proof:** `{zone_name}` in `{region}`.
 - **Action:** `aws ec2 describe-volumes --profile {ec2_read_profile} --region {region} --filters Name=availability-zone,Values={zone_name} Name=tag-key,Values=kestrike:create-token --query 'Volumes[].{id:VolumeId,state:State,created:CreateTime,tags:Tags,attachments:Attachments}'`.
-  Group the volumes by the tag's value. Then run the same command without the tag filter and set aside the volumes
+  Group the volumes by the tag's value. Parse each token value as step 2's Target proof states and read the
+  receipt `replacement#<shard>` of its shard, with the receipt's `request`, `attempt` and `phase`, and the shard
+  record `shard#<shard>`, with its generation and its active and spare volumes
+  ([reading a store record](README.md#reading-a-store-record)): the invariant and each rule of this step's
+  Deviation read that receipt, and the rule of a superseded receipt reads the shard record beside it, for a group
+  of one volume as for a larger one, and by the listing alone only a token value that two or more volumes carry
+  stands out. Then run the same command without the tag filter and set aside the volumes
   the first listing lacks: a shard's first volume carries no token, so a retired first volume shows only here. Each
   of them whose record `volume#<volume id>` reads retired goes to step 2 as a retired candidate. One with no
   volume record is outside this runbook's scope: it may be foreign, or a shard's first volume whose record was
@@ -69,19 +75,25 @@
   displaced and belongs to [RB-volume-unnamed](RB-volume-unnamed.md). Run both listings as written and add no
   option to them: `--query` prints the volumes alone, so a listing that `--max-items` cut carries no `NextToken` to
   show it.
-- **Expected invariant:** one volume per token value, and every untagged volume of the zone is without a volume
-  record and escalated, recorded short of retired, or listed as a retired candidate, so the scan does not read
-  complete while step 2 blocks one of those.
+- **Expected invariant:** one volume per token value, which the receipt of the token's shard records wherever
+  that receipt reads `Created` at the token's generation and attempt, and every untagged volume of the zone is
+  without a volume record and escalated, recorded short of retired, or listed as a retired candidate, so the
+  scan does not read complete while step 2 blocks one of those.
 - **Timeout:** none.
-- **Deviation:** two volumes under one token value: a forgotten token. Once the receipt has recorded one of them,
-  the other is the candidate: an orphan when no volume record names it, a volume left `Provisioning` when its
-  record reads so (step 2). A stale attempt's repeat makes a volume under a token of its own, which no receipt
+- **Deviation:** two or more volumes under one token value: a forgotten token. Once the receipt has recorded one
+  of them, each other one is a candidate: an orphan when no volume record names it, a volume left `Provisioning`
+  when its record reads so (step 2). A stale attempt's repeat makes a volume under a token of its own, which no receipt
   records: a token whose generation is below the receipt's, or whose attempt is below the receipt's current attempt
   at the same generation, marks such a candidate. A volume alone under its token is a candidate too where the
   receipt of its token's shard records it as created, that receipt is superseded (its generation is at or below
   the shard record's; step 2) and the shard record names the volume in no role. The create step writes `Created`
   before its last read of the shard record (`create_at`), so a flip between the two leaves the receipt over a
-  volume no shard names. Step 2 takes it as a volume left `Provisioning` when its record reads so.
+  volume no shard names. Step 2 takes it as a volume left `Provisioning` when its record reads so. A volume alone
+  under its token is a candidate as well where the receipt of its token's shard reads `Created` at the token's
+  own generation and attempt with another volume: a forgotten token leaves it so once the volume the receipt
+  records was retired and deleted, and the receipt keeps it until the shard's next replacement starts a receipt
+  over it (step 2's Deviation). Step 2 proves it an orphan, or a volume left `Provisioning` when its record reads
+  so.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the listing.
@@ -123,8 +135,8 @@
 - **Expected invariant:** the candidate is one of three, each shown by the records of this step:
   - An orphan: no volume record; no shard record of the table (active, spare) and no receipt of the table (created
     volume) names it; and the receipt of the token's shard has moved past the candidate's token: its generation is
-    above the token's, or at the token's generation its attempt is above the token's, or it reads `Created` with the
-    other volume of the token's pair.
+    above the token's, or at the token's generation its attempt is above the token's, or it reads `Created` at the
+    token's generation and attempt with another volume.
   - A volume left `Provisioning`: it carries a token tag; its own record reads `Provisioning` with no attachment
     event and no pair, as `Reconciler::provision` wrote it; no shard record of the table names it active or spare;
     no receipt of the table records it while pending; and the receipt of the token's shard has moved past the

@@ -535,3 +535,12 @@ every figure of spend.
   identities for one action. The cost that stays: while a replaced row leads
   its release, each check of another action derives that row's retry
   identity.
+- 2026-12-04 00:58. Step K2 of `RB-attach-slots` starts the stopped process
+  again at once whichever role the shard record read after the stop names
+  its host in, and states by the host's latest entry on the volume record
+  what the start brings; for an `Ended` entry the roll-forward ends at an
+  escalation. The other option was to hold the start until the records
+  change. Reason: a restart or a standby wait over an `Ended` entry issues no
+  device command, so the start brings back no registration, while a standby's
+  start that waits for the owner's pair drop waits for a write the owner
+  withholds as long as the record names the host.
