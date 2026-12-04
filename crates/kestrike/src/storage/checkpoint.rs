@@ -939,34 +939,18 @@ pub struct SuffixBounds {
     pub margin: u64,
 }
 
-/// Opens the tenure's mutation suffix once its warm load committed: certifies each predecessor suffix to its end in
-/// `ends`, the ends the load established ([`Volume::certified`](super::Volume::certified)), places `storage`'s
-/// unopened log at [`suffix_start`], records the tenure's own suffix of `bounds.step` blocks from there, at most
-/// through `LSN_LIMIT`, then opens the log over the suffix the store
-/// committed from its settled floor, so every membership change after the open is recorded or refused and no block
-/// is written before the store records its range. The open tells the log whether the committed record names a checkpoint or
-/// a suffix of another tenure (`SuffixLog::inherits`). The storage requires the log at the warm install and at each proof
-/// [`cut_intact`](super::Storage::cut_intact) returns, so every change between those and the open refuses `History`;
-/// a tenure whose record names no checkpoint calls this after its first Publish. A record already holding a suffix of the
-/// tenure's session keeps it: the call reserves nothing more and opens over that suffix. Returns the last committed
-/// read and whether this call opened the log, false for a log already open or used: it stays closed while the record names no checkpoint, since restart and takeover
-/// refuse a suffix beside none, and while the floor is unsettled, the capture mutex is busy or `bounds.limits` are
-/// invalid, and a later call opens it over the same reservation.
-/// The log also stays closed, and the call returns the read with `false`, while `storage` returns `None` for its
-/// block-write verdict.
+/// `open_suffix` opens the log after the store committed the tenure's suffix and [`settled_floor`] returns a floor, so the store records each range before the log admits a change into that range.
+/// `open_suffix` reuses the last suffix's reservation when its session matches `possible.tenure`'s session.
+/// When the last suffix is absent or belongs to another session, `open_suffix` attempts log placement at [`suffix_start`] and requests a reservation there regardless of the placement result.
+/// The reservation spans up to `bounds.step` blocks through `LSN_LIMIT` inclusive.
+/// On success, `open_suffix` returns the last committed read and a flag that is `true` exactly when this call opened the log.
+/// While `read.value().checkpoint` or `storage.block_write()` is `None`, `open_suffix` returns `read` with `false` ahead of every store request.
 ///
 /// # Errors
 ///
-/// The call returns the first [`WriteRefused`]; earlier writes remain committed and the log remains closed.
-///
-/// For a `read` that names a checkpoint and a `storage` that holds a verdict, the call returns `Tenure` when the
-/// set's shard and session differ from `storage.attached_pair()` or `possible` does not hold `read` under `own`.
-///
-/// The store refuses the reservation with `Chain` while the record's chain is at its cap.
-/// `open_suffix` tries the capture mutex once to place the log.
-/// A placed log seals the next capture pass's cut at [`suffix_start`], so [`publish`] of that pass drops the
-/// predecessor suffixes and a later `open_suffix` call reserves from the published cut.
-/// A busy capture mutex leaves the log at its position; a later `open_suffix` call retries placement.
+/// `open_suffix` propagates the first [`WriteRefused`] from [`certify_suffixes`] or [`reserve_suffix`].
+/// Earlier committed writes remain committed.
+/// When `read.value().checkpoint` and `storage.block_write()` are both `Some`, `open_suffix` returns `WriteRefused::Tenure` before any store request if `storage.attached_pair() != Some(possible.tenure)` or `possible.holds(read.value(), own)` is `false`.
 pub fn open_suffix<S: Store, L: WatermarkLog, P: super::Platform>(
     client: &mut Client<S, L>,
     possible: &mut PossiblyNamed,
@@ -1002,7 +986,12 @@ pub fn open_suffix<S: Store, L: WatermarkLog, P: super::Platform>(
         (Some(floor), Some(suffix)) => {
             let open = (bounds.limits, possible.layout());
             let inherited = inherited(read.value(), session);
+            let tenure = possible.tenure;
             let opened = storage.with_suffix(|log| {
+                // A log opened under a different tenure pair retains its inheritance flag.
+                if log.tenure().is_some_and(|pair| pair != tenure) {
+                    return false;
+                }
                 log.inherits(inherited);
                 log.open((Crc32c::detect(), shard), open, suffix, floor)
             });
@@ -1021,6 +1010,14 @@ pub fn open_suffix<S: Store, L: WatermarkLog, P: super::Platform>(
 pub struct SuffixDue {
     pub handoff: bool,
     pub publication: bool,
+}
+
+struct Sampled {
+    suffix: Suffix,
+    extension: Option<u64>,
+    durable: u64,
+    due: SuffixDue,
+    bound: u64,
 }
 
 /// One store step of an open suffix, run off the publication path: tells the log whether `read` still names a
@@ -1046,44 +1043,51 @@ pub fn suffix_step<S: Store, L: WatermarkLog, P: super::Platform>(
     bounds: SuffixBounds,
 ) -> (Result<Read<ShardRecord>, WriteRefused>, Option<SuffixDue>) {
     let held = possible.holds(read.value(), own);
-    // `suffix_step` updates the log's inheritance flag and capacity only when `possible` holds the read under `own`.
-    let floor = held
-        .then(|| settled_floor(possible, read.value()))
-        .flatten();
-    let inherited = held.then(|| inherited(read.value(), possible.tenure.1));
     let tenure = possible.tenure;
-    let state = storage.with_suffix(|log| {
+    // `suffix_step` updates the log's inheritance flag and capacity only when `possible` holds the read under `own`.
+    let update = held.then(|| {
+        let floor = settled_floor(possible, read.value());
+        (inherited(read.value(), tenure.1), floor)
+    });
+    let state = storage.with_suffix_attached(|log, attached| {
         // The storage's attached pair and an opened log's pair must each equal `possible.tenure`; on a mismatch the
         // step returns `read` with `None` for the signals.
         let logged = log.tenure().is_none_or(|pair| pair == tenure);
-        if !logged || storage.attached_pair() != Some(tenure) {
+        if !logged || attached != Some(tenure) {
             return None;
         }
-        if let Some(inherited) = inherited {
+        if let Some((inherited, floor)) = update {
             log.inherits(inherited);
-        }
-        if let Some(floor) = floor {
-            log.covered(floor);
+            if let Some(floor) = floor {
+                log.covered(floor);
+            }
         }
         let end = log.head().saturating_add(bounds.step).min(log.capacity());
         let extend = log.needs_extension(bounds.margin) && end > log.recorded().end;
-        let due = SuffixDue {
-            handoff: log.handoff_due(bounds.margin),
-            publication: log.publication_due(bounds.margin),
-        };
-        Some((
-            log.recorded(),
-            extend.then_some(end),
-            log.durable(),
-            due,
-            log.bound(),
-        ))
+        Some(Sampled {
+            suffix: log.recorded(),
+            extension: extend.then_some(end),
+            durable: log.durable(),
+            due: SuffixDue {
+                handoff: log.handoff_due(bounds.margin),
+                publication: log.publication_due(bounds.margin),
+            },
+            bound: log.bound(),
+        })
     });
-    let Ok(Some((suffix, end, durable, due, bound))) = state else {
+    let Ok(Some(Sampled {
+        suffix,
+        extension: end,
+        durable,
+        due,
+        bound,
+    })) = state
+    else {
         return (Ok(read), None);
     };
+    let signals = held.then_some(due);
     if suffix.session == 0 {
-        return (Ok(read), held.then_some(due));
+        return (Ok(read), signals);
     }
     let step = || -> Result<Read<ShardRecord>, WriteRefused> {
         let mut read = read;
@@ -1119,7 +1123,7 @@ pub fn suffix_step<S: Store, L: WatermarkLog, P: super::Platform>(
         }
         Ok(read)
     };
-    (step(), held.then_some(due))
+    (step(), signals)
 }
 
 /// Writes `read`'s value, which must be of `possible`'s tenure and show `own`, with the ancestry `edit` produces, settling
