@@ -65,7 +65,7 @@ The run judges the head commit, in this order:
    jobs the first two peaked at 11.4 and 10.0 GiB, so the host needs room
    for the three side by side. `CARGO_BUILD_JOBS` passes through and does
    not bound the compilers: the tool gives Cargo a jobserver with one slot
-   for each CPU, and Cargo starts compilers up to that count whatever the
+   for each CPU, and Cargo takes its slots from that jobserver whatever the
    variable holds. A compiler the kernel kills for memory fails its build,
    and the tool counts a mutant whose build fails as unviable.
 5. It reads the tool's `outcomes.json`, writes `report.json` and prints the
