@@ -18,8 +18,9 @@ static RECORDED: LazyLock<Value> = LazyLock::new(|| {
     json::parse_unique(include_str!("packages_recorded.json")).expect("the recorded file is JSON")
 });
 
-const RECORD_AGAIN: &str = "record packages_recorded.json again with the recorder it holds as its member \
-                            `recorder`";
+const SET_THE_ROWS: &str = "the rows stand on their Rust cases: the library's lead sets `manifest_read` and \
+                            each row the change alters from the tool's own output on the committed files, \
+                            shown equal in the pull request that changes the manifest";
 
 const CONDITIONS: [(u64, &str); 23] = [
     (187, r"\Atop-level keys\z"),
@@ -760,9 +761,8 @@ fn read_parts(document: &Value) -> Value {
 }
 
 /// The digest covers the values the recorded rows read from the committed manifest, as JSON with
-/// sorted keys. Changing a profile that no package names preserves the digest. Changing a covered
-/// value requires a new recording. Each recorded outcome lists its open items in the corresponding
-/// part's member order.
+/// sorted keys. Changing a profile that no package names preserves the digest. A change of a covered
+/// value fails the digest assertion until `manifest_read` holds the new digest.
 #[test]
 fn new_the_recorded_file_names_the_manifest_it_was_recorded_over() {
     assert!(
@@ -777,7 +777,7 @@ fn new_the_recorded_file_names_the_manifest_it_was_recorded_over() {
         *text(member(recorded, "manifest_read")),
         read.as_str(),
         "the platforms, the packages or a profile a package names changed in {MANIFEST}: \
-         {RECORD_AGAIN}"
+         {SET_THE_ROWS}"
     );
     assert_eq!(text(member(recorded, "commit")).len(), 40);
     assert_eq!(*text(member(recorded, "python")), "3.9.25");
