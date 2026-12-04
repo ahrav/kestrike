@@ -2,15 +2,17 @@
 //! the start's acknowledgement, on the plane of [`crate::fis_support::episode`]. Each asserts what the
 //! run recorded and the call log to the run's end.
 
-use std::ffi::OsString;
-use std::fs;
-use std::io;
+use std::cell::Cell;
+use std::ffi::{OsStr, OsString};
+use std::fs::{self, File};
+use std::io::{self, Seek, SeekFrom};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::symlink;
+use std::path::Path;
 use std::time::Duration;
 
 use kestrike_tools::fis_controller::{Failure, Judged, Judgment, Launch, Real, Seam, Stopped};
-use kestrike_tools::host_stop::{Disk, Interrupted, Record, Signal};
+use kestrike_tools::host_stop::{Delivered, Disk, Files, Interrupted, Record, Signal};
 use kestrike_tools::json::{Text, Value};
 
 use crate::fis_support::case::Case;
@@ -2032,9 +2034,10 @@ fn unread_flags(number: RawFd) -> Option<i32> {
     })
 }
 
-/// The plane with the seam's own close of a launch's log: each other effect is the plane's. The
-/// start notes the number of the log it is lent and what [`unread_flags`] gives for it, and the
-/// first clock the run takes behind that start notes what [`unread_flags`] gives then.
+/// `OwnClose` probes the launch log's descriptor and delegates `call`, `clocks`, `start` and
+/// `judge` to `Plane`; its `close_log` is the trait's default. `start` records the log's number
+/// and what [`unread_flags`] gives for it. The launch makes its first `clocks` call after `start`
+/// immediately after closing the log, and that call records what [`unread_flags`] gives then.
 struct OwnClose<'p> {
     plane: &'p mut Plane,
     lent: Option<(RawFd, Option<i32>)>,
@@ -2076,11 +2079,106 @@ impl Seam for OwnClose<'_> {
     }
 }
 
-/// A seam that keeps the trait's own close releases the log's descriptor: the number the start
-/// was lent reads its flags at the start and is vacant at the run's next clock reading, behind the
-/// close, and the run holds the started case. The real seam's close of a file it is given leaves
-/// that file's number vacant too. The case runs in a window, whose one test thread opens no
-/// descriptor between a close and the read of its number.
+/// Whether `given` is the open file that had the descriptor `number` when `witness` was duplicated
+/// from it: `given` has that number and shares the witness's file offset. Duplicates of one open
+/// file share an offset, and each separate open has its own. Both are regular files that this
+/// thread alone writes. `lent` restores the witness's offset before returning.
+fn lent(number: RawFd, witness: &File, given: &File) -> bool {
+    let (mut witness, mut given) = (witness, given);
+    if given.as_raw_fd() != number {
+        return false;
+    }
+    let was = witness
+        .stream_position()
+        .expect("the witness's offset reads");
+    let at = given.stream_position().expect("the file's offset reads");
+    witness
+        .seek(SeekFrom::Start(at + 1))
+        .expect("the witness's offset moves");
+    let shared = given.stream_position().expect("the file's offset reads") == at + 1;
+    witness
+        .seek(SeekFrom::Start(was))
+        .expect("the witness's offset is set back");
+    shared
+}
+
+/// `start` saves the log's descriptor number and a duplicate of the log. Before delegating,
+/// `close_log` consumes `witness` and appends the result of [`lent`] to `closes` if a witness was
+/// present, or `None` otherwise.
+struct Paired<'p> {
+    plane: &'p mut Plane,
+    witness: Option<(RawFd, File)>,
+    closes: Vec<Option<bool>>,
+}
+
+impl Seam for Paired<'_> {
+    type Clocks = Clock;
+    type Case = Case;
+
+    fn call(
+        &mut self,
+        record: &mut Record<'_>,
+        words: &[OsString],
+        limit: Duration,
+    ) -> Result<Option<Value>, Interrupted> {
+        self.plane.call(record, words, limit)
+    }
+
+    fn clocks(&mut self) -> &mut Clock {
+        self.plane.clocks()
+    }
+
+    fn start(&mut self, launch: &Launch<'_>) -> io::Result<Case> {
+        self.witness = Some((launch.log.as_raw_fd(), launch.log.try_clone()?));
+        self.plane.start(launch)
+    }
+
+    fn close_log(&mut self, log: File) -> io::Result<()> {
+        let known = self
+            .witness
+            .take()
+            .map(|(number, witness)| lent(number, &witness, &log));
+        self.closes.push(known);
+        self.plane.close_log(log)
+    }
+
+    fn judge(
+        &mut self,
+        record: &mut Record<'_>,
+        judgment: &Judgment<'_>,
+    ) -> Result<Judged, Interrupted> {
+        self.plane.judge(record, judgment)
+    }
+}
+
+/// `AtMkdir` counts `mkdir` attempts whose final path component equals `name` and, with a store
+/// set, stores SIGTERM in it before each such `mkdir`.
+struct AtMkdir {
+    name: &'static str,
+    store: Option<&'static Delivered>,
+    made: Cell<usize>,
+}
+
+impl Files for AtMkdir {
+    fn mkdir(&self, path: &Path) -> io::Result<()> {
+        if path.file_name() == Some(OsStr::new(self.name)) {
+            self.made.set(self.made.get() + 1);
+            if let Some(store) = self.store {
+                store.deliver(Signal::Terminate);
+            }
+        }
+        Disk.mkdir(path)
+    }
+}
+
+/// The run retains the started case. `Real::close_log` also releases the descriptor it receives.
+/// Both runtime checks cover successful closes;
+/// `the_seam_s_own_close_of_a_log_is_the_crate_s_close_and_the_real_seam_keeps_it` checks the error
+/// path by inspecting the source.
+///
+/// [`lent`] returns `false` for both a duplicate with a different descriptor number and a second
+/// file that reuses the original number. The case runs in a window: its one test thread is the
+/// only opener of descriptors between a close and the read or reuse of its number.
 #[test]
 fn the_seam_s_own_close_leaves_the_number_of_the_case_s_log_vacant() {
     use crate::fis_support::window::{passed, role, window};
@@ -2094,8 +2192,8 @@ fn the_seam_s_own_close_leaves_the_number_of_the_case_s_log_vacant() {
     }
     let mut scene = Scene::new("log-closed", "fis-read-latency");
     scene.replies(vec![describes(&volume(&[]))]);
-    scene.case();
-    let (lent, behind, held) = scene.with_episode(|episode, plane, record| {
+    scene.case().end(0);
+    let (lent_at_start, behind, held) = scene.with_episode(|episode, plane, record| {
         let episode = episode.expect("the episode is built");
         let mut seam = OwnClose {
             plane,
@@ -2105,7 +2203,7 @@ fn the_seam_s_own_close_leaves_the_number_of_the_case_s_log_vacant() {
         let _ = episode.run(&mut seam, &Disk, record);
         (seam.lent, seam.behind, episode.case().is_some())
     });
-    let (_, at_start) = lent.expect("the run starts its case");
+    let (_, at_start) = lent_at_start.expect("the run starts its case");
     assert_eq!(at_start, None, "the log stands open at the start");
     assert_eq!(
         behind,
@@ -2118,12 +2216,123 @@ fn the_seam_s_own_close_leaves_the_number_of_the_case_s_log_vacant() {
         "the plane's own close took no log"
     );
 
+    let made =
+        |name: &str| File::create_new(scene.scratch.path().join(name)).expect("the file is made");
     let mut real = Real::new(&Text::from("aws"));
-    let file = fs::File::open(scene.scratch.file("given", b"")).expect("the file opens");
+    let file = made("given");
     let number = file.as_raw_fd();
     assert_eq!(unread_flags(number), None, "the file stands open");
     real.close_log(file).expect("the close succeeds");
     assert_eq!(unread_flags(number), Some(libc::EBADF));
+
+    let first = made("first");
+    let number = first.as_raw_fd();
+    let witness = first.try_clone().expect("the file is duplicated");
+    assert!(lent(number, &witness, &first), "the file lent is known");
+    let copy = first.try_clone().expect("the file is duplicated");
+    assert!(
+        !lent(number, &witness, &copy),
+        "a duplicate at another number is not the file lent"
+    );
+    drop(first);
+    let second = made("second");
+    assert_eq!(second.as_raw_fd(), number, "another file took the number");
+    assert!(
+        !lent(number, &witness, &second),
+        "another open file at the number is not the file lent"
+    );
+}
+
+/// When the start succeeds, the run returns the close's result with the case held. A start that
+/// fails returns the close's error if the close failed and its own error otherwise. A start
+/// interrupted by a stored signal returns the interruption for either close result; the signal
+/// bypasses the seam's start and leaves `episode.case()` as `None`. `AtMkdir` stores the signal at
+/// the `mkdir` of the artifacts directory, after the launch's final record read before its start.
+///
+/// `Paired` reports `Some(true)` where the seam's start ran and `None` in the interrupted rows.
+#[test]
+fn the_launch_closes_the_log_it_lent_once_whatever_its_start_gave() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Start {
+        Succeeds,
+        Fails,
+        Unasked,
+    }
+    for (start, fails) in [
+        (Start::Succeeds, None),
+        (Start::Succeeds, Some(libc::EIO)),
+        (Start::Fails, None),
+        (Start::Fails, Some(libc::EIO)),
+        (Start::Unasked, None),
+        (Start::Unasked, Some(libc::EIO)),
+    ] {
+        let row = format!("{start:?}, close {fails:?}");
+        let mut scene = Scene::new("launch-close", "fis-read-latency");
+        scene.replies(vec![describes(&volume(&[]))]);
+        scene.plane.starts.close_fails = fails;
+        if start != Start::Fails {
+            scene.case().end(0);
+        }
+        let store = crate::fis_support::delivered();
+        scene.signals = Some(store);
+        let files = AtMkdir {
+            name: "artifacts",
+            store: (start == Start::Unasked).then_some(store),
+            made: Cell::new(0),
+        };
+        let (stopped, held, deadline, closes) = scene.with_episode(|episode, plane, record| {
+            let episode = episode.expect("the episode is built");
+            let mut seam = Paired {
+                plane,
+                witness: None,
+                closes: Vec::new(),
+            };
+            let stopped = episode.run(&mut seam, &files, record).err();
+            let held = episode.case().is_some();
+            (stopped, held, episode.deadlines().run(), seam.closes)
+        });
+        assert_eq!(files.made.get(), 1, "{row}: the launch makes the directory");
+        assert_eq!(
+            scene.plane.starts.closed, 1,
+            "{row}: one log reaches the plane's close"
+        );
+        let asked = scene.plane.starts.log.len();
+        let errno = match &stopped {
+            Some(Stopped::Failed(Failure::System(error))) => error.errno(),
+            _ => None,
+        };
+        match start {
+            Start::Unasked => {
+                let interrupted = Failure::Interrupted(Interrupted(Signal::Terminate));
+                assert_eq!(stopped, Some(Stopped::Failed(interrupted)), "{row}");
+                assert_eq!(asked, 0, "{row}: the seam's start is bypassed");
+                assert_eq!(closes, [None], "{row}: the close has no start before it");
+                assert_eq!(scene.plane.starts.left(), 1, "{row}: the case stays held");
+                assert!(!held && deadline.is_none(), "{row}");
+            }
+            Start::Fails => {
+                assert_eq!(errno, fails.or(Some(libc::ENOENT)), "{row}: {stopped:?}");
+                assert_eq!(asked, 1, "{row}: one start is asked");
+                assert_eq!(closes, [Some(true)], "{row}: the close takes the log lent");
+                assert!(!held && deadline.is_none(), "{row}");
+            }
+            Start::Succeeds => {
+                assert_eq!(asked, 1, "{row}: one start is asked");
+                assert_eq!(closes, [Some(true)], "{row}: the close takes the log lent");
+                assert!(held, "{row}: the episode holds the started case");
+                match fails {
+                    Some(_) => {
+                        assert_eq!(errno, fails, "{row}: {stopped:?}");
+                        assert!(deadline.is_none(), "{row}");
+                    }
+                    None => {
+                        assert_eq!(stopped, None, "{row}");
+                        assert!(deadline.is_some(), "{row}: the run's deadline is set");
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// A signal the run's last clock reading delivers, just ahead of a failure the run would record,

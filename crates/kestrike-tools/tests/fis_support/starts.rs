@@ -14,14 +14,14 @@
 //!
 //! [`Starts::close`] is the plane's close of a launch's log: it takes the file by value and drops it,
 //! which releases the descriptor once, and then returns the error number a case set as
-//! [`Starts::close_fails`], or success where the case set none. The case a start handed out keeps its
-//! copy of the log.
+//! [`Starts::close_fails`], or success where the case set none. It takes any file at any time: a
+//! close needs no start before it, and a case that checks which file a launch closes does so in a
+//! seam of its own around the plane. The case a start handed out keeps its copy of the log.
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::fs::File;
 use std::io;
-use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 
 use kestrike_tools::fis_controller::Launch;
@@ -69,8 +69,6 @@ pub(crate) struct Starts {
     pub(crate) close_fails: Option<i32>,
     /// The count of logs [`Starts::close`] took.
     pub(crate) closed: usize,
-    /// The descriptor number of the log the last start was lent, until a close takes a log.
-    lent: Option<RawFd>,
 }
 
 impl Starts {
@@ -98,7 +96,6 @@ impl Starts {
     ///
     /// Where the launch is not the one the next held case answers.
     pub(crate) fn start(&mut self, launch: &Launch<'_>) -> io::Result<Case> {
-        self.lent = Some(launch.log.as_raw_fd());
         let started = Started {
             words: launch.words.to_vec(),
             environment: launch.environment.to_vec(),
@@ -160,19 +157,7 @@ impl Starts {
 
     /// Drops `log`, counts it, and returns the error of [`Starts::close_fails`] where a case set
     /// one. The file is owned here, so its descriptor is released once whatever the close returns.
-    ///
-    /// # Panics
-    ///
-    /// Where a start came first and `log` is another file than the one that start was lent. The
-    /// lender holds its file open from the start to this close, so an equal number names that file.
     pub(crate) fn close(&mut self, log: File) -> io::Result<()> {
-        if let Some(lent) = self.lent.take() {
-            assert_eq!(
-                log.as_raw_fd(),
-                lent,
-                "the close takes the log the start before it was lent"
-            );
-        }
         drop(log);
         self.closed += 1;
         match self.close_fails {

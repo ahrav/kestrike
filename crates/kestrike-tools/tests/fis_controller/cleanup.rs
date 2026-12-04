@@ -2605,6 +2605,7 @@ fn cleanup_abandons_a_case_whose_log_failed_to_close_behind_its_start() {
     for (fails, ignores) in [
         (Some(libc::EBADF), false),
         (Some(libc::EBADF), true),
+        (Some(libc::EIO), false),
         (None, false),
     ] {
         let mut scene = Scene::new("clean-shut-log", LATENCY);
@@ -2639,7 +2640,7 @@ fn cleanup_abandons_a_case_whose_log_failed_to_close_behind_its_start() {
         let Some(Stopped::Failed(Failure::System(error))) = &cleaned.ran else {
             panic!("the close's error is the run's: {:?}", cleaned.ran);
         };
-        assert_eq!(error.errno(), fails, "ignores {ignores}");
+        assert_eq!(error.errno(), fails, "{fails:?}, ignores {ignores}");
         settled(&cleaned);
         assert_eq!(
             cleaned.waits,

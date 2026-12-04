@@ -1348,46 +1348,25 @@ fn a_lost_fake_case_stays_lost_through_a_later_exit() {
     }
 }
 
-/// Whether the pipe of `reader` has no writing end left, waiting up to `within` for that state:
-/// `poll` reports `POLLHUP` for the reading end of a pipe once every writing end is closed. A child
-/// that another test thread starts holds a copy of a writing end until its `execve`, which the wait
-/// outlasts.
-fn writerless(reader: &io::PipeReader, within: Duration) -> bool {
-    use std::os::fd::AsRawFd;
-
-    let begun = std::time::Instant::now();
-    loop {
-        let left = within.saturating_sub(begun.elapsed());
-        let timeout = libc::c_int::try_from(left.as_millis()).unwrap_or(libc::c_int::MAX);
-        let mut state = libc::pollfd {
-            fd: reader.as_raw_fd(),
-            events: 0,
-            revents: 0,
-        };
-        // SAFETY: `state` is one initialized `pollfd` that outlives the call, and the count is 1.
-        let polled = unsafe { libc::poll(&mut state, 1, timeout) };
-        if polled < 0 {
-            let error = io::Error::last_os_error();
-            assert_eq!(
-                error.kind(),
-                io::ErrorKind::Interrupted,
-                "the pipe is polled: {error}"
-            );
-        } else if state.revents & libc::POLLHUP != 0 {
-            return true;
-        }
-        if left.is_zero() {
-            return false;
-        }
+/// What the descriptor `number` of this process names, as the link under `/proc/self/fd` gives it,
+/// or none where the number is vacant.
+fn slot(number: std::os::fd::RawFd) -> Option<std::path::PathBuf> {
+    match fs::read_link(format!("/proc/self/fd/{number}")) {
+        Ok(named) => Some(named),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => panic!("the descriptor {number} is read: {error}"),
     }
 }
 
 /// The plane's close behind a start that handed out its case returns the error number the case
-/// set and releases the log it is given: the log is a pipe's writing end, which stands open until
-/// the close and is gone behind it. The row that sets no number is the control, whose close
-/// succeeds.
+/// set and releases the log it is given. The log is a pipe's writing end, and the reading end stays
+/// open to the case's end, so the pipe keeps its name: the log's number names that pipe until the
+/// close, and behind the close the number is vacant or names another file. The row that sets no
+/// number is the control, whose close succeeds.
 #[test]
 fn the_plane_s_close_releases_the_log_it_is_given_and_returns_the_error_a_case_set() {
+    use std::os::fd::{AsRawFd, OwnedFd};
+
     for fails in [Some(libc::EBADF), Some(libc::EIO), None] {
         let clock = Clock::at(100.0);
         let mut plane = Plane::new(clock.clone(), Vec::new());
@@ -1397,7 +1376,14 @@ fn the_plane_s_close_releases_the_log_it_is_given_and_returns_the_error_a_case_s
         );
         plane.starts.close_fails = fails;
         let (reader, writer) = io::pipe().expect("the pipe opens");
-        let log = File::from(std::os::fd::OwnedFd::from(writer));
+        let log = File::from(OwnedFd::from(writer));
+        let number = log.as_raw_fd();
+        let pipe = slot(number).expect("the log's number names its pipe");
+        assert_eq!(
+            slot(reader.as_raw_fd()).as_ref(),
+            Some(&pipe),
+            "both ends carry the pipe's name"
+        );
         let words: Vec<OsString> = ["lane", "run"].iter().map(OsString::from).collect();
         let launch = Launch {
             words: &words,
@@ -1410,20 +1396,23 @@ fn the_plane_s_close_releases_the_log_it_is_given_and_returns_the_error_a_case_s
         assert!(started.is_ok(), "{fails:?}: the start hands out its case");
         assert_eq!(plane.starts.left(), 0, "{fails:?}: the case is taken");
         drop(started);
-        assert!(
-            !writerless(&reader, Duration::ZERO),
+        assert_eq!(
+            slot(number).as_ref(),
+            Some(&pipe),
             "{fails:?}: the log stands open until the close"
         );
         let closed = plane.close_log(log);
+        assert_ne!(
+            slot(number).as_ref(),
+            Some(&pipe),
+            "{fails:?}: the close released the log"
+        );
         assert_eq!(
             closed.map_err(|error| error.raw_os_error()),
             fails.map_or(Ok(()), |number| Err(Some(number))),
             "the close returns what the case set"
         );
         assert_eq!(plane.starts.closed, 1, "{fails:?}: one log is taken");
-        assert!(
-            writerless(&reader, Duration::from_secs(60)),
-            "{fails:?}: the close released the log"
-        );
+        drop(reader);
     }
 }

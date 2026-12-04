@@ -1,7 +1,7 @@
 //! The seam a phase takes: the call, the clocks with their sleep, the lane's case and the close of
-//! its log. A phase reaches the system through one [`Seam`] value and its [`Case`], so a test passes
-//! its own plane, clock and case. Each effect is one method of [`Seam`] with its own types, so an
-//! effect is added as a method beside the others.
+//! the handle the run opened on that case's log. A phase reaches the system through one [`Seam`]
+//! value and its [`Case`], so a test passes its own plane, clock and case. Each effect is one method
+//! of [`Seam`] with its own types, so an effect is added as a method beside the others.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -16,7 +16,7 @@ use crate::hardware_host::{Clocks, Reservation};
 use crate::host_stop::{Interrupted, Record};
 use crate::json::Value;
 
-/// The call, the clocks, the case's start and the close of its log.
+/// The call, the clocks, the case's start and the close of the run's handle on the case's log.
 pub trait Seam {
     type Clocks: Clocks;
     type Case: Case;
@@ -86,9 +86,17 @@ pub trait Seam {
     /// The error of the start.
     fn start(&mut self, launch: &Launch<'_>) -> io::Result<Self::Case>;
 
-    /// Closes `log`, the open log a [`Launch`] lent the start, and returns what the close reports.
+    /// Closes `log`, the handle the run opened on the case's log for writing, and returns what the
+    /// close reports. The run calls `close_log` once for each log it opened, after its start of the
+    /// case has returned, whatever that start gave: a case, an error, or the interruption of a
+    /// stored signal that kept [`Seam::start`] from being called. A [`Launch`] lent the start this
+    /// handle; the copies a started case holds and the handle a later phase opens to read the log
+    /// are closed elsewhere.
+    ///
     /// The seam takes the file by value and releases its descriptor once, on an error too. The
-    /// default implementation calls `close(2)` on the descriptor and returns its error.
+    /// default implementation calls `close(2)` on the descriptor once and returns that call's
+    /// error. A seam that wraps another seam forwards `close_log` to it; a wrapper that keeps the
+    /// default closes the file itself and never asks the seam it wraps.
     ///
     /// # Errors
     ///
