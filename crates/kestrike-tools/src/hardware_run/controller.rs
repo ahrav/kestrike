@@ -171,8 +171,15 @@ fn answered(
     let mut out = child.stdout.take();
     let mut err = child.stderr.take();
     for end in [fd(out.as_ref()), fd(err.as_ref())] {
-        nonblocking(end).map_err(Error::Process)?;
+        nonblocking(end).map_err(|error| {
+            let reason = format!("the controller's pipe could not be made nonblocking: {error}");
+            Error::Process(io::Error::new(error.kind(), reason))
+        })?;
     }
+    let unanswered = || {
+        let seconds = repr_float(controller.seconds);
+        Asked::Unanswered(text!("no answer within ", seconds, " s"))
+    };
     let mut output = Vec::new();
     loop {
         let open = out.is_some() || err.is_some();
@@ -191,8 +198,7 @@ fn answered(
         let now = clocks.monotonic_ns().map_err(Error::Clock)?;
         let left = deadline.saturating_sub(u128::from(now));
         if left == 0 {
-            let seconds = repr_float(controller.seconds);
-            return Ok(Asked::Unanswered(text!("no answer within ", seconds, " s")));
+            return Ok(unanswered());
         }
         let pause = POLL.min(Duration::from_nanos(
             u64::try_from(left).unwrap_or(u64::MAX),
@@ -205,7 +211,7 @@ fn answered(
         let [from_out, from_err] = readable(fds, pause).map_err(Error::Process)?;
         let now = clocks.monotonic_ns().map_err(Error::Clock)?;
         if u128::from(now) >= deadline {
-            continue;
+            return Ok(unanswered());
         }
         if from_out {
             pull(&mut out, Some(&mut output)).map_err(Error::Process)?;

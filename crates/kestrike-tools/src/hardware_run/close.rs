@@ -9,11 +9,13 @@
 //! [`stopped`](crate::hardware_host::stopped), asks the controller to contain the stopped group,
 //! and sends SIGKILL only after an acknowledgement; otherwise, it calls [`Lane::hold`].
 //!
-//! The lane is the sole waiter of the case's leader. Each send requires a [`Leader`], which admits
-//! only an unreaped child of this process; a leader that another waiter reaped fails that admission,
-//! and the step returns the refusal.
+//! The lane is the sole waiter of the case's leader. Each step reads the leader's state through
+//! `held` first and returns `ECHILD` for a leader that another waiter reaped. Each send requires a
+//! [`Leader`], which admits only an unreaped child of this process and returns its refusal for a
+//! leader reaped behind that read.
 
 use std::io;
+use std::panic::AssertUnwindSafe;
 use std::process::Child;
 use std::time::{Duration, Instant};
 
@@ -21,7 +23,7 @@ use super::controller::{Asked, Controller, ask};
 use super::held::Held;
 use super::lane::{Case, Error, Lane};
 use super::supervise::{Ended, Supervised};
-use crate::hardware_host::{Clocks, GroupSignal, Leader, POLL, group_alive, send, stopped};
+use crate::hardware_host::{Clocks, GroupSignal, Leader, POLL, send, stopped};
 use crate::hardware_lane::STOP_SECONDS;
 use crate::host_stop::{Delivered, Record};
 use crate::json::{Integer, Object, Value};
@@ -87,9 +89,14 @@ impl<C: Clocks> Lane<'_, C> {
     ///
     /// # Errors
     ///
-    /// `finish` calls [`Lane::end`] even if the selected step fails. It returns the first error. If
-    /// `supervised.open_in(self.id)` is false or `self.running` differs from
-    /// `Some(supervised.pid())`, `finish` returns `REJECTED` before it sends a signal.
+    /// `finish` calls [`Lane::end`] even if the selected step fails. It returns the first error. It
+    /// returns a `REJECTED` refusal, before any signal, for a case of another lane, a case whose
+    /// ending step ran, or a case whose PID is not the lane's running case.
+    ///
+    /// # Panics
+    ///
+    /// If the selected step panics, `finish` catches the panic, calls [`Lane::end`], and resumes
+    /// unwinding.
     pub fn finish(
         &mut self,
         case: &Case,
@@ -102,7 +109,24 @@ impl<C: Clocks> Lane<'_, C> {
             let open = " names no open case of this lane";
             return Err(Error::refused(text!("process group ", pid, open)));
         }
-        let status = match supervised.ended().ok().cloned() {
+        let stepped = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            self.step(case, closing, supervised, entry)
+        }));
+        let ended = self.end(supervised, entry);
+        match stepped {
+            Ok(status) => status.and_then(|status| ended.map(|()| status)),
+            Err(payload) => std::panic::resume_unwind(payload),
+        }
+    }
+
+    fn step(
+        &mut self,
+        case: &Case,
+        closing: &Closing,
+        supervised: &mut Supervised,
+        entry: &mut Object,
+    ) -> Result<Option<i32>, Error> {
+        match supervised.ended().ok().cloned() {
             Some(Ended::Exited {
                 status,
                 descendants,
@@ -122,9 +146,7 @@ impl<C: Clocks> Lane<'_, C> {
                 self.kill(case, closing, child, &mut supervised.relayed, entry)
             }
             None => Ok(None),
-        };
-        let ended = self.end(supervised, entry);
-        status.and_then(|status| ended.map(|()| status))
+        }
     }
 
     /// Where `closing` declares `closes_on_sigterm` and `entry` holds `ready`, `close` records
@@ -212,7 +234,13 @@ impl<C: Clocks> Lane<'_, C> {
         send(&leader, GroupSignal::Stop).map_err(Error::Custody)?;
         let limit = Duration::from_secs_f64(STOP_SECONDS);
         let running = stopped(pid, limit, &self.proc, &mut self.clocks).map_err(Error::Custody)?;
-        if !running.is_empty() {
+        let acknowledged = if running.is_empty() {
+            let every = Text::from("every member stopped before the controller was asked");
+            entry.insert("stopped", Value::String(every));
+            let (containment, acknowledged) = self.containment(case, closing, pid)?;
+            entry.insert("containment", Value::Object(containment));
+            acknowledged
+        } else {
             let members = python::repr(&Value::Array(
                 running.into_iter().map(Value::Integer).collect(),
             ));
@@ -231,12 +259,8 @@ impl<C: Clocks> Lane<'_, C> {
             let unasked = Text::from("not asked: the group had not stopped");
             containment.insert("answer", Value::String(unasked));
             entry.insert("containment", Value::Object(containment));
-            return self.hold(child, entry);
-        }
-        let every = Text::from("every member stopped before the controller was asked");
-        entry.insert("stopped", Value::String(every));
-        let (containment, acknowledged) = self.containment(case, closing, pid)?;
-        entry.insert("containment", Value::Object(containment));
+            false
+        };
         if !acknowledged {
             return self.hold(child, entry);
         }
@@ -248,8 +272,7 @@ impl<C: Clocks> Lane<'_, C> {
         let delivered = Delivered::new();
         let mut record = Record::new(&delivered);
         loop {
-            let ended = self.status(child)? != Held::Running
-                && !group_alive(&leader, &self.proc).map_err(Error::Processes)?;
+            let ended = !self.lives(child, &leader)?;
             let now = self.clocks.monotonic_ns().map_err(Error::Clock)?;
             if ended || u128::from(now) >= deadline {
                 return Ok(());

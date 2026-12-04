@@ -61,6 +61,8 @@ impl<C: Clocks> Lane<'_, C> {
             entry.insert("stop", Value::String(withheld));
             return self.close(case, closing, child, entry).map(|()| None);
         }
+        self.status(child)?;
+        let leader = Leader::new(child).map_err(Error::Custody)?;
         send(&leader, GroupSignal::Kill).map_err(Error::Custody)?;
         let delivered = Delivered::new();
         let mut record = Record::new(&delivered);
@@ -96,9 +98,10 @@ impl<C: Clocks> Lane<'_, C> {
         if self.lives(child, &leader)? {
             self.hold(child, entry)?;
         }
-        Ok(match self.status(child)? {
-            Held::Ended(status) => Some(status),
-            Held::Running | Held::Gone => None,
+        Ok(if let Held::Ended(status) = self.status(child)? {
+            Some(status)
+        } else {
+            None
         })
     }
 
@@ -109,7 +112,7 @@ impl<C: Clocks> Lane<'_, C> {
         }
     }
 
-    fn lives(&self, child: &Child, leader: &Leader<'_>) -> Result<bool, Error> {
+    pub(super) fn lives(&self, child: &Child, leader: &Leader<'_>) -> Result<bool, Error> {
         Ok(self.status(child)? == Held::Running
             || group_alive(leader, &self.proc).map_err(Error::Processes)?)
     }
@@ -119,9 +122,7 @@ impl<C: Clocks> Lane<'_, C> {
     /// and returns the write's sentence where it fails.
     fn mark_kill(&self, case: &Case) -> Result<(), Text> {
         let episode = Text::from_os(&self.role.episode);
-        let Some(name) = episode.to_str().map(|episode| format!("killed-{episode}")) else {
-            return Err(text!("the episode ", episode.repr(), " is no UTF-8 text"));
-        };
+        let name = text!("killed-", &episode).to_string();
         let custody = "the killed owner's host awaits the deployment owner's containment";
         let mut record = Object::new();
         record.insert("pgid", Value::Null);
