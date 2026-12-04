@@ -16,7 +16,7 @@ pub enum Outcome {
     /// The one line that ends the check, in place of every refusal gathered before it.
     Ended(Text),
     /// `stop` returned `true` before the start, before a request to the child, or while a cited
-    /// file was under a write lease.
+    /// file that the check reads itself was under a write lease.
     Stopped,
 }
 
