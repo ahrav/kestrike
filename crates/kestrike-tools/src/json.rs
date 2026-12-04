@@ -1491,8 +1491,8 @@ fn write_string(text: &Text, out: &mut String, ascii: bool) -> Result<(), Unfit>
     for code in text.code_points() {
         let width = match code {
             ..0x80 => 1,
-            ..0x800 => 2,
-            ..0x1_0000 => 3,
+            0x80..0x800 => 2,
+            0x800..0x1_0000 => 3,
             _ => 4,
         };
         if !matches!(code, 0x20..=0x7e) || matches!(code, 0x22 | 0x5c) {
