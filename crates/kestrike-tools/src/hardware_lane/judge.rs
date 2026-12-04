@@ -47,6 +47,16 @@ impl<E: fmt::Display> fmt::Display for LaunchError<E> {
     }
 }
 
+impl<E: std::error::Error + 'static> std::error::Error for LaunchError<E> {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Manifest(error) => Some(error),
+            Self::Registry(error) => Some(error),
+            Self::Fault(_) => None,
+        }
+    }
+}
+
 /// `judged_manifest` reads the manifest at `path` with [`read_checked`], then runs `registry` over its
 /// `profiles`, and returns the checked document and the digest of its bytes.
 fn judged_manifest<E>(
@@ -54,11 +64,8 @@ fn judged_manifest<E>(
     registry: impl FnOnce(&Value) -> Result<(), E>,
 ) -> Result<(Object, Text), LaunchError<E>> {
     let (document, digest) = read_checked(path, close).map_err(LaunchError::Manifest)?;
-    let Value::Object(document) = document else {
-        unreachable!("a checked manifest is an object")
-    };
     registry(checked(&document, "profiles")).map_err(LaunchError::Registry)?;
-    Ok((document, Text::from(digest)))
+    Ok((document, digest))
 }
 
 /// The member `key` of a manifest that [`super::check_manifest`] accepted, which holds `platforms`
@@ -74,7 +81,7 @@ fn checked<'d>(document: &'d Object, key: &str) -> &'d Value {
 /// launch's `profile`, `role`, `episode` and `revision` and the `mappings` facts of the file the
 /// caller supplied; the judgment reads the launch's identity from `expected` alone.
 ///
-/// It reads the manifest at `manifest` with [`read_checked`] and calls `registry` once with its
+/// It reads the manifest at `manifest` once and calls `registry` once with its
 /// `profiles`. A receipt, or a `hardware` of it, that is no object reads as an empty section. The
 /// reasons come in this order: one for each of `profile`, `role`, `episode` and `revision` that the
 /// section records otherwise than `expected`, or omits, by Python's `!=`; one where the section's
@@ -114,13 +121,7 @@ fn launched(
         ));
     };
     let launched = |name: &str| member(expected, "the launched identity", name);
-    let section = match receipt {
-        Value::Object(receipt) => match receipt.get("hardware") {
-            Some(Value::Object(section)) => Some(section),
-            _ => None,
-        },
-        _ => None,
-    };
+    let section = section(receipt);
     let recorded_at = |name: &str| section.and_then(|section| section.get(name));
     let mut reasons = Vec::new();
     for name in NAMED {
@@ -194,6 +195,16 @@ fn profiles(document: &Object) -> &Object {
     }
 }
 
+fn section(receipt: &Value) -> Option<&Object> {
+    match receipt {
+        Value::Object(receipt) => match receipt.get("hardware") {
+            Some(Value::Object(section)) => Some(section),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 const TOOL: &str = "hardware-lane.py judge";
 const USAGE: &str = concat!(
     "usage: hardware-lane.py judge [-h] [--manifest MANIFEST] --profile PROFILE\n",
@@ -249,32 +260,28 @@ const OPTIONS: [Opt; 5] = [
 /// `rejected input: <sentence>` and 2, where the manifest cannot be read or is refused, `registry` or
 /// `revision` fails, a receipt cannot be read or decoded, the manifest declares no such profile, or
 /// [`judge_profile`] returns a fault. A usage fault writes the reader's usage and refusal to `err`
-/// and returns 2; `-h` writes the help to `out` and returns 0.
+/// and returns 2; `-h` writes the help to `out` and returns 0. The caller gives `registry` and
+/// `revision` for the checkout at `top`.
 ///
 /// # Errors
 ///
 /// `judge` returns the error of a failed write or flush of `out` or `err`.
 pub fn judge<E: fmt::Display, R: fmt::Display>(
-    args: &[OsString],
     top: &Path,
+    args: &[OsString],
     registry: impl FnOnce(&Value) -> Result<(), E>,
     revision: impl FnOnce() -> Result<String, R>,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> io::Result<u8> {
     let reader = Reader::new(TOOL, USAGE, HELP, Prefixes::Select, &OPTIONS);
-    let (values, receipts) = match reader.parse_known(args) {
-        Parsed::Run((values, extras)) => match leftovers(&reader, extras) {
-            Ok(more) => {
-                let first = values
-                    .get("receipts")
-                    .expect("the reader requires a receipt");
-                let receipts: Vec<OsString> =
-                    std::iter::once(first.to_owned()).chain(more).collect();
-                (values, receipts)
-            }
-            Err(refusal) => return written(err, &refusal, 2),
-        },
+    let parsed = match reader.parse_known(args) {
+        Parsed::Run((values, _)) => receipts(&reader, args).map(|receipts| (values, receipts)),
+        Parsed::Help(help) => Parsed::Help(help),
+        Parsed::Refused { code, text } => Parsed::Refused { code, text },
+    };
+    let (values, receipts) = match parsed {
+        Parsed::Run(parsed) => parsed,
         Parsed::Help(help) => return written(out, &help, 0),
         Parsed::Refused { code, text } => return written(err, &text, code),
     };
@@ -295,30 +302,46 @@ pub fn judge<E: fmt::Display, R: fmt::Display>(
     written(out, &format!("{line}\n"), code)
 }
 
-/// `leftovers` returns the arguments of `extras` that `reader` reads as values, each a receipt path,
-/// and skips `--`. An argument that `reader` reads as an option, known or unknown, joins the one
-/// refusal of unrecognized arguments; a failed read returns the refusal of its message.
-fn leftovers(reader: &Reader<'_>, extras: Vec<OsString>) -> Result<Vec<OsString>, String> {
-    let (mut receipts, mut unknown) = (Vec::new(), Vec::new());
-    for extra in extras {
-        match reader.reads(&extra) {
-            Ok(Reads::Value) => receipts.push(extra),
-            Ok(Reads::End) => {}
-            Ok(Reads::Option | Reads::Unknown) => unknown.push(extra),
-            Err(message) => return Err(refusal(reader, message)),
+/// `receipts` returns the receipt paths of `args`, which `reader` has parsed: the run of values that
+/// opens at the first value no option takes, each argument behind the first `--` read as a value.
+/// `receipts` skips that `--`. Once an option closes the run, each later value that no option takes
+/// joins one refusal of unrecognized arguments, as does each unknown option, in the order of `args`.
+fn receipts(reader: &Reader<'_>, args: &[OsString]) -> Parsed<Vec<OsString>> {
+    let (mut run, mut unknown) = (Vec::new(), Vec::new());
+    let (mut ended, mut closed) = (false, false);
+    let mut at = 0;
+    while let Some(arg) = args.get(at) {
+        at += 1;
+        let reads = if ended {
+            Reads::Value
+        } else {
+            match reader.reads(arg) {
+                Ok(reads) => reads,
+                Err(message) => return reader.refuse(message),
+            }
+        };
+        match reads {
+            Reads::End => ended = true,
+            Reads::Value if closed => unknown.push(arg.clone()),
+            Reads::Value => run.push(arg.clone()),
+            Reads::Option => {
+                closed |= !run.is_empty();
+                let explicit = arg.as_bytes().contains(&b'=');
+                let next = args.get(at).map(|next| reader.reads(next));
+                if !explicit && matches!(next, Some(Ok(Reads::Value))) {
+                    at += 1;
+                }
+            }
+            Reads::Unknown => {
+                closed |= !run.is_empty();
+                unknown.push(arg.clone());
+            }
         }
     }
     if unknown.is_empty() {
-        Ok(receipts)
+        Parsed::Run(run)
     } else {
-        Err(refusal(reader, unrecognized(&unknown)))
-    }
-}
-
-fn refusal(reader: &Reader<'_>, message: String) -> String {
-    match reader.refuse::<()>(message) {
-        Parsed::Refused { text, .. } => text,
-        Parsed::Run(()) | Parsed::Help(_) => unreachable!("a refusal is refused"),
+        reader.refuse(unrecognized(&unknown))
     }
 }
 
@@ -346,7 +369,7 @@ fn judged<E: fmt::Display, R: fmt::Display>(
             error.to_string()
         ),
         LaunchError::Manifest(Error::Refused(sentence)) | LaunchError::Fault(sentence) => sentence,
-        LaunchError::Manifest(error) => Text::from(error.to_string()),
+        LaunchError::Manifest(error @ Error::NoNumber) => Text::from(error.to_string()),
         LaunchError::Registry(error) => Text::from(error.to_string()),
     })?;
     let receipts = paths
@@ -372,14 +395,8 @@ fn judged<E: fmt::Display, R: fmt::Display>(
         let reasons = Text::join("; ", &reasons);
         return Ok((1, text!(profile, ": not credited: ", reasons)));
     }
-    let row = match receipts.first() {
-        Some(Value::Object(receipt)) => match receipt.get("hardware") {
-            Some(Value::Object(section)) => recorded_row(section).cloned(),
-            _ => None,
-        },
-        _ => None,
-    };
-    let row = row.unwrap_or_else(|| Text::from("None"));
+    let row = receipts.first().and_then(section).and_then(recorded_row);
+    let row = row.cloned().unwrap_or_else(|| Text::from("None"));
     Ok((0, text!(profile, ": credited on platform row ", row)))
 }
 

@@ -18,7 +18,7 @@
     "--manifest",
     "@manifest:plain",
     "--revision",
-    "8ad675ce9f7eddb631ce376984d92d512127a391",
+    "de36a5bd3b42061b189b7c4186c8995e013d87ac",
     "@receipt:paired-owner",
     "@receipt:paired-client"
    ],
@@ -33,7 +33,7 @@
     "--manifest",
     "@manifest:plain",
     "--revision",
-    "8ad675ce9f7eddb631ce376984d92d512127a391",
+    "de36a5bd3b42061b189b7c4186c8995e013d87ac",
     "@receipt:paired-owner"
    ],
    "exit": 1,
@@ -52,7 +52,7 @@
     "@receipt:paired-client"
    ],
    "exit": 1,
-   "line": "host-pair: not credited: the receipts name revision ['8ad675ce9f7eddb631ce376984d92d512127a391'], not ffffffffffffffffffffffffffffffffffffffff\n"
+   "line": "host-pair: not credited: the receipts name revision ['de36a5bd3b42061b189b7c4186c8995e013d87ac'], not ffffffffffffffffffffffffffffffffffffffff\n"
   },
   {
    "name": "host-pair: another manifest digest",
@@ -62,7 +62,7 @@
     "--manifest",
     "@manifest-line:plain",
     "--revision",
-    "8ad675ce9f7eddb631ce376984d92d512127a391",
+    "de36a5bd3b42061b189b7c4186c8995e013d87ac",
     "@receipt:paired-owner",
     "@receipt:paired-client"
    ],
@@ -77,7 +77,7 @@
     "--manifest",
     "@manifest:killed",
     "--revision",
-    "e98b043591e0ef1e453ef321ff6aa47356f1e63b",
+    "375a4d7d3d78c297806c36f02e9f4d907bc3f4e1",
     "@receipt:killed-client-a",
     "@receipt:killed-owner-a",
     "@receipt:killed-owner-b"
@@ -93,7 +93,7 @@
     "--manifest",
     "@manifest:killed",
     "--revision",
-    "e98b043591e0ef1e453ef321ff6aa47356f1e63b",
+    "375a4d7d3d78c297806c36f02e9f4d907bc3f4e1",
     "@receipt:killed-client-a",
     "@receipt:killed-owner-a"
    ],
@@ -114,7 +114,7 @@
     "@receipt:killed-owner-b"
    ],
    "exit": 1,
-   "line": "host-pair-two-owners-sigkill: not credited: the receipts name revision ['e98b043591e0ef1e453ef321ff6aa47356f1e63b'], not ffffffffffffffffffffffffffffffffffffffff\n"
+   "line": "host-pair-two-owners-sigkill: not credited: the receipts name revision ['375a4d7d3d78c297806c36f02e9f4d907bc3f4e1'], not ffffffffffffffffffffffffffffffffffffffff\n"
   },
   {
    "name": "host-pair-two-owners-sigkill: another manifest digest",
@@ -124,7 +124,7 @@
     "--manifest",
     "@manifest-line:killed",
     "--revision",
-    "e98b043591e0ef1e453ef321ff6aa47356f1e63b",
+    "375a4d7d3d78c297806c36f02e9f4d907bc3f4e1",
     "@receipt:killed-client-a",
     "@receipt:killed-owner-a",
     "@receipt:killed-owner-b"
@@ -140,7 +140,7 @@
     "--manifest",
     "@manifest:malformed",
     "--revision",
-    "8ad675ce9f7eddb631ce376984d92d512127a391",
+    "de36a5bd3b42061b189b7c4186c8995e013d87ac",
     "@receipt:paired-owner",
     "@receipt:paired-client"
    ],
@@ -155,7 +155,7 @@
     "--manifest",
     "@manifest:uncovered",
     "--revision",
-    "8ad675ce9f7eddb631ce376984d92d512127a391",
+    "de36a5bd3b42061b189b7c4186c8995e013d87ac",
     "@receipt:paired-owner",
     "@receipt:paired-client"
    ],
@@ -170,7 +170,7 @@
     "--manifest",
     "@manifest:plain",
     "--revision",
-    "8ad675ce9f7eddb631ce376984d92d512127a391",
+    "de36a5bd3b42061b189b7c4186c8995e013d87ac",
     "@receipt:paired-owner",
     "@receipt:paired-client"
    ],
@@ -185,7 +185,7 @@
     "--manifest",
     "@absent",
     "--revision",
-    "8ad675ce9f7eddb631ce376984d92d512127a391",
+    "de36a5bd3b42061b189b7c4186c8995e013d87ac",
     "@receipt:paired-owner",
     "@receipt:paired-client"
    ],
@@ -201,7 +201,7 @@
     "--manifest",
     "@manifest:plain",
     "--revision",
-    "8ad675ce9f7eddb631ce376984d92d512127a391",
+    "de36a5bd3b42061b189b7c4186c8995e013d87ac",
     "@receipt:paired-owner",
     "@absent"
    ],
@@ -217,7 +217,7 @@
     "--manifest",
     "@manifest:plain",
     "--revision",
-    "8ad675ce9f7eddb631ce376984d92d512127a391",
+    "de36a5bd3b42061b189b7c4186c8995e013d87ac",
     "@receipt:paired-owner",
     "@bytes:{"
    ],
@@ -264,6 +264,145 @@
    "differs": "the argument reader's usage",
    "exit": 2,
    "line": ""
+  },
+  {
+   "name": "receipts ahead of the options",
+   "args": [
+    "@receipt:paired-owner",
+    "@receipt:paired-client",
+    "--profile",
+    "host-pair",
+    "--manifest",
+    "@manifest:plain",
+    "--revision",
+    "de36a5bd3b42061b189b7c4186c8995e013d87ac"
+   ],
+   "exit": 0,
+   "line": "host-pair: credited on platform row x86_64-nitro-ebs\n"
+  },
+  {
+   "name": "receipts behind --",
+   "args": [
+    "--profile",
+    "host-pair",
+    "--manifest",
+    "@manifest:plain",
+    "--revision",
+    "de36a5bd3b42061b189b7c4186c8995e013d87ac",
+    "--",
+    "@receipt:paired-owner",
+    "@receipt:paired-client"
+   ],
+   "exit": 0,
+   "line": "host-pair: credited on platform row x86_64-nitro-ebs\n"
+  },
+  {
+   "name": "a receipt behind a later option",
+   "args": [
+    "--profile",
+    "host-pair",
+    "--manifest",
+    "@manifest:plain",
+    "@receipt:paired-owner",
+    "--revision",
+    "de36a5bd3b42061b189b7c4186c8995e013d87ac",
+    "@receipt:paired-client"
+   ],
+   "differs": "the argument reader's usage",
+   "exit": 2,
+   "line": ""
+  },
+  {
+   "name": "a receipt ahead of the options and one behind them",
+   "args": [
+    "@receipt:paired-owner",
+    "--profile",
+    "host-pair",
+    "--manifest",
+    "@manifest:plain",
+    "--revision",
+    "de36a5bd3b42061b189b7c4186c8995e013d87ac",
+    "@receipt:paired-client"
+   ],
+   "differs": "the argument reader's usage",
+   "exit": 2,
+   "line": ""
+  },
+  {
+   "name": "an unknown option",
+   "args": [
+    "--profile",
+    "host-pair",
+    "--manifest",
+    "@manifest:plain",
+    "--revision",
+    "de36a5bd3b42061b189b7c4186c8995e013d87ac",
+    "--bogus",
+    "@receipt:paired-owner",
+    "@receipt:paired-client"
+   ],
+   "differs": "the argument reader's usage",
+   "exit": 2,
+   "line": ""
+  },
+  {
+   "name": "a receipt behind -- that opens with a dash",
+   "args": [
+    "--profile",
+    "host-pair",
+    "--manifest",
+    "@manifest:plain",
+    "--revision",
+    "de36a5bd3b42061b189b7c4186c8995e013d87ac",
+    "@receipt:paired-owner",
+    "--",
+    "--x"
+   ],
+   "differs": "the library's own sentence where the script prints the interpreter's words",
+   "exit": 2,
+   "line": "rejected input: FileNotFoundError: [Errno 2] No such file or directory: '--x'\n"
+  },
+  {
+   "name": "an unknown profile with no revision",
+   "args": [
+    "--profile",
+    "no-such-profile",
+    "--manifest",
+    "@manifest:plain",
+    "@receipt:paired-owner",
+    "@receipt:paired-client"
+   ],
+   "exit": 2,
+   "line": "rejected input: KeyError: 'no-such-profile'\n"
+  },
+  {
+   "name": "a receipt path that names no file with no revision",
+   "args": [
+    "--profile",
+    "host-pair",
+    "--manifest",
+    "@manifest:plain",
+    "@receipt:paired-owner",
+    "@absent"
+   ],
+   "differs": "the library's own sentence where the script prints the interpreter's words",
+   "exit": 2,
+   "line": "rejected input: FileNotFoundError: [Errno 2] No such file or directory: '/recorded/judged/absent.json'\n"
+  },
+  {
+   "name": "a receipt of null",
+   "args": [
+    "--profile",
+    "host-pair",
+    "--manifest",
+    "@manifest:plain",
+    "--revision",
+    "de36a5bd3b42061b189b7c4186c8995e013d87ac",
+    "@bytes:null"
+   ],
+   "differs": "the library's own sentence where the script prints the interpreter's words",
+   "exit": 2,
+   "line": "rejected input: AttributeError: 'NoneType' object has no attribute 'get'\n"
   }
  ],
  "judge_launch": [
@@ -273,8 +412,8 @@
    "expected": {
     "profile": "spdk-volume-stop",
     "role": "owner",
-    "episode": "local-103464-1796362352583959767",
-    "revision": "5f3873a4d70bda4d119044ca19bf18c79c4cd1ae",
+    "episode": "local-411986-1796364929429003191",
+    "revision": "e93c57af7cd082aa70f1589e95668d214d488a9d",
     "mappings": {
      "address": null,
      "format": "4",
@@ -294,8 +433,8 @@
    "expected": {
     "profile": "spdk-volume",
     "role": "owner",
-    "episode": "local-103464-1796362352583959767",
-    "revision": "5f3873a4d70bda4d119044ca19bf18c79c4cd1ae",
+    "episode": "local-411986-1796364929429003191",
+    "revision": "e93c57af7cd082aa70f1589e95668d214d488a9d",
     "mappings": {
      "address": null,
      "format": "4",
@@ -319,8 +458,8 @@
    "expected": {
     "profile": "spdk-volume-stop",
     "role": "client",
-    "episode": "local-103464-1796362352583959767",
-    "revision": "5f3873a4d70bda4d119044ca19bf18c79c4cd1ae",
+    "episode": "local-411986-1796364929429003191",
+    "revision": "e93c57af7cd082aa70f1589e95668d214d488a9d",
     "mappings": {
      "address": null,
      "format": "4",
@@ -343,7 +482,7 @@
     "profile": "spdk-volume-stop",
     "role": "owner",
     "episode": "e9",
-    "revision": "5f3873a4d70bda4d119044ca19bf18c79c4cd1ae",
+    "revision": "e93c57af7cd082aa70f1589e95668d214d488a9d",
     "mappings": {
      "address": null,
      "format": "4",
@@ -356,7 +495,7 @@
     }
    },
    "reasons": [
-    "the receipt names episode 'local-103464-1796362352583959767', not the launched 'e9'"
+    "the receipt names episode 'local-411986-1796364929429003191', not the launched 'e9'"
    ]
   },
   {
@@ -365,7 +504,7 @@
    "expected": {
     "profile": "spdk-volume-stop",
     "role": "owner",
-    "episode": "local-103464-1796362352583959767",
+    "episode": "local-411986-1796364929429003191",
     "revision": "ffffffffffffffffffffffffffffffffffffffff",
     "mappings": {
      "address": null,
@@ -379,7 +518,7 @@
     }
    },
    "reasons": [
-    "the receipt names revision '5f3873a4d70bda4d119044ca19bf18c79c4cd1ae', not the launched 'ffffffffffffffffffffffffffffffffffffffff'"
+    "the receipt names revision 'e93c57af7cd082aa70f1589e95668d214d488a9d', not the launched 'ffffffffffffffffffffffffffffffffffffffff'"
    ]
   },
   {
@@ -388,8 +527,8 @@
    "expected": {
     "profile": "spdk-volume-stop",
     "role": "owner",
-    "episode": "local-103464-1796362352583959767",
-    "revision": "5f3873a4d70bda4d119044ca19bf18c79c4cd1ae",
+    "episode": "local-411986-1796364929429003191",
+    "revision": "e93c57af7cd082aa70f1589e95668d214d488a9d",
     "mappings": {
      "address": null,
      "format": "4",
@@ -509,7 +648,7 @@
      ],
      "dirty": false,
      "environment_file": null,
-     "episode": "local-103464-1796362352583959767",
+     "episode": "local-411986-1796364929429003191",
      "executable": {
       "path": "/recorded/stopped/kestrike-fake",
       "sha256": "62d4ffbc192e14aa79814ddaaa1666175524aea36cf24140c3f9a10e66a6aef2"
@@ -635,7 +774,7 @@
      },
      "profile": "spdk-volume-stop",
      "retries": 0,
-     "revision": "5f3873a4d70bda4d119044ca19bf18c79c4cd1ae",
+     "revision": "e93c57af7cd082aa70f1589e95668d214d488a9d",
      "role": "owner",
      "toolchain": {
       "cargo": "cargo 1.99.0 (fake)",
@@ -647,8 +786,8 @@
    "expected": {
     "profile": "spdk-volume-stop",
     "role": "owner",
-    "episode": "local-103464-1796362352583959767",
-    "revision": "5f3873a4d70bda4d119044ca19bf18c79c4cd1ae",
+    "episode": "local-411986-1796364929429003191",
+    "revision": "e93c57af7cd082aa70f1589e95668d214d488a9d",
     "mappings": {
      "address": null,
      "format": "4",
@@ -760,7 +899,7 @@
      ],
      "dirty": false,
      "environment_file": null,
-     "episode": "local-103464-1796362352583959767",
+     "episode": "local-411986-1796364929429003191",
      "executable": {
       "path": "/recorded/stopped/kestrike-fake",
       "sha256": "62d4ffbc192e14aa79814ddaaa1666175524aea36cf24140c3f9a10e66a6aef2"
@@ -886,7 +1025,7 @@
      },
      "profile": "spdk-volume-stop",
      "retries": 0,
-     "revision": "5f3873a4d70bda4d119044ca19bf18c79c4cd1ae",
+     "revision": "e93c57af7cd082aa70f1589e95668d214d488a9d",
      "role": "owner",
      "toolchain": {
       "cargo": "cargo 1.99.0 (fake)",
@@ -898,8 +1037,8 @@
    "expected": {
     "profile": "spdk-volume-stop",
     "role": "owner",
-    "episode": "local-103464-1796362352583959767",
-    "revision": "5f3873a4d70bda4d119044ca19bf18c79c4cd1ae",
+    "episode": "local-411986-1796364929429003191",
+    "revision": "e93c57af7cd082aa70f1589e95668d214d488a9d",
     "mappings": {
      "address": null,
      "format": "4",
@@ -1022,7 +1161,7 @@
      ],
      "dirty": false,
      "environment_file": null,
-     "episode": "local-103464-1796362352583959767",
+     "episode": "local-411986-1796364929429003191",
      "executable": {
       "path": "/recorded/stopped/kestrike-fake",
       "sha256": "62d4ffbc192e14aa79814ddaaa1666175524aea36cf24140c3f9a10e66a6aef2"
@@ -1147,7 +1286,7 @@
       "supported": true
      },
      "retries": 0,
-     "revision": "5f3873a4d70bda4d119044ca19bf18c79c4cd1ae",
+     "revision": "e93c57af7cd082aa70f1589e95668d214d488a9d",
      "role": "owner",
      "toolchain": {
       "cargo": "cargo 1.99.0 (fake)",
@@ -1159,8 +1298,8 @@
    "expected": {
     "profile": "spdk-volume-stop",
     "role": "owner",
-    "episode": "local-103464-1796362352583959767",
-    "revision": "5f3873a4d70bda4d119044ca19bf18c79c4cd1ae",
+    "episode": "local-411986-1796364929429003191",
+    "revision": "e93c57af7cd082aa70f1589e95668d214d488a9d",
     "mappings": {
      "address": null,
      "format": "4",
@@ -1284,7 +1423,7 @@
      ],
      "dirty": false,
      "environment_file": null,
-     "episode": "local-103464-1796362352583959767",
+     "episode": "local-411986-1796364929429003191",
      "executable": {
       "path": "/recorded/stopped/kestrike-fake",
       "sha256": "62d4ffbc192e14aa79814ddaaa1666175524aea36cf24140c3f9a10e66a6aef2"
@@ -1410,7 +1549,7 @@
      },
      "profile": "spdk-volume-stop",
      "retries": 0,
-     "revision": "5f3873a4d70bda4d119044ca19bf18c79c4cd1ae",
+     "revision": "e93c57af7cd082aa70f1589e95668d214d488a9d",
      "toolchain": {
       "cargo": "cargo 1.99.0 (fake)",
       "rustc": "rustc 1.99.0 (b940084d7 2026-09-28)\nbinary: rustc\ncommit-hash: b940084d7eb6a299eb4bfeb8e34901bc051e7ac4\ncommit-date: 2026-09-28\nhost: aarch64-unknown-linux-gnu\nrelease: 1.99.0\nLLVM version: 23.1.1"
@@ -1421,8 +1560,8 @@
    "expected": {
     "profile": "spdk-volume-stop",
     "role": "owner",
-    "episode": "local-103464-1796362352583959767",
-    "revision": "5f3873a4d70bda4d119044ca19bf18c79c4cd1ae",
+    "episode": "local-411986-1796364929429003191",
+    "revision": "e93c57af7cd082aa70f1589e95668d214d488a9d",
     "mappings": {
      "address": null,
      "format": "4",
@@ -1671,7 +1810,7 @@
      },
      "profile": "spdk-volume-stop",
      "retries": 0,
-     "revision": "5f3873a4d70bda4d119044ca19bf18c79c4cd1ae",
+     "revision": "e93c57af7cd082aa70f1589e95668d214d488a9d",
      "role": "owner",
      "toolchain": {
       "cargo": "cargo 1.99.0 (fake)",
@@ -1683,8 +1822,8 @@
    "expected": {
     "profile": "spdk-volume-stop",
     "role": "owner",
-    "episode": "local-103464-1796362352583959767",
-    "revision": "5f3873a4d70bda4d119044ca19bf18c79c4cd1ae",
+    "episode": "local-411986-1796364929429003191",
+    "revision": "e93c57af7cd082aa70f1589e95668d214d488a9d",
     "mappings": {
      "address": null,
      "format": "4",
@@ -1697,7 +1836,7 @@
     }
    },
    "reasons": [
-    "the receipt names episode None, not the launched 'local-103464-1796362352583959767'",
+    "the receipt names episode None, not the launched 'local-411986-1796364929429003191'",
     "role owner uncredited by its evidence: the receipt names no episode or revision"
    ]
   },
@@ -1807,7 +1946,7 @@
      ],
      "dirty": false,
      "environment_file": null,
-     "episode": "local-103464-1796362352583959767",
+     "episode": "local-411986-1796364929429003191",
      "executable": {
       "path": "/recorded/stopped/kestrike-fake",
       "sha256": "62d4ffbc192e14aa79814ddaaa1666175524aea36cf24140c3f9a10e66a6aef2"
@@ -1944,8 +2083,8 @@
    "expected": {
     "profile": "spdk-volume-stop",
     "role": "owner",
-    "episode": "local-103464-1796362352583959767",
-    "revision": "5f3873a4d70bda4d119044ca19bf18c79c4cd1ae",
+    "episode": "local-411986-1796364929429003191",
+    "revision": "e93c57af7cd082aa70f1589e95668d214d488a9d",
     "mappings": {
      "address": null,
      "format": "4",
@@ -1958,7 +2097,7 @@
     }
    },
    "reasons": [
-    "the receipt names revision None, not the launched '5f3873a4d70bda4d119044ca19bf18c79c4cd1ae'",
+    "the receipt names revision None, not the launched 'e93c57af7cd082aa70f1589e95668d214d488a9d'",
     "role owner uncredited by its evidence: the receipt names no episode or revision"
    ]
   },
@@ -2069,7 +2208,7 @@
      ],
      "dirty": false,
      "environment_file": null,
-     "episode": "local-103464-1796362352583959767",
+     "episode": "local-411986-1796364929429003191",
      "executable": {
       "path": "/recorded/stopped/kestrike-fake",
       "sha256": "62d4ffbc192e14aa79814ddaaa1666175524aea36cf24140c3f9a10e66a6aef2"
@@ -2195,7 +2334,7 @@
      },
      "profile": "spdk-volume-stop",
      "retries": 0,
-     "revision": "5f3873a4d70bda4d119044ca19bf18c79c4cd1ae",
+     "revision": "e93c57af7cd082aa70f1589e95668d214d488a9d",
      "role": "owner",
      "toolchain": {
       "cargo": "cargo 1.99.0 (fake)",
@@ -2207,8 +2346,8 @@
    "expected": {
     "profile": "spdk-volume-stop",
     "role": "owner",
-    "episode": "local-103464-1796362352583959767",
-    "revision": "5f3873a4d70bda4d119044ca19bf18c79c4cd1ae",
+    "episode": "local-411986-1796364929429003191",
+    "revision": "e93c57af7cd082aa70f1589e95668d214d488a9d",
     "mappings": {
      "address": null,
      "format": "4",
@@ -2228,8 +2367,8 @@
    "expected": {
     "profile": "spdk-volume-stop",
     "role": "owner",
-    "episode": "local-103464-1796362352583959767",
-    "revision": "5f3873a4d70bda4d119044ca19bf18c79c4cd1ae",
+    "episode": "local-411986-1796364929429003191",
+    "revision": "e93c57af7cd082aa70f1589e95668d214d488a9d",
     "mappings": {
      "address": null,
      "format": "4",
@@ -2253,8 +2392,8 @@
    "expected": {
     "profile": "spdk-volume-stop",
     "role": "owner",
-    "episode": "local-103464-1796362352583959767",
-    "revision": "5f3873a4d70bda4d119044ca19bf18c79c4cd1ae",
+    "episode": "local-411986-1796364929429003191",
+    "revision": "e93c57af7cd082aa70f1589e95668d214d488a9d",
     "mappings": {
      "address": null,
      "format": "4",
@@ -2269,8 +2408,8 @@
    "reasons": [
     "the receipt names profile None, not the launched 'spdk-volume-stop'",
     "the receipt names role None, not the launched 'owner'",
-    "the receipt names episode None, not the launched 'local-103464-1796362352583959767'",
-    "the receipt names revision None, not the launched '5f3873a4d70bda4d119044ca19bf18c79c4cd1ae'",
+    "the receipt names episode None, not the launched 'local-411986-1796364929429003191'",
+    "the receipt names revision None, not the launched 'e93c57af7cd082aa70f1589e95668d214d488a9d'",
     "the receipt records mappings [], not the launched {'address': None, 'format': '4', 'functions': ['0000:00:00.0'], 'path': '/recorded/stopped/mappings', 'sha256': '7aa901e0e96aee4abd46330e72876b1f6121d84de5b9d323a619d3025e11194c', 'volume': None}",
     "a receipt outside profile spdk-volume-stop",
     "role owner has 0 receipts"
@@ -2290,8 +2429,8 @@
    "expected": {
     "profile": "spdk-volume-stop",
     "role": "owner",
-    "episode": "local-103464-1796362352583959767",
-    "revision": "5f3873a4d70bda4d119044ca19bf18c79c4cd1ae",
+    "episode": "local-411986-1796364929429003191",
+    "revision": "e93c57af7cd082aa70f1589e95668d214d488a9d",
     "mappings": {
      "address": null,
      "format": "4",
@@ -2323,7 +2462,7 @@
      ],
      "dirty": false,
      "environment_file": null,
-     "episode": "local-103464-1796362352583959767",
+     "episode": "local-411986-1796364929429003191",
      "executable": {
       "path": "/recorded/stopped/kestrike-fake",
       "sha256": "62d4ffbc192e14aa79814ddaaa1666175524aea36cf24140c3f9a10e66a6aef2"
@@ -2449,7 +2588,7 @@
      },
      "profile": "spdk-volume-stop",
      "retries": 0,
-     "revision": "5f3873a4d70bda4d119044ca19bf18c79c4cd1ae",
+     "revision": "e93c57af7cd082aa70f1589e95668d214d488a9d",
      "role": "owner",
      "toolchain": {
       "cargo": "cargo 1.99.0 (fake)",
@@ -2461,8 +2600,8 @@
    "expected": {
     "profile": "spdk-volume-stop",
     "role": "owner",
-    "episode": "local-103464-1796362352583959767",
-    "revision": "5f3873a4d70bda4d119044ca19bf18c79c4cd1ae",
+    "episode": "local-411986-1796364929429003191",
+    "revision": "e93c57af7cd082aa70f1589e95668d214d488a9d",
     "mappings": {
      "address": null,
      "format": "4",
@@ -2497,7 +2636,7 @@
      ],
      "dirty": false,
      "environment_file": null,
-     "episode": "local-103464-1796362352583959767",
+     "episode": "local-411986-1796364929429003191",
      "executable": {
       "path": "/recorded/stopped/kestrike-fake",
       "sha256": "62d4ffbc192e14aa79814ddaaa1666175524aea36cf24140c3f9a10e66a6aef2"
@@ -2623,7 +2762,7 @@
      },
      "profile": "spdk-volume-stop",
      "retries": 0,
-     "revision": "5f3873a4d70bda4d119044ca19bf18c79c4cd1ae",
+     "revision": "e93c57af7cd082aa70f1589e95668d214d488a9d",
      "role": "owner",
      "toolchain": {
       "cargo": "cargo 1.99.0 (fake)",
@@ -2635,8 +2774,8 @@
    "expected": {
     "profile": "spdk-volume-stop",
     "role": "owner",
-    "episode": "local-103464-1796362352583959767",
-    "revision": "5f3873a4d70bda4d119044ca19bf18c79c4cd1ae",
+    "episode": "local-411986-1796364929429003191",
+    "revision": "e93c57af7cd082aa70f1589e95668d214d488a9d",
     "mappings": {
      "address": null,
      "format": "4",
@@ -2668,7 +2807,7 @@
      ],
      "dirty": false,
      "environment_file": null,
-     "episode": "local-103464-1796362352583959767",
+     "episode": "local-411986-1796364929429003191",
      "executable": {
       "path": "/recorded/stopped/kestrike-fake",
       "sha256": "62d4ffbc192e14aa79814ddaaa1666175524aea36cf24140c3f9a10e66a6aef2"
@@ -2794,7 +2933,7 @@
      },
      "profile": "spdk-volume-stop",
      "retries": 0,
-     "revision": "5f3873a4d70bda4d119044ca19bf18c79c4cd1ae",
+     "revision": "e93c57af7cd082aa70f1589e95668d214d488a9d",
      "role": "owner",
      "toolchain": {
       "cargo": "cargo 1.99.0 (fake)",
@@ -2806,8 +2945,8 @@
    "expected": {
     "profile": "spdk-volume-stop",
     "role": "owner",
-    "episode": "local-103464-1796362352583959767",
-    "revision": "5f3873a4d70bda4d119044ca19bf18c79c4cd1ae",
+    "episode": "local-411986-1796364929429003191",
+    "revision": "e93c57af7cd082aa70f1589e95668d214d488a9d",
     "mappings": {
      "address": null,
      "format": "4",
@@ -2839,7 +2978,7 @@
      ],
      "dirty": false,
      "environment_file": null,
-     "episode": "local-103464-1796362352583959767",
+     "episode": "local-411986-1796364929429003191",
      "executable": {
       "path": "/recorded/stopped/kestrike-fake",
       "sha256": "62d4ffbc192e14aa79814ddaaa1666175524aea36cf24140c3f9a10e66a6aef2"
@@ -2965,7 +3104,7 @@
      },
      "profile": "spdk-volume-stop",
      "retries": 0,
-     "revision": "5f3873a4d70bda4d119044ca19bf18c79c4cd1ae",
+     "revision": "e93c57af7cd082aa70f1589e95668d214d488a9d",
      "role": "owner",
      "toolchain": {
       "cargo": "cargo 1.99.0 (fake)",
@@ -2977,8 +3116,8 @@
    "expected": {
     "profile": "spdk-volume-stop",
     "role": "owner",
-    "episode": "local-103464-1796362352583959767",
-    "revision": "5f3873a4d70bda4d119044ca19bf18c79c4cd1ae",
+    "episode": "local-411986-1796364929429003191",
+    "revision": "e93c57af7cd082aa70f1589e95668d214d488a9d",
     "mappings": {
      "address": null,
      "format": "4",
@@ -3012,7 +3151,7 @@
      ],
      "dirty": false,
      "environment_file": null,
-     "episode": "local-103464-1796362352583959767",
+     "episode": "local-411986-1796364929429003191",
      "executable": {
       "path": "/recorded/stopped/kestrike-fake",
       "sha256": "62d4ffbc192e14aa79814ddaaa1666175524aea36cf24140c3f9a10e66a6aef2"
@@ -3138,7 +3277,7 @@
      },
      "profile": "spdk-volume-stop",
      "retries": 0,
-     "revision": "5f3873a4d70bda4d119044ca19bf18c79c4cd1ae",
+     "revision": "e93c57af7cd082aa70f1589e95668d214d488a9d",
      "role": "owner",
      "toolchain": {
       "cargo": "cargo 1.99.0 (fake)",
@@ -3150,8 +3289,8 @@
    "expected": {
     "profile": "spdk-volume-stop",
     "role": "owner",
-    "episode": "local-103464-1796362352583959767",
-    "revision": "5f3873a4d70bda4d119044ca19bf18c79c4cd1ae",
+    "episode": "local-411986-1796364929429003191",
+    "revision": "e93c57af7cd082aa70f1589e95668d214d488a9d",
     "mappings": {
      "address": null,
      "format": "4",
@@ -3178,8 +3317,8 @@
     {
      "profile": "spdk-volume-stop",
      "role": "owner",
-     "episode": "local-103464-1796362352583959767",
-     "revision": "5f3873a4d70bda4d119044ca19bf18c79c4cd1ae",
+     "episode": "local-411986-1796364929429003191",
+     "revision": "e93c57af7cd082aa70f1589e95668d214d488a9d",
      "mappings": {
       "address": null,
       "format": "4",
@@ -3200,8 +3339,8 @@
    "expected": {
     "profile": "spdk-volume-stop",
     "role": "owner",
-    "episode": "local-103464-1796362352583959767",
-    "revision": "5f3873a4d70bda4d119044ca19bf18c79c4cd1ae"
+    "episode": "local-411986-1796364929429003191",
+    "revision": "e93c57af7cd082aa70f1589e95668d214d488a9d"
    },
    "raised": "KeyError"
   },
@@ -3213,8 +3352,8 @@
      "spdk-volume-stop"
     ],
     "role": "owner",
-    "episode": "local-103464-1796362352583959767",
-    "revision": "5f3873a4d70bda4d119044ca19bf18c79c4cd1ae",
+    "episode": "local-411986-1796364929429003191",
+    "revision": "e93c57af7cd082aa70f1589e95668d214d488a9d",
     "mappings": {
      "address": null,
      "format": "4",
@@ -3234,8 +3373,8 @@
    "expected": {
     "profile": 1,
     "role": "owner",
-    "episode": "local-103464-1796362352583959767",
-    "revision": "5f3873a4d70bda4d119044ca19bf18c79c4cd1ae",
+    "episode": "local-411986-1796364929429003191",
+    "revision": "e93c57af7cd082aa70f1589e95668d214d488a9d",
     "mappings": {
      "address": null,
      "format": "4",
@@ -3258,8 +3397,8 @@
    "expected": {
     "profile": "no-such-profile",
     "role": "owner",
-    "episode": "local-103464-1796362352583959767",
-    "revision": "5f3873a4d70bda4d119044ca19bf18c79c4cd1ae",
+    "episode": "local-411986-1796364929429003191",
+    "revision": "e93c57af7cd082aa70f1589e95668d214d488a9d",
     "mappings": {
      "address": null,
      "format": "4",
@@ -3282,7 +3421,7 @@
    "expected": {
     "profile": "spdk-volume-stop",
     "role": "owner",
-    "episode": "local-103464-1796362352583959767",
+    "episode": "local-411986-1796364929429003191",
     "revision": 1,
     "mappings": {
      "address": null,
@@ -3296,8 +3435,262 @@
     }
    },
    "reasons": [
-    "the receipt names revision '5f3873a4d70bda4d119044ca19bf18c79c4cd1ae', not the launched 1"
+    "the receipt names revision 'e93c57af7cd082aa70f1589e95668d214d488a9d', not the launched 1"
    ]
+  },
+  {
+   "name": "an expected profile that is an object",
+   "receipt_of": "stopped-owner",
+   "expected": {
+    "profile": {},
+    "role": "owner",
+    "episode": "local-411986-1796364929429003191",
+    "revision": "e93c57af7cd082aa70f1589e95668d214d488a9d",
+    "mappings": {
+     "address": null,
+     "format": "4",
+     "functions": [
+      "0000:00:00.0"
+     ],
+     "path": "/recorded/stopped/mappings",
+     "sha256": "7aa901e0e96aee4abd46330e72876b1f6121d84de5b9d323a619d3025e11194c",
+     "volume": null
+    }
+   },
+   "raised": "TypeError"
+  },
+  {
+   "name": "an expected without profile",
+   "receipt_of": "stopped-owner",
+   "expected": {
+    "role": "owner",
+    "episode": "local-411986-1796364929429003191",
+    "revision": "e93c57af7cd082aa70f1589e95668d214d488a9d",
+    "mappings": {
+     "address": null,
+     "format": "4",
+     "functions": [
+      "0000:00:00.0"
+     ],
+     "path": "/recorded/stopped/mappings",
+     "sha256": "7aa901e0e96aee4abd46330e72876b1f6121d84de5b9d323a619d3025e11194c",
+     "volume": null
+    }
+   },
+   "raised": "KeyError"
+  },
+  {
+   "name": "cases of false",
+   "receipt": {
+    "envelope": {
+     "section": "hardware",
+     "version": 1
+    },
+    "hardware": {
+     "artifacts": "../artifacts",
+     "attempts_allowed": 1,
+     "build_environment": {},
+     "cases": false,
+     "credited": true,
+     "dependencies": [
+      "kestrike 0.1.0"
+     ],
+     "dirty": false,
+     "environment_file": null,
+     "episode": "local-411986-1796364929429003191",
+     "executable": {
+      "path": "/recorded/stopped/kestrike-fake",
+      "sha256": "62d4ffbc192e14aa79814ddaaa1666175524aea36cf24140c3f9a10e66a6aef2"
+     },
+     "first_failure": null,
+     "host": {
+      "cpu": "CPU implementer 0x41, CPU part 0xd4f",
+      "cpu_family": {
+       "CPU implementer": "0x41",
+       "CPU part": "0xd4f"
+      },
+      "cpu_features": [
+       "aes",
+       "asimd",
+       "asimddp",
+       "asimdfhm",
+       "asimdhp",
+       "asimdrdm",
+       "atomics",
+       "bf16",
+       "bti",
+       "cpuid",
+       "crc32",
+       "dcpodp",
+       "dcpop",
+       "dgh",
+       "dit",
+       "evtstrm",
+       "fcma",
+       "flagm",
+       "flagm2",
+       "fp",
+       "fphp",
+       "frint",
+       "i8mm",
+       "ilrcpc",
+       "jscvt",
+       "lrcpc",
+       "paca",
+       "pacg",
+       "pmull",
+       "rng",
+       "sb",
+       "sha1",
+       "sha2",
+       "sha3",
+       "sha512",
+       "sve",
+       "sve2",
+       "sveaes",
+       "svebf16",
+       "svebitperm",
+       "svei8mm",
+       "svepmull",
+       "svesha3",
+       "uscat"
+      ],
+      "devices": {
+       "0000:00:00.0": "0x1d0f:0x0200"
+      },
+      "firmware": "1.0",
+      "hugepage_size": "2048 kB",
+      "hugepages": [
+       "HugePages_Total:       0",
+       "HugePages_Free:        0",
+       "HugePages_Rsvd:        0",
+       "HugePages_Surp:        0",
+       "Hugepagesize:       2048 kB"
+      ],
+      "instance": "i-0recorded",
+      "instance_type": "r8gb.8xlarge",
+      "iommu_groups": 0,
+      "kernel": "6.12.115-140.213.amzn2023.aarch64",
+      "kernel_cmdline": "BOOT_IMAGE=/recorded",
+      "machine": "aarch64",
+      "memlock": [
+       -1,
+       -1
+      ],
+      "numa_nodes": "0",
+      "page_size": 4096,
+      "uname": "Linux node.recorded 6.12.115-140.213.amzn2023.aarch64 #1 SMP Fri Nov 27 01:40:47 UTC 2026 aarch64 aarch64",
+      "vfio": "unavailable",
+      "vfio_noiommu": null,
+      "vfio_pci_loaded": false
+     },
+     "manifest_sha256": "c2199d5f1436f510e7606ad27b8afd174208fb6e4efd8a5c5a64d7f62d6b3684",
+     "platform": {
+      "envelope": {
+       "address_mode": "test address_mode",
+       "coherence": "test coherence",
+       "containment_authority": "test containment_authority",
+       "cpu_family": {
+        "CPU implementer": "0x41",
+        "CPU part": "0xd4f"
+       },
+       "cpu_features": [
+        "aes",
+        "asimd"
+       ],
+       "devices": {
+        "0000:00:00.0": "0x1d0f:0x0200"
+       },
+       "disposable_resources": "test disposable_resources",
+       "eni": "test eni",
+       "firmware": "1.0",
+       "fis_blast_radius": "test fis_blast_radius",
+       "hugepage_size": "2048 kB",
+       "instance_type": "r8gb.8xlarge",
+       "kernel": "6.12.115-140.213.amzn2023.aarch64",
+       "limits": "test limits",
+       "numa_nodes": "0",
+       "page_size": 4096,
+       "reset_blast_radius": "test reset_blast_radius",
+       "restoration_authority": "test restoration_authority",
+       "vfio": "unavailable",
+       "volume": "test volume"
+      },
+      "machine": "aarch64",
+      "owner": "platform owner: declares the instance, volume, ENI, firmware, kernel and VFIO rows and approves disposable resources",
+      "row": "x86_64-nitro-ebs",
+      "supported": true
+     },
+     "profile": "spdk-volume-stop",
+     "retries": 0,
+     "revision": "e93c57af7cd082aa70f1589e95668d214d488a9d",
+     "role": "owner",
+     "toolchain": {
+      "cargo": "cargo 1.99.0 (fake)",
+      "rustc": "rustc 1.99.0 (b940084d7 2026-09-28)\nbinary: rustc\ncommit-hash: b940084d7eb6a299eb4bfeb8e34901bc051e7ac4\ncommit-date: 2026-09-28\nhost: aarch64-unknown-linux-gnu\nrelease: 1.99.0\nLLVM version: 23.1.1"
+     },
+     "untracked": []
+    }
+   },
+   "expected": {
+    "profile": "spdk-volume-stop",
+    "role": "owner",
+    "episode": "local-411986-1796364929429003191",
+    "revision": "e93c57af7cd082aa70f1589e95668d214d488a9d",
+    "mappings": {
+     "address": null,
+     "format": "4",
+     "functions": [
+      "0000:00:00.0"
+     ],
+     "path": "/recorded/stopped/mappings",
+     "sha256": "7aa901e0e96aee4abd46330e72876b1f6121d84de5b9d323a619d3025e11194c",
+     "volume": null
+    }
+   },
+   "raised": "TypeError"
+  },
+  {
+   "name": "a receipt that is an array",
+   "receipt": [],
+   "expected": {
+    "profile": "spdk-volume-stop",
+    "role": "owner",
+    "episode": "local-411986-1796364929429003191",
+    "revision": "e93c57af7cd082aa70f1589e95668d214d488a9d",
+    "mappings": {
+     "address": null,
+     "format": "4",
+     "functions": [
+      "0000:00:00.0"
+     ],
+     "path": "/recorded/stopped/mappings",
+     "sha256": "7aa901e0e96aee4abd46330e72876b1f6121d84de5b9d323a619d3025e11194c",
+     "volume": null
+    }
+   },
+   "raised": "AttributeError"
+  },
+  {
+   "name": "a receipt that is a string",
+   "receipt": "x",
+   "expected": {
+    "profile": "spdk-volume-stop",
+    "role": "owner",
+    "episode": "local-411986-1796364929429003191",
+    "revision": "e93c57af7cd082aa70f1589e95668d214d488a9d",
+    "mappings": {
+     "address": null,
+     "format": "4",
+     "functions": [
+      "0000:00:00.0"
+     ],
+     "path": "/recorded/stopped/mappings",
+     "sha256": "7aa901e0e96aee4abd46330e72876b1f6121d84de5b9d323a619d3025e11194c",
+     "volume": null
+    }
+   },
+   "raised": "AttributeError"
   },
   {
    "name": "a malformed manifest",
@@ -3306,8 +3699,8 @@
    "expected": {
     "profile": "spdk-volume-stop",
     "role": "owner",
-    "episode": "local-103464-1796362352583959767",
-    "revision": "5f3873a4d70bda4d119044ca19bf18c79c4cd1ae",
+    "episode": "local-411986-1796364929429003191",
+    "revision": "e93c57af7cd082aa70f1589e95668d214d488a9d",
     "mappings": {
      "address": null,
      "format": "4",
@@ -3328,8 +3721,8 @@
    "expected": {
     "profile": "spdk-volume-stop",
     "role": "owner",
-    "episode": "local-103464-1796362352583959767",
-    "revision": "5f3873a4d70bda4d119044ca19bf18c79c4cd1ae",
+    "episode": "local-411986-1796364929429003191",
+    "revision": "e93c57af7cd082aa70f1589e95668d214d488a9d",
     "mappings": {
      "address": null,
      "format": "4",
@@ -3376,12 +3769,12 @@
        "episode": "e1",
        "host": "node.recorded",
        "kind": "exit",
-       "monotonic_ns": 2114627002661,
+       "monotonic_ns": 4691479512800,
        "ordinal": 10,
        "profile": "host-pair",
        "role": "owner",
        "status": 0,
-       "wall_diagnostic": 1796362347.9805334
+       "wall_diagnostic": 1796364924.833043
       },
       "executed": 1,
       "exit": 0,
@@ -3410,11 +3803,11 @@
        "episode": "e1",
        "host": "node.recorded",
        "kind": "ready",
-       "monotonic_ns": 2112623408464,
+       "monotonic_ns": 4689475775690,
        "ordinal": 2,
        "profile": "host-pair",
        "role": "owner",
-       "wall_diagnostic": 1796362345.97694
+       "wall_diagnostic": 1796364922.829307
       },
       "registry_cause": "needs the host pair's devices bound by kestrike-bind, named by KESTRIKE_MAPPINGS",
       "restoration": "kestrike-bind --release restores the devices the mappings file records",
@@ -3424,11 +3817,11 @@
        "episode": "e1",
        "host": "node.recorded",
        "kind": "start",
-       "monotonic_ns": 2112561664119,
+       "monotonic_ns": 4689413684169,
        "ordinal": 1,
        "profile": "host-pair",
        "role": "owner",
-       "wall_diagnostic": 1796362345.9151957
+       "wall_diagnostic": 1796364922.7672157
       },
       "summary": [
        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.00s"
@@ -3571,7 +3964,7 @@
     },
     "profile": "host-pair",
     "retries": 0,
-    "revision": "8ad675ce9f7eddb631ce376984d92d512127a391",
+    "revision": "de36a5bd3b42061b189b7c4186c8995e013d87ac",
     "role": "owner",
     "toolchain": {
      "cargo": "cargo 1.99.0 (fake)",
@@ -3597,11 +3990,11 @@
        "episode": "e1",
        "host": "node.recorded",
        "kind": "ack",
-       "monotonic_ns": 2112661773528,
+       "monotonic_ns": 4689513803986,
        "ordinal": 3,
        "profile": "host-pair",
        "role": "client",
-       "wall_diagnostic": 1796362346.0153036
+       "wall_diagnostic": 1796364922.8673344
       },
       "closed": null,
       "command": [
@@ -3617,12 +4010,12 @@
        "episode": "e1",
        "host": "node.recorded",
        "kind": "exit",
-       "monotonic_ns": 2113325714059,
+       "monotonic_ns": 4690177116898,
        "ordinal": 8,
        "profile": "host-pair",
        "role": "client",
        "status": 0,
-       "wall_diagnostic": 1796362346.6792443
+       "wall_diagnostic": 1796364923.530647
       },
       "executed": 1,
       "exit": 0,
@@ -3656,12 +4049,12 @@
         "episode": "e1",
         "host": "node.recorded",
         "kind": "observed",
-        "monotonic_ns": 2112924352140,
+        "monotonic_ns": 4689775845660,
         "name": "pressure",
         "ordinal": 5,
         "profile": "host-pair",
         "role": "client",
-        "wall_diagnostic": 1796362346.277884
+        "wall_diagnostic": 1796364923.1293776
        },
        {
         "after": {
@@ -3672,12 +4065,12 @@
         "episode": "e1",
         "host": "node.recorded",
         "kind": "observed",
-        "monotonic_ns": 2113124805283,
+        "monotonic_ns": 4689976335282,
         "name": "healed",
         "ordinal": 6,
         "profile": "host-pair",
         "role": "client",
-        "wall_diagnostic": 1796362346.4783354
+        "wall_diagnostic": 1796364923.3298655
        },
        {
         "after": {
@@ -3688,12 +4081,12 @@
         "episode": "e1",
         "host": "node.recorded",
         "kind": "observed",
-        "monotonic_ns": 2113325375029,
+        "monotonic_ns": 4690176804397,
         "name": "history",
         "ordinal": 7,
         "profile": "host-pair",
         "role": "client",
-        "wall_diagnostic": 1796362346.6789052
+        "wall_diagnostic": 1796364923.5303345
        }
       ],
       "registry_cause": "needs the host pair's devices bound by kestrike-bind, named by KESTRIKE_MAPPINGS",
@@ -3704,11 +4097,11 @@
        "episode": "e1",
        "host": "node.recorded",
        "kind": "start",
-       "monotonic_ns": 2112662006740,
+       "monotonic_ns": 4689513972826,
        "ordinal": 4,
        "profile": "host-pair",
        "role": "client",
-       "wall_diagnostic": 1796362346.0155368
+       "wall_diagnostic": 1796364922.867503
       },
       "summary": [
        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.00s"
@@ -3853,7 +4246,7 @@
     },
     "profile": "host-pair",
     "retries": 0,
-    "revision": "8ad675ce9f7eddb631ce376984d92d512127a391",
+    "revision": "de36a5bd3b42061b189b7c4186c8995e013d87ac",
     "role": "client",
     "toolchain": {
      "cargo": "cargo 1.99.0 (fake)",
@@ -3879,11 +4272,11 @@
        "episode": "k1",
        "host": "node.recorded",
        "kind": "ack",
-       "monotonic_ns": 2115135108582,
+       "monotonic_ns": 4691982212680,
        "ordinal": 9,
        "profile": "host-pair-two-owners-sigkill",
        "role": "client-a",
-       "wall_diagnostic": 1796362348.4886403
+       "wall_diagnostic": 1796364925.335744
       },
       "closed": null,
       "command": [
@@ -3899,12 +4292,12 @@
        "episode": "k1",
        "host": "node.recorded",
        "kind": "exit",
-       "monotonic_ns": 2115598429025,
+       "monotonic_ns": 4692444977744,
        "ordinal": 13,
        "profile": "host-pair-two-owners-sigkill",
        "role": "client-a",
        "status": 0,
-       "wall_diagnostic": 1796362348.9519594
+       "wall_diagnostic": 1796364925.7985077
       },
       "evidence": {
        "path": "/recorded/killed/evidence.json",
@@ -3945,12 +4338,12 @@
         "episode": "k1",
         "host": "node.recorded",
         "kind": "observed",
-        "monotonic_ns": 2115397576843,
+        "monotonic_ns": 4692244059547,
         "name": "failure",
         "ordinal": 11,
         "profile": "host-pair-two-owners-sigkill",
         "role": "client-a",
-        "wall_diagnostic": 1796362348.7511084
+        "wall_diagnostic": 1796364925.5975914
        },
        {
         "after": {
@@ -3962,12 +4355,12 @@
         "episode": "k1",
         "host": "node.recorded",
         "kind": "observed",
-        "monotonic_ns": 2115598118107,
+        "monotonic_ns": 4692444635688,
         "name": "healthy",
         "ordinal": 12,
         "profile": "host-pair-two-owners-sigkill",
         "role": "client-a",
-        "wall_diagnostic": 1796362348.9516485
+        "wall_diagnostic": 1796364925.798166
        }
       ],
       "registry_cause": "needs two owners and the client's ENI bound by kestrike-bind, KESTRIKE_MAPPINGS, KESTRIKE_PEERS and KESTRIKE_STOPPED",
@@ -3978,11 +4371,11 @@
        "episode": "k1",
        "host": "node.recorded",
        "kind": "start",
-       "monotonic_ns": 2115135323589,
+       "monotonic_ns": 4691982400045,
        "ordinal": 10,
        "profile": "host-pair-two-owners-sigkill",
        "role": "client-a",
-       "wall_diagnostic": 1796362348.4888537
+       "wall_diagnostic": 1796364925.3359303
       },
       "summary": [
        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.00s"
@@ -4126,7 +4519,7 @@
     },
     "profile": "host-pair-two-owners-sigkill",
     "retries": 0,
-    "revision": "e98b043591e0ef1e453ef321ff6aa47356f1e63b",
+    "revision": "375a4d7d3d78c297806c36f02e9f4d907bc3f4e1",
     "role": "client-a",
     "toolchain": {
      "cargo": "cargo 1.99.0 (fake)",
@@ -4160,12 +4553,12 @@
        "episode": "k1",
        "host": "node.recorded",
        "kind": "exit",
-       "monotonic_ns": 2115047081470,
+       "monotonic_ns": 4691888916206,
        "ordinal": 6,
        "profile": "host-pair-two-owners-sigkill",
        "role": "owner-a",
        "status": -9,
-       "wall_diagnostic": 1796362348.4006116
+       "wall_diagnostic": 1796364925.2424464
       },
       "evidence": {
        "path": "/recorded/killed/evidence.json",
@@ -4185,11 +4578,11 @@
        "episode": "k1",
        "host": "node.recorded",
        "kind": "killed",
-       "monotonic_ns": 2114996699546,
+       "monotonic_ns": 4691838537309,
        "ordinal": 3,
        "profile": "host-pair-two-owners-sigkill",
        "role": "owner-a",
-       "wall_diagnostic": 1796362348.3502297
+       "wall_diagnostic": 1796364925.1920674
       },
       "listed": 1,
       "mappings": {
@@ -4209,11 +4602,11 @@
        "episode": "k1",
        "host": "node.recorded",
        "kind": "ready",
-       "monotonic_ns": 2114996423857,
+       "monotonic_ns": 4691838280769,
        "ordinal": 2,
        "profile": "host-pair-two-owners-sigkill",
        "role": "owner-a",
-       "wall_diagnostic": 1796362348.3499544
+       "wall_diagnostic": 1796364925.191812
       },
       "registry_cause": "needs the host pair's devices bound by kestrike-bind, named by KESTRIKE_MAPPINGS",
       "restoration": "after the deployment owner contains the killed owner's host, kestrike-bind --release restores the devices the mappings file records",
@@ -4223,11 +4616,11 @@
        "episode": "k1",
        "host": "node.recorded",
        "kind": "start",
-       "monotonic_ns": 2114934172815,
+       "monotonic_ns": 4691776853874,
        "ordinal": 1,
        "profile": "host-pair-two-owners-sigkill",
        "role": "owner-a",
-       "wall_diagnostic": 1796362348.2877045
+       "wall_diagnostic": 1796364925.1303854
       },
       "summary": [],
       "witness_counts": {
@@ -4367,7 +4760,7 @@
     },
     "profile": "host-pair-two-owners-sigkill",
     "retries": 0,
-    "revision": "e98b043591e0ef1e453ef321ff6aa47356f1e63b",
+    "revision": "375a4d7d3d78c297806c36f02e9f4d907bc3f4e1",
     "role": "owner-a",
     "toolchain": {
      "cargo": "cargo 1.99.0 (fake)",
@@ -4393,11 +4786,11 @@
        "episode": "k1",
        "host": "node.recorded",
        "kind": "ack",
-       "monotonic_ns": 2115034226598,
+       "monotonic_ns": 4691879817002,
        "ordinal": 4,
        "profile": "host-pair-two-owners-sigkill",
        "role": "owner-b",
-       "wall_diagnostic": 1796362348.387758
+       "wall_diagnostic": 1796364925.2333488
       },
       "closed": null,
       "command": [
@@ -4413,12 +4806,12 @@
        "episode": "k1",
        "host": "node.recorded",
        "kind": "exit",
-       "monotonic_ns": 2119102604783,
+       "monotonic_ns": 4695947791391,
        "ordinal": 15,
        "profile": "host-pair-two-owners-sigkill",
        "role": "owner-b",
        "status": 0,
-       "wall_diagnostic": 1796362352.4561353
+       "wall_diagnostic": 1796364929.3013217
       },
       "evidence": {
        "path": "/recorded/killed/evidence.json",
@@ -4451,11 +4844,11 @@
        "episode": "k1",
        "host": "node.recorded",
        "kind": "ready",
-       "monotonic_ns": 2115096109097,
+       "monotonic_ns": 4691941543723,
        "ordinal": 8,
        "profile": "host-pair-two-owners-sigkill",
        "role": "owner-b",
-       "wall_diagnostic": 1796362348.4496412
+       "wall_diagnostic": 1796364925.2950754
       },
       "registry_cause": "needs the host pair's devices bound by kestrike-bind, named by KESTRIKE_MAPPINGS",
       "restoration": "kestrike-bind --release restores the devices the mappings file records",
@@ -4465,11 +4858,11 @@
        "episode": "k1",
        "host": "node.recorded",
        "kind": "start",
-       "monotonic_ns": 2115034405358,
+       "monotonic_ns": 4691879998030,
        "ordinal": 5,
        "profile": "host-pair-two-owners-sigkill",
        "role": "owner-b",
-       "wall_diagnostic": 1796362348.3879354
+       "wall_diagnostic": 1796364925.2335281
       },
       "summary": [
        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.00s"
@@ -4612,7 +5005,7 @@
     },
     "profile": "host-pair-two-owners-sigkill",
     "retries": 0,
-    "revision": "e98b043591e0ef1e453ef321ff6aa47356f1e63b",
+    "revision": "375a4d7d3d78c297806c36f02e9f4d907bc3f4e1",
     "role": "owner-b",
     "toolchain": {
      "cargo": "cargo 1.99.0 (fake)",
@@ -4725,7 +5118,7 @@
     ],
     "dirty": false,
     "environment_file": null,
-    "episode": "local-103464-1796362352583959767",
+    "episode": "local-411986-1796364929429003191",
     "executable": {
      "path": "/recorded/stopped/kestrike-fake",
      "sha256": "62d4ffbc192e14aa79814ddaaa1666175524aea36cf24140c3f9a10e66a6aef2"
@@ -4851,7 +5244,7 @@
     },
     "profile": "spdk-volume-stop",
     "retries": 0,
-    "revision": "5f3873a4d70bda4d119044ca19bf18c79c4cd1ae",
+    "revision": "e93c57af7cd082aa70f1589e95668d214d488a9d",
     "role": "owner",
     "toolchain": {
      "cargo": "cargo 1.99.0 (fake)",

@@ -173,22 +173,52 @@ fn run_judge(
     stderr: &str,
     revisions: &Cell<usize>,
 ) -> Run {
+    let top = Path::new("/recorded/top");
+    run_judge_at(top, args, registry, Err(stderr), revisions)
+}
+
+#[cfg(target_os = "linux")]
+fn run_judge_at(
+    top: &Path,
+    args: &[OsString],
+    registry: impl FnOnce(&Value) -> Result<(), Error>,
+    answer: Result<&str, &str>,
+    revisions: &Cell<usize>,
+) -> Run {
     use crate::hardware_host::RevisionError;
     let revision = || {
         revisions.set(revisions.get() + 1);
-        Err::<String, _>(RevisionError::Exited {
-            code: 128,
-            stderr: stderr.to_owned(),
-        })
+        match answer {
+            Ok(revision) => Ok(revision.to_owned()),
+            Err(stderr) => Err(RevisionError::Exited {
+                code: 128,
+                stderr: stderr.to_owned(),
+            }),
+        }
     };
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let top = Path::new("/recorded/top");
-    let code = judge(args, top, registry, revision, &mut out, &mut err).expect("the writes pass");
+    let code = judge(top, args, registry, revision, &mut out, &mut err).expect("the writes pass");
     let utf8 = |bytes: Vec<u8>| String::from_utf8(bytes).expect("the stream is UTF-8");
     Run {
         code,
         out: utf8(out),
         err: utf8(err),
+    }
+}
+
+fn rejected(name: &str) -> &'static str {
+    match name {
+        "a manifest path that names no file" => "rejected input: the hardware manifest '",
+        "a receipt path that names no file"
+        | "a receipt path that names no file with no revision" => "rejected input: the receipt '",
+        "a receipt that is no JSON" => "rejected input: the receipt '",
+        "a receipt behind -- that opens with a dash" => {
+            "rejected input: the receipt '--x' cannot be read: "
+        }
+        "a receipt of null" => {
+            "rejected input: a receipt: null stands where an object is read by key"
+        }
+        other => panic!("no library sentence for {other}"),
     }
 }
 
@@ -219,7 +249,11 @@ fn each_judge_row_gives_the_script_s_exit_and_line() {
             ),
             Some(_) if usage => assert_eq!((judged.out.as_str(), line), ("", ""), "{name}"),
             Some(_) => {
-                assert!(judged.out.starts_with("rejected input: "), "{name}");
+                assert!(
+                    judged.out.starts_with(rejected(name)),
+                    "{name}: {}",
+                    judged.out
+                );
                 assert_eq!(judged.out.lines().count(), 1, "{name}");
             }
         }
@@ -279,6 +313,39 @@ fn name_or_absent(manifest: &str) -> &'static str {
     }
 }
 
+fn fault_of(name: &str) -> &'static str {
+    match name {
+        "a receipt that is null" => "a receipt: null stands where an object is read by key",
+        "a receipt that is an array" => "a receipt: an array stands where an object is read by key",
+        "a receipt that is a string" => "a receipt: a string stands where an object is read by key",
+        "a receipt whose hardware is an array" => {
+            "a receipt's `hardware`: an array stands where an object is read by key"
+        }
+        "cases of zero" | "cases of five" => {
+            "the receipt's `cases`: an integer stands where items are read"
+        }
+        "cases of false" => "the receipt's `cases`: a boolean stands where items are read",
+        "cases of a string" | "cases of an object" => {
+            "a recorded case: a string stands where an object is read by key"
+        }
+        "an expected of null" => {
+            "the launched identity: null stands where an object is read by key"
+        }
+        "an expected that is an array" => {
+            "the launched identity: an array stands where an object is read by key"
+        }
+        "an expected without mappings" => "the launched identity holds no `mappings`",
+        "an expected without profile" => "the launched identity holds no `profile`",
+        "an expected profile that is an array" => {
+            "the launched `profile`: an array stands where a key or a set member is read"
+        }
+        "an expected profile that is an object" => {
+            "the launched `profile`: an object stands where a key or a set member is read"
+        }
+        other => panic!("no fault for {other}"),
+    }
+}
+
 fn texts(value: &Value) -> Vec<Text> {
     array(value)
         .iter()
@@ -322,12 +389,12 @@ fn each_launch_row_gives_the_script_s_reasons_refusal_or_fault() {
             (Err(LaunchError::Manifest(Error::System(_))), None, None, Some(raised)) => {
                 assert_eq!(string(raised), "FileNotFoundError", "{name}");
             }
-            (Err(LaunchError::Fault(_)), None, None, Some(raised)) => {
-                let raised = string(raised);
+            (Err(LaunchError::Fault(fault)), None, None, Some(raised)) => {
                 assert!(
-                    ["TypeError", "KeyError", "AttributeError"].contains(&raised),
-                    "{name}: {raised}"
+                    ["TypeError", "KeyError", "AttributeError"].contains(&string(raised)),
+                    "{name}"
                 );
+                assert_eq!(fault, Text::from(fault_of(name)), "{name}");
             }
             (other, ..) => panic!("{name}: {other:?}"),
         }
@@ -432,19 +499,30 @@ fn each_call_runs_its_check_and_a_check_s_own_error_passes_through() {
 #[test]
 fn the_registry_check_runs_before_any_receipt_is_read() {
     let mut written = Written::new();
-    let args: Vec<OsString> = ["--profile", "host-pair", "--manifest", "@manifest:plain"]
-        .into_iter()
-        .chain(["--revision", "f", "@absent"])
-        .map(|token| written.token(token))
-        .collect();
-    let revisions = Cell::new(0);
-    let refusing = |_: &Value| Err(Error::Refused(Text::from("the rows differ")));
-    let judged = run_judge(&args, refusing, "", &revisions);
-    assert_eq!(
-        (judged.code, judged.out.as_str()),
-        (2, "rejected input: the rows differ\n")
+    let head = ["--profile", "host-pair", "--manifest", "@manifest:plain"];
+    let args = |written: &mut Written, last: &str| -> Vec<OsString> {
+        let words = head.into_iter().chain(["@receipt:paired-owner", last]);
+        words.map(|token| written.token(token)).collect()
+    };
+    let (absent, present) = (
+        args(&mut written, "@absent"),
+        args(&mut written, "@receipt:paired-client"),
     );
-    let judged = run_judge(&args, |_: &Value| Ok(()), "", &revisions);
+    let paired = string(member(
+        object(member(object(receipt("paired-owner")), "hardware")),
+        "revision",
+    ));
+    let revisions = Cell::new(0);
+    let refusing = || |_: &Value| Err(Error::Refused(Text::from("the rows differ")));
+    let top = Path::new("/recorded/top");
+    for args in [&absent, &present] {
+        let judged = run_judge_at(top, args, refusing(), Ok(paired), &revisions);
+        assert_eq!(
+            (judged.code, judged.out.as_str()),
+            (2, "rejected input: the rows differ\n")
+        );
+    }
+    let judged = run_judge_at(top, &absent, |_: &Value| Ok(()), Ok(paired), &revisions);
     assert_eq!(judged.code, 2);
     assert!(
         judged.out.starts_with("rejected input: the receipt "),
@@ -452,6 +530,96 @@ fn the_registry_check_runs_before_any_receipt_is_read() {
         judged.out
     );
     assert_eq!(revisions.get(), 0);
+    let judged = run_judge_at(top, &present, |_: &Value| Ok(()), Ok(paired), &revisions);
+    assert_eq!(
+        judged.out,
+        "host-pair: credited on platform row x86_64-nitro-ebs\n"
+    );
+    assert_eq!(revisions.get(), 1);
+}
+
+/// The judge uses the reader's revision when `--revision` is absent or empty: the paired profile's
+/// own revision credits, and another revision gives the script's line for the same explicit
+/// revision.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_reader_s_revision_judges_the_receipts_without_a_given_revision() {
+    let paired = string(member(
+        object(member(object(receipt("paired-owner")), "hardware")),
+        "revision",
+    ));
+    let other = "f".repeat(40);
+    for (row, revision) in [
+        ("host-pair: the credited set", paired),
+        ("host-pair: another revision", other.as_str()),
+    ] {
+        let row = rows("judge")
+            .into_iter()
+            .find(|recorded| string(member(recorded, "name")) == row)
+            .expect("the document holds the row");
+        let recorded: Vec<&str> = array(member(row, "args")).iter().map(string).collect();
+        let at = recorded
+            .iter()
+            .position(|word| *word == "--revision")
+            .expect("a revision");
+        for given in [None, Some("")] {
+            let mut words = recorded.clone();
+            match given {
+                None => drop(words.drain(at..at + 2)),
+                Some(empty) => words[at + 1] = empty,
+            }
+            let mut written = Written::new();
+            let args: Vec<OsString> = words.iter().map(|token| written.token(token)).collect();
+            let revisions = Cell::new(0);
+            let top = Path::new("/recorded/top");
+            let judged = run_judge_at(top, &args, |_: &Value| Ok(()), Ok(revision), &revisions);
+            assert_eq!(judged.out, string(member(row, "line")), "{given:?}");
+            assert_eq!(revisions.get(), 1);
+        }
+    }
+}
+
+/// With `--manifest` omitted, the entry reads `scripts/hardware-profiles.json` under `top`. If the
+/// file is missing, the entry reports its path in the read error.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_manifest_defaults_to_the_profiles_file_under_the_top() {
+    let mut written = Written::new();
+    let paired = string(member(
+        object(member(object(receipt("paired-owner")), "hardware")),
+        "revision",
+    ));
+    let words = ["--profile", "host-pair", "--revision", paired];
+    let words = words
+        .into_iter()
+        .chain(["@receipt:paired-owner", "@receipt:paired-client"]);
+    let args: Vec<OsString> = words.map(|token| written.token(token)).collect();
+    let top = written.at("top");
+    fs::create_dir(&top).expect("the top is made");
+    let judged = run_judge_at(&top, &args, |_: &Value| Ok(()), Err(""), &Cell::new(0));
+    assert!(
+        judged
+            .out
+            .starts_with("rejected input: the hardware manifest '"),
+        "{}",
+        judged.out
+    );
+    assert!(
+        judged
+            .out
+            .contains("/top/scripts/hardware-profiles.json' cannot be read: ")
+    );
+    fs::create_dir(top.join("scripts")).expect("the scripts directory is made");
+    fs::write(
+        top.join("scripts/hardware-profiles.json"),
+        manifest_text("plain"),
+    )
+    .expect("the manifest is written");
+    let judged = run_judge_at(&top, &args, |_: &Value| Ok(()), Err(""), &Cell::new(0));
+    assert_eq!(
+        judged.out,
+        "host-pair: credited on platform row x86_64-nitro-ebs\n"
+    );
 }
 
 struct Refusing;
@@ -484,8 +652,8 @@ fn the_entry_writes_its_help_and_returns_a_failed_write_of_its_line() {
         .map(|token| written.token(token))
         .collect();
     let failed = judge(
-        &args,
         Path::new("/recorded/top"),
+        &args,
         |_: &Value| Ok::<(), Error>(()),
         || Ok::<String, Error>(String::new()),
         &mut Refusing,
@@ -497,8 +665,8 @@ fn the_entry_writes_its_help_and_returns_a_failed_write_of_its_line() {
     );
     let mut out = Vec::new();
     let passed = judge(
-        &args,
         Path::new("/recorded/top"),
+        &args,
         |_: &Value| Ok::<(), Error>(()),
         || Ok::<String, Error>(String::new()),
         &mut out,

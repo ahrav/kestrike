@@ -45,19 +45,16 @@ fn read_manifest_closing(
     path: &Path,
     close: impl FnOnce(File) -> io::Result<()>,
 ) -> Result<Object, Error> {
-    let (document, _) = read_checked(path, close)?;
-    match document {
-        Value::Object(mut top) => match top.remove("platforms") {
-            Some(Value::Object(platforms)) => Ok(platforms),
-            _ => unreachable!("a checked manifest's platforms are an object"),
-        },
-        _ => unreachable!("a checked manifest is an object"),
+    let (mut top, _) = read_checked(path, close)?;
+    match top.remove("platforms") {
+        Some(Value::Object(platforms)) => Ok(platforms),
+        _ => unreachable!("a checked manifest's platforms are an object"),
     }
 }
 
 /// `read_checked` reads the file at `path` as [`read_manifest`] does and returns the whole document that
-/// [`check_manifest`] accepted beside the SHA-256 of the bytes it decoded, as 64 lowercase hexadecimal
-/// digits, so the digest names the bytes of that one read. `close` takes the file once the read has ended.
+/// [`check_manifest`] accepted beside the SHA-256 of every byte of that one read, as 64 lowercase
+/// hexadecimal digits. `close` takes the file once the read has ended.
 ///
 /// # Errors
 ///
@@ -65,7 +62,7 @@ fn read_manifest_closing(
 pub(super) fn read_checked(
     path: &Path,
     close: impl FnOnce(File) -> io::Result<()>,
-) -> Result<(Value, String), Error> {
+) -> Result<(Object, Text), Error> {
     let spelled = OsString::from_vec(paths::pure_os(path.as_os_str().as_bytes()));
     let mut file = File::open(spelled).map_err(Error::System)?;
     let mut bytes = Vec::new();
@@ -74,7 +71,10 @@ pub(super) fn read_checked(
     read.map_err(Error::System)?;
     let document = decode(&bytes)?;
     check_manifest(&document)?;
-    Ok((document, hexdigest(&bytes)))
+    match document {
+        Value::Object(top) => Ok((top, Text::from(hexdigest(&bytes)))),
+        _ => unreachable!("a checked manifest is an object"),
+    }
 }
 
 /// `decode` drops one leading UTF-8 byte order mark and reads the rest as strict UTF-8 holding one JSON
