@@ -572,6 +572,7 @@ enum Then {
     Captured(u8, u8),
     Recut,
     Release,
+    ReleasedLast,
     Outrun,
     Altered,
     ArmKept,
@@ -606,6 +607,11 @@ fn hosted_drop(arm: Arm, then: Then, passes: u32) -> Report {
         serving.duty_exit = Some(crate::host::Exit::Rerun(crate::host::Rerun::Withdrawn));
         fleet.run_hosts(live, slots)?;
         if matches!(then, Then::End) {
+            return Ok(());
+        }
+        if matches!(then, Then::ReleasedLast) {
+            assert_eq!((fleet.attempts.len(), fleet.drops.len()), (1, 0));
+            assert_eq!(fleet.store.release().len(), 1, "the parked drop");
             return Ok(());
         }
         if matches!(then, Then::Outrun) {
@@ -690,6 +696,7 @@ fn hosted_drop(arm: Arm, then: Then, passes: u32) -> Report {
             Then::RefusedSweep(n) => fleet.refuse_sweep = Some(n),
             Then::End
             | Then::Release
+            | Then::ReleasedLast
             | Then::Outrun
             | Then::Altered
             | Then::ArmKept
@@ -765,7 +772,11 @@ fn a_hosted_drop_that_commits_behind_an_unknown_reply_is_recorded_and_the_next_i
         unanswered.evidence.retention[FAULTED].judged,
         Judged::Violated(lost)
     );
-    for (arm, then) in [(COMMITTED, Then::End), (Arm::Hold, Then::Release)] {
+    for (arm, then) in [
+        (COMMITTED, Then::End),
+        (Arm::Hold, Then::Release),
+        (Arm::Delay, Then::End),
+    ] {
         let report = hosted_drop(arm, then, passes);
         let shard = &report.shards[FAULTED];
         let records = versions(&report);
@@ -812,6 +823,32 @@ fn a_hosted_drop_that_commits_behind_an_unknown_reply_is_recorded_and_the_next_i
 }
 
 const STALE: &str = "Unloadable(StaleWrite)";
+
+/// The final release commits the parked drop, and the script returns immediately.
+#[test]
+fn a_parked_drop_released_as_the_script_ends_is_recorded_in_the_report() {
+    let (passes, unanswered) = drop_write();
+    let boot = unanswered.shards[FAULTED].recoveries[0];
+    let report = hosted_drop(Arm::Hold, Then::ReleasedLast, passes);
+    let records = versions(&report);
+    let stored = &report.evidence.shard_versions[FAULTED].1;
+    let at = (records.iter())
+        .position(|record| record.checkpoint.is_none())
+        .expect("a cleared version");
+    let (named, cleared) = (&records[at - 1], &records[at]);
+    assert_eq!(*cleared, hosts::emptied(named));
+    let recorded = Dropped {
+        shard: report.shards[FAULTED].placement.shard,
+        tenure: tenure_of(cleared),
+        checkpoint: named.checkpoint.expect("the seeded checkpoint"),
+        version: stored[at],
+        cause: crate::oracle::LoadCause::Saved,
+    };
+    assert_eq!(report.evidence.drops, [recorded]);
+    assert_eq!(report.shards[FAULTED].recoveries, [boot]);
+    let judged = report.evidence.retention[FAULTED].judged;
+    assert_eq!(judged, Judged::Passed);
+}
 
 #[test]
 fn a_fallback_that_keeps_the_checkpoint_leaves_the_members_restart_arm_pending() {

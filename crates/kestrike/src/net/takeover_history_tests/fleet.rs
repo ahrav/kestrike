@@ -4089,6 +4089,7 @@ impl<'c> Fleet<'c> {
         let ran = run(&mut fleet, &mut live, &mut slots);
         let draws = fleet.draws.take().expect("the run's decisions");
         ran?;
+        fleet.settle_attempts();
         fleet.log.fired = fleet
             .faults
             .fired

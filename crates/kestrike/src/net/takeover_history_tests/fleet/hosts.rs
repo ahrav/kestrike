@@ -4575,6 +4575,8 @@ impl<'c> Fleet<'c> {
             self.free_unparked(slots);
             self.open_handoff_window(live)?;
             self.step_rises(live)?;
+            // If a bring-up reread commits a delayed drop, the pass settles the drop before dispatch.
+            self.settle_attempts();
             self.boundary(live)?;
             self.episodes(live, slots)?;
             // A park that ended in a turn of the steps above, or at a crash of its host, frees its slot before the
@@ -4695,10 +4697,15 @@ impl<'c> Fleet<'c> {
                 // The GETs in flight settle first. A tenure whose exit waited for its GET is torn down in the turn
                 // below, and a rerun queued meanwhile takes its turn at the top of the loop.
                 self.drain(live)?;
+                // If a read of the drain's turns commits a delayed drop, its settlement queues the dropping
+                // process's next incarnation, which keeps the run open. A parked drop write leaves its attempt
+                // pending.
+                self.settle_attempts();
                 // The drain's turns sampled the settle phase again, so a shard that left its settled state or a
                 // reclaim that came due in them keeps the run open.
                 let settled = !self.repairs() || self.recon.settled;
-                if settled && self.rerun_due().is_none() && !self.ending(live) {
+                let open = self.rerun_due().is_some() || self.refused_first();
+                if settled && !open && !self.ending(live) {
                     break;
                 }
             }
