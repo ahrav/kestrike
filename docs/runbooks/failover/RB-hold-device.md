@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 20 |
+| Revision | 21 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -92,16 +92,15 @@ the device acceptance record refused ends by none of these events: step D1 route
   reach (`Reach::Instance` or `Reach::Attached`): the single-reach sequence reports each attach error the driver
   returned as `driver` (`failover/report/recovery.rs`), a held address, lock or binding among them, which the
   entry does not tell apart. Outside the crate's test build the build attaches no `nvme` or `hdd` kind: the
-  single-reach fencer refuses `SingleReachCheck::Unsupplied` before its connect, that refusal parks with `next`
-  `stop` and reaches this step by no route
-  ([RB-blocker](RB-blocker.md#a-single-reach-sequence-that-refused) takes it), and the held owner's host formed
+  single-reach fencer's constructor refuses `SingleReachCheck::Unsupplied` before any sequence runs, no host path
+  publishes an entry for that refusal, so it reaches this step by no route, and the held owner's host formed
   no device acceptance record: no record of the held owner exists to read, and a slot line
   `S4 SupplyRefusal::NoMechanism` is the cause of no `driver` hold. The soak's acceptance mode (`KESTRIKE_DEVICE_ACCEPTANCE=1` of
   `kestrike-soak`) forms and prints a record of the mapped device by an attach of its own, with slot lines `S1`
   to `S4`, each starting with its verdict. Running it beside a held owner reads `TBD - BLOCKS EXECUTION`: no step
   names its target proof and lock order there. In a record that mode printed, a line
   starting `S4 SupplyRefusal::NoMechanism`: the build has no label-at-open mechanism for the kind and PCI pair
-  outside the crate's test build, so every single-reach sequence parks on the kind before its connect and holds on no `driver` check. A line starting `S3 SupplyRefusal::SharedNamespace`:
+  outside the crate's test build, so no single-reach sequence connects to the kind, and none holds on a `driver` check for it. A line starting `S3 SupplyRefusal::SharedNamespace`:
   the namespace's Identify data sets NMIC bit 0, sharing, which every single-reach
   attach of the namespace refuses once the build attaches the kind. Route by the line's start: it carries
   `shared_namespace=true` where the ownership reading decoded and no such text where the reading is
