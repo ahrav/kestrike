@@ -62,9 +62,11 @@ revision declares reads of the root versions `0x8004` and `0x8005` and writes of
 the sealed root `0x8005` only on a device admitted as sealed blocks, a device of kind `nvme` or `hdd`, and outside
 the crate's test build it attaches no device of those kinds. The gate admits a rollback to it from a build that
 reads `0x8004` and `0x8005` and declares writes within those two, a writer of `0x8005` included. That decision
-shows no attach: each `nvme` or `hdd` device the other build attached
-is refused under this one ahead of any root read, with its roots unwritten, until an artifact that attaches its
-kind runs. The gate also admits an artifact whose declared recovery block read range leaves `0x8005` out once
+shows no attach, and the wave it installs restarts no host that owns a shard of `Instance` or `Attached` reach:
+the gate refuses that host's candidate `no-standby`, so the host keeps running the other build with its `nvme` or
+`hdd` device attached and written, and the wave can stand `Held` on it ([RB-wave](RB-wave.md) step 1's
+deviation). A host that comes to run this build with such a device refuses it ahead of any root read, with its
+roots unwritten by this build, until an artifact that attaches its kind runs. The gate also admits an artifact whose declared recovery block read range leaves `0x8005` out once
 every reported build's writes lie inside that range, as the writes of a build of this revision lie inside every
 range that holds `0x8004`, and that artifact decodes no `0x8005` root. So once a build
 that declares writes of `0x8005` has attached a device of the zone, no artifact whose declared recovery block read
@@ -142,8 +144,11 @@ generations only rise across it.
   An earlier artifact whose declared read range holds recovery block version `0x8005` passes the second list's
   stop whatever kinds it attaches; the comparison of that family must still pass in both directions. Where it
   attaches no `nvme` or `hdd` device, as a build of this revision outside the crate's test
-  build, record each such device a present build attached: it stays refused under the earlier artifact, with its
-  roots unwritten (What the code does), and serves again only under an artifact that attaches its kind.
+  build, record each such device a build of the second list attached, with its host; the read that lists those
+  devices: `TBD - BLOCKS EXECUTION`. The wave restarts no host that owns a shard of `Instance` or `Attached` reach
+  and can stand `Held` on it, so such a host keeps running its build with the device attached and written (What
+  the code does). A device that comes under the earlier artifact is refused under it ahead of any root read, with
+  its roots unwritten by that artifact, and serves again only under an artifact that attaches its kind.
   An earlier artifact that reads volume format 4 and names no shard passes this step. Where a shard's row of
   `status.json` reads `Replacing` with `phase` `Issued`, record the row: a create of the present build can have
   stored that volume's record naming the shard with its receipt still `Issued`, and the earlier artifact's create
