@@ -543,9 +543,19 @@ one exception: an entry at the work tree's top named as the commit's full id mak
 `git grep` ambiguous, and the scan exits 2. The tool's reference is the script
 scan-research-artifacts.py of the repository's history at commit
 `bf8ea9e1247f7548fc778c7f113e413e5f9017a5`, which no file of the tree holds, so the tool has no row in
-[Rules held twice](#rules-held-twice). It refuses four classes, each with one line
+[Rules held twice](#rules-held-twice). It refuses seven classes, each with one line
 `refuses CLASS:PATH DETAIL` on standard output:
 
+- `bench-target`: a `Cargo.toml` anywhere in the tree declares a bench target, as a `[[bench]]` table or
+  as an item of an inline `bench = [..]` array, that no entry admits. The detail is the target's `name`,
+  or `(unnamed)`. A top-level `bench` key of any other type counts as one target, and `bench = false` in
+  a library or a binary declares none.
+- `bench-crate`: a dependency table of a `Cargo.toml` names a benchmark harness crate, one of the
+  nineteen names of `BENCH_CRATES` in `crates/kestrike-tools/src/research_artifacts/manifests.rs`,
+  lowered and with `_` read as `-`. The tables are `dependencies`, `dev-dependencies`,
+  `build-dependencies` and their `_` spellings, of the package, of `[workspace]` and of each
+  `[target.X]`. A dependency is the crate its `package` key names, or else its own key. The detail is
+  the crate and its table.
 - `benches-path`: a directory of the path is named `benches`.
 - `bench-path`: a component of the path, a directory or the file itself, is named `bench` or `benchmarks`.
 - `bench-line`: a file whose name ends in `.rs` holds a line that opens, behind white space alone, with
@@ -554,10 +564,32 @@ scan-research-artifacts.py of the repository's history at commit
   and no line, so that file is judged by its path alone, as the script judges it.
 - `profile-output`: the file's base name is one a profiler writes, a row of `PROFILE_OUTPUT` in
   `crates/kestrike-tools/src/research_artifacts/rules.rs`.
+- `stale-admission`: an entry of the admissions file admits nothing the scan refuses in the tree.
+
+The admissions file is `verification/end-to-end-benchmarks.json` at the head: a JSON object whose one
+key `admitted` holds a list of objects, each of one of two forms, with string values. An entry with the
+keys `manifest`, `name` and `reason` admits the bench target `name` of the `Cargo.toml` at `manifest`,
+and the paths `benches/<name>.rs` and `benches/<name>/..` beside that manifest with the lines they
+hold, where Cargo builds the target from them: the manifest declares the target `name`, or declares no
+such target and holds a `[package]` whose `autobenches` is anything but `false`. A declared target with
+a `path` narrows that: the file where the `path` is `benches/<name>.rs`, and the directory where the
+`path` is that file or a file below the directory written with no `..`. Where the entry admits a
+target or a path, it also admits the harness crates of that manifest's package tables, and of no
+`[workspace]` table. An entry with the keys `path` and `reason` admits the file at `path`, or with a `/`
+at its end each path below it, where `benches-path`, `bench-path` or `bench-line` refuses it. `name`
+and `reason` each hold a character that is not white space. No entry admits a path that is a link or a
+submodule, a profiler's output, or a harness crate by its path. A tree without the file admits nothing.
 
 Exit 0 passes and writes nothing. Exit 1 is a refusal: the lines, sorted by class, path and detail, then
 one summary line on standard error. Exit 2 is a Git command that failed, such as a head Git cannot read,
-or a refused command line. Exit 1 with one line on standard error is also Git that cannot start or a
+a refused command line, or a manifest or an admissions file the scan cannot read: a link or a
+submodule, one above 1,048,576 bytes by the listing's size or by the bytes read, a blob Git cannot
+read, bytes that are not UTF-8, a manifest that is not TOML, and an admissions file that is not JSON
+or is off the form above (another top-level shape, an entry with other keys or a value that is not a
+string, a blank `name` or `reason`, a `manifest` that is no `Cargo.toml` path, a `path` that is empty,
+starts with `/` or holds an empty component, `.` or `..`, or one entry listed twice). The scan reads
+the admissions file and then each manifest in the listing's order, and the first it cannot read gives
+the line. Exit 1 with one line on standard error is also Git that cannot start or a
 `git grep` record of no form Git writes. Exit 120 is a write that failed: after a failed write to
 standard output the tool tries one line on standard error, and after a failed write to standard error
 it writes nothing more. A path that holds a
@@ -569,14 +601,13 @@ The rules stand in the library module `crates/kestrike-tools/src/research_artifa
 `crates/kestrike-tools/src/tools/scan_research_artifacts.rs` catches SIGXFSZ and calls the module's
 command. The cases stand in `crates/kestrike-tools/tests/scan_research_artifacts/`, and the case
 `scan_research_artifacts::reference::this_checkout_s_head_passes_the_research_artifact_scan` holds the
-head to the four classes in each run of the tools test executable that selects it, as the workspace
+head to the seven classes in each run of the tools test executable that selects it, as the workspace
 lane's `cargo test` does.
 
-At this head the tool reads no manifest and no admissions file: bench targets, benchmark harness crates
-and the admissions of `verification/end-to-end-benchmarks.json` come with the next change of the scan,
-and until then the tool refuses a path an admission would admit, and passes a tree whose manifest or
-admissions file the script finds of no form it reads (exit 2 there). The tool holds the tree's listing and
-the lines `git grep` selects whole, with no bound on their size.
+The tool holds the tree's listing and the lines `git grep` selects whole, with no bound on their size,
+and beside them one blob at a time: it reads the admissions file and each manifest by the object id of
+its listing record, parses a manifest on a thread with a stack of 64 MiB and keeps of it the targets,
+the crates and `autobenches`. The bound of 1 MiB on those blobs is the tool's own.
 
 `git grep` runs with `LC_ALL=C` in its own copy of the environment and the pattern
 `#.*(bench|feature)`, so its selection follows no locale and holds every line the script's selection
@@ -584,9 +615,8 @@ holds; the tool's attribute patterns then judge each selected line from its firs
 `\s` as their white space. The other Git children take the environment as the caller hands it. Where
 the tool differs from the script:
 
-- The usage and the help name the tool without `.py` and are written at a fixed width; the help's
-  description names the four classes the tool reads. `--head=--` is the value `--`, and `-h=` is a usage
-  fault with exit 2.
+- The usage and the help name the tool without `.py` and are written at a fixed width. `--head=--` is
+  the value `--`, and `-h=` is a usage fault with exit 2.
 - Output is UTF-8, and a path's bytes reach Git as they are, whatever the locale.
 - A line opened by a space outside ASCII, such as U+3000, under a C locale on a host with no UTF-8
   character type (or under `LC_ALL=C`): the script's `git grep` does not select it and the script
@@ -599,6 +629,22 @@ the tool differs from the script:
   one line and exits 1: `scan-research-artifacts: git: <system error>` for Git that cannot start, and a
   line that names the byte of a `git grep` record of no form Git writes. A write that fails exits 120,
   with the line on standard error that the exits above name.
+- The manifests are parsed with `toml::de::DeTable::parse`, which reads TOML 1.1, where the script takes
+  the first of `tomllib`, `tomli` and pip's vendored `tomli` that imports. Where the script's reader
+  finds no TOML document, the tool judges the manifest on what it holds: under a TOML 1.0 reader, a line
+  break or a trailing comma in an inline table, `\e` or `\x41` in a string or a quoted key, and a time
+  without seconds; under every reader, a leading byte order mark, a second of 60, the year 0000, and the
+  integers the parser keeps as unchecked text (`0x`, `1_a`, 4,301 digits); under the oldest reader
+  alone, a lowercase `t` or `z` in a datetime. Where the script judges, the tool gives exit 2: arrays
+  nested 81 deep and a dotted key of 81 parts, and under the oldest reader alone a lone carriage return
+  in a multi-line string. Where the script ends in a traceback with exit 1, the tool gives exit 2: 1,100
+  nested arrays, a dotted key of 2,000 parts under the later readers, and an admissions file nested 993
+  deep or more. Each `\r\n` of a manifest reads as `\n` in both. The script with no TOML reader gives no
+  verdict on a tree with a manifest, and the tool judges it.
+- The words behind `is not TOML: `, `is not JSON: ` and `<path>: ` are the tool's: the TOML parser's
+  message, the JSON reader's reason and byte offset, and Rust's UTF-8 error. A failed blob read names
+  the path and the object id where the script names `<commit>:<path>`. The listing carries `-l`, so the
+  line of a failed listing names `git ls-tree -r -z -l --full-tree`.
 
 ## The readiness word tables
 
