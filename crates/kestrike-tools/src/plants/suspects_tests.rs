@@ -422,7 +422,7 @@ impl<'a> Source<'a> {
                 continue;
             }
             let siblings = self.inside(entries[arrow].group());
-            let place = siblings.partition_point(|&at| at < arrow);
+            let place = entries[arrow].place();
             let ahead = &siblings[..place];
             let start = ahead
                 .iter()
@@ -464,8 +464,9 @@ impl<'a> Source<'a> {
                 return Err(format!(
                     "line {line} of {SEEDS}: the arm {pattern} of fn {function} stands behind a \
                      return whose path to the body of fn {function} passes a |, an async or an fn \
-                     of a statement, as a closure, an async block or a nested fn does, another \
-                     form than the one in which {SUSPECTS} reads its class word; {ROW}"
+                     of a statement, as a closure, an async block or a nested fn does, or the \
+                     input of a macro, whose expansion can make one, another form than the one in \
+                     which {SUSPECTS} reads its class word; {ROW}"
                 ));
             }
             result.remove(0);
@@ -479,10 +480,15 @@ impl<'a> Source<'a> {
         Ok((line, result))
     }
 
-    /// `closes` accepts a tail path from the group containing `arrow` to `body`. Each intervening
-    /// group must be a bare, `match`, or labeled brace group and must end its parent or immediately
-    /// precede an arm-separating comma.
-    fn closes(&self, body: usize, arrow: usize) -> bool {
+    /// `walks` applies `rule` to each group on the path from the group containing `arrow` to
+    /// `body`, `body` excluded, with the group, its siblings and its place among them. It returns
+    /// true when every such group passes `rule` and the path reaches `body`.
+    fn walks(
+        &self,
+        body: usize,
+        arrow: usize,
+        rule: impl Fn(usize, &[usize], usize) -> bool,
+    ) -> bool {
         let entries = self.tokens.entries();
         let mut block = entries[arrow].group();
         while let Some(at) = block {
@@ -490,7 +496,19 @@ impl<'a> Source<'a> {
                 return true;
             }
             let siblings = self.inside(entries[at].group());
-            let place = siblings.partition_point(|&other| other < at);
+            if !rule(at, &siblings, entries[at].place()) {
+                return false;
+            }
+            block = entries[at].group();
+        }
+        false
+    }
+
+    /// `closes` accepts a tail path from the group containing `arrow` to `body`. Each intervening
+    /// group must be a bare, `match`, or labeled brace group and must end its parent or immediately
+    /// precede an arm-separating comma.
+    fn closes(&self, body: usize, arrow: usize) -> bool {
+        self.walks(body, arrow, |at, siblings, place| {
             let ahead = &siblings[..place];
             let ends =
                 |&other: &usize| self.braced(other) || matches!(self.word(other), ";" | "," | "=>");
@@ -505,33 +523,29 @@ impl<'a> Source<'a> {
                 Some(&next) => arm && self.word(next) == ",",
                 None => true,
             };
-            if !(self.braced(at) && led && last) {
-                return false;
-            }
-            block = entries[at].group();
-        }
-        false
+            self.braced(at) && led && last
+        })
     }
 
     /// `exits` rejects the arm of `arrow` when a group on the path from `arrow` to `body`,
-    /// `body` excluded, has a sibling `|`, `async` or `fn` ahead of it in its own statement.
-    /// Reaching `body` accepts the arm. A statement starts behind a sibling `;` or `=>`, or behind
-    /// a brace group followed by a `Kind::Lifetime` token or by an identifier other than `else`
-    /// and `as`; otherwise it starts at the group's first sibling.
+    /// `body` excluded, has a sibling `|`, `async` or `fn` ahead of it in its own statement, or
+    /// holds the input of a macro. Reaching `body` accepts the arm. A statement starts behind a
+    /// sibling `;` or `=>`, or behind a brace group followed by a `Kind::Lifetime` token or by an
+    /// identifier other than `else`, `as`, `in` and `where`; otherwise it starts at the group's
+    /// first sibling. A sibling `,` continues the statement, since a nested fn's generic list or a
+    /// closure's return type can put one between the `fn` or `|` and its body. A group holds the
+    /// input of a macro when its sibling right ahead is a `!` behind an identifier, or when the
+    /// three siblings ahead are `macro_rules`, `!` and a name.
     fn exits(&self, body: usize, arrow: usize) -> bool {
         let entries = self.tokens.entries();
-        let mut block = entries[arrow].group();
-        while let Some(at) = block {
-            if at == body {
-                return true;
-            }
-            let siblings = self.inside(entries[at].group());
-            let place = siblings.partition_point(|&other| other < at);
+        self.walks(body, arrow, |_, siblings, place| {
             let ahead = &siblings[..place];
             let ends = |cut: usize| {
                 let follower = siblings[cut + 1];
                 let named = match entries[follower].kind() {
-                    Kind::Ident { .. } => !matches!(self.word(follower), "else" | "as"),
+                    Kind::Ident { .. } => {
+                        !matches!(self.word(follower), "else" | "as" | "in" | "where")
+                    }
                     Kind::Lifetime => true,
                     _ => false,
                 };
@@ -539,12 +553,12 @@ impl<'a> Source<'a> {
             };
             let start = (0..place).rposition(ends).map_or(0, |cut| cut + 1);
             let opened = |&other: &usize| matches!(self.word(other), "|" | "async" | "fn");
-            if ahead[start..].iter().any(opened) {
-                return false;
-            }
-            block = entries[at].group();
-        }
-        false
+            let back = |by: usize| place.checked_sub(by).map(|at| ahead[at]);
+            let word = |by: usize, word: &str| back(by).is_some_and(|at| self.word(at) == word);
+            let ident = back(2).is_some_and(|at| matches!(entries[at].kind(), Kind::Ident { .. }));
+            let macro_input = word(1, "!") && ident || word(2, "!") && word(3, "macro_rules");
+            !macro_input && !ahead[start..].iter().any(opened)
+        })
     }
 
     fn suspect(&self, pattern: &str) -> Result<&'a str, String> {
@@ -681,6 +695,32 @@ fn seeds() -> String {
         .unwrap_or_else(|error| panic!("{SEEDS} does not read: {error}; {ROW}"))
 }
 
+type Plant = (&'static str, &'static str);
+
+fn plant(live: &str, plants: &[(&str, &str)]) -> String {
+    let mut text = live.to_owned();
+    for (from, to) in plants {
+        assert_eq!(text.matches(from).count(), 1, "{from:?} in {SEEDS}");
+        text = text.replacen(from, to, 1);
+    }
+    text
+}
+
+const SOME_ARM: &str = "Some(replayed) => Some((\"replay differs\", Some(replayed))),";
+const MATCHED: &str = "match self::block(&mut rest, seed, listing) {";
+const COMPARED_END: &str = "..Block::default()\n            }),\n        )),\n    }";
+const CALLED: &str = "..Block::default()\n            }),\n        )),\n    })()\n    \
+                      .map(|(_, block)| (\"other class\", block))";
+const RETURN_NONE: (&str, &str) = ("        None => Some((", "        None => return Some((");
+const SUMMARY: &str = "let summary = match &self.run {";
+const SUMMARY_END: &str = "None => return Ending::Suspect(\"no terminal\".into()),\n        };";
+const LEFT_COMPARED: &str = "the arm Some(replayed) of fn compared stands behind a return whose \
+                             path to the body of fn compared passes a |, an async or an fn of a \
+                             statement, as a closure, an async block or a nested fn does";
+const LEFT_ENDING: &str = "the arm Some(Run::Panicked(_)) of fn ending stands behind a return \
+                           whose path to the body of fn ending passes a |, an async or an fn of \
+                           a statement, as a closure, an async block or a nested fn does";
+
 #[test]
 fn each_class_word_stands_as_the_literal_by_which_the_supervisor_makes_its_class() {
     let held = class_words(&seeds(), CATCH_CLASSES, PANIC, REPLAY_DIFFERS);
@@ -691,27 +731,13 @@ fn each_class_word_stands_as_the_literal_by_which_the_supervisor_makes_its_class
 fn a_word_or_a_form_changed_at_one_producing_arm_fails_the_class_word_reading() {
     const PANIC_ARM: &str = "Some(Run::Panicked(_)) => return Ending::Suspect(\"panic\".into()),";
     const VIOLATION_ARM: &str = "Outcome::Violation => Ending::Suspect(\"violation\".into()),";
-    const SOME_ARM: &str = "Some(replayed) => Some((\"replay differs\", Some(replayed))),";
     const NONE_HEAD: &str = "\"replay differs\",\n";
-    const MATCHED: &str = "match self::block(&mut rest, seed, listing) {";
-    const COMPARED_END: &str = "..Block::default()\n            }),\n        )),\n    }";
-    const CALLED: &str = "..Block::default()\n            }),\n        )),\n    })()\n    \
-                          .map(|(_, block)| (\"other class\", block))";
     const BLOCK_CALLED: &str = "..Block::default()\n            }),\n        )),\n    } })()\n    \
                                 .map(|(_, block)| (\"other class\", block))";
     const RETURN_SOME: (&str, &str) = (
         SOME_ARM,
         "Some(replayed) => return Some((\"replay differs\", Some(replayed))),",
     );
-    const RETURN_NONE: (&str, &str) = ("        None => Some((", "        None => return Some((");
-    const SUMMARY: &str = "let summary = match &self.run {";
-    const SUMMARY_END: &str = "None => return Ending::Suspect(\"no terminal\".into()),\n        };";
-    const LEFT_COMPARED: &str = "the arm Some(replayed) of fn compared stands behind a return whose \
-                                 path to the body of fn compared passes a |, an async or an fn of a \
-                                 statement, as a closure, an async block or a nested fn does";
-    const LEFT_ENDING: &str = "the arm Some(Run::Panicked(_)) of fn ending stands behind a return \
-                               whose path to the body of fn ending passes a |, an async or an fn of \
-                               a statement, as a closure, an async block or a nested fn does";
     const ELSEWHERE: &str = "fn elsewhere(run: Option<Run>) -> Ending {
         match run {
             Some(Run::Panicked(_)) => return Ending::Suspect(\"panic\".into()),
@@ -721,14 +747,7 @@ fn a_word_or_a_form_changed_at_one_producing_arm_fails_the_class_word_reading() 
         }
     }";
     let live = seeds();
-    let planted = |plants: &[(&str, &str)]| {
-        let mut text = live.clone();
-        for (from, to) in plants {
-            assert_eq!(text.matches(from).count(), 1, "{from:?} in {SEEDS}");
-            text = text.replacen(from, to, 1);
-        }
-        text
-    };
+    let planted = |plants: &[(&str, &str)]| plant(&live, plants);
     let held = |text: &str| class_words(text, CATCH_CLASSES, PANIC, REPLAY_DIFFERS);
     let lookalike = format!("\n{ELSEWHERE}\nfn compared(");
     let lookalike = ("\nfn compared(", lookalike.as_str());
@@ -1084,5 +1103,133 @@ fn a_word_or_a_form_changed_at_one_producing_arm_fails_the_class_word_reading() 
     ] {
         let refusal = words(catch, panic, replay).expect_err(reason);
         assert!(refusal.contains(reason), "{refusal}");
+    }
+}
+
+/// The enclosing syntax determines whether an arm's `return` exits the function under test.
+#[test]
+fn each_clause_of_the_statement_rule_decides_whether_a_return_leaves_its_function() {
+    const MACRO: &str = "as a closure, an async block or a nested fn does, or the input of a macro, \
+                         whose expansion can make one";
+    const CLOSED: &str = "None => return Ending::Suspect(\"no terminal\".into()),\n        } };";
+    let live = seeds();
+    let held = |plants: &[(&str, &str)]| {
+        class_words(&plant(&live, plants), CATCH_CLASSES, PANIC, REPLAY_DIFFERS)
+    };
+    let passing: [(&str, &[Plant]); 3] = [
+        (
+            "a sibling => starts a statement",
+            &[
+                (
+                    SUMMARY,
+                    "let summary = match profile.is_empty() { true | false => match &self.run {",
+                ),
+                (SUMMARY_END, CLOSED),
+            ],
+        ),
+        (
+            "a brace group followed by a label starts a statement",
+            &[
+                (
+                    SUMMARY,
+                    "fn keep() {}\n        'read: { let summary = match &self.run {",
+                ),
+                (
+                    SUMMARY_END,
+                    "None => return Ending::Suspect(\"no terminal\".into()),\n        }; }",
+                ),
+            ],
+        ),
+        (
+            "the last cut ahead of the group starts its statement",
+            &[(
+                SUMMARY,
+                "fn keep() {}\n        let keep = |run: &Run| run;\n        let summary = match &self.run {",
+            )],
+        ),
+    ];
+    for (clause, plants) in passing {
+        assert_eq!(held(plants), Ok(()), "{clause}");
+    }
+    let refused: [(&str, &[Plant], &str); 7] = [
+        (
+            "a brace group followed by in starts no statement",
+            &[
+                (
+                    SUMMARY,
+                    "let summary = || for Seed { run } in seeds { match &self.run {",
+                ),
+                (SUMMARY_END, CLOSED),
+            ],
+            LEFT_ENDING,
+        ),
+        (
+            "a brace group followed by where starts no statement",
+            &[
+                (
+                    SUMMARY,
+                    "fn run<T>(seed: &T) -> summary!{} where T: Seed { match &seed.run {",
+                ),
+                (
+                    SUMMARY_END,
+                    "None => return Ending::Suspect(\"no terminal\".into()),\n        } }\n        \
+                     let summary = run(self);",
+                ),
+            ],
+            LEFT_ENDING,
+        ),
+        (
+            "a brace group followed by as starts no statement",
+            &[(
+                SUMMARY,
+                "let summary = || { 0 } as usize + match &self.run {",
+            )],
+            LEFT_ENDING,
+        ),
+        (
+            "a brace group followed by a sign starts no statement",
+            &[(SUMMARY, "let summary = || { 0 } + match &self.run {")],
+            LEFT_ENDING,
+        ),
+        (
+            "the input of a macro's call is refused",
+            &[
+                (SUMMARY, "let summary = wrap! { match &self.run {"),
+                (SUMMARY_END, CLOSED),
+            ],
+            MACRO,
+        ),
+        (
+            "the body of a macro_rules is refused",
+            &[
+                (
+                    SUMMARY,
+                    "macro_rules! wrap { () => { let summary = match &self.run {",
+                ),
+                (
+                    SUMMARY_END,
+                    "None => return Ending::Suspect(\"no terminal\".into()),\n        }; } }\n        \
+                     let summary = wrap!();",
+                ),
+            ],
+            MACRO,
+        ),
+        (
+            "an arm block whose first word is return is read as a return",
+            &[
+                (MATCHED, "(|| match self::block(&mut rest, seed, listing) {"),
+                (
+                    SOME_ARM,
+                    "Some(replayed) => { return Some((\"replay differs\", Some(replayed))); }",
+                ),
+                RETURN_NONE,
+                (COMPARED_END, CALLED),
+            ],
+            LEFT_COMPARED,
+        ),
+    ];
+    for (clause, plants, reason) in refused {
+        let refusal = held(plants).expect_err(clause);
+        assert!(refusal.contains(reason), "{clause}: {refusal}");
     }
 }
