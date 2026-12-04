@@ -3570,7 +3570,7 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
 The author of a kestrike change who cites a mutation report, and any
 reviewer of a kestrike change, apply these rules. One command lists the
 mutants `cargo-mutants` generates for the lines a commit range adds or changes
-under `crates/kestrike/src`, runs the library tests against each mutant in
+under `crates/kestrike/src`, runs the crate's unit tests against each mutant in
 a temporary worktree of the head commit, and writes
 `target/mutants/<run id>/report.json`:
 
@@ -3639,7 +3639,7 @@ records with `"outcome": "timeout"`, without a class:
 - Every class is stated for aarch64. An `equivalent` reason holds on aarch64,
   which is weakly ordered: a mutant that removes a barrier changes the
   generated code, so its class is `gap` or `covered`. A mutant that removes
-  only a barrier passes the library tests and reads as missed.
+  only a barrier passes the crate's unit tests and reads as missed.
 - The `barriers` lane's fence scan checks each site that
   `verification/barriers/expected.json` declares for a sufficient DMB in the
   site's linked function extent; it does not count barriers or check their
