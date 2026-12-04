@@ -490,21 +490,11 @@ pub(super) fn cold_on(
         tick(&mut volume, &control);
     }
     let outcome = volume.metadata_outcome();
+    refused_ending(storage, &volume, outcome, &fault);
     if !matches!(
         outcome,
         MetadataOutcome::Open | MetadataOutcome::Unformatted
     ) {
-        if outcome != MetadataOutcome::Bootstrapping {
-            assert!(
-                storage.is_closed(),
-                "a refused bootstrap closes admission in the call that ends it: {outcome:?} under {fault:?}"
-            );
-            assert_eq!(
-                volume.readiness(),
-                State::Withheld,
-                "a refused bootstrap withholds readiness in the call that ends it: {outcome:?} under {fault:?}"
-            );
-        }
         assert_eq!(
             volume.format_from(fixture_format),
             Err(outcome),
@@ -524,6 +514,31 @@ pub(super) fn cold_on(
         super::bootstrap_tests::writes(&control).len(),
         read_starts(&control),
     )
+}
+
+/// The poll that ends a bootstrap in a refusal must close `storage`'s admission and leave `volume.readiness()` at
+/// `State::Withheld`.
+fn refused_ending(
+    storage: &super::super::owner::Storage<super::super::test_platform::TestPlatform>,
+    volume: &super::super::volume_fixture::TestVolume<'_, '_>,
+    outcome: MetadataOutcome,
+    case: &dyn std::fmt::Debug,
+) {
+    if matches!(
+        outcome,
+        MetadataOutcome::Open | MetadataOutcome::Unformatted | MetadataOutcome::Bootstrapping
+    ) {
+        return;
+    }
+    assert!(
+        storage.is_closed(),
+        "a refused bootstrap closes admission in the call that ends it: {outcome:?} under {case:?}"
+    );
+    assert_eq!(
+        volume.readiness(),
+        State::Withheld,
+        "a refused bootstrap withholds readiness in the call that ends it: {outcome:?} under {case:?}"
+    );
 }
 
 #[test]
@@ -929,6 +944,7 @@ pub(super) fn cold_then_format(
         tick(&mut volume, &control);
     }
     let outcome = volume.metadata_outcome();
+    refused_ending(&storage, &volume, outcome, &"cold_then_format");
     let reads = read_starts(&control);
     let requested = volume.format_from(fixture_format);
     for _ in 0..8 {
