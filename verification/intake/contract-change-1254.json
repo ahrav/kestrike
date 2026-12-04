@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-1254",
+  "kind": "contract-change",
+  "pull_request": 1254,
+  "changed": "The invariant of the obligation record aggregation-reads-lane-files-under-the-acceptance-guards, with its transition. The Python acceptance script and its self-test leave the tree: the transition names the tool acceptance, started through scripts/tool.sh, where it named the script, and the invariant opens by naming two guards of one rule, plain_tree of scripts/hit-gate.py for aggregation and credit and its twin in crates/kestrike-tools/src/hit_gate/tree.rs for the tool acceptance, where it named the one guard the three shared. Every other word of the invariant is unchanged.",
+  "property_action": {
+    "action": "none",
+    "reason": "The property the record states is unchanged: the cases it credits, their verdicts and its no_control stand as they were, and the rule reads lane evidence only after plain_tree finds it a plain tree under the same bounds. The invariant names the Rust twin of the guard that the tool acceptance calls in place of the deleted script's call of the Python guard."
+  }
+}
