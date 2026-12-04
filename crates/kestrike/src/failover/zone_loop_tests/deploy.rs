@@ -2701,9 +2701,14 @@ struct HoldTick {
 
 /// One tick of [`lost_under_a_wave`]'s loop. With `retiring`, shard 1's owner entry holds a flip request.
 fn hold_tick(cell: &mut Actuated, retiring: bool) -> HoldTick {
-    let survey = surveyed_as(cell, |owned| {
+    hold_tick_as(cell, |owned| {
         owned.flip = retiring && owned.shard.get() == 1
-    });
+    })
+}
+
+/// One tick of [`lost_under_a_wave`]'s loop over the reports of [`surveyed_as`] under `edit`.
+fn hold_tick_as(cell: &mut Actuated, edit: impl Fn(&mut VolumeEntry)) -> HoldTick {
+    let survey = surveyed_as(cell, edit);
     cell.actuate(&survey);
     cell.enroll_listed();
     cell.now_us += 10 * S;
@@ -2779,6 +2784,257 @@ fn a_due_hold_on_a_shard_that_requests_retirement_latches_nothing_and_halts_no_g
         due += usize::from(tick.due);
     }
     assert!(due > 0, "no survey read the correlated loss as a due hold");
+}
+
+/// The survey's state and blocker of one shard.
+type Row = (ShardState, Option<Blocker>);
+
+/// Shard 1 of [`shared_candidate`] while host 1, its named standby and its one candidate, is terminated and its
+/// loss unconfirmed.
+const STANDBY_UNKNOWN: Row = (ShardState::StandbyUnknown, Some(Blocker::LossUnconfirmed));
+
+/// Shard 1 of [`shared_candidate`] once host 1 reads lost: the shard needs a standby and no host can take it.
+const UNPLACED: Row = (ShardState::NoCandidate, Some(Blocker::Placement));
+
+/// What one tick of [`transfer_under`]'s loop read for shard 1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct OwnerTick {
+    row: Row,
+    /// HELD-RESTART-MATCH of the survey's records of shard 1.
+    held: bool,
+    /// The gate's state and reason from the tick's deploy phase.
+    gate: (State, Option<Reason>),
+}
+
+/// One tick of `cell`'s loop over the reports of [`surveyed_as`], in which shard 1's owner reports `owner` in
+/// place of its serving entry when one is given.
+fn owner_tick(cell: &mut Actuated, owner: Option<VolumeEntry>) -> OwnerTick {
+    let survey = surveyed_as(cell, |owned| {
+        if let Some(entry) = owner.filter(|_| owned.shard.get() == 1) {
+            *owned = entry;
+        }
+    });
+    cell.actuate(&survey);
+    cell.enroll_listed();
+    cell.now_us += 10 * S;
+    let row = &survey.status.shards[0];
+    assert_eq!(row.shard.get(), 1);
+    let view = survey.observation.zone.as_ref().unwrap();
+    let records = crate::failover::zone_loop::actuate::records(view, row.shard).unwrap();
+    let outcome = cell.zone.deployed().unwrap();
+    OwnerTick {
+        row: (row.state, row.blocker),
+        held: records.held,
+        gate: (outcome.state, outcome.reason),
+    }
+}
+
+/// The zone of [`shared_candidate`] with the transfer of shard 1 from host 2 to host 1 admitted and its request
+/// sent, host 1 then terminated, and the loop ticked with every owner serving until the survey reads shard 1 as
+/// `label`: the loop, and each of those ticks.
+fn transfer_under(label: Row) -> (Actuated, Vec<OwnerTick>) {
+    let mut cell = shared_candidate();
+    cell.zone.command(handoff_of(&cell, 1)).unwrap();
+    turn_over(&mut cell, None);
+    let admitted = cell.zone.deployed().unwrap().clone();
+    assert!(
+        matches!(admitted.decisions[..], [Decision::Admitted(_)]),
+        "{admitted:?}"
+    );
+    turn_over(&mut cell, None);
+    assert_eq!(cell.fixture.world.requests.len(), 1);
+    cell.lose(1);
+    let mut ticks = Vec::new();
+    for _ in 0..12 {
+        ticks.push(owner_tick(&mut cell, None));
+        if ticks.last().unwrap().row == label {
+            return (cell, ticks);
+        }
+    }
+    panic!("shard 1 never read {label:?}: {ticks:?}");
+}
+
+fn unreleased_of(cell: &Actuated) -> usize {
+    let deploy = cell.zone.deploy.as_ref().unwrap();
+    deploy.gate().unreleased().count()
+}
+
+/// A held restart of a watched transfer's outgoing owner halts the gate under a label the survey ranks ahead of
+/// `RestartHeld`. The gate grades a transfer by its target's report, so the survey's reading of the owner's held
+/// entry is the one the gate has. With the transfer's target terminated the survey reads shard 1 `StandbyUnknown`
+/// and then, once the target reads lost, `NoCandidate` under `Placement`. Under each label the survey still reads
+/// the HELD-RESTART-MATCH of the owner's report, and the deploy phase of that tick halts `RestartRefused` with
+/// the transfer unreleased.
+#[test]
+fn a_held_restart_of_a_watched_transfer_s_owner_halts_the_gate_under_a_label_the_survey_ranks_first()
+ {
+    let labels = [STANDBY_UNKNOWN, UNPLACED];
+    let read = labels.map(|label| {
+        let (mut cell, _) = transfer_under(label);
+        let held = super::held::held(&cell.shard(1));
+        let tick = owner_tick(&mut cell, Some(held));
+        (tick, unreleased_of(&cell))
+    });
+    let halted = labels.map(|row| {
+        let gate = (State::Halted, Some(Reason::RestartRefused));
+        let held = true;
+        (OwnerTick { row, held, gate }, 1)
+    });
+    assert_eq!(
+        read, halted,
+        "the survey reads the held restart under each label, and the gate halts on it"
+    );
+}
+
+/// Control of the labels alone: under `StandbyUnknown` and under `NoCandidate` with `Placement` a watched transfer
+/// whose outgoing owner serves halts nothing. Every tick from the target's termination to one past the label reads
+/// no held restart and leaves the gate verifying with the transfer unreleased.
+#[test]
+fn a_watched_transfer_whose_owner_serves_halts_no_gate_under_a_label_the_survey_ranks_first() {
+    for label in [STANDBY_UNKNOWN, UNPLACED] {
+        let (mut cell, mut ticks) = transfer_under(label);
+        ticks.push(owner_tick(&mut cell, None));
+        assert_eq!(ticks.last().unwrap().row, label);
+        for tick in &ticks {
+            assert_eq!(
+                (tick.held, tick.gate),
+                (false, (State::Verifying, None)),
+                "{label:?}: {ticks:?}"
+            );
+        }
+        assert_eq!(unreleased_of(&cell), 1, "{label:?}");
+    }
+}
+
+/// Shard 1's owner entry at its record's tenure in phase `Held` with `recovery` as its last recovery: a device hold,
+/// or, with a restart refused `recorded-holder`, a recorded-holder hold.
+fn held_owner_entry(cell: &Actuated, recovery: Recovery) -> VolumeEntry {
+    let record = cell.shard(1);
+    let (generation, attempts) = (record.generation.get(), record.attempts);
+    VolumeEntry {
+        phase: Some(crate::failover::report::Phase::Held),
+        recovery,
+        ..entry(record.active.as_str(), 1, generation, attempts)
+    }
+}
+
+/// A restart refused `recorded-holder`.
+fn recorded_holder_refusal() -> Recovery {
+    use crate::failover::report::{RecoveryCheck, RecoveryKind};
+    Recovery {
+        kind: Some(RecoveryKind::Restart),
+        outcome: Some(RecoveryOutcome::Refused),
+        check: Some(RecoveryCheck::RecordedHolder),
+        ..Recovery::UNAVAILABLE
+    }
+}
+
+/// OWNER-HOLD for the two holds of the owner's entry: under `StandbyUnknown` and under `NoCandidate` with
+/// `Placement`, a recorded-holder hold and a device hold of a watched transfer's outgoing owner each halt the gate
+/// `RestartRefused` on the tick the owner reports it, with the transfer unreleased. The survey names the shard by
+/// the other label in every case and reads no held restart.
+#[test]
+fn a_recorded_holder_or_device_hold_of_a_watched_transfer_s_owner_halts_the_gate_under_a_label_the_survey_ranks_first()
+ {
+    let holds = [
+        ("a recorded-holder hold", recorded_holder_refusal()),
+        ("a device hold", Recovery::UNAVAILABLE),
+    ];
+    let (mut read, mut halted) = (Vec::new(), Vec::new());
+    for (hold, recovery) in holds {
+        for row in [STANDBY_UNKNOWN, UNPLACED] {
+            let (mut cell, _) = transfer_under(row);
+            let entry = held_owner_entry(&cell, recovery);
+            let tick = owner_tick(&mut cell, Some(entry));
+            read.push((hold, tick, unreleased_of(&cell)));
+            let gate = (State::Halted, Some(Reason::RestartRefused));
+            let held = false;
+            halted.push((hold, OwnerTick { row, held, gate }, 1));
+        }
+    }
+    assert_eq!(read, halted);
+}
+
+/// The survey's blocker still reaches the gate where the owner's records show no hold. Host 1, the transfer's
+/// target, reports a held entry of shard 1's volume and is then terminated; once it reads lost the shard needs a
+/// standby. While the owner serves, the survey names the shard `NoCandidate` under `Placement` and the gate keeps
+/// verifying. On the tick the owner's entry reads short of serving, DEVICE-HOLD-GUARD names the shard
+/// `DeviceFailureHold` for host 1's hold: the owner's own entry holds nothing, and the gate halts on the
+/// survey's label.
+#[test]
+fn a_device_hold_the_survey_names_for_another_attached_host_halts_a_watched_transfer() {
+    let mut cell = shared_candidate();
+    cell.zone.command(handoff_of(&cell, 1)).unwrap();
+    turn_over(&mut cell, None);
+    turn_over(&mut cell, None);
+    assert_eq!(unreleased_of(&cell), 1);
+    let record = cell.shard(1);
+    let held = VolumeEntry {
+        shard: record.shard,
+        phase: Some(crate::failover::report::Phase::Held),
+        ..bare(record.active.as_str(), RecordedRole::Standby)
+    };
+    cell.fixture.publish(1, &[held]);
+    cell.lose(1);
+    let mut served = owner_tick(&mut cell, None);
+    for _ in 0..12 {
+        assert_eq!(
+            (served.held, served.gate),
+            (false, (State::Verifying, None))
+        );
+        if served.row == UNPLACED {
+            break;
+        }
+        served = owner_tick(&mut cell, None);
+    }
+    assert_eq!(served.row, UNPLACED);
+    let starting = VolumeEntry {
+        serving: None,
+        ..entry(
+            record.active.as_str(),
+            1,
+            record.generation.get(),
+            record.attempts,
+        )
+    };
+    let guarded = owner_tick(&mut cell, Some(starting));
+    assert_eq!(
+        guarded,
+        OwnerTick {
+            row: (ShardState::NoCandidate, Some(Blocker::DeviceFailureHold)),
+            held: false,
+            gate: (State::Halted, Some(Reason::RestartRefused)),
+        }
+    );
+    assert_eq!(unreleased_of(&cell), 1);
+}
+
+/// HOLD-DUE stands ahead of OWNER-HOLD: a replacing shard whose correlated hold comes due halts the gate
+/// `ReplacementHeld` also while its owner's entry reads a device hold. Shard 1 holds no watched action, so the
+/// owner's hold named in the correlated hold's place would halt nothing on the tick that latches the hold.
+#[test]
+fn a_due_hold_on_a_shard_whose_owner_reports_a_device_hold_halts_as_a_held_replacement() {
+    use crate::failover::loss::Phase;
+    let replacing = (ShardState::Replacing { phase: Phase::Open }, None);
+    let mut cell = lost_under_a_wave();
+    for _ in 0..20 {
+        if hold_tick(&mut cell, false).held.is_some() {
+            break;
+        }
+    }
+    cell.fixture.world.volume(volume(2), warning());
+    let held = held_owner_entry(&cell, Recovery::UNAVAILABLE);
+    let latched = hold_tick_as(&mut cell, |owned| {
+        if owned.shard.get() == 1 {
+            *owned = held;
+        }
+    });
+    assert_eq!(
+        (latched.row, latched.due, latched.held),
+        (replacing, true, Some(true)),
+        "the survey reads the shard replacing and the actuation latches its hold"
+    );
+    assert_eq!(latched.gate, (State::Halted, Some(Reason::ReplacementHeld)));
 }
 
 /// A retained earlier artifact, the target of [`rollback_of`].

@@ -536,8 +536,9 @@ pub struct HostFact<'a> {
     pub fresh: bool,
 }
 
-/// One directory shard: its record, when read, and the survey's state and blocker for it. `enrolled` holds when the
-/// active volume record shows a live attach of the record's named standby with an enrolled pair.
+/// One directory shard: its record, when read, the survey's state for it, and a blocker: a hold of the shard that
+/// the survey read, ahead of any other label, else the survey's blocker. `enrolled` holds when the active volume
+/// record shows a live attach of the record's named standby with an enrolled pair.
 #[derive(Debug, Clone, Copy)]
 pub struct ShardFact<'a> {
     pub shard: Shard,
@@ -1152,8 +1153,9 @@ impl Gate {
     /// The first zone-wide halt input of the tick: a held replacement, an owner change no transfer of the gate
     /// explains, a held restart, a hold or a retirement request on a shard of a watched action, the store client's
     /// alarm, a withdrawal other than the planned one at the target digest, or a reported digest the release lacks or
-    /// finds incompatible. The survey's blocker is the one reading of the owner's held restart for a transfer, whose
-    /// grade reads its target's report, and for a restart whose host's report is stale.
+    /// finds incompatible. The observation's blocker is the one reading of the owner's held restart for a transfer,
+    /// whose grade reads its target's report, and for a restart whose host's report is stale, so the caller names
+    /// the owner's hold there ahead of every other label of the shard.
     fn halt_input(&self, observation: &Observation<'_>) -> Option<Reason> {
         let acted = |shard: Shard| {
             (self.watched(observation)).any(|admitted| admitted.action.shard.0 == shard)

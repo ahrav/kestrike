@@ -523,6 +523,26 @@ every figure of spend.
   benchmark crate in a manifest's dependency tables and a path with a
   component named `bench` or `benchmarks`. Reason: a benchmark module under
   `src/bench/` with its harness crate passed the first three clauses.
+- 2026-12-03 22:00, corrected 2026-12-04 04:10. The deploy gate reads a hold
+  of a shard's owner through
+  the blocker of its view: `ZoneLoop::gate_view` names the hold from the
+  survey's records (`plan::owner_hold`) ahead of the blocker the survey
+  prints, and `ShardFact` gains no field for it. Reason: the plan names one
+  blocker a shard and answers a volume state, `SelfSuspect` or
+  `QuorumUnreachable` on a `Protected` shard whose lost owner's standby can
+  gather no quorum, `StandbyUnknown`, `OwnerNotReady` or an enrollment
+  blocker ahead of the owner's hold. Under those labels the gate read no
+  hold of a watched transfer's outgoing owner and admitted until the
+  progress bound: no held restart while the owner reads live, and no
+  recorded-holder or device hold of the owner's last report under
+  `OwnerNotReady` and the two `Protected` labels, where the owner reads
+  other than live. The gate's rule already halts on the
+  hold's label under any state, so the view is the one place that lacked the
+  reading. A field of its own on the fact, read in `Gate::halt_input`, gives
+  the same halts and adds a read for every shard on every gate tick, which
+  the gate's tick measures show as a rise; the view's form leaves the gate's
+  machine code as it was. The cost that remains is the view's read of the
+  owner's entry, once a shard on each tick of an open deploy phase.
 - 2026-12-03 22:50. `Gate::canary` recognizes the retry under check by the
   position of the row it replaces, which `Gate::retry` hands to the check,
   and derives a replaced row's retry identity only for a check of another

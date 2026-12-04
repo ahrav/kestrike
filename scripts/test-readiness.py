@@ -5548,7 +5548,8 @@ class Runbooks(unittest.TestCase):
             self.assertIn("and a named standby whose host part that precondition reads with "
                           "`detector.self_suspect_us` above 0, whatever its shard's row reads", verified.group())
         plan = (ROOT / "crates/kestrike/src/failover/zone_loop/plan.rs").read_text(encoding="utf-8")
-        for code in ("owner_side.or(self.standby_side(records))", "blocker: blocker.or(host_side),",
+        for code in ("owner_side(records, owner).or_else(|| self.standby_side(records))",
+                     "blocker: blocker.or(host_side),",
                      "(takes_over && suspecting.is_some_and(|left| left > 0)).then_some(Blocker::SelfSuspect)"):
             with self.subTest("the plan's rule the step is written from", code=code):
                 self.assertIn(code, plan)

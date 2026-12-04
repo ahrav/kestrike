@@ -413,6 +413,35 @@ pub(super) fn device_hold(entry: &VolumeEntry) -> bool {
         && !entry.held_restart()
 }
 
+/// The hold an owner's entry shows: its recorded-holder hold, else its device hold.
+#[inline]
+fn entry_hold(entry: &VolumeEntry) -> Option<Blocker> {
+    if recorded_holder(entry) {
+        Some(Blocker::RecordedHolderHold)
+    } else {
+        device_hold(entry).then_some(Blocker::DeviceFailureHold)
+    }
+}
+
+/// The owner's hold on `records`' shard, given the owner's entry: `RestartHeld` for a HELD-RESTART-MATCH, then the
+/// hold of that entry ([`entry_hold`]). [`owner_hold`] and `Zone::host_side` both name the hold here, so the
+/// survey's row and the gate's view read one definition of it.
+#[inline]
+fn owner_side(records: &ShardRecords, owner: Option<&VolumeEntry>) -> Option<Blocker> {
+    if records.held {
+        return Some(Blocker::RestartHeld);
+    }
+    owner.and_then(entry_hold)
+}
+
+/// The owner's hold on `records`' shard as the records alone show it ([`owner_side`] over the owner's entry).
+/// `Zone::assess` names one blocker a shard and answers or ranks other labels ahead of this one, so a reader that
+/// must see the hold under every label reads it here (OWNER-HOLD in `zone_loop::deploy`).
+#[inline]
+pub(crate) fn owner_hold(records: &ShardRecords) -> Option<Blocker> {
+    owner_side(records, Zone::owner_entry(records))
+}
+
 fn serving(entry: &VolumeEntry) -> bool {
     entry.phase == Some(OwnerPhase::Serving)
         || (entry.phase.is_none()
@@ -781,20 +810,10 @@ impl<'a> Zone<'a> {
         records.entries.iter().find(owned).map(|(_, entry)| entry)
     }
 
-    /// The host-side blocker: `RestartHeld` for a HELD-RESTART-MATCH, then the owner entry's recorded-holder or
-    /// device hold, then the named standby's `SelfSuspect`.
+    /// The host-side blocker: the owner's hold ([`owner_side`]) over `owner`, the owner's entry, then the named
+    /// standby's `SelfSuspect`.
     fn host_side(&self, records: &ShardRecords, owner: Option<&VolumeEntry>) -> Option<Blocker> {
-        if records.held {
-            return Some(Blocker::RestartHeld);
-        }
-        let owner_side = owner.and_then(|entry| {
-            if recorded_holder(entry) {
-                Some(Blocker::RecordedHolderHold)
-            } else {
-                device_hold(entry).then_some(Blocker::DeviceFailureHold)
-            }
-        });
-        owner_side.or(self.standby_side(records))
+        owner_side(records, owner).or_else(|| self.standby_side(records))
     }
 
     /// The named standby's host-side blocker: `SelfSuspect` while its fresh report shows a self-suspicion dwell and
