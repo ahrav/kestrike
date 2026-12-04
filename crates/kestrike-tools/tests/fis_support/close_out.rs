@@ -158,7 +158,11 @@ impl Seam for Tapped<'_> {
     }
 
     fn close_log(&mut self, log: File) -> io::Result<()> {
-        self.stage.close_log(log)
+        *self.counts.entry("lane-close".to_owned()).or_insert(0) += 1;
+        self.act("lane-close", When::Before);
+        let closed = self.stage.close_log(log);
+        self.act("lane-close", When::After);
+        closed
     }
 
     fn judge(

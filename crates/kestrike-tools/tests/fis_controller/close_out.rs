@@ -2367,17 +2367,21 @@ fn an_overflow_that_leaves_cleanup_behind_the_arming_leaves_a_durable_final_mark
 
 #[test]
 fn a_case_whose_log_failed_to_close_is_ended_by_cleanup_and_one_in_doubt_holds_the_host() {
-    const FAILED: &str = "the controller failed: OSError: [Errno 9] Bad file descriptor";
     let rows = [
-        (false, false, true),
-        (true, false, true),
-        (true, true, true),
-        (true, true, false),
+        (libc::EBADF, false, false, true),
+        (libc::EBADF, true, false, true),
+        (libc::EBADF, true, true, true),
+        (libc::EBADF, true, true, false),
+        (libc::EIO, false, false, true),
     ];
-    for (ignores, stays, seeded) in rows {
-        let row = format!("ignores {ignores}, stays {stays}, seeded {seeded}");
+    for (errno, ignores, stays, seeded) in rows {
+        let row = format!("errno {errno}, ignores {ignores}, stays {stays}, seeded {seeded}");
+        let failed = match errno {
+            libc::EBADF => "the controller failed: OSError: [Errno 9] Bad file descriptor",
+            _ => "the controller failed: OSError: [Errno 5] Input/output error",
+        };
         let mut scene = Scene::new("close-shut-log", LATENCY);
-        scene.plane.starts.close_fails = Some(libc::EBADF);
+        scene.plane.starts.close_fails = Some(errno);
         if seeded {
             let marker = scene.marker();
             fs::create_dir_all(marker.parent().expect("the marker has a directory"))
@@ -2400,12 +2404,12 @@ fn a_case_whose_log_failed_to_close_is_ended_by_cleanup_and_one_in_doubt_holds_t
             scene.plane.starts.closed, 1,
             "{row}: the run closes the case's log once through the plane"
         );
-        assert_eq!(closed.written_text("first_failure"), FAILED, "{row}");
+        assert_eq!(closed.written_text("first_failure"), failed, "{row}");
         assert_eq!(closed.written_text("verdict"), "INCONCLUSIVE", "{row}");
         assert_eq!(closed.written_text("status"), "CONTROLLER_LOST", "{row}");
         assert_eq!(
             closed.out,
-            format!("fis-read-latency: INCONCLUSIVE: {FAILED}\n"),
+            format!("fis-read-latency: INCONCLUSIVE: {failed}\n"),
             "{row}"
         );
         assert_eq!(closed.calls, ["ec2 describe-volumes"], "{row}");
@@ -2456,6 +2460,43 @@ fn a_case_whose_log_failed_to_close_is_ended_by_cleanup_and_one_in_doubt_holds_t
             assert_eq!(closed.code(), 1, "{row}");
         }
     }
+}
+
+#[test]
+fn a_panic_in_the_close_of_the_case_s_log_behind_its_start_leaves_the_case_to_cleanup() {
+    let mut scene = Scene::new("close-log-panics", LATENCY);
+    let closed = scene.closed_with(Run::default(), vec![Tap::panic("lane-close", 1)]);
+    let handle = scene.handle.clone().expect("the scene held the case");
+    assert_eq!(
+        closed.written_text("first_failure"),
+        "the controller failed: panic: a planted panic at lane-close 1"
+    );
+    assert_eq!(
+        closed.written_text("status"),
+        "CONTROLLER_LOST",
+        "{closed:?}"
+    );
+    assert_eq!(
+        scene.plane.starts.log.len(),
+        1,
+        "the start returned its case"
+    );
+    assert_eq!(
+        scene.plane.starts.closed, 0,
+        "the panic came ahead of the close"
+    );
+    assert_eq!(
+        closed.written().get("case_exit"),
+        Some(&value("1")),
+        "cleanup ended the case: {closed:?}"
+    );
+    assert!(handle.signals().is_empty(), "{:?}", handle.signals());
+    assert!(
+        closed.written().get("custody_unknown").is_none(),
+        "{closed:?}"
+    );
+    assert!(closed.marker.is_none(), "the marker is lifted: {closed:?}");
+    assert_eq!(closed.code(), 1, "{closed:?}");
 }
 
 #[test]
