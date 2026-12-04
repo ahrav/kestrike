@@ -2,9 +2,10 @@
 //! against them.
 //!
 //! [`run`] serves the commands `check`, `floors`, `report` and `ticket`; the help text of each
-//! command names its options. Each command parses its arguments before any read, then reads the
-//! manifest and the obligation catalog and validates the manifest against the catalog's ids with
-//! the hit gate's `check` before it reads the records.
+//! command names its options. `run` resolves the checkout's top, and each command then parses its
+//! arguments before it reads an input file, reads the manifest and the obligation catalog and
+//! validates the manifest against the catalog's ids with the hit gate's `check` before it reads the
+//! records.
 //!
 //! # Records
 //!
@@ -19,7 +20,8 @@
 //! to, column labels, verdict names, requalification list, frozen Step 8 rules and the sizing
 //! hand-off, whose `owner` is [`SIZING`] and whose fields are the frame's fields or stages), the
 //! floor rule, the controls with their predeclared outcomes, the run discipline, the retired axes,
-//! the property map and the digest of the hit gate's `qualification` object in
+//! the property map, the hit gate's judge `scripts/hit-gate.py` that the frame's `hit_gate` names
+//! and the digest of the hit gate's `qualification` object in
 //! `scripts/hardware-profiles.json`. The statistics record fixes the units, contrast, strata,
 //! horizon, bounds, alpha, power, the block contrast, order bound, pilot floor, bound verdict and
 //! drift rules and the open statistical inputs. The policy names the frame and statistics versions
@@ -36,8 +38,8 @@
 //! term, qualification digest, statistical inputs, each family member's unit, normalization,
 //! smallest effect and, H and F apart, boundary, budgets, readiness inputs, class list, F's
 //! percentile and budget, the declared edge thresholds, the foreground reservation and the
-//! campaign authority nulled, so a relogged record that changes a definition, unit, direction,
-//! rule or label passes only once [`FIXED`] holds its new digest. [`check_frame`],
+//! campaign authority nulled, so a relogged record that changes a definition, a field's unit, a
+//! direction, a rule or a label passes only once [`FIXED`] holds its new digest. [`check_frame`],
 //! [`check_statistics`] and [`check_policy`] also check these rules: the classes, envelope and
 //! header keys, the family, the stages, the quantiles and the 4,000-request floor example, the
 //! floors, the controls, the retired axes, the run identity, R6's ceilings (p90 below 1 ms, p99
@@ -56,8 +58,9 @@
 //! power, changes the record's digest, so the log's last entry must hold the new digest; with
 //! `--base REV` that entry must be a new version behind the entries REV holds. With `--base REV`,
 //! the log committed at REV must be a prefix of the current log; `check` exits 2 where REV names no
-//! commit or its log is unreadable or lacks a kind, and skips the prefix check where REV holds no
-//! revision log.
+//! commit, or where the log Git finds at REV is no readable blob, passes the blob limit, is no JSON
+//! or lacks a kind, and skips the prefix check where Git's lookup of the log's path at REV exits
+//! other than 0.
 //!
 //! A producer source, and a campaign source that names a path and a symbol, must resolve to a
 //! declaration in the repository. For a Rust file, `crates/source-anchors` lists its items, named
@@ -84,12 +87,13 @@
 //! `src/lib.rs` an ordinary module file. With `autobins = false` in `package`, `src/main.rs` and
 //! each file of `src/bin` is a root where a `[[bin]]` entry names it by its `path`, or gives a name
 //! without a `path` that Cargo matches to that tracked file alone. An entry of `src/bin` whose name
-//! starts with a dot is a root by such a `path` alone. Root discovery requires a manifest that
-//! parses as TOML. A `lib` of a type Cargo refuses makes `src/lib.rs` an ordinary module file, and
-//! a `bin` of such a type empties the roots the `bin` entries give. The check assumes a
-//! manifest Cargo accepts, which the workspace build checks for each member on every head.
-//! Three manifests build outside that workspace: `verification/reach/tool/`,
-//! `verification/genmc/packages/kernels/` and its package `ops/`. The
+//! starts with a dot is a root by such a `path` alone. The roots these three members give require a
+//! manifest that parses as TOML. A `lib` of a type Cargo refuses makes `src/lib.rs` an ordinary
+//! module file, and a `bin` of such a type empties the roots the `bin` entries give. The check
+//! assumes a manifest Cargo accepts, which the workspace build checks for each member on every
+//! head. Four manifests build outside that workspace: `crates/kestrike/fuzz/`, which the
+//! fuzz-smoke lane builds, `verification/reach/tool/`, `verification/genmc/packages/kernels/` and
+//! its package `ops/`. The
 //! reader is the TOML 1.1 parser `DeTable::parse` of the `toml` crate; a text that starts with
 //! U+FEFF, or that holds an integer without a digit or with a digit outside its radix, reads as
 //! invalid TOML. Cargo's discovery also takes workspace inheritance, `autolib`, a `[[bin]]` that
@@ -99,9 +103,10 @@
 //!
 //! A `#[path = "name"]` attribute on a `mod` line of a file in the target's own directory places
 //! the target when the `mod` line carries the attribute directly or through a `cfg_attr` whose
-//! predicate has the same value in every build without `test`. The walk takes a file above or
-//! beside the target, and a manifest, only where Git's index lists it, so only staged and
-//! committed files place modules; outside a Git checkout `check` refuses with `the tracked files
+//! predicate has the same value in every build without `test`; under a predicate false in every
+//! such build the line gates the target. The walk takes a file above or beside the target, and a
+//! manifest, only where Git's index lists its name, and reads that file's type and bytes from the
+//! working tree; outside a Git checkout `check` refuses with `the tracked files
 //! cannot be listed`. The walk opens a file above or beside the target only where `lstat` reads a
 //! regular file, so a tracked symbolic link declares no module. `check` reads the target's own
 //! bytes from disk, tracked or not. The target is a default root by its place beside a tracked
@@ -112,23 +117,28 @@
 //! directory or stands under a `cfg_attr` whose predicate another option decides, a file that a
 //! `mod` line names beside either attribute or beside a `#[path]` whose value, holding without
 //! `test`, is no string literal, a `mod.rs` that a `#[path]` attribute names, and a file declared
-//! from inside an inline module; a `mod.rs` whose module directory holds a tracked `Cargo.toml` is
-//! a root. `check` reads a declaration that only a macro expansion produces as absent, and an item
-//! under a `cfg` predicate that no build satisfies for a reason other than `test` as production.
+//! from inside an inline module; a `mod.rs` whose module directory holds a tracked `Cargo.toml` and
+//! that has no tracked file above it is a root. `check` reads a declaration that only a macro
+//! expansion produces as absent, and an item under a `cfg` predicate that depends on options other
+//! than `test` as production, a predicate no build satisfies included.
 //!
-//! Resolving a Rust source builds `crates/source-anchors` for the host once for each [`Sources`]
-//! value (`cargo build --quiet --release --message-format=json-render-diagnostics --package
-//! source-anchors --target host-tuple` in the value's build directory, with
-//! `CARGO_ENCODED_RUSTFLAGS` empty), and runs the built lister once for each distinct source; one
+//! Resolving a Rust source builds `crates/source-anchors` for the host (`cargo build --quiet
+//! --release --message-format=json-render-diagnostics --package source-anchors --target
+//! host-tuple` in the build directory of its [`Sources`] value, with `CARGO_ENCODED_RUSTFLAGS`
+//! empty) and runs the built lister on each source text. A [`Sources`] value keeps the built
+//! lister's path and each source text's rows once they succeed, until a setter of its Cargo, its
+//! limit or its blob limit clears them; one
 //! run of a command makes one [`Sources`] value. Every command runs the check, so every command
 //! needs the Rust toolchain.
 //!
 //! # `floors`
 //!
 //! `floors` prints the floor kind of each reported quantile for a stratum of N requests: with
-//! `e = N (1 - q)` expected exceedances, `e >= 10` reports the quantile, `1 <= e < 10` reports a
-//! Wilson rate marked `edge`, and `e < 1` is `beyond the sample`. It also prints the family size
-//! m, the per-tail level `familywise_alpha / (2 m)` and its normal quantile z, and every Wilson
+//! `e = N (1 - q)` expected exceedances, `e >= 10` is `quantile`, `1 <= e < 10` is `edge`, and
+//! `e < 1` is `beyond the sample`. A report gives an `edge` quantile as the Wilson rate of the
+//! values at or above the policy's edge threshold, or a reason where the policy declares none.
+//! `floors` also prints the family size m, the per-tail level `familywise_alpha / (2 m)` and z, the
+//! negated standard normal quantile of that level, and every Wilson
 //! interval of a report takes that z. The Wilson interval is descriptive: its nominal coverage
 //! assumes independent requests, and an open-loop stall delays every request scheduled during it.
 //!
@@ -159,34 +169,35 @@
 //! - `campaign`: `measure-` and the first 16 hex digits of SHA-256 over the digests of the frame,
 //!   statistics and policy the campaign names, the commit and the patch digest, and a revision
 //!   contrast's baseline commit and patch digest, joined by `/`.
-//! - `header`: its keys must exactly match the frame's conditional header keys. A value off its
-//!   type or the frame's envelope, or a rate off the qualification's offered rate, makes the
-//!   campaign inconclusive; a null value makes inconclusive each cell whose evidence kind the key
-//!   applies to.
+//! - `header`: every path checks that a supplied header is an object. Under the records' policy its
+//!   keys must exactly match the frame's conditional header keys, and a value off its type or the
+//!   frame's envelope, or a rate off the qualification's offered rate, is a reason of the receipt
+//!   that demotes the gate's result; a key that a cell's effective header leaves null makes that
+//!   cell inconclusive where the key applies to its evidence kind.
 //! - `hosts`, `[{id, instance, cpu_family, physical_cores, jobs, clock, reference, outcome}]` with
 //!   `outcome` a `{path, sha256}`: each host's lane instance and reference-workload outcome file. A
 //!   host counts only when its CPU family is the header's (when the header declares one), that
 //!   file's SHA-256 equals the one admitted reference host's of its CPU family and its jobs are at
-//!   most its physical cores; `clock` is `trusted` or `untrusted`, and an untrusted host's cells
-//!   read `degraded`. The core counts, the clock and the outcome file are the driver's
-//!   declarations.
+//!   most its physical cores; `clock` is `trusted` or `untrusted`, and the entry of an untrusted
+//!   host's cell holds `degraded` true where it holds an effective header. The core counts, the
+//!   clock and the outcome file are the driver's declarations.
 //! - `controls`, `{name: {observed, evidence: {path, sha256}}}` for every frame control: a missing
 //!   control, an evidence file off its digest or an observed outcome other than the declared one
 //!   names its fault; a matching outcome remains inconclusive because `report` treats it as a
 //!   driver declaration. `report` computes the `aa` and `calibration-drift` controls from the null
 //!   blocks' and the calibration's declared values, which read unreached without a contrast, and
-//!   ignores their campaign entries. A computed outcome that matches its declared one still
+//!   uses their campaign entries for the shape check alone. A computed outcome that matches its
+//!   declared one still
 //!   withholds ranking and PASS, since those values are the driver's declarations.
 //! - `hit_gate`, optional `{path, sha256}`: the hit gate's campaign file, which
 //!   [`crate::hit_gate::judge`] judges under the manifest. The receipt's `hit_gate` reads
 //!   inconclusive, or `handoff` when the gate hands off preservation, because every control
 //!   leaves a reason. The binding adds a reason for another candidate, for an instance of a role
-//!   other than `toolchain` and `dependencies` that names no admitted host and for an untrusted
-//!   client clock; the report adds one for the campaign id, the registration, the header, the
-//!   controls and a patch. A revision
-//!   contrast's bound verdict reads for H the gate's verdict as the binding demotes it (another
-//!   candidate, a role off the admitted hosts, an untrusted client clock, samples two runs carry),
-//!   ahead of the report's demotions (the campaign id, registration, header, controls and patch),
+//!   other than `toolchain` and `dependencies` that names no admitted host, for an untrusted client
+//!   clock and for samples that two runs carry; the report adds one where the registration or the
+//!   campaign id is unestablished and otherwise one for the header and the controls, and one more
+//!   for a patch where the campaign names a hit-gate file. A revision contrast's bound verdict
+//!   reads for H the binding's result, ahead of the report's demotions,
 //!   since the contrast's validity faults withhold a decision and an underived control withholds
 //!   PASS alone. Gate samples bind cells only when the gate's candidate is the campaign's commit,
 //!   the registration and the campaign id stand, the campaign is unpatched and every role of their
@@ -204,7 +215,8 @@
 //!   row's reason stands in the cell's reasons beside the summary. Each such cell reads its
 //!   samples file and checks it against its digest; the samples reader runs once for each digest,
 //!   on the first file that passes, and its result, a refusal included, serves every later cell of
-//!   that digest. Its summaries follow the floor rule: H over the routed owner's hits, whole and by
+//!   that digest whose own file passes that check. Its summaries follow the floor rule: H over the
+//!   routed owner's hits, whole and by
 //!   record size, with the routed and the residual-owner counts by outcome, and the request tail
 //!   over every request, one tail per outcome with routed and residual counts. A hit-gate run binds
 //!   a cell to its phase and client alone, so every samples cell also reads inconclusive, its
@@ -234,9 +246,10 @@
 //!   applies the statistics' drift rule to each term. The values and uncertainties are the
 //!   driver's declarations: `report` checks the evidence digests alone.
 //! - `blocks`: `[{set, class, posture, order, hosts, volumes, positions: [{arm, run, evidence:
-//!   {path, sha256}, outcomes}]}]`: `set` is `null`, `pilot` or `held-out`, `posture` one of the
-//!   hit gate's phases, `order` `ABBA` or `BAAB`. A block's seeded order is the arms of slots `4i`
-//!   to `4i + 3` of [`schedule`](crate::hit_gate::schedule) under the derived campaign id, the cell
+//!   {path, sha256}, outcomes}]}]`: `set` is `"null"`, `"pilot"` or `"held-out"`, `posture` one of
+//!   the hit gate's phases, `order` `ABBA` or `BAAB`. A block's seeded order is the arms of slots
+//!   `4i` to `4i + 3` of [`schedule`](crate::hit_gate::schedule) under the derived campaign id, the
+//!   cell
 //!   `(set, class, posture)` and the counts `{null_blocks: 0, blocks: n, repeats: 1}`, `i` its
 //!   index and `n` the count of the blocks the campaign lists for its set, class and posture. A
 //!   block whose `order` differs from its seeded order, whose positions' arms spell a different
@@ -264,15 +277,18 @@
 //! only where the statistics declare the comparison strata and the campaign's strata are those.
 //! The A/A control reads null when every entry with held-out contrasts holds an A/A bound within
 //! plus or minus its tolerance, every A/A bound is finite, and every A/A bound covers zero; a
-//! finite bound requires a positive order rank for the null blocks at the per-tail level, and one
-//! bound excluding zero reads not-null. The held-out blocks must number the statistics' fixed
+//! finite bound requires a positive order rank for the null blocks at the per-tail level, one
+//! bound excluding zero reads not-null, and a contrast with no A/A bound reads unreached. The
+//! held-out blocks must number the statistics' fixed
 //! horizon; the pilot blocks set the tolerance from the smallest effect and their arm A median in
-//! the member's direction, and the floor, the fewest blocks at which the order bound passes with
-//! the power's probability under normal contrasts of the pilot's standard deviation; the horizon
+//! the member's direction, and the floor, the least count n whose order rank k is above 0 and whose
+//! `P(Binomial(n, q) < k)` is at least the power, q the exceedance of the tolerance by a normal
+//! contrast of median zero and the pilot's standard deviation; the horizon
 //! must reach the floor and that planning power itself. A stratum whose blocks run on more than
-//! one host set, a null or pilot block missing the member's value, a hardware header key left
-//! null, an unsupported platform row and an open F or readiness input each keep the bounds they
-//! reach from deciding; null owner inputs leave a bound unscored.
+//! one host set, a null or pilot block missing the member's value and an open F or readiness input
+//! each keep the bounds they reach from deciding; a hardware header key left null and an
+//! unsupported platform row are reasons of the comparison section, which withhold a revision
+//! contrast's bound verdict; null owner inputs leave a bound unscored.
 //!
 //! # The receipt
 //!
@@ -358,7 +374,7 @@
 //! receipt file whose bytes differ from the text of the receipt it derives. That text depends on
 //! the frame judge's build-time digest, the hit gate judge's where the gate judges the campaign's
 //! `hit_gate` file, the manifest, the records with their policy and the evidence files the
-//! campaign names.
+//! report reads.
 //!
 //! `ticket` then prints the block of the derived receipt that ends with the line `Gate head: SHA`
 //! and a line feed: the cited campaign artifact and cell, the bound verdict, whether it merges as a

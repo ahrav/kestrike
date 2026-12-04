@@ -531,7 +531,7 @@ fn host_and_cell_lists_past_their_bounds_are_refused_before_any_evidence_is_read
         assert_eq!(
             calls.get(),
             0,
-            "{key}: with no bound run no samples file is read"
+            "{key}: with no bound run the samples reader is not called"
         );
         let calls = Cell::new(0);
         let seams = Seams::default().pair(bound(&cell)).reader(counted(&calls));
@@ -539,19 +539,44 @@ fn host_and_cell_lists_past_their_bounds_are_refused_before_any_evidence_is_read
         assert_eq!(
             calls.get(),
             1,
-            "{key}: the bound cell's samples file is read"
+            "{key}: the samples reader is called for the bound cell"
         );
         for found in [&unbound, &receipt] {
             assert_eq!(members(at(found, key)).len(), limit, "{key}");
             holds(&host_reasons(found, "x2"), &absent);
         }
+        let unreadable = parsed(&format!(
+            r#"{{"path": "/proc/self/mem", "sha256": "{}"}}"#,
+            "0".repeat(64)
+        ));
+        let Some(Value::Array(hosts)) = c.fields().get_mut("hosts") else {
+            panic!("{key}: the campaign lists its hosts");
+        };
+        assert_eq!(at(&hosts[2], "id"), &word("x2"), "{key}");
+        object(&mut hosts[2]).insert("outcome", unreadable);
+        let calls = Cell::new(0);
+        let seams = Seams::default().pair(bound(&cell)).reader(counted(&calls));
+        let fault = c
+            .report(log(), manifest(), seams)
+            .expect_err("the outcome read faults within the bounds");
+        assert_eq!(fault.kind(), Kind::Fault, "{key}: {fault}");
+        assert!(
+            fault
+                .to_string()
+                .contains("host x2 outcome file '/proc/self/mem' cannot be read"),
+            "{key}: {fault}"
+        );
         fill(&mut c, limit + 1);
         let calls = Cell::new(0);
         let seams = Seams::default().pair(bound(&cell)).reader(counted(&calls));
         let found = refused(c.report(log(), manifest(), seams));
         let expected = format!("the campaign's ['{key}'] are off their types");
         assert!(found.starts_with(&expected), "{key}: {found}");
-        assert_eq!(calls.get(), 0, "{key}: the refusal reads no samples file");
+        assert_eq!(
+            calls.get(),
+            0,
+            "{key}: the refusal calls no samples reader and reads no outcome file"
+        );
     }
 }
 
