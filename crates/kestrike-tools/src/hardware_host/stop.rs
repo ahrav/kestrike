@@ -2,7 +2,9 @@
 //! given until no member runs or the limit has passed. SIGSTOP is the one signal this module sends,
 //! and it goes to the group of a child that its caller holds unreaped as the leader of a group of its
 //! own. The walks match the entries of that table against the IDs that `getpgid` and `killpg` give
-//! and take, so a caller that stops a live group passes the procfs of its own PID namespace.
+//! and take, and read an absent or unreadable record as a process gone, so a caller that stops a live
+//! group passes a procfs mount for its own PID namespace that exposes every member of the group to
+//! the caller. A hidden member can make a running group appear stopped or a live group appear gone.
 
 use std::fmt;
 use std::io;
@@ -13,8 +15,8 @@ use std::time::Duration;
 use super::POLL;
 use super::clock::Clocks;
 use super::custody::{
-    CustodyError, group_census, listed, member, number, pid, present_fields, process_root,
-    stat_fields,
+    CustodyError, group_census, is_pid_name, listed, member, number, pid, present_fields,
+    process_root, stat_fields,
 };
 use super::marker::{MarkerError, admitted, too_deep, write_custody_marker};
 use crate::fis_controller::SystemError;
@@ -183,36 +185,78 @@ pub fn stopped(
 }
 
 /// `group_alive` returns `true` when at least one member of the group that `leader` leads counts in
-/// `proc` under the rules below; the group's ID is the held leader's PID. It identifies members by
-/// the membership rule of [`group_running`] and returns `true` at the first member other than
-/// `leader`, which counts in any state. If the scan finds only `leader` or no member, `group_alive`
-/// reads the leader's `<pid>/stat` through [`present_fields`] and, where that record reads `Z` or
-/// `X`, lists `<pid>/task/` and reads the task records the same way. The leader counts while its
-/// record or one of its tasks reads a state other than exactly `Z` or `X`: a thread group whose first
-/// thread ended keeps its other threads running under a leader that reads `Z`. A record that
-/// [`present_fields`] reads as absent counts as ended, and a leader record outside the membership
-/// rule counts as no member.
+/// `proc`; the group's ID is the held leader's PID. `group_alive` searches a single listing of `proc`
+/// for names that parse as that PID and returns `true` on the first entry that satisfies
+/// [`leader_lives`], trying the plain decimal name when the listing has no match. If every leader
+/// check returns `false`, `group_alive` scans for members by the membership rule of
+/// [`group_running`], and a member other than `leader` counts in any state; where no member counts
+/// and a listed entry's record read failed other than as absent, it returns that failure. For a live
+/// group, `proc` is the procfs of the caller's own PID namespace mounted so that every group member
+/// is visible to the caller; a hidden member reads as a process gone.
 ///
 /// # Errors
 ///
-/// `group_alive` propagates the errors of `process_root`, of the membership scan, of `pid` and of
-/// `number`, the errors of [`present_fields`] for the leader's record and each task record, and
-/// [`CustodyError::Processes`] where the listing of the leader's tasks fails.
+/// `group_alive` propagates errors from `process_root`, the listing of `proc`, [`leader_lives`] and
+/// the membership scan, and returns [`CustodyError::Processes`] for a listed entry whose record read
+/// failed where no member counts.
 pub fn group_alive(leader: &Leader<'_>, proc: &Path) -> Result<bool, CustodyError> {
     let root = process_root(proc)?;
     let pgid = Integer::from(u64::from(leader.pid()));
-    let mut found = None;
-    for (text, entry, _) in group(&root, &pgid)? {
-        if pid(&text)? != pgid {
+    let mut spellings: Vec<PathBuf> = listed(&root)
+        .map_err(CustodyError::Processes)?
+        .into_iter()
+        .filter(|name| {
+            let text = Text::from_os(name);
+            is_pid_name(&text) && pid(&text).ok().as_ref() == Some(&pgid)
+        })
+        .map(|name| root.join(name))
+        .collect();
+    if spellings.is_empty() {
+        spellings.push(root.join(leader.pid().to_string()));
+    }
+    for entry in &spellings {
+        if leader_lives(entry, &pgid)? {
             return Ok(true);
         }
-        found = Some(entry);
     }
-    let entry = found.unwrap_or_else(|| root.join(leader.pid().to_string()));
+    let mut unread = None;
+    for name in listed(&root).map_err(CustodyError::Processes)? {
+        let text = Text::from_os(&name);
+        if !is_pid_name(&text) {
+            continue;
+        }
+        let fields = match present_fields(&root.join(&name).join("stat")) {
+            Ok(Some(fields)) => fields,
+            Ok(None) => continue,
+            Err(CustodyError::Processes(error)) => {
+                unread.get_or_insert(error);
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        if fields.len() >= 3 && number(&fields[2])? == pgid && pid(&text)? != pgid {
+            return Ok(true);
+        }
+    }
+    unread.map_or(Ok(false), |error| Err(CustodyError::Processes(error)))
+}
+
+/// `leader_lives` reads the record at `<entry>/stat` through [`present_fields`] and, where it reads
+/// `Z` or `X`, lists `<entry>/task/` and reads the task records the same way. It returns `true` while
+/// the record or one of the tasks reads a state other than exactly `Z` or `X`: a thread group whose
+/// first thread ended keeps its other threads running under a leader that reads `Z`. A record that
+/// [`present_fields`] reads as absent counts as ended. `leader_lives` returns `false` if the leader
+/// record has fewer than three fields or its group field differs from `pgid`.
+///
+/// # Errors
+///
+/// `leader_lives` propagates errors from [`present_fields`] and `number` and returns
+/// [`CustodyError::Processes`] when the listing of the tasks fails.
+fn leader_lives(entry: &Path, pgid: &Integer) -> Result<bool, CustodyError> {
     let Some(fields) = present_fields(&entry.join("stat"))? else {
         return Ok(false);
     };
-    if fields.len() < 3 || number(&fields[2])? != pgid {
+    if fields.len() < 3 || number(&fields[2])? != *pgid {
         return Ok(false);
     }
     if !gone(&fields[0]) {
@@ -276,7 +320,8 @@ pub struct Custody {
 impl Custody {
     /// `directory` holds the markers, `proc` is the root of the process table and `boot` the path of
     /// the boot identity; `new` stores the three paths as given. For a live group, `proc` is the procfs
-    /// of the PID namespace the caller signals from.
+    /// of the PID namespace the caller signals from, mounted to expose every member of the group to the
+    /// caller.
     pub fn new(
         directory: &Path,
         proc: &Path,

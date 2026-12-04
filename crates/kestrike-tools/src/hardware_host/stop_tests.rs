@@ -648,13 +648,15 @@ fn started(program: &str, arguments: &[&str], group: libc::pid_t) -> Held {
     std::os::unix::process::CommandExt::process_group(&mut command, group);
     let parent = pid_t(std::process::id());
     let signal = libc::c_ulong::try_from(libc::SIGKILL).expect("a signal number");
+    let unused: libc::c_ulong = 0;
     // SAFETY: the hook runs in the forked child ahead of exec and calls `prctl` and `getppid`, which
-    // are async-signal-safe and allocate nothing here; `prctl` receives integer arguments and
-    // `getppid` takes none. Comparing the PID `getppid` returns with `parent` behind the `prctl`
-    // refuses a child whose parent ended before the signal was set.
+    // are async-signal-safe and allocate nothing here; `prctl` receives `PR_SET_PDEATHSIG`, the signal
+    // and its three unused operands as zeros of `c_ulong`, and `getppid` takes none. Comparing the PID
+    // `getppid` returns with `parent` behind the `prctl` refuses a child whose parent ended before the
+    // signal was set.
     unsafe {
         std::os::unix::process::CommandExt::pre_exec(&mut command, move || {
-            if libc::prctl(libc::PR_SET_PDEATHSIG, signal) != 0 {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, signal, unused, unused, unused) != 0 {
                 return Err(io::Error::last_os_error());
             }
             if libc::getppid() != parent {
@@ -1111,8 +1113,11 @@ fn an_ended_leader_whose_tasks_cannot_be_read_is_an_error() {
     );
     short(&scratch.0.join("unlisted"), pid + 1, "S", pid, &["S"]);
     assert!(
-        group_alive(&leader, &scratch.0.join("unlisted")).expect("read"),
-        "a member beside the leader counts ahead of the leader's tasks"
+        matches!(
+            group_alive(&leader, &scratch.0.join("unlisted")),
+            Err(CustodyError::Processes(_))
+        ),
+        "the leader is judged ahead of the scan for other members"
     );
     fs::remove_dir_all(scratch.0.join(format!("unlisted/{}", pid + 1))).expect("removed");
     let padded = scratch.0.join(format!("padded/0{pid}"));
@@ -1122,6 +1127,66 @@ fn an_ended_leader_whose_tasks_cannot_be_read_is_an_error() {
     assert!(
         group_alive(&leader, &scratch.0.join("padded")).expect("read"),
         "the leader's record is read under the name the table lists"
+    );
+    let spelled = |table: &str, name: &str, state: &str, tasks: &[&str]| {
+        let entry = scratch.0.join(table).join(name);
+        fs::create_dir_all(entry.join("task")).expect("made");
+        let line = |id: u32, state: &str| format!("{id} (kestrike) {state} 1 {pid} {pid} 0 -1\n");
+        fs::write(entry.join("stat"), line(pid, state)).expect("written");
+        for (n, task) in tasks.iter().enumerate() {
+            let id = pid + 100 * u32::try_from(n).expect("a few tasks");
+            let directory = entry.join("task").join(id.to_string());
+            fs::create_dir(&directory).expect("made");
+            fs::write(directory.join("stat"), line(id, task)).expect("written");
+        }
+    };
+    let padded_unread = scratch.0.join(format!("padded-unread/0{pid}/stat"));
+    fs::create_dir_all(padded_unread).expect("a directory as the record");
+    assert!(
+        matches!(
+            group_alive(&leader, &scratch.0.join("padded-unread")),
+            Err(CustodyError::Processes(_))
+        ),
+        "a padded name alone with an unreadable record is an error, as the plain name gives"
+    );
+    let plain = pid.to_string();
+    let padded = format!("0{pid}");
+    for (table, living, ended) in [
+        ("plain-lives", &plain, &padded),
+        ("padded-lives", &padded, &plain),
+    ] {
+        spelled(table, living, "S", &["S"]);
+        spelled(table, ended, "Z", &["Z"]);
+        assert!(
+            group_alive(&leader, &scratch.0.join(table)).expect("read"),
+            "{table}: each spelling of the leader is judged"
+        );
+    }
+    spelled("padded-thread", &padded, "Z", &["Z", "S"]);
+    assert!(
+        group_alive(&leader, &scratch.0.join("padded-thread")).expect("read"),
+        "a padded leader's living thread is read under the padded name"
+    );
+    spelled("unread-member", &plain, "Z", &["Z"]);
+    let unreadable = scratch.0.join(format!("unread-member/{}/stat", pid + 1));
+    fs::create_dir_all(unreadable).expect("a directory as the member's record");
+    assert!(
+        matches!(
+            group_alive(&leader, &scratch.0.join("unread-member")),
+            Err(CustodyError::Processes(_))
+        ),
+        "a member whose record cannot be read leaves the group's life unknown"
+    );
+    short(&scratch.0.join("unread-member"), pid + 2, "S", pid, &["S"]);
+    assert!(
+        group_alive(&leader, &scratch.0.join("unread-member")).expect("read"),
+        "a living member beside the unreadable one proves the group alive"
+    );
+    spelled("forked", &plain, "Z", &["Z"]);
+    short(&scratch.0.join("forked"), pid + 1, "S", pid, &["S"]);
+    assert!(
+        group_alive(&leader, &scratch.0.join("forked")).expect("read"),
+        "a member that the leader forked is found by the scan behind the leader's read"
     );
     let (mut case, mut held) = (case(None), Vec::new());
     let failed = custody(&scratch, &boot(&scratch), &scratch.0.join("unlisted")).hold(
@@ -1157,6 +1222,21 @@ fn a_refused_stop_passes_over_a_missing_group_and_names_every_other_error() {
     );
 }
 
+/// `Restored` sets the SIGCHLD action back to `SIG_DFL` on drop, on return and on unwinding alike.
+struct Restored;
+
+impl Drop for Restored {
+    fn drop(&mut self) {
+        // SAFETY: all-zero bytes are a valid `sigaction` whose action is `SIG_DFL`, `action` outlives
+        // the call, and the probe that holds `Restored` runs alone in its process.
+        let set = unsafe {
+            let action: libc::sigaction = std::mem::zeroed();
+            libc::sigaction(libc::SIGCHLD, &action, std::ptr::null_mut())
+        };
+        assert_eq!(set, 0, "sigaction: {}", io::Error::last_os_error());
+    }
+}
+
 /// Runs in a child of [`a_sigchld_that_reaps_each_child_refuses_the_leader`] alone and returns at
 /// once in any other run: it starts a leader, sets the SIGCHLD action that the file `mode` names and
 /// writes `admitted` on success or the error's display text on failure to the file `result`.
@@ -1167,6 +1247,7 @@ fn sigchld_probe() {
     };
     let child = started("/bin/sleep", &["600"], 0);
     let mode = fs::read_to_string(directory.join("mode")).expect("the mode reads");
+    let _restored = Restored;
     sigchld(&mode);
     let result = match Leader::new(&child) {
         Ok(_) => "admitted".to_owned(),
