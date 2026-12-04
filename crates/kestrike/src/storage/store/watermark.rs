@@ -102,24 +102,22 @@ impl Entry {
 }
 
 /// A record's highest version and value, and for a shard record the checkpoint adopted at its generation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Mark {
     version: Version,
     value: Value,
     adopted: Option<(ShardGeneration, NamedCheckpoint)>,
+    seen: Presence,
 }
 
 /// The highest store values one host observed or adopted.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Watermark {
     marks: BTreeMap<Entry, Mark>,
-    named: Presence,
 }
 
-/// `Presence` holds, for each shard, the checkpoint field of the last record observed: the named checkpoint with the
-/// record's generation, or the record's generation and `E` for a record that names none.
 #[derive(Debug, Default)]
-struct Presence(BTreeMap<Shard, Seen>);
+struct Presence(Option<Seen>);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Seen {
@@ -202,13 +200,16 @@ impl Watermark {
         };
         self.check(key, at)?;
         let (version, value) = at;
-        let adopted = self.marks.get(&entry).and_then(|held| held.adopted);
+        let held = self.marks.get(&entry);
         let mark = Mark {
             version,
             value,
-            adopted,
+            adopted: held.and_then(|held| held.adopted),
+            seen: Presence(held.and_then(|held| held.seen.0)),
         };
-        Ok(self.marks.insert(entry, mark) != Some(mark))
+        let raised = held != Some(&mark);
+        self.marks.insert(entry, mark);
+        Ok(raised)
     }
 
     /// Refuses a result of `key` at `version` holding `value` that falls below the mark, or that holds the mark's
@@ -268,7 +269,7 @@ impl Watermark {
         let held = self.marks.get(&Entry::Shard(record.shard));
         let marked = held.is_some_and(|held| (held.version, held.value) == at);
         let above = held.is_some_and(|held| held.version < version && held.value <= at.1);
-        let Some(&seen) = self.named.0.get(&record.shard) else {
+        let Some(seen) = held.and_then(|held| held.seen.0) else {
             return Ok(());
         };
         let named = match seen {
@@ -330,7 +331,9 @@ impl Watermark {
             Some(named) => Seen::Named(record.generation, named),
             None => Seen::Unnamed(record.generation, record.attempts),
         };
-        self.named.0.insert(record.shard, seen);
+        if let Some(mark) = self.marks.get_mut(&Entry::Shard(record.shard)) {
+            mark.seen = Presence(Some(seen));
+        }
     }
 
     /// Records the checkpoint `record` names as adopted at its generation.
@@ -512,6 +515,7 @@ fn read_slot(index: usize, bytes: &[u8; SLOT]) -> Result<Option<(Entry, Mark)>, 
         version,
         value,
         adopted,
+        seen: Presence::default(),
     };
     Ok(Some((entry, mark)))
 }
