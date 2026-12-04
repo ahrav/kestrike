@@ -117,8 +117,60 @@ fn every_recorded_frontier_row_gives_the_script_s_event_or_its_fault() {
     }
 }
 
+/// `over_an_ordinal_of` appends as role `client` behind one line of role `owner` in this profile
+/// whose `ordinal` nests `levels` arrays, and returns the append's result with the log's text
+/// before and after it.
+fn over_an_ordinal_of(levels: usize) -> (Result<Option<Object>, ObserverError>, String, String) {
+    let scratch = Scratch::new("observer-frontier-depth");
+    let log = scratch.0.join("e1.jsonl");
+    let ordinal = format!("{}0{}", "[".repeat(levels), "]".repeat(levels));
+    let before =
+        format!("{{\"profile\": \"host-pair\", \"role\": \"owner\", \"ordinal\": {ordinal}}}\n");
+    fs::write(&log, &before).expect("the log is written");
+    let observer = Observer::new(
+        scratch.0.as_os_str(),
+        OsStr::new("e1"),
+        Text::from("host-pair"),
+        Text::from("client"),
+        Duration::from_secs(5),
+    );
+    let delivered = Delivered::new();
+    let mut record = Record::new(&delivered);
+    let appended = observer.append_after(&mut System, &mut record, "observed", Object::new());
+    let written = fs::read_to_string(&log).expect("the log reads");
+    (appended, before, written)
+}
+
+#[test]
+fn a_frontier_at_the_reader_s_depth_is_refused_and_one_level_less_is_appended() {
+    let (refused, before, written) = over_an_ordinal_of(json::MAX_DEPTH - 1);
+    match refused {
+        Err(ObserverError::Depth { key }) => assert_eq!(key, Text::from("after")),
+        Err(error) => panic!("the frontier's depth is refused, not {error}"),
+        Ok(_) => panic!("the frontier's depth is refused, not appended"),
+    }
+    assert_eq!(written, before, "a refused append writes nothing");
+    let (appended, before, written) = over_an_ordinal_of(json::MAX_DEPTH - 2);
+    assert!(
+        matches!(appended, Ok(Some(_))),
+        "one level less is appended"
+    );
+    let line = written
+        .strip_prefix(before.as_str())
+        .expect("the earlier line stands");
+    assert!(
+        json::parse(line.trim_end_matches('\n')).is_ok(),
+        "the appended line reads again"
+    );
+}
+
+#[cfg(target_env = "gnu")]
 const DEEP_AFTER: &str = "hardware_host::observer::frontier::deep_after_probe";
 
+/// The probe counts the allocator's bytes in use through glibc's `mallinfo2`, so it is compiled for
+/// glibc targets. Its last arm keeps a value of the replaced one's size across the two readings,
+/// where the count rises by that size.
+#[cfg(target_env = "gnu")]
 #[test]
 fn deep_after_probe() {
     use crate::hardware_host::probe::{chosen, finished};
@@ -177,11 +229,16 @@ fn deep_after_probe() {
             surrogate(),
         );
         let kept = used().saturating_sub(before);
+        let before = used();
+        let standing = surrogate();
+        let risen = used().saturating_sub(before);
+        super::discard(Value::Object(standing));
         format!(
-            "{after}\nno log: {}\nsurrogate: {} {}",
+            "{after}\nno log: {}\nsurrogate: {} {}\nkept: {}",
             matches!(unlogged, Ok(None)),
             matches!(replaced, Ok(None)),
-            kept < 1 << 20
+            kept < 1 << 20,
+            risen >= 1 << 20
         )
     };
     let outcome = std::thread::Builder::new()
@@ -194,6 +251,7 @@ fn deep_after_probe() {
     finished(&directory);
 }
 
+#[cfg(target_env = "gnu")]
 #[test]
 fn a_deep_after_of_the_caller_is_replaced_without_recursion() {
     let scratch = Scratch::new("observer-deep-after");
@@ -202,6 +260,9 @@ fn a_deep_after_of_the_caller_is_replaced_without_recursion() {
     let empty = Value::Object(Object::new());
     assert_eq!(
         outcome,
-        format!("{:?}\nno log: true\nsurrogate: true true", Some(&empty))
+        format!(
+            "{:?}\nno log: true\nsurrogate: true true\nkept: true",
+            Some(&empty)
+        )
     );
 }

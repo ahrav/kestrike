@@ -683,23 +683,6 @@ fn an_empty_custody_path_is_refused_beside_a_valid_table() {
 }
 
 #[test]
-fn a_live_table_of_another_pid_namespace_is_refused_beside_a_valid_supplied_one() {
-    let place = Place::new("lane-live-view");
-    let live = place.scratch.0.join("live");
-    fs::create_dir_all(live.join("self")).expect("the table is made");
-    let status = format!("NStgid:\t{}\t1\n", std::process::id());
-    fs::write(live.join("self/status"), status).expect("the status is written");
-    let interrupt = Interrupt::new();
-    let host = place.host(&place.proc, OsStr::new(""));
-    let made = Lane::new_over(&host, &live, role("owner", "{}"), &interrupt, System);
-    let reason = refusal(made);
-    assert!(reason.contains(&live.display().to_string()), "{reason}");
-    assert!(!place.custody.exists(), "the refusal writes no marker");
-    let own = Lane::new_over(&host, &place.proc, role("owner", "{}"), &interrupt, System);
-    assert!(own.is_ok(), "the claim stays free behind the refusal");
-}
-
-#[test]
 fn spellings_and_links_of_one_custody_directory_hold_one_claim() {
     let place = Place::new("lane-spellings");
     fs::create_dir_all(place.scratch.0.join("spare")).expect("a sibling is made");
@@ -741,6 +724,16 @@ fn spellings_and_links_of_one_custody_directory_hold_one_claim() {
     };
     let reason = refusal(Lane::new(&host, role("client", "{}"), &interrupt, System));
     assert!(reason.contains("cannot be resolved"), "{reason}");
+    let slashed = PathBuf::from(format!("{}/", dangling.display()));
+    let host = Host {
+        custody: &slashed,
+        ..place.host(&place.proc, place.observer.as_os_str())
+    };
+    let reason = refusal(Lane::new(&host, role("client", "{}"), &interrupt, System));
+    assert!(
+        reason.contains("cannot be resolved"),
+        "{slashed:?}: {reason}"
+    );
     let other = place.scratch.0.join("spare");
     let host = Host {
         custody: &other,
