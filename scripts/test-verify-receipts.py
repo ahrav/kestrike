@@ -45,7 +45,7 @@ def printed_as_here(value):
     def printed(match):
         code = chr(int(match[1] or match[2], 16))
         return code if code.isprintable() else match[0]
-    return re.sub(r"\\(?:u([0-9a-f]{4})|U([0-9a-f]{8}))", printed, value)
+    return re.sub(r"(?<!\\)\\(?:u([0-9a-f]{4})|U([0-9a-f]{8}))", printed, value)
 
 
 os.environ.pop("GITHUB_STEP_SUMMARY", None)
@@ -4876,8 +4876,8 @@ class Aggregate(unittest.TestCase):
                     except Exception as error:
                         found = {"raises": f"{type(error).__name__}: {error}".replace(f"{root}/", "")}
                 if "raises" in row:
-                    # A newer interpreter adds words behind the recorded text of its own exception.
-                    self.assertTrue(found.get("raises", "").startswith(row["raises"]), (found, row["raises"]))
+                    # Python 3.11 and later name the index's type behind a string index's TypeError.
+                    self.assertIn(found.get("raises"), (row["raises"], row["raises"] + ", not 'str'"), row["raises"])
                 else:
                     self.assertEqual(found, {"returns": printed_as_here(row["returns"])})
 
