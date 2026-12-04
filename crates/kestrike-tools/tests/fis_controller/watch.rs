@@ -8,7 +8,7 @@ use kestrike_tools::fis_controller::Failure;
 use kestrike_tools::host_stop::{Disk, Interrupted, Record, Signal};
 use kestrike_tools::json::Value;
 
-use crate::fis_support::episode::{STARTED, Scene};
+use crate::fis_support::episode::{STARTED, Scene, request};
 use crate::fis_support::fis::{LanePlan, Lost, Plan, Stage, Watched};
 use crate::fis_support::{delivered, value};
 
@@ -1635,7 +1635,24 @@ fn a_second_stop_whose_reply_is_lost_overwrites_an_issued_abort() {
         assert_eq!(again, Ok(false), "the second stop's wait sees no end");
         assert_eq!(aborts.0, Some(string("issued")));
         assert_eq!(aborts.1, Some(string(abort)), "{abort}");
-        assert_eq!(fis.sent("stop-experiment", "--id"), ["EXP1", "EXP1"]);
+        let stop = request(&["fis", "stop-experiment", "--id", "EXP1"]);
+        let stops: Vec<&Vec<std::ffi::OsString>> = fis
+            .log
+            .iter()
+            .filter(|words| words[1] == "stop-experiment")
+            .collect();
+        assert_eq!(stops, [&stop, &stop], "{abort}: each stop's whole words");
+        let calls = fis.calls();
+        let behind = calls.iter().rev().take_while(|call| *call != STOP);
+        let readings = behind.filter(|call| *call == GET).count();
+        assert!(
+            readings > 1,
+            "{abort}: the second stop's wait reads the experiment through its window: {calls:?}"
+        );
+        assert!(
+            last(&calls, GET) > last(&calls, STOP),
+            "{abort}: a reading of the experiment follows the second stop: {calls:?}"
+        );
     }
 }
 
