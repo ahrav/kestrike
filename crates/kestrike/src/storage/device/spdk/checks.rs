@@ -58,8 +58,7 @@ pub(crate) fn attaches_binding(binding: &NvmeBinding) -> bool {
         && recorded_geometry(binding)
 }
 
-/// The NVMe base specification reserves this namespace ID as the broadcast value that addresses every namespace of
-/// a controller.
+/// The NVMe broadcast namespace ID addresses all namespaces.
 const BROADCAST_NSID: u32 = 0xFFFF_FFFF;
 
 const SMALLEST_SECTOR: u32 = 512;
