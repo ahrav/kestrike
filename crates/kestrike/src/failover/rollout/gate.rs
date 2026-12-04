@@ -536,8 +536,9 @@ pub struct HostFact<'a> {
     pub fresh: bool,
 }
 
-/// One directory shard: its record, when read, and the survey's state and blocker for it. `enrolled` holds when the
-/// active volume record shows a live attach of the record's named standby with an enrolled pair.
+/// One directory shard: its record, when read, the survey's state for it, and a blocker: a hold of the shard that
+/// the survey read, ahead of any other label, else the survey's blocker. `enrolled` holds when the active volume
+/// record shows a live attach of the record's named standby with an enrolled pair.
 #[derive(Debug, Clone, Copy)]
 pub struct ShardFact<'a> {
     pub shard: Shard,
@@ -1152,8 +1153,9 @@ impl Gate {
     /// The first zone-wide halt input of the tick: a held replacement, an owner change no transfer of the gate
     /// explains, a held restart, a hold or a retirement request on a shard of a watched action, the store client's
     /// alarm, a withdrawal other than the planned one at the target digest, or a reported digest the release lacks or
-    /// finds incompatible. The survey's blocker is the one reading of the owner's held restart for a transfer, whose
-    /// grade reads its target's report, and for a restart whose host's report is stale.
+    /// finds incompatible. The observation's blocker is the one reading of the owner's held restart for a transfer,
+    /// whose grade reads its target's report, and for a restart whose host's report is stale, so the caller names
+    /// the owner's hold there ahead of every other label of the shard.
     fn halt_input(&self, observation: &Observation<'_>) -> Option<Reason> {
         let acted = |shard: Shard| {
             (self.watched(observation)).any(|admitted| admitted.action.shard.0 == shard)
@@ -1582,8 +1584,30 @@ impl Gate {
         self.check(&action, observation, &flight, &observation.pairs())
     }
 
-    /// [`Reason::Stale`] when a zone host has no fresh report naming its build, other than a host that holds an
-    /// unreleased restart. The restart `except` exempts no host, so its delivery reads its own host's build.
+    /// [`Reason::Stale`] when a zone host's build is unknown: the host has no fresh report that names a build and
+    /// holds no unreleased restart other than `except`. [`Gate::advance`] and [`Gate::retry`] pass no `except`;
+    /// [`Gate::deliverable`] passes the restart it delivers.
+    ///
+    /// A host that holds an unreleased restart is exempt whatever its report reads, a fresh report that names no
+    /// build as well as a missing one: the restart replaces the process the report describes, and the wave goes on
+    /// with the other hosts meanwhile. Three rules bound the exemption:
+    ///
+    /// - A restart's request reaches a host only while that host's fresh report names a build. A retry replaces its
+    ///   parent before this check and a delivery passes its own restart as `except`, so neither is exempt by its
+    ///   own action. Another unreleased restart of the host does exempt it: for a wave candidate the one restart a
+    ///   live gate leaves the host, since [`Gate::candidates`] yields the next shard of a host under restart, and
+    ///   for a retry or a delivery a second restart, which only a rebuilt log can leave. The own-host clause of
+    ///   [`Gate::check`] then refuses each `Busy`, where the canary rule has not refused it first. A transfer's
+    ///   request stands outside this rule: no step of a transfer reads this function.
+    /// - An exempt host is in flight ([`Gate::flight`]), and every admission and delivery beside it stays within
+    ///   the host cap ([`room`]).
+    /// - The exemption ends with the restart. A restart whose host names no build cannot verify, so past the
+    ///   progress bound it halts the gate `ProgressUnverified` ([`Gate::action_halt`]). A restart that resumed in
+    ///   place stands outside that bound and waits for its retry, which reads its own host's build as the first
+    ///   rule states: the gate holds `Stale`, with the hold alarm running, until a report of the host names one.
+    ///   An abandoned restart exempts its host no longer.
+    ///
+    /// An unreleased transfer exempts neither its outgoing owner nor its target.
     fn unknown_build(
         &self,
         observation: &Observation<'_>,

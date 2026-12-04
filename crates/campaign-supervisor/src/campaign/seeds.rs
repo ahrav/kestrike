@@ -906,19 +906,38 @@ const ERRORS_WAIT: Duration = Duration::from_secs(1);
 ///
 /// A process that left the pen can hold the pipe open for as long as it
 /// lives. The thread is then still in its read when the wait ends, and its
-/// handle drops unjoined, which detaches it. Nothing orders that detach
-/// ahead of the thread's end: a holder that closes the pipe as the wait
-/// ends lets the thread end beside it.
+/// handle is kept in [`LATE_READERS`]: a dropped handle would detach the
+/// thread, and nothing would order that detach ahead of the thread's end.
 fn error_line(reader: std::thread::JoinHandle<String>) -> String {
     const POLL: Duration = Duration::from_millis(1);
     let deadline = Instant::now() + ERRORS_WAIT;
     while !reader.is_finished() {
         if Instant::now() >= deadline {
+            keep_late(reader);
             return String::new();
         }
         std::thread::sleep(POLL);
     }
     reader.join().unwrap_or_default()
+}
+
+/// The readers of standard error that were still in their read when their
+/// replay stopped waiting for them.
+static LATE_READERS: Mutex<Vec<std::thread::JoinHandle<String>>> = Mutex::new(Vec::new());
+
+/// Keeps `reader` for a later join and joins the kept readers whose
+/// threads have finished. Such a join waits only for a thread's exit.
+fn keep_late(reader: std::thread::JoinHandle<String>) {
+    let finished: Vec<std::thread::JoinHandle<String>> = {
+        let mut late = LATE_READERS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        late.push(reader);
+        late.extract_if(.., |reader| reader.is_finished()).collect()
+    };
+    for reader in finished {
+        let _ = reader.join();
+    }
 }
 
 /// The key of the uncredited runs that ended unsuccessful under `rule`.
@@ -1570,8 +1589,9 @@ impl Frozen<'_> {
     /// the wait for a pipe that a process outside the pen holds. A worker
     /// that exited with the gate's code is judged by the line that thread
     /// read, so its replay joins the thread without that bound. A replay
-    /// that fails to empty its pen returns with the thread unjoined, since
-    /// a process the pen still holds can keep the pipe open.
+    /// that fails to empty its pen returns with the thread unjoined and its
+    /// handle kept in [`LATE_READERS`], since a process the pen still holds
+    /// can keep the pipe open.
     fn replay(
         &self,
         index: usize,
@@ -1637,7 +1657,15 @@ impl Frozen<'_> {
         drop(go);
         let bounded = read.is_ok_and(|read| read as u64 <= BLOCK_BOUND);
         let (status, overdue) = self.retire(index, bounded);
-        let left = pen.empty().map_err(held)?;
+        let left = match pen.empty() {
+            Ok(left) => left,
+            Err(error) => {
+                // A process the pen still holds can keep the pipe open, so
+                // the reader is kept for a later join, and never dropped.
+                keep_late(errors);
+                return Err(held(error));
+            }
+        };
         let exited = status.and_then(|status| status.code());
         // An exit with the gate's code is judged by the reader's line, so
         // that reader is joined however long its pipe stays open.

@@ -22,6 +22,7 @@ pub(super) fn duties(serving: &mut Serving<'_>) -> Option<crate::host::Exit> {
         return None;
     }
     let named = serving.duties.as_mut()?.turn(&mut serving.owner, now);
+    serving.note_units();
     serving.note_late_withdrawal();
     // The serving loop's one write of the tenure's recovery line, once its first-safe-hit span has closed.
     if serving.recovery_line.is_none() {
@@ -50,6 +51,7 @@ pub(super) fn duties_between_reports(serving: &mut Serving<'_>) -> Option<crate:
     let duties = serving.duties.as_mut()?;
     serving.owner.poll(now);
     let named = duties.turn(&mut serving.owner, now);
+    serving.note_units();
     serving.note_late_withdrawal();
     let exit = crate::host::serve::ended(&serving.owner).or(named)?;
     serving.duty_exit = Some(exit.clone());

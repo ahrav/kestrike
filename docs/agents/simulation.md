@@ -802,11 +802,15 @@ After a change under `crates/kestrike/src/net/world_tests/`, run these
 with the checks `AGENTS.md` lists for Rust changes:
 
 ```sh
-cargo test -p kestrike --lib -- net::world_tests
+cargo test -p kestrike --test net_unit -- net::world_tests
 cargo test -p kestrike --test sim_worker -- --exact histories::each_history_replays_in_a_fresh_process
 python3 scripts/test-select-tests.py
 python3 scripts/verify-receipts.py admit
 ```
+
+The tests of `net::world_tests` build in the `net_unit` test target, with
+the other tests of `net`, and the library's test target lists none of them.
+A frame of one in a backtrace reads `net_unit::net::world_tests::`.
 
 After a change to `KNOWN` or to a history a row pins, also run the
 protocol contract case. It compiles only under its own cfg, so build it in
