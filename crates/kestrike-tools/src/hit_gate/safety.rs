@@ -9,6 +9,9 @@ use crate::text::{Text, text};
 static NULL: Value = Value::Null;
 
 /// `safety` must satisfy the JSON reader's nesting limit of [`crate::json::MAX_DEPTH`] levels.
+///
+/// `safety_gaps` accepts `deadline` in the form `YYYY-MM-DDTHH:MM:SSZ` with ASCII digits and seconds
+/// from 00 through 59; any other form yields the gap `no budget or UTC deadline`.
 #[must_use]
 pub fn safety_gaps(safety: &Value, campaign: &Value, bound: &BTreeSet<Text>) -> Vec<Text> {
     let Value::Object(safety) = safety else {
