@@ -77,7 +77,8 @@ impl<C: Case> Episode<'_, C> {
     ///
     /// # Errors
     ///
-    /// `stop` returns [`Failure::Refused`] before contacting FIS if the run lacks an acknowledged
+    /// `stop` returns [`Failure::Refused`] before any clock read or call once [`Episode::cleanup`]
+    /// has started. `stop` returns [`Failure::Refused`] before contacting FIS if the run lacks an acknowledged
     /// experiment or the episode has observed that experiment's end. `stop` propagates clock-read
     /// errors, restoration-poll failures, and signals from calls or sleeps. A failure of the stop's
     /// call leaves `abort` and `fault_end_unconfirmed` as they stood, while FIS may have received the
@@ -89,8 +90,28 @@ impl<C: Case> Episode<'_, C> {
         seam: &mut S,
         record: &mut Record<'_>,
     ) -> Result<Option<Value>, Failure> {
+        self.uncleaned()?;
+        self.stop_unguarded(seam, record)
+    }
+
+    /// Cleanup uses `stop_unguarded` to request a stop and wait for the experiment's end.
+    pub(super) fn stop_unguarded<S: Seam>(
+        &mut self,
+        seam: &mut S,
+        record: &mut Record<'_>,
+    ) -> Result<Option<Value>, Failure> {
         self.request_stop(seam, record)?;
-        self.await_end(seam, record)
+        self.await_end_unguarded(seam, record)
+    }
+
+    /// `uncleaned` returns [`Failure::Refused`] once [`Episode::cleanup`] has started.
+    pub(super) fn uncleaned(&self) -> Result<(), Failure> {
+        if self.cleaned {
+            return Err(Failure::Refused(Text::from(
+                "the episode has been cleaned up",
+            )));
+        }
+        Ok(())
     }
 
     /// The episode sends `fis stop-experiment --id <the acknowledged experiment>`. The earlier of the
@@ -133,9 +154,20 @@ impl<C: Case> Episode<'_, C> {
     ///
     /// # Errors
     ///
-    /// [`Failure::Refused`] for an episode whose run acknowledged none, before any call; a clock's
-    /// read, the restoration poll's failure, and a call's or a sleep's signal.
+    /// `await_end` returns [`Failure::Refused`] before any call if [`Episode::cleanup`] has started
+    /// or the run lacks an acknowledged experiment. `await_end` propagates clock-read errors,
+    /// restoration-poll failures, and signals from calls or sleeps.
     pub fn await_end<S: Seam>(
+        &mut self,
+        seam: &mut S,
+        record: &mut Record<'_>,
+    ) -> Result<Option<Value>, Failure> {
+        self.uncleaned()?;
+        self.await_end_unguarded(seam, record)
+    }
+
+    /// Cleanup uses `await_end_unguarded` to wait for the acknowledged experiment's end.
+    pub(super) fn await_end_unguarded<S: Seam>(
         &mut self,
         seam: &mut S,
         record: &mut Record<'_>,
@@ -150,7 +182,7 @@ impl<C: Case> Episode<'_, C> {
                     self.attribute_stop(&state);
                     let unbound = self.unbound(experiment);
                     self.terminal = true;
-                    self.restored(seam, record)?;
+                    self.restored_unguarded(seam, record)?;
                     // The poll reads the contract's volumes alone, and an unbound experiment may
                     // have faulted other targets, so its end stays unconfirmed whatever the poll found.
                     if unbound {
@@ -214,10 +246,21 @@ impl<C: Case> Episode<'_, C> {
     ///
     /// # Errors
     ///
-    /// If `restoration` is `None` and `terminal` is `false`, `restored` returns [`Failure::Refused`]
+    /// `restored` returns [`Failure::Refused`] before any read once [`Episode::cleanup`] has
+    /// started. If `restoration` is `None` and `terminal` is `false`, `restored` returns [`Failure::Refused`]
     /// before polling. If `poll_restored` returns an error, `restored` propagates it and leaves
     /// `restoration` unset.
     pub fn restored<S: Seam>(
+        &mut self,
+        seam: &mut S,
+        record: &mut Record<'_>,
+    ) -> Result<bool, Failure> {
+        self.uncleaned()?;
+        self.restored_unguarded(seam, record)
+    }
+
+    /// Cleanup uses `restored_unguarded` to check I/O restoration.
+    pub(super) fn restored_unguarded<S: Seam>(
         &mut self,
         seam: &mut S,
         record: &mut Record<'_>,

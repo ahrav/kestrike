@@ -5,11 +5,7 @@
 //! `tests.rs`, files ending in `_tests.rs` and directories ending in
 //! `_tests`.
 
-use std::fs;
-use std::path::Path;
-use std::sync::OnceLock;
-
-use crate::oracle::guard_tests::{sources, tokens};
+use crate::oracle::guard_tests::{test_source, tokens, workspace};
 
 const LISTED: [&str; 2] = [
     "crates/kestrike/src/bind/",
@@ -19,33 +15,6 @@ const LISTED: [&str; 2] = [
 const BINARY: &str = "crates/kestrike/src/bin/kestrike-bind.rs";
 
 const KIND: &str = "DeviceKind";
-
-/// `workspace` caches one snapshot per test process, pairing each `.rs` file under `crates/*/src` with its
-/// workspace-relative path and contents.
-pub(crate) fn workspace() -> &'static [(String, String)] {
-    static FILES: OnceLock<Vec<(String, String)>> = OnceLock::new();
-    FILES.get_or_init(|| {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../..")
-            .canonicalize()
-            .unwrap();
-        let mut found = Vec::new();
-        for entry in fs::read_dir(root.join("crates")).unwrap() {
-            let src = entry.unwrap().path().join("src");
-            if src.is_dir() {
-                sources(&root, &src, &mut found);
-            }
-        }
-        found.sort();
-        found
-    })
-}
-
-pub(crate) fn test_source(path: &str) -> bool {
-    let mut parts = path.rsplit('/');
-    let name = parts.next().unwrap_or_default();
-    name == "tests.rs" || name.ends_with("_tests.rs") || parts.any(|dir| dir.ends_with("_tests"))
-}
 
 fn findings<'a>(tree: impl IntoIterator<Item = (&'a str, &'a str)>) -> Vec<String> {
     let mut found: Vec<String> = tree
