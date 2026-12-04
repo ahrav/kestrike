@@ -1508,42 +1508,54 @@ pub(crate) fn checked(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Resul
     })
 }
 
-/// `stepping` checks that `go` is an open read-only pipe end and `ready` an open write-only pipe end.
+/// `stepping` checks that `go` is an open read-only pipe end, that `ready` is an open write-only pipe end, that neither is an `O_PATH` descriptor, and that the two are ends of different pipes.
 pub(crate) fn stepping((go, ready): (i32, i32)) -> Result<(), String> {
     let piped = |fd: i32, mode: libc::c_int| {
         let mut found = std::mem::MaybeUninit::<libc::stat>::uninit();
         // SAFETY: `found` is writable for one `stat` record.
         if unsafe { libc::fstat(fd, found.as_mut_ptr()) } != 0 {
-            return false;
+            return None;
         }
         // SAFETY: a zero result means the kernel filled the whole record.
         let found = unsafe { found.assume_init() };
         // SAFETY: `F_GETFL` takes only the descriptor and command arguments.
         let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-        found.st_mode & libc::S_IFMT == libc::S_IFIFO
+        let end = found.st_mode & libc::S_IFMT == libc::S_IFIFO
             && flags >= 0
-            && flags & libc::O_ACCMODE == mode
+            && flags & (libc::O_ACCMODE | libc::O_PATH) == mode;
+        end.then_some((found.st_dev, found.st_ino))
     };
-    match piped(go, libc::O_RDONLY) && piped(ready, libc::O_WRONLY) {
-        true => Ok(()),
-        false => {
-            Err("KESTRIKE_CELL_STEP: a descriptor that is no open pipe end of its side".to_owned())
+    match (piped(go, libc::O_RDONLY), piped(ready, libc::O_WRONLY)) {
+        (Some(go), Some(ready)) if go != ready => Ok(()),
+        (Some(_), Some(_)) => {
+            Err("KESTRIKE_CELL_STEP: go and ready are ends of one pipe".to_owned())
         }
+        _ => Err(SIDE.to_owned()),
     }
 }
 
-/// `taken` transfers `go` and `ready` to a [`Step`]; the kernel closes both descriptors at a child's successful exec.
+const SIDE: &str = "KESTRIKE_CELL_STEP: a descriptor that is no open pipe end of its side";
+
+/// `taken` duplicates `go` and `ready` with close-on-exec set, checks the copies with [`stepping`] and moves them into a [`Step`]. It sets close-on-exec on the numbers `go` and `ready` and leaves both open.
 fn taken((go, ready): (i32, i32)) -> Result<Step, String> {
-    stepping((go, ready))?;
-    // SAFETY: `stepping` found both descriptors open, and the starter hands them to this command alone.
-    let (go, ready) = unsafe { (OwnedFd::from_raw_fd(go), OwnedFd::from_raw_fd(ready)) };
-    for fd in [&go, &ready] {
+    let copied = |fd: i32| {
+        // SAFETY: `F_DUPFD_CLOEXEC` takes only the descriptor, command and lowest-number arguments.
+        let copy = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 3) };
+        // SAFETY: a result of 0 or above is a descriptor that the kernel opened for this call, and this value alone owns it.
+        (copy >= 0).then(|| unsafe { OwnedFd::from_raw_fd(copy) })
+    };
+    let (Some(held_go), Some(held_ready)) = (copied(go), copied(ready)) else {
+        return Err(SIDE.to_owned());
+    };
+    stepping((held_go.as_raw_fd(), held_ready.as_raw_fd()))?;
+    for fd in [go, ready] {
         // SAFETY: `F_SETFD` takes only the descriptor, command and flag arguments.
-        if unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } != 0 {
+        if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } != 0 {
             return Err("KESTRIKE_CELL_STEP: close-on-exec".to_owned());
         }
     }
-    Ok(Step::new(PipeReader::from(go), PipeWriter::from(ready)))
+    Step::new(PipeReader::from(held_go), PipeWriter::from(held_ready))
+        .map_err(|error| format!("KESTRIKE_CELL_STEP: non-blocking: {:?}", error.kind()))
 }
 
 pub(crate) const FREE_PAGES: &str = "/sys/kernel/mm/hugepages/hugepages-2048kB/free_hugepages";
@@ -1595,37 +1607,46 @@ pub(crate) fn generator(
         return null;
     };
     let span_us = saturation.end_us.saturating_sub(saturation.begin_us);
-    let piece = usize::try_from(buffer_bytes).unwrap_or(usize::MAX).max(1);
-    let Some(bytes) = super::ops::try_content(seed, 0, 1, PATTERN_BYTES).filter(|_| span_us > 0)
-    else {
+    let hit_bytes = saturation.hit_bytes;
+    let Some(compared_bytes) = saturation.compared_bytes else {
         return null;
     };
-    let first = clock();
+    if span_us == 0 || hit_bytes == u64::MAX {
+        return null;
+    }
+    let piece = usize::try_from(buffer_bytes).unwrap_or(usize::MAX).max(1);
+    let Some(bytes) = super::ops::try_content(seed, 0, 1, PATTERN_BYTES) else {
+        return null;
+    };
+    let Some(first) = clock() else {
+        return null;
+    };
     let mut pattern = Pattern::new(seed, 0, 1);
     let mut matched = true;
     for piece in bytes.chunks(piece) {
         matched &= pattern.matches(piece);
     }
     let last = clock();
-    let (Some(first), Some(last), true) = (first, last, std::hint::black_box(matched)) else {
+    let (Some(last), true) = (last, std::hint::black_box(matched)) else {
         return null;
     };
-    let pattern_us = last.saturating_sub(first);
-    let hit_bytes = saturation.hit_bytes;
+    let Some(pattern_us) = last.checked_sub(first).filter(|&elapsed| elapsed > 0) else {
+        return null;
+    };
     let wide = |value: u64| u128::from(value);
-    let share = (wide(hit_bytes).checked_mul(wide(pattern_us)))
-        .and_then(|cost| cost.checked_mul(1_000_000))
-        .and_then(|cost| cost.checked_div(wide(PATTERN_BYTES as u64) * wide(span_us)))
-        .and_then(|share| u64::try_from(share).ok());
-    match share {
-        Some(share_ppm) => serde_json::json!({
+    let cost = wide(compared_bytes) * wide(pattern_us);
+    let whole = wide(PATTERN_BYTES as u64) * wide(span_us);
+    let share = (cost / whole) * 1_000_000 + (cost % whole) * 1_000_000 / whole;
+    match u64::try_from(share) {
+        Ok(share_ppm) => serde_json::json!({
             "pattern_bytes": PATTERN_BYTES,
             "pattern_us": pattern_us,
             "hit_bytes": hit_bytes,
+            "compared_bytes": compared_bytes,
             "span_us": span_us,
             "share_ppm": share_ppm,
         }),
-        None => null,
+        Err(_) => null,
     }
 }
 

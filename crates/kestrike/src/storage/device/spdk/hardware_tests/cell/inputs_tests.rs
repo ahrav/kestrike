@@ -1123,8 +1123,9 @@ fn a_tape_of_single_extent_classes_whose_new_keys_fill_the_volume_is_refused() {
 
 #[test]
 fn a_malformed_step_or_a_descriptor_that_is_no_pipe_end_of_its_side_is_refused_before_any_effect() {
-    use std::io::Read;
-    use std::os::fd::{AsRawFd, IntoRawFd};
+    use std::io::{Read, Write};
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
     let scratch = Scratch::new();
     let whole = admitted(&scratch);
     let form = Some("KESTRIKE_CELL_STEP".to_owned());
@@ -1153,39 +1154,57 @@ fn a_malformed_step_or_a_descriptor_that_is_no_pipe_end_of_its_side_is_refused_b
         Some("KESTRIKE_CELL_STEP: a descriptor that is no open pipe end of its side".to_owned());
     let swapped = format!("{},{}", fd(&release), fd(&word));
     let unopened = format!("{go_fd},1000000");
+    let named = scratch.path().join("named");
+    fifo(&named);
+    let mut by_path = std::fs::OpenOptions::new();
+    let by_path = by_path.read(true).custom_flags(libc::O_PATH).open(&named);
+    let by_path = by_path.unwrap();
     let plain = [
         format!("{file_fd},{ready_fd}"),
         format!("{go_fd},{file_fd}"),
+        format!("{go_fd},{}", fd(&word)),
+        format!("{},{ready_fd}", fd(&release)),
+        format!("{},{ready_fd}", fd(&by_path)),
     ];
     for pair in [swapped, unopened].iter().chain(&plain) {
         assert_eq!(refusal(&whole, &[("STEP", pair)]), side, "{pair}");
     }
+    let one = Some("KESTRIKE_CELL_STEP: go and ready are ends of one pipe".to_owned());
+    let pair = format!("{go_fd},{}", fd(&release));
+    assert_eq!(refusal(&whole, &[("STEP", &pair)]), one);
     assert!(!scratch.path().join("state").exists());
 
-    let pair = format!("{},{}", go.into_raw_fd(), ready.into_raw_fd());
-    let numbers: Vec<i32> = pair
-        .split(',')
-        .map(|number| number.parse().unwrap())
-        .collect();
-    for number in &numbers {
-        // SAFETY: `F_SETFD` takes only the descriptor, command and flag arguments.
-        assert_eq!(unsafe { libc::fcntl(*number, libc::F_SETFD, 0) }, 0);
-    }
+    let numbers = [go.as_raw_fd(), ready.as_raw_fd()];
     let mut changed = whole.clone();
-    changed.insert("KESTRIKE_CELL_STEP".to_owned(), pair);
-    let checked = on_low_cpus(|| checked(&|name| changed.get(name).cloned().map(Into::into)));
-    let checked = checked.unwrap_or_else(|why| panic!("{why}"));
-    for number in &numbers {
-        // SAFETY: `F_GETFD` takes only the descriptor and command arguments.
-        let flags = unsafe { libc::fcntl(*number, libc::F_GETFD) };
-        assert_eq!(flags & libc::FD_CLOEXEC, libc::FD_CLOEXEC, "{number}");
+    changed.insert(
+        "KESTRIKE_CELL_STEP".to_owned(),
+        format!("{go_fd},{ready_fd}"),
+    );
+    let quiet = super::binding::spawn_quiet();
+    for _ in 0..2 {
+        for number in numbers {
+            // SAFETY: `F_SETFD` takes only the descriptor, command and flag arguments.
+            assert_eq!(unsafe { libc::fcntl(number, libc::F_SETFD, 0) }, 0);
+        }
+        let checked = on_low_cpus(|| checked(&|name| changed.get(name).cloned().map(Into::into)));
+        let checked = checked.unwrap_or_else(|why| panic!("{why}"));
+        for number in numbers {
+            // SAFETY: `F_GETFD` takes only the descriptor and command arguments.
+            let flags = unsafe { libc::fcntl(number, libc::F_GETFD) };
+            assert!(flags >= 0, "{number}");
+            assert_eq!(flags & libc::FD_CLOEXEC, libc::FD_CLOEXEC, "{number}");
+        }
+        assert!(checked.step.is_some());
     }
-    assert!(checked.step.is_some());
-    drop(checked);
-    let mut release = release;
-    let mut ended = [0u8; 1];
-    assert_eq!((&word).read(&mut ended).unwrap(), 0);
-    assert!(std::io::Write::write_all(&mut release, b"load\n").is_err());
+    drop(quiet);
+    let (mut release, mut word, mut heard) = (release, word, [0u8; 1]);
+    release.write_all(b"g").unwrap();
+    (&go).read_exact(&mut heard).unwrap();
+    (&ready).write_all(b"r").unwrap();
+    word.read_exact(&mut heard).unwrap();
+    drop((go, ready));
+    assert_eq!(word.read(&mut heard).unwrap(), 0);
+    assert!(release.write_all(b"load\n").is_err());
     assert!(!scratch.path().join("state").exists());
 }
 
