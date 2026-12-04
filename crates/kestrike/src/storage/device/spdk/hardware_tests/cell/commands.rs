@@ -928,6 +928,21 @@ fn held(dir: &Path, name: &str, (pending, line): (&str, &str)) -> Held {
     }
 }
 
+fn confirmed(
+    dir: &Path,
+    name: &str,
+    (pending, line): (&str, &str),
+    publish: Publish<'_>,
+) -> Option<Held> {
+    let error = publish(dir, name, line.as_bytes()).err()?;
+    let read = held(dir, name, (pending, line));
+    told(format_args!(
+        "{name}'s confirmation: {:?}; {name} holds {read:?}",
+        error.kind()
+    ));
+    Some(read)
+}
+
 pub(crate) fn published(
     dir: &Path,
     name: &str,
@@ -1220,15 +1235,8 @@ pub(crate) fn end_published_by(
         return 1;
     }
     let line = end_record(base, ordinal, Ended::Clean);
-    let Err(error) = publish(dir, &name, line.as_bytes()) else {
-        return 0;
-    };
-    let read = held(dir, &name, (&pending, &line));
-    told(format_args!(
-        "the clean end record: {:?}; {name} holds {read:?}",
-        error.kind()
-    ));
-    i32::from(read != Held::Confirmed)
+    let read = confirmed(dir, &name, (&pending, &line), publish);
+    i32::from(read.is_some_and(|read| read != Held::Confirmed))
 }
 
 fn idle(units: &mut dyn Units, base: &Base) -> Result<(), i32> {
@@ -1716,16 +1724,9 @@ pub(crate) fn announced(
         }
         return false;
     }
-    let Err(error) = readied(base, ordinal, workload_sha256) else {
-        return true;
-    };
     let line = ready_record(base, ordinal, workload_sha256);
-    let read = held(dir, &name, (&pending, &line));
-    told(format_args!(
-        "the ready record's confirmation: {:?}; {name} holds {read:?}",
-        error.kind()
-    ));
-    matches!(read, Held::Confirmed | Held::Unread(_))
+    let read = confirmed(dir, &name, (&pending, &line), &mut state::publish);
+    read.is_none_or(|read| matches!(read, Held::Confirmed | Held::Unread(_)))
 }
 
 pub(crate) fn last_open(exercise: &Exercise, workload: &[u8]) -> Result<(u64, Opening), String> {

@@ -1461,6 +1461,18 @@ fn a_clean_stop_is_read_from_the_owner_file_note_or_the_last_tenures_end_record(
         ("another run", end_record(&other_run, 1, Ended::Clean)),
         ("another ordinal", end_record(base, 2, Ended::Clean)),
         (
+            "another cycle's pending text",
+            super::exercise::pending_end_record(&other_cycle, 1),
+        ),
+        (
+            "another run's pending text",
+            super::exercise::pending_end_record(&other_run, 1),
+        ),
+        (
+            "another ordinal's pending text",
+            super::exercise::pending_end_record(base, 2),
+        ),
+        (
             "no run and cycle",
             "{\"form\":1,\"ordinal\":1,\"status\":0}\n".to_owned(),
         ),
