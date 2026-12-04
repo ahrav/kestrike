@@ -1193,17 +1193,13 @@ fn all_children_ended(case: &Case) -> bool {
         .all(|command| case.events(command, "exit").len() == case.events(command, "start").len())
 }
 
-/// `unlocked` returns `Ok(true)` when opening `path` yields `NotFound`,
-/// and when a non-blocking exclusive lock attempt on the opened file and
-/// the unlock that follows it both succeed. It returns `Ok(false)` when
-/// the attempt yields `WouldBlock`. All remaining open, lock, and unlock
-/// failures yield `Err` with `path`.
+/// `Ok(true)` means the probe briefly held an exclusive lock on `path`.
+/// `Ok(false)` means a conflicting lock blocked the attempt. A missing
+/// `path` yields `Err` because the probe must open the file before
+/// testing its lock.
 fn unlocked(path: &Path) -> Result<bool, String> {
-    let file = match fs::File::open(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
-        Err(error) => return Err(format!("{} does not open: {error}", path.display())),
-    };
+    let file = fs::File::open(path)
+        .map_err(|error| format!("{} does not open: {error}", path.display()))?;
     match file.try_lock() {
         Ok(()) => file
             .unlock()
@@ -1373,15 +1369,12 @@ fn a_wait_on_a_refused_runner_fails_with_its_exit_and_its_refusal() {
     stop(first);
 }
 
-/// `unlocked` reads a lock file as held while another open file holds its
-/// lock, and as free once that file closes or where the path is absent;
-/// `wait_unlocked` returns after the release. After a probe the next
-/// exclusive attempt succeeds. A path below a regular file yields an error
-/// that names the requested path.
 fn the_wait_for_a_lock_lasts_while_another_open_file_holds_it() {
     let case = Case::new("lock-wait");
     let path = case.dir.join("held.lock");
-    assert_eq!(unlocked(&path), Ok(true), "an absent path is free");
+    let error = unlocked(&path).expect_err("an absent path is the lock file of no holder");
+    let named = format!("{} does not open: ", path.display());
+    assert!(error.starts_with(&named), "{error}");
     let held = sim_host::file::lock(&path).expect("the lock is taken");
     assert_eq!(unlocked(&path), Ok(false));
     let hold = Duration::from_millis(300);
